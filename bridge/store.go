@@ -215,6 +215,12 @@ func withSessions(update func([]session) ([]session, error)) error {
 		return err
 	}
 	applySessionOrg(sessions, org)
+	formatsPath := filepath.Join(root, "session_responses.json")
+	formats, err := readSessionResponses(formatsPath)
+	if err != nil {
+		return err
+	}
+	formats.restore(sessions)
 	migrated := false
 	for i := range sessions {
 		if sessions[i].Version > 3 {
@@ -244,11 +250,19 @@ func withSessions(update func([]session) ([]session, error)) error {
 	}
 	before := append([]session(nil), sessions...)
 	next, err := update(sessions)
-	if err != nil || next == nil {
+	if err != nil {
 		return err
+	}
+	if next == nil {
+		return formats.save(formatsPath, before)
 	}
 	data, err = marshalSessionsPreservingUnknown(next, unknownFields)
 	if err != nil {
+		return err
+	}
+	// Protect the format before publishing a new record. Keep formats for removed
+	// records until the next access, when their removal is already durable.
+	if err := formats.save(formatsPath, append(before, next...)); err != nil {
 		return err
 	}
 	if err := writeStateFile(path, append(data, '\n')); err != nil {

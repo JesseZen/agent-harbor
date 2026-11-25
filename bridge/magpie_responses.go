@@ -1,6 +1,10 @@
 package main
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/charmbracelet/x/ansi"
+)
 
 type responsesFormat string
 
@@ -9,8 +13,6 @@ const (
 	responsesStandard  responsesFormat = "responses"
 	responsesLite      responsesFormat = "responses-lite"
 )
-
-var responsesFormats = [...]responsesFormat{responsesAutomatic, responsesStandard, responsesLite}
 
 var errMagpieResponsesLiteUnavailable = errors.New("Responses Lite is unavailable for the saved Magpie route; restore Lite support in Magpie")
 
@@ -56,4 +58,52 @@ func (s session) responsesFormatLabel() string {
 		return "Automatic · Responses"
 	}
 	return s.ResponsesFormat.label()
+}
+
+func (m harborModel) newSessionUsesMagpie() bool {
+	return m.selectedClient() == "codex" && m.draft.Connection == "magpie"
+}
+
+func (m harborModel) automaticResponsesFormat() responsesFormat {
+	if m.draft.Model != "" && m.draft.Instance == m.modelsInstance {
+		for _, model := range m.models {
+			if model.ID == m.draft.Model {
+				if model.SupportsResponsesLite {
+					return responsesLite
+				}
+				return responsesStandard
+			}
+		}
+	}
+	return ""
+}
+
+func (m harborModel) newSessionOptionsSummary() string {
+	summary := codexOptionsValue(m.draft.CodexOptions).summary()
+	if !m.newSessionUsesMagpie() || m.draft.Model == "" {
+		return summary
+	}
+	automatic := m.automaticResponsesFormat()
+	var format string
+	switch m.draft.ResponsesFormat {
+	case responsesStandard:
+		format = "Responses"
+	case responsesLite:
+		format = responsesLite.label()
+		if automatic != responsesLite {
+			format = "Lite unavailable"
+		}
+	default:
+		format = "Format unverified"
+		if automatic != "" {
+			format = automatic.label()
+		}
+	}
+	const separator = " · "
+	valueWidth := m.width - newUIPage(m.width, m.height).fieldColumn() - 4
+	remaining := valueWidth - ansi.StringWidth(separator+format)
+	if remaining < 8 {
+		return format
+	}
+	return ansi.Truncate(summary, remaining, "…") + separator + format
 }

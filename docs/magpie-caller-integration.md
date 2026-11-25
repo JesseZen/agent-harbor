@@ -80,11 +80,11 @@ verifies its own environment before launching Magpie's TUI.
 `?responses_format=lite` variant of both `/v1/codex/models` and
 `/backend-api/codex/models`. The variant advertises
 `use_responses_lite: true` for the direct `aihub/gpt-6.2-sol` model when
-the provider is configured for Responses and `codex=as-sent`. Enable that
-transport in the intended Magpie instance with
-`magpie provider set aihub codex=as-sent`. Magpie retains the same provider,
-model ID and credential for both formats. The default catalogs keep their
-regular behavior.
+the provider is configured for Responses. For a Codex turn that sends the Lite
+header to that direct route, Magpie uses the as-sent transport for that request.
+Regular requests still use the provider's configured transport. Magpie retains
+the same provider, model ID and credential for both formats. The default
+catalogs keep their regular behavior.
 
 Harbor uses a private copy of the variant catalog for independent API
 sessions. Joined sessions use the session's Lite base URL so Codex fetches

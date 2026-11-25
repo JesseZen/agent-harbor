@@ -31,7 +31,7 @@ func (m harborModel) codexOptionsPage() (uiPage, bool) {
 	case editor.mode == "":
 		focused := m.codexOptionOverview(&page, false)
 		editor.defaultNotes(&page)
-		addCodexOptionNote(&page, codexOptionDescription(editor.field, editor.currentChoice()))
+		addCodexOptionNote(&page, editor.choiceDescription(editor.currentChoice()))
 		if editor.field == optionCompact {
 			addCodexOptionNote(&page, editor.compactNote())
 		}
@@ -56,7 +56,11 @@ func (editor codexOptionEditor) controls() ([]uiAction, string) {
 	case "number", "path", "project":
 		return []uiAction{{ID: "option:enter", Label: "Accept field", Key: "enter"}, {ID: "option:esc", Label: "Cancel edit", Key: "esc"}}, ""
 	case "choose":
-		return []uiAction{{ID: "option:enter", Label: "Select", Key: "enter"}, {ID: "option:esc", Label: "Cancel edit", Key: "esc"}}, "↑↓/jk choose"
+		selectAction := uiAction{ID: "option:enter", Label: "Select", Key: "enter"}
+		if editor.field == optionResponsesFormat && editor.choiceUnavailable(editor.fieldChoices()[editor.cursor]) {
+			selectAction.Disabled = "Responses Lite unavailable"
+		}
+		return []uiAction{selectAction, {ID: "option:esc", Label: "Cancel edit", Key: "esc"}}, "↑↓/jk choose"
 	case "dirs":
 		actions := []uiAction{
 			{ID: "option:enter", Label: "Done", Key: "enter", Primary: true},
@@ -121,6 +125,9 @@ func (m harborModel) codexOptionOverview(page *uiPage, split bool) int {
 			focused = len(page.Lines)
 		}
 		value := editor.value.displayField(field)
+		if field == optionResponsesFormat {
+			value = editor.responsesFormat.label()
+		}
 		if isContextOption(field) {
 			numeric := editor
 			numeric.field = field
@@ -255,13 +262,18 @@ func (m harborModel) codexOptionDetail(page *uiPage, preview bool) int {
 					}
 					label, note := editor.choiceDisplay(candidate, selected)
 					applied := candidate == selected
-					page.listRow(id, selectorMark(applied), label, note, m.rowStyle(id, active, applied))
+					row := m.rowStyle(id, active, applied)
+					row.disabled = editor.choiceUnavailable(candidate)
+					page.listRow(id, selectorMark(applied), label, note, row)
 				}
 			}
 		}
 		if editor.mode != "project" {
 			page.line("")
-			addCodexOptionNote(page, codexOptionDescription(editor.field, choice))
+			addCodexOptionNote(page, editor.choiceDescription(choice))
+			if editor.field == optionResponsesFormat && choice != string(responsesLite) {
+				addCodexOptionNote(page, editor.responsesLiteUnavailable)
+			}
 			if editor.field == optionReasoning {
 				addCodexOptionNote(page, editor.reasoningNotice())
 			}
@@ -280,6 +292,13 @@ func (m harborModel) codexOptionDetail(page *uiPage, preview bool) int {
 }
 
 func (editor codexOptionEditor) choiceDisplay(choice, selected string) (string, string) {
+	if editor.field == optionResponsesFormat {
+		label := responsesFormat(choice).label()
+		if editor.choiceUnavailable(choice) {
+			return label, "Unavailable"
+		}
+		return label, ""
+	}
 	label := codexOptionChoiceLabel(choice)
 	if isContextOption(editor.field) {
 		label = contextChoiceLabel(choice)
@@ -299,6 +318,26 @@ func (editor codexOptionEditor) choiceDisplay(choice, selected string) (string, 
 		return label, editor.value.displayField(editor.field)
 	}
 	return label, ""
+}
+
+func (editor codexOptionEditor) choiceDescription(choice string) string {
+	if editor.field != optionResponsesFormat {
+		return codexOptionDescription(editor.field, choice)
+	}
+	switch responsesFormat(choice) {
+	case responsesStandard:
+		return "Use regular Responses for this session."
+	case responsesLite:
+		if editor.responsesLiteUnavailable != "" {
+			return editor.responsesLiteUnavailable
+		}
+		return "Use Responses Lite for this session."
+	default:
+		if editor.automaticResponses != "" {
+			return "Automatic will use " + editor.automaticResponses.label() + "."
+		}
+		return "Automatic uses Lite when the selected route advertises it."
+	}
 }
 
 func (page *uiPage) codexOptionColumns(left, right uiPage, height, focused int) {

@@ -2,15 +2,17 @@
 
 ## Codex Responses 格式（2026-11-25）
 
-新建 Codex 会话选中支持 Lite 的 Magpie 模型后，会出现 Responses format。
-方向键或鼠标选择 Automatic、Responses 或 Responses Lite，Enter 应用，Esc
-返回原字段。格式随当前模型选择，换线路后回到 Automatic。Details 和恢复确认页
-显示已保存的格式。网关不再支持已保存的 Lite 线路时，恢复会提示修复。
+新建页选 Codex 和 Magpie 后，Options 的 Execution 组在 Reasoning 下方显示
+Responses format。新建页的 Options 摘要显示生效格式，目录未验证时显示
+Format unverified。Enter 编辑，Ctrl+S 应用 Options，Esc 取消本层。Lite 不可用时
+保留该选项并说明原因。换线路后回到 Automatic。Details 和恢复确认页显示已保存
+的格式，恢复仍要求保存的 Lite 线路可用。
 
-隔离 macOS arm64 使用 Herdr 0.9.5、Codex 0.172.0 与 Magpie 0.1.4783 候选。
-真实 aihub 验收覆盖三个格式选项、Lite shell 工具调用和原对话恢复。恢复请求带回
-旧推理，Codex 记录的用量继续标记为包含推理。模拟 OAuth 验收使用真实 Codex
-检查登录态目录及 Lite 转发。Linux、远端工作区和发布包待验证。
+隔离 macOS arm64 使用 Herdr 0.9.5、Codex 0.172.0 与 Magpie 0.1.4786 源码候选。
+默认转发设置下，模拟线路通过三种格式、组路由 Lite 禁用及同一对话恢复。真实
+aihub 通过三种格式、Lite shell 调用及同一对话恢复。真实 Codex 与模拟 OAuth
+验证登录态目录及 Lite 转发。现有 Options 的原生路径、Profile 默认设置及
+Magpie 路由组恢复通过独立回归。Linux、远端和更新后的发布包待验证。
 [验收步骤](../bridge/tests/README.md#responses-lite)
 
 ## Sessions Pin、Archive 与组内折叠（2026-11-25）

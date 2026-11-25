@@ -80,40 +80,49 @@ func TestMagpieResponsesFormatUsesDeclaredCatalogAndRequiresSavedLiteRoute(t *te
 
 func TestMagpieResponsesFormatPickerAtNarrowAndWideSizes(t *testing.T) {
 	const model = "aihub/gpt-6.2-sol"
-	for _, width := range []int{60, 80, 160} {
-		m := newHarborModel(&fakeApplicationService{})
-		m.width, m.height = width, 24
-		m.formActive, m.screen, m.formFocus = true, "new-form", formName
+	for _, width := range []int{45, 80, 104} {
+		m, fake := formFixture()
+		m.service = &optionUIService{fakeApplicationService: fake}
+		m.width, m.height = width, 16
+		m.formActive, m.screen, m.formFocus = true, "new-form", formOptions
 		m.draft = sessionDraft{Connection: "magpie", Instance: "managed", Model: model}
+		m.draft.Profile = &profileBinding{Client: "codex"}
 		m.modelsInstance = m.draft.Instance
 		m.models = []catalogModel{{ID: model, SupportsResponsesLite: true}}
-		press := func(key string) {
-			next, _, ok := m.newSessionPageInput(uiKey(key))
-			if !ok {
-				t.Fatalf("key %q not handled at width %d", key, width)
+		press := func(keys ...string) {
+			for _, key := range keys {
+				next, cmd := m.Update(uiKey(key))
+				m = settleApp(next, cmd).(harborModel)
 			}
-			m = next.(harborModel)
 		}
-		press("down")
-		press("enter")
-		page, _ := m.newSessionPage()
-		if !strings.Contains(strings.Join(page.Lines, "\n"), "Responses Lite") {
+		if !strings.Contains(m.View(), "Responses Lite") || width > 45 && !strings.Contains(m.View(), "Inherited") {
+			t.Fatalf("format summary missing at width %d: %s", width, m.View())
+		}
+		press("enter", "down", "down", "down", "enter")
+		if !strings.Contains(m.View(), "Responses Lite") {
 			t.Fatalf("picker is missing Lite at width %d", width)
 		}
-		press("down")
-		press("enter")
-		if m.draft.ResponsesFormat != responsesStandard || m.formFocus != formResponses || m.screen != "new-form" {
-			t.Fatal("applying Responses did not return to the format field")
+		press("down", "enter", "esc")
+		if m.draft.ResponsesFormat != "" {
+			t.Fatal("cancelling Options applied the selected format")
 		}
-		press("enter")
-		press("down")
-		press("esc")
-		if m.draft.ResponsesFormat != responsesStandard {
-			t.Fatal("cancel changed the draft")
+		press("enter", "down", "down", "down", "enter", "down", "enter", "ctrl+s")
+		if m.screen != "new-form" || m.formFocus != formOptions || m.draft.ResponsesFormat != responsesStandard {
+			t.Fatal("applying Options did not preserve the format and focus")
 		}
+		m.models = append(m.models, catalogModel{ID: "other"})
 		m.setDraftModel("other")
-		if m.formFieldVisible(formResponses) || m.draft.ResponsesFormat != "" {
+		if m.draft.ResponsesFormat != "" {
 			t.Fatal("format choice leaked to a different route")
+		}
+		press("enter", "down", "down", "down", "enter", "down", "down", "enter")
+		if m.codexEditor.mode != "choose" || m.codexEditor.responsesFormat != responsesAutomatic || !strings.Contains(m.View(), "Unavailable") {
+			t.Fatalf("unsupported route did not expose a disabled Lite choice: %s", m.View())
+		}
+		press("esc", "esc")
+		m.modelsInstance = "different-instance"
+		if !strings.Contains(m.View(), "Format unverified") {
+			t.Fatalf("stale catalog reported an effective format: %s", m.View())
 		}
 	}
 }

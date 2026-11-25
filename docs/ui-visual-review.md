@@ -2,11 +2,13 @@
 
 ## Codex Responses 格式（2026-11-25）
 
-新建页仅在已选线路支持 Lite 时显示 Responses format。格式页复用单列选择行、
-当前光标、已选勾号和固定底栏。宽窄窗口都可用方向键选择，Enter 应用，Esc 返回。
-现有模型选择页保留原有的搜索和应用动作。Go 回归覆盖 60、80 与 160 列的选择、
-取消及切换模型。隔离 macOS 的 Herdr/tmux 外层尺寸为 160×45、100×30、80×24 和
-60×24。四个捕获画面的格式行、选中标记与固定底栏均可见。
+新建 Codex + Magpie 的 Options 在 Execution 组显示 Responses format。宽屏候选
+沿用右栏，窄屏按 Enter 打开单列候选，停靠底栏保持可见。不可用项置灰并附带文字
+状态和原因。新建页显示会话格式，窄屏优先保留格式文字。
+
+隔离 macOS 的 Herdr/tmux 外层尺寸为 160×45、100×30、80×24 和 60×24。
+四个捕获画面通过 Unicode 15 重渲染，双栏与单列均可见候选、选中标记和固定底栏。
+隔离弹窗回归还覆盖现有 Options 页面。Linux、远端和原生像素截图待验证。
 [测试入口](../bridge/tests/README.md#responses-lite)
 
 ## Sessions Pin、Archive 与组内折叠（2026-11-25）

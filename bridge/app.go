@@ -156,7 +156,6 @@ type harborModel struct {
 	selectionFallback   bool
 	formActive          bool
 	formFocus           int
-	responsesCursor     int
 	formSaved           sessionDraft
 	creationConnections map[profileBinding]string
 	codexEditor         codexOptionEditor
@@ -852,7 +851,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.creating = false
-		m.formFocus = min(formResponses, msg.focus)
+		m.formFocus = min(formName, msg.focus)
 		m.screen = msg.page
 		m.notice = ""
 		if msg.err != nil {
@@ -1011,7 +1010,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		if m.formActive && (key != "?" || m.screen == "new-name") && (m.screen == "new-form" || m.screen == "new-name" || m.screen == "new-cli" || m.screen == "new-connection" || m.screen == "new-notice" || m.screen == "new-responses-format") {
+		if m.formActive && (key != "?" || m.screen == "new-name") && (m.screen == "new-form" || m.screen == "new-name" || m.screen == "new-cli" || m.screen == "new-connection" || m.screen == "new-notice") {
 			return m.updateNew(msg)
 		}
 		if m.screen == "new-directory" {

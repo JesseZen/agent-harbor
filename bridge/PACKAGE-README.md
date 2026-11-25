@@ -90,11 +90,13 @@ sessions require the Profile discovery/write isolation candidate; an old or
 unverified gateway is refused. Explicitly update your dedicated candidate rather
 than replacing or stopping a user-managed service.
 
-With a Responses Lite-capable Magpie route, New session offers **Responses
+For Codex with a Magpie connection, New session → Options offers **Responses
 format**. Automatic follows the route's advertised format. Responses forces
-regular requests, and Responses Lite requires the gateway's Lite capability.
+regular requests. The Lite choice stays visible with an explanation when the
+selected route cannot use it.
 The session keeps its choice on restart and recovery. The first supported
-route is direct `aihub/gpt-6.2-sol` with `codex=as-sent` enabled in Magpie.
+route is direct `aihub/gpt-6.2-sol`. The updated Magpie build handles Lite per
+request with the existing aihub provider configuration.
 See [candidate setup](../docs/magpie-caller-integration.md#responses-lite-candidate).
 
 ### Codex accounts

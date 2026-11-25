@@ -1,5 +1,5 @@
 diff --git a/internal/catalog/catalog.go b/internal/catalog/catalog.go
-index d50212b..6ff0803 100644
+index d50212b92..6ff080340 100644
 --- a/internal/catalog/catalog.go
 +++ b/internal/catalog/catalog.go
 @@ -130,6 +130,8 @@ type Model struct {
@@ -12,7 +12,7 @@ index d50212b..6ff0803 100644
  	// through a routing group: one Codex's /fast (service_tier "priority")
  	// is asked of, which OpenCode is offered as fast variants (#2379).
 diff --git a/internal/codexcat/codexcat.go b/internal/codexcat/codexcat.go
-index 34c2881..1d75ff8 100644
+index 34c2881ed..1d75ff894 100644
 --- a/internal/codexcat/codexcat.go
 +++ b/internal/codexcat/codexcat.go
 @@ -215,7 +215,7 @@ func CatalogAt(ms []catalog.Model, effort string) []byte { return CatalogUsed(ms
@@ -69,7 +69,7 @@ index 34c2881..1d75ff8 100644
  		if e.AutoReview == settings.CodexAutoReviewSession {
  			e.AutoReview = m.ID
 diff --git a/internal/gateway/codex_backend.go b/internal/gateway/codex_backend.go
-index 56d3934..eb0027f 100644
+index 24b672f09..ef29b5c1b 100644
 --- a/internal/gateway/codex_backend.go
 +++ b/internal/gateway/codex_backend.go
 @@ -111,6 +111,22 @@ Be concise, structured, and focused on helping the next LLM seamlessly continue
@@ -100,14 +100,14 @@ index 56d3934..eb0027f 100644
  		return
  	}
 +	if r.Context().Value(harborCodexLiteKey{}) == true && r.Method == http.MethodPost && rest == "/responses" &&
-+		modelOf(body) == provider.HarborResponsesLiteModel && !strings.EqualFold(r.Header.Get("X-OpenAI-Internal-Codex-Responses-Lite"), "true") {
++		modelOf(body) == provider.HarborResponsesLiteModel && !strings.EqualFold(r.Header.Get(liteHeader), "true") {
 +		writeError(w, provider.Responses, 412, "Codex did not load the Responses Lite model catalog; reopen the session with a compatible Codex client")
 +		return
 +	}
  	if settings.CodexCallerOnly() && !(r.Method == http.MethodGet && rest == "/models") {
  		model := modelOf(body)
  		// Namespaced models and groups are magpie's. Everything else uses
-@@ -2536,6 +2557,15 @@ func (s *Server) codexModels(w http.ResponseWriter, r *http.Request) {
+@@ -2643,6 +2664,15 @@ func (s *Server) codexModels(w http.ResponseWriter, r *http.Request) {
  			r.URL.RawQuery = q.Encode()
  		}
  	}
@@ -123,7 +123,7 @@ index 56d3934..eb0027f 100644
  	var own []any
  	body, etag, deny, denyBody := s.codexBackendList(r)
  	// A sign-in the backend calls revoked (401 token_revoked, "Encountered
-@@ -2579,10 +2609,15 @@ func (s *Server) codexModels(w http.ResponseWriter, r *http.Request) {
+@@ -2686,10 +2716,15 @@ func (s *Server) codexModels(w http.ResponseWriter, r *http.Request) {
  			own = append(own, e)
  		}
  	}
@@ -143,7 +143,7 @@ index 56d3934..eb0027f 100644
  }
  
  // codexMerged is the list magpie hands a Codex beside its ChatGPT sign-in:
-@@ -2590,6 +2625,10 @@ func (s *Server) codexModels(w http.ResponseWriter, r *http.Request) {
+@@ -2697,6 +2732,10 @@ func (s *Server) codexModels(w http.ResponseWriter, r *http.Request) {
  // the backend's answer), as the user narrowed and set them on the codex
  // provider, with magpie's models after them. The entries are written into.
  func codexMerged(own []any, cached bool) []any {
@@ -154,7 +154,7 @@ index 56d3934..eb0027f 100644
  	defer provider.Hold()()
  	// the slugs the sign-in's list has, before the user's narrowing: a
  	// ChatGPT account's model it lacks is listed by magpie's id after it
-@@ -2721,7 +2760,7 @@ func codexMerged(own []any, cached bool) []any {
+@@ -2828,7 +2867,7 @@ func codexMerged(own []any, cached bool) []any {
  			mine[m.ID] = true
  		}
  	}
@@ -164,7 +164,7 @@ index 56d3934..eb0027f 100644
  		codexcat.Order(all, at)
  	}
 diff --git a/internal/gateway/codex_catalog.go b/internal/gateway/codex_catalog.go
-index 0d374dd..1f4f474 100644
+index 0d374dd7a..1f4f4743d 100644
 --- a/internal/gateway/codex_catalog.go
 +++ b/internal/gateway/codex_catalog.go
 @@ -55,7 +55,12 @@ func (s *Server) codexCatalog(w http.ResponseWriter, r *http.Request) {
@@ -191,10 +191,10 @@ index 0d374dd..1f4f474 100644
  		var one bytes.Buffer
 diff --git a/internal/gateway/codex_catalog_lite_test.go b/internal/gateway/codex_catalog_lite_test.go
 new file mode 100644
-index 0000000..a53066c
+index 000000000..99277b445
 --- /dev/null
 +++ b/internal/gateway/codex_catalog_lite_test.go
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,132 @@
 +package gateway
 +
 +import (
@@ -202,6 +202,7 @@ index 0000000..a53066c
 +	"io"
 +	"net/http"
 +	"net/http/httptest"
++	"strings"
 +	"testing"
 +
 +	"github.com/yetone/magpie/internal/provider"
@@ -222,7 +223,7 @@ index 0000000..a53066c
 +	defer upstream.Close()
 +	relay := provider.Provider{
 +		ID: "aihub", Responses: upstream.URL + "/v1",
-+		Key: "fixture", Models: []string{"gpt-6.2-sol", "another-model"}, CodexAsSent: true,
++		Key: "fixture", Models: []string{"gpt-6.2-sol", "another-model"},
 +	}
 +	if err := provider.Save(relay); err != nil {
 +		t.Fatal(err)
@@ -261,7 +262,7 @@ index 0000000..a53066c
 +		check(path, true, true)
 +	}
 +	check(harborCodexLitePath+"/models", true, true)
-+	relay.CodexAsSent = false
++	relay.Chat, relay.Responses = relay.Responses, ""
 +	if err := provider.Save(relay); err != nil {
 +		t.Fatal(err)
 +	}
@@ -269,9 +270,66 @@ index 0000000..a53066c
 +		check(path, true, false)
 +	}
 +}
++
++func TestHarborResponsesLitePerRequest(t *testing.T) {
++	fresh(t)
++	type forwarded struct {
++		header string
++		body   string
++	}
++	requests := make(chan forwarded, 8)
++	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if r.Method == http.MethodGet {
++			io.WriteString(w, `{"data":[{"id":"gpt-6.2-sol"},{"id":"another-model"}]}`)
++			return
++		}
++		body, err := io.ReadAll(r.Body)
++		if err != nil {
++			t.Error(err)
++		}
++		requests <- forwarded{r.Header.Get(liteHeader), string(body)}
++		w.Header().Set("Content-Type", "text/event-stream")
++		io.WriteString(w, `data: {"type":"response.completed","response":{"id":"r1","output":[],"usage":{"input_tokens":5,"output_tokens":2}}}`+"\n\n")
++	}))
++	defer upstream.Close()
++	if err := provider.Save(provider.Provider{ID: "aihub", Responses: upstream.URL + "/v1",
++		Models: []string{"gpt-6.2-sol", "another-model"}}); err != nil {
++		t.Fatal(err)
++	}
++	handler := New().Handler()
++	for _, check := range []struct {
++		model    string
++		sendLite bool
++		wantLite bool
++	}{
++		{provider.HarborResponsesLiteModel, true, true},
++		{provider.HarborResponsesLiteModel, false, false},
++		{"aihub/another-model", true, false},
++	} {
++		body := withModel([]byte(asSentRequest), check.model)
++		r := httptest.NewRequest("POST", "/v1/responses", strings.NewReader(string(body)))
++		r.Header.Set("User-Agent", "codex_cli_rs/0.172.0")
++		if check.sendLite {
++			r.Header.Set(liteHeader, "true")
++		}
++		w := httptest.NewRecorder()
++		handler.ServeHTTP(w, r)
++		if w.Code != http.StatusOK || len(requests) != 1 {
++			t.Fatalf("%s got HTTP %d and %d upstream requests", check.model, w.Code, len(requests))
++		}
++		got := <-requests
++		if (got.header == "true") != check.wantLite || strings.Contains(got.body, `"additional_tools"`) != check.wantLite ||
++			strings.Contains(got.body, "reasoning_summary_delivery") != check.wantLite {
++			t.Errorf("%s with Lite=%t forwarded header %q, body %s", check.model, check.sendLite, got.header, got.body)
++		}
++	}
++	if p, err := provider.Find("aihub"); err != nil || p.CodexAsSent {
++		t.Fatalf("Lite changed the provider's shared transport: %v", err)
++	}
++}
 diff --git a/internal/gateway/codex_lite_native_test.go b/internal/gateway/codex_lite_native_test.go
 new file mode 100644
-index 0000000..15cdeaa
+index 000000000..78c2628cd
 --- /dev/null
 +++ b/internal/gateway/codex_lite_native_test.go
 @@ -0,0 +1,83 @@
@@ -336,7 +394,7 @@ index 0000000..15cdeaa
 +	}))
 +	defer upstream.Close()
 +	if err := provider.Save(provider.Provider{ID: "aihub", Responses: upstream.URL + "/v1", Key: "provider-fixture",
-+		Models: []string{"gpt-6.2-sol"}, CodexAsSent: true}); err != nil {
++		Models: []string{"gpt-6.2-sol"}}); err != nil {
 +		t.Fatal(err)
 +	}
 +	gateway := httptest.NewServer(New().Front())
@@ -359,7 +417,7 @@ index 0000000..15cdeaa
 +	}
 +}
 diff --git a/internal/gateway/gateway.go b/internal/gateway/gateway.go
-index 4e60867..c288845 100644
+index 4e6086767..0d29025df 100644
 --- a/internal/gateway/gateway.go
 +++ b/internal/gateway/gateway.go
 @@ -1136,7 +1136,7 @@ func (s *Server) routes() *routeMux {
@@ -381,8 +439,24 @@ index 4e60867..c288845 100644
  				toolsTold(m, e)
  				id, bare := ids[i]
  				if bare {
+@@ -4798,7 +4801,14 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
+ 					defer release()
+ 					defer hw.watch()()
+ 					defer notePhase(ctx, "upstream")()
+-					call.Status, call.Error = s.attempt(hw, r.WithContext(ctx), from, c.p, c.model, attemptBody, &call)
++					p := c.p
++					if from == provider.Responses && !isGroup && fromCodex(r.Header) &&
++						strings.EqualFold(r.Header.Get(liteHeader), "true") &&
++						provider.CodexResponsesLite(provider.Entry{ID: askedFor, Model: c.model, Provider: &p}) {
++						// Reuse the configured as-sent transport for this attempt only.
++						p.CodexAsSent = true
++					}
++					call.Status, call.Error = s.attempt(hw, r.WithContext(ctx), from, p, c.model, attemptBody, &call)
+ 				}()
+ 			}
+ 			stop()
 diff --git a/internal/gateway/lan.go b/internal/gateway/lan.go
-index dd5ef49..4d7e723 100644
+index dd5ef49d9..4d7e72350 100644
 --- a/internal/gateway/lan.go
 +++ b/internal/gateway/lan.go
 @@ -556,6 +556,7 @@ func (s *Server) Relisten() error {
@@ -394,7 +468,7 @@ index dd5ef49..4d7e723 100644
  		// certificate before anything else is looked at, a callback's
  		// token and a gateway key included (mtls.go)
 diff --git a/internal/provider/codex_models.go b/internal/provider/codex_models.go
-index 153bde7..1029c92 100644
+index 153bde763..80375fa4f 100644
 --- a/internal/provider/codex_models.go
 +++ b/internal/provider/codex_models.go
 @@ -1034,6 +1034,7 @@ func codexListedIf(shown []Entry, members func(id string) []Member, listed func(
@@ -413,12 +487,12 @@ index 153bde7..1029c92 100644
 +// Codex's Responses Lite wire format.
 +const HarborResponsesLiteModel = "aihub/gpt-6.2-sol"
 +
-+// CodexResponsesLite reports whether this configured route preserves
-+// the original Codex request and serves the verified model.
++// CodexResponsesLite reports whether this direct route serves the verified
++// Responses Lite model.
 +func CodexResponsesLite(e Entry) bool {
 +	return e.ID == HarborResponsesLiteModel && e.Group == "" &&
 +		e.Provider != nil && e.Provider.ID == "aihub" && e.Provider.Account == nil &&
-+		e.Provider.CodexAsSent && e.Provider.Native(e.Model) == Responses && e.Model == "gpt-6.2-sol"
++		e.Model == "gpt-6.2-sol" && e.Provider.Native(e.Model) == Responses
 +}
 +
  // codexUnknownLevels are the levels Codex is offered on a model magpie

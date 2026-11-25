@@ -21,9 +21,10 @@ const (
 	optionCompact
 	optionPostTurn
 	optionDirectories
+	optionResponsesFormat
 )
 
-var codexOptionLabels = []string{"Sandbox", "Approval", "Reasoning", "Context window", "Auto compact", "Post-turn compact", "Writable dirs"}
+var codexOptionLabels = []string{"Sandbox", "Approval", "Reasoning", "Context window", "Auto compact", "Post-turn compact", "Writable dirs", "Responses format"}
 
 const customCodexOption = "Custom…"
 
@@ -68,20 +69,23 @@ func (o codexOptions) compactExceedsWindow(choice string) bool {
 }
 
 type codexOptionEditor struct {
-	value            codexOptions
-	field            int
-	mode             string
-	cursor           int
-	dirCursor        int
-	directoryDraft   []string
-	reasoningRequest *codexReasoningRequest
-	reasoning        *codexReasoningLoaded
-	returnScroll     int
-	returnScreen     string
-	session          *sessionView
-	binding          profileBinding
-	defaults         *profileCodexDefaults
-	project          string
+	value                    codexOptions
+	field                    int
+	mode                     string
+	cursor                   int
+	dirCursor                int
+	directoryDraft           []string
+	reasoningRequest         *codexReasoningRequest
+	reasoning                *codexReasoningLoaded
+	returnScroll             int
+	returnScreen             string
+	session                  *sessionView
+	binding                  profileBinding
+	defaults                 *profileCodexDefaults
+	project                  string
+	responsesFormat          responsesFormat
+	automaticResponses       responsesFormat
+	responsesLiteUnavailable string
 }
 
 type codexReasoningRequest struct {
@@ -208,6 +212,9 @@ func (editor codexOptionEditor) fields() []int {
 	if editor.returnScreen == "profile-list" {
 		return []int{optionWindow, optionCompact, optionPostTurn}
 	}
+	if editor.responsesFormat != "" {
+		return []int{optionSandbox, optionApproval, optionReasoning, optionResponsesFormat, optionWindow, optionCompact, optionPostTurn, optionDirectories}
+	}
 	return []int{optionSandbox, optionApproval, optionReasoning, optionWindow, optionCompact, optionPostTurn, optionDirectories}
 }
 
@@ -224,6 +231,8 @@ func (editor codexOptionEditor) currentChoice() string {
 		return ""
 	case optionReasoning:
 		return editor.value.ReasoningEffort
+	case optionResponsesFormat:
+		return string(editor.responsesFormat)
 	}
 	return ""
 }
@@ -240,6 +249,11 @@ func (editor codexOptionEditor) quickChoices() []string {
 		}
 	case optionWindow, optionCompact:
 		return contextPresets(editor.field)
+	case optionResponsesFormat:
+		if editor.responsesLiteUnavailable == "" {
+			return []string{string(responsesAutomatic), string(responsesStandard), string(responsesLite)}
+		}
+		return []string{string(responsesAutomatic), string(responsesStandard)}
 	}
 	return nil
 }
@@ -255,6 +269,8 @@ func (editor codexOptionEditor) fieldChoices() []string {
 			return choices
 		}
 		return []string{""}
+	case optionResponsesFormat:
+		return []string{string(responsesAutomatic), string(responsesStandard), string(responsesLite)}
 	default:
 		return editor.quickChoices()
 	}
@@ -276,6 +292,8 @@ func (editor *codexOptionEditor) selectChoice(value string) {
 		editor.value.ApprovalPolicy = value
 	case optionReasoning:
 		editor.value.ReasoningEffort = value
+	case optionResponsesFormat:
+		editor.responsesFormat = responsesFormat(value)
 	case optionWindow, optionCompact, optionPostTurn:
 		if value == "" {
 			*editor.number() = nil
@@ -375,6 +393,21 @@ func codexOptionDescription(field int, choice string) string {
 
 func (m *harborModel) openCodexOptions(editor codexOptionEditor) {
 	editor.returnScroll = m.scroll
+	if editor.returnScreen == "new-form" && m.newSessionUsesMagpie() {
+		editor.responsesFormat = m.draft.ResponsesFormat
+		if editor.responsesFormat == "" {
+			editor.responsesFormat = responsesAutomatic
+		}
+		editor.automaticResponses = m.automaticResponsesFormat()
+		switch {
+		case m.draft.Model == "":
+			editor.responsesLiteUnavailable = "Choose a Magpie model to check Lite support."
+		case editor.automaticResponses == "":
+			editor.responsesLiteUnavailable = "Lite support could not be checked. Reopen Model to refresh the catalog."
+		case editor.automaticResponses == responsesStandard:
+			editor.responsesLiteUnavailable = "This route does not advertise Responses Lite."
+		}
+	}
 	m.codexEditor = editor
 	m.screen, m.scroll, m.uiFocus, m.notice = codexOptionsScreen, 0, "", ""
 }
@@ -493,6 +526,9 @@ func (m harborModel) codexOptionsInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		}
 		if key == "enter" {
 			choice := choices[editor.cursor]
+			if editor.choiceUnavailable(choice) {
+				return m, nil, true
+			}
 			m.notice = ""
 			if choice == customCodexOption {
 				cmd := m.codexOptionText("number", editor.currentChoice())
@@ -581,6 +617,9 @@ func (m harborModel) codexOptionsInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			return m, cmd, true
 		case "ctrl+r":
 			editor.value, m.notice = codexOptions{}, ""
+			if editor.responsesFormat != "" {
+				editor.responsesFormat = responsesAutomatic
+			}
 		case "ctrl+s":
 			return m.applyCodexEditor()
 		case "r":
@@ -611,6 +650,10 @@ func (editor *codexOptionEditor) openChoices() {
 	choices := editor.fieldChoices()
 	editor.mode = "choose"
 	editor.cursor = max(0, slices.Index(choices, editor.selectedChoice(choices)))
+}
+
+func (editor codexOptionEditor) choiceUnavailable(choice string) bool {
+	return editor.field == optionResponsesFormat && choice == string(responsesLite) && editor.responsesLiteUnavailable != ""
 }
 
 func (m *harborModel) requestCodexReasoning() tea.Cmd {
@@ -686,6 +729,9 @@ func (m harborModel) applyCodexEditor() (tea.Model, tea.Cmd, bool) {
 			return next.load()
 		}
 		next.draft.CodexOptions = editor.value.saved()
+		if editor.responsesFormat != "" {
+			next.draft.ResponsesFormat, next.draft.ResponsesLiteModel = editor.responsesFormat, ""
+		}
 		next.environment.CodexOptions = editor.value
 		next.draft.RecoveryChoice = ""
 		return nil

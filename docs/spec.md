@@ -99,10 +99,14 @@ directory, `PATH`, or `npx skills`.
 placeholder. Plugin and Marketplace management are pending. See the
 [Extensions handoff](extensions-handoff.md) for past implementation and runtime findings.
 
-New session shows **Responses format** when the selected Magpie model
-advertises Lite support. **Automatic** uses the declared format,
-**Responses** uses the regular format, and **Responses Lite** requires Lite.
+New session → Options shows **Responses format** for Codex with a Magpie
+connection, in the Execution group after Reasoning. The new-session Options
+summary includes the effective format. **Automatic** uses the declared format
+and **Responses** uses the regular format. **Responses Lite** stays visible
+with an explanation when it is unavailable.
 The first supported route is the direct `aihub/gpt-6.2-sol` model.
+Magpie preserves the Lite request for that route without a provider-wide
+transport setting. Regular requests use the configured transport.
 Harbor records the choice and the resolved Lite route with the session.
 Recovery reuses them and stops if the Lite route is unavailable.
 The model ID and Codex's `responses` wire API stay the same.

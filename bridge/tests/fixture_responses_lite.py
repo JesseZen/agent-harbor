@@ -45,13 +45,13 @@ class LiteRelay(MockResponses):
 def configure(managed, run, root, config, endpoint):
     if config is None:
         run([managed, 'provider', 'add', 'aihub', 'responses='+endpoint,
-             'key=fixture-only', 'models=gpt-6.2-sol', 'codex=as-sent'])
+             'key=fixture-only', 'models=gpt-6.2-sol'])
         return
     # Copy only the route under test to the fixture's portable data directory.
     entries = json.loads(config.read_text())['providers']
     source, = (entry for entry in entries if entry.get('id') == 'aihub')
     provider = {key: source[key] for key in ('id', 'name', 'key', 'responses')}
-    provider.update(models=['gpt-6.2-sol'], codexAsSent=True)
+    provider.update(models=['gpt-6.2-sol'])
     target = root/'harbor/magpie/bin/data/providers.json'
     pending = target.with_suffix('.fixture')
     fixture = json.loads(target.read_text())
@@ -87,7 +87,9 @@ def exercise(root, real, relay, create, popup, key, text, screen, records, wait,
             )
         previous = replies()
         options_prompt()
-        text(prompt);key('Enter')
+        text(prompt)
+        screen(prompt[-28:])
+        key('Enter')
         wait(lambda: replies() > previous, 'Codex assistant reply')
 
     auto = create('Automatic Lite', MODEL, 'Automatic')
@@ -106,8 +108,7 @@ def exercise(root, real, relay, create, popup, key, text, screen, records, wait,
     lite = create('Explicit Lite', MODEL, 'Responses Lite')
     assert lite['responses_format'] == 'responses-lite' and lite['responses_lite_model'] == MODEL
     if real:
-        ask(lite, 'First reason through the least common multiple of 816 and 1428 without tools. '
-            'Then run exactly printf AH_LITE_TOOL_548 using the shell tool and answer LITE_TOOL_FINISHED.',
+        ask(lite, 'Find LCM(816,1428) mentally. Run `printf AH_LITE_TOOL_548` with the shell. Reply LITE_TOOL_FINISHED.',
             'LITE_TOOL_FINISHED')
         wait(lambda: any(FIRST in str(event.get('payload', {}).get('output', ''))
                          and event.get('payload', {}).get('type') == 'function_call_output'

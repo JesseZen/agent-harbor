@@ -351,9 +351,11 @@ python3 bridge/tests/app_acceptance.py --replacement --responses-lite \
   --binary HARBOR --herdr HERDR --magpie MAGPIE --codex NATIVE_CODEX --codex-auth CODEX_AUTH
 ```
 
-This uses a loopback Responses provider and checks all three format choices,
-the request header, the Lite tools layout, persisted reasoning usage and
-same-Conversation recovery. Add `--responses-lite-provider-config /path/to/providers.json`
+This uses a loopback Responses provider with the default transport. It checks
+the Options editor on four popup sizes, all three format choices, a disabled
+Lite choice on a routing group, the request header, the Lite tools layout,
+persisted reasoning usage and same-Conversation recovery.
+Add `--responses-lite-provider-config /path/to/providers.json`
 to use an explicitly authorized aihub provider. The fixture copies only that
 route to its private Magpie home and checks a real shell call and retained
 encrypted reasoning across recovery. Its temporary data includes test
@@ -361,9 +363,10 @@ credentials and conversation history. Remove the fixture directory after
 reviewing sanitized results.
 
 Magpie's `TestHarborResponsesLiteCatalogs` checks both catalog endpoints,
-caller OAuth isolation, and removal of Lite capability when `codex=as-sent`
-is disabled. `TestHarborResponsesLiteNativeJoined` verifies the live catalog
-and the Lite request with a real Codex executable and synthetic OAuth.
+caller OAuth isolation and the Responses provider requirement.
+`TestHarborResponsesLitePerRequest` checks the forwarded format and stored
+provider settings for Lite and regular requests. `TestHarborResponsesLiteNativeJoined`
+verifies the live catalog and Lite forwarding with real Codex and synthetic OAuth.
 
 ## Profile gates
 

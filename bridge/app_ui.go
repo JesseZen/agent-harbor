@@ -275,7 +275,7 @@ func (p *uiPage) field(id, icon, label, value string, focused, editable bool) {
 }
 
 type uiRowStyle struct {
-	cursor, selected, hovered bool
+	cursor, selected, hovered, disabled bool
 }
 
 func (r uiRowStyle) marker() string {
@@ -286,7 +286,9 @@ func (r uiRowStyle) marker() string {
 }
 
 func (r uiRowStyle) style(role string) lipgloss.Style {
-	if role == "text" {
+	if r.disabled {
+		role = "muted"
+	} else if role == "text" {
 		switch {
 		case r.selected:
 			role = "section"
@@ -314,13 +316,15 @@ func (p *uiPage) listRow(id, icon, label, value string, row uiRowStyle) {
 	p.fieldLine(id, icon, label, value, row.marker(), row.style("text"), row.style("value"), false)
 }
 
+func (p uiPage) fieldColumn() int {
+	return max(p.FieldColumn, min(24, max(20, p.Width/3)))
+}
+
 func (p *uiPage) fieldLine(id, icon, label, value, mark string, labelStyle, valueStyle lipgloss.Style, editable bool) {
 	y := len(p.Lines)
 	prefix := mark + icon + strings.Repeat(" ", max(1, 4-ansi.StringWidth(icon)))
-	col := min(24, max(20, p.Width/3))
-	col = max(col, p.FieldColumn)
 	key := prefix + label
-	key += strings.Repeat(" ", max(2, col-ansi.StringWidth(key)))
+	key += strings.Repeat(" ", max(2, p.fieldColumn()-ansi.StringWidth(key)))
 	suffix := ""
 	if editable {
 		suffix = " ›"

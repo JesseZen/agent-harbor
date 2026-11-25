@@ -262,14 +262,26 @@ def main():
             if 'Session name' not in capture():key('Enter')
             screen('Session name');text(name);key('Enter');screen('New session')
             if responses_format:
-                click('Responses format');key('Enter')
+                click('Options')
+                if 'New session › Options' not in capture():key('Enter')
+                screen('New session › Options')
+                key('Down','Down','Down','Enter')
                 screen('Automatic');screen('Responses Lite')
+                if responses_format=='Unavailable':
+                    screen('This route does not advertise Responses Lite.')
+                    key('Down','Down','Enter')
+                    screen('Responses Lite');screen('Cancel edit')
+                    key('Escape')
+                    key('Escape')
+                    key('Escape')
+                    screen('Refresh')
+                    return
                 if responses_format=='Automatic':
                     visuals=root/'responses-format-ansi';visuals.mkdir()
                     for width,height in ((160,45),(100,30),(80,24),(60,24)):
                         tm('resize-window','-t','app:0','-x',str(width),'-y',str(height))
                         time.sleep(.45)
-                        screen('Automatic');screen('Responses Lite');screen('Apply');screen('Cancel')
+                        screen('Automatic');screen('Responses Lite');screen('Select');screen('Cancel edit')
                         frame=tm('capture-pane','-e','-p','-t','app:0.0').replace(str(root),'fixture')
                         for private in (socket.gethostname().split('.')[0],os.environ.get('USER','')):
                             if private:frame=re.sub(re.escape(private),'fixture',frame,flags=re.IGNORECASE)
@@ -277,10 +289,10 @@ def main():
                     tm('resize-window','-t','app:0','-x','160','-y','45')
                     time.sleep(.45)
                     key('Down','Escape')
-                    screen('New session')
+                    screen('New session › Options')
                     key('Enter');screen('Responses Lite')
                 for _ in range(('Automatic','Responses','Responses Lite').index(responses_format)):key('Down')
-                key('Enter');screen('New session')
+                key('Enter','C-s');screen('New session · Profile')
             key('C-s')
             def startup_screen(*labels):
                 frame=capture()
@@ -355,6 +367,7 @@ def main():
                     assert not any(marker in e['current'] for e in other.journal), 'main marker reached wrong upstream'
         if a.responses_lite:
             from fixture_responses_lite import exercise
+            create('Unavailable format', 'ui-group', 'Unavailable')
             exercise(root,a.responses_lite_provider_config is not None,lite_relay,create,popup,key,text,screen,records,wait,options_prompt,reviewed_confirm)
             return 0
         if a.sessions_preview:

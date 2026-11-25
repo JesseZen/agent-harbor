@@ -6,13 +6,18 @@ repo=pathlib.Path(__file__).resolve().parents[2]
 server_root=root/'http';server_root.mkdir()
 platform_name={'Darwin':'darwin','Linux':'linux'}[platform.system()]
 arch='arm64' if platform.machine() in ('aarch64','arm64') else 'amd64'
+notice='Wait for fixture requests to finish before restarting the gateway.'
+release_url='https://github.com/JesseZen/agent-harbor/releases/tag/'
 for version in ('v0.1.0-dev.1','v0.1.0-dev.2'):
     stage=root/version;stage.mkdir();(stage/'licenses').mkdir()
     for name in ('agent-harbor','herdr','magpie','codex-auth'):
         file=stage/name;file.write_text('#!/bin/sh\nprintf "%s\\n" '+version+'\n');file.chmod(0o755)
     if len(sys.argv)>1:
         (stage/'agent-harbor').write_bytes(pathlib.Path(sys.argv[1]).read_bytes())
-    (stage/'README.md').write_text('fixture')
+    readme='fixture\n'
+    if version.endswith('.2'):
+        readme+=f'\n## After upgrading\n\n{notice}\n'
+    (stage/'README.md').write_text(readme)
     (stage/'install.sh').write_bytes((repo/'bridge/install.sh').read_bytes())
     (stage/'manage.sh').write_bytes((repo/'distribution/install.sh').read_bytes())
     release_dir=server_root/version;release_dir.mkdir()
@@ -41,15 +46,20 @@ try:
     state=home/'client-state';state.write_text('synthetic account and conversation')
     (server_root/'latest').write_text('v0.1.0-dev.2\n')
     sums=server_root/'v0.1.0-dev.2/SHA256SUMS';saved=sums.read_text();sums.write_text(saved.replace(saved[:64],'0'*64))
-    run('update',ok=False)
+    assert notice not in run('update',ok=False).stdout
     assert (prefix/'current').readlink()==pathlib.Path('releases/v0.1.0-dev.1')
     sums.write_text(saved)
     (prefix/'.install-lock').mkdir();run('update',ok=False);(prefix/'.install-lock').rmdir()
     if len(sys.argv)>1:
-        subprocess.run([str(bin_dir/'ah'),'update'],env=env,check=True)
-    else:run('update')
+        update=subprocess.run([str(bin_dir/'ah'),'update'],env=env,check=True,text=True,capture_output=True)
+    else:update=run('update')
+    assert 'After upgrading:' in update.stdout and notice in update.stdout
+    assert release_url+'v0.1.0-dev.2' in update.stdout
     assert (bin_dir/'ah').resolve()==prefix/'releases/v0.1.0-dev.2/agent-harbor'
     assert (prefix/'releases/v0.1.0-dev.1/agent-harbor').exists(),'removed running version'
+    without_notice=run('update','--version','v0.1.0-dev.1').stdout
+    assert 'After upgrading:' not in without_notice and notice not in without_notice
+    assert release_url+'v0.1.0-dev.1' in without_notice
     run('update')
     (prefix/'releases/v0.1.0-dev.1/added.txt').write_text('keep')
     (bin_dir/'ah').unlink();(bin_dir/'ah').write_text('replacement command')
@@ -63,8 +73,8 @@ try:
     assert state.read_text()=='synthetic account and conversation'
     run('uninstall',ok=False)
     (bin_dir/'ah').unlink()
-    run('install')
+    assert notice not in run('install').stdout
     assert (bin_dir/'agent-harbor').exists()
     run('uninstall')
-    print('PASS online install, aliases, checksum failure, lock, update, old version retention, uninstall, foreign command and state preservation')
+    print('PASS online install, aliases, checksum failure, lock, update notices, old version retention, uninstall, foreign command and state preservation')
 finally:server.shutdown()

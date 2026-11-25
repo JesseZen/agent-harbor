@@ -70,11 +70,18 @@ jobs:
           cp distribution/install.sh dist/install.sh
           (cd dist && sha256sum *.tar.gz install.sh > SHA256SUMS)
           python3 distribution/homebrew.py "$GITHUB_REF_NAME" dist/SHA256SUMS > dist/agent-harbor.rb
+          {
+            cat distribution/release-notes.md
+            if [ -s distribution/upgrade-notes.txt ]; then
+              printf '\n## After upgrading\n\n'
+              cat distribution/upgrade-notes.txt
+            fi
+          } > "$RUNNER_TEMP/harbor-release-notes.md"
       - name: Publish development candidate
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --draft --prerelease --title "Agent Harbor $GITHUB_REF_NAME" --notes-file distribution/release-notes.md
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --draft --prerelease --title "Agent Harbor $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/harbor-release-notes.md"
           gh release edit "$GITHUB_REF_NAME" --draft=false
       - name: Advance install channel and Homebrew formula
         env:

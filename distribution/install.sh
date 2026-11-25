@@ -116,3 +116,7 @@ echo "Installed $release. Run: ah (or agent-harbor)"
 case ":$PATH:" in *":$bin_dir:"*) ;; *) printf 'Add to your shell profile: export PATH="%s:$PATH"\n' "$bin_dir" ;; esac
 echo 'Update: ah update   Uninstall: ah uninstall'
 echo 'Run ah, then close and reopen the popup to use the updated Harbor. Restart the workspace explicitly to replace its Herdr server.'
+if [ "$operation" = update ]; then
+  awk '/^## After upgrading$/ { show = 1; print "\nAfter upgrading:"; next } show' "$stage/package/README.md"
+  printf 'Release notes: https://github.com/JesseZen/agent-harbor/releases/tag/%s\n' "$release"
+fi

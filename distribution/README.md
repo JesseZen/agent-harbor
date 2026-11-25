@@ -41,6 +41,15 @@ mismatched asset fails the run; it does not trigger a source rebuild.
 
 ## Harbor releases
 
+Before tagging, update `release-notes.md` and set `upgrade-notes.txt` to a short
+English message with any action users should take after upgrading. If no action
+is needed, leave `upgrade-notes.txt` empty. GitHub adds this message to the release
+description, Homebrew puts it in the formula caveats, and `ah update` reads it
+from the checksum-verified package README after a successful upgrade. Both
+terminal paths link to the release. These notices do not inspect or restart
+processes. An installed updater from before this feature can still install the
+new archive; it starts showing notices on subsequent updates.
+
 To publish a development candidate, commit changes and push a new unique
 `v0.*` tag, for example `v0.1.0-dev.2`. Never move or reuse a published tag.
 The workflow requires all four builds/tests, uploads release archives,

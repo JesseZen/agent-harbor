@@ -5,8 +5,6 @@ Changes in v0.1.0-dev.15:
 - Add a read-only live session preview, pinning and archiving, and a split Codex Options editor.
 - Keep Harbor's saved Conversation in sync with verified in-window Codex switches.
 
-After updating, let requests finish before stopping and starting Harbor's managed Magpie to load the new binary. The upgrade itself does not restart the gateway or alter saved Conversations.
-
 Native development candidate for macOS and Linux, arm64 and amd64.
 
 Includes Agent Harbor, patched Herdr 0.9.5, patched Magpie 0.1.4786 and upstream codex-auth 0.4.0. Install the Codex CLI separately; native and official npm installations are supported. Local dependency patches are not upstream releases.

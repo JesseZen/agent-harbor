@@ -86,6 +86,10 @@ for target in ${AGENT_HARBOR_CANDIDATE_TARGETS:-linux-amd64}; do
   printf '%s\n' 'EXPERIMENTAL DEVELOPMENT CANDIDATE: Herdr query and Magpie caller-only patches are not accepted or released. Do not replace a supported installation.' 'Herdr source: 60a5316204b0c538229defb2628e50660a469b85; base ee5bfb5041bb3e4a49d591c72308aae3c81ecdde' "Herdr SHA256: $herdr_sha" 'Magpie base: 58cf2ad413d0175810629dd20127361e5277582c with caller-only, Profile isolation and Responses Lite patches' "Magpie SHA256: $magpie_sha" >> "$stage/README.md"
   printf '%s\n' "Herdr remote-executable patch SHA256: $remote_patch_sha (local candidate, not upstream)" >> "$stage/README.md"
   printf '%s\n' "Magpie Profile isolation patch SHA256: $profiles_patch_sha (local candidate, not upstream)" >> "$stage/README.md"
+  if [ -s "$bridge_root/../distribution/upgrade-notes.txt" ]; then
+    printf '\n## After upgrading\n\n' >> "$stage/README.md"
+    cat "$bridge_root/../distribution/upgrade-notes.txt" >> "$stage/README.md"
+  fi
   cp "$bridge_root"/licenses/* "$stage/licenses/"
   COPYFILE_DISABLE=1 tar -C "$stage" -czf "$output/agent-harbor-$version-$target.tar.gz.partial" agent-harbor herdr magpie codex-auth README.md install.sh manage.sh licenses
   mv "$output/agent-harbor-$version-$target.tar.gz.partial" "$output/agent-harbor-$version-$target.tar.gz"

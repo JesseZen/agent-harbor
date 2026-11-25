@@ -4,6 +4,10 @@ import pathlib,re,sys
 version=sys.argv[1]
 assert re.fullmatch(r'[a-zA-Z0-9._-]+',version)
 sums=dict(line.split()[::-1] for line in pathlib.Path(sys.argv[2]).read_text().splitlines())
+notes=pathlib.Path(__file__).with_name('upgrade-notes.txt').read_text().strip()
+delimiter='HARBOR_CAVEATS'
+while delimiter in {line.strip() for line in notes.splitlines()}:
+    delimiter+='_'
 print('''class AgentHarbor < Formula
   desc "AI CLI sessions with Profiles, conversation recovery and optional routing"
   homepage "https://github.com/JesseZen/agent-harbor"
@@ -23,14 +27,19 @@ print('''  def install
     (pkgshare/"licenses").install Dir["licenses/*"]
   end
 
-  def caveats
-    <<~EOS
-      Run ah or agent-harbor. Install the native Codex CLI separately.
+  def caveats''')
+print(f"    <<~'{delimiter}'")
+print('''      Run ah or agent-harbor. Install the native Codex CLI separately.
       Update: brew upgrade agent-harbor. Uninstall: brew uninstall agent-harbor.
       Accounts, configuration and conversations are retained on uninstall.
-      This is a development candidate with local Herdr and Magpie patches.
-    EOS
-  end
+      This is a development candidate with local Herdr and Magpie patches.''')
+if notes:
+    print('\n      After upgrading:')
+    for line in notes.splitlines():
+        print(f'      {line}')
+print(f'\n      Release notes: https://github.com/JesseZen/agent-harbor/releases/tag/{version}')
+print(f'    {delimiter}')
+print('''  end
 
   test do
     assert_match version.to_s, shell_output("#{bin}/ah version")

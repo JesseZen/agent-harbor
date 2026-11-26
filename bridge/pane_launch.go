@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -224,10 +225,18 @@ func readPaneStartError(path string) string {
 }
 
 func openManagedSessionPane(s session, cli managedHerdrCLI, opts paneLaunchOptions) (paneLaunchResult, error) {
+	return openManagedSessionPaneWithAction(s, cli, opts, newConversation, "", nil, nil)
+}
+
+func openManagedSessionPaneWithAction(s session, cli managedHerdrCLI, opts paneLaunchOptions, action launchKind, override string, selection *codexSelection, recovery *recoveryApproval) (paneLaunchResult, error) {
 	if err := waitForLaunchState(s); err != nil {
 		return paneLaunchResult{}, err
 	}
-	if err := checkSessionBase(s, newConversation, "", false); err != nil {
+	checkKind := action
+	if action == launchKind("query") {
+		checkKind = resumeConversation
+	}
+	if err := checkSessionSelection(s, checkKind, override, selection); err != nil {
 		return paneLaunchResult{}, err
 	}
 	entrypoint := "codex"
@@ -241,12 +250,38 @@ func openManagedSessionPane(s session, cli managedHerdrCLI, opts paneLaunchOptio
 		"--placement", opts.Placement,
 		"--cwd", s.WorkingDirectory,
 		"--env", "AGENT_HARBOR_BRIDGE_SESSION=" + s.ID,
-		"--env", "AGENT_HARBOR_BRIDGE_ACTION=" + string(newConversation),
+		"--env", "AGENT_HARBOR_BRIDGE_ACTION=" + string(action),
 		"--env", "AGENT_HARBOR_BRIDGE_EXPECTED=" + sessionStamp(s),
-		"--env", "AGENT_HARBOR_BRIDGE_OVERRIDE=",
+		"--env", "AGENT_HARBOR_BRIDGE_OVERRIDE=" + override,
 	}
+	if selection != nil {
+		data, err := json.Marshal(selection)
+		if err != nil || len(data) > 4096 {
+			return paneLaunchResult{}, errors.New("invalid reviewed Codex model selection")
+		}
+		args = append(args, "--env", "AGENT_HARBOR_BRIDGE_SELECTION="+base64.RawURLEncoding.EncodeToString(data))
+	}
+	recoveryResultPath := ""
 	startResultPath := ""
-	if opts.Wait {
+	if recovery != nil {
+		root, err := bridgeHome()
+		if err != nil {
+			return paneLaunchResult{}, err
+		}
+		file, err := os.CreateTemp(root, "recovery-result-")
+		if err != nil {
+			return paneLaunchResult{}, err
+		}
+		recoveryResultPath = file.Name()
+		defer os.Remove(recoveryResultPath)
+		if err := file.Close(); err != nil {
+			return paneLaunchResult{}, err
+		}
+		args = append(args,
+			"--env", "AGENT_HARBOR_BRIDGE_RECOVERY_RESULT="+recoveryResultPath,
+			"--env", "AGENT_HARBOR_BRIDGE_RECOVERY_FINGERPRINT="+recovery.Fingerprint,
+		)
+	} else if opts.Wait {
 		root, err := bridgeHome()
 		if err != nil {
 			return paneLaunchResult{}, err
@@ -300,6 +335,11 @@ func openManagedSessionPane(s session, cli managedHerdrCLI, opts paneLaunchOptio
 	}
 	paneID := opened.Result.PluginPane.Pane.PaneID
 	tabID := opened.Result.PluginPane.Pane.TabID
+	if recoveryResultPath != "" {
+		if err := awaitRecoveryLaunch(recoveryResultPath); err != nil {
+			return paneLaunchResult{}, err
+		}
+	}
 	if opts.Placement == "tab" {
 		if _, err := runManagedHerdr(cli, "tab", "rename", tabID, s.Name); err != nil {
 			return paneLaunchResult{}, errors.New("session opened, but its tab name could not be set")
@@ -327,6 +367,114 @@ func openManagedSessionPane(s session, cli managedHerdrCLI, opts paneLaunchOptio
 	res.InteractiveReady = readyRes.InteractiveReady
 	res.Warning = readyRes.Warning
 	return res, nil
+}
+
+func prepareManagedPaneResume(sessionID string, cli managedHerdrCLI, reviewedSession *session, reviewedSelection *codexSelection) (session, *codexSelection, *recoveryApproval, error) {
+	deadline := time.Now().Add(launchStateRetryWindow)
+	var view sessionView
+	var err error
+	for {
+		view, err = appService.Get(sessionID)
+		if err != nil {
+			return session{}, nil, nil, err
+		}
+		if view.Runtime.Presence == "observed" && !processGroupActive(view.ProcessGroup) && view.LastExitAt != nil && time.Now().Before(deadline) {
+			time.Sleep(100 * time.Millisecond)
+			continue
+		}
+		break
+	}
+	if view.External {
+		return session{}, nil, nil, errors.New("external sessions cannot be resumed by Harbor")
+	}
+	if reviewedSession != nil && !sameSession(view.session, *reviewedSession) {
+		return session{}, nil, nil, errRecoveryStale
+	}
+	if view.Archived {
+		return session{}, nil, nil, errors.New("session is archived; unarchive it before starting or resuming")
+	}
+	if !view.Started {
+		return session{}, nil, nil, errors.New("session has not been started yet; start it before resuming")
+	}
+	if view.Running || view.Runtime.Presence == "observed" || processGroupActive(view.ProcessGroup) || sessionLaunchPending(view.session) {
+		if view.HerdrPane != "" {
+			return session{}, nil, nil, fmt.Errorf("session is still running or closing in pane %s; focus it or stop it before resuming", view.HerdrPane)
+		}
+		return session{}, nil, nil, errors.New("a previous session process is still running or closing")
+	}
+	s := view.session
+	if s.Profile == nil {
+		return session{}, nil, nil, errors.New("legacy session requires explicit review of its original Profile binding before recovery")
+	}
+	if recoveryConflict(s) {
+		return session{}, nil, nil, errors.New("session has a conversation conflict; review and select the intended conversation interactively in Harbor")
+	}
+	candidates, err := recoveryCandidates(s)
+	if err != nil {
+		return session{}, nil, nil, err
+	}
+	if len(candidates) != 1 {
+		return session{}, nil, nil, errors.New("session requires interactive recovery target selection in Harbor")
+	}
+	if err := queryReferenceCheck(s); err != nil {
+		return session{}, nil, nil, err
+	}
+	pane, err := inspectRecoveryEnd(view, appService.PreviousPane)
+	if err != nil {
+		return session{}, nil, nil, err
+	}
+	if s.CLI == "codex" {
+		environment, err := sessionClientEnvironment(s)
+		if err != nil {
+			return session{}, nil, nil, err
+		}
+		if err := checkEnterRecoveryIntegrationWithHerdr(s, environment, environment.Environment, cli.Binary); err != nil {
+			return session{}, nil, nil, err
+		}
+	}
+	fingerprint, err := recoveryConnectionFingerprint(s)
+	if err != nil {
+		return session{}, nil, nil, err
+	}
+	selection := reviewedSelection
+	if selection == nil && s.Mode == "magpie" && s.CLI == "codex" && !joinedCodex(s) {
+		last, err := appService.CodexSelection(context.Background(), s)
+		if err != nil {
+			return session{}, nil, nil, fmt.Errorf("cannot verify saved Codex model selection for non-interactive recovery: %w", err)
+		}
+		selection = &last
+	}
+	if err := verifyCodexSelection(context.Background(), s, selection); err != nil {
+		return session{}, nil, nil, err
+	}
+	if err := checkSessionSelection(s, resumeConversation, "", selection); err != nil {
+		return session{}, nil, nil, err
+	}
+	plan, err := queryResume(s)
+	if err != nil {
+		return session{}, nil, nil, err
+	}
+	if err := checkEnterRecoveryPlan(s, plan); err != nil {
+		return session{}, nil, nil, err
+	}
+	recovery := &recoveryApproval{
+		Target:      candidates[0].Reference,
+		Shell:       pane,
+		Fingerprint: fingerprint,
+	}
+	approved, err := (harborService{}).approveEnterRecovery(sessionApproval{
+		Session:                  s,
+		MagpieSelection:          selection,
+		Observation:              &view.Runtime,
+		Recovery:                 recovery,
+		Confirmed:                true,
+		DevelopmentQuery:         true,
+		QueryUncertaintyAccepted: true,
+	})
+	if err != nil {
+		return session{}, nil, nil, err
+	}
+	return approved, selection, recovery, nil
 }
 
 func waitForOpenedPaneReady(ctx context.Context, socket, sessionID, paneID, client, startResultPath string) (paneLaunchResult, error) {

@@ -60,7 +60,17 @@ Useful flags for `ah new`:
 - `--yes`: acknowledge Magpie auxiliary-routing disclosure non-interactively.
 - `--json`: emit a single JSON object containing `session_id`, `pane_id`, `tab_id`, `herdr_bin`, `ready`, and `agent_status`.
 
-## 3. Send prompts and read results via Herdr
+## 3. Layouts, background tabs, multi-agent fan-out, and hiding panes
+
+Choose the layout that fits the task while keeping user focus undisturbed (`--no-focus`):
+
+- **Background tab (silent / out of sight)**: use `--placement tab --no-focus`. Ideal when the user wants background work without shrinking the current terminal, or when launching multiple agents in parallel.
+- **Single side split**: use `--placement split --direction right --no-focus` (or `--direction down`).
+- **Stacked column on the right**: open the first pane with `--placement split --direction right --no-focus` to get `pane_1`, then stack additional panes underneath it with `--placement split --direction down --target-pane "$pane_1" --no-focus` (and chain `--target-pane "$pane_2"` as needed).
+- **Multiple agents in parallel**: invoke `ah new --pane --placement tab --no-focus --wait --yes --json` once per agent to collect distinct `pane_id` values, submit prompts concurrently with `"$herdr_bin" agent prompt "$pane_id" ... --wait`, and collect results with `agent read`. Prefer `--placement tab` over repeated splits for 3+ agents.
+- **Temporarily hide or reorganize split panes**: Herdr does not fold splits into a strip, but you can hide neighbor splits while keeping them running with `"$herdr_bin" pane zoom` on the primary pane (run again to unzoom), or move a split pane to another tab with `"$herdr_bin" pane move`.
+
+## 4. Send prompts and read results via Herdr
 
 Parse `pane_id` and `herdr_bin` from the JSON returned by `ah new`. Use `herdr` on `PATH` when `HERDR_ENV=1`, or `"$herdr_bin"` from the JSON output to guarantee targeting Harbor's managed Herdr workspace:
 
@@ -77,9 +87,31 @@ Parse `pane_id` and `herdr_bin` from the JSON returned by `ah new`. Use `herdr` 
 
 If the agent is in an alternate-screen TUI and a long reply scrolled beyond `recent-unwrapped`, ask it in a follow-up prompt to write its full review to a temporary Markdown file and reply with the path, then read that file directly.
 
-## 4. Boundaries and hygiene
+## 5. Stop and resume a Harbor-managed session
+
+To stop a running session you created (preserving its conversation history and Harbor record):
+
+```bash
+ah stop-session --yes --json <SESSION_ID>
+```
+
+To resume a stopped, unambiguous Harbor session in a managed Herdr pane (reusing its exact saved Conversation ID, Profile, connection, model, and Codex options):
+
+```bash
+ah show <SESSION_ID>
+ah resume --pane --placement split --direction right --no-focus --wait --yes --json <SESSION_ID>
+```
+
+Flags for `ah resume --pane`:
+
+- Supports the same layout and readiness flags as `ah new --pane`: `--placement tab|split`, `--direction right|down`, `--target-pane PANE_ID`, `--no-focus`, `--wait`, `--wait-timeout 30s`, `--yes`, `--json`.
+- `--yes` confirms unambiguous recovery and explicitly accepts query uncertainty (the local Herdr query verifies reference syntax only; external writers, current login, and conversation existence are not verified).
+- Emits the same JSON object (`session_id`, `conversation_id`, `pane_id`, `tab_id`, `herdr_bin`, `ready`, `agent_status`, `interactive_ready`).
+- Refuses non-interactive recovery when a session has a conversation conflict, missing reference, changed Magpie instance, active foreground work in its previous pane, or is archived; report those blockers to the user for interactive review instead of guessing.
+
+## 6. Boundaries and hygiene
 
 - Reuse an existing live Harbor session (`ah sessions --json`) only when the user asks to reuse it; otherwise start a fresh session for an independent review.
 - Never approve Codex hook trust or permission dialogs on the user's behalf when `agent_status` is `blocked`; read the pane and report the prompt to the user.
-- Do not close panes or stop sessions (`ah stop-session <SESSION_ID>`) unless you created them for a temporary task and the user asked to clean them up, or the user explicitly requests it.
+- Do not stop sessions (`ah stop-session --yes <SESSION_ID>`), close panes, or resume someone else's stopped session unless you created it for the current task and need to manage its lifecycle, or the user explicitly requests it.
 - Keep secrets, credentials, and private data out of prompts and temporary files.

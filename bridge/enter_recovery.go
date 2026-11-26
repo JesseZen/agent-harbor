@@ -46,10 +46,13 @@ func (harborService) RecoveryMetadata(s session) (map[string]string, string, err
 }
 
 func checkEnterRecoveryIntegration(s session, environment profileClientEnvironment, env []string) error {
+	return checkEnterRecoveryIntegrationWithHerdr(s, environment, env, os.Getenv("HERDR_BIN_PATH"))
+}
+
+func checkEnterRecoveryIntegrationWithHerdr(s session, environment profileClientEnvironment, env []string, herdr string) error {
 	if s.CLI != "codex" {
 		return nil
 	}
-	herdr := os.Getenv("HERDR_BIN_PATH")
 	if herdr == "" || s.Profile == nil || environment.Binding != *s.Profile || environment.Home == "" || environmentValue(env, "CODEX_HOME") != environment.Home {
 		return errors.New("cannot check Codex recovery hooks in the recorded Profile")
 	}

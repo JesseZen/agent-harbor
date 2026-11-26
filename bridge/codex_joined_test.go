@@ -27,7 +27,7 @@ func TestJoinedCodexUsesNativeLoginAndLetsResumeRestoreSelection(t *testing.T) {
 func TestJoinedRecoveryUsesCodexSelectionWithoutHarborProfile(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/hello" {
-			_, _ = w.Write([]byte(`{"name":"magpie","codex_caller_only":true}`))
+			_, _ = w.Write([]byte(`{"name":"magpie","codex_caller_only":true,"antigravity_isolation":true}`))
 			return
 		}
 		_, _ = w.Write([]byte(`{"data":[]}`))
@@ -101,7 +101,7 @@ func TestJoinedCodexRequiresCallerOnlyGateway(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if callerOnly {
-			_, _ = w.Write([]byte(`{"name":"magpie","codex_caller_only":true}`))
+			_, _ = w.Write([]byte(`{"name":"magpie","codex_caller_only":true,"antigravity_isolation":true}`))
 		} else {
 			_, _ = w.Write([]byte(`{"name":"magpie"}`))
 		}

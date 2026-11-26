@@ -74,7 +74,9 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 	// Keep it visible but do not convert it into verified observation.
 	baselineUnknown := initialErr != nil || initial != nil
 	blocked := initial != nil
-	observedThisRun, finishing := false, false
+	observedThisRun, conflictObservedThisRun, finishing := false, false, false
+	var conflictRef *herdrIdentity
+	var conflictWarning string
 	finalReadUnresolved := false
 	update := func(ref *herdrIdentity, state string) error {
 		return withSessions(func(all []session) ([]session, error) {
@@ -100,6 +102,7 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 					}
 					return commit()
 				}
+				prevWarning := s.IdentityWarning
 				s.IdentityWarning = warning
 				currentSocket := socketIdentity(socket)
 				recordChanged := s.ProcessGroup != 0 && (s.HerdrPane != pane || s.HerdrSocket != socket)
@@ -113,24 +116,41 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 					}
 					ref = nil
 				}
-				if ref != nil && (ref.Source == "" || ref.Agent != s.CLI || ref.Kind == "" || ref.Value == "") {
+				if ref != nil && !validClientReference(s.CLI, *ref) {
 					state = "invalid_report"
 					ref = nil
 				}
 				if ref == nil {
 					// Herdr clears agent_session when a client exits. A final
-					// empty report does not erase a fresh same-run acceptance;
-					// socket loss, read failures and conflicts still gate recovery.
+					// empty report does not erase a fresh same-run acceptance
+					// or a conflict already recorded in this run; socket loss
+					// and read failures still gate recovery.
 					if finishing && observedThisRun && !blocked && !finalReadUnresolved && state == "missing" && s.Conversation != nil {
 						s.Conversation.Status = "observed"
 						s.Recovery = "ready"
 						s.IdentityWarning = ""
 						return commit()
 					}
+					if conflictObservedThisRun && !finalReadUnresolved && state == "missing" && s.Conversation != nil {
+						s.Conversation.Status = "conflict"
+						if conflictRef != nil && (s.Conversation.ObservedReference == nil || *s.Conversation.ObservedReference == s.Conversation.Reference) {
+							copied := *conflictRef
+							s.Conversation.ObservedReference = &copied
+						}
+						s.Recovery = "needs_review"
+						if conflictWarning != "" {
+							s.IdentityWarning = conflictWarning
+						} else {
+							s.IdentityWarning = prevWarning
+						}
+						return commit()
+					}
 					// Codex 0.169+ does not re-emit SessionStart when launched via
 					// resume. Preserve a verified startup reference while the pane
 					// stays quiet and healthy; transport loss or conflicts still gate.
-					if startup != nil && !blocked && !finalReadUnresolved && (state == "pending" || state == "missing") && s.Conversation != nil && s.Conversation.Reference == startup.Reference && s.ReportedCodexID == "" {
+					// Antigravity requires a fresh same-ID PreInvocation report to
+					// confirm recovery and stays unconfirmed if no prompt ran.
+					if s.CLI == "codex" && startup != nil && !blocked && !finalReadUnresolved && (state == "pending" || state == "missing") && s.Conversation != nil && s.Conversation.Reference == startup.Reference && s.ReportedCodexID == "" {
 						s.Conversation.Status = startup.Status
 						s.Recovery = "ready"
 						s.IdentityWarning = ""
@@ -139,7 +159,11 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 					if finalReadUnresolved && state == "missing" {
 						state = "final_observation_unavailable"
 					}
-					s.IdentityWarning += " Observation: " + state + "; review recovery."
+					if s.CLI == agyClient && startup != nil && s.Conversation != nil {
+						s.IdentityWarning = "Recovery was not confirmed by a fresh Antigravity PreInvocation hook report; saved conversation retained for review."
+					} else {
+						s.IdentityWarning += " Observation: " + state + "; review recovery."
+					}
 					s.Recovery = "needs_review"
 					if s.Conversation != nil {
 						s.Conversation.Status = state
@@ -149,16 +173,39 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 				expected := s.Conversation
 				sameObservation := expected != nil && expected.Status == "observed" && expected.Reference == *ref && expected.RunToken == token && expected.Pane == pane && expected.SocketIdentity == socketID
 				differs := (expected != nil && expected.Reference != *ref) || (s.CodexSessionID != "" && (ref.Kind != "id" || ref.Value != s.CodexSessionID))
+				if conflictObservedThisRun && !differs {
+					// Once a differing conversation was observed in this run, a later
+					// same-ID report must not downgrade the conflict or erase the
+					// conflicting ObservedReference before explicit user review.
+					finalReadUnresolved = false
+					s.Recovery = "needs_review"
+					if s.Conversation != nil {
+						s.Conversation.Status = "conflict"
+						if conflictRef != nil && (s.Conversation.ObservedReference == nil || *s.Conversation.ObservedReference == s.Conversation.Reference) {
+							copied := *conflictRef
+							s.Conversation.ObservedReference = &copied
+						}
+					}
+					if conflictWarning != "" {
+						s.IdentityWarning = conflictWarning
+					} else {
+						s.IdentityWarning = prevWarning
+					}
+					return commit()
+				}
 				duplicateActive := activeDuplicateConversation(all, *s, *ref)
 				validFollowRef := s.CLI != "codex" || (ref.Kind == "id" && validCodexID(ref.Value))
 				legacyConflict := (expected != nil && expected.Status == "conflict") || s.ReportedCodexID != ""
-				canFollow := differs && !baselineUnknown && !blocked && !legacyConflict && validFollowRef && !duplicateActive
+				canFollow := s.CLI != agyClient && differs && !baselineUnknown && !blocked && !legacyConflict && validFollowRef && !duplicateActive
 				status := "observed"
-				if baselineUnknown || blocked {
+				if baselineUnknown {
 					status = "initial_unverified"
 				} else if differs && !canFollow {
 					status = "conflict"
 					blocked = true
+					conflictObservedThisRun = true
+				} else if blocked {
+					status = "initial_unverified"
 				}
 				now := time.Now().UTC()
 				if expected == nil {
@@ -217,6 +264,12 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 						s.IdentityWarning = "Conversation is already active in another session; inspect details and review recovery."
 					} else {
 						s.IdentityWarning = "Pane identity is initial/unverified or changed; inspect show and use reassociate with the saved reference to explicitly review the original conversation and connection."
+					}
+					if status == "conflict" {
+						finalReadUnresolved = false
+						copied := *ref
+						conflictRef = &copied
+						conflictWarning = s.IdentityWarning
 					}
 					if s.CLI == "codex" && ref.Kind == "id" && ref.Value != s.CodexSessionID {
 						s.ReportedCodexID = ref.Value

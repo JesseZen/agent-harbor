@@ -238,7 +238,7 @@ func (m onboardingModel) secondaryPage() uiPage {
 		h = 24
 	}
 	title := "Dependency checks"
-	body := "Herdr: " + m.report.Herdr + "\nCodex: " + m.report.Codex + "\nMagpie: " + m.report.Magpie
+	body := "Herdr: " + m.report.Herdr + "\nCodex: " + m.report.Codex + "\nAntigravity: " + m.report.Antigravity + "\nMagpie: " + m.report.Magpie
 	if m.help {
 		title = "Keyboard help"
 		body = renderHelp(w, []helpSection{{"Dependencies", []helpRow{{"r", "Refresh checks and open the workspace when ready"}, {"Esc / q", "Exit"}, {"^D / ^U", "Scroll"}}}})

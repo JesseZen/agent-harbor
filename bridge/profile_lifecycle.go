@@ -14,11 +14,116 @@ func bindingOf(p profile, client string) (profileBinding, error) {
 			return profileBinding{WorkspaceID: p.WorkspaceID, ProfileID: p.ID, Client: client, EnvironmentID: c.ID}, nil
 		}
 	}
-	if p.Kind == profileExisting && len(p.Clients) > 0 && client != "" {
+	if p.Kind == profileExisting && len(p.Clients) > 0 && client != "" && client != agyClient && p.Clients[0].Client != agyClient {
 		c := p.Clients[0]
 		return profileBinding{WorkspaceID: p.WorkspaceID, ProfileID: p.ID, Client: client, EnvironmentID: c.ID}, nil
 	}
 	return profileBinding{}, ErrProfileUnsupported
+}
+
+func primaryProfileBinding(p profile) (profileBinding, error) {
+	if b, err := bindingOf(p, "codex"); err == nil {
+		return b, nil
+	}
+	if b, err := bindingOf(p, agyClient); err == nil {
+		return b, nil
+	}
+	return profileBinding{}, ErrProfileUnsupported
+}
+
+func (h harborService) createInitialCodexProfile(selectCreated bool) (profile, error) {
+	env, err := userEnvironment()
+	if err != nil {
+		return profile{}, err
+	}
+	home := environmentValue(env, "CODEX_HOME")
+	if home == "" {
+		base := environmentValue(env, "HOME")
+		if !filepath.IsAbs(base) {
+			return profile{}, ErrProfileHome
+		}
+		home = filepath.Join(base, ".codex")
+	}
+	sqlite := environmentValue(env, "CODEX_SQLITE_HOME")
+	if sqlite == "" {
+		sqlite = home
+	}
+	var records []session
+	if err := withSessions(func(all []session) ([]session, error) { records = all; return nil, nil }); err != nil {
+		return profile{}, err
+	}
+	hasLegacyClientSession := false
+	for _, r := range records {
+		if r.CLI != agyClient {
+			hasLegacyClientSession = true
+			break
+		}
+	}
+	entries, readErr := os.ReadDir(home)
+	hasCodexData := hasLegacyClientSession || len(entries) > 0 || readErr != nil && !os.IsNotExist(readErr)
+	req := profileCreateRequest{Name: "Default", Kind: profileIsolated}
+	if hasCodexData {
+		req = profileCreateRequest{Name: "Existing environment", Kind: profileExisting, ExistingHome: home, ExistingSQLite: sqlite}
+	}
+	p, err := h.CreateProfile(req)
+	if err != nil {
+		return profile{}, err
+	}
+	if selectCreated {
+		b, err := bindingOf(p, "codex")
+		if err != nil {
+			return profile{}, err
+		}
+		if err = h.SelectProfile(b); err != nil {
+			return profile{}, err
+		}
+	}
+	return p, nil
+}
+
+// ensureCodexProfile returns an existing Codex-capable Profile, or initializes
+// the first Codex Profile using the same existing-CODEX_HOME vs isolated logic
+// as EnsureProfiles (important when an AGY Profile was initialized first).
+func (h harborService) ensureCodexProfile(selectIfCreated bool) (profile, error) {
+	root, err := bridgeHome()
+	if err != nil {
+		return profile{}, err
+	}
+	if err := ensureHome(root); err != nil {
+		return profile{}, err
+	}
+	initLock, err := os.OpenFile(filepath.Join(root, "profiles-init.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return profile{}, err
+	}
+	defer initLock.Close()
+	if err := syscall.Flock(int(initLock.Fd()), syscall.LOCK_EX); err != nil {
+		return profile{}, err
+	}
+	defer syscall.Flock(int(initLock.Fd()), syscall.LOCK_UN)
+
+	profiles, err := h.Profiles()
+	if err != nil && !errors.Is(err, ErrProfileHome) {
+		return profile{}, err
+	}
+	var selectedID string
+	_ = withProfiles(false, func(r *profileRegistry) (bool, error) {
+		selectedID = r.SelectedID
+		return false, nil
+	})
+	for _, p := range profiles {
+		if p.ID == selectedID {
+			if _, bindErr := bindingOf(p, "codex"); bindErr == nil {
+				return p, nil
+			}
+		}
+	}
+	for _, p := range profiles {
+		if _, bindErr := bindingOf(p, "codex"); bindErr == nil {
+			return p, nil
+		}
+	}
+	return h.createInitialCodexProfile(selectIfCreated)
 }
 
 // Default initialization is an explicit application effect, never a side effect
@@ -46,43 +151,7 @@ func (h harborService) EnsureProfiles() (profile, error) {
 		return profile{}, err
 	}
 	if len(profiles) == 0 {
-		env, err := userEnvironment()
-		if err != nil {
-			return profile{}, err
-		}
-		home := environmentValue(env, "CODEX_HOME")
-		if home == "" {
-			base := environmentValue(env, "HOME")
-			if !filepath.IsAbs(base) {
-				return profile{}, ErrProfileHome
-			}
-			home = filepath.Join(base, ".codex")
-		}
-		sqlite := environmentValue(env, "CODEX_SQLITE_HOME")
-		if sqlite == "" {
-			sqlite = home
-		}
-		var records []session
-		if err := withSessions(func(all []session) ([]session, error) { records = all; return nil, nil }); err != nil {
-			return profile{}, err
-		}
-		entries, readErr := os.ReadDir(home)
-		req := profileCreateRequest{Name: "Default", Kind: profileIsolated}
-		if len(records) > 0 || len(entries) > 0 || readErr != nil && !os.IsNotExist(readErr) {
-			req = profileCreateRequest{Name: "Existing environment", Kind: profileExisting, ExistingHome: home, ExistingSQLite: sqlite}
-		}
-		p, err := h.CreateProfile(req)
-		if err != nil {
-			return profile{}, err
-		}
-		b, err := bindingOf(p, "codex")
-		if err != nil {
-			return profile{}, err
-		}
-		if err = h.SelectProfile(b); err != nil {
-			return profile{}, err
-		}
-		return p, nil
+		return h.createInitialCodexProfile(true)
 	}
 	selected := profiles[0]
 	err = withProfiles(false, func(r *profileRegistry) (bool, error) {

@@ -224,6 +224,11 @@ func (m harborModel) confirmView() string {
 		model = m.reviewedSelection.Model
 	}
 	lines := []string{"🚢 " + m.reviewed.Name, "", kv("Project", m.reviewed.WorkingDirectory), kv("Client", orUnknown(m.reviewed.CLI)), kv("Connection", strings.TrimSpace(m.reviewed.Mode+" "+model))}
+	if (m.action == "resume" || m.action == "query-resume") && m.reviewed.CLI == agyClient {
+		if cmd := exactAGYRecoveryCommand(m.selectedRecoveryTarget()); cmd != "" {
+			lines = append(lines, kv("Command", cmd))
+		}
+	}
 	if m.reviewed.Mode == "local" && (m.action == "resume" || m.action == "query-resume" || m.action == "review-reference") {
 		lines = append(lines, note("Native route or login may have changed; verify both."), note("A provider name does not verify its destination."))
 	}

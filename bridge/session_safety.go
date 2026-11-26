@@ -85,7 +85,7 @@ func beginRun(expected session, kind launchKind, plan runPlan) error {
 			}
 			for _, other := range all {
 				if kind == resumeConversation && other.ID != s.ID && ((s.CodexSessionID != "" && other.CodexSessionID == s.CodexSessionID) || (s.Conversation != nil && other.Conversation != nil && s.Conversation.Reference == other.Conversation.Reference)) && (processGroupActive(other.ProcessGroup) || sessionLaunchPending(other)) {
-					return nil, errors.New("this Codex conversation is still running in another session")
+					return nil, errors.New("this conversation is still running in another session")
 				}
 			}
 			s.Started, s.ProcessGroup = true, 0

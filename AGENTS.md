@@ -10,6 +10,7 @@ If `AGENTS.local.md` exists at the repository root, read it for machine-specific
 - Preserve the intended conversation and connection on recovery. When identity or connection evidence is insufficient, expose the uncertainty and require an explicit choice.
 - For recovery or upstream changes, read [docs/herdr-integration.md](docs/herdr-integration.md). The Herdr recovery query is a development candidate; distinguish a local patch from upstream acceptance and release.
 - For Codex account switching or Magpie routing, read [docs/magpie-caller-integration.md](docs/magpie-caller-integration.md) and the experimental account section of [bridge/PACKAGE-README.md](bridge/PACKAGE-README.md). Verify current upstream behavior: caller-only preserves identity, while cross-model history adaptation and HTTP fallback differ from byte-for-byte direct transport. App Server auth refresh currently relies on an undocumented side effect.
+- Define security and isolation contracts at observable process, host-path, and network egress boundaries rather than internal upstream file parsing or UI mechanics. Keep local upstream patches (Herdr, Magpie) minimal at choke points; do not rewrite upstream internals into local file sandboxes.
 
 ## Working and validation
 
@@ -17,6 +18,7 @@ If `AGENTS.local.md` exists at the repository root, read it for machine-specific
 - Match tests to the changed behavior. For runtime, packaging or acceptance work, follow [bridge/tests/README.md](bridge/tests/README.md) and use isolated homes, configuration, state, ports and processes. Do not disturb existing user-managed services.
 - Report what was actually tested and any missing platform, real-client or upstream evidence. Keep secrets, local state, build artifacts and private planning material out of commits.
 - When a planned approach fails, report the reproduction, affected user behavior and recommended alternative promptly. Get the user's agreement before changing the workflow, supported scope or acceptance criteria. Ask for specific real-client, endpoint or account access when it is required and isolated fixtures cannot answer the question.
+- Avoid spec-amplification loops: when a vague or overbroad spec phrase or review finding pushes toward sprawling upstream edits without reducing real user, credential, or network risk, stop, state the actual threat boundary, and get the user's agreement to narrow the spec instead of expanding the patch.
 - Lead user updates with the result or blocker. State directly what works, what failed and what remains to verify.
 
 ## TUI changes

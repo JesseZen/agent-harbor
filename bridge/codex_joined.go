@@ -95,11 +95,15 @@ func requireCallerOnlyGateway(address string) error {
 	}
 	defer response.Body.Close()
 	var info struct {
-		Name       string `json:"name"`
-		CallerOnly bool   `json:"codex_caller_only"`
+		Name                 string `json:"name"`
+		CallerOnly           bool   `json:"codex_caller_only"`
+		AntigravityIsolation bool   `json:"antigravity_isolation"`
 	}
 	if response.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&info) != nil || info.Name != "magpie" || !info.CallerOnly {
 		return errors.New("this Magpie gateway does not report caller-only Codex mode; start a compatible gateway with that mode enabled")
+	}
+	if !info.AntigravityIsolation {
+		return errors.New("this Magpie gateway does not report Antigravity isolation; joined Codex reads /backend-api/codex/models directly and requires Harbor-managed Magpie or an isolated gateway (or use signed-out API-only mode)")
 	}
 	return nil
 }

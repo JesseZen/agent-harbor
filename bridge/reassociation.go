@@ -30,7 +30,7 @@ func savedReferenceForReview(s session) (herdrIdentity, error) {
 		return herdrIdentity{}, errors.New("saved identity is already reviewed or has conflicting evidence; inspect session details")
 	}
 	ref := c.Reference
-	if ref.Source == "" || ref.Agent != s.CLI || ref.Kind == "" || ref.Value == "" {
+	if !validClientReference(s.CLI, ref) {
 		return herdrIdentity{}, errors.New("saved reference is incomplete; inspect the client and Herdr before reassociation")
 	}
 	if err := neutralReferenceCheck(s); err != nil {
@@ -54,7 +54,7 @@ func reassociateRecord(a sessionApproval, ref herdrIdentity, reason string) (ses
 	if strings.TrimSpace(reason) == "" || strings.ContainsAny(reason, "\r\n\x00") {
 		return session{}, errors.New("review reason required")
 	}
-	if ref.Source == "" || ref.Agent != a.Session.CLI || ref.Kind == "" || ref.Value == "" {
+	if !validClientReference(a.Session.CLI, ref) {
 		return session{}, errors.New("complete upstream reference required; inspect Herdr identity or explicitly review a compatibility reference")
 	}
 	if a.Observation != nil {

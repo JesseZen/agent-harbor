@@ -15,7 +15,7 @@ func newTestRegistry(t *testing.T) {
 }
 
 func verifiedProbe(address, config string) gatewayProbe {
-	return gatewayProbe{Address: address, State: gatewayVerified, Version: "0.1.3528", PID: 900, Serves: "serve", Executable: config + "/magpie", ConfigDir: config, ConfigEvidence: configEvidenceInstalled}
+	return gatewayProbe{Address: address, State: gatewayVerified, Version: "0.1.3528", PID: 900, Serves: "serve", Executable: config + "/magpie", ConfigDir: config, ConfigEvidence: configEvidenceInstalled, AntigravityIsolation: true}
 }
 
 func TestMagpieInstanceIDsAreOnePerAddress(t *testing.T) {

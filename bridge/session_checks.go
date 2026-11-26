@@ -43,7 +43,7 @@ func checkSessionBase(s session, kind launchKind, override string, checkModel bo
 			return err
 		}
 		if duplicate {
-			return errors.New("this Codex conversation is still running in another session")
+			return errors.New("this conversation is still running in another session")
 		}
 
 	}
@@ -83,8 +83,16 @@ func checkSessionBase(s session, kind launchKind, override string, checkModel bo
 
 	}
 	if s.Mode == "magpie" {
+		if isBlockedAntigravityModelID(s.MagpieModel) {
+			return errors.New("Magpie Antigravity routes (antigravity, agy-cli, antigravity-plugin) are disabled in Harbor; choose another provider or run Antigravity CLI natively")
+		}
 		if s.CLI == "codex" && s.CodexConnection != "" && s.CodexConnection != "api" && !joinedCodex(s) {
 			return errors.New("unsupported Codex connection mode; review this session")
+		}
+		if isManagedSessionInstance(s) {
+			if err := requireManagedAntigravityIsolation(s.MagpieURL); err != nil {
+				return err
+			}
 		}
 		if s.InstanceSnapshot != nil {
 			probe := probeGateway(s.MagpieURL)

@@ -105,7 +105,7 @@ func (m harborModel) updateForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 				m.creating = true
 				m.screen = "busy"
-				g, d, client, version := m.generation, m.draft, m.selectedClient(), m.environment.CodexVersion
+				g, d, client, version, agyVer := m.generation, m.draft, m.selectedClient(), m.environment.CodexVersion, m.environment.AGYVersion
 				return m, func() tea.Msg {
 					reject := func(focus int, page string, err error) tea.Msg { return appFormRejected{g, focus, page, err} }
 					if err := m.service.ValidateDirectory(d.Directory); err != nil {
@@ -113,6 +113,9 @@ func (m harborModel) updateForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					}
 					if client == "codex" && (version == "" || version == "unknown") {
 						return reject(formClient, "new-form", fmt.Errorf("Install the supported native Codex CLI and retry."))
+					}
+					if client == agyClient && agyVer == "" {
+						return reject(formClient, "new-form", fmt.Errorf("Install the official native Antigravity CLI (agy) and retry."))
 					}
 					if d.Connection == "magpie" {
 						if d.Instance == "" || d.Model == "" {
@@ -206,12 +209,16 @@ func (m harborModel) updateForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return n, c
 		}
 	case "new-connection":
-		if k == "up" || k == "down" {
+		if (k == "up" || k == "down") && m.selectedClient() != agyClient {
 			m.connectionCursor = 1 - m.connectionCursor
 		}
 		if k == "enter" {
 			if m.connectionCursor == 1 && m.selectedClient() != "codex" {
-				m.notice = "Additional client Magpie isolation unproven; choose native configuration."
+				if m.selectedClient() == agyClient {
+					m.notice = "Antigravity CLI sessions support Native connection only; Magpie routing is disabled."
+				} else {
+					m.notice = "Additional client Magpie isolation unproven; choose native configuration."
+				}
 				return m, nil
 			}
 			if m.connectionCursor == 0 {

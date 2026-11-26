@@ -281,6 +281,9 @@ func (harborService) CreateProfile(req profileCreateRequest) (profile, error) {
 		}
 		for _, other := range r.Profiles {
 			for _, old := range other.Clients {
+				if old.Client == agyClient || h.Client == agyClient {
+					continue
+				}
 				for _, a := range []string{h.Home, h.SQLite, h.Runtime} {
 					for _, b := range []string{old.Home, old.SQLite, old.Runtime} {
 						if a != "" && b != "" && profilePathsOverlap(a, b) {
@@ -348,7 +351,7 @@ func resolveProfileRecord(binding profileBinding) (profile, profileClientHome, e
 				}
 				p = candidate
 				for _, home := range p.Clients {
-					if home.ID == binding.EnvironmentID && (home.Client == binding.Client || p.Kind == profileExisting) {
+					if home.ID == binding.EnvironmentID && (home.Client == binding.Client || p.Kind == profileExisting && binding.Client != agyClient && home.Client != agyClient) {
 						h = home
 						h.Client = binding.Client
 						return false, nil
@@ -370,6 +373,9 @@ func (harborService) ResolveProfileClient(req profileClientRequest) (profileClie
 	if p.Kind != profileIsolated && p.Kind != profileExisting {
 		return profileClientEnvironment{}, ErrProfileIdentity
 	}
+	if h.Client == agyClient {
+		return resolveAGYProfile(req.Binding, p, h)
+	}
 	if h.Home == "" || h.SQLite == "" || h.HomeIdentity == "" || h.SQLiteIdentity == "" {
 		return profileClientEnvironment{}, ErrProfileIdentity
 	}
@@ -389,7 +395,7 @@ func (harborService) ResolveProfileClient(req profileClientRequest) (profileClie
 	}
 	for _, other := range profiles {
 		for _, old := range other.Clients {
-			if other.ID == p.ID && old.ID == h.ID {
+			if (other.ID == p.ID && old.ID == h.ID) || old.Client == agyClient || h.Client == agyClient {
 				continue
 			}
 			for _, a := range []string{h.Home, h.SQLite, h.Runtime} {

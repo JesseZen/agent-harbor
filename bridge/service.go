@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"syscall"
@@ -206,6 +207,9 @@ func (h harborService) get(ctx context.Context, id string, cached bool) (session
 	return sessionView{}, errors.New("session no longer available; refresh")
 }
 func (h harborService) Draft(d sessionDraft) (sessionDraft, error) {
+	if d.Client == agyIntegrationTarget || (d.Profile != nil && d.Profile.Client == agyIntegrationTarget) {
+		return d, errors.New("use canonical client kind \"agy\" instead of \"antigravity_cli\"")
+	}
 	if d.Profile != nil {
 		if d.Client == "" {
 			d.Client = d.Profile.Client
@@ -228,12 +232,19 @@ func (h harborService) Draft(d sessionDraft) (sessionDraft, error) {
 		d.Client = "codex"
 	}
 	if d.Client != "codex" {
-
 		if d.Connection != "local" {
+			if d.Client == agyClient {
+				return d, errors.New("Antigravity CLI sessions support Native connection only; Magpie routing is disabled")
+			}
 			return d, errors.New("additional client Magpie isolation unproven; choose native configuration")
 		}
 		if _, err := nativeClientProgram(d.Client); err != nil {
 			return d, err
+		}
+		if d.Client == agyClient {
+			if _, err := nativeAGYPath(); err != nil {
+				return d, err
+			}
 		}
 	}
 	if d.Name != "" {
@@ -246,10 +257,29 @@ func (h harborService) Draft(d sessionDraft) (sessionDraft, error) {
 		return d, err
 	}
 	d.Directory = dir
+	if d.Client == agyClient {
+		env, envErr := userEnvironment()
+		if d.Profile != nil {
+			resolved, resolveErr := h.ResolveProfileClient(profileClientRequest{Binding: *d.Profile})
+			if resolveErr != nil {
+				return d, resolveErr
+			}
+			env, envErr = resolved.Environment, nil
+		}
+		if envErr != nil {
+			return d, envErr
+		}
+		if err := checkAGYDirectConnection(dir, env); err != nil {
+			return d, err
+		}
+	}
 	if d.Connection != "local" && d.Connection != "magpie" {
 		return d, errors.New("choose local or magpie")
 	}
 	if d.Connection == "magpie" {
+		if isBlockedAntigravityModelID(d.Model) {
+			return d, errors.New("Magpie Antigravity routes (antigravity, agy-cli, antigravity-plugin) are disabled in Harbor; choose another provider or run Antigravity CLI natively")
+		}
 		if d.Instance == "" && d.Profile != nil {
 			p, _, err := resolveProfileRecord(*d.Profile)
 			if err != nil {
@@ -297,22 +327,48 @@ func (h harborService) Draft(d sessionDraft) (sessionDraft, error) {
 	return d, nil
 }
 func (h harborService) Create(d sessionDraft) (session, error) {
+	if d.Client == agyIntegrationTarget {
+		return session{}, errors.New("use canonical client kind \"agy\" instead of \"antigravity_cli\"")
+	}
 	if d.Client != "" && d.Client != "codex" && d.Connection == "magpie" {
+		if d.Client == agyClient {
+			return session{}, errors.New("Antigravity CLI sessions support Native connection only; Magpie routing is disabled")
+		}
 		return session{}, errors.New("additional client Magpie isolation unproven; choose native configuration")
 	}
 	if d.Profile == nil {
-		p, err := h.EnsureProfiles()
-		if err != nil {
-			return session{}, err
+		if d.Client == agyClient {
+			p, err := h.ensureAGYProfile()
+			if err != nil {
+				return session{}, err
+			}
+			b, err := bindingOf(p, agyClient)
+			if err != nil {
+				return session{}, err
+			}
+			d.Profile = &b
+		} else {
+			client := d.Client
+			if client == "" {
+				client = "codex"
+			}
+			p, err := h.EnsureProfiles()
+			if err != nil {
+				return session{}, err
+			}
+			b, err := bindingOf(p, client)
+			if err != nil && client == "codex" {
+				if codexProf, ensureErr := h.ensureCodexProfile(false); ensureErr == nil {
+					b, err = bindingOf(codexProf, "codex")
+				} else {
+					err = ensureErr
+				}
+			}
+			if err != nil {
+				return session{}, err
+			}
+			d.Profile = &b
 		}
-		b, err := bindingOf(p, d.Client)
-		if d.Client == "" {
-			b, err = bindingOf(p, "codex")
-		}
-		if err != nil {
-			return session{}, err
-		}
-		d.Profile = &b
 	}
 	d, err := h.Draft(d)
 	if err != nil {
@@ -417,6 +473,33 @@ func (harborService) Instances() ([]magpieInstance, error) {
 }
 func (harborService) Catalog(id string) ([]catalogModel, error) {
 	if strings.HasPrefix(id, "http://") {
+		if normalized, err := parseCatalogGatewayAddress(id); err == nil {
+			managedMatch := false
+			if r, regErr := loadMagpieRegistry(); regErr == nil {
+				for _, inst := range r.Instances {
+					if inst.Kind == "managed" {
+						if instAddr, addrErr := parseCatalogGatewayAddress(inst.Address); addrErr == nil && instAddr == normalized {
+							managedMatch = true
+							break
+						}
+					}
+				}
+			}
+			if !managedMatch {
+				if root, rootErr := bridgeHome(); rootErr == nil {
+					if rec, recErr := readManagedRecord(managedLayoutFor(filepath.Join(root, "magpie"))); recErr == nil && rec != nil {
+						if recAddr, addrErr := parseCatalogGatewayAddress(rec.Address); addrErr == nil && recAddr == normalized {
+							managedMatch = true
+						}
+					}
+				}
+			}
+			if managedMatch {
+				if err := requireManagedAntigravityIsolation(normalized); err != nil {
+					return nil, err
+				}
+			}
+		}
 		return fetchCatalog(id)
 	}
 	r, err := loadMagpieRegistry()
@@ -426,6 +509,11 @@ func (harborService) Catalog(id string) ([]catalogModel, error) {
 	instance, ok := r.find(id)
 	if !ok {
 		return nil, errors.New("Magpie instance not found")
+	}
+	if instance.Kind == "managed" {
+		if err := requireManagedAntigravityIsolation(instance.Address); err != nil {
+			return nil, err
+		}
 	}
 	return fetchCatalog(instance.Address)
 }

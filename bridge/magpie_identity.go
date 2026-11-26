@@ -47,10 +47,11 @@ type gatewayProbe struct {
 	PID            int    `json:"pid,omitempty"`
 	Serves         string `json:"serves,omitempty"`
 	Executable     string `json:"executable,omitempty"`
-	ConfigDir      string `json:"config_dir,omitempty"`
-	ConfigEvidence string `json:"config_evidence,omitempty"`
-	ConfigWarning  string `json:"config_warning,omitempty"`
-	variables      map[string]string
+	ConfigDir            string `json:"config_dir,omitempty"`
+	ConfigEvidence       string `json:"config_evidence,omitempty"`
+	ConfigWarning        string `json:"config_warning,omitempty"`
+	AntigravityIsolation bool   `json:"antigravity_isolation,omitempty"`
+	variables            map[string]string
 }
 
 // managementEnvironment is the environment Magpie's own TUI needs to read the
@@ -97,7 +98,8 @@ func probeGateway(address string) gatewayProbe {
 		Name    string `json:"name"`
 		Version string `json:"version"`
 		PID     int    `json:"pid"`
-		Serves  string `json:"serves"`
+		Serves               string `json:"serves"`
+		AntigravityIsolation bool   `json:"antigravity_isolation"`
 	}
 	// A body that is valid JSON but not an object, such as a bare number or an
 	// array, decodes with an error; both cases mean the service is not Magpie.
@@ -105,7 +107,7 @@ func probeGateway(address string) gatewayProbe {
 		probe.State, probe.Reason = gatewayNotMagpie, reasonNotMagpie
 		return probe
 	}
-	probe.Version, probe.PID, probe.Serves = report.Version, report.PID, report.Serves
+	probe.Version, probe.PID, probe.Serves, probe.AntigravityIsolation = report.Version, report.PID, report.Serves, report.AntigravityIsolation
 	if response.StatusCode != http.StatusOK || report.Name != "magpie" {
 		probe.State, probe.Reason = gatewayNotMagpie, reasonNotMagpie
 		return probe

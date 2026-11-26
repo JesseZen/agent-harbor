@@ -37,10 +37,11 @@ type endedEvidence struct {
 }
 
 type session struct {
-	RecoverySetupSkipped bool            `json:"recovery_setup_skipped,omitempty"`
-	Profile              *profileBinding `json:"profile,omitempty"`
-	RunnerPID            int             `json:"runner_pid,omitempty"`
-	Ended                *endedEvidence  `json:"ended_evidence,omitempty"`
+	AGYEnvironment       *agySessionEnvironment `json:"agy_environment,omitempty"`
+	RecoverySetupSkipped bool                   `json:"recovery_setup_skipped,omitempty"`
+	Profile              *profileBinding        `json:"profile,omitempty"`
+	RunnerPID            int                    `json:"runner_pid,omitempty"`
+	Ended                *endedEvidence         `json:"ended_evidence,omitempty"`
 
 	Reassociations []reassociationDecision `json:"reassociations,omitempty"`
 	Conversation   *conversationEvidence   `json:"conversation,omitempty"`
@@ -321,11 +322,14 @@ func createSessionIntent(d sessionDraft, address string, selected *magpieInstanc
 		d.Profile = &binding
 	}
 
+	var environment profileClientEnvironment
 	if d.Profile != nil {
 		if d.Client != d.Profile.Client {
 			return session{}, ErrProfileIdentity
 		}
-		if _, err := (harborService{}).ResolveProfileClient(profileClientRequest{Binding: *d.Profile}); err != nil {
+		var err error
+		environment, err = (harborService{}).ResolveProfileClient(profileClientRequest{Binding: *d.Profile})
+		if err != nil {
 			return session{}, err
 		}
 	}
@@ -335,6 +339,22 @@ func createSessionIntent(d sessionDraft, address string, selected *magpieInstanc
 		return session{}, err
 	}
 	s := session{Profile: d.Profile, Version: 2, Name: filepath.Base(dir) + " · " + mode, ID: hex.EncodeToString(id[:]), WorkingDirectory: dir, CLI: d.Client, Mode: mode, MagpieURL: address, MagpieModel: model, Recovery: "needs_id", CreatedAt: time.Now().UTC()}
+	if s.CLI == agyClient {
+		if d.Profile == nil || s.Mode != "local" || environment.Kind != profileExisting {
+			return session{}, ErrProfileIdentity
+		}
+		if err := checkAGYDirectConnection(dir, environment.Environment); err != nil {
+			return session{}, err
+		}
+		if err := os.MkdirAll(environment.Home, 0700); err != nil {
+			return session{}, err
+		}
+		evidence, err := agyEnvironmentEvidence(dir, environment)
+		if err != nil {
+			return session{}, err
+		}
+		s.AGYEnvironment = &evidence
+	}
 	s.RecoverySetupSkipped = d.RecoveryChoice == "skip"
 	s.CodexOptions = options.saved()
 	s.AutoNamePending = strings.TrimSpace(d.Name) == "" && d.Client == "codex"

@@ -1,0 +1,862 @@
+#!/usr/bin/env python3
+"""Check the isolated AGY/Herdr/Harbor M1 popup, dual-client switch, Extensions, and recovery path across 4 sizes."""
+
+import argparse
+import datetime
+import json
+import os
+import pathlib
+import shlex
+import shutil
+import stat
+import subprocess
+import tempfile
+import time
+
+NATIVE_MAGICS = (
+    b"\x7fELF",
+    b"\xfe\xed\xfa\xce",
+    b"\xce\xfa\xed\xfe",
+    b"\xfe\xed\xfa\xcf",
+    b"\xcf\xfa\xed\xfe",
+    b"\xca\xfe\xba\xbe",
+    b"\xbe\xba\xfe\xca",
+    b"\xca\xfe\xba\xbf",
+    b"\xbf\xba\xfe\xca",
+)
+
+DEFAULT_FIXTURE_MARKER = "AGY_FIXTURE_READY"
+
+AGY_RECOVERY_FIXTURE_GO = r'''package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+)
+
+type fixtureControl struct {
+	ArgvLog  string `json:"argv_log"`
+	HookLog  string `json:"hook_log"`
+	Mode     string `json:"mode"`
+	ReportID string `json:"report_id"`
+	WaitMS   int    `json:"wait_ms"`
+	Marker   string `json:"marker"`
+}
+
+func writeJSONAtomic(path string, v any) error {
+	if path == "" {
+		return nil
+	}
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func main() {
+	if len(os.Args) >= 2 && os.Args[1] == "--version" {
+		fmt.Println("1.5.18")
+		return
+	}
+	ctrlPath := os.Getenv("HARBOR_AGY_FIXTURE_CONTROL")
+	if ctrlPath == "" {
+		ctrlPath = filepath.Join(os.Getenv("HOME"), ".harbor-agy-fixture-control.json")
+	}
+	var ctrl fixtureControl
+	if raw, err := os.ReadFile(ctrlPath); err == nil {
+		_ = json.Unmarshal(raw, &ctrl)
+	}
+	if ctrl.Marker == "" {
+		ctrl.Marker = "AGY_FIXTURE_READY"
+	}
+	if ctrl.ArgvLog != "" {
+		_ = writeJSONAtomic(ctrl.ArgvLog, map[string]any{
+			"args":      os.Args,
+			"pane_id":   os.Getenv("HERDR_PANE_ID"),
+			"herdr_env": os.Getenv("HERDR_ENV"),
+			"run_token": os.Getenv("AH_SESSION_RUN_TOKEN"),
+		})
+	}
+	fmt.Println(ctrl.Marker)
+
+	switch ctrl.Mode {
+	case "none":
+		wait := ctrl.WaitMS
+		if wait <= 0 {
+			wait = 400
+		}
+		time.Sleep(time.Duration(wait) * time.Millisecond)
+		return
+	case "same", "other":
+		configDir := os.Getenv("ANTIGRAVITY_CLI_CONFIG_DIR")
+		if configDir == "" {
+			configDir = filepath.Join(os.Getenv("HOME"), ".gemini", "config")
+		}
+		hooksPath := filepath.Join(configDir, "hooks.json")
+		rawHooks, err := os.ReadFile(hooksPath)
+		if err != nil {
+			_ = writeJSONAtomic(ctrl.HookLog, map[string]any{"error": fmt.Sprintf("read hooks.json: %v", err), "exit_code": 1})
+			os.Exit(1)
+		}
+		var hooks struct {
+			Herdr struct {
+				PreInvocation []struct {
+					Type    string `json:"type"`
+					Command string `json:"command"`
+				} `json:"PreInvocation"`
+			} `json:"herdr"`
+		}
+		if err := json.Unmarshal(rawHooks, &hooks); err != nil || len(hooks.Herdr.PreInvocation) == 0 || hooks.Herdr.PreInvocation[0].Command == "" {
+			_ = writeJSONAtomic(ctrl.HookLog, map[string]any{"error": "missing herdr.PreInvocation hook command", "exit_code": 1})
+			os.Exit(1)
+		}
+		hookCmd := hooks.Herdr.PreInvocation[0].Command
+		payload, _ := json.Marshal(map[string]string{"conversationId": ctrl.ReportID})
+		cmd := exec.Command("/bin/sh", "-c", hookCmd)
+		cmd.Env = os.Environ()
+		cmd.Stdin = bytes.NewReader(payload)
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		runErr := cmd.Run()
+		exitCode := 0
+		errText := ""
+		if runErr != nil {
+			errText = runErr.Error()
+			exitCode = 1
+			if ee, ok := runErr.(*exec.ExitError); ok {
+				exitCode = ee.ExitCode()
+			}
+		}
+		_ = writeJSONAtomic(ctrl.HookLog, map[string]any{
+			"command":   hookCmd,
+			"report_id": ctrl.ReportID,
+			"stdout":    strings.TrimSpace(stdout.String()),
+			"stderr":    strings.TrimSpace(stderr.String()),
+			"error":     errText,
+			"exit_code": exitCode,
+		})
+		if runErr != nil {
+			os.Exit(1)
+		}
+		wait := ctrl.WaitMS
+		if wait <= 0 {
+			wait = 1500
+		}
+		time.Sleep(time.Duration(wait) * time.Millisecond)
+		return
+	default:
+		sigs := make(chan os.Signal, 1)
+		signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)
+		select {
+		case <-sigs:
+		case <-time.After(60 * time.Second):
+		}
+	}
+}
+'''
+
+
+def compile_native_agy_fixture(out_path: pathlib.Path, work_root: pathlib.Path) -> pathlib.Path:
+    go_bin = shutil.which("go")
+    if not go_bin:
+        raise RuntimeError("go toolchain is required to compile the native AGY recovery fixture")
+    with tempfile.TemporaryDirectory(prefix="ha-fixbuild-", dir=work_root) as build_dir:
+        src_dir = pathlib.Path(build_dir).resolve()
+        src_file = src_dir / "main.go"
+        src_file.write_text(AGY_RECOVERY_FIXTURE_GO)
+        build_env = os.environ.copy()
+        build_env["GOWORK"] = "off"
+        if not build_env.get("GOCACHE"):
+            cache_dir = src_dir / "gocache"
+            cache_dir.mkdir(mode=0o700, exist_ok=True)
+            build_env["GOCACHE"] = str(cache_dir)
+        subprocess.run(
+            [go_bin, "build", "-o", str(out_path), str(src_file)],
+            cwd=src_dir,
+            env=build_env,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    return verify_native_executable(out_path, "compiled recovery agy fixture")
+
+
+def verify_native_executable(path: pathlib.Path, label: str) -> pathlib.Path:
+    resolved = path.resolve(strict=True)
+    if not resolved.is_file() or not os.access(resolved, os.X_OK):
+        raise RuntimeError(f"{label} is not an executable regular file: {resolved}")
+    with resolved.open("rb") as fh:
+        magic = fh.read(4)
+    if magic not in NATIVE_MAGICS:
+        raise RuntimeError(
+            f"{label} ({resolved}) is not a native ELF/Mach-O binary (magic={magic!r}); refusing wrapper scripts to protect the daily workspace"
+        )
+    return resolved
+
+
+def find_owned_herdr_socket(root: pathlib.Path):
+    root_resolved = root.resolve(strict=True)
+    for sock in root_resolved.rglob("herdr.sock"):
+        try:
+            st = sock.lstat()
+            if stat.S_ISSOCK(st.st_mode) and str(sock.parent.resolve(strict=True)).startswith(str(root_resolved) + os.sep):
+                return sock, (st.st_dev, st.st_ino)
+        except OSError:
+            continue
+    return None, None
+
+
+def stop_owned_workspace(run_fn, binary: pathlib.Path, root: pathlib.Path, recorded_socket):
+    sock_path, sock_id = recorded_socket
+    if sock_path is None or sock_id is None or not sock_path.exists():
+        return
+    try:
+        st = sock_path.lstat()
+        sock_parent = sock_path.parent.resolve(strict=True)
+        root_resolved = root.resolve(strict=True)
+    except OSError:
+        return
+    if not stat.S_ISSOCK(st.st_mode) or (st.st_dev, st.st_ino) != sock_id:
+        raise RuntimeError(f"Refusing to stop Herdr socket whose identity changed: {sock_path}")
+    if not str(sock_parent).startswith(str(root_resolved) + os.sep):
+        raise RuntimeError(f"Refusing to stop unowned Herdr socket outside fixture root: {sock_parent}")
+    run_fn(binary, "stop", check=False)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for option in ("binary", "herdr", "agy"):
+        parser.add_argument(f"--{option}", required=True, type=pathlib.Path)
+    parser.add_argument("--codex", type=pathlib.Path, help="Optional native codex fixture for 4-size dual-client switch & Extensions checks.")
+    parser.add_argument(
+        "--recovery-fixture",
+        type=pathlib.Path,
+        help="Optional native AGY fixture executable for E2E recovery launch verification (compiled automatically from Go if omitted).",
+    )
+    parser.add_argument(
+        "--fixture-launch",
+        action="store_true",
+        help="Verify --agy as a native binary (+ --version) without launching it interactively, using the compiled native Go fixture for pane launches to avoid host macOS Keychain.",
+    )
+    parser.add_argument("--work-root", default="/tmp", type=pathlib.Path)
+    parser.add_argument("--evidence", type=pathlib.Path)
+    parser.add_argument(
+        "--expect-screen",
+        default=None,
+        help="Marker expected in the launched AGY pane (default: 'Google OAuth', or 'AGY_FIXTURE_READY' with --fixture-launch).",
+    )
+    args = parser.parse_args()
+    if args.expect_screen is None:
+        args.expect_screen = DEFAULT_FIXTURE_MARKER if args.fixture_launch else "Google OAuth"
+    verified_binary = verify_native_executable(args.binary, "--binary")
+    verified_herdr = verify_native_executable(args.herdr, "--herdr")
+    verified_agy = verify_native_executable(args.agy, "--agy")
+    verified_codex = verify_native_executable(args.codex, "--codex") if args.codex else None
+    verified_recovery = verify_native_executable(args.recovery_fixture, "--recovery-fixture") if args.recovery_fixture else None
+
+    if args.fixture_launch:
+        ver = subprocess.run(
+            [str(verified_agy), "--version"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        ).stdout.strip()
+        print(f"VERIFIED native agy binary {verified_agy} (version {ver}) without interactive Keychain launch", flush=True)
+
+    with tempfile.TemporaryDirectory(prefix="ha-bins-", dir=args.work_root) as tools:
+        tools_dir = pathlib.Path(tools).resolve()
+        if verified_recovery is None:
+            recovery_bin = compile_native_agy_fixture(tools_dir / "agy-recovery-fixture", args.work_root)
+        else:
+            recovery_bin = tools_dir / "agy-recovery-fixture"
+            shutil.copy2(verified_recovery, recovery_bin)
+        args.recovery_fixture = recovery_bin
+
+        launch_agy_src = recovery_bin if args.fixture_launch else verified_agy
+        for attr, src, name in (
+            ("binary", verified_binary, "agent-harbor"),
+            ("herdr", verified_herdr, "herdr"),
+            ("agy", launch_agy_src, "agy"),
+        ):
+            copy = tools_dir / name
+            if src.resolve() != copy.resolve():
+                shutil.copy2(src, copy)
+            setattr(args, attr, copy)
+        if verified_codex is not None:
+            codex_copy = tools_dir / "codex"
+            shutil.copy2(verified_codex, codex_copy)
+            args.codex = codex_copy
+
+        for width, height in ((160, 45), (100, 30), (80, 24), (60, 24)):
+            for prepare in (True, False):
+                with tempfile.TemporaryDirectory(prefix="ha-", dir=args.work_root) as scratch:
+                    exercise(args, pathlib.Path(scratch).resolve(), width, height, prepare)
+            if args.codex is not None:
+                with tempfile.TemporaryDirectory(prefix="ha-dual-", dir=args.work_root) as scratch:
+                    exercise_dual_client(args, pathlib.Path(scratch).resolve(), width, height)
+
+
+def make_fixture_env(root: pathlib.Path, binary: pathlib.Path, herdr: pathlib.Path):
+    home = root / "home"
+    project = root / "project"
+    state = root / "state"
+    for directory in (binary.parent, home, project, state):
+        directory.mkdir(parents=True, mode=0o700, exist_ok=True)
+    ownership = state / ".agent-harbor-bridge"
+    ownership.write_text("agent-harbor-bridge-state-v1\n")
+    ownership.chmod(0o600)
+    environment = {
+        "PATH": f"{binary.parent}:/usr/bin:/bin",
+        "HOME": str(home),
+        "TERM": "xterm-256color",
+        "SHELL": "/bin/sh",
+        "LANG": "C.UTF-8",
+        "AGENT_HARBOR_HERDR_BIN": str(herdr),
+        "AGENT_HARBOR_BRIDGE_HOME": str(state),
+    }
+    for key, name in (
+        ("XDG_CONFIG_HOME", "config"),
+        ("XDG_STATE_HOME", "xdgstate"),
+        ("XDG_DATA_HOME", "data"),
+        ("XDG_CACHE_HOME", "cache"),
+        ("XDG_RUNTIME_DIR", "runtime"),
+        ("TMPDIR", "tmp"),
+    ):
+        directory = root / name
+        directory.mkdir(mode=0o700, exist_ok=True)
+        environment[key] = str(directory)
+    return home, project, state, environment
+
+
+def popup_box_info(screen_text: str):
+    lines = screen_text.splitlines()
+    top_idx = next((i for i, l in enumerate(lines) if "┌popup" in l and "┐" in l), None)
+    if top_idx is None:
+        return "", (0, 0)
+    top = lines[top_idx]
+    left, right = top.index("┌popup") + 1, top.index("┐")
+    bot_idx = next(
+        (i for i in range(top_idx + 1, len(lines)) if left - 1 < len(lines[i]) and lines[i][left - 1] == "└"),
+        len(lines),
+    )
+    inner = [lines[i][left:right].rstrip(" │█") for i in range(top_idx + 1, bot_idx) if len(lines[i]) >= right]
+    return " ".join(" ".join(inner).split()), (right - left, max(0, bot_idx - top_idx - 1))
+
+
+def exercise(args, root, width, height, prepare):
+    binary = root / "bin" / "agent-harbor"
+    herdr = root / "bin" / "herdr"
+    agy = root / "bin" / "agy"
+    socket = root / "tmux"
+    home, project, state, environment = make_fixture_env(root, binary, herdr)
+    for source, target in ((args.binary, binary), (args.herdr, herdr), (args.agy, agy)):
+        target.symlink_to(source.resolve(strict=True))
+
+    def run(*command, check=True, env=None, **kwargs):
+        return subprocess.run(
+            command,
+            env=env or environment,
+            cwd=project,
+            text=True,
+            capture_output=True,
+            timeout=20,
+            check=check,
+            **kwargs,
+        )
+
+    tmux_bin = shutil.which("tmux")
+    assert tmux_bin, "tmux is required on PATH"
+
+    def tmux(*command, check=True):
+        return run(tmux_bin, "-f", "/dev/null", "-S", socket, *command, check=check).stdout
+
+    def capture(color=False):
+        return tmux("capture-pane", "-ep" if color else "-p", "-t", "fixture:0.0")
+
+    def key(*keys):
+        tmux("send-keys", "-t", "fixture:0.0", *keys)
+        time.sleep(0.25)
+
+    def wait(predicate, label):
+        deadline = time.monotonic() + 45
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            time.sleep(0.2)
+        raise RuntimeError(f"{label} was not observed at {width}x{height}\n{capture()}")
+
+    def snapshot(label):
+        if args.evidence is not None:
+            args.evidence.mkdir(parents=True, exist_ok=True)
+            name = f"{label}-{'prepare' if prepare else 'skip'}-{width}.ansi"
+            (args.evidence / name).write_text(capture(color=True))
+
+    def records():
+        filename = state / "sessions.json"
+        return json.loads(filename.read_text()) if filename.exists() else []
+
+    wrapper = state / "herdr" / "bin" / "herdr"
+
+    def panes():
+        return json.loads(run(wrapper, "pane", "list").stdout)["result"]["panes"]
+
+    def query_plan():
+        reference = {
+            "source": "herdr:antigravity_cli",
+            "agent": "agy",
+            "kind": "id",
+            "value": "harbor-synthetic-reference",
+        }
+        output = run(herdr, "agent", "resume-command", input=json.dumps(reference)).stdout
+        assert json.loads(output) == {
+            "version": 1,
+            "kind": "agy",
+            "argv": ["agy", "--conversation", reference["value"]],
+        }
+
+    recorded_socket = (None, None)
+    assert shutil.which("codex", path=environment["PATH"]) is None, "fixture needs an agy-only PATH"
+    try:
+        tmux(
+            "new-session",
+            "-d",
+            "-s",
+            "fixture",
+            "-x",
+            str(width),
+            "-y",
+            str(height),
+            "-c",
+            str(project),
+            f"exec {shlex.quote(str(binary))}",
+        )
+        wait(
+            lambda: wrapper.exists()
+            and find_owned_herdr_socket(root)[0] is not None
+            and run(wrapper, "pane", "list", check=False).returncode == 0,
+            "agy-only Harbor startup",
+        )
+        recorded_socket = find_owned_herdr_socket(root)
+        key("C-b", "a")
+        wait(lambda: "Search sessions" in capture(), "Sessions popup")
+        before = {pane["pane_id"] for pane in panes()}
+
+        key("n")
+        wait(
+            lambda: "New session" in capture()
+            and "Antigravity" in capture()
+            and "external account switches outside Harbor cannot be verified" in popup_box_info(capture())[0],
+            "agy as default client with shared Keychain disclosure",
+        )
+        _, popup_size = popup_box_info(capture())
+        snapshot("new")
+        key("C-s")
+        wait(lambda: "Conversation recovery" in capture(), "explicit setup choice")
+        snapshot("setup")
+        key("Escape")
+        wait(lambda: "New session" in capture(), "cancel returns to draft")
+        config = home / ".gemini" / "config" / "hooks.json"
+        assert records() == [] and {pane["pane_id"] for pane in panes()} == before
+        assert not config.exists(), "cancelling setup modified client hooks"
+        key("C-s")
+        wait(lambda: "Conversation recovery" in capture(), "reopened setup")
+        key("y" if prepare else "s")
+        wait(lambda: args.expect_screen in capture(), "launched agy screen")
+        saved, = records()
+        assert saved["cli"] == saved["profile"]["client"] == "agy" and saved["mode"] == "local"
+        assert saved["working_directory"] == str(project) and saved["agy_environment"]["executable"] == str(agy)
+        assert saved.get("recovery_setup_skipped", False) != prepare and not saved.get("conversation")
+        assert config.exists() == prepare, "unexpected modification of the shared hook configuration"
+        if prepare:
+            registered = json.loads(config.read_text())["herdr"]["PreInvocation"]
+            assert len(registered) == 1 and "herdr-agent-state.sh" in registered[0]["command"]
+        snapshot("launched")
+        query_plan()
+        if prepare:
+            for pane in panes():
+                if pane["pane_id"] not in before:
+                    run(wrapper, "pane", "close", pane["pane_id"], check=False)
+            wait(
+                lambda: {pane["pane_id"] for pane in panes()} == before,
+                "launched agy fixture pane exit",
+            )
+            time.sleep(0.3)
+            saved_list = records()
+            rec = saved_list[0]
+            conv_id = "harbor-synthetic-conv-1"
+            now_iso = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            rec["version"] = 3
+            rec["process_group"] = 0
+            rec["herdr_pane"] = ""
+            rec["herdr_socket"] = ""
+            rec["last_exit_at"] = now_iso
+            rec["recovery"] = "ready"
+            rec["conversation_id_source"] = "herdr-hook"
+            rec["conversation"] = {
+                "reference": {
+                    "source": "herdr:antigravity_cli",
+                    "agent": "agy",
+                    "kind": "id",
+                    "value": conv_id,
+                },
+                "provenance": "herdr-pane-observation",
+                "observed_at": now_iso,
+                "pane": "pane-1",
+                "socket_identity": "fixture-sock",
+                "run_token": rec.get("run_token", "run-1"),
+                "status": "observed",
+            }
+            (state / "sessions.json").write_text(json.dumps(saved_list))
+            # Point bin/agy to the verified native Go recovery fixture (upgrade-safe replacement)
+            # so recovery launches record exact os.Args and invoke the real installed PreInvocation hook.
+            agy.unlink()
+            agy.symlink_to(args.recovery_fixture.resolve(strict=True))
+            control_file = home / ".harbor-agy-fixture-control.json"
+            recovery_logs = root / "recovery-logs"
+            recovery_logs.mkdir(mode=0o700, exist_ok=True)
+
+            def write_control(payload):
+                control_file.write_text(json.dumps(payload))
+
+            def wait_recovery_exit(prev_token, argv_log: pathlib.Path, hook_log: pathlib.Path = None, label: str = "recovery run"):
+                wait(
+                    lambda: argv_log.exists()
+                    and (hook_log is None or hook_log.exists())
+                    and {pane["pane_id"] for pane in panes()} == before
+                    and len(records()) == 1
+                    and records()[0].get("process_group", 0) == 0
+                    and records()[0].get("run_token", "") not in ("", prev_token)
+                    and records()[0].get("last_exit_code") == 0,
+                    label,
+                )
+                argv_data = json.loads(argv_log.read_text())
+                hook_data = json.loads(hook_log.read_text()) if hook_log is not None else None
+                return argv_data, hook_data, records()[0]
+
+            # Branch A: Press Enter on Resume conversation -> exact argv handoff + NO PreInvocation report
+            # -> Harbor must NOT claim confirmed recovery (stays unconfirmed/needs_review) and preserves <saved-ID>.
+            branch_a_argv = recovery_logs / "branch-a-argv.json"
+            write_control({"mode": "none", "argv_log": str(branch_a_argv), "wait_ms": 400})
+            prev_token = rec.get("run_token", "")
+
+            key("C-b", "a")
+            wait(lambda: "Search sessions" in capture(), "Sessions popup for recovery")
+            key("Enter")
+            wait(
+                lambda: "Resume conversation" in capture()
+                and "Command" in capture()
+                and "agy --convers" in capture()
+                and "Shared OS Keychain login" in capture(),
+                "AGY recovery confirmation with exact command",
+            )
+            snapshot("recovery-confirm")
+            key("i")
+
+            def details_has_command():
+                box_text, _ = popup_box_info(capture())
+                compact = "".join(ch for ch in box_text if ch not in " \t\r\n")
+                return "Back to decision" in box_text and f"agy--conversation{conv_id}" in compact
+
+            wait(details_has_command, "AGY recovery details showing full exact command")
+            key("Escape")
+            wait(lambda: "Resume conversation" in capture(), "return from details to confirm")
+            time.sleep(0.25)
+            key("Enter")
+            argv_a, _, rec_a = wait_recovery_exit(prev_token, branch_a_argv, label="Branch A (no PreInvocation report) exit")
+            assert os.path.basename(argv_a["args"][0]) == "agy" and argv_a["args"][1:] == ["--conversation", conv_id], (
+                f"Branch A received wrong argv: {argv_a}"
+            )
+            assert argv_a.get("herdr_env") == "1" and argv_a.get("pane_id"), f"Branch A missing Herdr context: {argv_a}"
+            assert rec_a.get("recovery") == "needs_review", f"Branch A unexpectedly confirmed recovery: {rec_a}"
+            assert rec_a["conversation"]["reference"]["value"] == conv_id, f"Branch A lost saved conversation ID: {rec_a}"
+            assert rec_a["conversation"]["status"] != "observed", f"Branch A marked unconfirmed run as observed: {rec_a}"
+            assert "PreInvocation" in rec_a.get("identity_warning", ""), f"Branch A missing PreInvocation warning: {rec_a}"
+
+            # Branch B: Press Enter on Resume conversation -> fixture runs REAL installed PreInvocation hook with <saved-ID>
+            # -> Harbor confirms recovery ready with <saved-ID> in the new run.
+            branch_b_argv = recovery_logs / "branch-b-argv.json"
+            branch_b_hook = recovery_logs / "branch-b-hook.json"
+            write_control(
+                {
+                    "mode": "same",
+                    "report_id": conv_id,
+                    "argv_log": str(branch_b_argv),
+                    "hook_log": str(branch_b_hook),
+                    "wait_ms": 1500,
+                }
+            )
+            key("C-b", "a")
+            wait(
+                lambda: "Search sessions" in capture() and "Review" in popup_box_info(capture())[0],
+                "Sessions popup showing Review after Branch A",
+            )
+            key("Enter")
+            wait(
+                lambda: "Resume conversation" in capture()
+                and "agy --convers" in capture()
+                and "Shared OS Keychain login" in capture(),
+                "AGY recovery confirmation for Branch B",
+            )
+            time.sleep(0.25)
+            key("Enter")
+            argv_b, hook_b, rec_b = wait_recovery_exit(
+                rec_a["run_token"], branch_b_argv, branch_b_hook, label="Branch B (same-ID PreInvocation report) exit"
+            )
+            assert os.path.basename(argv_b["args"][0]) == "agy" and argv_b["args"][1:] == ["--conversation", conv_id], (
+                f"Branch B received wrong argv: {argv_b}"
+            )
+            assert hook_b["exit_code"] == 0 and hook_b["stdout"] == "{}" and "herdr-agent-state.sh" in hook_b["command"], (
+                f"Branch B real PreInvocation hook failed: {hook_b}"
+            )
+            assert rec_b.get("recovery") == "ready", f"Branch B did not confirm recovery ready: {rec_b}"
+            assert rec_b["conversation"]["status"] == "observed", f"Branch B status not observed: {rec_b}"
+            assert rec_b["conversation"]["reference"]["value"] == conv_id, f"Branch B lost saved ID: {rec_b}"
+            assert rec_b["conversation"]["run_token"] == rec_b["run_token"], f"Branch B run token mismatch: {rec_b}"
+            assert rec_b.get("identity_warning", "") == "", f"Branch B left unexpected warning: {rec_b}"
+
+            # Branch C: Press Enter on Resume conversation -> fixture runs REAL installed PreInvocation hook with <other-ID>
+            # -> Harbor preserves original <saved-ID> without overwriting and enters explicit conflict state.
+            other_id = "harbor-synthetic-conv-other-2"
+            branch_c_argv = recovery_logs / "branch-c-argv.json"
+            branch_c_hook = recovery_logs / "branch-c-hook.json"
+            write_control(
+                {
+                    "mode": "other",
+                    "report_id": other_id,
+                    "argv_log": str(branch_c_argv),
+                    "hook_log": str(branch_c_hook),
+                    "wait_ms": 1500,
+                }
+            )
+            key("C-b", "a")
+            wait(
+                lambda: "Search sessions" in capture() and "Conflict" not in popup_box_info(capture())[0],
+                "Sessions popup ready before Branch C",
+            )
+            key("Enter")
+            wait(
+                lambda: "Resume conversation" in capture()
+                and "agy --convers" in capture()
+                and "Shared OS Keychain login" in capture(),
+                "AGY recovery confirmation for Branch C",
+            )
+            time.sleep(0.25)
+            key("Enter")
+            argv_c, hook_c, rec_c = wait_recovery_exit(
+                rec_b["run_token"], branch_c_argv, branch_c_hook, label="Branch C (other-ID PreInvocation conflict) exit"
+            )
+            assert os.path.basename(argv_c["args"][0]) == "agy" and argv_c["args"][1:] == ["--conversation", conv_id], (
+                f"Branch C received wrong argv: {argv_c}"
+            )
+            assert hook_c["exit_code"] == 0 and hook_c["stdout"] == "{}" and "herdr-agent-state.sh" in hook_c["command"], (
+                f"Branch C real PreInvocation hook failed: {hook_c}"
+            )
+            assert rec_c.get("recovery") == "needs_review", f"Branch C did not enter needs_review: {rec_c}"
+            assert rec_c["conversation"]["status"] == "conflict", f"Branch C did not enter conflict status: {rec_c}"
+            assert rec_c["conversation"]["reference"]["value"] == conv_id, f"Branch C overwrote original saved ID: {rec_c}"
+            assert rec_c["conversation"].get("observed_reference", {}).get("value") == other_id, (
+                f"Branch C missing conflicting observed_reference: {rec_c}"
+            )
+            key("C-b", "a")
+            wait(
+                lambda: "Search sessions" in capture() and "Conflict" in popup_box_info(capture())[0],
+                "Sessions popup showing Conflict after Branch C",
+            )
+            key("Enter")
+            wait(
+                lambda: "Choose recovery target" in capture()
+                and "Originally saved" in capture()
+                and "Last reported" in capture(),
+                "AGY conflict chooser showing Originally saved and Last reported",
+            )
+            snapshot("recovery-conflict")
+            key("Escape")
+            wait(lambda: "Search sessions" in capture(), "return to Sessions from conflict chooser")
+            key("Escape")
+        print(
+            f"PASS AGY-only workspace, Cancel, {'Prepare + E2E Recovery (none/same/conflict)' if prepare else 'Skip'}, native launch, no inferred identity: {width}x{height} (popup {popup_size[0]}x{popup_size[1]})",
+            flush=True,
+        )
+    finally:
+        try:
+            stop_owned_workspace(run, binary, root, recorded_socket)
+        finally:
+            tmux("kill-server", check=False)
+
+
+def exercise_dual_client(args, root, width, height):
+    binary = root / "bin" / "agent-harbor"
+    herdr = root / "bin" / "herdr"
+    agy = root / "bin" / "agy"
+    codex = root / "bin" / "codex"
+    socket = root / "tmux"
+    home, project, state, environment = make_fixture_env(root, binary, herdr)
+    for source, target in ((args.binary, binary), (args.herdr, herdr), (args.agy, agy), (args.codex, codex)):
+        target.symlink_to(source.resolve(strict=True))
+
+    def run(*command, check=True, env=None, **kwargs):
+        return subprocess.run(
+            command,
+            env=env or environment,
+            cwd=project,
+            text=True,
+            capture_output=True,
+            timeout=20,
+            check=check,
+            **kwargs,
+        )
+
+    tmux_bin = shutil.which("tmux")
+    assert tmux_bin, "tmux is required on PATH"
+
+    def tmux(*command, check=True):
+        return run(tmux_bin, "-f", "/dev/null", "-S", socket, *command, check=check).stdout
+
+    def capture(color=False):
+        return tmux("capture-pane", "-ep" if color else "-p", "-t", "dual:0.0")
+
+    def key(*keys):
+        tmux("send-keys", "-t", "dual:0.0", *keys)
+        time.sleep(0.25)
+
+    def wait(predicate, label):
+        deadline = time.monotonic() + 45
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            time.sleep(0.2)
+        raise RuntimeError(f"{label} was not observed at {width}x{height}\n{capture()}")
+
+    def snapshot(label):
+        if args.evidence is not None:
+            args.evidence.mkdir(parents=True, exist_ok=True)
+            (args.evidence / f"{label}-{width}.ansi").write_text(capture(color=True))
+
+    recorded_socket = (None, None)
+    wrapper = state / "herdr" / "bin" / "herdr"
+    try:
+        tmux(
+            "new-session",
+            "-d",
+            "-s",
+            "dual",
+            "-x",
+            str(width),
+            "-y",
+            str(height),
+            "-c",
+            str(project),
+            f"exec {shlex.quote(str(binary))}",
+        )
+        wait(
+            lambda: wrapper.exists()
+            and find_owned_herdr_socket(root)[0] is not None
+            and run(wrapper, "pane", "list", check=False).returncode == 0,
+            "dual-client Harbor startup",
+        )
+        recorded_socket = find_owned_herdr_socket(root)
+        key("C-b", "a")
+        wait(lambda: "Search sessions" in capture(), "dual-client Sessions popup")
+
+        # Create a second Codex Profile ("B") and select it ("Profile: B" fits without ellipsis even at 41-col 80x24).
+        key("p")
+        wait(lambda: "Harbor · Profiles" in capture(), "Profiles page")
+        key("n")
+        wait(lambda: "Create isolated Profile" in capture(), "Create Profile page")
+        key("B")
+        key("Enter")
+        wait(lambda: "B · isolated" in capture() and "Harbor · Profiles" in capture(), "Profile B created")
+        for _ in range(5):
+            box = popup_box_info(capture())[0]
+            if "> B ·" in box or "› B ·" in box:
+                break
+            key("j")
+        key("Enter")
+        wait(lambda: "Search sessions" in capture(), "selected Profile B")
+
+        # Open New session -> switch Client Codex -> Antigravity CLI -> Codex, verify Profile B is preserved.
+        key("n")
+        wait(lambda: "New session" in capture() and "Profile: B" in popup_box_info(capture())[0], "New session on Profile B")
+        key("j")  # Client field
+        key("Enter")
+        wait(lambda: "Choose client" in popup_box_info(capture())[0], "Client selector")
+        key("/")
+        key("antigravity")
+        key("Enter")
+        wait(lambda: "antigravity-cli" in popup_box_info(capture())[0], "filtered to antigravity-cli")
+        key("Enter")
+        wait(
+            lambda: "New session" in capture()
+            and "Antigravity CLI" in popup_box_info(capture())[0]
+            and "external account switches" in popup_box_info(capture())[0],
+            "switched to Antigravity CLI",
+        )
+        # Switch back to Codex -> must restore Profile B (not Default!).
+        key("Enter")
+        wait(lambda: "Choose client" in popup_box_info(capture())[0], "Client selector back to Codex")
+        key("/")
+        key("codex")
+        key("Enter")
+        wait(lambda: "Codex" in popup_box_info(capture())[0], "filtered to Codex")
+        key("Enter")
+        wait(
+            lambda: "New session" in capture()
+            and "Profile: B" in popup_box_info(capture())[0]
+            and "codex" in popup_box_info(capture())[0].lower(),
+            "switched back to Codex restoring Profile B",
+        )
+        snapshot("switch-codex")
+        key("Escape")
+        wait(lambda: "Search sessions" in capture(), "back to Sessions")
+
+        # Select Antigravity environment Profile -> check `d` is ignored on Profiles -> open Extensions -> verify unavailable actions are hidden.
+        key("p")
+        wait(lambda: "Harbor · Profiles" in capture() and "Antigravity" in capture(), "Profiles with AGY")
+        for _ in range(5):
+            if "> Antigravity" in popup_box_info(capture())[0] or "› Antigravity" in popup_box_info(capture())[0]:
+                break
+            key("j")
+        key("d")
+        time.sleep(0.25)
+        assert "Profile Magpie default" not in capture(), "pressing d on AGY Profile unexpectedly opened Magpie default"
+        key("Enter")
+        wait(lambda: "Search sessions" in capture(), "selected AGY Profile")
+        key("l")  # Extensions tab
+        wait(
+            lambda: "Codex Profiles" in popup_box_info(capture())[0]
+            and "p Profile" in popup_box_info(capture())[0],
+            "Extensions Codex-only message on AGY Profile",
+        )
+        ext_box, popup_size = popup_box_info(capture())
+        for forbidden in ("Discover", "Update", "Refresh", "Filter installed Skills"):
+            assert forbidden not in ext_box, f"Extensions on AGY Profile still showed {forbidden!r}: {ext_box}"
+        snapshot("extensions-agy")
+        print(
+            f"PASS Dual-client Codex<->AGY ProfileB switch, Profiles d guard, Extensions AGY action hiding: {width}x{height} (popup {popup_size[0]}x{popup_size[1]})",
+            flush=True,
+        )
+    finally:
+        try:
+            stop_owned_workspace(run, binary, root, recorded_socket)
+        finally:
+            tmux("kill-server", check=False)
+
+
+if __name__ == "__main__":
+    main()

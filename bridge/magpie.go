@@ -63,6 +63,9 @@ func magpieAddress() (string, error) {
 }
 
 func checkMagpieModel(address, id string) error {
+	if isBlockedAntigravityModelID(id) {
+		return errors.New("Magpie Antigravity routes (antigravity, agy-cli, antigravity-plugin) are disabled in Harbor; choose another provider or run Antigravity CLI natively")
+	}
 	models, err := fetchCatalog(address)
 	if err != nil {
 		return err

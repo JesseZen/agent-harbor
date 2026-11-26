@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -42,7 +41,7 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 	if kind == resumeConversation && query == nil {
 		return errors.New("replacement recovery requires explicit upstream query; use resume --development-query")
 	}
-	if resultPath != "" && query != nil {
+	if (resultPath != "" || s.CLI == agyClient) && query != nil {
 		if err := checkEnterRecoveryPlan(s, query); err != nil {
 			return err
 		}
@@ -211,14 +210,7 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 			if errors.Is(catalogErr, errMagpieCodexModelHidden) || errors.Is(catalogErr, errMagpieCodexEffortHidden) {
 				return catalogErr
 			}
-			if s.ResponsesLiteModel != "" || resultPath != "" {
-				return fmt.Errorf("Magpie catalog unavailable for the confirmed model: %w", catalogErr)
-			}
-			fmt.Fprintln(os.Stderr, "Warning:", catalogErr, "; Codex's model picker may not show Magpie models. Review the instance before changing models.")
-			choice, readErr := readChoice(bufio.NewReader(os.Stdin), "Type continue to open with this limitation, or anything else to cancel: ")
-			if readErr != nil || choice != "continue" {
-				return errors.New("Magpie catalog unavailable; opening with an uncertain model picker was not accepted")
-			}
+			return fmt.Errorf("Magpie catalog unavailable for the confirmed model: %w", catalogErr)
 		}
 		cmd.Args = append(append([]string{cmd.Path}, settings...), cmd.Args[1:]...)
 	} else if joinedCodex(s) && s.ResponsesLiteModel != "" {
@@ -269,7 +261,11 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 		_ = clearCodexPermissionProfile(s.ID, cmd.Env)
 	}
 	if os.Getenv("HERDR_PLUGIN_ID") == "agent-harbor.bridge" && resultPath == "" {
-		if err := prepareCodexRecovery(s, environment, os.Getenv("HERDR_BIN_PATH"), cmd.Env, os.Stdin, os.Stdout); err != nil {
+		if s.CLI == agyClient {
+			if err := prepareAGYRecovery(s, environment, os.Getenv("HERDR_BIN_PATH"), cmd.Env, "", os.Stdin, os.Stdout); err != nil {
+				return err
+			}
+		} else if err := prepareCodexRecovery(s, environment, os.Getenv("HERDR_BIN_PATH"), cmd.Env, os.Stdin, os.Stdout); err != nil {
 			return err
 		}
 	}
@@ -314,6 +310,8 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 	version := ""
 	if !neutral {
 		version = codexVersion(cmd.Env)
+	} else if s.CLI == agyClient {
+		version = agyVersion(cmd.Env)
 	}
 	var startupIdentity *conversationEvidence
 	if kind == resumeConversation && s.Recovery == "ready" && s.ReportedCodexID == "" && !recoveryConflict(s) && s.Conversation != nil && (s.Conversation.Status == "observed" || s.Conversation.Status == "reviewed") && s.Conversation.Reference.Agent == s.CLI {

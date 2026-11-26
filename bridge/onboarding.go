@@ -16,8 +16,8 @@ import (
 // Startup checks dependencies only. Connections are chosen per Session;
 // probing never binds or starts a Magpie instance.
 type onboardingReport struct {
-	Herdr, Codex, Magpie string
-	Ready                bool
+	Herdr, Codex, Antigravity, Magpie string
+	Ready                             bool
 }
 
 var onboardingAppService onboardingService = harborService{}
@@ -27,7 +27,12 @@ type onboardingService interface {
 }
 
 func (harborService) Onboarding() (onboardingReport, error) {
-	r := onboardingReport{Herdr: "missing; install bundled Herdr 0.9.5", Codex: "missing or unsupported executable; install native Codex", Magpie: "not bundled; local sessions remain available"}
+	r := onboardingReport{
+		Herdr:       "missing; install bundled Herdr 0.9.5",
+		Codex:       "missing or unsupported executable; install native Codex",
+		Antigravity: "not found; install native Antigravity CLI (agy)",
+		Magpie:      "not bundled; local sessions remain available",
+	}
 	root, err := bridgeHome()
 	if err != nil {
 		return r, err
@@ -50,7 +55,10 @@ func (harborService) Onboarding() (onboardingReport, error) {
 	if v := codexVersion(os.Environ()); v != "unknown" {
 		r.Codex = v
 	}
-	r.Ready = r.Herdr == "herdr 0.9.5" && strings.HasPrefix(r.Codex, "codex-cli ")
+	if v := agyVersion(os.Environ()); v != "" {
+		r.Antigravity = v
+	}
+	r.Ready = r.Herdr == "herdr 0.9.5" && (strings.HasPrefix(r.Codex, "codex-cli ") || agyVersionPattern.MatchString(r.Antigravity))
 	if path, e := bundledMagpiePath(); e == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		cmd := exec.CommandContext(ctx, path, "--version")

@@ -21,6 +21,7 @@ build_magpie "$root" "$work/magpie.git" "$magpie"
 printf '%s\n' "$magpie_source" > "$magpie.source"
 shasum -a 256 "$root/docs/magpie-profile-isolation.patch" | cut -d ' ' -f 1 > "$magpie.profiles-patch.sha256"
 shasum -a 256 "$root/docs/magpie-responses-lite.patch" | cut -d ' ' -f 1 > "$magpie.responses-lite-patch.sha256"
+shasum -a 256 "$root/docs/magpie-antigravity-isolation.patch" | cut -d ' ' -f 1 > "$magpie.antigravity-isolation-patch.sha256"
 shasum -a 256 "$magpie" | cut -d ' ' -f 1 > "$magpie.sha256"
 auth=$(awk -v target="$target" '$1 == target {print $2}' "$root/bridge/codex-auth-assets.txt")
 curl -fL --retry 3 "https://github.com/Loongphy/codex-auth/releases/download/v0.4.0/$auth" -o "$work/assets/codex-auth/$auth"

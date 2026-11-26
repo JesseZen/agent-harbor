@@ -18,11 +18,11 @@ func newSessionCommand(alias string, args []string) error {
 	flags.StringVar(connection, "mode", "local", "connection")
 	model := flags.String("model", "", "model or group ID")
 	instance := flags.String("instance", "", "Magpie instance ID")
-	client := flags.String("client", "codex", "upstream client target")
+	client := flags.String("client", "codex", "canonical client kind, e.g. codex or agy")
 	name := flags.String("name", "", "session name")
 	profileID := flags.String("profile", "", "explicit Profile ID")
 	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
-		return errors.New("usage: new --dir PATH --connection local|magpie [--instance ID --model ID] [--name NAME] [--profile ID]")
+		return errors.New("usage: new --dir PATH --connection local|magpie [--client CLIENT] [--instance ID --model ID] [--name NAME] [--profile ID]")
 	}
 	if *client == "codex" && alias == "create" && *connection == "magpie" && *instance == "" {
 		return errors.New("choose Magpie and its model in the managed Herdr session menu, or use new --instance ID --model ID")
@@ -34,6 +34,13 @@ func newSessionCommand(alias string, args []string) error {
 			return err
 		}
 		draft.Profile = &b
+	}
+	if draft.Client == agyClient {
+		var err error
+		draft, err = prepareAGYTerminalDraft(draft, os.Stdin, os.Stdout)
+		if err != nil {
+			return err
+		}
 	}
 	s, err := appService.Create(draft)
 	if err != nil {

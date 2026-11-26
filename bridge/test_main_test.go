@@ -19,7 +19,7 @@ func TestMain(m *testing.M) {
 			}
 			err := http.ListenAndServe(os.Getenv("MAGPIE_ADDR"), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(map[string]any{"name": "magpie", "version": "0.1.3528", "pid": os.Getpid(), "serves": "serve"})
+				_ = json.NewEncoder(w).Encode(map[string]any{"name": "magpie", "version": "0.1.3528", "pid": os.Getpid(), "serves": "serve", "antigravity_isolation": true})
 			}))
 			panic(err)
 		}

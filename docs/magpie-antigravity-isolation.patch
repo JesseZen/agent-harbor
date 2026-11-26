@@ -1,0 +1,595 @@
+diff --git a/internal/gateway/antigravity_isolation_test.go b/internal/gateway/antigravity_isolation_test.go
+new file mode 100644
+index 0000000..cc41afa
+--- /dev/null
++++ b/internal/gateway/antigravity_isolation_test.go
+@@ -0,0 +1,94 @@
++package gateway
++
++import (
++	"encoding/json"
++	"net/http"
++	"net/http/httptest"
++	"testing"
++
++	"github.com/yetone/magpie/internal/provider"
++)
++
++func TestAntigravityIsolationHelloRootPerKeyAndGroupPlanning(t *testing.T) {
++	t.Setenv("MAGPIE_ANTIGRAVITY_ISOLATION", "1")
++	blockedMembers := make([]provider.Member, 0, 3)
++	for _, id := range []string{"antigravity", "agy-cli", "antigravity-plugin"} {
++		p := provider.Provider{
++			ID:     id,
++			Name:   id,
++			Chat:   "https://example.invalid/v1/chat/completions",
++			Key:    "synthetic-key",
++			Models: []string{"gemini-3.8-flash"},
++		}
++		out, aside, left, barred := perKeyBarred(p, "gemini-3.8-flash", provider.Chat)
++		if len(out) != 0 || len(aside) != 0 || len(left) != 0 || len(barred) != 0 {
++			t.Fatalf("provider %q was not barred under isolation: out=%d aside=%d left=%d barred=%d", id, len(out), len(aside), len(left), len(barred))
++		}
++		withAccount := provider.Provider{
++			ID:      "custom-alias",
++			Chat:    "https://example.invalid/v1/chat/completions",
++			Key:     "synthetic-key",
++			Account: &provider.Account{Agent: id},
++		}
++		out, aside, left, barred = perKeyBarred(withAccount, "gemini-3.8-flash", provider.Chat)
++		if len(out) != 0 || len(aside) != 0 || len(left) != 0 || len(barred) != 0 {
++			t.Fatalf("account agent %q was not barred under isolation", id)
++		}
++		blockedMembers = append(blockedMembers, provider.Member{Provider: p, Model: "gemini-3.8-flash"})
++	}
++
++	srv := New()
++	g := provider.Group{ID: "ag-only", Name: "AG Only"}
++	if cands, _ := srv.planGroup(g, blockedMembers, provider.Chat); len(cands) != 0 {
++		t.Fatalf("routing group with only Antigravity members planned %d candidates", len(cands))
++	}
++
++	safeProvider := provider.Provider{
++		ID:     "safe-api",
++		Name:   "Safe API",
++		Chat:   "https://example.invalid/v1/chat/completions",
++		Key:    "synthetic-safe-key",
++		Models: []string{"safe-model"},
++	}
++	mixed := append(append([]provider.Member(nil), blockedMembers...), provider.Member{Provider: safeProvider, Model: "safe-model"})
++	cands, _ := srv.planGroup(provider.Group{ID: "mixed", Name: "Mixed"}, mixed, provider.Chat)
++	if len(cands) != 1 || cands[0].p.ID != "safe-api" {
++		t.Fatalf("mixed routing group did not exclude Antigravity members: %+v", cands)
++	}
++
++	req := httptest.NewRequest(http.MethodGet, "/api/hello", nil)
++	rec := httptest.NewRecorder()
++	srv.Handler().ServeHTTP(rec, req)
++	if rec.Code != http.StatusOK {
++		t.Fatalf("/api/hello status %d", rec.Code)
++	}
++	var body struct {
++		Name                 string `json:"name"`
++		AntigravityIsolation bool   `json:"antigravity_isolation"`
++	}
++	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
++		t.Fatal(err)
++	}
++	if body.Name != "magpie" || !body.AntigravityIsolation {
++		t.Fatalf("unexpected /api/hello payload: %+v", body)
++	}
++
++	rootReq := httptest.NewRequest(http.MethodGet, "/", nil)
++	rootReq.RemoteAddr = "127.0.0.1:12345"
++	rootRec := httptest.NewRecorder()
++	srv.Handler().ServeHTTP(rootRec, rootReq)
++	if rootRec.Code != http.StatusOK {
++		t.Fatalf("GET / status %d", rootRec.Code)
++	}
++	var rootBody struct {
++		Name                 string `json:"name"`
++		PID                  int    `json:"pid"`
++		AntigravityIsolation bool   `json:"antigravity_isolation"`
++	}
++	if err := json.Unmarshal(rootRec.Body.Bytes(), &rootBody); err != nil {
++		t.Fatal(err)
++	}
++	if rootBody.Name != "magpie" || rootBody.PID <= 1 || !rootBody.AntigravityIsolation {
++		t.Fatalf("GET / missing antigravity_isolation: %+v", rootBody)
++	}
++}
+diff --git a/internal/gateway/fallback.go b/internal/gateway/fallback.go
+index 1f14451..c99fb42 100644
+--- a/internal/gateway/fallback.go
++++ b/internal/gateway/fallback.go
+@@ -303,6 +303,9 @@ func perKeyOf(p provider.Provider, model string, from provider.Protocol) (out, a
+ // serve the model (provider.AccountModels, #474): never tried, whatever
+ // else there is — none, when every one of them is.
+ func perKeyBarred(p provider.Provider, model string, from provider.Protocol) (out, aside, left, barred []candidate) {
++	if settings.AntigravityIsolation() && provider.IsBlockedAntigravity(p) {
++		return nil, nil, nil, nil
++	}
+ 	out, aside, left, barred = perKeyEvery(p, model, from)
+ 	out, aside = keepAtOnce(p.AtOnce(), out, aside)
+ 	return out, aside, left, barred
+diff --git a/internal/gateway/gateway.go b/internal/gateway/gateway.go
+index 0d29025..ee484c4 100644
+--- a/internal/gateway/gateway.go
++++ b/internal/gateway/gateway.go
+@@ -1136,7 +1136,7 @@ func (s *Server) routes() *routeMux {
+ 	// Claude Desktop's third-party gateway looks for one here before it
+ 	// takes the address
+ 	mux.HandleFunc("GET /api/hello", func(w http.ResponseWriter, r *http.Request) {
+-		writeJSON(w, 200, map[string]any{"name": "magpie", "version": Version, "codex_caller_only": settings.CodexCallerOnly(), "codex_profile_isolation": settings.CodexCallerOnly(), "codex_responses_lite": true})
++		writeJSON(w, 200, map[string]any{"name": "magpie", "version": Version, "codex_caller_only": settings.CodexCallerOnly(), "codex_profile_isolation": settings.CodexCallerOnly(), "codex_responses_lite": true, "antigravity_isolation": settings.AntigravityIsolation()})
+ 	})
+ 	// the Ollama API's model routes, for a client that takes a custom
+ 	// endpoint only as an Ollama server (ollama.go)
+@@ -1325,7 +1325,7 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
+ 	// which process serves, for another magpie on this computer to name it
+ 	// on its Routing page (#2606); not told to another machine
+ 	if local(r) {
+-		out["pid"], out["serves"] = os.Getpid(), Serves
++		out["pid"], out["serves"], out["antigravity_isolation"] = os.Getpid(), Serves, settings.AntigravityIsolation()
+ 	}
+ 	// its MCP router has a server to give, for another magpie that has
+ 	// this one as a Remote magpie to give it a server of its own
+diff --git a/internal/plugin/host.go b/internal/plugin/host.go
+index bbfcfba..8f0f9b6 100644
+--- a/internal/plugin/host.go
++++ b/internal/plugin/host.go
+@@ -1207,6 +1207,9 @@ func startOn(ctx context.Context, bun string) (*host, bool, error) {
+ 	}
+ 	var items []item
+ 	for _, e := range l.Plugins {
++		if settings.AntigravityIsolation() && IsBlockedAntigravity(e.Spec) {
++			continue
++		}
+ 		// a plugin that is only gateway middleware or an agent runs in
+ 		// magpie (internal/middleware, internal/agentplug), not here
+ 		if !e.Off && !InMagpieOnly(Target(e.Spec)) {
+diff --git a/internal/plugin/providers.go b/internal/plugin/providers.go
+index 03d4348..5948ffe 100644
+--- a/internal/plugin/providers.go
++++ b/internal/plugin/providers.go
+@@ -562,7 +562,29 @@ func keepListed(ps, last []Provider) []Provider {
+ // update, its files gone, Bun refusing it) keeps its providers, their
+ // accounts and what moved onto them in sight, its requests failing with
+ // why, rather than going as if it were removed.
++// IsBlockedAntigravity reports whether a plugin provider ID or npm spec
++// targets Antigravity or its CLI/plugin wrappers.
++func IsBlockedAntigravity(idOrSpec string) bool {
++	trimmed := strings.ToLower(strings.TrimSpace(idOrSpec))
++	if trimmed == "" {
++		return false
++	}
++	if strings.Contains(trimmed, "opencode-agy-cli-auth") || strings.Contains(trimmed, "opencode-antigravity-auth") {
++		return true
++	}
++	base := ProviderOf(trimmed)
++	if slash, _, ok := strings.Cut(base, "/"); ok {
++		base = slash
++	}
++	return base == "antigravity" ||
++		base == "agy-cli" ||
++		base == "antigravity-plugin" ||
++		strings.HasPrefix(base, "antigravity-") ||
++		strings.HasPrefix(base, "agy-cli-")
++}
++
+ func keepUnloaded(ps, last []Provider) []Provider {
++	isolateAGY := settings.AntigravityIsolation()
+ 	if last == nil {
+ 		if b, err := steady.ReadFile(providersPath()); err == nil {
+ 			_ = json.Unmarshal(b, &last)
+@@ -577,6 +599,9 @@ func keepUnloaded(ps, last []Provider) []Provider {
+ 		installed[e.Spec] = true
+ 	}
+ 	for _, p := range last {
++		if isolateAGY && (IsBlockedAntigravity(p.ID) || IsBlockedAntigravity(p.Spec)) {
++			continue
++		}
+ 		// a provider another plugin serves now (two plugins sign in to
+ 		// it, and the other was installed or picked for it) isn't kept as
+ 		// this one's too: it would be listed twice under one id
+@@ -741,8 +766,9 @@ func Cached() []Provider {
+ 			on[e.Spec] = true
+ 		}
+ 	}
++	isolateAGY := settings.AntigravityIsolation()
+ 	for _, p := range ps {
+-		if !on[p.Spec] {
++		if !on[p.Spec] || (isolateAGY && (IsBlockedAntigravity(p.ID) || IsBlockedAntigravity(p.Spec))) {
+ 			continue
+ 		}
+ 		was := p.Accounts
+diff --git a/internal/plugin/updates.go b/internal/plugin/updates.go
+index 3e20ed2..b3a5ff8 100644
+--- a/internal/plugin/updates.go
++++ b/internal/plugin/updates.go
+@@ -212,6 +212,9 @@ func CheckUpdates(ctx context.Context) (Updates, error) {
+ 	var es, gits []Entry
+ 	var names []string
+ 	for _, e := range Load().Plugins {
++		if settings.AntigravityIsolation() && IsBlockedAntigravity(e.Spec) {
++			continue
++		}
+ 		// a git one's package may be on npm too, as someone else's: its
+ 		// repository is asked instead
+ 		if IsGit(e.Spec) && !e.Off {
+@@ -292,6 +295,9 @@ func InstallMissing(ctx context.Context) (int, error) {
+ 	n := 0
+ 	var errs []error
+ 	for _, e := range Load().Plugins {
++		if settings.AntigravityIsolation() && IsBlockedAntigravity(e.Spec) {
++			continue
++		}
+ 		if IsPath(e.Spec) || Installed(e.Spec) != "" {
+ 			continue
+ 		}
+diff --git a/internal/provider/agy_warmup.go b/internal/provider/agy_warmup.go
+index caa8179..4146b58 100644
+--- a/internal/provider/agy_warmup.go
++++ b/internal/provider/agy_warmup.go
+@@ -157,6 +157,9 @@ func agyModels() []string {
+ // agyWarmUsableLogins is the agy-cli accounts' readings, but the ones whose
+ // sign-in lapsed.
+ func agyWarmUsableLogins(ctx context.Context) map[string]SubscriptionQuota {
++	if settings.AntigravityIsolation() {
++		return nil
++	}
+ 	u := LoginUsage(ctx, agyCLIID)
+ 	for _, l := range Logins(agyCLIID) {
+ 		if l.Lapsed != "" {
+@@ -239,6 +242,9 @@ func agyWarmer(a *agyWarm) codexWarmer {
+ // There is no time of day for them: Google's 5-hour windows aren't kept to
+ // one, as Codex's and Claude's daily warm-ups are.
+ func KeepAgyWindowsWarm(ctx context.Context) {
++	if settings.AntigravityIsolation() {
++		return
++	}
+ 	keepWarm(ctx, agyCLIID, agyWarmer(newAgyWarm()), func() (string, []string) { return settings.Load().AgyWarmup, nil })
+ }
+ 
+diff --git a/internal/provider/antigravity_isolation_guard_test.go b/internal/provider/antigravity_isolation_guard_test.go
+new file mode 100644
+index 0000000..8b4de3f
+--- /dev/null
++++ b/internal/provider/antigravity_isolation_guard_test.go
+@@ -0,0 +1,161 @@
++package provider
++
++import (
++	"context"
++	"os"
++	"path/filepath"
++	"testing"
++
++	"github.com/yetone/magpie/internal/plugin"
++	"github.com/yetone/magpie/internal/settings"
++)
++
++func TestAntigravityIsolationChokePoints(t *testing.T) {
++	home := t.TempDir()
++	t.Setenv("HOME", home)
++	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
++	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
++	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
++	t.Setenv("MAGPIE_ANTIGRAVITY_ISOLATION", "1")
++	t.Setenv("GEMINI_API_KEY", "synthetic-key")
++	t.Setenv("GOOGLE_GEMINI_BASE_URL", "https://example.invalid")
++
++	prevLoginEnv := agyLoginEnv
++	loginCalled := false
++	agyLoginEnv = func(k string) string {
++		loginCalled = true
++		return "from-login-shell"
++	}
++	t.Cleanup(func() {
++		agyLoginEnv = prevLoginEnv
++		plugin.UseCached(nil)
++	})
++
++	agyDir := filepath.Join(home, ".gemini", "antigravity-cli")
++	if err := os.MkdirAll(agyDir, 0o700); err != nil {
++		t.Fatal(err)
++	}
++	settingsPath := filepath.Join(agyDir, "settings.json")
++	if err := os.WriteFile(settingsPath, []byte(`{"modelProvider":"gemini"}`), 0o600); err != nil {
++		t.Fatal(err)
++	}
++
++	items, err := readAgySettings(settingsPath)
++	if err != nil || len(items) != 0 {
++		t.Fatalf("readAgySettings imported under isolation: items=%v err=%v", items, err)
++	}
++	if v := agyEnv("GEMINI_API_KEY"); v != "" {
++		t.Fatalf("agyEnv returned %q under isolation", v)
++	}
++	if loginCalled {
++		t.Fatal("agyLoginEnv was called under Antigravity isolation")
++	}
++	if got := googleSavedLogins("antigravity"); len(got) != 0 {
++		t.Fatalf("googleSavedLogins(antigravity) returned %d accounts under isolation", len(got))
++	}
++	if got := agyWarmUsableLogins(context.Background()); len(got) != 0 {
++		t.Fatalf("agyWarmUsableLogins returned %v under isolation", got)
++	}
++
++	// Verify plugin.Cached skips Antigravity plugins while preserving safe plugins.
++	cfgDir := settings.Dir()
++	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(plugin.ListPath(), []byte(`{"plugins":[{"spec":"@magpie-community/opencode-agy-cli-auth"},{"spec":"safe-plugin-pkg"}]}`), 0o600); err != nil {
++		t.Fatal(err)
++	}
++	plugin.UseCached([]plugin.Provider{
++		{ID: "agy-cli", Spec: "@magpie-community/opencode-agy-cli-auth", Name: "AGY CLI"},
++		{ID: "safe-plug", Spec: "safe-plugin-pkg", Name: "Safe Plugin"},
++	})
++	if cached := plugin.Cached(); len(cached) != 1 || cached[0].ID != "safe-plug" {
++		t.Fatalf("plugin.Cached did not filter Antigravity plugin: %+v", cached)
++	}
++	plugin.UseCached(nil)
++
++	// Verify sharedAll / All / Find filter out Antigravity provider IDs and aliases.
++	providersPath := Path()
++	if err := os.MkdirAll(filepath.Dir(providersPath), 0o700); err != nil {
++		t.Fatal(err)
++	}
++	seeded := `{
++  "providers": [
++    {"id":"antigravity","name":"Antigravity","chat":"https://example.invalid/v1/chat/completions","key":"k1","models":["gemini-3.8-flash"]},
++    {"id":"agy-cli","name":"AGY CLI","chat":"https://example.invalid/v1/chat/completions","key":"k2","models":["gemini-3.8-flash"]},
++    {"id":"antigravity-plugin","name":"Antigravity Plugin","chat":"https://example.invalid/v1/chat/completions","key":"k3","models":["gemini-3.8-flash"]},
++    {"id":"renamed-ag","name":"Renamed AG","was":["antigravity"],"chat":"https://example.invalid/v1/chat/completions","key":"k4","models":["gemini-3.8-flash"]},
++    {"id":"preset-ag","name":"Preset AG","preset":"agy-cli","chat":"https://example.invalid/v1/chat/completions","key":"k5","models":["gemini-3.8-flash"]},
++    {"id":"safe-api","name":"Safe API","chat":"https://example.invalid/v1/chat/completions","key":"k6","models":["safe-model"]}
++  ]
++}`
++	if err := os.WriteFile(providersPath, []byte(seeded), 0o600); err != nil {
++		t.Fatal(err)
++	}
++	all := All()
++	if len(all) != 1 || all[0].ID != "safe-api" {
++		t.Fatalf("All() did not filter blocked Antigravity providers: %+v", all)
++	}
++	for _, id := range []string{"antigravity", "agy-cli", "antigravity-plugin", "renamed-ag", "preset-ag"} {
++		if p, err := Find(id); err == nil || p != nil {
++			t.Fatalf("Find(%q) returned provider %+v under Antigravity isolation", id, p)
++		}
++	}
++	if p, err := Find("safe-api"); err != nil || p == nil {
++		t.Fatalf("Find(safe-api) failed under Antigravity isolation: %v", err)
++	}
++}
++
++func TestAntigravityIsolationSkipsLegacyMigrationAndBackgroundPluginUpdates(t *testing.T) {
++	home := t.TempDir()
++	t.Setenv("HOME", home)
++	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
++	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
++	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
++	t.Setenv("MAGPIE_ANTIGRAVITY_ISOLATION", "1")
++
++	cfgDir := settings.Dir()
++	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
++		t.Fatal(err)
++	}
++	// Seed a legacy migration record for antigravity + unisolated plugin spec in plugins.json.
++	if err := os.WriteFile(migrationsPath(), []byte(`{"antigravity":{"state":"plugin","at":"2026-01-01T00:00:00Z"}}`), 0o600); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(plugin.ListPath(), []byte(`{"plugins":[{"spec":"@magpie-community/opencode-agy-cli-auth@0.0.1"},{"spec":"@magpie-community/opencode-antigravity-auth@0.0.1"}]}`), 0o600); err != nil {
++		t.Fatal(err)
++	}
++
++	prevAdd, prevUpgrade := addPlugin, upgradePlugin
++	calls := 0
++	addPlugin = func(_ context.Context, spec string) (plugin.Entry, error) {
++		calls++
++		t.Fatalf("unexpected addPlugin(%q) under Antigravity isolation", spec)
++		return plugin.Entry{}, nil
++	}
++	upgradePlugin = func(_ context.Context, pkg string) error {
++		calls++
++		t.Fatalf("unexpected upgradePlugin(%q) under Antigravity isolation", pkg)
++		return nil
++	}
++	t.Cleanup(func() {
++		addPlugin, upgradePlugin = prevAdd, prevUpgrade
++	})
++
++	keepMovedCurrent(context.Background())
++	if moves := MoveRetiring(context.Background()); len(moves) != 0 {
++		t.Fatalf("MoveRetiring attempted moves under isolation: %+v", moves)
++	}
++	if handed := HandOver(context.Background(), true); len(handed) != 0 {
++		t.Fatalf("HandOver attempted handover under isolation: %+v", handed)
++	}
++	if calls != 0 {
++		t.Fatalf("expected 0 plugin install/upgrade calls, got %d", calls)
++	}
++	if n, err := plugin.InstallMissing(context.Background()); n != 0 || err != nil {
++		t.Fatalf("InstallMissing did not skip Antigravity plugins: n=%d err=%v", n, err)
++	}
++	if u, err := plugin.CheckUpdates(context.Background()); err != nil || len(u.Waiting) != 0 || len(u.Updated) != 0 {
++		t.Fatalf("CheckUpdates did not skip Antigravity plugins: u=%+v err=%v", u, err)
++	}
++}
+diff --git a/internal/provider/google.go b/internal/provider/google.go
+index 5b86387..7aa7f45 100644
+--- a/internal/provider/google.go
++++ b/internal/provider/google.go
+@@ -42,6 +42,7 @@ import (
+ 	"github.com/yetone/magpie/internal/catalog"
+ 	"github.com/yetone/magpie/internal/edit"
+ 	"github.com/yetone/magpie/internal/probelog"
++	"github.com/yetone/magpie/internal/settings"
+ )
+ 
+ // CodeAssist is Google's Code Assist API, which magpie only speaks
+@@ -240,6 +241,9 @@ func googleLogins(agent string) []googleLogin {
+ // googleSavedLogins lists an app's saved accounts, the first in use first,
+ // served or not: its mover reads them to carry them over.
+ func googleSavedLogins(agent string) []googleLogin {
++	if settings.AntigravityIsolation() && IsBlockedAntigravityID(agent) {
++		return nil
++	}
+ 	own, hasOwn := googleAccount{}, false
+ 	if agent == "gemini" {
+ 		own, hasOwn = geminiOwnLogin()
+diff --git a/internal/provider/import_agy.go b/internal/provider/import_agy.go
+index 21625a0..9a01af1 100644
+--- a/internal/provider/import_agy.go
++++ b/internal/provider/import_agy.go
+@@ -10,6 +10,7 @@ import (
+ 	"github.com/tidwall/jsonc"
+ 	"github.com/yetone/magpie/internal/edit"
+ 	"github.com/yetone/magpie/internal/proc"
++	"github.com/yetone/magpie/internal/settings"
+ )
+ 
+ // Antigravity's CLI, agy, on a Gemini API key of the user's own: with
+@@ -38,6 +39,9 @@ func agySettingsPath() string {
+ 
+ // agyEnv is a variable as agy started in a terminal has it.
+ func agyEnv(k string) string {
++	if settings.AntigravityIsolation() {
++		return ""
++	}
+ 	if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+ 		return v
+ 	}
+@@ -45,6 +49,9 @@ func agyEnv(k string) string {
+ }
+ 
+ func readAgySettings(path string) ([]AppImport, error) {
++	if settings.AntigravityIsolation() {
++		return nil, nil
++	}
+ 	raw, err := edit.Read(path)
+ 	if err != nil {
+ 		return nil, err
+diff --git a/internal/provider/migrate.go b/internal/provider/migrate.go
+index d6a95cf..546cdb5 100644
+--- a/internal/provider/migrate.go
++++ b/internal/provider/migrate.go
+@@ -1052,6 +1052,9 @@ func MoveRetiring(ctx context.Context) map[string]error {
+ 	}
+ 	out := map[string]error{}
+ 	for _, id := range retiring() {
++		if settings.AntigravityIsolation() && IsBlockedAntigravityID(id) {
++			continue
++		}
+ 		m, ok := MigrationOf(id)
+ 		switch {
+ 		case ok && m.State == MovePlugin:
+@@ -1092,6 +1095,9 @@ func HandOver(ctx context.Context, accounts bool) map[string]error {
+ 	var pps []plugin.Provider
+ 	asked := false
+ 	for _, id := range MovableIDs() {
++		if settings.AntigravityIsolation() && IsBlockedAntigravityID(id) {
++			continue
++		}
+ 		mv := movers[id]
+ 		m, ok := MigrationOf(id)
+ 		if ok && m.State == MoveRemoved {
+@@ -1148,6 +1154,9 @@ func pluginReady(mv *mover) bool {
+ // left as it is.
+ func keepMovedCurrent(ctx context.Context) {
+ 	for _, id := range OnPlugins() {
++		if settings.AntigravityIsolation() && IsBlockedAntigravityID(id) {
++			continue
++		}
+ 		mv := movers[id]
+ 		if mv.min == "" {
+ 			continue
+diff --git a/internal/provider/provider.go b/internal/provider/provider.go
+index ba0e264..a7cdd73 100644
+--- a/internal/provider/provider.go
++++ b/internal/provider/provider.go
+@@ -997,6 +997,47 @@ func All() []Provider {
+ // model's price and a value resolved each copied every provider, every
+ // account's keys and headers, to read one (~15 MB in 2 minutes of an
+ // idle magpie with its window open).
++func isBlockedAntigravityBase(base string) bool {
++	return base == "antigravity" ||
++		base == "agy-cli" ||
++		base == "antigravity-plugin" ||
++		strings.HasPrefix(base, "antigravity-") ||
++		strings.HasPrefix(base, "agy-cli-")
++}
++
++// IsBlockedAntigravityID reports whether an ID, model route, or plugin spec
++// targets Antigravity or its CLI/plugin wrappers.
++func IsBlockedAntigravityID(id string) bool {
++	trimmed := strings.ToLower(strings.TrimSpace(id))
++	if trimmed == "" {
++		return false
++	}
++	if strings.Contains(trimmed, "opencode-agy-cli-auth") || strings.Contains(trimmed, "opencode-antigravity-auth") {
++		return true
++	}
++	if isBlockedAntigravityBase(trimmed) {
++		return true
++	}
++	prefix, _, ok := strings.Cut(trimmed, "/")
++	if ok && isBlockedAntigravityBase(prefix) {
++		return true
++	}
++	return false
++}
++
++// IsBlockedAntigravity reports whether p is an Antigravity provider or account.
++func IsBlockedAntigravity(p Provider) bool {
++	if IsBlockedAntigravityID(p.ID) || IsBlockedAntigravityID(p.Preset) {
++		return true
++	}
++	for _, prev := range p.Was {
++		if IsBlockedAntigravityID(prev) {
++			return true
++		}
++	}
++	return p.Account != nil && IsBlockedAntigravityID(p.Account.Agent)
++}
++
+ func sharedAll() []Provider {
+ 	held := heldOf("all", allProviders)
+ 	// asked once, from the settings a held look has read already: asked for
+@@ -1004,11 +1045,18 @@ func sharedAll() []Provider {
+ 	// model's price (agent.magpieModels, the GUI's drift every 15s and dsh's
+ 	// round every 30s), most of an idle magpie's CPU (xsw on Discord)
+ 	off := sync.OnceValue(func() bool { return settings.AccountDiscoveryOffIn(heldSettings()) })
++	isolateAGY := settings.AntigravityIsolation()
++	drop := func(p Provider) bool {
++		if isolateAGY && IsBlockedAntigravity(p) {
++			return true
++		}
++		return p.Account != nil && off() && !p.publicAccount()
++	}
+ 	for i, p := range held {
+-		if p.Account != nil && off() && !p.publicAccount() {
++		if drop(p) {
+ 			out := held[:i:i] // the first append copies
+ 			for _, p := range held[i+1:] {
+-				if p.Account == nil || p.publicAccount() {
++				if !drop(p) {
+ 					out = append(out, p)
+ 				}
+ 			}
+diff --git a/internal/settings/accounts.go b/internal/settings/accounts.go
+index 6332d14..69a999b 100644
+--- a/internal/settings/accounts.go
++++ b/internal/settings/accounts.go
+@@ -46,3 +46,9 @@ func noAccountsEnv() bool {
+ func CodexCallerOnly() bool {
+ 	return os.Getenv("MAGPIE_CODEX_CALLER_ONLY") == "1"
+ }
++
++// AntigravityIsolation keeps Antigravity CLI settings discovery, background
++// warmup/refresh loops, plugins, and routes out of Magpie.
++func AntigravityIsolation() bool {
++	return os.Getenv("MAGPIE_ANTIGRAVITY_ISOLATION") == "1" || CodexCallerOnly()
++}

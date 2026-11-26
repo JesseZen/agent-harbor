@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -144,21 +143,56 @@ func fetchMagpieCodexCatalogVariant(address string, lite bool) ([]byte, []magpie
 	if err != nil || len(body) > 4<<20 {
 		return nil, nil, errors.New("Magpie's Codex model catalog is unreadable or too large")
 	}
-	var catalog struct {
-		Models []magpieCodexModel `json:"models"`
-		Format string             `json:"magpie_responses_format"`
-	}
-	if json.NewDecoder(bytes.NewReader(body)).Decode(&catalog) != nil || catalog.Models == nil || !json.Valid(body) {
+	var rawObj map[string]json.RawMessage
+	if err := json.Unmarshal(body, &rawObj); err != nil || rawObj == nil {
 		return nil, nil, errors.New("Magpie returned an invalid Codex model catalog")
 	}
-	if lite && catalog.Format != "lite" {
+	rawModelsField, ok := rawObj["models"]
+	if !ok {
+		return nil, nil, errors.New("Magpie returned an invalid Codex model catalog")
+	}
+	var rawModels []json.RawMessage
+	if err := json.Unmarshal(rawModelsField, &rawModels); err != nil || rawModels == nil {
+		return nil, nil, errors.New("Magpie returned an invalid Codex model catalog")
+	}
+	var format string
+	if rawFormat, ok := rawObj["magpie_responses_format"]; ok {
+		_ = json.Unmarshal(rawFormat, &format)
+	}
+	if lite && format != "lite" {
 		return nil, nil, errMagpieResponsesLiteUnavailable
 	}
-	return body, catalog.Models, nil
+	models := make([]magpieCodexModel, 0, len(rawModels))
+	filteredRaw := make([]json.RawMessage, 0, len(rawModels))
+	for _, entry := range rawModels {
+		var model magpieCodexModel
+		if err := json.Unmarshal(entry, &model); err != nil {
+			return nil, nil, errors.New("Magpie returned an invalid Codex model catalog")
+		}
+		if isBlockedAntigravityModelID(model.Slug) || isBlockedAntigravityProvider(model.OwnedBy) || isBlockedAntigravityProvider(model.Provider) {
+			continue
+		}
+		models = append(models, model)
+		filteredRaw = append(filteredRaw, entry)
+	}
+	if len(filteredRaw) != len(rawModels) {
+		encodedModels, err := json.Marshal(filteredRaw)
+		if err != nil {
+			return nil, nil, errors.New("Magpie returned an invalid Codex model catalog")
+		}
+		rawObj["models"] = encodedModels
+		body, err = json.Marshal(rawObj)
+		if err != nil {
+			return nil, nil, errors.New("Magpie returned an invalid Codex model catalog")
+		}
+	}
+	return body, models, nil
 }
 
 type magpieCodexModel struct {
 	Slug             string `json:"slug"`
+	OwnedBy          string `json:"owned_by"`
+	Provider         string `json:"provider"`
 	UseResponsesLite bool   `json:"use_responses_lite"`
 	Levels           []struct {
 		Effort string `json:"effort"`
@@ -183,6 +217,9 @@ func checkMagpieResponsesLite(models []magpieCodexModel, route string) error {
 }
 
 func magpieCodexCatalog(address, directory, selected, effort, liteModel string) (string, error) {
+	if isBlockedAntigravityModelID(selected) || isBlockedAntigravityModelID(liteModel) {
+		return "", errors.New("Magpie Antigravity routes (antigravity, agy-cli, antigravity-plugin) are disabled in Harbor; choose another provider or run Antigravity CLI natively")
+	}
 	body, models, err := fetchMagpieCodexCatalogVariant(address, liteModel != "")
 	if err != nil {
 		return "", err

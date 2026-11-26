@@ -15,7 +15,12 @@ import (
 	"time"
 )
 
+var errExtensionsCodexOnly = errors.New("Extensions are available only for Codex Profiles; select a Codex Profile first")
+
 func (h harborService) InspectExtensionsLocal(_ context.Context, binding profileBinding) (extensionSnapshot, error) {
+	if binding.Client != "codex" {
+		return extensionSnapshot{}, errExtensionsCodexOnly
+	}
 	env, err := h.ResolveProfileClient(profileClientRequest{Binding: binding})
 	if err != nil {
 		return extensionSnapshot{}, err
@@ -26,6 +31,9 @@ func (h harborService) InspectExtensionsLocal(_ context.Context, binding profile
 }
 
 func (h harborService) InspectCodexSkills(ctx context.Context, binding profileBinding) ([]extensionItem, error) {
+	if binding.Client != "codex" {
+		return nil, errExtensionsCodexOnly
+	}
 	var skills []extensionItem
 	err := h.WithProfileClient(ctx, profileClientRequest{Binding: binding}, profileInspect, func(scope profileClientScope) error {
 		var err error
@@ -36,6 +44,9 @@ func (h harborService) InspectCodexSkills(ctx context.Context, binding profileBi
 }
 
 func (h harborService) SearchSkills(ctx context.Context, binding profileBinding, query string) ([]skillCatalogItem, error) {
+	if binding.Client != "codex" {
+		return nil, errExtensionsCodexOnly
+	}
 	query = strings.TrimSpace(query)
 	if len([]rune(query)) < 2 {
 		return nil, errors.New("enter at least two characters to search Skills")
@@ -234,6 +245,9 @@ func mergeSkillItems(local, rpc []extensionItem) []extensionItem {
 }
 
 func (h harborService) ToggleExtension(ctx context.Context, binding profileBinding, item extensionItem, enabled bool) error {
+	if binding.Client != "codex" {
+		return errExtensionsCodexOnly
+	}
 	if item.Path == "" {
 		return errors.New("skill path is unavailable; cannot update Profile config")
 	}
@@ -262,6 +276,9 @@ func (h harborService) ToggleExtension(ctx context.Context, binding profileBindi
 }
 
 func (h harborService) ExtensionExecCommand(ctx context.Context, binding profileBinding, action, target string) (*exec.Cmd, error) {
+	if binding.Client != "codex" {
+		return nil, errExtensionsCodexOnly
+	}
 	env, err := h.ResolveProfileClient(profileClientRequest{Binding: binding})
 	if err != nil {
 		return nil, err

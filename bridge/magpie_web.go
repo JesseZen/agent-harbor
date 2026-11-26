@@ -46,6 +46,9 @@ func openManagedWebPage() error {
 		return err
 	}
 	if record != nil {
+		if err := requireManagedAntigravityIsolation(record.Address); err != nil {
+			return err
+		}
 		if err := profileManagementSafety(record.Address); err != nil {
 			return err
 		}

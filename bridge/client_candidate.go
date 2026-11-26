@@ -16,7 +16,7 @@ func nativeClientProgram(client string) (string, error) {
 		return "", errors.New("managed Herdr integration discovery unavailable; reopen the workspace or inspect upstream support")
 	}
 	for _, v := range integrations {
-		if v.Target == client {
+		if v.clientKind() == client {
 			if !v.nativeExecutableReady() {
 				return "", errors.New("native executable or canonical kind unavailable; inspect Herdr integration support")
 			}

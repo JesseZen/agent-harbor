@@ -58,10 +58,13 @@ func (m harborModel) profilePage() (uiPage, bool) {
 	p.tabs("profiles", m.uiHover, m.uiFocus)
 	p.field("", "", "Current", cleanUI(m.activeProfileLabel()), false, false)
 	p.line(paint(fg("section"), "Profiles"))
-	actions := []uiAction{{ID: "profile:enter", Label: "Select", Key: "enter", Primary: true}, {ID: "profile:n", Label: "Create", Key: "n"}, {ID: "profile:r", Label: "Rename", Key: "r"}, {ID: "profile:d", Label: "Magpie default", Key: "d"}, {ID: "profile:esc", Label: "Back", Key: "esc"}}
+	actions := []uiAction{{ID: "profile:enter", Label: "Select", Key: "enter", Primary: true}, {ID: "profile:n", Label: "Create", Key: "n"}, {ID: "profile:r", Label: "Rename", Key: "r"}}
 	if m.profileCursor < len(m.profiles) {
-		actions = append(actions, uiAction{ID: "profile:c", Label: "Codex defaults", Key: "c"})
+		if _, err := bindingOf(m.profiles[m.profileCursor], "codex"); err == nil {
+			actions = append(actions, uiAction{ID: "profile:d", Label: "Magpie default", Key: "d"}, uiAction{ID: "profile:c", Label: "Codex defaults", Key: "c"})
+		}
 	}
+	actions = append(actions, uiAction{ID: "profile:esc", Label: "Back", Key: "esc"})
 	if s, ok := m.selected(); ok && !s.External && s.Profile == nil {
 		actions = append(actions, uiAction{ID: "profile:b", Label: "Bind reviewed original environment", Key: "b"})
 	}
@@ -119,16 +122,18 @@ func (m harborModel) profilePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		}
 		m.profiles = result.profiles
 		if m.activeProfile == nil {
-			b, err := bindingOf(result.selected, "codex")
+			b, err := primaryProfileBinding(result.selected)
 			if err == nil {
 				m.activeProfile = &b
-				m.accountProfile = &b
-				m.accountSnapshot = nil
-				if m.screen == "accounts" {
-					cmd := m.beginAccountInspect()
-					return m, cmd, true
+				if b.Client != agyClient {
+					m.accountProfile = &b
+					m.accountSnapshot = nil
+					if m.screen == "accounts" {
+						cmd := m.beginAccountInspect()
+						return m, cmd, true
+					}
+					m.accountGeneration++
 				}
-				m.accountGeneration++
 			}
 		}
 		return m, nil, true
@@ -234,7 +239,7 @@ func (m harborModel) profilePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 					return m, nil, true
 				}
 				var err error
-				b, err = bindingOf(m.profiles[m.profileCursor], "codex")
+				b, err = primaryProfileBinding(m.profiles[m.profileCursor])
 				if err != nil {
 					m.notice = err.Error()
 					return m, nil, true
@@ -305,7 +310,7 @@ func (m harborModel) profilePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		}
 	case "enter":
 		if m.profileCursor < len(m.profiles) {
-			b, err := bindingOf(m.profiles[m.profileCursor], "codex")
+			b, err := primaryProfileBinding(m.profiles[m.profileCursor])
 			if err != nil {
 				m.notice = err.Error()
 				return m, nil, true
@@ -316,12 +321,23 @@ func (m harborModel) profilePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 					return nil
 				}
 				n.activeProfile = &b
-				n.accountProfile = &b
-				n.accountSnapshot = nil
-				n.accountRow = ""
-				n.accountGeneration++
-				if n.ext.profile == nil || *n.ext.profile != b {
-					n.ext = extensionState{profile: &b, cache: n.ext.cache, generation: n.ext.generation + 1, discoverGeneration: n.ext.discoverGeneration + 1}
+				if b.Client != agyClient {
+					n.accountProfile = &b
+					n.accountSnapshot = nil
+					n.accountRow = ""
+					n.accountGeneration++
+					if n.ext.profile == nil || *n.ext.profile != b {
+						n.ext = extensionState{profile: &b, cache: n.ext.cache, generation: n.ext.generation + 1, discoverGeneration: n.ext.discoverGeneration + 1}
+					}
+				} else {
+					n.accountProfile = nil
+					n.accountSnapshot = nil
+					n.ext = extensionState{
+						cache:              n.ext.cache,
+						generation:         n.ext.generation + 1,
+						discoverGeneration: n.ext.discoverGeneration + 1,
+						err:                "Extensions are available only for Codex Profiles; press p to select a Codex Profile.",
+					}
 				}
 				n.generation++
 				n.screen = "sessions"
@@ -336,6 +352,9 @@ func (m harborModel) profilePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 				if n.profileReturn == "extensions" {
 					n.screen, n.scroll, n.uiFocus = "extensions", n.profileReturnScroll, ""
 					n.profileReturn = ""
+					if b.Client == agyClient {
+						return nil
+					}
 					return n.beginExtensionsInspect()
 				}
 				if n.profileReturn != "" {
@@ -347,6 +366,12 @@ func (m harborModel) profilePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			})
 		}
 	case "d":
+		if m.profileCursor >= len(m.profiles) {
+			return m, nil, true
+		}
+		if _, err := bindingOf(m.profiles[m.profileCursor], "codex"); err != nil {
+			return m, nil, true
+		}
 		var instances []magpieInstance
 		return m.serviceTask(func() error { var err error; instances, err = m.service.Instances(); return err }, func(n *harborModel, err error) tea.Cmd {
 			if err != nil {

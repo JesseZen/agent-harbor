@@ -53,6 +53,18 @@ func confirmRecoveryReview(s session, in *bufio.Reader, override string) (*codex
 	}
 	fmt.Println("External writers, login and conversation existence are not verified. Confirm this conversation is not open elsewhere.")
 	fmt.Printf("\nReview recovery\n\n  Session     %s\n  Directory   %q\n  CLI         %s\n  Reference   %v\n", s.ID, s.WorkingDirectory, s.CLI, s.Conversation.Reference)
+	if s.CLI == agyClient {
+		profileLabel := "Antigravity environment (shared existing environment)"
+		if s.Profile != nil {
+			if p, _, err := resolveProfileRecord(*s.Profile); err == nil && p.Name != "" {
+				profileLabel = p.Name + " (shared existing environment)"
+			}
+		}
+		fmt.Printf("  Profile     %s\n", profileLabel)
+	}
+	if cmd := exactAGYRecoveryCommand(s); cmd != "" {
+		fmt.Printf("  Command     %s\n", cmd)
+	}
 	if s.Mode == "magpie" {
 		if joinedCodex(s) {
 			fmt.Printf("  Connection  Magpie %s\n  Model       restored by Codex\n\n", s.MagpieURL)
@@ -65,7 +77,12 @@ func confirmRecoveryReview(s session, in *bufio.Reader, override string) (*codex
 		}
 		fmt.Println("Auxiliary requests may send parts of the conversation to other models or providers.")
 	} else {
-		fmt.Printf("  Connection  Native %s configuration and login\n\nCheck that the directory and conversation match. Native route or login may have changed; verify both. A provider name does not verify its destination.\n", s.CLI)
+		fmt.Printf("  Connection  Native %s configuration and login\n\n", s.CLI)
+		if s.CLI == agyClient {
+			fmt.Println("Shared OS Keychain login and external writers: unverified. Confirm the active Google account in agy before continuing.")
+		} else {
+			fmt.Println("Check that the directory and conversation match. Native route or login may have changed; verify both. A provider name does not verify its destination.")
+		}
 		if s.CLI == "codex" {
 			environment, err := sessionClientEnvironment(s)
 			if err != nil {

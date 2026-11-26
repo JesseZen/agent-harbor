@@ -41,6 +41,11 @@ func (h harborService) ProfileMagpieCatalog(ctx context.Context, req profileClie
 	if !ok {
 		return nil, errors.New("Magpie instance not found")
 	}
+	if instance.Kind == "managed" {
+		if err := requireManagedAntigravityIsolation(instance.Address); err != nil {
+			return nil, err
+		}
+	}
 	if env.Kind == profileIsolated {
 		if err := requireProfileSafeGateway(instance.Address); err != nil {
 			return nil, err
@@ -48,6 +53,9 @@ func (h harborService) ProfileMagpieCatalog(ctx context.Context, req profileClie
 	}
 	var official func() []catalogModel
 	if form == "caller" {
+		if err := requireCallerOnlyGateway(instance.Address); err != nil {
+			return nil, err
+		}
 		official = func() []catalogModel { return cachedCodexModelsIn(env.Home) }
 	}
 	return fetchCatalogWithOfficial(instance.Address, official)

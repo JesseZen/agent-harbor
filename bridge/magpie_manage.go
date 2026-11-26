@@ -52,6 +52,9 @@ func planManagement(instance magpieInstance, probe gatewayProbe, bundled string)
 	decision.Arguments = []string{"tui"}
 	decision.Environment, decision.Unset = instanceManagementEnvironment(probe)
 	if instance.Kind == "managed" {
+		if !probe.AntigravityIsolation {
+			return managementDecision{Probe: probe, Reason: managedAntigravityRestartHint}
+		}
 		root, err := bridgeHome()
 		if err != nil {
 			return managementDecision{Probe: probe, Reason: "managed Magpie home cannot be verified"}
@@ -69,13 +72,14 @@ func planManagement(instance magpieInstance, probe gatewayProbe, bundled string)
 			"XDG_STATE_HOME=" + filepath.Join(layout.Home, "state"),
 			"XDG_CACHE_HOME=" + filepath.Join(layout.Home, "cache"),
 			"MAGPIE_ADDR=" + gatewayAddressOf(probe.Address),
+			"MAGPIE_ANTIGRAVITY_ISOLATION=1",
 		}
 		if value := probe.variables["MAGPIE_CODEX_CALLER_ONLY"]; value != "" {
 			decision.Environment = append(decision.Environment, "MAGPIE_CODEX_CALLER_ONLY="+value)
 		}
 		decision.Unset = []string{"CLAUDE_CONFIG_DIR", "GEMINI_CLI_HOME", "PI_CODING_AGENT_DIR", "OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR"}
 	} else {
-		decision.Warning = "Magpie can change client configuration in this instance's environment; native sessions using those settings may also change."
+		decision.Warning = "Magpie can change client configuration in this instance's environment; native sessions using those settings may also change. External Magpie routing group members cannot be verified for Antigravity isolation; use Harbor-managed Magpie for gateway-enforced isolation."
 	}
 	if probe.Serves == "tui" {
 		decision.Warning = strings.TrimSpace(decision.Warning + " " + fmt.Sprintf("Another Magpie TUI at %s owns the gateway. Closing it stops the gateway and every session using it.", instance.Address))
@@ -101,7 +105,7 @@ func instanceManagementEnvironment(probe gatewayProbe) (overrides, unset []strin
 	// Magpie can edit client settings as well as its own configuration. Its
 	// management UI must not inherit the caller's client homes when the
 	// serving instance uses different ones (or leaves them unset).
-	for _, key := range []string{"MAGPIE_CODEX_CALLER_ONLY", "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "CODEX_HOME", "CODEX_SQLITE_HOME", "CLAUDE_CONFIG_DIR", "GEMINI_CLI_HOME", "PI_CODING_AGENT_DIR", "OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR"} {
+	for _, key := range []string{"MAGPIE_CODEX_CALLER_ONLY", "MAGPIE_ANTIGRAVITY_ISOLATION", "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "CODEX_HOME", "CODEX_SQLITE_HOME", "CLAUDE_CONFIG_DIR", "GEMINI_CLI_HOME", "PI_CODING_AGENT_DIR", "OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR"} {
 		if value := probe.variables[key]; value != "" {
 			overrides = append(overrides, key+"="+value)
 		} else {

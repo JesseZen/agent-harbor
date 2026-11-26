@@ -268,6 +268,11 @@ func magpieManageCommand(args []string) error {
 	}
 	// The bundled CLI is only needed to open a UI, not to explain a refusal.
 	bundled, _ := bundledMagpiePath()
+	if instance.Kind == "managed" {
+		if err := requireManagedAntigravityIsolation(instance.Address); err != nil {
+			return err
+		}
+	}
 	if err := profileManagementSafety(instance.Address); err != nil {
 		return err
 	}

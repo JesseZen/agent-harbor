@@ -1,5 +1,24 @@
 # Product acceptance gates
 
+## Antigravity CLI M1 (native-only & Magpie isolation)
+
+`python3 -B bridge/tests/antigravity_smoke.py --binary HARBOR --herdr HERDR --agy AGY`
+runs an isolated AGY-only Herdr/tmux workspace across outer `160×45`, `100×30`, `80×24`,
+and `60×24` popups. It verifies AGY-only startup, `New session` defaulting to `Antigravity CLI`
+and its shared `Antigravity environment` Profile, `Conversation recovery` `Cancel` (no hook or
+record written), `Prepare` (installs Herdr `PreInvocation` hook), `Skip`, native launch without
+inferred identity, `herdr agent resume-command` returning exact `["agy", "--conversation", ID]`,
+and full E2E `Resume conversation` (`Enter`) recovery across all three post-recovery branches
+via a compiled native Go `agy` fixture that records exact `os.Args` and runs the real installed
+`$HOME/.gemini/config/hooks.json` `PreInvocation` hook (`herdr-agent-state.sh`): no report stays
+unconfirmed (`needs_review`) while preserving the saved ID, same-ID report confirms `ready`
+(`observed`), and different-ID report preserves the saved ID and enters `conflict` (`Choose
+recovery target`). On macOS hosts with an active user Keychain, pass `--fixture-launch` alongside
+the real native `--agy` binary (or pass a native fixture executable and `--expect-screen`) to
+verify the real binary check and full E2E recovery flow without touching the host Keychain; real
+signed-in macOS recovery verification requires an isolated OS user account or equivalent isolated
+Keychain.
+
 ## Sessions Pin, Archive and group folding
 
 `python3 -B bridge/tests/sessions_organize_popup.py --binary HARBOR --herdr HERDR`

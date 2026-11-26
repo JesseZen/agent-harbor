@@ -10,15 +10,15 @@ import (
 )
 
 type appEnvironment struct {
-	Profile                             *profileBinding
-	DefaultInstance, LastConnection     string
-	LastMagpieInstance, LastMagpieModel string
-	CodexVersion, LocalHome, Directory  string
-	NativeConfig                        string
-	Projects                            []string
-	Clients                             []clientCapability
-	ClientDiscovery                     string
-	CodexOptions                        codexOptions
+	Profile                                        *profileBinding
+	DefaultInstance, LastConnection                string
+	LastMagpieInstance, LastMagpieModel            string
+	CodexVersion, AGYVersion, LocalHome, Directory string
+	NativeConfig                                   string
+	Projects                                       []string
+	Clients                                        []clientCapability
+	ClientDiscovery                                string
+	CodexOptions                                   codexOptions
 }
 
 func (h harborService) Environment() (appEnvironment, error) {
@@ -26,11 +26,27 @@ func (h harborService) Environment() (appEnvironment, error) {
 	if err != nil {
 		return appEnvironment{}, err
 	}
-	binding, err := bindingOf(selected, "codex")
+	binding, err := primaryProfileBinding(selected)
 	if err != nil {
 		return appEnvironment{}, err
 	}
 	return h.ProfileEnvironment(binding)
+}
+
+func (h harborService) EnsureAGYProfileBinding() (profileBinding, error) {
+	selected, err := h.ensureAGYProfile()
+	if err != nil {
+		return profileBinding{}, err
+	}
+	return bindingOf(selected, agyClient)
+}
+
+func (h harborService) EnsureCodexProfileBinding() (profileBinding, error) {
+	selected, err := h.ensureCodexProfile(false)
+	if err != nil {
+		return profileBinding{}, err
+	}
+	return bindingOf(selected, "codex")
 }
 
 func (h harborService) ProfileEnvironment(binding profileBinding) (appEnvironment, error) {
@@ -49,11 +65,19 @@ func (h harborService) ProfileEnvironment(binding profileBinding) (appEnvironmen
 	if err != nil {
 		return appEnvironment{}, err
 	}
-	result := appEnvironment{Profile: &binding, CodexVersion: codexVersion(clientEnv.Environment), LocalHome: clientEnv.Home, Directory: cwd}
+	result := appEnvironment{
+		Profile:      &binding,
+		CodexVersion: codexVersion(clientEnv.Environment),
+		AGYVersion:   agyVersion(clientEnv.Environment),
+		LocalHome:    clientEnv.Home,
+		Directory:    cwd,
+	}
 	if binding.Client == "codex" && client.LastCodexOptions != nil {
 		result.CodexOptions = *client.LastCodexOptions
 	}
-	result.NativeConfig = nativeCodexConfigSummary(clientEnv.Environment)
+	if binding.Client == "codex" {
+		result.NativeConfig = nativeCodexConfigSummary(clientEnv.Environment)
+	}
 	result.Clients, result.ClientDiscovery = discoverClientSubset()
 	registry, err := loadMagpieRegistry()
 	if err != nil {
@@ -235,7 +259,15 @@ func (h harborService) InstanceReports() ([]instanceReport, error) {
 	for _, i := range instances {
 		p := probeGateway(i.Address)
 		health := i.health(p)
-		reports = append(reports, instanceReport{magpieInstance: i, Health: health.State, Detail: health.Detail, Warnings: health.Warnings, Probe: p})
+		warnings := append([]string(nil), health.Warnings...)
+		if i.Kind == "managed" && p.State == gatewayVerified {
+			if err := requireManagedAntigravityIsolation(i.Address); err != nil {
+				warnings = append(warnings, err.Error())
+			}
+		} else if i.Kind != "managed" {
+			warnings = append(warnings, "External Magpie: direct Antigravity models are blocked, but external routing group members cannot be verified; use Harbor-managed Magpie for gateway-enforced isolation.")
+		}
+		reports = append(reports, instanceReport{magpieInstance: i, Health: health.State, Detail: health.Detail, Warnings: warnings, Probe: p})
 	}
 	return reports, nil
 }

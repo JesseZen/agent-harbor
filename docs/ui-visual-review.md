@@ -1,5 +1,11 @@
 # Harbor 视觉一致性检查
 
+## Antigravity CLI M1（2026-11-26）
+
+`New session` 选中 `Antigravity CLI` 时复用现有表单字段与固定底栏：标题显示 `Antigravity environment · shared existing environment`，Connection 显示 `Native · official Google / Gemini Enterprise sign-in`，Model 显示 `Native Antigravity configuration (read-only)`，不展示 Codex Options，并在表单下方用暗灰折行提示 `Shared OS Keychain login: external account switches outside Harbor cannot be verified.`。选中 AGY Profile 进入 `Extensions` 时不绑定 AGY Profile、隐藏搜索框与不可用的 `Discover`/`Plugins`/`Add`/`Update`/`Refresh` 动作（仅保留 `p Profile` 与导航），明确提示仅支持 Codex Profile。`Conversation recovery` 与恢复确认页复用共享文档页与确认页排版，恢复确认页展示 `Profile`、`Command: agy --conversation <ID>`（窄屏截断并在 `i Details` 展示完整命令）以及共享 OS Keychain 登录与外部写入未核验提示，在 60 列窄屏下保持完整换行与停靠底栏。Connections 对外部 Magpie 实例展示无法核验路由组成员的提示。
+
+已在 macOS arm64（Herdr `0.9.5` / tmux `3.6b`）与 CNB Linux amd64（Herdr `0.9.5` / tmux `3.5a`）隔离实机校验外层/弹窗内层 `160×45/105×33`、`100×30/57×21`、`80×24/41×16`、`60×24/46×15` 弹窗的新建、Hook 准备、恢复确认页、`i Details`、双客户端多 Profile `Codex ↔ Antigravity CLI` 切回以及 AGY Profile 下 `Extensions` 动作隐藏；macOS 捕获的 20 帧脱敏 ANSI（`new` / `setup` / `recovery-confirm` / `switch-codex` / `extensions-agy` × 四尺寸）已通过 `render_terminal.cjs`（Unicode 15-graphemes）渲染为 PNG 并逐张复核，确认字段列对齐、单处暗灰折行、`80×24` 比例滚动条与固定底栏均无异常。真实已登录 `agy 1.5.17` 隔离 Keyring 恢复（按用户单账号决定暂缓，不阻塞 M1）与远端工作区实机待补。
+
 ## Codex Responses 格式（2026-11-25）
 
 新建 Codex + Magpie 的 Options 在 Execution 组显示 Responses format。宽屏候选

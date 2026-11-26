@@ -39,25 +39,40 @@ func (m harborModel) filteredModels() []catalogModel {
 }
 func (m *harborModel) prepareNewSession() tea.Cmd {
 	m.generation++
-	generation, profile, service := m.generation, m.activeProfile, m.service
+	generation, selectedProfile, service := m.generation, m.activeProfile, m.service
 	preferred := ""
-	if profile != nil {
-		preferred = m.creationConnections[*profile]
+	if selectedProfile != nil {
+		preferred = m.creationConnections[*selectedProfile]
 	}
 	m.screen = "new-project-loading"
 	return func() tea.Msg {
 		var env appEnvironment
 		var err error
-		if profile != nil {
-			env, err = service.ProfileEnvironment(*profile)
+		if selectedProfile != nil {
+			env, err = service.ProfileEnvironment(*selectedProfile)
 		} else {
 			env, err = service.Environment()
+		}
+		var profiles []profile
+		if err == nil && env.Profile != nil && env.Profile.Client == "codex" && env.LastConnection == "" &&
+			(env.CodexVersion == "" || env.CodexVersion == "unknown") &&
+			env.AGYVersion != "" && env.AGYVersion != "unknown" {
+			if ensurer, ok := service.(interface {
+				EnsureAGYProfileBinding() (profileBinding, error)
+			}); ok {
+				if agyBinding, agyErr := ensurer.EnsureAGYProfileBinding(); agyErr == nil {
+					if agyEnv, envErr := service.ProfileEnvironment(agyBinding); envErr == nil {
+						env = agyEnv
+						profiles, _ = service.Profiles()
+					}
+				}
+			}
 		}
 		var models []catalogModel
 		if err == nil && (preferred == "magpie" || preferred == "" && env.LastConnection == "magpie") && env.LastMagpieInstance != "" && env.LastMagpieModel != "" {
 			models, _ = catalogForDraft(service, sessionDraft{Profile: env.Profile}, env.LastMagpieInstance)
 		}
-		return appNewReady{environment: env, models: models, err: err, generation: generation}
+		return appNewReady{environment: env, profiles: profiles, models: models, err: err, generation: generation}
 	}
 }
 

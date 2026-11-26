@@ -112,12 +112,20 @@ func profileLabel(b *profileBinding) string {
 }
 
 func validateProfileLaunch(s session) error {
+	if s.CLI == agyIntegrationTarget || (s.Profile != nil && s.Profile.Client == agyIntegrationTarget) {
+		return errors.New("use canonical client kind \"agy\" instead of \"antigravity_cli\"")
+	}
 	e, err := sessionClientEnvironment(s)
 	if err != nil {
 		return err
 	}
 	if !e.Executable {
 		return ErrProfileNotReady
+	}
+	if s.CLI == agyClient {
+		if err := checkAGYEnvironment(s, e); err != nil {
+			return err
+		}
 	}
 	if s.Profile != nil && s.Mode == "magpie" && e.Kind == profileIsolated {
 		if err := requireProfileSafeGateway(s.MagpieURL); err != nil {

@@ -57,14 +57,26 @@ func fetchCatalog(address string) ([]catalogModel, error) {
 	return fetchCatalogWithOfficial(address, cachedCodexModels)
 }
 
-func fetchCatalogWithOfficial(address string, official func() []catalogModel) ([]catalogModel, error) {
+func parseCatalogGatewayAddress(address string) (string, error) {
 	endpoint, err := url.Parse(address)
 	if err != nil || endpoint.Scheme != "http" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" || (endpoint.Path != "" && endpoint.Path != "/" && endpoint.Path != "/v1" && endpoint.Path != "/v1/") {
-		return nil, errors.New("use a local Magpie HTTP address without credentials or query parameters")
+		return "", errors.New("use a local Magpie HTTP address without credentials or query parameters")
 	}
 	ip := net.ParseIP(endpoint.Hostname())
 	if ip == nil || !ip.IsLoopback() || endpoint.Port() == "" {
-		return nil, errors.New("Magpie catalog address must use a loopback IP and port")
+		return "", errors.New("Magpie catalog address must use a loopback IP and port")
+	}
+	return "http://" + net.JoinHostPort(ip.String(), endpoint.Port()), nil
+}
+
+func fetchCatalogWithOfficial(address string, official func() []catalogModel) ([]catalogModel, error) {
+	base, err := parseCatalogGatewayAddress(address)
+	if err != nil {
+		return nil, err
+	}
+	endpoint, err := url.Parse(base)
+	if err != nil {
+		return nil, err
 	}
 	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
 	endpoint.Path = "/api/hello"
@@ -98,16 +110,21 @@ func fetchCatalogWithOfficial(address string, official func() []catalogModel) ([
 	if err != nil || len(body) > 2<<20 || !utf8.Valid(body) || json.NewDecoder(bytes.NewReader(body)).Decode(&data) != nil || data.Models == nil {
 		return nil, errors.New("Magpie returned an invalid model catalog")
 	}
+	filtered := make([]catalogModel, 0, len(data.Models))
 	for i := range data.Models {
 		data.Models[i].SupportsResponsesLite = identity.ResponsesLite && data.Models[i].SupportsResponsesLite
 		if data.Models[i].ID == "" {
 			return nil, errors.New("Magpie returned a model without an ID")
 		}
+		if isBlockedAntigravityCatalogModel(data.Models[i]) {
+			continue
+		}
+		filtered = append(filtered, data.Models[i])
 	}
 	if identity.CallerOnly && official != nil {
-		data.Models = append(official(), data.Models...)
+		filtered = append(official(), filtered...)
 	}
-	return data.Models, nil
+	return filtered, nil
 }
 
 func fetchCatalogEnvironment(address string, env []string) ([]catalogModel, error) {

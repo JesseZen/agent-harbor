@@ -39,12 +39,15 @@ for target in ${AGENT_HARBOR_CANDIDATE_TARGETS:-linux-amd64}; do
   if command -v sha256sum >/dev/null 2>&1; then
     lite_patch_sha=$(sha256sum "$bridge_root/../docs/magpie-responses-lite.patch" | cut -d ' ' -f 1)
     profiles_patch_sha=$(sha256sum "$bridge_root/../docs/magpie-profile-isolation.patch" | cut -d ' ' -f 1)
+    agy_patch_sha=$(sha256sum "$bridge_root/../docs/magpie-antigravity-isolation.patch" | cut -d ' ' -f 1)
   else
     lite_patch_sha=$(shasum -a 256 "$bridge_root/../docs/magpie-responses-lite.patch" | cut -d ' ' -f 1)
     profiles_patch_sha=$(shasum -a 256 "$bridge_root/../docs/magpie-profile-isolation.patch" | cut -d ' ' -f 1)
+    agy_patch_sha=$(shasum -a 256 "$bridge_root/../docs/magpie-antigravity-isolation.patch" | cut -d ' ' -f 1)
   fi
   test "$(cat "$deps/magpie/$magpie_asset.profiles-patch.sha256" 2>/dev/null || true)" = "$profiles_patch_sha" || { printf '%s\n' 'Wrong or missing Magpie Profile isolation patch attestation' >&2; exit 1; }
   test "$(cat "$deps/magpie/$magpie_asset.responses-lite-patch.sha256" 2>/dev/null || true)" = "$lite_patch_sha" || { printf '%s\n' 'Wrong or missing Magpie Responses Lite patch attestation' >&2; exit 1; }
+  test "$(cat "$deps/magpie/$magpie_asset.antigravity-isolation-patch.sha256" 2>/dev/null || true)" = "$agy_patch_sha" || { printf '%s\n' 'Wrong or missing Magpie Antigravity isolation patch attestation' >&2; exit 1; }
   case "$magpie_sha" in ''|*[!a-f0-9]*) printf '%s\n' 'Invalid Magpie candidate digest' >&2; exit 1 ;; esac
   test "${#magpie_sha}" = 64 || exit 1
   for entry in "herdr/$herdr_asset:$herdr_sha" "magpie/$magpie_asset:$magpie_sha"; do

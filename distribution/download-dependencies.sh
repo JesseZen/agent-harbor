@@ -23,6 +23,7 @@ EOF
   test "${#commit}" = 40 && test "${#checksum}" = 64 && test -z "$extra" || exit 1
   mkdir -p "$work/$dependency"
   third_patch=
+  fourth_patch=
   case "$dependency" in
     herdr)
       candidate="$work/herdr/herdr-candidate-$target"
@@ -36,6 +37,7 @@ EOF
       first_patch="$root/docs/magpie-caller-only.patch"
       second_patch="$root/docs/magpie-profile-isolation.patch"
       third_patch="$root/docs/magpie-responses-lite.patch"
+      fourth_patch="$root/docs/magpie-antigravity-isolation.patch"
       attestation=profiles-patch ;;
   esac
   patch_pair="$(digest "$first_patch"):$(digest "$second_patch")"
@@ -43,6 +45,10 @@ EOF
   if [ -n "$third_patch" ]; then
     lite_patch_sha=$(digest "$third_patch")
     expected_patches="$patch_pair:$lite_patch_sha"
+  fi
+  if [ -n "$fourth_patch" ]; then
+    agy_patch_sha=$(digest "$fourth_patch")
+    expected_patches="$expected_patches:$agy_patch_sha"
   fi
   test "$patches" = "$expected_patches" || { printf 'Patch lock mismatch: %s\n' "$dependency" >&2; exit 1; }
   base="https://github.com/JesseZen/$dependency/releases/download/$tag/$dependency-$target"
@@ -55,6 +61,9 @@ EOF
   printf '%s\n' "${patch_pair#*:}" > "$candidate.$attestation.sha256"
   if [ -n "$third_patch" ]; then
     printf '%s\n' "$lite_patch_sha" > "$candidate.responses-lite-patch.sha256"
+  fi
+  if [ -n "$fourth_patch" ]; then
+    printf '%s\n' "$agy_patch_sha" > "$candidate.antigravity-isolation-patch.sha256"
   fi
 done
 

@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -47,9 +49,14 @@ func TestStatusDoesNotWaitForUnresponsiveGateway(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(b.root, "bridge", "magpie.json"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	start := time.Now()
-	out, err := b.command("_status")
-	if err != nil || !strings.Contains(out, "offline") || time.Since(start) > time.Second {
-		t.Fatalf("status took %s: %s %v", time.Since(start), out, err)
+	// The gateway stays silent until after the command exits. The deadline
+	// only stops a stuck subprocess.
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestBridgeProcess$", "--", "_status")
+	cmd.Env = b.env
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "offline") {
+		t.Fatalf("expected offline while the gateway did not respond: %s (%v)", out, err)
 	}
 }

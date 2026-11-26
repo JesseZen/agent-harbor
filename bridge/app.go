@@ -41,6 +41,7 @@ type appLoaded struct {
 type appNewReady struct {
 	generation  uint64
 	environment appEnvironment
+	profiles    []profile
 	models      []catalogModel
 	err         error
 }
@@ -157,6 +158,7 @@ type harborModel struct {
 	formActive          bool
 	formFocus           int
 	formSaved           sessionDraft
+	formCodexProfile    *profileBinding
 	creationConnections map[profileBinding]string
 	codexEditor         codexOptionEditor
 	creating            bool
@@ -220,7 +222,7 @@ func (m harborModel) load() tea.Cmd {
 		var initial *profileBinding
 		if p, err := m.service.EnsureProfiles(); err == nil {
 			profiles, _ = m.service.Profiles()
-			if b, err := bindingOf(p, "codex"); err == nil {
+			if b, err := primaryProfileBinding(p); err == nil {
 				initial = &b
 			}
 		}
@@ -566,15 +568,19 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		var accounts tea.Cmd
-		if m.screen == "accounts" && m.accountProfile == nil && m.activeProfile != nil {
+		if m.screen == "accounts" && m.accountProfile == nil && m.activeProfile != nil && m.activeProfile.Client != agyClient {
 			m.accountProfile = m.activeProfile
 			accounts = m.beginAccountInspect()
 		}
 		var extensions tea.Cmd
 		if m.screen == "extensions" && m.ext.profile == nil && m.activeProfile != nil {
-			b := *m.activeProfile
-			m.ext.profile = &b
-			extensions = m.beginExtensionsInspect()
+			if m.activeProfile.Client == agyClient {
+				m.ext.err = "Extensions are available only for Codex Profiles; press p to select a Codex Profile."
+			} else {
+				b := *m.activeProfile
+				m.ext.profile = &b
+				extensions = m.beginExtensionsInspect()
+			}
 		}
 		m.refreshing = false
 		previousDiscovery := m.discoveryNotice
@@ -820,6 +826,9 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.environment = msg.environment
+		if len(msg.profiles) > 0 {
+			m.profiles = msg.profiles
+		}
 		if m.activeProfile == nil {
 			m.activeProfile = msg.environment.Profile
 		}
@@ -832,10 +841,21 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if connection != "magpie" {
 			connection = "local"
 		}
+		m.formCodexProfile = nil
+		if msg.environment.Profile != nil && msg.environment.Profile.Client != agyClient {
+			b := *msg.environment.Profile
+			m.formCodexProfile = &b
+		}
 		m.draft = sessionDraft{
 			Profile: msg.environment.Profile, Connection: connection, Directory: msg.environment.Directory,
 			Instance: msg.environment.LastMagpieInstance, Model: msg.environment.LastMagpieModel,
 			CodexOptions: msg.environment.CodexOptions.saved(),
+		}
+		if msg.environment.Profile != nil && msg.environment.Profile.Client == agyClient {
+			m.draft.Client = agyClient
+			m.draft.Connection = "local"
+			m.draft.Instance, m.draft.Model = "", ""
+			m.draft.CodexOptions = nil
 		}
 		m.models, m.modelsInstance = msg.models, m.draft.Instance
 		m.newInstances = nil
@@ -1262,12 +1282,12 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.screen = "accounts"
 			m.accountRow = ""
 			m.scroll = 0
-			if m.activeProfile != nil {
+			if m.activeProfile != nil && m.activeProfile.Client != agyClient {
 				b := *m.activeProfile
 				m.accountProfile = &b
 				m.accountSnapshot = nil
 			}
-			if m.formActive && m.draft.Profile != nil {
+			if m.formActive && m.draft.Profile != nil && m.draft.Profile.Client != agyClient {
 				b := *m.draft.Profile
 				m.accountProfile = &b
 				m.accountSnapshot = nil

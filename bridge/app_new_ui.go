@@ -1,9 +1,11 @@
 package main
 
 import (
-	tea "github.com/charmbracelet/bubbletea"
 	"path/filepath"
 	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // Client rows carry upstream target IDs rather than indices into a changing list.
@@ -23,7 +25,7 @@ func (m harborModel) visibleCreationClients() []clientCapability {
 	out := []clientCapability{}
 	query := strings.ToLower(m.input.Value())
 	for _, c := range rows {
-		if strings.Contains(strings.ToLower(c.Target+" "+c.Label), query) {
+		if strings.Contains(strings.ToLower(c.Target+" "+c.clientKind()+" "+c.Label), query) {
 			out = append(out, c)
 		}
 	}
@@ -39,13 +41,21 @@ func (m harborModel) newSessionPage() (uiPage, bool) {
 	p := newUIPage(m.width, m.height)
 	switch m.screen {
 	case "new-recovery":
-		return secondaryDocument(m.width, m.height, "Conversation recovery", "Profile: "+m.profileDisplayLabel(m.draft.Profile)+"\n\nRecovery needs Herdr’s Codex identity hooks in this Profile. Prepare enables hooks; Codex will ask you to trust them.\n\nSkip opens without automatic recovery. No conversation identity will be inferred.\n\nCancel returns to the form without creating a record or terminal.", []uiAction{{ID: "recovery:yes", Label: "Prepare and create", Key: "y"}, {ID: "recovery:skip", Label: "Skip and create", Key: "s"}, {ID: "recovery:esc", Label: "Cancel", Key: "esc"}, {ID: "recovery:?", Label: "Help", Key: "?"}}, m.uiFocus, m.scroll), true
+		setup := "Recovery needs Herdr’s Codex identity hooks in this Profile. Prepare enables hooks; Codex will ask you to trust them."
+		if m.selectedClient() == agyClient {
+			setup = "Prepare installs Herdr's hook in shared Antigravity settings, also used outside Harbor. The hook needs Python 3."
+		}
+		return secondaryDocument(m.width, m.height, "Conversation recovery", "Profile: "+m.profileDisplayLabel(m.draft.Profile)+"\n\n"+setup+"\n\nSkip opens without automatic recovery. No conversation identity will be inferred.\n\nCancel returns to the form without creating a record or terminal.", []uiAction{{ID: "recovery:yes", Label: "Prepare and create", Key: "y"}, {ID: "recovery:skip", Label: "Skip and create", Key: "s"}, {ID: "recovery:esc", Label: "Cancel", Key: "esc"}, {ID: "recovery:?", Label: "Help", Key: "?"}}, m.uiFocus, m.scroll), true
 	case "new-directory":
 		return m.directoryPage(), true
 	case "new-form":
 		p.title("New session · Profile: " + m.profileDisplayLabel(m.draft.Profile))
 		model := "Native " + m.selectedClient() + " configuration (read-only)"
 		connection := "Native · " + m.selectedClient() + " settings and login"
+		if m.selectedClient() == agyClient {
+			model = "Native Antigravity configuration (read-only)"
+			connection = "Native · official Google / Gemini Enterprise sign-in"
+		}
 		if m.selectedClient() == "codex" && m.environment.NativeConfig != "" {
 			model = m.environment.NativeConfig
 		}
@@ -66,13 +76,18 @@ func (m harborModel) newSessionPage() (uiPage, bool) {
 		if name == "" {
 			name = "Automatic · " + filepath.Base(m.draft.Directory)
 		}
-		values := []string{m.draft.Directory, m.selectedClient(), connection, model, m.newSessionOptionsSummary(), name}
+		values := []string{m.draft.Directory, clientLabel(m.selectedClient()), connection, model, m.newSessionOptionsSummary(), name}
 		icons := []string{"📂", "🤖", "🔌", "🧠", "🎛️", "💬"}
 		for i := range values {
 			if !m.formFieldVisible(i) {
 				continue
 			}
 			p.field("new-field:"+formLabels[i], icons[i], formLabels[i], values[i], m.formFocus == i, i != formModel || m.draft.Connection == "magpie")
+		}
+		if m.selectedClient() == agyClient {
+			for _, line := range strings.Split(ansi.Wrap("Shared OS Keychain login: external account switches outside Harbor cannot be verified.", max(1, p.Width-2), ""), "\n") {
+				p.line(paint(fg("muted"), line))
+			}
 		}
 		actions := []uiAction{{ID: "new-create", Label: "Create", Key: "ctrl+s", Primary: true}, {ID: "new-cancel", Label: "Cancel", Key: "esc"}}
 		if m.creating {
@@ -105,18 +120,21 @@ func (m harborModel) newSessionPage() (uiPage, bool) {
 		p.ListStart = start
 		for i := start; i < min(len(rows), start+count); i++ {
 			c := rows[i]
+			kind := c.clientKind()
 			label := c.Label
 			if label == "" {
-				label = c.Target
+				label = clientLabel(kind)
 			}
 			status := "Native start: unknown · hook only"
-			if c.Target == "codex" {
+			if kind == "codex" {
 				status = "Native + Magpie · " + orUnknown(m.environment.CodexVersion)
+			} else if kind == agyClient && c.nativeExecutableReady() {
+				status = "Native only · " + orUnknown(m.environment.AGYVersion)
 			} else if c.nativeExecutableReady() {
 				status = "Native executable · recovery unverified"
 			}
 			id := "new-client:" + c.Target
-			p.listRow(id, "🤖", label, status, m.rowStyle(id, i == m.clientCursor && m.uiFocus != "new-client-search", c.Target == m.selectedClient()))
+			p.listRow(id, "🤖", label, status, m.rowStyle(id, i == m.clientCursor && m.uiFocus != "new-client-search", kind == m.selectedClient()))
 		}
 		p.scrollRail(listTop, len(p.Lines)-listTop, len(rows), start)
 		p.Hint = "↑↓/jk select · / search"
@@ -126,7 +144,10 @@ func (m harborModel) newSessionPage() (uiPage, bool) {
 		rows = m.visibleCreationClients()
 		if len(rows) > 0 {
 			c := rows[min(max(0, m.clientCursor), len(rows)-1)]
-			if c.Target != "codex" {
+			if c.clientKind() == agyClient {
+				p.line("Native Google / Gemini Enterprise sign-in · shared OS Keychain")
+				p.line("Magpie: disabled for Antigravity sessions")
+			} else if c.Target != "codex" {
 				p.line("Identity: unknown · Recovery: unknown")
 				p.line("Magpie: unavailable · isolation unproven")
 			}
@@ -153,9 +174,15 @@ func (m harborModel) newSessionPage() (uiPage, bool) {
 		p.title("Connection")
 		native := m.formSaved.Connection == "local"
 		magpie := m.formSaved.Connection == "magpie"
-		p.listRow("new-native", selectorMark(native), "Native", m.selectedClient()+" settings and login", m.rowStyle("new-native", m.connectionCursor == 0, native))
-		p.listRow("new-magpie", selectorMark(magpie), "Magpie", "Choose instance and model", m.rowStyle("new-magpie", m.connectionCursor == 1, magpie))
-		p.Hint = "↑↓/jk select"
+		if m.selectedClient() == agyClient {
+			p.listRow("new-native", selectorMark(native), "Native", "Official Google / Gemini Enterprise sign-in", m.rowStyle("new-native", true, native))
+			p.line(paint(fg("muted"), "Magpie routing is disabled for Antigravity CLI sessions."))
+			p.Hint = "Enter select Native · Esc back"
+		} else {
+			p.listRow("new-native", selectorMark(native), "Native", m.selectedClient()+" settings and login", m.rowStyle("new-native", m.connectionCursor == 0, native))
+			p.listRow("new-magpie", selectorMark(magpie), "Magpie", "Choose instance and model", m.rowStyle("new-magpie", m.connectionCursor == 1, magpie))
+			p.Hint = "↑↓/jk select"
+		}
 		p.shortcuts([]uiAction{{ID: "new-connection-select", Label: "Select", Key: "enter", Primary: true}, {ID: "new-back", Label: "Cancel", Key: "esc"}}, m.uiFocus)
 		if m.notice != "" {
 			p.line(cleanUI(m.notice))
@@ -358,40 +385,156 @@ func (m harborModel) newSessionPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 }
 
 func activateClient(m harborModel, c clientCapability) (tea.Model, tea.Cmd, bool) {
-	if c.Target != "codex" && !c.nativeExecutableReady() {
+	kind := c.clientKind()
+	if kind != "codex" && !c.nativeExecutableReady() {
 		m.notice = "Hook integration only; upstream native startup is unverified."
 		return m, nil, true
 	}
-	if c.Target != "codex" && m.draft.Connection == "magpie" {
-		m.notice = "Choose Native before selecting this client; Magpie isolation is unverified."
-		return m, nil, true
-	}
-	if m.draft.Profile != nil {
-		binding := *m.draft.Profile
-		var environment profileClientEnvironment
+	if kind == agyClient {
+		var prevNonAGY *profileBinding
+		if m.draft.Profile != nil && m.draft.Profile.Client != agyClient {
+			copyBinding := *m.draft.Profile
+			prevNonAGY = &copyBinding
+		}
+		var binding profileBinding
+		var refreshedProfiles []profile
 		return m.serviceTask(func() error {
-			var err error
-			environment, err = m.service.ResolveProfileClient(profileClientRequest{Binding: binding})
-			return err
+			if ensurer, ok := m.service.(interface {
+				EnsureAGYProfileBinding() (profileBinding, error)
+			}); ok {
+				var err error
+				binding, err = ensurer.EnsureAGYProfileBinding()
+				if err == nil {
+					refreshedProfiles, _ = m.service.Profiles()
+				}
+				return err
+			}
+			if m.draft.Profile != nil {
+				binding = *m.draft.Profile
+				binding.Client = agyClient
+				return nil
+			}
+			return ErrProfileUnsupported
 		}, func(n *harborModel, err error) tea.Cmd {
 			if err != nil {
 				n.notice = err.Error()
 				return nil
 			}
-			if environment.Kind == profileIsolated && c.Target != "codex" {
-				n.notice = "This client requires an explicitly selected existing environment; isolated support is available for Codex."
-				return nil
+			if prevNonAGY != nil {
+				n.formCodexProfile = prevNonAGY
 			}
-			binding.Client = c.Target
+			if len(refreshedProfiles) > 0 {
+				n.profiles = refreshedProfiles
+			}
 			n.draft.Profile = &binding
-			n.setDraftClient(c.Target)
+			n.draft.Connection = "local"
+			n.draft.Instance, n.draft.Model = "", ""
+			n.draft.ResponsesFormat, n.draft.ResponsesLiteModel = "", ""
+			n.setDraftClient(agyClient)
 			n.screen = "new-form"
 			n.uiFocus = ""
 			n.notice = ""
 			return nil
 		})
 	}
-	m.setDraftClient(c.Target)
+	if kind != "codex" && m.draft.Connection == "magpie" {
+		m.notice = "Choose Native before selecting this client; Magpie isolation is unverified."
+		return m, nil, true
+	}
+	if m.draft.Profile != nil {
+		binding := *m.draft.Profile
+		fromAGY := binding.Client == agyClient
+		needCodexProfile := false
+		if kind == "codex" && fromAGY {
+			switch {
+			case m.formCodexProfile != nil && m.formCodexProfile.Client == "codex":
+				binding = *m.formCodexProfile
+			case m.activeProfile != nil && m.activeProfile.Client == "codex":
+				binding = *m.activeProfile
+			default:
+				foundCodex := false
+				for _, p := range m.profiles {
+					if codexBinding, err := bindingOf(p, "codex"); err == nil {
+						binding = codexBinding
+						foundCodex = true
+						break
+					}
+				}
+				if !foundCodex {
+					needCodexProfile = true
+				}
+			}
+		}
+		var environment profileClientEnvironment
+		var profileEnv appEnvironment
+		var hasProfileEnv bool
+		var refreshedProfiles []profile
+		return m.serviceTask(func() error {
+			var err error
+			if needCodexProfile {
+				ensurer, ok := m.service.(interface {
+					EnsureCodexProfileBinding() (profileBinding, error)
+				})
+				if !ok {
+					return ErrProfileUnsupported
+				}
+				binding, err = ensurer.EnsureCodexProfileBinding()
+				if err != nil {
+					return err
+				}
+				if list, listErr := m.service.Profiles(); listErr == nil {
+					refreshedProfiles = list
+				}
+			}
+			if kind == "codex" && binding.Client == agyClient {
+				return ErrProfileUnsupported
+			}
+			environment, err = m.service.ResolveProfileClient(profileClientRequest{Binding: binding})
+			if err != nil {
+				return err
+			}
+			if kind == "codex" && fromAGY {
+				if env, envErr := m.service.ProfileEnvironment(binding); envErr == nil {
+					profileEnv = env
+					hasProfileEnv = true
+				}
+			}
+			return nil
+		}, func(n *harborModel, err error) tea.Cmd {
+			if err != nil {
+				n.notice = err.Error()
+				return nil
+			}
+			if environment.Kind == profileIsolated && kind != "codex" {
+				n.notice = "This client requires an explicitly selected existing environment; isolated support is available for Codex."
+				return nil
+			}
+			if len(refreshedProfiles) > 0 {
+				n.profiles = refreshedProfiles
+			}
+			binding.Client = kind
+			if hasProfileEnv {
+				n.environment = profileEnv
+			}
+			if kind != agyClient {
+				savedBinding := binding
+				n.formCodexProfile = &savedBinding
+			}
+			n.draft.Profile = &binding
+			n.setDraftClient(kind)
+			if kind == "codex" && fromAGY {
+				n.draft.CodexOptions = n.environment.CodexOptions.saved()
+				if n.draft.Connection != "magpie" {
+					n.draft.Instance, n.draft.Model = n.environment.LastMagpieInstance, n.environment.LastMagpieModel
+				}
+			}
+			n.screen = "new-form"
+			n.uiFocus = ""
+			n.notice = ""
+			return nil
+		})
+	}
+	m.setDraftClient(kind)
 	m.screen = "new-form"
 	m.formFocus = 0
 	m.uiFocus = ""

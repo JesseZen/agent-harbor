@@ -6,6 +6,23 @@ import (
 	"strings"
 )
 
+func (m harborModel) draftInstanceExternal() bool {
+	if m.draft.Instance == managedInstanceID {
+		return false
+	}
+	for _, r := range m.newInstances {
+		if r.ID == m.draft.Instance {
+			return r.Kind != "managed"
+		}
+	}
+	for _, r := range m.reports {
+		if r.ID == m.draft.Instance {
+			return r.Kind != "managed"
+		}
+	}
+	return m.draft.Instance != ""
+}
+
 // The saved form is the applied value; list cursors only express consideration.
 func selectorMark(selected bool) string {
 	if selected {
@@ -96,6 +113,9 @@ func (m harborModel) connectionSelectorPage() (uiPage, bool) {
 		}
 		wrap("Auxiliary requests may send conversation parts to other providers.")
 		wrap("Groups may switch members; an ID does not prove the destination.")
+		if m.draftInstanceExternal() {
+			wrap("External Magpie: direct Antigravity models are blocked, but external routing group members cannot be verified; use Harbor-managed Magpie for gateway-enforced isolation.")
+		}
 		action := uiAction{ID: "selector-apply", Label: "Acknowledge & apply", Key: "enter", Primary: true}
 		if len(rows) == 0 {
 			action.Disabled = "No matching models"
@@ -106,6 +126,9 @@ func (m harborModel) connectionSelectorPage() (uiPage, bool) {
 		p.line("Magpie · " + m.draft.Instance)
 		wrap("Auxiliary requests may send conversation parts to other providers.")
 		wrap("Groups may switch members; an ID does not prove the destination.")
+		if m.draftInstanceExternal() {
+			wrap("External Magpie: direct Antigravity models are blocked, but external routing group members cannot be verified; use Harbor-managed Magpie for gateway-enforced isolation.")
+		}
 		footer.shortcut(uiAction{ID: "selector-ack", Label: "Acknowledge & apply", Key: "enter", Primary: true}, m.uiFocus == "selector-ack")
 	default:
 		return p, false

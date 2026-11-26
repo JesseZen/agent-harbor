@@ -88,8 +88,18 @@ func (m *harborModel) invalidateExtensionsCache() {
 
 func (m *harborModel) beginExtensionsInspect() tea.Cmd {
 	if m.ext.profile == nil && m.activeProfile != nil {
+		if m.activeProfile.Client == agyClient {
+			m.ext.err = "Extensions are available only for Codex Profiles; press p to select a Codex Profile."
+			return nil
+		}
 		b := *m.activeProfile
 		m.ext.profile = &b
+	}
+	if m.ext.profile != nil && m.ext.profile.Client != "codex" {
+		m.ext.profile = nil
+		m.ext.snapshot = nil
+		m.ext.err = "Extensions are available only for Codex Profiles; press p to select a Codex Profile."
+		return nil
 	}
 	if m.ext.profile == nil || m.ext.loading {
 		return nil
@@ -243,6 +253,9 @@ func (m harborModel) extensionsActions() []uiAction {
 			{ID: "ext:back", Key: "esc", Label: "Cancel"},
 		}
 	}
+	if m.ext.profile == nil || m.ext.profile.Client != "codex" {
+		return []uiAction{{ID: "ext:profile", Key: "p", Label: "Profile"}}
+	}
 	actions := []uiAction{
 		{ID: "ext:discover", Key: "d", Label: "Discover Skills"},
 		{ID: "ext:plugins", Key: "b", Label: "Plugins"},
@@ -293,6 +306,19 @@ func (m harborModel) extensionsPage() (uiPage, bool) {
 	p := newUIPage(m.width, m.height)
 	p.line(paint(fg("brand"), m.extensionsTitle()))
 	p.tabs("extensions", m.uiHover, m.uiFocus)
+	if m.ext.profile == nil || m.ext.profile.Client != "codex" {
+		msg := m.ext.err
+		if msg == "" {
+			msg = "Extensions are available only for Codex Profiles; press p to select a Codex Profile."
+		}
+		p.line("")
+		for _, r := range strings.Split(ansi.Wrap(cleanUI(msg), max(1, p.Width-2), ""), "\n") {
+			p.line(paint(fg("muted"), r))
+		}
+		p.shortcuts(m.extensionsActions(), "")
+		p.Hint = tabHint + " · ? help"
+		return p.finish(0), true
+	}
 	p.search(m.ext.filter, "Filter installed Skills", m.ext.searching, m.input)
 
 	footer := newUIPage(m.width, m.height)
@@ -884,6 +910,13 @@ func (m harborModel) extensionsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 			m.cancelRefresh()
 		}
 		return m, tea.Quit, true
+	case "p":
+		return m.extensionsActivate("ext:profile")
+	}
+	if m.ext.profile == nil || m.ext.profile.Client != "codex" {
+		return m, nil, true
+	}
+	switch k {
 	case "/":
 		m.ext.searching = true
 		m.input.SetValue(m.ext.filter)
@@ -913,16 +946,20 @@ func (m harborModel) extensionsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 		return m.extensionsActivate("ext:plugins")
 	case "r":
 		return m.extensionsActivate("ext:refresh")
-	case "p":
-		m.profileReturn, m.profileReturnScroll = "extensions", m.scroll
-		m.screen = "profile-list"
-		m.scroll = 0
-		return m, m.loadProfiles(), true
 	}
 	return m, nil, true
 }
 
 func (m harborModel) extensionsActivate(id string) (tea.Model, tea.Cmd, bool) {
+	if id == "ext:profile" {
+		m.profileReturn, m.profileReturnScroll = "extensions", m.scroll
+		m.screen = "profile-list"
+		m.scroll = 0
+		return m, m.loadProfiles(), true
+	}
+	if id != "ext:back" && (m.ext.profile == nil || m.ext.profile.Client != "codex") {
+		return m, nil, true
+	}
 	switch id {
 	case "ext:discover":
 		m.screen = "extensions-discover"

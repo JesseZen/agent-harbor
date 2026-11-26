@@ -20,21 +20,26 @@ const missingConversationRecovery = "Conversation identity was not captured. Aut
 // These commands operate in the Session's resolved client environment, never
 // the selected UI Profile or the runner's ambient CODEX_HOME. Installation is
 // Herdr's responsibility; Codex retains responsibility for hook trust.
-func codexIntegrationStatus(herdr, dir string, env []string) (bool, error) {
+func recoveryIntegrationStatus(herdr, dir string, env []string, target string) (bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, herdr, "integration", "status")
 	cmd.Env, cmd.Dir = env, dir
 	out, err := cmd.Output()
+	prefix := strings.ToLower(target) + ": "
 	if err == nil && len(out) <= 65536 {
 		for _, line := range strings.Split(string(out), "\n") {
 			line = strings.ToLower(strings.TrimSpace(line))
-			if strings.HasPrefix(line, "codex: ") {
-				return strings.HasPrefix(line, "codex: current"), nil
+			if strings.HasPrefix(line, prefix) {
+				return strings.HasPrefix(line, prefix+"current"), nil
 			}
 		}
 	}
-	return false, errors.New("could not inspect Herdr Codex identity integration in this Profile")
+	return false, fmt.Errorf("could not inspect Herdr %s identity integration in this Profile", target)
+}
+
+func codexIntegrationStatus(herdr, dir string, env []string) (bool, error) {
+	return recoveryIntegrationStatus(herdr, dir, env, "codex")
 }
 
 func codexHooksEnabled(home string) (*bool, error) {
@@ -175,7 +180,11 @@ func sessionStatusBadge(s sessionView) (string, string) {
 // Prepare before publishing a record or opening a pane. Recheck the exact
 // bound environment under its client lock; never use the selected Profile.
 func (h harborService) PrepareRecovery(d sessionDraft) error {
-	if d.Client != "codex" || d.Profile == nil || os.Getenv("HERDR_BIN_PATH") == "" {
+	return h.prepareBoundRecovery(d, nil, io.Discard)
+}
+
+func (h harborService) prepareBoundRecovery(d sessionDraft, in io.Reader, out io.Writer) error {
+	if (d.Client != "codex" && d.Client != agyClient) || d.Profile == nil || os.Getenv("HERDR_BIN_PATH") == "" {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -190,5 +199,8 @@ func (h harborService) PrepareRecovery(d sessionDraft) error {
 		return err
 	}
 	s := session{CLI: d.Client, Profile: d.Profile, WorkingDirectory: d.Directory}
-	return prepareCodexRecoveryChoice(s, e, os.Getenv("HERDR_BIN_PATH"), e.Environment, d.RecoveryChoice, nil, io.Discard)
+	if d.Client == agyClient {
+		return prepareAGYRecovery(s, e, os.Getenv("HERDR_BIN_PATH"), e.Environment, d.RecoveryChoice, in, out)
+	}
+	return prepareCodexRecoveryChoice(s, e, os.Getenv("HERDR_BIN_PATH"), e.Environment, d.RecoveryChoice, in, out)
 }

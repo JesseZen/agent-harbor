@@ -115,14 +115,27 @@ func (m harborModel) reviewLayout() uiPage {
 	if m.action != "start" && !m.isEnterRecovery() {
 		p.field("", "💬", "Conversation", orUnknown(conversation), false, false)
 	}
-	impact := map[string]string{"start": "", "stop": "The conversation stays resumable.", "remove": "Codex history is kept. Remove only the Harbor record.", "review-reference": "Save this review only. This does not resume the conversation.", "query-resume": "", "resume": "", "close-previous": "Close only the inspected idle shell; keep conversation and record."}[m.action]
+	if (m.action == "query-resume" || m.action == "resume") && m.reviewed.CLI == agyClient && m.recoveryBlocked == "" && !(m.choosingRecoveryTarget() && m.recoveryCursor < 0) {
+		if cmd := exactAGYRecoveryCommand(m.selectedRecoveryTarget()); cmd != "" {
+			p.field("", "", "Command", cleanUI(cmd), false, false)
+		}
+	}
+	removeImpact := "Codex history is kept. Remove only the Harbor record."
+	if m.reviewed.CLI == agyClient {
+		removeImpact = "Antigravity history is kept. Remove only the Harbor record."
+	}
+	impact := map[string]string{"start": "", "stop": "The conversation stays resumable.", "remove": removeImpact, "review-reference": "Save this review only. This does not resume the conversation.", "query-resume": "", "resume": "", "close-previous": "Close only the inspected idle shell; keep conversation and record."}[m.action]
 	for _, line := range strings.Split(ansi.Wrap(impact, max(1, m.width-2), ""), "\n") {
 		if line != "" {
 			p.line(paint(fg("muted"), line))
 		}
 	}
 	if m.action == "query-resume" {
-		for _, line := range strings.Split(ansi.Wrap("Current login and other writers: unverified.", max(1, m.width-2), ""), "\n") {
+		uncertainty := "Current login and other writers: unverified."
+		if m.reviewed.CLI == agyClient {
+			uncertainty = "Shared OS Keychain login and external writers: unverified. Confirm the active Google account in agy before continuing."
+		}
+		for _, line := range strings.Split(ansi.Wrap(uncertainty, max(1, m.width-2), ""), "\n") {
 			p.line(paint(fg("muted"), line))
 		}
 		if !m.isEnterRecovery() && m.reviewed.Conversation != nil && m.reviewed.Conversation.Status != "observed" {

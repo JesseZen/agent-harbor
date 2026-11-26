@@ -94,8 +94,16 @@ func (m harborModel) clientPickerView() string {
 	return strings.Join(lines, "\n")
 }
 
+func (c clientCapability) clientKind() string {
+	if c.Target == agyIntegrationTarget {
+		return agyClient
+	}
+	return c.Target
+}
+
 func (c clientCapability) nativeExecutableReady() bool {
-	return c.Available && c.Target != "" && c.Command == c.Target && !strings.ContainsAny(c.Command, " /\\\x00\r\n")
+	kind := c.clientKind()
+	return c.Available && kind != "" && c.Command == kind && !strings.ContainsAny(c.Command, " /\\\x00\r\n")
 }
 func (m harborModel) selectedClient() string {
 	if m.draft.Client == "" {

@@ -35,9 +35,12 @@ type recoveryApproval struct {
 
 func (harborService) RecoveryMetadata(s session) (map[string]string, string, error) {
 	fingerprint, err := recoveryConnectionFingerprint(s)
-	if err == nil && s.CLI == "codex" {
+	if err == nil && (s.CLI == "codex" || s.CLI == agyClient) {
 		var environment profileClientEnvironment
 		environment, err = sessionClientEnvironment(s)
+		if err == nil && s.CLI == agyClient {
+			err = checkAGYEnvironment(s, environment)
+		}
 		if err == nil {
 			err = checkEnterRecoveryIntegration(s, environment, environment.Environment)
 		}
@@ -46,6 +49,9 @@ func (harborService) RecoveryMetadata(s session) (map[string]string, string, err
 }
 
 func checkEnterRecoveryIntegration(s session, environment profileClientEnvironment, env []string) error {
+	if s.CLI == agyClient {
+		return checkAGYRecoveryIntegration(s, environment, os.Getenv("HERDR_BIN_PATH"), env)
+	}
 	if s.CLI != "codex" {
 		return nil
 	}
@@ -106,6 +112,15 @@ func recoveryConnectionFingerprint(s session) (string, error) {
 		for _, name := range []string{"CODEX_CONFIG", "OPENAI_BASE_URL", "OPENAI_API_KEY"} {
 			digest := sha256.Sum256([]byte(environmentValue(e.Environment, name)))
 			hash.Write(digest[:])
+		}
+	}
+	if s.CLI == agyClient {
+		e, err := sessionClientEnvironment(s)
+		if err != nil {
+			return "", err
+		}
+		if err := hashAGYRecoveryConfig(hash, s.WorkingDirectory, e); err != nil {
+			return "", err
 		}
 	}
 	if s.Mode == "magpie" {
@@ -269,6 +284,9 @@ func checkEnterRecoveryPlan(s session, plan *resumeCommandPlan) error {
 	if s.CLI == "codex" && (s.Conversation == nil || len(plan.Argv) != 3 || plan.Argv[1] != "resume" || plan.Argv[2] != s.Conversation.Reference.Value) {
 		return errors.New("Herdr did not return an exact command for the confirmed Codex conversation")
 	}
+	if s.CLI == agyClient && (s.Conversation == nil || !validClientReference(agyClient, s.Conversation.Reference) || len(plan.Argv) != 3 || plan.Argv[0] != agyClient || plan.Argv[1] != "--conversation" || plan.Argv[2] != s.Conversation.Reference.Value) {
+		return errors.New("Herdr did not return an exact command for the confirmed Antigravity conversation")
+	}
 	return nil
 }
 
@@ -320,6 +338,16 @@ func (h harborService) approveEnterRecovery(a sessionApproval) (session, error) 
 	}
 	if directory, err := checkDirectory(s.WorkingDirectory); err != nil || directory != s.WorkingDirectory {
 		return s, fmt.Errorf("%w: working directory is unavailable or changed", errRecoveryStale)
+	}
+	if s.Mode == "magpie" {
+		if isBlockedAntigravityModelID(s.MagpieModel) {
+			return s, errors.New("Magpie Antigravity routes (antigravity, agy-cli, antigravity-plugin) are disabled in Harbor; choose another provider or run Antigravity CLI natively")
+		}
+		if isManagedSessionInstance(s) {
+			if err := requireManagedAntigravityIsolation(s.MagpieURL); err != nil {
+				return s, fmt.Errorf("%w: %v", errRecoveryStale, err)
+			}
+		}
 	}
 	if s.Mode == "magpie" && s.InstanceSnapshot != nil {
 		probe := probeGateway(s.MagpieURL)

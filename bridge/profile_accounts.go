@@ -336,6 +336,10 @@ func authorizeCodexLogin(ctx context.Context, service applicationService, bindin
 }
 
 func accountIdleSessions(ctx context.Context, sessions []session) ([]session, error) {
+	return checkManagedSessionsIdle(ctx, sessions, "the Profile login was not changed")
+}
+
+func checkManagedSessionsIdle(ctx context.Context, sessions []session, refusalSuffix string) ([]session, error) {
 	var views []sessionView
 	for _, s := range sessions {
 		if s.Mode == "magpie" && !joinedCodex(s) {
@@ -356,7 +360,7 @@ func accountIdleSessions(ctx context.Context, sessions []session) ([]session, er
 		return nil, ctx.Err()
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%s: Herdr activity is unavailable; the Profile login was not changed", views[0].Name)
+		return nil, fmt.Errorf("%s: Herdr activity is unavailable; %s", views[0].Name, refusalSuffix)
 	}
 	observed := make(map[int]herdrAgent)
 	for _, agent := range agents {
@@ -372,7 +376,7 @@ func accountIdleSessions(ctx context.Context, sessions []session) ([]session, er
 		}
 		agent, ok := observed[index]
 		if !ok || !agent.LaunchPending && agent.Activity != "idle" && agent.Activity != "done" && agent.Activity != "working" && agent.Activity != "blocked" {
-			return nil, fmt.Errorf("%s: Herdr could not verify window activity; the Profile login was not changed", view.Name)
+			return nil, fmt.Errorf("%s: Herdr could not verify window activity; %s", view.Name, refusalSuffix)
 		}
 		if (agent.LaunchPending || agent.Activity == "working" || agent.Activity == "blocked") && pending == nil {
 			pending = &accountTurnPending{name: view.Name}

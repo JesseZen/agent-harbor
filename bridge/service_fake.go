@@ -28,6 +28,11 @@ type fakeApplicationService struct {
 	ExecCommands     []string
 	Calls            []string
 	Err              error
+	AGYAccount       *agyAccountSnapshot
+	AGYAccountErr    error
+	AGYSwitch        *agySwitchReadiness
+	AGYSwitchCheck   func(context.Context) (agySwitchReadiness, error)
+	AGYSwitchErr     error
 }
 
 func (f *fakeApplicationService) call(action string) error {
@@ -484,4 +489,47 @@ func (f *fakeApplicationService) ExtensionExecCommand(_ context.Context, _ profi
 		return nil, f.Err
 	}
 	return exec.Command("true"), nil
+}
+
+func (f *fakeApplicationService) InspectAGYAccount(_ context.Context) (agyAccountSnapshot, error) {
+	if f.AGYAccountErr != nil {
+		return agyAccountSnapshot{}, f.AGYAccountErr
+	}
+	if f.AGYAccount != nil {
+		copySnap := *f.AGYAccount
+		copySnap.Quota = cloneAGYQuotaMap(f.AGYAccount.Quota)
+		return copySnap, nil
+	}
+	var best *agyStatusSnapshot
+	bestName := ""
+	active := 0
+	for _, s := range f.Sessions {
+		if s.External || s.CLI != agyClient {
+			continue
+		}
+		if s.Running {
+			active++
+		}
+		if hasAGYAccountData(s.AGYStatus) {
+			if best == nil || s.AGYStatus.UpdatedAt.After(best.UpdatedAt) {
+				best = s.AGYStatus
+				bestName = s.Name
+			}
+		}
+	}
+	return agyAccountFromStatusSnapshot(best, bestName, active), nil
+}
+
+func (f *fakeApplicationService) CheckAGYSwitchReadiness(ctx context.Context) (agySwitchReadiness, error) {
+	if f.AGYSwitchCheck != nil {
+		return f.AGYSwitchCheck(ctx)
+	}
+	if f.AGYSwitchErr != nil {
+		return agySwitchReadiness{}, f.AGYSwitchErr
+	}
+	if f.AGYSwitch != nil {
+		return *f.AGYSwitch, nil
+	}
+	snap, _ := f.InspectAGYAccount(ctx)
+	return agySwitchReadiness{Snapshot: snap}, nil
 }

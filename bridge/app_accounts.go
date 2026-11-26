@@ -85,14 +85,27 @@ func (m harborModel) updateAccounts(key string) (tea.Model, tea.Cmd) {
 		return m, m.loadProfiles()
 	}
 
-	if m.screen != "accounts" || (key != "s" && key != accountLoginKey && key != "o" && key != "r") {
-		return m, nil
-	}
-	if key == "r" {
+	if m.screen == "accounts" && key == "r" {
 		cmd := m.beginAccountInspect()
 		return m, cmd
 	}
+	if m.screen == "accounts-agy-detail" && key == "r" {
+		cmd := m.beginAGYAccountInspect()
+		return m, cmd
+	}
+	if m.screen == "accounts-agy-detail" && key == "s" {
+		return m.startAGYSwitch(false)
+	}
+	if m.screen != "accounts" || (key != "s" && key != accountLoginKey && key != "o" && key != "r") {
+		return m, nil
+	}
 	m.accountListScroll = m.scroll
+	if m.agyAccountFocused() {
+		if key == "s" {
+			return m.startAGYSwitch(false)
+		}
+		return m, nil
+	}
 	switch key {
 	case accountLoginKey:
 		return m.runAccountAction("login", "")
@@ -130,6 +143,8 @@ func (m harborModel) runAccountAction(action, selected string) (tea.Model, tea.C
 	}
 	captured := *m.accountProfile
 	operation := &accountExec{service: service, action: action, selected: selected, profile: captured}
+	m.accountResultAGY = false
+	m.agySwitchPending, m.agySwitchWaiting, m.agySwitchLaunch = false, false, false
 	m.screen, m.scroll = "accounts-busy", 0
 	return m, runAccountOperation(operation)
 }
@@ -140,14 +155,72 @@ func (m *harborModel) beginAccountInspect() tea.Cmd {
 	m.accountUsagePending = false
 	m.accountUsageError = ""
 	if m.accountProfile == nil {
-		return nil
+		return m.beginAGYAccountInspect()
 	}
+	m.agyAccountGeneration++
 	if cached, ok := m.accountCache[*m.accountProfile]; ok {
 		m.accountSnapshot = &cached
 		m.reconcileAccountRow()
 	}
 	m.accountUsagePending = true
 	return m.inspectAccounts(*m.accountProfile)
+}
+
+func (m *harborModel) beginAGYAccountInspect() tea.Cmd {
+	m.agyAccountGeneration++
+	generation := m.agyAccountGeneration
+	service, ok := m.service.(agyAccountService)
+	if !ok {
+		return nil
+	}
+	return func() tea.Msg {
+		snap, err := service.InspectAGYAccount(context.Background())
+		return appAGYAccountStatus{generation: generation, snapshot: snap, err: err}
+	}
+}
+
+func (m harborModel) startAGYSwitch(launch bool) (tea.Model, tea.Cmd) {
+	m.accountResultAGY = true
+	service, ok := m.service.(agyAccountService)
+	if !ok {
+		m.accountResult = "Antigravity account coordination is unavailable in this environment."
+		m.agySwitchPending, m.agySwitchWaiting, m.agySwitchLaunch = false, false, false
+		m.screen, m.scroll, m.uiFocus = "accounts-result", 0, "account:back"
+		return m, nil
+	}
+	m.agySwitchGeneration++
+	generation := m.agySwitchGeneration
+	m.accountWaiting = nil
+	m.accountWaitReason = ""
+	m.agySwitchPending = true
+	m.agySwitchWaiting = false
+	m.agySwitchLaunch = launch
+	m.screen, m.scroll = "accounts-busy", 0
+	return m, checkAGYSwitchCmd(service, generation, launch)
+}
+
+func checkAGYSwitchCmd(service agyAccountService, generation uint64, launch bool) tea.Cmd {
+	return func() tea.Msg {
+		readiness, err := service.CheckAGYSwitchReadiness(context.Background())
+		return appAGYSwitchChecked{generation: generation, launch: launch, readiness: readiness, err: err}
+	}
+}
+
+func retryAGYSwitchCmd(generation uint64, launch bool) tea.Cmd {
+	return tea.Tick(time.Second, func(time.Time) tea.Msg {
+		return appAGYSwitchRetry{generation: generation, launch: launch}
+	})
+}
+
+func launchAGYSwitchCmd(generation uint64, readiness agySwitchReadiness) tea.Cmd {
+	execCmd := &agySwitchExec{
+		program: readiness.AGYProgram,
+		dir:     readiness.WorkingDirectory,
+		env:     readiness.Environment,
+	}
+	return tea.Exec(execCmd, func(err error) tea.Msg {
+		return appAGYSwitchExecDone{generation: generation, err: err}
+	})
 }
 
 func (m *harborModel) cacheAccountSnapshot(snapshot profileAccountResult) {
@@ -203,20 +276,55 @@ func (m *harborModel) removeAccountFromRoster(key string) {
 
 func (m harborModel) inspectAccounts(binding profileBinding) tea.Cmd {
 	generation := m.accountGeneration
+	agyGeneration := m.agyAccountGeneration
 	return func() tea.Msg {
+		var agySnap *agyAccountSnapshot
+		agyLoaded := false
+		if agySvc, ok := m.service.(agyAccountService); ok {
+			if snap, err := agySvc.InspectAGYAccount(context.Background()); err == nil {
+				agySnap = &snap
+				agyLoaded = true
+			}
+		}
 		service, ok := m.service.(profileAccountService)
 		if !ok {
-			return appAccountStatus{generation: generation, profile: binding, err: fmt.Errorf("account management unavailable")}
+			return appAccountStatus{generation: generation, agyGeneration: agyGeneration, profile: binding, agy: agySnap, agyLoaded: agyLoaded, err: fmt.Errorf("account management unavailable")}
 		}
 		result, err := service.ProfileCodexAccounts(context.Background(), codexAccountRequest{Profile: binding, Action: "inspect"}, nil, nil, nil)
-		return appAccountStatus{generation: generation, profile: binding, result: result, err: err}
+		return appAccountStatus{generation: generation, agyGeneration: agyGeneration, profile: binding, result: result, agy: agySnap, agyLoaded: agyLoaded, err: err}
 	}
 }
 
 type appAccountStatus struct {
+	generation    uint64
+	agyGeneration uint64
+	profile       profileBinding
+	result        profileAccountResult
+	agy           *agyAccountSnapshot
+	agyLoaded     bool
+	err           error
+}
+
+type appAGYAccountStatus struct {
 	generation uint64
-	profile    profileBinding
-	result     profileAccountResult
+	snapshot   agyAccountSnapshot
+	err        error
+}
+
+type appAGYSwitchChecked struct {
+	generation uint64
+	launch     bool
+	readiness  agySwitchReadiness
+	err        error
+}
+
+type appAGYSwitchRetry struct {
+	generation uint64
+	launch     bool
+}
+
+type appAGYSwitchExecDone struct {
+	generation uint64
 	err        error
 }
 
@@ -248,6 +356,14 @@ func (m *harborModel) loadAccountUsage() tea.Cmd {
 	cmd := m.readAccountData(codexAccountRequest{Profile: *m.accountProfile, Action: "usage"})
 	m.accountUsagePending = cmd != nil
 	return cmd
+}
+
+func (m harborModel) agyAccountFocused() bool {
+	return m.uiFocus == agyAccountRowID
+}
+
+func (m harborModel) canLaunchAGYSwitch() bool {
+	return m.agySwitchReady != nil && m.agySwitchReady.AGYProgram != "" && m.agySwitchReady.LaunchBlockReason == ""
 }
 
 func (m harborModel) currentAccount(key string) bool {

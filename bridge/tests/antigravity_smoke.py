@@ -511,6 +511,37 @@ def exercise(args, root, width, height, prepare):
         wait(lambda: "Search sessions" in capture(), "Sessions popup")
         before = {pane["pane_id"] for pane in panes()}
 
+        if args.fixture_launch and prepare:
+            # M4 Tier-1: Accounts empty state & zero-running-panes guided switch handoff.
+            key("a")
+            wait(
+                lambda: "Harbor · Accounts" in capture()
+                and "Antigravity" in capture()
+                and "No login" in popup_box_info(capture())[0]
+                and "/usage" in popup_box_info(capture())[0]
+                and "Switch account" in popup_box_info(capture())[0],
+                "M4 Accounts empty state",
+            )
+            empty_box = popup_box_info(capture())[0]
+            assert "Antigravity Not supported" not in empty_box, f"Antigravity still Not supported: {empty_box}"
+            snapshot("m4-accounts-empty")
+            key("s")
+            wait(
+                lambda: "Switch Antigravity account" in popup_box_info(capture())[0]
+                and "None running" in popup_box_info(capture())[0]
+                and "/logout" in popup_box_info(capture())[0],
+                "M4 Accounts guided switch (none running)",
+            )
+            guide_box = popup_box_info(capture())[0]
+            assert "cannot intercept external /logout" in guide_box or "external /logout" in guide_box, (
+                f"M4 guided switch missing honest external /logout note: {guide_box}"
+            )
+            snapshot("m4-accounts-switch")
+            key("Escape")
+            wait(lambda: "Harbor · Accounts" in capture() and "Antigravity" in capture(), "M4 return from switch guide to Accounts")
+            key("Escape")
+            wait(lambda: "Search sessions" in capture(), "M4 return from Accounts to Sessions")
+
         key("n")
         wait(
             lambda: "New session" in capture()
@@ -725,6 +756,43 @@ def exercise(args, root, width, height, prepare):
             snapshot("m2-details")
             key("Escape")
             wait(lambda: "Search sessions" in capture(), "return from M2 Details to Sessions")
+            # M4 Tier-1: Accounts populated passive snapshot (remaining_fraction + remaining_amount + reset) + Details + live switch guard.
+            key("a")
+            wait(
+                lambda: "Harbor · Accounts" in capture()
+                and "demo@example.com" in popup_box_info(capture())[0]
+                and "Enterprise" in popup_box_info(capture())[0]
+                and "84%" in popup_box_info(capture())[0]
+                and "320 credits" in popup_box_info(capture())[0],
+                "M4 Accounts populated passive snapshot",
+            )
+            pop_box = popup_box_info(capture())[0]
+            assert "320%" not in pop_box, f"M4 Accounts coerced remaining_amount to %: {pop_box}"
+            assert "resets in 2d 0h" in pop_box, f"M4 Accounts missing reset time: {pop_box}"
+            snapshot("m4-accounts-populated")
+            key("Enter")
+            wait(
+                lambda: "Antigravity account details" in popup_box_info(capture())[0]
+                and "demo@example.com" in popup_box_info(capture())[0]
+                and "zero Google API requests" in popup_box_info(capture())[0],
+                "M4 Antigravity account details",
+            )
+            snapshot("m4-accounts-detail")
+            key("Escape")
+            wait(lambda: "Harbor · Accounts" in capture() and "demo@example.com" in popup_box_info(capture())[0], "return from M4 details to Accounts")
+            # Live managed AGY pane switch guard check against real Herdr agent.list activity.
+            key("s")
+            wait(
+                lambda: "Switch Antigravity account" in popup_box_info(capture())[0]
+                or "Waiting to switch Antigravity account" in popup_box_info(capture())[0]
+                or "Antigravity account switch was not started" in popup_box_info(capture())[0],
+                "M4 live managed AGY pane switch guard response",
+            )
+            snapshot("m4-accounts-guard")
+            key("Escape")
+            wait(lambda: "Harbor · Accounts" in capture(), "return from M4 switch guard to Accounts")
+            key("Escape")
+            wait(lambda: "Search sessions" in capture(), "return from M4 Accounts to Sessions")
             key("Escape")
             time.sleep(0.25)
         query_plan()

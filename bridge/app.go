@@ -149,10 +149,18 @@ type harborModel struct {
 	accountUsagePending bool
 	accountUsageError   string
 	accountRow          string
-	accountListScroll   int
-	accountResetReview  string
-	accountResetNotice  string
-	ext                 extensionState
+	accountListScroll    int
+	accountResetReview   string
+	accountResetNotice   string
+	agyAccount           *agyAccountSnapshot
+	agyAccountGeneration uint64
+	agySwitchPending     bool
+	agySwitchWaiting     bool
+	agySwitchLaunch      bool
+	agySwitchGeneration  uint64
+	agySwitchReady       *agySwitchReadiness
+	accountResultAGY     bool
+	ext                  extensionState
 	reviewedSelection   *codexSelection
 	selectionReviewErr  error
 	selectionFallback   bool
@@ -571,9 +579,13 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		var accounts tea.Cmd
-		if m.screen == "accounts" && m.accountProfile == nil && m.activeProfile != nil && m.activeProfile.Client != agyClient {
-			m.accountProfile = m.activeProfile
-			accounts = m.beginAccountInspect()
+		if m.screen == "accounts" {
+			if m.accountProfile == nil && m.activeProfile != nil && m.activeProfile.Client != agyClient {
+				m.accountProfile = m.activeProfile
+				accounts = m.beginAccountInspect()
+			} else if m.agyAccount == nil {
+				accounts = m.beginAGYAccountInspect()
+			}
 		}
 		var extensions tea.Cmd
 		if m.screen == "extensions" && m.ext.profile == nil && m.activeProfile != nil {
@@ -1296,10 +1308,11 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.accountProfile = &b
 				m.accountSnapshot = nil
 			}
-			if m.accountProfile != nil {
-				cmd := m.beginAccountInspect()
-				return m, cmd
+			cmd := m.beginAccountInspect()
+			if m.accountProfile == nil {
+				m.reconcileAccountRow()
 			}
+			return m, cmd
 		case "n":
 			if m.archivedView {
 				return m, nil

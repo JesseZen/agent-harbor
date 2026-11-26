@@ -15,7 +15,7 @@ import (
 func (m harborModel) accountActions() []uiAction {
 	switch m.screen {
 	case "accounts-busy":
-		if m.accountWaiting != nil {
+		if m.accountWaiting != nil || m.agySwitchWaiting {
 			return []uiAction{{ID: "account:cancel-wait", Label: "Cancel switch", Key: "esc"}}
 		}
 		return nil
@@ -31,8 +31,31 @@ func (m harborModel) accountActions() []uiAction {
 			return []uiAction{{ID: "account:use-reset", Label: "Use reset card", Key: "u"}, back}
 		}
 		return []uiAction{back}
+	case "accounts-agy-detail":
+		return []uiAction{
+			{ID: "account:agy-switch", Label: "Switch account", Key: "s", Primary: true},
+			{ID: "account:r", Label: "Refresh", Key: "r"},
+			{ID: "account:back", Label: "Back to accounts", Key: "esc"},
+		}
+	case "accounts-agy-switch":
+		back := uiAction{ID: "account:back", Label: "Back to accounts", Key: "esc"}
+		if m.canLaunchAGYSwitch() {
+			return []uiAction{{ID: "account:agy-launch", Label: "Open official agy", Key: "enter", Primary: true}, back}
+		}
+		return []uiAction{back}
 	case "accounts-result":
 		return []uiAction{{ID: "account:back", Label: "Back to accounts", Key: "esc"}}
+	}
+	if m.agyAccountFocused() {
+		return []uiAction{
+			{ID: "account:agy-detail", Label: "Details", Key: "enter"},
+			{ID: "account:agy-switch", Label: "Switch account", Key: "s", Primary: true},
+			{ID: "account:r", Label: "Refresh", Key: "r"},
+			{ID: "account:?", Label: "Help", Key: "?"},
+			{ID: "account:p", Label: "Choose Profile", Key: "p"},
+			{ID: "account:back", Label: "Back", Key: "esc"},
+			{ID: "account:,", Label: "Settings", Key: ","},
+		}
 	}
 	var actions []uiAction
 	if m.uiFocus != accountRowPrefix {
@@ -77,10 +100,19 @@ func (m harborModel) accountContent() uiPage {
 		wrap("Other saved logins stay available.")
 	} else if m.screen == "accounts-detail" || m.screen == "accounts-reset-confirm" || m.screen == "accounts-resetting" {
 		m.accountDetail(&p, wrap)
+	} else if m.screen == "accounts-agy-detail" {
+		m.agyAccountDetail(&p, wrap)
+	} else if m.screen == "accounts-agy-switch" {
+		m.agyAccountSwitchGuide(&p, wrap)
 	} else if m.screen == "accounts-busy" {
 		if m.accountWaiting != nil {
 			p.line(paint(fg("section"), "Waiting to change login"))
 			wrap(m.accountWaitReason)
+		} else if m.agySwitchWaiting {
+			p.line(paint(fg("section"), "Waiting to switch Antigravity account"))
+			wrap(m.accountWaitReason)
+		} else if m.agySwitchPending {
+			wrap("Checking managed Antigravity panes…")
 		} else {
 			wrap("Updating Codex login…")
 		}
@@ -233,7 +265,301 @@ func (m harborModel) accountOverview(p *uiPage) {
 		p.line("")
 	}
 	appendAccountClient(p, "Claude Code", "Not supported")
-	appendAccountClient(p, "Antigravity", "Not supported")
+	if p.Width >= 60 {
+		p.line("")
+	}
+	m.appendAGYAccountSection(p)
+}
+
+func (m harborModel) appendAGYAccountSection(p *uiPage) {
+	now := time.Now()
+	snap := m.agyAccount
+	observed := snap != nil && snap.Observed
+	stale := observed && isAGYAccountStale(snap.UpdatedAt, now)
+
+	meta := "Shared OS Keychain"
+	if p.Width < 52 {
+		meta = "Shared Keychain"
+	}
+	if stale {
+		meta = "Shared Keychain · stale"
+		if p.Width < 50 {
+			meta = "Stale"
+		}
+	}
+	appendAccountClient(p, "Antigravity", meta)
+
+	row := m.rowStyle(agyAccountRowID, m.uiFocus == agyAccountRowID, false)
+	contentWidth := max(1, p.Width-2)
+	hitStart := len(p.Lines)
+
+	if !observed {
+		// Per docs/agents/tui.md: one clear muted empty-state message.
+		msg := "No login or quota observed yet; open an AGY session or run /usage to refresh."
+		if contentWidth < 74 {
+			msg = "No login/quota observed; open AGY or run /usage to refresh."
+		}
+		wrapped := strings.Split(ansi.Wrap(msg, max(1, contentWidth-2), ""), "\n")
+		for i, line := range wrapped {
+			prefix := paint(row.style("muted"), "  ")
+			if i == 0 && row.cursor {
+				prefix = paint(row.style("brand"), row.marker())
+			}
+			body := paint(row.style("muted"), line)
+			pad := paint(row.style("muted"), strings.Repeat(" ", max(0, contentWidth-ansi.StringWidth(prefix)-ansi.StringWidth(body))))
+			p.line(prefix + body + pad)
+		}
+		p.hit(agyAccountRowID, 1, hitStart, contentWidth, len(p.Lines)-hitStart)
+		return
+	}
+
+	email := cleanUI(snap.Email)
+	if email == "" {
+		email = "Observed (email unreported)"
+	}
+	plan := cleanUI(snap.PlanTier)
+	updatedText := "Updated " + formatAGYUpdatedTime(snap.UpdatedAt, now)
+	updatedRole := "muted"
+	if stale {
+		updatedText += " · stale"
+		updatedRole = "warn"
+	}
+
+	if contentWidth >= 54 {
+		planWidth := 0
+		if plan != "" {
+			planWidth = min(14, max(6, ansi.StringWidth(plan)))
+		}
+		updatedWidth := ansi.StringWidth(updatedText)
+		overhead := 2 + 2 + updatedWidth // marker + gap + updated
+		if planWidth > 0 {
+			overhead += 2 + planWidth
+		}
+		emailWidth := max(8, contentWidth-overhead)
+		line := paint(row.style("text"), row.marker()+accountTableCell(email, emailWidth))
+		if planWidth > 0 {
+			line += paint(row.style("value"), "  "+accountTableCell(plan, planWidth))
+		}
+		gap := max(2, contentWidth-ansi.StringWidth(line)-updatedWidth)
+		line += paint(row.style("value"), strings.Repeat(" ", gap)) + paint(row.style(updatedRole), updatedText)
+		p.line(line)
+	} else {
+		head := email
+		if plan != "" {
+			head += " · " + plan
+		}
+		head = ansi.Truncate(head, max(1, contentWidth-2), "…")
+		line := paint(row.style("text"), row.marker()+head)
+		pad := paint(row.style("value"), strings.Repeat(" ", max(0, contentWidth-ansi.StringWidth(line))))
+		p.line(line + pad)
+		p.line("    " + paint(fg(updatedRole), ansi.Truncate(updatedText, max(1, contentWidth-4), "…")))
+	}
+
+	keys := sortedAGYQuotaKeys(snap.Quota)
+	if len(keys) == 0 {
+		for _, line := range strings.Split(ansi.Wrap("No quota buckets reported; run /usage in AGY.", max(1, contentWidth-4), ""), "\n") {
+			p.line("    " + paint(fg("muted"), line))
+		}
+	} else {
+		for _, key := range keys {
+			b := snap.Quota[key]
+			label := agyQuotaBucketLabel(key, b)
+			reset := formatAGYQuotaReset(b)
+			valStyled := agyAccountQuotaValue(b, contentWidth >= 86)
+			if contentWidth >= 68 {
+				labelWidth := min(22, max(14, contentWidth/4))
+				line := "    " + paint(fg("key"), accountTableCell(label, labelWidth)) + "  " + valStyled
+				if reset != "" {
+					rem := contentWidth - ansi.StringWidth(line) - 2
+					if rem >= ansi.StringWidth(reset) {
+						line += "  " + paint(fg("muted"), reset)
+					} else if rem >= 10 {
+						line += "  " + paint(fg("muted"), ansi.Truncate(reset, rem, "…"))
+					}
+				}
+				p.line(line)
+			} else {
+				valWidth := ansi.StringWidth(valStyled)
+				labelAvail := max(6, contentWidth-4-2-valWidth)
+				line := "    " + paint(fg("key"), ansi.Truncate(label, labelAvail, "…")) + "  " + valStyled
+				if reset != "" {
+					inlineReset := " · " + reset
+					if ansi.StringWidth(line)+ansi.StringWidth(inlineReset) <= contentWidth {
+						line += paint(fg("muted"), inlineReset)
+						p.line(line)
+					} else {
+						p.line(line)
+						p.line("      " + paint(fg("muted"), ansi.Truncate(reset, max(1, contentWidth-6), "…")))
+					}
+				} else {
+					p.line(line)
+				}
+			}
+		}
+	}
+	p.hit(agyAccountRowID, 1, hitStart, contentWidth, len(p.Lines)-hitStart)
+
+	scope := "Shared OS Keychain · external /logout cannot be intercepted; switch coordinates managed panes."
+	if contentWidth < 68 {
+		scope = "Shared OS Keychain · external /logout unverified."
+	}
+	for _, line := range strings.Split(ansi.Wrap(scope, max(1, contentWidth-2), ""), "\n") {
+		p.line("  " + paint(fg("muted"), line))
+	}
+}
+
+func agyAccountQuotaValue(b agyQuotaBucket, showMeter bool) string {
+	switch {
+	case b.Disabled:
+		return paint(fg("muted"), "disabled")
+	case b.RemainingFraction != nil:
+		pct := agyQuotaFractionPercent(*b.RemainingFraction)
+		role := agyQuotaFractionRole(*b.RemainingFraction)
+		text := paint(fg(role), fmt.Sprintf("%d%%", pct))
+		if showMeter {
+			return accountQuotaMeter(pct, 8, role, fg) + " " + text
+		}
+		return text
+	case b.RemainingAmount != nil:
+		return paint(fg("value"), formatAGYQuotaAmount(*b.RemainingAmount, b.Unit))
+	default:
+		return paint(fg("muted"), "N/A")
+	}
+}
+
+func (m harborModel) agyAccountDetail(p *uiPage, wrap func(string)) {
+	p.line(paint(fg("section"), "Antigravity account details"))
+	valueColumn := 15
+	if p.Width < 50 {
+		valueColumn = 14
+	}
+	valueWidth := max(1, p.Width-3-valueColumn)
+	field := func(label, value string) {
+		for _, line := range strings.Split(ansi.Wrap(cleanUI(value), valueWidth, ""), "\n") {
+			p.line(kvw(label, line, valueColumn))
+			label = ""
+		}
+	}
+	fieldStyledAt := func(col int, label, styledValue string) {
+		p.line(paint(fg("text"), label+strings.Repeat(" ", max(2, col-ansi.StringWidth(label)))) + styledValue)
+	}
+
+	field("Profile", "Antigravity environment · shared existing environment")
+	snap := m.agyAccount
+	if snap == nil || !snap.Observed {
+		field("Status", "No login or quota observed yet")
+		if m.height > 16 {
+			p.line("")
+		}
+		wrap("Open a Harbor Antigravity session or run /usage inside agy to record a passive statusLine snapshot, then press r to refresh.")
+	} else {
+		now := time.Now()
+		email := cleanUI(snap.Email)
+		if email == "" {
+			email = "Unreported in snapshot"
+		}
+		field("Email", email)
+		if snap.PlanTier != "" {
+			field("Plan", snap.PlanTier)
+		} else {
+			field("Plan", "—")
+		}
+		rel := formatAGYUpdatedTime(snap.UpdatedAt, now)
+		ts := snap.UpdatedAt.Local().Format("2006-01-02 15:04:05")
+		if isAGYAccountStale(snap.UpdatedAt, now) {
+			fieldStyledAt(valueColumn, "Updated", paint(fg("warn"), ansi.Truncate(fmt.Sprintf("%s (%s · stale)", ts, rel), valueWidth, "…")))
+		} else {
+			field("Updated", fmt.Sprintf("%s (%s)", ts, rel))
+		}
+		field("Source", "M2 statusLine snapshot (passive · zero Google API requests)")
+		if snap.SessionName != "" {
+			field("Session", snap.SessionName)
+		}
+		if snap.ClientVersion != "" {
+			field("Client", "agy "+snap.ClientVersion)
+		}
+		if m.height > 16 {
+			p.line("")
+		}
+		p.line(paint(fg("section"), "Quota"))
+		keys := sortedAGYQuotaKeys(snap.Quota)
+		if len(keys) == 0 {
+			p.emptyState("No quota buckets in snapshot; run /usage in agy.")
+		} else {
+			quotaCol := valueColumn
+			if p.Width >= 56 {
+				for _, key := range keys {
+					w := ansi.StringWidth(agyQuotaBucketLabel(key, snap.Quota[key])) + 2
+					if w > quotaCol {
+						quotaCol = w
+					}
+				}
+				quotaCol = min(24, quotaCol)
+			}
+			quotaValWidth := max(1, p.Width-3-quotaCol)
+			for _, key := range keys {
+				b := snap.Quota[key]
+				label := agyQuotaBucketLabel(key, b)
+				reset := formatAGYQuotaReset(b)
+				val := agyAccountQuotaValue(b, quotaValWidth >= 26)
+				if reset != "" {
+					val += paint(fg("muted"), " · "+reset)
+				}
+				fieldStyledAt(quotaCol, ansi.Truncate(label, quotaCol-2, "…"), val)
+			}
+		}
+	}
+	if m.height > 16 {
+		p.line("")
+	}
+	field("Scope", agySharedKeychainScope)
+	field("Multi-account", agyTier2DeferredMessage)
+}
+
+func (m harborModel) agyAccountSwitchGuide(p *uiPage, wrap func(string)) {
+	p.line(paint(fg("section"), "Switch Antigravity account"))
+	const valueColumn = 15
+	valueWidth := max(1, p.Width-3-valueColumn)
+	field := func(label, value string) {
+		for _, line := range strings.Split(ansi.Wrap(cleanUI(value), valueWidth, ""), "\n") {
+			p.line(kvw(label, line, valueColumn))
+			label = ""
+		}
+	}
+
+	ready := m.agySwitchReady
+	panesSummary := "None running"
+	if ready != nil && len(ready.IdlePanes) > 0 {
+		panesSummary = fmt.Sprintf("All idle (%d running)", len(ready.IdlePanes))
+	}
+	field("Managed panes", panesSummary)
+
+	loginSummary := "Not observed yet"
+	if ready != nil && ready.Snapshot.Observed {
+		loginSummary = orUnknown(ready.Snapshot.Email)
+		if ready.Snapshot.PlanTier != "" {
+			loginSummary += " · " + ready.Snapshot.PlanTier
+		}
+	} else if m.agyAccount != nil && m.agyAccount.Observed {
+		loginSummary = orUnknown(m.agyAccount.Email)
+		if m.agyAccount.PlanTier != "" {
+			loginSummary += " · " + m.agyAccount.PlanTier
+		}
+	}
+	field("Current login", loginSummary)
+	field("Scope", "Shared OS Keychain · Harbor coordinates serial manual switching for managed panes only and cannot intercept external /logout.")
+	if m.height > 16 {
+		p.line("")
+	}
+	p.line(paint(fg("section"), "Official manual switch steps"))
+	wrap("1. Open official agy (press Enter below or use an idle AGY pane).")
+	wrap("2. Run /logout inside agy to sign out of the shared OS Keychain.")
+	wrap("3. Complete official Google / Gemini Enterprise browser OAuth sign-in.")
+	wrap("4. Run /usage or send a prompt in a Harbor AGY session, then press r in Accounts.")
+	if ready != nil && ready.LaunchBlockReason != "" {
+		p.line("")
+		wrap("Direct launch unavailable: " + ready.LaunchBlockReason)
+	}
 }
 
 func appendAccountClient(p *uiPage, name, status string) {
@@ -415,7 +741,14 @@ func (m harborModel) accountActivate(id string) (tea.Model, tea.Cmd) {
 	if strings.HasPrefix(id, "nav:") {
 		return m.activateSessions(id)
 	}
-	if m.screen == "accounts" && (id == "account:i" || strings.HasPrefix(id, accountRowPrefix)) {
+	if m.screen == "accounts" && (id == "account:i" || id == "account:agy-detail" || id == agyAccountRowID || strings.HasPrefix(id, accountRowPrefix)) {
+		if id == "account:agy-detail" || id == agyAccountRowID {
+			m.accountListScroll = m.scroll
+			m.uiFocus = agyAccountRowID
+			m.screen = "accounts-agy-detail"
+			m.scroll = 0
+			return m, nil
+		}
 		if id == accountRowPrefix {
 			return m.updateAccounts("o")
 		}
@@ -429,7 +762,23 @@ func (m harborModel) accountActivate(id string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	switch id {
+	case "account:agy-switch":
+		m.accountListScroll = m.scroll
+		return m.startAGYSwitch(false)
+	case "account:agy-launch":
+		if !m.canLaunchAGYSwitch() {
+			return m, nil
+		}
+		return m.startAGYSwitch(true)
 	case "account:cancel-wait":
+		if m.agySwitchWaiting {
+			m.agySwitchGeneration++
+			m.agySwitchPending, m.agySwitchWaiting, m.agySwitchLaunch = false, false, false
+			m.accountWaitReason = ""
+			m.screen, m.scroll = "accounts", m.accountListScroll
+			m.uiFocus = agyAccountRowID
+			return m, m.beginAGYAccountInspect()
+		}
 		if m.accountWaiting == nil {
 			return m, nil
 		}
@@ -456,11 +805,26 @@ func (m harborModel) accountActivate(id string) (tea.Model, tea.Cmd) {
 	case "account:?":
 		return m.Update(uiKey("?"))
 	case "account:back":
-		if m.screen == "accounts-detail" || m.screen == "accounts-result" {
+		if m.screen == "accounts-agy-detail" || m.screen == "accounts-agy-switch" {
+			refresh := m.screen == "accounts-agy-switch"
 			m.screen = "accounts"
 			m.scroll = m.accountListScroll
-			m.uiFocus = accountRowPrefix + m.accountRow
-			m.reconcileAccountRow()
+			m.uiFocus = agyAccountRowID
+			if refresh {
+				return m, m.beginAGYAccountInspect()
+			}
+			return m, nil
+		}
+		if m.screen == "accounts-detail" || m.screen == "accounts-result" {
+			wasAGY := m.screen == "accounts-result" && m.accountResultAGY
+			m.screen = "accounts"
+			m.scroll = m.accountListScroll
+			if wasAGY {
+				m.uiFocus = agyAccountRowID
+			} else {
+				m.uiFocus = accountRowPrefix + m.accountRow
+				m.reconcileAccountRow()
+			}
 			return m, nil
 		}
 		m.scroll = 0
@@ -474,8 +838,32 @@ func (m harborModel) accountActivate(id string) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m harborModel) accountNavigableRows() []string {
+	var rows []string
+	if m.accountProfile != nil && m.accountSnapshot != nil {
+		rows = append(rows, accountRowPrefix)
+		for _, a := range m.accountSnapshot.Accounts {
+			if a.Key != "" {
+				rows = append(rows, accountRowPrefix+a.Key)
+			}
+		}
+	}
+	rows = append(rows, agyAccountRowID)
+	return rows
+}
+
 func (m *harborModel) reconcileAccountRow() {
-	if m.accountSnapshot == nil {
+	if m.uiFocus == agyAccountRowID {
+		return
+	}
+	if m.accountProfile == nil || m.accountSnapshot == nil {
+		m.accountRow = ""
+		m.uiFocus = agyAccountRowID
+		return
+	}
+	if m.accountSnapshot.State == "unavailable" && len(m.accountSnapshot.Accounts) == 0 && m.uiFocus != accountRowPrefix {
+		m.accountRow = ""
+		m.uiFocus = agyAccountRowID
 		return
 	}
 	if _, ok := m.selectedAccount(); !ok {
@@ -492,30 +880,42 @@ func (m *harborModel) reconcileAccountRow() {
 }
 
 func (m *harborModel) moveAccountRow(delta int) bool {
-	if m.accountSnapshot == nil {
+	rows := m.accountNavigableRows()
+	if len(rows) == 0 {
 		return false
 	}
-	rows := []string{""}
-	for _, a := range m.accountSnapshot.Accounts {
-		if a.Key != "" {
-			rows = append(rows, a.Key)
-		}
-	}
-	index := 0
-	for i, key := range rows {
-		if key == m.accountRow {
-			index = max(0, min(len(rows)-1, i+delta))
+	current := m.uiFocus
+	index := -1
+	for i, id := range rows {
+		if id == current {
+			index = i
 			break
 		}
 	}
-	m.accountRow = rows[index]
-	m.uiFocus = accountRowPrefix + m.accountRow
+	if index < 0 {
+		fallback := accountRowPrefix + m.accountRow
+		for i, id := range rows {
+			if id == fallback {
+				index = i
+				break
+			}
+		}
+	}
+	if index < 0 {
+		index = 0
+	}
+	index = max(0, min(len(rows)-1, index+delta))
+	m.uiFocus = rows[index]
+	if strings.HasPrefix(m.uiFocus, accountRowPrefix) {
+		m.accountRow = strings.TrimPrefix(m.uiFocus, accountRowPrefix)
+	}
 	content := m.accountContent()
 	page, _ := m.accountsPage()
 	visible := len(content.Lines) - page.MaxScroll
 	for _, hit := range content.Hits {
 		if hit.ID == m.uiFocus {
-			m.scroll = min(hit.Y, max(m.scroll, hit.Y-visible+1))
+			bottom := hit.Y + max(1, hit.H) - 1
+			m.scroll = min(hit.Y, max(m.scroll, bottom-visible+1))
 			break
 		}
 	}
@@ -570,6 +970,93 @@ func (m *harborModel) applyAccountRead(read appAccountRead) tea.Cmd {
 }
 
 func (m harborModel) accountsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
+	if agyStatus, ok := msg.(appAGYAccountStatus); ok {
+		if agyStatus.generation != m.agyAccountGeneration {
+			return m, nil, true
+		}
+		if agyStatus.err == nil {
+			copySnap := agyStatus.snapshot
+			m.agyAccount = &copySnap
+		}
+		if m.screen == "accounts" && m.accountProfile == nil {
+			m.reconcileAccountRow()
+		}
+		return m, nil, true
+	}
+	if agyRetry, ok := msg.(appAGYSwitchRetry); ok {
+		if m.screen != "accounts-busy" || !m.agySwitchWaiting || agyRetry.generation != m.agySwitchGeneration {
+			return m, nil, true
+		}
+		service, ok := m.service.(agyAccountService)
+		if !ok {
+			m.agySwitchPending, m.agySwitchWaiting, m.agySwitchLaunch = false, false, false
+			m.screen, m.scroll, m.uiFocus = "accounts-result", 0, "account:back"
+			m.accountResult = "Antigravity account coordination is unavailable in this environment."
+			return m, nil, true
+		}
+		m.agySwitchWaiting, m.accountWaitReason = false, ""
+		return m, checkAGYSwitchCmd(service, agyRetry.generation, agyRetry.launch), true
+	}
+	if agyChecked, ok := msg.(appAGYSwitchChecked); ok {
+		if m.screen != "accounts-busy" || !m.agySwitchPending || agyChecked.generation != m.agySwitchGeneration {
+			return m, nil, true
+		}
+		var pending *accountTurnPending
+		if errors.As(agyChecked.err, &pending) {
+			m.agySwitchWaiting = true
+			m.accountWaitReason = pending.Error()
+			return m, retryAGYSwitchCmd(agyChecked.generation, agyChecked.launch), true
+		}
+		if agyChecked.err != nil {
+			m.agySwitchPending, m.agySwitchWaiting, m.agySwitchLaunch = false, false, false
+			m.accountWaitReason = ""
+			m.screen, m.scroll, m.uiFocus = "accounts-result", 0, "account:back"
+			m.accountResult = agyChecked.err.Error()
+			return m, nil, true
+		}
+		readiness := agyChecked.readiness
+		m.agySwitchReady = &readiness
+		if readiness.Snapshot.Observed {
+			copySnap := readiness.Snapshot
+			m.agyAccount = &copySnap
+		}
+		if agyChecked.launch {
+			if readiness.AGYProgram == "" || readiness.LaunchBlockReason != "" {
+				m.agySwitchPending, m.agySwitchWaiting, m.agySwitchLaunch = false, false, false
+				m.screen, m.scroll, m.uiFocus = "accounts-result", 0, "account:back"
+				reason := readiness.LaunchBlockReason
+				if reason == "" {
+					reason = "Official Antigravity CLI (agy) is unavailable."
+				}
+				m.accountResult = reason
+				return m, nil, true
+			}
+			m.agySwitchWaiting = false
+			return m, launchAGYSwitchCmd(agyChecked.generation, readiness), true
+		}
+		m.agySwitchPending, m.agySwitchWaiting, m.agySwitchLaunch = false, false, false
+		m.accountWaitReason = ""
+		m.screen, m.scroll = "accounts-agy-switch", 0
+		m.uiFocus = "account:back"
+		if m.canLaunchAGYSwitch() {
+			m.uiFocus = "account:agy-launch"
+		}
+		return m, nil, true
+	}
+	if agyExecDone, ok := msg.(appAGYSwitchExecDone); ok {
+		if m.screen != "accounts-busy" || agyExecDone.generation != m.agySwitchGeneration {
+			return m, nil, true
+		}
+		m.agySwitchPending, m.agySwitchWaiting, m.agySwitchLaunch = false, false, false
+		m.accountWaitReason = ""
+		m.screen, m.scroll, m.uiFocus = "accounts-result", 0, "account:back"
+		if agyExecDone.err != nil {
+			m.accountResult = fmt.Sprintf("Official Antigravity CLI exited with an error: %v\nHarbor does not read OS Keychain credentials or call Google APIs directly.\nRun /usage or send a prompt in a Harbor AGY session, then press r in Accounts to refresh the passive snapshot.", agyExecDone.err)
+		} else {
+			m.accountResult = "Official Antigravity CLI session closed.\nHarbor does not read OS Keychain credentials or call Google APIs directly.\nRun /usage or send a prompt in a Harbor AGY session, then press r in Accounts to refresh the passive snapshot."
+		}
+		return m, tea.Batch(tea.EnableMouseAllMotion, m.beginAGYAccountInspect()), true
+	}
 	if retry, ok := msg.(appAccountRetry); ok {
 		if m.screen != "accounts-busy" || m.accountWaiting != retry.operation {
 			return m, nil, true
@@ -578,6 +1065,10 @@ func (m harborModel) accountsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		return m, runAccountOperation(retry.operation), true
 	}
 	if status, ok := msg.(appAccountStatus); ok {
+		if status.agyLoaded && status.agy != nil && status.agyGeneration == m.agyAccountGeneration {
+			copySnap := *status.agy
+			m.agyAccount = &copySnap
+		}
 		if status.generation != m.accountGeneration || m.accountProfile == nil || status.profile != *m.accountProfile {
 			return m, nil, true
 		}
@@ -587,6 +1078,9 @@ func (m harborModel) accountsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			if m.accountSnapshot == nil {
 				status.result.Detail = m.accountUsageError
 				m.accountSnapshot = &status.result
+			}
+			if m.screen == "accounts" {
+				m.reconcileAccountRow()
 			}
 			return m, nil, true
 		}
@@ -651,7 +1145,7 @@ func (m harborModel) accountsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	}
 	switch v := msg.(type) {
 	case tea.MouseMsg:
-		if m.screen == "accounts-busy" && m.accountWaiting != nil && v.Action == tea.MouseActionPress && v.Button == tea.MouseButtonLeft {
+		if m.screen == "accounts-busy" && (m.accountWaiting != nil || m.agySwitchWaiting) && v.Action == tea.MouseActionPress && v.Button == tea.MouseButtonLeft {
 			page, _ := m.accountsPage()
 			if page.target(v.X, v.Y) == "account:cancel-wait" {
 				next, cmd := m.accountActivate("account:cancel-wait")
@@ -676,8 +1170,10 @@ func (m harborModel) accountsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			return m, nil, true
 		}
 		if v.Action == tea.MouseActionPress && v.Button == tea.MouseButtonLeft {
-			if strings.HasPrefix(id, accountRowPrefix) && m.uiFocus != id {
-				m.accountRow = strings.TrimPrefix(id, accountRowPrefix)
+			if (strings.HasPrefix(id, accountRowPrefix) || id == agyAccountRowID) && m.uiFocus != id {
+				if strings.HasPrefix(id, accountRowPrefix) {
+					m.accountRow = strings.TrimPrefix(id, accountRowPrefix)
+				}
 				m.uiFocus = id
 				return m, nil, true
 			}
@@ -686,7 +1182,7 @@ func (m harborModel) accountsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		}
 		return m, nil, true
 	case tea.KeyMsg:
-		if m.screen == "accounts-busy" && m.accountWaiting != nil && v.String() == "esc" {
+		if m.screen == "accounts-busy" && (m.accountWaiting != nil || m.agySwitchWaiting) && v.String() == "esc" {
 			next, cmd := m.accountActivate("account:cancel-wait")
 			return next, cmd, true
 		}
@@ -710,9 +1206,20 @@ func (m harborModel) accountsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		case "enter":
 			target := m.uiFocus
 			if m.screen == "accounts" && !strings.HasPrefix(target, "nav:") {
-				target = "account:i"
-				if m.uiFocus == accountRowPrefix {
+				switch m.uiFocus {
+				case agyAccountRowID:
+					target = "account:agy-detail"
+				case accountRowPrefix:
 					target = accountRowPrefix
+				default:
+					target = "account:i"
+				}
+			}
+			if m.screen == "accounts-agy-switch" {
+				if m.canLaunchAGYSwitch() {
+					target = "account:agy-launch"
+				} else {
+					return m, nil, true
 				}
 			}
 			if m.screen == "accounts-reset-confirm" {
@@ -734,7 +1241,11 @@ func (m harborModel) accountsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			n, c := m.accountActivate(target)
 			return n, c, true
 		case "i":
-			n, c := m.accountActivate("account:i")
+			target := "account:i"
+			if m.agyAccountFocused() {
+				target = "account:agy-detail"
+			}
+			n, c := m.accountActivate(target)
 			return n, c, true
 		case "s", "o":
 			n, c := m.updateAccounts(key)

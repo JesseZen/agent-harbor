@@ -159,7 +159,7 @@ func TestAccountsShowsProfileQuotaByAccountKey(t *testing.T) {
 				!strings.Contains(page, "Email") || !strings.Contains(page, "Plan") ||
 				!strings.Contains(page, "5h left") || !strings.Contains(page, "7d left") ||
 				!strings.Contains(page, "Claude Code") || !strings.Contains(page, "Antigravity") ||
-				strings.Count(page, "Not supported") != 2 {
+				strings.Count(page, "Not supported") != 1 {
 				t.Fatal(page)
 			}
 			for _, line := range strings.Split(page, "\n") {

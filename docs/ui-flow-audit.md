@@ -1,5 +1,23 @@
 # UI 实机走查 — 2026-11-17
 
+## Antigravity CLI M4 第一档：`Accounts` 被动状态展示与串行切号协调（2026-11-27）
+
+已实现（仅启用第一档；第二档 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` 文件凭证多账号保持关闭/暂缓）：
+- 替换 `bridge/app_accounts_ui.go` 中的 `Antigravity: Not supported` 为被动只读状态展示与串行手动切号协调（`Claude Code` 保持 `Not supported`）；全路径**零额外 Google / CloudCode HTTP 请求、零 OS Keychain 与 OAuth token 读取**。
+- 被动快照消费（`bridge/agy_accounts.go`）：仅从 `<bridgeHome>/runtime/agy-statusline/<ws>/<sid>/<run>.json` 聚合受管 AGY 会话中经过校验的最新 M2 脱敏快照（过滤空账号/损坏/越权/非受管文件），在 `Accounts` 列表与 `Antigravity account details` 展示观测到的 `email`、`plan_tier`、全部额度桶（`remaining_fraction` 转百分比并按 `>=70%` 绿 / `30–69%` 黄 / `<30%` 红着色，宽屏带进度条；`remaining_amount` 保留原始数值与单位，绝不强转百分比；`disabled` 灰显；附带重置时间）、快照时间戳与陈旧提示（`>=30m` 标黄 `stale`），以及显式共享 OS Keychain 作用范围说明与 Tier-2 禁用说明。无快照时按 `tui.md` 展示单处暗灰空状态，提示打开 AGY 会话或运行 `/usage` 刷新。
+- 串行手动切号协调：选中 Antigravity 行（或详情页）按 `s` 触发 `Switch account` 时，复用 Codex 同源的 Herdr 实时活跃态核查（`checkManagedSessionsIdle`）检查全部受管 AGY pane：
+  - 任一受管 AGY pane 处于 `working` / `blocked` / `starting`：进入 `Waiting to switch Antigravity account` 等待/取消页（`Esc` 或点击 `Cancel switch` 干净取消并保留既有快照，忽略过时重试；转为空闲后自动放行）；
+  - 任一受管 AGY pane 活跃态为 `unknown` / 无法核实或 Herdr 不可达：立即拒绝切号并在 `Account action result` 明确说明阻塞会话名与原因（`Antigravity account switch was not started`），不会死等；
+  - 全部受管 AGY pane 确认空闲（或 0 运行中）：进入 `Switch Antigravity account` 官方手动切号引导页，如实披露共享 OS Keychain 与 Harbor 无法拦截外部 `/logout`，提供逐步 `/logout` + 浏览器 OAuth 重登说明；原生 `agy` 可用且通过直连校验（拒绝网关与 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` 等非 Keychain 覆盖）时提供 `Enter Open official agy`（启动前再次复核全部受管 AGY pane 空闲，退出后刷新被动快照并如实汇报）。
+- 双客户端与 AGY-only 导航兼容：保留 Codex 既有全部行焦点、两步点击、额度刷新、切号、登出与重置卡流程；无 Codex Profile 或 Codex `Unavailable` 时自动聚焦 Antigravity 行；双客户端下 `j`/`k`/`↑`/`↓` 与鼠标可在 Codex 与 Antigravity 之间顺畅切换。
+
+验证结果（macOS arm64）：
+- 隔离 `GOWORK=off go vet ./...`、M4 + AGY + Accounts `-race` 回归组（38.60s，覆盖零 HTTP 出口拦截、多会话/多 run 最新快照聚合与异常文件忽略、两类额度桶着色与原值单位、陈旧与缺失空态、`NO_COLOR`/`AGENT_HARBOR_ASCII=1`、真实 Unix socket Herdr 活窗 `working` 等待/取消/转空闲、`unknown` 与混合态立即拒绝、`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` 阻止直启、双客户端 Codex 非回归）以及全量 `go test -count=1 ./...`（179.80s）全部通过。
+- 隔离真实 Herdr `0.9.5` / tmux `3.6b` 四尺寸弹窗（`160×45 → 105×33`、`100×30 → 57×21`、`80×24 → 41×16`、`60×24 → 46×15`）经 `bridge/tests/antigravity_smoke.py --fixture-launch`（验证本机原生 `/Users/jesse/.local/bin/agy 1.5.18` 不触碰宿主 Keychain）全量通过：实测 `Accounts` 空态、零活窗切号引导、M2 实测双桶快照（`84%` + `resets in 2d 0h` + `320 credits`）展示、`Antigravity account details` 详情以及活窗 Herdr 活跃态拦截/空闲引导；20 帧脱敏 M4 ANSI 捕获经 `bridge/tests/render_terminal.cjs`（Unicode 15-graphemes，`--check-divider`，`60×24` 带 `--rows 24`）渲染为 PNG 并逐类目视核对无裁切、错位或配色回归。
+
+待验证/暂缓项：
+- **暂缓**：独立系统用户 / 隔离 Keyring 下真实登录态 Google Keychain 多轮对话与真实切号实测（按单 Google 账号锁定决定暂缓，不触碰宿主 Keychain）；M4 第二档（`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` 文件凭证隔离多账号，按决定保持禁用/未实现）；Linux / 远端工作区实机与原生终端像素截图。
+
 ## Antigravity CLI M3 启动选项（`New session → Options` 与停机会话编辑，2026-11-27）
 
 已实现：

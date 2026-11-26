@@ -1,5 +1,11 @@
 # Harbor 视觉一致性检查
 
+## Antigravity CLI M4 第一档：`Accounts` 被动状态与串行切号引导（2026-11-27）
+
+`Accounts` 页复用既有 `groupBand` 分区横条、列表光标 `>`、两步点击、语义色与固定两行底栏：保留 `Codex` 表格与 `Claude Code (Not supported)`，将 `Antigravity` 替换为 `Shared OS Keychain`（窄屏 `Shared Keychain`，陈旧时标 `Shared Keychain · stale` / `Stale`）。无 M2 快照时渲染单处暗灰空状态（宽屏单行，窄屏清晰折行保留 `/usage`）；有快照时展示邮箱、套餐与更新时间（`>=30m` 标黄 `stale`），下方逐桶列出额度——`remaining_fraction` 按 `>=70%` 绿 / `30–69%` 黄 / `<30%` 红着色并在宽屏配等宽 `▆` 进度条、`remaining_amount` 保持次级灰白原始数值与单位、重置时间低对比度紧随其后（窄屏自动换行不丢信息），底部单行暗灰注明共享 OS Keychain 与外部 `/logout` 不可拦截边界。`Antigravity account details` 对齐展示账号/来源/自适应列宽的 Quota 桶、范围说明与 Tier-2 禁用说明；`Switch Antigravity account` 展示受管窗空闲结果、当前观测登录、共享 Keychain 范围与四步官方 `/logout` + 浏览器 OAuth 引导；忙碌等待页与未知活跃态拒绝页复用 `Accounts` 等待与结果壳。
+
+已在 macOS arm64 隔离真实 Herdr `0.9.5` / tmux `3.6b` 捕获外层/弹窗内层 `160×45/105×33`、`100×30/57×21`、`80×24/41×16`、`60×24/46×15` 共 20 帧脱敏 M4 ANSI（`m4-accounts-empty`、`m4-accounts-switch`、`m4-accounts-populated`、`m4-accounts-detail`、`m4-accounts-guard` × 四尺寸），经 `bridge/tests/render_terminal.cjs`（Unicode 15-graphemes，`--check-divider`，`60×24` 带 `--rows 24`）渲染为 PNG 并目视核对：空态清晰、两类额度桶色阶与原值区分明确、详情 Quota 标签无截断、窄屏比例滚动条与折行不重叠、固定底栏完整无溢出。真实登录态 Google Keychain 多轮对话/实切（按单账号决定暂缓）、M4 第二档（保持禁用）、Linux/远端实机与原生像素截图待补或暂缓。
+
 ## Antigravity CLI M3 启动选项（2026-11-27）
 
 `New session → Options` 与已确认停止 AGY 会话的 `Session details → Antigravity options`（`o`）复用现有 `Options` 双栏/单列视觉规范：弹窗至少 90 列且正文不少于 13 行（`160×45 → 105×33`）时使用左栏分组列表（`Execution` 含 `Model` / `Effort` / `Mode` / `Sandbox`，`Workspace` 含 `Additional dirs`）+ `│` 分隔线 + 右栏候选/目录与说明；`100×30`（`57×21`）、`80×24`（`41×16`）与 `60×24`（`46×15`）退化为单列概览与单列子编辑器，保留对齐字段、光标 `›`、已选 `✓`、未登录 `agy models` 回退灰字说明与固定两行底栏（`^S Apply  ↵ Edit  ⎋ Cancel  ^R Reset to inherited`）。`Sessions → Details`（`i`）在 `WORKSPACE` 下以独立分区 `SAVED LAUNCH OVERRIDES` 展示保存的下次启动 CLI flags，与下方 `ANTIGRAVITY STATUS` 中的 `Observed model` / `Observed mode` 清楚区隔；`Resume conversation` 确认页在 `Command` 下方分别展示 `Saved overrides` 与 `Last observed`。

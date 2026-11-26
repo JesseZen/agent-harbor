@@ -39,7 +39,7 @@ func TestMain(m *testing.M) {
 
 	if executable, err := os.Executable(); err == nil {
 		if _, err := os.Stat(executable + ".fixture"); err == nil {
-			if len(os.Args) > 1 && os.Args[1] == "app-server" {
+			if len(os.Args) > 1 && os.Args[1] == "app-server" && os.Getenv("HARBOR_FIXTURE_APP_SERVER") != "1" {
 				os.Exit(1)
 			}
 			cmd := exec.Command(executable+".fixture", os.Args[1:]...)

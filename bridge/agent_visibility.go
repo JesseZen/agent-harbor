@@ -47,6 +47,8 @@ type herdrAgent struct {
 
 const agentDiscoveryWarning = "Herdr agent discovery unavailable; recorded sessions are preserved. Reopen the managed workspace and refresh."
 
+var errPaneNotFound = errors.New("pane not found")
+
 func managedDiscoverySocket(root string) (string, error) {
 	config := filepath.Join(root, "herdr", "config")
 	if _, err := os.Stat(config); os.IsNotExist(err) {
@@ -130,6 +132,14 @@ func agentRPCContext(ctx context.Context, socket, method string, params map[stri
 		var body json.RawMessage
 		if json.NewDecoder(io.LimitReader(c, 65537)).Decode(&body) != nil || len(body) > 65536 || json.Unmarshal(body, &response) != nil {
 			return errors.New(agentDiscoveryWarning)
+		}
+		if method == "pane.get" && len(response.Error) > 0 && string(response.Error) != "null" {
+			var failure struct {
+				Code string `json:"code"`
+			}
+			if json.Unmarshal(response.Error, &failure) == nil && failure.Code == "pane_not_found" {
+				return errPaneNotFound
+			}
 		}
 	}
 	if len(response.Result) == 0 || string(response.Result) == "null" || len(response.Error) > 0 && string(response.Error) != "null" {

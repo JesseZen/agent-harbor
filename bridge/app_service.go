@@ -19,6 +19,7 @@ type appEnvironment struct {
 	Clients                                        []clientCapability
 	ClientDiscovery                                string
 	CodexOptions                                   codexOptions
+	AGYOptions                                     agyOptions
 }
 
 func (h harborService) Environment() (appEnvironment, error) {
@@ -73,7 +74,10 @@ func (h harborService) ProfileEnvironment(binding profileBinding) (appEnvironmen
 		Directory:    cwd,
 	}
 	if binding.Client == "codex" && client.LastCodexOptions != nil {
-		result.CodexOptions = *client.LastCodexOptions
+		result.CodexOptions = codexOptionsValue(client.LastCodexOptions)
+	}
+	if binding.Client == agyClient && client.LastAGYOptions != nil {
+		result.AGYOptions = agyOptionsValue(client.LastAGYOptions)
 	}
 	if binding.Client == "codex" {
 		result.NativeConfig = nativeCodexConfigSummary(clientEnv.Environment)

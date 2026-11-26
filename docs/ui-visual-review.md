@@ -1,5 +1,11 @@
 # Harbor 视觉一致性检查
 
+## Antigravity CLI M3 启动选项（2026-11-27）
+
+`New session → Options` 与已确认停止 AGY 会话的 `Session details → Antigravity options`（`o`）复用现有 `Options` 双栏/单列视觉规范：弹窗至少 90 列且正文不少于 13 行（`160×45 → 105×33`）时使用左栏分组列表（`Execution` 含 `Model` / `Effort` / `Mode` / `Sandbox`，`Workspace` 含 `Additional dirs`）+ `│` 分隔线 + 右栏候选/目录与说明；`100×30`（`57×21`）、`80×24`（`41×16`）与 `60×24`（`46×15`）退化为单列概览与单列子编辑器，保留对齐字段、光标 `›`、已选 `✓`、未登录 `agy models` 回退灰字说明与固定两行底栏（`^S Apply  ↵ Edit  ⎋ Cancel  ^R Reset to inherited`）。`Sessions → Details`（`i`）在 `WORKSPACE` 下以独立分区 `SAVED LAUNCH OVERRIDES` 展示保存的下次启动 CLI flags，与下方 `ANTIGRAVITY STATUS` 中的 `Observed model` / `Observed mode` 清楚区隔；`Resume conversation` 确认页在 `Command` 下方分别展示 `Saved overrides` 与 `Last observed`。
+
+已在 macOS arm64 隔离真实 Herdr `0.9.5` / tmux `3.6b` 捕获外层/弹窗内层 `160×45/105×33`、`100×30/57×21`、`80×24/41×16`、`60×24/46×15` 共 16 帧脱敏 M3 ANSI（`m3-options-new`、`m3-details-overrides`、`m3-options-stopped`、`recovery-confirm` × 四尺寸），经 `bridge/tests/render_terminal.cjs`（Unicode 15-graphemes，`--check-divider`，`60×24` 带 `--rows 24`）渲染为 PNG 并目视核对：双栏分隔线对齐、单列窄屏五项字段与说明换行完整、比例滚动条与固定底栏无溢出，且 `Saved overrides` 与 `Last observed` 层次清晰。Linux/远端实机、原生终端像素截图与真实登录态 `agy` 多轮对话（按单账号决定暂缓）待补。
+
 ## Antigravity CLI M2 官方 `statusLine` 桥接（2026-11-27）
 
 `Sessions` 宽屏右栏摘要在既有 `CLI · Native` 行直接展示 M2 快照观测到的模型名，并在其下新增紧凑两行遥测摘要：第一行展示 `Ctx % · Cache % · updated`（保证在 `160×45` 对应 `105×33` 弹窗的 66 列右栏中永不裁掉更新时间），第二行按字典序展示额度桶（`remaining_fraction` 沿用 Harbor 语义色 `>=70%` 绿 / `30–69%` 黄 / `<30%` 红；`remaining_amount` 以次级灰白展示原始数值与单位，绝不强转百分比），展开 `o Context` 时按共享 `wrapPreviewMetadata` 自动续行并补充窗口容量与账号信息。`i Details` 在 `WORKSPACE` 下方复用无装饰图标的 `ANTIGRAVITY STATUS` 分区与 `kv` 列对齐，展示模型与 effort、上下文百分比与窗口容量、单轮缓存命中率及不可用原因、两类额度桶及重置时间、账号/套餐、状态、上报标题/ID、更新时间与不匹配警告。

@@ -81,6 +81,27 @@ func (m harborModel) details(s sessionView) string {
 			}
 		}
 	}
+	if s.CLI == agyClient {
+		if s.AGYOptions != nil && !s.AGYOptions.empty() {
+			lines = append(lines, "", "SAVED LAUNCH OVERRIDES")
+			for _, field := range []int{agyOptionModel, agyOptionEffort, agyOptionMode, agyOptionSandbox, agyOptionAdditionalDirs} {
+				value := s.AGYOptions.displayField(field)
+				if value == "Inherited" {
+					continue
+				}
+				if field == agyOptionAdditionalDirs {
+					for _, directory := range s.AGYOptions.AdditionalDirs {
+						lines = append(lines, kv("Additional dir", cleanUI(directory)))
+					}
+				} else {
+					lines = append(lines, kv(agyOptionLabels[field], value))
+				}
+			}
+			lines = append(lines, note("Applied via CLI flags on next launch or resume; settings.json is not modified."))
+		} else if s.AGYStatus != nil {
+			lines = append(lines, "", "SAVED LAUNCH OVERRIDES", kv("Saved overrides", "Inherited"))
+		}
+	}
 	if s.CLI == agyClient && s.AGYStatus != nil {
 		lines = append(lines, agyStatusDetailsLines(s)...)
 	}
@@ -230,6 +251,19 @@ func (m harborModel) confirmView() string {
 	if (m.action == "resume" || m.action == "query-resume") && m.reviewed.CLI == agyClient {
 		if cmd := exactAGYRecoveryCommand(m.selectedRecoveryTarget()); cmd != "" {
 			lines = append(lines, kv("Command", cmd))
+		}
+	}
+	if m.reviewed.CLI == agyClient && (m.action == "resume" || m.action == "query-resume" || m.action == "start") {
+		if m.reviewed.AGYOptions != nil && !m.reviewed.AGYOptions.empty() {
+			lines = append(lines, kv("Saved overrides", agyOptionsValue(m.reviewed.AGYOptions).summary()))
+			for _, dir := range m.reviewed.AGYOptions.AdditionalDirs {
+				lines = append(lines, kv("Additional dir", cleanUI(dir)))
+			}
+		} else if m.reviewedAGYStatus != nil {
+			lines = append(lines, kv("Saved overrides", "Inherited"))
+		}
+		if observed := formatAGYObservedModelMode(m.reviewedAGYStatus); observed != "" {
+			lines = append(lines, kv("Last observed", observed))
 		}
 	}
 	if m.reviewed.Mode == "local" && (m.action == "resume" || m.action == "query-resume" || m.action == "review-reference") {
@@ -391,7 +425,10 @@ func agyStatusDetailsLines(s sessionView) []string {
 		if snap.Model.Effort != "" {
 			modelVal += " · effort " + cleanUI(snap.Model.Effort)
 		}
-		lines = append(lines, kv("Model", modelVal))
+		lines = append(lines, kv("Observed model", modelVal))
+	}
+	if mode := strings.TrimSpace(cleanUI(snap.CycleMode)); mode != "" {
+		lines = append(lines, kv("Observed mode", mode))
 	}
 	if snap.Context != nil && snap.Context.UsedPercentage != nil {
 		ctxVal := fmt.Sprintf("%.1f%%", *snap.Context.UsedPercentage)

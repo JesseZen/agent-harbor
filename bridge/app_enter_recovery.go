@@ -29,7 +29,7 @@ func (m harborModel) inspectEnter(expected sessionView, recheck bool) (tea.Model
 	m.screen, m.notice = "busy", ""
 	return m, func() tea.Msg {
 		v, err := m.service.GetContext(m.refreshContext, expected.ID)
-		msg := appSessionInspected{expected: expected, current: v, err: err, recheck: recheck}
+		msg := appSessionInspected{expected: expected, current: v, agyStatus: v.AGYStatus, err: err, recheck: recheck}
 		if err != nil {
 			return msg
 		}
@@ -118,6 +118,7 @@ func (m harborModel) finishEnterInspection(msg appSessionInspected) (tea.Model, 
 	m.action, m.screen, m.scroll = "query-resume", "confirm", 0
 	m.nativeReview = msg.nativeConfig
 	m.recoveryFingerprint = msg.fingerprint
+	m.reviewedAGYStatus = msg.agyStatus
 	m.reviewedSelection, m.selectionReviewErr, m.selectionFallback = nil, nil, false
 	if msg.err != nil {
 		m.recoveryBlocked = msg.err.Error()

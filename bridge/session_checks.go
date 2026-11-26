@@ -21,6 +21,11 @@ func checkSessionBase(s session, kind launchKind, override string, checkModel bo
 			return err
 		}
 	}
+	if s.AGYOptions != nil {
+		if err := s.AGYOptions.validate(s.CLI, true); err != nil {
+			return err
+		}
+	}
 	if err := neutralReferenceCheck(s); err != nil {
 		return err
 	}

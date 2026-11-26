@@ -186,7 +186,7 @@ func checkAGYRecoveryIntegration(s session, e profileClientEnvironment, herdr st
 
 func hashAGYRecoveryConfig(digests hash.Hash, project string, environment profileClientEnvironment) error {
 	config := environmentValue(environment.Environment, "ANTIGRAVITY_CLI_CONFIG_DIR")
-	paths := append([]string(nil), agyAdminSettingsPaths...)
+	paths := getAGYAdminSettingsPaths()
 	paths = append(paths,
 		filepath.Join(config, "settings.json"),
 		filepath.Join(config, "hooks.json"),

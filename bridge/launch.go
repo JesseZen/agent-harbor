@@ -232,7 +232,14 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 		if err != nil {
 			return err
 		}
-		cmd.Args = append([]string{cmd.Path, "--settings", settingsArg}, cmd.Args[1:]...)
+		agyArgs := []string{"--settings", settingsArg}
+		if s.AGYOptions != nil {
+			if err := s.AGYOptions.validate(s.CLI, true); err != nil {
+				return err
+			}
+			agyArgs = append(agyArgs, s.AGYOptions.arguments()...)
+		}
+		cmd.Args = append(append([]string{cmd.Path}, agyArgs...), cmd.Args[1:]...)
 	}
 	stopPrimarySelection, err := observePrimarySelection(s, plan, kind, cmd)
 	if err != nil {

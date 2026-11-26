@@ -54,6 +54,9 @@ func (m harborModel) newSessionPage() (uiPage, bool) {
 		connection := "Native · " + m.selectedClient() + " settings and login"
 		if m.selectedClient() == agyClient {
 			model = "Native Antigravity configuration (read-only)"
+			if m.draft.AGYOptions != nil && m.draft.AGYOptions.Model != "" {
+				model = "Override in Options · " + cleanUI(m.draft.AGYOptions.Model)
+			}
 			connection = "Native · official Google / Gemini Enterprise sign-in"
 		}
 		if m.selectedClient() == "codex" && m.environment.NativeConfig != "" {
@@ -398,6 +401,8 @@ func activateClient(m harborModel, c clientCapability) (tea.Model, tea.Cmd, bool
 		}
 		var binding profileBinding
 		var refreshedProfiles []profile
+		var agyEnv appEnvironment
+		var hasAGYEnv bool
 		return m.serviceTask(func() error {
 			if ensurer, ok := m.service.(interface {
 				EnsureAGYProfileBinding() (profileBinding, error)
@@ -406,6 +411,10 @@ func activateClient(m harborModel, c clientCapability) (tea.Model, tea.Cmd, bool
 				binding, err = ensurer.EnsureAGYProfileBinding()
 				if err == nil {
 					refreshedProfiles, _ = m.service.Profiles()
+					if env, envErr := m.service.ProfileEnvironment(binding); envErr == nil {
+						agyEnv = env
+						hasAGYEnv = true
+					}
 				}
 				return err
 			}
@@ -426,11 +435,18 @@ func activateClient(m harborModel, c clientCapability) (tea.Model, tea.Cmd, bool
 			if len(refreshedProfiles) > 0 {
 				n.profiles = refreshedProfiles
 			}
+			if hasAGYEnv {
+				n.environment.AGYOptions = agyEnv.AGYOptions
+				if agyEnv.AGYVersion != "" {
+					n.environment.AGYVersion = agyEnv.AGYVersion
+				}
+			}
 			n.draft.Profile = &binding
 			n.draft.Connection = "local"
 			n.draft.Instance, n.draft.Model = "", ""
 			n.draft.ResponsesFormat, n.draft.ResponsesLiteModel = "", ""
 			n.setDraftClient(agyClient)
+			n.draft.AGYOptions = n.environment.AGYOptions.saved()
 			n.screen = "new-form"
 			n.uiFocus = ""
 			n.notice = ""

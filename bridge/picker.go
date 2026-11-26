@@ -65,6 +65,15 @@ func confirmRecoveryReview(s session, in *bufio.Reader, override string) (*codex
 	if cmd := exactAGYRecoveryCommand(s); cmd != "" {
 		fmt.Printf("  Command     %s\n", cmd)
 	}
+	if s.CLI == agyClient {
+		observed := formatAGYObservedModelMode(loadSessionAGYStatus(s))
+		if (s.AGYOptions != nil && !s.AGYOptions.empty()) || observed != "" {
+			fmt.Printf("  Overrides   %s\n", agyOptionsValue(s.AGYOptions).summary())
+		}
+		if observed != "" {
+			fmt.Printf("  Observed    %s\n", observed)
+		}
+	}
 	if s.Mode == "magpie" {
 		if joinedCodex(s) {
 			fmt.Printf("  Connection  Magpie %s\n  Model       restored by Codex\n\n", s.MagpieURL)

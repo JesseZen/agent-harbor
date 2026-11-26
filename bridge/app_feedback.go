@@ -10,7 +10,7 @@ type appNoticeExpired struct{ id uint64 }
 
 // Text fields own printable input, including the details shortcut.
 func (m harborModel) editingText() bool {
-	if m.codexEditorText() {
+	if m.codexEditorText() || m.agyEditorText() {
 		return true
 	}
 	if m.screen == "new-directory" {
@@ -287,7 +287,7 @@ func (m harborModel) feedbackLine() string {
 }
 
 func ordinaryNotice(s string) bool {
-	return s == "Directory selected" || s == "Directory selected. Enter continues." || strings.HasPrefix(s, "Original environment binding recorded;") || s == "Action completed" || s == "Magpie action completed" || s == "Directory ready. Enter continues." || s == "Profile saved" || strings.HasPrefix(s, "Profile selected:") || strings.HasPrefix(s, "Default saved;") || s == codexOptionsSaved || strings.HasPrefix(s, "Pinned ") || strings.HasPrefix(s, "Unpinned ") || strings.HasPrefix(s, "Archived ") || strings.HasPrefix(s, "Unarchived ")
+	return s == "Directory selected" || s == "Directory selected. Enter continues." || strings.HasPrefix(s, "Original environment binding recorded;") || s == "Action completed" || s == "Magpie action completed" || s == "Directory ready. Enter continues." || s == "Profile saved" || strings.HasPrefix(s, "Profile selected:") || strings.HasPrefix(s, "Default saved;") || s == codexOptionsSaved || s == agyOptionsSaved || strings.HasPrefix(s, "Pinned ") || strings.HasPrefix(s, "Unpinned ") || strings.HasPrefix(s, "Archived ") || strings.HasPrefix(s, "Unarchived ")
 }
 
 // Evidence belongs to the action that produced it. Documents are temporary

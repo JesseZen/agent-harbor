@@ -79,6 +79,9 @@ func (m harborModel) automaticResponsesFormat() responsesFormat {
 }
 
 func (m harborModel) newSessionOptionsSummary() string {
+	if m.selectedClient() == agyClient {
+		return agyOptionsValue(m.draft.AGYOptions).summary()
+	}
 	summary := codexOptionsValue(m.draft.CodexOptions).summary()
 	if !m.newSessionUsesMagpie() || m.draft.Model == "" {
 		return summary

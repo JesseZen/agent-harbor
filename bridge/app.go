@@ -23,6 +23,7 @@ type appSessionInspected struct {
 	blocked           error
 	selection         *codexSelection
 	selectionErr      error
+	agyStatus         *agyStatusSnapshot
 	err               error
 }
 
@@ -161,6 +162,8 @@ type harborModel struct {
 	formCodexProfile    *profileBinding
 	creationConnections map[profileBinding]string
 	codexEditor         codexOptionEditor
+	agyEditor           agyOptionEditor
+	reviewedAGYStatus   *agyStatusSnapshot
 	creating            bool
 	draft               sessionDraft
 	reports             []instanceReport
@@ -856,6 +859,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.draft.Connection = "local"
 			m.draft.Instance, m.draft.Model = "", ""
 			m.draft.CodexOptions = nil
+			m.draft.AGYOptions = msg.environment.AGYOptions.saved()
 		}
 		m.models, m.modelsInstance = msg.models, m.draft.Instance
 		m.newInstances = nil
@@ -1348,6 +1352,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 				m.reviewed = s.session
+				m.reviewedAGYStatus = s.AGYStatus
 				observation := s.Runtime
 				m.reviewedObservation = &observation
 				m.nativeReview = ""
@@ -1368,6 +1373,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return n, c
 			case "d":
 				m.reviewed = s.session
+				m.reviewedAGYStatus = s.AGYStatus
 				observation := s.Runtime
 				m.reviewedObservation = &observation
 				m.screen = "delete-history"
@@ -1393,6 +1399,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			case "e":
 				m.reviewed = s.session
+				m.reviewedAGYStatus = s.AGYStatus
 				observation := s.Runtime
 				m.reviewedObservation = &observation
 				m.screen = "rename"
@@ -1401,6 +1408,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.input.Focus()
 			case "s", "x":
 				m.reviewed = s.session
+				m.reviewedAGYStatus = s.AGYStatus
 				observation := s.Runtime
 				m.reviewedObservation = &observation
 				m.action = "stop"

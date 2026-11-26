@@ -369,6 +369,12 @@ func (f *fakeApplicationService) ProfileEnvironment(b profileBinding) (appEnviro
 				if client.ID == b.EnvironmentID {
 					base.LastMagpieInstance = client.LastMagpieInstanceID
 					base.LastMagpieModel = client.LastMagpieModelID
+					if b.Client == "codex" && client.LastCodexOptions != nil {
+						base.CodexOptions = codexOptionsValue(client.LastCodexOptions)
+					}
+					if b.Client == agyClient && client.LastAGYOptions != nil {
+						base.AGYOptions = agyOptionsValue(client.LastAGYOptions)
+					}
 				}
 			}
 		}

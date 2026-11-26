@@ -79,6 +79,7 @@ type session struct {
 	Mode                 string              `json:"mode"`
 	CodexConnection      string              `json:"codex_connection,omitempty"`
 	CodexOptions         *codexOptions       `json:"codex_options,omitempty"`
+	AGYOptions           *agyOptions         `json:"agy_options,omitempty"`
 	MagpieURL            string              `json:"magpie_url,omitempty"`
 	ResponsesFormat      responsesFormat     `json:"responses_format,omitempty"`
 	ResponsesLiteModel   string              `json:"responses_lite_model,omitempty"`
@@ -317,6 +318,10 @@ func createSessionIntent(d sessionDraft, address string, selected *magpieInstanc
 	if err := options.validate(d.Client, true); err != nil {
 		return session{}, err
 	}
+	agyOpts := agyOptionsValue(d.AGYOptions)
+	if err := agyOpts.validate(d.Client, true); err != nil {
+		return session{}, err
+	}
 	if d.Profile != nil {
 		binding := *d.Profile
 		d.Profile = &binding
@@ -357,6 +362,7 @@ func createSessionIntent(d sessionDraft, address string, selected *magpieInstanc
 	}
 	s.RecoverySetupSkipped = d.RecoveryChoice == "skip"
 	s.CodexOptions = options.saved()
+	s.AGYOptions = agyOpts.saved()
 	s.AutoNamePending = strings.TrimSpace(d.Name) == "" && (d.Client == "codex" || d.Client == agyClient)
 	s.AutoNameSync = s.AutoNamePending
 	if mode == "magpie" && d.Client == "codex" {

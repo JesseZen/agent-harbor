@@ -80,7 +80,11 @@ func (m harborModel) updateForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.chooseConnection()
 			case formModel:
 				if m.draft.Connection != "magpie" {
-					m.notice = "Native " + m.selectedClient() + " uses its own model configuration and login; choose the model in that client."
+					if m.selectedClient() == agyClient {
+						m.notice = "Native Antigravity uses its own settings by default; set a session model override in Options."
+					} else {
+						m.notice = "Native " + m.selectedClient() + " uses its own model configuration and login; choose the model in that client."
+					}
 					return m, nil
 				}
 				if m.draft.Instance != "" {
@@ -92,6 +96,9 @@ func (m harborModel) updateForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			case formOptions:
 				if m.selectedClient() == "codex" {
 					m.openCodexOptions(codexOptionEditor{returnScreen: "new-form", value: codexOptionsValue(m.draft.CodexOptions)})
+				} else if m.selectedClient() == agyClient {
+					cmd := m.openAGYOptions(agyOptionEditor{returnScreen: "new-form", value: agyOptionsValue(m.draft.AGYOptions), binding: m.draft.Profile, project: m.draft.Directory})
+					return m, cmd
 				}
 			case formName:
 				m.screen = "new-name"
@@ -145,6 +152,10 @@ func (m harborModel) updateForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 						}
 						var option *codexOptionError
 						if errors.As(err, &option) {
+							focus = formOptions
+						}
+						var agyOption *agyOptionError
+						if errors.As(err, &agyOption) {
 							focus = formOptions
 						}
 						return reject(focus, "new-form", err)
@@ -275,8 +286,11 @@ func (m harborModel) updateForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m *harborModel) setDraftClient(client string) {
 	if m.selectedClient() != client {
 		m.draft.CodexOptions = nil
+		m.draft.AGYOptions = nil
 		if client == "codex" {
 			m.draft.CodexOptions = m.environment.CodexOptions.saved()
+		} else if client == agyClient {
+			m.draft.AGYOptions = m.environment.AGYOptions.saved()
 		}
 	}
 	m.draft.Client = client
@@ -350,5 +364,5 @@ func (m *harborModel) setDraftModel(id string) {
 }
 
 func (m harborModel) formFieldVisible(field int) bool {
-	return field != formOptions || m.selectedClient() == "codex"
+	return field != formOptions || m.selectedClient() == "codex" || m.selectedClient() == agyClient
 }

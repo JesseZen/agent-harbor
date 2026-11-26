@@ -89,6 +89,12 @@ func main() {
 		fmt.Println("1.5.18")
 		return
 	}
+	if len(os.Args) >= 2 && os.Args[1] == "models" {
+		fmt.Println("MODEL            NAME")
+		fmt.Println("gemini-3-pro     Gemini 3 Pro")
+		fmt.Println("gemini-2.5-flash Gemini 2.5 Flash")
+		return
+	}
 	ctrlPath := os.Getenv("HARBOR_AGY_FIXTURE_CONTROL")
 	if ctrlPath == "" {
 		ctrlPath = filepath.Join(os.Getenv("HOME"), ".harbor-agy-fixture-control.json")
@@ -514,6 +520,87 @@ def exercise(args, root, width, height, prepare):
         )
         _, popup_size = popup_box_info(capture())
         snapshot("new")
+        extra_dir = root / "extra-dir"
+        extra_dir.mkdir(mode=0o700, exist_ok=True)
+        m3_launch_argv = root / "m3-launch-argv.json"
+        if args.fixture_launch and prepare:
+            # M3: Open New session -> Options, make draft edits, press Esc (Cancel) -> must keep Inherited!
+            for _ in range(8):
+                focused_options = [
+                    l for l in capture().splitlines()
+                    if "Options" in l and ("│ › " in l or "│ > " in l)
+                ]
+                if focused_options:
+                    break
+                key("j")
+            key("Enter")
+            wait(
+                lambda: "New session" in capture()
+                and "Options" in capture()
+                and "Execution" in capture()
+                and "Workspace" in capture(),
+                "M3 AGY Options screen opened",
+            )
+            # Wait for async `agy models` to populate.
+            wait(
+                lambda: "Loading models" not in capture(),
+                "M3 agy models loaded",
+            )
+            # Edit Effort via quick-cycle, then Cancel (Esc) -> must NOT apply or save draft memory.
+            key("j")  # Effort
+            key("l")  # low
+            key("Escape")
+            wait(
+                lambda: "New session" in capture()
+                and "Inherited" in popup_box_info(capture())[0],
+                "M3 Cancel left Options Inherited",
+            )
+            # Reopen Options, set Model=gemini-3-pro, Effort=high, Mode=plan, Sandbox=On, Additional dir=extra_dir.
+            key("Enter")
+            wait(
+                lambda: "Options" in capture()
+                and "Execution" in capture()
+                and "Loading models" not in capture(),
+                "M3 AGY Options reopened",
+            )
+            key("Enter")  # open Model choices
+            wait(lambda: "gemini-3-pro" in capture(), "M3 Model choices loaded from agy models")
+            key("j")  # gemini-3-pro
+            key("Enter")
+            key("j")  # Effort
+            key("l")  # low
+            key("l")  # medium
+            key("l")  # high
+            key("j")  # Mode
+            key("l")  # accept-edits
+            key("l")  # auto
+            key("l")  # plan
+            key("j")  # Sandbox
+            key("l")  # On
+            key("j")  # Additional dirs
+            key("Enter")
+            wait(lambda: "Add directory" in capture(), "M3 Additional dirs editor")
+            key("n")
+            wait(lambda: "/absolute/directory" in capture() or "Accept field" in capture(), "M3 path entry")
+            tmux("send-keys", "-t", "fixture:0.0", "-l", str(extra_dir))
+            time.sleep(0.2)
+            key("Enter")
+            wait(lambda: "Remove selected" in capture(), "M3 added extra dir")
+            key("Enter")  # Done dirs
+            wait(lambda: "Apply" in capture() and "Sandbox" in capture(), "M3 back to Options overview")
+            snapshot("m3-options-new")
+            key("C-s")  # Apply
+            wait(
+                lambda: "New session" in capture()
+                and "gemini-3-pro" in popup_box_info(capture())[0],
+                "M3 Options applied to New session form",
+            )
+            # Verify Profile draft memory persisted (LastAGYOptions in profiles.json) and settings.json untouched.
+            profs = json.loads((state / "profiles.json").read_text())["profiles"]
+            agy_clients = [c for p in profs for c in p.get("clients", []) if c.get("client") == "agy"]
+            assert agy_clients and agy_clients[0].get("last_agy_options", {}).get("model") == "gemini-3-pro", (
+                f"M3 draft memory not persisted in profiles.json: {profs}"
+            )
         key("C-s")
         wait(lambda: "Conversation recovery" in capture(), "explicit setup choice")
         snapshot("setup")
@@ -535,9 +622,10 @@ def exercise(args, root, width, height, prepare):
                     "version": "1.5.18",
                     "product": "antigravity",
                     "agent_state": "idle",
+                    "cycle_mode": "auto",
                     "email": "demo@example.com",
                     "plan_tier": "Enterprise",
-                    "model": {"id": "gemini-2.5-pro", "display_name": "Gemini 2.5 Pro", "effort": "high"},
+                    "model": {"id": "gemini-2.5-pro", "display_name": "Gemini 2.5 Pro", "effort": "medium"},
                     "context_window": {
                         "used_percentage": 42.4,
                         "context_window_size": 200000,
@@ -556,6 +644,7 @@ def exercise(args, root, width, height, prepare):
             (home / ".harbor-agy-fixture-control.json").write_text(
                 json.dumps(
                     {
+                        "argv_log": str(m3_launch_argv),
                         "statusline_log": str(sl_log),
                         "statusline_payload": m2_payload,
                         "marker": args.expect_screen,
@@ -570,6 +659,16 @@ def exercise(args, root, width, height, prepare):
         assert saved.get("recovery_setup_skipped", False) != prepare and not saved.get("conversation")
         assert config.exists() == prepare, "unexpected modification of the shared hook configuration"
         assert not (home / ".gemini" / "antigravity-cli" / "settings.json").exists(), "global AGY settings.json was created by --settings injection"
+        if args.fixture_launch and prepare:
+            wait(lambda: m3_launch_argv.exists(), "M3 launch argv log")
+            launch_argv = json.loads(m3_launch_argv.read_text())["args"]
+            assert launch_argv[1] == "--settings" and launch_argv[3:] == [
+                "--model", "gemini-3-pro",
+                "--effort", "high",
+                "--mode", "plan",
+                "--sandbox",
+                "--add-dir", str(extra_dir),
+            ], f"M3 launch argv mismatch: {launch_argv}"
         if prepare:
             registered = json.loads(config.read_text())["herdr"]["PreInvocation"]
             assert len(registered) == 1 and "herdr-agent-state.sh" in registered[0]["command"]
@@ -690,17 +789,73 @@ def exercise(args, root, width, height, prepare):
                 hook_data = json.loads(hook_log.read_text()) if hook_log is not None else None
                 return argv_data, hook_data, records()[0]
 
-            def assert_agy_resume_argv(argv_data, expected_conv_id, label):
+            def assert_agy_resume_argv(argv_data, expected_conv_id, label, expected_opts=None):
                 argv = argv_data["args"]
                 assert os.path.basename(argv[0]) == "agy", f"{label} wrong binary: {argv}"
-                assert len(argv) == 5 and argv[1] == "--settings" and argv[3:] == ["--conversation", expected_conv_id], (
-                    f"{label} received wrong argv: {argv_data}"
+                want_tail = list(expected_opts or []) + ["--conversation", expected_conv_id]
+                assert len(argv) == 3 + len(want_tail) and argv[1] == "--settings" and argv[3:] == want_tail, (
+                    f"{label} received wrong argv: {argv_data} (want tail {want_tail})"
                 )
                 settings_obj = json.loads(argv[2])
                 sl = settings_obj.get("statusLine", {})
                 assert sl.get("type") == "command" and sl.get("enabled") is True and "_agy-statusline" in sl.get("command", ""), (
                     f"{label} invalid --settings statusLine: {settings_obj}"
                 )
+
+            expected_resume_opts = []
+            if args.fixture_launch:
+                # M3: On confirmed-stopped AGY session, open Details (`i`), verify SAVED LAUNCH OVERRIDES vs ANTIGRAVITY STATUS,
+                # press `o` to edit next-launch options (change Effort high->max, Sandbox On->Inherited), save, and return.
+                key("C-b", "a")
+                wait(lambda: "Search sessions" in capture(), "Sessions popup for stopped AGY options edit")
+                key("i")
+                wait(
+                    lambda: "Session details" in capture()
+                    and "Antigravity options" in capture(),
+                    "Stopped AGY Details showing `o Antigravity options`",
+                )
+                for _ in range(15):
+                    box = popup_box_info(capture())[0]
+                    if "SAVED LAUNCH OVERRIDES" in box and "gemini-3-pro" in box:
+                        break
+                    key("Down")
+                wait(
+                    lambda: "SAVED LAUNCH OVERRIDES" in popup_box_info(capture())[0]
+                    and "gemini-3-pro" in popup_box_info(capture())[0],
+                    "Details showing SAVED LAUNCH OVERRIDES",
+                )
+                snapshot("m3-details-overrides")
+                key("o")
+                wait(
+                    lambda: "Session details" in capture()
+                    and "Execution" in capture()
+                    and "Workspace" in capture(),
+                    "Stopped session AGY options editor opened via o",
+                )
+                key("j")  # Effort (currently high)
+                key("l")  # xhigh
+                key("l")  # max
+                key("j")  # Mode (currently plan)
+                key("j")  # Sandbox (currently On)
+                key("l")  # Inherited
+                snapshot("m3-options-stopped")
+                key("C-s")  # Save
+                wait(
+                    lambda: "Session details" in capture()
+                    and "Antigravity options saved for the next launch." in popup_box_info(capture())[0],
+                    "Stopped session AGY options saved",
+                )
+                key("Escape")
+                wait(lambda: "Search sessions" in capture(), "return to Sessions after stopped options save")
+                key("C-c")
+                wait(lambda: "Search sessions" not in capture(), "close popup after stopped options save")
+                time.sleep(0.25)
+                expected_resume_opts = [
+                    "--model", "gemini-3-pro",
+                    "--effort", "max",
+                    "--mode", "plan",
+                    "--add-dir", str(extra_dir),
+                ]
 
             # Branch A: Press Enter on Resume conversation -> exact argv handoff + NO PreInvocation report
             # -> Harbor must NOT claim confirmed recovery (stays unconfirmed/needs_review) and preserves <saved-ID>.
@@ -715,8 +870,17 @@ def exercise(args, root, width, height, prepare):
                 lambda: "Resume conversation" in capture()
                 and "Command" in capture()
                 and "agy --convers" in capture()
-                and "Shared OS Keychain login" in capture(),
-                "AGY recovery confirmation with exact command",
+                and (not args.fixture_launch or ("Saved overrides" in capture() and "Last observed" in capture())),
+                "AGY recovery confirmation with exact command and separated overrides/observed",
+            )
+            if "Shared OS Keychain login" not in capture():
+                for _ in range(4):
+                    key("Down")
+                    if "Shared OS Keychain login" in capture():
+                        break
+            wait(
+                lambda: "Shared OS Keychain login" in capture(),
+                "AGY recovery confirmation showing Shared OS Keychain login disclosure",
             )
             snapshot("recovery-confirm")
             key("i")
@@ -732,7 +896,7 @@ def exercise(args, root, width, height, prepare):
             time.sleep(0.25)
             key("Enter")
             argv_a, _, rec_a = wait_recovery_exit(prev_token, branch_a_argv, label="Branch A (no PreInvocation report) exit")
-            assert_agy_resume_argv(argv_a, conv_id, "Branch A")
+            assert_agy_resume_argv(argv_a, conv_id, "Branch A", expected_resume_opts)
             assert argv_a.get("herdr_env") == "1" and argv_a.get("pane_id"), f"Branch A missing Herdr context: {argv_a}"
             assert rec_a.get("recovery") == "needs_review", f"Branch A unexpectedly confirmed recovery: {rec_a}"
             assert rec_a["conversation"]["reference"]["value"] == conv_id, f"Branch A lost saved conversation ID: {rec_a}"
@@ -760,8 +924,7 @@ def exercise(args, root, width, height, prepare):
             key("Enter")
             wait(
                 lambda: "Resume conversation" in capture()
-                and "agy --convers" in capture()
-                and "Shared OS Keychain login" in capture(),
+                and "agy --convers" in capture(),
                 "AGY recovery confirmation for Branch B",
             )
             time.sleep(0.25)
@@ -769,7 +932,7 @@ def exercise(args, root, width, height, prepare):
             argv_b, hook_b, rec_b = wait_recovery_exit(
                 rec_a["run_token"], branch_b_argv, branch_b_hook, label="Branch B (same-ID PreInvocation report) exit"
             )
-            assert_agy_resume_argv(argv_b, conv_id, "Branch B")
+            assert_agy_resume_argv(argv_b, conv_id, "Branch B", expected_resume_opts)
             assert hook_b["exit_code"] == 0 and hook_b["stdout"] == "{}" and "herdr-agent-state.sh" in hook_b["command"], (
                 f"Branch B real PreInvocation hook failed: {hook_b}"
             )
@@ -801,8 +964,7 @@ def exercise(args, root, width, height, prepare):
             key("Enter")
             wait(
                 lambda: "Resume conversation" in capture()
-                and "agy --convers" in capture()
-                and "Shared OS Keychain login" in capture(),
+                and "agy --convers" in capture(),
                 "AGY recovery confirmation for Branch C",
             )
             time.sleep(0.25)
@@ -810,7 +972,7 @@ def exercise(args, root, width, height, prepare):
             argv_c, hook_c, rec_c = wait_recovery_exit(
                 rec_b["run_token"], branch_c_argv, branch_c_hook, label="Branch C (other-ID PreInvocation conflict) exit"
             )
-            assert_agy_resume_argv(argv_c, conv_id, "Branch C")
+            assert_agy_resume_argv(argv_c, conv_id, "Branch C", expected_resume_opts)
             assert hook_c["exit_code"] == 0 and hook_c["stdout"] == "{}" and "herdr-agent-state.sh" in hook_c["command"], (
                 f"Branch C real PreInvocation hook failed: {hook_c}"
             )

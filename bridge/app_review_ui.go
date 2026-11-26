@@ -120,6 +120,16 @@ func (m harborModel) reviewLayout() uiPage {
 			p.field("", "", "Command", cleanUI(cmd), false, false)
 		}
 	}
+	if m.reviewed.CLI == agyClient && (m.action == "query-resume" || m.action == "resume" || m.action == "start") {
+		hasOverrides := m.reviewed.AGYOptions != nil && !m.reviewed.AGYOptions.empty()
+		observed := formatAGYObservedModelMode(m.reviewedAGYStatus)
+		if hasOverrides || observed != "" {
+			p.field("", "", "Saved overrides", cleanUI(agyOptionsValue(m.reviewed.AGYOptions).summary()), false, false)
+		}
+		if observed != "" {
+			p.field("", "", "Last observed", cleanUI(observed), false, false)
+		}
+	}
 	removeImpact := "Codex history is kept. Remove only the Harbor record."
 	if m.reviewed.CLI == agyClient {
 		removeImpact = "Antigravity history is kept. Remove only the Harbor record."

@@ -30,6 +30,7 @@ type sessionDraft struct {
 	RecoveryChoice                                       string
 	CodexConnection                                      string
 	CodexOptions                                         *codexOptions
+	AGYOptions                                           *agyOptions
 	ResponsesFormat                                      responsesFormat
 	ResponsesLiteModel                                   string
 }
@@ -326,6 +327,9 @@ func (h harborService) Draft(d sessionDraft) (sessionDraft, error) {
 		d.ResponsesFormat, d.ResponsesLiteModel = "", ""
 	}
 	if err := h.validateDraftCodexOptions(d); err != nil {
+		return d, err
+	}
+	if err := agyOptionsValue(d.AGYOptions).validate(d.Client, true); err != nil {
 		return d, err
 	}
 	return d, nil

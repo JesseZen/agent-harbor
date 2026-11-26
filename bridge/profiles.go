@@ -52,6 +52,7 @@ type profileClientHome struct {
 	LastMagpieInstanceID string        `json:"last_magpie_instance_id,omitempty"`
 	LastMagpieModelID    string        `json:"last_magpie_model_id,omitempty"`
 	LastCodexOptions     *codexOptions `json:"last_codex_options,omitempty"`
+	LastAGYOptions       *agyOptions   `json:"last_agy_options,omitempty"`
 }
 
 type profile struct {

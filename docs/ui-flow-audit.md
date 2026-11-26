@@ -1,5 +1,20 @@
 # UI 实机走查 — 2026-11-17
 
+## Antigravity CLI M3 启动选项（`New session → Options` 与停机会话编辑，2026-11-27）
+
+已实现：
+- 独立持久化结构 `agyOptions`（与 `codexOptions` 及 Codex Profile 默认值彻底解耦）：支持 **Execution** 分组（`Model` 经 `agy models` 异步加载并带 4s 超时与未登录优雅回退，始终提供 `Inherited` 与 `Custom…` 手动输入且绝不阻塞创建；`Effort` 支持 `Inherited / low / medium / high / xhigh / max`；`Mode` 支持 `Inherited / accept-edits / auto / plan`；`Sandbox` 支持 `Inherited / On`）与 **Workspace** 分组（可重复 `Additional dirs` 路径规范化与去重校验）。
+- 持久化、草稿记忆与停机会话编辑：AGY 会话记录保存独立 `agy_options` 副本；按 AGY Profile 记忆上次应用的默认草稿（`last_agy_options`，`Ctrl+S` 应用才落盘，`Esc` 取消不覆盖已有默认，切换 `Codex ↔ Antigravity CLI` 保持 `CodexOptions` 与 `AGYOptions` 互不串改）；复用共享 `Options` 双栏（`width >= 90` 且正文 `>= 13` 行）/ 窄屏单列编辑器，同时支持 `New session → Options` 与已确认停止 AGY 会话详情页按 `o` 编辑下次启动参数（保存返回详情页并重置滚动以立即显示保存提示）。
+- 官方 CLI 参数拼接：新建与 `--conversation <ID>` 恢复时与 M2 `--settings` 并行拼入精确官方 flags（`--model`、`--effort`、`--mode`、`--sandbox`、可重复 `--add-dir`），绝不创建或改写 `~/.gemini/antigravity-cli/settings.json`。
+- `Sessions → Details`（`i`）与 `Resume conversation` 确认页（含 CLI 恢复确认）清晰区分「保存的下次启动覆盖项」（`SAVED LAUNCH OVERRIDES` / `Saved overrides`）与 M2 快照记录的「最近实测模型/模式」（`ANTIGRAVITY STATUS` 的 `Observed model` / `Observed mode` 及确认页 `Last observed`）。
+
+验证结果（macOS arm64）：
+- 隔离 `GOWORK=off go vet ./...`、M3 + AGY + Codex Options `-race` 回归组（28.59s，含选项校验/规范化、`agy models` 解析与未登录/超时回退、Profile 记忆与跨客户端隔离、启动与恢复 argv 拼接及 `settings.json` 零改动、停机会话 `o` 编辑、5 尺寸 TUI 渲染与 `Details`/恢复确认分离）以及全量 `go test -count=1 ./...`（182.76s）全部通过。
+- 本机原生 `/Users/jesse/.local/bin/agy`（`1.5.18`）隔离 `HOME` 校验接受 Harbor 生成的 `--settings` + `--model` + `--effort` + `--mode` + `--sandbox` + 可重复 `--add-dir`（含 `--conversation <ID>` 恢复参数组合），`agy models` 未登录时迅速返回清晰提示，且零创建/改写 `settings.json`。
+- 隔离真实 Herdr `0.9.5` / tmux `3.6b` 四尺寸弹窗（`160×45 → 105×33`、`100×30 → 57×21`、`80×24 → 41×16`、`60×24 → 46×15`）经 `bridge/tests/antigravity_smoke.py --fixture-launch` 全量通过：验证 `New session → Options` 编辑/取消/应用与 `profiles.json` 草稿记忆、启动 argv 精确透传 M3 参数、M2 遥测与 `Details` 清晰分离 `SAVED LAUNCH OVERRIDES` 与 `ANTIGRAVITY STATUS`、停机会话 `o` 编辑并保存下次参数，以及 `Resume conversation` 确认页分离展示 `Saved overrides` / `Last observed` 与恢复 argv 更新后的 M3 flags（叠加 M1 恢复三分支 none/same/conflict）；16 张脱敏 M3 ANSI 捕获经 `bridge/tests/render_terminal.cjs`（Unicode 15-graphemes，`--check-divider`，`60×24` 带 `--rows 24`）渲染为 PNG 并目视核对无裁切、错位或配色回归。
+
+待验证项：Linux / 远端工作区实机；独立系统用户 / 隔离 Keyring 下真实登录态 `agy 1.5.18` 的在线 `agy models` 与多轮恢复（按单 Google 账号锁定决定暂缓，不触碰宿主 Keychain）。
+
 ## Antigravity CLI M2 官方 `statusLine` 桥接（2026-11-27）
 
 已实现：

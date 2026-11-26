@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 )
 
@@ -27,8 +28,26 @@ func defaultAGYAdminSettingsPaths() []string {
 
 // agyAdminSettingsPaths names the OS-managed admin_settings.json locations that
 // Antigravity CLI reads with higher precedence than environment variables.
-// Tests may override this slice to inject disposable fixtures.
-var agyAdminSettingsPaths = defaultAGYAdminSettingsPaths()
+// Tests may override this slice via setAGYAdminSettingsPaths to avoid data races
+// with background health-check goroutines.
+var (
+	agyAdminSettingsMu    sync.RWMutex
+	agyAdminSettingsPaths = defaultAGYAdminSettingsPaths()
+)
+
+func getAGYAdminSettingsPaths() []string {
+	agyAdminSettingsMu.RLock()
+	defer agyAdminSettingsMu.RUnlock()
+	return append([]string(nil), agyAdminSettingsPaths...)
+}
+
+func setAGYAdminSettingsPaths(paths []string) []string {
+	agyAdminSettingsMu.Lock()
+	defer agyAdminSettingsMu.Unlock()
+	prev := append([]string(nil), agyAdminSettingsPaths...)
+	agyAdminSettingsPaths = append([]string(nil), paths...)
+	return prev
+}
 
 func (harborService) ensureAGYProfile() (profile, error) {
 	var result profile
@@ -197,7 +216,7 @@ func checkAGYDirectConnection(project string, env []string) error {
 		return fmt.Errorf("Antigravity M1 sessions require default shared OS Keychain Google sign-in; unset non-Keychain/ADC auth override %s before continuing", strings.Join(badAuthEnv, ", "))
 	}
 
-	for _, adminPath := range agyAdminSettingsPaths {
+	for _, adminPath := range getAGYAdminSettingsPaths() {
 		if err := inspectAGYConfigFile(adminPath, true); err != nil {
 			return err
 		}

@@ -81,6 +81,9 @@ func (m harborModel) details(s sessionView) string {
 			}
 		}
 	}
+	if s.CLI == agyClient && s.AGYStatus != nil {
+		lines = append(lines, agyStatusDetailsLines(s)...)
+	}
 	lines = append(lines, "", "🔌 CONNECTION", kv("Connection", s.Mode))
 	if s.Mode == "magpie" {
 		modelLabel := "Selected ID"
@@ -369,3 +372,77 @@ func routeDetails(label string, value any) string {
 
 func (m harborModel) deleteDetails() string  { return historyRemovalExplanation }
 func (m harborModel) deleteScrollLimit() int { return 0 }
+
+func kvStyled(label, styledValue string) string {
+	return paint(fg("text"), label+strings.Repeat(" ", max(2, 16-ansi.StringWidth(label)))) + styledValue
+}
+
+func agyStatusDetailsLines(s sessionView) []string {
+	snap := s.AGYStatus
+	if snap == nil {
+		return nil
+	}
+	lines := []string{"", "ANTIGRAVITY STATUS"}
+	if snap.Model != nil {
+		modelVal := formatAGYModelDisplay(snap.Model)
+		if snap.Model.ID != "" && snap.Model.DisplayName != "" && snap.Model.ID != snap.Model.DisplayName {
+			modelVal += " (" + cleanUI(snap.Model.ID) + ")"
+		}
+		if snap.Model.Effort != "" {
+			modelVal += " · effort " + cleanUI(snap.Model.Effort)
+		}
+		lines = append(lines, kv("Model", modelVal))
+	}
+	if snap.Context != nil && snap.Context.UsedPercentage != nil {
+		ctxVal := fmt.Sprintf("%.1f%%", *snap.Context.UsedPercentage)
+		if snap.Context.ContextWindowSize > 0 {
+			ctxVal += fmt.Sprintf(" of %s window", formatCompactTokenCount(snap.Context.ContextWindowSize))
+		}
+		lines = append(lines, kv("Context", ctxVal))
+	} else {
+		lines = append(lines, kv("Context", "--"))
+	}
+	lines = append(lines, kv("Cache hit", formatAGYCacheSummary(snap.Cache, true)))
+	for _, key := range sortedAGYQuotaKeys(snap.Quota) {
+		b := snap.Quota[key]
+		label := "Quota (" + agyQuotaBucketLabel(key, b) + ")"
+		reset := formatAGYQuotaReset(b)
+		resetSuffix := ""
+		if reset != "" {
+			resetSuffix = paint(fg("muted"), " · "+reset)
+		}
+		switch {
+		case b.Disabled:
+			lines = append(lines, kvStyled(label, paint(fg("muted"), "disabled")+resetSuffix))
+		case b.RemainingFraction != nil:
+			pctText := fmt.Sprintf("%d%%", agyQuotaFractionPercent(*b.RemainingFraction))
+			role := agyQuotaFractionRole(*b.RemainingFraction)
+			lines = append(lines, kvStyled(label, paint(fg(role), pctText)+resetSuffix))
+		case b.RemainingAmount != nil:
+			lines = append(lines, kvStyled(label, paint(fg("value"), formatAGYQuotaAmount(*b.RemainingAmount, b.Unit))+resetSuffix))
+		}
+	}
+	if snap.Email != "" {
+		acct := cleanUI(snap.Email)
+		if snap.PlanTier != "" {
+			acct += " · " + cleanUI(snap.PlanTier)
+		}
+		lines = append(lines, kv("Account", acct))
+	}
+	if snap.AgentState != "" {
+		lines = append(lines, kv("Agent state", cleanUI(snap.AgentState)))
+	}
+	if snap.ConversationTitle != "" {
+		lines = append(lines, kv("Reported title", cleanUI(snap.ConversationTitle)))
+	}
+	if snap.ConversationID != "" {
+		lines = append(lines, kv("Reported ID", cleanUI(snap.ConversationID)))
+	}
+	if !snap.UpdatedAt.IsZero() {
+		lines = append(lines, kv("Status updated", snap.UpdatedAt.Local().Format("2006-01-02 15:04:05")))
+	}
+	if mismatch := agyStatusConversationMismatch(s); mismatch != "" {
+		lines = append(lines, "⚠ Status mismatch: "+mismatch)
+	}
+	return lines
+}

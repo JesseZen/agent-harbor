@@ -105,6 +105,10 @@ func captureAutomaticSessionName(id, token string) {
 	if err != nil || !(s.AutoNameSync || s.AutoNamePending) || s.RunToken != token {
 		return
 	}
+	if s.CLI == agyClient {
+		captureAutomaticAGYSessionName(s, id, token)
+		return
+	}
 	names := codexNameIndex(s)
 	if len(names) == 0 {
 		return
@@ -181,6 +185,98 @@ func captureAutomaticSessionName(id, token string) {
 			for _, label := range []string{pane.Pane.Label, tab.Tab.Label} {
 				if label != "" && label != s.Name && label != name {
 					// A name set directly in Herdr takes precedence too.
+					all[i].AutoNamePending = false
+					all[i].AutoNameSync = false
+					return all, nil
+				}
+			}
+			if all[i].Name == name && !all[i].AutoNamePending && pane.Pane.Label == name && tab.Tab.Label == name {
+				return nil, nil
+			}
+			var result map[string]any
+			if err := agentRPC(s.HerdrSocket, "pane.rename", map[string]any{"pane_id": s.HerdrPane, "label": name}, &result); err != nil {
+				return nil, err
+			}
+			if err := agentRPC(s.HerdrSocket, "tab.rename", map[string]any{"tab_id": s.HerdrTab, "label": name}, &result); err != nil {
+				return nil, err
+			}
+			all[i].Name = name
+			all[i].AutoNamePending = false
+			return all, nil
+		}
+		return nil, nil
+	})
+}
+
+func captureAutomaticAGYSessionName(s session, id, token string) {
+	if s.CLI != agyClient || token == "" || s.RunToken != token {
+		return
+	}
+	snap := loadSessionAGYStatus(s)
+	if snap == nil || snap.RunToken != token || snap.SessionID != id {
+		return
+	}
+	name := sanitizeAGYAutoTitle(snap.ConversationTitle)
+	if name == "" {
+		return
+	}
+	_ = withSessions(func(all []session) ([]session, error) {
+		for i := range all {
+			if all[i].ID != id {
+				continue
+			}
+			if !(all[i].AutoNameSync || all[i].AutoNamePending) || !sameSession(all[i], s) || s.HerdrSocketIdentity == "" || socketIdentity(s.HerdrSocket) != s.HerdrSocketIdentity {
+				return nil, nil
+			}
+			// Never auto-sync title if statusLine reports a different conversation ID than the saved reference.
+			if snap.ConversationID != "" && all[i].Conversation != nil && all[i].Conversation.Reference.Value != "" && snap.ConversationID != all[i].Conversation.Reference.Value {
+				return nil, nil
+			}
+			var pane struct {
+				Pane struct {
+					ID        string         `json:"pane_id"`
+					Tab       string         `json:"tab_id"`
+					Label     string         `json:"label"`
+					Reference *herdrIdentity `json:"agent_session"`
+					Client    string         `json:"agent"`
+					Terminal  string         `json:"terminal_id"`
+					Workspace string         `json:"workspace_id"`
+				} `json:"pane"`
+			}
+			if agentRPC(s.HerdrSocket, "pane.get", map[string]any{"pane_id": s.HerdrPane}, &pane) != nil ||
+				pane.Pane.ID != s.HerdrPane || pane.Pane.Tab != s.HerdrTab {
+				return nil, nil
+			}
+			if conversationAssociationWarning(all[i], pane.Pane.Reference) != "" {
+				return nil, nil
+			}
+			views := make([]sessionView, len(all))
+			for j := range all {
+				views[j].session = all[j]
+			}
+			agent := herdrAgent{
+				Pane:      pane.Pane.ID,
+				Tab:       pane.Pane.Tab,
+				Client:    pane.Pane.Client,
+				Terminal:  pane.Pane.Terminal,
+				Workspace: pane.Pane.Workspace,
+				Reference: pane.Pane.Reference,
+			}
+			if verifiedForegroundRun(context.Background(), s.HerdrSocket, s.HerdrSocketIdentity, agent, views) != i {
+				return nil, nil
+			}
+			var tab struct {
+				Tab struct {
+					ID    string `json:"tab_id"`
+					Label string `json:"label"`
+				} `json:"tab"`
+			}
+			if agentRPC(s.HerdrSocket, "tab.get", map[string]any{"tab_id": s.HerdrTab}, &tab) != nil || tab.Tab.ID != s.HerdrTab {
+				return nil, nil
+			}
+			for _, label := range []string{pane.Pane.Label, tab.Tab.Label} {
+				if label != "" && label != all[i].Name && label != name {
+					// A name set directly in Herdr locks automatic renaming too.
 					all[i].AutoNamePending = false
 					all[i].AutoNameSync = false
 					return all, nil

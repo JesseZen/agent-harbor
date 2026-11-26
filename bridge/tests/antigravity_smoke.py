@@ -43,12 +43,30 @@ import (
 )
 
 type fixtureControl struct {
-	ArgvLog  string `json:"argv_log"`
-	HookLog  string `json:"hook_log"`
-	Mode     string `json:"mode"`
-	ReportID string `json:"report_id"`
-	WaitMS   int    `json:"wait_ms"`
-	Marker   string `json:"marker"`
+	ArgvLog           string `json:"argv_log"`
+	HookLog           string `json:"hook_log"`
+	StatusLineLog     string `json:"statusline_log"`
+	StatusLinePayload string `json:"statusline_payload"`
+	Mode              string `json:"mode"`
+	ReportID          string `json:"report_id"`
+	WaitMS            int    `json:"wait_ms"`
+	Marker            string `json:"marker"`
+}
+
+func extractSettingsStatusLineCommand(args []string) string {
+	for i := 1; i+1 < len(args); i++ {
+		if args[i] == "--settings" {
+			var parsed struct {
+				StatusLine struct {
+					Command string `json:"command"`
+				} `json:"statusLine"`
+			}
+			if json.Unmarshal([]byte(args[i+1]), &parsed) == nil {
+				return parsed.StatusLine.Command
+			}
+		}
+	}
+	return ""
 }
 
 func writeJSONAtomic(path string, v any) error {
@@ -91,6 +109,36 @@ func main() {
 		})
 	}
 	fmt.Println(ctrl.Marker)
+	if ctrl.StatusLinePayload != "" {
+		if slCmd := extractSettingsStatusLineCommand(os.Args); slCmd != "" {
+			cmd := exec.Command("/bin/sh", "-c", slCmd)
+			cmd.Env = os.Environ()
+			cmd.Stdin = strings.NewReader(ctrl.StatusLinePayload)
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout = &stdout
+			cmd.Stderr = &stderr
+			runErr := cmd.Run()
+			exitCode := 0
+			errText := ""
+			if runErr != nil {
+				errText = runErr.Error()
+				exitCode = 1
+				if ee, ok := runErr.(*exec.ExitError); ok {
+					exitCode = ee.ExitCode()
+				}
+			}
+			_ = writeJSONAtomic(ctrl.StatusLineLog, map[string]any{
+				"command":   slCmd,
+				"stdout":    stdout.String(),
+				"stderr":    strings.TrimSpace(stderr.String()),
+				"error":     errText,
+				"exit_code": exitCode,
+			})
+			if stdout.Len() > 0 {
+				fmt.Print(stdout.String())
+			}
+		}
+	}
 
 	switch ctrl.Mode {
 	case "none":
@@ -476,6 +524,44 @@ def exercise(args, root, width, height, prepare):
         assert not config.exists(), "cancelling setup modified client hooks"
         key("C-s")
         wait(lambda: "Conversation recovery" in capture(), "reopened setup")
+        sl_log = root / "m2-statusline.json"
+        if args.fixture_launch and prepare:
+            m2_payload = json.dumps(
+                {
+                    "conversation_id": "conv-m2-live-1",
+                    "conversation_title": "M2 StatusLine Demo",
+                    "transcript_path": "/tmp/forbidden-transcript.jsonl",
+                    "oauth_token": "ya29.FORBIDDEN_SECRET",
+                    "version": "1.5.18",
+                    "product": "antigravity",
+                    "agent_state": "idle",
+                    "email": "demo@example.com",
+                    "plan_tier": "Enterprise",
+                    "model": {"id": "gemini-2.5-pro", "display_name": "Gemini 2.5 Pro", "effort": "high"},
+                    "context_window": {
+                        "used_percentage": 42.4,
+                        "context_window_size": 200000,
+                        "current_usage": {
+                            "input_tokens": 200,
+                            "cache_read_input_tokens": 800,
+                            "cache_creation_input_tokens": 0,
+                        },
+                    },
+                    "quota": {
+                        "gemini-weekly": {"remaining_fraction": 0.84, "reset_in_seconds": 172800},
+                        "enterprise-credits": {"remaining_amount": 320, "unit": "credits"},
+                    },
+                }
+            )
+            (home / ".harbor-agy-fixture-control.json").write_text(
+                json.dumps(
+                    {
+                        "statusline_log": str(sl_log),
+                        "statusline_payload": m2_payload,
+                        "marker": args.expect_screen,
+                    }
+                )
+            )
         key("y" if prepare else "s")
         wait(lambda: args.expect_screen in capture(), "launched agy screen")
         saved, = records()
@@ -483,10 +569,65 @@ def exercise(args, root, width, height, prepare):
         assert saved["working_directory"] == str(project) and saved["agy_environment"]["executable"] == str(agy)
         assert saved.get("recovery_setup_skipped", False) != prepare and not saved.get("conversation")
         assert config.exists() == prepare, "unexpected modification of the shared hook configuration"
+        assert not (home / ".gemini" / "antigravity-cli" / "settings.json").exists(), "global AGY settings.json was created by --settings injection"
         if prepare:
             registered = json.loads(config.read_text())["herdr"]["PreInvocation"]
             assert len(registered) == 1 and "herdr-agent-state.sh" in registered[0]["command"]
         snapshot("launched")
+        if args.fixture_launch and prepare:
+            wait(lambda: sl_log.exists(), "M2 statusLine execution log")
+            sl_data = json.loads(sl_log.read_text())
+            assert sl_data["exit_code"] == 0, f"M2 statusLine command failed: {sl_data}"
+            for want in ("Gemini 2.5 Pro", "Ctx 42% (200k)", "Cache 80%", "84%", "320 credits"):
+                assert want in sl_data["stdout"], f"M2 statusLine stdout missing {want!r}: {sl_data}"
+            assert "320%" not in sl_data["stdout"], f"M2 statusLine coerced remaining_amount to %: {sl_data}"
+            snap_files = list((state / "runtime" / "agy-statusline").rglob("*.json"))
+            assert len(snap_files) == 1, f"expected 1 M2 snapshot file, got {snap_files}"
+            snap_file = snap_files[0]
+            assert (snap_file.stat().st_mode & 0o777) == 0o600, f"snapshot mode not 0600: {oct(snap_file.stat().st_mode)}"
+            snap_text = snap_file.read_text()
+            for forbidden in ("forbidden-transcript", "FORBIDDEN_SECRET", "oauth_token", "transcript_path"):
+                assert forbidden not in snap_text, f"snapshot leaked forbidden token {forbidden!r}: {snap_text}"
+            # Wait for auto-title sync via verified foreground run (without supplying recovery identity).
+            wait(lambda: records()[0].get("name") == "M2 StatusLine Demo", "M2 auto-title sync")
+            synced_rec = records()[0]
+            assert not synced_rec.get("conversation") and synced_rec.get("recovery") in ("needs_id", "needs_review"), (
+                f"M2 auto-title unexpectedly supplied recovery identity: {synced_rec}"
+            )
+            # Open Sessions popup and verify wide preview + Details across all 4 sizes.
+            key("C-b", "a")
+            wait(
+                lambda: "Search sessions" in capture() and "M2 StatusLine" in popup_box_info(capture())[0],
+                "Sessions popup with M2 auto-synced title",
+            )
+            if width >= 160:
+                wait(
+                    lambda: all(
+                        tok in popup_box_info(capture())[0]
+                        for tok in ("Gemini 2.5 Pro", "Ctx 42%", "Cache 80%", "84%", "320 credits")
+                    ),
+                    "M2 wide right-pane preview telemetry",
+                )
+            snapshot("m2-sessions")
+            key("i")
+            wait(lambda: "Session details" in popup_box_info(capture())[0], "M2 Details opened")
+            for _ in range(25):
+                box = popup_box_info(capture())[0]
+                if "ANTIGRAVITY STATUS" in box and "42.4%" in box and "320 credits" in box and "84%" in box:
+                    break
+                key("Down")
+            wait(
+                lambda: "ANTIGRAVITY STATUS" in popup_box_info(capture())[0]
+                and "42.4%" in popup_box_info(capture())[0]
+                and "320 credits" in popup_box_info(capture())[0]
+                and "84%" in popup_box_info(capture())[0],
+                "M2 Details showing ANTIGRAVITY STATUS",
+            )
+            snapshot("m2-details")
+            key("Escape")
+            wait(lambda: "Search sessions" in capture(), "return from M2 Details to Sessions")
+            key("Escape")
+            time.sleep(0.25)
         query_plan()
         if prepare:
             for pane in panes():
@@ -549,6 +690,18 @@ def exercise(args, root, width, height, prepare):
                 hook_data = json.loads(hook_log.read_text()) if hook_log is not None else None
                 return argv_data, hook_data, records()[0]
 
+            def assert_agy_resume_argv(argv_data, expected_conv_id, label):
+                argv = argv_data["args"]
+                assert os.path.basename(argv[0]) == "agy", f"{label} wrong binary: {argv}"
+                assert len(argv) == 5 and argv[1] == "--settings" and argv[3:] == ["--conversation", expected_conv_id], (
+                    f"{label} received wrong argv: {argv_data}"
+                )
+                settings_obj = json.loads(argv[2])
+                sl = settings_obj.get("statusLine", {})
+                assert sl.get("type") == "command" and sl.get("enabled") is True and "_agy-statusline" in sl.get("command", ""), (
+                    f"{label} invalid --settings statusLine: {settings_obj}"
+                )
+
             # Branch A: Press Enter on Resume conversation -> exact argv handoff + NO PreInvocation report
             # -> Harbor must NOT claim confirmed recovery (stays unconfirmed/needs_review) and preserves <saved-ID>.
             branch_a_argv = recovery_logs / "branch-a-argv.json"
@@ -579,9 +732,7 @@ def exercise(args, root, width, height, prepare):
             time.sleep(0.25)
             key("Enter")
             argv_a, _, rec_a = wait_recovery_exit(prev_token, branch_a_argv, label="Branch A (no PreInvocation report) exit")
-            assert os.path.basename(argv_a["args"][0]) == "agy" and argv_a["args"][1:] == ["--conversation", conv_id], (
-                f"Branch A received wrong argv: {argv_a}"
-            )
+            assert_agy_resume_argv(argv_a, conv_id, "Branch A")
             assert argv_a.get("herdr_env") == "1" and argv_a.get("pane_id"), f"Branch A missing Herdr context: {argv_a}"
             assert rec_a.get("recovery") == "needs_review", f"Branch A unexpectedly confirmed recovery: {rec_a}"
             assert rec_a["conversation"]["reference"]["value"] == conv_id, f"Branch A lost saved conversation ID: {rec_a}"
@@ -618,9 +769,7 @@ def exercise(args, root, width, height, prepare):
             argv_b, hook_b, rec_b = wait_recovery_exit(
                 rec_a["run_token"], branch_b_argv, branch_b_hook, label="Branch B (same-ID PreInvocation report) exit"
             )
-            assert os.path.basename(argv_b["args"][0]) == "agy" and argv_b["args"][1:] == ["--conversation", conv_id], (
-                f"Branch B received wrong argv: {argv_b}"
-            )
+            assert_agy_resume_argv(argv_b, conv_id, "Branch B")
             assert hook_b["exit_code"] == 0 and hook_b["stdout"] == "{}" and "herdr-agent-state.sh" in hook_b["command"], (
                 f"Branch B real PreInvocation hook failed: {hook_b}"
             )
@@ -661,9 +810,7 @@ def exercise(args, root, width, height, prepare):
             argv_c, hook_c, rec_c = wait_recovery_exit(
                 rec_b["run_token"], branch_c_argv, branch_c_hook, label="Branch C (other-ID PreInvocation conflict) exit"
             )
-            assert os.path.basename(argv_c["args"][0]) == "agy" and argv_c["args"][1:] == ["--conversation", conv_id], (
-                f"Branch C received wrong argv: {argv_c}"
-            )
+            assert_agy_resume_argv(argv_c, conv_id, "Branch C")
             assert hook_c["exit_code"] == 0 and hook_c["stdout"] == "{}" and "herdr-agent-state.sh" in hook_c["command"], (
                 f"Branch C real PreInvocation hook failed: {hook_c}"
             )

@@ -1,5 +1,11 @@
 # Harbor 视觉一致性检查
 
+## Antigravity CLI M2 官方 `statusLine` 桥接（2026-11-27）
+
+`Sessions` 宽屏右栏摘要在既有 `CLI · Native` 行直接展示 M2 快照观测到的模型名，并在其下新增紧凑两行遥测摘要：第一行展示 `Ctx % · Cache % · updated`（保证在 `160×45` 对应 `105×33` 弹窗的 66 列右栏中永不裁掉更新时间），第二行按字典序展示额度桶（`remaining_fraction` 沿用 Harbor 语义色 `>=70%` 绿 / `30–69%` 黄 / `<30%` 红；`remaining_amount` 以次级灰白展示原始数值与单位，绝不强转百分比），展开 `o Context` 时按共享 `wrapPreviewMetadata` 自动续行并补充窗口容量与账号信息。`i Details` 在 `WORKSPACE` 下方复用无装饰图标的 `ANTIGRAVITY STATUS` 分区与 `kv` 列对齐，展示模型与 effort、上下文百分比与窗口容量、单轮缓存命中率及不可用原因、两类额度桶及重置时间、账号/套餐、状态、上报标题/ID、更新时间与不匹配警告。
+
+已在 macOS arm64 隔离真实 Herdr `0.9.5` / tmux `3.6b` 下捕获外层/弹窗内层 `160×45/105×33`、`100×30/57×21`、`80×24/41×16`、`60×24/46×15` 共 8 帧脱敏 ANSI（`m2-sessions` 与 `m2-details` × 四尺寸），经 `bridge/tests/render_terminal.cjs`（Unicode 15-graphemes，`--check-divider`，`60×24` 带 `--rows 24`）重渲染为 PNG 并逐张目视核对：确认宽屏右栏实时预览与遥测对齐无溢出、四尺寸 `Details` 比例滚动条与固定底栏完整、窄屏名称与字段换行清晰且 `remaining_fraction` 绿标与 `remaining_amount` 原始单位区分准确。Linux/远端实机、原生终端像素截图与真实登录态 `agy` 多轮对话（按单账号决定暂缓）待补。
+
 ## Antigravity CLI M1（2026-11-26）
 
 `New session` 选中 `Antigravity CLI` 时复用现有表单字段与固定底栏：标题显示 `Antigravity environment · shared existing environment`，Connection 显示 `Native · official Google / Gemini Enterprise sign-in`，Model 显示 `Native Antigravity configuration (read-only)`，不展示 Codex Options，并在表单下方用暗灰折行提示 `Shared OS Keychain login: external account switches outside Harbor cannot be verified.`。选中 AGY Profile 进入 `Extensions` 时不绑定 AGY Profile、隐藏搜索框与不可用的 `Discover`/`Plugins`/`Add`/`Update`/`Refresh` 动作（仅保留 `p Profile` 与导航），明确提示仅支持 Codex Profile。`Conversation recovery` 与恢复确认页复用共享文档页与确认页排版，恢复确认页展示 `Profile`、`Command: agy --conversation <ID>`（窄屏截断并在 `i Details` 展示完整命令）以及共享 OS Keychain 登录与外部写入未核验提示，在 60 列窄屏下保持完整换行与停靠底栏。Connections 对外部 Magpie 实例展示无法核验路由组成员的提示。

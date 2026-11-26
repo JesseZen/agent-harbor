@@ -17,6 +17,7 @@ type sessionView struct {
 	Health           string             `json:"health"`
 	External         bool               `json:"external,omitempty"`
 	DiscoveryWarning string             `json:"discovery_warning,omitempty"`
+	AGYStatus        *agyStatusSnapshot `json:"agy_status,omitempty"`
 	session
 	Running         bool   `json:"running"`
 	WriterLockCheck string `json:"writer_lock_check"`
@@ -171,6 +172,9 @@ func (harborService) list(ctx context.Context, backgroundHealth bool) ([]session
 		}
 		if !backgroundHealth {
 			v.Health = "not_checked"
+		}
+		if s.CLI == agyClient && s.RunToken != "" {
+			v.AGYStatus = loadSessionAGYStatus(s)
 		}
 		if v.Reason != "" {
 			v.Health = "needs_review"

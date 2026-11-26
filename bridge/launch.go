@@ -227,6 +227,13 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 		return err
 	}
 	cmd.Env = append(cmd.Env, "AH_SESSION_RUN_TOKEN="+plan.Token)
+	if s.CLI == agyClient {
+		settingsArg, err := buildAGYStatusLineSettings(s, plan.Token, cmd.Env)
+		if err != nil {
+			return err
+		}
+		cmd.Args = append([]string{cmd.Path, "--settings", settingsArg}, cmd.Args[1:]...)
+	}
 	stopPrimarySelection, err := observePrimarySelection(s, plan, kind, cmd)
 	if err != nil {
 		return err

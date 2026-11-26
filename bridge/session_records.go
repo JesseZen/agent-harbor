@@ -88,7 +88,7 @@ func renameSessionReviewed(expected session, name string) error {
 }
 
 func removeSession(expected session) error {
-	return changeSessionRecord(expected.ID, func(s session) (*session, error) {
+	err := changeSessionRecord(expected.ID, func(s session) (*session, error) {
 		if !sameSession(s, expected) {
 			return nil, errors.New("session changed; review its details again")
 		}
@@ -97,6 +97,10 @@ func removeSession(expected session) error {
 		}
 		return nil, nil
 	})
+	if err == nil {
+		cleanupSessionAGYSnapshots(expected)
+	}
+	return err
 }
 
 func archiveBlockReason(v sessionView) string {

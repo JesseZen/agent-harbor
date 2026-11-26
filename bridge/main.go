@@ -90,6 +90,8 @@ func run(args []string) error {
 			return errors.New("usage: _refresh-session-names")
 		}
 		return refreshAutomaticSessionNames()
+	case "_agy-statusline":
+		return agyStatusLineCommand(args[1:])
 	case "magpie":
 		return magpieCommand(args[1:])
 	case "models":

@@ -357,7 +357,7 @@ func createSessionIntent(d sessionDraft, address string, selected *magpieInstanc
 	}
 	s.RecoverySetupSkipped = d.RecoveryChoice == "skip"
 	s.CodexOptions = options.saved()
-	s.AutoNamePending = strings.TrimSpace(d.Name) == "" && d.Client == "codex"
+	s.AutoNamePending = strings.TrimSpace(d.Name) == "" && (d.Client == "codex" || d.Client == agyClient)
 	s.AutoNameSync = s.AutoNamePending
 	if mode == "magpie" && d.Client == "codex" {
 		s.ResponsesFormat, s.ResponsesLiteModel = d.ResponsesFormat, d.ResponsesLiteModel

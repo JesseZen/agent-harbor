@@ -150,6 +150,9 @@ func sessionAttention(s sessionView) string {
 	if s.Recovery != "ready" && s.IdentityWarning != "" {
 		return "Conversation identity needs review; inspect session details."
 	}
+	if mismatch := agyStatusConversationMismatch(s); mismatch != "" {
+		return mismatch
+	}
 	return ""
 }
 

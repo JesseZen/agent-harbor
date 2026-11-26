@@ -219,6 +219,9 @@ func (m harborModel) previewHeaderContext(view sessionView, width int, expanded 
 	lines := []string{paint(fg("text").Bold(true), name) + strings.Repeat(" ", max(1, width-ansi.StringWidth(status)-ansi.StringWidth(name))) + status}
 	lines = append(lines, m.previewProjectLine(view, width, expanded))
 	lines = append(lines, m.previewMetadata(view, width, expanded)...)
+	if !view.External && view.CLI == agyClient && view.AGYStatus != nil {
+		lines = append(lines, m.previewAGYStatus(view.AGYStatus, width, expanded)...)
+	}
 	if badge, role := sessionStatusBadge(view); badge != "" && badge != "Offline" {
 		diagnosis := sessionAttention(view)
 		if diagnosis == "" {
@@ -288,6 +291,8 @@ func (m harborModel) previewMetadata(view sessionView, width int, expanded bool)
 				}
 			}
 		}
+	} else if !view.External && view.CLI == agyClient && view.AGYStatus != nil && view.AGYStatus.Model != nil {
+		model = formatAGYModelDisplay(view.AGYStatus.Model)
 	}
 	if !expanded {
 		line := strings.Join(parts, separator)
@@ -305,6 +310,58 @@ func (m harborModel) previewMetadata(view sessionView, width int, expanded bool)
 		}
 	}
 	return wrapPreviewMetadata(parts, separator, width)
+}
+
+func (m harborModel) previewAGYStatus(snap *agyStatusSnapshot, width int, expanded bool) []string {
+	separator := paint(fg("muted"), " · ")
+	metrics := make([]string, 0, 4)
+	ctxRole := "value"
+	if snap.Context != nil && snap.Context.UsedPercentage != nil {
+		if *snap.Context.UsedPercentage >= 90 {
+			ctxRole = "bad"
+		} else if *snap.Context.UsedPercentage >= 75 {
+			ctxRole = "warn"
+		}
+	}
+	metrics = append(metrics, paint(fg(ctxRole), formatAGYContextSummary(snap.Context, expanded)))
+	metrics = append(metrics, paint(fg("value"), "Cache "+formatAGYCacheSummary(snap.Cache, false)))
+	if !snap.UpdatedAt.IsZero() {
+		metrics = append(metrics, paint(fg("muted"), formatAGYUpdatedTime(snap.UpdatedAt, time.Now())))
+	}
+	if expanded && snap.Email != "" {
+		acct := cleanUI(snap.Email)
+		if snap.PlanTier != "" {
+			acct += " · " + cleanUI(snap.PlanTier)
+		}
+		metrics = append(metrics, paint(fg("muted"), acct))
+	}
+	quotas := make([]string, 0, len(snap.Quota))
+	for _, key := range sortedAGYQuotaKeys(snap.Quota) {
+		b := snap.Quota[key]
+		label := agyQuotaBucketLabel(key, b)
+		switch {
+		case b.Disabled:
+			quotas = append(quotas, paint(fg("muted"), label+" disabled"))
+		case b.RemainingFraction != nil:
+			pctText := fmt.Sprintf("%d%%", agyQuotaFractionPercent(*b.RemainingFraction))
+			role := agyQuotaFractionRole(*b.RemainingFraction)
+			quotas = append(quotas, paint(fg("muted"), label+" ")+paint(fg(role), pctText))
+		case b.RemainingAmount != nil:
+			quotas = append(quotas, paint(fg("muted"), label+" ")+paint(fg("value"), formatAGYQuotaAmount(*b.RemainingAmount, b.Unit)))
+		}
+	}
+	if !expanded {
+		out := []string{ansi.Truncate(strings.Join(metrics, separator), width, "…")}
+		if len(quotas) > 0 {
+			out = append(out, ansi.Truncate(strings.Join(quotas, separator), width, "…"))
+		}
+		return out
+	}
+	out := wrapPreviewMetadata(metrics, separator, width)
+	if len(quotas) > 0 {
+		out = append(out, wrapPreviewMetadata(quotas, separator, width)...)
+	}
+	return out
 }
 
 func previewModelSuffix(model string, width int) string {

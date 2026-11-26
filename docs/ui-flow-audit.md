@@ -1,5 +1,20 @@
 # UI 实机走查 — 2026-11-17
 
+## Antigravity CLI M2 官方 `statusLine` 桥接（2026-11-27）
+
+已实现：
+- 内置纯 Go 子命令 `ah _agy-statusline`（零 Node/Python 依赖、零网络请求、不读 OAuth token / Keychain），解析官方 `agy` `statusLine` JSON stdin，计算上下文占用（`context_window.used_percentage` 与 `context_window_size`）、单轮缓存命中率（仅在 `cache_creation_input_tokens == 0`、已验证独立计数第一方模型族 Gemini / Claude / GPT-OSS 且非忙碌期零读数时按 `cache_read / (input + cache_read) * 100%` 计算；其余边界诚实显示 `--` 并记录不可用原因，绝不沿用上一轮缓存值）与官方两类额度桶（`remaining_fraction` 转百分比并按 `>=70%` 绿 / `30–69%` 黄 / `<30%` 红着色；`remaining_amount` 保留原始数值与单位，绝不强转百分比），严格遵循 `NO_COLOR` 与 `AGENT_HARBOR_ASCII=1`。
+- 本地脱敏原子快照（`0600`）：按 `WorkspaceID / SessionID / RunToken` 存于 `<bridgeHome>/runtime/agy-statusline/<ws>/<sid>/<run>.json`（临时文件 `0600` + fsync + 原子 rename），严格白名单仅存 `conversation_id`、`conversation_title`、`model`、上下文/缓存数值与不可用原因、`quota` 原始字段、`email`、`plan_tier`、`agent_state`、时间戳，禁止落盘任何消息正文、transcript 路径/内容或 OAuth/API 凭据。
+- 会话级 `--settings` 注入与既有 `statusLine` 链式透传：AGY 启动与 `--conversation <ID>` 恢复时通过 `--settings` 传入会话级 JSON，绝不创建或改写 `~/.gemini/antigravity-cli/settings.json` 或项目 `.gemini/settings.json`；若用户配置了自定义 `statusLine`（且未 `enabled: false`），先记录快照再将原始 stdin 字节原样透传给用户命令并完整保留其输出与 `padding`/`stack_with_default`。
+- Harbor UI 消费与自动标题同步：`Sessions` 宽屏右栏摘要与 `i Details`（`ANTIGRAVITY STATUS`）展示模型、Context %、Cache %、两类 Quota 桶及更新时间；未手动重命名的 AGY 会话经 `verifiedForegroundRun` 核实归属当前受管前台 run 后自动同步 `conversation_title` 到 Harbor 名称及 Herdr pane/tab 标题（复用 Codex 手动改名锁定语义，且标题绝不供应恢复身份）；当 `statusLine` 上报的 `conversation_id` 与已保存引用不一致时仅在列表/预览/Details 显示 `Review` 警告且阻止自动标题同步，绝不覆盖保存引用或绕过 Herdr `PreInvocation` hook 身份校验。
+
+验证结果（macOS arm64）：
+- 隔离 `GOWORK=off go vet ./...`、M2 + AGY + Sessions + Preview + Auto-name `-race` 回归组（28.10s，覆盖缓存命中率全部边界与无跨轮沿用、两类额度桶着色与 `NO_COLOR`/`AGENT_HARBOR_ASCII=1`、`0600` 原子快照白名单与跨 run/session/workspace 隔离、用户 `statusLine` 链式透传与零配置污染、预览/Details/不匹配警告、自动标题同步与手动改名锁定）以及全量 `go test -count=1 ./...` 全部通过。
+- 本机原生 `/Users/jesse/.local/bin/agy`（`1.5.18`）隔离 `HOME` 校验接受 Harbor 生成的 `--settings` inline JSON 且零创建/改写 `settings.json`；编译版 `ah _agy-statusline` 实测彩色、`NO_COLOR=1 AGENT_HARBOR_ASCII=1` 及 `0600` 脱敏快照通过。
+- 隔离真实 Herdr `0.9.5` / tmux `3.6b` 四尺寸弹窗（`160×45 → 105×33`、`100×30 → 57×21`、`80×24 → 41×16`、`60×24 → 46×15`）经 `bridge/tests/antigravity_smoke.py --fixture-launch` 实测通过：验证 `--settings` 驱动真实 `ah _agy-statusline`（同时覆盖 `remaining_fraction` 84% 绿标与 `remaining_amount` `320 credits`）、`0600` 脱敏快照、Herdr 前台自动标题同步、宽屏右栏预览与四尺寸 `i Details` 滚动展示，以及 M1 恢复三分支（none/same/conflict）；8 张脱敏 ANSI 捕获经 `bridge/tests/render_terminal.cjs`（Unicode 15-graphemes，`--check-divider`，`60×24` 带 `--rows 24`）渲染为 PNG 并逐张目视核对无裁切、错位或配色回归。
+
+待验证项：Linux / 远端工作区实机；独立系统用户 / 隔离 Keyring 下真实登录态 `agy 1.5.18` 多轮真实对话（按单 Google 账号锁定决定暂缓，不触碰宿主 Keychain）。
+
 ## Antigravity CLI M1 原生接入与双向 Magpie 隔离（2026-11-26）
 
 已实现：

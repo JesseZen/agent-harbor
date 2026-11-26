@@ -374,6 +374,9 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 		releaseProfile()
 		releaseProfile = nil
 	}
+	if err := deleteStoppedPreview(s.ID); err != nil {
+		fmt.Fprintf(os.Stderr, "Harbor could not clear the previous stopped preview: %v\n", err)
+	}
 	if resultPath != "" {
 		_ = reportRecoveryLaunch(resultPath, nil)
 	}

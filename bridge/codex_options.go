@@ -14,6 +14,7 @@ type codexOptions struct {
 	SandboxMode            string   `json:"sandbox_mode,omitempty"`
 	ApprovalPolicy         string   `json:"approval_policy,omitempty"`
 	ReasoningEffort        string   `json:"model_reasoning_effort,omitempty"`
+	ServiceTier            string   `json:"service_tier,omitempty"`
 	ContextWindow          *int64   `json:"model_context_window,omitempty"`
 	AutoCompactTokenLimit  *int64   `json:"model_auto_compact_token_limit,omitempty"`
 	PostTurnCompactPercent *int64   `json:"model_post_turn_compact_threshold_percent,omitempty"`
@@ -23,13 +24,14 @@ type codexOptions struct {
 var codexSandboxModes = []string{"", "read-only", "workspace-write", "danger-full-access"}
 var codexApprovalPolicies = []string{"", "on-request", "never"}
 var codexEfforts = []string{"", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
+var codexServiceTiers = []string{"", "fast", "flex", "ultrafast"}
 
 type codexOptionError struct{ field, reason string }
 
 func (err *codexOptionError) Error() string { return err.field + ": " + err.reason }
 
 func (o codexOptions) empty() bool {
-	return o.SandboxMode == "" && o.ApprovalPolicy == "" && o.ReasoningEffort == "" && o.ContextWindow == nil && o.AutoCompactTokenLimit == nil && o.PostTurnCompactPercent == nil && len(o.WritableDirs) == 0
+	return o.SandboxMode == "" && o.ApprovalPolicy == "" && o.ReasoningEffort == "" && o.ServiceTier == "" && o.ContextWindow == nil && o.AutoCompactTokenLimit == nil && o.PostTurnCompactPercent == nil && len(o.WritableDirs) == 0
 }
 
 func (o codexOptions) hasPermissionOverrides() bool {
@@ -63,6 +65,9 @@ func (o codexOptions) validate(client string, checkPaths bool) error {
 	}
 	if !slices.Contains(codexEfforts, o.ReasoningEffort) {
 		return &codexOptionError{"Reasoning", "unsupported Codex reasoning effort"}
+	}
+	if !slices.Contains(codexServiceTiers, o.ServiceTier) {
+		return &codexOptionError{"Service tier", "choose Fast, Flex, Ultrafast or Inherited"}
 	}
 	if o.ContextWindow != nil && *o.ContextWindow <= 0 {
 		return &codexOptionError{"Context window", "enter a positive token count or leave empty"}
@@ -124,6 +129,9 @@ func (o codexOptions) arguments(server bool, inheritedDirs []string) []string {
 	}
 	if o.ReasoningEffort != "" {
 		args = codexConfigArg(args, "model_reasoning_effort", strconv.Quote(o.ReasoningEffort))
+	}
+	if o.ServiceTier != "" {
+		args = codexConfigArg(args, "service_tier", strconv.Quote(o.ServiceTier))
 	}
 	if o.SandboxMode != "" {
 		if server {

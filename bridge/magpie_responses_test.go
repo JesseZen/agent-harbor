@@ -98,7 +98,7 @@ func TestMagpieResponsesFormatPickerAtNarrowAndWideSizes(t *testing.T) {
 		if !strings.Contains(m.View(), "Responses Lite") || width > 45 && !strings.Contains(m.View(), "Inherited") {
 			t.Fatalf("format summary missing at width %d: %s", width, m.View())
 		}
-		press("enter", "down", "down", "down", "enter")
+		press("enter", "down", "down", "down", "down", "enter")
 		if !strings.Contains(m.View(), "Responses Lite") {
 			t.Fatalf("picker is missing Lite at width %d", width)
 		}
@@ -106,7 +106,7 @@ func TestMagpieResponsesFormatPickerAtNarrowAndWideSizes(t *testing.T) {
 		if m.draft.ResponsesFormat != "" {
 			t.Fatal("cancelling Options applied the selected format")
 		}
-		press("enter", "down", "down", "down", "enter", "down", "enter", "ctrl+s")
+		press("enter", "down", "down", "down", "down", "enter", "down", "enter", "ctrl+s")
 		if m.screen != "new-form" || m.formFocus != formOptions || m.draft.ResponsesFormat != responsesStandard {
 			t.Fatal("applying Options did not preserve the format and focus")
 		}
@@ -115,7 +115,7 @@ func TestMagpieResponsesFormatPickerAtNarrowAndWideSizes(t *testing.T) {
 		if m.draft.ResponsesFormat != "" {
 			t.Fatal("format choice leaked to a different route")
 		}
-		press("enter", "down", "down", "down", "enter", "down", "down", "enter")
+		press("enter", "down", "down", "down", "down", "enter", "down", "down", "enter")
 		if m.codexEditor.mode != "choose" || m.codexEditor.responsesFormat != responsesAutomatic || !strings.Contains(m.View(), "Unavailable") {
 			t.Fatalf("unsupported route did not expose a disabled Lite choice: %s", m.View())
 		}

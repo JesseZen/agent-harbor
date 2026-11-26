@@ -20,7 +20,14 @@ func parsePreview(text string, truncated bool) previewSnapshot {
 	case termenv.ANSI256:
 		profile = colorprofile.ANSI256
 	}
-	color := !colorOff()
+	return parsePreviewOptions(text, truncated, profile, !colorOff())
+}
+
+func parsePreviewForStorage(text string, truncated bool) previewSnapshot {
+	return parsePreviewOptions(text, truncated, colorprofile.TrueColor, true)
+}
+
+func parsePreviewOptions(text string, truncated bool, profile colorprofile.Profile, color bool) previewSnapshot {
 	parser := ansi.NewParser()
 	var pen, emitted cellbuf.Style
 	parser.SetHandler(ansi.Handler{HandleCsi: func(command ansi.Cmd, params ansi.Params) {

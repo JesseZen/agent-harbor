@@ -1,5 +1,20 @@
 # UI 实机走查 — 2026-11-17
 
+## Sessions 停止前最后画面与 Codex Service tier（2026-11-26）
+
+已实现：
+- 主动停止前单屏抓取：在 `Stop process` / `ah stop-session` 通过全部权限与进程归属校验后抓一屏，发 `SIGTERM` 前重新核验会话记录、进程组、启动令牌与 Profile 归属；在 `ah stop` 关闭自管 Herdr 前，以共享总超时上限（默认 3 秒，并发抓取并复用前后观测核对）对可验证归属的受管会话批量抓取。空屏、超限、身份不明、超时或写入失败均不阻止原有停止流程，也不改变停止和恢复的权限检查；普通弹窗热更新不额外抓取。
+- 私有状态落盘与归属隔离：每个受管会话仅在私有 Harbor 状态目录 `stopped-previews/<session_id>.json`（目录 `0700`、文件 `0600`）保存一张，记录抓取时间及会话／`run_token`／socket／pane／tab／terminal／CLI／Profile 归属。落盘前复用 `parsePreview` 的控制序列过滤、512 行与 64 KiB 限制并保留安全 SGR 颜色，读取时再按当前终端颜色配置与 `NO_COLOR` 重新过滤；不存原始 RPC 响应，不进 `sessions.json`、日志或 `sessions --json` 导出。External 不保存；删除会话采用两阶段暂存清理（写 `sessions.json` 前在同目录重命名暂存，写盘失败自动回滚恢复原快照，清理失败则阻止删记录），避免破坏会话与快照状态一致性；启动新运行后清理旧文件（清理失败在 stderr 告警，同时读取端仍按 `run_token` 与活跃进程检查拒绝复用上一轮画面）。
+- 宽屏停止态展示与降级：宽屏选中可匹配的 Stopped 会话时在右栏原位渲染快照，分隔线轻标 `Last screen · HH:MM`（跨日 `Jan 2 15:04`，跨年 `2006-01-02 15:04`），支持右栏滚轮查看上方裁切行（`↑ N above`）与 `truncated` 标记；不增加后台轮询。无匹配快照保留现有 `Terminal stopped`（或 `Terminal not currently observed`）；窄屏不读盘、不改布局。
+- 会话 Codex Options 新增 `Service tier`（`Inherited` / `Fast` / `Flex` / `Ultrafast`）：放在 Execution 组 `Reasoning` 下方，支持新建会话、停止态编辑、左右键快调、摘要与 Details 展示及 Profile 记忆（`LastCodexOptions`），通过 `-c service_tier="..."` 传入 Codex；不加入 `Profiles → Codex defaults`。
+
+验证结果：
+- macOS arm64：`go vet ./...`、`-race` 专项测试（含 `stopped_preview_test.go` 删除清理失败 fail-closed、批量总超时与单停抓屏、`codex_options_test.go` / `app_selector_ticket06_test.go` / `magpie_responses_test.go`）及全量 `go test ./...` 通过；隔离真实 Herdr `0.9.5` / tmux `3.6b` 门禁 `bridge/tests/sessions_stopped_preview.py` 通过（外层→内层 `160×45→104×33`、`100×30→56×21`、`80×24→40×16`、`60×24→45×15`），6 帧脱敏 ANSI 经仓库 Unicode 15 渲染器通过 `--check-divider` 并逐张复核 PNG。真实 `codex 0.172.0` 隔离验证 `-c service_tier="fast|flex|ultrafast"` 生效，并验证 `flex` 会话内 `/fast` 行为。
+- CNB Linux amd64（`go 1.26.3`、Herdr `0.9.5`、tmux `3.5a`）：`go vet ./...`、`-race` 专项测试与全量 `go test ./...` 通过；隔离真实 Herdr 门禁 `bridge/tests/sessions_stopped_preview.py` 直接运行通过（无 `/private/tmp` 或 `file` 依赖，以服务进程更换与空 `agent.list` 验证重启），外层→内层尺寸同为 `160×45→104×33`、`100×30→56×21`、`80×24→40×16`、`60×24→45×15`，保留 6 帧脱敏 ANSI 捕获。
+
+未验证项：远端 SSH 工作区实机、真实长会话客户端（Codex/Claude）主动停止画面、Magpie 上游对 `service_tier` 的透传与原生终端像素截图。
+[验收步骤](../bridge/tests/README.md#sessions-stopped-preview)
+
 ## Codex Responses 格式（2026-11-25）
 
 新建页选 Codex 和 Magpie 后，Options 的 Execution 组在 Reasoning 下方显示

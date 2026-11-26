@@ -46,7 +46,11 @@ a recheck. A failed launch keeps the selected target for retry. Changes to the
 reviewed record, runtime or connection require fresh confirmation. Esc returns
 to the selected session without applying an unconfirmed choice.
 
-Sessions also supports Pin/Unpin (`P`), Archive/Unarchive (`A`, `g` Archived view, `u` Unarchive), Remove record (`x`) and per-group folding without altering Herdr runtime state. Pinned Harbor sessions persist and display `📌` at the top of their own group (`Active` or `Stopped`, following status transitions without a global Pinned group or duplicates; External agents cannot be pinned); normal search/filtering still applies. Archiving re-verifies live state at execution time and accepts only never-started or confirmed-exited Harbor sessions (`Idle`, `Done`, and temporarily unobserved sessions are refused). Archived sessions move to a separate Archived view without stopping processes, invoking client archive, or modifying Conversation, Profile, connection, or Pin; starting or resuming requires explicit Unarchive first. Remove record retains confirmation and running-process protection in both views and deletes only the Harbor record without touching client history, terminals, or project files. Within `Active` (observed ordinary `Idle`/`Done`) and `Stopped` (ordinary confirmed-exited or never-started), unpinned non-attention records fold past 5 visible items behind `▸ Show N more` (`Enter` expands in place to `▾ Show less`; `z` collapses from deep inside an expanded group and returns focus to the action row). Pinned, attention-needing, and currently selected records are never auto-folded; External and Archived do not fold; search matches across folded records and refreshes preserve expansion and selection.
+Sessions also supports Pin/Unpin (`P`), Archive/Unarchive (`A`, `g` Archived view, `u` Unarchive), Remove record (`x`) and per-group folding without altering Herdr runtime state. Pinned Harbor sessions persist and display `📌` at the top of their own group (`Active` or `Stopped`, following status transitions without a global Pinned group or duplicates; External agents cannot be pinned); normal search/filtering still applies. Archiving re-verifies live state at execution time and accepts only never-started or confirmed-exited Harbor sessions (`Idle`, `Done`, and temporarily unobserved sessions are refused). Archived sessions move to a separate Archived view without stopping processes, invoking client archive, or modifying Conversation, Profile, connection, or Pin; starting or resuming requires explicit Unarchive first. Remove record retains confirmation and running-process protection in both views and deletes only the Harbor record without touching client history, terminals, or project files.
+
+When a user actively stops a managed session (`Stop process` / `stop-session`, after stop authorization checks and with ownership re-verified before sending `SIGTERM`) or stops the managed Herdr workspace (`ah stop`, under a shared total time budget), Harbor attempts one visible-screen capture via `pane.read` and stores a sanitized copy per managed session in the workspace server's private Harbor state directory (`stopped-previews/<session_id>.json`, mode `0600`, attributed to the session, run token, socket, pane, tab, terminal, client and Profile). Blank, oversized, unverified, timed-out or unwritable captures never block stopping or alter stop/recovery authorization; live popup upgrades do not capture; External agents are never saved; snapshot text stays out of `sessions.json`, logs and exports. On wide Sessions layouts, selecting a matching stopped session renders that snapshot in the preview pane with a subtle `Last screen · HH:MM` divider label (with date across days) without background polling, falling back to `Terminal stopped` when no matching snapshot exists; narrow layouts perform no preview reads. Record deletion stages and commits snapshot removal together with `sessions.json` so partial failures preserve consistency, and starting a new run clears the prior snapshot and rejects stale run tokens.
+
+Within `Active` (observed ordinary `Idle`/`Done`) and `Stopped` (ordinary confirmed-exited or never-started), unpinned non-attention records fold past 5 visible items behind `▸ Show N more` (`Enter` expands in place to `▾ Show less`; `z` collapses from deep inside an expanded group and returns focus to the action row). Pinned, attention-needing, and currently selected records are never auto-folded; External and Archived do not fold; search matches across folded records and refreshes preserve expansion and selection.
 
 The latest primary conversation selected through Codex `/resume` can be a
 recovery target when the client and Herdr support immediate selection reports.
@@ -100,7 +104,7 @@ placeholder. Plugin and Marketplace management are pending. See the
 [Extensions handoff](extensions-handoff.md) for past implementation and runtime findings.
 
 New session → Options shows **Responses format** for Codex with a Magpie
-connection, in the Execution group after Reasoning. The new-session Options
+connection, in the Execution group after Service tier. The new-session Options
 summary includes the effective format. **Automatic** uses the declared format
 and **Responses** uses the regular format. **Responses Lite** stays visible
 with an explanation when it is unavailable.
@@ -113,10 +117,17 @@ The model ID and Codex's `responses` wire API stay the same.
 See [Magpie caller-only integration](magpie-caller-integration.md).
 
 New session → Options sets Codex-only launch overrides: Sandbox, Approval,
-Reasoning, configured context window, automatic compaction token limit,
+Reasoning, Service tier, configured context window, automatic compaction token limit,
 post-turn compaction percent, and additional writable directories. Unset means
 inherit; `0` explicitly disables post-turn compaction only. Reasoning choices
-come from the selected model, not from a shared list of levels. Paths refer to
+come from the selected model, not from a shared list of levels. Service tier
+offers Inherited, Fast (`fast`), Flex (`flex`) and Ultrafast (`ultrafast`) and
+passes `-c service_tier="..."` to Codex for session launches and recoveries
+(session Options only; not edited in Profiles → Codex defaults). In Codex, an
+in-session `/fast` toggle applies to the active thread while writing the
+Profile's `config.toml`, whereas the next Harbor recovery reapplies the saved
+session override until changed in stopped-session Options. Whether a Magpie
+route forwards `service_tier` remains gateway-dependent. Paths refer to
 the server owning the session. `Never` does not remove sandbox restrictions.
 
 Options groups its fields into Execution, Context and Advanced. Up/Down moves

@@ -52,8 +52,9 @@ func targetForPreview(view sessionView) (previewTarget, string) {
 }
 
 type previewSnapshot struct {
-	lines     []string
-	truncated bool
+	lines      []string
+	truncated  bool
+	capturedAt time.Time
 }
 
 func (h harborService) ReadPreview(ctx context.Context, target previewTarget) (previewSnapshot, error) {
@@ -61,22 +62,10 @@ func (h harborService) ReadPreview(ctx context.Context, target previewTarget) (p
 }
 
 func readSessionPreview(ctx context.Context, target previewTarget, observe func(context.Context, string) (sessionView, error)) (previewSnapshot, error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	verify := func() error {
-		view, err := observe(ctx, target.id)
-		if err != nil || view.DiscoveryWarning != "" {
-			return errPreviewRead
-		}
-		current, reason := targetForPreview(view)
-		if reason != "" || current != target || socketIdentity(target.socket) != target.instance {
-			return errPreviewTarget
-		}
-		return nil
-	}
-	if err := verify(); err != nil {
-		return previewSnapshot{}, err
-	}
+	return readSessionPreviewWith(ctx, target, observe, parsePreview)
+}
+
+func readPanePreviewWith(ctx context.Context, target previewTarget, parse func(string, bool) previewSnapshot) (previewSnapshot, error) {
 	var response struct {
 		Read struct {
 			Workspace      string `json:"workspace_id"`
@@ -102,10 +91,34 @@ func readSessionPreview(ctx context.Context, target previewTarget, observe func(
 	if read.Source != "visible" || read.Format != "ansi" || read.Text == nil || read.Truncated == nil {
 		return previewSnapshot{}, errPreviewUnsupported
 	}
+	return parse(*read.Text, *read.Truncated), nil
+}
+
+func readSessionPreviewWith(ctx context.Context, target previewTarget, observe func(context.Context, string) (sessionView, error), parse func(string, bool) previewSnapshot) (previewSnapshot, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	verify := func() error {
+		view, err := observe(ctx, target.id)
+		if err != nil || view.DiscoveryWarning != "" {
+			return errPreviewRead
+		}
+		current, reason := targetForPreview(view)
+		if reason != "" || current != target || socketIdentity(target.socket) != target.instance {
+			return errPreviewTarget
+		}
+		return nil
+	}
 	if err := verify(); err != nil {
 		return previewSnapshot{}, err
 	}
-	return parsePreview(*read.Text, *read.Truncated), nil
+	frame, err := readPanePreviewWith(ctx, target, parse)
+	if err != nil {
+		return previewSnapshot{}, err
+	}
+	if err := verify(); err != nil {
+		return previewSnapshot{}, err
+	}
+	return frame, nil
 }
 
 type previewReader interface {
@@ -117,12 +130,19 @@ type previewDone struct {
 	frame      previewSnapshot
 	err        error
 }
+type stoppedPreviewDone struct {
+	generation uint64
+	frame      previewSnapshot
+	ok         bool
+}
 type previewState struct {
 	target           previewTarget
+	stoppedTarget    stoppedPreviewTarget
 	generation, busy uint64
 	ctx              context.Context
 	cancel           context.CancelFunc
 	due              bool
+	stoppedLoaded    bool
 	frame            previewSnapshot
 	message          string
 	offset           int
@@ -144,25 +164,43 @@ func waitView(ctx context.Context, delay time.Duration, msg tea.Msg) tea.Cmd {
 func (m *harborModel) syncPreview(msg tea.Msg, visible bool) tea.Cmd {
 	state := &m.preview
 	var target previewTarget
+	var stoppedTarget stoppedPreviewTarget
 	reader, available := m.service.(previewReader)
+	stoppedReader, stoppedAvailable := m.service.(stoppedPreviewReader)
 	var geometry sessionGeometry
-	if visible && available && m.discoveryNotice == "" {
+	if visible && (available || stoppedAvailable) && m.discoveryNotice == "" {
 		geometry = m.sessionGeometry()
 	}
 	if geometry.split {
 		if selected, ok := m.selected(); ok {
-			target, _ = targetForPreview(selected)
+			if available {
+				target, _ = targetForPreview(selected)
+			}
+			if target.id == "" && stoppedAvailable {
+				stoppedTarget, _ = stoppedTargetForPreview(selected)
+			}
 		}
 	}
 	var timer tea.Cmd
-	if target != state.target {
+	var stoppedCmd tea.Cmd
+	if target != state.target || stoppedTarget != state.stoppedTarget {
 		if state.cancel != nil {
 			state.cancel()
 		}
-		*state = previewState{target: target, generation: state.generation + 1, busy: state.busy}
+		*state = previewState{target: target, stoppedTarget: stoppedTarget, generation: state.generation + 1, busy: state.busy}
 		if target.id != "" {
 			state.ctx, state.cancel = context.WithCancel(m.refreshContext)
 			timer = waitView(state.ctx, 150*time.Millisecond, previewDue(state.generation))
+		} else if stoppedTarget.id != "" {
+			state.ctx, state.cancel = context.WithCancel(m.refreshContext)
+			ctx, gen, st := state.ctx, state.generation, stoppedTarget
+			stoppedCmd = func() tea.Msg {
+				frame, ok, err := stoppedReader.ReadStoppedPreview(ctx, st)
+				if err != nil {
+					ok = false
+				}
+				return stoppedPreviewDone{generation: gen, frame: frame, ok: ok}
+			}
 		}
 	}
 	switch event := msg.(type) {
@@ -186,6 +224,16 @@ func (m *harborModel) syncPreview(msg tea.Msg, visible bool) tea.Cmd {
 			}
 			timer = waitView(state.ctx, 2*time.Second, previewDue(state.generation))
 		}
+	case stoppedPreviewDone:
+		if event.generation == state.generation && stoppedTarget.id != "" {
+			state.stoppedLoaded = true
+			state.message = ""
+			if event.ok && len(event.frame.lines) > 0 && !event.frame.capturedAt.IsZero() {
+				state.frame = event.frame
+			} else {
+				state.frame = previewSnapshot{}
+			}
+		}
 	}
 	if selected, ok := m.selected(); state.offset != 0 && ok {
 		state.offset = min(state.offset, m.previewScrollLimit(selected, geometry))
@@ -195,6 +243,9 @@ func (m *harborModel) syncPreview(msg tea.Msg, visible bool) tea.Cmd {
 		state.busy = state.generation
 		ctx, gen := state.ctx, state.generation
 		return func() tea.Msg { frame, err := reader.ReadPreview(ctx, target); return previewDone{gen, frame, err} }
+	}
+	if stoppedCmd != nil {
+		return stoppedCmd
 	}
 	return timer
 }

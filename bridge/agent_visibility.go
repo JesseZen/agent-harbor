@@ -47,6 +47,24 @@ type herdrAgent struct {
 
 const agentDiscoveryWarning = "Herdr agent discovery unavailable; recorded sessions are preserved. Reopen the managed workspace and refresh."
 
+func managedDiscoverySocket(root string) (string, error) {
+	config := filepath.Join(root, "herdr", "config")
+	if _, err := os.Stat(config); os.IsNotExist(err) {
+		return "", nil
+	}
+	config, err := managedConfigContext(root)
+	if err != nil {
+		return "", errors.New(agentDiscoveryWarning)
+	}
+	for _, app := range []string{"herdr", "herdr-dev"} {
+		socket := filepath.Join(config, app, "sessions", herdrSession, "herdr.sock")
+		if managedSocket(root, socket) {
+			return socket, nil
+		}
+	}
+	return "", errors.New(agentDiscoveryWarning)
+}
+
 // The ambient socket is accepted only within Harbor's managed namespace.
 // Outside the popup, inspect only the two supported managed socket locations.
 func agentDiscoverySocket() (string, error) {
@@ -60,21 +78,7 @@ func agentDiscoverySocket() (string, error) {
 		}
 		return socket, nil
 	}
-	config := filepath.Join(root, "herdr", "config")
-	if _, err := os.Stat(config); os.IsNotExist(err) {
-		return "", nil
-	}
-	config, err = managedConfigContext(root)
-	if err != nil {
-		return "", errors.New(agentDiscoveryWarning)
-	}
-	for _, app := range []string{"herdr", "herdr-dev"} {
-		socket := filepath.Join(config, app, "sessions", herdrSession, "herdr.sock")
-		if managedSocket(root, socket) {
-			return socket, nil
-		}
-	}
-	return "", errors.New(agentDiscoveryWarning)
+	return managedDiscoverySocket(root)
 }
 
 func agentRPC(socket, method string, params map[string]any, result any) error {
@@ -90,7 +94,11 @@ func agentRPCContext(ctx context.Context, socket, method string, params map[stri
 	defer c.Close()
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
-	c.SetDeadline(time.Now().Add(2 * time.Second))
+	if deadline, ok := ctx.Deadline(); ok {
+		c.SetDeadline(deadline)
+	} else {
+		c.SetDeadline(time.Now().Add(2 * time.Second))
+	}
 	if json.NewEncoder(c).Encode(map[string]any{"id": "harbor-agents", "method": method, "params": params}) != nil {
 		return errors.New(agentDiscoveryWarning)
 	}
@@ -231,24 +239,32 @@ func herdrAgentSnapshot(ctx context.Context) (socket, identity string, agents []
 	if err != nil || socket == "" {
 		return "", "", nil, err
 	}
+	identity, agents, err = herdrAgentSnapshotOnSocket(ctx, socket)
+	if err != nil {
+		return "", "", nil, err
+	}
+	return socket, identity, agents, nil
+}
+
+func herdrAgentSnapshotOnSocket(ctx context.Context, socket string) (identity string, agents []herdrAgent, err error) {
 	identity = socketIdentity(socket)
 	var result struct {
 		Agents *[]herdrAgent `json:"agents"`
 	}
 	if err := agentRPCContext(ctx, socket, "agent.list", map[string]any{}, &result); err != nil {
-		return "", "", nil, err
+		return "", nil, err
 	}
 	if result.Agents == nil || identity == "" || socketIdentity(socket) != identity {
-		return "", "", nil, errors.New(agentDiscoveryWarning)
+		return "", nil, errors.New(agentDiscoveryWarning)
 	}
 	unique := map[string]bool{}
 	for _, agent := range *result.Agents {
 		if agent.Pane == "" || unique[agent.Pane] {
-			return "", "", nil, errors.New(agentDiscoveryWarning)
+			return "", nil, errors.New(agentDiscoveryWarning)
 		}
 		unique[agent.Pane] = true
 	}
-	return socket, identity, *result.Agents, nil
+	return identity, *result.Agents, nil
 }
 
 func unobservedStatus(r runtimeObservation) string {
@@ -271,6 +287,26 @@ func mergeHerdrAgents(ctx context.Context, views []sessionView) ([]sessionView, 
 	if err != nil || socket == "" {
 		return views, err
 	}
+	return mergeHerdrAgentsWithSnapshot(ctx, views, socket, identity, agents), nil
+}
+
+func mergeHerdrAgentsOnSocket(ctx context.Context, socket string, views []sessionView) ([]sessionView, error) {
+	for i := range views {
+		views[i].Runtime = unknownRuntime(views[i].session)
+		views[i].Running = false
+		views[i].Status = unobservedStatus(views[i].Runtime)
+	}
+	if socket == "" {
+		return views, errors.New(agentDiscoveryWarning)
+	}
+	identity, agents, err := herdrAgentSnapshotOnSocket(ctx, socket)
+	if err != nil {
+		return views, err
+	}
+	return mergeHerdrAgentsWithSnapshot(ctx, views, socket, identity, agents), nil
+}
+
+func mergeHerdrAgentsWithSnapshot(ctx context.Context, views []sessionView, socket, identity string, agents []herdrAgent) []sessionView {
 	at := time.Now().UTC()
 	for i := range views {
 		views[i].Runtime.SnapshotAt = at
@@ -329,7 +365,7 @@ func mergeHerdrAgents(ctx context.Context, views []sessionView) ([]sessionView, 
 		r.Instance = identity
 		views = append(views, sessionView{session: session{ID: fmt.Sprintf("external:%x", digest[:16]), Name: name, CLI: agent.Client, Mode: "unknown", WorkingDirectory: agent.Directory, HerdrPane: agent.Pane, HerdrTab: agent.Tab, HerdrSocket: socket, HerdrSocketIdentity: identity}, External: true, Running: true, Runtime: r, Status: runtimeLabel(r)})
 	}
-	return views, nil
+	return views
 }
 
 func runtimeLabel(r runtimeObservation) string {

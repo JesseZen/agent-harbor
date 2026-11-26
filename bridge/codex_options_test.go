@@ -29,16 +29,16 @@ func TestCodexOptionArgumentsKeepInheritanceAndExplicitZero(t *testing.T) {
 	if err := os.Mkdir(directory, 0700); err != nil {
 		t.Fatal(err)
 	}
-	options := codexOptions{SandboxMode: "workspace-write", ApprovalPolicy: "never", ReasoningEffort: "high", ContextWindow: optionNumber(128000), PostTurnCompactPercent: optionNumber(0), WritableDirs: []string{directory}}
+	options := codexOptions{SandboxMode: "workspace-write", ApprovalPolicy: "never", ReasoningEffort: "high", ServiceTier: "fast", ContextWindow: optionNumber(128000), PostTurnCompactPercent: optionNumber(0), WritableDirs: []string{directory}}
 	if err := options.validate("codex", true); err != nil {
 		t.Fatal(err)
 	}
-	wantTUI := []string{"-c", "model_context_window=128000", "-c", "model_post_turn_compact_threshold_percent=0", "-c", `model_reasoning_effort="high"`, "--sandbox", "workspace-write", "--ask-for-approval", "never", "--add-dir", directory}
+	wantTUI := []string{"-c", "model_context_window=128000", "-c", "model_post_turn_compact_threshold_percent=0", "-c", `model_reasoning_effort="high"`, "-c", `service_tier="fast"`, "--sandbox", "workspace-write", "--ask-for-approval", "never", "--add-dir", directory}
 	if actual := options.arguments(false, nil); !slices.Equal(actual, wantTUI) {
 		t.Fatalf("TUI arguments: %q", actual)
 	}
 	server := options.arguments(true, []string{"/inherited", directory})
-	if slices.Contains(server, "--sandbox") || slices.Contains(server, "--add-dir") || !slices.Contains(server, `sandbox_mode="workspace-write"`) || !slices.Contains(server, `approval_policy="never"`) {
+	if slices.Contains(server, "--sandbox") || slices.Contains(server, "--add-dir") || !slices.Contains(server, `sandbox_mode="workspace-write"`) || !slices.Contains(server, `approval_policy="never"`) || !slices.Contains(server, `service_tier="fast"`) {
 		t.Fatalf("App Server arguments: %q", server)
 	}
 	var dirs []string
@@ -54,6 +54,7 @@ func TestCodexOptionArgumentsKeepInheritanceAndExplicitZero(t *testing.T) {
 	}{
 		{codexOptions{SandboxMode: "unsafe"}, "Sandbox"},
 		{codexOptions{ApprovalPolicy: "arbitrary"}, "Approval"},
+		{codexOptions{ServiceTier: "turbo"}, "Service tier"},
 		{codexOptions{ContextWindow: optionNumber(0)}, "Context window"},
 		{codexOptions{AutoCompactTokenLimit: optionNumber(-1)}, "Auto compact"},
 		{codexOptions{PostTurnCompactPercent: optionNumber(101)}, "Post-turn compact"},
@@ -237,11 +238,15 @@ func TestCodexOptionsPageApplyCancelResetAndReasoningChoices(t *testing.T) {
 	if rendered := cleanUI(state.View()); !strings.Contains(rendered, "fixture") || !strings.Contains(rendered, "high") || strings.Contains(rendered, "medium") {
 		t.Fatalf("reasoning did not use advertised choices: %s", rendered)
 	}
-	press("down", "down", "enter", "down", "right", "down", "right", "down", "enter", "down", "enter")
+	press("down", "down", "enter", "down", "right", "down", "right", "down", "right", "down", "enter", "down", "enter")
 	for _, size := range [][2]int{{160, 45}, {100, 30}, {80, 24}, {60, 24}, {48, 12}} {
 		state, _ = state.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 		frame := state.View()
-		for _, text := range []string{"Options", "Post-turn compact", "Off (0%)", "Apply", "Cancel"} {
+		expected := []string{"Service tier", "Fast", "Post-turn compact", "Off (0%)", "Apply", "Cancel"}
+		if size[1] > 12 {
+			expected = append(expected, "Options")
+		}
+		for _, text := range expected {
 			if !strings.Contains(frame, text) {
 				t.Fatalf("%v missing %s: %s", size, text, frame)
 			}
@@ -257,7 +262,7 @@ func TestCodexOptionsPageApplyCancelResetAndReasoningChoices(t *testing.T) {
 	if fixture.binding != binding || current.screen != "new-form" || current.formFocus != formOptions || len(fake.Sessions) != 0 {
 		t.Fatalf("Apply created a session or lost scope/focus: %s %+v", current.screen, fixture.binding)
 	}
-	want := codexOptions{SandboxMode: "workspace-write", ApprovalPolicy: "on-request", ReasoningEffort: "high", ContextWindow: optionNumber(300000), AutoCompactTokenLimit: optionNumber(272000), PostTurnCompactPercent: optionNumber(0)}
+	want := codexOptions{SandboxMode: "workspace-write", ApprovalPolicy: "on-request", ReasoningEffort: "high", ServiceTier: "fast", ContextWindow: optionNumber(300000), AutoCompactTokenLimit: optionNumber(272000), PostTurnCompactPercent: optionNumber(0)}
 	if !reflect.DeepEqual(fixture.saved, want) || !reflect.DeepEqual(current.draft.CodexOptions, want.saved()) {
 		t.Fatalf("Apply saved %+v, draft %+v", fixture.saved, current.draft.CodexOptions)
 	}

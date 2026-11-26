@@ -1,5 +1,11 @@
 # Harbor 视觉一致性检查
 
+## Sessions 停止前最后画面与 Codex Service tier（2026-11-26）
+
+宽屏选中带有匹配快照的 Stopped 会话时，右栏沿用原有摘要头、轻分隔线和等宽裁切正文，不新增字段或额外占位行。分隔线右侧以次级灰（`value`）轻标 `Last screen · HH:MM`（跨日显示 `Jan 2 15:04`，跨年显示 `2006-01-02 15:04`），与既有的 `↑ N above`、`truncated` 串联并按右栏宽度截断；ASCII 模式同步退化为 `-` 与 `.`。快照正文保留原始安全 SGR 配色与 Unicode/CJK/emoji 对齐，`NO_COLOR` 同步去色。没有匹配快照时保持原有暗灰 `Terminal stopped`；窄屏（`100×30`、`80×24`、`60×24`）维持单栏两行列表与固定底栏，不展示预览。会话 Options 的 Execution 组在 `Reasoning` 下方新增 `Service tier`（`Inherited` / `Fast` / `Flex` / `Ultrafast`），沿用既有双栏候选、左右键快调、摘要与 Details 展示。
+
+已在 macOS arm64 与 CNB Linux amd64 隔离真实 Herdr `0.9.5` / tmux 的 `160×45`（内层 `104×33`）、`100×30`（`56×21`）、`80×24`（`40×16`）、`60×24`（`45×15`）采集 6 帧脱敏 ANSI，macOS 捕获经仓库 Unicode 15 渲染器通过 `--check-divider` 并逐张核对 PNG；Options 四尺寸与 `48×12` 紧凑尺寸经 Go 渲染回归核对无溢出。远端 SSH 工作区与原生终端像素截图待补。
+
 ## Codex Responses 格式（2026-11-25）
 
 新建 Codex + Magpie 的 Options 在 Execution 组显示 Responses format。宽屏候选

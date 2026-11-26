@@ -17,6 +17,7 @@ const (
 	optionSandbox = iota
 	optionApproval
 	optionReasoning
+	optionServiceTier
 	optionWindow
 	optionCompact
 	optionPostTurn
@@ -24,7 +25,7 @@ const (
 	optionResponsesFormat
 )
 
-var codexOptionLabels = []string{"Sandbox", "Approval", "Reasoning", "Context window", "Auto compact", "Post-turn compact", "Writable dirs", "Responses format"}
+var codexOptionLabels = []string{"Sandbox", "Approval", "Reasoning", "Service tier", "Context window", "Auto compact", "Post-turn compact", "Writable dirs", "Responses format"}
 
 const customCodexOption = "Custom…"
 
@@ -122,6 +123,12 @@ func codexOptionChoiceLabel(value string) string {
 		return "On request"
 	case "never":
 		return "Never"
+	case "fast":
+		return "Fast"
+	case "flex":
+		return "Flex"
+	case "ultrafast":
+		return "Ultrafast"
 	}
 	return value
 }
@@ -141,6 +148,8 @@ func (o codexOptions) displayField(field int) string {
 		return codexOptionChoiceLabel(o.ApprovalPolicy)
 	case optionReasoning:
 		return codexOptionChoiceLabel(o.ReasoningEffort)
+	case optionServiceTier:
+		return codexOptionChoiceLabel(o.ServiceTier)
 	case optionWindow:
 		return codexOptionNumber(o.ContextWindow, " tokens")
 	case optionCompact:
@@ -178,6 +187,9 @@ func (o codexOptions) summary() string {
 	if o.ReasoningEffort != "" {
 		values = append(values, o.ReasoningEffort)
 	}
+	if o.ServiceTier != "" {
+		values = append(values, codexOptionChoiceLabel(o.ServiceTier))
+	}
 	if count := boolCount(o.AutoCompactTokenLimit != nil, o.PostTurnCompactPercent != nil, len(o.WritableDirs) != 0); count > 0 {
 		values = append(values, fmt.Sprintf("%d advanced", count))
 	}
@@ -213,9 +225,9 @@ func (editor codexOptionEditor) fields() []int {
 		return []int{optionWindow, optionCompact, optionPostTurn}
 	}
 	if editor.responsesFormat != "" {
-		return []int{optionSandbox, optionApproval, optionReasoning, optionResponsesFormat, optionWindow, optionCompact, optionPostTurn, optionDirectories}
+		return []int{optionSandbox, optionApproval, optionReasoning, optionServiceTier, optionResponsesFormat, optionWindow, optionCompact, optionPostTurn, optionDirectories}
 	}
-	return []int{optionSandbox, optionApproval, optionReasoning, optionWindow, optionCompact, optionPostTurn, optionDirectories}
+	return []int{optionSandbox, optionApproval, optionReasoning, optionServiceTier, optionWindow, optionCompact, optionPostTurn, optionDirectories}
 }
 
 func (editor codexOptionEditor) currentChoice() string {
@@ -231,6 +243,8 @@ func (editor codexOptionEditor) currentChoice() string {
 		return ""
 	case optionReasoning:
 		return editor.value.ReasoningEffort
+	case optionServiceTier:
+		return editor.value.ServiceTier
 	case optionResponsesFormat:
 		return string(editor.responsesFormat)
 	}
@@ -247,6 +261,8 @@ func (editor codexOptionEditor) quickChoices() []string {
 		if editor.reasoning != nil && len(editor.reasoning.choices.Efforts) > 0 {
 			return append([]string{""}, editor.reasoning.choices.Efforts...)
 		}
+	case optionServiceTier:
+		return codexServiceTiers
 	case optionWindow, optionCompact:
 		return contextPresets(editor.field)
 	case optionResponsesFormat:
@@ -292,6 +308,8 @@ func (editor *codexOptionEditor) selectChoice(value string) {
 		editor.value.ApprovalPolicy = value
 	case optionReasoning:
 		editor.value.ReasoningEffort = value
+	case optionServiceTier:
+		editor.value.ServiceTier = value
 	case optionResponsesFormat:
 		editor.responsesFormat = responsesFormat(value)
 	case optionWindow, optionCompact, optionPostTurn:
@@ -374,6 +392,17 @@ func codexOptionDescription(field int, choice string) string {
 		}
 	case optionReasoning:
 		return "Model reasoning effort. Higher levels can take longer and use more tokens."
+	case optionServiceTier:
+		switch choice {
+		case "fast":
+			return "Faster priority processing with higher usage. Can be switched in Codex with /fast."
+		case "flex":
+			return "Lower-cost flex processing with higher latency."
+		case "ultrafast":
+			return "Lowest-latency tier where supported by the model and plan."
+		default:
+			return "Codex service tier for response speed and cost. Inherited uses Codex settings."
+		}
 	case optionWindow:
 		return "Requested tokens, capped by the model. See usable capacity in Codex /status."
 	case optionCompact:

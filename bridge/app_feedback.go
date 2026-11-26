@@ -42,7 +42,7 @@ func (m harborModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var next tea.Model = m
 	var cmd tea.Cmd
 	switch msg.(type) {
-	case previewDue, previewDone, sessionBranchResult:
+	case previewDue, previewDone, stoppedPreviewDone, sessionBranchResult:
 	default:
 		next, cmd = m.updatePage(msg)
 	}

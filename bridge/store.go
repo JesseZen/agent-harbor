@@ -249,6 +249,7 @@ func withSessions(update func([]session) ([]session, error)) error {
 		}
 	}
 	before := append([]session(nil), sessions...)
+	reconcileStagedStoppedPreviews(root, before)
 	next, err := update(sessions)
 	if err != nil {
 		return err
@@ -265,7 +266,15 @@ func withSessions(update func([]session) ([]session, error)) error {
 	if err := formats.save(formatsPath, append(before, next...)); err != nil {
 		return err
 	}
+	stagedPreviews, err := stageRemovedStoppedPreviews(root, before, next)
+	if err != nil {
+		return err
+	}
 	if err := writeStateFile(path, append(data, '\n')); err != nil {
+		stagedPreviews.rollback()
+		return err
+	}
+	if err := stagedPreviews.commit(); err != nil {
 		return err
 	}
 	return pruneRemovedSessionOrg(root, before, next)

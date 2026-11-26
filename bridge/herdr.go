@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -234,6 +235,7 @@ func stopHerdr() error {
 	if err != nil {
 		return err
 	}
+	captureStoppedPreviewsBeforeHerdrStop(context.Background(), root)
 	cmd := herdrCommand(env, "session", "stop", herdrSession)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {

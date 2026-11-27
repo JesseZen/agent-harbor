@@ -760,6 +760,25 @@ func TestNeutralClientLaunchHonorsCustomPathOverride(t *testing.T) {
 	if !cap.nativeExecutableReady() {
 		t.Fatal("managed/custom Claude should satisfy nativeExecutableReady when Herdr target is canonical")
 	}
+
+	// Non-Codex script/Node wrapper (e.g. Pi) custom path must also launch cleanly via resolveNeutralCLIBinary.
+	piScript := filepath.Join(t.TempDir(), "custom-pi", "pi")
+	if err := os.MkdirAll(filepath.Dir(piScript), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(piScript, []byte("#!/bin/sh\necho '1.6.1'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := setCLICustomPath(context.Background(), "pi", piScript); err != nil {
+		t.Fatalf("setCLICustomPath pi script failed: %v", err)
+	}
+	gotPi, err := resolveNeutralCLIBinary("pi", "pi", []string{"PATH="})
+	if err != nil || gotPi != piScript {
+		t.Fatalf("resolveNeutralCLIBinary rejected valid script custom path: got %q err %v", gotPi, err)
+	}
+	if !(clientCapability{Target: "pi", Command: "pi", Available: false}).nativeExecutableReady() {
+		t.Fatal("custom script Pi should satisfy nativeExecutableReady")
+	}
 }
 
 func TestNativeExecutableRejectsFIFOAndReviewedUpdateRejectsDrift(t *testing.T) {

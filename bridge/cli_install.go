@@ -1017,7 +1017,7 @@ func executeReviewedCLIUpdate(ctx context.Context, expectedPlan cliUpdatePlan) (
 		return st, "", err
 	}
 	if currentPlan.Method == "managed" {
-		updated, err := installManagedCLI(ctx, currentPlan.ClientID)
+		updated, err := installManagedCLIForJob(ctx, currentPlan.ClientID, currentPlan.TargetVersion, currentPlan.ExpectedCustomPath, nil, nil)
 		if err != nil {
 			return st, "", err
 		}

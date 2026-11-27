@@ -602,7 +602,9 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			m.settings.cliSummary = cliClientsSummaryText(m.cli.statuses)
 		}
 		m.cli.pathErr = ""
-		m.screen = "cli-clients"
+		if m.screen == "cli-set-path" {
+			m.screen = "cli-clients"
+		}
 		if v.cleared {
 			m.cli.notice = "Cleared custom path for " + v.status.Name
 		} else {

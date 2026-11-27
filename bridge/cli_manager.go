@@ -712,7 +712,8 @@ func pinManagedBinaryPath(root, id, bin string) string {
 }
 
 func hasHarborManagedOrCustomCLI(clientID string) bool {
-	adapter, ok := findCLIAdapter(clientID)
+	// Pure local disk check — never invoke discoverCLIAdapters / Herdr RPC on UI render paths!
+	adapter, ok := findStaticOrGenericCLIAdapter(cliStatus{ID: clientID})
 	if !ok {
 		return false
 	}
@@ -727,12 +728,12 @@ func hasHarborManagedOrCustomCLI(clientID string) bool {
 	rec := state.Clients[adapter.id()]
 	if strings.TrimSpace(rec.CustomPath) == "" && !rec.Managed {
 		managedBin := pinManagedBinaryPath(root, adapter.id(), adapter.binaryName())
-		if !nativeExecutable(managedBin) {
+		if managedBin == "" {
 			return false
 		}
 	}
 	_, resolved, _, _, _, err := resolveCLIBinary(adapter, os.Environ())
-	return err == nil && nativeExecutable(resolved)
+	return err == nil && resolved != ""
 }
 
 type limitedBuffer struct {
@@ -835,9 +836,6 @@ func resolveNeutralCLIBinary(clientID, program string, env []string) (string, er
 			_, resolved, _, _, _, err := resolveCLIBinary(adapter, env)
 			if err != nil {
 				return "", err
-			}
-			if !nativeExecutable(resolved) {
-				return "", errors.New("replacement discovery requires a native executable; configure a native binary explicitly")
 			}
 			return resolved, nil
 		}

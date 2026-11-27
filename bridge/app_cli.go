@@ -589,7 +589,7 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			return m, nil, true
 		}
 		if v.err != nil {
-			if m.screen == "cli-set-path" {
+			if m.screen == "cli-set-path" && m.cli.pathClientID == v.clientID {
 				m.cli.pathErr = v.err.Error()
 			} else {
 				m.cli.notice = v.err.Error()
@@ -601,8 +601,8 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		if m.settings != nil {
 			m.settings.cliSummary = cliClientsSummaryText(m.cli.statuses)
 		}
-		m.cli.pathErr = ""
-		if m.screen == "cli-set-path" {
+		if m.screen == "cli-set-path" && m.cli.pathClientID == v.clientID {
+			m.cli.pathErr = ""
 			m.screen = "cli-clients"
 		}
 		if v.cleared {

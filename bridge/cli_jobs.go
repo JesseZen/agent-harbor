@@ -377,7 +377,7 @@ func startCLIUpdateJob(ctx context.Context, expectedPlan cliUpdatePlan) (cliUpda
 	reserveErr := withCLIJobLock(root, plan.ClientID, func() error {
 		if existing, ok := readCLIUpdateJobRaw(root, plan.ClientID); ok {
 			existing = reconcileCLIJobLivenessLocked(root, existing)
-			if existing.Status == cliJobStatusRunning {
+			if existing.Status == cliJobStatusRunning || cliJobLeaseActive(root, plan.ClientID) {
 				alreadyRunning = existing
 				hasAlready = true
 				return fmt.Errorf("an update for %s is already running", plan.ClientName)
@@ -608,7 +608,7 @@ func cancelCLIUpdateJob(clientID, expectedJobID string) (cliUpdateJob, error) {
 	if err != nil {
 		return cliUpdateJob{}, err
 	}
-	var snap cliUpdateJob
+	var job cliUpdateJob
 	var shouldSignal bool
 	err = withCLIJobLock(root, clientID, func() error {
 		cur, ok := readCLIUpdateJobRaw(root, clientID)
@@ -619,44 +619,11 @@ func cancelCLIUpdateJob(clientID, expectedJobID string) (cliUpdateJob, error) {
 		if expectedJobID != "" && cur.JobID != expectedJobID {
 			return errors.New("update job has already been superseded")
 		}
-		snap = cur
-		shouldSignal = (cur.Status == cliJobStatusRunning)
-		return nil
-	})
-	if err != nil || !shouldSignal {
-		return snap, err
-	}
-
-	// 1. Terminate child & runner process groups FIRST so a subsequent retry cannot
-	// overlap a still-running package manager.
-	localCLIJobsMu.Lock()
-	localEntry, hasLocal := localCLIJobs[snap.ClientID]
-	localCLIJobsMu.Unlock()
-	if hasLocal && localEntry.jobID == snap.JobID {
-		localEntry.cancel()
-	}
-	if snap.ChildPGID > 1 && snap.ChildPGID != syscall.Getpgrp() {
-		if cliJobProcessMatches(snap.ChildPGID, snap.JobID, false) == processEvidenceMatches {
-			terminateProcessGroupBounded(snap.ChildPGID)
-		}
-	}
-	if !snap.InProcess && snap.PGID > 1 && snap.PGID != syscall.Getpgrp() {
-		if cliJobProcessMatches(snap.PID, snap.JobID, false) == processEvidenceMatches {
-			terminateProcessGroupBounded(snap.PGID)
-		}
-	}
-
-	// 2. Commit cancelled state under the per-client lock if the same job is still running.
-	var job cliUpdateJob
-	err = withCLIJobLock(root, clientID, func() error {
-		cur, ok := readCLIUpdateJobRaw(root, clientID)
-		if !ok {
-			return errors.New("no update job found")
-		}
-		if cur.JobID != snap.JobID || cur.Status != cliJobStatusRunning {
+		if cur.Status != cliJobStatusRunning {
 			job = cur
 			return nil
 		}
+		shouldSignal = true
 		now := time.Now().UTC()
 		cur.Status = cliJobStatusCancelled
 		cur.FinishedAt = &now
@@ -668,13 +635,32 @@ func cancelCLIUpdateJob(clientID, expectedJobID string) (cliUpdateJob, error) {
 		job = cur
 		return nil
 	})
-	if err != nil {
+	if err != nil || !shouldSignal {
 		return job, err
 	}
 
-	if snap.TabID != "" {
-		if cli, err := resolveManagedHerdrCLI(); err == nil && (snap.HerdrSocket == "" || snap.HerdrSocket == cli.Socket) {
-			_ = closeManagedUpdateTab(cli, snap.TabID)
+	// Status is already `cancelled` (so the runner will not overwrite it with `failed`),
+	// and startCLIUpdateJob checks `cliJobLeaseActive` so no retry can overlap before exit.
+	localCLIJobsMu.Lock()
+	localEntry, hasLocal := localCLIJobs[job.ClientID]
+	localCLIJobsMu.Unlock()
+	if hasLocal && localEntry.jobID == job.JobID {
+		localEntry.cancel()
+	}
+	if !job.InProcess && job.PGID > 1 && job.PGID != syscall.Getpgrp() {
+		if cliJobProcessMatches(job.PID, job.JobID, false) == processEvidenceMatches {
+			terminateProcessGroupBounded(job.PGID)
+		}
+	}
+	if job.ChildPGID > 1 && job.ChildPGID != syscall.Getpgrp() {
+		if cliJobProcessMatches(job.ChildPGID, job.JobID, false) == processEvidenceMatches {
+			terminateProcessGroupBounded(job.ChildPGID)
+		}
+	}
+
+	if job.TabID != "" {
+		if cli, err := resolveManagedHerdrCLI(); err == nil && (job.HerdrSocket == "" || job.HerdrSocket == cli.Socket) {
+			_ = closeManagedUpdateTab(cli, job.TabID)
 		}
 	}
 	return job, nil

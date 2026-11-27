@@ -728,7 +728,7 @@ func hasHarborManagedOrCustomCLI(clientID string) bool {
 	rec := state.Clients[adapter.id()]
 	if strings.TrimSpace(rec.CustomPath) == "" && !rec.Managed {
 		managedBin := pinManagedBinaryPath(root, adapter.id(), adapter.binaryName())
-		if managedBin == "" {
+		if _, _, vErr := adapter.validateBinary(managedBin); vErr != nil {
 			return false
 		}
 	}

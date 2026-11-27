@@ -897,6 +897,44 @@ func parseAGYQuotaResetTime(raw string) (time.Time, bool) {
 	return t, true
 }
 
+func agyEffectiveResetTime(b agyQuotaBucket, snapUpdatedAt time.Time) (time.Time, bool) {
+	if t, ok := parseAGYQuotaResetTime(b.ResetTime); ok {
+		return t, true
+	}
+	if b.ResetInSeconds != nil && *b.ResetInSeconds > 0 {
+		base := snapUpdatedAt
+		if base.IsZero() {
+			base = time.Now()
+		}
+		return base.Add(time.Duration(*b.ResetInSeconds) * time.Second), true
+	}
+	return time.Time{}, false
+}
+
+func agyShortPlan(plan string) string {
+	clean := strings.TrimSpace(cleanUI(plan))
+	if clean == "" {
+		return "—"
+	}
+	low := strings.ToLower(clean)
+	switch {
+	case strings.Contains(low, "ultra"):
+		return "ultra"
+	case strings.Contains(low, "pro"):
+		return "pro"
+	case strings.Contains(low, "free"):
+		return "free"
+	case strings.Contains(low, "enterprise"):
+		return "ent."
+	case strings.Contains(low, "team"):
+		return "team"
+	case strings.Contains(low, "business"):
+		return "biz"
+	default:
+		return strings.ToLower(clean)
+	}
+}
+
 func formatAGYDurationCompact(secs int64) string {
 	if secs <= 0 {
 		return ""

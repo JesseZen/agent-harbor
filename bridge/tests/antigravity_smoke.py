@@ -779,7 +779,7 @@ def exercise(args, root, width, height, prepare):
             key("a")
             wait(
                 lambda: "Harbor · Accounts" in capture()
-                and "demo@example.com" in popup_box_info(capture())[0]
+                and "demo@example" in popup_box_info(capture())[0]
                 and "Gemini" in popup_box_info(capture())[0]
                 and "96%" in popup_box_info(capture())[0]
                 and "92%" in popup_box_info(capture())[0]
@@ -790,11 +790,13 @@ def exercise(args, root, width, height, prepare):
             pop_box = popup_box_info(capture())[0]
             assert "320%" not in pop_box, f"M4 Accounts coerced remaining_amount to %: {pop_box}"
             assert "Jan 1" not in pop_box and "1970" not in pop_box, f"M4 Accounts leaked epoch-zero reset date: {pop_box}"
-            assert "Claude & GPT" in pop_box or "Claude/GPT" in pop_box, f"M4 Accounts missing Claude & GPT group: {pop_box}"
+            assert "Claude & GPT" in pop_box, f"M4 Accounts missing Claude & GPT group: {pop_box}"
+            assert "ultra" in pop_box, f"M4 Accounts missing short plan label ultra: {pop_box}"
+            assert "5h left" in pop_box and "7d left" in pop_box, f"M4 Accounts missing 5h/7d headers at {width}x{height}: {pop_box}"
             if width >= 100:
-                assert "Google AI Ultra" in pop_box, f"M4 Accounts truncated Google AI Ultra at {width}x{height}: {pop_box}"
-                assert "5h left" in pop_box and "7d left" in pop_box, f"M4 Accounts missing 5h/7d headers at {width}x{height}: {pop_box}"
-                assert "in 6d 7h" in pop_box, f"M4 Accounts missing weekly reset countdown at {width}x{height}: {pop_box}"
+                assert "OS Keychain · single login" in pop_box, f"M4 Accounts missing OS Keychain · single login at {width}x{height}: {pop_box}"
+            else:
+                assert "Keychain · single" in pop_box, f"M4 Accounts missing Keychain · single at {width}x{height}: {pop_box}"
             snapshot("m4-accounts-populated")
             key("Enter")
             wait(
@@ -805,7 +807,7 @@ def exercise(args, root, width, height, prepare):
             )
             snapshot("m4-accounts-detail")
             key("Escape")
-            wait(lambda: "Harbor · Accounts" in capture() and "demo@example.com" in popup_box_info(capture())[0], "return from M4 details to Accounts")
+            wait(lambda: "Harbor · Accounts" in capture() and "demo@example" in popup_box_info(capture())[0], "return from M4 details to Accounts")
             # Live managed AGY pane switch guard check against real Herdr agent.list activity.
             key("s")
             wait(

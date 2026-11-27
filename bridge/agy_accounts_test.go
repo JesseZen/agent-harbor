@@ -217,28 +217,28 @@ func TestAGYAccountsUIRenderingEmptyPopulatedStaleAndBuckets(t *testing.T) {
 		rawView := m.View()
 		plain := ansi.Strip(rawView)
 		fullContent := ansi.Strip(strings.Join(m.accountContent().Lines, "\n"))
-		for _, want := range []string{"demo@example.com", "Enterprise", "84%", "45%", "15%", "320 credits", "disabled", "resets in 1d 23h"} {
+		for _, want := range []string{"demo@example.com", "ent.", "84%", "45%", "15%", "320 credits", "disabled"} {
 			if !strings.Contains(plain, want) {
 				t.Fatalf("size %v missing %q in populated Accounts:\n%s", size, want, plain)
 			}
 		}
-		if !strings.Contains(fullContent, "Shared OS Keychain") {
-			t.Fatalf("size %v missing Shared OS Keychain scope note in Accounts content:\n%s", size, fullContent)
+		if size[0] >= 105 && !strings.Contains(plain, "resets in 1d 23h") {
+			t.Fatalf("size %v missing reset in wide populated Accounts:\n%s", size, plain)
 		}
-		if !strings.Contains(plain, "Shared OS Keychain") && !strings.Contains(plain, "Shared Keychain") {
-			t.Fatalf("size %v missing Shared Keychain indicator in viewport:\n%s", size, plain)
+		if !strings.Contains(fullContent, "OS Keychain · single login") && !strings.Contains(fullContent, "Keychain · single") {
+			t.Fatalf("size %v missing OS Keychain single-login indicator in Accounts:\n%s", size, fullContent)
 		}
 		if strings.Contains(plain, "320%") {
 			t.Fatalf("size %v coerced remaining_amount to percentage:\n%s", size, plain)
 		}
 		// Verify semantic colors for remaining_fraction tiers (green ok, yellow warn, red bad).
-		if !strings.Contains(rawView, paint(fg("ok"), "84%")) {
+		if !strings.Contains(rawView, paint(fg("ok"), "84% ")) {
 			t.Fatalf("size %v expected ok (green) color for 84%%", size)
 		}
-		if !strings.Contains(rawView, paint(fg("warn"), "45%")) {
+		if !strings.Contains(rawView, paint(fg("warn"), "45% ")) {
 			t.Fatalf("size %v expected warn (yellow) color for 45%%", size)
 		}
-		if !strings.Contains(rawView, paint(fg("bad"), "15%")) {
+		if !strings.Contains(rawView, paint(fg("bad"), "15% ")) {
 			t.Fatalf("size %v expected bad (red) color for 15%%", size)
 		}
 		// Check width safety.
@@ -257,8 +257,8 @@ func TestAGYAccountsUIRenderingEmptyPopulatedStaleAndBuckets(t *testing.T) {
 	m.agyAccount = &staleSnap
 	m.reconcileAccountRow()
 	stalePlain := ansi.Strip(m.View())
-	if !strings.Contains(stalePlain, "stale") {
-		t.Fatalf("expected stale indication in overview:\n%s", stalePlain)
+	if !strings.Contains(stalePlain, "OS Keychain · stale") {
+		t.Fatalf("expected OS Keychain · stale indication in overview:\n%s", stalePlain)
 	}
 
 	// Open AGY detail via Enter.
@@ -352,21 +352,17 @@ func TestAGYAccountsRealFourBucketLayoutAndEpochZero(t *testing.T) {
 		if strings.Contains(plain, "Jan 1") || strings.Contains(plain, "1970") {
 			t.Fatalf("size %v leaked epoch-zero reset timestamp:\n%s", size, plain)
 		}
-		for _, want := range []string{"ultra@example.com", "Gemini", "96%", "92%", "100%"} {
+		for _, want := range []string{"ultra@example", "ultra", "Gemini", "Claude & GPT", "96%", "92%", "100%", "5h left", "7d left"} {
 			if !strings.Contains(plain, want) {
 				t.Fatalf("size %v missing %q:\n%s", size, want, plain)
 			}
 		}
-		if !strings.Contains(plain, "Claude & GPT") && !strings.Contains(plain, "Claude/GPT") {
-			t.Fatalf("size %v missing Claude & GPT group:\n%s", size, plain)
-		}
-		if size[0] >= 57 {
-			if !strings.Contains(plain, "Google AI Ultra") {
-				t.Fatalf("size %v truncated Google AI Ultra:\n%s", size, plain)
+		if size[0] >= 52 {
+			if !strings.Contains(plain, "OS Keychain · single login") {
+				t.Fatalf("size %v missing OS Keychain · single login:\n%s", size, plain)
 			}
-			if !strings.Contains(plain, "5h left") || !strings.Contains(plain, "7d left") {
-				t.Fatalf("size %v missing 5h left / 7d left headers:\n%s", size, plain)
-			}
+		} else if !strings.Contains(plain, "Keychain · single") {
+			t.Fatalf("size %v missing Keychain · single:\n%s", size, plain)
 		}
 		for _, line := range strings.Split(plain, "\n") {
 			if ansi.StringWidth(line) > size[0] {
@@ -744,5 +740,130 @@ func TestAccountsDualClientKeyboardAndMouseNavigationWithCodex(t *testing.T) {
 	m = mouseAt(m, agyRect.X+1, agyRect.Y)
 	if m.screen != "accounts-agy-detail" {
 		t.Fatalf("second click should open Antigravity details, got %q", m.screen)
+	}
+}
+
+func TestAccountsDualClientColumnAlignmentWithCodex(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("AGENT_HARBOR_ASCII", "0")
+	os.Unsetenv("NO_COLOR")
+	old := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	t.Cleanup(func() { lipgloss.SetColorProfile(old) })
+
+	now := time.Now().UTC()
+	agySnap := agyAccountSnapshot{
+		Observed:      true,
+		Email:         "demo@example.com",
+		PlanTier:      "Google AI Ultra",
+		UpdatedAt:     now.Add(-1 * time.Minute),
+		SessionName:   "Demo AGY",
+		ClientVersion: "1.5.18",
+		Quota: map[string]agyQuotaBucket{
+			"3p-5h":         {RemainingFraction: f64ptr(1), ResetTime: "1970-01-01T00:00:00Z", ResetInSeconds: i64ptr(0)},
+			"3p-weekly":     {RemainingFraction: f64ptr(1), ResetTime: "1970-01-01T00:00:00Z", ResetInSeconds: i64ptr(0)},
+			"gemini-5h":     {RemainingFraction: f64ptr(0.9562347), ResetTime: now.Add(4*time.Hour + 9*time.Minute).Format(time.RFC3339), ResetInSeconds: i64ptr(14929)},
+			"gemini-weekly": {RemainingFraction: f64ptr(0.92313814), ResetTime: now.Add(6*24*time.Hour + 7*time.Hour).Format(time.RFC3339), ResetInSeconds: i64ptr(544205)},
+		},
+	}
+
+	binding := profileBinding{ProfileID: "coding", Client: "codex", EnvironmentID: "env-coding"}
+	codexSnap := walkthroughAccounts(binding)
+	codexSnap.ProfileName = "coding"
+	resetCount := 1
+	for i := range codexSnap.Accounts {
+		used5h, used7d := 24.0, 57.0
+		if i > 0 {
+			used5h, used7d = 0.0, 70.0
+		}
+		u := &savedAccountUsage{
+			Source:     "api",
+			ResetCount: &resetCount,
+			Primary:    &savedUsageWindow{Minutes: 300, UsedPercent: &used5h, ResetsAt: now.Add(3*time.Hour + 40*time.Minute).Unix()},
+			Secondary:  &savedUsageWindow{Minutes: 10080, UsedPercent: &used7d, ResetsAt: now.Add(4*24*time.Hour + 5*time.Hour).Unix()},
+		}
+		u.Refresh.Status = "ok"
+		codexSnap.Accounts[i].Usage = u
+	}
+
+	dumpDir := os.Getenv("HARBOR_DUMP_DUAL_ACCOUNTS_ANSI")
+	for _, spec := range []struct {
+		outer int
+		w, h  int
+	}{{160, 105, 33}, {100, 57, 21}, {80, 41, 16}, {60, 46, 15}} {
+		f := &walkthroughService{fakeApplicationService: &fakeApplicationService{AGYAccount: &agySnap}}
+		m := newHarborModel(f)
+		m.screen, m.accountProfile, m.width, m.height = "accounts", &binding, spec.w, spec.h
+		m.cacheAccountSnapshot(codexSnap)
+		m.agyAccount = &agySnap
+		m.reconcileAccountRow()
+
+		raw := m.View()
+		plain := ansi.Strip(raw)
+		if dumpDir != "" {
+			_ = os.WriteFile(filepath.Join(dumpDir, fmt.Sprintf("dual-accounts-%d.ansi", spec.outer)), []byte(raw), 0600)
+		}
+
+		// Header should appear once (under Codex), NOT duplicated under Antigravity.
+		if strings.Count(plain, "5h left") != 1 || strings.Count(plain, "7d left") != 1 {
+			t.Fatalf("width %d expected single shared column header:\n%s", spec.w, plain)
+		}
+		if spec.w >= 60 {
+			for _, want := range []string{"Profile: coding · saved logins", "Not supported", "OS Keychain · single login"} {
+				if !strings.Contains(plain, want) {
+					t.Fatalf("width %d missing %q:\n%s", spec.w, want, plain)
+				}
+			}
+		}
+		// Verify exact vertical column alignment between Codex row and Antigravity rows.
+		lines := strings.Split(plain, "\n")
+		var headerLine, codexRow, agyEmailRow, geminiRow string
+		for _, l := range lines {
+			switch {
+			case strings.Contains(l, "5h left") && strings.Contains(l, "7d left"):
+				headerLine = l
+			case strings.Contains(l, "work@e"):
+				codexRow = l
+			case strings.Contains(l, "demo@example.com"):
+				agyEmailRow = l
+			case strings.Contains(l, "Gemini"):
+				geminiRow = l
+			}
+		}
+		if headerLine == "" || codexRow == "" || agyEmailRow == "" || geminiRow == "" {
+			t.Fatalf("width %d missing expected rows:\n%s", spec.w, plain)
+		}
+		colOf := func(line, sub string) int {
+			idx := strings.Index(line, sub)
+			if idx < 0 {
+				return -1
+			}
+			return ansi.StringWidth(line[:idx])
+		}
+		if spec.w >= 55 {
+			if cPlan, aPlan := colOf(codexRow, "Pro"), colOf(agyEmailRow, "ultra"); cPlan != aPlan || cPlan < 0 {
+				t.Fatalf("width %d Plan column misaligned: codex=%d agy=%d\ncodex: %q\nagy:   %q", spec.w, cPlan, aPlan, codexRow, agyEmailRow)
+			}
+		}
+		// Verify Gemini 5h/7d meter or percentage starts at exact same column as header "5h left" / "7d left".
+		h5, h7 := colOf(headerLine, "5h left"), colOf(headerLine, "7d left")
+		g5Target, g7Target := "96%", "92%"
+		if spec.w >= 88 {
+			// Meter starts at h5/h7.
+			g5Target = "▆"
+			if g5 := colOf(geminiRow, g5Target); g5 != h5 {
+				t.Fatalf("width %d Gemini 5h meter misaligned: got %d want %d\nheader: %q\ngemini: %q", spec.w, g5, h5, headerLine, geminiRow)
+			}
+			// Second meter (7d) starts at h7.
+			rest := geminiRow[strings.Index(geminiRow, "96%")+len("96%"):]
+			g7 := ansi.StringWidth(geminiRow[:strings.Index(geminiRow, "96%")+len("96%")]) + colOf(rest, "▆")
+			if g7 != h7 {
+				t.Fatalf("width %d Gemini 7d meter misaligned: got %d want %d\nheader: %q\ngemini: %q", spec.w, g7, h7, headerLine, geminiRow)
+			}
+		} else {
+			if g5, g7 := colOf(geminiRow, g5Target), colOf(geminiRow, g7Target); g5 != h5 || g7 != h7 {
+				t.Fatalf("width %d Gemini 5h/7d misaligned: got (%d,%d) want (%d,%d)\nheader: %q\ngemini: %q", spec.w, g5, g7, h5, h7, headerLine, geminiRow)
+			}
+		}
 	}
 }

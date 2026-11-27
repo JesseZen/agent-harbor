@@ -224,38 +224,42 @@ func (m harborModel) accountDetail(p *uiPage, wrap func(string)) {
 	}
 }
 
+func (m harborModel) codexAccountBandMeta(pageWidth int) string {
+	if m.accountProfile == nil {
+		return "Select a Profile"
+	}
+	if m.accountSnapshot == nil {
+		return "Checking…"
+	}
+	switch m.accountSnapshot.State {
+	case "selected", "signed-out":
+		profName := cleanUI(m.profileShortLabel(m.accountProfile))
+		if m.accountSnapshot.ProfileName != "" {
+			profName = cleanUI(m.accountSnapshot.ProfileName)
+		}
+		switch {
+		case pageWidth >= 60 && profName != "":
+			maxName := max(8, pageWidth-34)
+			return "Profile: " + ansi.Truncate(profName, maxName, "…") + " · saved logins"
+		case pageWidth >= 46 && profName != "":
+			return ansi.Truncate(profName, 14, "…") + " · saved"
+		default:
+			return "Saved logins"
+		}
+	case "expired":
+		return "Login expired"
+	case "unavailable":
+		return "Unavailable"
+	default:
+		return "Login unconfirmed"
+	}
+}
+
 func (m harborModel) accountOverview(p *uiPage) {
-	if len(m.profiles) > 1 || m.accountProfile == nil {
-		label := "None selected"
-		if m.accountProfile != nil {
-			label = m.profileShortLabel(m.accountProfile)
-			if m.accountSnapshot != nil && m.accountSnapshot.ProfileName != "" {
-				label = m.accountSnapshot.ProfileName
-			}
-		}
-		p.line(kvw("Profile", cleanUI(label), 9))
-		if p.Width >= 60 {
-			p.line("")
-		}
-	}
-	status := "Select a Profile"
-	if m.accountProfile != nil {
-		status = "Checking…"
-		if m.accountSnapshot != nil {
-			switch m.accountSnapshot.State {
-			case "selected", "signed-out":
-				status = ""
-			case "expired":
-				status = "Login expired"
-			case "unavailable":
-				status = "Unavailable"
-			default:
-				status = "Login unconfirmed"
-			}
-		}
-	}
-	appendAccountClient(p, "Codex", status)
+	appendAccountClient(p, "Codex", m.codexAccountBandMeta(p.Width))
+	codexPrintedHeader := false
 	if snapshot := m.accountSnapshot; m.accountProfile != nil && snapshot != nil {
+		codexPrintedHeader = len(snapshot.Accounts) > 0
 		m.appendCodexAccountTable(p)
 		if len(snapshot.Accounts) == 0 && snapshot.State == "signed-out" {
 			p.emptyState("  No saved logins")
@@ -268,32 +272,32 @@ func (m harborModel) accountOverview(p *uiPage) {
 	if p.Width >= 60 {
 		p.line("")
 	}
-	m.appendAGYAccountSection(p)
+	m.appendAGYAccountSection(p, !codexPrintedHeader)
 }
 
-func (m harborModel) appendAGYAccountSection(p *uiPage) {
+func (m harborModel) appendAGYAccountSection(p *uiPage, showHeader bool) {
 	now := time.Now()
 	snap := m.agyAccount
 	observed := snap != nil && snap.Observed
 	stale := observed && isAGYAccountStale(snap.UpdatedAt, now)
 
-	meta := "Shared OS Keychain"
+	meta := "OS Keychain · single login"
 	if p.Width < 52 {
-		meta = "Shared Keychain"
+		meta = "Keychain · single"
 	}
 	if stale {
-		meta = "Shared Keychain · stale"
+		meta = "OS Keychain · stale"
 		if p.Width < 50 {
 			meta = "Stale"
 		}
 	}
 	appendAccountClient(p, "Antigravity", meta)
 
-	row := m.rowStyle(agyAccountRowID, m.uiFocus == agyAccountRowID, false)
 	contentWidth := max(1, p.Width-2)
 	hitStart := len(p.Lines)
 
 	if !observed {
+		row := m.rowStyle(agyAccountRowID, m.uiFocus == agyAccountRowID, false)
 		// Per docs/agents/tui.md: one clear muted empty-state message.
 		msg := "No login or quota observed yet; open an AGY session or run /usage to refresh."
 		if contentWidth < 74 {
@@ -313,163 +317,75 @@ func (m harborModel) appendAGYAccountSection(p *uiPage) {
 		return
 	}
 
+	emailWidth, planWidth, shortWidth, weeklyWidth := accountTableColumns(p.Width)
+	if showHeader {
+		appendAccountTableHeader(p, emailWidth, planWidth, shortWidth, weeklyWidth)
+	}
+
+	row := m.rowStyle(agyAccountRowID, m.uiFocus == agyAccountRowID, true)
 	email := cleanUI(snap.Email)
 	if email == "" {
 		email = "Observed (email unreported)"
 	}
-	plan := cleanUI(snap.PlanTier)
-	updatedText := "Updated " + formatAGYUpdatedTime(snap.UpdatedAt, now)
-	updatedRole := "muted"
-	if stale {
-		updatedText += " · stale"
-		updatedRole = "warn"
+	plan := agyShortPlan(snap.PlanTier)
+	mark := "✓"
+	if asciiUI() {
+		mark = "+"
 	}
 
-	if contentWidth >= 54 {
-		planWidth := 0
-		if plan != "" {
-			maxPlan := 16
-			if contentWidth >= 60 {
-				maxPlan = 22
-			}
-			planWidth = min(maxPlan, max(6, ansi.StringWidth(plan)))
+	if p.Width >= 55 {
+		nameWidth := emailWidth
+		icons := ""
+		if emailWidth >= 5 {
+			nameWidth -= 3
+			icons = paint(row.style("value"), " ") + paint(row.style("section"), mark) + paint(row.style("value"), " ")
 		}
-		updatedWidth := ansi.StringWidth(updatedText)
-		overhead := 2 + 2 + updatedWidth // marker + gap + updated
-		if planWidth > 0 {
-			overhead += 2 + planWidth
-		}
-		if contentWidth-overhead < 10 && planWidth > 10 {
-			shrink := min(planWidth-10, 10-(contentWidth-overhead))
-			planWidth -= shrink
-			overhead -= shrink
-		}
-		emailWidth := max(8, contentWidth-overhead)
-		line := paint(row.style("text"), row.marker()+accountTableCell(email, emailWidth))
-		if planWidth > 0 {
-			line += paint(row.style("value"), "  "+accountTableCell(plan, planWidth))
-		}
-		gap := max(2, contentWidth-ansi.StringWidth(line)-updatedWidth)
-		line += paint(row.style("value"), strings.Repeat(" ", gap)) + paint(row.style(updatedRole), updatedText)
-		p.line(line)
+		gap := paint(row.style("value"), "  ")
+		line := paint(row.style("text"), row.marker()+accountTableCell(email, nameWidth)) + icons + gap +
+			paint(row.style("value"), accountTableCell(plan, planWidth))
+		p.line(line + row.line("", "value", max(0, contentWidth-ansi.StringWidth(line))))
 	} else {
-		head := email
-		if plan != "" {
-			head += " · " + plan
-		}
-		head = ansi.Truncate(head, max(1, contentWidth-2), "…")
-		line := paint(row.style("text"), row.marker()+head)
-		pad := paint(row.style("value"), strings.Repeat(" ", max(0, contentWidth-ansi.StringWidth(line))))
-		p.line(line + pad)
-		p.line("    " + paint(fg(updatedRole), ansi.Truncate(updatedText, max(1, contentWidth-4), "…")))
+		// On narrow popups, the account row has no quota columns to its right,
+		// so give email the available width instead of truncating it to 9 chars.
+		planCell := accountTableCell(plan, planWidth)
+		iconPart := paint(row.style("value"), " ") + paint(row.style("section"), mark) + paint(row.style("value"), " ")
+		emailAvail := max(8, contentWidth-2-3-2-planWidth)
+		emailCell := ansi.Truncate(email, emailAvail, "…")
+		line := paint(row.style("text"), row.marker()+emailCell) + iconPart + paint(row.style("value"), "  "+planCell)
+		p.line(line + row.line("", "value", max(0, contentWidth-ansi.StringWidth(line))))
 	}
 
+	// Sub-rows share the exact 5h left / 7d left column start offsets as Codex.
+	// Codex row start to 5h left: 2 (marker) + emailWidth + 2 + planWidth + 2.
+	// Sub-row uses 4-space indent + labelWidth + 2 gap -> labelWidth = emailWidth + planWidth.
+	labelWidth := max(6, emailWidth+planWidth)
 	groups, extras := partitionAGYQuota(snap.Quota)
 	if len(groups) == 0 && len(extras) == 0 {
 		for _, line := range strings.Split(ansi.Wrap("No quota buckets reported; run /usage in AGY.", max(1, contentWidth-4), ""), "\n") {
 			p.line("    " + paint(fg("muted"), line))
 		}
 	} else {
-		if len(groups) > 0 {
-			m.appendAGYQuotaGroups(p, groups, snap.UpdatedAt, now, contentWidth)
+		for _, g := range groups {
+			label := g.Name
+			if ansi.StringWidth(label) > labelWidth {
+				label = g.Compact
+			}
+			shortCell := agyAccountQuotaCell(g.Short, snap.UpdatedAt, false, shortWidth)
+			weeklyCell := agyAccountQuotaCell(g.Weekly, snap.UpdatedAt, true, weeklyWidth)
+			p.line("    " + paint(fg("key"), accountTableCell(label, labelWidth)) + "  " + shortCell + "  " + weeklyCell)
 		}
 		for _, key := range extras {
 			b := snap.Quota[key]
 			label := agyQuotaBucketLabel(key, b)
-			reset := formatAGYQuotaResetAt(b, snap.UpdatedAt, now)
-			valStyled := agyAccountQuotaValue(b, contentWidth >= 86)
-			if contentWidth >= 68 {
-				labelWidth := min(22, max(14, contentWidth/4))
-				line := "    " + paint(fg("key"), accountTableCell(label, labelWidth)) + "  " + valStyled
-				if reset != "" {
-					rem := contentWidth - ansi.StringWidth(line) - 2
-					if rem >= ansi.StringWidth(reset) {
-						line += "  " + paint(fg("muted"), reset)
-					} else if rem >= 10 {
-						line += "  " + paint(fg("muted"), ansi.Truncate(reset, rem, "…"))
-					}
-				}
-				p.line(line)
-			} else {
-				valWidth := ansi.StringWidth(valStyled)
-				labelAvail := max(6, contentWidth-4-2-valWidth)
-				line := "    " + paint(fg("key"), ansi.Truncate(label, labelAvail, "…")) + "  " + valStyled
-				if reset != "" {
-					inlineReset := " · " + reset
-					if ansi.StringWidth(line)+ansi.StringWidth(inlineReset) <= contentWidth {
-						line += paint(fg("muted"), inlineReset)
-						p.line(line)
-					} else {
-						p.line(line)
-						p.line("      " + paint(fg("muted"), ansi.Truncate(reset, max(1, contentWidth-6), "…")))
-					}
-				} else {
-					p.line(line)
-				}
-			}
+			valueAvail := max(6, shortWidth+2+weeklyWidth)
+			valStyled := agyAccountExtraQuotaCell(b, snap.UpdatedAt, now, valueAvail)
+			p.line("    " + paint(fg("key"), accountTableCell(label, labelWidth)) + "  " + valStyled)
 		}
 	}
 	p.hit(agyAccountRowID, 1, hitStart, contentWidth, len(p.Lines)-hitStart)
-
-	scope := "Shared OS Keychain · external /logout cannot be intercepted; switch coordinates managed panes."
-	if contentWidth < 68 {
-		scope = "Shared OS Keychain · external /logout unverified."
-	}
-	for _, line := range strings.Split(ansi.Wrap(scope, max(1, contentWidth-2), ""), "\n") {
-		p.line("  " + paint(fg("muted"), line))
-	}
 }
 
-func (m harborModel) appendAGYQuotaGroups(p *uiPage, groups []agyQuotaGroup, snapUpdatedAt, now time.Time, contentWidth int) {
-	if contentWidth >= 52 {
-		// Tabular 5h left / 7d left layout aligned with Codex Accounts.
-		groupWidth := 12
-		if contentWidth >= 78 {
-			groupWidth = 14
-		}
-		// 4 indent + groupWidth + 2 gap + shortCol + 2 gap + weeklyCol <= contentWidth
-		remCols := max(16, contentWidth-4-groupWidth-4)
-		shortCol := remCols / 2
-		weeklyCol := remCols - shortCol
-		showMeter := shortCol >= 24 && weeklyCol >= 24
-		p.line("    " + paint(fg("key"), accountTableCell("Group", groupWidth)) + "  " +
-			paint(fg("key"), accountTableCell("5h left", shortCol)) + "  " +
-			paint(fg("key"), accountTableCell("7d left", weeklyCol)))
-		for _, g := range groups {
-			shortCell := agyAccountWindowCell(g.Short, snapUpdatedAt, now, shortCol, showMeter)
-			weeklyCell := agyAccountWindowCell(g.Weekly, snapUpdatedAt, now, weeklyCol, showMeter)
-			p.line("    " + paint(fg("key"), accountTableCell(g.Name, groupWidth)) + "  " + shortCell + "  " + weeklyCell)
-		}
-		return
-	}
-	// Narrow layout (< 52 cols): keep each model group on one scannable row.
-	sep := " · "
-	if asciiUI() {
-		sep = " | "
-	}
-	for _, g := range groups {
-		var parts []string
-		if g.Short != nil {
-			parts = append(parts, paint(fg("muted"), "5h ")+agyAccountQuotaValue(*g.Short, false))
-		}
-		if g.Weekly != nil {
-			parts = append(parts, paint(fg("muted"), "7d ")+agyAccountQuotaValue(*g.Weekly, false))
-		}
-		right := strings.Join(parts, paint(fg("muted"), sep))
-		rightW := ansi.StringWidth(right)
-		labelAvail := max(6, contentWidth-4-2-rightW)
-		label := g.Name
-		if ansi.StringWidth(label) > labelAvail {
-			label = g.Compact
-		}
-		label = ansi.Truncate(label, labelAvail, "…")
-		gap := max(2, contentWidth-4-ansi.StringWidth(label)-rightW)
-		line := "    " + paint(fg("key"), label) + strings.Repeat(" ", gap) + right
-		p.line(ansi.Truncate(line, contentWidth, "…"))
-	}
-}
-
-func agyAccountWindowCell(b *agyQuotaBucket, snapUpdatedAt, now time.Time, width int, showMeter bool) string {
+func agyAccountQuotaCell(b *agyQuotaBucket, snapUpdatedAt time.Time, weekly bool, width int) string {
 	if b == nil {
 		return paint(fg("muted"), accountTableCell("—", width))
 	}
@@ -478,21 +394,18 @@ func agyAccountWindowCell(b *agyQuotaBucket, snapUpdatedAt, now time.Time, width
 	case b.Disabled:
 		styled = paint(fg("muted"), "disabled")
 	case b.RemainingFraction != nil:
-		pct := agyQuotaFractionPercent(*b.RemainingFraction)
+		remaining := agyQuotaFractionPercent(*b.RemainingFraction)
 		role := agyQuotaFractionRole(*b.RemainingFraction)
-		pctText := paint(fg(role), fmt.Sprintf("%3d%%", pct))
-		if showMeter {
-			styled = accountQuotaMeter(pct, 8, role, fg) + " " + pctText
-		} else {
-			styled = pctText
+		styled = paint(fg(role), fmt.Sprintf("%-4s", fmt.Sprint(remaining)+"%"))
+		resetFormat, quotaWidth := shortResetFormat, shortQuotaWidth
+		if weekly {
+			resetFormat, quotaWidth = weeklyResetFormat, weeklyQuotaWidth
 		}
-		if reset := formatAGYQuotaResetCompact(*b, snapUpdatedAt, now); reset != "" {
-			rem := width - ansi.StringWidth(styled) - 2
-			if rem >= ansi.StringWidth(reset) {
-				styled += "  " + paint(fg("muted"), reset)
-			} else if rem >= 6 {
-				styled += "  " + paint(fg("muted"), ansi.Truncate(reset, rem, "…"))
-			}
+		if resetTime, ok := agyEffectiveResetTime(*b, snapUpdatedAt); ok && width >= quotaWidth {
+			styled += paint(fg("value"), " "+resetTime.Local().Format(resetFormat))
+		}
+		if cells := width - quotaWidth; cells >= 5 {
+			styled = accountQuotaMeter(remaining, cells-1, role, fg) + paint(fg("value"), " ") + styled
 		}
 	case b.RemainingAmount != nil:
 		styled = paint(fg("value"), formatAGYQuotaAmount(*b.RemainingAmount, b.Unit))
@@ -504,6 +417,41 @@ func agyAccountWindowCell(b *agyQuotaBucket, snapUpdatedAt, now time.Time, width
 	}
 	if pad := width - ansi.StringWidth(styled); pad > 0 {
 		styled += strings.Repeat(" ", pad)
+	}
+	return styled
+}
+
+func agyAccountExtraQuotaCell(b agyQuotaBucket, snapUpdatedAt, now time.Time, width int) string {
+	var styled string
+	switch {
+	case b.Disabled:
+		styled = paint(fg("muted"), "disabled")
+	case b.RemainingFraction != nil:
+		remaining := agyQuotaFractionPercent(*b.RemainingFraction)
+		role := agyQuotaFractionRole(*b.RemainingFraction)
+		styled = paint(fg(role), fmt.Sprintf("%-4s", fmt.Sprint(remaining)+"%"))
+		if width >= 34 {
+			styled = accountQuotaMeter(remaining, 9, role, fg) + paint(fg("value"), " ") + styled
+		}
+		if reset := formatAGYQuotaResetAt(b, snapUpdatedAt, now); reset != "" {
+			rem := width - ansi.StringWidth(styled) - 2
+			if rem >= ansi.StringWidth(reset) {
+				styled += "  " + paint(fg("value"), reset)
+			}
+		}
+	case b.RemainingAmount != nil:
+		styled = paint(fg("value"), formatAGYQuotaAmount(*b.RemainingAmount, b.Unit))
+		if reset := formatAGYQuotaResetAt(b, snapUpdatedAt, now); reset != "" {
+			rem := width - ansi.StringWidth(styled) - 2
+			if rem >= ansi.StringWidth(reset) {
+				styled += "  " + paint(fg("value"), reset)
+			}
+		}
+	default:
+		styled = paint(fg("muted"), "N/A")
+	}
+	if ansi.StringWidth(styled) > width {
+		styled = ansi.Truncate(styled, width, "…")
 	}
 	return styled
 }
@@ -689,29 +637,38 @@ const (
 
 const accountRowPrefix = "account-row:"
 
-func (m harborModel) appendCodexAccountTable(p *uiPage) {
-	snapshot := m.accountSnapshot
+func accountTableColumns(pageWidth int) (emailWidth, planWidth, shortWidth, weeklyWidth int) {
 	// Four columns share one row. Extra space first buys reset timestamps,
 	// then a meter in each quota column.
 	const rowOverhead = 10 // page padding, selection marker, three column gaps
-	planWidth, shortWidth, weeklyWidth := 5, 7, 7
-	if p.Width >= 55 {
+	planWidth, shortWidth, weeklyWidth = 5, 7, 7
+	if pageWidth >= 55 {
 		planWidth = 8
 		shortWidth = shortQuotaWidth
 	}
-	if p.Width >= 70 {
+	if pageWidth >= 70 {
 		weeklyWidth = weeklyQuotaWidth
 	}
-	if p.Width >= 88 {
-		meterWidth := min(10, 5+(p.Width-88)/3)
+	if pageWidth >= 88 {
+		meterWidth := min(10, 5+(pageWidth-88)/3)
 		shortWidth += meterWidth
 		weeklyWidth += meterWidth
 	}
-	emailWidth := max(1, p.Width-rowOverhead-planWidth-shortWidth-weeklyWidth)
+	emailWidth = max(1, pageWidth-rowOverhead-planWidth-shortWidth-weeklyWidth)
+	return emailWidth, planWidth, shortWidth, weeklyWidth
+}
+
+func appendAccountTableHeader(p *uiPage, emailWidth, planWidth, shortWidth, weeklyWidth int) {
+	p.line("  " + accountTableCell(paint(fg("key"), "Email"), emailWidth) + "  " +
+		accountTableCell(paint(fg("key"), "Plan"), planWidth) + "  " +
+		accountTableCell(paint(fg("key"), "5h left"), shortWidth) + "  " + paint(fg("key"), "7d left"))
+}
+
+func (m harborModel) appendCodexAccountTable(p *uiPage) {
+	snapshot := m.accountSnapshot
+	emailWidth, planWidth, shortWidth, weeklyWidth := accountTableColumns(p.Width)
 	if len(snapshot.Accounts) > 0 {
-		p.line("  " + accountTableCell(paint(fg("key"), "Email"), emailWidth) + "  " +
-			accountTableCell(paint(fg("key"), "Plan"), planWidth) + "  " +
-			accountTableCell(paint(fg("key"), "5h left"), shortWidth) + "  " + paint(fg("key"), "7d left"))
+		appendAccountTableHeader(p, emailWidth, planWidth, shortWidth, weeklyWidth)
 	}
 	row := m.rowStyle(accountRowPrefix, m.uiFocus == accountRowPrefix, snapshot.State == "signed-out")
 	const noLoginLabel = "Not signed in"

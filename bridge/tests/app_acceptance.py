@@ -265,7 +265,7 @@ def main():
                 click('Options')
                 if 'New session › Options' not in capture():key('Enter')
                 screen('New session › Options')
-                key('Down','Down','Down','Enter')
+                key('Down','Down','Down','Down','Enter')
                 screen('Automatic');screen('Responses Lite')
                 if responses_format=='Unavailable':
                     screen('This route does not advertise Responses Lite.')
@@ -432,8 +432,8 @@ def main():
             assert tomllib.loads((root/'codex/config.toml').read_text())['model_context_window']==24000
             key('Escape');screen('Harbor · Profiles');key('Escape');popup();form_options()
             for width,height in [(160,45),(100,30),(80,24),(60,24)]:
-                resize(width,height);screen('Sandbox');screen('Writable dirs');save_screen('options',width)
-                key('Down','Down','Down','Right','Down','Right')
+                resize(width,height);screen('Sandbox');screen('Service tier');screen('Writable dirs');save_screen('options',width)
+                key('Down','Down','Down','Down','Right','Down','Right')
                 wait(lambda:re.search(r'Context window\s+300K',capture()),'300K requested window')
                 wait(lambda:re.search(r'Auto compact\s+272K',capture()),'272K auto compact')
                 save_screen('context-overview',width)
@@ -451,7 +451,7 @@ def main():
             key('Right','Enter')
             click('high',whole=True);click('high',whole=True)
             wait(lambda:re.search(r'Reasoning\s+high',capture()),'high in left summary')
-            key('Down','Enter','Down','Down','Down','Enter');text('0');key('Enter')
+            key('Down','Down','Enter','Down','Down','Down','Enter');text('0');key('Enter')
             screen('positive token count');save_screen('options-error',160)
             key('C-u');text('12000');key('Enter','Down');number('10000')
             key('Down','Enter','Down','Enter');screen('Off (0%)')

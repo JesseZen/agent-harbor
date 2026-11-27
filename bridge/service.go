@@ -525,6 +525,33 @@ func (harborService) Catalog(id string) ([]catalogModel, error) {
 	}
 	return fetchCatalog(instance.Address)
 }
+func verifyStopTarget(expected session) (session, error) {
+	s, err := getSession(expected.ID)
+	if err != nil {
+		return session{}, err
+	}
+	if !sameSession(s, expected) {
+		return session{}, errors.New("session changed; review it again")
+	}
+	if s.ProcessGroup <= 1 || !processGroupActive(s.ProcessGroup) {
+		return session{}, errors.New("session is not running")
+	}
+	facts, err := readProcessFacts(s.ProcessGroup)
+	if err != nil {
+		return session{}, errors.New("session process evidence unavailable; nothing was stopped")
+	}
+	if s.RunToken == "" {
+		return session{}, errors.New("session has no start token; nothing was stopped")
+	}
+	if facts.Variables["AH_SESSION_RUN_TOKEN"] == "" {
+		return session{}, errors.New("session process has no start token; nothing was stopped")
+	}
+	if facts.Variables["AH_SESSION_RUN_TOKEN"] != s.RunToken || !profileProcessMatches(s, facts) {
+		return session{}, errors.New("cannot verify ownership of the session process group; nothing was stopped")
+	}
+	return s, nil
+}
+
 func (harborService) Stop(a sessionApproval) error {
 	if !a.Confirmed {
 		return errors.New("stop cancelled; the conversation stays resumable")
@@ -532,28 +559,16 @@ func (harborService) Stop(a sessionApproval) error {
 	if err := validateApprovalRuntime(a); err != nil {
 		return err
 	}
-	s, err := getSession(a.Session.ID)
+	s, err := verifyStopTarget(a.Session)
 	if err != nil {
 		return err
 	}
-	if !sameSession(s, a.Session) {
-		return errors.New("session changed; review it again")
-	}
-	if s.ProcessGroup <= 1 || !processGroupActive(s.ProcessGroup) {
-		return errors.New("session is not running")
-	}
-	facts, err := readProcessFacts(s.ProcessGroup)
+	captureStoppedPreviewForSession(context.Background(), s)
+	// Re-verify session record and foreground process-group ownership right before
+	// signalling in case the process exited and its PGID was reused during capture.
+	s, err = verifyStopTarget(a.Session)
 	if err != nil {
-		return errors.New("session process evidence unavailable; nothing was stopped")
-	}
-	if s.RunToken == "" {
-		return errors.New("session has no start token; nothing was stopped")
-	}
-	if facts.Variables["AH_SESSION_RUN_TOKEN"] == "" {
-		return errors.New("session process has no start token; nothing was stopped")
-	}
-	if facts.Variables["AH_SESSION_RUN_TOKEN"] != s.RunToken || !profileProcessMatches(s, facts) {
-		return errors.New("cannot verify ownership of the session process group; nothing was stopped")
+		return err
 	}
 	if err := syscall.Kill(-s.ProcessGroup, syscall.SIGTERM); err != nil {
 		return err

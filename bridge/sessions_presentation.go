@@ -494,6 +494,7 @@ func (m harborModel) previewPane(view sessionView, g sessionGeometry) []string {
 	height := g.body - len(lines) - 1
 	target, reason := targetForPreview(view)
 	screen := m.preview.frame
+	showingStopped := false
 	if reason == "" {
 		reason = "Loading terminal…"
 		if _, ok := m.service.(previewReader); !ok {
@@ -505,12 +506,21 @@ func (m harborModel) previewPane(view sessionView, g sessionGeometry) []string {
 				reason = "Loading terminal…"
 			}
 		}
+	} else if stoppedTarget, ok := stoppedTargetForPreview(view); ok && m.preview.stoppedTarget == stoppedTarget && len(screen.lines) > 0 && !screen.capturedAt.IsZero() {
+		reason = ""
+		showingStopped = true
 	}
 	start := max(0, len(screen.lines)-height-min(m.preview.offset, max(0, len(screen.lines)-height)))
 	label := ""
 	if reason == "" {
+		if showingStopped {
+			label = "Last screen · " + formatStoppedPreviewTime(screen.capturedAt, previewClock())
+		}
 		if start > 0 {
-			label = fmt.Sprintf("↑ %d above", start)
+			if label != "" {
+				label += " · "
+			}
+			label += fmt.Sprintf("↑ %d above", start)
 		}
 		if screen.truncated {
 			if label != "" {
@@ -521,6 +531,9 @@ func (m harborModel) previewPane(view sessionView, g sessionGeometry) []string {
 	}
 	if label != "" {
 		label = "  " + label
+		if ansi.StringWidth(label) > g.right {
+			label = ansi.Truncate(label, g.right, "…")
+		}
 	}
 	lines = append(lines, paint(fg("border"), strings.Repeat("─", max(0, g.right-ansi.StringWidth(label))))+paint(fg("value"), label))
 	for index := range lines {

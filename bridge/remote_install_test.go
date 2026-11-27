@@ -1,0 +1,405 @@
+package main
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+func buildTestTarGz(t *testing.T, files map[string]string) ([]byte, string) {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for name, content := range files {
+		hdr := &tar.Header{
+			Name: name,
+			Mode: 0755,
+			Size: int64(len(content)),
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(buf.Bytes())
+	return buf.Bytes(), hex.EncodeToString(sum[:])
+}
+
+func validHarborTestFiles() map[string]string {
+	return map[string]string{
+		"agent-harbor": "#!/bin/sh\necho harbor\n",
+		"herdr":        "#!/bin/sh\necho herdr\n",
+		"magpie":       "#!/bin/sh\necho magpie\n",
+		"codex-auth":   "#!/bin/sh\necho auth\n",
+		"install.sh":   "#!/bin/sh\nmkdir -p \"$3\"\ncp \"$(dirname \"$0\")/agent-harbor\" \"$3/agent-harbor\"\ntouch \"$3/.agent-harbor-package\"\n",
+		"manage.sh":    "#!/bin/sh\necho manage\n",
+		"README.md":    "# Harbor\n",
+	}
+}
+
+func TestDownloadHarborReleaseLocallyVerifiesAndCaches(t *testing.T) {
+	archive, sum := buildTestTarGz(t, validHarborTestFiles())
+	var downloads atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/latest":
+			_, _ = w.Write([]byte("v0.1.0-dev.99\n"))
+		case "/releases/v0.1.0-dev.99/SHA256SUMS":
+			_, _ = fmt.Fprintf(w, "%s  agent-harbor-v0.1.0-dev.99-linux-amd64.tar.gz\n", sum)
+		case "/releases/v0.1.0-dev.99/agent-harbor-v0.1.0-dev.99-linux-amd64.tar.gz":
+			downloads.Add(1)
+			_, _ = w.Write(archive)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cacheDir := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cacheDir)
+	t.Setenv("AGENT_HARBOR_CHANNEL_URL", srv.URL+"/latest")
+	t.Setenv("AGENT_HARBOR_DOWNLOAD_BASE", srv.URL+"/releases")
+
+	p1, s1, tag1, err := downloadHarborReleaseLocally(context.Background(), "linux", "amd64", "")
+	if err != nil {
+		t.Fatalf("first download failed: %v", err)
+	}
+	if tag1 != "v0.1.0-dev.99" || s1 != sum || downloads.Load() != 1 {
+		t.Fatalf("unexpected result: path=%s sum=%s tag=%s downloads=%d", p1, s1, tag1, downloads.Load())
+	}
+
+	// Second call must reuse verified cache without downloading again.
+	p2, s2, tag2, err := downloadHarborReleaseLocally(context.Background(), "linux", "amd64", "")
+	if err != nil {
+		t.Fatalf("cached download failed: %v", err)
+	}
+	if p2 != p1 || s2 != sum || tag2 != tag1 || downloads.Load() != 1 {
+		t.Fatalf("expected cache hit: downloads=%d", downloads.Load())
+	}
+}
+
+func TestDownloadHarborReleaseLocallyRejectsBadChecksumAndUnexpectedEntries(t *testing.T) {
+	files := validHarborTestFiles()
+	files["../escape"] = "evil"
+	badArchive, badSum := buildTestTarGz(t, files)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/releases/v1/SHA256SUMS":
+			_, _ = fmt.Fprintf(w, "%s  agent-harbor-v1-linux-amd64.tar.gz\n", strings.Repeat("a", 64))
+		case "/releases/v1/agent-harbor-v1-linux-amd64.tar.gz":
+			_, _ = w.Write(badArchive)
+		case "/releases/v2/SHA256SUMS":
+			_, _ = fmt.Fprintf(w, "%s  agent-harbor-v2-linux-amd64.tar.gz\n", badSum)
+		case "/releases/v2/agent-harbor-v2-linux-amd64.tar.gz":
+			_, _ = w.Write(badArchive)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("AGENT_HARBOR_DOWNLOAD_BASE", srv.URL+"/releases")
+
+	if _, _, _, err := downloadHarborReleaseLocally(context.Background(), "linux", "amd64", "v1"); err == nil || !strings.Contains(err.Error(), "SHA-256 mismatch") {
+		t.Fatalf("expected checksum mismatch, got: %v", err)
+	}
+	if _, _, _, err := downloadHarborReleaseLocally(context.Background(), "linux", "amd64", "v2"); err == nil || !strings.Contains(err.Error(), "unsafe archive path") {
+		t.Fatalf("expected unsafe path rejection, got: %v", err)
+	}
+}
+
+func TestProbeRemoteHostUsesAuthoritativeCLIProbe(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "ssh.log")
+	sshStub := `#!/bin/sh
+for last; do :; done
+b64=$(printf '%s\n' "$last" | awk '{print $NF}')
+decoded=$(printf '%s' "$b64" | base64 -d 2>/dev/null || printf '%s' "$b64" | base64 -D)
+printf '%s\n' "$decoded" >> ` + shellQuote(logPath) + `
+case "$last" in
+  *"harbor-exec"*)
+    printf '%s\n' '{"id":"codex","name":"Codex","installed":true,"source":"harbor-managed","path":"/srv/state/cli-bin/codex/current/codex","version":"0.172.0","compatibility":"compatible","can_manage_install":true}'
+    ;;
+  *)
+    printf 'OS=linux\nARCH=amd64\nHOME=/home/dev\nHARBOR=/home/dev/.local/bin/agent-harbor\nHARBOR_VERSION=v0.1.0-dev.15\nCODEX=\nHAS_CURL=1\nHAS_TAR=1\nHAS_SHA256=1\n'
+    ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(sshStub), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+
+	res, err := probeRemoteHost(context.Background(), "workbox", "2222", "/srv/state")
+	if err != nil {
+		t.Fatalf("probeRemoteHost failed: %v", err)
+	}
+	if res.Target != "ssh://workbox:2222" || res.OS != "linux" || res.Arch != "amd64" {
+		t.Fatalf("unexpected probe target/platform: %+v", res)
+	}
+	if res.CodexStatus == nil || res.CodexStatus.Compatibility != "compatible" || res.CodexStatus.Version != "0.172.0" {
+		t.Fatalf("expected authoritative CodexStatus, got: %+v", res.CodexStatus)
+	}
+	logged, _ := os.ReadFile(logPath)
+	if !strings.Contains(string(logged), "'cli' 'probe' 'codex' '--state' '/srv/state' '--json'") {
+		t.Fatalf("expected authoritative cli probe invocation with --state, got:\n%s", logged)
+	}
+}
+
+func TestUploadAndInstallRemoteCodexArchivePreservesSuffixAndSHA256(t *testing.T) {
+	dir := t.TempDir()
+	archiveData, sum := buildTestTarGz(t, map[string]string{"codex": "binary"})
+	archivePath := filepath.Join(dir, "codex-package-x86_64-unknown-linux-musl.tar.gz")
+	if err := os.WriteFile(archivePath, archiveData, 0600); err != nil {
+		t.Fatal(err)
+	}
+	scriptLog := filepath.Join(dir, "script.log")
+	stdinCopy := filepath.Join(dir, "stdin.tar.gz")
+	sshStub := `#!/bin/sh
+for last; do :; done
+b64=$(printf '%s\n' "$last" | awk '{print $NF}')
+(printf '%s' "$b64" | base64 -d 2>/dev/null || printf '%s' "$b64" | base64 -D) > ` + shellQuote(scriptLog) + `
+cat > ` + shellQuote(stdinCopy) + `
+printf '%s\n' '{"id":"codex","name":"Codex","installed":true,"source":"harbor-managed","path":"/srv/state/cli-bin/codex/current/codex","version":"0.174.0","compatibility":"compatible","can_manage_install":true}'
+`
+	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(sshStub), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+
+	st, err := uploadAndInstallRemoteCodexArchive(context.Background(), "workbox", "/home/dev/.local/bin/agent-harbor", "/srv/state", archivePath, sum)
+	if err != nil {
+		t.Fatalf("uploadAndInstallRemoteCodexArchive failed: %v", err)
+	}
+	if st.Version != "0.174.0" || st.Compatibility != "compatible" {
+		t.Fatalf("unexpected codex status: %+v", st)
+	}
+	script, _ := os.ReadFile(scriptLog)
+	if !strings.Contains(string(script), `archive="$stage/codex-package.tar.gz"`) {
+		t.Fatalf("missing .tar.gz suffix in remote upload script:\n%s", script)
+	}
+	if !strings.Contains(string(script), `cli install codex --state '/srv/state' --from-archive "$archive" --sha256 '`+sum+`' --json`) {
+		t.Fatalf("unexpected cli install command:\n%s", script)
+	}
+	uploadedSum, err := remoteFileSHA256(stdinCopy)
+	if err != nil || uploadedSum != sum {
+		t.Fatalf("uploaded stdin bytes did not match archive: %v %s != %s", err, uploadedSum, sum)
+	}
+}
+
+func TestRunRemoteSetupFullLocalUploadPipelineAndSteps(t *testing.T) {
+	b := newTestBridge(t)
+	harborTar, harborSum := buildTestTarGz(t, validHarborTestFiles())
+	codexTar, codexSum := buildTestTarGz(t, map[string]string{"codex": "codex-elf"})
+	codexArchivePath := filepath.Join(b.root, "codex-linux-amd64.tar.gz")
+	if err := os.WriteFile(codexArchivePath, codexTar, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/latest":
+			_, _ = w.Write([]byte("v0.1.0-dev.16\n"))
+		case "/releases/v0.1.0-dev.16/SHA256SUMS":
+			_, _ = fmt.Fprintf(w, "%s  agent-harbor-v0.1.0-dev.16-linux-amd64.tar.gz\n", harborSum)
+		case "/releases/v0.1.0-dev.16/agent-harbor-v0.1.0-dev.16-linux-amd64.tar.gz":
+			_, _ = w.Write(harborTar)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	t.Setenv("AGENT_HARBOR_CHANNEL_URL", srv.URL+"/latest")
+	t.Setenv("AGENT_HARBOR_DOWNLOAD_BASE", srv.URL+"/releases")
+	origDownloader := remoteCodexDownloader
+	remoteCodexDownloader = func(ctx context.Context, targetOS, targetArch string) (string, string, string, error) {
+		if targetOS != "linux" || targetArch != "amd64" {
+			return "", "", "", fmt.Errorf("unexpected platform %s/%s", targetOS, targetArch)
+		}
+		return codexArchivePath, codexSum, "0.174.0", nil
+	}
+	defer func() { remoteCodexDownloader = origDownloader }()
+
+	herdrStub := `#!/bin/sh
+case "$*" in
+  *--version*) echo 'herdr 0.9.5' ;;
+  *'machine add --help'*) echo 'Usage: herdr machine add --remote-executable PATH' ;;
+  *'machine list --json'*) echo '[]' ;;
+  *'machine add'*) echo 'saved' ;;
+  *) echo '{}' ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(b.root, "bin", "herdr"), []byte(herdrStub), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	wid := strings.Repeat("a", 32)
+	stateDir := "/srv/harbor-state"
+	execPath := filepath.Join(stateDir, "herdr", "bin", "remote-herdr-"+wid)
+	sshStub := `#!/bin/sh
+cmd="$*"
+case "$cmd" in
+  *"harbor-upload"*)
+    cat >/dev/null
+    echo '/home/dev/.local/bin/agent-harbor'
+    ;;
+  *"harbor-exec"*)
+    echo '{"id":"codex","name":"Codex","installed":false,"compatibility":"missing","can_manage_install":true}'
+    ;;
+  *"codex-upload"*)
+    cat >/dev/null
+    echo '{"id":"codex","name":"Codex","installed":true,"source":"harbor-managed","version":"0.174.0","compatibility":"compatible","can_manage_install":true}'
+    ;;
+  *"remote' 'prepare"*)
+    printf '{"version":1,"id":"%s","state":"%s","executable":"%s","session":"agent-harbor","herdr":"/usr/bin/herdr"}\n' ` + shellQuote(wid) + ` ` + shellQuote(stateDir) + ` ` + shellQuote(execPath) + `
+    ;;
+  *)
+    printf 'OS=linux\nARCH=amd64\nHOME=/home/dev\nHARBOR=\nHARBOR_VERSION=\nCODEX=\nHAS_CURL=1\nHAS_TAR=1\nHAS_SHA256=1\n'
+    ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(b.root, "bin", "ssh"), []byte(sshStub), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, pair := range b.env {
+		if k, v, ok := strings.Cut(pair, "="); ok {
+			t.Setenv(k, v)
+		}
+	}
+	t.Setenv("AGENT_HARBOR_CHANNEL_URL", srv.URL+"/latest")
+	t.Setenv("AGENT_HARBOR_DOWNLOAD_BASE", srv.URL+"/releases")
+	var doneIDs []string
+	w, err := runRemoteSetup(context.Background(), remoteSetupRequest{
+		Name:       "Build",
+		Target:     "workbox",
+		HarborMode: remoteInstallLocalUpload,
+		CodexMode:  remoteInstallLocalUpload,
+		StateDir:   stateDir,
+		Native:     true,
+	}, func(step remoteStep) {
+		if step.State == remoteStepDone {
+			doneIDs = append(doneIDs, step.ID)
+		}
+	})
+	if err != nil {
+		t.Fatalf("runRemoteSetup failed: %v", err)
+	}
+	if w.ID != wid || w.Executable != execPath {
+		t.Fatalf("unexpected workspace: %+v", w)
+	}
+	want := "verify-ssh,install-harbor,probe-codex,install-codex,prepare-workspace,save-machine"
+	if strings.Join(doneIDs, ",") != want {
+		t.Fatalf("steps = %v, want %s", doneIDs, want)
+	}
+}
+
+func TestInstallRemoteCodexLocalUploadUsesRealCLIDownloadPackage(t *testing.T) {
+	codexTar, codexSum := buildTestTarGz(t, map[string]string{
+		"codex-x86_64-unknown-linux-musl": "\x7fELFcodex-payload",
+	})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/channels/latest":
+			_, _ = w.Write([]byte("0.175.0\n"))
+		case "/releases/0.175.0/codex-package_SHA256SUMS":
+			_, _ = fmt.Fprintf(w, "%s  codex-package-x86_64-unknown-linux-musl.tar.gz\n", codexSum)
+		case "/releases/0.175.0/codex-package-x86_64-unknown-linux-musl.tar.gz":
+			_, _ = w.Write(codexTar)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	scriptLog := filepath.Join(dir, "script.log")
+	stdinCopy := filepath.Join(dir, "uploaded.tar.gz")
+	sshStub := `#!/bin/sh
+for last; do :; done
+b64=$(printf '%s\n' "$last" | awk '{print $NF}')
+(printf '%s' "$b64" | base64 -d 2>/dev/null || printf '%s' "$b64" | base64 -D) > ` + shellQuote(scriptLog) + `
+cat > ` + shellQuote(stdinCopy) + `
+printf '%s\n' '{"id":"codex","name":"Codex","installed":true,"source":"harbor-managed","path":"/srv/state/cli-bin/codex/current/codex","version":"0.175.0","compatibility":"compatible","can_manage_install":true}'
+`
+	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(sshStub), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(dir, "cache"))
+	t.Setenv("AGENT_HARBOR_CODEX_RELEASE_BASE", srv.URL)
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+
+	st, err := installRemoteCodexLocalUpload(context.Background(), "workbox", "/home/dev/.local/bin/agent-harbor", "/srv/state", "linux", "amd64")
+	if err != nil {
+		t.Fatalf("installRemoteCodexLocalUpload failed: %v", err)
+	}
+	if st.Version != "0.175.0" || st.Compatibility != "compatible" {
+		t.Fatalf("unexpected codex status: %+v", st)
+	}
+	script, _ := os.ReadFile(scriptLog)
+	if !strings.Contains(string(script), `--state '/srv/state' --from-archive "$archive" --sha256 '`+codexSum+`' --json`) {
+		t.Fatalf("unexpected remote command:\n%s", script)
+	}
+	uploadedSum, err := remoteFileSHA256(stdinCopy)
+	if err != nil || uploadedSum != codexSum {
+		t.Fatalf("uploaded tarball checksum mismatch: %v %s != %s", err, uploadedSum, codexSum)
+	}
+}
+
+func TestCheckRemoteMachinesStatusDecodesJSONOnExitOneAndReconnectAuthRequired(t *testing.T) {
+	b := newTestBridge(t)
+	herdrStub := `#!/bin/sh
+case "$*" in
+  *--version*) echo 'herdr 0.9.5' ;;
+  *'machine status'*)
+    echo '[{"id":"p1","label":"Build","target":"workbox","enabled":true,"status":"reachable"},{"id":"p2","label":"Lab","target":"lab","enabled":true,"status":"auth required","error":"Permission denied"}]'
+    exit 1
+    ;;
+  *) echo '[]' ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(b.root, "bin", "herdr"), []byte(herdrStub), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, pair := range b.env {
+		if k, v, ok := strings.Cut(pair, "="); ok {
+			t.Setenv(k, v)
+		}
+	}
+
+	rows, err := checkRemoteMachinesStatus(context.Background(), "")
+	if err != nil {
+		t.Fatalf("checkRemoteMachinesStatus should decode JSON even on exit 1: %v", err)
+	}
+	if len(rows) != 2 || rows[0].Status != "reachable" || rows[1].Status != "auth required" {
+		t.Fatalf("unexpected rows: %+v", rows)
+	}
+
+	msg, err := reconnectRemoteMachine(context.Background(), "p1")
+	if err != nil || !strings.Contains(msg, "reachable") {
+		t.Fatalf("expected non-interactive reconnect check to succeed for reachable host: msg=%q err=%v", msg, err)
+	}
+}

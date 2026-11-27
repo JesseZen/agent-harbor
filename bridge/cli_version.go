@@ -13,19 +13,28 @@ import (
 )
 
 func codexVersion(env []string) string {
-	path, err := nativeCodexPath()
+	path, err := resolveCodexBinary(env)
 	if err != nil {
 		return "unknown"
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	return codexVersionForBinary(context.Background(), path, env)
+}
+
+func codexVersionForBinary(ctx context.Context, path string, env []string) string {
+	if path == "" {
+		return "unknown"
+	}
+	vCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, path, "--version")
+	cmd := exec.CommandContext(vCtx, path, "--version")
 	cmd.Env = env
-	output, err := cmd.Output()
-	if err != nil {
+	cmd.WaitDelay = 2 * time.Second
+	out := &limitedBuffer{limit: 64 << 10}
+	cmd.Stdout = out
+	if err := cmd.Run(); err != nil {
 		return "unknown"
 	}
-	text := strings.TrimSpace(string(output))
+	text := strings.TrimSpace(out.String())
 	if !strings.HasPrefix(text, "codex-cli ") || len(text) > 80 {
 		return "unknown"
 	}
@@ -38,6 +47,10 @@ func codexVersion(env []string) string {
 }
 
 func nativeExecutable(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+		return false
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return false
@@ -47,18 +60,21 @@ func nativeExecutable(path string) bool {
 	if _, err := f.Read(magic[:]); err != nil {
 		return false
 	}
-	info, err := f.Stat()
-	return err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 && (string(magic[:]) == "\x7fELF" || string(magic[:]) == "\xcf\xfa\xed\xfe" || string(magic[:]) == "\xca\xfe\xba\xbe")
+	return string(magic[:]) == "\x7fELF" || string(magic[:]) == "\xcf\xfa\xed\xfe" || string(magic[:]) == "\xca\xfe\xba\xbe"
 }
 
-// Resolve native and official npm Codex installations on PATH.
+// Resolve custom, Harbor-managed, native and official npm Codex installations.
 // Unknown wrappers are not executed by the dependency probe.
 func nativeCodexPath() (string, error) {
-	path, err := exec.LookPath("codex")
+	return resolveCodexBinary(os.Environ())
+}
+
+func resolveCodexBinary(env []string) (string, error) {
+	_, resolved, _, _, _, err := resolveCLIBinary(codexCLIAdapter{}, env)
 	if err != nil {
 		return "", err
 	}
-	return resolveNativeCodex(path)
+	return resolved, nil
 }
 
 func resolveNativeCodex(path string) (string, error) {

@@ -103,7 +103,10 @@ func (c clientCapability) clientKind() string {
 
 func (c clientCapability) nativeExecutableReady() bool {
 	kind := c.clientKind()
-	return c.Available && kind != "" && c.Command == kind && !strings.ContainsAny(c.Command, " /\\\x00\r\n")
+	if kind == "" || c.Command != kind || strings.ContainsAny(c.Command, " /\\\x00\r\n") {
+		return false
+	}
+	return c.Available || hasHarborManagedOrCustomCLI(kind)
 }
 func (m harborModel) selectedClient() string {
 	if m.draft.Client == "" {

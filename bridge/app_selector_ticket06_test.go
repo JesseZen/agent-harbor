@@ -158,6 +158,10 @@ func TestCodexOptionsSplitFocusAndQuickChoices(t *testing.T) {
 	if model.codexEditor.mode != "" || model.codexEditor.field != optionReasoning || model.codexEditor.value.ReasoningEffort != "low" {
 		t.Fatal("confirm did not return to the original field")
 	}
+	press("down", "right")
+	if model.codexEditor.field != optionServiceTier || model.codexEditor.value.ServiceTier != "fast" {
+		t.Fatalf("service tier quick choice failed: %+v", model.codexEditor.value)
+	}
 	press("down", "right", "enter", "down")
 	next, _ := model.Update(tea.WindowSizeMsg{Width: 60, Height: 24})
 	model = next.(harborModel)

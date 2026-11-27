@@ -10,7 +10,7 @@ type appNoticeExpired struct{ id uint64 }
 
 // Text fields own printable input, including the details shortcut.
 func (m harborModel) editingText() bool {
-	if m.codexEditorText() || m.agyEditorText() {
+	if m.codexEditorText() || m.agyEditorText() || m.remoteEditingText() {
 		return true
 	}
 	if m.screen == "new-directory" {
@@ -28,7 +28,7 @@ func (m harborModel) editingText() bool {
 		return true
 	}
 	switch m.screen {
-	case "profile-new", "profile-rename", "filter", "rename", "magpie-bind", "magpie-filter", "new-project", "new-name", "new-instance-filter", "new-catalog-filter":
+	case "profile-new", "profile-rename", "cli-set-path", "filter", "rename", "magpie-bind", "magpie-filter", "new-project", "new-name", "new-instance-filter", "new-catalog-filter":
 		return true
 	}
 	return false
@@ -42,7 +42,7 @@ func (m harborModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var next tea.Model = m
 	var cmd tea.Cmd
 	switch msg.(type) {
-	case previewDue, previewDone, sessionBranchResult:
+	case previewDue, previewDone, stoppedPreviewDone, sessionBranchResult:
 	default:
 		next, cmd = m.updatePage(msg)
 	}
@@ -101,7 +101,7 @@ func (m harborModel) updatePage(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	if key, ok := msg.(tea.KeyMsg); ok && key.String() == "?" && m.settings == nil && !m.editingText() && m.screen != "help" && m.screen != "busy" && m.screen != "magpie-busy" && m.screen != "accounts-busy" && m.screen != "accounts-resetting" {
+	if key, ok := msg.(tea.KeyMsg); ok && key.String() == "?" && m.settings == nil && !m.editingText() && m.screen != "help" && m.screen != "busy" && m.screen != "magpie-busy" && m.screen != "accounts-busy" && m.screen != "accounts-resetting" && m.screen != "cli-updating" {
 		m.secondaryHelpScroll = m.scroll
 		m.secondaryHelpFocus = m.uiFocus
 		m.previous = m.screen
@@ -125,6 +125,11 @@ func (m harborModel) updatePage(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if n.screen == "sessions" {
 			n.uiFocus = "list"
 			n.scroll = 0
+		}
+		if strings.HasPrefix(n.screen, "cli-") {
+			if pollCmd := n.scheduleCLIJobPoll(); pollCmd != nil {
+				cmd = tea.Batch(cmd, pollCmd)
+			}
 		}
 		if n.notice == m.notice && (m.noticeTransient || ordinaryNotice(m.notice) || !feedbackDocumentTransition(m.screen, n.screen)) {
 			n.notice = ""
@@ -157,6 +162,12 @@ func (m harborModel) updateFrame(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case appExtensionsLocalLoaded, appCodexSkillsLoaded, appSkillsSearchLoaded, appExtensionToggled, appExtensionExecDone:
 		next, cmd, _ := m.extensionsPageInput(msg)
 		return next, cmd
+	case appCLIProbed, appCLIChecked, appCLIJobStarted, appCLIJobsPolled, appCLIJobTick, appCLIJobCancelled, appCLIJobFocused, appCLIPathSaved:
+		next, cmd, _ := m.cliPageInput(msg)
+		return next, cmd
+	case appRemoteMachinesLoaded, appRemoteStatusLoaded, appRemoteActionDone, appRemoteProbeDone, appRemoteSetupEvent:
+		next, cmd, _ := m.remotePageInput(msg)
+		return next, cmd
 	}
 	if m.settings != nil && !isRuntimeRefresh(msg) {
 		return m.update(msg)
@@ -166,6 +177,9 @@ func (m harborModel) updateFrame(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	if key, ok := msg.(tea.KeyMsg); ok && !m.editingText() && !m.archivedView {
 		tab := m.screen
+		if tab == "remote-list" {
+			tab = "magpie"
+		}
 		if next := adjacentTab(tab, key.String()); next != "" {
 			return m.activateSessions("nav:" + next)
 		}
@@ -295,7 +309,7 @@ func ordinaryNotice(s string) bool {
 func feedbackDocumentTransition(from, to string) bool {
 	isDocument := func(screen string) bool {
 		switch screen {
-		case "help", "error", "detail", "confirm-evidence", "magpie-detail", "new-instance-detail", "magpie-context":
+		case "help", "error", "detail", "confirm-evidence", "magpie-detail", "new-instance-detail", "magpie-context", "cli-detail":
 			return true
 		}
 		return false

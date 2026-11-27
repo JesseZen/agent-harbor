@@ -300,6 +300,13 @@ func herdrPane() (err error) {
 			}
 		}()
 	}
+	if startPath := os.Getenv("AGENT_HARBOR_BRIDGE_START_RESULT"); startPath != "" {
+		defer func() {
+			if err != nil {
+				_ = reportPaneStartError(startPath, err)
+			}
+		}()
+	}
 	id, action := os.Getenv("AGENT_HARBOR_BRIDGE_SESSION"), os.Getenv("AGENT_HARBOR_BRIDGE_ACTION")
 	if action != "new" && action != "resume" && action != "query" {
 		return errors.New("invalid pane action")

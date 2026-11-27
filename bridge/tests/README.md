@@ -96,6 +96,17 @@ summary keeps the project, branch, CLI, connection and final model segment; the 
 path and route appear when expanded, with Profile on the same row when it fits and
 the diagnosis last. The same pane remains in the preview.
 
+## Sessions stopped preview
+
+`python3 -B bridge/tests/sessions_stopped_preview.py --binary HARBOR --herdr HERDR --output OUT_DIR`
+runs an isolated Herdr 0.9.5/tmux workspace with two synthetic colored sessions, a
+no-snapshot stopped record and an unmanaged External agent. It checks single-session
+`Stop process` capture before `SIGTERM`, whole-workspace `ah stop` capture and
+reopen against a restarted Herdr server process with an empty `agent.list`, `sessions --json` non-leakage, rapid
+selection switching, new-run and pane-reuse attribution rejection, snapshot cleanup
+on `Remove record`, and outer-to-inner popup dimensions across `160×45`, `100×30`,
+`80×24` and `60×24`, retaining sanitized ANSI frames for `render_terminal.cjs`.
+
 ## Live popup upgrade
 
 Build the candidate in an isolated Go environment. Run the two package paths

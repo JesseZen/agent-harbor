@@ -24,6 +24,24 @@
 
 已在 macOS arm64（Herdr `0.9.5` / tmux `3.6b`）与 CNB Linux amd64（Herdr `0.9.5` / tmux `3.5a`）隔离实机校验外层/弹窗内层 `160×45/105×33`、`100×30/57×21`、`80×24/41×16`、`60×24/46×15` 弹窗的新建、Hook 准备、恢复确认页、`i Details`、双客户端多 Profile `Codex ↔ Antigravity CLI` 切回以及 AGY Profile 下 `Extensions` 动作隐藏；macOS 捕获的 20 帧脱敏 ANSI（`new` / `setup` / `recovery-confirm` / `switch-codex` / `extensions-agy` × 四尺寸）已通过 `render_terminal.cjs`（Unicode 15-graphemes）渲染为 PNG 并逐张复核，确认字段列对齐、单处暗灰折行、`80×24` 比例滚动条与固定底栏均无异常。真实已登录 `agy 1.5.17` 隔离 Keyring 恢复（按用户单账号决定暂缓，不阻塞 M1）与远端工作区实机待补。
 
+## Connections → Remote machines 与 3 步 SSH 添加向导（2026-11-27）
+
+顶层导航维持 5 个 Tab；`Connections` 在主 Tab 下方增加轻量子视图切换条（`Magpie gateways | Remote machines`，`< 68` 列缩为 `Gateways | Remote`），无额外外框。`Remote machines` 列表与 3 步向导（`1 Target › 2 Check & setup › 3 Connect`）在宽屏（`>= 90` 列）采用左右双栏加单竖线 `│`，复用共享搜索框、灰色分组横条 `groupBand`、单字形语义状态（`●`/`○`/`!`，ASCII 退化 `*`/`o`/`!`）与固定两行底栏；右栏对齐展示连接预览、探测汇总与 `--native` 边界说明，消除单选行内冗长副文案截断。窄屏（`< 90` 列，含 `60×24`）隐藏右栏，列表保留 1 行聚焦摘要与 `i` Details，向导收束为单列且无截断溢出，全面兼容 `NO_COLOR` 与 `AGENT_HARBOR_ASCII=1`。
+
+已在 macOS arm64 隔离真实 Herdr `0.9.5` / tmux 的外层 `160×45`、`100×30`、`80×24`、`60×24` 运行 `bridge/tests/remote_ssh_popup.py` 采集 18 帧脱敏 ANSI（覆盖 `Magpie gateways` 回归、`Remote machines` 空列表、向导 Step 1 / Step 2 / Advanced 与 Help），另补采连上真实 `CNB-Live` 后的宽窄列表与移除确认页共 21 帧，在 CNB 经仓库 Unicode 15 渲染器（`bridge/tests/render_terminal.cjs`）生成 PNG 并逐帧复核（终端重渲染，非原生像素截图）；同时完成真实 Mac arm64 → CNB Linux amd64 双机 SSH 探测、Harbor/Codex 本地代下上传安装与 `remote add/list/status/remove` 实测；Go 渲染测试另校验四尺寸、`45×15` 窄屏编辑/鼠标命中及无色/ASCII 零溢出。原生终端像素截图待补。
+
+## Settings → CLI 客户端管理（2026-11-27）
+
+顶层导航保持 5 个 Tab；`Settings → Environment & Profiles` 在 `Profiles & environments` 下新增 `CLI clients` 行，沿用 omp 风格双栏与底部灰字说明。进入 `⚓ Harbor › CLI clients` 子页后，宽屏（`>= 90` 列）采用 42%/58% 左右栏与单条 `│` 竖线分隔，无嵌套边框；每行仅用 1 个语义状态字形（`●`/`!`/`○`/`↻` + `ok`/`warn`/`bad`/`muted`/`title`）加版本号、可选 `↑ <latest>` 更新标记或 `Updating 38%` 实时进度。窄屏（`< 90` 列，含 `60×24`）隐藏右栏，底部留 1 行聚焦摘要与固定 2 行底栏，完整路径与 SHA-256 收进 `Enter`/`i` Details；更新确认页按 Enter 进入实时进度页 `cli-updating`（支持 `▆` 进度条、4 步清单与实时日志流，`Esc` 退回列表不中断后台 Herdr tab，`f` 聚焦后台 tab，`x` 取消），复用 `uiPage`/`secondaryDocument`/`textEntry` 共享壳，支持 `NO_COLOR` 与 `AGENT_HARBOR_ASCII=1`。
+
+已在 macOS arm64 隔离真实 Herdr `0.9.5` / tmux 的外层 `160×45`、`100×30`、`80×24`、`60×24` 验证 `bridge/tests/cli_clients_popup.py` 并逐帧检查脱敏捕获（含 Settings 入口、宽窄双栏退化、Details 与更新确认页），Go 渲染回归另覆盖 `45×12` 紧凑尺寸及无色/ASCII 模式零溢出。Linux/远端实机、Unicode 15 PNG 渲染与原生终端像素截图待补。
+
+## Sessions 停止前最后画面与 Codex Service tier（2026-11-26）
+
+宽屏选中带有匹配快照的 Stopped 会话时，右栏沿用原有摘要头、轻分隔线和等宽裁切正文，不新增字段或额外占位行。分隔线右侧以次级灰（`value`）轻标 `Last screen · HH:MM`（跨日显示 `Jan 2 15:04`，跨年显示 `2006-01-02 15:04`），与既有的 `↑ N above`、`truncated` 串联并按右栏宽度截断；ASCII 模式同步退化为 `-` 与 `.`。快照正文保留原始安全 SGR 配色与 Unicode/CJK/emoji 对齐，`NO_COLOR` 同步去色。没有匹配快照时保持原有暗灰 `Terminal stopped`；窄屏（`100×30`、`80×24`、`60×24`）维持单栏两行列表与固定底栏，不展示预览。会话 Options 的 Execution 组在 `Reasoning` 下方新增 `Service tier`（`Inherited` / `Fast` / `Flex` / `Ultrafast`），沿用既有双栏候选、左右键快调、摘要与 Details 展示。
+
+已在 macOS arm64 与 CNB Linux amd64 隔离真实 Herdr `0.9.5` / tmux 的 `160×45`（内层 `104×33`）、`100×30`（`56×21`）、`80×24`（`40×16`）、`60×24`（`45×15`）采集 6 帧脱敏 ANSI，macOS 捕获经仓库 Unicode 15 渲染器通过 `--check-divider` 并逐张核对 PNG；Options 四尺寸与 `48×12` 紧凑尺寸经 Go 渲染回归核对无溢出。远端 SSH 工作区与原生终端像素截图待补。
+
 ## Codex Responses 格式（2026-11-25）
 
 新建 Codex + Magpie 的 Options 在 Execution 组显示 Responses format。宽屏候选
@@ -152,11 +170,9 @@ main 移除首次启动的 Local/Magpie 二选一与确认页。依赖齐全直�
 
 Linux amd64 与 macOS arm64 隔离真实 Herdr 0.9.5 / Codex 0.169.0，160×45、100×30、80×24、60×24 已验证缺 Codex、Help、安装 npm payload 后刷新进入、Sessions、新建表单、Connections 与取消 Start gateway；没有创建会话或启动网关。窄屏 Herdr 顶栏隐藏 Harbor 提示，验证使用实际工作区及 popup。ANSI 经 Unicode 15 渲染检查；这是终端重渲染，非原生像素截图。全量隔离 Go 测试及 go vet 通过。本轮未重跑真实账号、模型回合或 Conversation 恢复；历史验收范围不扩展。
 
-
 基线：`0934148`，`ui/flow-audit`。初次检查时本机 main 与该 worktree 相同，执行 `git merge --ff-only main` 返回 Already up to date；用户随后确认无需寻找额外提交。
 
 完整的已实现/部分实现/未实现清单见 [UI 走查状态表](ui-flow-audit.md#实现状态2026-11-17-更新)。下文“初次评审”的建议不代表已经落地，早先八张设计示意也不是产品截图。
-
 
 ## 底栏直按快捷键（2026-11-17 最新规则）
 

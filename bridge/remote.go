@@ -11,19 +11,20 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 const remoteUsage = `usage:
-  agent-harbor remote add NAME --ssh HOST --binary /remote/install/agent-harbor [--state /remote/state] [--native]
+  agent-harbor remote add NAME --ssh HOST [--port PORT] [--binary /remote/install/agent-harbor] [--install none|auto|remote|local] [--state /remote/state] [--native]
+  agent-harbor remote probe --ssh HOST [--port PORT] [--state /remote/state] [--json]
   agent-harbor remote list [--json]
   agent-harbor remote status [NAME_OR_ID] [--json]
+  agent-harbor remote reconnect NAME_OR_ID
   agent-harbor remote remove PROFILE_ID
   agent-harbor remote prepare [--state /absolute/state] [--native]
 
-Install the matching Harbor candidate on the server first. Add prepares its
-owned workspace and saves a Herdr machine. Open agent-harbor and select that
-machine in the sidebar. The Harbor popup, projects and clients run there.
+Install the matching Harbor candidate on the server (or pass --install remote|local|auto).
+Add prepares its owned workspace and saves a Herdr machine. Open agent-harbor and select
+that machine in the sidebar. The Harbor popup, projects and clients run there.
 Disconnecting or removing a machine leaves its remote tasks running.
 --native explicitly selects the server's own client configuration for first use.`
 
@@ -36,6 +37,8 @@ func remoteCommand(args []string) error {
 	case "help", "--help", "-h":
 		fmt.Println(remoteUsage)
 		return nil
+	case "probe":
+		return probeRemoteCommand(args[1:])
 	case "prepare":
 		f := flag.NewFlagSet("remote prepare", flag.ContinueOnError)
 		f.SetOutput(io.Discard)
@@ -89,12 +92,48 @@ func validRemotePath(path string) bool {
 	return filepath.IsAbs(path) && !strings.ContainsAny(path, "\x00\r\n")
 }
 
+// BatchMode=yes fails closed on unknown host keys by default while still honoring
+// explicit per-host ~/.ssh/config settings (for example ephemeral dev containers).
 func remoteSSH(ctx context.Context, target string, args ...string) *exec.Cmd {
 	quoted := make([]string, len(args))
 	for i, arg := range args {
 		quoted[i] = shellQuote(arg)
 	}
-	return exec.CommandContext(ctx, "ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=10", "--", target, strings.Join(quoted, " "))
+	return exec.CommandContext(ctx, "ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", target, strings.Join(quoted, " "))
+}
+
+func probeRemoteCommand(args []string) error {
+	f := flag.NewFlagSet("remote probe", flag.ContinueOnError)
+	f.SetOutput(io.Discard)
+	target := f.String("ssh", "", "SSH target")
+	port := f.String("port", "", "SSH port")
+	state := f.String("state", "", "remote state directory")
+	jsonOut := f.Bool("json", false, "output JSON")
+	if err := f.Parse(args); err != nil || f.NArg() != 0 || *target == "" {
+		return errors.New(remoteUsage)
+	}
+	res, err := probeRemoteHost(context.Background(), *target, *port, *state)
+	if err != nil {
+		return err
+	}
+	if *jsonOut {
+		return json.NewEncoder(os.Stdout).Encode(res)
+	}
+	fmt.Printf("Target    %s\n", res.Target)
+	fmt.Printf("Platform  %s/%s\n", res.OS, res.Arch)
+	if res.HarborPath != "" {
+		fmt.Printf("Harbor    %s (%s)\n", res.HarborPath, orUnknown(res.HarborVersion))
+	} else {
+		fmt.Println("Harbor    not installed")
+	}
+	if res.CodexStatus != nil {
+		fmt.Printf("Codex     %s (%s)\n", orUnknown(res.CodexStatus.Version), res.CodexStatus.Compatibility)
+	} else if res.CodexPath != "" {
+		fmt.Printf("Codex     %s (%s)\n", res.CodexPath, orUnknown(res.CodexVersion))
+	} else {
+		fmt.Println("Codex     not found")
+	}
+	return nil
 }
 
 func addRemote(args []string) error {
@@ -108,75 +147,74 @@ func addRemote(args []string) error {
 	f := flag.NewFlagSet("remote add", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	target := f.String("ssh", "", "SSH target")
+	port := f.String("port", "", "SSH port")
 	binary := f.String("binary", "", "installed remote Harbor executable")
+	installMode := f.String("install", "", "install Harbor/Codex mode: none, auto, remote, local")
 	state := f.String("state", "", "remote state directory")
 	native := f.Bool("native", false, "select remote native configuration")
 	if err := f.Parse(args[1:]); err != nil {
 		return err
 	}
-	if f.NArg() != 0 || *target == "" || !validRemotePath(*binary) || (*state != "" && !validRemotePath(*state)) {
+	mode := remoteInstallMode(strings.ToLower(strings.TrimSpace(*installMode)))
+	if mode == "" {
+		mode = remoteInstallNone
+	}
+	if f.NArg() != 0 || *target == "" || (*state != "" && !validRemotePath(*state)) {
 		return errors.New(remoteUsage)
 	}
-	if strings.HasPrefix(*target, "-") || strings.ContainsAny(*target, "\x00\r\n \t") {
-		return errors.New("invalid SSH target")
+	if mode == remoteInstallNone && !validRemotePath(*binary) {
+		return errors.New(remoteUsage)
 	}
-	authority := strings.TrimPrefix(*target, "ssh://")
-	if user, _, ok := strings.Cut(authority, "@"); ok && strings.Contains(user, ":") {
-		return errors.New("SSH target must not include a password")
+	if mode != remoteInstallNone && mode != remoteInstallAuto && mode != remoteInstallRemote && mode != remoteInstallLocalUpload {
+		return errors.New(remoteUsage)
 	}
-	root, err := bridgeHome()
+	if *binary != "" && !validRemotePath(*binary) {
+		return errors.New(remoteUsage)
+	}
+	parsed, err := parseSSHTargetInput(*target, *port)
 	if err != nil {
 		return err
 	}
-	if err := ensureHome(root); err != nil {
-		return err
-	}
-	env, _, err := managedEnvironment(root)
-	if err != nil {
-		return err
-	}
-	help, err := herdrCommand(env, "machine", "add", "--help").Output()
-	if err != nil || !strings.Contains(string(help), "--remote-executable") {
-		return errors.New("native remote setup requires the Herdr remote-executable candidate; install the matching Harbor package")
-	}
-	// Validate names before preparing any server, then let Herdr own catalog writes.
-	rows, err := herdrCommand(env, "machine", "list", "--json").Output()
-	if err != nil {
-		return errors.New("cannot read saved machines")
-	}
-	var profiles []struct {
-		Label string `json:"label"`
-	}
-	if err := json.Unmarshal(rows, &profiles); err != nil {
-		return errors.New("invalid saved machine list")
-	}
-	for _, p := range profiles {
-		if p.Label == name {
-			return errors.New("machine name already exists; review or remove that profile before adding another workspace")
+	// Preserve existing direct fast-path when --binary is explicitly provided and --install is not requested.
+	if mode == remoteInstallNone {
+		root, err := bridgeHome()
+		if err != nil {
+			return err
 		}
+		if err := ensureHome(root); err != nil {
+			return err
+		}
+		env, _, err := managedEnvironment(root)
+		if err != nil {
+			return err
+		}
+		if err := validateHerdrRemoteSupportAndUniqueName(context.Background(), env, name); err != nil {
+			return err
+		}
+		w, err := runRemotePrepare(context.Background(), parsed.Target, *binary, *state, *native)
+		if err != nil {
+			return err
+		}
+		save := herdrCommand(env, "machine", "add", parsed.Target, "--label", name, "--remote-session", w.Session, "--remote-executable", w.Executable)
+		save.Stdin, save.Stdout, save.Stderr = os.Stdin, os.Stdout, os.Stderr
+		if err := save.Run(); err != nil {
+			return fmt.Errorf("remote workspace prepared, but machine was not saved: %w", err)
+		}
+		fmt.Printf("Open agent-harbor and select %q in Herdr's machine sidebar. Tasks run on that server.\n", name)
+		return nil
 	}
-	remoteArgs := []string{*binary, "remote", "prepare"}
-	if *state != "" {
-		remoteArgs = append(remoteArgs, "--state", *state)
-	}
-	if *native {
-		remoteArgs = append(remoteArgs, "--native")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	defer cancel()
-	cmd := remoteSSH(ctx, *target, remoteArgs...)
-	output, err := cmd.Output()
+
+	_, err = runRemoteSetup(context.Background(), remoteSetupRequest{
+		Name:       name,
+		Target:     parsed.Target,
+		HarborMode: mode,
+		CodexMode:  remoteInstallAuto,
+		Binary:     *binary,
+		StateDir:   *state,
+		Native:     *native,
+	}, nil)
 	if err != nil {
-		return fmt.Errorf("remote preparation failed; check SSH access, the installed package and remote onboarding: %w", err)
-	}
-	var w remoteWorkspace
-	if err := json.Unmarshal(output, &w); err != nil || w.Version != 1 || !validRemoteID(w.ID) || w.Session != herdrSession || !validRemotePath(w.State) || w.Executable != filepath.Join(w.State, "herdr", "bin", "remote-herdr-"+w.ID) || len(w.Environment) != 0 {
-		return errors.New("remote returned an invalid workspace description; no machine was saved")
-	}
-	save := herdrCommand(env, "machine", "add", *target, "--label", name, "--remote-session", w.Session, "--remote-executable", w.Executable)
-	save.Stdin, save.Stdout, save.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if err := save.Run(); err != nil {
-		return fmt.Errorf("remote workspace prepared, but machine was not saved: %w", err)
+		return err
 	}
 	fmt.Printf("Open agent-harbor and select %q in Herdr's machine sidebar. Tasks run on that server.\n", name)
 	return nil

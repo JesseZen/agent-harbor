@@ -336,18 +336,52 @@ func (m harborModel) previewAGYStatus(snap *agyStatusSnapshot, width int, expand
 		metrics = append(metrics, paint(fg("muted"), acct))
 	}
 	quotas := make([]string, 0, len(snap.Quota))
-	for _, key := range sortedAGYQuotaKeys(snap.Quota) {
-		b := snap.Quota[key]
-		label := agyQuotaBucketLabel(key, b)
+	formatStyledBucketVal := func(b agyQuotaBucket) string {
 		switch {
 		case b.Disabled:
-			quotas = append(quotas, paint(fg("muted"), label+" disabled"))
+			return paint(fg("muted"), "disabled")
 		case b.RemainingFraction != nil:
 			pctText := fmt.Sprintf("%d%%", agyQuotaFractionPercent(*b.RemainingFraction))
-			role := agyQuotaFractionRole(*b.RemainingFraction)
-			quotas = append(quotas, paint(fg("muted"), label+" ")+paint(fg(role), pctText))
+			return paint(fg(agyQuotaFractionRole(*b.RemainingFraction)), pctText)
 		case b.RemainingAmount != nil:
-			quotas = append(quotas, paint(fg("muted"), label+" ")+paint(fg("value"), formatAGYQuotaAmount(*b.RemainingAmount, b.Unit)))
+			return paint(fg("value"), formatAGYQuotaAmount(*b.RemainingAmount, b.Unit))
+		default:
+			return ""
+		}
+	}
+	groups, extras := partitionAGYQuota(snap.Quota)
+	selectedGroups := groups
+	if !expanded && len(groups) > 1 {
+		if activeGroup := agyModelQuotaGroup(snap.Model); activeGroup != "" {
+			for _, g := range groups {
+				if g.ID == activeGroup {
+					selectedGroups = []agyQuotaGroup{g}
+					break
+				}
+			}
+		}
+	}
+	for _, g := range selectedGroups {
+		var windowParts []string
+		if g.Short != nil {
+			if v := formatStyledBucketVal(*g.Short); v != "" {
+				windowParts = append(windowParts, paint(fg("muted"), "5h ")+v)
+			}
+		}
+		if g.Weekly != nil {
+			if v := formatStyledBucketVal(*g.Weekly); v != "" {
+				windowParts = append(windowParts, paint(fg("muted"), "7d ")+v)
+			}
+		}
+		if len(windowParts) > 0 {
+			quotas = append(quotas, paint(fg("muted"), g.Compact+" ")+strings.Join(windowParts, paint(fg("muted"), " ")))
+		}
+	}
+	for _, key := range extras {
+		b := snap.Quota[key]
+		label := agyQuotaBucketLabel(key, b)
+		if v := formatStyledBucketVal(b); v != "" {
+			quotas = append(quotas, paint(fg("muted"), label+" ")+v)
 		}
 	}
 	if !expanded {

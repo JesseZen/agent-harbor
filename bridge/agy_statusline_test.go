@@ -560,7 +560,7 @@ func TestAGYSessionsPreviewDetailsAndMismatchWarning(t *testing.T) {
 	m.sessions = []sessionView{view}
 	m.width, m.height = 120, 35
 	header := cleanUI(strings.Join(m.previewHeaderContext(view, 75, false), "\n"))
-	for _, want := range []string{"Gemini 2.5 Pro", "Ctx 48%", "Cache --", "gemini-weekly 82%", "enterprise-credits 320 credits", "2m ago", "differs from saved"} {
+	for _, want := range []string{"Gemini 2.5 Pro", "Ctx 48%", "Cache --", "Gemini 7d 82%", "enterprise-credits 320 credits", "2m ago", "differs from saved"} {
 		if !strings.Contains(header, want) {
 			t.Fatalf("wide preview header missing %q:\n%s", want, header)
 		}
@@ -576,9 +576,9 @@ func TestAGYSessionsPreviewDetailsAndMismatchWarning(t *testing.T) {
 		"Gemini 2.5 Pro (gemini-2.5-pro) · effort high",
 		"48.2% of 200k window",
 		"-- (cache creation active)",
-		"Quota (gemini-weekly)",
+		"Quota Gemini 7d",
 		"82%",
-		"resets in 2d 0h",
+		"resets in 1d 23h",
 		"Quota (enterprise-credits)",
 		"320 credits",
 		"user@example.com · Enterprise",
@@ -593,6 +593,101 @@ func TestAGYSessionsPreviewDetailsAndMismatchWarning(t *testing.T) {
 	// Saved upstream reference must remain intact in Details too.
 	if !strings.Contains(details, "conv-saved-111") {
 		t.Fatalf("Details lost original saved reference:\n%s", details)
+	}
+}
+
+func TestAGYStatusLineRealFourBucketsEpochZeroAndActiveModelGroup(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 27, 6, 41, 0, 0, time.UTC)
+	quota := map[string]agyQuotaBucket{
+		"3p-5h": {
+			RemainingFraction: f64ptr(1),
+			ResetTime:         "1970-01-01T00:00:00Z",
+			ResetInSeconds:    i64ptr(0),
+		},
+		"3p-weekly": {
+			RemainingFraction: f64ptr(1),
+			ResetTime:         "1970-01-01T00:00:00Z",
+			ResetInSeconds:    i64ptr(0),
+		},
+		"gemini-5h": {
+			RemainingFraction: f64ptr(0.9562347),
+			ResetTime:         "2026-11-27T10:50:17Z",
+			ResetInSeconds:    i64ptr(14929),
+		},
+		"gemini-weekly": {
+			RemainingFraction: f64ptr(0.92313814),
+			ResetTime:         "2026-12-03T13:51:33Z",
+			ResetInSeconds:    i64ptr(544205),
+		},
+	}
+
+	// Zero-epoch reset_time ("1970-01-01T00:00:00Z") MUST NOT render as Jan 1 reset date.
+	if got := formatAGYQuotaResetAt(quota["3p-5h"], now, now); got != "" {
+		t.Fatalf("3p-5h epoch-zero reset formatted as %q, want empty", got)
+	}
+	if !agyQuotaIsFullAvailable(quota["3p-5h"], now, now) {
+		t.Fatal("expected 3p-5h at 100% with epoch-zero reset_time to be Quota available")
+	}
+	if got := formatAGYQuotaResetAt(quota["gemini-5h"], now, now); got != "resets in 4h 9m" {
+		t.Fatalf("gemini-5h reset = %q, want %q", got, "resets in 4h 9m")
+	}
+	if got := formatAGYQuotaResetAt(quota["gemini-weekly"], now, now); got != "resets in 6d 7h" {
+		t.Fatalf("gemini-weekly reset = %q, want %q", got, "resets in 6d 7h")
+	}
+
+	// Dynamic countdown from reset_time advances accurately 1 hour later.
+	if got := formatAGYQuotaResetAt(quota["gemini-5h"], now, now.Add(time.Hour)); got != "resets in 3h 9m" {
+		t.Fatalf("gemini-5h reset 1h later = %q, want %q", got, "resets in 3h 9m")
+	}
+
+	// Active Gemini model -> statusLine focuses on Gemini 5h/7d (no 3P noise on single line).
+	geminiSnap := agyStatusSnapshot{
+		SchemaVersion: agyStatusSnapshotSchemaVersion,
+		UpdatedAt:     now,
+		Model:         &agyStatusLineModel{ID: "Gemini 4 Neon (High)", DisplayName: "Gemini 4 Neon (High)", Effort: "high"},
+		Context:       &agyContextSnapshot{UsedPercentage: f64ptr(14.2), ContextWindowSize: 1000000},
+		Cache:         agyCacheSnapshot{Available: true, HitRatePercent: f64ptr(80)},
+		Quota:         quota,
+	}
+	geminiLine := renderAGYStatusLine(geminiSnap, 0, true, false)
+	if !strings.Contains(geminiLine, "Gemini 5h 96% 7d 92%") {
+		t.Fatalf("Gemini statusLine missing active group summary: %q", geminiLine)
+	}
+	if strings.Contains(geminiLine, "Claude/GPT") || strings.Contains(geminiLine, "3p-") {
+		t.Fatalf("Gemini statusLine should prioritize active model group only: %q", geminiLine)
+	}
+
+	// Active Claude model -> statusLine focuses on Claude/GPT 5h/7d.
+	claudeSnap := geminiSnap
+	claudeSnap.Model = &agyStatusLineModel{ID: "claude-sonnet-4-6", DisplayName: "Claude Sonnet 4.6"}
+	claudeLine := renderAGYStatusLine(claudeSnap, 0, true, false)
+	if !strings.Contains(claudeLine, "Claude/GPT 5h 100% 7d 100%") {
+		t.Fatalf("Claude statusLine missing active group summary: %q", claudeLine)
+	}
+	if strings.Contains(claudeLine, "Gemini 5h") {
+		t.Fatalf("Claude statusLine should prioritize Claude/GPT group only: %q", claudeLine)
+	}
+
+	// Sessions preview: collapsed shows active group; expanded (o) shows BOTH groups!
+	m := newHarborModel(&fakeApplicationService{})
+	view := sessionView{session: session{CLI: agyClient, Mode: "local", Name: "Real Quota"}, AGYStatus: &geminiSnap}
+	collapsed := cleanUI(strings.Join(m.previewAGYStatus(&geminiSnap, 75, false), "\n"))
+	if !strings.Contains(collapsed, "Gemini 5h 96% 7d 92%") || strings.Contains(collapsed, "Claude/GPT") {
+		t.Fatalf("collapsed preview unexpected:\n%s", collapsed)
+	}
+	expanded := cleanUI(strings.Join(m.previewAGYStatus(&geminiSnap, 75, true), "\n"))
+	if !strings.Contains(expanded, "Gemini 5h 96% 7d 92%") || !strings.Contains(expanded, "Claude/GPT 5h 100% 7d 100%") {
+		t.Fatalf("expanded preview should show both groups:\n%s", expanded)
+	}
+	details := cleanUI(m.details(view))
+	if strings.Contains(details, "Jan 1") {
+		t.Fatalf("Details leaked epoch-zero Jan 1 reset time:\n%s", details)
+	}
+	for _, want := range []string{"Quota Gemini 5h", "Quota Gemini 7d", "Quota Claude & GPT 5h", "Quota Claude & GPT 7d", "Quota available"} {
+		if !strings.Contains(details, want) {
+			t.Fatalf("Details missing %q:\n%s", want, details)
+		}
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/x/ansi"
 )
@@ -440,13 +441,22 @@ func agyStatusDetailsLines(s sessionView) []string {
 		lines = append(lines, kv("Context", "--"))
 	}
 	lines = append(lines, kv("Cache hit", formatAGYCacheSummary(snap.Cache, true)))
+	now := time.Now()
 	for _, key := range sortedAGYQuotaKeys(snap.Quota) {
 		b := snap.Quota[key]
 		label := "Quota (" + agyQuotaBucketLabel(key, b) + ")"
-		reset := formatAGYQuotaReset(b)
+		if b.Label == "" {
+			if groupID, window, ok := agyCanonicalQuotaKey(key); ok {
+				name, _ := agyQuotaGroupMeta(groupID)
+				label = "Quota " + name + " " + window
+			}
+		}
+		reset := formatAGYQuotaResetAt(b, snap.UpdatedAt, now)
 		resetSuffix := ""
 		if reset != "" {
 			resetSuffix = paint(fg("muted"), " · "+reset)
+		} else if agyQuotaIsFullAvailable(b, snap.UpdatedAt, now) {
+			resetSuffix = paint(fg("muted"), " · Quota available")
 		}
 		switch {
 		case b.Disabled:

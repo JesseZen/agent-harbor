@@ -737,9 +737,118 @@ func formatAGYQuotaAmount(amount float64, unit string) string {
 	return num
 }
 
+type agyQuotaGroup struct {
+	ID         string
+	Name       string
+	Compact    string
+	ShortKey   string
+	Short      *agyQuotaBucket
+	WeeklyKey  string
+	Weekly     *agyQuotaBucket
+}
+
+func agyCanonicalQuotaKey(key string) (groupID, window string, ok bool) {
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "gemini-5h", "gemini-five-hour":
+		return "gemini", "5h", true
+	case "gemini-weekly", "gemini-7d":
+		return "gemini", "7d", true
+	case "3p-5h", "3p-five-hour":
+		return "3p", "5h", true
+	case "3p-weekly", "3p-7d":
+		return "3p", "7d", true
+	default:
+		return "", "", false
+	}
+}
+
+func agyQuotaGroupMeta(groupID string) (name, compact string) {
+	switch groupID {
+	case "gemini":
+		return "Gemini", "Gemini"
+	case "3p":
+		return "Claude & GPT", "Claude/GPT"
+	default:
+		return cleanUI(groupID), cleanUI(groupID)
+	}
+}
+
+func agyModelQuotaGroup(m *agyStatusLineModel) string {
+	if m == nil {
+		return ""
+	}
+	for _, raw := range []string{m.ID, m.DisplayName} {
+		s := strings.ToLower(strings.TrimSpace(raw))
+		if s == "" {
+			continue
+		}
+		if strings.Contains(s, "claude") || strings.Contains(s, "gpt") || strings.Contains(s, "sonnet") || strings.Contains(s, "opus") || strings.Contains(s, "haiku") {
+			return "3p"
+		}
+		if strings.Contains(s, "gemini") || strings.Contains(s, "orchestrator") {
+			return "gemini"
+		}
+	}
+	return ""
+}
+
+func partitionAGYQuota(quota map[string]agyQuotaBucket) ([]agyQuotaGroup, []string) {
+	if len(quota) == 0 {
+		return nil, nil
+	}
+	byGroup := map[string]*agyQuotaGroup{}
+	var extras []string
+	// Iterate in sorted key order for deterministic canonical bucket selection.
+	keys := make([]string, 0, len(quota))
+	for k := range quota {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		b := quota[k]
+		if b.Label != "" {
+			// Explicit upstream labels are rendered verbatim as standalone buckets.
+			extras = append(extras, k)
+			continue
+		}
+		groupID, window, ok := agyCanonicalQuotaKey(k)
+		if !ok {
+			extras = append(extras, k)
+			continue
+		}
+		g := byGroup[groupID]
+		if g == nil {
+			name, compact := agyQuotaGroupMeta(groupID)
+			g = &agyQuotaGroup{ID: groupID, Name: name, Compact: compact}
+			byGroup[groupID] = g
+		}
+		copyB := b
+		if window == "5h" && g.Short == nil {
+			g.ShortKey = k
+			g.Short = &copyB
+		} else if window == "7d" && g.Weekly == nil {
+			g.WeeklyKey = k
+			g.Weekly = &copyB
+		} else {
+			extras = append(extras, k)
+		}
+	}
+	var groups []agyQuotaGroup
+	for _, id := range []string{"gemini", "3p"} {
+		if g := byGroup[id]; g != nil {
+			groups = append(groups, *g)
+		}
+	}
+	return groups, extras
+}
+
 func agyQuotaBucketLabel(key string, b agyQuotaBucket) string {
 	if b.Label != "" {
 		return cleanUI(b.Label)
+	}
+	if groupID, window, ok := agyCanonicalQuotaKey(key); ok {
+		name, _ := agyQuotaGroupMeta(groupID)
+		return name + " (" + window + ")"
 	}
 	return cleanUI(key)
 }
@@ -749,34 +858,138 @@ func sortedAGYQuotaKeys(quota map[string]agyQuotaBucket) []string {
 	for k := range quota {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	rank := func(k string) int {
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "gemini-5h", "gemini-five-hour":
+			return 0
+		case "gemini-weekly", "gemini-7d":
+			return 1
+		case "3p-5h", "3p-five-hour":
+			return 2
+		case "3p-weekly", "3p-7d":
+			return 3
+		default:
+			return 10
+		}
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		ri, rj := rank(keys[i]), rank(keys[j])
+		if ri != rj {
+			return ri < rj
+		}
+		return keys[i] < keys[j]
+	})
 	return keys
 }
 
-func formatAGYQuotaReset(b agyQuotaBucket) string {
+func parseAGYQuotaResetTime(raw string) (time.Time, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		t, err = time.Parse(time.RFC3339, raw)
+	}
+	if err != nil || t.Unix() <= 0 {
+		return time.Time{}, false
+	}
+	return t, true
+}
+
+func formatAGYDurationCompact(secs int64) string {
+	if secs <= 0 {
+		return ""
+	}
+	days := secs / 86400
+	hours := (secs % 86400) / 3600
+	mins := (secs % 3600) / 60
+	switch {
+	case days > 0:
+		return fmt.Sprintf("%dd %dh", days, hours)
+	case hours > 0:
+		return fmt.Sprintf("%dh %dm", hours, mins)
+	case mins > 0:
+		return fmt.Sprintf("%dm", mins)
+	default:
+		return fmt.Sprintf("%ds", secs)
+	}
+}
+
+// formatAGYQuotaResetCompact formats a short reset indicator ("in 4h 8m" / "Nov 27 18:50")
+// suitable for tabular Accounts columns. Unix epoch 0 ("1970-01-01T00:00:00Z") is treated
+// as no active reset window (empty string).
+func formatAGYQuotaResetCompact(b agyQuotaBucket, snapUpdatedAt, now time.Time) string {
+	if t, ok := parseAGYQuotaResetTime(b.ResetTime); ok {
+		if !now.IsZero() {
+			if rem := int64(math.Round(t.Sub(now).Seconds())); rem > 0 {
+				return "in " + formatAGYDurationCompact(rem)
+			}
+		}
+		return t.Local().Format("Jan 2 15:04")
+	}
 	if b.ResetInSeconds != nil && *b.ResetInSeconds > 0 {
 		secs := *b.ResetInSeconds
-		days := secs / 86400
-		hours := (secs % 86400) / 3600
-		mins := (secs % 3600) / 60
-		switch {
-		case days > 0:
-			return fmt.Sprintf("resets in %dd %dh", days, hours)
-		case hours > 0:
-			return fmt.Sprintf("resets in %dh %dm", hours, mins)
-		case mins > 0:
-			return fmt.Sprintf("resets in %dm", mins)
-		default:
-			return fmt.Sprintf("resets in %ds", secs)
+		if !snapUpdatedAt.IsZero() && !now.IsZero() {
+			elapsed := int64(math.Round(now.Sub(snapUpdatedAt).Seconds()))
+			if elapsed > 0 {
+				secs -= elapsed
+			}
+		}
+		if secs > 0 {
+			return "in " + formatAGYDurationCompact(secs)
+		}
+		if !snapUpdatedAt.IsZero() {
+			return snapUpdatedAt.Add(time.Duration(*b.ResetInSeconds) * time.Second).Local().Format("Jan 2 15:04")
 		}
 	}
-	if b.ResetTime != "" {
-		if t, err := time.Parse(time.RFC3339, b.ResetTime); err == nil {
-			return "resets " + t.Local().Format("Jan 2 15:04")
+	if raw := strings.TrimSpace(b.ResetTime); raw != "" {
+		// Reject zero/negative RFC3339 timestamps such as 1970-01-01T00:00:00Z.
+		if _, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+			return ""
 		}
-		return "resets " + cleanUI(b.ResetTime)
+		if _, err := time.Parse(time.RFC3339, raw); err == nil {
+			return ""
+		}
+		return cleanUI(raw)
 	}
 	return ""
+}
+
+func formatAGYQuotaResetAt(b agyQuotaBucket, snapUpdatedAt, now time.Time) string {
+	compact := formatAGYQuotaResetCompact(b, snapUpdatedAt, now)
+	if compact == "" {
+		return ""
+	}
+	return "resets " + compact
+}
+
+func formatAGYQuotaReset(b agyQuotaBucket) string {
+	return formatAGYQuotaResetAt(b, time.Time{}, time.Now())
+}
+
+func agyQuotaIsFullAvailable(b agyQuotaBucket, snapUpdatedAt, now time.Time) bool {
+	if b.Disabled || b.RemainingFraction == nil {
+		return false
+	}
+	if agyQuotaFractionPercent(*b.RemainingFraction) < 100 {
+		return false
+	}
+	return formatAGYQuotaResetCompact(b, snapUpdatedAt, now) == ""
+}
+
+func formatAGYStatusLineBucketValue(b agyQuotaBucket, noColor bool) string {
+	switch {
+	case b.Disabled:
+		return ansiStatusColor("muted", "disabled", noColor)
+	case b.RemainingFraction != nil:
+		pctText := fmt.Sprintf("%d%%", agyQuotaFractionPercent(*b.RemainingFraction))
+		return ansiStatusColor(agyQuotaFractionRole(*b.RemainingFraction), pctText, noColor)
+	case b.RemainingAmount != nil:
+		return formatAGYQuotaAmount(*b.RemainingAmount, b.Unit)
+	default:
+		return ""
+	}
 }
 
 func renderAGYStatusLine(snap agyStatusSnapshot, terminalWidth int, noColor, ascii bool) string {
@@ -786,24 +999,45 @@ func renderAGYStatusLine(snap agyStatusSnapshot, terminalWidth int, noColor, asc
 		sep = " | "
 		ellipsis = "..."
 	}
-	parts := make([]string, 0, 6)
+	parts := make([]string, 0, 8)
 	if model := formatAGYModelDisplay(snap.Model); model != "" {
 		parts = append(parts, model)
 	}
 	parts = append(parts, formatAGYContextSummary(snap.Context, true))
 	parts = append(parts, "Cache "+formatAGYCacheSummary(snap.Cache, false))
-	for _, key := range sortedAGYQuotaKeys(snap.Quota) {
+
+	groups, extras := partitionAGYQuota(snap.Quota)
+	activeGroup := agyModelQuotaGroup(snap.Model)
+	selectedGroups := groups
+	if activeGroup != "" && len(groups) > 1 {
+		for _, g := range groups {
+			if g.ID == activeGroup {
+				selectedGroups = []agyQuotaGroup{g}
+				break
+			}
+		}
+	}
+	for _, g := range selectedGroups {
+		var windowParts []string
+		if g.Short != nil {
+			if val := formatAGYStatusLineBucketValue(*g.Short, noColor); val != "" {
+				windowParts = append(windowParts, "5h "+val)
+			}
+		}
+		if g.Weekly != nil {
+			if val := formatAGYStatusLineBucketValue(*g.Weekly, noColor); val != "" {
+				windowParts = append(windowParts, "7d "+val)
+			}
+		}
+		if len(windowParts) > 0 {
+			parts = append(parts, g.Compact+" "+strings.Join(windowParts, " "))
+		}
+	}
+	for _, key := range extras {
 		b := snap.Quota[key]
 		label := agyQuotaBucketLabel(key, b)
-		switch {
-		case b.Disabled:
-			parts = append(parts, label+" "+ansiStatusColor("muted", "disabled", noColor))
-		case b.RemainingFraction != nil:
-			pctText := fmt.Sprintf("%d%%", agyQuotaFractionPercent(*b.RemainingFraction))
-			role := agyQuotaFractionRole(*b.RemainingFraction)
-			parts = append(parts, label+" "+ansiStatusColor(role, pctText, noColor))
-		case b.RemainingAmount != nil:
-			parts = append(parts, label+" "+formatAGYQuotaAmount(*b.RemainingAmount, b.Unit))
+		if val := formatAGYStatusLineBucketValue(b, noColor); val != "" {
+			parts = append(parts, label+" "+val)
 		}
 	}
 	line := strings.Join(parts, sep)

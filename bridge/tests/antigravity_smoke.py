@@ -6,6 +6,7 @@ import datetime
 import json
 import os
 import pathlib
+import re
 import shlex
 import shutil
 import stat
@@ -655,11 +656,11 @@ def exercise(args, root, width, height, prepare):
                     "agent_state": "idle",
                     "cycle_mode": "auto",
                     "email": "demo@example.com",
-                    "plan_tier": "Enterprise",
-                    "model": {"id": "gemini-2.5-pro", "display_name": "Gemini 2.5 Pro", "effort": "medium"},
+                    "plan_tier": "Google AI Ultra",
+                    "model": {"id": "Gemini 4 Neon (High)", "display_name": "Gemini 4 Neon (High)", "effort": "high"},
                     "context_window": {
                         "used_percentage": 42.4,
-                        "context_window_size": 200000,
+                        "context_window_size": 1048576,
                         "current_usage": {
                             "input_tokens": 200,
                             "cache_read_input_tokens": 800,
@@ -667,7 +668,10 @@ def exercise(args, root, width, height, prepare):
                         },
                     },
                     "quota": {
-                        "gemini-weekly": {"remaining_fraction": 0.84, "reset_in_seconds": 172800},
+                        "3p-5h": {"remaining_fraction": 1.0, "reset_time": "1970-01-01T00:00:00Z", "reset_in_seconds": 0},
+                        "3p-weekly": {"remaining_fraction": 1.0, "reset_time": "1970-01-01T00:00:00Z", "reset_in_seconds": 0},
+                        "gemini-5h": {"remaining_fraction": 0.9562347, "reset_in_seconds": 14929},
+                        "gemini-weekly": {"remaining_fraction": 0.92313814, "reset_in_seconds": 544205},
                         "enterprise-credits": {"remaining_amount": 320, "unit": "credits"},
                     },
                 }
@@ -708,9 +712,12 @@ def exercise(args, root, width, height, prepare):
             wait(lambda: sl_log.exists(), "M2 statusLine execution log")
             sl_data = json.loads(sl_log.read_text())
             assert sl_data["exit_code"] == 0, f"M2 statusLine command failed: {sl_data}"
-            for want in ("Gemini 2.5 Pro", "Ctx 42% (200k)", "Cache 80%", "84%", "320 credits"):
-                assert want in sl_data["stdout"], f"M2 statusLine stdout missing {want!r}: {sl_data}"
-            assert "320%" not in sl_data["stdout"], f"M2 statusLine coerced remaining_amount to %: {sl_data}"
+            sl_plain = re.sub(r"\x1b\[[0-9;]*m", "", sl_data["stdout"])
+            for want in ("Gemini 4 Neon (High)", "Ctx 42% (1.0M)", "Cache 80%", "Gemini 5h 96% 7d 92%", "320 credits"):
+                assert want in sl_plain, f"M2 statusLine stdout missing {want!r}: {sl_data}"
+            assert "\x1b[32m96%\x1b[0m" in sl_data["stdout"] and "\x1b[32m92%\x1b[0m" in sl_data["stdout"], f"M2 statusLine missing green tier color: {sl_data}"
+            assert "320%" not in sl_plain, f"M2 statusLine coerced remaining_amount to %: {sl_data}"
+            assert "Claude/GPT" not in sl_plain, f"M2 statusLine should prioritize active Gemini group: {sl_data}"
             snap_files = list((state / "runtime" / "agy-statusline").rglob("*.json"))
             assert len(snap_files) == 1, f"expected 1 M2 snapshot file, got {snap_files}"
             snap_file = snap_files[0]
@@ -734,41 +741,60 @@ def exercise(args, root, width, height, prepare):
                 wait(
                     lambda: all(
                         tok in popup_box_info(capture())[0]
-                        for tok in ("Gemini 2.5 Pro", "Ctx 42%", "Cache 80%", "84%", "320 credits")
+                        for tok in ("Gemini 4 Neon (High)", "Ctx 42%", "Cache 80%", "Gemini 5h 96% 7d 92%", "320 credits")
                     ),
                     "M2 wide right-pane preview telemetry",
                 )
             snapshot("m2-sessions")
             key("i")
             wait(lambda: "Session details" in popup_box_info(capture())[0], "M2 Details opened")
-            for _ in range(25):
+            seen_details = []
+            for _ in range(30):
                 box = popup_box_info(capture())[0]
-                if "ANTIGRAVITY STATUS" in box and "42.4%" in box and "320 credits" in box and "84%" in box:
+                seen_details.append(box)
+                if "ANTIGRAVITY STATUS" in box and "42.4%" in box and "96%" in box and "92%" in box:
                     break
                 key("Down")
             wait(
                 lambda: "ANTIGRAVITY STATUS" in popup_box_info(capture())[0]
                 and "42.4%" in popup_box_info(capture())[0]
-                and "320 credits" in popup_box_info(capture())[0]
-                and "84%" in popup_box_info(capture())[0],
+                and "96%" in popup_box_info(capture())[0]
+                and "92%" in popup_box_info(capture())[0],
                 "M2 Details showing ANTIGRAVITY STATUS",
             )
             snapshot("m2-details")
+            for _ in range(12):
+                box = popup_box_info(capture())[0]
+                seen_details.append(box)
+                if "320 credits" in box and "Quota available" in box:
+                    break
+                key("Down")
+            details_joined = "\n".join(seen_details)
+            for want in ("ANTIGRAVITY STATUS", "42.4%", "96%", "92%", "100%", "Quota available", "320 credits"):
+                assert want in details_joined, f"M2 Details missing {want!r} across scroll:\n{details_joined}"
+            assert "Jan 1" not in details_joined, f"M2 Details leaked epoch-zero reset date:\n{details_joined}"
             key("Escape")
             wait(lambda: "Search sessions" in capture(), "return from M2 Details to Sessions")
-            # M4 Tier-1: Accounts populated passive snapshot (remaining_fraction + remaining_amount + reset) + Details + live switch guard.
+            # M4 Tier-1: Accounts populated passive snapshot (4 real model-group buckets + remaining_amount + reset) + Details + live switch guard.
             key("a")
             wait(
                 lambda: "Harbor · Accounts" in capture()
                 and "demo@example.com" in popup_box_info(capture())[0]
-                and "Enterprise" in popup_box_info(capture())[0]
-                and "84%" in popup_box_info(capture())[0]
+                and "Gemini" in popup_box_info(capture())[0]
+                and "96%" in popup_box_info(capture())[0]
+                and "92%" in popup_box_info(capture())[0]
+                and "100%" in popup_box_info(capture())[0]
                 and "320 credits" in popup_box_info(capture())[0],
                 "M4 Accounts populated passive snapshot",
             )
             pop_box = popup_box_info(capture())[0]
             assert "320%" not in pop_box, f"M4 Accounts coerced remaining_amount to %: {pop_box}"
-            assert "resets in 2d 0h" in pop_box, f"M4 Accounts missing reset time: {pop_box}"
+            assert "Jan 1" not in pop_box and "1970" not in pop_box, f"M4 Accounts leaked epoch-zero reset date: {pop_box}"
+            assert "Claude & GPT" in pop_box or "Claude/GPT" in pop_box, f"M4 Accounts missing Claude & GPT group: {pop_box}"
+            if width >= 100:
+                assert "Google AI Ultra" in pop_box, f"M4 Accounts truncated Google AI Ultra at {width}x{height}: {pop_box}"
+                assert "5h left" in pop_box and "7d left" in pop_box, f"M4 Accounts missing 5h/7d headers at {width}x{height}: {pop_box}"
+                assert "in 6d 7h" in pop_box, f"M4 Accounts missing weekly reset countdown at {width}x{height}: {pop_box}"
             snapshot("m4-accounts-populated")
             key("Enter")
             wait(

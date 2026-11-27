@@ -217,7 +217,7 @@ func TestAGYAccountsUIRenderingEmptyPopulatedStaleAndBuckets(t *testing.T) {
 		rawView := m.View()
 		plain := ansi.Strip(rawView)
 		fullContent := ansi.Strip(strings.Join(m.accountContent().Lines, "\n"))
-		for _, want := range []string{"demo@example.com", "Enterprise", "84%", "45%", "15%", "320 credits", "disabled", "resets in 2d 0h"} {
+		for _, want := range []string{"demo@example.com", "Enterprise", "84%", "45%", "15%", "320 credits", "disabled", "resets in 1d 23h"} {
 			if !strings.Contains(plain, want) {
 				t.Fatalf("size %v missing %q in populated Accounts:\n%s", size, want, plain)
 			}
@@ -299,6 +299,111 @@ func TestAGYAccountsUIRenderingEmptyPopulatedStaleAndBuckets(t *testing.T) {
 	}
 	if !strings.Contains(asciiView, "84%") || !strings.Contains(asciiView, "320 credits") {
 		t.Fatalf("ASCII view missing quota values:\n%s", asciiView)
+	}
+}
+
+func TestAGYAccountsRealFourBucketLayoutAndEpochZero(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("AGENT_HARBOR_ASCII", "0")
+	os.Unsetenv("NO_COLOR")
+	old := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	t.Cleanup(func() { lipgloss.SetColorProfile(old) })
+
+	now := time.Now().UTC()
+	snap := agyAccountSnapshot{
+		Observed:      true,
+		Email:         "ultra@example.com",
+		PlanTier:      "Google AI Ultra",
+		UpdatedAt:     now.Add(-1 * time.Minute),
+		SessionName:   "Real AGY",
+		ClientVersion: "1.5.18",
+		Quota: map[string]agyQuotaBucket{
+			"3p-5h": {
+				RemainingFraction: f64ptr(1),
+				ResetTime:         "1970-01-01T00:00:00Z",
+				ResetInSeconds:    i64ptr(0),
+			},
+			"3p-weekly": {
+				RemainingFraction: f64ptr(1),
+				ResetTime:         "1970-01-01T00:00:00Z",
+				ResetInSeconds:    i64ptr(0),
+			},
+			"gemini-5h": {
+				RemainingFraction: f64ptr(0.9562347),
+				ResetTime:         now.Add(4*time.Hour + 9*time.Minute).Format(time.RFC3339),
+				ResetInSeconds:    i64ptr(14929),
+			},
+			"gemini-weekly": {
+				RemainingFraction: f64ptr(0.92313814),
+				ResetTime:         now.Add(6*24*time.Hour + 7*time.Hour + 15*time.Minute).Format(time.RFC3339),
+				ResetInSeconds:    i64ptr(544205),
+			},
+		},
+	}
+
+	for _, size := range [][2]int{{105, 33}, {57, 21}, {41, 16}, {46, 15}} {
+		m := newHarborModel(&fakeApplicationService{AGYAccount: &snap})
+		m.screen, m.width, m.height = "accounts", size[0], size[1]
+		m.agyAccount = &snap
+		m.reconcileAccountRow()
+
+		plain := ansi.Strip(m.View())
+		if strings.Contains(plain, "Jan 1") || strings.Contains(plain, "1970") {
+			t.Fatalf("size %v leaked epoch-zero reset timestamp:\n%s", size, plain)
+		}
+		for _, want := range []string{"ultra@example.com", "Gemini", "96%", "92%", "100%"} {
+			if !strings.Contains(plain, want) {
+				t.Fatalf("size %v missing %q:\n%s", size, want, plain)
+			}
+		}
+		if !strings.Contains(plain, "Claude & GPT") && !strings.Contains(plain, "Claude/GPT") {
+			t.Fatalf("size %v missing Claude & GPT group:\n%s", size, plain)
+		}
+		if size[0] >= 57 {
+			if !strings.Contains(plain, "Google AI Ultra") {
+				t.Fatalf("size %v truncated Google AI Ultra:\n%s", size, plain)
+			}
+			if !strings.Contains(plain, "5h left") || !strings.Contains(plain, "7d left") {
+				t.Fatalf("size %v missing 5h left / 7d left headers:\n%s", size, plain)
+			}
+		}
+		for _, line := range strings.Split(plain, "\n") {
+			if ansi.StringWidth(line) > size[0] {
+				t.Fatalf("size %v line overflow (%d > %d): %q", size, ansi.StringWidth(line), size[0], line)
+			}
+		}
+
+		// Open Details and verify all 4 buckets + Quota available + zero epoch-zero leak + no overflow.
+		next, _ := m.Update(uiKey("enter"))
+		dm := next.(harborModel)
+		detailPlain := ansi.Strip(strings.Join(dm.accountContent().Lines, "\n"))
+		if strings.Contains(detailPlain, "Jan 1") || strings.Contains(detailPlain, "1970") {
+			t.Fatalf("size %v detail leaked epoch-zero reset timestamp:\n%s", size, detailPlain)
+		}
+		for _, want := range []string{"Google AI Ultra", "96%", "92%", "100%", "Quota available"} {
+			if !strings.Contains(detailPlain, want) {
+				t.Fatalf("size %v detail missing %q:\n%s", size, want, detailPlain)
+			}
+		}
+		if size[0] >= 56 {
+			for _, want := range []string{"Gemini (5h)", "Gemini (7d)", "Claude & GPT (5h)", "Claude & GPT (7d)"} {
+				if !strings.Contains(detailPlain, want) {
+					t.Fatalf("size %v detail missing %q:\n%s", size, want, detailPlain)
+				}
+			}
+		} else {
+			for _, want := range []string{"Gemini 5h", "Gemini 7d", "Claude/GPT 5h", "Claude/GPT 7d"} {
+				if !strings.Contains(detailPlain, want) {
+					t.Fatalf("size %v narrow detail missing %q:\n%s", size, want, detailPlain)
+				}
+			}
+		}
+		for _, line := range strings.Split(ansi.Strip(dm.View()), "\n") {
+			if ansi.StringWidth(line) > size[0] {
+				t.Fatalf("size %v detail line overflow (%d > %d): %q", size, ansi.StringWidth(line), size[0], line)
+			}
+		}
 	}
 }
 

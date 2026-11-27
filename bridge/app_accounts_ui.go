@@ -328,12 +328,21 @@ func (m harborModel) appendAGYAccountSection(p *uiPage) {
 	if contentWidth >= 54 {
 		planWidth := 0
 		if plan != "" {
-			planWidth = min(14, max(6, ansi.StringWidth(plan)))
+			maxPlan := 16
+			if contentWidth >= 60 {
+				maxPlan = 22
+			}
+			planWidth = min(maxPlan, max(6, ansi.StringWidth(plan)))
 		}
 		updatedWidth := ansi.StringWidth(updatedText)
 		overhead := 2 + 2 + updatedWidth // marker + gap + updated
 		if planWidth > 0 {
 			overhead += 2 + planWidth
+		}
+		if contentWidth-overhead < 10 && planWidth > 10 {
+			shrink := min(planWidth-10, 10-(contentWidth-overhead))
+			planWidth -= shrink
+			overhead -= shrink
 		}
 		emailWidth := max(8, contentWidth-overhead)
 		line := paint(row.style("text"), row.marker()+accountTableCell(email, emailWidth))
@@ -355,16 +364,19 @@ func (m harborModel) appendAGYAccountSection(p *uiPage) {
 		p.line("    " + paint(fg(updatedRole), ansi.Truncate(updatedText, max(1, contentWidth-4), "…")))
 	}
 
-	keys := sortedAGYQuotaKeys(snap.Quota)
-	if len(keys) == 0 {
+	groups, extras := partitionAGYQuota(snap.Quota)
+	if len(groups) == 0 && len(extras) == 0 {
 		for _, line := range strings.Split(ansi.Wrap("No quota buckets reported; run /usage in AGY.", max(1, contentWidth-4), ""), "\n") {
 			p.line("    " + paint(fg("muted"), line))
 		}
 	} else {
-		for _, key := range keys {
+		if len(groups) > 0 {
+			m.appendAGYQuotaGroups(p, groups, snap.UpdatedAt, now, contentWidth)
+		}
+		for _, key := range extras {
 			b := snap.Quota[key]
 			label := agyQuotaBucketLabel(key, b)
-			reset := formatAGYQuotaReset(b)
+			reset := formatAGYQuotaResetAt(b, snap.UpdatedAt, now)
 			valStyled := agyAccountQuotaValue(b, contentWidth >= 86)
 			if contentWidth >= 68 {
 				labelWidth := min(22, max(14, contentWidth/4))
@@ -406,6 +418,94 @@ func (m harborModel) appendAGYAccountSection(p *uiPage) {
 	for _, line := range strings.Split(ansi.Wrap(scope, max(1, contentWidth-2), ""), "\n") {
 		p.line("  " + paint(fg("muted"), line))
 	}
+}
+
+func (m harborModel) appendAGYQuotaGroups(p *uiPage, groups []agyQuotaGroup, snapUpdatedAt, now time.Time, contentWidth int) {
+	if contentWidth >= 52 {
+		// Tabular 5h left / 7d left layout aligned with Codex Accounts.
+		groupWidth := 12
+		if contentWidth >= 78 {
+			groupWidth = 14
+		}
+		// 4 indent + groupWidth + 2 gap + shortCol + 2 gap + weeklyCol <= contentWidth
+		remCols := max(16, contentWidth-4-groupWidth-4)
+		shortCol := remCols / 2
+		weeklyCol := remCols - shortCol
+		showMeter := shortCol >= 24 && weeklyCol >= 24
+		p.line("    " + paint(fg("key"), accountTableCell("Group", groupWidth)) + "  " +
+			paint(fg("key"), accountTableCell("5h left", shortCol)) + "  " +
+			paint(fg("key"), accountTableCell("7d left", weeklyCol)))
+		for _, g := range groups {
+			shortCell := agyAccountWindowCell(g.Short, snapUpdatedAt, now, shortCol, showMeter)
+			weeklyCell := agyAccountWindowCell(g.Weekly, snapUpdatedAt, now, weeklyCol, showMeter)
+			p.line("    " + paint(fg("key"), accountTableCell(g.Name, groupWidth)) + "  " + shortCell + "  " + weeklyCell)
+		}
+		return
+	}
+	// Narrow layout (< 52 cols): keep each model group on one scannable row.
+	sep := " · "
+	if asciiUI() {
+		sep = " | "
+	}
+	for _, g := range groups {
+		var parts []string
+		if g.Short != nil {
+			parts = append(parts, paint(fg("muted"), "5h ")+agyAccountQuotaValue(*g.Short, false))
+		}
+		if g.Weekly != nil {
+			parts = append(parts, paint(fg("muted"), "7d ")+agyAccountQuotaValue(*g.Weekly, false))
+		}
+		right := strings.Join(parts, paint(fg("muted"), sep))
+		rightW := ansi.StringWidth(right)
+		labelAvail := max(6, contentWidth-4-2-rightW)
+		label := g.Name
+		if ansi.StringWidth(label) > labelAvail {
+			label = g.Compact
+		}
+		label = ansi.Truncate(label, labelAvail, "…")
+		gap := max(2, contentWidth-4-ansi.StringWidth(label)-rightW)
+		line := "    " + paint(fg("key"), label) + strings.Repeat(" ", gap) + right
+		p.line(ansi.Truncate(line, contentWidth, "…"))
+	}
+}
+
+func agyAccountWindowCell(b *agyQuotaBucket, snapUpdatedAt, now time.Time, width int, showMeter bool) string {
+	if b == nil {
+		return paint(fg("muted"), accountTableCell("—", width))
+	}
+	var styled string
+	switch {
+	case b.Disabled:
+		styled = paint(fg("muted"), "disabled")
+	case b.RemainingFraction != nil:
+		pct := agyQuotaFractionPercent(*b.RemainingFraction)
+		role := agyQuotaFractionRole(*b.RemainingFraction)
+		pctText := paint(fg(role), fmt.Sprintf("%3d%%", pct))
+		if showMeter {
+			styled = accountQuotaMeter(pct, 8, role, fg) + " " + pctText
+		} else {
+			styled = pctText
+		}
+		if reset := formatAGYQuotaResetCompact(*b, snapUpdatedAt, now); reset != "" {
+			rem := width - ansi.StringWidth(styled) - 2
+			if rem >= ansi.StringWidth(reset) {
+				styled += "  " + paint(fg("muted"), reset)
+			} else if rem >= 6 {
+				styled += "  " + paint(fg("muted"), ansi.Truncate(reset, rem, "…"))
+			}
+		}
+	case b.RemainingAmount != nil:
+		styled = paint(fg("value"), formatAGYQuotaAmount(*b.RemainingAmount, b.Unit))
+	default:
+		styled = paint(fg("muted"), "N/A")
+	}
+	if ansi.StringWidth(styled) > width {
+		styled = ansi.Truncate(styled, width, "…")
+	}
+	if pad := width - ansi.StringWidth(styled); pad > 0 {
+		styled += strings.Repeat(" ", pad)
+	}
+	return styled
 }
 
 func agyAccountQuotaValue(b agyQuotaBucket, showMeter bool) string {
@@ -486,10 +586,22 @@ func (m harborModel) agyAccountDetail(p *uiPage, wrap func(string)) {
 		if len(keys) == 0 {
 			p.emptyState("No quota buckets in snapshot; run /usage in agy.")
 		} else {
+			compactLabels := p.Width < 56
+			detailLabel := func(key string, b agyQuotaBucket) string {
+				if compactLabels && b.Label == "" {
+					if groupID, window, ok := agyCanonicalQuotaKey(key); ok {
+						_, compact := agyQuotaGroupMeta(groupID)
+						return compact + " " + window
+					}
+				}
+				return agyQuotaBucketLabel(key, b)
+			}
 			quotaCol := valueColumn
-			if p.Width >= 56 {
+			if compactLabels {
+				quotaCol = 15
+			} else {
 				for _, key := range keys {
-					w := ansi.StringWidth(agyQuotaBucketLabel(key, snap.Quota[key])) + 2
+					w := ansi.StringWidth(detailLabel(key, snap.Quota[key])) + 2
 					if w > quotaCol {
 						quotaCol = w
 					}
@@ -499,13 +611,15 @@ func (m harborModel) agyAccountDetail(p *uiPage, wrap func(string)) {
 			quotaValWidth := max(1, p.Width-3-quotaCol)
 			for _, key := range keys {
 				b := snap.Quota[key]
-				label := agyQuotaBucketLabel(key, b)
-				reset := formatAGYQuotaReset(b)
-				val := agyAccountQuotaValue(b, quotaValWidth >= 26)
+				label := detailLabel(key, b)
+				reset := formatAGYQuotaResetAt(b, snap.UpdatedAt, now)
+				val := agyAccountQuotaValue(b, quotaValWidth >= 38)
 				if reset != "" {
 					val += paint(fg("muted"), " · "+reset)
+				} else if agyQuotaIsFullAvailable(b, snap.UpdatedAt, now) {
+					val += paint(fg("muted"), " · Quota available")
 				}
-				fieldStyledAt(quotaCol, ansi.Truncate(label, quotaCol-2, "…"), val)
+				fieldStyledAt(quotaCol, ansi.Truncate(label, quotaCol-2, "…"), ansi.Truncate(val, quotaValWidth, "…"))
 			}
 		}
 	}

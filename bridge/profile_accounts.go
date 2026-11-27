@@ -547,17 +547,10 @@ func accountLoginEnvironment(env profileClientEnvironment) ([]string, func(), er
 	return replaceEnvironment(env.Environment, map[string]*string{"PATH": &path}), cleanup, nil
 }
 
-// Resolve the native client from the captured environment, not the popup's PATH.
+// Resolve the native client from the captured environment (honoring Harbor custom/managed overrides).
 func profileAccountCodex(env profileClientEnvironment) (string, error) {
-	for _, dir := range filepath.SplitList(environmentValue(env.Environment, "PATH")) {
-		if !filepath.IsAbs(dir) {
-			continue
-		}
-		path := filepath.Join(dir, "codex")
-		resolved, err := resolveNativeCodex(path)
-		if err == nil {
-			return resolved, nil
-		}
+	if resolved, err := resolveCodexBinary(env.Environment); err == nil {
+		return resolved, nil
 	}
 	return "", errors.New("native Codex is unavailable in this Profile's tool environment")
 }

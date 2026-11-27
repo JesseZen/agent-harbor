@@ -14,8 +14,12 @@ enough to add an isolated remote workspace.
 
 Install the matching Linux or macOS Harbor candidate into a dedicated prefix on
 the server, using the candidate's installer. Install a native client executable
-there and deliberately configure its login or providers. Harbor does not copy
-your laptop's credentials, conversation history, plugins or project files.
+there (or inspect/install into the workspace's `--state` directory via
+`agent-harbor cli probe codex --state /srv/harbor-state --json` and
+`agent-harbor cli install codex --state /srv/harbor-state`, or offline via
+`--from-archive PATH --sha256 HEX`) and deliberately configure its login or
+providers. Harbor does not copy your laptop's credentials, conversation history,
+plugins or project files.
 
 Confirm ordinary SSH access and the server's host key through your usual SSH
 configuration. Then, from your laptop:

@@ -75,15 +75,24 @@ Older records retain their names. Other clients keep the project/connection
 fallback until their title capability is verified. Display naming never changes
 Conversation identity or recovery target. See [Herdr integration](herdr-integration.md).
 
-Settings configures Herdr workspace shortcuts and houses Profiles under
-Environment & Profiles (also directly reachable via `p`). Wide viewports split
-Settings into a clickable left section sidebar and a right option list where
-active-section items are bright, inactive sections are dimmed, modified unsaved
-options highlight in yellow, the bottom gray line describes the focused option,
-and attempting to leave with unsaved edits surfaces a red `Unsaved changes`
-banner above that description; narrow viewports hide the left sidebar. See
-[Workspace shortcuts](workspace-shortcuts.md) for defaults, editing and the
-direct New session entry.
+Settings configures Herdr workspace shortcuts and houses Profiles and CLI clients
+under Environment & Profiles (Profiles also remains directly reachable via `p`).
+Wide viewports split Settings into a clickable left section sidebar and a right
+option list where active-section items are bright, inactive sections are dimmed,
+modified unsaved options highlight in yellow, the bottom gray line describes the
+focused option, and attempting to leave with unsaved edits surfaces a red
+`Unsaved changes` banner above that description; narrow viewports hide the left
+sidebar. CLI clients (`agent-harbor cli`) discovers installed AI CLI tools
+via a generic filesystem auto-inference engine (built-in specs, Herdr
+`integration.list`, and custom entries) plus a thin Codex adapter for native
+capability probing and managed offline tarballs, asynchronously checks upstream
+latest versions with local TTL caching without silent auto-updates, runs
+explicit confirmed updates in a non-focused background Herdr tab with live
+progress/log streaming (`Esc` keeps running, auto-closes on success, stays open
+on failure) without restarting running sessions, and allows per-CLI custom
+executable path overrides as an escape hatch for manual pinning or rollback.
+See [Workspace shortcuts](workspace-shortcuts.md) and
+[CLI Client Manager](cli-client-manager-spec.md).
 
 Extensions (`🧩 Extensions`) manages Skills for the active Profile. The home
 page lists shared `~/.agents/skills` and `$CODEX_HOME/skills` from disk first and

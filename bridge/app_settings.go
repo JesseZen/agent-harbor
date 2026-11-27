@@ -15,8 +15,9 @@ import (
 type settingsSaved struct{ err error }
 
 const (
-	settingProfiles = shortcutCount
-	settingTotal    = shortcutCount + 1
+	settingProfiles   = shortcutCount
+	settingCLIClients = shortcutCount + 1
+	settingTotal      = shortcutCount + 2
 )
 
 type settingsSection struct {
@@ -34,7 +35,7 @@ var settingsSections = []settingsSection{
 	{
 		id:    "environment",
 		title: "Environment & Profiles",
-		items: []int{settingProfiles},
+		items: []int{settingProfiles, settingCLIClients},
 	},
 }
 
@@ -54,10 +55,11 @@ type settingsModel struct {
 	searching             bool
 	hover, nav            string
 	profileSummary        string
+	cliSummary            string
 }
 
 func newSettingsModel() settingsModel {
-	m := settingsModel{width: 80, height: 24, values: defaultShortcuts(), input: textinput.New(), profileSummary: "Default"}
+	m := settingsModel{width: 80, height: 24, values: defaultShortcuts(), input: textinput.New(), profileSummary: "Default", cliSummary: "Inspect & update CLIs"}
 	m.input.CharLimit = 32
 	root, err := bridgeHome()
 	if err == nil {
@@ -85,6 +87,9 @@ func (m settingsModel) controlLabel(control int) string {
 	if control == settingProfiles {
 		return "Profiles & environments"
 	}
+	if control == settingCLIClients {
+		return "CLI clients"
+	}
 	if control >= 0 && control < shortcutCount {
 		return settingsLabels[control]
 	}
@@ -97,6 +102,12 @@ func (m settingsModel) controlValue(control int) string {
 			return m.profileSummary
 		}
 		return "Default"
+	}
+	if control == settingCLIClients {
+		if m.cliSummary != "" {
+			return m.cliSummary
+		}
+		return "Inspect & update CLIs"
 	}
 	if control >= 0 && control < shortcutCount {
 		value := strings.Join(m.values.bindings(control), " · ")
@@ -122,6 +133,8 @@ func (m settingsModel) controlDescription(control int) string {
 		return "Open Harbor workspace settings from any pane."
 	case settingProfiles:
 		return "Manage isolated Profiles, default Magpie instances, and Codex defaults."
+	case settingCLIClients:
+		return "Check installed AI CLI versions, compatibility, updates, and custom paths."
 	default:
 		return shortcutScope
 	}
@@ -303,6 +316,10 @@ func (m settingsModel) update(msg tea.Msg) (settingsModel, tea.Cmd) {
 			if slices.Contains(m.filtered(), m.cursor) {
 				if m.cursor == settingProfiles {
 					n, cmd := m.navigate("profiles")
+					return n.(settingsModel), cmd
+				}
+				if m.cursor == settingCLIClients {
+					n, cmd := m.navigate("cli-clients")
 					return n.(settingsModel), cmd
 				}
 				m.bindingsOpen = true
@@ -546,6 +563,8 @@ func (m settingsModel) overviewFooter() uiPage {
 		label := "Edit bindings"
 		if m.cursor == settingProfiles {
 			label = "Open Profiles"
+		} else if m.cursor == settingCLIClients {
+			label = "Manage CLI clients"
 		}
 		f.shortcut(uiAction{ID: "accept", Key: "Enter", Label: label}, false)
 	}
@@ -839,6 +858,10 @@ func runSettingsApp() error {
 		m.screen = settings.nav
 		if m.screen == "profiles" {
 			m.screen = "profile-list"
+			m.profileReturn = "settings"
+		}
+		if m.screen == "cli-clients" {
+			m.cliReturn = "settings"
 		}
 		_, err = tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseAllMotion()).Run()
 	}

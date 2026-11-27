@@ -85,8 +85,9 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 			return err
 		}
 	}
-	if _, err := exec.LookPath(program); err != nil {
-		return fmt.Errorf("client %q was not found on PATH", program)
+	environment, err := sessionClientEnvironment(s)
+	if err != nil {
+		return err
 	}
 	args := []string{}
 	if joinedCodex(s) {
@@ -121,28 +122,27 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 	} else if kind == resumeConversation && neutral {
 		return errors.New("native recovery requires explicit upstream query; use resume --development-query")
 	}
-	binary := program
+	var binary string
+	var releaseCLIUse func()
 	if !neutral {
-		if native, err := nativeCodexPath(); err == nil {
-			binary = native
-		} else {
-			return err
+		native, releaseLock, resolveErr := resolveAndLockCodexBinary(environment.Environment)
+		if resolveErr != nil {
+			return resolveErr
 		}
-	}
-	if neutral {
-		resolved, e := exec.LookPath(binary)
-		if e != nil || !nativeExecutable(resolved) {
-			return errors.New("replacement discovery requires a native executable on PATH; install the supported client native binary explicitly")
+		binary = native
+		releaseCLIUse = releaseLock
+	} else {
+		resolved, releaseLock, resolveErr := resolveAndLockNeutralCLIBinary(s.CLI, program, environment.Environment)
+		if resolveErr != nil {
+			return resolveErr
 		}
 		binary = resolved
+		releaseCLIUse = releaseLock
 	}
+	defer releaseCLIUse()
 	cmd := exec.Command(binary, args...)
 	cmd.Dir, cmd.Stdin, cmd.Stdout, cmd.Stderr = s.WorkingDirectory, os.Stdin, os.Stdout, os.Stderr
-	environment, err := sessionClientEnvironment(s)
 	cmd.Env = environment.Environment
-	if err != nil {
-		return err
-	}
 	cmd.Env = profileProcessEnvironment(cmd.Env, s.Profile)
 	if s.Profile != nil {
 		policy := profilePolicyArguments(environment)
@@ -313,7 +313,7 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 	}
 	version := ""
 	if !neutral {
-		version = codexVersion(cmd.Env)
+		version = codexVersionForBinary(context.Background(), binary, cmd.Env)
 	}
 	var startupIdentity *conversationEvidence
 	if kind == resumeConversation && s.Recovery == "ready" && s.ReportedCodexID == "" && !recoveryConflict(s) && s.Conversation != nil && (s.Conversation.Status == "observed" || s.Conversation.Status == "reviewed") && s.Conversation.Reference.Agent == s.CLI {

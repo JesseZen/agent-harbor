@@ -151,6 +151,8 @@ type harborModel struct {
 	accountResetReview  string
 	accountResetNotice  string
 	ext                 extensionState
+	cli                 cliUIState
+	cliReturn           string
 	reviewedSelection   *codexSelection
 	selectionReviewErr  error
 	selectionFallback   bool
@@ -196,6 +198,20 @@ func (m harborModel) Init() tea.Cmd {
 
 	if m.screen == "magpie" {
 		return m.loadInstances()
+	}
+	if m.screen == "cli-clients" {
+		if svc := m.cliService(); svc != nil {
+			gen := m.cli.generation
+			pollGen := m.cli.pollGen
+			probe := func() tea.Msg {
+				return appCLIProbed{generation: gen, statuses: svc.ProbeCLIClients(context.Background())}
+			}
+			poll := func() tea.Msg {
+				return appCLIJobsPolled{generation: pollGen, jobs: svc.ListCLIJobs()}
+			}
+			return tea.Batch(m.load(), probe, poll)
+		}
+		return m.load()
 	}
 	return m.load()
 }
@@ -449,6 +465,9 @@ func (m harborModel) openSettingsModel() settingsModel {
 		active := m.profileShortLabel(m.activeProfile)
 		settings.profileSummary = fmt.Sprintf("%d profiles · %s", len(m.profiles), active)
 	}
+	if len(m.cli.statuses) > 0 {
+		settings.cliSummary = cliClientsSummaryText(m.cli.statuses)
+	}
 	return settings
 }
 
@@ -473,6 +492,11 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.profileReturn = "settings"
 					m.screen = "profile-list"
 					return m, m.loadProfiles()
+				}
+				if m.screen == "cli-clients" {
+					m.cliReturn = "settings"
+					m.scroll = 0
+					return m, m.beginCLIInspect()
 				}
 				if m.screen == "magpie" {
 					return m, m.loadInstances()

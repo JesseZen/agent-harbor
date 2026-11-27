@@ -1,5 +1,11 @@
 # Harbor 视觉一致性检查
 
+## Settings → CLI 客户端管理（2026-11-27）
+
+顶层导航保持 5 个 Tab；`Settings → Environment & Profiles` 在 `Profiles & environments` 下新增 `CLI clients` 行，沿用 omp 风格双栏与底部灰字说明。进入 `⚓ Harbor › CLI clients` 子页后，宽屏（`>= 90` 列）采用 42%/58% 左右栏与单条 `│` 竖线分隔，无嵌套边框；每行仅用 1 个语义状态字形（`●`/`!`/`○`/`↻` + `ok`/`warn`/`bad`/`muted`/`title`）加版本号、可选 `↑ <latest>` 更新标记或 `Updating 38%` 实时进度。窄屏（`< 90` 列，含 `60×24`）隐藏右栏，底部留 1 行聚焦摘要与固定 2 行底栏，完整路径与 SHA-256 收进 `Enter`/`i` Details；更新确认页按 Enter 进入实时进度页 `cli-updating`（支持 `▆` 进度条、4 步清单与实时日志流，`Esc` 退回列表不中断后台 Herdr tab，`f` 聚焦后台 tab，`x` 取消），复用 `uiPage`/`secondaryDocument`/`textEntry` 共享壳，支持 `NO_COLOR` 与 `AGENT_HARBOR_ASCII=1`。
+
+已在 macOS arm64 隔离真实 Herdr `0.9.5` / tmux 的外层 `160×45`、`100×30`、`80×24`、`60×24` 验证 `bridge/tests/cli_clients_popup.py` 并逐帧检查脱敏捕获（含 Settings 入口、宽窄双栏退化、Details 与更新确认页），Go 渲染回归另覆盖 `45×12` 紧凑尺寸及无色/ASCII 模式零溢出。Linux/远端实机、Unicode 15 PNG 渲染与原生终端像素截图待补。
+
 ## Sessions 停止前最后画面与 Codex Service tier（2026-11-26）
 
 宽屏选中带有匹配快照的 Stopped 会话时，右栏沿用原有摘要头、轻分隔线和等宽裁切正文，不新增字段或额外占位行。分隔线右侧以次级灰（`value`）轻标 `Last screen · HH:MM`（跨日显示 `Jan 2 15:04`，跨年显示 `2006-01-02 15:04`），与既有的 `↑ N above`、`truncated` 串联并按右栏宽度截断；ASCII 模式同步退化为 `-` 与 `.`。快照正文保留原始安全 SGR 配色与 Unicode/CJK/emoji 对齐，`NO_COLOR` 同步去色。没有匹配快照时保持原有暗灰 `Terminal stopped`；窄屏（`100×30`、`80×24`、`60×24`）维持单栏两行列表与固定底栏，不展示预览。会话 Options 的 Execution 组在 `Reasoning` 下方新增 `Service tier`（`Inherited` / `Fast` / `Flex` / `Ultrafast`），沿用既有双栏候选、左右键快调、摘要与 Details 展示。

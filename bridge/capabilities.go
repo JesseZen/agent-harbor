@@ -95,7 +95,10 @@ func (m harborModel) clientPickerView() string {
 }
 
 func (c clientCapability) nativeExecutableReady() bool {
-	return c.Available && c.Target != "" && c.Command == c.Target && !strings.ContainsAny(c.Command, " /\\\x00\r\n")
+	if c.Target == "" || c.Command != c.Target || strings.ContainsAny(c.Command, " /\\\x00\r\n") {
+		return false
+	}
+	return c.Available || hasHarborManagedOrCustomCLI(c.Target)
 }
 func (m harborModel) selectedClient() string {
 	if m.draft.Client == "" {

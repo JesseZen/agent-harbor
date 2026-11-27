@@ -1,5 +1,20 @@
 # UI 实机走查 — 2026-11-17
 
+## Settings → CLI 客户端管理（2026-11-27）
+
+已实现：
+- `Settings → Environment & Profiles` 新增 `CLI clients` 条目（位于 `Profiles & environments` 下方，顶层仍保持 5 个 Tab），摘要显示 Codex 版本及安装/更新概览，Enter 进入 `⚓ Harbor › CLI clients`，Esc 返回 Settings 并保焦原行。
+- 宽屏（`>= 90` 列且正文 `>= 8` 行）采用左右双栏加单竖线 `│` 布局：左栏动态列出 Codex、内置声明客户端（`Claude Code`、`Pi`、`Gemini CLI`、`OpenCode`）、Herdr `integration.list` 发现项与自定义注册项的兼容状态、当前版本与更新/进行中提示（`↻ Updating 38%`）；右栏显示聚焦项的状态、版本、自动推断的安装来源（Cellar/Caskroom/node_modules/standalone）、路径、能力检查（Codex 的 `app-server` / `--remote` / `--no-daemon`）与实时更新进度/日志。窄屏（`< 90` 列，含 `60×24`）自动退化为单列加单行摘要与固定两行底栏。
+- 交互与安全边界：Enter / 二次点击打开只读 `Details`（或正在更新时直接进入实时进度页 `cli-updating`）；`u` 打开显式更新/安装确认页（Codex 支持 `m` 在系统更新与 Harbor 托管校验包间切换），确认后在后台无焦点 Herdr tab 启动更新并进入实时进度页（展示 4 步进度/进度条或实时命令输出流），按 `Esc` 返回列表继续后台执行，按 `f` 切去查看后台 tab，按 `x` 终止子进程组并关闭 tab；更新成功后自动关闭后台 tab 并刷新状态，失败时保留后台 tab 便于排错。`p` 打开共享输入框设置或清空自定义可执行路径（校验失败留页报错，状态文件损坏 fail-closed）；`c` 强制检查远端更新，`r` 立即重探本地二进制，`?` 打开上下文帮助。异步消息带 generation 防乱序覆盖。
+- CLI 能力：`agent-harbor cli status|probe|check|install|update|set-path|clear-path [--json]` 共用同一 Go 内核，支持跨平台 `--os/--arch --download-only` 下载与 SHA-256 校验，供后续 `remote-ssh-tui` 复用；Codex 与非 Codex 启动路径统一按捕获的 Profile 环境及自定义/托管覆盖解析。
+
+验证结果（macOS arm64）：
+- 隔离环境 `go vet ./...`、`-race` 专项与回归测试（含 `cli_manager_test.go`、`app_cli_test.go`、`settings_test.go`、`extensions_test.go`、`cli_version_test.go`）及全量 `go test ./...` 通过。
+- 隔离真实 Herdr `0.9.5` / tmux 弹窗门禁 `bridge/tests/cli_clients_popup.py` 通过，实测外层 `160×45`、`100×30`、`80×24`、`60×24` 四尺寸的 Settings 入口、宽窄切换、Details、更新确认、无效路径拦截、Help 与 Esc 返回，以及本地 `cli probe codex --json` 输出。
+- 真实公网与本机 `PATH` 隔离实测通过（临时 `--state` / `XDG_CACHE_HOME` 并在退出后清理）：真实探测全部 5 个本地 CLI（Codex `0.172.0` npm、Claude Code `2.1.322→2.1.332` standalone、Pi `0.80.6→1.6.1` npm、Gemini CLI `0.32.1→0.71.1` Homebrew、OpenCode `2.3.0→2.4.2` standalone）；校验 Claude Code 真实 `manifest.json` 与 `darwin-arm64`/`linux-x64` `HEAD 200`；实测完整下载并校验 179 MB 官方 `codex-package-aarch64-apple-darwin.tar.gz`，经 `os.OpenRoot` 解包安装并在 `PATH=""` 下通过能力探测。该轮实测抓出并修复了 `v` 前缀 semver 解析、Homebrew Node 全局 `node_modules` 来源误判、以及 300 MiB 下载上限和 3 分钟下载超时过小问题。
+
+未验证项：`remote-ssh-tui` 远端调用联调（该分支尚未开工）、Linux/远端实机运行、真实 Claude/npm/Brew 在线原地升级执行及原生终端像素截图。
+
 ## Sessions 停止前最后画面与 Codex Service tier（2026-11-26）
 
 已实现：

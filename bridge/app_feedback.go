@@ -28,7 +28,7 @@ func (m harborModel) editingText() bool {
 		return true
 	}
 	switch m.screen {
-	case "profile-new", "profile-rename", "filter", "rename", "magpie-bind", "magpie-filter", "new-project", "new-name", "new-instance-filter", "new-catalog-filter":
+	case "profile-new", "profile-rename", "cli-set-path", "filter", "rename", "magpie-bind", "magpie-filter", "new-project", "new-name", "new-instance-filter", "new-catalog-filter":
 		return true
 	}
 	return false
@@ -101,7 +101,7 @@ func (m harborModel) updatePage(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	if key, ok := msg.(tea.KeyMsg); ok && key.String() == "?" && m.settings == nil && !m.editingText() && m.screen != "help" && m.screen != "busy" && m.screen != "magpie-busy" && m.screen != "accounts-busy" && m.screen != "accounts-resetting" {
+	if key, ok := msg.(tea.KeyMsg); ok && key.String() == "?" && m.settings == nil && !m.editingText() && m.screen != "help" && m.screen != "busy" && m.screen != "magpie-busy" && m.screen != "accounts-busy" && m.screen != "accounts-resetting" && m.screen != "cli-updating" {
 		m.secondaryHelpScroll = m.scroll
 		m.secondaryHelpFocus = m.uiFocus
 		m.previous = m.screen
@@ -125,6 +125,11 @@ func (m harborModel) updatePage(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if n.screen == "sessions" {
 			n.uiFocus = "list"
 			n.scroll = 0
+		}
+		if strings.HasPrefix(n.screen, "cli-") {
+			if pollCmd := n.scheduleCLIJobPoll(); pollCmd != nil {
+				cmd = tea.Batch(cmd, pollCmd)
+			}
 		}
 		if n.notice == m.notice && (m.noticeTransient || ordinaryNotice(m.notice) || !feedbackDocumentTransition(m.screen, n.screen)) {
 			n.notice = ""
@@ -156,6 +161,9 @@ func (m harborModel) updateFrame(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return next, cmd
 	case appExtensionsLocalLoaded, appCodexSkillsLoaded, appSkillsSearchLoaded, appExtensionToggled, appExtensionExecDone:
 		next, cmd, _ := m.extensionsPageInput(msg)
+		return next, cmd
+	case appCLIProbed, appCLIChecked, appCLIJobStarted, appCLIJobsPolled, appCLIJobTick, appCLIJobCancelled, appCLIJobFocused, appCLIPathSaved:
+		next, cmd, _ := m.cliPageInput(msg)
 		return next, cmd
 	}
 	if m.settings != nil && !isRuntimeRefresh(msg) {
@@ -295,7 +303,7 @@ func ordinaryNotice(s string) bool {
 func feedbackDocumentTransition(from, to string) bool {
 	isDocument := func(screen string) bool {
 		switch screen {
-		case "help", "error", "detail", "confirm-evidence", "magpie-detail", "new-instance-detail", "magpie-context":
+		case "help", "error", "detail", "confirm-evidence", "magpie-detail", "new-instance-detail", "magpie-context", "cli-detail":
 			return true
 		}
 		return false

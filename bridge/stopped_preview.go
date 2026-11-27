@@ -62,7 +62,7 @@ type stoppedPreviewReader interface {
 }
 
 func stoppedTargetForPreview(view sessionView) (stoppedPreviewTarget, bool) {
-	if view.External || view.Archived {
+	if view.External {
 		return stoppedPreviewTarget{}, false
 	}
 	if view.DiscoveryWarning != "" || view.Runtime.Presence == "stale" {
@@ -429,7 +429,7 @@ func (harborService) ReadStoppedPreview(ctx context.Context, target stoppedPrevi
 		return previewSnapshot{}, false, err
 	}
 	current, err := getSession(target.id)
-	if err != nil || current.Archived || current.RunToken != target.run || processGroupActive(current.ProcessGroup) || sessionLaunchPending(current) {
+	if err != nil || current.RunToken != target.run || processGroupActive(current.ProcessGroup) || sessionLaunchPending(current) {
 		return previewSnapshot{}, false, nil
 	}
 	return loadStoppedPreview(root, target)

@@ -178,6 +178,35 @@ func TestStoppedPreviewSaveLoadAttributionAndSanitization(t *testing.T) {
 	}
 }
 
+func TestStoppedPreviewRemainsVisibleAfterArchive(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	root := testManagedHome(t)
+	view := stoppedSessionFixture(testSessionID('a'), "Archived fixture", "run-a")
+	view.Version, view.WorkingDirectory, view.Archived = 3, root, true
+	if err := withSessions(func([]session) ([]session, error) { return []session{view.session}, nil }); err != nil {
+		t.Fatal(err)
+	}
+	const marker = "ARCHIVED-LAST-SCREEN"
+	source := previewTarget{id: view.ID, instance: view.HerdrSocketIdentity, tab: view.HerdrTab,
+		pane: view.HerdrPane, terminal: "term-a", client: view.CLI, run: view.RunToken}
+	if err := saveStoppedPreview(root, source, previewSnapshot{lines: []string{marker}}, *view.LastExitAt); err != nil {
+		t.Fatal(err)
+	}
+	target, ok := stoppedTargetForPreview(view)
+	if !ok {
+		t.Fatal("archived session could not look up its stopped preview")
+	}
+	frame, ok, err := (harborService{}).ReadStoppedPreview(context.Background(), target)
+	if err != nil || !ok {
+		t.Fatalf("archived preview: ok=%v err=%v", ok, err)
+	}
+	model := harborModel{preview: previewState{stoppedTarget: target, frame: frame}}
+	geometry := sessionColumns(102, 20)
+	if rendered := strings.Join(model.previewPane(view, geometry), "\n"); !strings.Contains(rendered, marker) || !strings.Contains(rendered, "Last screen") {
+		t.Fatalf("archived preview did not render: %q", rendered)
+	}
+}
+
 func TestStoppedPreviewCleanupOnDelete(t *testing.T) {
 	root := testManagedHome(t)
 	idA, idB := testSessionID('1'), testSessionID('2')

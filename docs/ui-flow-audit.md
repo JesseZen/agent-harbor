@@ -1,5 +1,23 @@
 # UI 实机走查 — 2026-11-17
 
+## Connections → Remote machines 与 3 步 SSH 添加向导（2026-11-27）
+
+已实现：
+- `Connections` 顶栏下新增二级切换条（`Magpie gateways | Remote machines`，窄屏缩写 `Gateways | Remote`，`m` 键或点击切换，顶层保持 5 个 Tab 且 `←→/hl` 仍切主 Tab），`Magpie gateways` 原有交互回归未受影响。
+- `Remote machines` 宽屏（`>= 90` 列且正文 `>= 10` 行）采用左列表 + 单竖线 `│` + 右详情分栏：左栏展示已保存机器、单字形语义状态（`●`/`○`/`!`）与 SSH 目标，支持 `/` 搜索与滚轮；右栏展示 SSH target、Session、Profile ID、Executable、错误诊断与 Herdr 侧边栏使用提示。窄屏退化为单列 + 单行摘要，`i` 打开滚动 Details 页，`Enter`/`c` 异步重连，`r` 刷新，`d` 打开显式移除确认页（按 opaque Profile ID 移除并明示远端任务继续运行）。
+- 3 步渐进式添加向导（`a` 打开，全程 OpenSSH 密钥 / `~/.ssh/config`，无密码框）：
+  1. `1 Target`：自动解析 `~/.ssh/config`（含 `Include`、过滤通配与 `Match` 块）实时模糊筛选，支持直接输入 `user@host[:port]` 或粘贴 `ssh -p ...` 命令，右侧实时预览解析结果与默认机器名。
+  2. `2 Check & setup`：异步非阻塞 SSH 探测远端 OS/架构与 Harbor；若远端已装 Harbor 直接调用 `<harbor> cli probe codex [--state ...] --json` 获取权威 `cliStatus`（开发阶段假定最新 Harbor，不做旧版兜底）。提供「复用已有 Harbor / 远端直连 `install.sh` / 本机代下校验后 SSH 上传」与对齐的 Codex 安装模式，自定义路径与版本收进可折叠 `Advanced`（`a` 切换，`n` 改名）。
+  3. `3 Connect`：通过通道流式更新分步进度（校验 SSH → 可选安装 Harbor → `cli probe codex` → 可选 `cli install codex` 或本机 `cliDownloadPackage` + SSH 上传 `.tar.gz` + `--from-archive --sha256` → `remote prepare --native` → `herdr machine add`），`Esc` 取消上下文，失败时支持 `s` 一键在远端下载与本机上传间切换重试。
+- CLI 同步扩展 `agent-harbor remote probe --ssh HOST [--port PORT] [--state PATH] [--json]` 与 `remote add --port / --install none|auto|remote|local`，保留既有 `remote add --binary` 快速路径兼容。
+
+验证结果（macOS arm64 + 真实 CNB Linux amd64 双机实测）：
+- 隔离 `/private/tmp` 环境全量 `go test ./...` 通过（`197.2s`），`go vet ./...` 与 `-race` 专项+回归测试（含 `ssh_config_test.go`、`remote_install_test.go`、`app_remote_test.go`、`remote_test.go` 及 `Connections / Mouse / Search / Shortcuts / Feedback` 回归）通过，包含 `cliDownloadPackage` 真实调用本地 `httptest` 源 + SHA-256 校验 + SSH 管道上传与 `--from-archive --sha256` 验证，以及 `160×45`、`100×30`、`80×24`、`60×24`、`45×15` 窄编辑/点击命中与 `NO_COLOR` / `AGENT_HARBOR_ASCII=1` 零溢出断言。
+- 隔离真实 Herdr `0.9.5` / tmux 弹窗门禁 `bridge/tests/remote_ssh_popup.py` 通过，覆盖外层 `160×45`、`100×30`、`80×24`、`60×24` 四尺寸的 `Magpie gateways` 回归、`Remote machines` 列表、`1 Target`、`2 Check & setup`、`Advanced` 折叠与 `?` Help；另补采真实连上 `CNB-Live` 后的宽窄列表与移除确认页，共 21 帧脱敏 ANSI 捕获在 CNB 经仓库 Unicode 15 渲染器（`bridge/tests/render_terminal.cjs`）生成 PNG 并逐帧人工复核对齐、分隔线与底栏无溢出（属终端重渲染，非原生像素截图）。
+- 真实 Mac arm64 → CNB Linux amd64（Debian glibc 2.41）跨主机 OpenSSH 实测全链路通过（本地使用隔离 `/private/tmp` 状态目录）：真实 `remote probe --ssh cnb --json`；真实从 GitHub Releases 本地代下 `v0.1.0-dev.15-linux-amd64` + SHA-256 校验 + SSH 上传安装到 `/root/.local/share/agent-harbor/current/`；更新 Linux 最新 `agent-harbor` 后真实运行远端 `cli probe codex --state --json`（识别 `codex 0.172.0 npm compatible`）；真实 `remote add CNB-Live --ssh cnb --install auto --native`、`remote list --json`、`remote status CNB-Live --json`（`reachable`）与 `remote remove`；真实跨平台下载官方 Linux `codex-package-x86_64-unknown-linux-musl.tar.gz` + SSH 上传 + 远端 `cli install codex --from-archive --sha256 --json`（安装为 `harbor-managed`、`compatible` 且 `app_server/remote_socket/no_daemon` 全绿）。该轮实测抓出并修复了 CLI 强加 `-o StrictHostKeyChecking=yes` 覆盖 `~/.ssh/config`（导致 CNB 等临时容器失败）的问题。
+
+未验证项：原生终端像素截图。
+
 ## Settings → CLI 客户端管理（2026-11-27）
 
 已实现：

@@ -153,6 +153,7 @@ type harborModel struct {
 	ext                 extensionState
 	cli                 cliUIState
 	cliReturn           string
+	remote              remoteUIState
 	reviewedSelection   *codexSelection
 	selectionReviewErr  error
 	selectionFallback   bool
@@ -784,6 +785,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.cancelRefresh != nil {
 				m.cancelRefresh()
 			}
+			m.cancelRemoteTasks()
 			return m, tea.Quit
 		}
 		m.notice = msg.err.Error()
@@ -941,6 +943,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.cancelRefresh != nil {
 				m.cancelRefresh()
 			}
+			m.cancelRemoteTasks()
 			return m, tea.Quit
 		}
 		if m.screen == "busy" || m.screen == "magpie-busy" || m.screen == "accounts-busy" {
@@ -1030,6 +1033,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if m.cancelRefresh != nil {
 					m.cancelRefresh()
 				}
+				m.cancelRemoteTasks()
 				return m, tea.Quit
 			}
 			return m, nil
@@ -1052,6 +1056,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.cancelRefresh != nil {
 				m.cancelRefresh()
 			}
+			m.cancelRemoteTasks()
 			return m, tea.Quit
 		}
 		if m.screen == "magpie-confirm" || m.screen == "confirm" || m.screen == "new-review" || m.screen == "new-notice" {
@@ -1133,6 +1138,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.cancelRefresh != nil {
 				m.cancelRefresh()
 			}
+			m.cancelRemoteTasks()
 			return m, tea.Quit
 		}
 		if key == "esc" {

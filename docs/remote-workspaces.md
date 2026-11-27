@@ -25,13 +25,25 @@ Confirm ordinary SSH access and the server's host key through your usual SSH
 configuration. Then, from your laptop:
 
 ```sh
+agent-harbor remote probe --ssh workbox [--port 2222] [--state /srv/harbor-state] [--json]
 agent-harbor remote add Build \
   --ssh workbox \
   --binary /srv/harbor/agent-harbor \
   --state /srv/harbor-state \
   --native
+# Or install Harbor and missing Codex automatically (server download or local download + SSH upload):
+agent-harbor remote add Build \
+  --ssh workbox \
+  --install auto \
+  --native
 agent-harbor
 ```
+
+You can also manage remote machines directly inside the Harbor popup under
+**Connections → Remote machines** (`m` toggles between Magpie gateways and
+Remote machines): inspect status, reconnect, remove local profiles, or press `a`
+to run the 3-step OpenSSH setup wizard (`~/.ssh/config` picker, preflight check
+with `cli probe codex`, and server download or local-download + SSH upload).
 
 Replace the SSH alias and absolute server paths. `--native` explicitly chooses
 the server's native client configuration at first setup; it does not modify an

@@ -1,5 +1,11 @@
 # Harbor 视觉一致性检查
 
+## Connections → Remote machines 与 3 步 SSH 添加向导（2026-11-27）
+
+顶层导航维持 5 个 Tab；`Connections` 在主 Tab 下方增加轻量子视图切换条（`Magpie gateways | Remote machines`，`< 68` 列缩为 `Gateways | Remote`），无额外外框。`Remote machines` 列表与 3 步向导（`1 Target › 2 Check & setup › 3 Connect`）在宽屏（`>= 90` 列）采用左右双栏加单竖线 `│`，复用共享搜索框、灰色分组横条 `groupBand`、单字形语义状态（`●`/`○`/`!`，ASCII 退化 `*`/`o`/`!`）与固定两行底栏；右栏对齐展示连接预览、探测汇总与 `--native` 边界说明，消除单选行内冗长副文案截断。窄屏（`< 90` 列，含 `60×24`）隐藏右栏，列表保留 1 行聚焦摘要与 `i` Details，向导收束为单列且无截断溢出，全面兼容 `NO_COLOR` 与 `AGENT_HARBOR_ASCII=1`。
+
+已在 macOS arm64 隔离真实 Herdr `0.9.5` / tmux 的外层 `160×45`、`100×30`、`80×24`、`60×24` 运行 `bridge/tests/remote_ssh_popup.py` 采集 18 帧脱敏 ANSI（覆盖 `Magpie gateways` 回归、`Remote machines` 空列表、向导 Step 1 / Step 2 / Advanced 与 Help），另补采连上真实 `CNB-Live` 后的宽窄列表与移除确认页共 21 帧，在 CNB 经仓库 Unicode 15 渲染器（`bridge/tests/render_terminal.cjs`）生成 PNG 并逐帧复核（终端重渲染，非原生像素截图）；同时完成真实 Mac arm64 → CNB Linux amd64 双机 SSH 探测、Harbor/Codex 本地代下上传安装与 `remote add/list/status/remove` 实测；Go 渲染测试另校验四尺寸、`45×15` 窄屏编辑/鼠标命中及无色/ASCII 零溢出。原生终端像素截图待补。
+
 ## Settings → CLI 客户端管理（2026-11-27）
 
 顶层导航保持 5 个 Tab；`Settings → Environment & Profiles` 在 `Profiles & environments` 下新增 `CLI clients` 行，沿用 omp 风格双栏与底部灰字说明。进入 `⚓ Harbor › CLI clients` 子页后，宽屏（`>= 90` 列）采用 42%/58% 左右栏与单条 `│` 竖线分隔，无嵌套边框；每行仅用 1 个语义状态字形（`●`/`!`/`○`/`↻` + `ok`/`warn`/`bad`/`muted`/`title`）加版本号、可选 `↑ <latest>` 更新标记或 `Updating 38%` 实时进度。窄屏（`< 90` 列，含 `60×24`）隐藏右栏，底部留 1 行聚焦摘要与固定 2 行底栏，完整路径与 SHA-256 收进 `Enter`/`i` Details；更新确认页按 Enter 进入实时进度页 `cli-updating`（支持 `▆` 进度条、4 步清单与实时日志流，`Esc` 退回列表不中断后台 Herdr tab，`f` 聚焦后台 tab，`x` 取消），复用 `uiPage`/`secondaryDocument`/`textEntry` 共享壳，支持 `NO_COLOR` 与 `AGENT_HARBOR_ASCII=1`。

@@ -18,7 +18,7 @@ func (m harborModel) connectionActions() []uiAction {
 		}
 		a = append(a, uiAction{ID: "conn:enter", Label: "Manage selected providers", Key: "enter", Primary: true, Disabled: reason}, uiAction{ID: "conn:i", Label: "Details", Key: "i"})
 	}
-	return append(a, uiAction{ID: "conn:s", Label: "Start Harbor-managed", Key: "s"}, uiAction{ID: "conn:x", Label: "Stop Harbor-managed", Key: "x"}, uiAction{ID: "conn:w", Label: "Harbor-managed web", Key: "w"})
+	return append(a, uiAction{ID: "conn:s", Label: "Start Harbor-managed", Key: "s"}, uiAction{ID: "conn:x", Label: "Stop Harbor-managed", Key: "x"}, uiAction{ID: "conn:w", Label: "Harbor-managed web", Key: "w"}, uiAction{ID: "conn:m", Label: "Remote machines", Key: "m"})
 }
 func (m harborModel) connectionPage() (uiPage, bool) {
 	if !strings.HasPrefix(m.screen, "magpie") {
@@ -30,6 +30,7 @@ func (m harborModel) connectionPage() (uiPage, bool) {
 	p := newUIPage(m.width, 10000)
 	p.line(paint(fg("brand"), "🐦 Harbor · Connections"))
 	p.tabs("magpie", m.uiHover, m.uiFocus)
+	p.connectionsSubBar("magpie", m.uiHover)
 
 	if m.notice != "" {
 		for _, line := range strings.Split(ansi.Wrap(m.notice, max(1, m.width-2), ""), "\n") {
@@ -60,12 +61,12 @@ func (m harborModel) connectionPage() (uiPage, bool) {
 		if r.Detail != "" {
 			p.line(r.Detail)
 		}
-		p.shortcuts(a[2:len(a)-3], m.uiFocus)
+		p.shortcuts(a[2:len(a)-4], m.uiFocus)
 
 	}
 	p.line(paint(fg("section"), "Harbor-managed gateway · "+managedInstanceID))
 
-	p.shortcuts(a[len(a)-3:], m.uiFocus)
+	p.shortcuts(a[len(a)-4:], m.uiFocus)
 	p.Height = m.height
 	if p.Hint == "" {
 		p.Hint = "↑↓/jk select · " + tabHint + " · / search · PgUp/PgDn scroll"
@@ -108,6 +109,13 @@ func (m harborModel) connectionDocument() uiPage {
 func (m harborModel) connectionActivate(id string) (tea.Model, tea.Cmd) {
 	if strings.HasPrefix(id, "nav:") {
 		return m.activateSessions(id)
+	}
+	if id == "conn-sub:magpie" {
+		return m, nil
+	}
+	if id == "conn-sub:remote" || id == "conn:m" {
+		cmd := m.openRemoteMachines()
+		return m, cmd
 	}
 	if strings.HasPrefix(id, "instance:") {
 		for i, r := range m.instanceRows() {

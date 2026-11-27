@@ -10,7 +10,7 @@ type appNoticeExpired struct{ id uint64 }
 
 // Text fields own printable input, including the details shortcut.
 func (m harborModel) editingText() bool {
-	if m.codexEditorText() {
+	if m.codexEditorText() || m.remoteEditingText() {
 		return true
 	}
 	if m.screen == "new-directory" {
@@ -165,6 +165,9 @@ func (m harborModel) updateFrame(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case appCLIProbed, appCLIChecked, appCLIJobStarted, appCLIJobsPolled, appCLIJobTick, appCLIJobCancelled, appCLIJobFocused, appCLIPathSaved:
 		next, cmd, _ := m.cliPageInput(msg)
 		return next, cmd
+	case appRemoteMachinesLoaded, appRemoteStatusLoaded, appRemoteActionDone, appRemoteProbeDone, appRemoteSetupEvent:
+		next, cmd, _ := m.remotePageInput(msg)
+		return next, cmd
 	}
 	if m.settings != nil && !isRuntimeRefresh(msg) {
 		return m.update(msg)
@@ -174,6 +177,9 @@ func (m harborModel) updateFrame(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	if key, ok := msg.(tea.KeyMsg); ok && !m.editingText() && !m.archivedView {
 		tab := m.screen
+		if tab == "remote-list" {
+			tab = "magpie"
+		}
 		if next := adjacentTab(tab, key.String()); next != "" {
 			return m.activateSessions("nav:" + next)
 		}

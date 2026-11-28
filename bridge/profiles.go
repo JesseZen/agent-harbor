@@ -187,30 +187,22 @@ func withProfiles(create bool, fn func(*profileRegistry) (bool, error)) error {
 
 // Canonical directories only: even a symlink in an ancestor is rejected.
 func profileDirectory(path string, private bool) (string, error) {
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
-		return "", ErrProfileHome
-	}
-	canonical, err := filepath.EvalSymlinks(path)
-	if err != nil || canonical != path {
-		return "", ErrProfileHome
-	}
-	info, err := os.Lstat(path)
-	if err != nil || !info.IsDir() {
-		return "", ErrProfileHome
-	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || stat.Uid != uint32(os.Getuid()) || info.Mode().Perm()&0500 != 0500 || private && info.Mode().Perm() != 0700 {
-		return "", ErrProfileHome
-	}
-	f, err := os.Open(path)
+	f, stat, info, err := openVerifiedDirectory(path, false)
 	if err != nil {
 		return "", ErrProfileHome
 	}
 	defer f.Close()
+	if stat.Uid != uint32(os.Getuid()) || info.Mode().Perm()&0500 != 0500 || private && info.Mode().Perm() != 0700 {
+		return "", ErrProfileHome
+	}
 	if _, err = f.Readdirnames(1); err != nil && !errors.Is(err, io.EOF) {
 		return "", ErrProfileHome
 	}
-	return fmt.Sprintf("%d:%d", stat.Dev, stat.Ino), nil
+	id, err := directoryIdentityFromFD(int(f.Fd()), stat)
+	if err != nil {
+		return "", ErrProfileHome
+	}
+	return id, nil
 }
 
 func profilePathsOverlap(a, b string) bool {
@@ -426,7 +418,7 @@ func (harborService) ResolveProfileClient(req profileClientRequest) (profileClie
 		if err != nil {
 			return profileClientEnvironment{}, err
 		}
-		if identity != pair[1] {
+		if !directoryIdentityMatches(pair[1], identity) {
 			return profileClientEnvironment{}, ErrProfileIdentity
 		}
 	}

@@ -12,7 +12,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"syscall"
 )
 
 func defaultAGYAdminSettingsPaths() []string {
@@ -94,7 +93,7 @@ func resolveAGYProfile(binding profileBinding, selected profile, home profileCli
 		return profileClientEnvironment{}, ErrProfileIdentity
 	}
 	identity, err := profileDirectory(home.Home, false)
-	if err != nil || identity != home.HomeIdentity {
+	if err != nil || !directoryIdentityMatches(home.HomeIdentity, identity) {
 		return profileClientEnvironment{}, fmt.Errorf("Antigravity user home: %w", ErrProfileHome)
 	}
 	env, err := userEnvironment()
@@ -153,15 +152,12 @@ func observedDirectoryIdentity(path string) (string, error) {
 	if err != nil || canonical != path {
 		return "", errors.New("working directory changed")
 	}
-	info, err := os.Stat(path)
+	f, stat, _, err := openVerifiedDirectory(path, true)
 	if err != nil {
-		return "", err
+		return "", errors.New("working directory changed")
 	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return "", errors.New("working directory identity unavailable")
-	}
-	return fmt.Sprintf("%d:%d", stat.Dev, stat.Ino), nil
+	defer f.Close()
+	return directoryIdentityFromFD(int(f.Fd()), stat)
 }
 
 func checkAGYEnvironment(s session, environment profileClientEnvironment) error {
@@ -176,9 +172,9 @@ func checkAGYEnvironment(s session, environment profileClientEnvironment) error 
 		return err
 	}
 	switch {
-	case current.ProjectIdentity != s.AGYEnvironment.ProjectIdentity:
+	case !directoryIdentityMatches(s.AGYEnvironment.ProjectIdentity, current.ProjectIdentity):
 		return errors.New("Antigravity project was replaced; restore the original directory before recovery")
-	case current.HistoryIdentity != s.AGYEnvironment.HistoryIdentity:
+	case !directoryIdentityMatches(s.AGYEnvironment.HistoryIdentity, current.HistoryIdentity):
 		return errors.New("Antigravity history root was replaced; restore the original environment before recovery")
 	}
 	return nil

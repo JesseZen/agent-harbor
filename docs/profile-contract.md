@@ -19,7 +19,7 @@ workspaces reuse and validate their `remote-context.json` identity. Resolve and
 execute on the owning server, never on a laptop with a similarly named Profile.
 Copying state to another server is not a supported identity migration.
 
-Each client reference records absolute canonical roots and device/inode identities.
+Each client reference records absolute canonical roots and persistent filesystem/inode identities (volume UUID or filesystem ID plus inode, with read compatibility for legacy `dev:ino` records across OS device-number changes).
 Missing, unreadable, symlinked, replaced or overlapping roots require repair;
 recovery does not recreate them. Rename does not move data. Profile creation
 creates empty private Codex, SQLite and runtime roots; it imports no settings,

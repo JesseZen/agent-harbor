@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -69,7 +70,7 @@ func TestHarborSessionsAtPracticalSizes(t *testing.T) {
 }
 
 func TestHarborStopAndRemoveRequireReview(t *testing.T) {
-	for _, action := range []struct{ key, call, note string }{{"s", "stop one", "conversation stays resumable"}, {"x", "remove one", "Codex history is kept"}} {
+	for _, action := range []struct{ key, call, note string }{{"s", "stop one", "conversation stays resumable"}, {"x", "stop one|remove one", "interrupt the current task"}} {
 		f := &fakeApplicationService{Sessions: []sessionView{{session: session{ID: "one", Name: "API", WorkingDirectory: "/projects/api", Mode: "local"}, Runtime: runtimeObservation{Presence: "observed", Activity: "working"}, Status: "Running"}}}
 		m := newHarborModel(f)
 		var model tea.Model = m
@@ -78,11 +79,11 @@ func TestHarborStopAndRemoveRequireReview(t *testing.T) {
 		if !strings.Contains(model.View(), action.note) {
 			t.Fatal(model.View())
 		}
-		if strings.Contains(strings.Join(f.Calls, "|"), action.call) {
+		if strings.Contains(strings.Join(f.Calls, "|"), "stop one") || strings.Contains(strings.Join(f.Calls, "|"), "remove one") {
 			t.Fatal("acted before confirmation")
 		}
 		model = appKey(model, "esc")
-		if strings.Contains(strings.Join(f.Calls, "|"), action.call) {
+		if strings.Contains(strings.Join(f.Calls, "|"), "stop one") || strings.Contains(strings.Join(f.Calls, "|"), "remove one") {
 			t.Fatal("acted on cancel")
 		}
 		model = appKey(model, action.key)
@@ -90,6 +91,64 @@ func TestHarborStopAndRemoveRequireReview(t *testing.T) {
 		if !strings.Contains(strings.Join(f.Calls, "|"), action.call) {
 			t.Fatal(f.Calls)
 		}
+	}
+}
+
+func TestHarborStopAndRemoveFooterClickAndProgress(t *testing.T) {
+	f := &fakeApplicationService{Sessions: []sessionView{{
+		session: session{ID: "one", Name: "API", CLI: "codex"},
+		Runtime: runtimeObservation{Presence: "observed", Activity: "idle"},
+	}}}
+	m := newHarborModel(f)
+	m.width, m.height = 40, 15
+	model, _ := m.Update(m.Init()())
+	model = appKey(model, "x")
+	review := model.(harborModel)
+	review.reviewOpenedAt = time.Time{}
+	for _, hit := range review.reviewLayout().Hits {
+		if hit.ID != "review:enter" {
+			continue
+		}
+		progress, complete := review.Update(tea.MouseMsg{
+			X: hit.X, Y: hit.Y, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft,
+		})
+		if complete == nil || !strings.Contains(progress.View(), "Waiting for the process to exit.") {
+			t.Fatal(progress.View())
+		}
+		if next, again := progress.Update(uiKey("enter")); again != nil || next.(harborModel).screen != "busy" {
+			t.Fatal("repeated Enter while stopping")
+		}
+		done := settleApp(progress, complete).View()
+		if !strings.Contains(done, "Stopped and removed API.") {
+			t.Fatal(done)
+		}
+		return
+	}
+	t.Fatal("stop and remove is unreachable by mouse")
+}
+
+func TestHarborStopAndRemoveFailureSurvivesHelpAndRefresh(t *testing.T) {
+	f := &fakeApplicationService{Sessions: []sessionView{{
+		session: session{ID: "one", Name: "API", CLI: "codex"},
+		Runtime: runtimeObservation{Presence: "observed", Activity: "idle"},
+	}}}
+	m := newHarborModel(f)
+	model, _ := m.Update(m.Init()())
+	model = appKey(model, "x")
+	f.Err = errors.New("cannot verify process ownership")
+	model = appKey(model, "enter")
+	f.Err = nil
+	model = appKey(model, "?")
+	help := model.(harborModel)
+	model, _ = help.Update(appLoaded{generation: help.listGeneration, err: errors.New("workspace unavailable")})
+	model = appKey(model, "esc")
+	for _, want := range []string{"cannot verify process ownership", "The Harbor record was kept."} {
+		if !strings.Contains(model.View(), want) {
+			t.Fatal(model.View())
+		}
+	}
+	if strings.Contains(strings.Join(f.Calls, "|"), "remove one") {
+		t.Fatal(f.Calls)
 	}
 }
 

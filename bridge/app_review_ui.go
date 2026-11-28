@@ -16,6 +16,19 @@ type appReviewedResult struct {
 	result     tea.Msg
 }
 
+const stopAndRemoveAction = "stop-and-remove"
+
+func (m harborModel) showingStopAndRemoveError() bool {
+	return m.action == stopAndRemoveAction && (m.screen == "error" || m.screen == "help" && m.previous == "error")
+}
+
+func (m harborModel) stopAndRemoveImpact() string {
+	if m.reviewedObservation != nil && m.reviewedObservation.Activity == "working" {
+		return "This will interrupt the current task and remove the Harbor record. Saved conversation history is kept."
+	}
+	return "This stops the process and any work in progress, then removes the Harbor record. Saved conversation history is kept."
+}
+
 func (m harborModel) reviewActions() []uiAction {
 	out := []uiAction{}
 	if m.isEnterRecovery() && m.recoveryBlocked != "" {
@@ -32,6 +45,9 @@ func (m harborModel) reviewActions() []uiAction {
 		out = append(out, uiAction{ID: "review:b", Key: "b", Label: "Use recorded model"})
 	}
 	label := map[string]string{"start": "Start session", "stop": "Stop process", "remove": "Remove record", "resume": "Resume conversation", "query-resume": "Resume conversation", "review-reference": "Save reviewed reference", "close-previous": "Close inspected shell"}[m.action]
+	if m.action == stopAndRemoveAction {
+		label = reviewActionLabel(m.action)
+	}
 	disabled := ""
 	if m.action == "review-reference" && !m.referenceAccepted {
 		disabled = "Choose the saved conversation first"
@@ -71,6 +87,9 @@ func (m harborModel) reviewLayout() uiPage {
 	}
 	if !m.isEnterRecovery() || len(m.recoveryCandidates) < 2 {
 		p.line(paint(fg("text"), cleanUI(m.reviewed.Name)))
+	}
+	if m.action == stopAndRemoveAction && m.reviewedObservation != nil {
+		p.field("", "", "Status", runtimeLabel(*m.reviewedObservation), false, false)
 	}
 	if m.isEnterRecovery() {
 		if m.notice != "" && m.notice != m.recoveryBlocked {
@@ -112,7 +131,7 @@ func (m harborModel) reviewLayout() uiPage {
 	if m.reviewed.Conversation != nil {
 		conversation = m.reviewed.Conversation.Reference.Value
 	}
-	if m.action != "start" && !m.isEnterRecovery() {
+	if m.action != "start" && m.action != stopAndRemoveAction && !m.isEnterRecovery() {
 		p.field("", "💬", "Conversation", orUnknown(conversation), false, false)
 	}
 	if (m.action == "query-resume" || m.action == "resume") && m.reviewed.CLI == agyClient && m.recoveryBlocked == "" && !(m.choosingRecoveryTarget() && m.recoveryCursor < 0) {
@@ -135,9 +154,16 @@ func (m harborModel) reviewLayout() uiPage {
 		removeImpact = "Antigravity history is kept. Remove only the Harbor record."
 	}
 	impact := map[string]string{"start": "", "stop": "The conversation stays resumable.", "remove": removeImpact, "review-reference": "Save this review only. This does not resume the conversation.", "query-resume": "", "resume": "", "close-previous": "Close only the inspected idle shell; keep conversation and record."}[m.action]
+	impactRole := "muted"
+	if m.action == stopAndRemoveAction {
+		impact = m.stopAndRemoveImpact()
+		if m.reviewedObservation != nil && m.reviewedObservation.Activity == "working" {
+			impactRole = "warn"
+		}
+	}
 	for _, line := range strings.Split(ansi.Wrap(impact, max(1, m.width-2), ""), "\n") {
 		if line != "" {
-			p.line(paint(fg("muted"), line))
+			p.line(paint(fg(impactRole), line))
 		}
 	}
 	if m.action == "query-resume" {
@@ -304,6 +330,9 @@ func (m harborModel) updateReviewUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 }
 
 func reviewActionLabel(action string) string {
+	if action == stopAndRemoveAction {
+		return "Stop and remove"
+	}
 	label := map[string]string{"start": "Start session", "stop": "Stop process", "remove": "Remove record", "resume": "Resume conversation", "query-resume": "Resume conversation", "review-reference": "Review saved conversation", "close-previous": "Close inspected shell", "rename": "Rename session"}[action]
 	if label == "" {
 		return "Review session"

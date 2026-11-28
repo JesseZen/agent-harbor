@@ -45,12 +45,19 @@ func (m harborModel) secondaryContent() (string, string, []uiAction, bool) {
 		}
 		return title, textEntry(m.input, m.width, label) + "\n" + m.notice, []uiAction{{ID: "secondary:enter", Label: "Apply", Key: "enter", Primary: true}, {ID: "secondary:esc", Label: "Cancel", Key: "esc"}}, true
 	case "error":
+		if m.action == stopAndRemoveAction {
+			back.Label = "Back to Sessions"
+			return reviewActionLabel(m.action), m.reviewed.Name + "\n\n⚠ " + m.notice + "\nThe Harbor record was kept.", []uiAction{back}, true
+		}
 		actions := []uiAction{back, {ID: "secondary:r", Label: "Refresh", Key: "r", Primary: true}}
 		if m.errorReturn == "magpie" && m.noticeCanStart {
 			actions = append(actions, uiAction{ID: "secondary:s", Label: "Start managed", Key: "s"})
 		}
 		return "Action needs attention", m.notice + "\n\nNext: return to the target to review or edit it, or refresh its current state before trying again.", actions, true
 	case "busy":
+		if m.action == stopAndRemoveAction {
+			return reviewActionLabel(m.action), m.reviewed.Name + "\n\nStopping…\nWaiting for the process to exit.", nil, true
+		}
 		target := m.reviewed.Name
 		if target == "" {
 			target = m.draft.Name

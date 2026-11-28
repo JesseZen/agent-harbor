@@ -81,6 +81,12 @@ func (f *fakeApplicationService) Resume(a sessionApproval) error {
 	return f.call("resume " + a.Session.ID)
 }
 func (f *fakeApplicationService) Stop(a sessionApproval) error { return f.call("stop " + a.Session.ID) }
+func (f *fakeApplicationService) StopAndRemove(a sessionApproval) error {
+	if err := f.Stop(a); err != nil {
+		return err
+	}
+	return f.Remove(a)
+}
 func (f *fakeApplicationService) Rename(id, name string) error {
 	if err := f.call("rename " + id); err != nil {
 		return err

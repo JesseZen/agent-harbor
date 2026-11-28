@@ -106,6 +106,12 @@ reopen against a restarted Herdr server process with an empty `agent.list`, `ses
 selection switching, new-run and pane-reuse attribution rejection, snapshot cleanup
 on `Remove record`, and outer-to-inner popup dimensions across `160×45`, `100×30`,
 `80×24` and `60×24`, retaining sanitized ANSI frames for `render_terminal.cjs`.
+It also exercises `Stop and remove` at all four sizes, including cancel, the
+pending stop state, verified exit, record and snapshot cleanup, and preserved
+synthetic conversation history. It opens the popup from the target pane and holds
+the launch lock briefly after exit to verify both the popup and record handoff.
+A fixture that ignores SIGTERM exercises the timeout and the return to the
+retained, still-running record.
 
 ## Live popup upgrade
 

@@ -227,8 +227,11 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 		return err
 	}
 	cmd.Env = append(cmd.Env, "AH_SESSION_RUN_TOKEN="+plan.Token)
+	var slArgs codexStatusLineArgs
+	slOK := false
 	if !neutral && s.CLI == "codex" && s.CodexOptions != nil && s.CodexOptions.StatusLine == "harbor" {
-		if slArgs, ok, slNote := buildCodexStatusLineInjection(context.Background(), binary, environment, s, plan.Token); ok {
+		var slNote string
+		if slArgs, slOK, slNote = buildCodexStatusLineInjection(context.Background(), binary, environment, s, plan.Token); slOK {
 			queryLength := 0
 			if query != nil {
 				queryLength = len(query.Argv) - 1
@@ -326,6 +329,9 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 	}
 	if err := beginRun(s, kind, plan); err != nil {
 		return err
+	}
+	if slOK {
+		_ = ensureIsolatedCodexStatusLineMCPStub(environment, slArgs.harborBin)
 	}
 	var accountServer *ownedCodexServer
 	if ownsAccountServer {

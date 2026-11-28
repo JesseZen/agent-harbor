@@ -33,20 +33,51 @@ const (
 // Only allowlisted telemetry fields are decoded; message text, prompts, transcripts,
 // and credentials are never read or stored.
 type agyStatusLineInput struct {
+	CWD               string                    `json:"cwd"`
 	SessionID         string                    `json:"session_id"`
 	ConversationID    string                    `json:"conversation_id"`
 	ConversationTitle string                    `json:"conversation_title"`
+	TranscriptPath    string                    `json:"transcript_path"`
 	Version           string                    `json:"version"`
 	Product           string                    `json:"product"`
 	Model             *agyStatusLineModel       `json:"model"`
+	Workspace         *agyStatusLineWorkspace   `json:"workspace"`
 	ContextWindow     *agyStatusLineContext     `json:"context_window"`
 	Exceeds200kTokens *bool                     `json:"exceeds_200k_tokens"`
 	Quota             map[string]agyQuotaBucket `json:"quota"`
 	AgentState        string                    `json:"agent_state"`
+	VCS               *agyStatusLineVCS         `json:"vcs"`
+	Sandbox           *agyStatusLineSandbox     `json:"sandbox"`
+	Subagents         []agyStatusLineSubagent   `json:"subagents"`
+	TaskCount         int                       `json:"task_count"`
+	Vim               *agyStatusLineVim         `json:"vim"`
 	Email             string                    `json:"email"`
 	PlanTier          string                    `json:"plan_tier"`
 	CycleMode         string                    `json:"cycle_mode"`
 	TerminalWidth     int                       `json:"terminal_width"`
+}
+
+type agyStatusLineWorkspace struct {
+	CurrentDir string `json:"current_dir,omitempty"`
+	ProjectDir string `json:"project_dir,omitempty"`
+}
+
+type agyStatusLineVCS struct {
+	Type   string `json:"type,omitempty"`
+	Branch string `json:"branch,omitempty"`
+	Dirty  bool   `json:"dirty,omitempty"`
+}
+
+type agyStatusLineSandbox struct {
+	Enabled bool `json:"enabled,omitempty"`
+}
+
+type agyStatusLineSubagent struct {
+	Status string `json:"status,omitempty"`
+}
+
+type agyStatusLineVim struct {
+	Mode string `json:"mode,omitempty"`
 }
 
 type agyStatusLineModel struct {
@@ -91,12 +122,20 @@ type agyContextSnapshot struct {
 }
 
 type agyCacheSnapshot struct {
-	Available         bool     `json:"available"`
-	HitRatePercent    *float64 `json:"hit_rate_percent,omitempty"`
-	UnavailableReason string   `json:"unavailable_reason,omitempty"`
-	InputTokens       int64    `json:"input_tokens,omitempty"`
-	CacheReadTokens   int64    `json:"cache_read_tokens,omitempty"`
-	CacheCreateTokens int64    `json:"cache_creation_tokens,omitempty"`
+	Available                bool     `json:"available"`
+	HitRatePercent           *float64 `json:"hit_rate_percent,omitempty"`
+	UnavailableReason        string   `json:"unavailable_reason,omitempty"`
+	InputTokens              int64    `json:"input_tokens,omitempty"`
+	CacheReadTokens          int64    `json:"cache_read_tokens,omitempty"`
+	CacheCreateTokens        int64    `json:"cache_creation_tokens,omitempty"`
+	OverallAvailable         bool     `json:"overall_available,omitempty"`
+	OverallHitRatePercent    *float64 `json:"overall_hit_rate_percent,omitempty"`
+	OverallUnavailableReason string   `json:"overall_unavailable_reason,omitempty"`
+	TotalEvalInputTokens     int64    `json:"total_eval_input_tokens,omitempty"`
+	TotalCacheReadTokens     int64    `json:"total_cache_read_tokens,omitempty"`
+	TranscriptSize           int64    `json:"transcript_size,omitempty"`
+	TranscriptMtimeNs        int64    `json:"transcript_mtime_ns,omitempty"`
+	LastAccumulatedStepKey   string   `json:"last_accumulated_step_key,omitempty"`
 }
 
 // agyStatusSnapshot is the strict allowlisted local snapshot stored at mode 0600
@@ -109,6 +148,13 @@ type agyStatusSnapshot struct {
 	UpdatedAt         time.Time                 `json:"updated_at"`
 	ConversationID    string                    `json:"conversation_id,omitempty"`
 	ConversationTitle string                    `json:"conversation_title,omitempty"`
+	WorkingDir        string                    `json:"working_dir,omitempty"`
+	VCSBranch         string                    `json:"vcs_branch,omitempty"`
+	VCSDirty          bool                      `json:"vcs_dirty,omitempty"`
+	SandboxEnabled    bool                      `json:"sandbox_enabled,omitempty"`
+	VimMode           string                    `json:"vim_mode,omitempty"`
+	RunningSubagents  int                       `json:"running_subagents,omitempty"`
+	TaskCount         int                       `json:"task_count,omitempty"`
 	Model             *agyStatusLineModel       `json:"model,omitempty"`
 	Context           *agyContextSnapshot       `json:"context,omitempty"`
 	Cache             agyCacheSnapshot          `json:"cache"`
@@ -140,8 +186,9 @@ func runAGYStatusLine(ctx context.Context, args []string, stdin io.Reader, stdou
 	sessionID := flags.String("session", "", "Harbor session ID")
 	runToken := flags.String("run", "", "Harbor run token")
 	chainCmd := flags.String("chain", "", "Existing user statusLine command to chain-forward")
+	quiet := flags.Bool("quiet", false, "Record snapshot passively without printing Harbor status line")
 	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
-		return errors.New("usage: _agy-statusline --workspace ID --session ID --run TOKEN [--state-dir DIR] [--chain CMD]")
+		return errors.New("usage: _agy-statusline --workspace ID --session ID --run TOKEN [--state-dir DIR] [--chain CMD] [--quiet]")
 	}
 	raw, err := io.ReadAll(io.LimitReader(stdin, agyStatusMaxStdinBytes+1))
 	if err != nil {
@@ -168,12 +215,18 @@ func runAGYStatusLine(ctx context.Context, args []string, stdin io.Reader, stdou
 	if ws == "" {
 		ws = "local"
 	}
-	snap := buildAGYStatusSnapshot(ws, strings.TrimSpace(*sessionID), strings.TrimSpace(*runToken), input, ts)
-
+	sidClean := strings.TrimSpace(*sessionID)
+	runClean := strings.TrimSpace(*runToken)
 	root := strings.TrimSpace(*stateDir)
 	if root == "" {
 		root, _ = bridgeHome()
 	}
+	var prevSnap *agyStatusSnapshot
+	if root != "" && sidClean != "" && runClean != "" {
+		prevSnap, _ = readAGYStatusSnapshot(root, ws, sidClean, runClean)
+	}
+	snap := buildAGYStatusSnapshotWithPrev(ws, sidClean, runClean, input, prevSnap, ts)
+
 	if root != "" && snap.SessionID != "" && snap.RunToken != "" {
 		if writeErr := writeAGYStatusSnapshot(root, snap); writeErr != nil && stderr != nil {
 			fmt.Fprintf(stderr, "agy-statusline snapshot warning: %v\n", writeErr)
@@ -191,6 +244,9 @@ func runAGYStatusLine(ctx context.Context, args []string, stdin io.Reader, stdou
 			_, writeErr := stdout.Write(chainedOut)
 			return writeErr
 		}
+	}
+	if *quiet {
+		return nil
 	}
 
 	rendered := renderAGYStatusLine(snap, input.TerminalWidth, statusLineColorOff(), asciiUI())
@@ -232,9 +288,29 @@ func sanitizeSnapshotToken(s string, maxLen int) string {
 }
 
 func buildAGYStatusSnapshot(workspaceID, sessionID, runToken string, in agyStatusLineInput, now time.Time) agyStatusSnapshot {
+	return buildAGYStatusSnapshotWithPrev(workspaceID, sessionID, runToken, in, nil, now)
+}
+
+func buildAGYStatusSnapshotWithPrev(workspaceID, sessionID, runToken string, in agyStatusLineInput, prev *agyStatusSnapshot, now time.Time) agyStatusSnapshot {
 	convID := sanitizeSnapshotToken(in.ConversationID, 256)
 	if convID == "" {
 		convID = sanitizeSnapshotToken(in.SessionID, 256)
+	}
+	title := sanitizeSnapshotString(in.ConversationTitle, 200)
+	if title == "" && prev != nil && prev.ConversationID != "" && prev.ConversationID == convID {
+		title = prev.ConversationTitle
+	}
+	workDir := ""
+	if in.Workspace != nil && strings.TrimSpace(in.Workspace.CurrentDir) != "" {
+		workDir = sanitizeSnapshotString(in.Workspace.CurrentDir, 512)
+	} else if strings.TrimSpace(in.CWD) != "" {
+		workDir = sanitizeSnapshotString(in.CWD, 512)
+	}
+	runningSubs := 0
+	for _, sa := range in.Subagents {
+		if strings.EqualFold(strings.TrimSpace(sa.Status), "running") {
+			runningSubs++
+		}
 	}
 	snap := agyStatusSnapshot{
 		SchemaVersion:     agyStatusSnapshotSchemaVersion,
@@ -243,13 +319,26 @@ func buildAGYStatusSnapshot(workspaceID, sessionID, runToken string, in agyStatu
 		RunToken:          sanitizeSnapshotToken(runToken, 128),
 		UpdatedAt:         now.UTC(),
 		ConversationID:    convID,
-		ConversationTitle: sanitizeSnapshotString(in.ConversationTitle, 200),
-		Cache:             computeAGYCacheMetrics(in),
+		ConversationTitle: title,
+		WorkingDir:        workDir,
+		RunningSubagents:  runningSubs,
+		TaskCount:         max(0, in.TaskCount),
+		Cache:             computeAGYDualCache(in, prev, convID),
 		Email:             sanitizeSnapshotString(in.Email, 160),
 		PlanTier:          sanitizeSnapshotString(in.PlanTier, 80),
 		AgentState:        sanitizeSnapshotToken(strings.ToLower(in.AgentState), 40),
 		CycleMode:         sanitizeSnapshotToken(strings.ToLower(in.CycleMode), 40),
 		ClientVersion:     sanitizeSnapshotToken(in.Version, 80),
+	}
+	if in.VCS != nil && strings.TrimSpace(in.VCS.Branch) != "" {
+		snap.VCSBranch = sanitizeSnapshotString(in.VCS.Branch, 80)
+		snap.VCSDirty = in.VCS.Dirty
+	}
+	if in.Sandbox != nil {
+		snap.SandboxEnabled = in.Sandbox.Enabled
+	}
+	if in.Vim != nil && strings.TrimSpace(in.Vim.Mode) != "" {
+		snap.VimMode = sanitizeSnapshotToken(strings.ToLower(in.Vim.Mode), 32)
 	}
 	if in.Model != nil {
 		m := &agyStatusLineModel{
@@ -360,9 +449,13 @@ func isBusyAGYAgentState(state string) bool {
 	}
 }
 
-// computeAGYCacheMetrics calculates single-turn cache hit rate strictly from the
-// current payload (never carrying over prior turns).
 func computeAGYCacheMetrics(in agyStatusLineInput) agyCacheSnapshot {
+	return computeAGYDualCache(in, nil, sanitizeSnapshotToken(in.ConversationID, 256))
+}
+
+// computeAGYSingleTurnCache calculates single-turn cache hit rate strictly from the
+// current payload (never carrying over prior turns).
+func computeAGYSingleTurnCache(in agyStatusLineInput) agyCacheSnapshot {
 	if in.ContextWindow == nil || in.ContextWindow.CurrentUsage == nil {
 		return agyCacheSnapshot{Available: false, UnavailableReason: "no_current_usage"}
 	}
@@ -596,6 +689,10 @@ func buildAGYStatusLineSettingsFor(ahBin, stateRoot string, s session, runToken 
 	if !validAGYSnapshotSegment(ws) || !validAGYSnapshotSegment(s.ID) || !validAGYSnapshotSegment(runToken) {
 		return "", errors.New("invalid AGY statusLine routing metadata")
 	}
+	statusLineMode := ""
+	if s.AGYOptions != nil {
+		statusLineMode = strings.TrimSpace(s.AGYOptions.StatusLine)
+	}
 	userCfg := discoverAGYUserStatusLine(s.WorkingDirectory, env)
 	cmdParts := []string{
 		shellQuote(ahBin),
@@ -607,16 +704,26 @@ func buildAGYStatusLineSettingsFor(ahBin, stateRoot string, s session, runToken 
 	}
 	userActive := userCfg.Enabled == nil || *userCfg.Enabled
 	chainCmd := strings.TrimSpace(userCfg.Command)
-	if userActive && chainCmd != "" && !strings.Contains(chainCmd, "_agy-statusline") {
-		cmdParts = append(cmdParts, "--chain", shellQuote(chainCmd))
-	}
 	padding := 0
-	if userActive && userCfg.Padding != nil && *userCfg.Padding >= 0 {
-		padding = *userCfg.Padding
-	}
 	stackWithDefault := false
-	if userActive && userCfg.StackWithDefault != nil {
-		stackWithDefault = *userCfg.StackWithDefault
+	if statusLineMode == "harbor" {
+		// Explicit Harbor AGY status line: replace built-in bar with Harbor's
+		// single-stream AGY-native status line without mutating settings.json.
+		stackWithDefault = false
+	} else if userActive && chainCmd != "" && !strings.Contains(chainCmd, "_agy-statusline") {
+		// Inherit with user's configured statusLine: record snapshot then chain-forward.
+		cmdParts = append(cmdParts, "--chain", shellQuote(chainCmd))
+		if userCfg.Padding != nil && *userCfg.Padding >= 0 {
+			padding = *userCfg.Padding
+		}
+		if userCfg.StackWithDefault != nil {
+			stackWithDefault = *userCfg.StackWithDefault
+		}
+	} else {
+		// Inherit (default): keep AGY's built-in status line via stack_with_default=true
+		// and silent stdout (--quiet) while still recording passive snapshots for Harbor.
+		cmdParts = append(cmdParts, "--quiet")
+		stackWithDefault = true
 	}
 	payload := struct {
 		StatusLine struct {
@@ -726,6 +833,35 @@ func formatAGYCacheSummary(c agyCacheSnapshot, includeReason bool) string {
 		return "--"
 	}
 	return fmt.Sprintf("%d%%", int(math.Round(clampFloat(*c.HitRatePercent, 0, 100))))
+}
+
+func formatAGYOverallCacheSummary(c agyCacheSnapshot) string {
+	if c.OverallAvailable && c.OverallHitRatePercent != nil {
+		return fmt.Sprintf("%d%%", int(math.Round(clampFloat(*c.OverallHitRatePercent, 0, 100))))
+	}
+	return "--"
+}
+
+func formatAGYOverallOrTurnCacheSummary(c agyCacheSnapshot, includeReason bool) string {
+	if c.OverallAvailable && c.OverallHitRatePercent != nil {
+		return fmt.Sprintf("%d%%", int(math.Round(clampFloat(*c.OverallHitRatePercent, 0, 100))))
+	}
+	return formatAGYCacheSummary(c, includeReason)
+}
+
+func formatAGYCachePreview(c agyCacheSnapshot, expanded bool) string {
+	if !expanded {
+		return "Cache " + formatAGYOverallOrTurnCacheSummary(c, false)
+	}
+	overall := "--"
+	if c.OverallAvailable && c.OverallHitRatePercent != nil {
+		overall = fmt.Sprintf("%d%%", int(math.Round(clampFloat(*c.OverallHitRatePercent, 0, 100))))
+	}
+	turn := formatAGYCacheSummary(c, false)
+	if overall == "--" && turn == "--" {
+		return "Cache --"
+	}
+	return fmt.Sprintf("Cache %s (turn %s)", overall, turn)
 }
 
 func formatAGYQuotaAmount(amount float64, unit string) string {
@@ -1016,34 +1152,221 @@ func agyQuotaIsFullAvailable(b agyQuotaBucket, snapUpdatedAt, now time.Time) boo
 	return formatAGYQuotaResetCompact(b, snapUpdatedAt, now) == ""
 }
 
-func formatAGYStatusLineBucketValue(b agyQuotaBucket, noColor bool) string {
+const (
+	agyRGBHint       = "102;104;109" // #66686d (? for shortcuts)
+	agyRGBSep        = "104;106;111" // #686a6f (· separator & — unknown)
+	agyRGBLabel      = "122;125;132" // #7a7d84 (ctx / cache / window labels)
+	agyRGBModel      = "151;153;156" // #97999c (Gemini 4 Neon · high)
+	agyRGBPath       = "139;155;176" // #8b9bb0 (directory)
+	agyRGBTitle      = "143;170;196" // #8faac4 (conversation title)
+	agyRGBModeAuto   = "236;200;122" // #ecc87a (auto mode & warning quota)
+	agyRGBModePlan   = "137;196;232" // #89c4e8 (plan mode)
+	agyRGBModeAccept = "159;208;150" // #9fd096 (accept-edits & sandbox)
+	agyRGBCache      = "143;191;185" // #8fbfb9 (overall cache %)
+	agyRGBHealthy    = "156;207;151" // #9ccf97 (>=70% quota)
+	agyRGBCritical   = "229;143;140" // #e58f8c (<30% quota / >=90% ctx)
+	agyRGBActivity   = "168;156;200" // #a89cc8 (running subagents / tasks)
+)
+
+func agyPaintRGB(rgb, text string, noColor bool) string {
+	if noColor || text == "" || rgb == "" {
+		return text
+	}
+	return "\x1b[38;2;" + rgb + "m" + text + "\x1b[0m"
+}
+
+func formatAGYNativeModelAndEffort(m *agyStatusLineModel) (modelName, effort string) {
+	if m == nil {
+		return "", ""
+	}
+	name := strings.TrimSpace(cleanUI(m.DisplayName))
+	if name == "" {
+		name = strings.TrimSpace(cleanUI(m.ID))
+	}
+	effort = strings.ToLower(strings.TrimSpace(cleanUI(m.Effort)))
+	// Strip trailing " (High)" / " (Medium)" / etc. from DisplayName to mirror
+	// AGY's native `Gemini 4 Neon · high` separation without duplicating effort.
+	for _, known := range []string{"xhigh", "medium", "high", "low", "max"} {
+		suffix := " (" + known + ")"
+		if len(name) > len(suffix) && strings.EqualFold(name[len(name)-len(suffix):], suffix) {
+			name = strings.TrimSpace(name[:len(name)-len(suffix)])
+			if effort == "" {
+				effort = known
+			}
+			break
+		}
+	}
+	if effort == "" && m.ID != "" {
+		if _, emb := agyModelEmbeddedEffort(m.ID); emb != "" {
+			effort = emb
+		}
+	}
+	return name, effort
+}
+
+func formatAGYStatusLineDir(cwd string, narrow bool) string {
+	cwd = strings.TrimSpace(cleanUI(cwd))
+	if cwd == "" {
+		return ""
+	}
+	cleaned := filepath.Clean(cwd)
+	if narrow {
+		base := filepath.Base(cleaned)
+		if base != "" && base != "." && base != "/" {
+			return base
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		cleanHome := filepath.Clean(home)
+		if cleaned == cleanHome {
+			return "~"
+		}
+		if strings.HasPrefix(cleaned, cleanHome+string(filepath.Separator)) {
+			rel := "~" + cleaned[len(cleanHome):]
+			if len([]rune(rel)) <= 38 {
+				return rel
+			}
+		}
+	}
+	if len([]rune(cleaned)) <= 38 {
+		return cleaned
+	}
+	base := filepath.Base(cleaned)
+	if base != "" && base != "." && base != "/" {
+		return base
+	}
+	return cleaned
+}
+
+func formatAGYNativeQuotaBucket(b agyQuotaBucket, noColor bool) string {
 	switch {
 	case b.Disabled:
-		return ansiStatusColor("muted", "disabled", noColor)
+		return agyPaintRGB(agyRGBSep, "disabled", noColor)
 	case b.RemainingFraction != nil:
-		pctText := fmt.Sprintf("%d%%", agyQuotaFractionPercent(*b.RemainingFraction))
-		return ansiStatusColor(agyQuotaFractionRole(*b.RemainingFraction), pctText, noColor)
+		pct := agyQuotaFractionPercent(*b.RemainingFraction)
+		pctText := fmt.Sprintf("%d%%", pct)
+		rgb := agyRGBCritical
+		switch {
+		case pct >= 70:
+			rgb = agyRGBHealthy
+		case pct >= 30:
+			rgb = agyRGBModeAuto
+		}
+		return agyPaintRGB(rgb, pctText, noColor)
 	case b.RemainingAmount != nil:
-		return formatAGYQuotaAmount(*b.RemainingAmount, b.Unit)
+		return agyPaintRGB(agyRGBModel, formatAGYQuotaAmount(*b.RemainingAmount, b.Unit), noColor)
 	default:
 		return ""
 	}
 }
 
+// renderAGYStatusLine renders Harbor's single-stream status line matching
+// Antigravity CLI's native minimalist palette (`auto · Gemini 4 Neon · high`),
+// keeping `? for shortcuts` on the left when wide and wrapping cleanly at
+// segment boundaries on narrow terminals so Cache and Quota are never chopped off.
 func renderAGYStatusLine(snap agyStatusSnapshot, terminalWidth int, noColor, ascii bool) string {
-	sep := " · "
+	rawSep := " · "
+	unknownDash := "—"
 	ellipsis := "…"
 	if ascii {
-		sep = " | "
+		rawSep = " | "
+		unknownDash = "--"
 		ellipsis = "..."
 	}
-	parts := make([]string, 0, 8)
-	if model := formatAGYModelDisplay(snap.Model); model != "" {
-		parts = append(parts, model)
-	}
-	parts = append(parts, formatAGYContextSummary(snap.Context, true))
-	parts = append(parts, "Cache "+formatAGYCacheSummary(snap.Cache, false))
+	styledSep := agyPaintRGB(agyRGBSep, rawSep, noColor)
+	narrow := terminalWidth > 0 && terminalWidth < 88
 
+	segments := make([]string, 0, 10)
+
+	// 1. Mode / Sandbox / Vim tokens (matching native `auto · Gemini 4 Neon · high` order)
+	if mode := strings.ToLower(strings.TrimSpace(cleanUI(snap.CycleMode))); mode != "" {
+		modeRGB := agyRGBModeAuto
+		switch mode {
+		case "plan":
+			modeRGB = agyRGBModePlan
+		case "accept-edits":
+			modeRGB = agyRGBModeAccept
+		}
+		segments = append(segments, agyPaintRGB(modeRGB, mode, noColor))
+	}
+	if snap.SandboxEnabled {
+		segments = append(segments, agyPaintRGB(agyRGBModeAccept, "sandbox", noColor))
+	}
+	if snap.VimMode != "" {
+		segments = append(segments, agyPaintRGB(agyRGBModel, "vim:"+cleanUI(snap.VimMode), noColor))
+	}
+
+	// 2. Model & Effort (`Gemini 4 Neon · high`)
+	if modelName, effort := formatAGYNativeModelAndEffort(snap.Model); modelName != "" {
+		segments = append(segments, agyPaintRGB(agyRGBModel, modelName, noColor))
+		if effort != "" {
+			segments = append(segments, agyPaintRGB(agyRGBModel, effort, noColor))
+		}
+	}
+
+	// 3. Directory (+ optional VCS branch) & Conversation title
+	if dir := formatAGYStatusLineDir(snap.WorkingDir, narrow); dir != "" {
+		dirSeg := agyPaintRGB(agyRGBPath, dir, noColor)
+		if snap.VCSBranch != "" && !narrow {
+			br := cleanUI(snap.VCSBranch)
+			if snap.VCSDirty {
+				br += "*"
+			}
+			dirSeg += " " + agyPaintRGB(agyRGBLabel, br, noColor)
+		}
+		segments = append(segments, dirSeg)
+	}
+	if title := strings.TrimSpace(cleanUI(snap.ConversationTitle)); title != "" {
+		if narrow && len([]rune(title)) > 20 {
+			r := []rune(title)
+			title = string(r[:19]) + ellipsis
+		}
+		segments = append(segments, agyPaintRGB(agyRGBTitle, title, noColor))
+	}
+
+	// 4. Active subagents / background tasks (only when > 0)
+	if snap.RunningSubagents > 0 {
+		word := "agents"
+		if snap.RunningSubagents == 1 {
+			word = "agent"
+		}
+		segments = append(segments, agyPaintRGB(agyRGBActivity, fmt.Sprintf("%d %s", snap.RunningSubagents, word), noColor))
+	}
+	if snap.TaskCount > 0 {
+		word := "tasks"
+		if snap.TaskCount == 1 {
+			word = "task"
+		}
+		segments = append(segments, agyPaintRGB(agyRGBActivity, fmt.Sprintf("%d %s", snap.TaskCount, word), noColor))
+	}
+
+	// 5. Context (`ctx 42%` or `ctx —`)
+	if snap.Context != nil && snap.Context.UsedPercentage != nil {
+		pct := int(math.Round(clampFloat(*snap.Context.UsedPercentage, 0, 100)))
+		ctxRGB := agyRGBModel
+		if pct >= 90 {
+			ctxRGB = agyRGBCritical
+		} else if pct >= 75 {
+			ctxRGB = agyRGBModeAuto
+		}
+		valTxt := fmt.Sprintf("%d%%", pct)
+		if !narrow && snap.Context.ContextWindowSize > 0 && terminalWidth == 0 {
+			valTxt += " (" + formatCompactTokenCount(snap.Context.ContextWindowSize) + ")"
+		}
+		segments = append(segments, agyPaintRGB(agyRGBLabel, "ctx ", noColor)+agyPaintRGB(ctxRGB, valTxt, noColor))
+	} else {
+		segments = append(segments, agyPaintRGB(agyRGBLabel, "ctx ", noColor)+agyPaintRGB(agyRGBSep, unknownDash, noColor))
+	}
+
+	// 6. Overall session Cache (`cache 74%` or `cache —`)
+	cacheSummary := formatAGYOverallOrTurnCacheSummary(snap.Cache, false)
+	if cacheSummary == "--" {
+		segments = append(segments, agyPaintRGB(agyRGBLabel, "cache ", noColor)+agyPaintRGB(agyRGBSep, unknownDash, noColor))
+	} else {
+		segments = append(segments, agyPaintRGB(agyRGBLabel, "cache ", noColor)+agyPaintRGB(agyRGBCache, cacheSummary, noColor))
+	}
+
+	// 7. Active model's Quota (`gemini 5h 96% / 7d 92%` + any credit/extra buckets)
 	groups, extras := partitionAGYQuota(snap.Quota)
 	activeGroup := agyModelQuotaGroup(snap.Model)
 	selectedGroups := groups
@@ -1058,31 +1381,80 @@ func renderAGYStatusLine(snap agyStatusSnapshot, terminalWidth int, noColor, asc
 	for _, g := range selectedGroups {
 		var windowParts []string
 		if g.Short != nil {
-			if val := formatAGYStatusLineBucketValue(*g.Short, noColor); val != "" {
-				windowParts = append(windowParts, "5h "+val)
+			if val := formatAGYNativeQuotaBucket(*g.Short, noColor); val != "" {
+				windowParts = append(windowParts, agyPaintRGB(agyRGBLabel, "5h ", noColor)+val)
 			}
 		}
 		if g.Weekly != nil {
-			if val := formatAGYStatusLineBucketValue(*g.Weekly, noColor); val != "" {
-				windowParts = append(windowParts, "7d "+val)
+			if val := formatAGYNativeQuotaBucket(*g.Weekly, noColor); val != "" {
+				windowParts = append(windowParts, agyPaintRGB(agyRGBLabel, "7d ", noColor)+val)
 			}
 		}
 		if len(windowParts) > 0 {
-			parts = append(parts, g.Compact+" "+strings.Join(windowParts, " "))
+			groupName := strings.ToLower(g.Compact)
+			qSeg := agyPaintRGB(agyRGBLabel, groupName+" ", noColor) + strings.Join(windowParts, agyPaintRGB(agyRGBLabel, " / ", noColor))
+			if noColor {
+				qSeg += " left"
+			}
+			segments = append(segments, qSeg)
 		}
 	}
 	for _, key := range extras {
 		b := snap.Quota[key]
-		label := agyQuotaBucketLabel(key, b)
-		if val := formatAGYStatusLineBucketValue(b, noColor); val != "" {
-			parts = append(parts, label+" "+val)
+		label := strings.ToLower(agyQuotaBucketLabel(key, b))
+		if val := formatAGYNativeQuotaBucket(b, noColor); val != "" {
+			segments = append(segments, agyPaintRGB(agyRGBLabel, label+" ", noColor)+val)
 		}
 	}
-	line := strings.Join(parts, sep)
-	if terminalWidth > 0 && ansi.StringWidth(line) > terminalWidth {
-		line = ansi.Truncate(line, terminalWidth, ellipsis)
+
+	stream := strings.Join(segments, styledSep)
+	if terminalWidth <= 0 {
+		return stream
 	}
-	return line
+	streamW := ansi.StringWidth(stream)
+	const leftHint = "? for shortcuts"
+	if streamW+len(leftHint)+3 <= terminalWidth {
+		pad := terminalWidth - len(leftHint) - streamW
+		return agyPaintRGB(agyRGBHint, leftHint, noColor) + strings.Repeat(" ", pad) + stream
+	}
+	if streamW <= terminalWidth {
+		return strings.Repeat(" ", terminalWidth-streamW) + stream
+	}
+	return wrapAGYStatusSegments(segments, styledSep, rawSep, terminalWidth, ellipsis)
+}
+
+func wrapAGYStatusSegments(segments []string, styledSep, rawSep string, width int, ellipsis string) string {
+	if width <= 0 || len(segments) == 0 {
+		return strings.Join(segments, styledSep)
+	}
+	sepW := ansi.StringWidth(rawSep)
+	var lines []string
+	cur := ""
+	curW := 0
+	for _, seg := range segments {
+		segW := ansi.StringWidth(seg)
+		if segW > width {
+			seg = ansi.Truncate(seg, width, ellipsis)
+			segW = ansi.StringWidth(seg)
+		}
+		if cur == "" {
+			cur = seg
+			curW = segW
+			continue
+		}
+		if curW+sepW+segW <= width {
+			cur += styledSep + seg
+			curW += sepW + segW
+		} else {
+			lines = append(lines, cur)
+			cur = seg
+			curW = segW
+		}
+	}
+	if cur != "" {
+		lines = append(lines, cur)
+	}
+	return strings.Join(lines, "\n")
 }
 
 func formatAGYUpdatedTime(t time.Time, now time.Time) string {

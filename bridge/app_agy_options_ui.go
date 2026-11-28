@@ -196,6 +196,11 @@ func (editor agyOptionEditor) choiceDisplay(choice, selected string) (string, st
 		default:
 			return cleanUI(choice), ""
 		}
+	case agyOptionStatusLine:
+		if choice == "harbor" {
+			return "Harbor", "AGY-native single stream"
+		}
+		return "Inherit", "Built-in or user script"
 	}
 	return choice, ""
 }

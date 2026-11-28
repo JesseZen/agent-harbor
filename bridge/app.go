@@ -657,10 +657,12 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.cursor = min(m.cursor, max(0, len(m.visibleRows())-1))
 		}
-		if m.discoveryNotice != "" {
-			m.notice = m.discoveryNotice
-		} else if m.notice == previousDiscovery {
-			m.notice = ""
+		if !m.showingStopAndRemoveError() {
+			if m.discoveryNotice != "" {
+				m.notice = m.discoveryNotice
+			} else if m.notice == previousDiscovery {
+				m.notice = ""
+			}
 		}
 		var newSession tea.Cmd
 		if m.newOnOpen {
@@ -690,7 +692,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case appResult:
 			err = v.err
 		}
-		if err != nil {
+		if err != nil && m.action != stopAndRemoveAction {
 			m.screen = "confirm"
 			var recoveryErr *recoveryOpenError
 			if errors.As(err, &recoveryErr) {
@@ -716,7 +718,10 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.notice = msg.err.Error()
 			m.screen = "error"
-		} else if m.action == "remove" {
+		} else if m.action == "remove" || m.action == stopAndRemoveAction {
+			if m.action == stopAndRemoveAction {
+				m.notice = "Stopped and removed " + m.reviewed.Name + "."
+			}
 			nextID := m.neighborRowIDAfterRemoval(m.reviewed.ID)
 			for i := range m.sessions {
 				if m.sessions[i].ID == m.reviewed.ID {
@@ -1204,7 +1209,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			m.screen = "sessions"
-			if m.isEnterRecovery() {
+			if m.isEnterRecovery() || m.action == stopAndRemoveAction {
 				m.restoreSearchSelection(m.reviewed.ID)
 			}
 			m.notice = ""
@@ -1271,6 +1276,9 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			generation := m.generation
 			target := m.reviewed.ID
 			m.screen = "busy"
+			if action == stopAndRemoveAction {
+				m.scroll = 0
+			}
 			return m, func() tea.Msg {
 				var e error
 				switch action {
@@ -1278,6 +1286,8 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					e = m.service.Stop(a)
 				case "remove":
 					e = m.service.Remove(a)
+				case stopAndRemoveAction:
+					e = m.service.StopAndRemove(a)
 				case "close-previous":
 					e = m.service.ClosePreviousPane(m.previousPane)
 				case "review-reference":
@@ -1473,6 +1483,9 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.action = "stop"
 				if key == "x" {
 					m.action = "remove"
+					if !s.Archived && (s.Running || s.Runtime.Presence == "observed") {
+						m.action = stopAndRemoveAction
+					}
 				}
 				m.scroll = 0
 				m.screen = "confirm"

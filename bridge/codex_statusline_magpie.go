@@ -148,9 +148,9 @@ func (m *codexMagpieTracker) Poll(ctx context.Context, threadID, selectedModel s
 	}
 	m.OnSelection(threadID, selectedModel)
 
-	// Fast bounded sync read (<=280ms); if slower, background goroutine finishes
-	// and updates the cache for the next 1s tick.
-	pollCtx, cancel := context.WithTimeout(ctx, 280*time.Millisecond)
+	// Fast bounded sync read (<=150ms); if slower, background goroutine finishes
+	// and updates the cache for the next 1s tick without risking Codex's 1s timeout.
+	pollCtx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
 	defer cancel()
 
 	done := make(chan struct{}, 1)

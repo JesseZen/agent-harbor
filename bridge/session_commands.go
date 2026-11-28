@@ -92,6 +92,9 @@ func buildSessionPaneOutput(s session, res paneLaunchResult, selection *codexSel
 		out.ServiceTier = s.CodexOptions.ServiceTier
 		out.StatusLine = s.CodexOptions.StatusLine
 	}
+	if s.AGYOptions != nil && s.AGYOptions.StatusLine != "" {
+		out.StatusLine = s.AGYOptions.StatusLine
+	}
 	return out
 }
 
@@ -190,12 +193,20 @@ func newSessionCommand(alias string, args []string) error {
 	if statusLineVal == "inherit" {
 		statusLineVal = ""
 	}
+	codexStatusLine := statusLineVal
+	if *client == agyClient {
+		codexStatusLine = ""
+		agyOpts := agyOptions{StatusLine: statusLineVal}
+		if !agyOpts.empty() {
+			draft.AGYOptions = agyOpts.saved()
+		}
+	}
 	codexOpts := codexOptions{
 		SandboxMode:     strings.TrimSpace(*sandbox),
 		ApprovalPolicy:  strings.TrimSpace(*approval),
 		ReasoningEffort: strings.TrimSpace(*reasoning),
 		ServiceTier:     strings.TrimSpace(*serviceTier),
-		StatusLine:      statusLineVal,
+		StatusLine:      codexStatusLine,
 	}
 	if !codexOpts.empty() {
 		draft.CodexOptions = codexOpts.saved()

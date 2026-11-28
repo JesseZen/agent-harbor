@@ -131,6 +131,12 @@ func (m harborModel) updatePage(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if n.screen == "sessions" {
 			n.uiFocus = "list"
 			n.scroll = 0
+			if n.action == stopAndRemoveAction {
+				if m.screen == "error" {
+					n.restoreSearchSelection(n.reviewed.ID)
+				}
+				n.action = ""
+			}
 		}
 		if strings.HasPrefix(n.screen, "cli-") {
 			if pollCmd := n.scheduleCLIJobPoll(); pollCmd != nil {
@@ -251,7 +257,9 @@ func (m harborModel) updateFrame(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			if !found {
 				n.selectionMissing = true
-				n.notice = "Selected session disappeared or changed; refresh and select a target."
+				if !m.showingStopAndRemoveError() {
+					n.notice = "Selected session disappeared or changed; refresh and select a target."
+				}
 			}
 		}
 		n.restoreSearchSelection(oldID)
@@ -310,6 +318,9 @@ func (m harborModel) feedbackLine() string {
 }
 
 func ordinaryNotice(s string) bool {
+	if strings.HasPrefix(s, "Stopped and removed ") {
+		return true
+	}
 	return s == "Directory selected" || s == "Directory selected. Enter continues." || strings.HasPrefix(s, "Original environment binding recorded;") || s == "Action completed" || s == "Magpie action completed" || s == "Directory ready. Enter continues." || s == "Profile saved" || strings.HasPrefix(s, "Profile selected:") || strings.HasPrefix(s, "Default saved;") || s == codexOptionsSaved || s == agyOptionsSaved || strings.HasPrefix(s, "Pinned ") || strings.HasPrefix(s, "Unpinned ") || strings.HasPrefix(s, "Archived ") || strings.HasPrefix(s, "Unarchived ")
 }
 

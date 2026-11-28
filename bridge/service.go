@@ -16,8 +16,9 @@ type sessionView struct {
 	Runtime          runtimeObservation `json:"runtime"`
 	Health           string             `json:"health"`
 	External         bool               `json:"external,omitempty"`
-	DiscoveryWarning string             `json:"discovery_warning,omitempty"`
-	AGYStatus        *agyStatusSnapshot `json:"agy_status,omitempty"`
+	DiscoveryWarning string               `json:"discovery_warning,omitempty"`
+	AGYStatus        *agyStatusSnapshot   `json:"agy_status,omitempty"`
+	CodexStatus      *codexStatusSnapshot `json:"codex_status,omitempty"`
 	session
 	Running         bool   `json:"running"`
 	WriterLockCheck string `json:"writer_lock_check"`
@@ -93,6 +94,7 @@ type applicationService interface {
 	Start(sessionApproval) error
 	Resume(sessionApproval) error
 	Stop(sessionApproval) error
+	StopAndRemove(sessionApproval) error
 	Rename(string, string) error
 	Remove(sessionApproval) error
 	SetPinned(sessionView, bool) error
@@ -176,6 +178,8 @@ func (harborService) list(ctx context.Context, backgroundHealth bool) ([]session
 		}
 		if s.CLI == agyClient && s.RunToken != "" {
 			v.AGYStatus = loadSessionAGYStatus(s)
+		} else if s.CLI == "codex" && s.RunToken != "" {
+			v.CodexStatus = loadSessionCodexStatus(s)
 		}
 		if v.Reason != "" {
 			v.Health = "needs_review"
@@ -552,7 +556,11 @@ func verifyStopTarget(expected session) (session, error) {
 	return s, nil
 }
 
-func (harborService) Stop(a sessionApproval) error {
+func (h harborService) Stop(a sessionApproval) error {
+	return h.stop(a, true)
+}
+
+func (h harborService) stop(a sessionApproval, closePane bool) error {
 	if !a.Confirmed {
 		return errors.New("stop cancelled; the conversation stays resumable")
 	}
@@ -584,8 +592,9 @@ func (harborService) Stop(a sessionApproval) error {
 		// The runner still owns final identity observation after the client exits.
 		// Closing its terminal here would kill that owner before it records exit.
 		deadline := time.Now().Add(12 * time.Second)
+		var current session
 		for {
-			current, err := getSession(s.ID)
+			current, err = getSession(s.ID)
 			if err != nil {
 				return err
 			}
@@ -600,11 +609,9 @@ func (harborService) Stop(a sessionApproval) error {
 			}
 			time.Sleep(25 * time.Millisecond)
 		}
-		current, err := getSession(s.ID)
-		if err != nil {
-			return err
+		if !closePane {
+			return nil
 		}
-		h := harborService{}
 		review, err := h.PreviousPane(current)
 		if err != nil {
 			if closeErr := closeFinishedRunner(current); closeErr == nil {
@@ -616,6 +623,39 @@ func (harborService) Stop(a sessionApproval) error {
 	}
 	return nil
 }
+func (h harborService) StopAndRemove(a sessionApproval) error {
+	// The popup may be hosted by the target pane. Keep it open through removal
+	// so closing the pane cannot cancel the operation or hide its result.
+	if err := h.stop(a, false); err != nil {
+		return fmt.Errorf("could not finish stopping the session: %w", err)
+	}
+
+	// The runner updates the record on exit. Accept that update for the same
+	// run. removeSession compares the fresh record again under the launch lock.
+	stopped, err := getSession(a.Session.ID)
+	if err != nil {
+		return fmt.Errorf("process stopped, but record lookup failed: %w", err)
+	}
+	if stopped.RunToken != a.Session.RunToken {
+		return errors.New("session started another run while stopping; review it again")
+	}
+	// The runner can still be releasing resources after exit bookkeeping.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		err := removeSession(stopped)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, errSessionLockBusy) {
+			return fmt.Errorf("process stopped, but removal failed: %w", err)
+		}
+		if !time.Now().Before(deadline) {
+			return errors.New("process stopped, but the session record is still in use")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
 func (h harborService) Focus(id string) error {
 	v, _, err := currentRuntime(id)
 	if err != nil {

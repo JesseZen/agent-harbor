@@ -97,6 +97,9 @@ func buildCodexStatusLineInjection(ctx context.Context, codexBinary string, env 
 		"--mode", s.Mode,
 		"--codex-home", env.Home,
 	}
+	if root, rootErr := bridgeHome(); rootErr == nil && root != "" {
+		providerArgs = append(providerArgs, "--state-dir", root)
+	}
 	if s.CodexConnection != "" {
 		providerArgs = append(providerArgs, "--connection", s.CodexConnection)
 	}

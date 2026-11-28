@@ -1,6 +1,7 @@
 """Exercise stopped-session last-screen previews in an isolated Herdr workspace."""
 
 import argparse
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -111,13 +112,16 @@ def exercise(args, root: Path):
     runner_py.write_text(
         'import json, os, signal, socket, sys, time\n'
         'from datetime import datetime, timezone\n'
-        'sessions_path, sid, marker, rgb, sock_path, pane_id = sys.argv[1:7]\n'
+        'sessions_path, sid, marker, rgb, sock_path, pane_id, stop_delay = sys.argv[1:8]\n'
         'sys.stdout.write("\\033[2J\\033[H\\n")\n'
         'sys.stdout.write(f"\\033[{rgb}m  {marker}\\033[0m\\n\\n")\n'
         'sys.stdout.write("\\033[38;5;215m  中文 · e\\u0301 · 👩‍💻\\033[0m\\n")\n'
         'sys.stdout.write("\\033[38;2;153;199;147m  Step 3/3 ready for review\\033[0m\\n")\n'
         'sys.stdout.flush()\n'
         'def on_term(_sig, _frame):\n'
+        '    if stop_delay == "ignore":\n'
+        '        return\n'
+        '    time.sleep(float(stop_delay))\n'
         '    try:\n'
         '        with socket.socket(socket.AF_UNIX) as c:\n'
         '            c.settimeout(2)\n'
@@ -212,32 +216,41 @@ def exercise(args, root: Path):
     id_nosnap = 'c' * 32
 
     server_proc = None
+    server_socket_identity = None
+
+    def owned_server_socket():
+        if server_proc is None or server_proc.poll() is not None or not herdr_sock.is_socket():
+            return False
+        st = herdr_sock.stat()
+        return (st.st_dev, st.st_ino) == server_socket_identity
 
     def start_herdr_server():
-        nonlocal server_proc
+        nonlocal server_proc, server_socket_identity
         server_proc = subprocess.Popen(
             [str(herdr_bin), '--session', 'agent-harbor', 'server'],
             env=herdr_env, cwd=project,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         until(herdr_sock.exists, 'isolated managed Herdr socket')
+        st = herdr_sock.stat()
+        server_socket_identity = (st.st_dev, st.st_ino)
         # Verify server responds on our fixture socket.
         until(lambda: rpc('pane.list') is not None, 'Herdr RPC ready')
         return server_proc
 
-    def launch_synthetic(sid, name, mode, marker, rgb, run_token, created_at):
+    def launch_synthetic(sid, name, mode, marker, rgb, run_token, created_at, stop_delay='0'):
         pane = new_tab()
         shell_pgid = until(
             lambda: rpc('pane.process_info', pane_id=pane)['process_info'].get('foreground_process_group_id'),
             name + ' shell pgid',
         )
-        send(pane, 'set -m')
+        send(pane, "set -m; PS1='fixture$ '")
         cmd = (
             f'/usr/bin/env AH_SESSION_RUN_TOKEN={shlex.quote(run_token)} '
             f'{shlex.quote(str(python_path))} {shlex.quote(str(runner_py))} '
             f'{shlex.quote(str(sessions_file))} {shlex.quote(sid)} '
             f'{shlex.quote(marker)} {shlex.quote(rgb)} '
-            f'{shlex.quote(str(herdr_sock))} {shlex.quote(pane)}'
+            f'{shlex.quote(str(herdr_sock))} {shlex.quote(pane)} {shlex.quote(stop_delay)}'
         )
         send(pane, cmd)
         until(lambda: marker in visible(pane), marker + ' visible')
@@ -354,6 +367,7 @@ def exercise(args, root: Path):
         assert server_proc.poll() is None
 
         # Run real `agent-harbor stop`!
+        assert owned_server_socket(), 'fixture Herdr socket changed before workspace stop'
         run(str(binary), 'stop', run_env=env, timeout=20)
         server_proc.wait(timeout=10)
         server_proc = None
@@ -462,8 +476,108 @@ def exercise(args, root: Path):
             dimensions.append((columns, rows, *inner))
 
         (args.output / 'dimensions.json').write_text(json.dumps(dimensions))
+
+        # ---- PHASE 6: Stop and remove managed live records across popup widths ----
+        history = Path(env['CODEX_HOME']) / 'sessions' / 'fixture.jsonl'
+        history.parent.mkdir()
+        history.write_text('{"fixture":"saved conversation"}\n')
+        original_history = history.read_bytes()
+        remove_id = 'd' * 32
+        name = 'Remove fixture'
+
+        def live_remove_row(activity):
+            return any(name in line and activity.title() in line for line in capture().splitlines())
+
+        def filter_remove_fixture():
+            key('/')
+            tm('send-keys', '-t', 'stopped:0.0', '-l', name)
+            key('Enter')
+
+        def open_remove_fixture(token, stop_delay, activity, from_target=False):
+            pane, record = launch_synthetic(
+                remove_id, name, 'local', 'STOP-REMOVE-FRAME', '38;5;76',
+                token, '2026-11-26T00:03:00Z', stop_delay=stop_delay,
+            )
+            current = json.loads(sessions_file.read_text())
+            sessions_file.write_text(json.dumps([*current, record]))
+            report(pane, activity)
+            if from_target:
+                key('q')
+                until(lambda: popup_size() is None, 'close popup before focusing target')
+                rpc('pane.focus', pane_id=pane)
+                until(lambda: pane_info(pane)['focused'], 'stop target focused')
+                key('C-b', 'a')
+                until(lambda: popup_size() is not None, 'popup opened from target pane')
+                filter_remove_fixture()
+            key('r')
+            until(lambda: live_remove_row(activity), 'live remove target in Sessions')
+            key('x')
+            until(lambda: 'Harbor › Stop and remove' in capture(), 'stop and remove confirmation')
+            return record
+
+        filter_remove_fixture()
+        for columns, rows, inner_width, inner_height in dimensions:
+            inner = (inner_width, inner_height)
+            if popup_size() != inner:
+                tm('resize-window', '-t', 'stopped:0', '-x', str(columns), '-y', str(rows))
+                until(lambda: popup_size() == inner, f'resize {columns}x{rows}')
+
+            record = open_remove_fixture(f'run-remove-{columns}', '1.0', 'working', from_target=columns == 160)
+            frame = capture()
+            for value in ('Working', 'interrupt the current task', 'conversation history is kept', 'Cancel'):
+                assert value in ' '.join(frame.split()), (columns, value, frame)
+            save_ansi('stop-remove-confirm', columns)
+
+            key('Escape')
+            until(lambda: live_remove_row('working'), 'cancel returns to live row')
+            os.killpg(record['process_group'], 0)
+            assert any(r['id'] == remove_id for r in json.loads(sessions_file.read_text()))
+
+            key('x')
+            until(lambda: 'Harbor › Stop and remove' in capture(), 'reopen confirmation')
+            time.sleep(0.25)
+            # Real runners can hold their launch lock after writing the exit record.
+            with (harbor / f'running-{remove_id}.lock').open('a') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                key('Enter')
+                until(lambda: 'Stopping…' in capture(), 'stop progress')
+                assert any(r['id'] == remove_id for r in json.loads(sessions_file.read_text()))
+                save_ansi('stop-remove-progress', columns)
+                until(
+                    lambda: any(r['id'] == remove_id and not r.get('process_group')
+                                for r in json.loads(sessions_file.read_text())),
+                    'runner recorded exit',
+                )
+                time.sleep(0.35)
+                assert 'Stopping…' in capture(), 'removal must wait for the runner lock'
+            until(lambda: f'Stopped and removed {name}.' in capture(), 'combined operation complete')
+            assert all(r['id'] != remove_id for r in json.loads(sessions_file.read_text()))
+            assert any(p['pane_id'] == record['herdr_pane'] for p in rpc('pane.list')['panes'])
+            assert not (snap_dir / f'{remove_id}.json').exists()
+            assert history.read_bytes() == original_history
+            try:
+                os.killpg(record['process_group'], 0)
+            except ProcessLookupError:
+                pass
+            else:
+                raise AssertionError('removed fixture process is still running')
+            save_ansi('stop-remove-success', columns)
+
+        record = open_remove_fixture('run-remove-timeout', 'ignore', 'idle')
+        assert 'Idle' in capture() and 'interrupt the current task' not in capture()
+        time.sleep(0.25)
+        key('Enter')
+        until(lambda: 'The Harbor record was kept.' in capture(), 'failed stop retains record')
+        assert 'still closing' in ' '.join(capture().split())
+        assert any(r['id'] == remove_id for r in json.loads(sessions_file.read_text()))
+        os.killpg(record['process_group'], 0)
+        assert history.read_bytes() == original_history
+        save_ansi('stop-remove-error', 60)
+        key('Escape')
+        until(lambda: live_remove_row('idle'), 'return to retained row')
+
         print(
-            'PASS stopped-preview real Herdr gate; outer->inner dimensions:',
+            'PASS stopped-preview and stop-and-remove real Herdr gate; outer->inner dimensions:',
             dimensions,
             flush=True,
         )
@@ -476,7 +590,7 @@ def exercise(args, root: Path):
     finally:
         tm('kill-server', check=False)
         if server_proc is not None:
-            if herdr_sock.exists():
+            if owned_server_socket():
                 subprocess.run(
                     [str(herdr_bin), '--session', 'agent-harbor', 'session', 'stop', 'agent-harbor'],
                     env=herdr_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,

@@ -193,7 +193,7 @@ Inside the workspace (default shortcuts):
   Ctrl+B m opens Magpie management for the current pane's connection.
   Ctrl+B ? lists workspace shortcuts; ? inside Harbor shows screen help.
   Enter focuses a running session or reviews recovery with explicit confirmation.
-  s stops a session while preserving its conversation; x removes only its record.
+  s stops a session. x reviews record removal and offers Stop and remove for a running session.
   Manage conversation history with the client’s own tools.
   Details distinguish selected connection from observed main/auxiliary routes.
   Magpie may send conversation snippets to other providers for auxiliary tasks.

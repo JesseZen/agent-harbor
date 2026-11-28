@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -27,21 +29,158 @@ type catalogModel struct {
 	EffortDescriptions    map[string]string `json:"supported_reasoning_descriptions,omitempty"`
 }
 
+type agyModelJSONItem struct {
+	ID          string `json:"id"`
+	DisplayName string `json:"display_name,omitempty"`
+}
+
+type agyModelsOutput struct {
+	Client string             `json:"client"`
+	Models []agyModelJSONItem `json:"models"`
+	Notice string             `json:"notice,omitempty"`
+	Stale  bool               `json:"stale,omitempty"`
+}
+
 func showModels(args []string) error {
 	flags := flag.NewFlagSet("models", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	address := flags.String("url", "", "local Magpie address")
-	instance := flags.String("instance", "", "Magpie instance ID")
+	client := flags.String("client", "codex", "client kind (codex or agy)")
+	address := flags.String("url", "", "local Magpie address (codex only)")
+	instance := flags.String("instance", "", "Magpie instance ID (codex only)")
+	profileID := flags.String("profile", "", "explicit Profile ID")
+	dir := flags.String("dir", "", "project directory (agy only)")
+	flags.StringVar(dir, "directory", "", "project directory (agy only)")
+	refresh := flags.Bool("refresh", false, "bypass cached AGY model list (agy only)")
 	jsonOutput := flags.Bool("json", false, "JSON output")
 	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
-		return errors.New("usage: models --url http://127.0.0.1:PORT [--json]")
+		return errors.New("usage: models [--client codex|agy] [--instance ID | --url http://127.0.0.1:PORT] [--profile ID] [--dir PATH] [--refresh] [--json]")
 	}
+	clientVal := strings.TrimSpace(*client)
+	if clientVal == "" {
+		clientVal = "codex"
+	}
+	if clientVal == agyIntegrationTarget {
+		return errors.New("use canonical client kind \"agy\" instead of \"antigravity_cli\"")
+	}
+	if clientVal == agyClient {
+		if strings.TrimSpace(*address) != "" || strings.TrimSpace(*instance) != "" {
+			return errors.New("--url and --instance are only supported for --client codex")
+		}
+		projectDir := strings.TrimSpace(*dir)
+		if projectDir != "" {
+			checked, err := checkDirectory(projectDir)
+			if err != nil {
+				return err
+			}
+			projectDir = checked
+		} else if cwd, err := os.Getwd(); err == nil {
+			projectDir = cwd
+		}
+		var binding profileBinding
+		if strings.TrimSpace(*profileID) != "" {
+			b, err := findProfileBinding(strings.TrimSpace(*profileID), agyClient)
+			if err != nil {
+				return err
+			}
+			binding = b
+		} else {
+			p, err := (harborService{}).ensureAGYProfile()
+			if err != nil {
+				return err
+			}
+			b, err := bindingOf(p, agyClient)
+			if err != nil {
+				return err
+			}
+			binding = b
+		}
+		var choices agyModelChoices
+		var err error
+		if *refresh {
+			choices, err = (harborService{}).RefreshAGYModelChoices(binding, projectDir)
+		} else {
+			choices, err = (harborService{}).AGYModelChoices(binding, projectDir)
+			if err == nil && choices.Stale {
+				if refreshed, rErr := (harborService{}).RefreshAGYModelChoices(binding, projectDir); rErr == nil && len(refreshed.Models) > 0 {
+					choices = refreshed
+				} else if choices.Notice == "" {
+					choices.Notice = "Showing cached AGY models (refresh unavailable); pass --refresh to retry."
+				}
+			}
+		}
+		if err != nil {
+			return err
+		}
+		items := make([]agyModelJSONItem, 0, len(choices.Models))
+		for _, m := range choices.Models {
+			items = append(items, agyModelJSONItem{ID: m.ID, DisplayName: m.DisplayName})
+		}
+		if *jsonOutput {
+			return json.NewEncoder(os.Stdout).Encode(agyModelsOutput{
+				Client: agyClient,
+				Models: items,
+				Notice: choices.Notice,
+				Stale:  choices.Stale,
+			})
+		}
+		fmt.Println("Antigravity CLI models")
+		for _, m := range choices.Models {
+			fmt.Printf("\n  ID     %q\n  Name   %q\n", m.ID, m.DisplayName)
+		}
+		if choices.Notice != "" {
+			fmt.Printf("\nNotice: %s\n", choices.Notice)
+		}
+		return nil
+	}
+	if clientVal != "codex" {
+		return fmt.Errorf("models supports --client codex (Magpie catalog) or --client agy; %q has no Harbor model catalog", clientVal)
+	}
+	if strings.TrimSpace(*dir) != "" {
+		return errors.New("--dir is only supported for --client agy")
+	}
+	if *refresh {
+		return errors.New("--refresh is only supported for --client agy")
+	}
+	addrVal := strings.TrimSpace(*address)
+	instVal := strings.TrimSpace(*instance)
+	profVal := strings.TrimSpace(*profileID)
+	if addrVal != "" && (instVal != "" || profVal != "") {
+		return errors.New("--url cannot be combined with --instance or --profile")
+	}
+
 	var models []catalogModel
 	var err error
-	if *instance != "" {
-		models, err = appService.Catalog(*instance)
+	if addrVal != "" {
+		models, err = appService.Catalog(addrVal)
 	} else {
-		models, err = appService.Catalog(*address)
+		var binding *profileBinding
+		if profVal != "" {
+			b, bindErr := findProfileBinding(profVal, "codex")
+			if bindErr != nil {
+				return bindErr
+			}
+			binding = &b
+		} else if p, pErr := appService.EnsureProfiles(); pErr == nil {
+			if b, bErr := bindingOf(p, "codex"); bErr == nil {
+				binding = &b
+			} else if codexProf, ensureErr := (harborService{}).ensureCodexProfile(false); ensureErr == nil {
+				if b, bErr := bindingOf(codexProf, "codex"); bErr == nil {
+					binding = &b
+				}
+			}
+		}
+		if instVal == "" {
+			resolved, resErr := resolveDefaultMagpieInstance(binding)
+			if resErr != nil {
+				return resErr
+			}
+			instVal = resolved
+		}
+		if binding != nil {
+			models, err = (harborService{}).ProfileMagpieCatalog(context.Background(), profileClientRequest{Binding: *binding}, instVal)
+		} else {
+			models, err = appService.Catalog(instVal)
+		}
 	}
 	if err != nil {
 		return err

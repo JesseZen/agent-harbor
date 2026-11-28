@@ -2,16 +2,16 @@ package main
 
 import (
 	"errors"
-	"os"
 )
 
 // This public integration subset supplies executable data, not a guarantee of
 // recovery or hook readiness. Aliased targets await an upstream kind contract.
 func nativeClientProgram(client string) (string, error) {
-	if os.Getenv("HERDR_SOCKET_PATH") == "" {
+	socket, err := agentDiscoverySocket()
+	if err != nil || socket == "" {
 		return "", errors.New("native client discovery requires managed Herdr; reopen the workspace")
 	}
-	integrations, err := listHerdrIntegrations()
+	integrations, err := listHerdrIntegrationsOnSocket(socket)
 	if err != nil {
 		return "", errors.New("managed Herdr integration discovery unavailable; reopen the workspace or inspect upstream support")
 	}

@@ -20,26 +20,36 @@ func TestCreatePublishesCompleteIntentOnce(t *testing.T) {
 		}
 	}
 	b.sessions()
-	fd, err := syscall.InotifyInit1(syscall.IN_NONBLOCK)
-	if err != nil {
+	bridgeRoot := filepath.Join(b.root, "bridge")
+	if err := ensureHome(bridgeRoot); err != nil {
 		t.Fatal(err)
 	}
-	defer syscall.Close(fd)
-	if _, err = syscall.InotifyAddWatch(fd, filepath.Join(b.root, "bridge"), syscall.IN_MOVED_TO|syscall.IN_CREATE); err != nil {
+	configDir := filepath.Join(bridgeRoot, "herdr", "config", "herdr", "sessions", herdrSession)
+	if err := os.MkdirAll(configDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	dir, err := os.MkdirTemp("/tmp", "create-review-")
-	if err != nil {
-		t.Fatal(err)
+	socket := filepath.Join(configDir, "herdr.sock")
+	if len(socket) >= 100 {
+		ctxPath, err := managedConfigContext(bridgeRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		socket = filepath.Join(ctxPath, "herdr", "sessions", herdrSession, "herdr.sock")
 	}
-	defer os.RemoveAll(dir)
-	socket := filepath.Join(dir, "s")
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer listener.Close()
 	t.Setenv("HERDR_SOCKET_PATH", socket)
+	fd, err := syscall.InotifyInit1(syscall.IN_NONBLOCK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(fd)
+	if _, err = syscall.InotifyAddWatch(fd, bridgeRoot, syscall.IN_MOVED_TO|syscall.IN_CREATE); err != nil {
+		t.Fatal(err)
+	}
 	go func() {
 		c, e := listener.Accept()
 		if e != nil {

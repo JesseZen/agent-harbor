@@ -8,34 +8,54 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
 
+type repeatableFlag []string
+
+func (f *repeatableFlag) String() string { return strings.Join(*f, ",") }
+
+func (f *repeatableFlag) Set(value string) error {
+	*f = append(*f, value)
+	return nil
+}
+
 type newSessionOutput struct {
-	SessionID        string          `json:"session_id"`
-	Name             string          `json:"name"`
-	Directory        string          `json:"directory"`
-	CLI              string          `json:"cli"`
-	Connection       string          `json:"connection"`
-	ProfileID        string          `json:"profile_id,omitempty"`
-	InstanceID       string          `json:"instance_id,omitempty"`
-	Model            string          `json:"model,omitempty"`
-	ConversationID   string          `json:"conversation_id,omitempty"`
-	ResponsesFormat  responsesFormat `json:"responses_format,omitempty"`
-	ResponsesLite    bool            `json:"responses_lite,omitempty"`
-	ReasoningEffort  string          `json:"reasoning_effort,omitempty"`
-	SandboxMode      string          `json:"sandbox_mode,omitempty"`
-	ApprovalPolicy   string          `json:"approval_policy,omitempty"`
-	ServiceTier      string          `json:"service_tier,omitempty"`
-	StatusLine       string          `json:"status_line,omitempty"`
-	PaneID           string          `json:"pane_id,omitempty"`
-	TabID            string          `json:"tab_id,omitempty"`
-	HerdrBin         string          `json:"herdr_bin,omitempty"`
-	Ready            bool            `json:"ready"`
-	AgentStatus      string          `json:"agent_status,omitempty"`
-	InteractiveReady bool            `json:"interactive_ready"`
-	Warning          string          `json:"warning,omitempty"`
+	SessionID              string          `json:"session_id"`
+	Name                   string          `json:"name"`
+	Directory              string          `json:"directory"`
+	CLI                    string          `json:"cli"`
+	Connection             string          `json:"connection"`
+	ProfileID              string          `json:"profile_id,omitempty"`
+	InstanceID             string          `json:"instance_id,omitempty"`
+	Model                  string          `json:"model,omitempty"`
+	ConversationID         string          `json:"conversation_id,omitempty"`
+	ResponsesFormat        responsesFormat `json:"responses_format,omitempty"`
+	ResponsesLite          bool            `json:"responses_lite,omitempty"`
+	ReasoningEffort        string          `json:"reasoning_effort,omitempty"`
+	SandboxMode            string          `json:"sandbox_mode,omitempty"`
+	ApprovalPolicy         string          `json:"approval_policy,omitempty"`
+	ServiceTier            string          `json:"service_tier,omitempty"`
+	ContextWindow          *int64          `json:"context_window,omitempty"`
+	AutoCompactTokenLimit  *int64          `json:"auto_compact_token_limit,omitempty"`
+	PostTurnCompactPercent *int64          `json:"post_turn_compact_percent,omitempty"`
+	WritableDirs           []string        `json:"writable_dirs,omitempty"`
+	PermissionMode         string          `json:"permission_mode,omitempty"`
+	SkipPermissions        bool            `json:"skip_permissions,omitempty"`
+	AGYSandbox             bool            `json:"agy_sandbox,omitempty"`
+	AutoCompact            string          `json:"auto_compact,omitempty"`
+	AdditionalDirs         []string        `json:"additional_dirs,omitempty"`
+	StatusLine             string          `json:"status_line,omitempty"`
+	PaneID                 string          `json:"pane_id,omitempty"`
+	TabID                  string          `json:"tab_id,omitempty"`
+	HerdrBin               string          `json:"herdr_bin,omitempty"`
+	Ready                  bool            `json:"ready"`
+	AgentStatus            string          `json:"agent_status,omitempty"`
+	InteractiveReady       bool            `json:"interactive_ready"`
+	Warning                string          `json:"warning,omitempty"`
 }
 
 type stopSessionOutput struct {
@@ -90,10 +110,27 @@ func buildSessionPaneOutput(s session, res paneLaunchResult, selection *codexSel
 		out.SandboxMode = s.CodexOptions.SandboxMode
 		out.ApprovalPolicy = s.CodexOptions.ApprovalPolicy
 		out.ServiceTier = s.CodexOptions.ServiceTier
+		out.ContextWindow = s.CodexOptions.ContextWindow
+		out.AutoCompactTokenLimit = s.CodexOptions.AutoCompactTokenLimit
+		out.PostTurnCompactPercent = s.CodexOptions.PostTurnCompactPercent
+		out.WritableDirs = s.CodexOptions.WritableDirs
 		out.StatusLine = s.CodexOptions.StatusLine
 	}
-	if s.AGYOptions != nil && s.AGYOptions.StatusLine != "" {
-		out.StatusLine = s.AGYOptions.StatusLine
+	if s.AGYOptions != nil {
+		if s.AGYOptions.Model != "" {
+			out.Model = s.AGYOptions.Model
+		}
+		if s.AGYOptions.Effort != "" {
+			out.ReasoningEffort = s.AGYOptions.Effort
+		}
+		out.PermissionMode = s.AGYOptions.Mode
+		out.SkipPermissions = s.AGYOptions.SkipPermissions
+		out.AGYSandbox = s.AGYOptions.Sandbox
+		out.AutoCompact = s.AGYOptions.AutoCompact
+		out.AdditionalDirs = s.AGYOptions.AdditionalDirs
+		if s.AGYOptions.StatusLine != "" {
+			out.StatusLine = s.AGYOptions.StatusLine
+		}
 	}
 	return out
 }
@@ -112,6 +149,8 @@ func printSessionPaneOutput(s session, res paneLaunchResult, selection *codexSel
 			model = selection.Model
 		}
 		fmt.Printf("Instance: %s\nModel: %s\n", s.InstanceID, model)
+	} else if s.AGYOptions != nil && s.AGYOptions.Model != "" {
+		fmt.Printf("Model: %s\n", s.AGYOptions.Model)
 	}
 	fmt.Printf("Pane: %s\nTab: %s\n", res.PaneID, res.TabID)
 	if res.HerdrBin != "" {
@@ -126,6 +165,48 @@ func printSessionPaneOutput(s session, res paneLaunchResult, selection *codexSel
 	return nil
 }
 
+func parsePositiveInt64Flag(name, raw string) (*int64, error) {
+	trimmed := strings.TrimSpace(raw)
+	val, err := strconv.ParseInt(trimmed, 10, 64)
+	if err != nil || val <= 0 {
+		return nil, fmt.Errorf("invalid %s %q; enter a positive integer token count", name, raw)
+	}
+	return &val, nil
+}
+
+func parsePostTurnCompactFlag(raw string) (*int64, error) {
+	trimmed := strings.TrimSpace(raw)
+	val, err := strconv.ParseInt(trimmed, 10, 64)
+	if err != nil || val < 0 || val > 100 {
+		return nil, fmt.Errorf("invalid --post-turn-compact %q; enter an integer from 0 to 100", raw)
+	}
+	return &val, nil
+}
+
+func parseAGYSandboxFlag(raw string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "inherit":
+		return false, nil
+	case "on", "true":
+		return true, nil
+	case "off", "false":
+		return false, errors.New("Antigravity CLI --sandbox supports only inherit or on (explicit off is not supported by agy)")
+	default:
+		return false, errors.New("invalid --sandbox for agy; choose inherit or on")
+	}
+}
+
+func normalizeCodexAddDir(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsAny(trimmed, "\x00\r\n") {
+		return trimmed
+	}
+	if !filepath.IsAbs(trimmed) {
+		return trimmed
+	}
+	return filepath.Clean(trimmed)
+}
+
 func newSessionCommand(alias string, args []string) error {
 	flags := flag.NewFlagSet(alias, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
@@ -133,17 +214,26 @@ func newSessionCommand(alias string, args []string) error {
 	flags.StringVar(dir, "directory", "", "project directory")
 	connection := flags.String("connection", "local", "connection")
 	flags.StringVar(connection, "mode", "local", "connection")
-	model := flags.String("model", "", "model or group ID")
+	model := flags.String("model", "", "model or routing group ID (Codex Magpie or AGY)")
 	instance := flags.String("instance", "", "Magpie instance ID")
 	client := flags.String("client", "codex", "canonical client kind, e.g. codex or agy")
 	name := flags.String("name", "", "session name")
 	profileID := flags.String("profile", "", "explicit Profile ID")
-	reasoning := flags.String("reasoning", "", "Codex reasoning effort")
-	sandbox := flags.String("sandbox", "", "Codex sandbox mode")
-	approval := flags.String("approval", "", "Codex approval policy")
-	serviceTier := flags.String("service-tier", "", "Codex service tier")
-	statusLine := flags.String("status-line", "", "Codex status line (inherit|harbor)")
-	responsesFmt := flags.String("responses-format", "", "Magpie Responses format")
+	reasoning := flags.String("reasoning", "", "reasoning/effort level (Codex or AGY)")
+	effort := flags.String("effort", "", "reasoning/effort level alias (Codex or AGY)")
+	sandbox := flags.String("sandbox", "", "sandbox mode (Codex: read-only|workspace-write|danger-full-access; AGY: inherit|on)")
+	approval := flags.String("approval", "", "Codex approval policy (on-request|never)")
+	serviceTier := flags.String("service-tier", "", "Codex service tier (fast|flex|ultrafast)")
+	contextWindow := flags.String("context-window", "", "Codex context window token count")
+	autoCompact := flags.String("auto-compact", "", "auto compact limit (Codex: token count; AGY: token count, K/M, or 1%-100%)")
+	postTurnCompact := flags.String("post-turn-compact", "", "Codex post-turn compact threshold percent (0-100)")
+	var addDirs repeatableFlag
+	flags.Var(&addDirs, "add-dir", "additional directory (repeatable; Codex writable dirs or AGY additional dirs)")
+	permissionMode := flags.String("permission-mode", "", "AGY permission mode (accept-edits|auto|plan)")
+	skipPermissions := flags.Bool("dangerously-skip-permissions", false, "AGY skip permission approvals (persisted for resume)")
+	skipPermissionsAlias := flags.Bool("skip-permissions", false, "alias for --dangerously-skip-permissions")
+	statusLine := flags.String("status-line", "", "Harbor status line (inherit|harbor; Codex or AGY)")
+	responsesFmt := flags.String("responses-format", "", "Magpie Responses format (automatic|responses|responses-lite)")
 	recoverySetup := flags.String("recovery-setup", "", "non-interactive recovery hook choice (prepare|skip)")
 	pane := flags.Bool("pane", false, "open in managed Herdr pane")
 	placement := flags.String("placement", "", "Herdr pane placement (tab|split)")
@@ -155,9 +245,65 @@ func newSessionCommand(alias string, args []string) error {
 	yes := flags.Bool("yes", false, "confirm Magpie auxiliary-routing disclosure non-interactively")
 	jsonOutput := flags.Bool("json", false, "JSON output")
 	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
-		return errors.New("usage: new --dir PATH --connection local|magpie [--client CLIENT] [--instance ID --model ID] [--name NAME] [--profile ID] [--reasoning LEVEL] [--sandbox MODE] [--approval POLICY] [--service-tier TIER] [--responses-format automatic|responses|responses-lite] [--recovery-setup prepare|skip] [--pane] [--placement tab|split] [--direction right|down] [--target-pane PANE] [--no-focus] [--wait] [--wait-timeout 30s] [--yes] [--json]")
+		return errors.New("usage: new --dir PATH [--client codex|agy|...] [--connection local|magpie] [--instance ID] [--model ID] [--name NAME] [--profile ID] [--reasoning|--effort LEVEL] [--sandbox MODE] [--approval on-request|never] [--service-tier TIER] [--context-window TOKENS] [--auto-compact LIMIT] [--post-turn-compact 0-100] [--add-dir PATH]... [--permission-mode accept-edits|auto|plan] [--dangerously-skip-permissions] [--status-line inherit|harbor] [--responses-format automatic|responses|responses-lite] [--recovery-setup prepare|skip] [--pane] [--placement tab|split] [--direction right|down] [--target-pane PANE] [--no-focus] [--wait] [--wait-timeout 30s] [--yes] [--json]")
 	}
-	if *client == "codex" && alias == "create" && *connection == "magpie" && *instance == "" {
+	setFlags := map[string]bool{}
+	flags.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
+
+	clientVal := strings.TrimSpace(*client)
+	if clientVal == "" {
+		clientVal = "codex"
+	}
+	if clientVal == agyIntegrationTarget {
+		return errors.New("use canonical client kind \"agy\" instead of \"antigravity_cli\"")
+	}
+	connVal := strings.TrimSpace(*connection)
+	if connVal != "local" && connVal != "magpie" {
+		return errors.New("choose local or magpie")
+	}
+	instVal := strings.TrimSpace(*instance)
+	modelVal := strings.TrimSpace(*model)
+	responsesVal := strings.TrimSpace(*responsesFmt)
+	reasoningVal := strings.TrimSpace(*reasoning)
+	effortVal := strings.TrimSpace(*effort)
+	sandboxVal := strings.TrimSpace(*sandbox)
+	approvalVal := strings.TrimSpace(*approval)
+	serviceTierVal := strings.TrimSpace(*serviceTier)
+	contextWindowVal := strings.TrimSpace(*contextWindow)
+	autoCompactVal := strings.TrimSpace(*autoCompact)
+	postTurnCompactVal := strings.TrimSpace(*postTurnCompact)
+	permissionModeVal := strings.TrimSpace(*permissionMode)
+	skipPermsVal := *skipPermissions || *skipPermissionsAlias
+	statusLineVal := strings.ToLower(strings.TrimSpace(*statusLine))
+	if statusLineVal == "inherit" {
+		statusLineVal = ""
+	}
+	recoveryVal := strings.TrimSpace(*recoverySetup)
+
+	if reasoningVal != "" && effortVal != "" && reasoningVal != effortVal {
+		return errors.New("conflicting --reasoning and --effort values; pass only one or matching values")
+	}
+	combinedEffort := reasoningVal
+	if combinedEffort == "" {
+		combinedEffort = effortVal
+	}
+
+	if clientVal != "codex" && connVal == "magpie" {
+		if clientVal == agyClient {
+			return errors.New("Antigravity CLI sessions support Native connection only; Magpie routing is disabled")
+		}
+		return errors.New("additional client Magpie isolation unproven; choose native configuration")
+	}
+	if connVal != "magpie" {
+		if instVal != "" {
+			return errors.New("--instance is only supported with --connection magpie")
+		}
+		if responsesVal != "" {
+			return errors.New("--responses-format is only supported with --connection magpie")
+		}
+	}
+
+	if clientVal == "codex" && alias == "create" && connVal == "magpie" && instVal == "" {
 		return errors.New("choose Magpie and its model in the managed Herdr session menu, or use new --instance ID --model ID")
 	}
 	paneMode := *pane || *placement != "" || *direction != "" || *targetPane != "" || *noFocus || *waitReady
@@ -181,38 +327,144 @@ func newSessionCommand(alias string, args []string) error {
 	}
 
 	draft := sessionDraft{
-		Client:          *client,
+		Client:          clientVal,
 		Directory:       *dir,
 		Name:            *name,
-		Connection:      *connection,
-		Instance:        *instance,
-		Model:           *model,
-		ResponsesFormat: responsesFormat(strings.TrimSpace(*responsesFmt)),
+		Connection:      connVal,
+		Instance:        instVal,
+		ResponsesFormat: responsesFormat(responsesVal),
 	}
-	statusLineVal := strings.ToLower(strings.TrimSpace(*statusLine))
-	if statusLineVal == "inherit" {
-		statusLineVal = ""
-	}
-	codexStatusLine := statusLineVal
-	if *client == agyClient {
-		codexStatusLine = ""
-		agyOpts := agyOptions{StatusLine: statusLineVal}
+
+	switch clientVal {
+	case "codex":
+		if connVal == "local" && modelVal != "" {
+			return errors.New("--model is only supported for Codex with --connection magpie (or for --client agy)")
+		}
+		if permissionModeVal != "" {
+			return errors.New("--permission-mode is only supported for --client agy")
+		}
+		if skipPermsVal {
+			return errors.New("--dangerously-skip-permissions is only supported for --client agy")
+		}
+		draft.Model = modelVal
+		codexOpts := codexOptions{
+			SandboxMode:     sandboxVal,
+			ApprovalPolicy:  approvalVal,
+			ReasoningEffort: combinedEffort,
+			ServiceTier:     serviceTierVal,
+			StatusLine:      statusLineVal,
+		}
+		if setFlags["context-window"] || contextWindowVal != "" {
+			val, err := parsePositiveInt64Flag("--context-window", contextWindowVal)
+			if err != nil {
+				return err
+			}
+			codexOpts.ContextWindow = val
+		}
+		if setFlags["auto-compact"] || autoCompactVal != "" {
+			val, err := parsePositiveInt64Flag("--auto-compact", autoCompactVal)
+			if err != nil {
+				return err
+			}
+			codexOpts.AutoCompactTokenLimit = val
+		}
+		if setFlags["post-turn-compact"] || postTurnCompactVal != "" {
+			val, err := parsePostTurnCompactFlag(postTurnCompactVal)
+			if err != nil {
+				return err
+			}
+			codexOpts.PostTurnCompactPercent = val
+		}
+		if len(addDirs) > 0 {
+			dirs := make([]string, 0, len(addDirs))
+			for _, raw := range addDirs {
+				dirs = append(dirs, normalizeCodexAddDir(raw))
+			}
+			codexOpts.WritableDirs = dirs
+		}
+		if !codexOpts.empty() {
+			draft.CodexOptions = codexOpts.saved()
+		}
+	case agyClient:
+		if approvalVal != "" {
+			return errors.New("--approval is only supported for --client codex")
+		}
+		if serviceTierVal != "" {
+			return errors.New("--service-tier is only supported for --client codex")
+		}
+		if setFlags["context-window"] || contextWindowVal != "" {
+			return errors.New("--context-window is only supported for --client codex")
+		}
+		if setFlags["post-turn-compact"] || postTurnCompactVal != "" {
+			return errors.New("--post-turn-compact is only supported for --client codex")
+		}
+		agySandbox, err := parseAGYSandboxFlag(sandboxVal)
+		if err != nil {
+			return err
+		}
+		agyOpts := agyOptions{
+			Model:           modelVal,
+			Effort:          combinedEffort,
+			Mode:            permissionModeVal,
+			SkipPermissions: skipPermsVal,
+			Sandbox:         agySandbox,
+			AutoCompact:     normalizeAGYAutoCompact(autoCompactVal),
+			StatusLine:      statusLineVal,
+		}
+		if len(addDirs) > 0 {
+			dirs := make([]string, 0, len(addDirs))
+			for _, raw := range addDirs {
+				dirs = append(dirs, normalizeAGYAdditionalDir(raw))
+			}
+			agyOpts.AdditionalDirs = dirs
+		}
 		if !agyOpts.empty() {
 			draft.AGYOptions = agyOpts.saved()
 		}
+	default:
+		if modelVal != "" {
+			return fmt.Errorf("--model is not supported for --client %s", clientVal)
+		}
+		if combinedEffort != "" {
+			return fmt.Errorf("--reasoning/--effort is not supported for --client %s", clientVal)
+		}
+		if sandboxVal != "" {
+			return fmt.Errorf("--sandbox is not supported for --client %s", clientVal)
+		}
+		if approvalVal != "" {
+			return fmt.Errorf("--approval is not supported for --client %s", clientVal)
+		}
+		if serviceTierVal != "" {
+			return fmt.Errorf("--service-tier is not supported for --client %s", clientVal)
+		}
+		if setFlags["context-window"] || contextWindowVal != "" {
+			return fmt.Errorf("--context-window is not supported for --client %s", clientVal)
+		}
+		if setFlags["auto-compact"] || autoCompactVal != "" {
+			return fmt.Errorf("--auto-compact is not supported for --client %s", clientVal)
+		}
+		if setFlags["post-turn-compact"] || postTurnCompactVal != "" {
+			return fmt.Errorf("--post-turn-compact is not supported for --client %s", clientVal)
+		}
+		if len(addDirs) > 0 {
+			return fmt.Errorf("--add-dir is not supported for --client %s", clientVal)
+		}
+		if permissionModeVal != "" {
+			return fmt.Errorf("--permission-mode is not supported for --client %s", clientVal)
+		}
+		if skipPermsVal {
+			return fmt.Errorf("--dangerously-skip-permissions is not supported for --client %s", clientVal)
+		}
+		if setFlags["status-line"] || statusLineVal != "" {
+			return fmt.Errorf("--status-line is not supported for --client %s", clientVal)
+		}
+		if recoveryVal != "" {
+			return errors.New("--recovery-setup is only supported for codex and agy")
+		}
 	}
-	codexOpts := codexOptions{
-		SandboxMode:     strings.TrimSpace(*sandbox),
-		ApprovalPolicy:  strings.TrimSpace(*approval),
-		ReasoningEffort: strings.TrimSpace(*reasoning),
-		ServiceTier:     strings.TrimSpace(*serviceTier),
-		StatusLine:      codexStatusLine,
-	}
-	if !codexOpts.empty() {
-		draft.CodexOptions = codexOpts.saved()
-	}
+
 	if *profileID != "" {
-		b, err := findProfileBinding(*profileID, *client)
+		b, err := findProfileBinding(*profileID, clientVal)
 		if err != nil {
 			return err
 		}
@@ -224,12 +476,8 @@ func newSessionCommand(alias string, args []string) error {
 			return err
 		}
 		if draft.Profile == nil {
-			targetClient := draft.Client
-			if targetClient == "" {
-				targetClient = "codex"
-			}
 			var p profile
-			if targetClient == agyClient {
+			if clientVal == agyClient {
 				p, err = (harborService{}).ensureAGYProfile()
 			} else {
 				p, err = appService.EnsureProfiles()
@@ -237,7 +485,14 @@ func newSessionCommand(alias string, args []string) error {
 			if err != nil {
 				return err
 			}
-			b, err := bindingOf(p, targetClient)
+			b, err := bindingOf(p, clientVal)
+			if err != nil && clientVal == "codex" {
+				if codexProf, ensureErr := (harborService{}).ensureCodexProfile(false); ensureErr == nil {
+					b, err = bindingOf(codexProf, "codex")
+				} else {
+					err = ensureErr
+				}
+			}
 			if err != nil {
 				return err
 			}
@@ -265,7 +520,7 @@ func newSessionCommand(alias string, args []string) error {
 				return errors.New("start cancelled")
 			}
 		}
-		if err := prepareCLIRecovery(&validated, cli.Binary, strings.TrimSpace(*recoverySetup)); err != nil {
+		if err := prepareCLIRecovery(&validated, cli.Binary, recoveryVal); err != nil {
 			return err
 		}
 		s, err := appService.Create(validated)
@@ -281,9 +536,17 @@ func newSessionCommand(alias string, args []string) error {
 
 	if draft.Client == agyClient {
 		var err error
-		draft, err = prepareAGYTerminalDraft(draft, os.Stdin, os.Stdout)
+		draft, err = prepareAGYTerminalDraft(draft, recoveryVal, os.Stdin, os.Stdout)
 		if err != nil {
 			return err
+		}
+	} else if draft.Client != "codex" && os.Getenv("HERDR_PLUGIN_ENTRYPOINT_ID") != "session" {
+		root, err := bridgeHome()
+		if err != nil {
+			return err
+		}
+		if os.Getenv("HERDR_BIN_PATH") == "" || !managedSocket(root, os.Getenv("HERDR_SOCKET_PATH")) {
+			return errors.New("create a native session from the managed Herdr workspace or pass --pane")
 		}
 	}
 	if draft.Connection == "magpie" && draft.Instance == "" && alias == "new" {
@@ -293,6 +556,51 @@ func newSessionCommand(alias string, args []string) error {
 			}
 		} else if resolvedInstance, err := resolveDefaultMagpieInstance(nil); err == nil {
 			draft.Instance = resolvedInstance
+		}
+	}
+	if draft.Client == "codex" && recoveryVal != "" {
+		switch recoveryVal {
+		case "prepare":
+			draft.RecoveryChoice = "yes"
+			if draft.Profile == nil {
+				p, err := appService.EnsureProfiles()
+				if err != nil {
+					return err
+				}
+				b, err := bindingOf(p, "codex")
+				if err != nil {
+					if codexProf, ensureErr := (harborService{}).ensureCodexProfile(false); ensureErr == nil {
+						b, err = bindingOf(codexProf, "codex")
+					} else {
+						err = ensureErr
+					}
+				}
+				if err != nil {
+					return err
+				}
+				draft.Profile = &b
+			}
+			validated, err := appService.Draft(draft)
+			if err != nil {
+				return err
+			}
+			herdrBin := os.Getenv("HERDR_BIN_PATH")
+			if herdrBin == "" {
+				if cli, err := resolveManagedHerdrCLI(); err == nil {
+					herdrBin = cli.Binary
+				}
+			}
+			if herdrBin == "" {
+				return errors.New("preparing recovery hooks requires managed Herdr; open Harbor first or pass --recovery-setup skip")
+			}
+			if err := prepareCLIRecovery(&validated, herdrBin, recoveryVal); err != nil {
+				return err
+			}
+			draft = validated
+		case "skip":
+			draft.RecoveryChoice = "skip"
+		default:
+			return errors.New("invalid --recovery-setup; choose prepare or skip")
 		}
 	}
 	s, err := appService.Create(draft)
@@ -319,7 +627,7 @@ func newSessionCommand(alias string, args []string) error {
 			return errors.New("start cancelled")
 		}
 	}
-	if *client != "codex" && os.Getenv("HERDR_PLUGIN_ENTRYPOINT_ID") != "session" {
+	if clientVal != "codex" && os.Getenv("HERDR_PLUGIN_ENTRYPOINT_ID") != "session" {
 		return openSessionPane(s, newConversation)
 	}
 	return appService.Start(sessionApproval{Session: s, Confirmed: true})

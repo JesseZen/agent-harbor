@@ -68,12 +68,25 @@ func TestNeutralRecoveryUsesSingleExplicitConfirmation(t *testing.T) {
 func TestEnvironmentReportsUpstreamSubsetWithoutInventingMissingClients(t *testing.T) {
 	newTestRegistry(t)
 	t.Setenv("PATH", t.TempDir())
-	dir, err := os.MkdirTemp("/tmp", "h54-")
+	root, err := bridgeHome()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.RemoveAll(dir)
-	socket := filepath.Join(dir, "s")
+	if err := ensureHome(root); err != nil {
+		t.Fatal(err)
+	}
+	configDir := filepath.Join(root, "herdr", "config", "herdr", "sessions", herdrSession)
+	if err := os.MkdirAll(configDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(configDir, "herdr.sock")
+	if len(socket) >= 100 {
+		ctxPath, err := managedConfigContext(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		socket = filepath.Join(ctxPath, "herdr", "sessions", herdrSession, "herdr.sock")
+	}
 	l, err := net.Listen("unix", socket)
 	if err != nil {
 		t.Fatal(err)

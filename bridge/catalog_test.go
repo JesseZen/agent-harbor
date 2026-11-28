@@ -150,3 +150,68 @@ func TestCatalogRejectsAnotherLocalService(t *testing.T) {
 		t.Fatalf("unexpected identity check result: %v", err)
 	}
 }
+
+func TestModelsCommandAGYAndDefaultMagpieInstance(t *testing.T) {
+	b := newTestBridge(t)
+	// Fake native agy binary responding to `agy models` and `agy --version`.
+	agyScript := "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 1.5.19; exit 0; fi\nif [ \"$1\" = \"models\" ]; then printf '{\"models\":[{\"id\":\"gemini-4-neon-high\",\"display_name\":\"Gemini 4 Neon (High)\"}]}\\n'; exit 0; fi\nexit 0\n"
+	if err := writeNativeClientFixture(filepath.Join(b.root, "bin", "agy"), []byte(agyScript), 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Reject conflicting flags for AGY and unsupported clients.
+	if out, err := b.command("models", "--client", "agy", "--instance", "managed"); err == nil || !strings.Contains(out, "--client codex") {
+		t.Fatalf("expected --instance rejection for agy, got: %s %v", out, err)
+	}
+	if out, err := b.command("models", "--client", "claude"); err == nil || !strings.Contains(out, "has no Harbor model catalog") {
+		t.Fatalf("expected unsupported client rejection, got: %s %v", out, err)
+	}
+	out, err := b.command("models", "--client", "agy", "--dir", b.project, "--json")
+	if err != nil {
+		t.Fatalf("models --client agy --json failed: %s %v", out, err)
+	}
+	var agyOut agyModelsOutput
+	if err := json.Unmarshal([]byte(out), &agyOut); err != nil {
+		t.Fatalf("invalid agy models JSON %q: %v", out, err)
+	}
+	if agyOut.Client != "agy" || len(agyOut.Models) != 1 || agyOut.Models[0].ID != "gemini-4-neon-high" {
+		t.Fatalf("unexpected agy models output: %+v", agyOut)
+	}
+
+	// Single verified Magpie instance allows omitting --instance.
+	helper := startFactsHelperProcess(t, tempRoot(t), map[string]string{"HOME": b.root, "XDG_CONFIG_HOME": filepath.Join(b.root, "config")})
+	magpie := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/hello":
+			_, _ = w.Write([]byte(`{"name":"magpie","codex_caller_only":true,"codex_profile_isolation":true}`))
+		case "/v1/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"provider/model-a","display_name":"Model A"}]}`))
+		case "/v1/codex/models":
+			_, _ = w.Write([]byte(`{"models":[{"slug":"provider/model-a","supported_reasoning_levels":[{"effort":"high"}]}]}`))
+		default:
+			magpieSelfReport(helper.pid(), "serve")(w, r)
+		}
+	}))
+	defer magpie.Close()
+	selector := filepath.Join(b.root, "account-selector")
+	if err := os.WriteFile(selector, []byte("#!/bin/sh\nprintf '%s\\n' '{\"schema_version\":1,\"accounts\":[]}'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeNativeClientFixture(filepath.Join(b.root, "bin", "codex"), []byte("#!/bin/sh\nif [ \"$1\" = \"login\" ]; then echo 'Not logged in'; exit 1; fi\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	b.env = append(b.env, "AGENT_HARBOR_CODEX_AUTH_BIN="+selector)
+	if out, err := b.command("magpie", "bind", "--address", magpie.URL); err != nil {
+		t.Fatalf("magpie bind: %s %v", out, err)
+	}
+	out, err = b.command("models", "--json")
+	if err != nil {
+		t.Fatalf("models --json without --instance failed: %s %v", out, err)
+	}
+	var got []catalogModel
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("invalid models JSON %q: %v", out, err)
+	}
+	if len(got) != 1 || got[0].ID != "provider/model-a" || len(got[0].SupportedEfforts) != 1 || got[0].SupportedEfforts[0] != "high" {
+		t.Fatalf("unexpected default-instance models output: %+v", got)
+	}
+}

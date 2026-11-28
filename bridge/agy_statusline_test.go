@@ -987,12 +987,21 @@ func TestAGYCreateAutoNameFlagsAndLaunchSettingsInjection(t *testing.T) {
 	if err := os.WriteFile(agyPath, selfBytes, 0700); err != nil {
 		t.Fatal(err)
 	}
-	sockDir, err := os.MkdirTemp("/tmp", "ah-wf-agycreate-")
-	if err != nil {
+	if err := ensureHome(stateRoot); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockDir := filepath.Join(stateRoot, "herdr", "config", "herdr", "sessions", herdrSession)
+	if err := os.MkdirAll(sockDir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	fakeSock := filepath.Join(sockDir, "herdr.sock")
+	if len(fakeSock) >= 100 {
+		ctxPath, err := managedConfigContext(stateRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fakeSock = filepath.Join(ctxPath, "herdr", "sessions", herdrSession, "herdr.sock")
+	}
 	ln, err := net.Listen("unix", fakeSock)
 	if err != nil {
 		t.Fatal(err)

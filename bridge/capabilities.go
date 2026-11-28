@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"net"
-	"os"
 	"strings"
 	"time"
 )
@@ -31,7 +30,14 @@ func discoverClientSubset() ([]clientCapability, string) {
 
 // One bounded public transport serves both capability display and native launch.
 func listHerdrIntegrations() ([]clientCapability, error) {
-	socket := os.Getenv("HERDR_SOCKET_PATH")
+	socket, err := agentDiscoverySocket()
+	if err != nil || socket == "" {
+		return nil, errors.New("Herdr integration discovery unavailable")
+	}
+	return listHerdrIntegrationsOnSocket(socket)
+}
+
+func listHerdrIntegrationsOnSocket(socket string) ([]clientCapability, error) {
 	if socket == "" {
 		return nil, errors.New("Herdr integration discovery unavailable")
 	}

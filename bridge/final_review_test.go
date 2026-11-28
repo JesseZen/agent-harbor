@@ -187,12 +187,25 @@ func TestCreateStoreFailureDoesNotPublishFallback(t *testing.T) {
 }
 func TestCreateReadsIntegrationFrameWithoutSocketEOF(t *testing.T) {
 	b, h, _ := reviewFixture(t)
-	dir, err := os.MkdirTemp("/tmp", "h-frame-")
+	root, err := bridgeHome()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.RemoveAll(dir)
-	socket := filepath.Join(dir, "s")
+	if err := ensureHome(root); err != nil {
+		t.Fatal(err)
+	}
+	configDir := filepath.Join(root, "herdr", "config", "herdr", "sessions", herdrSession)
+	if err := os.MkdirAll(configDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(configDir, "herdr.sock")
+	if len(socket) >= 100 {
+		ctxPath, err := managedConfigContext(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		socket = filepath.Join(ctxPath, "herdr", "sessions", herdrSession, "herdr.sock")
+	}
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		t.Fatal(err)

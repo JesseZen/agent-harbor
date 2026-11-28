@@ -52,10 +52,26 @@ func TestSkillCommandOutputsFrontmatterAndWorkflow(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s failed: %s %v", arg, out, err)
 		}
-		for _, want := range []string{"name: agent-harbor", "ah new --pane", "ah resume --pane", "ah stop-session --yes", "herdr_bin", "agent prompt", "agent read"} {
+		for _, want := range []string{
+			"name: agent-harbor",
+			"ah new --pane",
+			"ah resume --pane",
+			"ah stop-session --yes",
+			"ah cli status --json",
+			"ah models --client agy",
+			"--client agy",
+			"--permission-mode",
+			"--context-window",
+			"herdr_bin",
+			"agent prompt",
+			"agent read",
+		} {
 			if !strings.Contains(out, want) {
 				t.Fatalf("%s output missing %q:\n%s", arg, want, out)
 			}
+		}
+		if strings.Contains(out, "aihub/gpt-6.2-sol") {
+			t.Fatalf("%s output must not hardcode aihub/gpt-6.2-sol:\n%s", arg, out)
 		}
 	}
 }
@@ -79,6 +95,7 @@ type fakeHerdrServer struct {
 	socket          string
 	mu              sync.Mutex
 	agents          []herdrAgent
+	integrations    []clientCapability
 	panes           map[string]bool
 	transientErrors int
 	ln              net.Listener
@@ -127,6 +144,12 @@ func (s *fakeHerdrServer) setAgents(agents []herdrAgent) {
 	s.agents = append([]herdrAgent(nil), agents...)
 }
 
+func (s *fakeHerdrServer) setIntegrations(integrations []clientCapability) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.integrations = append([]clientCapability(nil), integrations...)
+}
+
 func (s *fakeHerdrServer) setPane(id string, exists bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -170,6 +193,15 @@ func (s *fakeHerdrServer) handle(conn net.Conn) {
 		_ = json.NewEncoder(conn).Encode(map[string]any{
 			"id":     req.ID,
 			"result": map[string]any{"agents": agents},
+		})
+	case "integration.list":
+		items := s.integrations
+		if items == nil {
+			items = []clientCapability{}
+		}
+		_ = json.NewEncoder(conn).Encode(map[string]any{
+			"id":     req.ID,
+			"result": map[string]any{"integrations": items},
 		})
 	case "pane.get":
 		paneID, _ := req.Params["pane_id"].(string)
@@ -788,4 +820,422 @@ func TestPrepareManagedPaneResumeRejectsChangedReviewedSelection(t *testing.T) {
 	}
 }
 
+func TestListHerdrIntegrationsRejectsForeignSocketAndDiscoversManaged(t *testing.T) {
+	root := tempRoot(t)
+	bridgeRoot := filepath.Join(root, "bridge")
+	if err := os.MkdirAll(bridgeRoot, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureHome(bridgeRoot); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", bridgeRoot)
 
+	srv := startFakeHerdrServer(t, bridgeRoot)
+	srv.setIntegrations([]clientCapability{{
+		Target:      agyIntegrationTarget,
+		Label:       agyLabel,
+		Command:     agyClient,
+		Available:   true,
+		Integration: "current",
+	}})
+
+	// Foreign socket outside bridgeHome must be rejected even if it responds.
+	foreignDir, err := os.MkdirTemp("/tmp", "ah-foreign-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(foreignDir)
+	foreignSock := filepath.Join(foreignDir, "s")
+	ln, err := net.Listen("unix", foreignSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	t.Setenv("HERDR_SOCKET_PATH", foreignSock)
+	if _, err := listHerdrIntegrations(); err == nil {
+		t.Fatal("listHerdrIntegrations accepted foreign HERDR_SOCKET_PATH")
+	}
+	if _, err := nativeClientProgram(agyClient); err == nil {
+		t.Fatal("nativeClientProgram accepted foreign HERDR_SOCKET_PATH")
+	}
+
+	// Unset HERDR_SOCKET_PATH falls back to managed discovery socket under bridgeHome.
+	t.Setenv("HERDR_SOCKET_PATH", "")
+	items, err := listHerdrIntegrations()
+	if err != nil || len(items) != 1 || items[0].clientKind() != agyClient {
+		t.Fatalf("managed integration discovery failed: %+v, %v", items, err)
+	}
+	program, err := nativeClientProgram(agyClient)
+	if err != nil || program != agyClient {
+		t.Fatalf("nativeClientProgram(agy) = %q, %v", program, err)
+	}
+}
+
+func TestWaitForOpenedPaneReadyHonorsLaunchPendingAndInteractiveReady(t *testing.T) {
+	root := tempRoot(t)
+	bridgeRoot := filepath.Join(root, "bridge")
+	if err := os.MkdirAll(bridgeRoot, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureHome(bridgeRoot); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", bridgeRoot)
+	srv := startFakeHerdrServer(t, bridgeRoot)
+	srv.setPane("w1:p8", true)
+	srv.setAgents([]herdrAgent{{
+		Pane:             "w1:p8",
+		Tab:              "w1:t1",
+		Client:           agyClient,
+		Activity:         "idle",
+		LaunchPending:    true,
+		InteractiveReady: false,
+	}})
+
+	// Must not return ready while launch_pending is still true.
+	shortCtx, shortCancel := context.WithTimeout(context.Background(), 350*time.Millisecond)
+	defer shortCancel()
+	if _, err := waitForOpenedPaneReady(shortCtx, srv.socket, "0123456789abcdef0123456789abcdef", "w1:p8", agyClient, ""); err == nil {
+		t.Fatal("waitForOpenedPaneReady returned ready while launch_pending=true")
+	}
+
+	// Once launch_pending clears, preserve the observed interactive_ready value verbatim.
+	srv.setAgents([]herdrAgent{{
+		Pane:             "w1:p8",
+		Tab:              "w1:t1",
+		Client:           agyClient,
+		Activity:         "idle",
+		LaunchPending:    false,
+		InteractiveReady: false,
+	}})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	res, err := waitForOpenedPaneReady(ctx, srv.socket, "0123456789abcdef0123456789abcdef", "w1:p8", agyClient, "")
+	if err != nil {
+		t.Fatalf("waitForOpenedPaneReady failed: %v", err)
+	}
+	if !res.Ready || res.AgentStatus != "idle" || res.InteractiveReady {
+		t.Fatalf("unexpected ready result (must preserve interactive_ready=false): %+v", res)
+	}
+}
+
+func TestNewCommandClientFlagValidationAndCodexExtendedOptions(t *testing.T) {
+	b := newTestBridge(t)
+	extraDir := filepath.Join(b.root, "extra-dir")
+	if err := os.MkdirAll(extraDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Client + connection flag rejections before any Herdr/side-effect requirement.
+	cases := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"new", "--dir", b.project, "--connection", "local", "--model", "gpt-6.2-sol"}, "--model is only supported"},
+		{[]string{"new", "--dir", b.project, "--connection", "local", "--instance", "managed"}, "--instance is only supported"},
+		{[]string{"new", "--dir", b.project, "--connection", "local", "--responses-format", "responses-lite"}, "--responses-format is only supported"},
+		{[]string{"new", "--dir", b.project, "--reasoning", "low", "--effort", "high"}, "conflicting --reasoning and --effort"},
+		{[]string{"new", "--dir", b.project, "--permission-mode", "plan"}, "--permission-mode is only supported for --client agy"},
+		{[]string{"new", "--dir", b.project, "--dangerously-skip-permissions"}, "--dangerously-skip-permissions is only supported for --client agy"},
+		{[]string{"new", "--dir", b.project, "--skip-permissions"}, "--dangerously-skip-permissions is only supported for --client agy"},
+		{[]string{"new", "--dir", b.project, "--client", "agy", "--connection", "magpie"}, "Native connection only"},
+		{[]string{"new", "--dir", b.project, "--client", "agy", "--sandbox", "off"}, "only inherit or on"},
+		{[]string{"new", "--dir", b.project, "--client", "agy", "--sandbox", "false"}, "only inherit or on"},
+		{[]string{"new", "--dir", b.project, "--client", "agy", "--sandbox", "read-only"}, "choose inherit or on"},
+		{[]string{"new", "--dir", b.project, "--client", "agy", "--approval", "never"}, "--approval is only supported for --client codex"},
+		{[]string{"new", "--dir", b.project, "--client", "agy", "--service-tier", "fast"}, "--service-tier is only supported for --client codex"},
+		{[]string{"new", "--dir", b.project, "--client", "agy", "--context-window", "300000"}, "--context-window is only supported for --client codex"},
+		{[]string{"new", "--dir", b.project, "--client", "agy", "--post-turn-compact", "80"}, "--post-turn-compact is only supported for --client codex"},
+		{[]string{"new", "--dir", b.project, "--client", "claude", "--model", "sonnet"}, "--model is not supported for --client claude"},
+		{[]string{"new", "--dir", b.project, "--client", "claude", "--status-line", "harbor"}, "--status-line is not supported for --client claude"},
+		{[]string{"new", "--dir", b.project, "--client", "claude", "--recovery-setup", "skip"}, "--recovery-setup is only supported for codex and agy"},
+		{[]string{"new", "--dir", b.project, "--client", "antigravity_cli"}, `canonical client kind "agy"`},
+	}
+	for _, tc := range cases {
+		out, err := b.command(tc.args...)
+		if err == nil || !strings.Contains(out, tc.want) {
+			t.Fatalf("args %v: got (%s, %v), want error containing %q", tc.args, out, err, tc.want)
+		}
+	}
+	if len(b.sessions()) != 0 {
+		t.Fatalf("rejected flag invocations created sessions: %+v", b.sessions())
+	}
+
+	// Extended Codex options (including explicit --post-turn-compact=0, --context-window, --auto-compact, --add-dir, --status-line, --effort ultra).
+	bridgeRoot := filepath.Join(b.root, "bridge")
+	if err := os.MkdirAll(bridgeRoot, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureHome(bridgeRoot); err != nil {
+		t.Fatal(err)
+	}
+	srv := startFakeHerdrServer(t, bridgeRoot)
+	herdrBin := filepath.Join(b.root, "bin", "fake-herdr-codex-ext")
+	script := `#!/bin/sh
+case "$1 $2 $3" in
+  "integration status ") printf 'codex: current\n'; exit 0 ;;
+  "plugin pane open") printf '{"result":{"plugin_pane":{"pane":{"pane_id":"w1:p20","tab_id":"w1:t2"}}}}\n'; exit 0 ;;
+esac
+exit 0
+`
+	if err := os.WriteFile(herdrBin, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	srv.setPane("w1:p20", true)
+	srv.setAgents([]herdrAgent{{Pane: "w1:p20", Tab: "w1:t2", Client: "codex", Activity: "idle", InteractiveReady: true}})
+
+	writeNativeClientFixture(filepath.Join(b.root, "bin", "codex"), []byte(`#!/bin/sh
+if [ "$1" = "app-server" ]; then
+  while IFS= read -r line; do
+    case "$line" in
+      *'"initialize"'*) printf '{"id":1,"result":{"codexHome":"%s"}}\n' "$CODEX_HOME" ;;
+      *'"config/read"'*) printf '{"id":2,"result":{"config":{"model":"gpt-6.2-sol","sandbox_mode":"workspace-write","model_post_turn_compact_threshold_percent":95},"origins":{},"layers":[]}}\n' ;;
+      *'"configRequirements/read"'*) printf '{"id":3,"result":{"requirements":{}}}\n' ;;
+      *'"model/list"'*) printf '{"id":4,"result":{"data":[{"model":"gpt-6.2-sol","isDefault":true,"supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"ultra"}]}]}}\n' ;;
+    esac
+  done
+  exit 0
+fi
+exit 0
+`), 0700)
+	b.env = append(b.env, "AGENT_HARBOR_HERDR_BIN="+herdrBin, "HARBOR_FIXTURE_APP_SERVER=1")
+	out, err := b.command(
+		"new", "--pane",
+		"--dir", b.project,
+		"--name", "codex-ext",
+		"--connection", "local",
+		"--effort", "ultra",
+		"--sandbox", "workspace-write",
+		"--approval", "never",
+		"--service-tier", "fast",
+		"--context-window", "300000",
+		"--auto-compact", "272000",
+		"--post-turn-compact", "0",
+		"--add-dir", extraDir,
+		"--status-line", "harbor",
+		"--recovery-setup", "skip",
+		"--wait", "--json",
+	)
+	if err != nil {
+		t.Fatalf("extended codex new --pane failed: %s %v", out, err)
+	}
+	var got newSessionOutput
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("invalid JSON %q: %v", out, err)
+	}
+	if got.ReasoningEffort != "ultra" || got.ContextWindow == nil || *got.ContextWindow != 300000 ||
+		got.AutoCompactTokenLimit == nil || *got.AutoCompactTokenLimit != 272000 ||
+		got.PostTurnCompactPercent == nil || *got.PostTurnCompactPercent != 0 ||
+		len(got.WritableDirs) != 1 || got.WritableDirs[0] != extraDir ||
+		got.StatusLine != "harbor" {
+		t.Fatalf("unexpected extended codex JSON output: %+v", got)
+	}
+}
+
+func TestNewAndResumePaneAGYOutsideHerdrEnvOptionsRecoveryAndJSON(t *testing.T) {
+	b := newTestBridge(t)
+	bridgeRoot := filepath.Join(b.root, "bridge")
+	if err := os.MkdirAll(bridgeRoot, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureHome(bridgeRoot); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(b.root, ".gemini", "antigravity-cli"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	extraDir := filepath.Join(b.root, "agy-extra")
+	if err := os.MkdirAll(extraDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := startFakeHerdrServer(t, bridgeRoot)
+	srv.setIntegrations([]clientCapability{{
+		Target:      agyIntegrationTarget,
+		Label:       agyLabel,
+		Command:     agyClient,
+		Available:   true,
+		Integration: "current",
+	}})
+	srv.setPane("w1:p30", true)
+
+	argsLog := filepath.Join(b.root, "herdr-agy-calls.log")
+	herdrBin := filepath.Join(b.root, "bin", "fake-herdr-agy")
+	script := fmt.Sprintf(`#!/bin/sh
+printf '%%s\n' "$*" >> %q
+case "$1 $2 $3" in
+  "integration status ")
+    if [ -f %q ]; then
+      printf 'antigravity-cli: current\n'
+    else
+      printf 'antigravity-cli: missing\n'
+    fi
+    exit 0
+    ;;
+  "integration install antigravity-cli")
+    mkdir -p "$ANTIGRAVITY_CLI_CONFIG_DIR/hooks"
+    printf '#!/bin/sh\nexit 0\n' > "$ANTIGRAVITY_CLI_CONFIG_DIR/hooks/herdr-agent-state.sh"
+    chmod 0700 "$ANTIGRAVITY_CLI_CONFIG_DIR/hooks/herdr-agent-state.sh"
+    printf '{"herdr":{"PreInvocation":[{"type":"command","command":"bash '"'"'%%s'"'"' session"}]}}\n' "$ANTIGRAVITY_CLI_CONFIG_DIR/hooks/herdr-agent-state.sh" > "$ANTIGRAVITY_CLI_CONFIG_DIR/hooks.json"
+    touch %q
+    exit 0
+    ;;
+  "plugin pane open")
+    prev=""
+    for arg in "$@"; do
+      if [ "$prev" = "--env" ]; then
+        case "$arg" in
+          AGENT_HARBOR_BRIDGE_RECOVERY_RESULT=*)
+            rpath="${arg#AGENT_HARBOR_BRIDGE_RECOVERY_RESULT=}"
+            printf '{}' > "$rpath"
+            ;;
+        esac
+      fi
+      prev="$arg"
+    done
+    printf '{"result":{"plugin_pane":{"pane":{"pane_id":"w1:p30","tab_id":"w1:t3"}}}}\n'
+    exit 0
+    ;;
+  "agent resume-command ")
+    printf '{"version":1,"kind":"agy","argv":["agy","--conversation","conv-agy-1"]}\n'
+    exit 0
+    ;;
+esac
+exit 0
+`, argsLog, filepath.Join(b.root, "hooks-installed"), filepath.Join(b.root, "hooks-installed"))
+	if err := os.WriteFile(herdrBin, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeNativeClientFixture(filepath.Join(b.root, "bin", "agy"), []byte("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 1.5.19; fi\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Intentionally do NOT set HERDR_SOCKET_PATH or HERDR_PANE_ID: verify discovery outside managed Herdr.
+	b.env = append(b.env, "AGENT_HARBOR_HERDR_BIN="+herdrBin)
+
+	// Without hooks installed and without --recovery-setup, must fail cleanly with instruction.
+	out, err := b.command("new", "--pane", "--dir", b.project, "--client", "agy", "--json")
+	if err == nil || !strings.Contains(out, "--recovery-setup") {
+		t.Fatalf("expected --recovery-setup prompt error for AGY without hooks, got: %s %v", out, err)
+	}
+	if len(b.sessions()) != 0 {
+		t.Fatalf("failed AGY recovery precheck left orphan session: %+v", b.sessions())
+	}
+
+	srv.setAgents([]herdrAgent{{
+		Pane:             "w1:p30",
+		Tab:              "w1:t3",
+		Client:           agyClient,
+		Activity:         "idle",
+		InteractiveReady: true,
+	}})
+
+	// Launch AGY with --recovery-setup skip and full AGY options.
+	out, err = b.command(
+		"new", "--pane",
+		"--dir", b.project,
+		"--client", "agy",
+		"--name", "agy-review",
+		"--model", "gemini-4-neon",
+		"--effort", "high",
+		"--permission-mode", "plan",
+		"--sandbox", "on",
+		"--auto-compact", "80%",
+		"--add-dir", extraDir,
+		"--status-line", "harbor",
+		"--recovery-setup", "skip",
+		"--placement", "tab",
+		"--no-focus",
+		"--wait",
+		"--json",
+	)
+	if err != nil {
+		t.Fatalf("agy new --pane failed: %s %v", out, err)
+	}
+	var got newSessionOutput
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("invalid AGY JSON %q: %v", out, err)
+	}
+	if got.CLI != agyClient || got.Connection != "local" || got.Model != "gemini-4-neon" ||
+		got.ReasoningEffort != "high" || got.PermissionMode != "plan" || !got.AGYSandbox ||
+		got.AutoCompact != "80%" || len(got.AdditionalDirs) != 1 || got.AdditionalDirs[0] != extraDir ||
+		got.StatusLine != "harbor" || !got.Ready || !got.InteractiveReady {
+		t.Fatalf("unexpected AGY new --pane JSON output: %+v", got)
+	}
+	var savedSession *session
+	for _, rec := range b.sessions() {
+		if rec.ID == got.SessionID {
+			cp := rec
+			savedSession = &cp
+			break
+		}
+	}
+	if savedSession == nil || !savedSession.RecoverySetupSkipped || savedSession.AGYOptions == nil || savedSession.AGYOptions.Model != "gemini-4-neon" {
+		t.Fatalf("unexpected saved AGY session: %+v", savedSession)
+	}
+	callsBytes, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(callsBytes), "--entrypoint session") {
+		t.Fatalf("AGY launch should use neutral session entrypoint:\n%s", string(callsBytes))
+	}
+
+	// Prepare a stopped AGY session and test resume --pane hook check (fail before prepare, succeed after).
+	now := time.Now().UTC()
+	envEvidence, err := agyEnvironmentEvidence(b.project, profileClientEnvironment{
+		Home:        filepath.Join(b.root, ".gemini", "antigravity-cli"),
+		Environment: b.env,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stoppedAGY := *savedSession
+	stoppedAGY.Version = 3
+	stoppedAGY.Started = true
+	stoppedAGY.RecoverySetupSkipped = false
+	stoppedAGY.Recovery = "ready"
+	stoppedAGY.LastStartedAt = &now
+	stoppedAGY.LastExitAt = &now
+	stoppedAGY.AGYEnvironment = &envEvidence
+	stoppedAGY.Conversation = &conversationEvidence{
+		Reference:      herdrIdentity{Source: agyIdentitySource, Agent: agyClient, Kind: "id", Value: "conv-agy-1"},
+		Provenance:     "herdr-pane-observation",
+		ObservedAt:     now,
+		Pane:           "w1:p30",
+		SocketIdentity: "sock-id",
+		RunToken:       "run-agy-1",
+		Status:         "observed",
+	}
+	rawStopped, err := json.Marshal([]session{stoppedAGY})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bridgeRoot, "sessions.json"), rawStopped, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Resume must fail while AGY hooks are missing.
+	if out, err := b.command("resume", "--pane", "--yes", "--json", stoppedAGY.ID); err == nil || !strings.Contains(out, "hooks") {
+		t.Fatalf("expected AGY resume hook check failure, got: %s %v", out, err)
+	}
+
+	// Prepare hooks via --recovery-setup prepare on a second AGY launch, then resume the stopped AGY session.
+	if _, pyErr := exec.LookPath("python3"); pyErr == nil {
+		out, err = b.command("new", "--pane", "--dir", b.project, "--client", "agy", "--recovery-setup", "prepare", "--json")
+		if err != nil {
+			t.Fatalf("agy new --pane --recovery-setup prepare failed: %s %v", out, err)
+		}
+		out, err = b.command("resume", "--pane", "--yes", "--wait", "--json", stoppedAGY.ID)
+		if err != nil {
+			t.Fatalf("agy resume --pane after hooks prepared failed: %s %v", out, err)
+		}
+		var resumed newSessionOutput
+		if err := json.Unmarshal([]byte(out), &resumed); err != nil {
+			t.Fatalf("invalid AGY resume JSON %q: %v", out, err)
+		}
+		if resumed.SessionID != stoppedAGY.ID || resumed.ConversationID != "conv-agy-1" || resumed.Model != "gemini-4-neon" || resumed.PermissionMode != "plan" || !resumed.AGYSandbox {
+			t.Fatalf("unexpected AGY resume JSON output: %+v", resumed)
+		}
+	}
+}

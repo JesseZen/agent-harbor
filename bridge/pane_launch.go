@@ -132,7 +132,10 @@ func runManagedHerdr(cli managedHerdrCLI, args ...string) ([]byte, error) {
 }
 
 func prepareCLIRecovery(d *sessionDraft, herdrBin, recoverySetup string) error {
-	if d.Client != "codex" || d.Profile == nil {
+	if (d.Client != "codex" && d.Client != agyClient) || d.Profile == nil {
+		if recoverySetup != "" {
+			return errors.New("--recovery-setup is only supported for codex and agy")
+		}
 		return nil
 	}
 	switch recoverySetup {
@@ -157,6 +160,13 @@ func prepareCLIRecovery(d *sessionDraft, herdrBin, recoverySetup string) error {
 		return err
 	}
 	s := session{CLI: d.Client, Profile: d.Profile, WorkingDirectory: d.Directory}
+	if d.Client == agyClient {
+		err = prepareAGYRecovery(s, env, herdrBin, env.Environment, d.RecoveryChoice, nil, io.Discard)
+		if errors.Is(err, errRecoveryChoice) {
+			return errors.New("Antigravity CLI requires explicit recovery hook setup; pass --recovery-setup prepare or --recovery-setup skip")
+		}
+		return err
+	}
 	err = prepareCodexRecoveryChoice(s, env, herdrBin, env.Environment, d.RecoveryChoice, nil, io.Discard)
 	if errors.Is(err, errRecoveryChoice) {
 		return errors.New("this Profile requires explicit recovery hook setup; pass --recovery-setup prepare or --recovery-setup skip")
@@ -423,10 +433,15 @@ func prepareManagedPaneResume(sessionID string, cli managedHerdrCLI, reviewedSes
 	if err != nil {
 		return session{}, nil, nil, err
 	}
-	if s.CLI == "codex" {
+	if s.CLI == "codex" || s.CLI == agyClient {
 		environment, err := sessionClientEnvironment(s)
 		if err != nil {
 			return session{}, nil, nil, err
+		}
+		if s.CLI == agyClient {
+			if err := checkAGYEnvironment(s, environment); err != nil {
+				return session{}, nil, nil, err
+			}
 		}
 		if err := checkEnterRecoveryIntegrationWithHerdr(s, environment, environment.Environment, cli.Binary); err != nil {
 			return session{}, nil, nil, err
@@ -499,11 +514,14 @@ func waitForOpenedPaneReady(ctx context.Context, socket, sessionID, paneID, clie
 						Warning:          "agent is blocked waiting for interactive approval in the pane; inspect with herdr agent read before prompting",
 					}, nil
 				case "idle", "done":
+					if a.LaunchPending {
+						continue
+					}
 					return paneLaunchResult{
 						PaneID:           paneID,
 						Ready:            true,
 						AgentStatus:      a.Activity,
-						InteractiveReady: true,
+						InteractiveReady: a.InteractiveReady,
 					}, nil
 				default:
 					if a.InteractiveReady && !a.LaunchPending {

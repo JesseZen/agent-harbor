@@ -21,7 +21,7 @@ const cliUsage = `usage:
   agent-harbor cli set-path CLIENT PATH [--state /abs/state] [--json]
   agent-harbor cli clear-path CLIENT [--state /abs/state] [--json]
 
-Supported clients: codex, claude, pi, gemini, opencode`
+Supported clients: codex, agy, claude, pi, gemini, opencode (plus any Herdr-discovered or custom client)`
 
 func applyCLIStateFlag(stateDir string) (func(), error) {
 	if stateDir == "" {

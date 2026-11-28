@@ -89,6 +89,7 @@ func (m harborModel) accountContent() uiPage {
 		}
 	}
 	p.line(paint(fg("brand"), "👤 Harbor · Accounts"))
+	p.PinnedTop = 1
 	if m.screen == "accounts" {
 		p.tabs("accounts", m.uiHover, m.uiFocus)
 		m.accountOverview(&p)
@@ -986,7 +987,7 @@ func (m *harborModel) moveAccountRow(delta int) bool {
 	for _, hit := range content.Hits {
 		if hit.ID == m.uiFocus {
 			bottom := hit.Y + max(1, hit.H) - 1
-			m.scroll = min(hit.Y, max(m.scroll, bottom-visible+1))
+			m.scroll = min(max(0, hit.Y-content.PinnedTop), max(m.scroll, bottom-visible+1))
 			break
 		}
 	}

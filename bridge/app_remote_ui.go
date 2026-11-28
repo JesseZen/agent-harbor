@@ -318,6 +318,7 @@ func (m harborModel) renderRemoteDetailPane(right *uiPage, rm remoteMachine, ok 
 func (m harborModel) remoteDetailPage() uiPage {
 	p := newUIPage(m.width, 10000)
 	p.title("Connections › Remote machine details")
+	p.PinnedTop = 1
 	rm, ok := m.selectedRemoteMachine()
 	if !ok {
 		p.emptyState("No remote machine selected.")
@@ -333,6 +334,7 @@ func (m harborModel) remoteDetailPage() uiPage {
 func (m harborModel) remoteRemovePage() uiPage {
 	p := newUIPage(m.width, 10000)
 	p.title("Connections › Remove remote machine")
+	p.PinnedTop = 1
 	if rm := m.remote.removeTarget; rm != nil {
 		p.line(paint(fg("section"), "Confirm local profile removal"))
 		p.line("")
@@ -801,6 +803,7 @@ func (m harborModel) remoteWizardProgressPage() uiPage {
 	w := m.remote.wizard
 	p := newUIPage(m.width, m.height)
 	p.title("Add remote machine")
+	p.PinnedTop = 1
 	p.line(m.wizardStepHeader(3))
 	p.line("")
 

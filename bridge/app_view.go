@@ -178,35 +178,10 @@ func (m harborModel) details(s sessionView) string {
 	return strings.Join(lines, "\n")
 }
 func (m harborModel) View() string {
-	if m.servicePending {
-		return secondaryDocument(m.width, m.height, "Working", "Waiting for the service. Repeated actions are disabled.", []uiAction{{ID: "secondary:ctrl+c", Key: "ctrl+c", Label: "Close Harbor"}}, "", 0).view()
-	}
-
-	if m.settings != nil {
+	if m.settings != nil && !m.servicePending {
 		return m.settings.View()
 	}
-	if p, ok := m.additionalPage(); ok {
-		return p.view()
-	}
-	if m.screen == "confirm" || m.screen == "confirm-evidence" {
-		return m.reviewLayout().view()
-	}
-	if m.screen == "sessions" || m.screen == "sessions-more" {
-		return m.sessionsLayout().view()
-	}
-	// Historical model states use the same semantic page shell as live routes.
-	if strings.HasPrefix(m.screen, "new-") && !m.formActive {
-		copy := m
-		copy.formActive = true
-		if p, ok := copy.newSessionPage(); ok {
-			return p.view()
-		}
-	}
-	body := m.notice
-	if strings.HasPrefix(m.screen, "new-") {
-		body = m.newView() + "\n\n" + m.notice
-	}
-	return secondaryDocument(m.width, m.height, "Harbor", body, []uiAction{{ID: "secondary:esc", Label: "Back", Key: "esc"}}, m.uiFocus, m.scroll).view()
+	return m.renderedPage().view()
 }
 
 func fitBlock(s string, width, height int) string {

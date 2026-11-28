@@ -1,5 +1,11 @@
 # Harbor 视觉一致性检查
 
+## 弹窗右上角回退与关闭控件（2026-11-28）
+
+弹窗顶栏控件直接锚定在第 0 行标题栏最右侧（`✕` 与右侧滚动条同在第 `Width-1` 列垂直对齐），不增加独立工具栏行或外框：顶层主 Tab 仅渲染 2 格宽的暗灰 ` ✕`；进入带上级入口的子页面时在左侧并列渲染 3 格宽 ` ← ` 并留 1 格缓冲间距（总宽 6 格，`←` 与 `✕` 间保持 3 格视觉间距），左侧超长标题预留至少 2 格呼吸间距后截断。`✕` 选用东亚宽度中立的 `U+2715`（避免 `U+00D7` 在 CJK 终端倍宽错位），常态为低对比度 `muted` 灰字，悬停切换 `text` 粗体配 `selBg` 底色；`NO_COLOR` 悬停使用等宽 `[←]` / `>✕`，`AGENT_HARBOR_ASCII=1` 退化为 `<` / `x`。长文档滚动时第 0 行固定不动，比例滚动条从第 1 行起绘制，正下方垂直承接 `✕` 而不遮挡按钮。`New session` 各子页暂保持原貌待重构分支合入。
+
+已在 macOS arm64 隔离真实 Herdr `0.9.5` / tmux（外层 `160×45`、`100×30`、`80×24`、`60×24`）运行 `bridge/tests/header_controls_popup.py` 采集 22 帧脱敏 ANSI（`header-sessions`、`header-details` 滚动态、`header-archived` 搜索态、`header-confirm`、`header-settings` 及 `160×45` 下的 `header-settings-sub`、`header-settings-unsaved`），经仓库 `bridge/tests/render_terminal.cjs`（Unicode 15-graphemes，`--check-divider`，`60×24` 带 `--rows 24`）生成 PNG 并逐帧目视核对：四尺寸边框与右缘对齐完整、`80×24`（内层 `41×16`）与 `60×24`（内层 `46×15`）窄屏标题与 `←  ✕` 无碰撞、滚动详情页顶栏固定且滚动条起点准确、未保存红色告警层次分明（属真实终端捕获的 Unicode 15 重渲染，非原生像素截图）。`New session` 合入联调、Linux/远端实机与原生终端像素截图待补。
+
 ## Harbor Codex 会话底栏（2026-11-28）
 
 Codex 会话底栏在 Codex 原生输入框（`› Ask Codex to do anything`）与原生快捷键行（`← for agents · ? for shortcuts`）之间以通栏单流呈现，沿用 Codex 原生主题色角色（`status-model`、`status-path`、`status-thread`、`status-metadata`）与 `·` 分隔，并在其后以可区分色阶追加 `Ctx`（`#c7b7ea`）、`Cache`（`#a4cec8`）和计费段（官方 5h/7d 剩余比例按原始值 `>=70%` `#abd3a4` 绿、`30%–<70%` `#e0bc7d` 琥珀、`<30%` `#eda5a2` 红独立着色，第三方供应商名用 `status-thread`、原币种余额与单位用 `#c5ce9a`，未知与等待态用 `status-metadata`）。宽屏单行展开；`100`、`80`、`60` 列依托 Codex `row.wrap` 在字段边界自动折行，各数值与单位通过 `gap: 1, wrap: nowrap` 子行保持相邻，实测 60 列三行完整保留模型与推理档位、`Fast`、`~` 路径、CJK 会话名、`Ctx`、`Cache` 和计费余额，无断字或贴合缺空格。`NO_COLOR` / `TERM=dumb` 移除全部颜色属性并保留完整英文标签、`left` 与 `balance`。

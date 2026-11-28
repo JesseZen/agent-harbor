@@ -26,16 +26,10 @@ func (m *harborModel) updateRowHover(previousScreen string, msg tea.Msg) {
 
 // Geometry comes exclusively from the final rendered page.
 func (m harborModel) mouseRegions() []uiRect {
-	if p, ok := m.additionalPage(); ok {
-		return p.Hits
+	if m.settings != nil && !m.servicePending {
+		return nil
 	}
-	if m.screen == "confirm" || m.screen == "confirm-evidence" {
-		return m.reviewLayout().Hits
-	}
-	if m.screen == "sessions" || m.screen == "sessions-more" {
-		return m.sessionsLayout().Hits
-	}
-	return nil
+	return m.renderedPage().Hits
 }
 func (m *harborModel) pinList(start int) {
 	m.mouseListStart = start

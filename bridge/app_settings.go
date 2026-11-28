@@ -74,6 +74,7 @@ type settingsModel struct {
 	bindingCursor         int
 	overviewScroll        int
 	editing, busy, closed bool
+	quitPopup             bool
 	unsavedWarn           bool
 	notice, bindingNotice string
 	query                 string
@@ -226,7 +227,9 @@ func (m *settingsModel) revealSelection() {
 	available := max(1, page.Height-len(page.shortcutBar().Lines))
 	for _, hit := range page.Hits {
 		if hit.ID == id {
-			m.scroll = max(hit.Y+hit.H-available, min(m.scroll, hit.Y))
+			top := max(0, hit.Y-page.PinnedTop)
+			bodyAvail := max(1, available-page.PinnedTop)
+			m.scroll = max(top+hit.H-bodyAvail, min(m.scroll, top))
 			return
 		}
 	}
@@ -391,6 +394,10 @@ func (m settingsModel) updateMouse(v tea.MouseMsg) (settingsModel, tea.Cmd) {
 		return m, nil
 	}
 	switch target {
+	case winBackID:
+		return m.update(uiKey("esc"))
+	case winCloseID:
+		return m.closeFromHeader()
 	case "search":
 		m.searching = true
 		m.scroll = 0
@@ -567,21 +574,36 @@ func (m settingsModel) nextControl(delta int) int {
 
 const shortcutScope = "Shortcuts affect only this Harbor workspace. Direct keys take priority over the focused terminal. A prefix binding works with every configured Herdr prefix."
 
-func (m settingsModel) layout() uiPage {
-	if m.help {
-		return secondaryDocument(m.width, m.height, "Settings help", renderHelp(m.width, settingsHelp()), []uiAction{{ID: "back", Key: "Esc", Label: "Back"}}, "back", m.scroll)
+func (m settingsModel) closeFromHeader() (settingsModel, tea.Cmd) {
+	if m.hasUnsaved() && !m.unsavedWarn {
+		m.details, m.help, m.bindingsOpen, m.editing, m.searching = false, false, false, false, false
+		m.scroll = 0
+		m.unsavedWarn = true
+		m.notice = "Unsaved changes — press ^S to save, or Esc again to discard."
+		return m, nil
 	}
-	if m.details {
+	m.closed = true
+	m.quitPopup = true
+	return m, tea.Quit
+}
+
+func (m settingsModel) layout() uiPage {
+	var p uiPage
+	switch {
+	case m.help:
+		p = secondaryDocument(m.width, m.height, "Settings help", renderHelp(m.width, settingsHelp()), []uiAction{{ID: "back", Key: "Esc", Label: "Back"}}, "back", m.scroll)
+	case m.details:
 		text := m.notice
 		if text == "" {
 			text = shortcutScope
 		}
-		return secondaryDocument(m.width, m.height, "Settings details", text, []uiAction{{ID: "back", Key: "Esc", Label: "Back"}}, "back", m.scroll)
+		p = secondaryDocument(m.width, m.height, "Settings details", text, []uiAction{{ID: "back", Key: "Esc", Label: "Back"}}, "back", m.scroll)
+	case m.bindingsOpen:
+		p = m.bindingContent().finish(m.scroll)
+	default:
+		p = m.overviewLayout()
 	}
-	if m.bindingsOpen {
-		return m.bindingContent().finish(m.scroll)
-	}
-	return m.overviewLayout()
+	return stampWindowControls(p, m.help || m.details || m.bindingsOpen, m.hover)
 }
 
 func (m settingsModel) shortcutContent() uiPage {
@@ -846,6 +868,7 @@ func (m settingsModel) overviewLayout() uiPage {
 func (m settingsModel) bindingContent() uiPage {
 	p := newUIPage(m.width, m.height)
 	p.line(paint(fg("brand"), "⚓ Settings · "+settingsLabels[m.cursor]))
+	p.PinnedTop = 1
 	keys := m.values.bindings(m.cursor)
 	if m.editing {
 		title, placeholder := "Edit shortcut", "e.g. prefix+a or ctrl+g"

@@ -56,6 +56,7 @@ func (m harborModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m harborModel) updatePage(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if key, ok := msg.(tea.KeyMsg); ok {
+		m.closeWarned = false
 		switch key.String() {
 		case "ctrl+z":
 			m.suspended = true
@@ -97,6 +98,11 @@ func (m harborModel) updatePage(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if _, ok := msg.(tea.MouseMsg); ok {
+			if next, cmd, handled := m.handleWindowControlMouse(msg); handled {
+				n := next.(harborModel)
+				n.updateRowHover(m.screen, msg)
+				return n, cmd
+			}
 			return m, nil
 		}
 	}
@@ -171,6 +177,9 @@ func (m harborModel) updateFrame(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	if m.settings != nil && !isRuntimeRefresh(msg) {
 		return m.update(msg)
+	}
+	if next, cmd, handled := m.handleWindowControlMouse(msg); handled {
+		return next, cmd
 	}
 	if key, ok := msg.(tea.KeyMsg); ok && (key.Type == tea.KeyCtrlC || key.Type == tea.KeyCtrlG) {
 		return m.update(msg)

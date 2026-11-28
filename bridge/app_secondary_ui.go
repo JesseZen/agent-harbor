@@ -74,6 +74,7 @@ func (m harborModel) secondaryContent() (string, string, []uiAction, bool) {
 func secondaryDocument(w, h int, title, body string, actions []uiAction, focus string, scroll int) uiPage {
 	p := newUIPage(w, h)
 	p.line(paint(fg("brand"), "⚓ Harbor › "+cleanUI(title)))
+	p.PinnedTop = 1
 	for _, line := range strings.Split(ansi.Wrap(body, max(1, w-2), ""), "\n") {
 		p.line(documentLine(line))
 	}

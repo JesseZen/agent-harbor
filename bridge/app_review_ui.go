@@ -66,6 +66,7 @@ func (m harborModel) reviewLayout() uiPage {
 		title = "Choose recovery target"
 	}
 	p.line(paint(fg("brand"), "⚓ Harbor › "+title))
+	p.PinnedTop = 1
 	if m.screen == "confirm-evidence" {
 		return secondaryDocument(m.width, m.height, reviewActionLabel(m.action)+" · Details", strings.Join(m.reviewEvidence(), "\n"), []uiAction{{ID: "review-back", Label: "Back to decision", Key: "esc"}}, "review-back", m.scroll)
 	}

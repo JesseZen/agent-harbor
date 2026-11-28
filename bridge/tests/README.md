@@ -1,5 +1,17 @@
 # Product acceptance gates
 
+## Popup top-right Back and Close controls
+
+`python3 -B bridge/tests/header_controls_popup.py --binary HARBOR --herdr HERDR --codex NATIVE_CODEX [--output ANSI_DIR]`
+runs an isolated Herdr `0.9.5` / tmux workspace across outer `160×45`, `100×30`, `80×24`,
+and `60×24` popups using SGR mouse clicks on row 0. It verifies root tabs render only `✕`
+while subpages render `←` and `✕`, `New session` routes remain untouched during workbench
+refactoring, scrolled `Session details` keeps row 0 pinned above the scroll rail and returns
+on `←`, `Archived` with an active search query exits in a single `←` click, `Remove record`
+confirmation closes the entire popup on `✕` without deleting the record, and embedded
+`Settings` warns on the first `✕` click when unsaved edits exist (even from a subpage) before
+closing the entire popup on the second `✕` click.
+
 ## Antigravity CLI M1 (native-only & Magpie isolation)
 
 `python3 -B bridge/tests/antigravity_smoke.py --binary HARBOR --herdr HERDR --agy AGY`

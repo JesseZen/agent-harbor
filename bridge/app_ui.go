@@ -26,11 +26,13 @@ type uiPage struct {
 	MaxScroll     int // derived from content and the actual wrapped footer
 	ListStart     int // first row of the rendered list window
 	FieldColumn   int
+	PinnedTop     int // header rows pinned above scrollable body
 	Lines         []string
 	Hits          []uiRect
 	Actions       []uiAction
 	Hint, Focus   string
 	chromeReady   bool
+	tooSmall      bool
 }
 
 func uiCycle(current string, ids []string, reverse bool) string {
@@ -78,6 +80,7 @@ func (p uiPage) withFooter(footer uiPage, height, scroll int) uiPage {
 func (p uiPage) dockFooter(footer uiPage, height, scroll int) uiPage {
 	if len(footer.Lines) >= height-1 {
 		small := newUIPage(p.Width, height)
+		small.tooSmall = true
 		small.line("Terminal too small; enlarge this pane.")
 		for len(small.Lines) < height-1 {
 			small.line("")
@@ -86,22 +89,33 @@ func (p uiPage) dockFooter(footer uiPage, height, scroll int) uiPage {
 		return small
 	}
 	available := max(1, height-len(footer.Lines))
-	start := min(max(0, scroll), max(0, len(p.Lines)-available))
+	pinned := min(max(0, p.PinnedTop), min(len(p.Lines), max(0, available-1)))
+	bodyLines := p.Lines[pinned:]
+	bodyAvail := max(1, available-pinned)
+	start := min(max(0, scroll), max(0, len(bodyLines)-bodyAvail))
 	out := newUIPage(p.Width, height)
-	out.MaxScroll = max(0, len(p.Lines)-available)
+	out.PinnedTop = pinned
+	out.MaxScroll = max(0, len(bodyLines)-bodyAvail)
 	out.ListStart = p.ListStart
 	out.Actions = append(append([]uiAction{}, p.Actions...), footer.Actions...)
-	out.Lines = append(out.Lines, p.Lines[start:min(len(p.Lines), start+available)]...)
+	out.Lines = append(out.Lines, p.Lines[:pinned]...)
+	out.Lines = append(out.Lines, bodyLines[start:min(len(bodyLines), start+bodyAvail)]...)
 	for len(out.Lines) < available {
 		out.line("")
 	}
 	for _, r := range p.Hits {
+		if r.Y < pinned {
+			if r.Y >= 0 && r.Y+r.H <= pinned {
+				out.Hits = append(out.Hits, r)
+			}
+			continue
+		}
 		r.Y -= start
-		if r.Y >= 0 && r.Y+r.H <= available {
+		if r.Y >= pinned && r.Y+r.H <= available {
 			out.Hits = append(out.Hits, r)
 		}
 	}
-	out.scrollRail(0, available, len(p.Lines), start)
+	out.scrollRail(pinned, bodyAvail, len(bodyLines), start)
 	offset := len(out.Lines)
 	out.Lines = append(out.Lines, footer.Lines...)
 	for _, r := range footer.Hits {
@@ -552,7 +566,7 @@ func (p uiPage) focusHits() []uiRect {
 	}
 	hits := []uiRect{}
 	for _, hit := range p.Hits {
-		if !actions[hit.ID] {
+		if !actions[hit.ID] && !strings.HasPrefix(hit.ID, "win:") {
 			hits = append(hits, hit)
 		}
 	}

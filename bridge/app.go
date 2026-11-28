@@ -94,6 +94,7 @@ type harborModel struct {
 	uiFocus             string
 	uiHover             string
 	rowHover            string
+	closeWarned         bool
 	mousePosition       *tea.MouseMsg
 	settings            *settingsModel
 	mouseListScreen     string
@@ -499,6 +500,9 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		settings := next.(settingsModel)
 		if settings.closed {
 			m.settings = nil
+			if settings.quitPopup {
+				return m.closePopup()
+			}
 			if settings.nav != "" {
 				if settings.nav == "accounts" {
 					m.screen = "sessions"

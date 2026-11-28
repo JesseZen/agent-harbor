@@ -559,6 +559,7 @@ func (m harborModel) extensionsDetailPage() uiPage {
 func (m harborModel) extensionsDiscoverPage() uiPage {
 	p := newUIPage(m.width, m.height)
 	p.title("Extensions / Discover Skills")
+	p.PinnedTop = 1
 	p.search(m.ext.discoverQuery, "Search skills.sh", m.ext.discoverSearching, m.input)
 	p.shortcuts(m.extensionsActions(), "")
 	if !m.ext.discoverSearching && len(m.ext.discoverResults) > 0 {

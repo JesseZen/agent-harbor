@@ -1,5 +1,19 @@
 # UI 实机走查 — 2026-11-17
 
+## 弹窗右上角回退与关闭控件（2026-11-28）
+
+已实现：
+- 按页面层级渲染顶栏窗口控件（`bridge/app_header_controls.go`）：复用第 0 行标题栏右侧空白区，零新增高度与嵌套边框。5 个顶层主 Tab（`Sessions`、`Extensions`、`Connections · Gateways/Remote`、`Accounts`、`Settings` 总览）及不可取消等待页（`Working` / `busy` / `magpie-busy` / `accounts-resetting`）仅渲染 3 格宽关闭热区 ` ✕ `（`win:close`）；有上级入口的子页面、确认页、详情页、`Archived` 视图、`Settings` 子页及已停止会话/Profile 的 `Options` 编辑器同时渲染 ` ←   ✕ `（`win:back` + `win:close`）。`New session` 相关路由（`new-*` 及新建草稿 `Options`）按约定暂不启用，待独立 `new-session-workbench` 分支合并后统一放开。
+- 鼠标交互与防误触语义：常态使用 `muted` 暗灰字，悬停高亮复用 `selBg`（`NO_COLOR` 下显示 `[←]` / `[✕]`，`AGENT_HARBOR_ASCII=1` 退化为纯 ASCII `<` / `x`）。点击 `←` 直接退回上一级页面（在 `Archived` 搜索聚焦、`Extensions Discover` 搜索聚焦与 `Remote` 第 2 步内联编辑态下均一步退回上级，无需二次点击）；点击 `✕` 清理在途轮询/远端探测/登录监听并直接退出整个弹窗（不影响后台独立 Herdr tab 中的 CLI 升级任务）；在嵌套 `Settings` Tab（含子页）或已停止会话/Profile `Options` 存在未保存修改时，首次点击 `✕` 先展示未保存告警（`Settings` 自动回到总览展示红色 `⚠ Unsaved changes`），再次点击才丢弃改动并关闭整个弹窗。
+- 长文档固定顶栏与滚动条避让（`bridge/app_ui.go` `PinnedTop`）：`secondaryDocument`、`reviewLayout`、`Connections`、`Accounts`、`Settings` 绑定页、`Extensions Discover` 与 `Remote` 详情/进度页固定第 0 行标题栏不随正文滚出视口，右侧比例滚动条 `scrollRail` 自第 1 行起绘制，确保滚动状态下 `←` / `✕` 始终可见可点且不被 `│`/`█` 覆盖。
+
+验证结果（macOS arm64）：
+- 隔离 `env -i` 下 `GOWORK=off go vet ./...`、专项与跨页 `-race` 回归组（`34.64s`，含 `TestHeaderControls*` 覆盖全量顶层/子页/忙碌态/`New session` 排除、搜索与内联编辑态单次 `←` 退回、嵌套 `Settings` 与停机 `Options` 未保存二次确认关闭、长文档滚动顶栏固定与 `scrollRail` 避让、`NO_COLOR` 悬停及 6 尺寸 ASCII 零溢出）及全量 `go test -count=1 ./...`（`215.95s`）全部通过。
+- 隔离真实 Herdr `0.9.5` / tmux 四尺寸弹窗门禁 `bridge/tests/header_controls_popup.py`（原生 `codex 0.172.0`，外层 `160×45`、`100×30`、`80×24`、`60×24`）全量通过：实测真实 SGR 鼠标点击顶栏 `←` 与 `✕`，覆盖 `Sessions`、`New session` 排除、`Session details` 滚动后点 `←` 返回、`Archived` 搜索态单次点 `←` 返回、`Remove record` 确认页点 `✕` 一步关窗且记录保留、以及嵌套 `Settings` 子页点 `←` 与未保存改动下两次点 `✕` 告警并关窗；共 22 帧脱敏 ANSI 经 `bridge/tests/render_terminal.cjs`（Unicode 15-graphemes，`--check-divider`，`60×24` 带 `--rows 24`）渲染为 PNG 并逐帧目视核对通过。
+
+待验证项：
+- `feat/new-session-workbench` 合并后放开 `isNewSessionScreen()` 守卫并补跑新建流四尺寸核验；Linux amd64 / 远端工作区实机与原生终端像素截图。
+
 ## Harbor Codex 会话底栏（2026-11-28）
 
 已实现：

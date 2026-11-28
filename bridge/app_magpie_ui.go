@@ -29,6 +29,7 @@ func (m harborModel) connectionPage() (uiPage, bool) {
 	}
 	p := newUIPage(m.width, 10000)
 	p.line(paint(fg("brand"), "🐦 Harbor · Connections"))
+	p.PinnedTop = 1
 	p.tabs("magpie", m.uiHover, m.uiFocus)
 	p.connectionsSubBar("magpie", m.uiHover)
 
@@ -80,6 +81,7 @@ func (m harborModel) connectionPage() (uiPage, bool) {
 func (m harborModel) connectionDocument() uiPage {
 	p := newUIPage(m.width, 10000)
 	p.line(paint(fg("brand"), "🐦 Harbor · Connections"))
+	p.PinnedTop = 1
 	if m.screen == "magpie-bind" {
 		p.line("Bind an external running Magpie")
 		p.search(m.input.Value(), "Gateway address", true, m.input)
@@ -296,8 +298,8 @@ func (m harborModel) connectionRevealSelected() harborModel {
 	id := "instance:" + rows[min(m.instanceCursor, len(rows)-1)].ID
 	for _, r := range p.focusHits() {
 		if r.ID == id {
-			if r.Y < m.scroll {
-				m.scroll = r.Y
+			if r.Y-p.PinnedTop < m.scroll {
+				m.scroll = max(0, r.Y-p.PinnedTop)
 			}
 			if r.Y >= m.scroll+max(1, m.height-m.connectionFooterHeight()) {
 				m.scroll = r.Y - max(1, m.height-m.connectionFooterHeight()) + 1

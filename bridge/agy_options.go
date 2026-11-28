@@ -41,12 +41,14 @@ type agyOptions struct {
 	Sandbox         bool     `json:"sandbox,omitempty"`
 	AutoCompact     string   `json:"auto_compact,omitempty"`
 	AdditionalDirs  []string `json:"additional_dirs,omitempty"`
+	StatusLine      string   `json:"status_line,omitempty"`
 }
 
 var (
 	agyEfforts            = []string{"", "low", "medium", "high", "xhigh", "max"}
 	agyModes              = []string{"", "accept-edits", "auto", "plan"}
 	agyAutoCompactPresets = []string{"", "60%", "75%", "80%", "90%"}
+	agyStatusLineModes    = []string{"", "harbor"}
 )
 
 type agyOptionError struct{ field, reason string }
@@ -54,7 +56,7 @@ type agyOptionError struct{ field, reason string }
 func (err *agyOptionError) Error() string { return err.field + ": " + err.reason }
 
 func (o agyOptions) empty() bool {
-	return o.Model == "" && o.Effort == "" && o.Mode == "" && !o.SkipPermissions && !o.Sandbox && o.AutoCompact == "" && len(o.AdditionalDirs) == 0
+	return o.Model == "" && o.Effort == "" && o.Mode == "" && !o.SkipPermissions && !o.Sandbox && o.AutoCompact == "" && len(o.AdditionalDirs) == 0 && o.StatusLine == ""
 }
 
 func (o agyOptions) saved() *agyOptions {
@@ -221,6 +223,9 @@ func (o agyOptions) validate(client string, checkPaths bool) error {
 	if o.AutoCompact != "" && !validAGYAutoCompact(o.AutoCompact) {
 		return &agyOptionError{"Auto compact", "enter a positive token count (700000), K/M shorthand (800K, 0.5M), or percentage (1%–100%)"}
 	}
+	if !slices.Contains(agyStatusLineModes, o.StatusLine) {
+		return &agyOptionError{"Status line", "choose Inherit or Harbor"}
+	}
 	seen := make(map[string]bool, len(o.AdditionalDirs))
 	for _, directory := range o.AdditionalDirs {
 		if !filepath.IsAbs(directory) || filepath.Clean(directory) != directory || strings.ContainsAny(directory, "\x00\r\n") {
@@ -331,6 +336,9 @@ func (o agyOptions) summaryParts(includeModel bool) []string {
 		values = append(values, "+1 dir")
 	} else if len(o.AdditionalDirs) > 1 {
 		values = append(values, fmt.Sprintf("+%d dirs", len(o.AdditionalDirs)))
+	}
+	if o.StatusLine == "harbor" {
+		values = append(values, "Harbor status line")
 	}
 	return values
 }

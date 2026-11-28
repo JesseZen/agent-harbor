@@ -99,6 +99,7 @@ func removeSession(expected session) error {
 	})
 	if err == nil {
 		cleanupSessionAGYSnapshots(expected)
+		cleanupSessionCodexSnapshots(expected)
 	}
 	return err
 }

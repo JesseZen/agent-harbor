@@ -1,5 +1,13 @@
 # Harbor 视觉一致性检查
 
+## AGY 原生风格底栏与 Codex/AGY 双缓存右栏预览（2026-11-28）
+
+AGY `Harbor` 底栏直接对齐本机 `agy 1.5.19` 原生底栏采样色板与排版：深灰底色上保留克制中性层次——左侧 `? for shortcuts`（`#66686d`）在宽屏（如 `160` 列）常驻居左，右侧单流按 `auto · Gemini 4 Neon · high · ~/dev/agent-harbor-workspace main · 调研会话状态栏实现 · ctx 18% · cache 71% · gemini 5h 94% / 7d 82%` 右对齐展开（`auto` 暖金 `#ecc87a`、`plan` 浅蓝 `#89c4e8`、`accept-edits` 柔绿 `#9fd096`，模型与档位拆分为无括号重复的 `#97999c` 中性银灰，`·` 分隔符 `#686a6f`，整体 `cache` `#8fbfb9`，额度百分比按 `>=70%` `#9ccf97` / `30–69%` `#ecc87a` / `<30%` `#e58f8c` 着色）；`100`、`80`、`60` 列收起左侧快捷键提示、`<88` 列将长路径缩为项目目录名，并按 `terminal_width` 在 ` · ` 边界折成 2～3 行，消除旧版窄屏 `…` 截断丢失 `cache` 与 `quota` 的问题。默认 `Inherit` 使用 `stack_with_default: true` + 静默输出，保持 `agy` 原生内置底栏零改动。
+
+Harbor `Sessions` 宽屏右栏预览对 Codex 与 AGY 统一采用双层缓存披露：收起态仅展示简洁的整体累计 `Cache 74%`（配实时观测模型/`Fast`、`Ctx %`、更新时间与计费状态）；按 `o Context` 展开后原位补全窗口容量与单轮命中率 `Cache 74% (turn 89%)`；`i Details` 的 `CODEX STATUS` 与 `ANTIGRAVITY STATUS` 均以 16 列对齐的 `Session cache` / `Turn cache` 分别展示整体与单轮读数。
+
+已在 macOS arm64 捕获 10 帧脱敏 ANSI（AGY 底栏 `160/100/80/60` 四尺寸、`Sessions` Codex 收起/展开对比、Herdr 弹窗 `Details` 四尺寸），经 `bridge/tests/render_terminal.cjs`（Unicode 15-graphemes，`--check-divider`）重渲染为 PNG 并逐张目视核对（捕获了原 `Last turn cache` / `Reported thread` 15 字符标签导致的 1 列右偏并修正为 `Turn cache` / `Thread ID` 严格对齐第 16 列）。真机已登录 AGY 实切、Linux/远端实机与原生终端像素截图待补。
+
 ## Harbor Codex 会话底栏（2026-11-28）
 
 Codex 会话底栏在 Codex 原生输入框（`› Ask Codex to do anything`）与原生快捷键行（`← for agents · ? for shortcuts`）之间以通栏单流呈现，沿用 Codex 原生主题色角色（`status-model`、`status-path`、`status-thread`、`status-metadata`）与 `·` 分隔，并在其后以可区分色阶追加 `Ctx`（`#c7b7ea`）、`Cache`（`#a4cec8`）和计费段（官方 5h/7d 剩余比例按原始值 `>=70%` `#abd3a4` 绿、`30%–<70%` `#e0bc7d` 琥珀、`<30%` `#eda5a2` 红独立着色，第三方供应商名用 `status-thread`、原币种余额与单位用 `#c5ce9a`，未知与等待态用 `status-metadata`）。宽屏单行展开；`100`、`80`、`60` 列依托 Codex `row.wrap` 在字段边界自动折行，各数值与单位通过 `gap: 1, wrap: nowrap` 子行保持相邻，实测 60 列三行完整保留模型与推理档位、`Fast`、`~` 路径、CJK 会话名、`Ctx`、`Cache` 和计费余额，无断字或贴合缺空格。`NO_COLOR` / `TERM=dumb` 移除全部颜色属性并保留完整英文标签、`left` 与 `balance`。

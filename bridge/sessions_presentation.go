@@ -221,6 +221,8 @@ func (m harborModel) previewHeaderContext(view sessionView, width int, expanded 
 	lines = append(lines, m.previewMetadata(view, width, expanded)...)
 	if !view.External && view.CLI == agyClient && view.AGYStatus != nil {
 		lines = append(lines, m.previewAGYStatus(view.AGYStatus, width, expanded)...)
+	} else if !view.External && view.CLI == "codex" && view.CodexStatus != nil {
+		lines = append(lines, m.previewCodexStatus(view.CodexStatus, width, expanded)...)
 	}
 	if badge, role := sessionStatusBadge(view); badge != "" && badge != "Offline" {
 		diagnosis := sessionAttention(view)
@@ -277,7 +279,10 @@ func (m harborModel) previewMetadata(view sessionView, width int, expanded bool)
 		parts = append(parts, paint(fg("key"), cli))
 	}
 	parts = append(parts, paint(fg("value"), previewConnection(view)))
-	var routePrefix, model string
+	var routePrefix, model, observedCodexModel string
+	if !view.External && view.CLI == "codex" && view.CodexStatus != nil && view.CodexStatus.Model != nil {
+		observedCodexModel = formatCodexStatusModelDisplay(view.CodexStatus.Model)
+	}
 	if !view.External && view.Mode == "magpie" {
 		route := strings.Trim(cleanUI(view.MagpieModel), "/")
 		lastSlash := strings.LastIndexByte(route, '/') + 1
@@ -290,7 +295,11 @@ func (m harborModel) previewMetadata(view sessionView, width int, expanded bool)
 					routePrefix = instance
 				}
 			}
+		} else if observedCodexModel != "" {
+			model = observedCodexModel
 		}
+	} else if observedCodexModel != "" {
+		model = observedCodexModel
 	} else if !view.External && view.CLI == agyClient && view.AGYStatus != nil && view.AGYStatus.Model != nil {
 		model = formatAGYModelDisplay(view.AGYStatus.Model)
 	}
@@ -303,6 +312,9 @@ func (m harborModel) previewMetadata(view sessionView, width int, expanded bool)
 	}
 	if routePrefix != "" || model != "" {
 		parts = append(parts, paint(fg("value"), routePrefix)+paint(fg("key"), model))
+	}
+	if view.Mode == "magpie" && observedCodexModel != "" && !strings.EqualFold(observedCodexModel, model) {
+		parts = append(parts, paint(fg("key"), observedCodexModel))
 	}
 	if !view.External && (len(m.profiles) > 1 || view.Profile == nil) {
 		if label := cleanUI(m.profileShortLabel(view.Profile)); label != "" {
@@ -324,7 +336,7 @@ func (m harborModel) previewAGYStatus(snap *agyStatusSnapshot, width int, expand
 		}
 	}
 	metrics = append(metrics, paint(fg(ctxRole), formatAGYContextSummary(snap.Context, expanded)))
-	metrics = append(metrics, paint(fg("value"), "Cache "+formatAGYCacheSummary(snap.Cache, false)))
+	metrics = append(metrics, paint(fg("value"), formatAGYCachePreview(snap.Cache, expanded)))
 	if !snap.UpdatedAt.IsZero() {
 		metrics = append(metrics, paint(fg("muted"), formatAGYUpdatedTime(snap.UpdatedAt, time.Now())))
 	}
@@ -394,6 +406,81 @@ func (m harborModel) previewAGYStatus(snap *agyStatusSnapshot, width int, expand
 	out := wrapPreviewMetadata(metrics, separator, width)
 	if len(quotas) > 0 {
 		out = append(out, wrapPreviewMetadata(quotas, separator, width)...)
+	}
+	return out
+}
+
+func (m harborModel) previewCodexStatus(snap *codexStatusSnapshot, width int, expanded bool) []string {
+	separator := paint(fg("muted"), " · ")
+	metrics := make([]string, 0, 3)
+	ctxRole := "value"
+	if snap.Context != nil && snap.Context.UsedPercentage != nil {
+		if *snap.Context.UsedPercentage >= 90 {
+			ctxRole = "bad"
+		} else if *snap.Context.UsedPercentage >= 75 {
+			ctxRole = "warn"
+		}
+	}
+	metrics = append(metrics, paint(fg(ctxRole), formatCodexStatusContextSummary(snap.Context, expanded)))
+	metrics = append(metrics, paint(fg("value"), formatCodexStatusCachePreview(snap.Cache, expanded)))
+	if !snap.UpdatedAt.IsZero() {
+		metrics = append(metrics, paint(fg("muted"), formatAGYUpdatedTime(snap.UpdatedAt, time.Now())))
+	}
+
+	var billingLine string
+	switch snap.Billing.Kind {
+	case "official":
+		if snap.Billing.Rem5h != nil || snap.Billing.Rem7d != nil {
+			parts := []string{paint(fg("muted"), "Codex")}
+			if snap.Billing.Rem5h != nil {
+				pct := fmt.Sprintf("%d%%", roundQuotaPercent(*snap.Billing.Rem5h))
+				parts = append(parts, paint(fg("muted"), "5h ")+paint(fg(codexQuotaRemainingRole(*snap.Billing.Rem5h)), pct))
+			} else {
+				parts = append(parts, paint(fg("muted"), "5h --"))
+			}
+			if snap.Billing.Rem7d != nil {
+				pct := fmt.Sprintf("%d%%", roundQuotaPercent(*snap.Billing.Rem7d))
+				parts = append(parts, paint(fg("muted"), "7d ")+paint(fg(codexQuotaRemainingRole(*snap.Billing.Rem7d)), pct))
+			} else {
+				parts = append(parts, paint(fg("muted"), "7d --"))
+			}
+			billingLine = strings.Join(parts, " ")
+		}
+	case "magpie_balance":
+		if snap.Billing.ProviderLabel != "" && snap.Billing.BalanceText != "" {
+			billingLine = paint(fg("title"), cleanUI(snap.Billing.ProviderLabel)) + " " + paint(fg("value"), cleanUI(snap.Billing.BalanceText)+" balance")
+		}
+	case "magpie_quota":
+		if snap.Billing.ProviderLabel != "" && (snap.Billing.Rem5h != nil || snap.Billing.Rem7d != nil) {
+			parts := []string{paint(fg("title"), cleanUI(snap.Billing.ProviderLabel))}
+			if snap.Billing.Rem5h != nil {
+				pct := fmt.Sprintf("%d%%", roundQuotaPercent(*snap.Billing.Rem5h))
+				parts = append(parts, paint(fg("muted"), "5h ")+paint(fg(codexQuotaRemainingRole(*snap.Billing.Rem5h)), pct))
+			}
+			if snap.Billing.Rem7d != nil {
+				pct := fmt.Sprintf("%d%%", roundQuotaPercent(*snap.Billing.Rem7d))
+				parts = append(parts, paint(fg("muted"), "7d ")+paint(fg(codexQuotaRemainingRole(*snap.Billing.Rem7d)), pct))
+			}
+			billingLine = strings.Join(parts, " ")
+		}
+	case "magpie_unknown":
+		if snap.Billing.ProviderLabel != "" {
+			billingLine = paint(fg("title"), cleanUI(snap.Billing.ProviderLabel)) + paint(fg("muted"), " balance --")
+		}
+	case "waiting":
+		billingLine = paint(fg("muted"), "Waiting for route")
+	}
+
+	if !expanded {
+		out := []string{ansi.Truncate(strings.Join(metrics, separator), width, "…")}
+		if billingLine != "" {
+			out = append(out, ansi.Truncate(billingLine, width, "…"))
+		}
+		return out
+	}
+	out := wrapPreviewMetadata(metrics, separator, width)
+	if billingLine != "" {
+		out = append(out, wrapPreviewMetadata([]string{billingLine}, separator, width)...)
 	}
 	return out
 }

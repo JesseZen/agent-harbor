@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
 )
 
@@ -197,31 +199,38 @@ func TestAGYStatusLineNoCacheCarryOverAcrossTurns(t *testing.T) {
 	ws, sid, run := "ws-1", "0123456789abcdef0123456789abcdef", "run-token-1"
 	now := func() time.Time { return time.Date(2026, 11, 27, 6, 0, 0, 0, time.UTC) }
 
-	// Turn 1: valid 80% cache hit rate.
-	turn1 := `{"conversation_id":"conv-1","agent_state":"idle","model":{"id":"gemini-2.5-pro","display_name":"Gemini 2.5 Pro"},"context_window":{"used_percentage":35,"context_window_size":200000,"current_usage":{"input_tokens":200,"cache_read_input_tokens":800,"cache_creation_input_tokens":0}}}`
+	// Turn 1: valid 80% cache hit rate (200 uncached + 800 cached = 1000 input).
+	turn1 := `{"conversation_id":"conv-1","agent_state":"idle","model":{"id":"gemini-2.5-pro","display_name":"Gemini 2.5 Pro"},"context_window":{"total_input_tokens":1000,"total_output_tokens":50,"used_percentage":35,"context_window_size":200000,"current_usage":{"input_tokens":200,"cache_read_input_tokens":800,"cache_creation_input_tokens":0}}}`
 	var out1 bytes.Buffer
 	if err := runAGYStatusLine(context.Background(), []string{"--state-dir", stateRoot, "--workspace", ws, "--session", sid, "--run", run}, strings.NewReader(turn1), &out1, &bytes.Buffer{}, now); err != nil {
 		t.Fatalf("turn 1 failed: %v", err)
 	}
-	if !strings.Contains(out1.String(), "Cache 80%") {
-		t.Fatalf("turn 1 output missing Cache 80%%: %q", out1.String())
+	plain1 := ansi.Strip(out1.String())
+	if !strings.Contains(plain1, "cache 80%") {
+		t.Fatalf("turn 1 output missing cache 80%%: %q", plain1)
 	}
 
-	// Turn 2: cache creation active -> MUST NOT carry over 80%, must display -- and record reason.
-	turn2 := `{"conversation_id":"conv-1","agent_state":"idle","model":{"id":"gemini-2.5-pro","display_name":"Gemini 2.5 Pro"},"context_window":{"used_percentage":42,"context_window_size":200000,"current_usage":{"input_tokens":200,"cache_read_input_tokens":800,"cache_creation_input_tokens":100}}}`
+	// Turn 2: cache creation active (200 uncached + 100 write + 800 cached = 1100 input).
+	// Single-turn cache MUST NOT carry over 80% (Available=false, reason=cache_creation_active),
+	// while Overall session cache updates to (800+800)/(1000+1100) = 1600/2100 = 76%.
+	turn2 := `{"conversation_id":"conv-1","agent_state":"idle","model":{"id":"gemini-2.5-pro","display_name":"Gemini 2.5 Pro"},"context_window":{"total_input_tokens":2100,"total_output_tokens":110,"used_percentage":42,"context_window_size":200000,"current_usage":{"input_tokens":200,"cache_read_input_tokens":800,"cache_creation_input_tokens":100}}}`
 	var out2 bytes.Buffer
 	if err := runAGYStatusLine(context.Background(), []string{"--state-dir", stateRoot, "--workspace", ws, "--session", sid, "--run", run}, strings.NewReader(turn2), &out2, &bytes.Buffer{}, now); err != nil {
 		t.Fatalf("turn 2 failed: %v", err)
 	}
-	if !strings.Contains(out2.String(), "Cache --") || strings.Contains(out2.String(), "80%") {
-		t.Fatalf("turn 2 carried over previous cache rate or failed to display --: %q", out2.String())
+	plain2 := ansi.Strip(out2.String())
+	if !strings.Contains(plain2, "cache 76%") || strings.Contains(plain2, "cache 80%") {
+		t.Fatalf("turn 2 did not compute overall 76%% or carried over stale 80%%: %q", plain2)
 	}
 	snap, err := readAGYStatusSnapshot(stateRoot, ws, sid, run)
 	if err != nil {
 		t.Fatalf("read snapshot: %v", err)
 	}
 	if snap.Cache.Available || snap.Cache.HitRatePercent != nil || snap.Cache.UnavailableReason != "cache_creation_active" {
-		t.Fatalf("snapshot did not clear previous cache rate: %+v", snap.Cache)
+		t.Fatalf("snapshot did not clear previous single-turn cache rate: %+v", snap.Cache)
+	}
+	if !snap.Cache.OverallAvailable || snap.Cache.OverallHitRatePercent == nil || int(math.Round(*snap.Cache.OverallHitRatePercent)) != 76 {
+		t.Fatalf("snapshot missing overall 76%% cache rate: %+v", snap.Cache)
 	}
 }
 
@@ -243,24 +252,36 @@ func TestAGYStatusLineQuotaBucketsColorTiersNoColorAndASCII(t *testing.T) {
 	}
 
 	colored := renderAGYStatusLine(snap, 0, false, false)
-	for _, want := range []string{
+	coloredPlain := ansi.Strip(colored)
+	for _, wantPlain := range []string{
 		"Gemini 2.5 Pro",
-		"Ctx 42% (200k)",
-		"Cache 85%",
-		"a-high \x1b[32m70%\x1b[0m",
-		"b-mid \x1b[33m69%\x1b[0m",
-		"c-midlow \x1b[33m30%\x1b[0m",
-		"d-low \x1b[31m29%\x1b[0m",
+		"ctx 42% (200k)",
+		"cache 85%",
+		"a-high 70%",
+		"b-mid 69%",
+		"c-midlow 30%",
+		"d-low 29%",
 		"e-amount 450 credits",
 		"f-raw 12.5",
-		"g-off \x1b[90mdisabled\x1b[0m",
+		"g-off disabled",
 	} {
-		if !strings.Contains(colored, want) {
-			t.Fatalf("colored output missing %q in:\n%q", want, colored)
+		if !strings.Contains(coloredPlain, wantPlain) {
+			t.Fatalf("colored plain output missing %q in:\n%q", wantPlain, coloredPlain)
 		}
 	}
-	if strings.Contains(colored, "450%") || strings.Contains(colored, "12.5%") {
-		t.Fatalf("remaining_amount was coerced to percentage: %q", colored)
+	for _, wantRGB := range []string{
+		"\x1b[38;2;" + agyRGBHealthy + "m70%\x1b[0m",
+		"\x1b[38;2;" + agyRGBModeAuto + "m69%\x1b[0m",
+		"\x1b[38;2;" + agyRGBModeAuto + "m30%\x1b[0m",
+		"\x1b[38;2;" + agyRGBCritical + "m29%\x1b[0m",
+		"\x1b[38;2;" + agyRGBSep + "mdisabled\x1b[0m",
+	} {
+		if !strings.Contains(colored, wantRGB) {
+			t.Fatalf("colored output missing RGB tier %q in:\n%q", wantRGB, colored)
+		}
+	}
+	if strings.Contains(coloredPlain, "450%") || strings.Contains(coloredPlain, "12.5%") {
+		t.Fatalf("remaining_amount was coerced to percentage: %q", coloredPlain)
 	}
 
 	// NO_COLOR: zero ANSI escape sequences.
@@ -272,13 +293,13 @@ func TestAGYStatusLineQuotaBucketsColorTiersNoColorAndASCII(t *testing.T) {
 		t.Fatalf("NO_COLOR output missing expected metrics: %q", noColor)
 	}
 
-	// AGENT_HARBOR_ASCII=1: pure ASCII, zero Unicode middot or ellipsis.
+	// AGENT_HARBOR_ASCII=1 at 60 cols: pure ASCII, wraps cleanly across lines without losing tail fields!
 	asciiOut := renderAGYStatusLine(snap, 60, true, true)
 	if strings.Contains(asciiOut, "\x1b[") || strings.Contains(asciiOut, "·") || strings.Contains(asciiOut, "…") {
 		t.Fatalf("ASCII output contains non-ASCII or ANSI escapes: %q", asciiOut)
 	}
-	if !strings.Contains(asciiOut, " | ") || !strings.HasSuffix(asciiOut, "...") {
-		t.Fatalf("ASCII output missing ASCII separator/ellipsis: %q", asciiOut)
+	if !strings.Contains(asciiOut, " | ") || !strings.Contains(asciiOut, "g-off disabled") {
+		t.Fatalf("ASCII wrapped output missing ASCII separator or tail bucket: %q", asciiOut)
 	}
 }
 
@@ -651,10 +672,10 @@ func TestAGYStatusLineRealFourBucketsEpochZeroAndActiveModelGroup(t *testing.T) 
 		Quota:         quota,
 	}
 	geminiLine := renderAGYStatusLine(geminiSnap, 0, true, false)
-	if !strings.Contains(geminiLine, "Gemini 5h 96% 7d 92%") {
+	if !strings.Contains(geminiLine, "Gemini 4 Neon · high") || !strings.Contains(geminiLine, "gemini 5h 96% / 7d 92% left") {
 		t.Fatalf("Gemini statusLine missing active group summary: %q", geminiLine)
 	}
-	if strings.Contains(geminiLine, "Claude/GPT") || strings.Contains(geminiLine, "3p-") {
+	if strings.Contains(geminiLine, "claude/gpt") || strings.Contains(geminiLine, "3p-") {
 		t.Fatalf("Gemini statusLine should prioritize active model group only: %q", geminiLine)
 	}
 
@@ -662,10 +683,10 @@ func TestAGYStatusLineRealFourBucketsEpochZeroAndActiveModelGroup(t *testing.T) 
 	claudeSnap := geminiSnap
 	claudeSnap.Model = &agyStatusLineModel{ID: "claude-sonnet-4-6", DisplayName: "Claude Sonnet 4.6"}
 	claudeLine := renderAGYStatusLine(claudeSnap, 0, true, false)
-	if !strings.Contains(claudeLine, "Claude/GPT 5h 100% 7d 100%") {
+	if !strings.Contains(claudeLine, "claude/gpt 5h 100% / 7d 100% left") {
 		t.Fatalf("Claude statusLine missing active group summary: %q", claudeLine)
 	}
-	if strings.Contains(claudeLine, "Gemini 5h") {
+	if strings.Contains(claudeLine, "gemini 5h") {
 		t.Fatalf("Claude statusLine should prioritize Claude/GPT group only: %q", claudeLine)
 	}
 

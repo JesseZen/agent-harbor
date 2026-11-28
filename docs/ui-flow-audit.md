@@ -1,5 +1,24 @@
 # UI 实机走查 — 2026-11-17
 
+## AGY 原生风格会话底栏、Codex/AGY 整体+单轮双缓存与 Codex 右栏预览接入（2026-11-28）
+
+已实现：
+- **整体（Session 累计）+ 单轮双缓存命中率（Codex + AGY）**：
+  - Codex（`bridge/codex_statusline.go`、`bridge/codex_statusline_cache.go`）：底栏默认展示整条线程累计缓存命中率（优先取 `thread.usage.total` 的 `cache_read_input_tokens / total_input_tokens`，回退 bound Profile rollout 最新 `total_token_usage`），同时保留单轮累计差值（`Turn cache`）落入本地快照。
+  - Antigravity CLI（`bridge/agy_statusline_transcript.go`、`bridge/agy_statusline.go`）：参考 `antigravity-context-viewer` 的加权累计口径（`sum(cache_read) / sum(input + cache_write + cache_read)`），优先对当前对话 `/brain/<conversation_id>/.../transcript.jsonl` 做只读按步去重扫描（按 `size + mtime` 缓存，严拒跨对话/任意宿主路径，且快照零落盘 `transcript_path` 与正文），无 transcript 时回退到 `0600` 快照内的按步去重累加；底栏与收起态右栏预览展示整体命中率，展开 `o Context` 与 `i Details` 同时展示整体与单轮（`Cache 71% (turn 90%)`、`Session cache` / `Turn cache`）。
+- **Codex 底栏脱敏快照喂入 Harbor `Sessions` 右栏预览与 `Details`**（`bridge/codex_statusline_snapshot.go`、`bridge/service.go`、`bridge/sessions_presentation.go`、`bridge/app_view.go`、`bridge/session_records.go`）：
+  - `ah _codex-statusline` 通过后台通道异步节流原子写入 `0600` 白名单快照（`<bridgeHome>/runtime/codex-statusline/<ws>/<sid>/<run>.json`，不阻塞 MCP `resources/read`，不落盘 `thread.name`/提示词/凭据，校验确认 `thread_id` 与冲突态，删会话同步清理）；对 `Inherit` 模式下的受管 Codex 会话（含恢复会话）提供 bound Profile rollout 只读被动兜底。
+  - `Sessions` 宽屏右栏收起态展示实时观测模型（含 `Fast`）、`Ctx % · Cache <overall>% · updated` 及已确认计费行（`Codex 5h/7d` 或 `OpenRouter $4.20 balance` / `Waiting for route`）；按 `o Context` 展开同时保留配置的 `instance/group` 与实时观测模型、窗口容量及单轮缓存 `Cache 74% (turn 89%)`；`i Details` 新增对齐列宽的 `CODEX STATUS` 分区。
+- **AGY `Status line` 选项（默认 `Inherit`）与 AGY 原生单流风格底栏**（`bridge/agy_options.go`、`bridge/app_agy_options.go`、`bridge/app_agy_options_ui.go`、`bridge/agy_statusline.go`）：
+  - `Antigravity options`（`Workspace` 分组）与 CLI `--client agy --status-line inherit|harbor` 新增 `Status line`（默认 `Inherit`）：`Inherit` 在无用户自定义脚本时传 `--quiet` + `stack_with_default: true`，100% 保留 `agy` 原生内置底栏，同时继续静默记录 `0600` 快照供 `Sessions`、`Accounts` 与自动标题消费（用户配了 `settings.json` `statusLine` 时仍原样 `--chain` 透传）。
+  - 选 `Harbor` 时设 `stack_with_default: false`，输出贴合 `agy 1.5.19` 真机原生极简配色（`#66686d` / `#686a6f` / `#ecc87a` `auto` 金 / `#97999c` 模型与档位灰）的单流底栏：自动拆分去重 `Gemini 4 Neon · high`，宽屏保留左侧 `? for shortcuts` 与右侧对齐信息流，中窄屏（`100` / `80` / `60` 列）按实时 `terminal_width` 在 ` · ` 边界自动折行并缩写目录，完整保留目录、CJK 标题、`ctx`、整体 `cache` 与当前模型组 `5h / 7d` 额度，不再硬切尾部字段。
+
+验证结果（macOS arm64）：
+- 隔离 `env -i` 下 `GOWORK=off go vet ./...`、专项 `-race` 回归组（`TestAGYStatus*` + `TestAGYTranscript*` + `TestCodexStatus*` + `TestAGYOptions*` + `TestCodexOption*` + `TestSessions*`）及全量 `go test -count=1 ./...` 全部通过。
+- 编译版 `agent-harbor _agy-statusline` 与隔离真实 Herdr `0.9.5` / tmux 四尺寸（`160`、`100`、`80`、`60` 列）实测通过：覆盖 AGY 四尺寸底栏折行、`Sessions` 右栏 Codex 收起态（`Cache 74%`）与 `o Context` 展开态（`Cache 74% (turn 89%)`）、以及四尺寸 `Details` `CODEX STATUS`；共 10 帧脱敏 ANSI 捕获经 Unicode 15 渲染器生成 PNG 并逐帧目视复核对齐无误。
+
+待验证项：本机 `./bridge/dev-run.sh` 真机已登录 AGY `Inherit` / `Harbor` 切换实测、真实官方 Codex 线上额度、Linux/远端工作区实机与原生终端像素截图。
+
 ## Harbor Codex 会话底栏（2026-11-28）
 
 已实现：

@@ -122,6 +122,7 @@ type codexSLPermissions struct {
 }
 
 type codexStatusLineConfig struct {
+	StateDir    string
 	SessionID   string
 	RunToken    string
 	Mode        string // "local" or "magpie"
@@ -154,6 +155,8 @@ type codexAccountSwitchGuard struct {
 	runToken         string
 	initialAuthHash  string
 	currentAuthHash  string
+	lastAuthSize     int64
+	lastAuthMtimeNs  int64
 	switchPending    bool
 	confirmedAccount string
 	confirmedQuota   *accountQuota
@@ -185,15 +188,23 @@ func (g *codexAccountSwitchGuard) Check() (pending bool, confirmedQuota *account
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.codexHome != "" {
-		h := readCodexAuthFingerprint(g.codexHome)
-		if g.initialAuthHash == "" && h != "" {
-			g.initialAuthHash = h
-			g.currentAuthHash = h
-		} else if h != "" && h != g.currentAuthHash {
-			g.currentAuthHash = h
-			g.switchPending = true
-			g.confirmedQuota = nil
-			g.confirmedAccount = ""
+		authPath := filepath.Join(g.codexHome, "auth.json")
+		if info, err := os.Stat(authPath); err == nil {
+			mtimeNs := info.ModTime().UnixNano()
+			if info.Size() != g.lastAuthSize || mtimeNs != g.lastAuthMtimeNs || g.currentAuthHash == "" {
+				g.lastAuthSize = info.Size()
+				g.lastAuthMtimeNs = mtimeNs
+				h := readCodexAuthFingerprint(g.codexHome)
+				if g.initialAuthHash == "" && h != "" {
+					g.initialAuthHash = h
+					g.currentAuthHash = h
+				} else if h != "" && h != g.currentAuthHash {
+					g.currentAuthHash = h
+					g.switchPending = true
+					g.confirmedQuota = nil
+					g.confirmedAccount = ""
+				}
+			}
 		}
 	}
 	if g.switchPending && !g.checking && g.probeServer != nil && (g.lastCheckAt.IsZero() || g.now().Sub(g.lastCheckAt) >= 2*time.Second) {
@@ -306,9 +317,12 @@ type codexStatusLineProvider struct {
 	cache   *codexTurnCacheTracker
 	account *codexAccountSwitchGuard
 
-	mu      sync.Mutex
-	threads map[string]*codexThreadViewState
-	lastTxt string
+	mu           sync.Mutex
+	threads      map[string]*codexThreadViewState
+	lastTxt      string
+	lastSnapKey  string
+	lastSnapTime time.Time
+	snapCh       chan codexStatusSnapshot
 }
 
 func newCodexStatusLineProvider(cfg codexStatusLineConfig) *codexStatusLineProvider {
@@ -319,7 +333,7 @@ func newCodexStatusLineProvider(cfg codexStatusLineConfig) *codexStatusLineProvi
 	if cfg.Mode == "magpie" && cfg.MagpieURL != "" {
 		magpie = newCodexMagpieTracker(cfg.MagpieURL)
 	}
-	return &codexStatusLineProvider{
+	p := &codexStatusLineProvider{
 		cfg:     cfg,
 		magpie:  magpie,
 		rollout: newCodexRolloutCacheReader(cfg.CodexHome),
@@ -327,12 +341,22 @@ func newCodexStatusLineProvider(cfg codexStatusLineConfig) *codexStatusLineProvi
 		account: newCodexAccountSwitchGuard(cfg.CodexHome, cfg.SessionID, cfg.RunToken),
 		threads: map[string]*codexThreadViewState{},
 	}
+	if cfg.StateDir != "" && cfg.SessionID != "" && cfg.RunToken != "" {
+		p.snapCh = make(chan codexStatusSnapshot, 1)
+		go func(stateDir string, ch <-chan codexStatusSnapshot) {
+			for snap := range ch {
+				_ = writeCodexStatusSnapshot(stateDir, snap)
+			}
+		}(cfg.StateDir, p.snapCh)
+	}
+	return p
 }
 
 func codexStatusLineCommand(args []string) error {
 	fs := flag.NewFlagSet("_codex-statusline", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	var cfg codexStatusLineConfig
+	fs.StringVar(&cfg.StateDir, "state-dir", "", "Harbor state directory")
 	fs.StringVar(&cfg.SessionID, "session", "", "Harbor session ID")
 	fs.StringVar(&cfg.RunToken, "run-token", "", "Harbor run token")
 	fs.StringVar(&cfg.Mode, "mode", "local", "session connection mode")
@@ -346,6 +370,13 @@ func codexStatusLineCommand(args []string) error {
 	}
 	if cfg.CodexHome == "" {
 		cfg.CodexHome = os.Getenv("CODEX_HOME")
+	}
+	if cfg.StateDir == "" {
+		if root, rootErr := bridgeHome(); rootErr == nil && root != "" {
+			if ensureHome(root) == nil {
+				cfg.StateDir = root
+			}
+		}
 	}
 	_, noColorSet := os.LookupEnv("NO_COLOR")
 	cfg.NoColor = noColorSet || strings.EqualFold(os.Getenv("TERM"), "dumb")
@@ -549,7 +580,7 @@ func (p *codexStatusLineProvider) render(ctx context.Context, state codexStatusL
 			}
 		case "thread-title", "thread-name":
 			if state.Thread.Name != nil {
-				if title := strings.TrimSpace(*state.Thread.Name); title != "" {
+				if title := sanitizeSnapshotString(*state.Thread.Name, 80); title != "" {
 					segments = append(segments, slSegment{node: p.textNode(title, "status-thread"), plain: title})
 				}
 			}
@@ -617,20 +648,27 @@ func (p *codexStatusLineProvider) render(ctx context.Context, state codexStatusL
 		segments = append(segments, slSegment{node: p.textNode("Ctx —", "status-metadata"), plain: "Ctx —"})
 	}
 
-	// Cache segment: last completed main turn "Cache 89%" or "Cache —"
-	cacheReading := p.resolveCache(threadID, modelID)
-	if cacheReading.Known {
-		txt := fmt.Sprintf("Cache %d%%", cacheReading.Percent)
+	// Cache segment: bottom bar shows Overall (session-cumulative) cache hit rate;
+	// both Overall and Last-turn are saved into the local 0600 snapshot for Harbor UI.
+	overallCache, turnCache := p.resolveDualCache(threadID, modelID, state.Thread.Usage.Total)
+	barCache := overallCache
+	if !barCache.Known {
+		barCache = turnCache
+	}
+	if barCache.Known {
+		txt := fmt.Sprintf("Cache %d%%", barCache.Percent)
 		segments = append(segments, slSegment{node: p.textNode(txt, slColorCache), plain: txt})
 	} else {
 		segments = append(segments, slSegment{node: p.textNode("Cache —", "status-metadata"), plain: "Cache —"})
 	}
 
 	// Billing segment: Official 5h/7d OR Magpie Waiting/Provider balance
-	billingSeg := p.renderBilling(ctx, threadID, state)
+	billingSeg, billingSnap := p.renderBilling(ctx, threadID, state)
 	if billingSeg.plain != "" {
 		segments = append(segments, billingSeg)
 	}
+
+	p.maybeWriteSnapshot(state, threadID, fastActive, ctxKnown, ctxPct, overallCache, turnCache, billingSnap)
 
 	if len(segments) == 0 {
 		return nil, ""
@@ -717,16 +755,121 @@ func (p *codexStatusLineProvider) resolveContext(threadID, modelKey string, ctxU
 	return false, 0
 }
 
-func (p *codexStatusLineProvider) resolveCache(threadID, modelID string) codexCacheReading {
-	// Prefer live tracker evidence when available (e.g. App Server events).
-	if r := p.cache.Reading(threadID, modelID); r.Known {
-		return r
+func (p *codexStatusLineProvider) resolveDualCache(threadID, modelID string, total *codexSLTokenUsage) (overall, lastTurn codexCacheReading) {
+	if total != nil && total.TotalInputTokens > 0 && total.CacheReadInputTokens >= 0 && total.CacheReadInputTokens <= total.TotalInputTokens {
+		if ov, ok := computeCachePercent(total.TotalInputTokens, total.CacheReadInputTokens); ok {
+			overall = ov
+		}
 	}
-	// Read-only bounded rollout scan scoped strictly to this Profile's CODEX_HOME.
-	if p.rollout != nil {
-		return p.rollout.Read(threadID, modelID)
+	if !overall.Known {
+		overall = p.cache.OverallReading(threadID)
 	}
-	return codexCacheReading{}
+	lastTurn = p.cache.Reading(threadID, modelID)
+
+	if p.rollout != nil && (!overall.Known || !lastTurn.Known) {
+		dual := p.rollout.ReadDual(threadID, modelID)
+		if !overall.Known && dual.Overall.Known {
+			overall = dual.Overall
+		}
+		if !lastTurn.Known && dual.LastTurn.Known {
+			lastTurn = dual.LastTurn
+		}
+	}
+	return overall, lastTurn
+}
+
+func (p *codexStatusLineProvider) maybeWriteSnapshot(
+	state codexStatusLineState,
+	threadID string,
+	fast bool,
+	ctxKnown bool,
+	ctxPct int,
+	overallCache, turnCache codexCacheReading,
+	billing codexStatusBillingSnapshot,
+) {
+	if p.cfg.StateDir == "" || p.cfg.SessionID == "" || p.cfg.RunToken == "" {
+		return
+	}
+	ws := strings.TrimSpace(p.cfg.WorkspaceID)
+	if ws == "" {
+		ws = "local"
+	}
+	// Do not persist state.Thread.Name: Codex 0.172.0 temporarily fills thread.name
+	// with a prefix of the user's raw first prompt before title generation completes.
+	snap := codexStatusSnapshot{
+		SchemaVersion: codexStatusSnapshotSchemaVersion,
+		WorkspaceID:   ws,
+		SessionID:     p.cfg.SessionID,
+		RunToken:      p.cfg.RunToken,
+		UpdatedAt:     time.Now().UTC(),
+		ThreadID:      sanitizeSnapshotToken(threadID, 256),
+		AgentState:    sanitizeSnapshotToken(state.Thread.Agent.State, 40),
+		Model: &codexStatusModelSnapshot{
+			ID:             sanitizeSnapshotString(state.Thread.Model.ID, 160),
+			DisplayName:    sanitizeSnapshotString(state.Thread.Model.DisplayName, 160),
+			Provider:       sanitizeSnapshotToken(state.Thread.Model.Provider, 80),
+			ReasoningLevel: sanitizeSnapshotToken(state.Thread.Model.ReasoningLevel, 32),
+			ServiceTier:    sanitizeSnapshotToken(state.Thread.Model.ServiceTier, 32),
+			Fast:           fast,
+		},
+		Cache: codexStatusCacheSnapshot{
+			OverallAvailable: overallCache.Known,
+			OverallPercent:   overallCache.Percent,
+			TurnAvailable:    turnCache.Known,
+			TurnPercent:      turnCache.Percent,
+		},
+		Billing: billing,
+	}
+	if ctxKnown || (state.Thread.Usage.Context.ContextWindowSize != nil && *state.Thread.Usage.Context.ContextWindowSize > 0) {
+		ctxSnap := &codexStatusContextSnapshot{}
+		if ctxKnown {
+			v := ctxPct
+			ctxSnap.UsedPercentage = &v
+		}
+		if state.Thread.Usage.Context.ContextWindowSize != nil && *state.Thread.Usage.Context.ContextWindowSize > 0 {
+			ctxSnap.ContextWindowSize = *state.Thread.Usage.Context.ContextWindowSize
+		}
+		snap.Context = ctxSnap
+	}
+
+	keyBytes, _ := json.Marshal(struct {
+		ThreadID string
+		State    string
+		Model    *codexStatusModelSnapshot
+		Ctx      *codexStatusContextSnapshot
+		Cache    codexStatusCacheSnapshot
+		Billing  codexStatusBillingSnapshot
+	}{snap.ThreadID, snap.AgentState, snap.Model, snap.Context, snap.Cache, snap.Billing})
+	key := string(keyBytes)
+
+	p.mu.Lock()
+	now := time.Now()
+	unchanged := key == p.lastSnapKey && !p.lastSnapTime.IsZero() && now.Sub(p.lastSnapTime) < 3*time.Second
+	if !unchanged {
+		p.lastSnapKey = key
+		p.lastSnapTime = now
+	}
+	p.mu.Unlock()
+	if unchanged {
+		return
+	}
+	if p.snapCh != nil {
+		select {
+		case p.snapCh <- snap:
+		default:
+			// Replace queued snapshot with newest state so resources/read never blocks on disk fsync.
+			select {
+			case <-p.snapCh:
+			default:
+			}
+			select {
+			case p.snapCh <- snap:
+			default:
+			}
+		}
+		return
+	}
+	_ = writeCodexStatusSnapshot(p.cfg.StateDir, snap)
 }
 
 func (p *codexStatusLineProvider) usesMagpieBilling(model codexSLModel) bool {
@@ -743,23 +886,23 @@ func (p *codexStatusLineProvider) usesMagpieBilling(model codexSLModel) bool {
 	return true
 }
 
-func (p *codexStatusLineProvider) renderBilling(ctx context.Context, threadID string, state codexStatusLineState) slSegment {
+func (p *codexStatusLineProvider) renderBilling(ctx context.Context, threadID string, state codexStatusLineState) (slSegment, codexStatusBillingSnapshot) {
 	if p.usesMagpieBilling(state.Thread.Model) {
 		return p.renderMagpieBilling(ctx, threadID, effectiveModelID(state.Thread.Model))
 	}
 	return p.renderOfficialBilling(state)
 }
 
-func (p *codexStatusLineProvider) renderOfficialBilling(state codexStatusLineState) slSegment {
+func (p *codexStatusLineProvider) renderOfficialBilling(state codexStatusLineState) (slSegment, codexStatusBillingSnapshot) {
 	pendingSwitch, confirmedQuota := p.account.Check()
 	if pendingSwitch {
-		return p.buildOfficialQuotaSegment(nil, nil)
+		return p.buildOfficialQuotaSegment(nil, nil), codexStatusBillingSnapshot{Kind: "official"}
 	}
 	q5, q7 := extractCodexRateLimits(state.Account.RateLimits)
 	if q5 == nil && q7 == nil && confirmedQuota != nil {
 		q5, q7 = extractAccountQuotaWindows(*confirmedQuota)
 	}
-	return p.buildOfficialQuotaSegment(q5, q7)
+	return p.buildOfficialQuotaSegment(q5, q7), codexStatusBillingSnapshot{Kind: "official", Rem5h: q5, Rem7d: q7}
 }
 
 func (p *codexStatusLineProvider) buildOfficialQuotaSegment(rem5h, rem7d *float64) slSegment {
@@ -800,15 +943,17 @@ func (p *codexStatusLineProvider) buildOfficialQuotaSegment(rem5h, rem7d *float6
 	}
 }
 
-func (p *codexStatusLineProvider) renderMagpieBilling(ctx context.Context, threadID, modelID string) slSegment {
+func (p *codexStatusLineProvider) renderMagpieBilling(ctx context.Context, threadID, modelID string) (slSegment, codexStatusBillingSnapshot) {
 	if p.magpie == nil {
-		return slSegment{node: p.textNode("Waiting for route", "status-metadata"), plain: "Waiting for route"}
+		return slSegment{node: p.textNode("Waiting for route", "status-metadata"), plain: "Waiting for route"}, codexStatusBillingSnapshot{Kind: "waiting"}
 	}
 	view := p.magpie.Poll(ctx, threadID, modelID)
 	if view.Waiting || view.ProviderLabel == "" {
-		return slSegment{node: p.textNode("Waiting for route", "status-metadata"), plain: "Waiting for route"}
+		return slSegment{node: p.textNode("Waiting for route", "status-metadata"), plain: "Waiting for route"}, codexStatusBillingSnapshot{Kind: "waiting"}
 	}
+	provClean := sanitizeSnapshotString(view.ProviderLabel, 80)
 	if view.BalanceText != "" {
+		balClean := sanitizeSnapshotString(view.BalanceText, 64)
 		plain := view.ProviderLabel + " " + view.BalanceText + " balance"
 		return slSegment{
 			node: map[string]any{
@@ -820,10 +965,11 @@ func (p *codexStatusLineProvider) renderMagpieBilling(ctx context.Context, threa
 				},
 			},
 			plain: plain,
-		}
+		}, codexStatusBillingSnapshot{Kind: "magpie_balance", ProviderLabel: provClean, BalanceText: balClean}
 	}
 	if view.Quota5h != nil || view.Quota7d != nil {
-		return p.buildProviderQuotaSegment(view.ProviderLabel, view.Quota5h, view.Quota7d)
+		return p.buildProviderQuotaSegment(view.ProviderLabel, view.Quota5h, view.Quota7d),
+			codexStatusBillingSnapshot{Kind: "magpie_quota", ProviderLabel: provClean, Rem5h: view.Quota5h, Rem7d: view.Quota7d}
 	}
 	plain := view.ProviderLabel + " balance —"
 	return slSegment{
@@ -836,7 +982,7 @@ func (p *codexStatusLineProvider) renderMagpieBilling(ctx context.Context, threa
 			},
 		},
 		plain: plain,
-	}
+	}, codexStatusBillingSnapshot{Kind: "magpie_unknown", ProviderLabel: provClean}
 }
 
 func (p *codexStatusLineProvider) buildProviderQuotaSegment(providerLabel string, rem5h, rem7d *float64) slSegment {

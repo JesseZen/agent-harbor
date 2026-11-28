@@ -82,12 +82,15 @@ func (m harborModel) details(s sessionView) string {
 			}
 		}
 	}
+	if s.CLI == "codex" && s.CodexStatus != nil {
+		lines = append(lines, codexStatusDetailsLines(s)...)
+	}
 	if s.CLI == agyClient {
 		if s.AGYOptions != nil && !s.AGYOptions.empty() {
 			lines = append(lines, "", "SAVED LAUNCH OVERRIDES")
-			for _, field := range []int{agyOptionModel, agyOptionEffort, agyOptionMode, agyOptionPermissions, agyOptionSandbox, agyOptionAutoCompact, agyOptionAdditionalDirs} {
+			for _, field := range []int{agyOptionModel, agyOptionEffort, agyOptionMode, agyOptionPermissions, agyOptionSandbox, agyOptionAutoCompact, agyOptionAdditionalDirs, agyOptionStatusLine} {
 				value := s.AGYOptions.displayField(field)
-				if value == "Inherited" {
+				if value == "Inherited" || value == "Inherit" {
 					continue
 				}
 				if field == agyOptionAdditionalDirs {
@@ -440,7 +443,11 @@ func agyStatusDetailsLines(s sessionView) []string {
 	} else {
 		lines = append(lines, kv("Context", "--"))
 	}
-	lines = append(lines, kv("Cache hit", formatAGYCacheSummary(snap.Cache, true)))
+	lines = append(lines,
+		kv("Session cache", formatAGYOverallCacheSummary(snap.Cache)),
+		kv("Turn cache", formatAGYCacheSummary(snap.Cache, true)),
+		kv("Cache hit", formatAGYOverallOrTurnCacheSummary(snap.Cache, true)),
+	)
 	now := time.Now()
 	for _, key := range sortedAGYQuotaKeys(snap.Quota) {
 		b := snap.Quota[key]
@@ -490,6 +497,80 @@ func agyStatusDetailsLines(s sessionView) []string {
 	}
 	if mismatch := agyStatusConversationMismatch(s); mismatch != "" {
 		lines = append(lines, "⚠ Status mismatch: "+mismatch)
+	}
+	return lines
+}
+
+func codexStatusDetailsLines(s sessionView) []string {
+	snap := s.CodexStatus
+	if snap == nil {
+		return nil
+	}
+	lines := []string{"", "CODEX STATUS"}
+	if snap.Model != nil {
+		if m := formatCodexStatusModelDisplay(snap.Model); m != "" {
+			lines = append(lines, kv("Observed model", m))
+		}
+		if tier := strings.TrimSpace(cleanUI(snap.Model.ServiceTier)); tier != "" {
+			lines = append(lines, kv("Service tier", tier))
+		}
+	}
+	if snap.Context != nil && snap.Context.UsedPercentage != nil {
+		ctxVal := fmt.Sprintf("%d%%", *snap.Context.UsedPercentage)
+		if snap.Context.ContextWindowSize > 0 {
+			ctxVal += fmt.Sprintf(" of %s window", formatCompactTokenCount(snap.Context.ContextWindowSize))
+		}
+		lines = append(lines, kv("Context", ctxVal))
+	} else {
+		lines = append(lines, kv("Context", "--"))
+	}
+	if snap.Cache.OverallAvailable {
+		lines = append(lines, kv("Session cache", fmt.Sprintf("%d%%", snap.Cache.OverallPercent)))
+	} else {
+		lines = append(lines, kv("Session cache", "--"))
+	}
+	if snap.Cache.TurnAvailable {
+		lines = append(lines, kv("Turn cache", fmt.Sprintf("%d%%", snap.Cache.TurnPercent)))
+	} else {
+		lines = append(lines, kv("Turn cache", "--"))
+	}
+	switch snap.Billing.Kind {
+	case "official":
+		if snap.Billing.Rem5h != nil {
+			pct := fmt.Sprintf("%d%% left", roundQuotaPercent(*snap.Billing.Rem5h))
+			lines = append(lines, kvStyled("Codex 5h", paint(fg(codexQuotaRemainingRole(*snap.Billing.Rem5h)), pct)))
+		}
+		if snap.Billing.Rem7d != nil {
+			pct := fmt.Sprintf("%d%% left", roundQuotaPercent(*snap.Billing.Rem7d))
+			lines = append(lines, kvStyled("Codex 7d", paint(fg(codexQuotaRemainingRole(*snap.Billing.Rem7d)), pct)))
+		}
+	case "magpie_balance":
+		if snap.Billing.ProviderLabel != "" && snap.Billing.BalanceText != "" {
+			lines = append(lines, kv("Billing", cleanUI(snap.Billing.ProviderLabel+" "+snap.Billing.BalanceText+" balance")))
+		}
+	case "magpie_quota":
+		if snap.Billing.ProviderLabel != "" {
+			if snap.Billing.Rem5h != nil {
+				pct := fmt.Sprintf("%d%% left", roundQuotaPercent(*snap.Billing.Rem5h))
+				lines = append(lines, kvStyled(cleanUI(snap.Billing.ProviderLabel)+" 5h", paint(fg(codexQuotaRemainingRole(*snap.Billing.Rem5h)), pct)))
+			}
+			if snap.Billing.Rem7d != nil {
+				pct := fmt.Sprintf("%d%% left", roundQuotaPercent(*snap.Billing.Rem7d))
+				lines = append(lines, kvStyled(cleanUI(snap.Billing.ProviderLabel)+" 7d", paint(fg(codexQuotaRemainingRole(*snap.Billing.Rem7d)), pct)))
+			}
+		}
+	case "magpie_unknown":
+		if snap.Billing.ProviderLabel != "" {
+			lines = append(lines, kv("Billing", cleanUI(snap.Billing.ProviderLabel)+" balance unavailable"))
+		}
+	case "waiting":
+		lines = append(lines, kv("Billing", "Waiting for route"))
+	}
+	if snap.ThreadID != "" {
+		lines = append(lines, kv("Thread ID", cleanUI(snap.ThreadID)))
+	}
+	if !snap.UpdatedAt.IsZero() {
+		lines = append(lines, kv("Status updated", snap.UpdatedAt.Local().Format("2006-01-02 15:04:05")))
 	}
 	return lines
 }

@@ -20,9 +20,10 @@ const (
 	agyOptionSandbox
 	agyOptionAutoCompact
 	agyOptionAdditionalDirs
+	agyOptionStatusLine
 )
 
-var agyOptionLabels = []string{"Model", "Effort", "Mode", "Permissions", "Sandbox", "Auto compact", "Additional dirs"}
+var agyOptionLabels = []string{"Model", "Effort", "Mode", "Permissions", "Sandbox", "Auto compact", "Additional dirs", "Status line"}
 
 const customAGYOption = "Custom…"
 
@@ -95,6 +96,8 @@ func (o agyOptions) displayField(field int) string {
 		if len(o.AdditionalDirs) > 1 {
 			return fmt.Sprintf("%d extra directories", len(o.AdditionalDirs))
 		}
+	case agyOptionStatusLine:
+		return codexStatusLineLabel(o.StatusLine)
 	}
 	return "Inherited"
 }
@@ -161,9 +164,9 @@ func (editor agyOptionEditor) title() string {
 
 func (editor agyOptionEditor) fields() []int {
 	if editor.returnScreen == "new-form" {
-		return []int{agyOptionMode, agyOptionPermissions, agyOptionEffort, agyOptionSandbox, agyOptionAutoCompact, agyOptionAdditionalDirs}
+		return []int{agyOptionMode, agyOptionPermissions, agyOptionEffort, agyOptionSandbox, agyOptionAutoCompact, agyOptionAdditionalDirs, agyOptionStatusLine}
 	}
-	return []int{agyOptionModel, agyOptionEffort, agyOptionMode, agyOptionPermissions, agyOptionSandbox, agyOptionAutoCompact, agyOptionAdditionalDirs}
+	return []int{agyOptionModel, agyOptionEffort, agyOptionMode, agyOptionPermissions, agyOptionSandbox, agyOptionAutoCompact, agyOptionAdditionalDirs, agyOptionStatusLine}
 }
 
 func (editor agyOptionEditor) currentChoice() string {
@@ -189,6 +192,8 @@ func (editor agyOptionEditor) currentChoice() string {
 		return ""
 	case agyOptionAutoCompact:
 		return editor.value.AutoCompact
+	case agyOptionStatusLine:
+		return editor.value.StatusLine
 	}
 	return ""
 }
@@ -217,6 +222,8 @@ func (editor agyOptionEditor) quickChoices() []string {
 		return []string{"", "on"}
 	case agyOptionAutoCompact:
 		return agyAutoCompactPresets
+	case agyOptionStatusLine:
+		return agyStatusLineModes
 	}
 	return nil
 }
@@ -272,6 +279,8 @@ func (editor *agyOptionEditor) selectChoice(value string) {
 		editor.value.Sandbox = value == "on"
 	case agyOptionAutoCompact:
 		editor.value.AutoCompact = normalizeAGYAutoCompact(value)
+	case agyOptionStatusLine:
+		editor.value.StatusLine = value
 	}
 }
 
@@ -341,6 +350,11 @@ func agyOptionDescription(field int, choice string) string {
 			return "Sets AGY_CLI_AUTO_COMPACT_OVERRIDE=" + cleanUI(choice) + " for this session only. Visible in /context and /model; never edits settings.json."
 		}
 		return "Auto-compaction threshold (AGY_CLI_AUTO_COMPACT_OVERRIDE). Inherited uses Antigravity's server default."
+	case agyOptionStatusLine:
+		if choice == "harbor" {
+			return "Render Harbor's single-stream Antigravity-native status line with path, title, context, session cache, and quota."
+		}
+		return "Keep Antigravity's built-in status line (or your configured statusLine script) while passively recording telemetry."
 	default:
 		return "Extra workspace directories passed via repeatable --add-dir flags (session only, never remembered across projects)."
 	}

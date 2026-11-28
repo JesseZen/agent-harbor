@@ -237,7 +237,12 @@ func TestLegacyDevShiftAGYProfileAndSessionRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	agyData := filepath.Join(userHome, ".gemini", "antigravity-cli")
-	if err := os.MkdirAll(agyData, 0700); err != nil {
+	annDir := filepath.Join(agyData, "annotations")
+	if err := os.MkdirAll(annDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	convID := "conv-legacy-dev-shift"
+	if err := os.WriteFile(filepath.Join(annDir, convID+".pbtxt"), []byte("title: \"Survives macOS update\"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -310,6 +315,9 @@ func TestLegacyDevShiftAGYProfileAndSessionRecovery(t *testing.T) {
 
 	if err := checkAGYEnvironment(s, env); err != nil {
 		t.Fatalf("checkAGYEnvironment failed after st_dev shift: %v", err)
+	}
+	if title := agyAnnotationTitle(s, convID); title != "Survives macOS update" {
+		t.Fatalf("agyAnnotationTitle = %q, want %q", title, "Survives macOS update")
 	}
 
 	// Replacing the project directory must still fail checkAGYEnvironment.

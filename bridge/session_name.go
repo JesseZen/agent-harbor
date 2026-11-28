@@ -238,7 +238,7 @@ func agyAnnotationTitle(s session, convID string) string {
 		return ""
 	}
 	historyID, err := profileDirectory(e.Home, false)
-	if err != nil || historyID != s.AGYEnvironment.HistoryIdentity {
+	if err != nil || !directoryIdentityMatches(s.AGYEnvironment.HistoryIdentity, historyID) {
 		return ""
 	}
 	annDir := filepath.Join(e.Home, "annotations")

@@ -130,6 +130,14 @@ the launch lock briefly after exit to verify both the popup and record handoff.
 A fixture that ignores SIGTERM exercises the timeout and the return to the
 retained, still-running record.
 
+`python3 -B bridge/tests/stop_remove_clients.py --binary HARBOR --herdr HERDR --codex NATIVE_CODEX`
+launches the production pane runner in isolated Herdr with native Codex and an
+account-free native AGY fixture. Each client is stopped from its own popup and
+from another pane. The gate checks record removal, target-pane and popup closure,
+and continued use of the surviving pane.
+It also exercises ordinary `Stop process` from another pane and checks that the
+popup returns to Sessions with the exited record available.
+
 ## Live popup upgrade
 
 Build the candidate in an isolated Go environment. Run the two package paths

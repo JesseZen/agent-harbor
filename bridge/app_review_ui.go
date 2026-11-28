@@ -24,9 +24,9 @@ func (m harborModel) showingStopAndRemoveError() bool {
 
 func (m harborModel) stopAndRemoveImpact() string {
 	if m.reviewedObservation != nil && m.reviewedObservation.Activity == "working" {
-		return "This will interrupt the current task and remove the Harbor record. Saved conversation history is kept."
+		return "This will interrupt the current task, close its pane and this popup, and remove the Harbor record. Saved conversation history is kept."
 	}
-	return "This stops the process and any work in progress, then removes the Harbor record. Saved conversation history is kept."
+	return "This stops the process, closes its pane and this popup, and removes the Harbor record. Saved conversation history is kept."
 }
 
 func (m harborModel) reviewActions() []uiAction {

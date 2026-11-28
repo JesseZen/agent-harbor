@@ -525,7 +525,7 @@ def exercise(args, root: Path):
             record = open_remove_fixture(f'run-remove-{columns}', '1.0', 'working', from_target=columns == 160)
             frame = capture()
             for value in ('Working', 'interrupt the current task', 'conversation history is kept', 'Cancel'):
-                assert value in ' '.join(frame.split()), (columns, value, frame)
+                assert value in ' '.join(frame.replace('│', ' ').split()), (columns, value, frame)
             save_ansi('stop-remove-confirm', columns)
 
             key('Escape')
@@ -550,9 +550,10 @@ def exercise(args, root: Path):
                 )
                 time.sleep(0.35)
                 assert 'Stopping…' in capture(), 'removal must wait for the runner lock'
-            until(lambda: f'Stopped and removed {name}.' in capture(), 'combined operation complete')
-            assert all(r['id'] != remove_id for r in json.loads(sessions_file.read_text()))
-            assert any(p['pane_id'] == record['herdr_pane'] for p in rpc('pane.list')['panes'])
+            until(lambda: all(r['id'] != remove_id for r in json.loads(sessions_file.read_text())), 'record removed')
+            until(lambda: popup_size() is None, 'confirmation popup closed')
+            assert all(p['pane_id'] != record['herdr_pane'] for p in rpc('pane.list')['panes'])
+            rpc('pane.focus', pane_id=prior2)
             assert not (snap_dir / f'{remove_id}.json').exists()
             assert history.read_bytes() == original_history
             try:
@@ -562,6 +563,9 @@ def exercise(args, root: Path):
             else:
                 raise AssertionError('removed fixture process is still running')
             save_ansi('stop-remove-success', columns)
+            key('C-b', 'a')
+            until(lambda: popup_size() is not None, 'reopen Sessions on surviving pane')
+            filter_remove_fixture()
 
         record = open_remove_fixture('run-remove-timeout', 'ignore', 'idle')
         assert 'Idle' in capture() and 'interrupt the current task' not in capture()
@@ -575,6 +579,27 @@ def exercise(args, root: Path):
         save_ansi('stop-remove-error', 60)
         key('Escape')
         until(lambda: live_remove_row('idle'), 'return to retained row')
+
+        key('q')
+        until(lambda: popup_size() is None, 'close timeout result')
+        remove_id = 'e' * 32
+        name = 'Busy pane fixture'
+        key('C-b', 'a')
+        until(lambda: popup_size() is not None, 'reopen on surviving pane')
+        filter_remove_fixture()
+        record = open_remove_fixture('run-remove-busy', '0.15', 'idle')
+        time.sleep(0.25)
+        pane = record['herdr_pane']
+        with (harbor / f'running-{remove_id}.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            key('Enter')
+            until(lambda: any(r['id'] == remove_id and not r.get('process_group')
+                              for r in json.loads(sessions_file.read_text())), 'target exited')
+            send(pane, "printf 'other-%s\\n' ready; /bin/sleep 60")
+            until(lambda: 'other-ready' in visible(pane), 'new foreground work')
+        until(lambda: 'The Harbor record was kept.' in capture(), 'busy pane protected')
+        assert pane in {p['pane_id'] for p in rpc('pane.list')['panes']}
+        assert any(r['id'] == remove_id for r in json.loads(sessions_file.read_text()))
 
         print(
             'PASS stopped-preview and stop-and-remove real Herdr gate; outer->inner dimensions:',

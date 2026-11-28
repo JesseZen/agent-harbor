@@ -94,6 +94,7 @@ func beginRun(expected session, kind launchKind, plan runPlan) error {
 				}
 			}
 			s.Started, s.ProcessGroup = true, 0
+			s.StopRequested = false
 			now := time.Now().UTC()
 			s.LastStartedAt = &now
 			s.RunToken, s.CodexHome = plan.Token, plan.Home

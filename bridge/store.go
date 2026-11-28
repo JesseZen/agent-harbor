@@ -52,6 +52,7 @@ type session struct {
 	HerdrSocket          string              `json:"herdr_socket,omitempty"`
 	HerdrSocketIdentity  string              `json:"herdr_socket_identity,omitempty"`
 	RunToken             string              `json:"run_token,omitempty"`
+	StopRequested        bool                `json:"stop_requested,omitempty"`
 	CodexHome            string              `json:"codex_home,omitempty"`
 	CodexServerPID       int                 `json:"codex_server_pid,omitempty"`
 	CodexServerSocket    string              `json:"codex_server_socket,omitempty"`

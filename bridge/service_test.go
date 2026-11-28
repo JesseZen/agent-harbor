@@ -36,6 +36,12 @@ func TestSessionStatusExplainsMissingIdentity(t *testing.T) {
 }
 
 func TestStopTerminatesOnlyItsCodexGroup(t *testing.T) {
+	for _, source := range []string{"Harbor", "external"} {
+		t.Run(source, func(t *testing.T) { checkCodexTermination(t, source) })
+	}
+}
+
+func checkCodexTermination(t *testing.T, source string) {
 	b := newTestBridge(t)
 	native, err := os.ReadFile(os.Args[0])
 	if err != nil {
@@ -46,6 +52,8 @@ func TestStopTerminatesOnlyItsCodexGroup(t *testing.T) {
 	}
 	b.env = append(b.env, "BRIDGE_STUB_HOLD=1")
 	cmd := exec.Command(os.Args[0], "-test.run=^TestBridgeProcess$", "--", "new", "--dir", b.project)
+	var output strings.Builder
+	cmd.Stderr = &output
 	cmd.Env = b.env
 	input, err := cmd.StdinPipe()
 	if err != nil {
@@ -57,10 +65,12 @@ func TestStopTerminatesOnlyItsCodexGroup(t *testing.T) {
 	group := 0
 	t.Cleanup(func() {
 		input.Close()
-		if group > 1 {
+		if group > 1 && cmd.ProcessState == nil {
 			_ = syscall.Kill(-group, syscall.SIGKILL)
 		}
-		_ = cmd.Wait()
+		if cmd.ProcessState == nil {
+			_ = cmd.Wait()
+		}
 	})
 	deadline := time.Now().Add(5 * time.Second)
 	var record session
@@ -94,8 +104,20 @@ func TestStopTerminatesOnlyItsCodexGroup(t *testing.T) {
 	if liveView.Running || liveView.Status != "Unknown" || liveView.Reason == "" {
 		t.Fatalf("lost live process behind health warning: %s", out)
 	}
+	if source == "external" {
+		if err := syscall.Kill(-group, syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Wait(); err == nil || !strings.Contains(output.String(), "client exited: signal: terminated") {
+			t.Fatalf("unexpected exit lost its diagnostic: %v %s", err, output.String())
+		}
+		return
+	}
 	if out, err := b.command("stop-session", record.ID); err != nil {
 		t.Fatal(out, err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("authorized stop reported a client failure: %v %s", err, output.String())
 	}
 	if processGroupActive(group) {
 		t.Fatal("Codex group survived stop")

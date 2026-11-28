@@ -14,6 +14,18 @@ var version = "dev-development-candidate"
 func main() { os.Exit(main1(os.Args[1:])) }
 
 func main1(args []string) int {
+	if len(args) == 1 && args[0] == "_stop-and-remove" {
+		var approval sessionApproval
+		if err := json.NewDecoder(os.Stdin).Decode(&approval); err != nil {
+			fmt.Fprintln(os.Stderr, "invalid stop and remove request")
+			return 1
+		}
+		if err := (harborService{}).finishStopAndRemove(approval); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
+	}
 	if err := run(args); err != nil {
 		fmt.Fprintf(os.Stderr, "\nError\n  %v\n\nRecovery\n  Check the session details and try again.\n\n", err)
 		return 1

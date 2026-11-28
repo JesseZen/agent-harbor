@@ -118,9 +118,12 @@ func TestHarborStopAndRemoveFooterClickAndProgress(t *testing.T) {
 		if next, again := progress.Update(uiKey("enter")); again != nil || next.(harborModel).screen != "busy" {
 			t.Fatal("repeated Enter while stopping")
 		}
-		done := settleApp(progress, complete).View()
-		if !strings.Contains(done, "Stopped and removed API.") {
-			t.Fatal(done)
+		_, quit := progress.Update(complete())
+		if quit == nil {
+			t.Fatal("confirmed removal left the popup open")
+		}
+		if _, ok := quit().(tea.QuitMsg); !ok {
+			t.Fatal("successful stop and remove must close the popup")
 		}
 		return
 	}

@@ -292,6 +292,8 @@ func focusVerifiedPane(socket, identity, pane, terminal string) error {
 	return agentRPC(socket, "pane.focus", params, &map[string]any{})
 }
 
+var errManagedStop = errors.New("session stopped by Harbor")
+
 func herdrPane() (err error) {
 	if path := recoveryHandshakePath(); path != "" {
 		defer func() {
@@ -340,6 +342,9 @@ func herdrPane() (err error) {
 		err = appService.Resume(sessionApproval{Session: s, MagpieSelection: selection, Confirmed: true})
 	} else {
 		err = appService.Start(sessionApproval{Session: s, Confirmed: true})
+	}
+	if errors.Is(err, errManagedStop) {
+		return nil
 	}
 	if err == nil && action == "new" {
 		current, readErr := getSession(s.ID)

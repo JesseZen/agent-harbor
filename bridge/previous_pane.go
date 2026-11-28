@@ -217,6 +217,52 @@ func (h harborService) ClosePreviousPane(review previousPane) error {
 	return nil
 }
 
+func (h harborService) closeStoppedPane(s session, observation *runtimeObservation, keepRecord bool) error {
+	root, err := bridgeHome()
+	if err != nil || !managedSocket(root, s.HerdrSocket) || s.HerdrSocketIdentity == "" || socketIdentity(s.HerdrSocket) != s.HerdrSocketIdentity {
+		return errors.New("workspace changed while stopping; inspect the previous pane")
+	}
+	inspect := func() (string, error) {
+		var result struct {
+			Pane struct {
+				Terminal string `json:"terminal_id"`
+			} `json:"pane"`
+		}
+		err := agentRPC(s.HerdrSocket, "pane.get", map[string]any{"pane_id": s.HerdrPane}, &result)
+		if socketIdentity(s.HerdrSocket) != s.HerdrSocketIdentity {
+			return "", errors.New("workspace changed during pane inspection")
+		}
+		return result.Pane.Terminal, err
+	}
+	if !keepRecord {
+		terminal, err := inspect()
+		if errors.Is(err, errPaneNotFound) {
+			return nil
+		}
+		if err != nil || terminal == "" || observation == nil || terminal != observation.Terminal {
+			return errors.New("stopped pane identity changed; inspect it before removing the record")
+		}
+	}
+	review, err := h.PreviousPane(s)
+	switch {
+	case err != nil:
+		err = closeFinishedRunner(s)
+	case review.SocketIdentity != s.HerdrSocketIdentity || !keepRecord && review.TerminalID != observation.Terminal:
+		return errors.New("previous pane changed while stopping")
+	case keepRecord:
+		err = h.ClosePreviousPane(review)
+	default:
+		err = sessionHerdr(s, "pane", "close", s.HerdrPane)
+	}
+	if err != nil {
+		if _, checkErr := inspect(); errors.Is(checkErr, errPaneNotFound) {
+			return nil
+		}
+		return fmt.Errorf("client stopped; inspect the previous pane: %w", err)
+	}
+	return nil
+}
+
 // A native client can leave Harbor's own error prompt in the pane after its
 // exit was recorded. Close only that exact runner, established from the public
 // foreground PID plus its executable and managed session context.

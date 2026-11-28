@@ -19,6 +19,10 @@ func changeSessionRecord(id string, change func(session) (*session, error)) erro
 		return err
 	}
 	defer lock.Close()
+	return changeSessionRecordLocked(id, change)
+}
+
+func changeSessionRecordLocked(id string, change func(session) (*session, error)) error {
 	return withSessions(func(all []session) ([]session, error) {
 		for i, s := range all {
 			if s.ID != id {
@@ -88,7 +92,19 @@ func renameSessionReviewed(expected session, name string) error {
 }
 
 func removeSession(expected session) error {
-	err := changeSessionRecord(expected.ID, func(s session) (*session, error) {
+	if !validID(expected.ID) {
+		return errors.New("invalid bridge session ID")
+	}
+	lock, err := lockSession(expected.ID)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	return removeSessionLocked(expected)
+}
+
+func removeSessionLocked(expected session) error {
+	err := changeSessionRecordLocked(expected.ID, func(s session) (*session, error) {
 		if !sameSession(s, expected) {
 			return nil, errors.New("session changed; review its details again")
 		}

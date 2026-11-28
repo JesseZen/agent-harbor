@@ -537,23 +537,27 @@ func verifyStopTarget(expected session) (session, error) {
 	if !sameSession(s, expected) {
 		return session{}, errors.New("session changed; review it again")
 	}
+	return s, verifyStopProcess(s)
+}
+
+func verifyStopProcess(s session) error {
 	if s.ProcessGroup <= 1 || !processGroupActive(s.ProcessGroup) {
-		return session{}, errors.New("session is not running")
+		return errors.New("session is not running")
 	}
 	facts, err := readProcessFacts(s.ProcessGroup)
 	if err != nil {
-		return session{}, errors.New("session process evidence unavailable; nothing was stopped")
+		return errors.New("session process evidence unavailable; nothing was stopped")
 	}
 	if s.RunToken == "" {
-		return session{}, errors.New("session has no start token; nothing was stopped")
+		return errors.New("session has no start token; nothing was stopped")
 	}
 	if facts.Variables["AH_SESSION_RUN_TOKEN"] == "" {
-		return session{}, errors.New("session process has no start token; nothing was stopped")
+		return errors.New("session process has no start token; nothing was stopped")
 	}
 	if facts.Variables["AH_SESSION_RUN_TOKEN"] != s.RunToken || !profileProcessMatches(s, facts) {
-		return session{}, errors.New("cannot verify ownership of the session process group; nothing was stopped")
+		return errors.New("cannot verify ownership of the session process group; nothing was stopped")
 	}
-	return s, nil
+	return nil
 }
 
 func (h harborService) Stop(a sessionApproval) error {
@@ -574,11 +578,21 @@ func (h harborService) stop(a sessionApproval, closePane bool) error {
 	captureStoppedPreviewForSession(context.Background(), s)
 	// Re-verify session record and foreground process-group ownership right before
 	// signalling in case the process exited and its PGID was reused during capture.
-	s, err = verifyStopTarget(a.Session)
-	if err != nil {
-		return err
-	}
-	if err := syscall.Kill(-s.ProcessGroup, syscall.SIGTERM); err != nil {
+	if err := withSessions(func(all []session) ([]session, error) {
+		for index := range all {
+			if all[index].ID == s.ID && sameSession(all[index], s) {
+				if err := verifyStopProcess(s); err != nil {
+					return nil, err
+				}
+				if err := syscall.Kill(-s.ProcessGroup, syscall.SIGTERM); err != nil {
+					return nil, err
+				}
+				all[index].StopRequested = true
+				return all, nil
+			}
+		}
+		return nil, errors.New("session changed before stop; review it again")
+	}); err != nil {
 		return err
 	}
 	deadline := time.Now().Add(5 * time.Second)
@@ -586,6 +600,15 @@ func (h harborService) stop(a sessionApproval, closePane bool) error {
 		time.Sleep(25 * time.Millisecond)
 	}
 	if processGroupActive(s.ProcessGroup) {
+		_ = withSessions(func(all []session) ([]session, error) {
+			for index := range all {
+				if all[index].ID == s.ID && all[index].RunToken == s.RunToken && all[index].ProcessGroup == s.ProcessGroup {
+					all[index].StopRequested = false
+					return all, nil
+				}
+			}
+			return nil, nil
+		})
 		return errors.New("session is still closing; no unrelated process was signalled")
 	}
 	if s.HerdrPane != "" {
@@ -612,26 +635,17 @@ func (h harborService) stop(a sessionApproval, closePane bool) error {
 		if !closePane {
 			return nil
 		}
-		review, err := h.PreviousPane(current)
-		if err != nil {
-			if closeErr := closeFinishedRunner(current); closeErr == nil {
-				return nil
-			}
-			return fmt.Errorf("client stopped; pane retained for review: %w", err)
-		}
-		return h.ClosePreviousPane(review)
+		return h.closeStoppedPane(current, a.Observation, true)
 	}
 	return nil
 }
-func (h harborService) StopAndRemove(a sessionApproval) error {
-	// The popup may be hosted by the target pane. Keep it open through removal
-	// so closing the pane cannot cancel the operation or hide its result.
+func (h harborService) finishStopAndRemove(a sessionApproval) error {
 	if err := h.stop(a, false); err != nil {
 		return fmt.Errorf("could not finish stopping the session: %w", err)
 	}
 
 	// The runner updates the record on exit. Accept that update for the same
-	// run. removeSession compares the fresh record again under the launch lock.
+	// run, then recheck it under the launch lock before closing or removing.
 	stopped, err := getSession(a.Session.ID)
 	if err != nil {
 		return fmt.Errorf("process stopped, but record lookup failed: %w", err)
@@ -639,12 +653,12 @@ func (h harborService) StopAndRemove(a sessionApproval) error {
 	if stopped.RunToken != a.Session.RunToken {
 		return errors.New("session started another run while stopping; review it again")
 	}
-	// The runner can still be releasing resources after exit bookkeeping.
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		err := removeSession(stopped)
+		lock, err := lockSession(stopped.ID)
 		if err == nil {
-			return nil
+			defer lock.Close()
+			break
 		}
 		if !errors.Is(err, errSessionLockBusy) {
 			return fmt.Errorf("process stopped, but removal failed: %w", err)
@@ -654,6 +668,16 @@ func (h harborService) StopAndRemove(a sessionApproval) error {
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
+	current, err := getSession(stopped.ID)
+	if err != nil || !sameSession(current, stopped) || current.ProcessGroup != 0 || current.LastExitAt == nil {
+		return errors.New("session changed after stop; review it before removing")
+	}
+	if current.HerdrPane != "" {
+		if err := h.closeStoppedPane(current, a.Observation, false); err != nil {
+			return err
+		}
+	}
+	return removeSessionLocked(current)
 }
 
 func (h harborService) Focus(id string) error {

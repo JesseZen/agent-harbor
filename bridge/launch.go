@@ -430,11 +430,14 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 		finishCapture = nil
 	}
 	exitCode := cmd.ProcessState.ExitCode()
+	requestedStop := false
 	recordErr := withSessions(func(all []session) ([]session, error) {
 		for i := range all {
 			if all[i].ID == s.ID && all[i].RunToken == plan.Token {
 				now := time.Now().UTC()
 				all[i].LastExitAt = &now
+				requestedStop = all[i].StopRequested
+				all[i].StopRequested = false
 				all[i].LastExitCode = &exitCode
 				all[i].ProcessGroup = 0
 				all[i].CodexServerPID, all[i].CodexServerSocket, all[i].CodexServerSocketID = 0, "", ""
@@ -446,6 +449,13 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 	})
 	if recordErr != nil {
 		return recordErr
+	}
+	status, _ := cmd.ProcessState.Sys().(syscall.WaitStatus)
+	if requestedStop && (err == nil || status.Signal() == syscall.SIGTERM || exitCode == 128+int(syscall.SIGTERM)) {
+		if os.Getenv("AGENT_HARBOR_BRIDGE_SESSION") == s.ID {
+			return errManagedStop
+		}
+		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("client exited: %w", err)

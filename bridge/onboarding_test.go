@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"os"
@@ -115,5 +117,77 @@ func TestOnboardingVersionTimeoutOffersRetryWithoutClaimingMissingMagpie(t *test
 	out, _ = b.command("open")
 	if !strings.Contains(out, "Magpie: magpie 0.1.3528-harbor-dev") {
 		t.Fatal(out)
+	}
+}
+
+type fakeOnboardingInstaller struct {
+	fakeOnboardingService
+	installCalls []string
+	installErr   error
+	installSt    cliStatus
+}
+
+func (f *fakeOnboardingInstaller) InstallCodex(_ context.Context, source string) (cliStatus, error) {
+	f.installCalls = append(f.installCalls, source)
+	if f.installErr != nil {
+		return cliStatus{}, f.installErr
+	}
+	return f.installSt, nil
+}
+
+func TestOnboardingToggleSourceAndInstallCodex(t *testing.T) {
+	inst := &fakeOnboardingInstaller{
+		fakeOnboardingService: fakeOnboardingService{
+			report: onboardingReport{Ready: true, Herdr: "herdr 0.9.5", Codex: "codex-cli 0.172.0"},
+		},
+		installErr: errors.New("failed to fetch Codex SHA256SUMS: HTTP 403 from https://releases.openai.com/codex"),
+	}
+	var m tea.Model = onboardingModel{
+		service: inst,
+		width:   80,
+		height:  24,
+		report: onboardingReport{
+			Herdr:       "herdr 0.9.5",
+			Codex:       "missing or unsupported executable; install native Codex",
+			Antigravity: "not found; install native Antigravity CLI (agy)",
+			Magpie:      "magpie 0.1.4786-harbor-dev",
+		},
+	}
+
+	// Official install hits 403 -> suggests switching to China mirror with 's'.
+	m, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'i'}})
+	if cmd == nil {
+		t.Fatal("expected install command")
+	}
+	m, _ = m.Update(cmd())
+	om := m.(onboardingModel)
+	if om.done || !strings.Contains(om.notice, "China mirror") {
+		t.Fatalf("expected China mirror retry hint on 403, got done=%v notice=%q", om.done, om.notice)
+	}
+
+	// Toggle source with 's' -> switches to cn-mirror.
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	om = m.(onboardingModel)
+	if om.effectiveInstallSource() != cliInstallSourceCNMirror {
+		t.Fatalf("expected cn-mirror after pressing s, got %q", om.effectiveInstallSource())
+	}
+	if !strings.Contains(om.View(), "npmmirror") {
+		t.Fatalf("expected npmmirror in onboarding view:\n%s", om.View())
+	}
+
+	// Retry install with cn-mirror -> succeeds and marks onboarding done.
+	inst.installErr = nil
+	inst.installSt = cliStatus{ID: "codex", Name: "Codex", Installed: true, Version: "0.172.0"}
+	m, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'i'}})
+	if cmd == nil {
+		t.Fatal("expected retry install command")
+	}
+	m, _ = m.Update(cmd())
+	om = m.(onboardingModel)
+	if !om.done {
+		t.Fatalf("expected onboarding done after Codex install, notice=%q", om.notice)
+	}
+	if len(inst.installCalls) != 2 || inst.installCalls[0] != cliInstallSourceOfficial || inst.installCalls[1] != cliInstallSourceCNMirror {
+		t.Fatalf("unexpected installCalls: %#v", inst.installCalls)
 	}
 }

@@ -31,7 +31,7 @@ func (m harborModel) agyOptionsPage() (uiPage, bool) {
 	case editor.mode == "":
 		focused := m.agyOptionOverview(&page, false)
 		addCodexOptionNote(&page, editor.choiceDescription(editor.currentChoice()))
-		if editor.field == agyOptionModel {
+		if editor.field == agyOptionModel || editor.field == agyOptionEffort {
 			addCodexOptionNote(&page, editor.modelsNotice())
 		}
 		if m.notice != "" {
@@ -49,10 +49,15 @@ func (m harborModel) agyOptionsPage() (uiPage, bool) {
 
 func (editor agyOptionEditor) controls() ([]uiAction, string) {
 	switch editor.mode {
-	case "model", "path":
+	case "model", "compact", "path":
 		return []uiAction{{ID: "agy-option:enter", Label: "Accept field", Key: "enter"}, {ID: "agy-option:esc", Label: "Cancel edit", Key: "esc"}}, ""
 	case "choose":
-		return []uiAction{{ID: "agy-option:enter", Label: "Select", Key: "enter"}, {ID: "agy-option:esc", Label: "Cancel edit", Key: "esc"}}, "↑↓/jk choose"
+		actions := []uiAction{{ID: "agy-option:enter", Label: "Select", Key: "enter"}}
+		if editor.field == agyOptionModel || editor.field == agyOptionEffort {
+			actions = append(actions, uiAction{ID: "agy-option:r", Label: "Refresh models", Key: "r"})
+		}
+		actions = append(actions, uiAction{ID: "agy-option:esc", Label: "Cancel edit", Key: "esc"})
+		return actions, "↑↓/jk choose"
 	case "dirs":
 		actions := []uiAction{
 			{ID: "agy-option:enter", Label: "Done", Key: "enter", Primary: true},
@@ -86,18 +91,19 @@ func (m harborModel) agyOptionOverview(page *uiPage, split bool) int {
 		page.FieldColumn = max(page.FieldColumn, 8+ansi.StringWidth(agyOptionLabels[field]))
 	}
 	focused := 0
-	for _, field := range fields {
-		switch field {
-		case agyOptionModel:
+	for idx, field := range fields {
+		if idx == 0 {
 			page.groupBand("Execution", "")
-		case agyOptionAdditionalDirs:
+		} else if field == agyOptionAutoCompact {
+			page.groupBand("Context", "")
+		} else if field == agyOptionAdditionalDirs {
 			page.groupBand("Workspace", "")
 		}
 		active := field == editor.field
 		if active {
 			focused = len(page.Lines)
 		}
-		value := editor.value.displayField(field)
+		value := editor.displayField(field)
 		id := fmt.Sprintf("agy-option-field:%d", field)
 		if editor.mode == "" {
 			page.field(id, "", agyOptionLabels[field], value, active, active && !split)
@@ -110,7 +116,13 @@ func (m harborModel) agyOptionOverview(page *uiPage, split bool) int {
 
 func (editor agyOptionEditor) modelsNotice() string {
 	if editor.models == nil {
-		return "Loading models from agy models…"
+		if editor.modelsRequest != nil {
+			return "Loading models from agy models… (first load may take ~20s)"
+		}
+		return ""
+	}
+	if editor.modelsRequest != nil {
+		return "Refreshing models in background…"
 	}
 	if editor.models.err != nil {
 		return editor.models.err.Error() + "; Inherited or Custom model ID is available."
@@ -122,7 +134,7 @@ func (editor agyOptionEditor) choiceDisplay(choice, selected string) (string, st
 	switch editor.field {
 	case agyOptionModel:
 		if choice == "" {
-			return "Inherited", ""
+			return "Inherited", "Antigravity default"
 		}
 		if choice == customAGYOption {
 			if choice == selected && editor.value.Model != "" {
@@ -130,31 +142,75 @@ func (editor agyOptionEditor) choiceDisplay(choice, selected string) (string, st
 			}
 			return choice, "Enter model ID"
 		}
-		if editor.models != nil {
-			for _, candidate := range editor.models.choices.Models {
-				if candidate.ID == choice {
-					return cleanUI(candidate.ID), cleanUI(candidate.DisplayName)
+		for _, candidate := range editor.availableModels() {
+			if candidate.ID == choice {
+				if candidate.DisplayName != "" {
+					return cleanUI(candidate.DisplayName), cleanUI(candidate.ID)
 				}
+				return cleanUI(candidate.ID), ""
 			}
 		}
 		return cleanUI(choice), ""
 	case agyOptionEffort:
+		if _, embedded, variants, order := editor.modelEffortVariants(); embedded != "" {
+			if target, ok := variants[choice]; ok {
+				if len(order) > 1 {
+					return choice, cleanUI(target)
+				}
+				return choice, "fixed by " + cleanUI(target)
+			}
+		}
 		if choice == "" {
 			return "Inherited", ""
 		}
 		return choice, ""
 	case agyOptionMode:
 		return agyOptionModeLabel(choice), ""
+	case agyOptionPermissions:
+		if choice == "skip" {
+			return "Skip approvals", "--dangerously-skip-permissions"
+		}
+		return "Inherited", "Default prompts"
 	case agyOptionSandbox:
 		if choice == "on" {
 			return "On", "--sandbox"
 		}
 		return "Inherited", ""
+	case agyOptionAutoCompact:
+		switch choice {
+		case "":
+			return "Inherited", "Server default"
+		case "60%":
+			return "60%", "Earlier compact"
+		case "75%":
+			return "75%", "Balanced"
+		case "80%":
+			return "80%", "Standard high watermark"
+		case "90%":
+			return "90%", "Near window limit"
+		case customAGYOption:
+			if choice == selected && editor.value.AutoCompact != "" {
+				return choice, cleanUI(editor.value.AutoCompact)
+			}
+			return choice, "Token count, K/M, or %"
+		default:
+			return cleanUI(choice), ""
+		}
 	}
 	return choice, ""
 }
 
 func (editor agyOptionEditor) choiceDescription(choice string) string {
+	if editor.field == agyOptionEffort {
+		if _, embedded, variants, order := editor.modelEffortVariants(); embedded != "" {
+			if len(order) > 1 {
+				if target, ok := variants[choice]; ok {
+					return "Switches selected model variant to --model " + cleanUI(target) + " without emitting a conflicting --effort flag."
+				}
+			}
+			return "Effort is fixed by model " + cleanUI(editor.value.Model) + "; change Model to switch variants."
+		}
+	}
 	return agyOptionDescription(editor.field, choice)
 }
 
@@ -165,9 +221,12 @@ func (m harborModel) agyOptionDetail(page *uiPage, preview bool) int {
 	focused := len(page.Lines)
 	page.line(paint(fg("section").Bold(true), label))
 	switch editor.mode {
-	case "model", "path":
-		placeholder := "Model ID, e.g. gemini-3-pro · empty = inherited"
-		if editor.mode == "path" {
+	case "model", "compact", "path":
+		placeholder := "Model ID, e.g. gemini-4-neon-high · empty = inherited"
+		switch editor.mode {
+		case "compact":
+			placeholder = "e.g. 800000, 800K, 0.5M, 80% · empty = inherited"
+		case "path":
 			placeholder = "/absolute/directory"
 		}
 		focused = len(page.Lines) + 2
@@ -215,7 +274,7 @@ func (m harborModel) agyOptionDetail(page *uiPage, preview bool) int {
 	}
 	page.line("")
 	addCodexOptionNote(page, editor.choiceDescription(choice))
-	if editor.field == agyOptionModel {
+	if editor.field == agyOptionModel || editor.field == agyOptionEffort {
 		addCodexOptionNote(page, editor.modelsNotice())
 	}
 	if m.notice != "" {

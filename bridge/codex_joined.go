@@ -65,9 +65,15 @@ func cachedCodexModelsIn(home string) []catalogModel {
 	defer file.Close()
 	var cache struct {
 		Models []struct {
-			Slug        string `json:"slug"`
-			DisplayName string `json:"display_name"`
-			Visibility  string `json:"visibility"`
+			Slug          string `json:"slug"`
+			DisplayName   string `json:"display_name"`
+			Description   string `json:"description"`
+			Visibility    string `json:"visibility"`
+			DefaultEffort string `json:"default_reasoning_level"`
+			Levels        []struct {
+				Effort      string `json:"effort"`
+				Description string `json:"description"`
+			} `json:"supported_reasoning_levels"`
 		} `json:"models"`
 	}
 	if json.NewDecoder(io.LimitReader(file, 16<<20)).Decode(&cache) != nil {
@@ -75,7 +81,26 @@ func cachedCodexModelsIn(home string) []catalogModel {
 	}
 	for _, model := range cache.Models {
 		if model.Visibility == "list" && model.Slug != "" && !strings.Contains(model.Slug, "/") {
-			models = append(models, catalogModel{ID: model.Slug, DisplayName: model.DisplayName + " · Codex (cached)"})
+			var efforts []string
+			var effortDescs map[string]string
+			for _, level := range model.Levels {
+				before := len(efforts)
+				efforts = appendCodexEffort(efforts, level.Effort)
+				if len(efforts) > before && strings.TrimSpace(level.Description) != "" {
+					if effortDescs == nil {
+						effortDescs = map[string]string{}
+					}
+					effortDescs[level.Effort] = strings.TrimSpace(level.Description)
+				}
+			}
+			models = append(models, catalogModel{
+				ID:                 model.Slug,
+				DisplayName:        model.DisplayName + " · Codex (cached)",
+				Description:        strings.TrimSpace(model.Description),
+				DefaultEffort:      strings.TrimSpace(model.DefaultEffort),
+				SupportedEfforts:   efforts,
+				EffortDescriptions: effortDescs,
+			})
 		}
 	}
 	return models

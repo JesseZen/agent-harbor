@@ -1070,3 +1070,355 @@ func TestAGYCreateAutoNameFlagsAndLaunchSettingsInjection(t *testing.T) {
 		}
 	}
 }
+
+func TestParseAGYAnnotationTitle(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "plain ascii title",
+			raw:  "title: \"Agy Feature Introduction Say Hi\"\n",
+			want: "Agy Feature Introduction Say Hi",
+		},
+		{
+			name: "utf8 chinese with other fields",
+			raw:  "pinned: true\ntitle: \"排查 AGY 自动命名\"\ntags: \"harbor\"\n",
+			want: "排查 AGY 自动命名",
+		},
+		{
+			name: "prototext octal escaped utf8 chinese",
+			raw:  "title: \"\\346\\216\\222\\346\\237\\245 AGY \\350\\207\\252\\345\\212\\250\\345\\221\\275\\345\\220\\215\"\n",
+			want: "排查 AGY 自动命名",
+		},
+		{
+			name: "adjacent concatenated literals and escapes",
+			raw:  "# title: \"commented out\"\ntitle: \"Fix \\\"quote\\\" \" 'and \\u4e2d\\u6587'\n",
+			want: "Fix \"quote\" and 中文",
+		},
+		{
+			name: "ignores nested title and enum named title",
+			raw:  "status: title\nlast_user_view_time {\n  title: \"nested\"\n  seconds: 123\n}\ntitle: \"Top Level\"\n",
+			want: "Top Level",
+		},
+		{
+			name: "nested only returns empty",
+			raw:  "meta < title: \"nested\" >\n",
+			want: "",
+		},
+		{
+			name: "truncated unclosed string returns empty",
+			raw:  "title: \"unclosed",
+			want: "",
+		},
+		{
+			name: "invalid escape returns empty",
+			raw:  "title: \"bad\\qescape\"\n",
+			want: "",
+		},
+		{
+			name: "unbalanced brace returns empty",
+			raw:  "meta { seconds: 1\ntitle: \"oops\"\n",
+			want: "",
+		},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := parseAGYAnnotationTitle([]byte(tc.raw))
+			if got != tc.want {
+				t.Fatalf("parseAGYAnnotationTitle(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAGYAutoTitleAnnotationFallbackAndGuards(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(base, "home")
+	stateRoot := filepath.Join(base, "state")
+	project := filepath.Join(base, "project")
+	agyData := filepath.Join(home, ".gemini", "antigravity-cli")
+	annDir := filepath.Join(agyData, "annotations")
+	for _, dir := range []string{home, stateRoot, project, annDir} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", stateRoot)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(base, "xdg-state"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "xdg-config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(base, "xdg-data"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(base, "xdg-cache"))
+	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", "")
+	_ = os.Unsetenv("ANTIGRAVITY_CLI_CONFIG_DIR")
+	t.Setenv(originalEnvKey, "")
+	_ = os.Unsetenv(originalEnvKey)
+
+	svc := harborService{}
+	prof, err := svc.ensureAGYProfile()
+	if err != nil {
+		t.Fatalf("ensureAGYProfile: %v", err)
+	}
+	binding, err := bindingOf(prof, agyClient)
+	if err != nil {
+		t.Fatalf("bindingOf: %v", err)
+	}
+	historyID, err := profileDirectory(agyData, false)
+	if err != nil {
+		t.Fatalf("profileDirectory(agyData): %v", err)
+	}
+	projectID, err := observedDirectoryIdentity(project)
+	if err != nil {
+		t.Fatalf("observedDirectoryIdentity: %v", err)
+	}
+
+	sockDir, err := os.MkdirTemp("/tmp", "ah-wf-agyann-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	socket := filepath.Join(sockDir, "herdr.sock")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	var mu sync.Mutex
+	paneLabel, tabLabel := "project · local", "project · local"
+	var paneRef *herdrIdentity
+	var fgPGID int
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				var req struct {
+					ID     string         `json:"id"`
+					Method string         `json:"method"`
+					Params map[string]any `json:"params"`
+				}
+				if json.NewDecoder(c).Decode(&req) != nil {
+					return
+				}
+				mu.Lock()
+				var res any
+				switch req.Method {
+				case "pane.get":
+					res = map[string]any{
+						"pane": map[string]any{
+							"pane_id":       "w1:p1",
+							"tab_id":        "w1:t1",
+							"label":         paneLabel,
+							"agent":         agyClient,
+							"agent_session": paneRef,
+							"terminal_id":   "term-1",
+							"workspace_id":  "ws-herdr",
+						},
+					}
+				case "pane.process_info":
+					res = map[string]any{
+						"process_info": map[string]any{
+							"pane_id":                     "w1:p1",
+							"foreground_process_group_id": fgPGID,
+						},
+					}
+				case "tab.get":
+					res = map[string]any{"tab": map[string]any{"tab_id": "w1:t1", "label": tabLabel}}
+				case "pane.rename":
+					paneLabel, _ = req.Params["label"].(string)
+					res = map[string]any{"ok": true}
+				case "tab.rename":
+					tabLabel, _ = req.Params["label"].(string)
+					res = map[string]any{"ok": true}
+				}
+				mu.Unlock()
+				_ = json.NewEncoder(c).Encode(map[string]any{"id": req.ID, "result": res})
+			}(conn)
+		}
+	}()
+
+	runToken := "run-agy-ann-1"
+	goodPGID := startSessionProcessGroupFixture(t, t.TempDir(), map[string]string{
+		"AH_SESSION_RUN_TOKEN":   runToken,
+		"AH_PROFILE_WORKSPACE":   binding.WorkspaceID,
+		"AH_PROFILE_ID":          binding.ProfileID,
+		"AH_PROFILE_ENVIRONMENT": binding.EnvironmentID,
+	})
+	mu.Lock()
+	fgPGID = goodPGID
+	mu.Unlock()
+
+	sid := "55555555555555555555555555555555"
+	convID := "49445007-993c-4cfa-b0fa-b0b4e3f5982e"
+	sess := session{
+		Version:             3,
+		ID:                  sid,
+		CLI:                 agyClient,
+		Mode:                "local",
+		WorkingDirectory:    project,
+		Name:                "project · local",
+		AutoNamePending:     true,
+		AutoNameSync:        true,
+		RunToken:            runToken,
+		ProcessGroup:        goodPGID,
+		Profile:             &binding,
+		AGYEnvironment:      &agySessionEnvironment{ProjectIdentity: projectID, HistoryIdentity: historyID},
+		HerdrPane:           "w1:p1",
+		HerdrTab:            "w1:t1",
+		HerdrSocket:         socket,
+		HerdrSocketIdentity: socketIdentity(socket),
+		Recovery:            "needs_id",
+		Started:             true,
+		CreatedAt:           time.Now().UTC(),
+	}
+	if err := withSessions(func(all []session) ([]session, error) { return append(all, sess), nil }); err != nil {
+		t.Fatal(err)
+	}
+
+	writeSnap := func(cID, title string) {
+		snap := agyStatusSnapshot{
+			SchemaVersion:     agyStatusSnapshotSchemaVersion,
+			WorkspaceID:       binding.WorkspaceID,
+			SessionID:         sid,
+			RunToken:          runToken,
+			UpdatedAt:         time.Now().UTC(),
+			ConversationID:    cID,
+			ConversationTitle: title,
+		}
+		if err := writeAGYStatusSnapshot(stateRoot, snap); err != nil {
+			t.Fatalf("write snapshot: %v", err)
+		}
+	}
+
+	// 1. Symlinked annotation file is rejected.
+	outsideFile := filepath.Join(base, "outside.pbtxt")
+	if err := os.WriteFile(outsideFile, []byte("title: \"Symlink Escape\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	annPath := filepath.Join(annDir, convID+".pbtxt")
+	if err := os.Symlink(outsideFile, annPath); err != nil {
+		t.Fatal(err)
+	}
+	writeSnap(convID, "")
+	captureAutomaticSessionName(sid, runToken)
+	if got, _ := getSession(sid); got.Name != "project · local" {
+		t.Fatalf("symlinked annotation file should be ignored, got %q", got.Name)
+	}
+	_ = os.Remove(annPath)
+
+	// 2. Path traversal conversation_id is rejected.
+	writeSnap("../outside", "")
+	captureAutomaticSessionName(sid, runToken)
+	if got, _ := getSession(sid); got.Name != "project · local" {
+		t.Fatalf("traversal conversation_id should be ignored, got %q", got.Name)
+	}
+
+	// 3. Regular .pbtxt fallback applies when statusLine omits conversation_title (including octal UTF-8).
+	if err := os.WriteFile(annPath, []byte("title: \"Agy Feature \\345\\221\\275\\345\\220\\215\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	writeSnap(convID, "")
+	captureAutomaticSessionName(sid, runToken)
+	got, err := getSession(sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	pLabel, tLabel := paneLabel, tabLabel
+	mu.Unlock()
+	if got.Name != "Agy Feature 命名" || got.AutoNamePending || !got.AutoNameSync || pLabel != "Agy Feature 命名" || tLabel != "Agy Feature 命名" {
+		t.Fatalf("annotation fallback did not sync title: %+v pane=%q tab=%q", got, pLabel, tLabel)
+	}
+	if got.Conversation != nil || got.Recovery != "needs_id" {
+		t.Fatalf("annotation fallback must never supply recovery identity: conv=%+v recovery=%q", got.Conversation, got.Recovery)
+	}
+
+	// 4. Official statusLine conversation_title takes precedence over .pbtxt.
+	writeSnap(convID, "StatusLine Renamed Title")
+	captureAutomaticSessionName(sid, runToken)
+	got, err = getSession(sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != "StatusLine Renamed Title" {
+		t.Fatalf("statusLine conversation_title did not take precedence: %q", got.Name)
+	}
+
+	// 5. Observed Herdr conversation works via .pbtxt even when statusLine snapshot is missing.
+	cleanupSessionAGYSnapshots(got)
+	if err := os.WriteFile(annPath, []byte("title: \"Observed Without Snapshot\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ref := herdrIdentity{Source: agyIdentitySource, Agent: agyClient, Kind: "id", Value: convID}
+	mu.Lock()
+	paneRef = &ref
+	mu.Unlock()
+	if err := withSessions(func(all []session) ([]session, error) {
+		all[0].Conversation = &conversationEvidence{
+			Reference:      ref,
+			Status:         "observed",
+			RunToken:       runToken,
+			Pane:           "w1:p1",
+			SocketIdentity: socketIdentity(socket),
+		}
+		all[0].Recovery = "ready"
+		return all, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	captureAutomaticSessionName(sid, runToken)
+	got, err = getSession(sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != "Observed Without Snapshot" {
+		t.Fatalf("observed conversation annotation fallback failed without snapshot: %q", got.Name)
+	}
+
+	// 6. Mismatched statusLine conversation_id blocks annotation fallback too.
+	otherID := "11111111-2222-3333-4444-555555555555"
+	if err := os.WriteFile(filepath.Join(annDir, otherID+".pbtxt"), []byte("title: \"Other Conv Title\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	writeSnap(otherID, "")
+	captureAutomaticSessionName(sid, runToken)
+	got, err = getSession(sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != "Observed Without Snapshot" {
+		t.Fatalf("mismatched statusLine conversation_id leaked annotation title: %q", got.Name)
+	}
+
+	// 7. Mismatched HistoryIdentity blocks annotation reading.
+	writeSnap(convID, "")
+	if err := os.WriteFile(annPath, []byte("title: \"Wrong History Root\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := withSessions(func(all []session) ([]session, error) {
+		all[0].AGYEnvironment.HistoryIdentity = "0:0"
+		return all, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	captureAutomaticSessionName(sid, runToken)
+	got, err = getSession(sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != "Observed Without Snapshot" {
+		t.Fatalf("mismatched HistoryIdentity still read annotation file: %q", got.Name)
+	}
+}

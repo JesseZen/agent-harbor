@@ -1044,3 +1044,62 @@ sleep 30
 		t.Fatalf("expected dead-PID job to reconcile as failed, got ok=%v job=%+v", ok, reconciled)
 	}
 }
+
+func TestCLIChinaMirrorPlanAndPinManagedNestedBinary(t *testing.T) {
+	st := cliStatus{
+		ID:               "codex",
+		Name:             "Codex",
+		BinaryName:       "codex",
+		Installed:        false,
+		Source:           cliSourceNone,
+		Compatibility:    cliCompatMissing,
+		CanManageInstall: true,
+	}
+	plan, err := buildCLIUpdatePlanWithSource(st, true, cliInstallSourceCNMirror)
+	if err != nil {
+		t.Fatalf("buildCLIUpdatePlanWithSource cn-mirror: %v", err)
+	}
+	if plan.Method != "command" || plan.InstallSource != cliInstallSourceCNMirror {
+		t.Fatalf("unexpected mirror plan: %+v", plan)
+	}
+	wantCmd := []string{"npm", "install", "--global", "@openai/codex@latest"}
+	if strings.Join(plan.Command, " ") != strings.Join(wantCmd, " ") {
+		t.Fatalf("unexpected mirror command: %#v", plan.Command)
+	}
+	if len(plan.Env) != 1 || plan.Env[0] != "npm_config_registry="+defaultCNNPMRegistry {
+		t.Fatalf("unexpected mirror env: %#v", plan.Env)
+	}
+	if !strings.Contains(plan.DisplayCommand, "npm_config_registry=https://registry.npmmirror.com npm install --global @openai/codex@latest") {
+		t.Fatalf("unexpected display command: %q", plan.DisplayCommand)
+	}
+
+	// Verify pinManagedBinaryPath resolves releases/<token>/codex -> releases/<token>/bin/codex
+	// so codex-code-mode-host sibling lookup works inside full codex-package tarballs.
+	root := t.TempDir()
+	relDir := filepath.Join(root, "cli-bin", "codex", "releases", "abc123")
+	binDir := filepath.Join(relDir, "bin")
+	if err := os.MkdirAll(binDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	realBin := filepath.Join(binDir, "codex")
+	if err := os.WriteFile(realBin, []byte("#!/bin/sh\necho codex-cli 0.172.0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("bin", "codex"), filepath.Join(relDir, "codex")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("releases", "abc123"), filepath.Join(root, "cli-bin", "codex", "current")); err != nil {
+		t.Fatal(err)
+	}
+	pinned := pinManagedBinaryPath(root, "codex", "codex")
+	evalReal, _ := filepath.EvalSymlinks(realBin)
+	if pinned != evalReal {
+		t.Fatalf("pinManagedBinaryPath = %q, want %q", pinned, evalReal)
+	}
+	releaseLock := acquireManagedReleaseUseLock(pinned)
+	if !managedReleaseInUse(relDir) {
+		releaseLock()
+		t.Fatalf("expected nested bin/codex lock to hold release dir %q in use", relDir)
+	}
+	releaseLock()
+}

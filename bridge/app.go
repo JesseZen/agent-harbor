@@ -174,6 +174,13 @@ type harborModel struct {
 	creationConnections map[profileBinding]string
 	codexEditor         codexOptionEditor
 	agyEditor           agyOptionEditor
+	agyModels           []agyModelCandidate
+	agyModelsNotice     string
+	agyModelsLoading    bool
+	agyModelsLoaded     bool
+	agyModelsCursor     int
+	agyModelVariants    map[string]int
+	agyModelsReq        *agyModelsRequest
 	reviewedAGYStatus   *agyStatusSnapshot
 	creating            bool
 	draft               sessionDraft
@@ -187,6 +194,7 @@ type harborModel struct {
 	modelsInstance      string
 	catalogFilter       string
 	catalogCursor       int
+	catalogEfforts      map[string]string
 	connectionCursor    int
 	clientCursor        int
 	referenceAccepted   bool
@@ -772,9 +780,10 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.models, m.modelsInstance = msg.models, msg.instance
 		m.catalogCursor = 0
 		m.catalogFilter = ""
+		m.catalogEfforts = nil
 		m.screen = "new-catalog"
 		if m.formActive {
-			for i, model := range m.models {
+			for i, model := range m.filteredModels() {
 				if model.ID == m.draft.Model {
 					m.catalogCursor = i
 					break
@@ -907,6 +916,9 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.screen = "new-form"
 		m.input.SetValue(msg.environment.Directory)
 		m.input.Focus()
+		if m.selectedClient() == agyClient {
+			return m, m.prefetchAGYModels(false)
+		}
 		return m, nil
 	case appFormRejected:
 		if !m.formActive || !m.creating || msg.generation != m.generation || m.screen != "busy" {
@@ -1074,7 +1086,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		if m.formActive && (key != "?" || m.screen == "new-name") && (m.screen == "new-form" || m.screen == "new-name" || m.screen == "new-cli" || m.screen == "new-connection" || m.screen == "new-notice") {
+		if m.formActive && (key != "?" || m.screen == "new-name" || m.screen == "new-agy-model-custom") && (m.screen == "new-form" || m.screen == "new-name" || m.screen == "new-cli" || m.screen == "new-agy-model" || m.screen == "new-agy-model-custom" || m.screen == "new-connection" || m.screen == "new-notice") {
 			return m.updateNew(msg)
 		}
 		if m.screen == "new-directory" {
@@ -1088,7 +1100,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.screen = "help"
 			return m, nil
 		}
-		if key == "q" && m.screen != "magpie-bind" && m.screen != "magpie-filter" && (!strings.HasPrefix(m.screen, "new-") || (m.screen != "new-project" && m.screen != "new-name" && m.screen != "new-instance-filter" && m.screen != "new-catalog-filter")) && m.screen != "filter" && m.screen != "rename" && m.screen != "delete-history" {
+		if key == "q" && m.screen != "magpie-bind" && m.screen != "magpie-filter" && (!strings.HasPrefix(m.screen, "new-") || (m.screen != "new-project" && m.screen != "new-name" && m.screen != "new-agy-model-custom" && m.screen != "new-instance-filter" && m.screen != "new-catalog-filter")) && m.uiFocus != "new-agy-model-search" && m.screen != "filter" && m.screen != "rename" && m.screen != "delete-history" {
 			if m.cancelRefresh != nil {
 				m.cancelRefresh()
 			}

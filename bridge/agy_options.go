@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -19,24 +21,32 @@ import (
 )
 
 const (
-	agyOptionsSaved       = "Antigravity options saved for the next launch."
-	agyModelsQueryTimeout = 4 * time.Second
+	agyOptionsSaved        = "Antigravity options saved for the next launch."
+	agyAutoCompactEnv      = "AGY_CLI_AUTO_COMPACT_OVERRIDE"
+	agyModelsQueryTimeout  = 30 * time.Second
+	agyModelsCacheTTL      = 24 * time.Hour
+	agyModelsCacheSchema   = 1
+	agyModelsCacheMaxBytes = 256 << 10
 )
 
 // agyOptions holds Antigravity CLI launch overrides passed strictly via official
-// CLI flags (--model, --effort, --mode, --sandbox, repeatable --add-dir).
+// CLI flags (--model, --effort, --mode, --dangerously-skip-permissions, --sandbox,
+// repeatable --add-dir) and session env (AGY_CLI_AUTO_COMPACT_OVERRIDE).
 // Completely decoupled from codexOptions and never writes to settings.json.
 type agyOptions struct {
-	Model          string   `json:"model,omitempty"`
-	Effort         string   `json:"effort,omitempty"`
-	Mode           string   `json:"mode,omitempty"`
-	Sandbox        bool     `json:"sandbox,omitempty"`
-	AdditionalDirs []string `json:"additional_dirs,omitempty"`
+	Model           string   `json:"model,omitempty"`
+	Effort          string   `json:"effort,omitempty"`
+	Mode            string   `json:"mode,omitempty"`
+	SkipPermissions bool     `json:"dangerously_skip_permissions,omitempty"`
+	Sandbox         bool     `json:"sandbox,omitempty"`
+	AutoCompact     string   `json:"auto_compact,omitempty"`
+	AdditionalDirs  []string `json:"additional_dirs,omitempty"`
 }
 
 var (
-	agyEfforts = []string{"", "low", "medium", "high", "xhigh", "max"}
-	agyModes   = []string{"", "accept-edits", "auto", "plan"}
+	agyEfforts            = []string{"", "low", "medium", "high", "xhigh", "max"}
+	agyModes              = []string{"", "accept-edits", "auto", "plan"}
+	agyAutoCompactPresets = []string{"", "60%", "75%", "80%", "90%"}
 )
 
 type agyOptionError struct{ field, reason string }
@@ -44,16 +54,26 @@ type agyOptionError struct{ field, reason string }
 func (err *agyOptionError) Error() string { return err.field + ": " + err.reason }
 
 func (o agyOptions) empty() bool {
-	return o.Model == "" && o.Effort == "" && o.Mode == "" && !o.Sandbox && len(o.AdditionalDirs) == 0
+	return o.Model == "" && o.Effort == "" && o.Mode == "" && !o.SkipPermissions && !o.Sandbox && o.AutoCompact == "" && len(o.AdditionalDirs) == 0
 }
 
 func (o agyOptions) saved() *agyOptions {
+	o.AutoCompact = normalizeAGYAutoCompact(o.AutoCompact)
 	if o.empty() {
 		return nil
 	}
 	copy := o
 	copy.AdditionalDirs = slices.Clone(o.AdditionalDirs)
 	return &copy
+}
+
+// remembered returns the cross-session Profile defaults for New session.
+// Workspace-specific AdditionalDirs are intentionally excluded so --add-dir
+// from one project never leaks into an unrelated project's session.
+func (o agyOptions) remembered() *agyOptions {
+	copy := o
+	copy.AdditionalDirs = nil
+	return copy.saved()
 }
 
 func agyOptionsValue(saved *agyOptions) agyOptions {
@@ -63,6 +83,21 @@ func agyOptionsValue(saved *agyOptions) agyOptions {
 	copy := *saved
 	copy.AdditionalDirs = slices.Clone(saved.AdditionalDirs)
 	return copy
+}
+
+// agyModelEmbeddedEffort splits a model ID carrying an explicit effort suffix
+// (such as "gemini-4-neon-high" or "gpt-oss-120b-medium") into its base model
+// and effort level. Models without a known effort suffix return ("", "").
+func agyModelEmbeddedEffort(model string) (string, string) {
+	trimmed := strings.TrimSpace(model)
+	lower := strings.ToLower(trimmed)
+	for _, effort := range []string{"xhigh", "medium", "high", "low", "max"} {
+		suffix := "-" + effort
+		if strings.HasSuffix(lower, suffix) && len(trimmed) > len(suffix) {
+			return trimmed[:len(trimmed)-len(suffix)], effort
+		}
+	}
+	return "", ""
 }
 
 func validAGYModelID(model string) bool {
@@ -82,6 +117,76 @@ func validAGYModelID(model string) bool {
 		}
 	}
 	return hasAlphaNum
+}
+
+func normalizeAGYAutoCompact(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsAny(trimmed, "\x00\r\n") {
+		return trimmed
+	}
+	last := trimmed[len(trimmed)-1]
+	if last == 'k' || last == 'm' {
+		return trimmed[:len(trimmed)-1] + strings.ToUpper(string(last))
+	}
+	return trimmed
+}
+
+func parsePositiveUnsignedDecimal(s string) (float64, bool) {
+	if s == "" || len(s) > 24 {
+		return 0, false
+	}
+	dots := 0
+	digits := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= '0' && c <= '9' {
+			digits++
+		} else if c == '.' {
+			dots++
+			if dots > 1 {
+				return 0, false
+			}
+		} else {
+			return 0, false
+		}
+	}
+	if digits == 0 {
+		return 0, false
+	}
+	val, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(val) || math.IsInf(val, 0) || val <= 0 {
+		return 0, false
+	}
+	return val, true
+}
+
+// validAGYAutoCompact validates official AGY_CLI_AUTO_COMPACT_OVERRIDE values:
+// a positive integer token count (700000), K/M shorthand (800K, 0.5M), or
+// percentage (1%–100%, e.g. 80%).
+func validAGYAutoCompact(raw string) bool {
+	if raw == "" || len(raw) > 32 || strings.TrimSpace(raw) != raw {
+		return false
+	}
+	if strings.ContainsAny(raw, " \t\x00\r\n+-") {
+		return false
+	}
+	last := raw[len(raw)-1]
+	switch last {
+	case '%':
+		val, ok := parsePositiveUnsignedDecimal(raw[:len(raw)-1])
+		return ok && val > 0 && val <= 100
+	case 'K', 'k', 'M', 'm':
+		_, ok := parsePositiveUnsignedDecimal(raw[:len(raw)-1])
+		return ok
+	default:
+		for i := 0; i < len(raw); i++ {
+			if raw[i] < '0' || raw[i] > '9' {
+				return false
+			}
+		}
+		val, err := strconv.ParseInt(raw, 10, 64)
+		return err == nil && val > 0
+	}
 }
 
 func normalizeAGYAdditionalDir(raw string) string {
@@ -105,8 +210,16 @@ func (o agyOptions) validate(client string, checkPaths bool) error {
 	if !slices.Contains(agyEfforts, o.Effort) {
 		return &agyOptionError{"Effort", "choose Inherited, low, medium, high, xhigh or max"}
 	}
+	if o.Model != "" && o.Effort != "" {
+		if _, embedded := agyModelEmbeddedEffort(o.Model); embedded != "" && embedded != o.Effort {
+			return &agyOptionError{"Effort", "conflicts with model " + cleanUI(o.Model) + "; clear Effort or choose a matching model variant"}
+		}
+	}
 	if !slices.Contains(agyModes, o.Mode) {
 		return &agyOptionError{"Mode", "choose Inherited, Accept edits, Auto or Plan"}
+	}
+	if o.AutoCompact != "" && !validAGYAutoCompact(o.AutoCompact) {
+		return &agyOptionError{"Auto compact", "enter a positive token count (700000), K/M shorthand (800K, 0.5M), or percentage (1%–100%)"}
 	}
 	seen := make(map[string]bool, len(o.AdditionalDirs))
 	for _, directory := range o.AdditionalDirs {
@@ -135,10 +248,16 @@ func (o agyOptions) arguments() []string {
 		args = append(args, "--model", o.Model)
 	}
 	if o.Effort != "" {
-		args = append(args, "--effort", o.Effort)
+		_, embedded := agyModelEmbeddedEffort(o.Model)
+		if embedded == "" || embedded != o.Effort {
+			args = append(args, "--effort", o.Effort)
+		}
 	}
 	if o.Mode != "" {
 		args = append(args, "--mode", o.Mode)
+	}
+	if o.SkipPermissions {
+		args = append(args, "--dangerously-skip-permissions")
 	}
 	if o.Sandbox {
 		args = append(args, "--sandbox")
@@ -147,6 +266,16 @@ func (o agyOptions) arguments() []string {
 		args = append(args, "--add-dir", directory)
 	}
 	return args
+}
+
+// envUpdates returns per-session environment overrides for non-inherited AGY
+// options (currently AGY_CLI_AUTO_COMPACT_OVERRIDE). Returns nil when inherited.
+func (o agyOptions) envUpdates() map[string]*string {
+	value := normalizeAGYAutoCompact(o.AutoCompact)
+	if value == "" {
+		return nil
+	}
+	return map[string]*string{agyAutoCompactEnv: &value}
 }
 
 func agyOptionModeLabel(value string) string {
@@ -164,6 +293,13 @@ func agyOptionModeLabel(value string) string {
 	}
 }
 
+func agyOptionPermissionsLabel(skip bool) string {
+	if skip {
+		return "Skip approvals"
+	}
+	return "Inherited"
+}
+
 func agyOptionSandboxLabel(enabled bool) string {
 	if enabled {
 		return "On"
@@ -171,9 +307,9 @@ func agyOptionSandboxLabel(enabled bool) string {
 	return "Inherited"
 }
 
-func (o agyOptions) summary() string {
+func (o agyOptions) summaryParts(includeModel bool) []string {
 	var values []string
-	if o.Model != "" {
+	if includeModel && o.Model != "" {
 		values = append(values, cleanUI(o.Model))
 	}
 	if o.Effort != "" {
@@ -182,14 +318,33 @@ func (o agyOptions) summary() string {
 	if o.Mode != "" {
 		values = append(values, agyOptionModeLabel(o.Mode))
 	}
+	if o.SkipPermissions {
+		values = append(values, "Skip approvals")
+	}
 	if o.Sandbox {
 		values = append(values, "Sandbox")
+	}
+	if o.AutoCompact != "" {
+		values = append(values, "compact "+cleanUI(o.AutoCompact))
 	}
 	if len(o.AdditionalDirs) == 1 {
 		values = append(values, "+1 dir")
 	} else if len(o.AdditionalDirs) > 1 {
 		values = append(values, fmt.Sprintf("+%d dirs", len(o.AdditionalDirs)))
 	}
+	return values
+}
+
+func (o agyOptions) summary() string {
+	values := o.summaryParts(true)
+	if len(values) == 0 {
+		return "Inherited"
+	}
+	return strings.Join(values, " · ")
+}
+
+func (o agyOptions) summaryWithoutModel() string {
+	values := o.summaryParts(false)
 	if len(values) == 0 {
 		return "Inherited"
 	}
@@ -201,9 +356,140 @@ type agyModelCandidate struct {
 	DisplayName string
 }
 
+type agyModelVariant struct {
+	ID          string
+	DisplayName string
+	Label       string // e.g. "low", "medium", "high", "xhigh", "Neon", "Carbon"
+}
+
+type agyModelFamily struct {
+	Key            string
+	Name           string
+	VariantKind    string // "Effort" or "Variant"
+	Variants       []agyModelVariant
+	DefaultVariant int
+}
+
 type agyModelChoices struct {
 	Models []agyModelCandidate
 	Notice string
+	Stale  bool
+}
+
+func agyDisplayFamilyAndVariant(displayName string) (family, variant string) {
+	trimmed := strings.TrimSpace(displayName)
+	open := strings.LastIndex(trimmed, "(")
+	if open <= 0 || !strings.HasSuffix(trimmed, ")") {
+		return trimmed, ""
+	}
+	family = strings.TrimSpace(trimmed[:open])
+	variant = strings.TrimSpace(trimmed[open+1 : len(trimmed)-1])
+	if family == "" || variant == "" {
+		return trimmed, ""
+	}
+	return family, variant
+}
+
+// groupAGYModels collapses raw `agy models` entries into family rows matching
+// agy's own model switcher (e.g. Gemini 4 Neon with low/medium/high/xhigh,
+// Orchestrator with Neon/Carbon/Argon), while keeping standalone models intact.
+func groupAGYModels(models []agyModelCandidate) []agyModelFamily {
+	if len(models) == 0 {
+		return nil
+	}
+	// Pass 1: count effort-suffixed bases and parenthetical display families.
+	effortBaseCount := map[string]int{}
+	displayFamCount := map[string]int{}
+	for _, m := range models {
+		if base, eff := agyModelEmbeddedEffort(m.ID); eff != "" {
+			effortBaseCount[strings.ToLower(base)]++
+		}
+		if fam, v := agyDisplayFamilyAndVariant(m.DisplayName); v != "" {
+			displayFamCount[strings.ToLower(fam)]++
+		}
+	}
+
+	effortOrder := map[string]int{"low": 0, "medium": 1, "high": 2, "xhigh": 3, "max": 4}
+	var families []agyModelFamily
+	byKey := map[string]int{}
+
+	for _, m := range models {
+		base, eff := agyModelEmbeddedEffort(m.ID)
+		dispFam, dispVar := agyDisplayFamilyAndVariant(m.DisplayName)
+
+		var key, name, kind, label string
+		switch {
+		case eff != "" && effortBaseCount[strings.ToLower(base)] >= 2:
+			key = "effort:" + strings.ToLower(base)
+			name = dispFam
+			if name == "" {
+				name = base
+			}
+			kind = "Effort"
+			label = eff
+		case dispVar != "" && displayFamCount[strings.ToLower(dispFam)] >= 2:
+			key = "family:" + strings.ToLower(dispFam)
+			name = dispFam
+			kind = "Variant"
+			label = dispVar
+		default:
+			key = "single:" + m.ID
+			name = cleanUI(m.DisplayName)
+			if name == "" {
+				name = cleanUI(m.ID)
+			}
+		}
+
+		idx, exists := byKey[key]
+		if !exists {
+			idx = len(families)
+			byKey[key] = idx
+			families = append(families, agyModelFamily{
+				Key:         key,
+				Name:        cleanUI(name),
+				VariantKind: kind,
+			})
+		}
+		families[idx].Variants = append(families[idx].Variants, agyModelVariant{
+			ID:          m.ID,
+			DisplayName: cleanUI(m.DisplayName),
+			Label:       label,
+		})
+	}
+
+	// Sort effort variants canonically (low -> medium -> high -> xhigh -> max),
+	// remembering the first-listed ID from `agy models` as the default variant.
+	for i := range families {
+		f := &families[i]
+		if len(f.Variants) <= 1 || f.VariantKind != "Effort" {
+			continue
+		}
+		defaultID := f.Variants[0].ID
+		slices.SortStableFunc(f.Variants, func(a, b agyModelVariant) int {
+			ra, oka := effortOrder[a.Label]
+			rb, okb := effortOrder[b.Label]
+			if !oka {
+				ra = 99
+			}
+			if !okb {
+				rb = 99
+			}
+			if ra < rb {
+				return -1
+			}
+			if ra > rb {
+				return 1
+			}
+			return strings.Compare(a.ID, b.ID)
+		})
+		for vi, v := range f.Variants {
+			if v.ID == defaultID {
+				f.DefaultVariant = vi
+				break
+			}
+		}
+	}
+	return families
 }
 
 // parseAGYModelsOutput parses official `agy models` output across JSON and
@@ -219,6 +505,16 @@ func parseAGYModelsOutput(raw string) []agyModelCandidate {
 	seen := make(map[string]bool)
 	var out []agyModelCandidate
 	for _, rawLine := range strings.Split(trimmed, "\n") {
+		if strings.ContainsRune(rawLine, '\r') {
+			parts := strings.Split(rawLine, "\r")
+			rawLine = ""
+			for idx := len(parts) - 1; idx >= 0; idx-- {
+				if strings.TrimSpace(parts[idx]) != "" {
+					rawLine = parts[idx]
+					break
+				}
+			}
+		}
 		line := strings.TrimSpace(rawLine)
 		if line == "" {
 			continue
@@ -318,6 +614,7 @@ func agyModelsSkipLine(line string) bool {
 	for _, prefix := range []string{
 		"error:", "warning:", "note:", "usage:", "use --model", "available models",
 		"please sign in", "sign in", "launch the cli", "no models", "default model",
+		"fetching available models",
 	} {
 		if strings.HasPrefix(lower, prefix) {
 			return true
@@ -447,7 +744,7 @@ func (h harborService) RememberAGYOptions(binding profileBinding, options agyOpt
 				for clientIndex := range profile.Clients {
 					client := &profile.Clients[clientIndex]
 					if client.Client == binding.Client && client.ID == binding.EnvironmentID {
-						client.LastAGYOptions = options.saved()
+						client.LastAGYOptions = options.remembered()
 						return true, nil
 					}
 				}
@@ -457,7 +754,89 @@ func (h harborService) RememberAGYOptions(binding profileBinding, options agyOpt
 	})
 }
 
-func (h harborService) AGYModelChoices(binding profileBinding, project string) (agyModelChoices, error) {
+type agyModelsCacheFile struct {
+	SchemaVersion int                 `json:"schema_version"`
+	EnvironmentID string              `json:"environment_id"`
+	ClientVersion string              `json:"client_version,omitempty"`
+	UpdatedAt     time.Time           `json:"updated_at"`
+	Models        []agyModelCandidate `json:"models"`
+}
+
+func agyModelsCachePath() (string, error) {
+	root, err := bridgeHome()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(filepath.Clean(root), "runtime", "agy-models-cache.json"), nil
+}
+
+// loadAGYModelsCache returns cached models, whether the cache is still fresh
+// (within TTL and matching agy version), and whether usable cached models exist.
+// Stale-but-valid entries return (models, false, true) so the UI can render
+// immediately while refreshing in the background.
+func loadAGYModelsCache(envID, clientVersion string, now time.Time) ([]agyModelCandidate, bool, bool) {
+	if envID == "" {
+		return nil, false, false
+	}
+	path, err := agyModelsCachePath()
+	if err != nil {
+		return nil, false, false
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > agyModelsCacheMaxBytes {
+		return nil, false, false
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false, false
+	}
+	var cached agyModelsCacheFile
+	if json.Unmarshal(raw, &cached) != nil {
+		return nil, false, false
+	}
+	if cached.SchemaVersion != agyModelsCacheSchema || cached.EnvironmentID != envID || len(cached.Models) == 0 {
+		return nil, false, false
+	}
+	valid := make([]agyModelCandidate, 0, len(cached.Models))
+	for _, m := range cached.Models {
+		if validAGYModelID(m.ID) {
+			valid = append(valid, agyModelCandidate{ID: m.ID, DisplayName: sanitizeSnapshotString(m.DisplayName, 160)})
+		}
+	}
+	if len(valid) == 0 {
+		return nil, false, false
+	}
+	versionMatch := clientVersion == "" || cached.ClientVersion == "" || cached.ClientVersion == clientVersion
+	fresh := versionMatch && !cached.UpdatedAt.IsZero() && now.Sub(cached.UpdatedAt) <= agyModelsCacheTTL
+	return valid, fresh, true
+}
+
+func saveAGYModelsCache(envID, clientVersion string, models []agyModelCandidate, now time.Time) {
+	if envID == "" || len(models) == 0 {
+		return
+	}
+	path, err := agyModelsCachePath()
+	if err != nil {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return
+	}
+	payload := agyModelsCacheFile{
+		SchemaVersion: agyModelsCacheSchema,
+		EnvironmentID: envID,
+		ClientVersion: clientVersion,
+		UpdatedAt:     now.UTC(),
+		Models:        models,
+	}
+	data, err := json.MarshalIndent(payload, "", "  ")
+	if err != nil {
+		return
+	}
+	_ = writePrivate(path, append(data, '\n'))
+}
+
+func (h harborService) agyModelChoices(binding profileBinding, project string, forceRefresh bool) (agyModelChoices, error) {
 	if binding.Client != agyClient {
 		return agyModelChoices{}, ErrProfileUnsupported
 	}
@@ -468,7 +847,25 @@ func (h harborService) AGYModelChoices(binding profileBinding, project string) (
 	if err := checkAGYDirectConnection(project, env.Environment); err != nil {
 		return agyModelChoices{Notice: "Native Antigravity environment check failed; Inherited or Custom model ID is available."}, nil
 	}
-	return queryAGYModels(context.Background(), "", env.Environment, project), nil
+	version := agyVersion(env.Environment)
+	if !forceRefresh {
+		if cached, fresh, ok := loadAGYModelsCache(binding.EnvironmentID, version, time.Now().UTC()); ok {
+			return agyModelChoices{Models: cached, Stale: !fresh}, nil
+		}
+	}
+	choices := queryAGYModels(context.Background(), "", env.Environment, project)
+	if len(choices.Models) > 0 {
+		saveAGYModelsCache(binding.EnvironmentID, version, choices.Models, time.Now().UTC())
+	}
+	return choices, nil
+}
+
+func (h harborService) AGYModelChoices(binding profileBinding, project string) (agyModelChoices, error) {
+	return h.agyModelChoices(binding, project, false)
+}
+
+func (h harborService) RefreshAGYModelChoices(binding profileBinding, project string) (agyModelChoices, error) {
+	return h.agyModelChoices(binding, project, true)
 }
 
 func (h harborService) SaveSessionAGYOptions(expected sessionView, options agyOptions) error {

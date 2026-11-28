@@ -131,6 +131,7 @@ type cliUIState struct {
 	plan             *cliUpdatePlan
 	confirmScroll    int
 	preferManaged    bool
+	installSource    string
 	pathClientID     string
 	pathInput        textinput.Model
 	pathErr          string
@@ -782,6 +783,8 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 						return m.executeConfirmedCLIUpdate()
 					case "cli:toggle-method":
 						return m.toggleCLIUpdateMethod()
+					case "cli:toggle-source":
+						return m.toggleCLIInstallSource()
 					case "cli:esc":
 						m.cli.plan = nil
 						m.cli.confirmScroll = 0
@@ -801,6 +804,8 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 				return m, m.scheduleCLIJobPoll(), true
 			case "m":
 				return m.toggleCLIUpdateMethod()
+			case "s":
+				return m.toggleCLIInstallSource()
 			case "enter":
 				return m.executeConfirmedCLIUpdate()
 			case "up":
@@ -1005,13 +1010,18 @@ func (m harborModel) openCLIUpdateConfirm() (tea.Model, tea.Cmd, bool) {
 		return m, m.scheduleCLIJobPoll(), true
 	}
 	preferManaged := st.Source == cliSourceManaged || !st.Installed
-	plan, err := buildCLIUpdatePlan(st, preferManaged)
+	source := m.cli.installSource
+	if source == "" {
+		source = cliInstallSourceOfficial
+	}
+	plan, err := buildCLIUpdatePlanWithSource(st, preferManaged, source)
 	if err != nil {
 		m.cli.notice = err.Error()
 		m.cli.noticeIsErr = true
 		return m, nil, true
 	}
 	m.cli.preferManaged = plan.Method == "managed"
+	m.cli.installSource = plan.InstallSource
 	m.cli.plan = &plan
 	m.cli.confirmScroll = 0
 	m.screen = "cli-confirm-update"
@@ -1030,11 +1040,38 @@ func (m harborModel) toggleCLIUpdateMethod() (tea.Model, tea.Cmd, bool) {
 		return m, nil, true
 	}
 	nextManaged := !m.cli.preferManaged
-	plan, err := buildCLIUpdatePlan(st, nextManaged)
+	nextSource := m.cli.installSource
+	if nextManaged && nextSource == cliInstallSourceCNMirror {
+		nextSource = cliInstallSourceOfficial
+	}
+	plan, err := buildCLIUpdatePlanWithSource(st, nextManaged, nextSource)
 	if err != nil {
 		return m, nil, true
 	}
-	m.cli.preferManaged = nextManaged
+	m.cli.preferManaged = plan.Method == "managed"
+	m.cli.installSource = plan.InstallSource
+	m.cli.plan = &plan
+	return m, nil, true
+}
+
+func (m harborModel) toggleCLIInstallSource() (tea.Model, tea.Cmd, bool) {
+	if m.cli.plan == nil || !m.cli.plan.CanToggleSource {
+		return m, nil, true
+	}
+	st, ok := m.selectedCLIStatus()
+	if !ok {
+		return m, nil, true
+	}
+	nextSource := cliInstallSourceCNMirror
+	if m.cli.installSource == cliInstallSourceCNMirror {
+		nextSource = cliInstallSourceOfficial
+	}
+	plan, err := buildCLIUpdatePlanWithSource(st, m.cli.preferManaged, nextSource)
+	if err != nil {
+		return m, nil, true
+	}
+	m.cli.installSource = plan.InstallSource
+	m.cli.preferManaged = plan.Method == "managed"
 	m.cli.plan = &plan
 	return m, nil, true
 }

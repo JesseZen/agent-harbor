@@ -36,6 +36,7 @@ type remoteInstallMode string
 const (
 	remoteInstallNone        remoteInstallMode = "none"
 	remoteInstallRemote      remoteInstallMode = "remote"
+	remoteInstallCNMirror    remoteInstallMode = "cn-mirror"
 	remoteInstallLocalUpload remoteInstallMode = "local"
 	remoteInstallAuto        remoteInstallMode = "auto"
 )
@@ -474,7 +475,13 @@ func probeRemoteHost(ctx context.Context, rawTarget, port, stateDir string) (rem
 	if res.HarborPath != "" {
 		st, probeErr := probeRemoteCodex(probeCtx, parsed.Target, res.HarborPath, stateDir)
 		if probeErr != nil {
-			return res, fmt.Errorf("remote Harbor cli probe codex failed: %w", probeErr)
+			res.CodexStatus = &remoteCodexStatus{
+				ID:            "codex",
+				Name:          "Codex",
+				Compatibility: "unknown",
+				Warning:       fmt.Sprintf("Remote Harbor could not run 'cli probe codex' (may be an older release): %s. Choose Download or Upload to upgrade Harbor.", sanitizeRemoteText(probeErr.Error())),
+			}
+			return res, nil
 		}
 		res.CodexStatus = &st
 		if st.Path != "" {
@@ -974,12 +981,19 @@ printf '%%s\n' "$bin_dir/agent-harbor"
 	return installedPath, nil
 }
 
-// Install Codex directly on the remote host via `<harbor> cli install codex [--state ...] --json`.
+// Install Codex directly on the remote host via `<harbor> cli install codex [--mirror cn] [--state ...] --json`.
 func installRemoteCodexDirect(ctx context.Context, target, harborPath, stateDir string) (remoteCodexStatus, error) {
+	return installRemoteCodexWithMirror(ctx, target, harborPath, stateDir, cliInstallSourceOfficial)
+}
+
+func installRemoteCodexWithMirror(ctx context.Context, target, harborPath, stateDir, installSource string) (remoteCodexStatus, error) {
 	if !validRemotePath(harborPath) {
 		return remoteCodexStatus{}, errors.New("remote Harbor executable path must be absolute")
 	}
 	args := []string{harborPath, "cli", "install", "codex"}
+	if installSource == cliInstallSourceCNMirror {
+		args = append(args, "--mirror", "cn")
+	}
 	if stateDir != "" {
 		if !validRemotePath(stateDir) {
 			return remoteCodexStatus{}, errors.New("remote state directory must be an absolute path")
@@ -1077,6 +1091,8 @@ func buildRemoteSetupSteps(req remoteSetupRequest) []remoteStep {
 	steps = append(steps, remoteStep{ID: "probe-codex", Label: "Verify remote Codex CLI", State: remoteStepPending})
 	if req.CodexMode == remoteInstallRemote {
 		steps = append(steps, remoteStep{ID: "install-codex", Label: "Install managed Codex on server", State: remoteStepPending})
+	} else if req.CodexMode == remoteInstallCNMirror {
+		steps = append(steps, remoteStep{ID: "install-codex", Label: "Install Codex via China mirror (npmmirror)", State: remoteStepPending})
 	} else if req.CodexMode == remoteInstallLocalUpload {
 		steps = append(steps, remoteStep{ID: "install-codex", Label: "Download Codex locally & upload over SSH", State: remoteStepPending})
 	}
@@ -1206,6 +1222,14 @@ func runRemoteSetup(ctx context.Context, req remoteSetupRequest, emit func(remot
 			return remoteWorkspace{}, err
 		}
 		emit(remoteStep{ID: "install-codex", Label: "Install managed Codex on server", State: remoteStepDone, Detail: codexSt.Version})
+	case remoteInstallCNMirror:
+		emit(remoteStep{ID: "install-codex", Label: "Install Codex via China mirror (npmmirror)", State: remoteStepRunning})
+		codexSt, err = installRemoteCodexWithMirror(ctx, parsed.Target, binary, req.StateDir, cliInstallSourceCNMirror)
+		if err != nil {
+			emit(remoteStep{ID: "install-codex", Label: "Install Codex via China mirror (npmmirror)", State: remoteStepFailed, Detail: err.Error()})
+			return remoteWorkspace{}, err
+		}
+		emit(remoteStep{ID: "install-codex", Label: "Install Codex via China mirror (npmmirror)", State: remoteStepDone, Detail: codexSt.Version})
 	case remoteInstallLocalUpload:
 		emit(remoteStep{ID: "install-codex", Label: "Download Codex locally & upload over SSH", State: remoteStepRunning})
 		codexSt, err = installRemoteCodexLocalUpload(ctx, parsed.Target, binary, req.StateDir, probe.OS, probe.Arch)

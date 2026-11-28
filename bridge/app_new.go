@@ -27,10 +27,13 @@ type appCatalog struct {
 }
 
 func (m harborModel) filteredModels() []catalogModel {
-	out := []catalogModel{}
+	if strings.TrimSpace(m.catalogFilter) == "" {
+		return groupCatalogModels(m.models)
+	}
+	out := make([]catalogModel, 0, len(m.models))
 	texts := make([]string, len(m.models))
 	for i, c := range m.models {
-		texts[i] = c.ID + " " + c.DisplayName + " " + c.MagpieLabel + " " + c.OwnedBy
+		texts[i] = c.ID + " " + c.DisplayName + " " + c.MagpieLabel + " " + c.OwnedBy + " " + c.Description
 	}
 	for _, hit := range searchMatches(m.catalogFilter, texts) {
 		out = append(out, m.models[hit.Index])

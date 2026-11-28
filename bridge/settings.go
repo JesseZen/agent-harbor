@@ -18,11 +18,12 @@ import (
 )
 
 type shortcutPreferences struct {
-	Harbor   string `json:"harbor"`
-	Settings string `json:"settings"`
-	Magpie   string `json:"magpie"`
-	Prefix   string `json:"prefix,omitempty"`
-	New      string `json:"new_session,omitempty"`
+	Harbor               string `json:"harbor"`
+	Settings             string `json:"settings"`
+	Magpie               string `json:"magpie"`
+	Prefix               string `json:"prefix,omitempty"`
+	New                  string `json:"new_session,omitempty"`
+	MobileWidthThreshold int    `json:"mobile_width_threshold,omitempty"`
 }
 
 func defaultShortcuts() shortcutPreferences {
@@ -86,6 +87,9 @@ func validateShortcuts(p shortcutPreferences) error {
 			seen[key] = action
 		}
 	}
+	if p.MobileWidthThreshold != 0 && (p.MobileWidthThreshold < 40 || p.MobileWidthThreshold > 200) {
+		return fmt.Errorf("mobile width threshold must be 0 (default) or between 40 and 200 columns")
+	}
 	return nil
 }
 
@@ -147,6 +151,9 @@ func configWithShortcuts(bin string, p shortcutPreferences) string {
 	).Replace(config)
 	if !slices.Equal(p.prefixes(), defaultShortcuts().prefixes()) {
 		config = strings.Replace(config, "[[keys.command]]", "[keys]\nprefix = "+herdrShortcutValue(p.prefixes())+"\n\n[[keys.command]]", 1)
+	}
+	if p.MobileWidthThreshold > 0 {
+		config = strings.Replace(config, "[ui]\n", fmt.Sprintf("[ui]\nmobile_width_threshold = %d\n", p.MobileWidthThreshold), 1)
 	}
 	config += shortcutPopup(bin, "_settings", "Agent Harbor settings", p.bindings(shortcutSettings))
 	if keys := p.bindings(shortcutNew); len(keys) > 0 {

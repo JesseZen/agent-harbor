@@ -16,8 +16,8 @@ const cliUsage = `usage:
   agent-harbor cli status [CLIENT] [--state /abs/state] [--check] [--json]
   agent-harbor cli probe [CLIENT] [--state /abs/state] [--json]
   agent-harbor cli check [CLIENT] [--state /abs/state] [--json]
-  agent-harbor cli install CLIENT [--state /abs/state] [--os OS] [--arch ARCH] [--download-only] [--from-archive PATH --sha256 HEX] [--json]
-  agent-harbor cli update CLIENT [--state /abs/state] [--managed] [--yes] [--json]
+  agent-harbor cli install CLIENT [--state /abs/state] [--mirror official|cn] [--os OS] [--arch ARCH] [--download-only] [--from-archive PATH --sha256 HEX] [--json]
+  agent-harbor cli update CLIENT [--state /abs/state] [--managed] [--mirror official|cn] [--yes] [--json]
   agent-harbor cli set-path CLIENT PATH [--state /abs/state] [--json]
   agent-harbor cli clear-path CLIENT [--state /abs/state] [--json]
 
@@ -177,10 +177,11 @@ func cliStatusCommand(args []string, forceCheck bool) error {
 }
 
 func cliInstallCommand(args []string) error {
-	flagArgs, pos := splitCLIFlags(args, map[string]bool{"--state": true, "--os": true, "--arch": true, "--from-archive": true, "--sha256": true})
+	flagArgs, pos := splitCLIFlags(args, map[string]bool{"--state": true, "--mirror": true, "--os": true, "--arch": true, "--from-archive": true, "--sha256": true})
 	f := flag.NewFlagSet("cli install", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	stateDir := f.String("state", "", "Harbor workspace state directory")
+	mirror := f.String("mirror", cliInstallSourceOfficial, "install source: official or cn")
 	targetOS := f.String("os", runtime.GOOS, "target OS")
 	targetArch := f.String("arch", runtime.GOARCH, "target arch")
 	downloadOnly := f.Bool("download-only", false, "download and verify package without installing")
@@ -189,6 +190,10 @@ func cliInstallCommand(args []string) error {
 	jsonOut := f.Bool("json", false, "output JSON")
 	if err := f.Parse(flagArgs); err != nil || len(pos) != 1 {
 		return errors.New(cliUsage)
+	}
+	installSource, err := normalizeCLIInstallSource(*mirror)
+	if err != nil {
+		return err
 	}
 	restoreState, err := applyCLIStateFlag(*stateDir)
 	if err != nil {
@@ -228,7 +233,7 @@ func cliInstallCommand(args []string) error {
 		return nil
 	}
 
-	st, err := installManagedCLI(ctx, clientID)
+	st, err := installCLIWithSource(ctx, clientID, installSource, nil)
 	if err != nil {
 		return err
 	}
@@ -240,15 +245,20 @@ func cliInstallCommand(args []string) error {
 }
 
 func cliUpdateCommand(args []string) error {
-	flagArgs, pos := splitCLIFlags(args, map[string]bool{"--state": true})
+	flagArgs, pos := splitCLIFlags(args, map[string]bool{"--state": true, "--mirror": true})
 	f := flag.NewFlagSet("cli update", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	stateDir := f.String("state", "", "Harbor workspace state directory")
 	managed := f.Bool("managed", false, "install/update Harbor-managed copy instead of system package")
+	mirror := f.String("mirror", cliInstallSourceOfficial, "install source: official or cn")
 	yes := f.Bool("yes", false, "confirm update non-interactively")
 	jsonOut := f.Bool("json", false, "output JSON")
 	if err := f.Parse(flagArgs); err != nil || len(pos) != 1 {
 		return errors.New(cliUsage)
+	}
+	installSource, err := normalizeCLIInstallSource(*mirror)
+	if err != nil {
+		return err
 	}
 	restoreState, err := applyCLIStateFlag(*stateDir)
 	if err != nil {
@@ -261,7 +271,7 @@ func cliUpdateCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	plan, err := buildCLIUpdatePlan(st, *managed)
+	plan, err := buildCLIUpdatePlanWithSource(st, *managed, installSource)
 	if err != nil {
 		return err
 	}

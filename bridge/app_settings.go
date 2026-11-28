@@ -15,10 +15,35 @@ import (
 type settingsSaved struct{ err error }
 
 const (
-	settingProfiles   = shortcutCount
-	settingCLIClients = shortcutCount + 1
-	settingTotal      = shortcutCount + 2
+	settingProfiles    = shortcutCount
+	settingCLIClients  = shortcutCount + 1
+	settingMobileWidth = shortcutCount + 2
+	settingTotal       = shortcutCount + 3
 )
+
+var mobileWidthPresets = []int{0, 80, 96, 110}
+
+func nextMobileWidthPreset(current int) int {
+	for i, v := range mobileWidthPresets {
+		if v == current {
+			return mobileWidthPresets[(i+1)%len(mobileWidthPresets)]
+		}
+	}
+	return 80
+}
+
+func formatMobileWidthThreshold(cols int) string {
+	switch cols {
+	case 0:
+		return "Default (64 cols)"
+	case 80:
+		return "80 cols (Phone portrait)"
+	case 96:
+		return "96 cols (Compact)"
+	default:
+		return fmt.Sprintf("%d cols", cols)
+	}
+}
 
 type settingsSection struct {
 	id    string
@@ -35,7 +60,7 @@ var settingsSections = []settingsSection{
 	{
 		id:    "environment",
 		title: "Environment & Profiles",
-		items: []int{settingProfiles, settingCLIClients},
+		items: []int{settingProfiles, settingCLIClients, settingMobileWidth},
 	},
 }
 
@@ -77,6 +102,9 @@ func (m settingsModel) hasUnsaved() bool {
 }
 
 func (m settingsModel) controlModified(control int) bool {
+	if control == settingMobileWidth {
+		return m.values.MobileWidthThreshold != m.saved.MobileWidthThreshold
+	}
 	if control < 0 || control >= shortcutCount {
 		return false
 	}
@@ -89,6 +117,9 @@ func (m settingsModel) controlLabel(control int) string {
 	}
 	if control == settingCLIClients {
 		return "CLI clients"
+	}
+	if control == settingMobileWidth {
+		return "Mobile width threshold"
 	}
 	if control >= 0 && control < shortcutCount {
 		return settingsLabels[control]
@@ -108,6 +139,9 @@ func (m settingsModel) controlValue(control int) string {
 			return m.cliSummary
 		}
 		return "Inspect & update CLIs"
+	}
+	if control == settingMobileWidth {
+		return formatMobileWidthThreshold(m.values.MobileWidthThreshold)
 	}
 	if control >= 0 && control < shortcutCount {
 		value := strings.Join(m.values.bindings(control), " · ")
@@ -135,6 +169,8 @@ func (m settingsModel) controlDescription(control int) string {
 		return "Manage isolated Profiles, default Magpie instances, and Codex defaults."
 	case settingCLIClients:
 		return "Check installed AI CLI versions, compatibility, updates, and custom paths."
+	case settingMobileWidth:
+		return "Hide Herdr's desktop sidebar and switch to mobile header below this column width (80 cols fits iPhone Termius portrait)."
 	default:
 		return shortcutScope
 	}
@@ -321,6 +357,12 @@ func (m settingsModel) update(msg tea.Msg) (settingsModel, tea.Cmd) {
 				if m.cursor == settingCLIClients {
 					n, cmd := m.navigate("cli-clients")
 					return n.(settingsModel), cmd
+				}
+				if m.cursor == settingMobileWidth {
+					m.values.MobileWidthThreshold = nextMobileWidthPreset(m.values.MobileWidthThreshold)
+					m.unsavedWarn = false
+					m.notice = "Mobile width threshold set to " + formatMobileWidthThreshold(m.values.MobileWidthThreshold) + ". Save (^S) to apply."
+					return m, nil
 				}
 				m.bindingsOpen = true
 				m.bindingCursor = 0
@@ -565,6 +607,8 @@ func (m settingsModel) overviewFooter() uiPage {
 			label = "Open Profiles"
 		} else if m.cursor == settingCLIClients {
 			label = "Manage CLI clients"
+		} else if m.cursor == settingMobileWidth {
+			label = "Cycle width"
 		}
 		f.shortcut(uiAction{ID: "accept", Key: "Enter", Label: label}, false)
 	}

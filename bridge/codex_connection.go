@@ -58,11 +58,76 @@ func (h harborService) ProfileMagpieCatalog(ctx context.Context, req profileClie
 		}
 		official = func() []catalogModel { return cachedCodexModelsIn(env.Home) }
 	}
-	return fetchCatalogWithOfficial(instance.Address, official)
+	models, err := fetchCatalogWithOfficial(instance.Address, official)
+	if err != nil {
+		return nil, err
+	}
+	enrichCatalogEfforts(instance.Address, models)
+	return models, nil
+}
+
+func enrichCatalogEfforts(address string, models []catalogModel) {
+	if len(models) == 0 {
+		return
+	}
+	_, codexModels, err := fetchMagpieCodexCatalog(address)
+	if err != nil || len(codexModels) == 0 {
+		return
+	}
+	type meta struct {
+		description   string
+		defaultEffort string
+		efforts       []string
+		effortDescs   map[string]string
+	}
+	bySlug := make(map[string]meta, len(codexModels))
+	for _, cm := range codexModels {
+		if cm.Slug == "" {
+			continue
+		}
+		var efforts []string
+		var effortDescs map[string]string
+		for _, level := range cm.Levels {
+			before := len(efforts)
+			efforts = appendCodexEffort(efforts, level.Effort)
+			if len(efforts) > before && strings.TrimSpace(level.Description) != "" {
+				if effortDescs == nil {
+					effortDescs = map[string]string{}
+				}
+				effortDescs[level.Effort] = strings.TrimSpace(level.Description)
+			}
+		}
+		bySlug[cm.Slug] = meta{
+			description:   strings.TrimSpace(cm.Description),
+			defaultEffort: strings.TrimSpace(cm.DefaultEffort),
+			efforts:       efforts,
+			effortDescs:   effortDescs,
+		}
+	}
+	for i := range models {
+		info, ok := bySlug[models[i].ID]
+		if !ok {
+			continue
+		}
+		if models[i].Description == "" && info.description != "" {
+			models[i].Description = info.description
+		}
+		if models[i].DefaultEffort == "" && info.defaultEffort != "" {
+			models[i].DefaultEffort = info.defaultEffort
+		}
+		if len(models[i].SupportedEfforts) == 0 && len(info.efforts) > 0 {
+			models[i].SupportedEfforts = info.efforts
+		}
+		if len(models[i].EffortDescriptions) == 0 && len(info.effortDescs) > 0 {
+			models[i].EffortDescriptions = info.effortDescs
+		}
+	}
 }
 
 // A separate upstream-supported provider uses the gateway credential, never an
-// OpenAI key or ChatGPT token. Do not reapply initial model/provider on resume.
+// OpenAI key or ChatGPT token. Keep model_provider pinned to agent_harbor_magpie
+// on resume so signed-out Codex does not fall back to the default openai provider
+// and block on login; do not reapply the initial model on resume.
 func apiOnlyCodexArgs(s session, kind launchKind) []string {
 	base := strings.TrimSuffix(strings.TrimRight(s.MagpieURL, "/"), "/v1") + "/v1"
 	settings := []string{
@@ -72,9 +137,10 @@ func apiOnlyCodexArgs(s session, kind launchKind) []string {
 		`model_providers.agent_harbor_magpie.env_key="AGENT_HARBOR_MAGPIE_KEY"`,
 		"model_providers.agent_harbor_magpie.requires_openai_auth=false",
 		"model_providers.agent_harbor_magpie.supports_websockets=false",
+		`model_provider="agent_harbor_magpie"`,
 	}
 	if kind == newConversation {
-		settings = append(settings, `model_provider="agent_harbor_magpie"`, "model="+strconv.Quote(s.MagpieModel))
+		settings = append(settings, "model="+strconv.Quote(s.MagpieModel))
 	}
 	args := []string{}
 	for _, setting := range settings {

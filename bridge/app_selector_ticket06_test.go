@@ -1,9 +1,17 @@
 package main
 
 import (
-	tea "github.com/charmbracelet/bubbletea"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func selectorKey(m harborModel, k string) harborModel {
@@ -359,5 +367,236 @@ func TestTicket06SwitchInstanceRequiresOwnAcknowledgement(t *testing.T) {
 	m = selectorKey(m, "enter")
 	if !f.Acknowledged["second"] || m.screen != "new-form" {
 		t.Fatal(f.Calls)
+	}
+}
+
+func TestCodexCatalogInlineReasoningBarSearchSyncAndSizes(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("AGENT_HARBOR_ASCII", "")
+	m, fake := formFixture()
+	optSvc := &optionUIService{fakeApplicationService: fake}
+	m.service = optSvc
+	binding := profileBinding{WorkspaceID: "workspace", ProfileID: "profile", Client: "codex", EnvironmentID: "codex-home"}
+	fake.ProfileRecords = []profile{{ID: binding.ProfileID, WorkspaceID: binding.WorkspaceID, Kind: profileExisting, Clients: []profileClientHome{{ID: binding.EnvironmentID, Client: binding.Client, Home: "/fixture/codex"}}}}
+	m.width, m.height = 104, 33
+	m.draft.Profile = &binding
+	m.draft.Connection = "magpie"
+	m.draft.Instance = "managed"
+	m.draft.CodexOptions = (&codexOptions{SandboxMode: "read-only", ReasoningEffort: "xhigh"}).saved()
+	m.formSaved = m.draft
+	m.models = []catalogModel{
+		{ID: "@codex-default", DisplayName: "Codex default (choose a model in Codex)"},
+		{
+			ID:                 "gpt-6.2-sol",
+			DisplayName:        "GPT-6.2-Sol · Codex (cached)",
+			Description:        "Fast, go-to model for coding and everyday work.",
+			DefaultEffort:      "low",
+			SupportedEfforts:   []string{"low", "medium", "high", "xhigh", "max", "ultra"},
+			EffortDescriptions: map[string]string{"high": "Greater reasoning depth for complex problems", "max": "Maximum reasoning depth for the hardest problems", "ultra": "Maximum reasoning with automatic task delegation"},
+		},
+		{ID: "auto/gpt-6.2-sol", MagpieLabel: "GPT-6.2 Sol · routing group", OwnedBy: "aihub", SupportedEfforts: []string{"low", "high"}},
+		{
+			ID:                    "aihub/gpt-6.2-sol",
+			MagpieLabel:           "GPT-6.2 Sol · aihub",
+			OwnedBy:               "aihub",
+			Description:           "GPT-6.2 Sol · aihub via magpie",
+			SupportsResponsesLite: true,
+			DefaultEffort:         "low",
+			SupportedEfforts:      []string{"low", "medium", "high", "xhigh", "max", "ultra"},
+			EffortDescriptions:    map[string]string{"high": "Greater reasoning depth for complex problems", "max": "Maximum reasoning depth for the hardest problems", "ultra": "Maximum reasoning with automatic task delegation"},
+		},
+		{
+			ID:               "shuaiapi/codex-auto-review",
+			MagpieLabel:      "codex-auto-review · shuaiapi",
+			OwnedBy:          "shuaiapi",
+			Description:      "codex-auto-review · shuaiapi (text only: Accepts images is in its provider's Model settings in magpie) via magpie",
+			SupportedEfforts: []string{"low", "high"},
+		},
+	}
+	m.modelsInstance = "managed"
+	m.screen = "new-catalog"
+	m.uiFocus = "selector-search"
+	m.input.SetValue("")
+	m.input.Focus()
+	// Grouped order: [0]=@codex-default, [1]=gpt-6.2-sol, [2]=auto/gpt-6.2-sol, [3]=aihub/gpt-6.2-sol, [4]=shuaiapi/codex-auto-review
+	m.catalogCursor = 3
+
+	// Focused on aihub/gpt-6.2-sol: inherits current compatible effort "xhigh";
+	// list shows clean groups, model descriptions, NO "Reasoning:" row spam, and NO duplicate provider names.
+	view := cleanUI(m.View())
+	for _, want := range []string{"Codex", "Routing groups", "aihub", "shuaiapi", "Fast, go-to model for coding and everyday work.", "text only: Accepts images", "Lite", "Reasoning", "[xhigh]", "←→ reasoning"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("expected catalog view containing %q:\n%s", want, view)
+		}
+	}
+	for _, unwanted := range []string{"Reasoning: xhigh", "aihub · aihub", "shuaiapi · shuaiapi", "via magpie"} {
+		if strings.Contains(view, unwanted) {
+			t.Fatalf("unexpected redundant text %q in catalog view:\n%s", unwanted, view)
+		}
+	}
+
+	// Arrow right cycles xhigh -> max -> ultra, showing the model's REAL Codex effort descriptions.
+	m = selectorKey(m, "right")
+	if eff, _ := m.catalogSelectedEffort(m.filteredModels()[3]); eff != "max" {
+		t.Fatalf("expected right arrow to cycle to max, got %q", eff)
+	}
+	if !strings.Contains(cleanUI(m.View()), "Maximum reasoning depth for the hardest problems") {
+		t.Fatalf("expected real Codex max description:\n%s", cleanUI(m.View()))
+	}
+	m = selectorKey(m, "right")
+	if !strings.Contains(cleanUI(m.View()), "Maximum reasoning with automatic task delegation") {
+		t.Fatalf("expected real Codex ultra description:\n%s", cleanUI(m.View()))
+	}
+	// Cycle back to high (ultra -> Inherited -> low -> medium -> high).
+	m = selectorKey(m, "right") // Inherited
+	if !strings.Contains(cleanUI(m.View()), "model default: low") {
+		t.Fatalf("expected Inherited to mention model default low:\n%s", cleanUI(m.View()))
+	}
+	m = selectorKey(m, "left") // ultra
+	m = selectorKey(m, "left") // max
+	m = selectorKey(m, "left") // xhigh
+	m = selectorKey(m, "left") // high
+	if eff, _ := m.catalogSelectedEffort(m.filteredModels()[3]); eff != "high" {
+		t.Fatalf("expected effort high, got %q", eff)
+	}
+	if !strings.Contains(cleanUI(m.View()), "Greater reasoning depth for complex problems") {
+		t.Fatalf("expected real Codex high description:\n%s", cleanUI(m.View()))
+	}
+
+	// Typing "h" while in search focus must filter models, NOT cycle reasoning.
+	m = selectorKey(m, "h")
+	if m.catalogFilter != "h" {
+		t.Fatalf("expected 'h' to filter while search focused, got %q", m.catalogFilter)
+	}
+	// Clear filter with Esc; stays on new-catalog.
+	m = selectorKey(m, "esc")
+	if m.screen != "new-catalog" || m.catalogFilter != "" {
+		t.Fatalf("expected Esc to clear filter only: screen=%s filter=%q", m.screen, m.catalogFilter)
+	}
+
+	// Move to shuaiapi/codex-auto-review (does not support draft's xhigh) -> Inherited + unsupported note.
+	m.catalogCursor = 4
+	if eff, unsupported := m.catalogSelectedEffort(m.filteredModels()[4]); eff != "" || !unsupported {
+		t.Fatalf("expected unsupported draft effort fallback to Inherited, got eff=%q unsupported=%v", eff, unsupported)
+	}
+	if v := cleanUI(m.View()); !strings.Contains(v, "[Inherited]") || !strings.Contains(v, "current xhigh is not supported") {
+		t.Fatalf("expected unsupported effort hint on model:\n%s", v)
+	}
+
+	// Move back to aihub/gpt-6.2-sol (still remembers staged "high") and test multi-size + ASCII zero overflow.
+	m.catalogCursor = 3
+	for _, ascii := range []bool{false, true} {
+		if ascii {
+			t.Setenv("AGENT_HARBOR_ASCII", "1")
+		} else {
+			t.Setenv("AGENT_HARBOR_ASCII", "")
+		}
+		for _, size := range [][2]int{{160, 45}, {100, 30}, {80, 24}, {60, 24}, {46, 12}} {
+			m.width, m.height = size[0], size[1]
+			frame := m.View()
+			if !strings.Contains(cleanUI(frame), "Reasoning") || !strings.Contains(cleanUI(frame), "[high]") {
+				t.Fatalf("size %v ascii=%v missing inline reasoning bar:\n%s", size, ascii, cleanUI(frame))
+			}
+			for _, line := range strings.Split(frame, "\n") {
+				if ansi.StringWidth(line) > size[0] {
+					t.Fatalf("size %v ascii=%v line overflow (%d > %d): %q", size, ascii, ansi.StringWidth(line), size[0], line)
+				}
+			}
+		}
+	}
+	t.Setenv("AGENT_HARBOR_ASCII", "")
+	m.width, m.height = 104, 33
+
+	// Esc cancels without mutating draft or saved options.
+	m = selectorKey(m, "esc")
+	if m.screen != "new-form" || m.draft.Model != "" || codexOptionsValue(m.draft.CodexOptions).ReasoningEffort != "xhigh" {
+		t.Fatalf("Esc mutated draft: screen=%s draft=%+v opts=%+v", m.screen, m.draft, m.draft.CodexOptions)
+	}
+
+	// Re-enter new-catalog, leave search, use h/l, and apply "high".
+	m.formSaved = m.draft
+	m.screen = "new-catalog"
+	m.uiFocus = ""
+	m.input.Blur()
+	m.catalogCursor = 3
+	m = selectorKey(m, "h") // xhigh -> high
+	m = selectorKey(m, "enter")
+	if m.screen != "new-form" || m.draft.Model != "aihub/gpt-6.2-sol" {
+		t.Fatalf("apply failed: screen=%s model=%q", m.screen, m.draft.Model)
+	}
+	if got := codexOptionsValue(m.draft.CodexOptions); got.ReasoningEffort != "high" || got.SandboxMode != "read-only" {
+		t.Fatalf("applied options wrong: %+v", got)
+	}
+	if optSvc.saved.ReasoningEffort != "high" || optSvc.saved.SandboxMode != "read-only" {
+		t.Fatalf("RememberCodexOptions not updated: %+v", optSvc.saved)
+	}
+
+	// Main form shows "aihub/gpt-6.2-sol · high" on Model row and does NOT duplicate "high" in Options summary.
+	formView := cleanUI(m.View())
+	if !strings.Contains(formView, "aihub/gpt-6.2-sol · high") {
+		t.Fatalf("Model row missing reasoning suffix:\n%s", formView)
+	}
+	if summary := m.newSessionOptionsSummary(); strings.Contains(summary, "high") || !strings.Contains(summary, "Read only") || !strings.Contains(summary, "Responses Lite") {
+		t.Fatalf("Options summary should deduplicate reasoning for Magpie model, got %q", summary)
+	}
+
+	// Switching to a model that does not support "high" and applying resets incompatible effort to Inherited.
+	m.models = append(m.models, catalogModel{ID: "aihub/low-only", OwnedBy: "aihub", SupportedEfforts: []string{"low"}})
+	m.formSaved = m.draft
+	m.screen = "new-catalog"
+	m.uiFocus = ""
+	for i, r := range m.filteredModels() {
+		if r.ID == "aihub/low-only" {
+			m.catalogCursor = i
+			break
+		}
+	}
+	m = selectorKey(m, "enter")
+	if m.screen != "new-form" || m.draft.Model != "aihub/low-only" || codexOptionsValue(m.draft.CodexOptions).ReasoningEffort != "" {
+		t.Fatalf("incompatible effort was not reset to Inherited: model=%q opts=%+v", m.draft.Model, m.draft.CodexOptions)
+	}
+}
+
+func TestEnrichCatalogEffortsAndCachedCodexEfforts(t *testing.T) {
+	home := t.TempDir()
+	cacheBody := `{"models":[{"slug":"gpt-6.2-sol","display_name":"GPT-6.2-Sol","description":"Fast, go-to model for coding and everyday work.","default_reasoning_level":"low","visibility":"list","supported_reasoning_levels":[{"effort":"low","description":"Fast responses with lighter reasoning"},{"effort":"high","description":"Greater reasoning depth for complex problems"}]}]}`
+	if err := os.WriteFile(filepath.Join(home, "models_cache.json"), []byte(cacheBody), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cached := cachedCodexModelsIn(home)
+	if len(cached) != 2 ||
+		cached[1].Description != "Fast, go-to model for coding and everyday work." ||
+		cached[1].DefaultEffort != "low" ||
+		!reflect.DeepEqual(cached[1].SupportedEfforts, []string{"low", "high"}) ||
+		cached[1].EffortDescriptions["high"] != "Greater reasoning depth for complex problems" {
+		t.Fatalf("cachedCodexModelsIn did not preserve metadata: %+v", cached)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/codex/models" {
+			fmt.Fprint(w, `{"models":[{"slug":"aihub/gpt-6.2-sol","description":"GPT-6.2 Sol · aihub via magpie","default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low","description":"Fast responses"},{"effort":"high","description":"Deep thinking"},{"effort":"bogus"}]}]}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	models := []catalogModel{
+		{ID: "gpt-6.2-sol", SupportedEfforts: []string{"medium"}},
+		{ID: "aihub/gpt-6.2-sol"},
+		{ID: "group/no-levels"},
+	}
+	enrichCatalogEfforts(srv.URL, models)
+	if !reflect.DeepEqual(models[0].SupportedEfforts, []string{"medium"}) {
+		t.Fatalf("existing efforts overwritten: %+v", models[0].SupportedEfforts)
+	}
+	if !reflect.DeepEqual(models[1].SupportedEfforts, []string{"low", "high"}) ||
+		models[1].DefaultEffort != "medium" ||
+		models[1].Description != "GPT-6.2 Sol · aihub via magpie" ||
+		models[1].EffortDescriptions["high"] != "Deep thinking" {
+		t.Fatalf("Magpie metadata not enriched/filtered: %+v", models[1])
+	}
+	if len(models[2].SupportedEfforts) != 0 {
+		t.Fatalf("unexpected efforts for unadvertised model: %+v", models[2].SupportedEfforts)
 	}
 }

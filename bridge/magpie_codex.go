@@ -191,11 +191,14 @@ func fetchMagpieCodexCatalogVariant(address string, lite bool) ([]byte, []magpie
 
 type magpieCodexModel struct {
 	Slug             string `json:"slug"`
+	Description      string `json:"description"`
 	OwnedBy          string `json:"owned_by"`
 	Provider         string `json:"provider"`
 	UseResponsesLite bool   `json:"use_responses_lite"`
+	DefaultEffort    string `json:"default_reasoning_level"`
 	Levels           []struct {
-		Effort string `json:"effort"`
+		Effort      string `json:"effort"`
+		Description string `json:"description"`
 	} `json:"supported_reasoning_levels"`
 }
 

@@ -9,6 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
+	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // Codex 0.169.0 writes names to this append-only metadata index. Read only
@@ -208,15 +211,320 @@ func captureAutomaticSessionName(id, token string) {
 	})
 }
 
+func validAGYAnnotationID(id string) bool {
+	if id == "" || len(id) > 128 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// agyAnnotationTitle reads only the top-level title field from Antigravity
+// CLI's per-conversation annotation metadata (<history>/annotations/<id>.pbtxt).
+// It never reads transcripts, SQLite stores, or credentials, and never supplies
+// recovery identity.
+func agyAnnotationTitle(s session, convID string) string {
+	if s.CLI != agyClient || s.AGYEnvironment == nil || s.AGYEnvironment.HistoryIdentity == "" || !validAGYAnnotationID(convID) {
+		return ""
+	}
+	e, err := sessionClientEnvironment(s)
+	if err != nil || e.Kind != profileExisting || e.Home == "" || !filepath.IsAbs(e.Home) {
+		return ""
+	}
+	historyID, err := profileDirectory(e.Home, false)
+	if err != nil || !directoryIdentityMatches(s.AGYEnvironment.HistoryIdentity, historyID) {
+		return ""
+	}
+	annDir := filepath.Join(e.Home, "annotations")
+	if _, err := profileDirectory(annDir, false); err != nil {
+		return ""
+	}
+	path := filepath.Join(annDir, convID+".pbtxt")
+	const limit = int64(64 << 10)
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > limit {
+		return ""
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	finfo, err := f.Stat()
+	if err != nil || !finfo.Mode().IsRegular() || !os.SameFile(info, finfo) || finfo.Size() > limit {
+		return ""
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || int64(len(data)) > limit {
+		return ""
+	}
+	return sanitizeAGYAutoTitle(parseAGYAnnotationTitle(data))
+}
+
+func skipPrototextSpaceAndComments(data []byte, i int) int {
+	for i < len(data) {
+		switch data[i] {
+		case ' ', '\t', '\r', '\n':
+			i++
+		case '#':
+			for i < len(data) && data[i] != '\n' {
+				i++
+			}
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+func decodePrototextHex(b byte) (byte, bool) {
+	switch {
+	case b >= '0' && b <= '9':
+		return b - '0', true
+	case b >= 'a' && b <= 'f':
+		return b - 'a' + 10, true
+	case b >= 'A' && b <= 'F':
+		return b - 'A' + 10, true
+	default:
+		return 0, false
+	}
+}
+
+func decodePrototextHexDigits(data []byte, i, count int) (rune, int, bool) {
+	if i+count > len(data) {
+		return 0, 0, false
+	}
+	var val rune
+	for k := 0; k < count; k++ {
+		d, ok := decodePrototextHex(data[i+k])
+		if !ok {
+			return 0, 0, false
+		}
+		val = (val << 4) | rune(d)
+	}
+	return val, i + count, true
+}
+
+func decodePrototextString(data []byte, start int) ([]byte, int, bool) {
+	if start >= len(data) || (data[start] != '"' && data[start] != '\'') {
+		return nil, 0, false
+	}
+	quote := data[start]
+	i := start + 1
+	out := make([]byte, 0, 64)
+	for i < len(data) {
+		c := data[i]
+		if c == quote {
+			return out, i + 1, true
+		}
+		if c == '\n' || c == '\r' {
+			return nil, 0, false
+		}
+		if c != '\\' {
+			out = append(out, c)
+			i++
+			continue
+		}
+		i++
+		if i >= len(data) {
+			return nil, 0, false
+		}
+		switch data[i] {
+		case 'a':
+			out = append(out, '\a')
+			i++
+		case 'b':
+			out = append(out, '\b')
+			i++
+		case 'f':
+			out = append(out, '\f')
+			i++
+		case 'n':
+			out = append(out, '\n')
+			i++
+		case 'r':
+			out = append(out, '\r')
+			i++
+		case 't':
+			out = append(out, '\t')
+			i++
+		case 'v':
+			out = append(out, '\v')
+			i++
+		case '\\', '"', '\'', '?':
+			out = append(out, data[i])
+			i++
+		case '0', '1', '2', '3', '4', '5', '6', '7':
+			val := 0
+			for k := 0; k < 3 && i < len(data) && data[i] >= '0' && data[i] <= '7'; k++ {
+				val = val*8 + int(data[i]-'0')
+				i++
+			}
+			if val > 0xff {
+				return nil, 0, false
+			}
+			out = append(out, byte(val))
+		case 'x', 'X':
+			i++
+			val := 0
+			digits := 0
+			for digits < 2 && i < len(data) {
+				d, ok := decodePrototextHex(data[i])
+				if !ok {
+					break
+				}
+				val = (val << 4) | int(d)
+				i++
+				digits++
+			}
+			if digits == 0 {
+				return nil, 0, false
+			}
+			out = append(out, byte(val))
+		case 'u':
+			r1, next, ok := decodePrototextHexDigits(data, i+1, 4)
+			if !ok {
+				return nil, 0, false
+			}
+			i = next
+			if utf16.IsSurrogate(r1) {
+				if r1 >= 0xDC00 || i+2 > len(data) || data[i] != '\\' || data[i+1] != 'u' {
+					return nil, 0, false
+				}
+				r2, next2, ok := decodePrototextHexDigits(data, i+2, 4)
+				if !ok || r2 < 0xDC00 || r2 > 0xDFFF {
+					return nil, 0, false
+				}
+				i = next2
+				r1 = utf16.DecodeRune(r1, r2)
+			}
+			out = utf8.AppendRune(out, r1)
+		case 'U':
+			r, next, ok := decodePrototextHexDigits(data, i+1, 8)
+			if !ok || r > unicode.MaxRune || utf16.IsSurrogate(r) {
+				return nil, 0, false
+			}
+			i = next
+			out = utf8.AppendRune(out, r)
+		default:
+			return nil, 0, false
+		}
+	}
+	return nil, 0, false
+}
+
+// parseAGYAnnotationTitle extracts the top-level protobuf text format string
+// field "title" from ConversationAnnotations (.pbtxt). Malformed or truncated
+// files return an empty string.
+func parseAGYAnnotationTitle(data []byte) string {
+	depth := 0
+	found := ""
+	i := 0
+	for i < len(data) {
+		i = skipPrototextSpaceAndComments(data, i)
+		if i >= len(data) {
+			break
+		}
+		c := data[i]
+		switch c {
+		case '{', '<':
+			depth++
+			i++
+		case '}', '>':
+			if depth == 0 {
+				return ""
+			}
+			depth--
+			i++
+		case '"', '\'':
+			_, next, ok := decodePrototextString(data, i)
+			if !ok {
+				return ""
+			}
+			i = next
+		case ',', ';', ':', '[', ']':
+			i++
+		default:
+			if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' {
+				start := i
+				for i < len(data) && ((data[i] >= 'a' && data[i] <= 'z') || (data[i] >= 'A' && data[i] <= 'Z') || (data[i] >= '0' && data[i] <= '9') || data[i] == '_') {
+					i++
+				}
+				ident := string(data[start:i])
+				if depth == 0 && ident == "title" {
+					j := skipPrototextSpaceAndComments(data, i)
+					if j < len(data) && data[j] == ':' {
+						j = skipPrototextSpaceAndComments(data, j+1)
+						if j >= len(data) || (data[j] != '"' && data[j] != '\'') {
+							return ""
+						}
+						var buf []byte
+						for j < len(data) && (data[j] == '"' || data[j] == '\'') {
+							part, next, ok := decodePrototextString(data, j)
+							if !ok {
+								return ""
+							}
+							buf = append(buf, part...)
+							j = skipPrototextSpaceAndComments(data, next)
+						}
+						if !utf8.Valid(buf) {
+							return ""
+						}
+						found = string(buf)
+						i = j
+					}
+				}
+			} else {
+				// Skip numbers, signs, or other scalar punctuation tokens.
+				i++
+			}
+		}
+	}
+	if depth != 0 {
+		return ""
+	}
+	return found
+}
+
 func captureAutomaticAGYSessionName(s session, id, token string) {
 	if s.CLI != agyClient || token == "" || s.RunToken != token {
 		return
 	}
 	snap := loadSessionAGYStatus(s)
-	if snap == nil || snap.RunToken != token || snap.SessionID != id {
+	if snap != nil && (snap.RunToken != token || snap.SessionID != id) {
+		snap = nil
+	}
+	savedConvID := ""
+	if s.Conversation != nil && s.Conversation.Reference.Value != "" {
+		savedConvID = s.Conversation.Reference.Value
+	}
+	// Never auto-sync title if statusLine reports a different conversation ID than the saved reference.
+	if snap != nil && snap.ConversationID != "" && savedConvID != "" && snap.ConversationID != savedConvID {
 		return
 	}
-	name := sanitizeAGYAutoTitle(snap.ConversationTitle)
+	convID := ""
+	if snap != nil {
+		convID = snap.ConversationID
+	}
+	if convID == "" && s.Conversation != nil && s.Conversation.Status == "observed" &&
+		s.Conversation.RunToken == token && s.Conversation.Pane == s.HerdrPane &&
+		s.Conversation.SocketIdentity == s.HerdrSocketIdentity &&
+		validClientReference(agyClient, s.Conversation.Reference) {
+		convID = s.Conversation.Reference.Value
+	}
+	name := ""
+	if snap != nil {
+		name = sanitizeAGYAutoTitle(snap.ConversationTitle)
+	}
+	if name == "" && convID != "" {
+		name = agyAnnotationTitle(s, convID)
+	}
 	if name == "" {
 		return
 	}
@@ -228,8 +536,11 @@ func captureAutomaticAGYSessionName(s session, id, token string) {
 			if !(all[i].AutoNameSync || all[i].AutoNamePending) || !sameSession(all[i], s) || s.HerdrSocketIdentity == "" || socketIdentity(s.HerdrSocket) != s.HerdrSocketIdentity {
 				return nil, nil
 			}
-			// Never auto-sync title if statusLine reports a different conversation ID than the saved reference.
-			if snap.ConversationID != "" && all[i].Conversation != nil && all[i].Conversation.Reference.Value != "" && snap.ConversationID != all[i].Conversation.Reference.Value {
+			// Never auto-sync title if statusLine or annotation fallback disagrees with the saved reference.
+			if snap != nil && snap.ConversationID != "" && all[i].Conversation != nil && all[i].Conversation.Reference.Value != "" && snap.ConversationID != all[i].Conversation.Reference.Value {
+				return nil, nil
+			}
+			if convID != "" && all[i].Conversation != nil && all[i].Conversation.Reference.Value != "" && convID != all[i].Conversation.Reference.Value {
 				return nil, nil
 			}
 			var pane struct {
@@ -248,6 +559,9 @@ func captureAutomaticAGYSessionName(s session, id, token string) {
 				return nil, nil
 			}
 			if conversationAssociationWarning(all[i], pane.Pane.Reference) != "" {
+				return nil, nil
+			}
+			if pane.Pane.Reference != nil && convID != "" && pane.Pane.Reference.Value != convID {
 				return nil, nil
 			}
 			views := make([]sessionView, len(all))

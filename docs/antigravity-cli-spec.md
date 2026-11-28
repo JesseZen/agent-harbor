@@ -102,7 +102,7 @@
 - **本地脱敏快照**：原子写入 Harbor 运行时目录（按 `WorkspaceID / SessionID / RunToken` 索引，权限 `0600`），仅存 `conversation_id`、`conversation_title`、`model`、上下文与缓存数值及不可用原因、`quota` 原始字段、`email`、`plan_tier`、`agent_state`、时间戳；**严禁存消息正文、transcript 内容或任何凭据/token**。
 - **Harbor UI 消费**：
   - Sessions 右栏预览/摘要与 `i` Details 展示模型、Context %、Cache %、Quota 及更新时间。
-  - 未手动重命名的 AGY 会话，在验证归属同一受管前台 run 后跟随 `conversation_title` 更新显示名称；手动改名后停止自动同步；标题不供应恢复身份。
+  - 未手动重命名的 AGY 会话，在验证归属同一受管前台 run 后优先跟随 `statusLine` 的 `conversation_title` 更新显示名称；当上游 `statusLine` 省略自动标题时，仅按已确认的 `conversation_id` 只读本机绑定历史目录下的 `annotations/<id>.pbtxt` 顶层 `title` 字段作为展示兜底（不读正文、不读 SQLite、不碰凭据、读不到即静默跳过）；手动改名后停止自动同步；标题绝不供应恢复身份。
   - 若 `statusLine` 的 `conversation_id` 与已保存引用不同，仅触发提示/复核，不绕过 Herdr 官方 hook 校验。
 
 **M2 验收标准**：
@@ -116,9 +116,10 @@
 **目标**：为 AGY 新建与停机会话提供与 Codex Options 对齐的参数配置，全部字段严格对应 `agy` 官方 CLI flags。
 
 **设计要点**：
-- 复用现有 Options 分栏框架（[spec.md](spec.md)、[tui.md](agents/tui.md)），为 `agy` 建独立结构 `agyOptions`（与 `codexOptions` 解耦）：
-  - **Execution**：`Model`（来源：`agy models` 官方命令或继承默认）、`Effort`（`Inherited / low / medium / high / xhigh / max`）、`Mode`（`Inherited / accept-edits / auto / plan`）、`Sandbox`（`Inherited / On`）。
-  - **Workspace**：`Additional dirs`（可重复 `--add-dir`）。
+- 复用现有表单与 Options 分栏框架（[spec.md](spec.md)、[tui.md](agents/tui.md)），为 `agy` 建独立结构 `agyOptions`（与 `codexOptions` 解耦）：
+  - **主表单 `New session`**：`Connection` 固定为只读 `Native` 说明行；`Model` 直接可交互（复用带 `/` 搜索、`r` 刷新、`Inherited` 与 `Custom…` 的选择器，通过 `agy models` 30s 超时拉取并按 `EnvironmentID` + `agy` 版本做 `0600` 本地脱敏缓存）；`Name` 子页展示 AGY 自动标题占位说明；`Options` 摘要不重复展示已在主表单显示的 `Model`。
+  - **Execution**：`Mode`（`Inherited / accept-edits / auto / plan`）、`Permissions`（`Inherited / Skip approvals` 对应 `--dangerously-skip-permissions`，默认关闭并明确提示高风险）、`Effort`（当所选模型 ID 已自带档位后缀如 `gemini-4-neon-high` 时，自动联动同族变体切换或标为固定档位，绝不拼出冲突的 `--effort` 参数；未选模型或无后缀模型时提供 `Inherited / low / medium / high / xhigh / max`）、`Sandbox`（`Inherited / On`）；停机会话从 `Details` 打开的 `Antigravity options` 同步保留 `Model` 项。
+  - **Workspace**：`Additional dirs`（可重复 `--add-dir`，仅跟当前会话草稿与已创建会话走，绝不写入 Profile 跨项目默认记忆）。
 - 创建会话时记录 `agyOptions` 副本，恢复时原样拼入参数；停机会话可编辑下次启动选项；不修改 `~/.gemini/antigravity-cli/settings.json`。
 - `Sessions → Details` 分开展示「保存的启动覆盖项」与 M2 上报的「最近实测模型/模式」。
 

@@ -551,7 +551,9 @@ func (m harborModel) wizardCheckOptions() []wizardCheckOption {
 func codexModeLabel(mode remoteInstallMode, st *remoteCodexStatus) string {
 	switch mode {
 	case remoteInstallRemote:
-		return "Install on server"
+		return "Install on server (official)"
+	case remoteInstallCNMirror:
+		return "Install on server (China mirror / npmmirror)"
 	case remoteInstallLocalUpload:
 		return "Download locally & upload"
 	case remoteInstallAuto:
@@ -1326,6 +1328,8 @@ func (m harborModel) applyWizardCheckOption(opt wizardCheckOption) (tea.Model, t
 	case "codex":
 		switch w.codexMode {
 		case remoteInstallRemote:
+			w.codexMode = remoteInstallCNMirror
+		case remoteInstallCNMirror:
 			w.codexMode = remoteInstallLocalUpload
 		case remoteInstallLocalUpload:
 			w.codexMode = remoteInstallNone

@@ -53,9 +53,11 @@ type cliUpdateJob struct {
 	FromVersion        string     `json:"from_version,omitempty"`
 	TargetVersion      string     `json:"target_version,omitempty"`
 	Source             cliSource  `json:"source,omitempty"`
+	InstallSource      string     `json:"install_source,omitempty"`
 	ExpectedCustomPath string     `json:"expected_custom_path,omitempty"`
 	Method             string     `json:"method"` // "managed" or "command"
 	Command            []string   `json:"command,omitempty"`
+	Env                []string   `json:"env,omitempty"`
 	DisplayCommand     string     `json:"display_command"`
 	Status             string     `json:"status"` // running, succeeded, failed, cancelled
 	Stage              string     `json:"stage,omitempty"`
@@ -360,9 +362,11 @@ func startCLIUpdateJob(ctx context.Context, expectedPlan cliUpdatePlan) (cliUpda
 		FromVersion:        plan.CurrentVersion,
 		TargetVersion:      plan.TargetVersion,
 		Source:             plan.Source,
+		InstallSource:      plan.InstallSource,
 		ExpectedCustomPath: plan.ExpectedCustomPath,
 		Method:             plan.Method,
 		Command:            append([]string(nil), plan.Command...),
+		Env:                append([]string(nil), plan.Env...),
 		DisplayCommand:     plan.DisplayCommand,
 		Status:             cliJobStatusRunning,
 		Stage:              cliStageStarting,
@@ -826,15 +830,18 @@ func runCLIUpdateJob(ctx context.Context, root, clientID, jobID string, termOut 
 				ClientID:           job.ClientID,
 				ClientName:         job.ClientName,
 				Source:             job.Source,
+				InstallSource:      job.InstallSource,
 				ExpectedCustomPath: job.ExpectedCustomPath,
 				Method:             job.Method,
 				Command:            job.Command,
+				Env:                job.Env,
 			}
 			if _, _, vErr := verifyReviewedCLIUpdatePlan(ctx, reviewed); vErr != nil {
 				runErr = vErr
 			} else {
 				runErr = streamCommandUpdateJob(ctx, &job, &mu, saveJob, termOut)
 				if runErr == nil {
+					clearCLIManagedAndCustomPreference(job.ClientID)
 					updated, probeErr := probeCLIClient(context.Background(), job.ClientID, os.Environ())
 					if probeErr == nil {
 						finalMsg = fmt.Sprintf("Updated %s to %s via %s", updated.Name, orUnknown(updated.Version), job.DisplayCommand)
@@ -918,7 +925,7 @@ func streamCommandUpdateJob(ctx context.Context, job *cliUpdateJob, mu *sync.Mut
 	defer cancel()
 
 	cmd := exec.CommandContext(runCtx, job.Command[0], job.Command[1:]...)
-	cmd.Env = append(os.Environ(), cliJobIDEnvVar+"="+job.JobID)
+	cmd.Env = append(append(os.Environ(), job.Env...), cliJobIDEnvVar+"="+job.JobID)
 	cmd.WaitDelay = 3 * time.Second
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {

@@ -19,6 +19,11 @@
 
 待验证项：本机 `./bridge/dev-run.sh` 真机已登录 AGY `Inherit` / `Harbor` 切换实测、真实官方 Codex 线上额度、Linux/远端工作区实机与原生终端像素截图。
 
+## Sessions 运行中会话移除（2026-11-28）
+
+- `x` 打开确认页。运行中显示 `Stop and remove` 和当前状态，`Working` 明示任务会中断。Enter 或点击底栏确认，Esc 返回原会话。确认后等进程退出和启动锁释放，移除记录和预览后回列表。原 pane 保留，弹窗可以展示结果。停止或删除失败时显示原因。已停止和 Archived 会话沿用 `Remove record`。
+- macOS arm64 隔离 Herdr 0.9.5 / tmux 3.6b 门禁覆盖外层 `160×45`、`100×30`、`80×24`、`60×24`，验证取消、等待、启动锁交接、从目标 pane 打开弹窗、退出后移除和历史保留，并用忽略 SIGTERM 的夹具验证超时保留记录。真实登录客户端、Linux 和远端工作区待验证。[测试入口](../bridge/tests/README.md#sessions-stopped-preview)
+
 ## Harbor Codex 会话底栏（2026-11-28）
 
 已实现：

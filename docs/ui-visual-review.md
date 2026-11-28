@@ -8,6 +8,12 @@ Harbor `Sessions` 宽屏右栏预览对 Codex 与 AGY 统一采用双层缓存�
 
 已在 macOS arm64 捕获 10 帧脱敏 ANSI（AGY 底栏 `160/100/80/60` 四尺寸、`Sessions` Codex 收起/展开对比、Herdr 弹窗 `Details` 四尺寸），经 `bridge/tests/render_terminal.cjs`（Unicode 15-graphemes，`--check-divider`）重渲染为 PNG 并逐张目视核对（捕获了原 `Last turn cache` / `Reported thread` 15 字符标签导致的 1 列右偏并修正为 `Turn cache` / `Thread ID` 严格对齐第 16 列）。真机已登录 AGY 实切、Linux/远端实机与原生终端像素截图待补。
 
+## Sessions 运行中会话移除（2026-11-28）
+
+`Stop and remove` 复用确认页的会话字段和固定底栏。名称下展示状态，`Working` 的中断说明用琥珀色并保留文字提示。窄屏折行说明，底栏仍可见。执行页沿用相同标题和会话名显示等待状态。失败页显示原因、记录保留提示和返回动作。
+
+macOS arm64 隔离 Herdr 0.9.5 / tmux 3.6b 的外层 `160×45`、`100×30`、`80×24`、`60×24` 捕获经仓库 Unicode 15 渲染器复核。覆盖四种尺寸的确认、进度和成功返回，最窄尺寸的超时页，以及原有停止后预览。Linux、远端和原生终端像素截图待验证。
+
 ## Harbor Codex 会话底栏（2026-11-28）
 
 Codex 会话底栏在 Codex 原生输入框（`› Ask Codex to do anything`）与原生快捷键行（`← for agents · ? for shortcuts`）之间以通栏单流呈现，沿用 Codex 原生主题色角色（`status-model`、`status-path`、`status-thread`、`status-metadata`）与 `·` 分隔，并在其后以可区分色阶追加 `Ctx`（`#c7b7ea`）、`Cache`（`#a4cec8`）和计费段（官方 5h/7d 剩余比例按原始值 `>=70%` `#abd3a4` 绿、`30%–<70%` `#e0bc7d` 琥珀、`<30%` `#eda5a2` 红独立着色，第三方供应商名用 `status-thread`、原币种余额与单位用 `#c5ce9a`，未知与等待态用 `status-metadata`）。宽屏单行展开；`100`、`80`、`60` 列依托 Codex `row.wrap` 在字段边界自动折行，各数值与单位通过 `gap: 1, wrap: nowrap` 子行保持相邻，实测 60 列三行完整保留模型与推理档位、`Fast`、`~` 路径、CJK 会话名、`Ctx`、`Cache` 和计费余额，无断字或贴合缺空格。`NO_COLOR` / `TERM=dumb` 移除全部颜色属性并保留完整英文标签、`left` 与 `balance`。

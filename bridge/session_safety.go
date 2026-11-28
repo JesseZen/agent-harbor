@@ -11,6 +11,8 @@ import (
 
 type launchKind string
 
+var errSessionLockBusy = errors.New("session is still running")
+
 const (
 	newConversation    launchKind = "new"
 	resumeConversation launchKind = "resume"
@@ -30,7 +32,10 @@ func lockSession(id string) (*os.File, error) {
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
-		return nil, errors.New("session is still running")
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, errSessionLockBusy
+		}
+		return nil, err
 	}
 	return f, nil
 }

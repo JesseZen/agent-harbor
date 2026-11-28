@@ -326,6 +326,11 @@ func (m harborModel) confirmView() string {
 		lines = append(lines, "🧹 Close previous idle shell", kv("Pane", m.previousPane.PaneID), note("The original CLI is no longer running."), note("This closes only the inspected shell pane."), note("Conversation history and the Harbor record are kept."))
 	case "stop":
 		lines = append(lines, "⚡ Stop this process", note("The conversation stays resumable."))
+	case stopAndRemoveAction:
+		if m.reviewedObservation != nil {
+			lines = append(lines, kv("Status", runtimeLabel(*m.reviewedObservation)))
+		}
+		lines = append(lines, note(m.stopAndRemoveImpact()))
 	case "remove":
 		lines = append(lines, "🗑 Remove only the Harbor record", note("Codex history is kept."))
 	case "query-resume":

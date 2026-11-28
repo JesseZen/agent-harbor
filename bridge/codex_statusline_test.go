@@ -147,6 +147,7 @@ func TestCodexStatusLineLaunchInjectionAndFallback(t *testing.T) {
 	joinedLocal := strings.Join(got.local, " ")
 	for _, want := range []string{
 		"features.tui_extensions_statusline=true",
+		"mcp_servers.agent_harbor_statusline.enabled=true",
 		`mcp_servers.agent_harbor_statusline.command="/abs/path/agent-harbor"`,
 		`"_codex-statusline"`,
 		`"sess-123"`,
@@ -157,6 +158,9 @@ func TestCodexStatusLineLaunchInjectionAndFallback(t *testing.T) {
 		if !strings.Contains(joinedLocal, want) {
 			t.Fatalf("local injection missing %q in %s", want, joinedLocal)
 		}
+	}
+	if got.harborBin != "/abs/path/agent-harbor" {
+		t.Fatalf("unexpected harborBin: %q", got.harborBin)
 	}
 	if !slices.Equal(got.local, got.server) {
 		t.Fatalf("server and local args diverged:\nlocal=%q\nserver=%q", got.local, got.server)
@@ -179,6 +183,110 @@ func TestCodexStatusLineLaunchInjectionAndFallback(t *testing.T) {
 	resolveHarborStatusLineExecutable = func() (string, error) { return "", errors.New("missing binary") }
 	if _, ok, note := buildCodexStatusLineInjection(context.Background(), "/usr/bin/codex", env, sMagpie, "run-xyz"); ok || note == "" {
 		t.Fatalf("expected graceful fallback when executable unavailable: ok=%v note=%q", ok, note)
+	}
+}
+
+func TestEnsureIsolatedCodexStatusLineMCPStub(t *testing.T) {
+	// 1. Existing (user-owned) profiles are never touched.
+	existingHome := t.TempDir()
+	existingEnv := profileClientEnvironment{Kind: profileExisting, Home: existingHome}
+	if err := ensureIsolatedCodexStatusLineMCPStub(existingEnv, "/abs/harbor-v1"); err != nil {
+		t.Fatalf("existing profile returned unexpected error: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(existingHome, "config.toml")); !os.IsNotExist(err) {
+		t.Fatalf("existing profile config.toml was created: err=%v", err)
+	}
+
+	// 2. Isolated profile with missing config.toml creates disabled stub and passes policy validation.
+	isoRoot := t.TempDir()
+	isoHome := filepath.Join(isoRoot, "codex")
+	isoEnv := profileClientEnvironment{Kind: profileIsolated, Home: isoHome}
+	if err := ensureIsolatedCodexStatusLineMCPStub(isoEnv, "/abs/harbor-v1"); err != nil {
+		t.Fatalf("create stub failed: %v", err)
+	}
+	cfgPath := filepath.Join(isoHome, "config.toml")
+	data, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("read created config.toml: %v", err)
+	}
+	wantStub := "[mcp_servers.agent_harbor_statusline]\ncommand = \"/abs/harbor-v1\"\nenabled = false\n"
+	if string(data) != wantStub {
+		t.Fatalf("created config.toml mismatch:\ngot:\n%s\nwant:\n%s", data, wantStub)
+	}
+	if err := validateProfilePolicy(profileClientHome{Home: isoHome, SQLite: filepath.Join(isoRoot, "sqlite")}); err != nil {
+		t.Fatalf("validateProfilePolicy rejected stub config.toml: %v", err)
+	}
+
+	// 3. Idempotency: repeat call with same binary does not rewrite file.
+	past := time.Now().Add(-10 * time.Second).Truncate(time.Second)
+	if err := os.Chtimes(cfgPath, past, past); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+	if err := ensureIsolatedCodexStatusLineMCPStub(isoEnv, "/abs/harbor-v1"); err != nil {
+		t.Fatalf("idempotent call failed: %v", err)
+	}
+	info, err := os.Stat(cfgPath)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if !info.ModTime().Equal(past) {
+		t.Fatalf("idempotent call rewrote config.toml: mtime=%v want=%v", info.ModTime(), past)
+	}
+
+	// 4. Existing unrelated sections are preserved on append and on binary upgrade.
+	rich := "model = \"gpt-6.2-sol\"\n\n[features]\nhooks = true\n\n[mcp_servers.other]\ncommand = \"/bin/other\"\n"
+	if err := os.WriteFile(cfgPath, []byte(rich), 0600); err != nil {
+		t.Fatalf("write rich config.toml: %v", err)
+	}
+	if err := ensureIsolatedCodexStatusLineMCPStub(isoEnv, "/abs/harbor-v1"); err != nil {
+		t.Fatalf("append stub failed: %v", err)
+	}
+	gotAfterAppend, _ := os.ReadFile(cfgPath)
+	if !strings.Contains(string(gotAfterAppend), rich) || !strings.Contains(string(gotAfterAppend), `command = "/abs/harbor-v1"`) || !strings.Contains(string(gotAfterAppend), "enabled = false") {
+		t.Fatalf("unexpected appended config.toml:\n%s", gotAfterAppend)
+	}
+	if err := ensureIsolatedCodexStatusLineMCPStub(isoEnv, "/abs/harbor-v2"); err != nil {
+		t.Fatalf("upgrade stub failed: %v", err)
+	}
+	gotAfterUpgrade, _ := os.ReadFile(cfgPath)
+	if !strings.Contains(string(gotAfterUpgrade), rich) || !strings.Contains(string(gotAfterUpgrade), `command = "/abs/harbor-v2"`) || strings.Contains(string(gotAfterUpgrade), "/abs/harbor-v1") {
+		t.Fatalf("unexpected upgraded config.toml:\n%s", gotAfterUpgrade)
+	}
+
+	// 5. User-customized agent_harbor_statusline section (enabled=true or extra keys) is left untouched.
+	custom := "[mcp_servers.agent_harbor_statusline]\ncommand = \"/custom/bin\"\nenabled = false\ntool_timeout_sec = 5\n"
+	if err := os.WriteFile(cfgPath, []byte(custom), 0600); err != nil {
+		t.Fatalf("write custom config.toml: %v", err)
+	}
+	if err := ensureIsolatedCodexStatusLineMCPStub(isoEnv, "/abs/harbor-v3"); err != nil {
+		t.Fatalf("custom block call failed: %v", err)
+	}
+	gotCustom, _ := os.ReadFile(cfgPath)
+	if string(gotCustom) != custom {
+		t.Fatalf("custom agent_harbor_statusline block was modified:\n%s", gotCustom)
+	}
+
+	// 6. Corrupt TOML and symlink config.toml fail safely without writing.
+	if err := os.WriteFile(cfgPath, []byte("[broken\n"), 0600); err != nil {
+		t.Fatalf("write corrupt config.toml: %v", err)
+	}
+	if err := ensureIsolatedCodexStatusLineMCPStub(isoEnv, "/abs/harbor-v3"); err == nil {
+		t.Fatal("expected error for corrupt config.toml")
+	}
+	target := filepath.Join(isoRoot, "external.toml")
+	if err := os.WriteFile(target, []byte("model = \"keep\"\n"), 0600); err != nil {
+		t.Fatalf("write target: %v", err)
+	}
+	_ = os.Remove(cfgPath)
+	if err := os.Symlink(target, cfgPath); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	if err := ensureIsolatedCodexStatusLineMCPStub(isoEnv, "/abs/harbor-v3"); err == nil {
+		t.Fatal("expected error for symlink config.toml")
+	}
+	targetData, _ := os.ReadFile(target)
+	if string(targetData) != "model = \"keep\"\n" {
+		t.Fatalf("symlink target was modified: %s", targetData)
 	}
 }
 

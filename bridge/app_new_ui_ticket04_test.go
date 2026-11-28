@@ -81,16 +81,23 @@ func TestTicket04CancelAndReadonly(t *testing.T) {
 	}
 	n = creationClick(t, n, "new-field:Name")
 	n = creationClick(t, n, "new-field:Name")
+	if !n.formNameEditing {
+		t.Fatal("expected inline Name editing")
+	}
 	n.input.SetValue("discard")
-	n = creationClick(t, n, "new-back")
-	if n.draft.Name != "keep" || n.formFocus != formName {
+	n = creationClick(t, n, "new-name-inline-cancel")
+	if n.draft.Name != "keep" || n.formFocus != formName || n.formNameEditing {
 		t.Fatal(n.draft)
 	}
+	// In wide workbench (100x20), clicking Client focuses Client, second click activates right Client drawer, Esc returns to left fields.
 	n = creationClick(t, n, "new-field:Client")
 	n = creationClick(t, n, "new-field:Client")
-	n = creationClick(t, n, "new-back")
-	if n.draft.Client != "pi" {
-		t.Fatal(n.draft)
+	if n.formPane != "right" {
+		t.Fatalf("expected right client drawer active, got %q", n.formPane)
+	}
+	n = creationClick(t, n, "new-drawer-esc")
+	if n.draft.Client != "pi" || n.formPane != "left" {
+		t.Fatal(n.draft, n.formPane)
 	}
 	if len(f.Calls) > 0 {
 		t.Fatal(f.Calls)

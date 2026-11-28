@@ -79,6 +79,11 @@ func (m harborModel) automaticResponsesFormat() responsesFormat {
 }
 
 func (m harborModel) newSessionOptionsSummary() string {
+	valueWidth := m.width - newUIPage(m.width, m.height).controlColumn() - 4
+	return m.newSessionOptionsSummaryForWidth(valueWidth)
+}
+
+func (m harborModel) newSessionOptionsSummaryForWidth(valueWidth int) string {
 	if m.selectedClient() == agyClient {
 		return agyOptionsValue(m.draft.AGYOptions).summaryWithoutModel()
 	}
@@ -104,7 +109,6 @@ func (m harborModel) newSessionOptionsSummary() string {
 		}
 	}
 	const separator = " · "
-	valueWidth := m.width - newUIPage(m.width, m.height).fieldColumn() - 4
 	remaining := valueWidth - ansi.StringWidth(separator+format)
 	if remaining < 8 {
 		return format

@@ -203,15 +203,15 @@ def main():
             snapshot("cli-clients", cols)
 
             if idx == 0:
-                # Exercise Details, Confirm Update (with m toggle), Set Path validation, and Help.
-                keys("Enter")
+                # Exercise i Details, Enter primary Update (with m toggle), Set Path validation, and Help.
+                keys("i")
                 wait("details")
                 wait("SHA-256:")
                 snapshot("cli-detail", cols)
                 keys("Escape")
                 wait("CLI clients")
 
-                keys("u")
+                keys("Enter")
                 wait("Update Codex")
                 wait("Start update")
                 snapshot("cli-confirm", cols)

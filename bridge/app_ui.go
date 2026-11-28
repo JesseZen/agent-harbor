@@ -1,11 +1,13 @@
 package main
 
 import (
+	"fmt"
+	"strings"
+
 	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
-	"strings"
 )
 
 // uiAction is the single source for a control's label, key, availability and
@@ -348,6 +350,251 @@ func (p *uiPage) fieldLine(id, icon, label, value, mark string, labelStyle, valu
 	value += strings.Repeat(" ", max(0, available-ansi.StringWidth(value)))
 	p.line(paint(labelStyle, key) + paint(valueStyle, value+suffix))
 	p.hit(id, 1, y, p.Width-2, 1)
+}
+
+type uiControlRow struct {
+	ID         string
+	Label      string
+	Value      string
+	Segments   []string
+	SegmentIdx int
+	Cursor     bool
+	Selected   bool
+	Hovered    bool
+	ReadOnly   bool
+	Modified   bool
+	Applied    bool
+	ActivePane bool
+	Stepper    bool
+	Drill      bool
+}
+
+func (p uiPage) controlColumn() int {
+	if p.FieldColumn > 0 {
+		return p.FieldColumn
+	}
+	return min(18, max(13, p.Width*36/100))
+}
+
+func (p *uiPage) controlRow(r uiControlRow) {
+	y := len(p.Lines)
+	lineW := max(1, p.Width-2)
+	if p.Width < 90 && p.Width > 16 {
+		lineW = p.Width - 3
+	}
+	focused := r.Cursor && r.ActivePane
+	mark := "  "
+	if focused {
+		mark = "> "
+	}
+	labelRole := "text"
+	switch {
+	case r.ReadOnly:
+		labelRole = "muted"
+	case !r.ActivePane:
+		if r.Selected {
+			labelRole = "section"
+		} else {
+			labelRole = "muted"
+		}
+	case r.Modified:
+		labelRole = "warn"
+	case focused:
+		labelRole = "brand"
+	}
+	valRole := "value"
+	switch {
+	case r.ReadOnly:
+		valRole = "muted"
+	case !r.ActivePane:
+		if r.Selected {
+			valRole = "section"
+		} else {
+			valRole = "muted"
+		}
+	case r.Modified:
+		valRole = "warn"
+	case focused || r.Applied:
+		valRole = "text"
+	}
+	styleFor := func(role string, bold bool) lipgloss.Style {
+		st := fg(role)
+		if bold {
+			st = st.Bold(true)
+		}
+		if r.Hovered && !r.ReadOnly {
+			st = st.Background(lipgloss.Color(harborPalette["selBg"]))
+		}
+		return st
+	}
+
+	col := min(max(8, lineW-8), p.controlColumn())
+	labelText := ansi.Truncate(mark+cleanUI(r.Label), max(1, col-1), "…")
+	pad := strings.Repeat(" ", max(1, col-ansi.StringWidth(labelText)))
+	keyStr := labelText + pad
+	keyW := ansi.StringWidth(keyStr)
+	avail := max(1, lineW-keyW)
+
+	leftPart := paint(styleFor(labelRole, focused), keyStr)
+
+	// Segmented stepper (e.g. ◀ [Codex] · Antigravity ▶) when choices fit cleanly.
+	if r.Stepper && !r.ReadOnly && len(r.Segments) >= 2 && avail >= 12 {
+		lArrow, rArrow, sep := "‹ ", " ›", " · "
+		arrowRole := "border"
+		if focused {
+			lArrow, rArrow = "◀ ", " ▶"
+			arrowRole = "brand"
+		}
+		if asciiUI() {
+			lArrow, rArrow, sep = "< ", " >", " / "
+		}
+		plainParts := make([]string, len(r.Segments))
+		totalSegW := ansi.StringWidth(lArrow) + ansi.StringWidth(rArrow)
+		for i, seg := range r.Segments {
+			s := cleanUI(seg)
+			if i == r.SegmentIdx {
+				s = "[" + s + "]"
+			}
+			plainParts[i] = s
+			totalSegW += ansi.StringWidth(s)
+			if i > 0 {
+				totalSegW += ansi.StringWidth(sep)
+			}
+		}
+		if totalSegW <= avail {
+			var b strings.Builder
+			x := 1 + keyW
+			if r.ID != "" {
+				p.hit(r.ID, 1, y, keyW, 1)
+				p.hit(r.ID+":prev", x, y, ansi.StringWidth(lArrow), 1)
+			}
+			b.WriteString(paint(styleFor(arrowRole, focused), lArrow))
+			x += ansi.StringWidth(lArrow)
+			for i, part := range plainParts {
+				if i > 0 {
+					b.WriteString(paint(styleFor("muted", false), sep))
+					x += ansi.StringWidth(sep)
+				}
+				segRole := "muted"
+				segBold := false
+				if i == r.SegmentIdx {
+					segRole = valRole
+					if focused {
+						segRole = "brand"
+					}
+					segBold = true
+				}
+				pw := ansi.StringWidth(part)
+				if r.ID != "" {
+					p.hit(fmt.Sprintf("%s:seg:%d", r.ID, i), x, y, pw, 1)
+				}
+				b.WriteString(paint(styleFor(segRole, segBold), part))
+				x += pw
+			}
+			if r.ID != "" {
+				p.hit(r.ID+":next", x, y, ansi.StringWidth(rArrow), 1)
+			}
+			b.WriteString(paint(styleFor(arrowRole, focused), rArrow))
+			x += ansi.StringWidth(rArrow)
+			trail := max(0, lineW-(x-1))
+			if trail > 0 {
+				if r.ID != "" {
+					p.hit(r.ID, x, y, trail, 1)
+				}
+				b.WriteString(paint(styleFor("muted", false), strings.Repeat(" ", trail)))
+			}
+			p.line(leftPart + b.String())
+			return
+		}
+	}
+
+	if r.Stepper && !r.ReadOnly && avail >= 6 {
+		lArrow, rArrow := "‹ ", " ›"
+		arrowRole := "border"
+		if focused {
+			lArrow, rArrow = "◀ ", " ▶"
+			arrowRole = "brand"
+		}
+		if asciiUI() {
+			lArrow, rArrow = "< ", " >"
+		}
+		innerAvail := max(1, avail-ansi.StringWidth(lArrow)-ansi.StringWidth(rArrow))
+		val := ansi.Truncate(cleanUI(r.Value), innerAvail, "…")
+		valW := ansi.StringWidth(val)
+		x := 1 + keyW
+		lw := ansi.StringWidth(lArrow)
+		rw := ansi.StringWidth(rArrow)
+		trail := max(0, avail-lw-valW-rw)
+		if r.ID != "" {
+			p.hit(r.ID+":prev", x, y, lw, 1)
+			p.hit(r.ID, 1, y, keyW, 1)
+			p.hit(r.ID, x+lw, y, valW, 1)
+			p.hit(r.ID+":next", x+lw+valW, y, rw, 1)
+			if trail > 0 {
+				p.hit(r.ID, x+lw+valW+rw, y, trail, 1)
+			}
+		}
+		rightPart := paint(styleFor(arrowRole, focused), lArrow) +
+			paint(styleFor(valRole, focused), val) +
+			paint(styleFor(arrowRole, focused), rArrow) +
+			paint(styleFor("muted", false), strings.Repeat(" ", trail))
+		p.line(leftPart + rightPart)
+		return
+	}
+
+	suffix := ""
+	suffixRole := "muted"
+	if r.Drill && !r.ReadOnly {
+		suffix = " ›"
+		if asciiUI() {
+			suffix = " >"
+		}
+		if focused {
+			suffixRole = "brand"
+		}
+	}
+	valAvail := max(1, avail-ansi.StringWidth(suffix))
+	val := ansi.Truncate(cleanUI(r.Value), valAvail, "…")
+	padRight := strings.Repeat(" ", max(0, valAvail-ansi.StringWidth(val)))
+	rightPart := paint(styleFor(valRole, false), val+padRight)
+	if suffix != "" {
+		rightPart += paint(styleFor(suffixRole, focused), suffix)
+	}
+	p.line(leftPart + rightPart)
+	if r.ID != "" {
+		p.hit(r.ID, 1, y, lineW, 1)
+	}
+}
+
+func (p *uiPage) inlineInputRow(id, label string, input textinput.Model, placeholder string, hovered bool) {
+	y := len(p.Lines)
+	lineW := max(1, p.Width-2)
+	col := min(max(8, lineW-10), p.controlColumn())
+	labelText := ansi.Truncate("> "+cleanUI(label), max(1, col-1), "…")
+	pad := strings.Repeat(" ", max(1, col-ansi.StringWidth(labelText)))
+	keyStr := labelText + pad
+	keyW := ansi.StringWidth(keyStr)
+	avail := max(4, lineW-keyW)
+
+	innerW := max(1, avail-2)
+	input.Prompt = ""
+	input.Width = max(1, innerW-1)
+	input.Placeholder = placeholder
+	input.PlaceholderStyle = fg("muted")
+	input.TextStyle = fg("text")
+	input.Focus()
+	rendered := ansi.Truncate(input.View(), innerW, "")
+	rendered += strings.Repeat(" ", max(0, innerW-ansi.StringWidth(rendered)))
+
+	labelSt := fg("brand").Bold(true)
+	if hovered {
+		labelSt = labelSt.Background(lipgloss.Color(harborPalette["selBg"]))
+	}
+	bracketSt := fg("section").Bold(true)
+	p.line(paint(labelSt, keyStr) + paint(bracketSt, "[") + rendered + paint(bracketSt, "]"))
+	if id != "" {
+		p.hit(id, 1, y, lineW, 1)
+	}
 }
 
 // Search and edit fields share the native Bubbles cursor and placeholder renderer.

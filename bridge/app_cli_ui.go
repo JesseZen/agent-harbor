@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -205,7 +206,6 @@ func (m harborModel) cliListFooter() uiPage {
 			return f
 		}
 
-		actions = append(actions, uiAction{ID: "cli:detail", Key: "Enter", Label: "Details"})
 		uLabel := "Update"
 		if !st.Installed {
 			uLabel = "Install"
@@ -215,7 +215,18 @@ func (m harborModel) cliListFooter() uiPage {
 		if planErr != nil {
 			disabled = "unavailable"
 		}
-		actions = append(actions, uiAction{ID: "cli:update", Key: "u", Label: uLabel, Disabled: disabled, Primary: st.UpdateAvailable || !st.Installed})
+		primaryUpdate := (st.UpdateAvailable || !st.Installed) && planErr == nil
+		if m.width >= 90 && primaryUpdate {
+			actions = append(actions,
+				uiAction{ID: "cli:update", Key: "Enter", Label: uLabel, Primary: true},
+				uiAction{ID: "cli:detail", Key: "i", Label: "Details"},
+			)
+		} else {
+			actions = append(actions,
+				uiAction{ID: "cli:detail", Key: "Enter", Label: "Details"},
+				uiAction{ID: "cli:update", Key: "u", Label: uLabel, Disabled: disabled, Primary: st.UpdateAvailable || !st.Installed},
+			)
+		}
 		if hasJob && job.Status == cliJobStatusFailed && job.TabID != "" {
 			actions = append(actions, uiAction{ID: "cli:focus-tab", Key: "f", Label: "Focus tab"})
 		}
@@ -340,11 +351,17 @@ func (m harborModel) cliListPage() uiPage {
 			start = m.cli.cursor - listCap + 1
 		}
 		end := min(len(entries), start+listCap)
-		headerText := fmt.Sprintf("CLI clients (%d installed)", installedCount)
-		if len(entries) > listCap {
-			headerText = fmt.Sprintf("CLI clients (%d–%d/%d)", start+1, end, len(entries))
+		bandTitle := "Installed"
+		bandMeta := strconv.Itoa(installedCount)
+		if installedCount == 0 {
+			bandTitle = "Not installed"
+			bandMeta = strconv.Itoa(len(entries))
+		} else if len(entries) > listCap {
+			bandMeta = fmt.Sprintf("%d–%d/%d", start+1, end, len(entries))
 		}
-		leftRows := []leftRow{{text: paint(fg("section"), headerText)}}
+		bandPage := newUIPage(leftW+2, 2)
+		bandPage.groupBand(bandTitle, bandMeta)
+		leftRows := []leftRow{{text: bandPage.Lines[0]}}
 		for i := start; i < end; i++ {
 			entry := entries[i]
 			id := entry.hitID()
@@ -615,30 +632,38 @@ func renderCLIDetailPreview(st cliStatus, job cliUpdateJob, hasJob bool, width i
 	}
 
 	glyph, glyphRole, compatLabel := cliCompatGlyphAndRole(st)
-	header := paint(fg("text").Bold(true), cleanUI(st.Name)) +
-		paint(fg("muted"), " · ") +
-		paint(fg(glyphRole), glyph+" "+compatLabel)
+	header := paint(fg("text").Bold(true), cleanUI(st.Name))
+	if st.Installed && st.Version != "" {
+		header += paint(fg("value"), " "+cleanUI(st.Version))
+	}
+	header += paint(fg("muted"), "  ") + paint(fg(glyphRole), glyph+" "+compatLabel)
 	lines := []string{header}
 
-	statusVal := compatLabel
+	_, planErr := buildCLIUpdatePlan(st, st.Source == cliSourceManaged || !st.Installed)
 	if st.UpdateAvailable && st.LatestVersion != "" {
-		statusVal += " · Update available"
-	}
-
-	statusRoleName := glyphRole
-	if st.UpdateAvailable {
-		statusRoleName = "warn"
-	}
-	addKV(&lines, "Status", statusVal, statusRoleName)
-	if st.Installed {
-		verVal := orUnknown(st.Version)
-		if st.LatestVersion != "" {
-			verVal += "  (latest " + st.LatestVersion + ")"
+		arrow := "↑ "
+		if asciiUI() {
+			arrow = "^ "
 		}
-		addKV(&lines, "Version", verVal, "value")
-	} else if st.LatestVersion != "" {
-		addKV(&lines, "Latest", st.LatestVersion, "value")
+		hint := arrow + "Update " + cleanUI(st.LatestVersion) + " available"
+		if planErr == nil {
+			hint += " · Enter or u to update"
+		}
+		lines = append(lines, paint(fg("warn"), ansi.Truncate(hint, max(1, width), "…")))
+	} else if !st.Installed {
+		if planErr == nil {
+			hint := "Ready to install"
+			if st.LatestVersion != "" {
+				hint += " (" + cleanUI(st.LatestVersion) + ")"
+			}
+			hint += " · Enter or u to install"
+			lines = append(lines, paint(fg("brand"), ansi.Truncate(hint, max(1, width), "…")))
+		} else {
+			lines = append(lines, paint(fg("muted"), ansi.Truncate("Install externally or press p to set executable path.", max(1, width), "…")))
+		}
 	}
+	lines = append(lines, "")
+
 	addKV(&lines, "Source", cliSourceDisplay(st), "value")
 	if st.CustomPath != "" {
 		addKV(&lines, "Custom path", st.CustomPath, "section")

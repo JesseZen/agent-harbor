@@ -90,7 +90,7 @@ func (m harborModel) contextHelp() []helpSection {
 	}
 	sections := []helpSection{navigation, current, {"Input and terminal", []helpRow{{"/", "Search; ordinary characters belong to text input"}, {"^C", "Close Harbor"}, {"^Z", "Suspend on supported terminals; resume refreshes runtime"}}}}
 	if strings.HasPrefix(m.previous, "new-") {
-		sections = append(sections, helpSection{"Creation", []helpRow{{"^S", "Only Create saves and launches a session. Options Apply remembers values."}, {"Esc", "Discard edits that have not been applied"}}})
+		sections = append(sections, helpSection{"Creation", []helpRow{{"←→ / h l", "Switch inline Client, Profile, Connection, or model reasoning"}, {"⇥ Tab", "Switch focus between left fields and right context drawer"}, {"^S", "Only Create saves and launches a session. Options Apply remembers values."}, {"Esc", "Leave inline input or right drawer first, then cancel creation"}}})
 	}
 	return sections
 }

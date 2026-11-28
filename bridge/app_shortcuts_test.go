@@ -37,13 +37,18 @@ func TestShortcutsKeepTextInputAndDirectActionsSeparate(t *testing.T) {
 	m.formFocus = formName
 	n, _ := m.Update(uiKey("enter"))
 	m = n.(harborModel)
-	n, _ = m.Update(uiKey("r"))
-	m = n.(harborModel)
-	if m.screen != "new-name" || m.input.Value() != m.draft.Name+"r" {
-		t.Fatal("ordinary shortcut characters escaped the name field")
+	for _, ch := range []string{"r", "q", "?", "!"} {
+		n, _ = m.Update(uiKey(ch))
+		m = n.(harborModel)
+	}
+	if m.screen != "new-form" || !m.formNameEditing || m.input.Value() != m.draft.Name+"rq?!" {
+		t.Fatalf("ordinary shortcut characters escaped inline name field: screen=%s editing=%v val=%q", m.screen, m.formNameEditing, m.input.Value())
 	}
 	n, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	m = n.(harborModel)
+	if m.formNameEditing || m.draft.Name != "" {
+		t.Fatalf("Esc did not restore inline name draft: editing=%v name=%q", m.formNameEditing, m.draft.Name)
+	}
 	n, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
 	if n.(harborModel).screen != "busy" || cmd == nil || len(f.Sessions) != 0 {
 		t.Fatal("Ctrl+S did not submit the draft through the existing create flow")

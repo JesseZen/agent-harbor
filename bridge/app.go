@@ -170,6 +170,14 @@ type harborModel struct {
 	selectionFallback   bool
 	formActive          bool
 	formFocus           int
+	formPane               string
+	formNameEditing        bool
+	formNameSaved          string
+	formDrawerMode         string
+	formOptionsField       int
+	formClientsShowMissing bool
+	workbenchMagpieGen     uint64
+	workbenchMagpieBusy bool
 	formSaved           sessionDraft
 	formCodexProfile    *profileBinding
 	creationConnections map[profileBinding]string
@@ -558,7 +566,8 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case directoryPreviewResult:
 		p := &m.picker
-		if (m.screen != "new-directory" && !(m.screen == "help" && m.previous == "new-directory")) || msg.generation != p.previewGeneration || msg.path != p.previewPath {
+		inDir := m.screen == "new-directory" || m.screen == "new-form" || (m.screen == "help" && (m.previous == "new-directory" || m.previous == "new-form"))
+		if !inDir || msg.generation != p.previewGeneration || msg.path != p.previewPath {
 			return m, nil
 		}
 		rows := p.matches()
@@ -568,7 +577,8 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		p.preview = msg.text
 		return m, nil
 	case directoryResult:
-		if (m.screen != "new-directory" && !(m.screen == "help" && m.previous == "new-directory")) || msg.generation != m.picker.generation {
+		inDir := m.screen == "new-directory" || m.screen == "new-form" || (m.screen == "help" && (m.previous == "new-directory" || m.previous == "new-form"))
+		if !inDir || msg.generation != m.picker.generation {
 			return m, nil
 		}
 		m.picker.entries = msg.entries
@@ -921,14 +931,29 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.newInstances = nil
 		m.formActive = true
 		m.formFocus = 0
+		m.formPane = "left"
+		m.formNameEditing = false
+		m.formDrawerMode = ""
+		m.formOptionsField = 0
+		m.formClientsShowMissing = false
 		m.creating = false
 		m.screen = "new-form"
-		m.input.SetValue(msg.environment.Directory)
-		m.input.Focus()
-		if m.selectedClient() == agyClient {
-			return m, m.prefetchAGYModels(false)
+		m.input.SetValue("")
+		m.input.Blur()
+		var cmds []tea.Cmd
+		if dirCmd := m.ensureWorkbenchPicker(); dirCmd != nil {
+			cmds = append(cmds, dirCmd)
 		}
-		return m, nil
+		if m.selectedClient() == agyClient {
+			if agyCmd := m.prefetchAGYModels(false); agyCmd != nil {
+				cmds = append(cmds, agyCmd)
+			}
+		} else if m.newSessionUsesMagpie() && (len(m.newInstances) == 0 || (m.draft.Instance != "" && len(m.models) == 0)) {
+			if mgCmd := m.prefetchWorkbenchMagpie(); mgCmd != nil {
+				cmds = append(cmds, mgCmd)
+			}
+		}
+		return m, tea.Batch(cmds...)
 	case appFormRejected:
 		if !m.formActive || !m.creating || msg.generation != m.generation || m.screen != "busy" {
 			return m, nil

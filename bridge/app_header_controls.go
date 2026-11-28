@@ -78,36 +78,7 @@ func stampWindowControls(p uiPage, showBack bool, hover string) uiPage {
 	return p
 }
 
-// Skip New session screens while feat/new-session-workbench is refactored on its
-// own worktree; removing this guard later enables all New session routes at once.
-func (m harborModel) isNewSessionScreen() bool {
-	if strings.HasPrefix(m.screen, "new-") {
-		return true
-	}
-	if m.screen == codexOptionsScreen && m.codexEditor.session == nil && m.codexEditor.defaults == nil {
-		return true
-	}
-	if m.screen == agyOptionsScreen && m.agyEditor.session == nil {
-		return true
-	}
-	if m.screen == "help" {
-		if strings.HasPrefix(m.previous, "new-") {
-			return true
-		}
-		if m.previous == codexOptionsScreen && m.codexEditor.session == nil && m.codexEditor.defaults == nil {
-			return true
-		}
-		if m.previous == agyOptionsScreen && m.agyEditor.session == nil {
-			return true
-		}
-	}
-	return false
-}
-
 func (m harborModel) windowControlsSpec() (enabled, showBack bool) {
-	if m.isNewSessionScreen() {
-		return false, false
-	}
 	if m.servicePending {
 		return true, false
 	}
@@ -191,6 +162,7 @@ func (m harborModel) hasUnsavedOptionsOnClose() bool {
 		if ed.defaults != nil {
 			return !reflect.DeepEqual(ed.value, ed.defaults.Saved)
 		}
+		return !reflect.DeepEqual(ed.value, ed.initial) || ed.responsesFormat != ed.initialResponses
 	case agyOptionsScreen:
 		ed := m.agyEditor
 		if ed.mode == "dirs" && !slices.Equal(ed.directoryDraft, ed.value.AdditionalDirs) {
@@ -199,6 +171,7 @@ func (m harborModel) hasUnsavedOptionsOnClose() bool {
 		if ed.session != nil {
 			return !reflect.DeepEqual(ed.value, agyOptionsValue(ed.session.AGYOptions))
 		}
+		return !reflect.DeepEqual(ed.value, ed.initial)
 	}
 	return false
 }
@@ -258,6 +231,31 @@ func (m harborModel) handleWindowControlMouse(msg tea.Msg) (tea.Model, tea.Cmd, 
 	if m.screen == "remote-add-check" && m.remote.wizard.editingField != "" {
 		m.remote.wizard.editingField = ""
 		m.remote.wizard.editInput.Blur()
+	}
+	if m.screen == "new-form" && m.formActive {
+		if m.formNameEditing {
+			m.draft.Name = m.formNameSaved
+			m.formNameEditing = false
+			m.input.Blur()
+		}
+		if m.formPane == "right" {
+			m.formPane = "left"
+			m.formDrawerMode = ""
+			m.catalogEfforts = nil
+			m.input.Blur()
+			m.picker.query.Blur()
+			m.picker.list = true
+			return m, nil, true
+		}
+	}
+	if m.screen == "new-directory" && !m.picker.details {
+		m.picker.list = true
+		m.picker.query.Blur()
+	}
+	if m.screen == "new-catalog" || m.screen == "new-instance" || m.screen == "new-agy-model" || m.screen == "new-cli" {
+		m.uiFocus = ""
+		m.input.SetValue("")
+		m.input.Blur()
 	}
 	next, cmd := m.updateFrame(uiKey("esc"))
 	return next, cmd, true

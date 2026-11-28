@@ -29,6 +29,7 @@ const customAGYOption = "Custom…"
 
 type agyOptionEditor struct {
 	value          agyOptions
+	initial        agyOptions
 	field          int
 	mode           string
 	cursor         int
@@ -41,6 +42,65 @@ type agyOptionEditor struct {
 	session        *sessionView
 	binding        *profileBinding
 	project        string
+}
+
+func cloneAGYOptions(o agyOptions) agyOptions {
+	cp := o
+	if len(o.AdditionalDirs) > 0 {
+		cp.AdditionalDirs = slices.Clone(o.AdditionalDirs)
+	}
+	return cp
+}
+
+func (editor agyOptionEditor) fieldModified(field int) bool {
+	switch field {
+	case agyOptionModel:
+		return editor.value.Model != editor.initial.Model
+	case agyOptionEffort:
+		if _, embCur := agyModelEmbeddedEffort(editor.value.Model); embCur != "" {
+			_, embInit := agyModelEmbeddedEffort(editor.initial.Model)
+			return editor.value.Model != editor.initial.Model || embCur != embInit
+		}
+		return editor.value.Effort != editor.initial.Effort
+	case agyOptionMode:
+		return editor.value.Mode != editor.initial.Mode
+	case agyOptionPermissions:
+		return editor.value.SkipPermissions != editor.initial.SkipPermissions
+	case agyOptionSandbox:
+		return editor.value.Sandbox != editor.initial.Sandbox
+	case agyOptionAutoCompact:
+		return editor.value.AutoCompact != editor.initial.AutoCompact
+	case agyOptionAdditionalDirs:
+		return !slices.Equal(editor.value.AdditionalDirs, editor.initial.AdditionalDirs)
+	case agyOptionStatusLine:
+		return editor.value.StatusLine != editor.initial.StatusLine
+	}
+	return false
+}
+
+func (editor agyOptionEditor) fieldApplied(field int) bool {
+	switch field {
+	case agyOptionModel:
+		return editor.value.Model != ""
+	case agyOptionEffort:
+		if _, embedded := agyModelEmbeddedEffort(editor.value.Model); embedded != "" {
+			return true
+		}
+		return editor.value.Effort != ""
+	case agyOptionMode:
+		return editor.value.Mode != ""
+	case agyOptionPermissions:
+		return editor.value.SkipPermissions
+	case agyOptionSandbox:
+		return editor.value.Sandbox
+	case agyOptionAutoCompact:
+		return editor.value.AutoCompact != ""
+	case agyOptionAdditionalDirs:
+		return len(editor.value.AdditionalDirs) > 0
+	case agyOptionStatusLine:
+		return editor.value.StatusLine == "harbor"
+	}
+	return false
 }
 
 type agyModelsRequest struct {
@@ -198,8 +258,8 @@ func (editor agyOptionEditor) currentChoice() string {
 	return ""
 }
 
-func (editor agyOptionEditor) quickChoices() []string {
-	switch editor.field {
+func (editor agyOptionEditor) quickChoicesFor(field int) []string {
+	switch field {
 	case agyOptionModel:
 		if models := editor.availableModels(); len(models) > 0 {
 			out := make([]string, 0, len(models)+1)
@@ -226,6 +286,10 @@ func (editor agyOptionEditor) quickChoices() []string {
 		return agyStatusLineModes
 	}
 	return nil
+}
+
+func (editor agyOptionEditor) quickChoices() []string {
+	return editor.quickChoicesFor(editor.field)
 }
 
 func (editor agyOptionEditor) fieldChoices() []string {
@@ -369,6 +433,7 @@ func (m *harborModel) openAGYOptions(editor agyOptionEditor) tea.Cmd {
 	if m.agyModelsLoaded && len(m.agyModels) > 0 {
 		editor.models = &agyModelsLoaded{choices: agyModelChoices{Models: m.agyModels, Notice: m.agyModelsNotice}}
 	}
+	editor.initial = cloneAGYOptions(editor.value)
 	m.agyEditor = editor
 	m.screen, m.scroll, m.uiFocus, m.notice = agyOptionsScreen, 0, "", ""
 	if editor.models != nil {
@@ -549,7 +614,7 @@ func (m harborModel) agyOptionsInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			} else if len(m.agyModels) == 0 || !loaded.request.background {
 				m.agyModelsNotice = loaded.choices.Notice
 			}
-			if m.screen == "new-agy-model" {
+			if m.screen == "new-agy-model" || m.screen == "new-form" {
 				m.syncAGYModelPickerCursor()
 			}
 			// Stale-while-revalidate: cached list is already displayed; silently refresh in background.
@@ -596,25 +661,52 @@ func (m harborModel) agyOptionsInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			page, _ := m.agyOptionsPage()
 			target := page.target(event.X, event.Y)
 			kind, value, _ := strings.Cut(target, ":")
-			index, _ := strconv.Atoi(value)
+			fieldPart, subAction, hasSub := strings.Cut(value, ":")
+			index, _ := strconv.Atoi(fieldPart)
 			switch kind {
 			case "agy-option-field":
+				if hasSub && (subAction == "prev" || subAction == "next") {
+					editor.field, editor.mode, editor.directoryDraft, m.notice = index, "", nil, ""
+					if len(editor.quickChoices()) > 1 {
+						dir := 1
+						if subAction == "prev" {
+							dir = -1
+						}
+						editor.cycleChoice(dir)
+					}
+					return m, nil, true
+				}
+				if editor.mode != "" {
+					editor.mode, editor.directoryDraft = "", nil
+				}
 				if editor.field != index {
 					editor.field, m.notice = index, ""
 					return m, nil, true
 				}
 				key = "enter"
 			case "agy-option-choice":
-				if editor.mode == "" {
-					editor.openChoices()
-					editor.cursor, m.notice = index, ""
-					return m, nil, true
+				choices := editor.fieldChoices()
+				if index >= 0 && index < len(choices) {
+					if editor.mode == "" {
+						choice := choices[index]
+						m.notice = ""
+						if choice == customAGYOption {
+							if editor.field == agyOptionAutoCompact {
+								cmd := m.agyOptionText("compact", editor.value.AutoCompact)
+								return m, cmd, true
+							}
+							cmd := m.agyOptionText("model", editor.value.Model)
+							return m, cmd, true
+						}
+						editor.selectChoice(choice)
+						return m, nil, true
+					}
+					if editor.cursor != index {
+						editor.cursor = index
+						return m, nil, true
+					}
+					key = "enter"
 				}
-				if editor.cursor != index {
-					editor.cursor = index
-					return m, nil, true
-				}
-				key = "enter"
 			case "agy-option-dir":
 				editor.dirCursor = index
 			case "agy-option":
@@ -649,6 +741,25 @@ func (m harborModel) agyOptionsInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		return m, nil, true
 	}
 	if key == "" {
+		return m, nil, true
+	}
+	if key == "tab" || key == "shift+tab" {
+		if editor.mode == "" && m.agyOptionsIsSplit() {
+			m.notice = ""
+			if editor.field == agyOptionAdditionalDirs {
+				editor.mode, editor.dirCursor = "dirs", 0
+				editor.directoryDraft = slices.Clone(editor.value.AdditionalDirs)
+			} else {
+				editor.openChoices()
+			}
+			return m, nil, true
+		}
+		if editor.mode == "choose" || editor.mode == "dirs" {
+			editor.mode = ""
+			editor.directoryDraft = nil
+			m.notice = ""
+			return m, nil, true
+		}
 		return m, nil, true
 	}
 	var delta int

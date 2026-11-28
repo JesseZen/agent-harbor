@@ -1,10 +1,18 @@
 # Harbor 视觉一致性检查
 
+## `New session` 双栏工作台、`Options` 步进器、`CLI clients` 与顶栏控件合流（2026-11-28）
+
+`New session` 与 `Options` 淘汰早期 `›` + 整行 `selBg` 底色及 6 个彩色字段 emoji，统一收敛至 `Sessions` / `Settings` 同源视觉语法：键盘光标使用 `> ` + `brand` 青绿前景（`#80D8CF`），`selBg`（`#3A4050`）专供鼠标悬停，未保存修改项沿用 `warn` 琥珀色（`#DAB77E`），已应用值使用亮白/淡紫区分于暗灰 `Inherited`。共享 `controlRow` 以 `◀ 值 ▶`（聚焦）/`‹ 值 ›`（非聚焦）与分段条 `◀ [Codex] · Antigravity ▶` 明确表达左右快调能力，以尾部 `›` 表达抽屉/子页钻取，窄屏右侧预留 1 格安全边距避免与比例滚动条 `█`/`│` 贴合；同步放开 `New session` 全系页面与草稿 `Options` 第 0 行右上角的 ` ←   ✕` 窗口控件并固定第 0 行不随滚动条滚走。
+
+宽屏弹窗（`>= 90` 列，如外层 `160×45` 对应的 `105×33`）下，`New session` 采用 43%/57% 左右分栏与通底 `│` 竖线：左栏以 `Workspace` / `Runtime` 横条组织精简配置项并在底部停靠实时 `● Ready · ^S Create` 状态条；右栏随左栏焦点实时切换 `Project directory`、`AI CLI clients`、`Magpie gateways`、分组 `Model`（含内联 `Reasoning` / `Effort` 条）、`Options` 概览（含 AGY `Status line`）与 `Launch summary`，按 `Tab` 切入右栏时标题亮起 `▸ Title`（`brand` 粗体）且左栏非当前项自动降暗。选中 `Antigravity CLI` 时在底栏上方以单行全宽暗灰完整展示共享 OS Keychain 披露，消除双栏折行截断。`Options` 双栏 `│` 同步延伸至底栏上方；`CLI clients` 左栏改用 `Installed` 分组横条、右栏合并重复状态行。窄屏（`100×30 → 57×21`、`80×24 → 41×16`、`60×24 → 46×15`）自动折叠右栏为紧凑单列，完整兼容 `NO_COLOR` 与 `AGENT_HARBOR_ASCII=1`。
+
+已在 macOS arm64 隔离真实 Herdr `0.9.5` / tmux `3.6b` 下通过 `new_session_workbench_popup.py`、`header_controls_popup.py` 与 `cli_clients_popup.py` 四尺寸实机校验及 Go 7 尺寸零溢出测试；Unicode 15 PNG 重渲染、Linux/远端实机与原生终端像素截图待补。
+
 ## 弹窗右上角回退与关闭控件（2026-11-28）
 
-弹窗顶栏控件直接锚定在第 0 行标题栏最右侧（`✕` 与右侧滚动条同在第 `Width-1` 列垂直对齐），不增加独立工具栏行或外框：顶层主 Tab 仅渲染 2 格宽的暗灰 ` ✕`；进入带上级入口的子页面时在左侧并列渲染 3 格宽 ` ← ` 并留 1 格缓冲间距（总宽 6 格，`←` 与 `✕` 间保持 3 格视觉间距），左侧超长标题预留至少 2 格呼吸间距后截断。`✕` 选用东亚宽度中立的 `U+2715`（避免 `U+00D7` 在 CJK 终端倍宽错位），常态为低对比度 `muted` 灰字，悬停切换 `text` 粗体配 `selBg` 底色；`NO_COLOR` 悬停使用等宽 `[←]` / `>✕`，`AGENT_HARBOR_ASCII=1` 退化为 `<` / `x`。长文档滚动时第 0 行固定不动，比例滚动条从第 1 行起绘制，正下方垂直承接 `✕` 而不遮挡按钮。`New session` 各子页暂保持原貌待重构分支合入。
+弹窗顶栏控件直接锚定在第 0 行标题栏最右侧（`✕` 与右侧滚动条同在第 `Width-1` 列垂直对齐），不增加独立工具栏行或外框：顶层主 Tab 仅渲染 2 格宽的暗灰 ` ✕`；进入带上级入口的子页面（含 `New session` 工作台与 `Options`）时在左侧并列渲染 3 格宽 ` ← ` 并留 1 格缓冲间距（总宽 6 格，`←` 与 `✕` 间保持 3 格视觉间距），左侧超长标题预留至少 2 格呼吸间距后截断。`✕` 选用东亚宽度中立的 `U+2715`（避免 `U+00D7` 在 CJK 终端倍宽错位），常态为低对比度 `muted` 灰字，悬停切换 `text` 粗体配 `selBg` 底色；`NO_COLOR` 悬停使用等宽 `[←]` / `>✕`，`AGENT_HARBOR_ASCII=1` 退化为 `<` / `x`。长文档滚动时第 0 行固定不动，比例滚动条从第 1 行起绘制，正下方垂直承接 `✕` 而不遮挡按钮。
 
-已在 macOS arm64 隔离真实 Herdr `0.9.5` / tmux（外层 `160×45`、`100×30`、`80×24`、`60×24`）运行 `bridge/tests/header_controls_popup.py` 采集 22 帧脱敏 ANSI（`header-sessions`、`header-details` 滚动态、`header-archived` 搜索态、`header-confirm`、`header-settings` 及 `160×45` 下的 `header-settings-sub`、`header-settings-unsaved`），经仓库 `bridge/tests/render_terminal.cjs`（Unicode 15-graphemes，`--check-divider`，`60×24` 带 `--rows 24`）生成 PNG 并逐帧目视核对：四尺寸边框与右缘对齐完整、`80×24`（内层 `41×16`）与 `60×24`（内层 `46×15`）窄屏标题与 `←  ✕` 无碰撞、滚动详情页顶栏固定且滚动条起点准确、未保存红色告警层次分明（属真实终端捕获的 Unicode 15 重渲染，非原生像素截图）。`New session` 合入联调、Linux/远端实机与原生终端像素截图待补。
+已在 macOS arm64 隔离真实 Herdr `0.9.5` / tmux（外层 `160×45`、`100×30`、`80×24`、`60×24`）运行 `bridge/tests/header_controls_popup.py` 采集 22 帧脱敏 ANSI（`header-sessions`、`header-details` 滚动态、`header-archived` 搜索态、`header-confirm`、`header-settings` 及 `160×45` 下的 `header-settings-sub`、`header-settings-unsaved`），经仓库 `bridge/tests/render_terminal.cjs`（Unicode 15-graphemes，`--check-divider`，`60×24` 带 `--rows 24`）生成 PNG 并逐帧目视核对：四尺寸边框与右缘对齐完整、`80×24`（内层 `41×16`）与 `60×24`（内层 `46×15`）窄屏标题与 `←  ✕` 无碰撞、滚动详情页顶栏固定且滚动条起点准确、未保存红色告警层次分明（属真实终端捕获的 Unicode 15 重渲染，非原生像素截图）。Linux/远端实机与原生终端像素截图待补。
 
 ## AGY 原生风格底栏与 Codex/AGY 双缓存右栏预览（2026-11-28）
 

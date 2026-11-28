@@ -1,0 +1,362 @@
+package main
+
+import (
+	"os"
+	"strings"
+	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/muesli/termenv"
+)
+
+func TestNewSessionWorkbenchDualPaneSteppersTabDrawersAndNarrowFallback(t *testing.T) {
+	oldProfile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	defer lipgloss.SetColorProfile(oldProfile)
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("NO_COLOR", "")
+	_ = os.Unsetenv("NO_COLOR")
+
+	projA := t.TempDir()
+	projB := t.TempDir()
+
+	codexA := profileBinding{WorkspaceID: "ws", ProfileID: "prof-a", Client: "codex", EnvironmentID: "env-a"}
+
+	fake := &fakeApplicationService{
+		ProfileRecords: []profile{
+			{ID: "prof-a", WorkspaceID: "ws", Name: "Default", Kind: profileExisting, Clients: []profileClientHome{{ID: "env-a", Client: "codex", Home: "/tmp/codex-a"}}},
+			{ID: "prof-b", WorkspaceID: "ws", Name: "Work", Kind: profileIsolated, Clients: []profileClientHome{{ID: "env-b", Client: "codex", Home: "/tmp/codex-b", LastCodexOptions: (&codexOptions{ServiceTier: "fast"}).saved()}}},
+			{ID: "prof-agy", WorkspaceID: "ws", Name: "Antigravity environment", Kind: profileExisting, Clients: []profileClientHome{{ID: "env-agy", Client: agyClient, Home: "/tmp/agy"}}},
+		},
+		Reports: []instanceReport{
+			{magpieInstance: magpieInstance{ID: "managed", Kind: "managed", Name: "Harbor gateway", Address: "http://127.0.0.1:3425"}, Health: instanceVerified},
+		},
+		Models: []catalogModel{
+			{ID: "auto/coding", MagpieLabel: "Coding · routing group", SupportedEfforts: []string{"low", "high"}},
+			{ID: "aihub/gpt-6.2-sol", OwnedBy: "aihub", SupportsResponsesLite: true, SupportedEfforts: []string{"low", "medium", "high", "xhigh"}},
+		},
+	}
+	agySvc := &agyOptionUIService{
+		fakeApplicationService: fake,
+		modelChoices: agyModelChoices{
+			Models: []agyModelCandidate{
+				{ID: "gemini-4-neon-high", DisplayName: "Gemini 4 Neon (High)"},
+				{ID: "gemini-4-neon-low", DisplayName: "Gemini 4 Neon (Low)"},
+				{ID: "claude-sonnet-4-6", DisplayName: "Claude Sonnet 4.6 (Thinking)"},
+			},
+		},
+	}
+
+	m := newHarborModel(agySvc)
+	m.width, m.height = 105, 33
+	m.formActive = true
+	m.screen = "new-form"
+	m.formFocus = formProject
+	m.profiles = fake.ProfileRecords
+	m.environment = appEnvironment{
+		Profile:      &codexA,
+		Directory:    projA,
+		Projects:     []string{projA, projB},
+		CodexVersion: "0.172.0",
+		AGYVersion:   "1.5.18",
+		Clients:      []clientCapability{{Target: agyIntegrationTarget, Label: agyLabel, Command: agyClient, Available: true}},
+	}
+	m.draft = sessionDraft{
+		Profile:    &codexA,
+		Client:     "codex",
+		Connection: "local",
+		Directory:  projA,
+	}
+
+	var state tea.Model = m
+	press := func(keys ...string) {
+		for _, k := range keys {
+			next, cmd := state.Update(uiKey(k))
+			state = settleApp(next, cmd)
+		}
+	}
+	pressKey := func(msg tea.KeyMsg) {
+		next, cmd := state.Update(msg)
+		state = settleApp(next, cmd)
+	}
+
+	// 1. Wide workbench renders split divider, Workspace/Runtime bands, no decorative field emojis, and Project drawer on right.
+	view := cleanUI(state.View())
+	for _, want := range []string{"Workspace", "Runtime", "Project", "Client", "Profile", "Connection", "Model", "Options", "Name", "Project directory", "Ready · ^S Create", "│"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("wide workbench missing %q:\n%s", want, view)
+		}
+	}
+	for _, emoji := range []string{"📂", "🤖", "🔌", "🧠", "🎛️", "💬"} {
+		if strings.Contains(view, emoji) {
+			t.Fatalf("unexpected legacy field emoji %q in workbench:\n%s", emoji, view)
+		}
+	}
+
+	// 2. Tab enters Right Project Drawer -> select projB -> Enter applies and returns to Left!
+	pressKey(tea.KeyMsg{Type: tea.KeyTab})
+	if cur := state.(harborModel); cur.formPane != "right" {
+		t.Fatalf("Tab did not focus right pane: %q", cur.formPane)
+	}
+	press("down", "enter")
+	if cur := state.(harborModel); cur.formPane != "left" || cur.draft.Directory != projB {
+		t.Fatalf("Project drawer did not apply projB and return left: pane=%q dir=%q want=%q", cur.formPane, cur.draft.Directory, projB)
+	}
+
+	// 3. Move down to Client, then Profile -> inline ←/→ switches Profile Default -> Work!
+	press("down", "down", "right")
+	if cur := state.(harborModel); cur.draft.Profile == nil || cur.draft.Profile.ProfileID != "prof-b" || codexOptionsValue(cur.draft.CodexOptions).ServiceTier != "fast" {
+		t.Fatalf("inline Profile stepper did not switch to Work profile: profile=%+v opts=%+v", state.(harborModel).draft.Profile, state.(harborModel).draft.CodexOptions)
+	}
+
+	// 4. Move down to Connection -> inline → switches Native -> Magpie and prefetches gateway & models!
+	press("down", "right")
+	cur := state.(harborModel)
+	if cur.draft.Connection != "magpie" || cur.draft.Instance != "managed" || len(cur.models) != 2 {
+		t.Fatalf("inline Connection stepper did not switch to Magpie and prefetch catalog: conn=%q inst=%q models=%d", cur.draft.Connection, cur.draft.Instance, len(cur.models))
+	}
+	// Readiness warns that a model still needs to be chosen!
+	if !strings.Contains(cleanUI(state.View()), "Select a Magpie model") {
+		t.Fatalf("expected readiness hint to select a Magpie model:\n%s", cleanUI(state.View()))
+	}
+
+	// 5. Move down to Model -> Enter focuses Right Magpie Model Drawer -> ↓ to aihub/gpt-6.2-sol -> → sets effort low -> → medium -> → high -> Enter applies!
+	press("down", "enter")
+	if state.(harborModel).formPane != "right" {
+		t.Fatal("Enter on Model in wide mode did not focus right Model drawer")
+	}
+	press("down", "right", "right", "right", "enter")
+	cur = state.(harborModel)
+	if cur.formPane != "left" || cur.draft.Model != "aihub/gpt-6.2-sol" || codexOptionsValue(cur.draft.CodexOptions).ReasoningEffort != "high" || !fake.Acknowledged["managed"] {
+		t.Fatalf("right Magpie Model drawer apply failed: pane=%q model=%q opts=%+v", cur.formPane, cur.draft.Model, cur.draft.CodexOptions)
+	}
+	if !strings.Contains(cleanUI(state.View()), "Ready · ^S Create") || !strings.Contains(cleanUI(state.View()), "Lite") {
+		t.Fatalf("expected Ready + Lite summary after picking Lite model:\n%s", cleanUI(state.View()))
+	}
+
+	// 6. Move down to Options -> Tab enters Right Quick Options Drawer -> adjust Status line to Harbor inline -> Tab returns left!
+	press("down")
+	pressKey(tea.KeyMsg{Type: tea.KeyTab})
+	if state.(harborModel).formPane != "right" {
+		t.Fatal("Tab on Options did not focus right Options drawer")
+	}
+	// Navigate to last option (Status line) via up (wraps to last) and cycle right -> Harbor!
+	press("up", "right")
+	pressKey(tea.KeyMsg{Type: tea.KeyTab})
+	cur = state.(harborModel)
+	if cur.formPane != "left" || codexOptionsValue(cur.draft.CodexOptions).StatusLine != "harbor" {
+		t.Fatalf("inline right Options drawer did not toggle Status line=harbor: pane=%q opts=%+v", cur.formPane, cur.draft.CodexOptions)
+	}
+
+	// 7. Move down to Name -> Enter edits inline -> type name -> Enter saves!
+	press("down", "enter")
+	for _, r := range "workbench-run" {
+		pressKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	press("enter")
+	if cur := state.(harborModel); cur.formNameEditing || cur.draft.Name != "workbench-run" {
+		t.Fatalf("inline Name save failed: editing=%v name=%q", cur.formNameEditing, cur.draft.Name)
+	}
+
+	// 8. Switch Client inline (Codex -> Antigravity): Connection becomes readonly & skipped by Up/Down, AGY model drawer works in right pane!
+	cur = state.(harborModel)
+	cur.formFocus = formClient
+	state = cur
+	press("right")
+	cur = state.(harborModel)
+	if cur.selectedClient() != agyClient || cur.draft.Profile == nil || cur.draft.Profile.ProfileID != "prof-agy" {
+		t.Fatalf("inline Client stepper did not switch to AGY: client=%q profile=%+v", cur.selectedClient(), cur.draft.Profile)
+	}
+	// Down from Client must skip readonly Connection and land directly on Model!
+	press("down")
+	if state.(harborModel).formFocus != formModel {
+		t.Fatalf("Down from AGY Client did not skip readonly Connection to Model: got focus=%d", state.(harborModel).formFocus)
+	}
+	press("enter", "down", "left", "right", "enter")
+	if cur := state.(harborModel); cur.formPane != "left" || cur.draft.AGYOptions == nil || cur.draft.AGYOptions.Model != "gemini-4-neon-high" {
+		t.Fatalf("right AGY Model drawer apply failed: pane=%q opts=%+v", cur.formPane, cur.draft.AGYOptions)
+	}
+
+	// 9. Pressure-test all sizes (160x45, 105x33, 100x30, 80x24, 60x24, 48x12, 45x12) + NO_COLOR + ASCII for zero overflow.
+	for _, mode := range []string{"color", "no-color", "ascii"} {
+		switch mode {
+		case "color":
+			_ = os.Unsetenv("NO_COLOR")
+			_ = os.Unsetenv("AGENT_HARBOR_ASCII")
+		case "no-color":
+			t.Setenv("NO_COLOR", "1")
+			_ = os.Unsetenv("AGENT_HARBOR_ASCII")
+		case "ascii":
+			t.Setenv("NO_COLOR", "1")
+			t.Setenv("AGENT_HARBOR_ASCII", "1")
+		}
+		for _, sz := range [][2]int{{160, 45}, {105, 33}, {100, 30}, {80, 24}, {60, 24}, {48, 12}, {45, 12}} {
+			resized, _ := state.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
+			frame := resized.View()
+			lines := strings.Split(frame, "\n")
+			if len(lines) != sz[1] {
+				t.Fatalf("mode=%s size=%v height=%d want %d", mode, sz, len(lines), sz[1])
+			}
+			for _, ln := range lines {
+				if ansi.StringWidth(ln) > sz[0] {
+					t.Fatalf("mode=%s size=%v overflow (%d > %d): %q", mode, sz, ansi.StringWidth(ln), sz[0], ln)
+				}
+				if mode == "ascii" {
+					for _, r := range ln {
+						if r > 127 {
+							t.Fatalf("ascii size=%v non-ASCII rune %q in %q", sz, r, ln)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestOptionsSteppersTabPaneAndCLIClientsJumpFromNewSession(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
+	svc := &fakeCLIService{statuses: sampleCLIStatuses()}
+	m := newHarborModel(svc)
+	m.width, m.height = 105, 33
+	m.formActive = true
+	m.screen = "new-form"
+	m.formFocus = formClient
+	m.environment = appEnvironment{Directory: t.TempDir(), CodexVersion: "0.172.0"}
+	m.draft = sessionDraft{Directory: m.environment.Directory, Connection: "local", Name: "keep-draft"}
+
+	// 1. Press 'c' on Client in New session -> jumps to CLI clients; Esc returns straight back to New session preserving draft!
+	var state tea.Model = m
+	next, cmd := state.Update(uiKey("c"))
+	state = settleApp(next, cmd)
+	if cur := state.(harborModel); cur.screen != "cli-clients" || cur.cliReturn != "new-form" {
+		t.Fatalf("pressing c on Client did not jump to cli-clients: screen=%q return=%q", cur.screen, cur.cliReturn)
+	}
+	// On wide CLI clients, Codex (row 0) has UpdateAvailable=true -> Enter opens cli-confirm-update directly, while 'i' opens Details!
+	cliView := cleanUI(state.View())
+	if !strings.Contains(cliView, "Installed") || strings.Count(cliView, "Compatible") != 1 {
+		t.Fatalf("CLI clients view missing Installed band or duplicated Compatible:\n%s", cliView)
+	}
+	next, _ = state.Update(uiKey("i"))
+	if next.(harborModel).screen != "cli-detail" {
+		t.Fatalf("i did not open cli-detail: %q", next.(harborModel).screen)
+	}
+	next, _ = next.Update(uiKey("esc"))
+	next, _ = next.Update(uiKey("enter"))
+	if next.(harborModel).screen != "cli-confirm-update" {
+		t.Fatalf("Enter on updatable client in wide mode did not open cli-confirm-update: %q", next.(harborModel).screen)
+	}
+	next, _ = next.Update(uiKey("esc"))
+	next, _ = next.Update(uiKey("esc"))
+	returned := next.(harborModel)
+	if returned.screen != "new-form" || !returned.formActive || returned.draft.Name != "keep-draft" {
+		t.Fatalf("Esc from CLI clients did not return to new-form with draft preserved: screen=%q active=%v draft=%+v", returned.screen, returned.formActive, returned.draft)
+	}
+
+	// 2. Open Codex Options -> verify ◀ / ▶ stepper arrows, Tab pane switching, and single-click choice application!
+	returned.openCodexOptions(codexOptionEditor{returnScreen: "new-form"})
+	optView := cleanUI(returned.View())
+	if !strings.Contains(optView, "◀ Inherited ▶") {
+		t.Fatalf("Codex Options missing focused ◀ Inherited ▶ stepper:\n%s", optView)
+	}
+	// Tab switches focus to right pane ("choose"), Tab again returns to left pane ("")!
+	s1, _ := returned.Update(tea.KeyMsg{Type: tea.KeyTab})
+	if s1.(harborModel).codexEditor.mode != "choose" {
+		t.Fatalf("Tab did not focus right Options pane: mode=%q", s1.(harborModel).codexEditor.mode)
+	}
+	s2, _ := s1.Update(tea.KeyMsg{Type: tea.KeyTab})
+	if s2.(harborModel).codexEditor.mode != "" {
+		t.Fatalf("second Tab did not return to left Options pane: mode=%q", s2.(harborModel).codexEditor.mode)
+	}
+	// Single-click a choice in the right pane while left pane is active -> immediately selects it!
+	optModel := s2.(harborModel)
+	optPage, _ := optModel.codexOptionsPage()
+	clicked := false
+	for _, h := range optPage.Hits {
+		if h.ID == "option-choice:2" { // Workspace write
+			res, _, _ := optModel.codexOptionsInput(tea.MouseMsg{X: h.X, Y: h.Y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+			optModel = res.(harborModel)
+			clicked = true
+			break
+		}
+	}
+	if !clicked || optModel.codexEditor.value.SandboxMode != "workspace-write" || optModel.codexEditor.mode != "" {
+		t.Fatalf("single-click right-pane choice did not immediately apply workspace-write: clicked=%v mode=%q val=%q", clicked, optModel.codexEditor.mode, optModel.codexEditor.value.SandboxMode)
+	}
+	if !optModel.codexEditor.fieldModified(optionSandbox) {
+		t.Fatal("modified Sandbox option was not flagged as modified")
+	}
+}
+
+func TestWorkbenchClientDrawerTieredOrderingFoldingAndFirstClassStepper(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
+	fake := &fakeApplicationService{}
+	m := newHarborModel(fake)
+	m.width, m.height = 110, 34
+	m.formActive = true
+	m.screen = "new-form"
+	m.formFocus = formClient
+	m.environment = appEnvironment{
+		Directory:    t.TempDir(),
+		CodexVersion: "codex-cli 0.172.0",
+		AGYVersion:   "1.5.19",
+		Clients: []clientCapability{
+			{Target: "pi", Label: "pi", Command: "pi", Available: true},
+			{Target: "omp", Label: "omp", Command: "omp", Available: true},
+			{Target: "claude", Label: "claude", Command: "claude", Available: true},
+			{Target: "copilot", Label: "copilot"},
+			{Target: "devin", Label: "devin"},
+			{Target: "droid", Label: "droid"},
+			{Target: "kimi", Label: "kimi", Command: "kimi", Available: true},
+			{Target: "opencode", Label: "opencode", Command: "opencode", Available: true},
+			{Target: "kilo", Label: "kilo"},
+			{Target: "hermes", Label: "hermes"},
+			{Target: "qodercli", Label: "qodercli"},
+			{Target: "qwen", Label: "qwen"},
+			{Target: "cursor", Label: "cursor"},
+			{Target: "mastracode", Label: "mastracode"},
+			{Target: agyIntegrationTarget, Label: agyIntegrationTarget, Command: agyClient, Available: true},
+			{Target: "grok", Label: "grok", Command: "grok", Available: true},
+		},
+	}
+	m.draft = sessionDraft{Directory: m.environment.Directory, Connection: "local"}
+
+	view := cleanUI(m.View())
+	// 1. Even with 8 installed executables, left-column stepper directly exposes [Codex] · Antigravity!
+	if !strings.Contains(view, "[Codex] · Antigravity") {
+		t.Fatalf("left Client stepper hid Antigravity behind experimental CLIs:\n%s", view)
+	}
+	// 2. Right drawer places Supported (Codex 0.172.0, Antigravity CLI 1.5.19) at top, Installed · experimental next, and folds 9 hook-only items at bottom!
+	for _, want := range []string{"Supported", "Native + Magpie · 0.172.0", "Antigravity CLI", "Native only · 1.5.19", "Installed · experimental", "Claude Code", "OpenCode", "Not installed / hook only (9)"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("client drawer missing %q:\n%s", want, view)
+		}
+	}
+	if strings.Contains(view, "codex-cli 0.172.0") || strings.Contains(view, "mastracode") {
+		t.Fatalf("expected deduplicated Codex version and folded hook-only items:\n%s", view)
+	}
+	idxSupported := strings.Index(view, "Antigravity CLI")
+	idxExp := strings.Index(view, "Claude Code")
+	idxFold := strings.Index(view, "Not installed / hook only (9)")
+	if !(idxSupported < idxExp && idxExp < idxFold) {
+		t.Fatalf("wrong tier ordering: supported=%d exp=%d fold=%d\n%s", idxSupported, idxExp, idxFold, view)
+	}
+
+	// 3. Expanding the folded row in the right drawer reveals mastracode; Enter again collapses it.
+	var state tea.Model = m
+	state, _ = state.Update(tea.KeyMsg{Type: tea.KeyTab}) // focus right drawer
+	// Move down to toggle row (0=Codex, 1=AGY, 2..7=6 experimental -> 8=toggle)
+	for range 8 {
+		state, _ = state.Update(uiKey("down"))
+	}
+	state, _ = state.Update(uiKey("enter"))
+	if !strings.Contains(cleanUI(state.View()), "mastracode") {
+		t.Fatalf("expanding toggle row did not reveal hook-only targets:\n%s", cleanUI(state.View()))
+	}
+	state, _ = state.Update(uiKey("enter"))
+	if strings.Contains(cleanUI(state.View()), "mastracode") {
+		t.Fatalf("collapsing toggle row did not hide hook-only targets:\n%s", cleanUI(state.View()))
+	}
+}
+

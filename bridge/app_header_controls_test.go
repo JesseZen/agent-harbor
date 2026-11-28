@@ -160,30 +160,36 @@ func TestHeaderControlsRootVsSubpagesAndNewSessionExclusion(t *testing.T) {
 		}
 	}
 
-	// New session workbench screens remain untouched.
+	// New session workbench and subpages show both win:back and win:close.
 	for _, scr := range []string{"new-form", "new-cli", "new-catalog", "new-directory", "new-recovery", "new-project-loading"} {
 		m, _ := formFixture()
 		m.screen = scr
 		p := m.renderedPage()
-		if _, hasBack := findPageHit(p, winBackID); hasBack {
-			t.Fatalf("excluded screen %q unexpectedly rendered win:back", scr)
+		if _, hasBack := findPageHit(p, winBackID); !hasBack {
+			t.Fatalf("new session screen %q missing win:back", scr)
 		}
-		if _, hasClose := findPageHit(p, winCloseID); hasClose {
-			t.Fatalf("excluded screen %q unexpectedly rendered win:close", scr)
+		if _, hasClose := findPageHit(p, winCloseID); !hasClose {
+			t.Fatalf("new session screen %q missing win:close", scr)
 		}
 	}
 	{
 		m, _ := formFixture()
 		m.openCodexOptions(codexOptionEditor{returnScreen: "new-form"})
 		p := m.renderedPage()
-		if _, hasClose := findPageHit(p, winCloseID); hasClose {
-			t.Fatal("draft codex-options unexpectedly rendered win:close")
+		if _, hasBack := findPageHit(p, winBackID); !hasBack {
+			t.Fatal("draft codex-options missing win:back")
+		}
+		if _, hasClose := findPageHit(p, winCloseID); !hasClose {
+			t.Fatal("draft codex-options missing win:close")
 		}
 		m.previous = "new-form"
 		m.screen = "help"
 		p = m.renderedPage()
-		if _, hasClose := findPageHit(p, winCloseID); hasClose {
-			t.Fatal("new-form help unexpectedly rendered win:close")
+		if _, hasBack := findPageHit(p, winBackID); !hasBack {
+			t.Fatal("new-form help missing win:back")
+		}
+		if _, hasClose := findPageHit(p, winCloseID); !hasClose {
+			t.Fatal("new-form help missing win:close")
 		}
 	}
 }

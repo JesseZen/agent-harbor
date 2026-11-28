@@ -72,6 +72,7 @@ func (o codexOptions) compactExceedsWindow(choice string) bool {
 
 type codexOptionEditor struct {
 	value                    codexOptions
+	initial                  codexOptions
 	field                    int
 	mode                     string
 	cursor                   int
@@ -86,8 +87,88 @@ type codexOptionEditor struct {
 	defaults                 *profileCodexDefaults
 	project                  string
 	responsesFormat          responsesFormat
+	initialResponses         responsesFormat
 	automaticResponses       responsesFormat
 	responsesLiteUnavailable string
+}
+
+func cloneCodexOptions(o codexOptions) codexOptions {
+	cp := o
+	if o.ContextWindow != nil {
+		v := *o.ContextWindow
+		cp.ContextWindow = &v
+	}
+	if o.AutoCompactTokenLimit != nil {
+		v := *o.AutoCompactTokenLimit
+		cp.AutoCompactTokenLimit = &v
+	}
+	if o.PostTurnCompactPercent != nil {
+		v := *o.PostTurnCompactPercent
+		cp.PostTurnCompactPercent = &v
+	}
+	if len(o.WritableDirs) > 0 {
+		cp.WritableDirs = slices.Clone(o.WritableDirs)
+	}
+	return cp
+}
+
+func sameInt64Ptr(a, b *int64) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func (editor codexOptionEditor) fieldModified(field int) bool {
+	switch field {
+	case optionSandbox:
+		return editor.value.SandboxMode != editor.initial.SandboxMode
+	case optionApproval:
+		return editor.value.ApprovalPolicy != editor.initial.ApprovalPolicy
+	case optionReasoning:
+		return editor.value.ReasoningEffort != editor.initial.ReasoningEffort
+	case optionServiceTier:
+		return editor.value.ServiceTier != editor.initial.ServiceTier
+	case optionWindow:
+		return !sameInt64Ptr(editor.value.ContextWindow, editor.initial.ContextWindow)
+	case optionCompact:
+		return !sameInt64Ptr(editor.value.AutoCompactTokenLimit, editor.initial.AutoCompactTokenLimit)
+	case optionPostTurn:
+		return !sameInt64Ptr(editor.value.PostTurnCompactPercent, editor.initial.PostTurnCompactPercent)
+	case optionDirectories:
+		return !slices.Equal(editor.value.WritableDirs, editor.initial.WritableDirs)
+	case optionResponsesFormat:
+		return editor.responsesFormat != editor.initialResponses
+	case optionStatusLine:
+		return editor.value.StatusLine != editor.initial.StatusLine
+	}
+	return false
+}
+
+func (editor codexOptionEditor) fieldApplied(field int) bool {
+	switch field {
+	case optionSandbox:
+		return editor.value.SandboxMode != ""
+	case optionApproval:
+		return editor.value.ApprovalPolicy != ""
+	case optionReasoning:
+		return editor.value.ReasoningEffort != ""
+	case optionServiceTier:
+		return editor.value.ServiceTier != ""
+	case optionWindow:
+		return editor.value.ContextWindow != nil
+	case optionCompact:
+		return editor.value.AutoCompactTokenLimit != nil
+	case optionPostTurn:
+		return editor.value.PostTurnCompactPercent != nil
+	case optionDirectories:
+		return len(editor.value.WritableDirs) > 0
+	case optionResponsesFormat:
+		return editor.responsesFormat != "" && editor.responsesFormat != responsesAutomatic
+	case optionStatusLine:
+		return editor.value.StatusLine == "harbor"
+	}
+	return false
 }
 
 type codexReasoningRequest struct {
@@ -274,8 +355,8 @@ func (editor codexOptionEditor) currentChoice() string {
 	return ""
 }
 
-func (editor codexOptionEditor) quickChoices() []string {
-	switch editor.field {
+func (editor codexOptionEditor) quickChoicesFor(field int) []string {
+	switch field {
 	case optionSandbox:
 		return codexSandboxModes
 	case optionApproval:
@@ -287,7 +368,7 @@ func (editor codexOptionEditor) quickChoices() []string {
 	case optionServiceTier:
 		return codexServiceTiers
 	case optionWindow, optionCompact:
-		return contextPresets(editor.field)
+		return contextPresets(field)
 	case optionResponsesFormat:
 		if editor.responsesLiteUnavailable == "" {
 			return []string{string(responsesAutomatic), string(responsesStandard), string(responsesLite)}
@@ -297,6 +378,10 @@ func (editor codexOptionEditor) quickChoices() []string {
 		return codexStatusLineModes
 	}
 	return nil
+}
+
+func (editor codexOptionEditor) quickChoices() []string {
+	return editor.quickChoicesFor(editor.field)
 }
 
 func (editor codexOptionEditor) fieldChoices() []string {
@@ -469,6 +554,8 @@ func (m *harborModel) openCodexOptions(editor codexOptionEditor) {
 			editor.responsesLiteUnavailable = "This route does not advertise Responses Lite."
 		}
 	}
+	editor.initial = cloneCodexOptions(editor.value)
+	editor.initialResponses = editor.responsesFormat
 	m.codexEditor = editor
 	m.screen, m.scroll, m.uiFocus, m.notice = codexOptionsScreen, 0, "", ""
 }
@@ -512,9 +599,25 @@ func (m harborModel) codexOptionsInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			page, _ := m.codexOptionsPage()
 			target := page.target(event.X, event.Y)
 			kind, value, _ := strings.Cut(target, ":")
-			index, _ := strconv.Atoi(value)
+			fieldPart, subAction, hasSub := strings.Cut(value, ":")
+			index, _ := strconv.Atoi(fieldPart)
 			switch kind {
 			case "option-field":
+				if hasSub && (subAction == "prev" || subAction == "next") {
+					editor.field, editor.mode, editor.directoryDraft, m.notice = index, "", nil, ""
+					if len(editor.quickChoices()) > 1 {
+						dir := 1
+						if subAction == "prev" {
+							dir = -1
+						}
+						editor.cycleChoice(dir)
+					}
+					cmd := m.requestCodexReasoning()
+					return m, cmd, true
+				}
+				if editor.mode != "" {
+					editor.mode, editor.directoryDraft = "", nil
+				}
 				if editor.field != index {
 					editor.field, m.notice = index, ""
 					cmd := m.requestCodexReasoning()
@@ -522,17 +625,28 @@ func (m harborModel) codexOptionsInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 				}
 				key = "enter"
 			case "option-choice":
-				if editor.mode == "" {
-					editor.openChoices()
-					editor.cursor, m.notice = index, ""
-					cmd := m.requestCodexReasoning()
-					return m, cmd, true
+				choices := editor.fieldChoices()
+				if index >= 0 && index < len(choices) {
+					if editor.mode == "" {
+						choice := choices[index]
+						if editor.choiceUnavailable(choice) {
+							return m, nil, true
+						}
+						m.notice = ""
+						if choice == customCodexOption {
+							cmd := m.codexOptionText("number", editor.currentChoice())
+							return m, cmd, true
+						}
+						editor.selectChoice(choice)
+						cmd := m.requestCodexReasoning()
+						return m, cmd, true
+					}
+					if editor.cursor != index {
+						editor.cursor = index
+						return m, nil, true
+					}
+					key = "enter"
 				}
-				if editor.cursor != index {
-					editor.cursor = index
-					return m, nil, true
-				}
-				key = "enter"
 			case "option-dir":
 				editor.dirCursor = index
 			case "option":
@@ -567,6 +681,26 @@ func (m harborModel) codexOptionsInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		return m, nil, true
 	}
 	if key == "" {
+		return m, nil, true
+	}
+	if key == "tab" || key == "shift+tab" {
+		if editor.mode == "" && m.codexOptionsIsSplit() {
+			m.notice = ""
+			if editor.field == optionDirectories {
+				editor.mode, editor.dirCursor = "dirs", 0
+				editor.directoryDraft = slices.Clone(editor.value.WritableDirs)
+				return m, nil, true
+			}
+			editor.openChoices()
+			cmd := m.requestCodexReasoning()
+			return m, cmd, true
+		}
+		if editor.mode == "choose" || editor.mode == "dirs" {
+			editor.mode = ""
+			editor.directoryDraft = nil
+			m.notice = ""
+			return m, nil, true
+		}
 		return m, nil, true
 	}
 	var delta int
@@ -780,6 +914,7 @@ func (m harborModel) applyCodexEditor() (tea.Model, tea.Cmd, bool) {
 		next.notice = ""
 		if editor.defaults != nil {
 			next.codexEditor.defaults, next.codexEditor.value = &saved, saved.Saved
+			next.codexEditor.initial = cloneCodexOptions(saved.Saved)
 			next.notice = "Codex defaults saved."
 			return nil
 		}
@@ -844,6 +979,7 @@ func (m harborModel) loadCodexDefaults(binding profileBinding, project string, k
 			}
 		} else {
 			next.codexEditor.value = result.Saved
+			next.codexEditor.initial = cloneCodexOptions(result.Saved)
 		}
 		next.codexEditor.defaults, next.codexEditor.project = &result, result.Project
 		next.codexEditor.mode, next.notice = "", ""

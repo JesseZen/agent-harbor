@@ -364,6 +364,7 @@ func (m harborModel) directoryPage() uiPage {
 	d := m.picker
 	rows := d.matches()
 	p.title("Choose project")
+	p.PinnedTop = 1
 	p.search(d.query.Value(), "Search known projects or enter /path/", m.uiFocus == "search", d.query)
 	scope := "Known projects · search only known paths"
 	if d.scope != "known sources" {
@@ -383,18 +384,25 @@ func (m harborModel) directoryPage() uiPage {
 	if status != "" {
 		p.line(status)
 	}
-	p.Hint = "↑↓/jk select · ←→/hl browse · / search"
+	p.Hint = "↑↓/jk select · ←→/hl open/up · / filter · ⇥ pane"
 	if !d.list {
-		p.Hint = "Type search · ↑↓ list"
+		p.Hint = "Type filter or /path/ · ↑↓/⇥ list"
 	}
 	// Reserve the fixed shortcut bar before sizing the directory list.
 	disabled := ""
 	if len(rows) == 0 || d.searching {
 		disabled = "Select a directory first"
 	}
-	p.shortcuts([]uiAction{{ID: "dir-use", Label: "Use this folder", Key: "enter", Primary: true, Disabled: disabled}, {ID: "dir-cancel", Label: "Cancel", Key: "esc"}}, m.uiFocus)
-	p.shortcuts([]uiAction{{ID: "dir-browse", Label: "Browse", Key: "ctrl+b"}, {ID: "dir-recursive", Label: "Recursive", Key: "ctrl+r"}, {ID: "dir-known", Label: "Known", Key: "ctrl+k"}}, m.uiFocus)
-	p.shortcuts([]uiAction{{ID: "dir-retry", Label: "Retry", Key: "ctrl+t"}, {ID: "dir-details", Label: "Preview", Key: "ctrl+p"}}, m.uiFocus)
+	scopeToggleLabel := "Browse"
+	if d.scope != "known sources" {
+		scopeToggleLabel = "Known"
+	}
+	p.shortcuts([]uiAction{
+		{ID: "dir-use", Label: "Use folder", Key: "enter", Primary: true, Disabled: disabled},
+		{ID: "dir-toggle", Label: scopeToggleLabel, Key: "b"},
+		{ID: "dir-details", Label: "Details", Key: "i"},
+		{ID: "dir-cancel", Label: "Cancel", Key: "esc"},
+	}, m.uiFocus)
 	if d.details {
 		selected := d.root
 		if len(rows) > 0 {
@@ -414,8 +422,12 @@ func (m harborModel) directoryPage() uiPage {
 		return p.finish(0)
 	}
 	remaining := max(0, p.Height-len(p.Lines)-len(p.shortcutBar().Lines))
+	showInlinePreview := remaining >= 6 && len(rows) > 0
+	if showInlinePreview {
+		remaining -= 2
+	}
 	listTop := len(p.Lines)
-	count := remaining / 2
+	count := max(1, remaining/2)
 	start := m.listStart(d.cursor, count)
 	p.ListStart = start
 	for i := start; i < min(len(rows), start+count); i++ {
@@ -424,11 +436,14 @@ func (m harborModel) directoryPage() uiPage {
 		id := "dir-path:" + e.path
 		selected := e.path == m.draft.Directory
 		row := m.rowStyle(id, i == d.cursor && d.list, selected)
-		mark := "📂"
-		if selected {
-			mark = selectorMark(true) + " " + mark
+		mark := selectorMark(selected)
+		prefix := row.marker()
+		if mark != "" {
+			prefix += mark + " "
+		} else {
+			prefix += "  "
 		}
-		name := row.marker() + mark + " " + cleanUI(filepath.Base(e.path))
+		name := prefix + cleanUI(filepath.Base(e.path))
 		source := " · " + cleanUI(e.source)
 		name = ansi.Truncate(name, max(4, p.Width-2-ansi.StringWidth(source)), "…")
 		p.line(paint(row.style("text"), name) + row.line(source, "muted", p.Width-2-ansi.StringWidth(name)))
@@ -437,6 +452,14 @@ func (m harborModel) directoryPage() uiPage {
 	}
 
 	p.scrollRail(listTop, len(p.Lines)-listTop, len(rows)*2, start*2)
+	if showInlinePreview {
+		sel := rows[min(max(0, d.cursor), len(rows)-1)]
+		if d.preview != "" && d.previewPath == sel.path {
+			p.line(paint(fg("muted"), ansi.Truncate(cleanUI(d.preview), max(1, p.Width-2), "…")))
+		} else {
+			p.line(paint(fg("muted"), "←/→ browse parent or subfolder · Enter selects"))
+		}
+	}
 	return p.finish(0)
 }
 func (m harborModel) directoryPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
@@ -468,6 +491,31 @@ func (m harborModel) directoryPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 			m.uiFocus = "dir-list"
 			d.list = true
 			d.query.Blur()
+			return m, m.requestDirectoryPreview(), true
+		case id == "dir-toggle":
+			if d.scope == "known sources" {
+				root := d.root
+				rows := d.matches()
+				if len(rows) > 0 {
+					root = rows[min(d.cursor, len(rows)-1)].path
+				}
+				d.query.SetValue("")
+				d.filter = ""
+				d.list = true
+				d.query.Blur()
+				return m, m.browseDirectory(root, false), true
+			}
+			if d.cancel != nil {
+				d.cancel()
+			}
+			d.generation++
+			d.searching = false
+			d.err = nil
+			d.scope = "known sources"
+			d.entries = append([]directoryEntry(nil), d.known...)
+			d.query.SetValue("")
+			d.filter = ""
+			d.cursor = 0
 			return m, m.requestDirectoryPreview(), true
 		case id == "dir-known":
 			if d.cancel != nil {
@@ -537,9 +585,28 @@ func (m harborModel) directoryPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 		}
 	}
 	switch key.String() {
+	case "tab", "shift+tab":
+		if m.picker.details {
+			return m, nil, true
+		}
+		if m.picker.list {
+			return activate("search")
+		}
+		m.uiFocus = "dir-list"
+		m.picker.list = true
+		m.picker.query.Blur()
+		return m, nil, true
 	case "/":
 		if m.picker.list {
 			return activate("search")
+		}
+	case "b":
+		if m.picker.list && !m.picker.details {
+			return activate("dir-toggle")
+		}
+	case "i":
+		if m.picker.list && !m.picker.details {
+			return activate("dir-details")
 		}
 	case "up", "down":
 		if !m.picker.list && !m.picker.details {

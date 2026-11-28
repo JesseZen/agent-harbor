@@ -918,8 +918,13 @@ func TestAGYOptionsTUIEditorNewFormStoppedSessionAndCodexSwitchIsolation(t *test
 	if !strings.Contains(formView, "Gemini 3 Pro") {
 		t.Fatalf("New session Model row missing selected model display name:\n%s", formView)
 	}
-	if !strings.Contains(formView, "medium · Plan · Skip approvals · Sandbox · compact 0.5M · +1 dir") {
-		t.Fatalf("New session form missing non-duplicate AGY options summary:\n%s", formView)
+	if summary := current.newSessionOptionsSummary(); summary != "medium · Plan · Skip approvals · Sandbox · compact 0.5M · +1 dir" {
+		t.Fatalf("New session non-duplicate AGY options summary = %q", summary)
+	}
+	for _, want := range []string{"Plan", "Skip approvals", "medium", "On", "0.5M", "/tmp/extra-dir"} {
+		if !strings.Contains(formView, want) {
+			t.Fatalf("New session workbench missing AGY option %q:\n%s", want, formView)
+		}
 	}
 
 	// 5. Switch AGY -> Codex -> AGY: Codex keeps its CodexOptions and never sees AGYOptions; switching back restores remembered AGYOptions (without AdditionalDirs)!

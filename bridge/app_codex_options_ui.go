@@ -7,6 +7,19 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
+func (m harborModel) codexOptionsIsSplit() bool {
+	editor := m.codexEditor
+	if editor.mode == "confirm" || editor.mode == "project" || m.width < 90 {
+		return false
+	}
+	page := newUIPage(m.width, m.height)
+	actions, hint := editor.controls(true)
+	page.shortcuts(actions, "")
+	page.Hint = hint
+	capacity := max(1, page.Height-len(page.shortcutBar().Lines))
+	return capacity >= 13
+}
+
 func (m harborModel) codexOptionsPage() (uiPage, bool) {
 	if m.screen != codexOptionsScreen {
 		return uiPage{}, false
@@ -14,14 +27,15 @@ func (m harborModel) codexOptionsPage() (uiPage, bool) {
 	editor := m.codexEditor
 	page := newUIPage(m.width, m.height)
 	page.title(editor.title())
-	actions, hint := editor.controls()
+	page.PinnedTop = 1
+	split := m.codexOptionsIsSplit()
+	actions, hint := editor.controls(split)
 	page.shortcuts(actions, "")
 	page.Hint = hint
 	capacity := max(1, page.Height-len(page.shortcutBar().Lines))
-	split := page.Width >= 90 && capacity >= 13 && editor.mode != "confirm" && editor.mode != "project"
 	switch {
 	case split:
-		leftWidth := max(43, min(50, page.Width*42/100))
+		leftWidth := max(42, min(50, page.Width*43/100))
 		left := newUIPage(leftWidth+2, capacity)
 		right := newUIPage(page.Width-leftWidth-4, max(capacity, len(editor.directoryDraft)+10))
 		m.codexOptionOverview(&left, true)
@@ -51,7 +65,7 @@ func (m harborModel) codexOptionsPage() (uiPage, bool) {
 	}
 }
 
-func (editor codexOptionEditor) controls() ([]uiAction, string) {
+func (editor codexOptionEditor) controls(split bool) ([]uiAction, string) {
 	switch editor.mode {
 	case "number", "path", "project":
 		return []uiAction{{ID: "option:enter", Label: "Accept field", Key: "enter"}, {ID: "option:esc", Label: "Cancel edit", Key: "esc"}}, ""
@@ -60,18 +74,30 @@ func (editor codexOptionEditor) controls() ([]uiAction, string) {
 		if editor.field == optionResponsesFormat && editor.choiceUnavailable(editor.fieldChoices()[editor.cursor]) {
 			selectAction.Disabled = "Responses Lite unavailable"
 		}
-		return []uiAction{selectAction, {ID: "option:esc", Label: "Cancel edit", Key: "esc"}}, "↑↓/jk choose"
+		hint := "↑↓/jk choose"
+		if split {
+			hint += " · ⇥ fields"
+		}
+		return []uiAction{selectAction, {ID: "option:esc", Label: "Cancel edit", Key: "esc"}}, hint
 	case "dirs":
 		actions := []uiAction{
 			{ID: "option:enter", Label: "Done", Key: "enter", Primary: true},
 			{ID: "option:n", Label: "Add directory", Key: "n"},
 			{ID: "option:esc", Label: "Cancel edit", Key: "esc"},
 		}
+		hint := ""
 		if len(editor.directoryDraft) > 0 {
 			actions = append(actions, uiAction{ID: "option:d", Label: "Remove selected", Key: "d"})
-			return actions, "↑↓/jk choose"
+			hint = "↑↓/jk choose"
 		}
-		return actions, ""
+		if split {
+			if hint != "" {
+				hint += " · ⇥ fields"
+			} else {
+				hint = "⇥ fields"
+			}
+		}
+		return actions, hint
 	case "confirm":
 		return []uiAction{{ID: "option:y", Label: "Save shared defaults", Key: "y"}, {ID: "option:esc", Label: "Cancel", Key: "esc"}}, ""
 	default:
@@ -92,6 +118,9 @@ func (editor codexOptionEditor) controls() ([]uiAction, string) {
 		if len(editor.quickChoices()) > 1 {
 			hint += " · ←→/hl change"
 		}
+		if split {
+			hint += " · ⇥ pane"
+		}
 		return actions, hint
 	}
 }
@@ -108,9 +137,10 @@ func (m harborModel) codexOptionOverview(page *uiPage, split bool) int {
 	}
 	fields := editor.fields()
 	for _, field := range fields {
-		page.FieldColumn = max(page.FieldColumn, 8+ansi.StringWidth(codexOptionLabels[field]))
+		page.FieldColumn = max(page.FieldColumn, 4+ansi.StringWidth(codexOptionLabels[field]))
 	}
 	focused := 0
+	leftActive := editor.mode == ""
 	for _, field := range fields {
 		switch field {
 		case optionSandbox:
@@ -134,11 +164,25 @@ func (m harborModel) codexOptionOverview(page *uiPage, split bool) int {
 			value = contextTokens(*numeric.number())
 		}
 		id := fmt.Sprintf("option-field:%d", field)
-		if editor.mode == "" {
-			page.field(id, "", codexOptionLabels[field], value, active, active && !split)
-		} else {
-			page.listRow("", "", codexOptionLabels[field], value, uiRowStyle{selected: active})
+		hitID := id
+		if !leftActive && !split {
+			hitID = ""
 		}
+		stepper := len(editor.quickChoicesFor(field)) > 1
+		hovered := m.rowHover == id || strings.HasPrefix(m.rowHover, id+":")
+		page.controlRow(uiControlRow{
+			ID:         hitID,
+			Label:      codexOptionLabels[field],
+			Value:      value,
+			Cursor:     active,
+			Selected:   active && !leftActive,
+			Hovered:    hovered,
+			Modified:   editor.fieldModified(field),
+			Applied:    editor.fieldApplied(field),
+			ActivePane: leftActive,
+			Stepper:    stepper,
+			Drill:      !stepper,
+		})
 	}
 	return focused
 }
@@ -207,7 +251,15 @@ func (m harborModel) codexOptionDetail(page *uiPage, preview bool) int {
 		if editor.mode == "project" {
 			label = "Project for effective defaults"
 		}
-		page.line(paint(fg("section").Bold(true), label))
+		if preview {
+			page.line(paint(fg("label").Bold(true), label))
+		} else {
+			headPrefix := "▸ "
+			if asciiUI() {
+				headPrefix = "> "
+			}
+			page.line(paint(fg("brand").Bold(true), headPrefix+label))
+		}
 		switch editor.mode {
 		case "number", "path", "project":
 			placeholder := "Percent (0–100) · empty = inherited"
@@ -351,7 +403,7 @@ func (page *uiPage) codexOptionColumns(left, right uiPage, height, focused int) 
 	total := len(right.Lines)
 	right.Lines = right.Lines[start:min(start+height, total)]
 	right.scrollRail(0, len(right.Lines), total, start)
-	rows := max(len(left.Lines), len(right.Lines))
+	rows := max(height, max(len(left.Lines), len(right.Lines)))
 	for index := 0; index < rows; index++ {
 		leftLine, rightLine := "", ""
 		if index < len(left.Lines) {

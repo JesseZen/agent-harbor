@@ -10,7 +10,7 @@ type appNoticeExpired struct{ id uint64 }
 
 // Text fields own printable input, including the details shortcut.
 func (m harborModel) editingText() bool {
-	if m.codexEditorText() || m.agyEditorText() || m.remoteEditingText() {
+	if m.codexEditorText() || m.agyEditorText() || m.remoteEditingText() || m.newFormEditingText() {
 		return true
 	}
 	if m.screen == "new-directory" {
@@ -62,7 +62,9 @@ func (m harborModel) updatePage(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.suspended = true
 			return m, tea.Suspend
 		case "tab", "shift+tab":
-			return m, nil
+			if m.screen != "new-form" && m.screen != codexOptionsScreen && m.screen != agyOptionsScreen && m.screen != "new-directory" {
+				return m, nil
+			}
 		}
 		if m.settings == nil && !m.editingText() {
 			msg = navigationKey(key)
@@ -179,6 +181,9 @@ func (m harborModel) updateFrame(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return next, cmd
 	case appRemoteMachinesLoaded, appRemoteStatusLoaded, appRemoteActionDone, appRemoteProbeDone, appRemoteSetupEvent:
 		next, cmd, _ := m.remotePageInput(msg)
+		return next, cmd
+	case appWorkbenchMagpieLoaded:
+		next, cmd, _ := m.newSessionPageInput(msg)
 		return next, cmd
 	}
 	if m.settings != nil && !isRuntimeRefresh(msg) {

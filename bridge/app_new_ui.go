@@ -1,7 +1,6 @@
 package main
 
 import (
-	"path/filepath"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -377,77 +376,7 @@ func (m harborModel) newSessionPage() (uiPage, bool) {
 	case "new-directory":
 		return m.directoryPage(), true
 	case "new-form":
-		p.title("New session · Profile: " + m.profileDisplayLabel(m.draft.Profile))
-		model := "Native " + m.selectedClient() + " configuration (read-only)"
-		connection := "Native · " + m.selectedClient() + " settings and login"
-		if m.selectedClient() == agyClient {
-			currentModel := ""
-			if m.draft.AGYOptions != nil {
-				currentModel = m.draft.AGYOptions.Model
-			}
-			model = m.agyModelDisplayLabel(currentModel)
-			connection = "Native · official Google / Gemini Enterprise sign-in"
-		}
-		if m.selectedClient() == "codex" && m.environment.NativeConfig != "" {
-			model = m.environment.NativeConfig
-		}
-		if m.draft.Connection == "magpie" {
-			connection = "Magpie · choose instance and model"
-			model = "Choose a model or routing group"
-			if m.draft.Instance != "" {
-				connection = "Magpie · " + m.draft.Instance
-			}
-			if m.draft.Model != "" {
-				model = m.draft.Model
-				if effort := codexOptionsValue(m.draft.CodexOptions).ReasoningEffort; effort != "" {
-					model += " · " + effort
-				}
-			}
-		}
-		if m.draft.Connection != "local" && m.draft.Connection != "magpie" {
-			connection = "Unknown · choose explicitly"
-		}
-		name := m.draft.Name
-		if name == "" {
-			name = "Automatic · " + filepath.Base(m.draft.Directory)
-		}
-		values := []string{m.draft.Directory, clientLabel(m.selectedClient()), connection, model, m.newSessionOptionsSummary(), name}
-		icons := []string{"📂", "🤖", "🔌", "🧠", "🎛️", "💬"}
-		for i := range values {
-			if !m.formFieldVisible(i) {
-				continue
-			}
-			clickable := true
-			if i == formModel && m.draft.Connection != "magpie" && m.selectedClient() != agyClient {
-				clickable = false
-			}
-			if i == formConnection && m.selectedClient() == agyClient {
-				clickable = false
-			}
-			p.field("new-field:"+formLabels[i], icons[i], formLabels[i], values[i], m.formFocus == i, clickable)
-		}
-		if m.selectedClient() == agyClient {
-			for _, line := range strings.Split(ansi.Wrap("Shared OS Keychain login: external account switches outside Harbor cannot be verified.", max(1, p.Width-2), ""), "\n") {
-				p.line(paint(fg("muted"), line))
-			}
-		}
-		actions := []uiAction{{ID: "new-create", Label: "Create", Key: "ctrl+s", Primary: true}, {ID: "new-cancel", Label: "Cancel", Key: "esc"}}
-		if m.creating {
-			actions[0].Disabled = "Creating…"
-		}
-		focus := ""
-		if m.formFocus == formCreate {
-			focus = "new-create"
-		}
-		if m.formFocus == formCancel {
-			focus = "new-cancel"
-		}
-		p.shortcuts(actions, focus)
-		p.Hint = "↑↓/jk fields · Enter open"
-		if m.notice != "" {
-			p.line(cleanUI(m.notice))
-			p.shortcut(uiAction{ID: "new-details", Label: "Details", Key: "!"}, false)
-		}
+		return m.newFormWorkbenchPage(), true
 	case "new-cli":
 		p.title("Choose client")
 		query := m.input.Value()
@@ -476,7 +405,8 @@ func (m harborModel) newSessionPage() (uiPage, bool) {
 				status = "Native executable · recovery unverified"
 			}
 			id := "new-client:" + c.Target
-			p.listRow(id, "🤖", label, status, m.rowStyle(id, i == m.clientCursor && m.uiFocus != "new-client-search", kind == m.selectedClient()))
+			selected := kind == m.selectedClient()
+			p.listRow(id, selectorMark(selected), label, status, m.rowStyle(id, i == m.clientCursor && m.uiFocus != "new-client-search", selected))
 		}
 		p.scrollRail(listTop, len(p.Lines)-listTop, len(rows), start)
 		p.Hint = "↑↓/jk select · / search"
@@ -487,18 +417,22 @@ func (m harborModel) newSessionPage() (uiPage, bool) {
 		if len(rows) > 0 {
 			c := rows[min(max(0, m.clientCursor), len(rows)-1)]
 			if c.clientKind() == agyClient {
-				p.line("Native Google / Gemini Enterprise sign-in · shared OS Keychain")
-				p.line("Magpie: disabled for Antigravity sessions")
+				p.line(paint(fg("muted"), "Native Google / Gemini Enterprise sign-in · shared OS Keychain"))
+				p.line(paint(fg("muted"), "Magpie: disabled for Antigravity sessions"))
 			} else if c.Target != "codex" {
-				p.line("Identity: unknown · Recovery: unknown")
-				p.line("Magpie: unavailable · isolation unproven")
+				p.line(paint(fg("muted"), "Identity: unknown · Recovery: unknown"))
+				p.line(paint(fg("muted"), "Magpie: unavailable · isolation unproven"))
 			}
 		}
 		selectAction := uiAction{ID: "new-client-select", Label: "Select", Key: "enter", Primary: true}
 		if len(rows) == 0 {
 			selectAction.Disabled = "No matching clients; Esc clears search"
 		}
-		p.shortcuts([]uiAction{selectAction, {ID: "new-back", Label: "Cancel", Key: "esc"}}, m.uiFocus)
+		p.shortcuts([]uiAction{
+			selectAction,
+			{ID: "new-manage-cli", Label: "CLI clients", Key: "c"},
+			{ID: "new-back", Label: "Cancel", Key: "esc"},
+		}, m.uiFocus)
 		if m.notice != "" {
 			p.line(cleanUI(m.notice))
 		}
@@ -648,9 +582,16 @@ func (m harborModel) newSessionPage() (uiPage, bool) {
 	default:
 		return uiPage{}, false
 	}
+	p.PinnedTop = 1
 	return p.finish(0), true
 }
 func (m harborModel) newSessionPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
+	if _, ok := msg.(appWorkbenchMagpieLoaded); ok {
+		return m.newFormWorkbenchInput(msg)
+	}
+	if m.formActive && m.screen == "new-form" {
+		return m.newFormWorkbenchInput(msg)
+	}
 	if m.formActive && m.screen == "new-recovery" {
 		key := ""
 		switch v := msg.(type) {
@@ -814,6 +755,8 @@ func (m harborModel) newSessionPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 		case id == "new-agy-model-custom-save":
 			next, cmd := m.updateForm(uiKey("enter"))
 			return next, cmd, true
+		case id == "new-manage-cli":
+			return m.openCLIFromNewForm()
 		case id == "new-client-select":
 			rows := m.visibleCreationClients()
 			if m.clientCursor < 0 || m.clientCursor >= len(rows) {
@@ -881,6 +824,8 @@ func (m harborModel) newSessionPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 		switch k {
 		case "/":
 			return activate("search")
+		case "c":
+			return activate("new-manage-cli")
 		case "down", "j":
 			m.clientCursor = min(max(0, len(m.visibleCreationClients())-1), m.clientCursor+1)
 		case "up", "k":
@@ -999,6 +944,9 @@ func activateClient(m harborModel, c clientCapability) (tea.Model, tea.Cmd, bool
 			n.setDraftClient(agyClient)
 			n.draft.AGYOptions = n.environment.AGYOptions.saved()
 			n.screen = "new-form"
+			n.formPane = "left"
+			n.formDrawerMode = ""
+			n.ensureValidFormFocus()
 			n.uiFocus = ""
 			n.notice = ""
 			return n.prefetchAGYModels(false)
@@ -1096,8 +1044,14 @@ func activateClient(m harborModel, c clientCapability) (tea.Model, tea.Cmd, bool
 				}
 			}
 			n.screen = "new-form"
+			n.formPane = "left"
+			n.formDrawerMode = ""
+			n.ensureValidFormFocus()
 			n.uiFocus = ""
 			n.notice = ""
+			if n.newSessionUsesMagpie() && len(n.models) == 0 {
+				return n.prefetchWorkbenchMagpie()
+			}
 			return nil
 		})
 	}

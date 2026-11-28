@@ -231,13 +231,13 @@ def main():
             assert "✕" in hline and "←" not in hline, f"{cols}x{rows} sessions header wrong: {hline!r}"
             snapshot("header-sessions", cols)
 
-            # On 160x45, verify New session remains untouched (no ← or ✕).
+            # On 160x45, verify New session workbench renders both ← and ✕ and ← returns to Sessions.
             if idx == 0:
                 keys("n")
                 wait("New session")
                 _, new_hline = popup_header_row()
-                assert "✕" not in new_hline and "←" not in new_hline, f"New session should be excluded: {new_hline!r}"
-                keys("Escape")
+                assert "←" in new_hline and "✕" in new_hline, f"New session missing ←/✕: {new_hline!r}"
+                click_header_glyph("←")
                 wait("Header Cont")
 
             # 2. Open Session details (`i`), scroll down, verify header stays pinned and click `←` returns to Sessions.

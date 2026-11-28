@@ -449,6 +449,9 @@ func (f *fakeApplicationService) ProfileCatalog(b profileBinding, id string) ([]
 	}
 	return f.Catalog(id)
 }
+func (f *fakeApplicationService) ProfileMagpieCatalog(_ context.Context, req profileClientRequest, id string) ([]catalogModel, error) {
+	return f.ProfileCatalog(req.Binding, id)
+}
 
 func (f *fakeApplicationService) InspectExtensionsLocal(_ context.Context, binding profileBinding) (extensionSnapshot, error) {
 	if err := f.call("extensions-local-inspect"); err != nil {

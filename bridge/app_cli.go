@@ -370,15 +370,64 @@ func (m *harborModel) replaceCLIStatus(updated cliStatus) {
 	m.cli.statuses = append(m.cli.statuses, updated)
 }
 
+func (m *harborModel) syncEnvironmentFromCLIStatuses() {
+	for _, st := range m.cli.statuses {
+		switch st.ID {
+		case "codex":
+			if st.Installed && st.Version != "" {
+				m.environment.CodexVersion = st.Version
+			}
+		case agyClient, "antigravity":
+			if st.Installed && st.Version != "" {
+				m.environment.AGYVersion = st.Version
+			}
+		}
+		for i := range m.environment.Clients {
+			c := &m.environment.Clients[i]
+			if c.clientKind() == st.ID || (st.ID == "antigravity" && c.clientKind() == agyClient) {
+				if st.Installed && st.Path != "" {
+					c.Available = true
+					if c.Command == "" {
+						c.Command = st.BinaryName
+					}
+				}
+			}
+		}
+	}
+}
+
+func (m harborModel) cliActivatePrimary(st cliStatus) (tea.Model, tea.Cmd, bool) {
+	if job, ok := m.cliJobFor(st.ID); ok && job.Status == cliJobStatusRunning {
+		m.cli.watchingClientID = st.ID
+		m.screen = "cli-updating"
+		return m, m.scheduleCLIJobPoll(), true
+	}
+	if m.width >= 90 && (st.UpdateAvailable || !st.Installed) {
+		if _, err := buildCLIUpdatePlan(st, st.Source == cliSourceManaged || !st.Installed); err == nil {
+			return m.openCLIUpdateConfirm()
+		}
+	}
+	m.screen = "cli-detail"
+	m.cli.detailScroll = 0
+	return m, nil, true
+}
+
 func (m *harborModel) returnFromCLI() {
 	m.cli.plan = nil
 	m.cli.pathErr = ""
 	m.cli.pollingJobs = false
+	m.syncEnvironmentFromCLIStatuses()
 	if m.cliReturn == "settings" {
 		settings := m.openSettingsModel()
 		settings.cursor = settingCLIClients
 		m.settings = &settings
 		m.screen = "sessions"
+		m.cliReturn = ""
+		return
+	}
+	if m.cliReturn == "new-form" {
+		m.formActive = true
+		m.screen = "new-form"
 		m.cliReturn = ""
 		return
 	}
@@ -856,14 +905,7 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			for i, entry := range entries {
 				if !entry.isToggle && entry.status.ID == id {
 					if m.cli.cursor == i {
-						if job, ok := m.cliJobFor(entry.status.ID); ok && job.Status == cliJobStatusRunning {
-							m.cli.watchingClientID = entry.status.ID
-							m.screen = "cli-updating"
-							return m, m.scheduleCLIJobPoll(), true
-						}
-						m.screen = "cli-detail"
-						m.cli.detailScroll = 0
-						return m, nil, true
+						return m.cliActivatePrimary(entry.status)
 					}
 					m.cli.cursor = i
 					return m, nil, true
@@ -922,11 +964,11 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		case "esc", "q":
 			m.returnFromCLI()
 			return m, nil, true
-		case "up":
+		case "up", "k":
 			if len(entries) > 0 {
 				m.cli.cursor = (m.cli.cursor - 1 + len(entries)) % len(entries)
 			}
-		case "down":
+		case "down", "j":
 			if len(entries) > 0 {
 				m.cli.cursor = (m.cli.cursor + 1) % len(entries)
 			}
@@ -938,14 +980,7 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 					return m, nil, true
 				}
 				if key.String() == "enter" {
-					st := entry.status
-					if job, ok := m.cliJobFor(st.ID); ok && job.Status == cliJobStatusRunning {
-						m.cli.watchingClientID = st.ID
-						m.screen = "cli-updating"
-						return m, m.scheduleCLIJobPoll(), true
-					}
-					m.screen = "cli-detail"
-					m.cli.detailScroll = 0
+					return m.cliActivatePrimary(entry.status)
 				}
 			}
 		case "i":

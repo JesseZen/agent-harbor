@@ -1,13 +1,18 @@
 # Product acceptance gates
 
+## New session workbench, Options steppers and CLI clients jump
+
+`python3 -B bridge/tests/new_session_workbench_popup.py --binary HARBOR --herdr HERDR --codex NATIVE_CODEX --codex-auth CODEX_AUTH`
+runs an isolated Herdr 0.9.5/tmux workspace across outer `160×45`, `100×30`, `80×24`, and `60×24` popups with a loopback Magpie gateway and isolated native `agy` stub. It verifies the wide dual-pane `New session` workbench (`Tab` pane switching, inline `Client` and `Connection` steppers, readonly skip on `Connection`/`Model`, right-pane `Antigravity` and `Magpie` model drawers with inline `Effort`/`Reasoning` bars, `Options` `◀ … ▶` steppers and `Tab` pane switching, single-row inline `Name` editing, and `c` jump to `CLI clients` returning with draft intact) plus narrow single-column fallbacks across `100×30`, `80×24`, and `60×24`.
+
 ## Popup top-right Back and Close controls
 
 `python3 -B bridge/tests/header_controls_popup.py --binary HARBOR --herdr HERDR --codex NATIVE_CODEX [--output ANSI_DIR]`
 runs an isolated Herdr `0.9.5` / tmux workspace across outer `160×45`, `100×30`, `80×24`,
 and `60×24` popups using SGR mouse clicks on row 0. It verifies root tabs render only `✕`
-while subpages render `←` and `✕`, `New session` routes remain untouched during workbench
-refactoring, scrolled `Session details` keeps row 0 pinned above the scroll rail and returns
-on `←`, `Archived` with an active search query exits in a single `←` click, `Remove record`
+while subpages (including `New session` workbench and draft `Options`) render `←` and `✕`,
+scrolled `Session details` keeps row 0 pinned above the scroll rail and returns on `←`,
+`Archived` with an active search query exits in a single `←` click, `Remove record`
 confirmation closes the entire popup on `✕` without deleting the record, and embedded
 `Settings` warns on the first `✕` click when unsaved edits exist (even from a subpage) before
 closing the entire popup on the second `✕` click.

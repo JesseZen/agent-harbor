@@ -504,6 +504,7 @@ func (m harborModel) connectionSelectorPage() (uiPage, bool) {
 		}
 	}
 	footer.Hint = hint
+	p.PinnedTop = 1
 	return p.withFooter(footer, m.height, m.scroll), true
 }
 func (m harborModel) connectionSelectorInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {

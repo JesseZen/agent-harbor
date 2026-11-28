@@ -7,6 +7,18 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
+func (m harborModel) agyOptionsIsSplit() bool {
+	if m.width < 90 {
+		return false
+	}
+	page := newUIPage(m.width, m.height)
+	actions, hint := m.agyEditor.controls(true)
+	page.shortcuts(actions, "")
+	page.Hint = hint
+	capacity := max(1, page.Height-len(page.shortcutBar().Lines))
+	return capacity >= 13
+}
+
 func (m harborModel) agyOptionsPage() (uiPage, bool) {
 	if m.screen != agyOptionsScreen {
 		return uiPage{}, false
@@ -14,14 +26,15 @@ func (m harborModel) agyOptionsPage() (uiPage, bool) {
 	editor := m.agyEditor
 	page := newUIPage(m.width, m.height)
 	page.title(editor.title())
-	actions, hint := editor.controls()
+	page.PinnedTop = 1
+	split := m.agyOptionsIsSplit()
+	actions, hint := editor.controls(split)
 	page.shortcuts(actions, "")
 	page.Hint = hint
 	capacity := max(1, page.Height-len(page.shortcutBar().Lines))
-	split := page.Width >= 90 && capacity >= 13
 	switch {
 	case split:
-		leftWidth := max(43, min(50, page.Width*42/100))
+		leftWidth := max(42, min(50, page.Width*43/100))
 		left := newUIPage(leftWidth+2, capacity)
 		right := newUIPage(page.Width-leftWidth-4, max(capacity, len(editor.directoryDraft)+len(editor.fieldChoices())+10))
 		m.agyOptionOverview(&left, true)
@@ -47,7 +60,7 @@ func (m harborModel) agyOptionsPage() (uiPage, bool) {
 	}
 }
 
-func (editor agyOptionEditor) controls() ([]uiAction, string) {
+func (editor agyOptionEditor) controls(split bool) ([]uiAction, string) {
 	switch editor.mode {
 	case "model", "compact", "path":
 		return []uiAction{{ID: "agy-option:enter", Label: "Accept field", Key: "enter"}, {ID: "agy-option:esc", Label: "Cancel edit", Key: "esc"}}, ""
@@ -57,18 +70,30 @@ func (editor agyOptionEditor) controls() ([]uiAction, string) {
 			actions = append(actions, uiAction{ID: "agy-option:r", Label: "Refresh models", Key: "r"})
 		}
 		actions = append(actions, uiAction{ID: "agy-option:esc", Label: "Cancel edit", Key: "esc"})
-		return actions, "↑↓/jk choose"
+		hint := "↑↓/jk choose"
+		if split {
+			hint += " · ⇥ fields"
+		}
+		return actions, hint
 	case "dirs":
 		actions := []uiAction{
 			{ID: "agy-option:enter", Label: "Done", Key: "enter", Primary: true},
 			{ID: "agy-option:n", Label: "Add directory", Key: "n"},
 			{ID: "agy-option:esc", Label: "Cancel edit", Key: "esc"},
 		}
+		hint := ""
 		if len(editor.directoryDraft) > 0 {
 			actions = append(actions, uiAction{ID: "agy-option:d", Label: "Remove selected", Key: "d"})
-			return actions, "↑↓/jk choose"
+			hint = "↑↓/jk choose"
 		}
-		return actions, ""
+		if split {
+			if hint != "" {
+				hint += " · ⇥ fields"
+			} else {
+				hint = "⇥ fields"
+			}
+		}
+		return actions, hint
 	default:
 		actions := []uiAction{
 			{ID: "agy-option:ctrl+s", Label: "Apply", Key: "ctrl+s", Primary: true},
@@ -80,6 +105,9 @@ func (editor agyOptionEditor) controls() ([]uiAction, string) {
 		if len(editor.quickChoices()) > 1 {
 			hint += " · ←→/hl change"
 		}
+		if split {
+			hint += " · ⇥ pane"
+		}
 		return actions, hint
 	}
 }
@@ -88,9 +116,10 @@ func (m harborModel) agyOptionOverview(page *uiPage, split bool) int {
 	editor := m.agyEditor
 	fields := editor.fields()
 	for _, field := range fields {
-		page.FieldColumn = max(page.FieldColumn, 8+ansi.StringWidth(agyOptionLabels[field]))
+		page.FieldColumn = max(page.FieldColumn, 4+ansi.StringWidth(agyOptionLabels[field]))
 	}
 	focused := 0
+	leftActive := editor.mode == ""
 	for idx, field := range fields {
 		if idx == 0 {
 			page.groupBand("Execution", "")
@@ -105,11 +134,31 @@ func (m harborModel) agyOptionOverview(page *uiPage, split bool) int {
 		}
 		value := editor.displayField(field)
 		id := fmt.Sprintf("agy-option-field:%d", field)
-		if editor.mode == "" {
-			page.field(id, "", agyOptionLabels[field], value, active, active && !split)
-		} else {
-			page.listRow("", "", agyOptionLabels[field], value, uiRowStyle{selected: active})
+		hitID := id
+		if !leftActive && !split {
+			hitID = ""
 		}
+		stepper := len(editor.quickChoicesFor(field)) > 1
+		fixedEffort := false
+		if field == agyOptionEffort {
+			if _, embedded, _, order := editor.modelEffortVariants(); embedded != "" && len(order) <= 1 {
+				fixedEffort = true
+			}
+		}
+		hovered := m.rowHover == id || strings.HasPrefix(m.rowHover, id+":")
+		page.controlRow(uiControlRow{
+			ID:         hitID,
+			Label:      agyOptionLabels[field],
+			Value:      value,
+			Cursor:     active,
+			Selected:   active && !leftActive,
+			Hovered:    hovered,
+			Modified:   editor.fieldModified(field),
+			Applied:    editor.fieldApplied(field),
+			ActivePane: leftActive,
+			Stepper:    stepper,
+			Drill:      !stepper && !fixedEffort,
+		})
 	}
 	return focused
 }
@@ -224,7 +273,15 @@ func (m harborModel) agyOptionDetail(page *uiPage, preview bool) int {
 	label := agyOptionLabels[editor.field]
 	choice := editor.currentChoice()
 	focused := len(page.Lines)
-	page.line(paint(fg("section").Bold(true), label))
+	if preview {
+		page.line(paint(fg("label").Bold(true), label))
+	} else {
+		headPrefix := "▸ "
+		if asciiUI() {
+			headPrefix = "> "
+		}
+		page.line(paint(fg("brand").Bold(true), headPrefix+label))
+	}
 	switch editor.mode {
 	case "model", "compact", "path":
 		placeholder := "Model ID, e.g. gemini-4-neon-high · empty = inherited"

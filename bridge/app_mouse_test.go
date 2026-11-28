@@ -50,17 +50,20 @@ func TestMouseFormAndBounds(t *testing.T) {
 		for _, r := range p.Hits {
 			if r.ID == "new-field:Name" {
 				m = mouseAt(m, r.X, r.Y)
-				if m.screen != "new-form" || m.formFocus != formName {
+				if m.screen != "new-form" || m.formFocus != formName || m.formNameEditing {
 					t.Fatal("first click should focus Name")
 				}
 				m = mouseAt(m, r.X, r.Y)
 				break
 			}
 		}
-		if m.screen != "new-name" || len(f.Calls) != 0 {
-			t.Fatalf("%v %s %v", size, m.screen, f.Calls)
+		if m.screen != "new-form" || !m.formNameEditing || len(f.Calls) != 0 {
+			t.Fatalf("%v %s editing=%v %v", size, m.screen, m.formNameEditing, f.Calls)
 		}
 		m = appKey(m, "esc").(harborModel)
+		if m.formNameEditing {
+			t.Fatal("Esc did not leave inline Name edit")
+		}
 		m = mouseAt(m, 159, 6)
 		if m.screen != "new-form" {
 			t.Fatal("outside width activated")
@@ -210,32 +213,45 @@ func TestMousePickerRenderedGeometry(t *testing.T) {
 }
 
 func TestMouseEveryFormControl(t *testing.T) {
-	for i, want := range []string{"new-directory", "new-cli", "new-connection", "new-form", codexOptionsScreen, "new-name", "busy", "sessions"} {
-		for _, height := range []int{12, 24} {
+	for _, height := range []int{12, 24} {
+		// Narrow (width=80): drill fields open sub-screens, Connection segments switch inline,
+		// readonly Model explains in notice, Name edits inline.
+		ids := []string{"new-field:Project", "new-field:Client", "new-field:Connection:seg:1", "new-field:Model", "new-field:Options", "new-field:Name", "new-create", "new-cancel"}
+		wants := []string{"new-directory", "new-cli", "new-form", "new-form", codexOptionsScreen, "new-form", "busy", "sessions"}
+		for i, id := range ids {
 			m, _ := formFixture()
+			m.width = 80
 			m.height = height
 			m.formFocus = 0
-			ids := []string{"new-field:Project", "new-field:Client", "new-field:Connection", "new-field:Model", "new-field:Options", "new-field:Name", "new-create", "new-cancel"}
 			p, _ := m.newSessionPage()
 			x, y := -1, -1
 			for _, r := range p.Hits {
-				if r.ID == ids[i] {
+				if r.ID == id {
 					x, y = r.X, r.Y
 					break
 				}
 			}
 			if x < 0 {
-				t.Fatalf("missing control %s", ids[i])
+				t.Fatalf("height%d missing control %s", height, id)
 			}
 			n := mouseAt(m, x, y)
-			if i > formProject && i <= formName {
-				if n.screen != "new-form" || n.formFocus != i {
-					t.Fatalf("field %d first click did not only move focus", i)
+			if id == "new-field:Client" || id == "new-field:Options" || id == "new-field:Name" {
+				if n.screen != "new-form" || n.formNameEditing {
+					t.Fatalf("%s first click did not only move focus: screen=%s", id, n.screen)
 				}
 				n = mouseAt(n, x, y)
 			}
-			if n.screen != want {
-				t.Fatalf("field %d height%d: %s want %s", i, height, n.screen, want)
+			if n.screen != wants[i] {
+				t.Fatalf("%s height%d: got %s want %s", id, height, n.screen, wants[i])
+			}
+			if id == "new-field:Connection:seg:1" && n.draft.Connection != "magpie" {
+				t.Fatalf("clicking Magpie segment did not switch Connection: %+v", n.draft)
+			}
+			if id == "new-field:Model" && !strings.Contains(n.notice, "Native") {
+				t.Fatalf("clicking readonly Model did not explain Native config: %q", n.notice)
+			}
+			if id == "new-field:Name" && !n.formNameEditing {
+				t.Fatalf("second click on Name did not start inline editing")
 			}
 		}
 	}

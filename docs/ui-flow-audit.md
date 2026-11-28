@@ -1,18 +1,38 @@
 # UI 实机走查 — 2026-11-17
 
+## `New session` 双栏工作台、`Options` 步进器、`CLI clients` 与顶栏控件合流（2026-11-28）
+
+已实现：
+- **共享控件与统一焦点语法**（`bridge/app_ui.go`、`bridge/app_style.go`）：新增 `controlRow` 与 `inlineInputRow`，将 `New session` 与 `Options` 统一到 `Sessions`/`Settings` 同款的 `> ` + `brand` 青绿前景焦点（鼠标悬停独占 `selBg` 底色，零空图标缩进浪费）；内联可切项展示 `◀ 值 ▶`（聚焦态）/`‹ 值 ›`（非聚焦态）或分段条 `◀ [Codex] · Antigravity ▶`，钻取项展示尾部 `›`，支持 `:prev`/`:next`/`:seg:i` 鼠标直点与 `AGENT_HARBOR_ASCII=1` 等宽退化。
+- **`New session` 双栏工作台与顶栏 `← / ✕` 放开**（`bridge/app_new_workbench.go`、`bridge/app_new_ui.go`、`bridge/app_directory.go`、`bridge/app_header_controls.go`、`bridge/app_feedback.go`）：
+  - 宽屏（`>= 90` 列且 `height >= 15`）采用左配置骨架（`Workspace` / `Runtime` 分组 + 底部实时 `Ready · ^S Create` / 缺项诊断）+ `│` + 右侧动态上下文抽屉；移除旧版 6 个彩色字段 emoji；放开 `New session` 全系页面与草稿 `Options` 的右上角 `←` / `✕` 控件并固定第 0 行标题栏不随滚动条滚走。
+  - `Client`、多 Codex `Profile` 与 Codex `Connection`（`Native` / `Magpie`）支持原位 `←/→`（`h/l`）及鼠标分段秒切；只读项（AGY 的 `Connection`、Native Codex 的 `Model`）暗灰显示且 `↑/↓` 自动跳过，点击给出单行原因提示。
+  - `Name` 支持单行原位 `[…]` 输入编辑（普通字符含 `hjkl`/`r`/`q`/`?`/`!` 严格留在输入框，`Esc` 恢复原值，`Enter` 保存）。
+  - 宽屏按 `Tab`（或 `Project`/`Model` 按 `Enter`/`→`）激活右侧实时抽屉（`Project directory` 含输入过滤与 `←/→` 父子目录浏览，移除撞 tmux 前缀的 `^B`；`Magpie gateways`；分组 `Model` 与内联 `Reasoning` / `Effort` 档位条；`Options` 快调列表，含同步接入 `main` 的 AGY `Status line`），`Tab`/`Esc` 退回左栏；窄屏自动退化为紧凑单列。
+- **`Options` 与 `CLI clients` 协同升级**（`bridge/app_codex_options*.go`、`bridge/app_agy_options*.go`、`bridge/app_cli*.go`）：
+  - Codex 与 AGY `Options`（含 AGY `Status line`）全面接入 `◀ 值 ▶` 步进器、未保存改动琥珀色（`warn`）标记、草稿 `✕` 未保存二次确认、双栏通底 `│` 分隔线、`Tab` 左右栏焦点切换及右栏候选项鼠标单击即应用。
+  - `CLI clients` 左栏改用共享 `groupBand("Installed", ...)`，右栏去重合并标题与状态行并突出可升级/可安装提示；宽屏下待更新/未安装项按 `Enter` 直达主动作确认页，`i` 查看完整 SHA-256 技术详情；支持从 `New session` 按 `c` 直跳 `CLI clients` 并在 `Esc` 后原样带回新建草稿。
+
+验证结果（macOS arm64，跟进 `main` `925e9dd` 后实测）：
+- 隔离 `/private/tmp` 干净环境下 `GOWORK=off go vet ./...`、专项 `-race` 回归组（含 `TestHeaderControls*`、`TestNewSessionWorkbench*`、`TestAGYStatus*`、`TestCodexStatus*`）及全量 `go test -count=1 ./...` 通过。
+- 隔离真实 Herdr `0.9.5` / tmux `3.6b` 四尺寸门禁 `bridge/tests/new_session_workbench_popup.py`、`bridge/tests/header_controls_popup.py` 与 `bridge/tests/cli_clients_popup.py`（外层 `160×45`、`100×30`、`80×24`、`60×24`）通过。
+
+待验证项：
+- Unicode 15 PNG 批量重渲染、Linux amd64 / 远端 SSH 工作区实机与原生终端像素截图。
+
 ## 弹窗右上角回退与关闭控件（2026-11-28）
 
 已实现：
-- 按页面层级渲染顶栏窗口控件（`bridge/app_header_controls.go`）：复用第 0 行标题栏右侧空白区，零新增高度与嵌套边框。5 个顶层主 Tab（`Sessions`、`Extensions`、`Connections · Gateways/Remote`、`Accounts`、`Settings` 总览）及不可取消等待页（`Working` / `busy` / `magpie-busy` / `accounts-resetting`）仅渲染 2 格宽右缘对齐关闭热区 ` ✕`（`win:close`，与右侧滚动条同在第 `Width-1` 列垂直对齐）；有上级入口的子页面、确认页、详情页、`Archived` 视图、`Settings` 子页及已停止会话/Profile 的 `Options` 编辑器同时渲染 ` ←   ✕`（`win:back` + `win:close`）。`New session` 相关路由（`new-*` 及新建草稿 `Options`）按约定暂不启用，待独立 `new-session-workbench` 分支合并后统一放开。
-- 鼠标交互与防误触语义：常态使用 `muted` 暗灰字，悬停高亮复用 `selBg`（`NO_COLOR` 下显示 `[←]` / `>✕`，`AGENT_HARBOR_ASCII=1` 退化为纯 ASCII `<` / `x`）。点击 `←` 直接退回上一级页面（在 `Archived` 搜索聚焦、`Extensions Discover` 搜索聚焦与 `Remote` 第 2 步内联编辑态下均一步退回上级，无需二次点击）；点击 `✕` 清理在途轮询/远端探测/登录监听并直接退出整个弹窗（不影响后台独立 Herdr tab 中的 CLI 升级任务）；在嵌套 `Settings` Tab（含子页）或已停止会话/Profile `Options` 存在未保存修改时，首次点击 `✕` 先展示未保存告警（`Settings` 自动回到总览展示红色 `⚠ Unsaved changes`），再次点击才丢弃改动并关闭整个弹窗。
-- 长文档固定顶栏与滚动条避让（`bridge/app_ui.go` `PinnedTop`）：`secondaryDocument`、`reviewLayout`、`Connections`、`Accounts`、`Settings` 绑定页、`Extensions Discover` 与 `Remote` 详情/进度页固定第 0 行标题栏不随正文滚出视口，右侧比例滚动条 `scrollRail` 自第 1 行起绘制，确保滚动状态下 `←` / `✕` 始终可见可点且不被 `│`/`█` 覆盖。
+- 按页面层级渲染顶栏窗口控件（`bridge/app_header_controls.go`）：复用第 0 行标题栏右侧空白区，零新增高度与嵌套边框。5 个顶层主 Tab（`Sessions`、`Extensions`、`Connections · Gateways/Remote`、`Accounts`、`Settings` 总览）及不可取消等待页（`Working` / `busy` / `magpie-busy` / `accounts-resetting`）仅渲染 2 格宽右缘对齐关闭热区 ` ✕`（`win:close`，与右侧滚动条同在第 `Width-1` 列垂直对齐）；有上级入口的子页面、确认页、详情页、`Archived` 视图、`Settings` 子页、`New session` 工作台及 `Options` 编辑器同时渲染 ` ←   ✕`（`win:back` + `win:close`）。
+- 鼠标交互与防误触语义：常态使用 `muted` 暗灰字，悬停高亮复用 `selBg`（`NO_COLOR` 下显示 `[←]` / `>✕`，`AGENT_HARBOR_ASCII=1` 退化为纯 ASCII `<` / `x`）。点击 `←` 直接退回上一级页面（在 `Archived` 搜索聚焦、`Extensions Discover` 搜索聚焦、`New session` 子页搜索/编辑态与 `Remote` 第 2 步内联编辑态下均一步退回上级，无需二次点击）；点击 `✕` 清理在途轮询/远端探测/登录监听并直接退出整个弹窗（不影响后台独立 Herdr tab 中的 CLI 升级任务）；在嵌套 `Settings` Tab（含子页）或 `Options` 存在未保存修改时，首次点击 `✕` 先展示未保存告警，再次点击才丢弃改动并关闭整个弹窗。
+- 长文档固定顶栏与滚动条避让（`bridge/app_ui.go` `PinnedTop`）：`secondaryDocument`、`reviewLayout`、`Connections`、`Accounts`、`Settings` 绑定页、`Extensions Discover`、`New session` / `Options` 与 `Remote` 详情/进度页固定第 0 行标题栏不随正文滚出视口，右侧比例滚动条 `scrollRail` 自第 1 行起绘制，确保滚动状态下 `←` / `✕` 始终可见可点且不被 `│`/`█` 覆盖。
 
 验证结果（macOS arm64）：
-- 隔离 `env -i` 下 `GOWORK=off go vet ./...`、专项与跨页 `-race` 回归组（含 `TestHeaderControls*` 覆盖全量顶层/子页/忙碌态/`New session` 排除、搜索与内联编辑态单次 `←` 退回、嵌套 `Settings` 与停机 `Options` 未保存二次确认关闭、长文档滚动顶栏固定与 `scrollRail` 同列垂直对齐、`NO_COLOR` 悬停及 6 尺寸 ASCII 零溢出）及全量 `go test -count=1 ./...`（`215.95s`）全部通过。
-- 隔离真实 Herdr `0.9.5` / tmux 四尺寸弹窗门禁 `bridge/tests/header_controls_popup.py`（原生 `codex 0.172.0`，外层 `160×45`、`100×30`、`80×24`、`60×24`）全量通过：实测真实 SGR 鼠标点击顶栏 `←` 与 `✕`，覆盖 `Sessions`、`New session` 排除、`Session details` 滚动后点 `←` 返回、`Archived` 搜索态单次点 `←` 返回、`Remove record` 确认页点 `✕` 一步关窗且记录保留、以及嵌套 `Settings` 子页点 `←` 与未保存改动下两次点 `✕` 告警并关窗；共 22 帧脱敏 ANSI 经 `bridge/tests/render_terminal.cjs`（Unicode 15-graphemes，`--check-divider`，`60×24` 带 `--rows 24`）渲染为 PNG 并逐帧目视核对通过。
+- 隔离 `env -i` 下 `GOWORK=off go vet ./...`、专项与跨页 `-race` 回归组及全量 `go test -count=1 ./...`（`215.95s`）全部通过。
+- 隔离真实 Herdr `0.9.5` / tmux 四尺寸弹窗门禁 `bridge/tests/header_controls_popup.py`（原生 `codex 0.172.0`，外层 `160×45`、`100×30`、`80×24`、`60×24`）全量通过。
 
 待验证项：
-- `feat/new-session-workbench` 合并后放开 `isNewSessionScreen()` 守卫并补跑新建流四尺寸核验；Linux amd64 / 远端工作区实机与原生终端像素截图。
+- Linux amd64 / 远端工作区实机与原生终端像素截图。
 
 ## AGY 原生风格会话底栏、Codex/AGY 整体+单轮双缓存与 Codex 右栏预览接入（2026-11-28）
 

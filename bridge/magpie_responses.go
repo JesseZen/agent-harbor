@@ -80,12 +80,13 @@ func (m harborModel) automaticResponsesFormat() responsesFormat {
 
 func (m harborModel) newSessionOptionsSummary() string {
 	if m.selectedClient() == agyClient {
-		return agyOptionsValue(m.draft.AGYOptions).summary()
+		return agyOptionsValue(m.draft.AGYOptions).summaryWithoutModel()
 	}
 	summary := codexOptionsValue(m.draft.CodexOptions).summary()
 	if !m.newSessionUsesMagpie() || m.draft.Model == "" {
 		return summary
 	}
+	summary = codexOptionsValue(m.draft.CodexOptions).summaryWithoutReasoning()
 	automatic := m.automaticResponsesFormat()
 	var format string
 	switch m.draft.ResponsesFormat {

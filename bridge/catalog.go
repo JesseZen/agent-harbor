@@ -16,11 +16,15 @@ import (
 )
 
 type catalogModel struct {
-	MagpieLabel           string `json:"magpie_label,omitempty"`
-	OwnedBy               string `json:"owned_by,omitempty"`
-	ID                    string `json:"id"`
-	DisplayName           string `json:"display_name,omitempty"`
-	SupportsResponsesLite bool   `json:"magpie_codex_responses_lite,omitempty"`
+	MagpieLabel           string            `json:"magpie_label,omitempty"`
+	OwnedBy               string            `json:"owned_by,omitempty"`
+	ID                    string            `json:"id"`
+	DisplayName           string            `json:"display_name,omitempty"`
+	Description           string            `json:"description,omitempty"`
+	SupportsResponsesLite bool              `json:"magpie_codex_responses_lite,omitempty"`
+	DefaultEffort         string            `json:"default_reasoning_level,omitempty"`
+	SupportedEfforts      []string          `json:"supported_reasoning_efforts,omitempty"`
+	EffortDescriptions    map[string]string `json:"supported_reasoning_descriptions,omitempty"`
 }
 
 func showModels(args []string) error {

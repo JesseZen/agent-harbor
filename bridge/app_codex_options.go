@@ -171,6 +171,14 @@ func (o codexOptions) displayField(field int) string {
 }
 
 func (o codexOptions) summary() string {
+	return o.summaryFiltered(true)
+}
+
+func (o codexOptions) summaryWithoutReasoning() string {
+	return o.summaryFiltered(false)
+}
+
+func (o codexOptions) summaryFiltered(includeReasoning bool) string {
 	var values []string
 	for _, value := range []string{o.SandboxMode, o.ApprovalPolicy} {
 		if value != "" {
@@ -184,7 +192,7 @@ func (o codexOptions) summary() string {
 			values = append(values, o.displayField(optionWindow))
 		}
 	}
-	if o.ReasoningEffort != "" {
+	if includeReasoning && o.ReasoningEffort != "" {
 		values = append(values, o.ReasoningEffort)
 	}
 	if o.ServiceTier != "" {

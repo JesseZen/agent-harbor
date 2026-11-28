@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"strings"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -41,8 +42,17 @@ func (m harborModel) updateForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.screen = "sessions"
 			return m, nil
 		}
-		if m.screen != "new-name" && m.screen != "new-cli" {
+		if m.screen == "new-agy-model-custom" {
+			m.screen = "new-agy-model"
+			m.uiFocus = ""
+			m.input.SetValue("")
+			m.input.Blur()
+			m.notice = ""
+			return m, nil
+		}
+		if m.screen != "new-name" && m.screen != "new-cli" && m.screen != "new-agy-model" {
 			m.draft = m.formSaved
+			m.catalogEfforts = nil
 		}
 		return back()
 	}
@@ -77,14 +87,25 @@ func (m harborModel) updateForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.uiFocus = ""
 				m.clientCursor = 0
 			case formConnection:
+				if m.selectedClient() == agyClient {
+					m.notice = "Antigravity CLI uses Native sign-in only; Magpie routing is disabled."
+					return m, nil
+				}
 				m.chooseConnection()
 			case formModel:
+				if m.selectedClient() == agyClient {
+					m.screen = "new-agy-model"
+					m.uiFocus = ""
+					m.notice = ""
+					m.input.SetValue("")
+					m.input.Blur()
+					m.agyModelVariants = nil
+					m.syncAGYModelPickerCursor()
+					cmd := m.prefetchAGYModels(false)
+					return m, cmd
+				}
 				if m.draft.Connection != "magpie" {
-					if m.selectedClient() == agyClient {
-						m.notice = "Native Antigravity uses its own settings by default; set a session model override in Options."
-					} else {
-						m.notice = "Native " + m.selectedClient() + " uses its own model configuration and login; choose the model in that client."
-					}
+					m.notice = "Native " + m.selectedClient() + " uses its own model configuration and login; choose the model in that client."
 					return m, nil
 				}
 				if m.draft.Instance != "" {
@@ -177,6 +198,18 @@ func (m harborModel) updateForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if k == "enter" {
 			m.draft.Name = m.input.Value()
 			return back()
+		}
+		var cmd tea.Cmd
+		m.input, cmd = m.input.Update(msg)
+		return m, cmd
+	case "new-agy-model-custom":
+		if k == "enter" {
+			value := strings.TrimSpace(m.input.Value())
+			if err := (agyOptions{Model: value}).validate(agyClient, false); err != nil {
+				m.notice = err.Error()
+				return m, nil
+			}
+			return m.applyDraftAGYModel(value)
 		}
 		var cmd tea.Cmd
 		m.input, cmd = m.input.Update(msg)

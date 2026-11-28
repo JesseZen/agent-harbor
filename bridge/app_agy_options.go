@@ -16,11 +16,12 @@ const (
 	agyOptionModel = iota
 	agyOptionEffort
 	agyOptionMode
+	agyOptionPermissions
 	agyOptionSandbox
 	agyOptionAdditionalDirs
 )
 
-var agyOptionLabels = []string{"Model", "Effort", "Mode", "Sandbox", "Additional dirs"}
+var agyOptionLabels = []string{"Model", "Effort", "Mode", "Permissions", "Sandbox", "Additional dirs"}
 
 const customAGYOption = "Custom…"
 
@@ -41,8 +42,10 @@ type agyOptionEditor struct {
 }
 
 type agyModelsRequest struct {
-	binding profileBinding
-	project string
+	binding    profileBinding
+	project    string
+	refresh    bool
+	background bool
 }
 
 type agyModelsLoaded struct {
@@ -55,6 +58,10 @@ type agyOptionService interface {
 	RememberAGYOptions(profileBinding, agyOptions) error
 	AGYModelChoices(profileBinding, string) (agyModelChoices, error)
 	SaveSessionAGYOptions(sessionView, agyOptions) error
+}
+
+type agyOptionRefreshService interface {
+	RefreshAGYModelChoices(profileBinding, string) (agyModelChoices, error)
 }
 
 func (o agyOptions) displayField(field int) string {
@@ -71,6 +78,8 @@ func (o agyOptions) displayField(field int) string {
 		return o.Effort
 	case agyOptionMode:
 		return agyOptionModeLabel(o.Mode)
+	case agyOptionPermissions:
+		return agyOptionPermissionsLabel(o.SkipPermissions)
 	case agyOptionSandbox:
 		return agyOptionSandboxLabel(o.Sandbox)
 	case agyOptionAdditionalDirs:
@@ -84,6 +93,57 @@ func (o agyOptions) displayField(field int) string {
 	return "Inherited"
 }
 
+func (editor agyOptionEditor) availableModels() []agyModelCandidate {
+	if editor.models == nil {
+		return nil
+	}
+	return editor.models.choices.Models
+}
+
+// modelEffortVariants inspects the currently selected model. When the model ID
+// already embeds an effort suffix (e.g. "gemini-4-neon-high"), it returns the
+// base prefix, embedded effort, and sibling effort variants from `agy models`.
+func (editor agyOptionEditor) modelEffortVariants() (base, embedded string, variants map[string]string, order []string) {
+	base, embedded = agyModelEmbeddedEffort(editor.value.Model)
+	if embedded == "" {
+		return "", "", nil, nil
+	}
+	variants = map[string]string{embedded: editor.value.Model}
+	for _, candidate := range editor.availableModels() {
+		candBase, candEffort := agyModelEmbeddedEffort(candidate.ID)
+		if candEffort != "" && strings.EqualFold(candBase, base) {
+			if _, exists := variants[candEffort]; !exists {
+				variants[candEffort] = candidate.ID
+			}
+		}
+	}
+	for _, level := range []string{"low", "medium", "high", "xhigh", "max"} {
+		if _, ok := variants[level]; ok {
+			order = append(order, level)
+		}
+	}
+	return base, embedded, variants, order
+}
+
+func (editor agyOptionEditor) displayField(field int) string {
+	if field == agyOptionEffort {
+		if _, embedded, _, order := editor.modelEffortVariants(); embedded != "" {
+			if len(order) > 1 {
+				return embedded + " (variant)"
+			}
+			return "Fixed (" + embedded + ")"
+		}
+	}
+	if field == agyOptionModel && editor.value.Model != "" {
+		for _, candidate := range editor.availableModels() {
+			if candidate.ID == editor.value.Model && candidate.DisplayName != "" {
+				return cleanUI(candidate.DisplayName)
+			}
+		}
+	}
+	return editor.value.displayField(field)
+}
+
 func (editor agyOptionEditor) title() string {
 	switch editor.returnScreen {
 	case "detail":
@@ -94,7 +154,10 @@ func (editor agyOptionEditor) title() string {
 }
 
 func (editor agyOptionEditor) fields() []int {
-	return []int{agyOptionModel, agyOptionEffort, agyOptionMode, agyOptionSandbox, agyOptionAdditionalDirs}
+	if editor.returnScreen == "new-form" {
+		return []int{agyOptionMode, agyOptionPermissions, agyOptionEffort, agyOptionSandbox, agyOptionAdditionalDirs}
+	}
+	return []int{agyOptionModel, agyOptionEffort, agyOptionMode, agyOptionPermissions, agyOptionSandbox, agyOptionAdditionalDirs}
 }
 
 func (editor agyOptionEditor) currentChoice() string {
@@ -102,9 +165,17 @@ func (editor agyOptionEditor) currentChoice() string {
 	case agyOptionModel:
 		return editor.value.Model
 	case agyOptionEffort:
+		if _, embedded, _, _ := editor.modelEffortVariants(); embedded != "" {
+			return embedded
+		}
 		return editor.value.Effort
 	case agyOptionMode:
 		return editor.value.Mode
+	case agyOptionPermissions:
+		if editor.value.SkipPermissions {
+			return "skip"
+		}
+		return ""
 	case agyOptionSandbox:
 		if editor.value.Sandbox {
 			return "on"
@@ -117,18 +188,23 @@ func (editor agyOptionEditor) currentChoice() string {
 func (editor agyOptionEditor) quickChoices() []string {
 	switch editor.field {
 	case agyOptionModel:
-		if editor.models != nil && len(editor.models.choices.Models) > 0 {
-			out := make([]string, 0, len(editor.models.choices.Models)+1)
+		if models := editor.availableModels(); len(models) > 0 {
+			out := make([]string, 0, len(models)+1)
 			out = append(out, "")
-			for _, candidate := range editor.models.choices.Models {
+			for _, candidate := range models {
 				out = append(out, candidate.ID)
 			}
 			return out
 		}
 	case agyOptionEffort:
+		if _, embedded, _, order := editor.modelEffortVariants(); embedded != "" {
+			return order
+		}
 		return agyEfforts
 	case agyOptionMode:
 		return agyModes
+	case agyOptionPermissions:
+		return []string{"", "skip"}
 	case agyOptionSandbox:
 		return []string{"", "on"}
 	}
@@ -139,10 +215,8 @@ func (editor agyOptionEditor) fieldChoices() []string {
 	switch editor.field {
 	case agyOptionModel:
 		out := []string{""}
-		if editor.models != nil {
-			for _, candidate := range editor.models.choices.Models {
-				out = append(out, candidate.ID)
-			}
+		for _, candidate := range editor.availableModels() {
+			out = append(out, candidate.ID)
 		}
 		return append(out, customAGYOption)
 	default:
@@ -158,14 +232,30 @@ func (editor agyOptionEditor) selectedChoice(choices []string) string {
 	return choice
 }
 
+func (editor *agyOptionEditor) setModel(model string) {
+	editor.value.Model = model
+	if _, embedded := agyModelEmbeddedEffort(model); embedded != "" {
+		editor.value.Effort = ""
+	}
+}
+
 func (editor *agyOptionEditor) selectChoice(value string) {
 	switch editor.field {
 	case agyOptionModel:
-		editor.value.Model = value
+		editor.setModel(value)
 	case agyOptionEffort:
+		if _, embedded, variants, _ := editor.modelEffortVariants(); embedded != "" {
+			if targetModel, ok := variants[value]; ok {
+				editor.value.Model = targetModel
+				editor.value.Effort = ""
+			}
+			return
+		}
 		editor.value.Effort = value
 	case agyOptionMode:
 		editor.value.Mode = value
+	case agyOptionPermissions:
+		editor.value.SkipPermissions = value == "skip"
 	case agyOptionSandbox:
 		editor.value.Sandbox = value == "on"
 	}
@@ -173,7 +263,7 @@ func (editor *agyOptionEditor) selectChoice(value string) {
 
 func (editor *agyOptionEditor) cycleChoice(direction int) {
 	choices := editor.quickChoices()
-	if len(choices) == 0 {
+	if len(choices) <= 1 {
 		return
 	}
 	current := editor.currentChoice()
@@ -211,29 +301,44 @@ func agyOptionDescription(field int, choice string) string {
 	case agyOptionMode:
 		switch choice {
 		case "accept-edits":
-			return "Auto-accept file edits while still prompting for other actions (--mode accept-edits)."
+			return "Auto-accepts workspace file edits while still prompting for commands and other actions (--mode accept-edits)."
 		case "auto":
-			return "Agent execution mode with automatic approvals (--mode auto)."
+			return "Approves file edits and safe commands; still asks on irreversible or out-of-sandbox actions (--mode auto)."
 		case "plan":
-			return "Planning mode for read-only analysis and plans before edits (--mode plan)."
+			return "Read-only analysis and planning before making edits (--mode plan)."
 		default:
-			return "Agent execution mode for this session (--mode). Inherited uses Antigravity settings."
+			return "Agent execution mode (--mode). Inherited uses Antigravity's setting (default is Auto in agy 1.5.18+)."
 		}
+	case agyOptionPermissions:
+		if choice == "skip" {
+			return "Auto-approves tool permission requests without prompting (--dangerously-skip-permissions). High risk: system denylist and /plan review still apply."
+		}
+		return "Tool permission prompts. Inherited uses Antigravity's normal approval rules."
 	case agyOptionSandbox:
 		if choice == "on" {
-			return "Runs Antigravity in a sandbox with terminal restrictions enabled (--sandbox)."
+			return "Forces terminal sandbox restrictions on for this session (--sandbox)."
 		}
 		return "Terminal sandbox override (--sandbox). Inherited uses Antigravity settings."
 	default:
-		return "Extra workspace directories passed via repeatable --add-dir flags. Use absolute paths."
+		return "Extra workspace directories passed via repeatable --add-dir flags (session only, never remembered across projects)."
 	}
 }
 
 func (m *harborModel) openAGYOptions(editor agyOptionEditor) tea.Cmd {
 	editor.returnScroll = m.scroll
+	fields := editor.fields()
+	if !slices.Contains(fields, editor.field) && len(fields) > 0 {
+		editor.field = fields[0]
+	}
+	if m.agyModelsLoaded && len(m.agyModels) > 0 {
+		editor.models = &agyModelsLoaded{choices: agyModelChoices{Models: m.agyModels, Notice: m.agyModelsNotice}}
+	}
 	m.agyEditor = editor
 	m.screen, m.scroll, m.uiFocus, m.notice = agyOptionsScreen, 0, "", ""
-	return m.requestAGYModels()
+	if editor.models != nil {
+		return nil
+	}
+	return m.requestAGYModels(false)
 }
 
 func (m harborModel) agyEditorText() bool {
@@ -247,9 +352,79 @@ func (m *harborModel) agyOptionText(mode, text string) tea.Cmd {
 	return m.input.Focus()
 }
 
-func (m *harborModel) requestAGYModels() tea.Cmd {
+func (m *harborModel) agyModelsTarget() (profileBinding, string, bool) {
+	editor := m.agyEditor
+	var binding profileBinding
+	project := m.draft.Directory
+	if editor.binding != nil {
+		binding = *editor.binding
+		if editor.project != "" {
+			project = editor.project
+		}
+	} else if editor.session != nil && editor.session.Profile != nil {
+		binding = *editor.session.Profile
+		if editor.session.WorkingDirectory != "" {
+			project = editor.session.WorkingDirectory
+		}
+	} else if m.draft.Profile != nil {
+		binding = *m.draft.Profile
+	}
+	if binding.Client != agyClient {
+		return profileBinding{}, "", false
+	}
+	return binding, project, true
+}
+
+func (m *harborModel) startAGYModelsRequest(forceRefresh, background bool) tea.Cmd {
+	service, ok := m.service.(agyOptionService)
+	if !ok {
+		if !background {
+			m.agyModelsLoaded = true
+			m.agyModelsNotice = "Model list unavailable; Inherited or Custom model ID is available."
+		}
+		return nil
+	}
+	binding, project, ok := m.agyModelsTarget()
+	if !ok {
+		if !background {
+			m.agyModelsLoaded = true
+			m.agyModelsNotice = "Antigravity Profile unavailable; Inherited or Custom model ID is available."
+		}
+		return nil
+	}
+	request := &agyModelsRequest{binding: binding, project: project, refresh: forceRefresh, background: background}
+	m.agyModelsReq = request
+	m.agyModelsLoading = true
+	if !background {
+		m.agyModelsNotice = ""
+	}
+	if m.screen == agyOptionsScreen {
+		m.agyEditor.modelsRequest = request
+	}
+	return func() tea.Msg {
+		var choices agyModelChoices
+		var err error
+		if forceRefresh {
+			if refresher, ok := service.(agyOptionRefreshService); ok {
+				choices, err = refresher.RefreshAGYModelChoices(request.binding, request.project)
+				return agyModelsLoaded{request: request, choices: choices, err: err}
+			}
+		}
+		choices, err = service.AGYModelChoices(request.binding, request.project)
+		return agyModelsLoaded{request: request, choices: choices, err: err}
+	}
+}
+
+func (m *harborModel) prefetchAGYModels(forceRefresh bool) tea.Cmd {
+	if !forceRefresh && (m.agyModelsLoading || (m.agyModelsLoaded && len(m.agyModels) > 0)) {
+		return nil
+	}
+	return m.startAGYModelsRequest(forceRefresh, false)
+}
+
+func (m *harborModel) requestAGYModels(forceRefresh bool) tea.Cmd {
 	editor := &m.agyEditor
-	if editor.modelsRequest != nil || editor.models != nil {
+	if !forceRefresh && (editor.modelsRequest != nil || editor.models != nil) {
 		return nil
 	}
 	service, ok := m.service.(agyOptionService)
@@ -257,36 +432,116 @@ func (m *harborModel) requestAGYModels() tea.Cmd {
 		editor.models = &agyModelsLoaded{choices: agyModelChoices{Notice: "Model list unavailable; Inherited or Custom model ID is available."}}
 		return nil
 	}
-	var binding profileBinding
-	if editor.binding != nil {
-		binding = *editor.binding
-	} else if editor.session != nil && editor.session.Profile != nil {
-		binding = *editor.session.Profile
-	} else if m.draft.Profile != nil {
-		binding = *m.draft.Profile
-	}
-	if binding.Client != agyClient {
+	binding, project, ok := m.agyModelsTarget()
+	if !ok {
 		editor.models = &agyModelsLoaded{choices: agyModelChoices{Notice: "Antigravity Profile unavailable; Inherited or Custom model ID is available."}}
 		return nil
 	}
-	request := &agyModelsRequest{binding: binding, project: editor.project}
+	request := &agyModelsRequest{binding: binding, project: project, refresh: forceRefresh}
 	editor.modelsRequest = request
+	m.agyModelsReq = request
+	m.agyModelsLoading = true
 	return func() tea.Msg {
-		choices, err := service.AGYModelChoices(request.binding, request.project)
+		var choices agyModelChoices
+		var err error
+		if forceRefresh {
+			if refresher, ok := service.(agyOptionRefreshService); ok {
+				choices, err = refresher.RefreshAGYModelChoices(request.binding, request.project)
+				return agyModelsLoaded{request: request, choices: choices, err: err}
+			}
+		}
+		choices, err = service.AGYModelChoices(request.binding, request.project)
 		return agyModelsLoaded{request: request, choices: choices, err: err}
 	}
+}
+
+func (m harborModel) agyModelDisplayLabel(modelID string) string {
+	if modelID == "" {
+		return "Inherited · Antigravity default"
+	}
+	for _, candidate := range m.agyModels {
+		if candidate.ID == modelID && candidate.DisplayName != "" {
+			return cleanUI(candidate.DisplayName)
+		}
+	}
+	return cleanUI(modelID)
+}
+
+func (m harborModel) applyDraftAGYModel(modelID string) (tea.Model, tea.Cmd) {
+	opts := agyOptionsValue(m.draft.AGYOptions)
+	opts.Model = modelID
+	if _, embedded := agyModelEmbeddedEffort(modelID); embedded != "" {
+		opts.Effort = ""
+	}
+	if err := opts.validate(agyClient, false); err != nil {
+		m.notice = err.Error()
+		return m, nil
+	}
+	m.draft.AGYOptions = opts.saved()
+	m.environment.AGYOptions = agyOptionsValue(opts.remembered())
+	m.draft.RecoveryChoice = ""
+	m.screen = "new-form"
+	m.formFocus = formModel
+	m.uiFocus = ""
+	m.notice = ""
+	m.input.Blur()
+	if service, ok := m.service.(agyOptionService); ok && m.draft.Profile != nil {
+		binding := *m.draft.Profile
+		remember := agyOptionsValue(opts.remembered())
+		return m, func() tea.Msg {
+			_ = service.RememberAGYOptions(binding, remember)
+			return nil
+		}
+	}
+	return m, nil
 }
 
 func (m harborModel) agyOptionsInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	editor := &m.agyEditor
 	if loaded, ok := msg.(agyModelsLoaded); ok {
-		if loaded.request == editor.modelsRequest {
-			editor.models = &loaded
-			if editor.field == agyOptionModel && editor.mode == "choose" {
-				editor.openChoices()
+		var followUp tea.Cmd
+		if loaded.request == m.agyModelsReq {
+			m.agyModelsLoading = false
+			m.agyModelsLoaded = true
+			if loaded.err != nil {
+				if len(m.agyModels) == 0 || !loaded.request.background {
+					m.agyModelsNotice = loaded.err.Error() + "; Inherited or Custom model ID is available."
+				}
+			} else if len(loaded.choices.Models) > 0 {
+				m.agyModels = loaded.choices.Models
+				m.agyModelsNotice = loaded.choices.Notice
+			} else if len(m.agyModels) == 0 || !loaded.request.background {
+				m.agyModelsNotice = loaded.choices.Notice
+			}
+			if m.screen == "new-agy-model" {
+				m.syncAGYModelPickerCursor()
+			}
+			// Stale-while-revalidate: cached list is already displayed; silently refresh in background.
+			if loaded.err == nil && loaded.choices.Stale && loaded.request != nil && !loaded.request.refresh {
+				followUp = m.startAGYModelsRequest(true, true)
 			}
 		}
-		return m, nil, true
+		if loaded.request == editor.modelsRequest {
+			editor.modelsRequest = nil
+			if loaded.err == nil && len(loaded.choices.Models) > 0 {
+				editor.models = &loaded
+			} else if editor.models == nil || len(editor.models.choices.Models) == 0 {
+				editor.models = &loaded
+			} else if loaded.request == nil || !loaded.request.background {
+				if loaded.err != nil {
+					editor.models.choices.Notice = loaded.err.Error()
+				} else if loaded.choices.Notice != "" {
+					editor.models.choices.Notice = loaded.choices.Notice
+				}
+			}
+			if (editor.field == agyOptionModel || editor.field == agyOptionEffort) && editor.mode == "choose" {
+				editor.openChoices()
+			}
+			if followUp == nil && loaded.err == nil && loaded.choices.Stale && loaded.request != nil && !loaded.request.refresh {
+				followUp = m.startAGYModelsRequest(true, true)
+			}
+		}
+		return m, followUp, true
 	}
 	if m.screen != agyOptionsScreen {
 		return m, nil, false
@@ -372,6 +627,10 @@ func (m harborModel) agyOptionsInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		if delta != 0 && len(choices) > 0 {
 			editor.cursor = min(max(0, editor.cursor+delta), len(choices)-1)
 		}
+		if key == "r" && (editor.field == agyOptionModel || editor.field == agyOptionEffort) {
+			cmd := m.requestAGYModels(true)
+			return m, cmd, true
+		}
 		if key == "enter" && len(choices) > 0 {
 			choice := choices[min(max(0, editor.cursor), len(choices)-1)]
 			m.notice = ""
@@ -390,7 +649,7 @@ func (m harborModel) agyOptionsInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 				m.notice = err.Error()
 				return m, nil, true
 			}
-			editor.value.Model = value
+			editor.setModel(value)
 			editor.mode, m.notice = "", ""
 			m.input.Blur()
 		}
@@ -442,8 +701,19 @@ func (m harborModel) agyOptionsInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 				m.notice = ""
 			}
 			return m, nil, true
+		case "r":
+			if editor.field == agyOptionModel || editor.field == agyOptionEffort {
+				cmd := m.requestAGYModels(true)
+				return m, cmd, true
+			}
 		case "ctrl+r":
-			editor.value, m.notice = agyOptions{}, ""
+			if editor.returnScreen == "new-form" {
+				// Preserve Model (edited on the main form) when resetting Options.
+				editor.value = agyOptions{Model: editor.value.Model}
+			} else {
+				editor.value = agyOptions{}
+			}
+			m.notice = ""
 		case "ctrl+s":
 			return m.applyAGYEditor()
 		case "enter":
@@ -477,7 +747,7 @@ func (m harborModel) applyAGYEditor() (tea.Model, tea.Cmd, bool) {
 		if m.draft.Profile == nil {
 			return ErrProfileNotReady
 		}
-		return service.RememberAGYOptions(*m.draft.Profile, editor.value)
+		return service.RememberAGYOptions(*m.draft.Profile, agyOptionsValue(editor.value.remembered()))
 	}, func(next *harborModel, err error) tea.Cmd {
 		next.agyEditor.mode = ""
 		if err != nil {
@@ -493,7 +763,7 @@ func (m harborModel) applyAGYEditor() (tea.Model, tea.Cmd, bool) {
 			return next.load()
 		}
 		next.draft.AGYOptions = editor.value.saved()
-		next.environment.AGYOptions = agyOptionsValue(editor.value.saved())
+		next.environment.AGYOptions = agyOptionsValue(editor.value.remembered())
 		next.draft.RecoveryChoice = ""
 		return nil
 	})

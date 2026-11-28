@@ -37,11 +37,12 @@ func TestAGYOptionsValidationNormalizationAndArguments(t *testing.T) {
 	}
 
 	opts := agyOptions{
-		Model:          "gemini-3-pro",
-		Effort:         "xhigh",
-		Mode:           "plan",
-		Sandbox:        true,
-		AdditionalDirs: []string{dir1, dir2},
+		Model:           "gemini-3-pro",
+		Effort:          "xhigh",
+		Mode:            "plan",
+		SkipPermissions: true,
+		Sandbox:         true,
+		AdditionalDirs:  []string{dir1, dir2},
 	}
 	if err := opts.validate(agyClient, true); err != nil {
 		t.Fatalf("valid agyOptions rejected: %v", err)
@@ -50,6 +51,7 @@ func TestAGYOptionsValidationNormalizationAndArguments(t *testing.T) {
 		"--model", "gemini-3-pro",
 		"--effort", "xhigh",
 		"--mode", "plan",
+		"--dangerously-skip-permissions",
 		"--sandbox",
 		"--add-dir", dir1,
 		"--add-dir", dir2,
@@ -57,8 +59,30 @@ func TestAGYOptionsValidationNormalizationAndArguments(t *testing.T) {
 	if got := opts.arguments(); !slices.Equal(got, wantArgs) {
 		t.Fatalf("arguments = %q, want %q", got, wantArgs)
 	}
-	if summary := opts.summary(); summary != "gemini-3-pro · xhigh · Plan · Sandbox · +2 dirs" {
+	if summary := opts.summary(); summary != "gemini-3-pro · xhigh · Plan · Skip approvals · Sandbox · +2 dirs" {
 		t.Fatalf("summary = %q", summary)
+	}
+	if summary := opts.summaryWithoutModel(); summary != "xhigh · Plan · Skip approvals · Sandbox · +2 dirs" {
+		t.Fatalf("summaryWithoutModel = %q", summary)
+	}
+
+	// Embedded effort model: matching effort omits redundant --effort flag; conflicting effort is rejected.
+	if base, eff := agyModelEmbeddedEffort("gemini-4-neon-xhigh"); base != "gemini-4-neon" || eff != "xhigh" {
+		t.Fatalf("agyModelEmbeddedEffort = (%q, %q)", base, eff)
+	}
+	if base, eff := agyModelEmbeddedEffort("claude-sonnet-4-6"); base != "" || eff != "" {
+		t.Fatalf("unexpected embedded effort for claude-sonnet-4-6: (%q, %q)", base, eff)
+	}
+	sameEff := agyOptions{Model: "gemini-4-neon-high", Effort: "high"}
+	if err := sameEff.validate(agyClient, false); err != nil {
+		t.Fatalf("matching embedded effort rejected: %v", err)
+	}
+	if got := sameEff.arguments(); !slices.Equal(got, []string{"--model", "gemini-4-neon-high"}) {
+		t.Fatalf("redundant --effort emitted for embedded model: %q", got)
+	}
+	var conflictErr *agyOptionError
+	if err := (agyOptions{Model: "gemini-4-neon-high", Effort: "low"}).validate(agyClient, false); !errors.As(err, &conflictErr) || conflictErr.field != "Effort" {
+		t.Fatalf("conflicting embedded effort not rejected: %v", err)
 	}
 
 	// Complete decoupling from codexOptions.
@@ -151,6 +175,18 @@ func TestParseAGYModelsOutputAndQueryFallbacks(t *testing.T) {
 		{ID: "gemini-2.5-pro"},
 	}) {
 		t.Fatalf("json string list parse: %+v", got)
+	}
+
+	// Carriage-return spinner prefix on first line must not swallow the first model.
+	spinnerOutput := "\r⠋ Fetching available models...\r⠙ Fetching available models...\rgemini-4-neon-high             Gemini 4 Neon (High)\n" +
+		"gemini-4-neon-xhigh            Gemini 4 Neon (XHigh)\n" +
+		"claude-sonnet-4-6              Claude Sonnet 4.6 (Thinking)\n"
+	if got := parseAGYModelsOutput(spinnerOutput); !reflect.DeepEqual(got, []agyModelCandidate{
+		{ID: "gemini-4-neon-high", DisplayName: "Gemini 4 Neon (High)"},
+		{ID: "gemini-4-neon-xhigh", DisplayName: "Gemini 4 Neon (XHigh)"},
+		{ID: "claude-sonnet-4-6", DisplayName: "Claude Sonnet 4.6 (Thinking)"},
+	}) {
+		t.Fatalf("spinner output parse:\ngot  %+v", got)
 	}
 
 	// Build a native fake agy binary to test real exec success, unauthenticated error, and timeout fallback.
@@ -275,11 +311,12 @@ func TestAGYOptionsPersistenceDraftMemoryAndCodexIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	agyOpts := agyOptions{
-		Model:          "gemini-3-pro",
-		Effort:         "high",
-		Mode:           "accept-edits",
-		Sandbox:        true,
-		AdditionalDirs: []string{extraDir},
+		Model:           "gemini-3-pro",
+		Effort:          "high",
+		Mode:            "accept-edits",
+		SkipPermissions: true,
+		Sandbox:         true,
+		AdditionalDirs:  []string{extraDir},
 	}
 	if err := service.RememberAGYOptions(agyBinding, agyOpts); err != nil {
 		t.Fatal(err)
@@ -295,7 +332,8 @@ func TestAGYOptionsPersistenceDraftMemoryAndCodexIsolation(t *testing.T) {
 		t.Fatal("RememberAGYOptions accepted mismatched workspace")
 	}
 
-	// Verify ProfileEnvironment keeps CodexOptions and AGYOptions strictly isolated.
+	// Verify ProfileEnvironment keeps CodexOptions and AGYOptions strictly isolated,
+	// and strips workspace-specific AdditionalDirs from cross-project remembered defaults.
 	codexEnv, err := service.ProfileEnvironment(codexBinding)
 	if err != nil {
 		t.Fatal(err)
@@ -307,8 +345,9 @@ func TestAGYOptionsPersistenceDraftMemoryAndCodexIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(agyEnv.AGYOptions, agyOpts) || !agyEnv.CodexOptions.empty() {
-		t.Fatalf("AGY ProfileEnvironment polluted: agy=%+v codex=%+v", agyEnv.AGYOptions, agyEnv.CodexOptions)
+	wantRemembered := agyOptionsValue(agyOpts.remembered())
+	if !reflect.DeepEqual(agyEnv.AGYOptions, wantRemembered) || len(agyEnv.AGYOptions.AdditionalDirs) != 0 || !agyEnv.CodexOptions.empty() {
+		t.Fatalf("AGY ProfileEnvironment polluted or leaked AdditionalDirs: agy=%+v want=%+v codex=%+v", agyEnv.AGYOptions, wantRemembered, agyEnv.CodexOptions)
 	}
 
 	// Session record stores an independent copy of AGYOptions.
@@ -713,6 +752,8 @@ func TestAGYOptionsTUIEditorNewFormStoppedSessionAndCodexSwitchIsolation(t *test
 	}
 	model.formFocus = formOptions
 
+	// 1. Connection row is read-only for AGY (no dead-end subpage).
+	model.formFocus = formConnection
 	var state tea.Model = model
 	press := func(keys ...string) {
 		for _, key := range keys {
@@ -724,25 +765,40 @@ func TestAGYOptionsTUIEditorNewFormStoppedSessionAndCodexSwitchIsolation(t *test
 		updated, cmd := state.Update(msg)
 		state = settleApp(updated, cmd)
 	}
-
-	// 1. Open AGY Options, make edits, then Cancel (Esc) -> must leave draft & saved memory untouched!
 	press("enter")
+	if current := state.(harborModel); current.screen != "new-form" || !strings.Contains(current.notice, "Native sign-in only") {
+		t.Fatalf("AGY Connection row unexpectedly opened subpage: screen=%s notice=%q", current.screen, current.notice)
+	}
+
+	// 2. Select Model directly from New session -> Model row (supports search + real agy models list).
+	press("down", "enter")
+	if current := state.(harborModel); current.screen != "new-agy-model" {
+		t.Fatalf("Model row did not open AGY model picker: %s", current.screen)
+	}
+	// Rows: [0] Inherited, [1] gemini-3-pro, [2] gemini-2.5-flash, [3] Custom…
+	press("down", "enter")
+	if current := state.(harborModel); current.screen != "new-form" || current.draft.AGYOptions == nil || current.draft.AGYOptions.Model != "gemini-3-pro" {
+		t.Fatalf("selecting AGY model from New session failed: screen=%s opts=%+v", current.screen, current.draft.AGYOptions)
+	}
+
+	// 3. Open AGY Options, make edits, then Cancel (Esc) -> must leave draft & saved memory untouched!
+	press("down", "enter")
 	if current := state.(harborModel); current.screen != agyOptionsScreen {
 		t.Fatalf("did not open agy options screen: %s", current.screen)
 	}
 	press("right", "down", "right", "esc")
-	if current := state.(harborModel); current.screen != "new-form" || current.formFocus != formOptions || current.draft.AGYOptions != nil || fixture.agyBinding != (profileBinding{}) {
-		t.Fatalf("cancel applied draft or lost focus: screen=%s focus=%d draft=%+v saved=%+v", current.screen, current.formFocus, current.draft.AGYOptions, fixture.agyBinding)
+	if current := state.(harborModel); current.screen != "new-form" || current.formFocus != formOptions || current.draft.AGYOptions.Mode != "" || current.draft.AGYOptions.SkipPermissions {
+		t.Fatalf("cancel applied draft or lost focus: screen=%s focus=%d draft=%+v", current.screen, current.formFocus, current.draft.AGYOptions)
 	}
 
-	// 2. Open AGY Options, set Model (from agy models list), Effort (low), Mode (accept-edits), Sandbox (On), Additional dir (/tmp/extra-dir).
+	// 4. Open AGY Options (New session fields: Mode, Permissions, Effort, Sandbox, Additional dirs).
 	press("enter")
-	// Field 0: Model -> Enter opens choose -> down picks gemini-3-pro -> Enter selects.
-	press("enter", "down", "enter")
-	// Field 1: Effort -> right picks low -> right picks medium.
+	// Field 0: Mode -> right picks accept-edits -> right picks auto -> right picks plan.
+	press("right", "right", "right")
+	// Field 1: Permissions -> right toggles Skip approvals (--dangerously-skip-permissions).
+	press("down", "right")
+	// Field 2: Effort -> right picks low -> right picks medium.
 	press("down", "right", "right")
-	// Field 2: Mode -> right picks accept-edits -> right picks auto -> right picks plan.
-	press("down", "right", "right", "right")
 	// Field 3: Sandbox -> right toggles On.
 	press("down", "right")
 	// Field 4: Additional dirs -> Enter opens dirs -> n opens path input -> type /tmp/extra-dir/ -> Enter adds -> Enter Done.
@@ -756,7 +812,7 @@ func TestAGYOptionsTUIEditorNewFormStoppedSessionAndCodexSwitchIsolation(t *test
 	for _, size := range [][2]int{{160, 45}, {100, 30}, {80, 24}, {60, 24}, {48, 12}} {
 		state, _ = state.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 		frame := state.View()
-		for _, want := range []string{"Options", "Execution", "Workspace", "Model", "gemini-3-pro", "Effort", "medium", "Mode", "Plan", "Sandbox", "On", "Additional dirs", "/tmp/extra-dir", "Apply", "Cancel"} {
+		for _, want := range []string{"Options", "Execution", "Workspace", "Mode", "Plan", "Permissions", "Skip approvals", "Effort", "medium", "Sandbox", "On", "Additional dirs", "/tmp/extra-dir", "Apply", "Cancel"} {
 			if !strings.Contains(frame, want) {
 				t.Fatalf("size %v missing %q:\n%s", size, want, frame)
 			}
@@ -770,27 +826,33 @@ func TestAGYOptionsTUIEditorNewFormStoppedSessionAndCodexSwitchIsolation(t *test
 
 	// Resize back to standard width before checking full New session Options summary.
 	state, _ = state.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
-	// Apply (Ctrl+S) persists draft memory and updates New session summary without creating a session.
+	// Apply (Ctrl+S) keeps AdditionalDirs in current draft, strips it from cross-project Profile memory, and never duplicates Model in Options summary.
 	pressKey(tea.KeyMsg{Type: tea.KeyCtrlS})
 	current := state.(harborModel)
 	wantOpts := agyOptions{
-		Model:          "gemini-3-pro",
-		Effort:         "medium",
-		Mode:           "plan",
-		Sandbox:        true,
-		AdditionalDirs: []string{"/tmp/extra-dir"},
+		Model:           "gemini-3-pro",
+		Effort:          "medium",
+		Mode:            "plan",
+		SkipPermissions: true,
+		Sandbox:         true,
+		AdditionalDirs:  []string{"/tmp/extra-dir"},
 	}
+	wantRemembered := agyOptionsValue(wantOpts.remembered())
 	if current.screen != "new-form" || current.formFocus != formOptions || len(fake.Sessions) != 0 {
 		t.Fatalf("Apply wrong state: screen=%s focus=%d sessions=%d", current.screen, current.formFocus, len(fake.Sessions))
 	}
-	if fixture.agyBinding != agyBinding || !reflect.DeepEqual(fixture.agySaved, wantOpts) || !reflect.DeepEqual(current.draft.AGYOptions, wantOpts.saved()) {
-		t.Fatalf("Apply mismatch: binding=%+v saved=%+v draft=%+v", fixture.agyBinding, fixture.agySaved, current.draft.AGYOptions)
+	if fixture.agyBinding != agyBinding || !reflect.DeepEqual(fixture.agySaved, wantRemembered) || !reflect.DeepEqual(current.draft.AGYOptions, wantOpts.saved()) {
+		t.Fatalf("Apply mismatch: binding=%+v saved=%+v wantRemembered=%+v draft=%+v", fixture.agyBinding, fixture.agySaved, wantRemembered, current.draft.AGYOptions)
 	}
-	if !strings.Contains(current.View(), "gemini-3-pro · medium · Plan · Sandbox · +1 dir") {
-		t.Fatalf("New session form missing AGY options summary:\n%s", current.View())
+	formView := cleanUI(current.View())
+	if !strings.Contains(formView, "Gemini 3 Pro") {
+		t.Fatalf("New session Model row missing selected model display name:\n%s", formView)
+	}
+	if !strings.Contains(formView, "medium · Plan · Skip approvals · Sandbox · +1 dir") {
+		t.Fatalf("New session form missing non-duplicate AGY options summary:\n%s", formView)
 	}
 
-	// 3. Switch AGY -> Codex -> AGY: Codex keeps its CodexOptions and never sees AGYOptions; switching back restores AGYOptions!
+	// 5. Switch AGY -> Codex -> AGY: Codex keeps its CodexOptions and never sees AGYOptions; switching back restores remembered AGYOptions (without AdditionalDirs)!
 	current.formCodexProfile = &codexBinding
 	state = current
 	updated, cmd, _ := activateClient(current, clientCapability{Target: "codex", Label: "Codex", Available: true})
@@ -802,38 +864,49 @@ func TestAGYOptionsTUIEditorNewFormStoppedSessionAndCodexSwitchIsolation(t *test
 	updated, cmd, _ = activateClient(afterCodex, clientCapability{Target: agyIntegrationTarget, Label: agyLabel, Command: agyClient, Available: true})
 	state = settleApp(updated, cmd)
 	afterAGY := state.(harborModel)
-	if afterAGY.selectedClient() != agyClient || afterAGY.draft.CodexOptions != nil || !reflect.DeepEqual(afterAGY.draft.AGYOptions, wantOpts.saved()) {
-		t.Fatalf("switching Codex->AGY leaked or lost options: client=%s codex=%+v agy=%+v", afterAGY.selectedClient(), afterAGY.draft.CodexOptions, afterAGY.draft.AGYOptions)
+	if afterAGY.selectedClient() != agyClient || afterAGY.draft.CodexOptions != nil || !reflect.DeepEqual(afterAGY.draft.AGYOptions, wantRemembered.saved()) {
+		t.Fatalf("switching Codex->AGY leaked or lost options: client=%s codex=%+v agy=%+v want=%+v", afterAGY.selectedClient(), afterAGY.draft.CodexOptions, afterAGY.draft.AGYOptions, wantRemembered.saved())
 	}
 
-	// 4. Custom model fallback when `agy models` is unauthenticated (returns 0 models + Notice).
+	// 6. Custom model fallback from New session -> Model when `agy models` is unauthenticated (returns 0 models + Notice).
 	fixture.modelChoices = agyModelChoices{Notice: "Sign in to agy to list models; Inherited or Custom model ID is available."}
-	afterAGY.formFocus = formOptions
+	afterAGY.agyModels = nil
+	afterAGY.agyModelsLoaded = false
+	afterAGY.formFocus = formModel
 	state = afterAGY
 	press("enter")
 	if !strings.Contains(state.View(), "Sign in to agy to list models") {
 		t.Fatalf("unauthenticated fallback notice not displayed:\n%s", state.View())
 	}
-	// Open Model choose -> cursor is on Custom... (since gemini-3-pro is not in empty list) -> Enter opens text input -> replace with custom-model-1 -> Enter -> Ctrl+S.
-	press("enter", "enter")
+	// Cursor is on Custom… (since gemini-3-pro is not in empty list) -> Enter opens text input -> replace with custom-model-1 -> Enter.
+	press("enter")
 	cur := state.(harborModel)
 	cur.input.SetValue("custom-model-1")
 	state = cur
 	press("enter")
-	pressKey(tea.KeyMsg{Type: tea.KeyCtrlS})
-	if fixture.agySaved.Model != "custom-model-1" {
-		t.Fatalf("custom model not applied: %+v", fixture.agySaved)
+	if fixture.agySaved.Model != "custom-model-1" || state.(harborModel).draft.AGYOptions.Model != "custom-model-1" {
+		t.Fatalf("custom model not applied: saved=%+v draft=%+v", fixture.agySaved, state.(harborModel).draft.AGYOptions)
 	}
 
-	// 5. Reset to inherited (Ctrl+R then Ctrl+S).
+	// 7. Reset Options to inherited preserves Model (edited on main form) while clearing Mode/Permissions/Effort/Sandbox.
+	cur = state.(harborModel)
+	cur.formFocus = formOptions
+	state = cur
 	press("enter")
 	pressKey(tea.KeyMsg{Type: tea.KeyCtrlR})
 	pressKey(tea.KeyMsg{Type: tea.KeyCtrlS})
-	if !fixture.agySaved.empty() || state.(harborModel).draft.AGYOptions != nil {
-		t.Fatalf("Reset did not clear AGY options: saved=%+v draft=%+v", fixture.agySaved, state.(harborModel).draft.AGYOptions)
+	if got := state.(harborModel).draft.AGYOptions; got == nil || got.Model != "custom-model-1" || got.Mode != "" || got.Effort != "" || got.SkipPermissions || got.Sandbox {
+		t.Fatalf("Options Reset should preserve Model and clear other fields: %+v", got)
 	}
 
-	// 6. Stopped-session editing from Session details (`o` key).
+	// 8. Stopped-session editing from Session details (`o` key) includes Model + Effort variant switching + Permissions.
+	fixture.modelChoices = agyModelChoices{
+		Models: []agyModelCandidate{
+			{ID: "gemini-4-neon-low", DisplayName: "Gemini 4 Neon (Low)"},
+			{ID: "gemini-4-neon-high", DisplayName: "Gemini 4 Neon (High)"},
+			{ID: "gemini-4-neon-xhigh", DisplayName: "Gemini 4 Neon (XHigh)"},
+		},
+	}
 	stopped := sessionView{
 		session: session{
 			ID:               "0123456789abcdef0123456789abcdef",
@@ -844,7 +917,7 @@ func TestAGYOptionsTUIEditorNewFormStoppedSessionAndCodexSwitchIsolation(t *test
 			Profile:          &agyBinding,
 			Started:          true,
 			Recovery:         "ready",
-			AGYOptions:       (&agyOptions{Effort: "low"}).saved(),
+			AGYOptions:       (&agyOptions{Model: "gemini-4-neon-high"}).saved(),
 		},
 		Runtime: runtimeObservation{Presence: "confirmed_exit"},
 		Status:  "Stopped",
@@ -862,12 +935,12 @@ func TestAGYOptionsTUIEditorNewFormStoppedSessionAndCodexSwitchIsolation(t *test
 	if state.(harborModel).screen != agyOptionsScreen {
 		t.Fatalf("pressing o on stopped AGY session did not open editor: %s", state.(harborModel).screen)
 	}
-	// Move to Effort (already low), cycle right -> medium, Ctrl+S to save.
+	// Move to Effort (gemini-4-neon-high embeds "high"), cycle right -> switches Model to gemini-4-neon-xhigh without setting conflicting Effort!
 	press("down", "right")
 	pressKey(tea.KeyMsg{Type: tea.KeyCtrlS})
 	savedState := state.(harborModel)
-	if savedState.screen != "detail" || fixture.sessionID != stopped.ID || fixture.sessionSaved.Effort != "medium" {
-		t.Fatalf("stopped session save failed: screen=%s id=%s saved=%+v", savedState.screen, fixture.sessionID, fixture.sessionSaved)
+	if savedState.screen != "detail" || fixture.sessionID != stopped.ID || fixture.sessionSaved.Model != "gemini-4-neon-xhigh" || fixture.sessionSaved.Effort != "" {
+		t.Fatalf("stopped session effort variant switch failed: screen=%s id=%s saved=%+v", savedState.screen, fixture.sessionID, fixture.sessionSaved)
 	}
 	if !strings.Contains(savedState.View(), agyOptionsSaved) {
 		t.Fatalf("Details missing saved confirmation banner:\n%s", savedState.View())
@@ -888,11 +961,12 @@ func TestAGYDetailsAndRecoveryConfirmationSeparation(t *testing.T) {
 		Context:       &agyContextSnapshot{UsedPercentage: &used, ContextWindowSize: 200000},
 	}
 	savedOpts := agyOptions{
-		Model:          "gemini-3-pro",
-		Effort:         "xhigh",
-		Mode:           "plan",
-		Sandbox:        true,
-		AdditionalDirs: []string{"/tmp/shared-docs"},
+		Model:           "gemini-3-pro",
+		Effort:          "xhigh",
+		Mode:            "plan",
+		SkipPermissions: true,
+		Sandbox:         true,
+		AdditionalDirs:  []string{"/tmp/shared-docs"},
 	}
 	convRef := herdrIdentity{Source: agyIdentitySource, Agent: agyClient, Kind: "id", Value: "conv-m3-sep-1"}
 	view := sessionView{
@@ -930,6 +1004,7 @@ func TestAGYDetailsAndRecoveryConfirmationSeparation(t *testing.T) {
 		"gemini-3-pro",
 		"xhigh",
 		"Plan",
+		"Skip approvals",
 		"On",
 		"/tmp/shared-docs",
 		"ANTIGRAVITY STATUS",
@@ -960,7 +1035,7 @@ func TestAGYDetailsAndRecoveryConfirmationSeparation(t *testing.T) {
 		"Command",
 		"agy --conversation conv-m3-sep-1",
 		"Saved overrides",
-		"gemini-3-pro · xhigh · Plan · Sandbox · +1 dir",
+		"gemini-3-pro · xhigh · Plan · Skip approvals · Sandbox · +1 dir",
 		"Last observed",
 		"Gemini 2.5 Flash · effort medium · mode auto",
 		"Shared OS Keychain login",
@@ -981,4 +1056,259 @@ func TestAGYDetailsAndRecoveryConfirmationSeparation(t *testing.T) {
 			t.Fatalf("Recovery confirmation Details missing %q:\n%s", want, evidence)
 		}
 	}
+}
+
+func TestAGYModelsCacheAndNewSessionModelPickerSearchAndSizes(t *testing.T) {
+	stateRoot := t.TempDir()
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", stateRoot)
+
+	now := time.Date(2026, 11, 27, 15, 0, 0, 0, time.UTC)
+	models := []agyModelCandidate{
+		{ID: "gemini-4-neon-high", DisplayName: "Gemini 4 Neon (High)"},
+		{ID: "gemini-4-neon-xhigh", DisplayName: "Gemini 4 Neon (XHigh)"},
+		{ID: "claude-sonnet-4-6", DisplayName: "Claude Sonnet 4.6 (Thinking)"},
+		{ID: "gpt-oss-120b-medium", DisplayName: "GPT-OSS 120B (Medium)"},
+	}
+	saveAGYModelsCache("env-1", "1.5.18", models, now)
+
+	cachePath, err := agyModelsCachePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(cachePath)
+	if err != nil {
+		t.Fatalf("cache file missing: %v", err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("cache file mode = %o, want 0600", info.Mode().Perm())
+	}
+
+	got, fresh, ok := loadAGYModelsCache("env-1", "1.5.18", now.Add(time.Hour))
+	if !ok || !fresh || !reflect.DeepEqual(got, models) {
+		t.Fatalf("cache fresh hit mismatch: ok=%v fresh=%v got=%+v", ok, fresh, got)
+	}
+	if _, _, ok := loadAGYModelsCache("env-other", "1.5.18", now.Add(time.Hour)); ok {
+		t.Fatal("cache matched wrong environment ID")
+	}
+	gotStaleVer, freshVer, okVer := loadAGYModelsCache("env-1", "1.5.19", now.Add(time.Hour))
+	if !okVer || freshVer || !reflect.DeepEqual(gotStaleVer, models) {
+		t.Fatalf("version change should return stale-but-usable cache: ok=%v fresh=%v got=%+v", okVer, freshVer, gotStaleVer)
+	}
+	gotStaleTTL, freshTTL, okTTL := loadAGYModelsCache("env-1", "1.5.18", now.Add(agyModelsCacheTTL+time.Minute))
+	if !okTTL || freshTTL || !reflect.DeepEqual(gotStaleTTL, models) {
+		t.Fatalf("expired TTL should return stale-but-usable cache: ok=%v fresh=%v got=%+v", okTTL, freshTTL, gotStaleTTL)
+	}
+
+	// Verify grouped AGY model picker: ←/→ effort cycling, search, Name placeholder, and zero overflow across 5 sizes.
+	agyBinding := profileBinding{WorkspaceID: "ws", ProfileID: "prof-agy", Client: agyClient, EnvironmentID: "env-1"}
+	fake := &fakeApplicationService{
+		ProfileRecords: []profile{{ID: "prof-agy", WorkspaceID: "ws", Name: "Antigravity environment", Kind: profileExisting, Clients: []profileClientHome{{ID: "env-1", Client: agyClient}}}},
+	}
+	fixture := &agyOptionUIService{
+		fakeApplicationService: fake,
+		modelChoices:           agyModelChoices{Models: models},
+	}
+	m := newHarborModel(fixture)
+	m.screen = "new-form"
+	m.formActive = true
+	m.profiles = fake.ProfileRecords
+	m.environment.Profile = &agyBinding
+	m.environment.AGYVersion = "1.5.18"
+	m.draft = sessionDraft{Profile: &agyBinding, Client: agyClient, Connection: "local", Directory: "/tmp/project"}
+	m.formFocus = formName
+
+	var state tea.Model = m
+	press := func(keys ...string) {
+		for _, key := range keys {
+			updated, cmd := state.Update(uiKey(key))
+			state = settleApp(updated, cmd)
+		}
+	}
+	// Name screen shows Antigravity-specific placeholder.
+	press("enter")
+	if !strings.Contains(cleanUI(state.View()), "Automatic Antigravity title") {
+		t.Fatalf("AGY Name screen missing Antigravity placeholder:\n%s", cleanUI(state.View()))
+	}
+	press("esc")
+
+	// Open Model picker, move to Gemini 4 Neon (grouped family), inspect variant bar across 5 sizes.
+	cur := state.(harborModel)
+	cur.formFocus = formModel
+	state = cur
+	press("enter", "down")
+	for _, size := range [][2]int{{160, 45}, {100, 30}, {80, 24}, {60, 24}, {48, 12}} {
+		state, _ = state.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		frame := state.View()
+		plain := cleanUI(frame)
+		if !strings.Contains(plain, "Gemini 4 Neon") || !strings.Contains(plain, "[high]") {
+			t.Fatalf("model picker at %v missing grouped family or variant bar:\n%s", size, plain)
+		}
+		for _, line := range strings.Split(frame, "\n") {
+			if ansi.StringWidth(line) > size[0] {
+				t.Fatalf("model picker at %v overflow (%d > %d): %q", size, ansi.StringWidth(line), size[0], line)
+			}
+		}
+	}
+	state, _ = state.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	// Cycle effort right (high -> xhigh) and press Enter -> applies gemini-4-neon-xhigh!
+	press("right", "enter")
+	afterVariant := state.(harborModel)
+	if afterVariant.screen != "new-form" || afterVariant.draft.AGYOptions == nil || afterVariant.draft.AGYOptions.Model != "gemini-4-neon-xhigh" {
+		t.Fatalf("variant cycling selection failed: screen=%s opts=%+v", afterVariant.screen, afterVariant.draft.AGYOptions)
+	}
+
+	// Re-open picker -> cursor should restore onto Gemini 4 Neon with [xhigh] selected, then search "claude".
+	press("enter")
+	if !strings.Contains(cleanUI(state.View()), "[xhigh]") {
+		t.Fatalf("reopening picker did not restore [xhigh] variant:\n%s", cleanUI(state.View()))
+	}
+	press("/")
+	for _, r := range "claude" {
+		updated, cmd := state.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		state = settleApp(updated, cmd)
+	}
+	press("enter", "enter")
+	finalModel := state.(harborModel)
+	if finalModel.screen != "new-form" || finalModel.draft.AGYOptions == nil || finalModel.draft.AGYOptions.Model != "claude-sonnet-4-6" {
+		t.Fatalf("filtered AGY model selection failed: screen=%s opts=%+v", finalModel.screen, finalModel.draft.AGYOptions)
+	}
+}
+
+type agyRefreshUIService struct {
+	*agyOptionUIService
+	refreshChoices agyModelChoices
+	refreshErr     error
+	refreshCalls   int
+}
+
+func (s *agyRefreshUIService) RefreshAGYModelChoices(profileBinding, string) (agyModelChoices, error) {
+	s.refreshCalls++
+	return s.refreshChoices, s.refreshErr
+}
+
+func TestGroupAGYModelsAndStaleWhileRevalidate(t *testing.T) {
+	real23 := []agyModelCandidate{
+		{ID: "gemini-4-neon-high", DisplayName: "Gemini 4 Neon (High)"},
+		{ID: "gemini-4-neon-xhigh", DisplayName: "Gemini 4 Neon (XHigh)"},
+		{ID: "gemini-4-neon-medium", DisplayName: "Gemini 4 Neon (Medium)"},
+		{ID: "gemini-4-neon-low", DisplayName: "Gemini 4 Neon (Low)"},
+		{ID: "gemini-4-carbon-medium", DisplayName: "Gemini 4 Carbon (Medium)"},
+		{ID: "gemini-4-carbon-high", DisplayName: "Gemini 4 Carbon (High)"},
+		{ID: "gemini-4-carbon-low", DisplayName: "Gemini 4 Carbon (Low)"},
+		{ID: "gemini-4-argon-medium", DisplayName: "Gemini 4 Argon (Medium)"},
+		{ID: "gemini-4-argon-high", DisplayName: "Gemini 4 Argon (High)"},
+		{ID: "gemini-4-argon-low", DisplayName: "Gemini 4 Argon (Low)"},
+		{ID: "gemini-4-hydrogen-high", DisplayName: "Gemini 4 Hydrogen (High)"},
+		{ID: "gemini-4-hydrogen-xhigh", DisplayName: "Gemini 4 Hydrogen (XHigh)"},
+		{ID: "gemini-4-hydrogen-medium", DisplayName: "Gemini 4 Hydrogen (Medium)"},
+		{ID: "gemini-4-hydrogen-low", DisplayName: "Gemini 4 Hydrogen (Low)"},
+		{ID: "gemini-pro-orchestrator-neon", DisplayName: "Orchestrator (Neon)"},
+		{ID: "gemini-pro-orchestrator", DisplayName: "Orchestrator (Carbon)"},
+		{ID: "gemini-pro-orchestrator-argon", DisplayName: "Orchestrator (Argon)"},
+		{ID: "gemini-3.8-flash-high", DisplayName: "Gemini 3.8 Flash (High)"},
+		{ID: "gemini-3.8-flash-medium", DisplayName: "Gemini 3.8 Flash (Medium)"},
+		{ID: "gemini-3.8-flash-low", DisplayName: "Gemini 3.8 Flash (Low)"},
+		{ID: "claude-sonnet-4-6", DisplayName: "Claude Sonnet 4.6 (Thinking)"},
+		{ID: "claude-opus-4-6-thinking", DisplayName: "Claude Opus 4.6 (Thinking)"},
+		{ID: "gpt-oss-120b-medium", DisplayName: "GPT-OSS 120B (Medium)"},
+	}
+	families := groupAGYModels(real23)
+	if len(families) != 9 {
+		t.Fatalf("expected 9 families from 23 models, got %d: %+v", len(families), families)
+	}
+	// Gemini 4 Neon sorted low/medium/high/xhigh with default=high (index 2).
+	neon := families[0]
+	if neon.Name != "Gemini 4 Neon" || neon.VariantKind != "Effort" || neon.DefaultVariant != 2 {
+		t.Fatalf("unexpected Neon family: %+v", neon)
+	}
+	wantNeonLabels := []string{"low", "medium", "high", "xhigh"}
+	for i, want := range wantNeonLabels {
+		if neon.Variants[i].Label != want {
+			t.Fatalf("Neon variant[%d] = %q, want %q", i, neon.Variants[i].Label, want)
+		}
+	}
+	// Orchestrator grouped into 3 variants: Neon, Carbon, Argon.
+	orch := families[4]
+	if orch.Name != "Orchestrator" || orch.VariantKind != "Variant" || len(orch.Variants) != 3 {
+		t.Fatalf("unexpected Orchestrator family: %+v", orch)
+	}
+	// Singletons preserved intact (including GPT-OSS 120B (Medium) which has only 1 variant).
+	if families[6].Name != "Claude Sonnet 4.6 (Thinking)" || families[7].Name != "Claude Opus 4.6 (Thinking)" || families[8].Name != "GPT-OSS 120B (Medium)" {
+		t.Fatalf("unexpected singletons: %+v", families[6:])
+	}
+
+	// Stale-while-revalidate: stale cache renders immediately and triggers silent background refresh;
+	// if background refresh fails, cached models must remain intact (never blanked out).
+	agyBinding := profileBinding{WorkspaceID: "ws", ProfileID: "prof-agy", Client: agyClient, EnvironmentID: "env-swr"}
+	fake := &fakeApplicationService{
+		ProfileRecords: []profile{{ID: "prof-agy", WorkspaceID: "ws", Name: "Antigravity environment", Kind: profileExisting, Clients: []profileClientHome{{ID: "env-swr", Client: agyClient}}}},
+	}
+	baseSvc := &agyOptionUIService{
+		fakeApplicationService: fake,
+		modelChoices: agyModelChoices{
+			Models: real23[:4],
+			Stale:  true,
+		},
+	}
+	refreshSvc := &agyRefreshUIService{
+		agyOptionUIService: baseSvc,
+		refreshChoices:     agyModelChoices{Notice: "agy models timed out; Inherited or Custom model ID is available."},
+	}
+	m := newHarborModel(refreshSvc)
+	m.width, m.height = 100, 30
+	m.screen = "new-form"
+	m.formActive = true
+	m.profiles = fake.ProfileRecords
+	m.environment.Profile = &agyBinding
+	m.draft = sessionDraft{Profile: &agyBinding, Client: agyClient, Connection: "local", Directory: "/tmp/project"}
+	m.formFocus = formModel
+
+	// Step 1: open Model picker -> runs initial cached fetch (stale=true).
+	updated, cmd := m.Update(uiKey("enter"))
+	if cmd == nil {
+		t.Fatal("expected initial AGY models fetch cmd")
+	}
+	// Deliver stale cache response WITHOUT running background refresh yet: models must already be visible AND loading=true!
+	staleMsg := cmd()
+	updated, bgCmd := updated.Update(staleMsg)
+	mid := updated.(harborModel)
+	if len(mid.agyModels) != 4 || !mid.agyModelsLoading || bgCmd == nil {
+		t.Fatalf("stale cache should show models immediately and kick off background refresh: len=%d loading=%v bgCmd=%v", len(mid.agyModels), mid.agyModelsLoading, bgCmd != nil)
+	}
+	if !strings.Contains(cleanUI(mid.View()), "Refreshing models in background") {
+		t.Fatalf("expected subtle background refresh indicator while showing cached models:\n%s", cleanUI(mid.View()))
+	}
+	// Step 2: deliver failed/empty background refresh -> cached models MUST remain intact and no noisy error notice overrides UI.
+	updated, _ = updated.Update(bgCmd())
+	afterFail := updated.(harborModel)
+	if refreshSvc.refreshCalls != 1 || len(afterFail.agyModels) != 4 || afterFail.agyModelsLoading || afterFail.agyModelsNotice != "" {
+		t.Fatalf("failed background refresh should preserve cached models silently: calls=%d len=%d loading=%v notice=%q", refreshSvc.refreshCalls, len(afterFail.agyModels), afterFail.agyModelsLoading, afterFail.agyModelsNotice)
+	}
+	// Step 3: manual refresh (`r`) with fresh models updates the list smoothly.
+	refreshSvc.refreshChoices = agyModelChoices{Models: real23}
+	updated, manualCmd := updated.Update(uiKey("r"))
+	duringManual := updated.(harborModel)
+	if len(duringManual.agyModels) != 4 || !duringManual.agyModelsLoading || manualCmd == nil {
+		t.Fatalf("manual refresh should keep existing models visible while loading: len=%d loading=%v", len(duringManual.agyModels), duringManual.agyModelsLoading)
+	}
+	updated, _ = updated.Update(manualCmd())
+	afterManual := updated.(harborModel)
+	if refreshSvc.refreshCalls != 2 || len(afterManual.agyModels) != 23 || afterManual.agyModelsLoading {
+		t.Fatalf("manual refresh did not update models: calls=%d len=%d loading=%v", refreshSvc.refreshCalls, len(afterManual.agyModels), afterManual.agyModelsLoading)
+	}
+	// Verify rendered view with all 23 real models grouped into 9 families (Neon + Orchestrator).
+	updated, _ = afterManual.Update(uiKey("down")) // Gemini 4 Neon
+	neonRaw := ansi.Strip(updated.View())
+	if !strings.Contains(neonRaw, "Gemini 4 Neon") || !strings.Contains(neonRaw, "[high]") || !strings.Contains(neonRaw, "--model gemini-4-neon-high") {
+		t.Fatalf("grouped Neon view missing expected elements:\n%s", neonRaw)
+	}
+	t.Logf("RENDERED NEON (100x30):\n%s", neonRaw)
+	for i := 0; i < 4; i++ {
+		updated, _ = updated.Update(uiKey("down"))
+	}
+	orchRaw := ansi.Strip(updated.View())
+	if !strings.Contains(orchRaw, "Orchestrator") || !strings.Contains(orchRaw, "[Neon]") || !strings.Contains(orchRaw, "--model gemini-pro-orchestrator-neon") {
+		t.Fatalf("grouped Orchestrator view missing expected elements:\n%s", orchRaw)
+	}
+	t.Logf("RENDERED ORCHESTRATOR (100x30):\n%s", orchRaw)
 }

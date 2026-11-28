@@ -16,7 +16,7 @@ func (m harborModel) editingText() bool {
 	if m.screen == "new-directory" {
 		return !m.picker.list
 	}
-	if m.uiFocus == "new-client-search" || m.uiFocus == "selector-search" {
+	if m.uiFocus == "new-client-search" || m.uiFocus == "new-agy-model-search" || m.uiFocus == "selector-search" {
 		return true
 	}
 	if m.searchFocus == m.screen {
@@ -28,7 +28,7 @@ func (m harborModel) editingText() bool {
 		return true
 	}
 	switch m.screen {
-	case "profile-new", "profile-rename", "cli-set-path", "filter", "rename", "magpie-bind", "magpie-filter", "new-project", "new-name", "new-instance-filter", "new-catalog-filter":
+	case "profile-new", "profile-rename", "cli-set-path", "filter", "rename", "magpie-bind", "magpie-filter", "new-project", "new-name", "new-agy-model-custom", "new-instance-filter", "new-catalog-filter":
 		return true
 	}
 	return false

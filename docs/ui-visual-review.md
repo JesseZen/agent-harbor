@@ -1,5 +1,17 @@
 # Harbor 视觉一致性检查
 
+## Codex Magpie `Model` 选择器内联思考强度与列表整理（2026-11-28）
+
+`New session › Magpie · Model or routing group` 与 AGY `New session › Model` 共用 `formatInlineChoiceBar`（语义色 `label` / `brand` / `muted`、`◀`/`▶` 与 ASCII `<`/`>`、选定项 `[level]`）。列表在未筛选时复用 `groupBand` 按 `Codex` / `Routing groups` / provider 分组，左列按最长 ID 动态计算 `FieldColumn` 对齐，行尾移除刷屏的 `Reasoning: ...` 与重复 provider/同名/样板 `via magpie` 文案，右列直接展示真实模型说明、`Lite` 标记或能力提示（如 `text only: ...`）。列表下方以细分隔线 `───` 引出 `Reasoning` 档位条与真实 Codex 档位说明（优先取自模型 `EffortDescriptions`，不再混用 AGY/Gemini 描述；`Inherited` 附带模型默认档位），宽屏留空行后再展示更弱的 `muted` 披露文案；窄屏以当前 `[level]` 为中心滑动裁切并在 `80×24`/`60×24` 收紧为单行，四尺寸真实 Herdr/tmux 弹窗与 `46×12` Go 单测均零溢出、底栏完整。主表单 `Model` 行展示 `model · effort`，`Options` 行在 Magpie 模式下去重仅展示其余选项与 Responses 格式。
+
+已完成隔离 Go 全量测试（`203.14s`）、五尺寸与 ASCII 渲染回归，以及 macOS arm64 隔离真实 Herdr/tmux 四尺寸弹窗文本/ANSI 核验；Unicode 15 PNG 重渲染、Linux/远端实机与原生终端像素截图待补。
+
+## Antigravity CLI 新建表单 `Model` 选择器与 `Options` 整理（2026-11-27）
+
+`New session` 选中 `Antigravity CLI` 时，`Connection` 降为无 `>` 箭头的只读说明行；`Model` 升级为可回车交互行并展示当前模型显示名（或 `Inherited · Antigravity default`），进入 `New session › Model` 复用共享 `search` + `listRow` + `scrollRail` + 固定底栏（`↵ Select  r Refresh  ⎋ Cancel`），将 23 个原始 `agy models` 折叠为按族分组列表（如 `Gemini 4 Neon`、`Orchestrator` 与独立模型），聚焦多变体模型族时在列表下方渲染 `Effort / Variant  ◀ low · medium · [high] · xhigh ▶` 与 `--model <id>` 预览行，支持 `←/→`（`h/l`）直接切换；后台静默刷新与手动 `r` 刷新期间保留当前列表并在底部低对比度提示 `Refreshing models in background…`。`Options` 摘要不再重复展示 `Model`，编辑页在 `Execution` 分组展示 `Mode` / `Permissions`（含 `--dangerously-skip-permissions` 高风险说明）/ `Effort`（对自带档位后缀模型联动变体或标 `Fixed`）/ `Sandbox`，在 `Workspace` 分组展示仅限当次草稿的 `Additional dirs`。停机会话从 `Details` 按 `o` 打开的 `Antigravity options` 同步保留 `Model` 项。
+
+当前已完成 Go 5 尺寸（`160×45`、`100×30`、`80×24`、`60×24`、`48×12`）零溢出渲染与搜索/编辑交互回归测试；隔离真实 Herdr/tmux 四尺寸弹窗重采（Unicode 15 PNG 复核）、本机 `./bridge/dev-run.sh` 真机实测及 Linux/远端实机待补。
+
 ## Antigravity CLI M4 第一档：`Accounts` 被动状态与串行切号引导（2026-11-27）
 
 `Accounts` 页复用既有 `groupBand` 分区横条、列表光标 `>`、两步点击、语义色与固定两行底栏：保留 `Codex` 表格与 `Claude Code (Not supported)`，将 `Antigravity` 替换为 `Shared OS Keychain`（窄屏 `Shared Keychain`，陈旧时标 `Shared Keychain · stale` / `Stale`）。无 M2 快照时渲染单处暗灰空状态（宽屏单行，窄屏清晰折行保留 `/usage`）；有快照时展示邮箱、套餐与更新时间（`>=30m` 标黄 `stale`），下方逐桶列出额度——`remaining_fraction` 按 `>=70%` 绿 / `30–69%` 黄 / `<30%` 红着色并在宽屏配等宽 `▆` 进度条、`remaining_amount` 保持次级灰白原始数值与单位、重置时间低对比度紧随其后（窄屏自动换行不丢信息），底部单行暗灰注明共享 OS Keychain 与外部 `/logout` 不可拦截边界。`Antigravity account details` 对齐展示账号/来源/自适应列宽的 Quota 桶、范围说明与 Tier-2 禁用说明；`Switch Antigravity account` 展示受管窗空闲结果、当前观测登录、共享 Keychain 范围与四步官方 `/logout` + 浏览器 OAuth 引导；忙碌等待页与未知活跃态拒绝页复用 `Accounts` 等待与结果壳。

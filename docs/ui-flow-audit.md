@@ -1,5 +1,35 @@
 # UI 实机走查 — 2026-11-17
 
+## Codex Magpie `Model` 选择器内联思考强度与列表整理（2026-11-28）
+
+已实现：
+- 模型目录补充真实元数据：`catalogModel` 新增可选 `Description`、`DefaultEffort`、`SupportedEfforts` 与 `EffortDescriptions`（均 `omitempty`，不影响既有 `/v1/models` CLI 输出）；`cachedCodexModelsIn` 从 Codex `models_cache.json` 解析模型说明、`default_reasoning_level` 及各档 `supported_reasoning_levels[].description`，`ProfileMagpieCatalog` 额外 best-effort 从 `/v1/codex/models` 回填 Magpie 模型的说明与档位元数据（失败不阻塞目录加载）。
+- `New session › Magpie · Model or routing group`（`new-catalog`）列表降噪与分组对齐：未输入搜索词时按来源使用共享 `groupBand` 分组（`Codex` / `Routing groups` / 各 provider），左侧保留完整精确 ID 并按可见最长 ID 动态计算 `FieldColumn` 对齐；彻底移除每行末尾重复刷屏的 `Reasoning: ...` 与重复 provider/同名标签（如 `aihub · aihub`、`shuaiapi · shuaiapi`、`via magpie` 样板文案），右侧仅展示真实模型说明、路由组目标、`Lite` 标记或非样板能力说明（如 `text only: ...`）；搜索态维持扁平模糊匹配排序与高亮。
+- 内联 `Reasoning` 档位条与独立 Codex 说明：复用与 AGY 共享的 `formatInlineChoiceBar`（窄屏以当前选中 `[level]` 为中心滑动裁切确保选中项与 `◀`/`▶` 可见），列表下方以细分隔线引出 `Reasoning` 条与真实 Codex 档位说明（优先使用模型自身的 `EffortDescriptions`，缺失时回退到独立 Codex 文案，不再与 AGY/Gemini 说明混用；`Inherited` 注明模型默认档位或草稿档位不兼容提示），再与弱化的 `muted` 披露文案拉开层次；支持 `↑/↓` 选模型、`←/→`（非搜索焦态含 `h/l`）直调强度。
+- 确认、同步与持久化：回车应用同步更新 `draft.Model`、`draft.CodexOptions.ReasoningEffort` 并经 `RememberCodexOptions` 持久化；主表单 `Model` 行展示 `model · effort`，`Options` 摘要在 Magpie 模式下去重不再重复展示 `Reasoning`，`Options` 编辑器内继续保留双向同步的 `Reasoning`；`Esc` 取消不污染原草稿。
+
+验证结果（macOS arm64）：
+- 隔离 `/private/tmp` 环境下 `GOWORK=off go vet ./...`、定向 `-race` 回归组（`11.87s`，含 `TestCodexCatalogInlineReasoningBarSearchSyncAndSizes` 覆盖分组、去重、真实 Codex/Magpie 模型与档位说明、5 尺寸 `160×45`/`100×30`/`80×24`/`60×24`/`46×12` 及 ASCII 零溢出、`TestEnrichCatalogEffortsAndCachedCodexEfforts`、`TestTicket06*`、`TestAGYOptionsTUI*`、`TestCodexOptions*`）以及全量隔离 `go test -count=1 ./...`（`203.14s`）全部通过。
+- 隔离真实 Herdr `0.9.5` / tmux 四尺寸弹窗（`160×45 → 105×33`、`100×30 → 57×21`、`80×24 → 41×16`、`60×24 → 46×15`）使用原生编译 `agent-harbor` 与合成多组 Magpie 网关实测通过：验证 `Routing groups` / `aihub` / `shuaiapi` 分组横条、动态列对齐、零重复标签与 `text only:` 能力说明、真实 Codex 档位说明（`Greater reasoning depth for complex problems`）及 `model default: low`、四尺寸滑动窗口无截断、回车后主表单 `Model` 行 `aihub/gpt-6.2-sol · high` 与 `Options` 行 `Inherited · Responses Lite` 无重复。
+
+待验证项：
+- Unicode 15 PNG 重渲染（本机 `/private/tmp` 旧 playwright 目录已被系统清理，本次已核对四尺寸真实 Herdr/tmux 纯文本/ANSI 捕获）、Native Codex 模型选择（当前 Native 下 `Model` 行保持只读）、真实上游 Magpie 网关与 Linux/远端工作区实机。
+
+## Antigravity CLI 新建表单、模型拉取与启动选项整理（2026-11-27）
+
+已实现：
+- `New session` 主表单对 AGY 理顺：`Connection` 改为不可点只读说明行（不再进入单选项死胡同子页）；`Model` 改为直接可交互并打开独立选择器（`new-agy-model` / `new-agy-model-custom`，打开 AGY 表单或切换至 AGY 时预拉），按模型族折叠展示（如 `Gemini 4 Neon`、`Orchestrator` 及独立模型）并支持底部内联 `←/→`（`h/l`）切换 `Effort` / `Variant`、`/` 搜索、`r` 刷新、`Inherited` 与 `Custom…`；`Options` 行摘要不再重复展示 `Model`；`Name` 子页使用 `Automatic Antigravity title (optional)` 占位文案。
+- `agy models` 可靠拉取与后台静默刷新：查询超时由 `4s` 放宽至 `30s`，解析器处理 `\r` spinner 覆写行避免吞掉首个模型，并按 `EnvironmentID` + `agy --version` 在 `<bridgeHome>/runtime/agy-models-cache.json`（`0600`，24h TTL）做只含模型 ID/显示名的本地缓存；采用 stale-while-revalidate 策略，缓存超过 24h 或 `agy` 版本变更时仍先立即展示既有缓存列表并在后台静默刷新（刷新失败不清空既有列表），`r` 手动刷新同样保留当前列表不置空。
+- 启动选项补齐与防冲突：新增 `Permissions`（默认 `Inherited`，可选 `Skip approvals` 对应 `--dangerously-skip-permissions` 并注明高风险与系统 denylist/`/plan` 保留）；当所选模型 ID 自带档位后缀（如 `gemini-4-neon-high`）时，`Effort` 联动同族变体切换或标为 `Fixed`、校验拒绝冲突组合且不输出重复 `--effort`；`RememberAGYOptions` 剥离 `AdditionalDirs`，避免 `--add-dir` 跨项目串味。
+- 自动标题 `.pbtxt` 只读兜底：当 `agy` `statusLine` 省略 `conversation_title` 时，按已验证 `conversation_id` 与绑定的 `HistoryIdentity` 只读 `<history>/annotations/<id>.pbtxt` 顶层 `title`（含 prototext 八进制 UTF-8 转义，拒绝软链/路径穿越/损坏文件），仍优先认 `statusLine.conversation_title` 且绝不供应恢复身份。
+
+验证结果（macOS arm64）：
+- 干净隔离环境下 `GOWORK=off go vet ./...`、AGY/新建表单/自动命名 `-race` 回归组（41.10s，含 `TestAGYModelsCacheAndNewSessionModelPickerSearchAndSizes`、`TestAGYOptionsTUIEditorNewFormStoppedSessionAndCodexSwitchIsolation` 五尺寸 `160×45`/`100×30`/`80×24`/`60×24`/`48×12` 渲染零溢出与搜索输入、`TestParseAGYAnnotationTitle`、`TestAGYAutoTitleAnnotationFallbackAndGuards`）及全量 `go test ./...`（216.30s）全部通过。
+- 本机实测 `agy models`（`1.5.18`，约 22s 冷启动）返回 23 个模型（含 `\r⠋ Fetching available models...` 首行），解析格式已由单测覆盖。
+
+待验证项：
+- 本次调整后的 `New session`（`Model` 选择器 + 只读 `Connection` + 新版 `Options`）与自动标题 `.pbtxt` 兜底的隔离真实 Herdr/tmux 四尺寸弹窗重采与 PNG 目视复核、本机 `./bridge/dev-run.sh` 真机新建 AGY 会话实测，以及 Linux / 远端工作区实机。
+
 ## Antigravity CLI M4 第一档：`Accounts` 被动状态展示与串行切号协调（2026-11-27）
 
 已实现（仅启用第一档；第二档 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` 文件凭证多账号保持关闭/暂缓）：

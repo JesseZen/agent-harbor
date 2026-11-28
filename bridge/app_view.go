@@ -85,7 +85,7 @@ func (m harborModel) details(s sessionView) string {
 	if s.CLI == agyClient {
 		if s.AGYOptions != nil && !s.AGYOptions.empty() {
 			lines = append(lines, "", "SAVED LAUNCH OVERRIDES")
-			for _, field := range []int{agyOptionModel, agyOptionEffort, agyOptionMode, agyOptionSandbox, agyOptionAdditionalDirs} {
+			for _, field := range []int{agyOptionModel, agyOptionEffort, agyOptionMode, agyOptionPermissions, agyOptionSandbox, agyOptionAdditionalDirs} {
 				value := s.AGYOptions.displayField(field)
 				if value == "Inherited" {
 					continue

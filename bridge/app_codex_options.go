@@ -23,9 +23,10 @@ const (
 	optionPostTurn
 	optionDirectories
 	optionResponsesFormat
+	optionStatusLine
 )
 
-var codexOptionLabels = []string{"Sandbox", "Approval", "Reasoning", "Service tier", "Context window", "Auto compact", "Post-turn compact", "Writable dirs", "Responses format"}
+var codexOptionLabels = []string{"Sandbox", "Approval", "Reasoning", "Service tier", "Context window", "Auto compact", "Post-turn compact", "Writable dirs", "Responses format", "Status line"}
 
 const customCodexOption = "Custom…"
 
@@ -166,8 +167,17 @@ func (o codexOptions) displayField(field int) string {
 		if len(o.WritableDirs) > 1 {
 			return fmt.Sprintf("%d extra directories", len(o.WritableDirs))
 		}
+	case optionStatusLine:
+		return codexStatusLineLabel(o.StatusLine)
 	}
 	return "Inherited"
+}
+
+func codexStatusLineLabel(value string) string {
+	if value == "harbor" {
+		return "Harbor"
+	}
+	return "Inherit"
 }
 
 func (o codexOptions) summary() string {
@@ -189,6 +199,9 @@ func (o codexOptions) summary() string {
 	}
 	if o.ServiceTier != "" {
 		values = append(values, codexOptionChoiceLabel(o.ServiceTier))
+	}
+	if o.StatusLine == "harbor" {
+		values = append(values, "Harbor status line")
 	}
 	if count := boolCount(o.AutoCompactTokenLimit != nil, o.PostTurnCompactPercent != nil, len(o.WritableDirs) != 0); count > 0 {
 		values = append(values, fmt.Sprintf("%d advanced", count))
@@ -225,9 +238,9 @@ func (editor codexOptionEditor) fields() []int {
 		return []int{optionWindow, optionCompact, optionPostTurn}
 	}
 	if editor.responsesFormat != "" {
-		return []int{optionSandbox, optionApproval, optionReasoning, optionServiceTier, optionResponsesFormat, optionWindow, optionCompact, optionPostTurn, optionDirectories}
+		return []int{optionSandbox, optionApproval, optionReasoning, optionServiceTier, optionResponsesFormat, optionWindow, optionCompact, optionPostTurn, optionDirectories, optionStatusLine}
 	}
-	return []int{optionSandbox, optionApproval, optionReasoning, optionServiceTier, optionWindow, optionCompact, optionPostTurn, optionDirectories}
+	return []int{optionSandbox, optionApproval, optionReasoning, optionServiceTier, optionWindow, optionCompact, optionPostTurn, optionDirectories, optionStatusLine}
 }
 
 func (editor codexOptionEditor) currentChoice() string {
@@ -247,6 +260,8 @@ func (editor codexOptionEditor) currentChoice() string {
 		return editor.value.ServiceTier
 	case optionResponsesFormat:
 		return string(editor.responsesFormat)
+	case optionStatusLine:
+		return editor.value.StatusLine
 	}
 	return ""
 }
@@ -270,6 +285,8 @@ func (editor codexOptionEditor) quickChoices() []string {
 			return []string{string(responsesAutomatic), string(responsesStandard), string(responsesLite)}
 		}
 		return []string{string(responsesAutomatic), string(responsesStandard)}
+	case optionStatusLine:
+		return codexStatusLineModes
 	}
 	return nil
 }
@@ -312,6 +329,8 @@ func (editor *codexOptionEditor) selectChoice(value string) {
 		editor.value.ServiceTier = value
 	case optionResponsesFormat:
 		editor.responsesFormat = responsesFormat(value)
+	case optionStatusLine:
+		editor.value.StatusLine = value
 	case optionWindow, optionCompact, optionPostTurn:
 		if value == "" {
 			*editor.number() = nil
@@ -415,6 +434,11 @@ func codexOptionDescription(field int, choice string) string {
 			return fmt.Sprintf("After a reply, compact if at least %d%% of the usable window is occupied or the usual token limit is reached.", percent)
 		}
 		return "After a reply, check context usage against a percentage of the usable window."
+	case optionStatusLine:
+		if choice == "harbor" {
+			return "Inject Harbor's native-style status line with context, cache, and confirmed quota or balance on next launch."
+		}
+		return "Use Codex's effective status line and provider configuration for this session."
 	default:
 		return "Extra writable paths for Workspace write. Use absolute paths on the session's host."
 	}

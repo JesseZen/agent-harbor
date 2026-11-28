@@ -227,6 +227,21 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 		return err
 	}
 	cmd.Env = append(cmd.Env, "AH_SESSION_RUN_TOKEN="+plan.Token)
+	if !neutral && s.CLI == "codex" && s.CodexOptions != nil && s.CodexOptions.StatusLine == "harbor" {
+		if slArgs, ok, slNote := buildCodexStatusLineInjection(context.Background(), binary, environment, s, plan.Token); ok {
+			queryLength := 0
+			if query != nil {
+				queryLength = len(query.Argv) - 1
+			}
+			atLocal := len(cmd.Args) - queryLength
+			cmd.Args = append(append(append([]string(nil), cmd.Args[:atLocal]...), slArgs.local...), cmd.Args[atLocal:]...)
+			atRemote := len(remoteArgs) - queryLength
+			remoteArgs = append(append(append([]string(nil), remoteArgs[:atRemote]...), slArgs.remote...), remoteArgs[atRemote:]...)
+			serverSettings = append(serverSettings, slArgs.server...)
+		} else if slNote != "" {
+			fmt.Fprintln(os.Stderr, "Opening Codex with native status line:", slNote)
+		}
+	}
 	if s.CLI == agyClient {
 		settingsArg, err := buildAGYStatusLineSettings(s, plan.Token, cmd.Env)
 		if err != nil {

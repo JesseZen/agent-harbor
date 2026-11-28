@@ -28,6 +28,7 @@ type newSessionOutput struct {
 	SandboxMode      string          `json:"sandbox_mode,omitempty"`
 	ApprovalPolicy   string          `json:"approval_policy,omitempty"`
 	ServiceTier      string          `json:"service_tier,omitempty"`
+	StatusLine       string          `json:"status_line,omitempty"`
 	PaneID           string          `json:"pane_id,omitempty"`
 	TabID            string          `json:"tab_id,omitempty"`
 	HerdrBin         string          `json:"herdr_bin,omitempty"`
@@ -89,6 +90,7 @@ func buildSessionPaneOutput(s session, res paneLaunchResult, selection *codexSel
 		out.SandboxMode = s.CodexOptions.SandboxMode
 		out.ApprovalPolicy = s.CodexOptions.ApprovalPolicy
 		out.ServiceTier = s.CodexOptions.ServiceTier
+		out.StatusLine = s.CodexOptions.StatusLine
 	}
 	return out
 }
@@ -137,6 +139,7 @@ func newSessionCommand(alias string, args []string) error {
 	sandbox := flags.String("sandbox", "", "Codex sandbox mode")
 	approval := flags.String("approval", "", "Codex approval policy")
 	serviceTier := flags.String("service-tier", "", "Codex service tier")
+	statusLine := flags.String("status-line", "", "Codex status line (inherit|harbor)")
 	responsesFmt := flags.String("responses-format", "", "Magpie Responses format")
 	recoverySetup := flags.String("recovery-setup", "", "non-interactive recovery hook choice (prepare|skip)")
 	pane := flags.Bool("pane", false, "open in managed Herdr pane")
@@ -183,11 +186,16 @@ func newSessionCommand(alias string, args []string) error {
 		Model:           *model,
 		ResponsesFormat: responsesFormat(strings.TrimSpace(*responsesFmt)),
 	}
+	statusLineVal := strings.ToLower(strings.TrimSpace(*statusLine))
+	if statusLineVal == "inherit" {
+		statusLineVal = ""
+	}
 	codexOpts := codexOptions{
 		SandboxMode:     strings.TrimSpace(*sandbox),
 		ApprovalPolicy:  strings.TrimSpace(*approval),
 		ReasoningEffort: strings.TrimSpace(*reasoning),
 		ServiceTier:     strings.TrimSpace(*serviceTier),
+		StatusLine:      statusLineVal,
 	}
 	if !codexOpts.empty() {
 		draft.CodexOptions = codexOpts.saved()

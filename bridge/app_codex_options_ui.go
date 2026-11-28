@@ -299,6 +299,9 @@ func (editor codexOptionEditor) choiceDisplay(choice, selected string) (string, 
 		}
 		return label, ""
 	}
+	if editor.field == optionStatusLine {
+		return codexStatusLineLabel(choice), ""
+	}
 	label := codexOptionChoiceLabel(choice)
 	if isContextOption(editor.field) {
 		label = contextChoiceLabel(choice)

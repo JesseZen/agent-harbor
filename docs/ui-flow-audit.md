@@ -1,5 +1,26 @@
 # UI 实机走查 — 2026-11-17
 
+## Harbor Codex 会话底栏（2026-11-28）
+
+已实现：
+- Session 级启用选项（`bridge/codex_options.go`、`bridge/app_codex_options.go`、`bridge/app_codex_options_ui.go`、`bridge/app_view.go`、`bridge/session_commands.go`）：在 Codex `Options` 的 **Advanced** 分组（`Writable dirs` 下方）新增 `Status line`（取值 `Inherit` / `Harbor`，默认及旧会话均为 `Inherit`，不放入 `Profiles → Codex defaults`）；支持新建会话与已停止会话 `Details → o` 编辑、左右键快调、`Ctrl+S` 应用并按 Profile 记忆（`LastCodexOptions`）、`New session` Options 摘要展示 `Harbor status line`、`Details` 仅在选 `Harbor` 时展示 `Status line: Harbor`，并支持 CLI `ah new --status-line inherit|harbor`。
+- 纯启动参数注入与原生回退（`bridge/codex_statusline_launch.go`、`bridge/launch.go`）：`Inherit` 不注入任何底栏参数，完整保留用户既有 `tui.status_line` 与自定义 `status_line_provider`。显式选 `Harbor` 时先校验已解析的绝对 Harbor 可执行路径并通过 `codex features list` 检测 `tui_extensions_statusline` 能力，再仅通过本次启动的 `-c` 参数注入功能开关、内置 stdio MCP 服务器（`agent_harbor_statusline` 运行 `<abs-harbor> _codex-statusline`）与 `tui.status_line_provider`（`--no-daemon` 与私有 App Server 均注册完整服务，`--remote` TUI 传入开关与选择器），不修改 Profile 的 `config.toml`；旧版 Codex、能力检查失败或可执行路径不可用时自动退回该会话原有启动路径和底栏，不阻断打开原 Conversation。
+- 内置 Go stdio MCP provider（`bridge/codex_statusline.go`、`bridge/codex_statusline_cache.go`、`bridge/codex_statusline_magpie.go`）：
+  - 响应 `initialize` / `ping` / `tools/list` / `tools/call` / `resources/list` / `resources/templates/list` / `resources/read`，每次读取受限于短超时预算（`<600ms`，远低于 Codex 1 秒上限），网关错误/离线或缺失字段均返回可渲染树。
+  - 原生字段按 `config.statusline_items` 顺序重绘模型/推理档位、目录（`~` 缩写与超长路径退化目录名）、会话名（空值省略及分隔符），`Fast` 仅在确认 `service_tier=fast` 时展示且与原生 `fast-mode` 去重；其后追加 `Ctx`、`Cache` 和计费区，严格遵循 `NO_COLOR` / `TERM=dumb`。
+  - **上下文与单轮缓存**：`Ctx` 在切模后要求新窗口或新用量确认，否则显示 `Ctx —`；`Cache` 通过只读隔离的 bound `CODEX_HOME/{sessions,archived_sessions}` rollout 尾部扫描（及 App Server 事件追踪状态机）计算最近一个已完成主回合的累计 `cached_input_tokens / input_tokens`（覆盖单轮多次模型调用、忽略子代理与失败回合、切模与计数回退重置基线、真实零命中显示 `0%`、零输入或缺失显示 `Cache —`），全程不触发 `thread/resume` 或写入配置。
+  - **官方额度与 Magpie 归属**：Native 与 caller-only 官方裸模型从 Codex 额度快照换算 5h / 7d 剩余比例（基于有效原始读数按 `>=70%` 绿 / `30%–<70%` 琥珀 / `<30%` 红独立着色、显示取整，缺窗单显 `—`），当 Profile `auth.json` 变化后先遮蔽旧额度直到自有 App Server 确认新登录与匹配额度；Magpie 第三方与路由组按 `(threadID, selectedModel)` 隔离确认主路由（拦截辅助流量 `kind!=main`、阻止 `A→B→A` 复用旧 `route.id`、支持路由组回退成员刷新与网关重启 ID 归零），查 `/v1/magpie/quotas?kept=1`，同供应商多把独立 key 仅在 `/v1/magpie/usage/requests` 按 `route_id` + `session` 唯一匹配钱包时显示金额，否则显示 `<Provider> balance —`。
+
+验证结果（macOS arm64，真实 Codex `0.172.0` + Herdr `0.9.5` + 模拟回环网关）：
+- 隔离 `env -i` 下 `GOWORK=off go vet ./...`、专项 `-race` 回归组（`TestCodexStatusLine*` + `TestCodexOption*` + `TestCodexWindow*`，覆盖选项校验/UI/Details、停机编辑、注入与旧版回退、阈值边界与 `NO_COLOR`、多调用单轮缓存与 rollout 隔离、官方↔第三方↔另一第三方↔官方、`A→B→A`、辅助流量、多 key 钱包归属、路由组回退、多 pane 隔离、网关重启/断连与切号遮蔽）以及全量 `go test -count=1 ./...`（198.77s）全部通过。
+- 真实隔离 Codex `0.172.0` 实测验证：`--no-daemon` 与私有 App Server + `--remote` 均成功加载编译版 `agent-harbor _codex-statusline`；`Inherit` 保留既有用户 `status_line_provider`，`Harbor` 仅在本次运行覆盖且 `config.toml` 零写入 Harbor 键（仅 Codex 自身记录 `screen_reader_detection_done = true`）；实测 `Waiting for route` → CJK `/rename 调研会话状态栏实现` + 实时回合完成 → `Ctx 17% · Cache 89% · OpenRouter $4.20 balance` + `Fast`，以及 `--no-daemon` + `NO_COLOR=1` 下 `Codex 5h — / 7d — left`；验证外层 `160×45`、`100×30`、`80×24`、`60×24` 及 `60→120` 实时 resize 均保留全部核心字段与原生输入框/快捷键。
+- 隔离真实 Herdr `0.9.5` / tmux 弹窗验证 `New session → Options` 四尺寸（`160×45`、`100×30`、`80×24`、`60×24`）的 `Status line` 切换与 `Ctrl+S` 应用摘要；共 9 帧脱敏 ANSI 捕获（实机 Codex 5 帧 + Herdr 弹窗 4 帧）经仓库 Unicode 15 渲染器（`bridge/tests/render_terminal.cjs --check-divider`，`60×24` 带 `--rows 24`）重渲染为 PNG 并逐帧核对通过。
+
+待验证项：
+- 真实已登录官方 ChatGPT 账号的线上 5h/7d 实时扣减与双账号原窗热切（本机不触碰用户日常账号）；
+- 真实第三方供应商余额接口与实机 Magpie 多 key 在线路由；
+- Linux amd64 / 远端工作区实机与原生终端像素截图。
+
 ## Antigravity CLI M4 第一档：`Accounts` 被动状态展示与串行切号协调（2026-11-27）
 
 已实现（仅启用第一档；第二档 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` 文件凭证多账号保持关闭/暂缓）：

@@ -99,6 +99,8 @@ func run(args []string) error {
 		return refreshAutomaticSessionNames()
 	case "_agy-statusline":
 		return agyStatusLineCommand(args[1:])
+	case "_codex-statusline":
+		return codexStatusLineCommand(args[1:])
 	case "magpie":
 		return magpieCommand(args[1:])
 	case "models":

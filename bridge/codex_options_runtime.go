@@ -158,7 +158,7 @@ func (h harborService) withCodexDraftClient(s session, work func(context.Context
 
 func (h harborService) validateDraftCodexOptions(d sessionDraft) error {
 	options := codexOptionsValue(d.CodexOptions)
-	if err := options.validate(d.Client, true); err != nil || options.empty() {
+	if err := options.validate(d.Client, true); err != nil || !options.hasLaunchOverrides() {
 		return err
 	}
 	s, args, err := h.codexDraftScope(d)
@@ -304,7 +304,7 @@ func updateCodexPermissionProfileContent(existing []byte, marker string, options
 }
 
 func codexOptionLaunchPlans(ctx context.Context, binary string, env profileClientEnvironment, s session, kind launchKind, connectionArgs []string, options codexOptions) (codexLaunchOptions, error) {
-	if err := options.validate(s.CLI, true); err != nil || options.empty() {
+	if err := options.validate(s.CLI, true); err != nil || !options.hasLaunchOverrides() {
 		return codexLaunchOptions{}, err
 	}
 	var inheritedDirs []string

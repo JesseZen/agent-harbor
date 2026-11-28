@@ -1,5 +1,13 @@
 # Harbor 视觉一致性检查
 
+## Harbor Codex 会话底栏（2026-11-28）
+
+Codex 会话底栏在 Codex 原生输入框（`› Ask Codex to do anything`）与原生快捷键行（`← for agents · ? for shortcuts`）之间以通栏单流呈现，沿用 Codex 原生主题色角色（`status-model`、`status-path`、`status-thread`、`status-metadata`）与 `·` 分隔，并在其后以可区分色阶追加 `Ctx`（`#c7b7ea`）、`Cache`（`#a4cec8`）和计费段（官方 5h/7d 剩余比例按原始值 `>=70%` `#abd3a4` 绿、`30%–<70%` `#e0bc7d` 琥珀、`<30%` `#eda5a2` 红独立着色，第三方供应商名用 `status-thread`、原币种余额与单位用 `#c5ce9a`，未知与等待态用 `status-metadata`）。宽屏单行展开；`100`、`80`、`60` 列依托 Codex `row.wrap` 在字段边界自动折行，各数值与单位通过 `gap: 1, wrap: nowrap` 子行保持相邻，实测 60 列三行完整保留模型与推理档位、`Fast`、`~` 路径、CJK 会话名、`Ctx`、`Cache` 和计费余额，无断字或贴合缺空格。`NO_COLOR` / `TERM=dumb` 移除全部颜色属性并保留完整英文标签、`left` 与 `balance`。
+
+`New session → Options` 与停机会话 `Details → o` 复用既有双栏/单列壳，在 `Advanced` 分组末行新增 `Status line`（`Inherit` / `Harbor`）：`160×45` 宽屏左栏对齐展示、右栏预览候选与说明并保持笔直 `│` 分隔线；`100×30`、`80×24`、`60×24` 退化为单列与比例滚动条及固定两行底栏。
+
+已在 macOS arm64 隔离真实 Codex `0.172.0` 与 Herdr `0.9.5` / tmux 捕获 9 帧脱敏 ANSI（实机 Codex `waiting-160`、`confirmed-160/100/80/60` 及 Herdr `popup-options-160/100/80/60`），经仓库 `bridge/tests/render_terminal.cjs`（Unicode 15-graphemes，`--check-divider`，`60×24` 带 `--rows 24`）重渲染为 PNG 并逐张目视核对通过（属真实终端捕获的 Unicode 15 重渲染，区别于早先设计样稿，非原生终端像素截图）。真实线上官方账号额度、真实第三方供应商余额、Linux/远端实机与原生像素截图待补。
+
 ## Antigravity CLI M4 第一档：`Accounts` 被动状态与串行切号引导（2026-11-27）
 
 `Accounts` 页复用既有 `groupBand` 分区横条、列表光标 `>`、两步点击、语义色与固定两行底栏：保留 `Codex` 表格与 `Claude Code (Not supported)`，将 `Antigravity` 替换为 `Shared OS Keychain`（窄屏 `Shared Keychain`，陈旧时标 `Shared Keychain · stale` / `Stale`）。无 M2 快照时渲染单处暗灰空状态（宽屏单行，窄屏清晰折行保留 `/usage`）；有快照时展示邮箱、套餐与更新时间（`>=30m` 标黄 `stale`），下方逐桶列出额度——`remaining_fraction` 按 `>=70%` 绿 / `30–69%` 黄 / `<30%` 红着色并在宽屏配等宽 `▆` 进度条、`remaining_amount` 保持次级灰白原始数值与单位、重置时间低对比度紧随其后（窄屏自动换行不丢信息），底部单行暗灰注明共享 OS Keychain 与外部 `/logout` 不可拦截边界。`Antigravity account details` 对齐展示账号/来源/自适应列宽的 Quota 桶、范围说明与 Tier-2 禁用说明；`Switch Antigravity account` 展示受管窗空闲结果、当前观测登录、共享 Keychain 范围与四步官方 `/logout` + 浏览器 OAuth 引导；忙碌等待页与未知活跃态拒绝页复用 `Accounts` 等待与结果壳。

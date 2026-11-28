@@ -62,7 +62,7 @@ func (m harborModel) details(s sessionView) string {
 		lines = append(lines, "", "SAVED CODEX OVERRIDES")
 		for field, label := range codexOptionLabels {
 			value := s.CodexOptions.displayField(field)
-			if value == "Inherited" {
+			if value == "Inherited" || value == "Inherit" {
 				continue
 			}
 			if field == optionDirectories {

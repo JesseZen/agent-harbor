@@ -19,19 +19,25 @@ type codexOptions struct {
 	AutoCompactTokenLimit  *int64   `json:"model_auto_compact_token_limit,omitempty"`
 	PostTurnCompactPercent *int64   `json:"model_post_turn_compact_threshold_percent,omitempty"`
 	WritableDirs           []string `json:"writable_dirs,omitempty"`
+	StatusLine             string   `json:"status_line,omitempty"`
 }
 
 var codexSandboxModes = []string{"", "read-only", "workspace-write", "danger-full-access"}
 var codexApprovalPolicies = []string{"", "on-request", "never"}
 var codexEfforts = []string{"", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
 var codexServiceTiers = []string{"", "fast", "flex", "ultrafast"}
+var codexStatusLineModes = []string{"", "harbor"}
 
 type codexOptionError struct{ field, reason string }
 
 func (err *codexOptionError) Error() string { return err.field + ": " + err.reason }
 
+func (o codexOptions) hasLaunchOverrides() bool {
+	return o.SandboxMode != "" || o.ApprovalPolicy != "" || o.ReasoningEffort != "" || o.ServiceTier != "" || o.ContextWindow != nil || o.AutoCompactTokenLimit != nil || o.PostTurnCompactPercent != nil || len(o.WritableDirs) != 0
+}
+
 func (o codexOptions) empty() bool {
-	return o.SandboxMode == "" && o.ApprovalPolicy == "" && o.ReasoningEffort == "" && o.ServiceTier == "" && o.ContextWindow == nil && o.AutoCompactTokenLimit == nil && o.PostTurnCompactPercent == nil && len(o.WritableDirs) == 0
+	return !o.hasLaunchOverrides() && o.StatusLine == ""
 }
 
 func (o codexOptions) hasPermissionOverrides() bool {
@@ -68,6 +74,9 @@ func (o codexOptions) validate(client string, checkPaths bool) error {
 	}
 	if !slices.Contains(codexServiceTiers, o.ServiceTier) {
 		return &codexOptionError{"Service tier", "choose Fast, Flex, Ultrafast or Inherited"}
+	}
+	if !slices.Contains(codexStatusLineModes, o.StatusLine) {
+		return &codexOptionError{"Status line", "choose Inherit or Harbor"}
 	}
 	if o.ContextWindow != nil && *o.ContextWindow <= 0 {
 		return &codexOptionError{"Context window", "enter a positive token count or leave empty"}

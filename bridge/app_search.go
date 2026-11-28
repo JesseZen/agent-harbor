@@ -176,6 +176,20 @@ func (m harborModel) updateSearch(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		default:
 			m.cursor = 0
 			m.keepSelectedID = ""
+			if m.searchQuery() != "" && !m.archivedView && !m.flatSessions {
+				bestIdx, bestRank := -1, -1
+				for i, r := range m.visibleRows() {
+					if r.Kind == sessionRowItem && r.Tree.SearchMatched {
+						if bestIdx < 0 || (r.Tree.SearchRank >= 0 && (bestRank < 0 || r.Tree.SearchRank < bestRank)) {
+							bestIdx = i
+							bestRank = r.Tree.SearchRank
+						}
+					}
+				}
+				if bestIdx >= 0 {
+					m.cursor = bestIdx
+				}
+			}
 		}
 	}
 	return m, cmd, true

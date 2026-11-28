@@ -101,6 +101,8 @@ Common flags:
 - `--client KIND`: canonical client kind discovered by Herdr (`codex`, `agy`, `claude`, `pi`, `opencode`, ...; default `codex`).
 - `--connection local|magpie`: native client config (default) or Magpie gateway (`codex` only).
 - `--name NAME`: session and pane name (also sets the tab name when `--placement tab`).
+- `--role ROLE`: optional short subagent role label shown as `@role` in the Sessions tree (1–16 non-whitespace chars, e.g. `audit`, `api`, `research`).
+- `--standalone` / `--parent SESSION_ID`: `ah new` run inside a managed Harbor session automatically links the new session under the calling session (`parent_session_id` / `root_session_id` in `ah sessions --json`); pass `--standalone` to create an unrelated top-level session or `--parent` to override.
 - `--profile ID`: explicit Profile ID (defaults to the currently selected Codex Profile or shared Antigravity environment).
 - `--recovery-setup prepare|skip`: required non-interactively if the target existing Codex Profile (or an isolated Profile with `hooks=false`) or shared AGY environment does not have Herdr hooks prepared yet (`agy` hook setup modifies shared `~/.gemini/config` and requires `python3`).
 - `--pane`: open inside the running managed Herdr workspace instead of taking over the current terminal.

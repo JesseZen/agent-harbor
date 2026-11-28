@@ -326,7 +326,7 @@ func ordinaryNotice(s string) bool {
 	if strings.HasPrefix(s, "Stopped and removed ") {
 		return true
 	}
-	return s == "Directory selected" || s == "Directory selected. Enter continues." || strings.HasPrefix(s, "Original environment binding recorded;") || s == "Action completed" || s == "Magpie action completed" || s == "Directory ready. Enter continues." || s == "Profile saved" || strings.HasPrefix(s, "Profile selected:") || strings.HasPrefix(s, "Default saved;") || s == codexOptionsSaved || s == agyOptionsSaved || strings.HasPrefix(s, "Pinned ") || strings.HasPrefix(s, "Unpinned ") || strings.HasPrefix(s, "Archived ") || strings.HasPrefix(s, "Unarchived ")
+	return s == "Directory selected" || s == "Directory selected. Enter continues." || strings.HasPrefix(s, "Original environment binding recorded;") || s == "Action completed" || s == "Magpie action completed" || s == "Directory ready. Enter continues." || s == "Profile saved" || strings.HasPrefix(s, "Profile selected:") || strings.HasPrefix(s, "Default saved;") || s == codexOptionsSaved || s == agyOptionsSaved || strings.HasPrefix(s, "Pinned ") || strings.HasPrefix(s, "Unpinned ") || strings.HasPrefix(s, "Archived ") || strings.HasPrefix(s, "Unarchived ") || strings.HasPrefix(s, "Sessions: ")
 }
 
 // Evidence belongs to the action that produced it. Documents are temporary

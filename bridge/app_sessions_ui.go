@@ -23,6 +23,8 @@ func uiKey(key string) tea.KeyMsg {
 		return tea.KeyMsg{Type: tea.KeyLeft}
 	case "right":
 		return tea.KeyMsg{Type: tea.KeyRight}
+	case "space":
+		return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(" ")}
 	}
 	return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)}
 }
@@ -205,11 +207,25 @@ func (m harborModel) sessionsFooter(p *uiPage) {
 			}
 		} else {
 			p.shortcuts(m.sessionActions(false)[:3], m.uiFocus)
+			if !m.flatSessions && m.filter == "" && row.Tree.HasChildren {
+				foldLabel := "Fold"
+				if row.Tree.Collapsed {
+					foldLabel = "Expand"
+				}
+				p.shortcut(uiAction{ID: "action:space", Label: foldLabel, Key: "space"}, m.uiFocus == "action:space")
+			}
 			if _, expanded := m.currentGroupExpanded(); expanded {
 				p.shortcut(uiAction{ID: "action:z", Label: m.collapseActionLabel(), Key: "z"}, m.uiFocus == "action:z")
 			}
 			if m.width-2 >= sessionsSplitWidth {
 				p.shortcut(uiAction{ID: "action:o", Label: "Context", Key: "o"}, m.uiFocus == "action:o")
+				if m.hasSessionHierarchy() || m.flatSessions {
+					viewLabel := "Flat"
+					if m.flatSessions {
+						viewLabel = "Tree"
+					}
+					p.shortcut(uiAction{ID: "action:t", Label: viewLabel, Key: "t"}, m.uiFocus == "action:t")
+				}
 				if !row.View.External {
 					pinLabel := "Pin"
 					if row.View.Pinned {
@@ -269,6 +285,7 @@ type sessionListEntry struct {
 	hidden       int
 	index        int
 	view         sessionView
+	tree         sessionTreeMeta
 	top          int
 	firstInGroup bool
 }
@@ -317,6 +334,7 @@ func (m harborModel) sessionListPlan(geometry sessionGeometry) ([]sessionListEnt
 				index:        flatIdx,
 				groupID:      r.GroupID,
 				view:         r.View,
+				tree:         r.Tree,
 				top:          top,
 				firstInGroup: i == 0,
 			})
@@ -377,30 +395,225 @@ func sessionProjectShort(dir string) string {
 
 const osPathSep = filepath.Separator
 
-func (m harborModel) renderSessionPrimaryLine(s sessionView, row uiRowStyle, width int, wide bool, suffix string) string {
+func renderTreePrefix(meta sessionTreeMeta, row uiRowStyle) (string, int) {
+	marker := paint(row.style("text"), row.marker())
+	if !meta.Active {
+		return marker, 2
+	}
+	ascii := asciiUI()
+	if meta.Depth == 0 {
+		if !meta.HasChildren {
+			return marker + paint(row.style("text"), "  "), 4
+		}
+		glyph := "▾ "
+		if meta.Collapsed {
+			glyph = "▸ "
+		}
+		if ascii {
+			if meta.Collapsed {
+				glyph = "> "
+			} else {
+				glyph = "v "
+			}
+		}
+		role := "value"
+		if row.cursor {
+			role = "text"
+		}
+		return marker + paint(row.style(role), glyph), 4
+	}
+	branch := "├─ "
+	if meta.IsLastChild {
+		branch = "└─ "
+	}
+	if meta.HasChildren {
+		if meta.Collapsed {
+			if meta.IsLastChild {
+				branch = "└▸ "
+			} else {
+				branch = "├▸ "
+			}
+		} else {
+			if meta.IsLastChild {
+				branch = "└▾ "
+			} else {
+				branch = "├▾ "
+			}
+		}
+	}
+	if ascii {
+		if meta.HasChildren {
+			if meta.Collapsed {
+				if meta.IsLastChild {
+					branch = "`> "
+				} else {
+					branch = "|> "
+				}
+			} else if meta.IsLastChild {
+				branch = "`v "
+			} else {
+				branch = "|v "
+			}
+		} else if meta.IsLastChild {
+			branch = "`- "
+		} else {
+			branch = "|- "
+		}
+	}
+	if meta.Depth == 1 {
+		return marker + paint(row.style("muted"), "  "+branch), 7
+	}
+	pipe := "   "
+	if meta.Depth1HasMore {
+		pipe = "│  "
+		if ascii {
+			pipe = "|  "
+		}
+	}
+	if meta.Depth == 2 {
+		return marker + paint(row.style("muted"), "  "+pipe+branch), 10
+	}
+	deep := " ↳ "
+	if meta.HasChildren {
+		if meta.Collapsed {
+			deep = " ▸ "
+		} else {
+			deep = " ▾ "
+		}
+	}
+	if ascii {
+		if meta.HasChildren {
+			if meta.Collapsed {
+				deep = " > "
+			} else {
+				deep = " v "
+			}
+		} else {
+			deep = " > "
+		}
+	}
+	return marker + paint(row.style("muted"), "  "+pipe+deep), 10
+}
+
+// treeFoldHitSpan returns the 0-based cell offset and width of the visible fold
+// glyph (▾/▸) inside a parent row so fold clicks only target the glyph itself.
+func treeFoldHitSpan(meta sessionTreeMeta) (int, int) {
+	switch {
+	case meta.Depth == 0:
+		return 2, 2
+	case meta.Depth == 1:
+		return 5, 2
+	default:
+		return 8, 2
+	}
+}
+
+func renderCollapsedRollup(rollup sessionRollup, row uiRowStyle) string {
+	if rollup.Total <= 0 {
+		return ""
+	}
+	ascii := asciiUI()
+	total := fmt.Sprintf("+%d", rollup.Total)
+	var urgent string
+	switch {
+	case rollup.Blocked > 0:
+		g := "◆"
+		if ascii {
+			g = "!"
+		}
+		urgent = paint(row.style("bad"), fmt.Sprintf("%s%d", g, rollup.Blocked))
+	case rollup.Attention > 0:
+		g := "⚠"
+		if ascii {
+			g = "!"
+		}
+		urgent = paint(row.style("warn"), fmt.Sprintf("%s%d", g, rollup.Attention))
+	case rollup.Working > 0:
+		g := "◐"
+		if ascii {
+			g = "~"
+		}
+		st := row.style("warn")
+		if !colorOff() {
+			st = st.Foreground(workingOrange(0))
+		}
+		urgent = paint(st, fmt.Sprintf("%s%d", g, rollup.Working))
+	}
+	if urgent != "" {
+		return paint(row.style("text"), " ") + urgent + paint(row.style("muted"), " "+total)
+	}
+	return paint(row.style("muted"), " "+total)
+}
+
+func (m harborModel) renderSessionPrimaryLine(entry sessionListEntry, row uiRowStyle, width int, wide bool, suffix string) string {
+	s := entry.view
+	meta := entry.tree
 	icon, word := m.sessionIndicator(s, row, !wide)
 	badge, role := sessionStatusBadge(s)
+	diag := ""
 	if badge != "" && (wide && badge != "Pending ID" || !wide && badge != sessionWord(s)) {
-		word += paint(row.style(role), " ["+badge+"]")
+		diag = paint(row.style(role), " ["+badge+"]")
 	}
+	rollup := ""
+	if meta.Active && meta.HasChildren && meta.Collapsed && meta.Rollup.Total > 0 {
+		rollup = renderCollapsedRollup(meta.Rollup, row)
+	}
+	buildRight := func(withRollup bool) string {
+		r := ""
+		if withRollup && rollup != "" {
+			r = rollup
+		}
+		if !wide && word != "" {
+			r += paint(row.style("text"), " ") + word
+		}
+		return r + diag
+	}
+	prefix, prefixW := renderTreePrefix(meta, row)
 	pinPrefix := ""
 	if !s.External && s.Pinned {
 		pinPrefix = "📌 "
 	}
 	pinW := ansi.StringWidth(pinPrefix)
-	space := max(1, width-4-ansi.StringWidth(word))
+	right := buildRight(true)
+	space := width - prefixW - 2 - ansi.StringWidth(right)
+	if rollup != "" && space-pinW < 6 {
+		right = buildRight(false)
+		space = width - prefixW - 2 - ansi.StringWidth(right)
+	}
+	space = max(1, space)
 	if pinW >= space {
 		pinPrefix = ""
 		pinW = 0
 	}
-	nameSpace := max(1, space-pinW)
+	rolePrefix := ""
+	if meta.Active && s.Role != "" {
+		candidate := "@" + cleanUI(s.Role) + " "
+		if space-pinW-ansi.StringWidth(candidate) >= 8 {
+			rolePrefix = candidate
+		}
+	}
+	roleW := ansi.StringWidth(rolePrefix)
+	nameSpace := max(1, space-pinW-roleW)
 	suffix = ansi.Truncate(suffix, max(0, nameSpace-2), "…")
 	name := ansi.Truncate(cleanUI(s.Name), max(1, nameSpace-ansi.StringWidth(suffix)), "…") + suffix
-	lead := paint(row.style("text"), row.marker()) + icon + paint(row.style("text"), " ")
+	lead := prefix + icon + paint(row.style("text"), " ")
 	if pinPrefix != "" {
 		lead += paint(row.style("text"), pinPrefix)
 	}
-	return lead + highlightSearch(row.line(name, "text", nameSpace), m.searchQuery()) + word
+	if rolePrefix != "" {
+		roleStyle := row.style("section")
+		if row.cursor {
+			roleStyle = row.style("text")
+		}
+		lead += highlightSearch(paint(roleStyle, rolePrefix), m.searchQuery())
+	}
+	nameStyle := row.style("text")
+	if meta.Active && meta.HasChildren {
+		nameStyle = nameStyle.Bold(true)
+	}
+	nameText := ansi.Truncate(name, nameSpace, "…")
+	paddedName := paint(nameStyle, nameText+strings.Repeat(" ", max(0, nameSpace-ansi.StringWidth(nameText))))
+	return lead + highlightSearch(paddedName, m.searchQuery()) + right
 }
 
 func (m harborModel) renderSessionToggleLine(entry sessionListEntry, row uiRowStyle, width int) string {
@@ -434,6 +647,26 @@ func (m harborModel) renderTogglePreview(row sessionRow, width int) []string {
 }
 
 func (m harborModel) renderSessionSecondaryLine(s sessionView, row uiRowStyle, width int) string {
+	return m.renderSessionSecondaryLineIndented(s, row, width, 4)
+}
+
+func (m harborModel) renderSessionSecondaryLineForEntry(entry sessionListEntry, row uiRowStyle, width int) string {
+	indent := 4
+	if entry.tree.Active {
+		switch {
+		case entry.tree.Depth == 0:
+			indent = 6
+		case entry.tree.Depth == 1:
+			indent = 7
+		default:
+			indent = 8
+		}
+		indent = min(indent, max(1, width-8))
+	}
+	return m.renderSessionSecondaryLineIndented(entry.view, row, width, indent)
+}
+
+func (m harborModel) renderSessionSecondaryLineIndented(s sessionView, row uiRowStyle, width, indent int) string {
 	type segment struct{ text, role string }
 	parts := make([]segment, 0, 4)
 	if proj := sessionProjectShort(s.WorkingDirectory); proj != "" {
@@ -456,8 +689,8 @@ func (m harborModel) renderSessionSecondaryLine(s sessionView, row uiRowStyle, w
 		}
 	}
 	var b strings.Builder
-	used := 4
-	b.WriteString(paint(row.style("value"), "    "))
+	used := indent
+	b.WriteString(paint(row.style("value"), strings.Repeat(" ", indent)))
 	for i, part := range parts {
 		if used >= width {
 			break
@@ -570,20 +803,44 @@ func (m harborModel) sessionsLayout() uiPage {
 		}
 		s := entry.view
 		id := "session:" + s.ID
+		foldID := "fold:" + s.ID
 		row := m.rowStyle(id, m.sessionCursorAt(entry.index), false)
+		if m.rowHover == foldID {
+			row.hovered = true
+		}
 		y := len(left.Lines)
 		lineW := max(1, leftW-railReserve)
 		rendered := 0
 		if entry.top >= scrollTop && len(left.Lines) < bodyH {
-			left.line(m.renderSessionPrimaryLine(s, row, lineW, split, suffixes[s.ID]))
+			left.line(m.renderSessionPrimaryLine(entry, row, lineW, split, suffixes[s.ID]))
 			rendered++
 		}
 		if !split && entry.top+1 >= scrollTop && len(left.Lines) < bodyH {
-			left.line(m.renderSessionSecondaryLine(s, row, lineW))
+			left.line(m.renderSessionSecondaryLineForEntry(entry, row, lineW))
 			rendered++
 		}
 		if rendered > 0 {
-			left.hit(id, 1, y, lineW, rendered)
+			if entry.tree.Active && entry.tree.HasChildren {
+				foldOffset, foldW := treeFoldHitSpan(entry.tree)
+				if foldOffset < lineW {
+					if foldOffset > 0 {
+						left.hit(id, 1, y, foldOffset, 1)
+					}
+					hitW := min(foldW, lineW-foldOffset)
+					left.hit(foldID, 1+foldOffset, y, hitW, 1)
+					after := foldOffset + hitW
+					if after < lineW {
+						left.hit(id, 1+after, y, lineW-after, 1)
+					}
+				} else {
+					left.hit(id, 1, y, lineW, 1)
+				}
+				if rendered > 1 {
+					left.hit(id, 1, y+1, lineW, rendered-1)
+				}
+			} else {
+				left.hit(id, 1, y, lineW, rendered)
+			}
 		}
 	}
 	for len(left.Lines) < bodyH {
@@ -763,9 +1020,42 @@ func (m harborModel) updateSessionsUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		}
 		if m.searchFocus != "sessions" {
 			switch k {
+			case " ":
+				if !m.archivedView {
+					if row, ok := m.selectedRow(); ok {
+						if row.Kind == sessionRowToggle {
+							m.toggleSessionGroup(row.GroupID)
+							return m, nil, true
+						}
+						if row.Tree.HasChildren {
+							m.toggleNodeFold(row.View.ID)
+							return m, nil, true
+						}
+						if row.Tree.VisibleParentID != "" {
+							m.collapseCurrentSubtree()
+							return m, nil, true
+						}
+					}
+				}
+				return m, nil, true
 			case "z":
-				if !m.archivedView && m.collapseCurrentGroup() {
-					return m, nil, true
+				if !m.archivedView {
+					if m.collapseCurrentGroup() {
+						return m, nil, true
+					}
+					if m.collapseCurrentSubtree() {
+						return m, nil, true
+					}
+				}
+				return m, nil, true
+			case "Z":
+				if !m.archivedView {
+					m.toggleAllNodeFolds()
+				}
+				return m, nil, true
+			case "t":
+				if !m.archivedView {
+					m.toggleFlatSessions()
 				}
 				return m, nil, true
 			case "g":
@@ -973,6 +1263,14 @@ func (m harborModel) updateSessionsUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	if mouse.Action != tea.MouseActionPress || mouse.Button != tea.MouseButtonLeft {
 		return m, nil, true
 	}
+	if strings.HasPrefix(target, "fold:") {
+		m.toggleNodeFold(strings.TrimPrefix(target, "fold:"))
+		m.searchFocus = ""
+		m.input.Blur()
+		m.uiFocus = "list"
+		m.detailScroll = 0
+		return m, nil, true
+	}
 	if strings.HasPrefix(target, "session:") || strings.HasPrefix(target, "toggle:") {
 		for i, r := range m.visibleRows() {
 			if r.HitID() == target {
@@ -1010,7 +1308,10 @@ func (m harborModel) sessionsHelp() string {
 			uiAction{ID: "pin", Key: "P", Label: "Pin / Unpin"},
 			uiAction{ID: "archive", Key: "A", Label: "Archive"},
 			uiAction{ID: "archived", Key: "g", Label: "Archived view"},
-			uiAction{ID: "collapse", Key: "z", Label: "Collapse group"},
+			uiAction{ID: "fold", Key: "space", Label: "Fold / Expand subagents"},
+			uiAction{ID: "fold-all", Key: "Z", Label: "Fold / Expand all trees"},
+			uiAction{ID: "tree-flat", Key: "t", Label: "Toggle Tree / Flat view"},
+			uiAction{ID: "collapse", Key: "z", Label: "Collapse group or subtree"},
 			uiAction{ID: "settings", Key: ",", Label: "Settings"},
 			uiAction{ID: "connections", Key: "m", Label: "Connections"},
 			uiAction{ID: "accounts", Key: "a", Label: "Accounts"},
@@ -1027,7 +1328,7 @@ func (m harborModel) sessionsHelp() string {
 		}
 		lines = append(lines, kv(a.Key, label))
 	}
-	return strings.Join(append(lines, "", "o toggles full project and connection context; opens Details if space is tight.", "Colored dots: orange Working, red Blocked, green Done, gray Idle. ? Unknown.", "Without color: ◐ Working (~) · ◆ Blocked (!) · ● Done (+) · ○ Idle (.)", "Scroll the preview to inspect this captured screen. Scroll down to follow.", "NO_COLOR and ASCII use static states. AGENT_HARBOR_REDUCED_MOTION=1 keeps colors static.", "Click a row to move the cursor. Click the current row to open it.", "External sessions remain client-managed; unknown connections stay unknown.", "Ctrl+Z suspends on supported terminals; resume refreshes runtime state."), "\n")
+	return strings.Join(append(lines, "", "o toggles full project and connection context; opens Details if space is tight.", "Colored dots: orange Working, red Blocked, green Done, gray Idle. ? Unknown.", "Without color: ◐ Working (~) · ◆ Blocked (!) · ● Done (+) · ○ Idle (.)", "Collapsed parent badge: ◆N blocked (!N) · ⚠N attention (!N) · ◐N working (~N) · +N folded subagents.", "Scroll the preview to inspect this captured screen. Scroll down to follow.", "NO_COLOR and ASCII use static states. AGENT_HARBOR_REDUCED_MOTION=1 keeps colors static.", "Click a fold arrow to expand or collapse. Click a row to select; click again to open.", "External sessions remain client-managed; unknown connections stay unknown.", "Ctrl+Z suspends on supported terminals; resume refreshes runtime state."), "\n")
 }
 
 func (m harborModel) sessionsHint() string {

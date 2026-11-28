@@ -1,5 +1,10 @@
 # Product acceptance gates
 
+## Sessions parent-child hierarchy tree and collapsed roll-up
+
+`python3 -B bridge/tests/sessions_hierarchy_popup.py --binary HARBOR --herdr HERDR --codex NATIVE_CODEX [--output ANSI_DIR]`
+runs an isolated Herdr `0.9.5` / tmux workspace across outer `160×45`, `100×30`, `80×24`, and `60×24` popups with seeded pinned solo sessions, 2-level parent-child clusters, `@role` labels, and a `needs_review` subagent. It verifies vertical status-glyph alignment between solo and parent rows, default collapsed `Stopped` clusters with roll-up badges (`⚠1 +3`, `+2`), `Space` expand/collapse, `i` Details lineage, `t` Tree/Flat toggle, and SGR mouse click on a selected parent's `▾` fold glyph without activating Enter.
+
 ## New session workbench, Options steppers and CLI clients jump
 
 `python3 -B bridge/tests/new_session_workbench_popup.py --binary HARBOR --herdr HERDR --codex NATIVE_CODEX --codex-auth CODEX_AUTH`

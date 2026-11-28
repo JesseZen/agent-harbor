@@ -58,6 +58,9 @@ func (m harborModel) details(s sessionView) string {
 		lines = append(lines, kv("Archived", archivedValue), note("Unarchive this session before starting or resuming."))
 	}
 	lines = append(lines, "", "📂 WORKSPACE", kv("Project", s.WorkingDirectory), kv("CLI", strings.TrimSpace(s.CLI+" "+s.CLIVersion)))
+	if hierLines := sessionHierarchyDetailsLines(m.sessions, s); len(hierLines) > 0 {
+		lines = append(lines, hierLines...)
+	}
 	if s.CLI == "codex" && s.CodexOptions != nil {
 		lines = append(lines, "", "SAVED CODEX OVERRIDES")
 		for field, label := range codexOptionLabels {

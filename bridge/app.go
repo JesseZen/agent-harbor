@@ -122,6 +122,8 @@ type harborModel struct {
 	archivedView        bool
 	archivedFilter      string
 	expandedGroups      map[string]bool
+	nodeCollapsed       map[string]bool
+	flatSessions        bool
 	keepSelectedID      string
 	sessionsReturnID    string
 	searchFocus         string
@@ -347,6 +349,15 @@ func (m harborModel) sessionGroups() []sessionGroup {
 	return m.sessionGrouper().Group(filtered)
 }
 func (m harborModel) sessionDisplayGroups() []sessionDisplayGroup {
+	if !m.archivedView && m.grouper == nil {
+		scoped := make([]sessionView, 0, len(m.sessions))
+		for _, s := range m.sessions {
+			if !s.Archived {
+				scoped = append(scoped, s)
+			}
+		}
+		return buildSessionTreeDisplayGroups(scoped, m.filter, m.flatSessions, m.expandedGroups, m.nodeCollapsed, m.keepSelectedID)
+	}
 	groups := m.sessionGroups()
 	if len(groups) == 0 {
 		return nil
@@ -468,6 +479,205 @@ func (m *harborModel) collapseCurrentGroup() bool {
 	m.route = observedRoute{}
 	m.focusSessionRowID("toggle:" + groupID)
 	return true
+}
+
+func (m harborModel) hasSessionHierarchy() bool {
+	if m.archivedView {
+		return false
+	}
+	ids := make(map[string]bool, len(m.sessions))
+	for _, s := range m.sessions {
+		if !s.Archived && !s.External {
+			ids[s.ID] = true
+		}
+	}
+	for _, s := range m.sessions {
+		if !s.Archived && !s.External && s.ParentID != "" && s.ParentID != s.ID && ids[s.ParentID] {
+			return true
+		}
+	}
+	return false
+}
+
+func visibleRowIsDescendant(rows []sessionRow, ancestorID, targetID string) bool {
+	if ancestorID == "" || targetID == "" || ancestorID == targetID {
+		return false
+	}
+	parentOf := make(map[string]string, len(rows))
+	for _, r := range rows {
+		if r.Kind == sessionRowItem {
+			parentOf[r.View.ID] = r.Tree.VisibleParentID
+		}
+	}
+	seen := map[string]bool{}
+	cur := parentOf[targetID]
+	for cur != "" && !seen[cur] {
+		if cur == ancestorID {
+			return true
+		}
+		seen[cur] = true
+		cur = parentOf[cur]
+	}
+	return false
+}
+
+func visibleRowRootID(rows []sessionRow, targetID string) string {
+	parentOf := make(map[string]string, len(rows))
+	for _, r := range rows {
+		if r.Kind == sessionRowItem {
+			parentOf[r.View.ID] = r.Tree.VisibleParentID
+		}
+	}
+	seen := map[string]bool{}
+	cur := targetID
+	for cur != "" && !seen[cur] {
+		seen[cur] = true
+		p := parentOf[cur]
+		if p == "" {
+			return cur
+		}
+		cur = p
+	}
+	return targetID
+}
+
+func (m *harborModel) toggleNodeFold(sessionID string) bool {
+	if m.archivedView || m.flatSessions || sessionID == "" {
+		return false
+	}
+	rows := m.visibleRows()
+	var target *sessionRow
+	for i := range rows {
+		if rows[i].Kind == sessionRowItem && rows[i].View.ID == sessionID {
+			target = &rows[i]
+			break
+		}
+	}
+	if target == nil || !target.Tree.HasChildren {
+		return false
+	}
+	if m.filter != "" {
+		m.notice = "Clear search to fold matching subagents."
+		return true
+	}
+	nextCollapsed := !target.Tree.Collapsed
+	if m.nodeCollapsed == nil {
+		m.nodeCollapsed = map[string]bool{}
+	}
+	focusID := ""
+	if !m.selectionMissing {
+		focusID = m.searchSelectedID()
+		if nextCollapsed && visibleRowIsDescendant(rows, sessionID, focusID) {
+			focusID = sessionID
+		}
+	}
+	m.nodeCollapsed[sessionID] = nextCollapsed
+	m.mouseListScreen = ""
+	m.route = observedRoute{}
+	if !m.selectionMissing && focusID != "" {
+		m.focusSessionRowID(focusID)
+	}
+	return true
+}
+
+func (m *harborModel) collapseCurrentSubtree() bool {
+	if m.archivedView || m.flatSessions {
+		return false
+	}
+	row, ok := m.selectedRow()
+	if !ok || row.Kind != sessionRowItem {
+		return false
+	}
+	if row.Tree.HasChildren && !row.Tree.Collapsed {
+		return m.toggleNodeFold(row.View.ID)
+	}
+	if row.Tree.VisibleParentID != "" {
+		return m.toggleNodeFold(row.Tree.VisibleParentID)
+	}
+	return false
+}
+
+func (m *harborModel) toggleAllNodeFolds() bool {
+	if m.archivedView || m.flatSessions {
+		return false
+	}
+	if m.filter != "" {
+		m.notice = "Clear search to fold matching subagents."
+		return true
+	}
+	var managed []sessionView
+	for _, s := range m.sessions {
+		if !s.Archived && !s.External {
+			managed = append(managed, s)
+		}
+	}
+	roots := buildManagedForest(managed)
+	parentIDs := []string{}
+	var collect func(n *sessionTreeNode)
+	collect = func(n *sessionTreeNode) {
+		if len(n.Children) > 0 {
+			parentIDs = append(parentIDs, n.View.ID)
+			for _, c := range n.Children {
+				collect(c)
+			}
+		}
+	}
+	for _, r := range roots {
+		collect(r)
+	}
+	if len(parentIDs) == 0 {
+		return false
+	}
+	rows := m.visibleRows()
+	anyExpanded := false
+	for _, r := range rows {
+		if r.Kind == sessionRowItem && r.Tree.HasChildren && !r.Tree.Collapsed {
+			anyExpanded = true
+			break
+		}
+	}
+	if m.nodeCollapsed == nil {
+		m.nodeCollapsed = map[string]bool{}
+	}
+	focusID := ""
+	if !m.selectionMissing {
+		focusID = m.searchSelectedID()
+		if anyExpanded && focusID != "" && !strings.HasPrefix(focusID, "toggle:") {
+			focusID = visibleRowRootID(rows, focusID)
+		}
+	}
+	for _, pid := range parentIDs {
+		m.nodeCollapsed[pid] = anyExpanded
+	}
+	m.mouseListScreen = ""
+	m.route = observedRoute{}
+	if !m.selectionMissing && focusID != "" {
+		m.focusSessionRowID(focusID)
+	}
+	return true
+}
+
+func (m *harborModel) toggleFlatSessions() {
+	if m.archivedView {
+		return
+	}
+	curID := ""
+	if !m.selectionMissing {
+		curID = m.searchSelectedID()
+	}
+	m.flatSessions = !m.flatSessions
+	m.mouseListScreen = ""
+	m.route = observedRoute{}
+	if !m.selectionMissing && curID != "" {
+		m.focusSessionRowID(curID)
+	}
+	if !m.selectionMissing {
+		if m.flatSessions {
+			m.notice = "Sessions: flat view"
+		} else {
+			m.notice = "Sessions: tree view"
+		}
+	}
 }
 func (m harborModel) neighborRowIDAfterRemoval(targetID string) string {
 	rows := m.visibleRows()

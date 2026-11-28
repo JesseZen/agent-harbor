@@ -105,6 +105,7 @@ type sessionRow struct {
 	GroupID    string
 	GroupTitle string
 	View       sessionView
+	Tree       sessionTreeMeta
 	Expanded   bool
 	Hidden     int
 }

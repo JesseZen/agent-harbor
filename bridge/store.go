@@ -92,6 +92,9 @@ type session struct {
 	Pinned               bool                `json:"pinned,omitempty"`
 	Archived             bool                `json:"archived,omitempty"`
 	ArchivedAt           *time.Time          `json:"archived_at,omitempty"`
+	ParentID             string              `json:"parent_session_id,omitempty"`
+	RootID               string              `json:"root_session_id,omitempty"`
+	Role                 string              `json:"role,omitempty"`
 	ProcessGroup         int                 `json:"process_group,omitempty"`
 	CreatedAt            time.Time           `json:"created_at"`
 }
@@ -418,7 +421,24 @@ func createSessionIntent(d sessionDraft, address string, selected *magpieInstanc
 			}
 		}
 	}
-	err := withSessions(func(all []session) ([]session, error) { return append(all, s), nil })
+	role, err := normalizeSessionRole(d.Role)
+	if err != nil {
+		return session{}, err
+	}
+	s.Role = role
+	rootDir, err := bridgeHome()
+	if err != nil {
+		return session{}, err
+	}
+	err = withSessions(func(all []session) ([]session, error) {
+		parentID, rootID, parentErr := resolveSessionParentLocked(rootDir, all, d)
+		if parentErr != nil {
+			return nil, parentErr
+		}
+		s.ParentID = parentID
+		s.RootID = rootID
+		return append(all, s), nil
+	})
 	return s, err
 }
 

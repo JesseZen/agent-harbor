@@ -26,6 +26,9 @@ func (f *repeatableFlag) Set(value string) error {
 type newSessionOutput struct {
 	SessionID              string          `json:"session_id"`
 	Name                   string          `json:"name"`
+	ParentSessionID        string          `json:"parent_session_id,omitempty"`
+	RootSessionID          string          `json:"root_session_id,omitempty"`
+	Role                   string          `json:"role,omitempty"`
 	Directory              string          `json:"directory"`
 	CLI                    string          `json:"cli"`
 	Connection             string          `json:"connection"`
@@ -76,6 +79,9 @@ func buildSessionPaneOutput(s session, res paneLaunchResult, selection *codexSel
 	out := newSessionOutput{
 		SessionID:        s.ID,
 		Name:             s.Name,
+		ParentSessionID:  s.ParentID,
+		RootSessionID:    s.RootID,
+		Role:             s.Role,
 		Directory:        s.WorkingDirectory,
 		CLI:              s.CLI,
 		Connection:       s.Mode,
@@ -218,6 +224,9 @@ func newSessionCommand(alias string, args []string) error {
 	instance := flags.String("instance", "", "Magpie instance ID")
 	client := flags.String("client", "codex", "canonical client kind, e.g. codex or agy")
 	name := flags.String("name", "", "session name")
+	role := flags.String("role", "", "short subagent role label (e.g. api, audit, review)")
+	parentID := flags.String("parent", "", "explicit parent session ID")
+	standalone := flags.Bool("standalone", false, "create a top-level standalone session without inheriting parent")
 	profileID := flags.String("profile", "", "explicit Profile ID")
 	reasoning := flags.String("reasoning", "", "reasoning/effort level (Codex or AGY)")
 	effort := flags.String("effort", "", "reasoning/effort level alias (Codex or AGY)")
@@ -245,7 +254,7 @@ func newSessionCommand(alias string, args []string) error {
 	yes := flags.Bool("yes", false, "confirm Magpie auxiliary-routing disclosure non-interactively")
 	jsonOutput := flags.Bool("json", false, "JSON output")
 	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
-		return errors.New("usage: new --dir PATH [--client codex|agy|...] [--connection local|magpie] [--instance ID] [--model ID] [--name NAME] [--profile ID] [--reasoning|--effort LEVEL] [--sandbox MODE] [--approval on-request|never] [--service-tier TIER] [--context-window TOKENS] [--auto-compact LIMIT] [--post-turn-compact 0-100] [--add-dir PATH]... [--permission-mode accept-edits|auto|plan] [--dangerously-skip-permissions] [--status-line inherit|harbor] [--responses-format automatic|responses|responses-lite] [--recovery-setup prepare|skip] [--pane] [--placement tab|split] [--direction right|down] [--target-pane PANE] [--no-focus] [--wait] [--wait-timeout 30s] [--yes] [--json]")
+		return errors.New("usage: new --dir PATH [--client codex|agy|...] [--connection local|magpie] [--instance ID] [--model ID] [--name NAME] [--role ROLE] [--parent SESSION_ID | --standalone] [--profile ID] [--reasoning|--effort LEVEL] [--sandbox MODE] [--approval on-request|never] [--service-tier TIER] [--context-window TOKENS] [--auto-compact LIMIT] [--post-turn-compact 0-100] [--add-dir PATH]... [--permission-mode accept-edits|auto|plan] [--dangerously-skip-permissions] [--status-line inherit|harbor] [--responses-format automatic|responses|responses-lite] [--recovery-setup prepare|skip] [--pane] [--placement tab|split] [--direction right|down] [--target-pane PANE] [--no-focus] [--wait] [--wait-timeout 30s] [--yes] [--json]")
 	}
 	setFlags := map[string]bool{}
 	flags.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
@@ -333,6 +342,10 @@ func newSessionCommand(alias string, args []string) error {
 		Connection:      connVal,
 		Instance:        instVal,
 		ResponsesFormat: responsesFormat(responsesVal),
+		ParentID:        strings.TrimSpace(*parentID),
+		Role:            strings.TrimSpace(*role),
+		Standalone:      *standalone,
+		InheritParent:   true,
 	}
 
 	switch clientVal {

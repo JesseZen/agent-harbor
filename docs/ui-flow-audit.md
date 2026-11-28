@@ -1,5 +1,22 @@
 # UI 实机走查 — 2026-11-17
 
+## Sessions 父子调用树与折叠冒泡（2026-11-29）
+
+已实现（[设计规格](sessions-hierarchy-spec.md)）：
+- **会话层级持久化与自动继承**（`bridge/store.go`、`bridge/service.go`、`bridge/session_hierarchy.go`、`bridge/launch.go`、`bridge/process_facts.go`、`bridge/session_commands.go`、`bridge/agent_harbor_skill.md`）：
+  - 在 `sessions.json` 新增可选字段 `parent_session_id`、`root_session_id`（创建时历史根）、`role`（去 `@` 规范化 1–16 非空白字符），在 `createSessionIntent` 同一次 `withSessions` 写锁事务内完成父会话校验与 `RootID` 推导，`ah sessions --json` / `ah show` / `ah new --pane --json` 透出。
+  - 启动受管客户端进程时注入 `AGENT_HARBOR_SESSION_ID`（纳入 `keptProcessVariables`）；`ah new` 新增 `--role`、`--standalone`、`--parent`，默认自动继承父会话（兼容运行中旧 pane 的 managed socket 身份与活跃进程兜底，绝不挂到已停旧会话；TUI 弹窗 `New session` 默认不自动继承）。
+- **任务簇树引擎、跨生命周期归组与交互**（`bridge/session_hierarchy.go`、`bridge/app.go`、`bridge/app_sessions_group.go`、`bridge/app_sessions_ui.go`、`bridge/app_view.go`、`bridge/app_style.go`）：
+  - 默认 `Tree` 模式先建树并按整棵簇的最高活跃态归入 `Active`/`Stopped`（父活子停与父停子活留在 `Active`，全停入 `Stopped` 且默认折叠），再执行搜索过滤（含 `role` 匹配并临时展开匹配后代的祖先）；`Pin` 整簇上浮，`Show N more` 按成员自身状态判定整簇折叠资格且不腰斩树；支持 `Space` 折叠/展开（子行折起直接父节点并移焦）、`z`（保留既有收组优先，再收当前子树）、`Z` 全部折展、`t` 切换 `Tree`/`Flat`、以及不重叠的 `fold:<id>` 鼠标点击热区（点击已选父行折叠箭头只折展不触发 Enter）。
+  - 宽窄屏统一按单元格计算列宽与渐进省略（有树时所有顶层状态点严格垂直对齐，无树零额外缩进；最大 2 层缩进、3 层以上停在第 2 层使用 `↳`；展开态父行不堆数字，折叠态右侧按 `◆N` > `⚠N` > `◐N` + `+total` 冒泡；`i Details` 仅为有层级/角色会话展示 `Role`/`Parent`/`Lineage`/`Subagents`；完整支持 `NO_COLOR` 与 `AGENT_HARBOR_ASCII=1`）。
+
+验证结果（macOS arm64）：
+- 隔离 `env -i` 下 `GOWORK=off go vet ./...` 与 `-race` 专项回归组（`TestSessionHierarchy*`、`TestSessions*`、`TestStatusGrouper*`、`TestMouse*`、`TestLiveRefresh*`、`TestSessionCommand*`、`TestNewSession*`、`TestActionState*`、`TestStoppedPreview*`、`TestHeaderControls*`）全量通过。
+- 隔离真实 Herdr `0.9.5` / tmux 四尺寸弹窗门禁 `bridge/tests/sessions_hierarchy_popup.py`（外层 `160×45`、`100×30`、`80×24`、`60×24`）通过，采集 10 帧脱敏 ANSI 并核对宽窄对齐、展开/折叠冒泡、Details Lineage、`t` 切 Flat 与折叠箭头点击。
+
+待验证项：
+- 全量 `go test -count=1 ./...` 回归、Unicode 15 PNG 重渲染、Linux amd64 / 远端工作区实机与原生终端像素截图。
+
 ## `New session` 双栏工作台、`Options` 步进器、`CLI clients` 与顶栏控件合流（2026-11-28）
 
 已实现：

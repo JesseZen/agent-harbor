@@ -34,6 +34,10 @@ type sessionDraft struct {
 	AGYOptions                                           *agyOptions
 	ResponsesFormat                                      responsesFormat
 	ResponsesLiteModel                                   string
+	ParentID                                             string
+	Role                                                 string
+	Standalone                                           bool
+	InheritParent                                        bool
 }
 type sessionApproval struct {
 	Recovery                 *recoveryApproval
@@ -261,6 +265,20 @@ func (h harborService) Draft(d sessionDraft) (sessionDraft, error) {
 			return d, err
 		}
 	}
+	if d.Standalone && strings.TrimSpace(d.ParentID) != "" {
+		return d, errors.New("--parent and --standalone cannot be used together")
+	}
+	if explicitParent := strings.TrimSpace(d.ParentID); explicitParent != "" {
+		if !validID(explicitParent) {
+			return d, errors.New("invalid parent session ID")
+		}
+		d.ParentID = explicitParent
+	}
+	role, err := normalizeSessionRole(d.Role)
+	if err != nil {
+		return d, err
+	}
+	d.Role = role
 	dir, err := checkDirectory(d.Directory)
 	if err != nil {
 		return d, err

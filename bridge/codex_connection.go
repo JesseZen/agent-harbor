@@ -125,7 +125,9 @@ func enrichCatalogEfforts(address string, models []catalogModel) {
 }
 
 // A separate upstream-supported provider uses the gateway credential, never an
-// OpenAI key or ChatGPT token. Do not reapply initial model/provider on resume.
+// OpenAI key or ChatGPT token. Keep model_provider pinned to agent_harbor_magpie
+// on resume so signed-out Codex does not fall back to the default openai provider
+// and block on login; do not reapply the initial model on resume.
 func apiOnlyCodexArgs(s session, kind launchKind) []string {
 	base := strings.TrimSuffix(strings.TrimRight(s.MagpieURL, "/"), "/v1") + "/v1"
 	settings := []string{
@@ -135,9 +137,10 @@ func apiOnlyCodexArgs(s session, kind launchKind) []string {
 		`model_providers.agent_harbor_magpie.env_key="AGENT_HARBOR_MAGPIE_KEY"`,
 		"model_providers.agent_harbor_magpie.requires_openai_auth=false",
 		"model_providers.agent_harbor_magpie.supports_websockets=false",
+		`model_provider="agent_harbor_magpie"`,
 	}
 	if kind == newConversation {
-		settings = append(settings, `model_provider="agent_harbor_magpie"`, "model="+strconv.Quote(s.MagpieModel))
+		settings = append(settings, "model="+strconv.Quote(s.MagpieModel))
 	}
 	args := []string{}
 	for _, setting := range settings {

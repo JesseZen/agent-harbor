@@ -59,8 +59,7 @@ func openHerdrMode(attach bool) error {
 		return nil
 	}
 	cmd := herdrCommand(env, "--session", herdrSession)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if err := cmd.Run(); err != nil {
+	if err := runHerdrInteractive(cmd); err != nil {
 		return fmt.Errorf("Herdr exited: %w", err)
 	}
 	return nil

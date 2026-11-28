@@ -79,18 +79,52 @@ type cliStatus struct {
 	BrewCask    string `json:"brew_cask,omitempty"`
 }
 
+const (
+	cliInstallSourceOfficial = "official"
+	cliInstallSourceCNMirror = "cn-mirror"
+	defaultCNNPMRegistry     = "https://registry.npmmirror.com"
+)
+
+func cnNPMRegistry() string {
+	if v := strings.TrimSpace(os.Getenv("AGENT_HARBOR_CN_NPM_REGISTRY")); v != "" {
+		return strings.TrimRight(v, "/")
+	}
+	return defaultCNNPMRegistry
+}
+
+func normalizeCLIInstallSource(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "official", "default":
+		return cliInstallSourceOfficial, nil
+	case "cn", "cn-mirror", "mirror", "china", "npmmirror":
+		return cliInstallSourceCNMirror, nil
+	default:
+		return "", fmt.Errorf("unsupported install source %q (expected: official or cn-mirror)", raw)
+	}
+}
+
+func cliInstallSourceLabel(src string) string {
+	if src == cliInstallSourceCNMirror {
+		return "China mirror (" + cnNPMRegistry() + ")"
+	}
+	return "Official"
+}
+
 type cliUpdatePlan struct {
 	ClientID           string
 	ClientName         string
 	CurrentVersion     string
 	TargetVersion      string
 	Source             cliSource
+	InstallSource      string // "official" or "cn-mirror"
 	ExpectedCustomPath string
 	Method             string // "managed" or "command"
 	Command            []string
+	Env                []string
 	DisplayCommand     string
 	CanSwitchToManaged bool
 	CanSwitchToSystem  bool
+	CanToggleSource    bool
 	Note               string
 	Warning            string
 }
@@ -699,11 +733,20 @@ func fileSHA256(path string) string {
 }
 
 // Pin a Harbor-managed binary path through its immutable release directory
-// (cli-bin/<id>/releases/<token>/<bin>) while preserving canonical basename.
+// (cli-bin/<id>/releases/<token>/<bin> or releases/<token>/bin/<bin>) while
+// preserving the canonical executable basename and sibling package resources
+// (such as codex-code-mode-host next to bin/codex).
 func pinManagedBinaryPath(root, id, bin string) string {
 	currentLink := filepath.Join(cliManagedDir(root, id), "current")
 	if target, err := filepath.EvalSymlinks(currentLink); err == nil && target != "" {
 		pinned := filepath.Join(target, bin)
+		if resolved, rErr := filepath.EvalSymlinks(pinned); rErr == nil && resolved != "" {
+			if rel, relErr := filepath.Rel(target, resolved); relErr == nil && rel != "" && !strings.HasPrefix(rel, "..") && filepath.Base(resolved) == bin {
+				if info, statErr := os.Stat(resolved); statErr == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {
+					return resolved
+				}
+			}
+		}
 		if info, statErr := os.Stat(pinned); statErr == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {
 			return pinned
 		}
@@ -1075,6 +1118,27 @@ func cliClientsSummaryText(statuses []cliStatus) string {
 // Build an explicit update/install confirmation plan from already-probed status metadata.
 // Never performs synchronous Herdr RPCs so it is safe to call during TUI rendering.
 func buildCLIUpdatePlan(st cliStatus, preferManaged bool) (cliUpdatePlan, error) {
+	return buildCLIUpdatePlanWithSource(st, preferManaged, cliInstallSourceOfficial)
+}
+
+func cliMirrorNPMPackage(st cliStatus, adapter cliClientAdapter) string {
+	if adapter.id() == "codex" {
+		return "@openai/codex"
+	}
+	if g, ok := adapter.(genericCLIAdapter); ok && g.spec.NPMPackage != "" {
+		return g.spec.NPMPackage
+	}
+	if st.NPMPackage != "" && validNPMPackagePattern.MatchString(st.NPMPackage) {
+		return st.NPMPackage
+	}
+	return ""
+}
+
+func buildCLIUpdatePlanWithSource(st cliStatus, preferManaged bool, rawInstallSource string) (cliUpdatePlan, error) {
+	installSource, err := normalizeCLIInstallSource(rawInstallSource)
+	if err != nil {
+		return cliUpdatePlan{}, err
+	}
 	if st.Error != "" && st.Compatibility == cliCompatUnsupported && st.Source != cliSourceCustom {
 		return cliUpdatePlan{}, fmt.Errorf("cannot update %s while configuration or installation is invalid: %s", st.Name, st.Error)
 	}
@@ -1095,11 +1159,31 @@ func buildCLIUpdatePlan(st cliStatus, preferManaged bool) (cliUpdatePlan, error)
 		CurrentVersion:     st.Version,
 		TargetVersion:      st.LatestVersion,
 		Source:             st.Source,
+		InstallSource:      installSource,
 		ExpectedCustomPath: st.CustomPath,
 	}
 	if plan.TargetVersion == "" {
 		plan.TargetVersion = "latest"
 	}
+	mirrorPkg := cliMirrorNPMPackage(st, adapter)
+	plan.CanToggleSource = mirrorPkg != ""
+
+	if installSource == cliInstallSourceCNMirror && mirrorPkg != "" {
+		reg := cnNPMRegistry()
+		plan.Method = "command"
+		plan.Command = []string{"npm", "install", "--global", mirrorPkg + "@latest"}
+		plan.Env = []string{"npm_config_registry=" + reg}
+		plan.DisplayCommand = fmt.Sprintf("npm_config_registry=%s npm install --global %s@latest", reg, mirrorPkg)
+		plan.CanSwitchToManaged = adapter.canManageInstall()
+		plan.Note = fmt.Sprintf("Installs %s via China npm mirror (%s). Requires npm on PATH and switches Harbor to the installed package. Running sessions keep their current binary.", mirrorPkg, reg)
+		if st.Source == cliSourceCustom {
+			plan.Warning = "Installing via China mirror will clear the active custom path setting for " + st.Name + "."
+		} else if st.Source == cliSourceManaged {
+			plan.Warning = "Installing via China mirror will switch " + st.Name + " from Harbor-managed to the global npm installation."
+		}
+		return plan, nil
+	}
+
 	argv, display, note := adapter.updateCommand(meta, st.Version)
 	canSystem := len(argv) > 0 && st.Source != cliSourceCustom && st.Source != cliSourceManaged
 	canManaged := adapter.canManageInstall()

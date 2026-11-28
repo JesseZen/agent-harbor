@@ -790,6 +790,7 @@ func (m harborModel) cliConfirmUpdatePage() uiPage {
 	}
 	lines = append(lines,
 		"Target version: "+cleanUI(plan.TargetVersion),
+		"Install source: "+cleanUI(cliInstallSourceLabel(plan.InstallSource)),
 		"Method: "+cleanUI(plan.Method),
 		"Action: "+cleanUI(plan.DisplayCommand),
 	)
@@ -806,6 +807,13 @@ func (m harborModel) cliConfirmUpdatePage() uiPage {
 	}
 	actions := []uiAction{
 		{ID: "cli:confirm-update", Key: "Enter", Label: "Start update", Primary: true},
+	}
+	if plan.CanToggleSource {
+		srcLabel := "China mirror (npmmirror)"
+		if plan.InstallSource == cliInstallSourceCNMirror {
+			srcLabel = "Official source"
+		}
+		actions = append(actions, uiAction{ID: "cli:toggle-source", Key: "s", Label: srcLabel})
 	}
 	if plan.CanSwitchToManaged {
 		actions = append(actions, uiAction{ID: "cli:toggle-method", Key: "m", Label: "Use Harbor-managed"})

@@ -677,10 +677,22 @@ func acquireManagedReleaseUseLock(binaryPath string) func() {
 		return func() {}
 	}
 	dir := filepath.Dir(binaryPath)
-	if filepath.Base(filepath.Dir(dir)) != "releases" {
+	releaseDir := ""
+	for range 4 {
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		if filepath.Base(parent) == "releases" {
+			releaseDir = dir
+			break
+		}
+		dir = parent
+	}
+	if releaseDir == "" {
 		return func() {}
 	}
-	lockPath := filepath.Join(dir, ".inuse.lock")
+	lockPath := filepath.Join(releaseDir, ".inuse.lock")
 	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return func() {}
@@ -991,17 +1003,106 @@ func installManagedCLIFromArtifact(ctx context.Context, adapter cliClientAdapter
 	return probeCLIClient(ctx, adapter.id(), os.Environ())
 }
 
+// Clear Harbor-managed / custom overrides so a newly installed global/system CLI
+// (e.g. via npmmirror) takes effect immediately instead of being shadowed by an
+// older Harbor-managed copy.
+func clearCLIManagedAndCustomPreference(clientID string) {
+	root, err := bridgeHome()
+	if err != nil || root == "" {
+		return
+	}
+	norm := normalizeCLIID(clientID)
+	_ = updateCLIClientsStateLocked(root, func(state *cliClientsState) error {
+		rec, ok := state.Clients[norm]
+		if !ok {
+			return nil
+		}
+		if !rec.Managed && rec.CustomPath == "" {
+			return nil
+		}
+		rec.Managed = false
+		rec.CustomPath = ""
+		now := time.Now().UTC()
+		rec.UpdatedAt = &now
+		state.Clients[norm] = rec
+		return nil
+	})
+}
+
+// Install a CLI client using either the official source (Harbor-managed archive
+// for Codex) or the China npm mirror (npm_config_registry=registry.npmmirror.com).
+func installCLIWithSource(ctx context.Context, clientID, rawInstallSource string, onProgress cliProgressFunc) (cliStatus, error) {
+	installSource, err := normalizeCLIInstallSource(rawInstallSource)
+	if err != nil {
+		return cliStatus{}, err
+	}
+	if installSource == cliInstallSourceOfficial {
+		return installManagedCLIWithProgress(ctx, clientID, onProgress)
+	}
+	st, err := probeCLIClient(ctx, clientID, os.Environ())
+	if err != nil {
+		return cliStatus{}, err
+	}
+	plan, err := buildCLIUpdatePlanWithSource(st, false, installSource)
+	if err != nil {
+		return cliStatus{}, err
+	}
+	if len(plan.Command) == 0 {
+		return cliStatus{}, fmt.Errorf("China mirror install is unavailable for %s", st.Name)
+	}
+	if _, lookErr := exec.LookPath(plan.Command[0]); lookErr != nil {
+		return cliStatus{}, fmt.Errorf("%s is required on PATH for China mirror install (%s)", plan.Command[0], plan.DisplayCommand)
+	}
+	if onProgress != nil {
+		onProgress(cliDownloadProgress{Stage: cliStageRunning, LogLine: "Running: " + plan.DisplayCommand})
+	}
+	runCtx, cancel := context.WithTimeout(ctx, cliDownloadTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, plan.Command[0], plan.Command[1:]...)
+	cmd.Env = append(os.Environ(), plan.Env...)
+	cmd.WaitDelay = 3 * time.Second
+	outBuf := &limitedBuffer{limit: 256 << 10}
+	cmd.Stdout = outBuf
+	cmd.Stderr = outBuf
+	if runErr := cmd.Run(); runErr != nil {
+		snippet := strings.TrimSpace(cleanUI(outBuf.String()))
+		if len(snippet) > 300 {
+			snippet = snippet[len(snippet)-300:]
+		}
+		if snippet != "" {
+			return st, fmt.Errorf("%s failed: %w (%s)", plan.DisplayCommand, runErr, snippet)
+		}
+		return st, fmt.Errorf("%s failed: %w", plan.DisplayCommand, runErr)
+	}
+	clearCLIManagedAndCustomPreference(plan.ClientID)
+	if onProgress != nil {
+		onProgress(cliDownloadProgress{Stage: cliStageActivating, LogLine: "Probing installed " + st.Name + "…"})
+	}
+	updated, probeErr := probeCLIClient(ctx, plan.ClientID, os.Environ())
+	if probeErr != nil {
+		return st, probeErr
+	}
+	if !updated.Installed {
+		return updated, fmt.Errorf("%s finished, but %s was not found on PATH", plan.DisplayCommand, st.BinaryName)
+	}
+	return updated, nil
+}
+
 // Verify that the reviewed update plan still matches the host's current state.
 func verifyReviewedCLIUpdatePlan(ctx context.Context, expectedPlan cliUpdatePlan) (cliStatus, cliUpdatePlan, error) {
 	st, err := probeCLIClient(ctx, expectedPlan.ClientID, os.Environ())
 	if err != nil {
 		return cliStatus{}, cliUpdatePlan{}, err
 	}
-	currentPlan, err := buildCLIUpdatePlan(st, expectedPlan.Method == "managed")
+	installSource := expectedPlan.InstallSource
+	if installSource == "" {
+		installSource = cliInstallSourceOfficial
+	}
+	currentPlan, err := buildCLIUpdatePlanWithSource(st, expectedPlan.Method == "managed", installSource)
 	if err != nil {
 		return st, cliUpdatePlan{}, err
 	}
-	if currentPlan.Method != expectedPlan.Method || currentPlan.Source != expectedPlan.Source || currentPlan.ExpectedCustomPath != expectedPlan.ExpectedCustomPath || !slices.Equal(currentPlan.Command, expectedPlan.Command) {
+	if currentPlan.Method != expectedPlan.Method || currentPlan.Source != expectedPlan.Source || currentPlan.InstallSource != installSource || currentPlan.ExpectedCustomPath != expectedPlan.ExpectedCustomPath || !slices.Equal(currentPlan.Command, expectedPlan.Command) || !slices.Equal(currentPlan.Env, expectedPlan.Env) {
 		return st, cliUpdatePlan{}, fmt.Errorf("%s installation changed since confirmation; review update again", st.Name)
 	}
 	// Preserve the reviewed target version when confirmed.
@@ -1029,7 +1130,7 @@ func executeReviewedCLIUpdate(ctx context.Context, expectedPlan cliUpdatePlan) (
 	runCtx, cancel := context.WithTimeout(ctx, cliDownloadTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, currentPlan.Command[0], currentPlan.Command[1:]...)
-	cmd.Env = os.Environ()
+	cmd.Env = append(os.Environ(), currentPlan.Env...)
 	cmd.WaitDelay = 2 * time.Second
 	outBuf := &limitedBuffer{limit: 256 << 10}
 	cmd.Stdout = outBuf
@@ -1045,6 +1146,7 @@ func executeReviewedCLIUpdate(ctx context.Context, expectedPlan cliUpdatePlan) (
 		}
 		return st, "", fmt.Errorf("%s failed: %w", currentPlan.DisplayCommand, runErr)
 	}
+	clearCLIManagedAndCustomPreference(currentPlan.ClientID)
 	updated, probeErr := probeCLIClient(ctx, currentPlan.ClientID, os.Environ())
 	if probeErr != nil {
 		return st, "", probeErr
@@ -1111,7 +1213,12 @@ func clearCLICustomPath(ctx context.Context, clientID string) (cliStatus, error)
 	}
 	if err := updateCLIClientsStateLocked(root, func(state *cliClientsState) error {
 		rec := state.Clients[adapter.id()]
-		rec.CustomPath = ""
+		if rec.CustomPath != "" {
+			rec.CustomPath = ""
+		} else if rec.Managed {
+			// When no custom path is set, clearing falls back to system PATH instead of Harbor-managed.
+			rec.Managed = false
+		}
 		state.Clients[adapter.id()] = rec
 		return nil
 	}); err != nil {

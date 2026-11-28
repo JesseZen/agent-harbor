@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -19,29 +21,32 @@ import (
 )
 
 const (
-	agyOptionsSaved          = "Antigravity options saved for the next launch."
-	agyModelsQueryTimeout    = 30 * time.Second
-	agyModelsCacheTTL        = 24 * time.Hour
-	agyModelsCacheSchema     = 1
-	agyModelsCacheMaxBytes   = 256 << 10
+	agyOptionsSaved        = "Antigravity options saved for the next launch."
+	agyAutoCompactEnv      = "AGY_CLI_AUTO_COMPACT_OVERRIDE"
+	agyModelsQueryTimeout  = 30 * time.Second
+	agyModelsCacheTTL      = 24 * time.Hour
+	agyModelsCacheSchema   = 1
+	agyModelsCacheMaxBytes = 256 << 10
 )
 
 // agyOptions holds Antigravity CLI launch overrides passed strictly via official
 // CLI flags (--model, --effort, --mode, --dangerously-skip-permissions, --sandbox,
-// repeatable --add-dir). Completely decoupled from codexOptions and never writes
-// to settings.json.
+// repeatable --add-dir) and session env (AGY_CLI_AUTO_COMPACT_OVERRIDE).
+// Completely decoupled from codexOptions and never writes to settings.json.
 type agyOptions struct {
 	Model           string   `json:"model,omitempty"`
 	Effort          string   `json:"effort,omitempty"`
 	Mode            string   `json:"mode,omitempty"`
 	SkipPermissions bool     `json:"dangerously_skip_permissions,omitempty"`
 	Sandbox         bool     `json:"sandbox,omitempty"`
+	AutoCompact     string   `json:"auto_compact,omitempty"`
 	AdditionalDirs  []string `json:"additional_dirs,omitempty"`
 }
 
 var (
-	agyEfforts = []string{"", "low", "medium", "high", "xhigh", "max"}
-	agyModes   = []string{"", "accept-edits", "auto", "plan"}
+	agyEfforts            = []string{"", "low", "medium", "high", "xhigh", "max"}
+	agyModes              = []string{"", "accept-edits", "auto", "plan"}
+	agyAutoCompactPresets = []string{"", "60%", "75%", "80%", "90%"}
 )
 
 type agyOptionError struct{ field, reason string }
@@ -49,10 +54,11 @@ type agyOptionError struct{ field, reason string }
 func (err *agyOptionError) Error() string { return err.field + ": " + err.reason }
 
 func (o agyOptions) empty() bool {
-	return o.Model == "" && o.Effort == "" && o.Mode == "" && !o.SkipPermissions && !o.Sandbox && len(o.AdditionalDirs) == 0
+	return o.Model == "" && o.Effort == "" && o.Mode == "" && !o.SkipPermissions && !o.Sandbox && o.AutoCompact == "" && len(o.AdditionalDirs) == 0
 }
 
 func (o agyOptions) saved() *agyOptions {
+	o.AutoCompact = normalizeAGYAutoCompact(o.AutoCompact)
 	if o.empty() {
 		return nil
 	}
@@ -113,6 +119,76 @@ func validAGYModelID(model string) bool {
 	return hasAlphaNum
 }
 
+func normalizeAGYAutoCompact(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsAny(trimmed, "\x00\r\n") {
+		return trimmed
+	}
+	last := trimmed[len(trimmed)-1]
+	if last == 'k' || last == 'm' {
+		return trimmed[:len(trimmed)-1] + strings.ToUpper(string(last))
+	}
+	return trimmed
+}
+
+func parsePositiveUnsignedDecimal(s string) (float64, bool) {
+	if s == "" || len(s) > 24 {
+		return 0, false
+	}
+	dots := 0
+	digits := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= '0' && c <= '9' {
+			digits++
+		} else if c == '.' {
+			dots++
+			if dots > 1 {
+				return 0, false
+			}
+		} else {
+			return 0, false
+		}
+	}
+	if digits == 0 {
+		return 0, false
+	}
+	val, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(val) || math.IsInf(val, 0) || val <= 0 {
+		return 0, false
+	}
+	return val, true
+}
+
+// validAGYAutoCompact validates official AGY_CLI_AUTO_COMPACT_OVERRIDE values:
+// a positive integer token count (700000), K/M shorthand (800K, 0.5M), or
+// percentage (1%–100%, e.g. 80%).
+func validAGYAutoCompact(raw string) bool {
+	if raw == "" || len(raw) > 32 || strings.TrimSpace(raw) != raw {
+		return false
+	}
+	if strings.ContainsAny(raw, " \t\x00\r\n+-") {
+		return false
+	}
+	last := raw[len(raw)-1]
+	switch last {
+	case '%':
+		val, ok := parsePositiveUnsignedDecimal(raw[:len(raw)-1])
+		return ok && val > 0 && val <= 100
+	case 'K', 'k', 'M', 'm':
+		_, ok := parsePositiveUnsignedDecimal(raw[:len(raw)-1])
+		return ok
+	default:
+		for i := 0; i < len(raw); i++ {
+			if raw[i] < '0' || raw[i] > '9' {
+				return false
+			}
+		}
+		val, err := strconv.ParseInt(raw, 10, 64)
+		return err == nil && val > 0
+	}
+}
+
 func normalizeAGYAdditionalDir(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || strings.ContainsAny(trimmed, "\x00\r\n") {
@@ -141,6 +217,9 @@ func (o agyOptions) validate(client string, checkPaths bool) error {
 	}
 	if !slices.Contains(agyModes, o.Mode) {
 		return &agyOptionError{"Mode", "choose Inherited, Accept edits, Auto or Plan"}
+	}
+	if o.AutoCompact != "" && !validAGYAutoCompact(o.AutoCompact) {
+		return &agyOptionError{"Auto compact", "enter a positive token count (700000), K/M shorthand (800K, 0.5M), or percentage (1%–100%)"}
 	}
 	seen := make(map[string]bool, len(o.AdditionalDirs))
 	for _, directory := range o.AdditionalDirs {
@@ -189,6 +268,16 @@ func (o agyOptions) arguments() []string {
 	return args
 }
 
+// envUpdates returns per-session environment overrides for non-inherited AGY
+// options (currently AGY_CLI_AUTO_COMPACT_OVERRIDE). Returns nil when inherited.
+func (o agyOptions) envUpdates() map[string]*string {
+	value := normalizeAGYAutoCompact(o.AutoCompact)
+	if value == "" {
+		return nil
+	}
+	return map[string]*string{agyAutoCompactEnv: &value}
+}
+
 func agyOptionModeLabel(value string) string {
 	switch value {
 	case "":
@@ -234,6 +323,9 @@ func (o agyOptions) summaryParts(includeModel bool) []string {
 	}
 	if o.Sandbox {
 		values = append(values, "Sandbox")
+	}
+	if o.AutoCompact != "" {
+		values = append(values, "compact "+cleanUI(o.AutoCompact))
 	}
 	if len(o.AdditionalDirs) == 1 {
 		values = append(values, "+1 dir")

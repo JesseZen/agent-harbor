@@ -238,6 +238,9 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 				return err
 			}
 			agyArgs = append(agyArgs, s.AGYOptions.arguments()...)
+			if envUpdates := s.AGYOptions.envUpdates(); len(envUpdates) > 0 {
+				cmd.Env = replaceEnvironment(cmd.Env, envUpdates)
+			}
 		}
 		cmd.Args = append(append([]string{cmd.Path}, agyArgs...), cmd.Args[1:]...)
 	}

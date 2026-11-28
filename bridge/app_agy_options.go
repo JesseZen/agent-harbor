@@ -18,10 +18,11 @@ const (
 	agyOptionMode
 	agyOptionPermissions
 	agyOptionSandbox
+	agyOptionAutoCompact
 	agyOptionAdditionalDirs
 )
 
-var agyOptionLabels = []string{"Model", "Effort", "Mode", "Permissions", "Sandbox", "Additional dirs"}
+var agyOptionLabels = []string{"Model", "Effort", "Mode", "Permissions", "Sandbox", "Auto compact", "Additional dirs"}
 
 const customAGYOption = "Custom…"
 
@@ -82,6 +83,11 @@ func (o agyOptions) displayField(field int) string {
 		return agyOptionPermissionsLabel(o.SkipPermissions)
 	case agyOptionSandbox:
 		return agyOptionSandboxLabel(o.Sandbox)
+	case agyOptionAutoCompact:
+		if o.AutoCompact == "" {
+			return "Inherited"
+		}
+		return cleanUI(o.AutoCompact)
 	case agyOptionAdditionalDirs:
 		if len(o.AdditionalDirs) == 1 {
 			return cleanUI(o.AdditionalDirs[0])
@@ -155,9 +161,9 @@ func (editor agyOptionEditor) title() string {
 
 func (editor agyOptionEditor) fields() []int {
 	if editor.returnScreen == "new-form" {
-		return []int{agyOptionMode, agyOptionPermissions, agyOptionEffort, agyOptionSandbox, agyOptionAdditionalDirs}
+		return []int{agyOptionMode, agyOptionPermissions, agyOptionEffort, agyOptionSandbox, agyOptionAutoCompact, agyOptionAdditionalDirs}
 	}
-	return []int{agyOptionModel, agyOptionEffort, agyOptionMode, agyOptionPermissions, agyOptionSandbox, agyOptionAdditionalDirs}
+	return []int{agyOptionModel, agyOptionEffort, agyOptionMode, agyOptionPermissions, agyOptionSandbox, agyOptionAutoCompact, agyOptionAdditionalDirs}
 }
 
 func (editor agyOptionEditor) currentChoice() string {
@@ -181,6 +187,8 @@ func (editor agyOptionEditor) currentChoice() string {
 			return "on"
 		}
 		return ""
+	case agyOptionAutoCompact:
+		return editor.value.AutoCompact
 	}
 	return ""
 }
@@ -207,6 +215,8 @@ func (editor agyOptionEditor) quickChoices() []string {
 		return []string{"", "skip"}
 	case agyOptionSandbox:
 		return []string{"", "on"}
+	case agyOptionAutoCompact:
+		return agyAutoCompactPresets
 	}
 	return nil
 }
@@ -219,6 +229,8 @@ func (editor agyOptionEditor) fieldChoices() []string {
 			out = append(out, candidate.ID)
 		}
 		return append(out, customAGYOption)
+	case agyOptionAutoCompact:
+		return append(slices.Clone(agyAutoCompactPresets), customAGYOption)
 	default:
 		return editor.quickChoices()
 	}
@@ -258,6 +270,8 @@ func (editor *agyOptionEditor) selectChoice(value string) {
 		editor.value.SkipPermissions = value == "skip"
 	case agyOptionSandbox:
 		editor.value.Sandbox = value == "on"
+	case agyOptionAutoCompact:
+		editor.value.AutoCompact = normalizeAGYAutoCompact(value)
 	}
 }
 
@@ -319,6 +333,14 @@ func agyOptionDescription(field int, choice string) string {
 			return "Forces terminal sandbox restrictions on for this session (--sandbox)."
 		}
 		return "Terminal sandbox override (--sandbox). Inherited uses Antigravity settings."
+	case agyOptionAutoCompact:
+		if choice == customAGYOption {
+			return "Enter a token count (700000), K/M shorthand (800K, 0.5M), or percentage (1%–100%) for AGY_CLI_AUTO_COMPACT_OVERRIDE, or leave empty to inherit."
+		}
+		if choice != "" {
+			return "Sets AGY_CLI_AUTO_COMPACT_OVERRIDE=" + cleanUI(choice) + " for this session only. Visible in /context and /model; never edits settings.json."
+		}
+		return "Auto-compaction threshold (AGY_CLI_AUTO_COMPACT_OVERRIDE). Inherited uses Antigravity's server default."
 	default:
 		return "Extra workspace directories passed via repeatable --add-dir flags (session only, never remembered across projects)."
 	}
@@ -342,7 +364,7 @@ func (m *harborModel) openAGYOptions(editor agyOptionEditor) tea.Cmd {
 }
 
 func (m harborModel) agyEditorText() bool {
-	return m.screen == agyOptionsScreen && (m.agyEditor.mode == "model" || m.agyEditor.mode == "path")
+	return m.screen == agyOptionsScreen && (m.agyEditor.mode == "model" || m.agyEditor.mode == "compact" || m.agyEditor.mode == "path")
 }
 
 func (m *harborModel) agyOptionText(mode, text string) tea.Cmd {
@@ -635,6 +657,10 @@ func (m harborModel) agyOptionsInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			choice := choices[min(max(0, editor.cursor), len(choices)-1)]
 			m.notice = ""
 			if choice == customAGYOption {
+				if editor.field == agyOptionAutoCompact {
+					cmd := m.agyOptionText("compact", editor.value.AutoCompact)
+					return m, cmd, true
+				}
 				cmd := m.agyOptionText("model", editor.value.Model)
 				return m, cmd, true
 			}
@@ -650,6 +676,18 @@ func (m harborModel) agyOptionsInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 				return m, nil, true
 			}
 			editor.setModel(value)
+			editor.mode, m.notice = "", ""
+			m.input.Blur()
+		}
+	case "compact":
+		if key == "enter" {
+			value := normalizeAGYAutoCompact(m.input.Value())
+			candidate := agyOptions{AutoCompact: value}
+			if err := candidate.validate(agyClient, false); err != nil {
+				m.notice = err.Error()
+				return m, nil, true
+			}
+			editor.value.AutoCompact = value
 			editor.mode, m.notice = "", ""
 			m.input.Blur()
 		}

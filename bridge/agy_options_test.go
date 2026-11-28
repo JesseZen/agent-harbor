@@ -42,6 +42,7 @@ func TestAGYOptionsValidationNormalizationAndArguments(t *testing.T) {
 		Mode:            "plan",
 		SkipPermissions: true,
 		Sandbox:         true,
+		AutoCompact:     "80%",
 		AdditionalDirs:  []string{dir1, dir2},
 	}
 	if err := opts.validate(agyClient, true); err != nil {
@@ -59,11 +60,34 @@ func TestAGYOptionsValidationNormalizationAndArguments(t *testing.T) {
 	if got := opts.arguments(); !slices.Equal(got, wantArgs) {
 		t.Fatalf("arguments = %q, want %q", got, wantArgs)
 	}
-	if summary := opts.summary(); summary != "gemini-3-pro · xhigh · Plan · Skip approvals · Sandbox · +2 dirs" {
+	if env := opts.envUpdates(); env == nil || env[agyAutoCompactEnv] == nil || *env[agyAutoCompactEnv] != "80%" {
+		t.Fatalf("envUpdates = %+v, want %s=80%%", env, agyAutoCompactEnv)
+	}
+	if env := (agyOptions{}).envUpdates(); env != nil {
+		t.Fatalf("empty envUpdates = %+v, want nil", env)
+	}
+	if summary := opts.summary(); summary != "gemini-3-pro · xhigh · Plan · Skip approvals · Sandbox · compact 80% · +2 dirs" {
 		t.Fatalf("summary = %q", summary)
 	}
-	if summary := opts.summaryWithoutModel(); summary != "xhigh · Plan · Skip approvals · Sandbox · +2 dirs" {
+	if summary := opts.summaryWithoutModel(); summary != "xhigh · Plan · Skip approvals · Sandbox · compact 80% · +2 dirs" {
 		t.Fatalf("summaryWithoutModel = %q", summary)
+	}
+	for _, validCompact := range []struct {
+		raw, norm string
+	}{
+		{"700000", "700000"},
+		{"800k", "800K"},
+		{"0.5m", "0.5M"},
+		{"80%", "80%"},
+		{"85.5%", "85.5%"},
+		{"100%", "100%"},
+	} {
+		if got := normalizeAGYAutoCompact("  " + validCompact.raw + "  "); got != validCompact.norm {
+			t.Fatalf("normalizeAGYAutoCompact(%q) = %q, want %q", validCompact.raw, got, validCompact.norm)
+		}
+		if err := (agyOptions{AutoCompact: validCompact.norm}).validate(agyClient, false); err != nil {
+			t.Fatalf("valid AutoCompact %q rejected: %v", validCompact.norm, err)
+		}
 	}
 
 	// Embedded effort model: matching effort omits redundant --effort flag; conflicting effort is rejected.
@@ -124,6 +148,14 @@ func TestAGYOptionsValidationNormalizationAndArguments(t *testing.T) {
 		{agyOptions{Effort: "ultra"}, "Effort"},
 		{agyOptions{Effort: "none"}, "Effort"},
 		{agyOptions{Mode: "yolo"}, "Mode"},
+		{agyOptions{AutoCompact: "0"}, "Auto compact"},
+		{agyOptions{AutoCompact: "0%"}, "Auto compact"},
+		{agyOptions{AutoCompact: "101%"}, "Auto compact"},
+		{agyOptions{AutoCompact: "-50%"}, "Auto compact"},
+		{agyOptions{AutoCompact: "+80%"}, "Auto compact"},
+		{agyOptions{AutoCompact: "800G"}, "Auto compact"},
+		{agyOptions{AutoCompact: "abc"}, "Auto compact"},
+		{agyOptions{AutoCompact: "800K\n"}, "Auto compact"},
 		{agyOptions{AdditionalDirs: []string{"relative/path"}}, "Additional dirs"},
 		{agyOptions{AdditionalDirs: []string{dir1 + "/"}}, "Additional dirs"},
 		{agyOptions{AdditionalDirs: []string{dir1, dir1}}, "Additional dirs"},
@@ -462,6 +494,9 @@ func main() {
 		data, _ := json.Marshal(os.Args)
 		_ = os.WriteFile(out, data, 0600)
 	}
+	if out := os.Getenv("FAKE_AGY_COMPACT_OUT"); out != "" {
+		_ = os.WriteFile(out, []byte(os.Getenv("AGY_CLI_AUTO_COMPACT_OVERRIDE")), 0600)
+	}
 }
 `
 	if err := os.WriteFile(src, []byte(code), 0600); err != nil {
@@ -567,6 +602,7 @@ func main() {
 		Effort:         "max",
 		Mode:           "auto",
 		Sandbox:        true,
+		AutoCompact:    "80%",
 		AdditionalDirs: []string{extra1, extra2},
 	}
 	rec, err := createSessionIntent(sessionDraft{
@@ -581,9 +617,12 @@ func main() {
 		t.Fatal(err)
 	}
 
-	// 1. New launch argv check.
+	// 1. New launch argv + AGY_CLI_AUTO_COMPACT_OVERRIDE env check (overrides any inherited value).
 	launchLog := filepath.Join(root, "launch-argv.json")
+	launchCompactLog := filepath.Join(root, "launch-compact.txt")
 	t.Setenv("FAKE_AGY_ARGV_JSON", launchLog)
+	t.Setenv("FAKE_AGY_COMPACT_OUT", launchCompactLog)
+	t.Setenv(agyAutoCompactEnv, "10%")
 	if err := launchWithSelection(rec, newConversation, "", nil, nil); err != nil {
 		t.Fatalf("new AGY launch failed: %v", err)
 	}
@@ -599,13 +638,17 @@ func main() {
 	if !slices.Equal(launchArgs[3:], wantTail) {
 		t.Fatalf("launch flags = %q, want %q", launchArgs[3:], wantTail)
 	}
+	if gotCompact, err := os.ReadFile(launchCompactLog); err != nil || string(gotCompact) != "80%" {
+		t.Fatalf("launch %s = %q (err=%v), want 80%%", agyAutoCompactEnv, string(gotCompact), err)
+	}
 
-	// 2. Resume (--conversation <ID>) argv check after editing stopped-session options.
+	// 2. Resume (--conversation <ID>) argv + env check after editing stopped-session options.
 	updatedOpts := agyOptions{
 		Model:          "gemini-2.5-pro",
 		Effort:         "medium",
 		Mode:           "plan",
 		Sandbox:        false,
+		AutoCompact:    "500K",
 		AdditionalDirs: []string{extra2},
 	}
 	const convID = "conv-m3-resume-42"
@@ -636,7 +679,9 @@ func main() {
 		t.Fatal(err)
 	}
 	resumeLog := filepath.Join(root, "resume-argv.json")
+	resumeCompactLog := filepath.Join(root, "resume-compact.txt")
 	t.Setenv("FAKE_AGY_ARGV_JSON", resumeLog)
+	t.Setenv("FAKE_AGY_COMPACT_OUT", resumeCompactLog)
 	plan := &resumeCommandPlan{Version: 1, Kind: agyClient, Argv: []string{agyClient, "--conversation", convID}}
 	if err := launchWithSelection(resumedRec, resumeConversation, "", plan, nil); err != nil {
 		t.Fatalf("resume AGY launch failed: %v", err)
@@ -649,6 +694,9 @@ func main() {
 	wantResumeTail := []string{"--model", "gemini-2.5-pro", "--effort", "medium", "--mode", "plan", "--add-dir", extra2, "--conversation", convID}
 	if len(resumeArgs) < 3 || resumeArgs[1] != "--settings" || !slices.Equal(resumeArgs[3:], wantResumeTail) {
 		t.Fatalf("resume argv = %q, want --settings <json> %q", resumeArgs, wantResumeTail)
+	}
+	if gotCompact, err := os.ReadFile(resumeCompactLog); err != nil || string(gotCompact) != "500K" {
+		t.Fatalf("resume %s = %q (err=%v), want 500K", agyAutoCompactEnv, string(gotCompact), err)
 	}
 
 	// Global settings.json must remain byte-for-byte untouched.
@@ -791,7 +839,7 @@ func TestAGYOptionsTUIEditorNewFormStoppedSessionAndCodexSwitchIsolation(t *test
 		t.Fatalf("cancel applied draft or lost focus: screen=%s focus=%d draft=%+v", current.screen, current.formFocus, current.draft.AGYOptions)
 	}
 
-	// 4. Open AGY Options (New session fields: Mode, Permissions, Effort, Sandbox, Additional dirs).
+	// 4. Open AGY Options (New session fields: Mode, Permissions, Effort, Sandbox, Auto compact, Additional dirs).
 	press("enter")
 	// Field 0: Mode -> right picks accept-edits -> right picks auto -> right picks plan.
 	press("right", "right", "right")
@@ -801,7 +849,28 @@ func TestAGYOptionsTUIEditorNewFormStoppedSessionAndCodexSwitchIsolation(t *test
 	press("down", "right", "right")
 	// Field 3: Sandbox -> right toggles On.
 	press("down", "right")
-	// Field 4: Additional dirs -> Enter opens dirs -> n opens path input -> type /tmp/extra-dir/ -> Enter adds -> Enter Done.
+	// Field 4: Auto compact -> right picks 60% -> right picks 75% -> right picks 80%, then test Custom… ("0.5m" -> "0.5M").
+	press("down", "right", "right", "right")
+	if got := state.(harborModel).agyEditor.value.AutoCompact; got != "80%" {
+		t.Fatalf("Auto compact quick cycle = %q, want 80%%", got)
+	}
+	// Open choices -> move to Custom… -> enter -> type invalid "150%" (rejected) -> replace with "80%" -> enter.
+	press("enter", "down", "down", "enter")
+	curCompact := state.(harborModel)
+	curCompact.input.SetValue("150%")
+	state = curCompact
+	press("enter")
+	if cur := state.(harborModel); cur.agyEditor.mode != "compact" || !strings.Contains(cur.notice, "Auto compact") {
+		t.Fatalf("invalid Auto compact should stay in text mode with error: mode=%q notice=%q", cur.agyEditor.mode, cur.notice)
+	}
+	curCompact = state.(harborModel)
+	curCompact.input.SetValue("0.5m")
+	state = curCompact
+	press("enter")
+	if cur := state.(harborModel); cur.agyEditor.mode != "" || cur.agyEditor.value.AutoCompact != "0.5M" {
+		t.Fatalf("custom Auto compact not normalized: mode=%q value=%q", cur.agyEditor.mode, cur.agyEditor.value.AutoCompact)
+	}
+	// Field 5: Additional dirs -> Enter opens dirs -> n opens path input -> type /tmp/extra-dir/ -> Enter adds -> Enter Done.
 	press("down", "enter", "n")
 	for _, r := range "/tmp/extra-dir/" {
 		pressKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
@@ -812,7 +881,7 @@ func TestAGYOptionsTUIEditorNewFormStoppedSessionAndCodexSwitchIsolation(t *test
 	for _, size := range [][2]int{{160, 45}, {100, 30}, {80, 24}, {60, 24}, {48, 12}} {
 		state, _ = state.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 		frame := state.View()
-		for _, want := range []string{"Options", "Execution", "Workspace", "Mode", "Plan", "Permissions", "Skip approvals", "Effort", "medium", "Sandbox", "On", "Additional dirs", "/tmp/extra-dir", "Apply", "Cancel"} {
+		for _, want := range []string{"Options", "Execution", "Context", "Workspace", "Mode", "Plan", "Permissions", "Skip approvals", "Effort", "medium", "Sandbox", "On", "Auto compact", "0.5M", "Additional dirs", "/tmp/extra-dir", "Apply", "Cancel"} {
 			if !strings.Contains(frame, want) {
 				t.Fatalf("size %v missing %q:\n%s", size, want, frame)
 			}
@@ -835,6 +904,7 @@ func TestAGYOptionsTUIEditorNewFormStoppedSessionAndCodexSwitchIsolation(t *test
 		Mode:            "plan",
 		SkipPermissions: true,
 		Sandbox:         true,
+		AutoCompact:     "0.5M",
 		AdditionalDirs:  []string{"/tmp/extra-dir"},
 	}
 	wantRemembered := agyOptionsValue(wantOpts.remembered())
@@ -848,7 +918,7 @@ func TestAGYOptionsTUIEditorNewFormStoppedSessionAndCodexSwitchIsolation(t *test
 	if !strings.Contains(formView, "Gemini 3 Pro") {
 		t.Fatalf("New session Model row missing selected model display name:\n%s", formView)
 	}
-	if !strings.Contains(formView, "medium · Plan · Skip approvals · Sandbox · +1 dir") {
+	if !strings.Contains(formView, "medium · Plan · Skip approvals · Sandbox · compact 0.5M · +1 dir") {
 		t.Fatalf("New session form missing non-duplicate AGY options summary:\n%s", formView)
 	}
 
@@ -895,7 +965,7 @@ func TestAGYOptionsTUIEditorNewFormStoppedSessionAndCodexSwitchIsolation(t *test
 	press("enter")
 	pressKey(tea.KeyMsg{Type: tea.KeyCtrlR})
 	pressKey(tea.KeyMsg{Type: tea.KeyCtrlS})
-	if got := state.(harborModel).draft.AGYOptions; got == nil || got.Model != "custom-model-1" || got.Mode != "" || got.Effort != "" || got.SkipPermissions || got.Sandbox {
+	if got := state.(harborModel).draft.AGYOptions; got == nil || got.Model != "custom-model-1" || got.Mode != "" || got.Effort != "" || got.SkipPermissions || got.Sandbox || got.AutoCompact != "" {
 		t.Fatalf("Options Reset should preserve Model and clear other fields: %+v", got)
 	}
 
@@ -966,6 +1036,7 @@ func TestAGYDetailsAndRecoveryConfirmationSeparation(t *testing.T) {
 		Mode:            "plan",
 		SkipPermissions: true,
 		Sandbox:         true,
+		AutoCompact:     "80%",
 		AdditionalDirs:  []string{"/tmp/shared-docs"},
 	}
 	convRef := herdrIdentity{Source: agyIdentitySource, Agent: agyClient, Kind: "id", Value: "conv-m3-sep-1"}
@@ -1006,6 +1077,8 @@ func TestAGYDetailsAndRecoveryConfirmationSeparation(t *testing.T) {
 		"Plan",
 		"Skip approvals",
 		"On",
+		"Auto compact",
+		"80%",
 		"/tmp/shared-docs",
 		"ANTIGRAVITY STATUS",
 		"Observed model",
@@ -1035,7 +1108,7 @@ func TestAGYDetailsAndRecoveryConfirmationSeparation(t *testing.T) {
 		"Command",
 		"agy --conversation conv-m3-sep-1",
 		"Saved overrides",
-		"gemini-3-pro · xhigh · Plan · Skip approvals · Sandbox · +1 dir",
+		"gemini-3-pro · xhigh · Plan · Skip approvals · Sandbox · compact 80% · +1 dir",
 		"Last observed",
 		"Gemini 2.5 Flash · effort medium · mode auto",
 		"Shared OS Keychain login",

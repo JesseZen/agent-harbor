@@ -49,7 +49,7 @@ func (m harborModel) agyOptionsPage() (uiPage, bool) {
 
 func (editor agyOptionEditor) controls() ([]uiAction, string) {
 	switch editor.mode {
-	case "model", "path":
+	case "model", "compact", "path":
 		return []uiAction{{ID: "agy-option:enter", Label: "Accept field", Key: "enter"}, {ID: "agy-option:esc", Label: "Cancel edit", Key: "esc"}}, ""
 	case "choose":
 		actions := []uiAction{{ID: "agy-option:enter", Label: "Select", Key: "enter"}}
@@ -94,6 +94,8 @@ func (m harborModel) agyOptionOverview(page *uiPage, split bool) int {
 	for idx, field := range fields {
 		if idx == 0 {
 			page.groupBand("Execution", "")
+		} else if field == agyOptionAutoCompact {
+			page.groupBand("Context", "")
 		} else if field == agyOptionAdditionalDirs {
 			page.groupBand("Workspace", "")
 		}
@@ -174,6 +176,26 @@ func (editor agyOptionEditor) choiceDisplay(choice, selected string) (string, st
 			return "On", "--sandbox"
 		}
 		return "Inherited", ""
+	case agyOptionAutoCompact:
+		switch choice {
+		case "":
+			return "Inherited", "Server default"
+		case "60%":
+			return "60%", "Earlier compact"
+		case "75%":
+			return "75%", "Balanced"
+		case "80%":
+			return "80%", "Standard high watermark"
+		case "90%":
+			return "90%", "Near window limit"
+		case customAGYOption:
+			if choice == selected && editor.value.AutoCompact != "" {
+				return choice, cleanUI(editor.value.AutoCompact)
+			}
+			return choice, "Token count, K/M, or %"
+		default:
+			return cleanUI(choice), ""
+		}
 	}
 	return choice, ""
 }
@@ -199,9 +221,12 @@ func (m harborModel) agyOptionDetail(page *uiPage, preview bool) int {
 	focused := len(page.Lines)
 	page.line(paint(fg("section").Bold(true), label))
 	switch editor.mode {
-	case "model", "path":
+	case "model", "compact", "path":
 		placeholder := "Model ID, e.g. gemini-4-neon-high · empty = inherited"
-		if editor.mode == "path" {
+		switch editor.mode {
+		case "compact":
+			placeholder = "e.g. 800000, 800K, 0.5M, 80% · empty = inherited"
+		case "path":
 			placeholder = "/absolute/directory"
 		}
 		focused = len(page.Lines) + 2

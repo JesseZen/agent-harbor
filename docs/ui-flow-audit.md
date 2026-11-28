@@ -20,7 +20,7 @@
 已实现：
 - `New session` 主表单对 AGY 理顺：`Connection` 改为不可点只读说明行（不再进入单选项死胡同子页）；`Model` 改为直接可交互并打开独立选择器（`new-agy-model` / `new-agy-model-custom`，打开 AGY 表单或切换至 AGY 时预拉），按模型族折叠展示（如 `Gemini 4 Neon`、`Orchestrator` 及独立模型）并支持底部内联 `←/→`（`h/l`）切换 `Effort` / `Variant`、`/` 搜索、`r` 刷新、`Inherited` 与 `Custom…`；`Options` 行摘要不再重复展示 `Model`；`Name` 子页使用 `Automatic Antigravity title (optional)` 占位文案。
 - `agy models` 可靠拉取与后台静默刷新：查询超时由 `4s` 放宽至 `30s`，解析器处理 `\r` spinner 覆写行避免吞掉首个模型，并按 `EnvironmentID` + `agy --version` 在 `<bridgeHome>/runtime/agy-models-cache.json`（`0600`，24h TTL）做只含模型 ID/显示名的本地缓存；采用 stale-while-revalidate 策略，缓存超过 24h 或 `agy` 版本变更时仍先立即展示既有缓存列表并在后台静默刷新（刷新失败不清空既有列表），`r` 手动刷新同样保留当前列表不置空。
-- 启动选项补齐与防冲突：新增 `Permissions`（默认 `Inherited`，可选 `Skip approvals` 对应 `--dangerously-skip-permissions` 并注明高风险与系统 denylist/`/plan` 保留）；当所选模型 ID 自带档位后缀（如 `gemini-4-neon-high`）时，`Effort` 联动同族变体切换或标为 `Fixed`、校验拒绝冲突组合且不输出重复 `--effort`；`RememberAGYOptions` 剥离 `AdditionalDirs`，避免 `--add-dir` 跨项目串味。
+- 启动选项补齐与防冲突：新增 `Permissions`（默认 `Inherited`，可选 `Skip approvals` 对应 `--dangerously-skip-permissions` 并注明高风险与系统 denylist/`/plan` 保留）；在 `Context` 分组新增 `Auto compact`（默认 `Inherited`，预设 `60%`/`75%`/`80%`/`90%` 及 `Custom…` 支持正整数 token、`K`/`M` 缩写或 `1%–100%`，按会话注入官方 `AGY_CLI_AUTO_COMPACT_OVERRIDE` 环境变量，不改 `settings.json`）；当所选模型 ID 自带档位后缀（如 `gemini-4-neon-high`）时，`Effort` 联动同族变体切换或标为 `Fixed`、校验拒绝冲突组合且不输出重复 `--effort`；`RememberAGYOptions` 剥离 `AdditionalDirs`，避免 `--add-dir` 跨项目串味。
 - 自动标题 `.pbtxt` 只读兜底：当 `agy` `statusLine` 省略 `conversation_title` 时，按已验证 `conversation_id` 与绑定的 `HistoryIdentity` 只读 `<history>/annotations/<id>.pbtxt` 顶层 `title`（含 prototext 八进制 UTF-8 转义，拒绝软链/路径穿越/损坏文件），仍优先认 `statusLine.conversation_title` 且绝不供应恢复身份。
 
 验证结果（macOS arm64）：

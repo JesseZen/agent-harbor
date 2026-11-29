@@ -815,7 +815,7 @@ func TestPrepareManagedPaneResumeRejectsChangedReviewedSelection(t *testing.T) {
 
 	t.Setenv("HERDR_SOCKET_PATH", srv.socket)
 	cli := managedHerdrCLI{Binary: herdrBin, Socket: srv.socket}
-	if _, _, _, err := prepareManagedPaneResume(s.ID, cli, &s, &reviewedSel); err == nil || !strings.Contains(err.Error(), "changed") {
+	if _, _, _, err := prepareManagedPaneResume(s.ID, cli, &s, &reviewedSel, ""); err == nil || !strings.Contains(err.Error(), "changed") {
 		t.Fatalf("expected changed Codex selection to be rejected, got: %v", err)
 	}
 }
@@ -949,7 +949,7 @@ func TestNewCommandClientFlagValidationAndCodexExtendedOptions(t *testing.T) {
 		{[]string{"new", "--dir", b.project, "--client", "agy", "--post-turn-compact", "80"}, "--post-turn-compact is only supported for --client codex"},
 		{[]string{"new", "--dir", b.project, "--client", "claude", "--model", "sonnet"}, "--model is not supported for --client claude"},
 		{[]string{"new", "--dir", b.project, "--client", "claude", "--status-line", "harbor"}, "--status-line is not supported for --client claude"},
-		{[]string{"new", "--dir", b.project, "--client", "claude", "--recovery-setup", "skip"}, "--recovery-setup is only supported for codex and agy"},
+		{[]string{"new", "--dir", b.project, "--client", "claude", "--recovery-setup", "invalid"}, "invalid --recovery-setup; choose prepare or skip"},
 		{[]string{"new", "--dir", b.project, "--client", "antigravity_cli"}, `canonical client kind "agy"`},
 	}
 	for _, tc := range cases {

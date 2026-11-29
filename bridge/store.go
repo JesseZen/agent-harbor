@@ -37,11 +37,12 @@ type endedEvidence struct {
 }
 
 type session struct {
-	AGYEnvironment       *agySessionEnvironment `json:"agy_environment,omitempty"`
-	RecoverySetupSkipped bool                   `json:"recovery_setup_skipped,omitempty"`
-	Profile              *profileBinding        `json:"profile,omitempty"`
-	RunnerPID            int                    `json:"runner_pid,omitempty"`
-	Ended                *endedEvidence         `json:"ended_evidence,omitempty"`
+	ClaudeEnvironment    *claudeSessionEnvironment `json:"claude_environment,omitempty"`
+	AGYEnvironment       *agySessionEnvironment    `json:"agy_environment,omitempty"`
+	RecoverySetupSkipped bool                      `json:"recovery_setup_skipped,omitempty"`
+	Profile              *profileBinding           `json:"profile,omitempty"`
+	RunnerPID            int                       `json:"runner_pid,omitempty"`
+	Ended                *endedEvidence            `json:"ended_evidence,omitempty"`
 
 	Reassociations []reassociationDecision `json:"reassociations,omitempty"`
 	Conversation   *conversationEvidence   `json:"conversation,omitempty"`
@@ -372,6 +373,16 @@ func createSessionIntent(d sessionDraft, address string, selected *magpieInstanc
 			return session{}, err
 		}
 		s.AGYEnvironment = &evidence
+	}
+	if s.CLI == claudeClient {
+		if d.Profile == nil || s.Mode != "local" {
+			return session{}, ErrProfileIdentity
+		}
+		evidence, err := claudeEnvironmentEvidence(dir, environment)
+		if err != nil {
+			return session{}, err
+		}
+		s.ClaudeEnvironment = &evidence
 	}
 	s.RecoverySetupSkipped = d.RecoveryChoice == "skip"
 	s.CodexOptions = options.saved()

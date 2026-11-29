@@ -33,7 +33,7 @@ func activeDuplicateConversation(all []session, self session, ref herdrIdentity)
 		if other.ID == self.ID || other.CLI != self.CLI {
 			continue
 		}
-		if self.Profile != nil && other.Profile != nil && *self.Profile != *other.Profile {
+		if self.CLI != claudeClient && self.Profile != nil && other.Profile != nil && *self.Profile != *other.Profile {
 			continue
 		}
 		if !processGroupActive(other.ProcessGroup) && !sessionLaunchPending(other) {
@@ -53,7 +53,8 @@ func activeDuplicateConversation(all []session, self session, ref herdrIdentity)
 // pane report in this run can establish the Conversation reference. When
 // resuming a previously verified Conversation, retain that verified reference
 // if the client does not emit a new hook report and no conflict or transport
-// failure occurs. Within a verified foreground run, a clean in-window switch
+// failure occurs (Claude and Antigravity require a fresh startup report).
+// Within a verified foreground run, a clean in-window switch
 // to another valid Conversation automatically updates the recovery target while
 // preserving transition history, unless another active session owns it.
 func candidateIdentityCapture(id, token, client string, startup *conversationEvidence) (func(), func() error) {
@@ -75,6 +76,7 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 	baselineUnknown := initialErr != nil || initial != nil
 	blocked := initial != nil
 	observedThisRun, conflictObservedThisRun, finishing := false, false, false
+	baselineConfirmedThisRun := false
 	var conflictRef *herdrIdentity
 	var conflictWarning string
 	finalReadUnresolved := false
@@ -105,13 +107,13 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 				prevWarning := s.IdentityWarning
 				s.IdentityWarning = warning
 				currentSocket := socketIdentity(socket)
-				recordChanged := s.ProcessGroup != 0 && (s.HerdrPane != pane || s.HerdrSocket != socket)
+				recordChanged := s.ProcessGroup != 0 && (s.HerdrPane != pane || s.HerdrSocket != socket || s.CLI == claudeClient && s.HerdrSocketIdentity != socketID)
 				if !validContext || currentSocket != socketID || recordChanged {
 					state = "association_lost"
 					// Missing transport invalidates observation until a fresh same-run
 					// report. A different instance or association requires explicit review.
 					finalReadUnresolved = true
-					if !validContext || currentSocket != "" && currentSocket != socketID || recordChanged {
+					if !validContext || (currentSocket != "" || client == claudeClient) && currentSocket != socketID || recordChanged {
 						blocked = true
 					}
 					ref = nil
@@ -161,6 +163,8 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 					}
 					if s.CLI == agyClient && startup != nil && s.Conversation != nil {
 						s.IdentityWarning = "Recovery was not confirmed by a fresh Antigravity PreInvocation hook report; saved conversation retained for review."
+					} else if s.CLI == claudeClient && startup != nil && !observedThisRun && s.Conversation != nil {
+						s.IdentityWarning = "Recovery was not confirmed by a fresh Claude SessionStart hook report; saved conversation retained for review."
 					} else {
 						s.IdentityWarning += " Observation: " + state + "; review recovery."
 					}
@@ -197,8 +201,16 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 				validFollowRef := s.CLI != "codex" || (ref.Kind == "id" && validCodexID(ref.Value))
 				legacyConflict := (expected != nil && expected.Status == "conflict") || s.ReportedCodexID != ""
 				canFollow := s.CLI != agyClient && differs && !baselineUnknown && !blocked && !legacyConflict && validFollowRef && !duplicateActive
+				wrongClaudeStartup := s.CLI == claudeClient && startup != nil && !baselineConfirmedThisRun && *ref != startup.Reference
+				if s.CLI == claudeClient {
+					canFollow = canFollow && baselineConfirmedThisRun && !conflictObservedThisRun
+				}
 				status := "observed"
-				if baselineUnknown {
+				if s.CLI == claudeClient && state != "pending" && (wrongClaudeStartup || duplicateActive) {
+					status = "conflict"
+					blocked = true
+					conflictObservedThisRun = true
+				} else if baselineUnknown {
 					status = "initial_unverified"
 				} else if differs && !canFollow {
 					status = "conflict"
@@ -232,6 +244,9 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 				}
 				s.Conversation.ObservedReference = ref
 				if status == "observed" {
+					if s.CLI == claudeClient && !baselineUnknown && !blocked && (startup == nil || *ref == startup.Reference) {
+						baselineConfirmedThisRun = true
+					}
 					observedThisRun = true
 					finalReadUnresolved = false
 					// Repeated reports of the same accepted run/context are not new

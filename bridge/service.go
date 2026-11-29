@@ -13,9 +13,9 @@ import (
 )
 
 type sessionView struct {
-	Runtime          runtimeObservation `json:"runtime"`
-	Health           string             `json:"health"`
-	External         bool               `json:"external,omitempty"`
+	Runtime          runtimeObservation   `json:"runtime"`
+	Health           string               `json:"health"`
+	External         bool                 `json:"external,omitempty"`
 	DiscoveryWarning string               `json:"discovery_warning,omitempty"`
 	AGYStatus        *agyStatusSnapshot   `json:"agy_status,omitempty"`
 	CodexStatus      *codexStatusSnapshot `json:"codex_status,omitempty"`
@@ -121,6 +121,13 @@ var appService applicationService = harborService{}
 
 func deriveSession(s session) sessionView {
 	v := sessionView{session: s, WriterLockCheck: "not inspected; explicitly review external writer uncertainty"}
+	if s.CLI == claudeClient {
+		profiles, _ := (harborService{}).Profiles()
+		if _, legacy := legacyClaudeProfile(s, profiles); legacy {
+			v.Reason = errClaudeProfileReview.Error()
+			return v
+		}
+	}
 	if s.Conversation == nil && (s.Started || s.CodexSessionID != "" || len(s.Reassociations) > 0) {
 		if s.CodexSessionID == "" && s.RunToken != "" && processGroupActive(s.ProcessGroup) {
 			v.Reason = "Conversation identity pending; approve the client identity hook if prompted."
@@ -220,6 +227,7 @@ func (h harborService) get(ctx context.Context, id string, cached bool) (session
 	return sessionView{}, errors.New("session no longer available; refresh")
 }
 func (h harborService) Draft(d sessionDraft) (sessionDraft, error) {
+	var environment profileClientEnvironment
 	if d.Client == agyIntegrationTarget || (d.Profile != nil && d.Profile.Client == agyIntegrationTarget) {
 		return d, errors.New("use canonical client kind \"agy\" instead of \"antigravity_cli\"")
 	}
@@ -230,10 +238,12 @@ func (h harborService) Draft(d sessionDraft) (sessionDraft, error) {
 		if d.Client != d.Profile.Client {
 			return d, ErrProfileIdentity
 		}
-		if _, err := h.ResolveProfileClient(profileClientRequest{Binding: *d.Profile}); err != nil {
+		var err error
+		environment, err = h.ResolveProfileClient(profileClientRequest{Binding: *d.Profile})
+		if err != nil {
 			return d, err
 		}
-		if d.Connection == "magpie" {
+		if d.Connection == "magpie" && d.Client != claudeClient {
 			form, err := h.ProfileCodexConnection(context.Background(), profileClientRequest{Binding: *d.Profile})
 			if err != nil {
 				return d, err
@@ -251,7 +261,19 @@ func (h harborService) Draft(d sessionDraft) (sessionDraft, error) {
 			}
 			return d, errors.New("additional client Magpie isolation unproven; choose native configuration")
 		}
-		if _, err := nativeClientProgram(d.Client); err != nil {
+		if d.Client == claudeClient {
+			env := environment.Environment
+			if d.Profile == nil {
+				var err error
+				env, err = userEnvironment()
+				if err != nil {
+					return d, err
+				}
+			}
+			if _, err := resolveNeutralCLIBinary(claudeClient, claudeClient, env); err != nil {
+				return d, err
+			}
+		} else if _, err := nativeClientProgram(d.Client); err != nil {
 			return d, err
 		}
 		if d.Client == agyClient {
@@ -345,6 +367,9 @@ func (h harborService) Draft(d sessionDraft) (sessionDraft, error) {
 			return d, errors.New("selected Magpie model or routing group is unavailable")
 		}
 	}
+	if d.Client == claudeClient && (d.Model != "" || d.ResponsesFormat != "" || d.Instance != "" || d.CodexConnection != "") {
+		return d, errors.New("Claude Code uses the model and connection from its native configuration")
+	}
 	if d.Connection != "magpie" {
 		d.ResponsesFormat, d.ResponsesLiteModel = "", ""
 	}
@@ -367,12 +392,12 @@ func (h harborService) Create(d sessionDraft) (session, error) {
 		return session{}, errors.New("additional client Magpie isolation unproven; choose native configuration")
 	}
 	if d.Profile == nil {
-		if d.Client == agyClient {
-			p, err := h.ensureAGYProfile()
+		if d.Client == agyClient || d.Client == claudeClient {
+			p, err := h.ensureExistingClientProfile(d.Client)
 			if err != nil {
 				return session{}, err
 			}
-			b, err := bindingOf(p, agyClient)
+			b, err := bindingOf(p, d.Client)
 			if err != nil {
 				return session{}, err
 			}

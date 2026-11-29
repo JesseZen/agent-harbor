@@ -63,55 +63,6 @@ func agyHookEnvironment(s session, e profileClientEnvironment, herdr string, env
 	return nil
 }
 
-func prepareAGYTerminalDraft(d sessionDraft, recoverySetup string, in io.Reader, out io.Writer) (sessionDraft, error) {
-	root, err := bridgeHome()
-	if err != nil {
-		return d, err
-	}
-	if os.Getenv("HERDR_BIN_PATH") == "" || !managedSocket(root, os.Getenv("HERDR_SOCKET_PATH")) {
-		return d, errors.New("create an Antigravity session from the managed Herdr workspace")
-	}
-	switch recoverySetup {
-	case "":
-	case "prepare":
-		d.RecoveryChoice = "yes"
-	case "skip":
-		d.RecoveryChoice = "skip"
-	default:
-		return d, errors.New("invalid --recovery-setup; choose prepare or skip")
-	}
-	service := harborService{}
-	if d.Profile == nil {
-		selected, err := service.ensureAGYProfile()
-		if err != nil {
-			return d, err
-		}
-		binding, err := bindingOf(selected, agyClient)
-		if err != nil {
-			return d, err
-		}
-		d.Profile = &binding
-	}
-	d, err = service.Draft(d)
-	if err != nil {
-		return d, err
-	}
-	if d.RecoveryChoice == "skip" {
-		return d, nil
-	}
-	if err := service.prepareBoundRecovery(d, nil, io.Discard); !errors.Is(err, errRecoveryChoice) {
-		return d, err
-	}
-	fmt.Fprintln(out, "Herdr's Antigravity hook changes the shared client configuration. Recovery requires Python 3.")
-	fmt.Fprint(out, "Type yes to prepare recovery, skip to open without automatic recovery, or Enter to cancel: ")
-	choice, _ := bufio.NewReader(in).ReadString('\n')
-	d.RecoveryChoice = strings.TrimSpace(choice)
-	if d.RecoveryChoice != "yes" && d.RecoveryChoice != "skip" {
-		return d, errors.New("recovery setup cancelled; no session was created")
-	}
-	return d, service.prepareBoundRecovery(d, nil, io.Discard)
-}
-
 func prepareAGYRecovery(s session, e profileClientEnvironment, herdr string, env []string, choice string, in io.Reader, out io.Writer) error {
 	if err := agyHookEnvironment(s, e, herdr, env); err != nil {
 		return err

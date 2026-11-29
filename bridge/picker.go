@@ -51,7 +51,9 @@ func confirmRecoveryReview(s session, in *bufio.Reader, override string) (*codex
 	if (s.CLI != "codex" && !candidateNeutral(s)) || (s.Mode != "local" && s.Mode != "magpie") {
 		return nil, errors.New("this session's CLI or connection mode is unavailable")
 	}
-	fmt.Println("External writers, login and conversation existence are not verified. Confirm this conversation is not open elsewhere.")
+	if s.CLI != claudeClient {
+		fmt.Println("External writers, login and conversation existence are not verified. Confirm this conversation is not open elsewhere.")
+	}
 	fmt.Printf("\nReview recovery\n\n  Session     %s\n  Directory   %q\n  CLI         %s\n  Reference   %v\n", s.ID, s.WorkingDirectory, s.CLI, s.Conversation.Reference)
 	if s.CLI == agyClient {
 		profileLabel := "Antigravity environment (shared existing environment)"
@@ -61,6 +63,24 @@ func confirmRecoveryReview(s session, in *bufio.Reader, override string) (*codex
 			}
 		}
 		fmt.Printf("  Profile     %s\n", profileLabel)
+	}
+	if s.CLI == claudeClient {
+		e, err := sessionClientEnvironment(s)
+		if err != nil {
+			return nil, err
+		}
+		binary, err := resolveNeutralCLIBinary(claudeClient, claudeClient, e.Environment)
+		if err != nil {
+			return nil, err
+		}
+		current, err := claudeConnectionEvidence(binary, s.WorkingDirectory, e.Home, e.Environment)
+		if err != nil {
+			return nil, err
+		}
+		fmt.Printf("  Profile     %s\n  Config      %q\n  Command     claude --resume %s\n", profileLabel(s.Profile), e.Home, s.Conversation.Reference.Value)
+		if claudeConnectionSummaryChanged(s.ClaudeEnvironment, current) {
+			fmt.Println("Claude Code connection settings have changed since the previous run. Review the current login, provider, and endpoint before continuing.")
+		}
 	}
 	if cmd := exactAGYRecoveryCommand(s); cmd != "" {
 		fmt.Printf("  Command     %s\n", cmd)

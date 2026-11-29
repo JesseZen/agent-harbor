@@ -41,7 +41,7 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 	if kind == resumeConversation && query == nil {
 		return errors.New("replacement recovery requires explicit upstream query; use resume --development-query")
 	}
-	if (resultPath != "" || s.CLI == agyClient) && query != nil {
+	if (resultPath != "" || s.CLI == agyClient || s.CLI == claudeClient) && query != nil {
 		if err := checkEnterRecoveryPlan(s, query); err != nil {
 			return err
 		}
@@ -78,10 +78,14 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 		if !managedSocket(root, os.Getenv("HERDR_SOCKET_PATH")) {
 			return errors.New("native client launch requires the managed workspace socket")
 		}
-		var err error
-		program, err = nativeClientProgram(s.CLI)
-		if err != nil {
-			return err
+		if s.CLI == claudeClient {
+			program = claudeClient
+		} else {
+			var err error
+			program, err = nativeClientProgram(s.CLI)
+			if err != nil {
+				return err
+			}
 		}
 	}
 	environment, err := sessionClientEnvironment(s)
@@ -178,7 +182,7 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 			return err
 		}
 		wrapper := filepath.Join(root, "herdr", "bin", "herdr")
-		path := filepath.Dir(wrapper) + string(os.PathListSeparator) + os.Getenv("PATH")
+		path := filepath.Dir(wrapper) + string(os.PathListSeparator) + environmentValue(cmd.Env, "PATH")
 		cmd.Env = replaceEnvironment(cmd.Env, map[string]*string{"HERDR_BIN": &wrapper, "PATH": &path})
 	}
 	if s.Mode == "magpie" && !joinedCodex(s) {
@@ -300,7 +304,27 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 	} else if ownsAccountServer {
 		_ = clearCodexPermissionProfile(s.ID, cmd.Env)
 	}
-	if os.Getenv("HERDR_PLUGIN_ID") == "agent-harbor.bridge" && resultPath == "" {
+	var claudeEvidence *claudeSessionEnvironment
+	if s.CLI == claudeClient {
+		evidence, err := claudeEvidenceForBinary(s.WorkingDirectory, environment, binary, cmd.Env)
+		if err != nil {
+			return err
+		}
+		if err := checkClaudeDirectories(s, environment); err != nil {
+			return err
+		}
+		claudeEvidence = &evidence
+		if kind == resumeConversation {
+			if err := checkClaudeRecoveryTarget(s, environment, os.Getenv("HERDR_BIN_PATH"), cmd.Env); err != nil {
+				return err
+			}
+		} else if !s.RecoverySetupSkipped {
+			if err := checkClaudeRecoveryIntegration(s, environment, os.Getenv("HERDR_BIN_PATH"), cmd.Env); err != nil {
+				return err
+			}
+		}
+	}
+	if os.Getenv("HERDR_PLUGIN_ID") == "agent-harbor.bridge" && resultPath == "" && s.CLI != claudeClient {
 		if s.CLI == agyClient {
 			if err := prepareAGYRecovery(s, environment, os.Getenv("HERDR_BIN_PATH"), cmd.Env, "", os.Stdin, os.Stdout); err != nil {
 				return err
@@ -313,8 +337,10 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 		if _, err := os.Stat(resultPath); err != nil {
 			return errRecoveryStale
 		}
-		if err := checkEnterRecoveryIntegration(s, environment, cmd.Env); err != nil {
-			return fmt.Errorf("%w: %v", errRecoveryStale, err)
+		if s.CLI != claudeClient {
+			if err := checkEnterRecoveryIntegration(s, environment, cmd.Env); err != nil {
+				return fmt.Errorf("%w: %v", errRecoveryStale, err)
+			}
 		}
 		if err := checkRecoveryFingerprint(s, os.Getenv("AGENT_HARBOR_BRIDGE_RECOVERY_FINGERPRINT")); err != nil {
 			return err
@@ -355,13 +381,19 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 		version = codexVersionForBinary(context.Background(), binary, cmd.Env)
 	} else if s.CLI == agyClient {
 		version = agyVersion(cmd.Env)
+	} else if claudeEvidence != nil {
+		version = claudeEvidence.Version
 	}
 	var startupIdentity *conversationEvidence
 	if kind == resumeConversation && s.Recovery == "ready" && s.ReportedCodexID == "" && !recoveryConflict(s) && s.Conversation != nil && (s.Conversation.Status == "observed" || s.Conversation.Status == "reviewed") && s.Conversation.Reference.Agent == s.CLI {
 		copy := *s.Conversation
 		startupIdentity = &copy
 	}
-	activateCapture, finishCapture := candidateIdentityCapture(s.ID, plan.Token, s.CLI, startupIdentity)
+	var activateCapture func()
+	finishCapture := func() error { return nil }
+	if !(s.CLI == claudeClient && kind == newConversation && s.RecoverySetupSkipped) {
+		activateCapture, finishCapture = candidateIdentityCapture(s.ID, plan.Token, s.CLI, startupIdentity)
+	}
 	defer func() {
 		if finishCapture != nil {
 			_ = finishCapture()
@@ -385,6 +417,9 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 				all[i].RunnerPID = os.Getpid()
 				all[i].LastStartedAt = &now
 				all[i].CLIVersion = version
+				if claudeEvidence != nil {
+					all[i].ClaudeEnvironment = claudeEvidence
+				}
 				all[i].HerdrPane = os.Getenv("HERDR_PANE_ID")
 				all[i].HerdrTab = os.Getenv("HERDR_TAB_ID")
 				all[i].HerdrSocket = os.Getenv("HERDR_SOCKET_PATH")

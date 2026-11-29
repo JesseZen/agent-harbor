@@ -46,8 +46,11 @@ func agyVersion(env []string) string {
 }
 
 func clientLabel(client string) string {
-	if client == agyClient {
+	switch client {
+	case agyClient:
 		return agyLabel
+	case claudeClient:
+		return claudeLabel
 	}
 	return client
 }
@@ -55,6 +58,9 @@ func clientLabel(client string) string {
 func validClientReference(client string, ref herdrIdentity) bool {
 	if ref.Agent != client || ref.Source == "" || ref.Kind == "" || ref.Value == "" {
 		return false
+	}
+	if client == claudeClient {
+		return ref.Source == claudeIdentitySource && ref.Kind == "id" && claudeUUID.MatchString(ref.Value)
 	}
 	return client != agyClient || ref.Source == agyIdentitySource && ref.Kind == "id" && selectionTextValid(ref.Value, 256) && !strings.HasPrefix(ref.Value, "-")
 }

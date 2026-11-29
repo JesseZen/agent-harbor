@@ -180,6 +180,62 @@ func sessionStatusBadge(s sessionView) (string, string) {
 	return "", ""
 }
 
+func prepareNativeTerminalDraft(d sessionDraft, recoverySetup string, in io.Reader, out io.Writer) (sessionDraft, error) {
+	root, err := bridgeHome()
+	if err != nil {
+		return d, err
+	}
+	if os.Getenv("HERDR_BIN_PATH") == "" || !managedSocket(root, os.Getenv("HERDR_SOCKET_PATH")) {
+		if d.Client == claudeClient {
+			return d, errors.New("create a Claude Code session from the managed Herdr workspace or pass --pane")
+		}
+		return d, errors.New("create an Antigravity session from the managed Herdr workspace")
+	}
+	switch recoverySetup {
+	case "":
+	case "prepare":
+		d.RecoveryChoice = "yes"
+	case "skip":
+		d.RecoveryChoice = "skip"
+	default:
+		return d, errors.New("invalid --recovery-setup; choose prepare or skip")
+	}
+	service := harborService{}
+	if d.Profile == nil {
+		selected, err := service.ensureExistingClientProfile(d.Client)
+		if err != nil {
+			return d, err
+		}
+		binding, err := bindingOf(selected, d.Client)
+		if err != nil {
+			return d, err
+		}
+		d.Profile = &binding
+	}
+	d, err = service.Draft(d)
+	if err != nil {
+		return d, err
+	}
+	if d.RecoveryChoice == "skip" {
+		return d, nil
+	}
+	if err := service.prepareBoundRecovery(d, nil, io.Discard); !errors.Is(err, errRecoveryChoice) {
+		return d, err
+	}
+	if d.Client == claudeClient {
+		fmt.Fprintln(out, claudeSetupDisclosure)
+	} else {
+		fmt.Fprintln(out, "Herdr's Antigravity hook changes the shared client configuration. Recovery requires Python 3.")
+	}
+	fmt.Fprint(out, "Type yes to prepare recovery, skip to open without automatic recovery, or Enter to cancel: ")
+	choice, _ := bufio.NewReader(in).ReadString('\n')
+	d.RecoveryChoice = strings.TrimSpace(choice)
+	if d.RecoveryChoice != "yes" && d.RecoveryChoice != "skip" {
+		return d, errors.New("recovery setup cancelled; no session was created")
+	}
+	return d, service.prepareBoundRecovery(d, nil, io.Discard)
+}
+
 // Prepare before publishing a record or opening a pane. Recheck the exact
 // bound environment under its client lock; never use the selected Profile.
 func (h harborService) PrepareRecovery(d sessionDraft) error {
@@ -187,7 +243,7 @@ func (h harborService) PrepareRecovery(d sessionDraft) error {
 }
 
 func (h harborService) prepareBoundRecovery(d sessionDraft, in io.Reader, out io.Writer) error {
-	if (d.Client != "codex" && d.Client != agyClient) || d.Profile == nil || os.Getenv("HERDR_BIN_PATH") == "" {
+	if (d.Client != "codex" && d.Client != agyClient && d.Client != claudeClient) || d.Profile == nil || os.Getenv("HERDR_BIN_PATH") == "" {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -202,6 +258,9 @@ func (h harborService) prepareBoundRecovery(d sessionDraft, in io.Reader, out io
 		return err
 	}
 	s := session{CLI: d.Client, Profile: d.Profile, WorkingDirectory: d.Directory}
+	if d.Client == claudeClient {
+		return prepareClaudeRecovery(s, e, os.Getenv("HERDR_BIN_PATH"), e.Environment, d.RecoveryChoice, in, out)
+	}
 	if d.Client == agyClient {
 		return prepareAGYRecovery(s, e, os.Getenv("HERDR_BIN_PATH"), e.Environment, d.RecoveryChoice, in, out)
 	}

@@ -14,7 +14,7 @@ func bindingOf(p profile, client string) (profileBinding, error) {
 			return profileBinding{WorkspaceID: p.WorkspaceID, ProfileID: p.ID, Client: client, EnvironmentID: c.ID}, nil
 		}
 	}
-	if p.Kind == profileExisting && len(p.Clients) > 0 && client != "" && client != agyClient && p.Clients[0].Client != agyClient {
+	if p.Kind == profileExisting && len(p.Clients) > 0 && client != "" && profileCompatibilityBinding(client, p.Clients[0].Client) {
 		c := p.Clients[0]
 		return profileBinding{WorkspaceID: p.WorkspaceID, ProfileID: p.ID, Client: client, EnvironmentID: c.ID}, nil
 	}
@@ -28,7 +28,7 @@ func primaryProfileBinding(p profile) (profileBinding, error) {
 	if b, err := bindingOf(p, agyClient); err == nil {
 		return b, nil
 	}
-	return profileBinding{}, ErrProfileUnsupported
+	return bindingOf(p, claudeClient)
 }
 
 func (h harborService) createInitialCodexProfile(selectCreated bool) (profile, error) {
@@ -81,26 +81,48 @@ func (h harborService) createInitialCodexProfile(selectCreated bool) (profile, e
 	return p, nil
 }
 
+func (h harborService) ensureExistingClientProfile(client string) (profile, error) {
+	switch client {
+	case claudeClient:
+		return h.ensureClaudeProfile()
+	case agyClient:
+		return h.ensureAGYProfile()
+	default:
+		return profile{}, ErrProfileUnsupported
+	}
+}
+
+func lockProfileInitialization() (func(), error) {
+	root, err := bridgeHome()
+	if err != nil {
+		return nil, err
+	}
+	if err := ensureHome(root); err != nil {
+		return nil, err
+	}
+	initLock, err := os.OpenFile(filepath.Join(root, "profiles-init.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(initLock.Fd()), syscall.LOCK_EX); err != nil {
+		_ = initLock.Close()
+		return nil, err
+	}
+	return func() {
+		_ = syscall.Flock(int(initLock.Fd()), syscall.LOCK_UN)
+		_ = initLock.Close()
+	}, nil
+}
+
 // ensureCodexProfile returns an existing Codex-capable Profile, or initializes
 // the first Codex Profile using the same existing-CODEX_HOME vs isolated logic
 // as EnsureProfiles (important when an AGY Profile was initialized first).
 func (h harborService) ensureCodexProfile(selectIfCreated bool) (profile, error) {
-	root, err := bridgeHome()
+	unlock, err := lockProfileInitialization()
 	if err != nil {
 		return profile{}, err
 	}
-	if err := ensureHome(root); err != nil {
-		return profile{}, err
-	}
-	initLock, err := os.OpenFile(filepath.Join(root, "profiles-init.lock"), os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return profile{}, err
-	}
-	defer initLock.Close()
-	if err := syscall.Flock(int(initLock.Fd()), syscall.LOCK_EX); err != nil {
-		return profile{}, err
-	}
-	defer syscall.Flock(int(initLock.Fd()), syscall.LOCK_UN)
+	defer unlock()
 
 	profiles, err := h.Profiles()
 	if err != nil && !errors.Is(err, ErrProfileHome) {
@@ -129,22 +151,11 @@ func (h harborService) ensureCodexProfile(selectIfCreated bool) (profile, error)
 // Default initialization is an explicit application effect, never a side effect
 // of ResolveProfileClient or recovery. An upgrade keeps its original data.
 func (h harborService) EnsureProfiles() (profile, error) {
-	root, err := bridgeHome()
+	unlock, err := lockProfileInitialization()
 	if err != nil {
 		return profile{}, err
 	}
-	if err := ensureHome(root); err != nil {
-		return profile{}, err
-	}
-	initLock, err := os.OpenFile(filepath.Join(root, "profiles-init.lock"), os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return profile{}, err
-	}
-	defer initLock.Close()
-	if err := syscall.Flock(int(initLock.Fd()), syscall.LOCK_EX); err != nil {
-		return profile{}, err
-	}
-	defer syscall.Flock(int(initLock.Fd()), syscall.LOCK_UN)
+	defer unlock()
 
 	profiles, err := h.Profiles()
 	if err != nil && !errors.Is(err, ErrProfileHome) {
@@ -260,6 +271,9 @@ func (h harborService) ReviewSessionProfile(a sessionApproval, b profileBinding)
 	}
 	if e.Kind != profileExisting || b.Client != a.Session.CLI {
 		return ErrProfileIdentity
+	}
+	if a.Session.CLI == claudeClient {
+		return h.reviewClaudeSessionProfile(a.Session, b)
 	}
 	if a.Session.Profile != nil {
 		return errors.New("session already has a Profile; moving Conversations is unsupported")

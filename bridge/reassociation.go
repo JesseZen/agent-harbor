@@ -26,6 +26,10 @@ func savedReferenceForReview(s session) (herdrIdentity, error) {
 	c := s.Conversation
 	switch c.Status {
 	case "missing", "final_observation_unavailable", "association_lost", "observation_unavailable", "initial_unverified", "pending":
+	case "invalid_report":
+		if s.CLI != claudeClient {
+			return herdrIdentity{}, errors.New("saved identity is already reviewed or has conflicting evidence; inspect session details")
+		}
 	default:
 		return herdrIdentity{}, errors.New("saved identity is already reviewed or has conflicting evidence; inspect session details")
 	}
@@ -93,7 +97,11 @@ func reassociateRecord(a sessionApproval, ref herdrIdentity, reason string) (ses
 		s.IdentityWarning = "Reassociation rejected; inspect Herdr identity and use reassociate to review the original conversation and connection."
 		if a.Confirmed {
 			s.Version = 3
-			s.Conversation = &conversationEvidence{Reference: ref, Provenance: "reviewed-compatibility", Status: "reviewed"}
+			evidence := &conversationEvidence{Reference: ref, Provenance: "reviewed-compatibility", Status: "reviewed"}
+			if s.CLI == claudeClient && s.Conversation != nil {
+				evidence.History = s.Conversation.History
+			}
+			s.Conversation = evidence
 			s.Recovery = "ready"
 			s.ReportedCodexID = ""
 			s.CandidateIDs = nil

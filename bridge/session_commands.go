@@ -254,7 +254,7 @@ func newSessionCommand(alias string, args []string) error {
 	yes := flags.Bool("yes", false, "confirm Magpie auxiliary-routing disclosure non-interactively")
 	jsonOutput := flags.Bool("json", false, "JSON output")
 	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
-		return errors.New("usage: new --dir PATH [--client codex|agy|...] [--connection local|magpie] [--instance ID] [--model ID] [--name NAME] [--role ROLE] [--parent SESSION_ID | --standalone] [--profile ID] [--reasoning|--effort LEVEL] [--sandbox MODE] [--approval on-request|never] [--service-tier TIER] [--context-window TOKENS] [--auto-compact LIMIT] [--post-turn-compact 0-100] [--add-dir PATH]... [--permission-mode accept-edits|auto|plan] [--dangerously-skip-permissions] [--status-line inherit|harbor] [--responses-format automatic|responses|responses-lite] [--recovery-setup prepare|skip] [--pane] [--placement tab|split] [--direction right|down] [--target-pane PANE] [--no-focus] [--wait] [--wait-timeout 30s] [--yes] [--json]")
+		return errors.New("usage: new --dir PATH [--client codex|agy|claude|...] [--connection local|magpie] [--instance ID] [--model ID] [--name NAME] [--role ROLE] [--parent SESSION_ID | --standalone] [--profile ID] [--reasoning|--effort LEVEL] [--sandbox MODE] [--approval on-request|never] [--service-tier TIER] [--context-window TOKENS] [--auto-compact LIMIT] [--post-turn-compact 0-100] [--add-dir PATH]... [--permission-mode accept-edits|auto|plan] [--dangerously-skip-permissions] [--status-line inherit|harbor] [--responses-format automatic|responses|responses-lite] [--recovery-setup prepare|skip] [--pane] [--placement tab|split] [--direction right|down] [--target-pane PANE] [--no-focus] [--wait] [--wait-timeout 30s] [--yes] [--json]")
 	}
 	setFlags := map[string]bool{}
 	flags.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
@@ -297,6 +297,9 @@ func newSessionCommand(alias string, args []string) error {
 		combinedEffort = effortVal
 	}
 
+	if clientVal == claudeClient && recoveryVal != "" && recoveryVal != "prepare" && recoveryVal != "skip" {
+		return errors.New("invalid --recovery-setup; choose prepare or skip")
+	}
 	if clientVal != "codex" && connVal == "magpie" {
 		if clientVal == agyClient {
 			return errors.New("Antigravity CLI sessions support Native connection only; Magpie routing is disabled")
@@ -471,8 +474,8 @@ func newSessionCommand(alias string, args []string) error {
 		if setFlags["status-line"] || statusLineVal != "" {
 			return fmt.Errorf("--status-line is not supported for --client %s", clientVal)
 		}
-		if recoveryVal != "" {
-			return errors.New("--recovery-setup is only supported for codex and agy")
+		if recoveryVal != "" && clientVal != claudeClient {
+			return errors.New("--recovery-setup is only supported for codex, agy and claude")
 		}
 	}
 
@@ -490,8 +493,8 @@ func newSessionCommand(alias string, args []string) error {
 		}
 		if draft.Profile == nil {
 			var p profile
-			if clientVal == agyClient {
-				p, err = (harborService{}).ensureAGYProfile()
+			if clientVal == agyClient || clientVal == claudeClient {
+				p, err = (harborService{}).ensureExistingClientProfile(clientVal)
 			} else {
 				p, err = appService.EnsureProfiles()
 			}
@@ -547,9 +550,9 @@ func newSessionCommand(alias string, args []string) error {
 		return printSessionPaneOutput(s, res, nil, *jsonOutput)
 	}
 
-	if draft.Client == agyClient {
+	if draft.Client == agyClient || draft.Client == claudeClient {
 		var err error
-		draft, err = prepareAGYTerminalDraft(draft, recoveryVal, os.Stdin, os.Stdout)
+		draft, err = prepareNativeTerminalDraft(draft, recoveryVal, os.Stdin, os.Stdout)
 		if err != nil {
 			return err
 		}
@@ -687,6 +690,7 @@ func resumeCommand(args []string) error {
 		}
 		var reviewedSession *session
 		var reviewedSelection *codexSelection
+		var claudeFingerprint string
 		if !*yes {
 			if *jsonOutput {
 				return errors.New("recovery requires explicit confirmation (query verifies syntax only; external writers, login, and conversation existence are not verified); inspect 'ah show SESSION_ID' and pass --yes")
@@ -696,6 +700,12 @@ func resumeCommand(args []string) error {
 				return err
 			}
 			s := view.session
+			if s.CLI == claudeClient {
+				claudeFingerprint, err = recoveryConnectionFingerprint(s)
+				if err != nil {
+					return err
+				}
+			}
 			sel, err := confirmRecoveryReview(s, bufio.NewReader(os.Stdin), "")
 			if err != nil {
 				return err
@@ -703,7 +713,7 @@ func resumeCommand(args []string) error {
 			reviewedSession = &s
 			reviewedSelection = sel
 		}
-		approved, selection, recovery, err := prepareManagedPaneResume(flags.Arg(0), cli, reviewedSession, reviewedSelection)
+		approved, selection, recovery, err := prepareManagedPaneResume(flags.Arg(0), cli, reviewedSession, reviewedSelection, claudeFingerprint)
 		if err != nil {
 			return err
 		}
@@ -718,6 +728,38 @@ func resumeCommand(args []string) error {
 		return err
 	}
 	s := view.session
+	if s.CLI == claudeClient {
+		cli, err := resolveManagedHerdrCLI()
+		if err != nil {
+			return err
+		}
+		if *override != "" {
+			return errors.New("--override-instance is only supported for Magpie recovery")
+		}
+		var fingerprint string
+		if !*yes {
+			fingerprint, err = recoveryConnectionFingerprint(s)
+			if err != nil {
+				return err
+			}
+			if _, err := confirmRecoveryReview(s, bufio.NewReader(os.Stdin), ""); err != nil {
+				return err
+			}
+		}
+		approved, selection, recovery, err := prepareManagedPaneResume(s.ID, cli, &s, nil, fingerprint)
+		if err != nil {
+			return err
+		}
+		opts, err := normalizePaneLaunchOptions(paneLaunchOptions{})
+		if err != nil {
+			return err
+		}
+		result, err := openManagedSessionPaneWithAction(approved, cli, opts, launchKind("query"), "", selection, recovery)
+		if err != nil {
+			return err
+		}
+		return printSessionPaneOutput(approved, result, selection, false)
+	}
 	if processGroupActive(s.ProcessGroup) || sessionLaunchPending(s) {
 		return errors.New("a previous session process is still running or closing")
 	}

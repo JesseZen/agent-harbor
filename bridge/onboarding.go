@@ -16,8 +16,8 @@ import (
 // Startup checks dependencies only. Connections are chosen per Session;
 // probing never binds or starts a Magpie instance.
 type onboardingReport struct {
-	Herdr, Codex, Antigravity, Magpie string
-	Ready                             bool
+	Herdr, Codex, Antigravity, Claude, Magpie string
+	Ready                                     bool
 }
 
 var onboardingAppService onboardingService = harborService{}
@@ -39,6 +39,7 @@ func (harborService) Onboarding() (onboardingReport, error) {
 		Herdr:       "missing; install bundled Herdr 0.9.5",
 		Codex:       "missing or unsupported executable; install native Codex",
 		Antigravity: "not found; install native Antigravity CLI (agy)",
+		Claude:      "missing or unsupported executable; install Claude Code",
 		Magpie:      "not bundled; local sessions remain available",
 	}
 	root, err := bridgeHome()
@@ -66,7 +67,11 @@ func (harborService) Onboarding() (onboardingReport, error) {
 	if v := agyVersion(os.Environ()); v != "" {
 		r.Antigravity = v
 	}
-	r.Ready = r.Herdr == "herdr 0.9.5" && (strings.HasPrefix(r.Codex, "codex-cli ") || agyVersionPattern.MatchString(r.Antigravity))
+	claude := claudeVersion(os.Environ())
+	if claude != "" {
+		r.Claude = claude
+	}
+	r.Ready = r.Herdr == "herdr 0.9.5" && (strings.HasPrefix(r.Codex, "codex-cli ") || agyVersionPattern.MatchString(r.Antigravity) || claude != "")
 	if path, e := bundledMagpiePath(); e == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		cmd := exec.CommandContext(ctx, path, "--version")
@@ -262,7 +267,7 @@ func ensureOnboarding(s onboardingService) error {
 		return nil
 	}
 	if !term.IsTerminal(os.Stdin.Fd()) || !term.IsTerminal(os.Stdout.Fd()) {
-		return fmt.Errorf("dependency checks require an interactive terminal\nHerdr: %s\nCodex: %s\nMagpie: %s", r.Herdr, r.Codex, r.Magpie)
+		return fmt.Errorf("dependency checks require an interactive terminal\nHerdr: %s\nCodex: %s\nAntigravity: %s\nClaude Code: %s\nMagpie: %s", r.Herdr, r.Codex, r.Antigravity, r.Claude, r.Magpie)
 	}
 	model, err := tea.NewProgram(onboardingModel{service: s, report: r}, tea.WithAltScreen(), tea.WithMouseCellMotion()).Run()
 	if err != nil {

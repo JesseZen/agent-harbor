@@ -5,18 +5,31 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"github.com/BurntSushi/toml"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strconv"
 	"syscall"
 	"time"
+
+	"github.com/BurntSushi/toml"
 )
 
 // Nil is legacy evidence, never the visible Profile. Once a registry exists,
 // review must establish its original environment before another client starts.
 func sessionClientEnvironment(s session) (profileClientEnvironment, error) {
+	if s.CLI == claudeClient {
+		if s.Profile == nil {
+			return profileClientEnvironment{}, errClaudeProfileReview
+		}
+		profiles, err := (harborService{}).Profiles()
+		if err != nil {
+			return profileClientEnvironment{}, err
+		}
+		if _, legacy := legacyClaudeProfile(s, profiles); legacy {
+			return profileClientEnvironment{}, errClaudeProfileReview
+		}
+	}
 	if s.Profile != nil {
 		if s.CLI != s.Profile.Client {
 			return profileClientEnvironment{}, ErrProfileIdentity
@@ -36,9 +49,20 @@ func sessionClientEnvironment(s session) (profileClientEnvironment, error) {
 
 func profileProcessMatches(s session, facts processFacts) bool {
 	if s.Profile == nil {
-		return true
+		return s.CLI != claudeClient
 	}
 	b := s.Profile
+	if s.CLI == claudeClient {
+		config := ""
+		if s.ClaudeEnvironment != nil {
+			config = s.ClaudeEnvironment.ConfigDir
+		} else if e, err := sessionClientEnvironment(s); err == nil {
+			config = e.Home
+		}
+		if config == "" || facts.Variables["CLAUDE_CONFIG_DIR"] != config {
+			return false
+		}
+	}
 	return facts.Variables["AH_PROFILE_WORKSPACE"] == b.WorkspaceID && facts.Variables["AH_PROFILE_ID"] == b.ProfileID && facts.Variables["AH_PROFILE_ENVIRONMENT"] == b.EnvironmentID && (s.CLI != "codex" || facts.Variables["CODEX_HOME"] == s.CodexHome)
 }
 
@@ -103,6 +127,12 @@ func profileLabel(b *profileBinding) string {
 	}
 	p, _, err := resolveProfileRecord(*b)
 	if err != nil {
+		if b.Client == claudeClient {
+			profiles, _ := (harborService{}).Profiles()
+			if p, legacy := legacyClaudeProfile(session{CLI: claudeClient, Profile: b}, profiles); legacy {
+				return p.Name + " · Claude environment review required"
+			}
+		}
 		return "Unavailable Profile · " + b.ProfileID
 	}
 	if p.Kind == profileExisting {
@@ -126,6 +156,9 @@ func validateProfileLaunch(s session) error {
 		if err := checkAGYEnvironment(s, e); err != nil {
 			return err
 		}
+	}
+	if s.CLI == claudeClient {
+		return checkClaudeDirectories(s, e)
 	}
 	if s.Profile != nil && s.Mode == "magpie" && e.Kind == profileIsolated {
 		if err := requireProfileSafeGateway(s.MagpieURL); err != nil {

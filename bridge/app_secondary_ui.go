@@ -269,7 +269,7 @@ func (m onboardingModel) secondaryPage() uiPage {
 		h = 24
 	}
 	title := "Dependency checks"
-	body := "Herdr: " + m.report.Herdr + "\nCodex: " + m.report.Codex + "\nAntigravity: " + m.report.Antigravity + "\nMagpie: " + m.report.Magpie
+	body := "Herdr: " + m.report.Herdr + "\nCodex: " + m.report.Codex + "\nAntigravity: " + m.report.Antigravity + "\nClaude Code: " + m.report.Claude + "\nMagpie: " + m.report.Magpie
 	if m.canInstallCodex() {
 		src := m.effectiveInstallSource()
 		detail := "Official (releases.openai.com)"

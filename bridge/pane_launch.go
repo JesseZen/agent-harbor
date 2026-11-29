@@ -132,9 +132,9 @@ func runManagedHerdr(cli managedHerdrCLI, args ...string) ([]byte, error) {
 }
 
 func prepareCLIRecovery(d *sessionDraft, herdrBin, recoverySetup string) error {
-	if (d.Client != "codex" && d.Client != agyClient) || d.Profile == nil {
+	if (d.Client != "codex" && d.Client != agyClient && d.Client != claudeClient) || d.Profile == nil {
 		if recoverySetup != "" {
-			return errors.New("--recovery-setup is only supported for codex and agy")
+			return errors.New("--recovery-setup is only supported for codex, agy and claude")
 		}
 		return nil
 	}
@@ -160,6 +160,13 @@ func prepareCLIRecovery(d *sessionDraft, herdrBin, recoverySetup string) error {
 		return err
 	}
 	s := session{CLI: d.Client, Profile: d.Profile, WorkingDirectory: d.Directory}
+	if d.Client == claudeClient {
+		err = prepareClaudeRecovery(s, env, herdrBin, env.Environment, d.RecoveryChoice, nil, io.Discard)
+		if errors.Is(err, errRecoveryChoice) {
+			return fmt.Errorf("Claude Code requires explicit recovery hook setup; pass --recovery-setup prepare or --recovery-setup skip: %w", err)
+		}
+		return err
+	}
 	if d.Client == agyClient {
 		err = prepareAGYRecovery(s, env, herdrBin, env.Environment, d.RecoveryChoice, nil, io.Discard)
 		if errors.Is(err, errRecoveryChoice) {
@@ -393,7 +400,7 @@ func openManagedSessionPaneWithAction(s session, cli managedHerdrCLI, opts paneL
 	return res, nil
 }
 
-func prepareManagedPaneResume(sessionID string, cli managedHerdrCLI, reviewedSession *session, reviewedSelection *codexSelection) (session, *codexSelection, *recoveryApproval, error) {
+func prepareManagedPaneResume(sessionID string, cli managedHerdrCLI, reviewedSession *session, reviewedSelection *codexSelection, reviewedFingerprint string) (session, *codexSelection, *recoveryApproval, error) {
 	deadline := time.Now().Add(launchStateRetryWindow)
 	var view sessionView
 	var err error
@@ -427,6 +434,11 @@ func prepareManagedPaneResume(sessionID string, cli managedHerdrCLI, reviewedSes
 		return session{}, nil, nil, errors.New("a previous session process is still running or closing")
 	}
 	s := view.session
+	if s.CLI == claudeClient {
+		if err := validateProfileLaunch(s); err != nil {
+			return session{}, nil, nil, err
+		}
+	}
 	if s.Profile == nil {
 		return session{}, nil, nil, errors.New("legacy session requires explicit review of its original Profile binding before recovery")
 	}
@@ -447,7 +459,7 @@ func prepareManagedPaneResume(sessionID string, cli managedHerdrCLI, reviewedSes
 	if err != nil {
 		return session{}, nil, nil, err
 	}
-	if s.CLI == "codex" || s.CLI == agyClient {
+	if s.CLI == "codex" || s.CLI == agyClient || s.CLI == claudeClient {
 		environment, err := sessionClientEnvironment(s)
 		if err != nil {
 			return session{}, nil, nil, err
@@ -457,13 +469,20 @@ func prepareManagedPaneResume(sessionID string, cli managedHerdrCLI, reviewedSes
 				return session{}, nil, nil, err
 			}
 		}
-		if err := checkEnterRecoveryIntegrationWithHerdr(s, environment, environment.Environment, cli.Binary); err != nil {
+		if s.CLI == claudeClient {
+			if err := checkClaudeRecovery(s, environment, cli.Binary, environment.Environment); err != nil {
+				return session{}, nil, nil, err
+			}
+		} else if err := checkEnterRecoveryIntegrationWithHerdr(s, environment, environment.Environment, cli.Binary); err != nil {
 			return session{}, nil, nil, err
 		}
 	}
 	fingerprint, err := recoveryConnectionFingerprint(s)
 	if err != nil {
 		return session{}, nil, nil, err
+	}
+	if reviewedFingerprint != "" && fingerprint != reviewedFingerprint {
+		return session{}, nil, nil, errRecoveryStale
 	}
 	selection := reviewedSelection
 	if selection == nil && s.Mode == "magpie" && s.CLI == "codex" && !joinedCodex(s) {

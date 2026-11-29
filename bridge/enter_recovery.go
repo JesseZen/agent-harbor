@@ -35,14 +35,18 @@ type recoveryApproval struct {
 
 func (harborService) RecoveryMetadata(s session) (map[string]string, string, error) {
 	fingerprint, err := recoveryConnectionFingerprint(s)
-	if err == nil && (s.CLI == "codex" || s.CLI == agyClient) {
+	if err == nil && (s.CLI == "codex" || s.CLI == agyClient || s.CLI == claudeClient) {
 		var environment profileClientEnvironment
 		environment, err = sessionClientEnvironment(s)
 		if err == nil && s.CLI == agyClient {
 			err = checkAGYEnvironment(s, environment)
 		}
 		if err == nil {
-			err = checkEnterRecoveryIntegration(s, environment, environment.Environment)
+			if s.CLI == claudeClient {
+				err = checkClaudeRecovery(s, environment, os.Getenv("HERDR_BIN_PATH"), environment.Environment)
+			} else {
+				err = checkEnterRecoveryIntegration(s, environment, environment.Environment)
+			}
 		}
 	}
 	return codexNameIndex(s), fingerprint, err
@@ -53,6 +57,9 @@ func checkEnterRecoveryIntegration(s session, environment profileClientEnvironme
 }
 
 func checkEnterRecoveryIntegrationWithHerdr(s session, environment profileClientEnvironment, env []string, herdr string) error {
+	if s.CLI == claudeClient {
+		return checkClaudeRecoveryIntegration(s, environment, herdr, env)
+	}
 	if s.CLI == agyClient {
 		return checkAGYRecoveryIntegration(s, environment, herdr, env)
 	}
@@ -80,6 +87,17 @@ func checkEnterRecoveryIntegrationWithHerdr(s session, environment profileClient
 }
 
 func recoveryConnectionFingerprint(s session) (string, error) {
+	var claudeEnv profileClientEnvironment
+	if s.CLI == claudeClient {
+		var err error
+		claudeEnv, err = sessionClientEnvironment(s)
+		if err != nil {
+			return "", err
+		}
+		if err := checkClaudeDirectories(s, claudeEnv); err != nil {
+			return "", err
+		}
+	}
 	if s.Profile == nil {
 		return "", ErrProfileIdentity
 	}
@@ -123,6 +141,11 @@ func recoveryConnectionFingerprint(s session) (string, error) {
 			return "", err
 		}
 		if err := hashAGYRecoveryConfig(hash, s.WorkingDirectory, e); err != nil {
+			return "", err
+		}
+	}
+	if s.CLI == claudeClient {
+		if err := hashClaudeRecoveryConfig(hash, s.WorkingDirectory, claudeEnv); err != nil {
 			return "", err
 		}
 	}
@@ -173,6 +196,9 @@ func checkRecoveryFingerprint(s session, expected string) error {
 }
 
 func completeRecoveryReference(client string, ref herdrIdentity) bool {
+	if client == claudeClient {
+		return validClientReference(client, ref)
+	}
 	return ref.Agent == client && selectionTextValid(ref.Source, 512) && selectionTextValid(ref.Kind, 512) && selectionTextValid(ref.Value, 4096)
 }
 
@@ -228,7 +254,11 @@ func recoveryTarget(s session, ref herdrIdentity) session {
 		return s
 	}
 	s.Version = 3
-	s.Conversation = &conversationEvidence{Reference: ref, Provenance: "reviewed-compatibility", Status: "reviewed"}
+	evidence := &conversationEvidence{Reference: ref, Provenance: "reviewed-compatibility", Status: "reviewed"}
+	if s.CLI == claudeClient && s.Conversation != nil {
+		evidence.History = s.Conversation.History
+	}
+	s.Conversation = evidence
 	if s.CLI == "codex" {
 		s.CodexSessionID = ref.Value
 		s.ConversationIDSource = "manual"
@@ -290,6 +320,9 @@ func checkEnterRecoveryPlan(s session, plan *resumeCommandPlan) error {
 	if s.CLI == agyClient && (s.Conversation == nil || !validClientReference(agyClient, s.Conversation.Reference) || len(plan.Argv) != 3 || plan.Argv[0] != agyClient || plan.Argv[1] != "--conversation" || plan.Argv[2] != s.Conversation.Reference.Value) {
 		return errors.New("Herdr did not return an exact command for the confirmed Antigravity conversation")
 	}
+	if s.CLI == claudeClient && (plan == nil || s.Conversation == nil || !validClientReference(claudeClient, s.Conversation.Reference) || len(plan.Argv) != 3 || plan.Argv[0] != claudeClient || plan.Argv[1] != "--resume" || plan.Argv[2] != s.Conversation.Reference.Value) {
+		return errors.New("Herdr did not return an exact command for the confirmed Claude conversation")
+	}
 	return nil
 }
 
@@ -328,6 +361,15 @@ func (h harborService) approveEnterRecovery(a sessionApproval) (session, error) 
 	}
 	if err := checkRecoveryFingerprint(s, a.Recovery.Fingerprint); err != nil {
 		return s, err
+	}
+	if s.CLI == claudeClient && recoveryConflict(s) {
+		e, err := sessionClientEnvironment(updated)
+		if err != nil {
+			return s, err
+		}
+		if err := checkClaudeRecovery(updated, e, os.Getenv("HERDR_BIN_PATH"), e.Environment); err != nil {
+			return s, err
+		}
 	}
 	if err := verifyCodexSelection(context.Background(), updated, a.MagpieSelection); err != nil {
 		return s, fmt.Errorf("%w: %v", errRecoveryStale, err)

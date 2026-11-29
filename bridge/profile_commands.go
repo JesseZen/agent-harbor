@@ -15,6 +15,9 @@ func findProfileBinding(id, client string) (profileBinding, error) {
 	}
 	for _, p := range all {
 		if p.ID == id {
+			if client == "" {
+				return primaryProfileBinding(p)
+			}
 			return bindingOf(p, client)
 		}
 	}
@@ -43,12 +46,13 @@ func profileCommand(args []string) error {
 	case "existing":
 		flags := flag.NewFlagSet("existing", flag.ContinueOnError)
 		flags.SetOutput(io.Discard)
-		home := flags.String("home", "", "proven original Codex home")
+		client := flags.String("client", "codex", "client kind (codex|claude)")
+		home := flags.String("home", "", "proven original client home")
 		sqlite := flags.String("sqlite", "", "proven original SQLite home")
 		if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 1 {
-			return errors.New("usage: profiles existing --home ABSOLUTE --sqlite ABSOLUTE NAME")
+			return errors.New("usage: profiles existing [--client codex|claude] --home ABSOLUTE [--sqlite ABSOLUTE (Codex only)] NAME")
 		}
-		p, err := appService.CreateProfile(profileCreateRequest{Name: flags.Arg(0), Kind: profileExisting, ExistingHome: *home, ExistingSQLite: *sqlite})
+		p, err := appService.CreateProfile(profileCreateRequest{Name: flags.Arg(0), Kind: profileExisting, Client: *client, ExistingHome: *home, ExistingSQLite: *sqlite})
 		if err != nil {
 			return err
 		}
@@ -57,7 +61,11 @@ func profileCommand(args []string) error {
 		if len(args) < 2 {
 			return errors.New("Profile ID required")
 		}
-		b, err := findProfileBinding(args[1], "codex")
+		client := ""
+		if args[0] == "default" {
+			client = "codex"
+		}
+		b, err := findProfileBinding(args[1], client)
 		if err != nil {
 			return err
 		}

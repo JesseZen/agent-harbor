@@ -51,6 +51,9 @@ func neutralReferenceCheck(s session) error {
 	if e == nil {
 		return nil
 	}
+	if s.CLI == claudeClient && !validClientReference(claudeClient, e.Reference) {
+		return errors.New("Claude recovery requires a valid herdr:claude conversation UUID")
+	}
 	if s.Version != 3 {
 		return errors.New("neutral conversation record version unsupported; review record")
 	}

@@ -192,9 +192,9 @@ type cliClientSpec struct {
 
 var builtinCLIClientSpecs = []cliClientSpec{
 	{
-		ID:             "claude",
-		Name:           "Claude Code",
-		Binary:         "claude",
+		ID:             claudeClient,
+		Name:           claudeLabel,
+		Binary:         claudeClient,
 		NPMPackage:     "@anthropic-ai/claude-code",
 		BrewCask:       "claude-code",
 		SelfUpdateCmd:  []string{"claude", "update"},
@@ -868,6 +868,16 @@ func resolveCLIBinary(a cliClientAdapter, env []string) (origPath, resolvedPath 
 // Resolve a non-Codex ("neutral") client executable for launch using the
 // session's captured environment while honoring Harbor custom/managed overrides.
 func resolveNeutralCLIBinary(clientID, program string, env []string) (string, error) {
+	// Claude Code also ships an official npm entry point. Use the CLI manager
+	// for its PATH executable as well as custom and managed installations.
+	if clientID == claudeClient && program == claudeClient {
+		adapter, _ := findCLIAdapter(claudeClient)
+		_, binary, _, _, _, err := resolveCLIBinary(adapter, env)
+		if err != nil {
+			return "", fmt.Errorf("Claude Code executable unavailable: %w", err)
+		}
+		return binary, nil
+	}
 	if adapter, ok := findCLIAdapter(clientID); ok {
 		root, _ := bridgeHome()
 		state, stateErr := readCLIClientsState(root)

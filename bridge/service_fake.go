@@ -283,7 +283,14 @@ func (f *fakeApplicationService) CreateProfile(req profileCreateRequest) (profil
 	}
 	id, _ := opaqueProfileID()
 	envID, _ := opaqueProfileID()
-	p := profile{ID: id, WorkspaceID: "11111111111111111111111111111111", Name: req.Name, Kind: req.Kind, Clients: []profileClientHome{{ID: envID, Client: "codex", Home: "/profiles/" + id}}}
+	client, home := req.Client, req.ExistingHome
+	if client == "" {
+		client = "codex"
+	}
+	if home == "" {
+		home = "/profiles/" + id
+	}
+	p := profile{ID: id, WorkspaceID: "11111111111111111111111111111111", Name: req.Name, Kind: req.Kind, Clients: []profileClientHome{{ID: envID, Client: client, Home: home}}}
 	f.ProfileRecords = append(f.ProfileRecords, p)
 	return p, nil
 }
@@ -328,8 +335,15 @@ func (f *fakeApplicationService) ResolveProfileClient(req profileClientRequest) 
 	for _, p := range f.ProfileRecords {
 		if p.ID == req.Binding.ProfileID && p.WorkspaceID == req.Binding.WorkspaceID {
 			for _, c := range p.Clients {
-				if c.ID == req.Binding.EnvironmentID && (c.Client == req.Binding.Client || p.Kind == profileExisting) {
-					return profileClientEnvironment{Binding: req.Binding, ProfileName: p.Name, Kind: p.Kind, Home: c.Home, Executable: true}, nil
+				if c.ID == req.Binding.EnvironmentID && (c.Client == req.Binding.Client || p.Kind == profileExisting && profileCompatibilityBinding(req.Binding.Client, c.Client)) {
+					e := profileClientEnvironment{Binding: req.Binding, ProfileName: p.Name, Kind: p.Kind, Home: c.Home, Executable: true}
+					if c.Client == claudeClient {
+						if p.Kind != profileExisting {
+							return profileClientEnvironment{}, ErrProfileUnsupported
+						}
+						e.Environment = []string{"CLAUDE_CONFIG_DIR=" + c.Home}
+					}
+					return e, nil
 				}
 			}
 		}
@@ -431,8 +445,17 @@ func (f *fakeApplicationService) ReviewSessionProfile(a sessionApproval, b profi
 	if err != nil {
 		return err
 	}
-	if e.Kind != profileExisting {
+	if e.Kind != profileExisting || b.Client != a.Session.CLI {
 		return ErrProfileIdentity
+	}
+	if a.Session.CLI == claudeClient {
+		original, legacy := legacyClaudeProfile(a.Session, f.ProfileRecords)
+		if !legacy {
+			return ErrProfileIdentity
+		}
+		if err := checkClaudeProfileClaim(a.Session, original, e.Home); err != nil {
+			return err
+		}
 	}
 	for i, v := range f.Sessions {
 		if v.ID == a.Session.ID && sameSession(v.session, a.Session) {

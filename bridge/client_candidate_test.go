@@ -24,7 +24,7 @@ func TestFutureNativeClientIsNotSilentlySubstituted(t *testing.T) {
 }
 
 func TestFutureKindUsesSharedNativeIdentityAndQuery(t *testing.T) {
-	for _, ref := range []herdrIdentity{{"official:future/v2", "future-kind", "path", "/opaque/conversation with spaces"}, {"herdr:claude", "claude", "id", "fixture-opaque-id"}} {
+	for _, ref := range []herdrIdentity{{"official:future/v2", "future-kind", "path", "/opaque/conversation with spaces"}, {"herdr:fixture-client", "fixture-client", "id", "fixture-opaque-id"}} {
 		t.Run(ref.Agent, func(t *testing.T) {
 			b := newTestBridge(t)
 			shortRoot, err := os.MkdirTemp(os.Getenv("TMPDIR"), "b52")

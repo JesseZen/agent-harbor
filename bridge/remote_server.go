@@ -114,7 +114,7 @@ func prepareRemoteWorkspace(root string, native bool) (remoteWorkspace, error) {
 		return w, err
 	}
 	if !report.Ready {
-		return w, errors.New("remote dependencies are unavailable; install the Harbor candidate and a native Codex executable")
+		return w, errors.New("remote dependencies are unavailable; install the Harbor candidate and Codex, Antigravity CLI, or Claude Code")
 	}
 	if err := openHerdrMode(false); err != nil {
 		return w, err

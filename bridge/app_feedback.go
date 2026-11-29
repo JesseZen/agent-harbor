@@ -138,6 +138,7 @@ func (m harborModel) updatePage(msg tea.Msg) (tea.Model, tea.Cmd) {
 					n.restoreSearchSelection(n.reviewed.ID)
 				}
 				n.action = ""
+				n.stopRemoveNextID = ""
 			}
 		}
 		if strings.HasPrefix(n.screen, "cli-") {

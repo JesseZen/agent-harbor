@@ -115,6 +115,7 @@ type harborModel struct {
 	uiHover             string
 	rowHover            string
 	closeWarned         bool
+	stopRemoveNextID    string
 	mousePosition       *tea.MouseMsg
 	settings            *settingsModel
 	mouseListScreen     string
@@ -699,6 +700,17 @@ func (m *harborModel) toggleFlatSessions() {
 		}
 	}
 }
+func (m harborModel) hasVisibleRowID(targetID string) bool {
+	if targetID == "" {
+		return false
+	}
+	for _, r := range m.visibleRows() {
+		if r.RowID() == targetID {
+			return true
+		}
+	}
+	return false
+}
 func (m harborModel) neighborRowIDAfterRemoval(targetID string) string {
 	rows := m.visibleRows()
 	for i, r := range rows {
@@ -953,6 +965,8 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m.update(msg.result)
 	case appResult:
+		savedStopNextID := m.stopRemoveNextID
+		m.stopRemoveNextID = ""
 		m.screen = "sessions"
 		m.notice = "Action completed"
 		if msg.err != nil {
@@ -962,12 +976,16 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.action == stopAndRemoveAction {
 				m.notice = "Stopped and removed " + m.reviewed.Name + "."
 			}
-			nextID := m.neighborRowIDAfterRemoval(m.reviewed.ID)
+			fallbackID := m.neighborRowIDAfterRemoval(m.reviewed.ID)
 			for i := range m.sessions {
 				if m.sessions[i].ID == m.reviewed.ID {
 					m.sessions = append(m.sessions[:i], m.sessions[i+1:]...)
 					break
 				}
+			}
+			nextID := fallbackID
+			if m.action == stopAndRemoveAction && m.hasVisibleRowID(savedStopNextID) {
+				nextID = savedStopNextID
 			}
 			m.selectionMissing = false
 			m.focusSessionRowID(nextID)
@@ -1736,10 +1754,12 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				observation := s.Runtime
 				m.reviewedObservation = &observation
 				m.action = "stop"
+				m.stopRemoveNextID = ""
 				if key == "x" {
 					m.action = "remove"
 					if !s.Archived && (s.Running || s.Runtime.Presence == "observed") {
 						m.action = stopAndRemoveAction
+						m.stopRemoveNextID = m.neighborRowIDAfterRemoval(s.ID)
 					}
 				}
 				m.scroll = 0

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -359,8 +360,35 @@ func TestHeaderControlsPinnedScrollRailSizesHoverAndASCII(t *testing.T) {
 	if !ok || backHit.W != 5 || backHit.X+backHit.W != closeHit.X {
 		t.Fatalf("scrolled detail win:back hit %v not 5-wide seamless next to close %v", backHit, closeHit)
 	}
-	if backHit.H != 2 || closeHit.H != 2 {
-		t.Fatalf("expected row-1 blank touch tolerance (H=2), got back=%v close=%v", backHit, closeHit)
+	if backHit.H != 2 {
+		t.Fatalf("expected row-1 blank touch tolerance (H=2) on Back, got %v", backHit)
+	}
+	// On a scrollable page with a right-edge scroll rail at column Width-1,
+	// Close keeps its full 5-col row-0 button and 4-col row-1 tolerance while
+	// leaving the top scrollbar cell (Width-1, 1) untouched.
+	if closeHit.H != 1 {
+		t.Fatalf("expected row-0 H=1 for Close above scroll rail, got %v", closeHit)
+	}
+	if p.target(m.width-1, 1) != "" {
+		t.Fatalf("top scrollbar cell (%d,1) must not trigger %q", m.width-1, p.target(m.width-1, 1))
+	}
+	if p.target(m.width-2, 1) != winCloseID {
+		t.Fatalf("blank cell (%d,1) under Close should still hit win:close, got %q", m.width-2, p.target(m.width-2, 1))
+	}
+	// Clicking the top scrollbar cell on row 1 must not close the popup.
+	_, railCmd := m.Update(tea.MouseMsg{X: m.width - 1, Y: 1, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	if isQuitCmd(railCmd) {
+		t.Fatal("clicking top scrollbar cell unexpectedly closed popup")
+	}
+	// Wheel events over row-0 buttons and row-1 tolerance zone must scroll the document instead of being swallowed.
+	scrollBefore := m.scroll
+	afterWheel0, _ := m.Update(tea.MouseMsg{X: closeHit.X + 1, Y: 0, Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
+	if afterWheel0.(harborModel).scroll <= scrollBefore {
+		t.Fatalf("wheel down on row 0 button was swallowed: scroll %d -> %d", scrollBefore, afterWheel0.(harborModel).scroll)
+	}
+	afterWheel1, _ := m.Update(tea.MouseMsg{X: backHit.X + 1, Y: 1, Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
+	if afterWheel1.(harborModel).scroll <= scrollBefore {
+		t.Fatalf("wheel down on row 1 extended hit was swallowed: scroll %d -> %d", scrollBefore, afterWheel1.(harborModel).scroll)
 	}
 	hasRail := false
 	for _, line := range lines[1 : len(lines)-2] {
@@ -414,6 +442,11 @@ func TestHeaderControlsPinnedScrollRailSizesHoverAndASCII(t *testing.T) {
 
 	// TrueColor seamless high-contrast chips and hover colors.
 	t.Run("truecolor_seamless_chips", func(t *testing.T) {
+		if prev, ok := os.LookupEnv("NO_COLOR"); ok {
+			_ = os.Unsetenv("NO_COLOR")
+			t.Cleanup(func() { _ = os.Setenv("NO_COLOR", prev) })
+		}
+		t.Setenv("TERM", "xterm-256color")
 		old := lipgloss.ColorProfile()
 		lipgloss.SetColorProfile(termenv.TrueColor)
 		t.Cleanup(func() { lipgloss.SetColorProfile(old) })

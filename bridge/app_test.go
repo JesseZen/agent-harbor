@@ -145,6 +145,49 @@ func TestHarborStopAndRemoveFooterClickAndProgress(t *testing.T) {
 	t.Fatal("stop and remove is unreachable by mouse")
 }
 
+func TestHarborStopAndRemovePreservesOriginalNeighborAcrossMidStopRefresh(t *testing.T) {
+	f := &fakeApplicationService{Sessions: []sessionView{
+		{
+			session: session{ID: "a1", Name: "Alpha", CLI: "codex"},
+			Runtime: runtimeObservation{Presence: "observed", Activity: "idle"},
+		},
+		{
+			session: session{ID: "a2", Name: "Beta", CLI: "codex"},
+			Runtime: runtimeObservation{Presence: "observed", Activity: "idle"},
+		},
+		{
+			session: session{ID: "s1", Name: "OldStopped", CLI: "codex"},
+			Runtime: runtimeObservation{Presence: "exited", Activity: "stopped"},
+		},
+	}}
+	m := newHarborModel(f)
+	m.width, m.height = 80, 24
+	model, _ := m.Update(m.Init()())
+	model = appKey(model, "x")
+	review := model.(harborModel)
+	review.reviewOpenedAt = time.Time{}
+	progress, complete := review.Update(uiKey("enter"))
+	if complete == nil {
+		t.Fatal("missing stop-and-remove command")
+	}
+	// Simulate a background refresh arriving while waiting for the launch lock:
+	// Alpha has exited and moved into the Stopped group before removal finishes.
+	busyModel := progress.(harborModel)
+	exited := append([]sessionView(nil), f.Sessions...)
+	exited[0].Runtime = runtimeObservation{Presence: "exited", Activity: "stopped"}
+	progress, _ = busyModel.Update(appLoaded{generation: busyModel.listGeneration, sessions: exited})
+	// After removal succeeds, focus must still land on Beta (the original Active neighbor),
+	// not OldStopped from the Stopped group.
+	after, nextCmd := progress.Update(complete())
+	doneModel := settleApp(after, nextCmd).(harborModel)
+	if doneModel.screen != "sessions" {
+		t.Fatalf("expected sessions screen, got %q", doneModel.screen)
+	}
+	if sel, ok := doneModel.selected(); !ok || sel.ID != "a2" {
+		t.Fatalf("expected original Active neighbor a2 (Beta), got %+v ok=%v", sel, ok)
+	}
+}
+
 func TestHarborStopAndRemoveFailureSurvivesHelpAndRefresh(t *testing.T) {
 	f := &fakeApplicationService{Sessions: []sessionView{{
 		session: session{ID: "one", Name: "API", CLI: "codex"},

@@ -60,35 +60,64 @@ func renderWindowControlButton(glyph string, isClose, hovered bool, width int) s
 	return paint(style, label)
 }
 
-func windowControlRow1Safe(p uiPage, btnX, btnW int) bool {
+// windowControlRow1Width returns how many columns on row 1 directly beneath a
+// row-0 button are blank and safe for mobile touch tolerance. When row 1 has a
+// right-edge scroll rail at column Width-1, that rail column is never included
+// so clicking the top of the scrollbar cannot accidentally trigger Close.
+func windowControlRow1Width(p uiPage, btnX, btnW int) int {
 	if p.Height < 5 || len(p.Lines) < 2 {
-		return false
+		return 0
+	}
+	plain := ansi.Strip(p.Lines[1])
+	rowW := max(1, p.Width-1)
+	hasRightRail := false
+	if ansi.StringWidth(plain) == rowW {
+		trimmed := strings.TrimRight(plain, "│█|#")
+		if ansi.StringWidth(plain)-ansi.StringWidth(trimmed) == 1 {
+			hasRightRail = true
+			plain = trimmed
+		}
+	}
+	effW := btnW
+	if hasRightRail && btnX+effW-1 == p.Width-1 {
+		effW--
+	}
+	if effW <= 0 {
+		return 0
 	}
 	for _, r := range p.Hits {
 		if r.ID == winBackID || r.ID == winCloseID {
 			continue
 		}
-		if r.Y <= 1 && 1 < r.Y+r.H && r.X < btnX+btnW && btnX < r.X+r.W {
-			return false
-		}
-	}
-	plain := ansi.Strip(p.Lines[1])
-	rowW := max(1, p.Width-1)
-	if ansi.StringWidth(plain) == rowW {
-		trimmed := strings.TrimRight(plain, "│█|#")
-		if ansi.StringWidth(plain)-ansi.StringWidth(trimmed) == 1 {
-			plain = trimmed
+		if r.Y <= 1 && 1 < r.Y+r.H && r.X < btnX+effW && btnX < r.X+r.W {
+			return 0
 		}
 	}
 	plain = strings.TrimRight(plain, " ")
-	return 1+ansi.StringWidth(plain) <= btnX
+	if 1+ansi.StringWidth(plain) > btnX {
+		return 0
+	}
+	return effW
+}
+
+func appendWindowControlHits(hits []uiRect, p uiPage, btnX, btnW int, id string) []uiRect {
+	row1W := windowControlRow1Width(p, btnX, btnW)
+	if row1W == btnW {
+		return append(hits, uiRect{X: btnX, Y: 0, W: btnW, H: 2, ID: id})
+	}
+	hits = append(hits, uiRect{X: btnX, Y: 0, W: btnW, H: 1, ID: id})
+	if row1W > 0 {
+		hits = append(hits, uiRect{X: btnX, Y: 1, W: row1W, H: 1, ID: id})
+	}
+	return hits
 }
 
 // stampWindowControls places seamless, high-contrast top-right Back (subpages
 // only) and Close targets on row 0, flush with column Width-1, without adding a
 // chrome line or nested border. When row 1 directly underneath a button is
-// unoccupied by interactive hits or text, the hit target extends to row 1 for
-// easier mobile touch input while remaining visually unchanged.
+// unoccupied by interactive hits, text, or a scroll rail, the hit target
+// extends to row 1 for easier mobile touch input while remaining visually
+// unchanged.
 func stampWindowControls(p uiPage, showBack bool, hover string) uiPage {
 	if p.tooSmall || len(p.Lines) == 0 || p.Height < 4 || p.Width < 14 {
 		return p
@@ -120,26 +149,16 @@ func stampWindowControls(p uiPage, showBack bool, hover string) uiPage {
 	p.Lines = append([]string(nil), p.Lines...)
 	p.Lines[0] = left + pad + controls
 
-	hits := make([]uiRect, 0, len(p.Hits)+2)
+	hits := make([]uiRect, 0, len(p.Hits)+4)
 	for _, r := range p.Hits {
 		if r.ID != winBackID && r.ID != winCloseID {
 			hits = append(hits, r)
 		}
 	}
 	if showBack {
-		backX := 1 + rowW - controlsW
-		backH := 1
-		if windowControlRow1Safe(p, backX, btnW) {
-			backH = 2
-		}
-		hits = append(hits, uiRect{X: backX, Y: 0, W: btnW, H: backH, ID: winBackID})
+		hits = appendWindowControlHits(hits, p, 1+rowW-controlsW, btnW, winBackID)
 	}
-	closeX := 1 + rowW - btnW
-	closeH := 1
-	if windowControlRow1Safe(p, closeX, btnW) {
-		closeH = 2
-	}
-	hits = append(hits, uiRect{X: closeX, Y: 0, W: btnW, H: closeH, ID: winCloseID})
+	hits = appendWindowControlHits(hits, p, 1+rowW-btnW, btnW, winCloseID)
 	p.Hits = hits
 	return p
 }
@@ -258,6 +277,10 @@ func (m harborModel) handleWindowControlMouse(msg tea.Msg) (tea.Model, tea.Cmd, 
 	if mouse.Action == tea.MouseActionMotion {
 		m.uiHover = ""
 		return m, nil, true
+	}
+	if mouse.Button == tea.MouseButtonWheelUp || mouse.Button == tea.MouseButtonWheelDown ||
+		mouse.Button == tea.MouseButtonWheelLeft || mouse.Button == tea.MouseButtonWheelRight {
+		return m, nil, false
 	}
 	if mouse.Action != tea.MouseActionPress || mouse.Button != tea.MouseButtonLeft {
 		return m, nil, true

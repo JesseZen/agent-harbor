@@ -319,3 +319,31 @@ func TestSettingsEditorCaretAfterShorterValue(t *testing.T) {
 		t.Fatal("reused caret not at field end")
 	}
 }
+
+func TestConfigCompactSidebarGroupedAndLegacyRecognition(t *testing.T) {
+	bin := "/tmp/agent-harbor"
+	cfg := configWithShortcuts(bin, defaultShortcuts())
+	for _, want := range []string{
+		`agent_panel_sort = "spaces"`,
+		`tab_bar_right = []`,
+		`row_gap = 0`,
+		`["state_icon", { token = "pane", fg = "#cdd6f4", bold = true, dim = false }, { token = "agent"`,
+		`key = ["prefix+a", "f2"]`,
+	} {
+		if !strings.Contains(cfg, want) {
+			t.Fatalf("missing %q in generated config:\n%s", want, cfg)
+		}
+	}
+	if strings.Contains(cfg, `token = "$harbor"`) || strings.Contains(cfg, `token = "machine"`) {
+		t.Fatalf("compact 1-row sidebar should not emit $harbor or machine rows:\n%s", cfg)
+	}
+	prevDefault := previousConfigWithShortcuts(bin, legacyDefaultShortcuts())
+	if got := generatedConfigExecutable(prevDefault, defaultShortcuts()); got != bin {
+		t.Fatalf("previous default 3-row config not recognized: got %q, want %q", got, bin)
+	}
+	custom := shortcutPreferences{Harbor: "prefix+t", Settings: "prefix+,", Magpie: "prefix+m"}
+	prevCustom := previousConfigWithShortcuts(bin, custom)
+	if got := generatedConfigExecutable(prevCustom, custom); got != bin {
+		t.Fatalf("previous custom 3-row config not recognized: got %q, want %q", got, bin)
+	}
+}

@@ -27,6 +27,10 @@ type shortcutPreferences struct {
 }
 
 func defaultShortcuts() shortcutPreferences {
+	return shortcutPreferences{Harbor: "prefix+a f2", Settings: "prefix+,", Magpie: "prefix+m"}
+}
+
+func legacyDefaultShortcuts() shortcutPreferences {
 	return shortcutPreferences{Harbor: "prefix+a", Settings: "prefix+,", Magpie: "prefix+m"}
 }
 
@@ -139,12 +143,69 @@ func readShortcuts(root string) (shortcutPreferences, error) {
 	return p, nil
 }
 func configWithShortcuts(bin string, p shortcutPreferences) string {
+	quote := "'" + strings.ReplaceAll(bin, "'", "'\\''") + "'"
+	app, _ := json.Marshal(quote + " _app")
+	magpie, _ := json.Marshal(quote + " _magpie")
+	config := fmt.Sprintf(`onboarding = false
+
+[update]
+version_check = false
+manifest_check = false
+
+[session]
+resume_agents_on_restore = false
+
+[ui]
+agent_panel_sort = "spaces"
+tab_bar_right = []
+
+[ui.sidebar.agents]
+row_gap = 0
+rows = [
+  ["state_icon", { token = "pane", fg = "#cdd6f4", bold = true, dim = false }, { token = "agent", fg = "#89b4fa", bold = false, rules = [{ equals = "claude", fg = "#fab387" }, { equals = "pi", fg = "#94e2d5" }] }],
+]
+
+[[keys.command]]
+key = "prefix+a"
+type = "popup"
+command = %s
+description = "Agent Harbor sessions"
+width = "80%%"
+height = "80%%"
+
+[[keys.command]]
+key = "prefix+m"
+type = "popup"
+command = %s
+description = "Manage Magpie connections"
+width = "80%%"
+height = "80%%"
+`, app, magpie)
+	return applyShortcutOverrides(config, bin, p)
+}
+
+func previousCompactConfigWithShortcuts(bin string, p shortcutPreferences) string {
+	config := legacyHerdrConfig(bin)
+	config = strings.Replace(config, "[ui]\n", "[ui]\nagent_panel_sort = \"spaces\"\n", 1)
+	config = strings.Replace(config, "[ui.sidebar.agents]\nrows = [[\"state_icon\", \"machine\", \"workspace\", \"tab\"], [\"agent\"], [\"$harbor\"]]", `[ui.sidebar.agents]
+row_gap = 0
+rows = [
+  ["state_icon", { token = "pane", fg = "#cdd6f4", bold = true, dim = false }, { token = "agent", fg = "#89b4fa", bold = false, rules = [{ equals = "claude", fg = "#fab387" }, { equals = "pi", fg = "#94e2d5" }] }],
+]`, 1)
+	return applyShortcutOverrides(config, bin, p)
+}
+
+func previousConfigWithShortcuts(bin string, p shortcutPreferences) string {
 	config := legacyHerdrConfig(bin)
 	config = strings.Replace(config, `rows = [["state_icon", "machine", "workspace", "tab"], ["agent"], ["$harbor"]]`, `rows = [
   ["state_icon", { token = "pane", fg = "#cdd6f4", bold = true, dim = false }],
   [{ token = "machine", fg = "#9399b2", dim = false }, { token = "workspace", fg = "#9399b2", bold = false, dim = false }, { token = "agent", fg = "#89b4fa", bold = false, rules = [{ equals = "claude", fg = "#fab387" }, { equals = "pi", fg = "#94e2d5" }] }],
   [{ token = "$harbor", fg = "#9399b2", dim = false }],
 ]`, 1)
+	return applyShortcutOverrides(config, bin, p)
+}
+
+func applyShortcutOverrides(config, bin string, p shortcutPreferences) string {
 	config = strings.NewReplacer(
 		`key = "prefix+a"`, "key = "+herdrShortcutValue(p.bindings(shortcutHarbor)),
 		`key = "prefix+m"`, "key = "+herdrShortcutValue(p.bindings(shortcutMagpie)),
@@ -160,6 +221,22 @@ func configWithShortcuts(bin string, p shortcutPreferences) string {
 		config += shortcutPopup(bin, "_new", "New Harbor session", keys)
 	}
 	return config
+}
+
+func recognizedHerdrConfig(config, bin string, p shortcutPreferences) bool {
+	if config == configWithShortcuts(bin, p) || config == previousCompactConfigWithShortcuts(bin, p) || config == previousConfigWithShortcuts(bin, p) {
+		return true
+	}
+	if p == defaultShortcuts() {
+		legacy := legacyDefaultShortcuts()
+		if config == configWithShortcuts(bin, legacy) || config == previousCompactConfigWithShortcuts(bin, legacy) || config == previousConfigWithShortcuts(bin, legacy) || config == legacyHerdrConfig(bin) {
+			return true
+		}
+	}
+	if p == legacyDefaultShortcuts() && config == legacyHerdrConfig(bin) {
+		return true
+	}
+	return false
 }
 
 func shortcutPopup(bin, entry, description string, keys []string) string {
@@ -226,7 +303,7 @@ func saveShortcuts(p, expected shortcutPreferences) error {
 	if err != nil {
 		return errors.New("open the Harbor workspace before saving settings")
 	}
-	if entry.selector != "" && string(prior) == configWithShortcuts(workspacePackageEntry(root), old) {
+	if entry.selector != "" && recognizedHerdrConfig(string(prior), workspacePackageEntry(root), old) {
 		bin = workspacePackageEntry(root)
 		if !regularContent(bin, entry.workspaceScript()) || workspaceEntryMode(bin) != nil {
 			return errors.New("workspace Harbor entry changed; settings were not changed")
@@ -235,7 +312,7 @@ func saveShortcuts(p, expected shortcutPreferences) error {
 	if _, err := os.Lstat(files.pending); !os.IsNotExist(err) {
 		return errors.New("finish the workspace popup upgrade by reopening Harbor before saving settings")
 	}
-	if string(prior) != configWithShortcuts(bin, old) && !(old == defaultShortcuts() && string(prior) == legacyHerdrConfig(bin)) {
+	if !recognizedHerdrConfig(string(prior), bin, old) {
 		return errors.New("owned Herdr configuration differs; settings were not changed")
 	}
 	running, err := herdrRunning(env)

@@ -156,6 +156,10 @@ func openPaneOptions(s session, action launchKind, override string, selection *c
 		entrypoint = "session"
 	}
 	args := []string{"plugin", "pane", "open", "--plugin", "agent-harbor.bridge", "--entrypoint", entrypoint, "--placement", "tab", "--cwd", s.WorkingDirectory, "--env", "AGENT_HARBOR_BRIDGE_SESSION=" + s.ID, "--env", "AGENT_HARBOR_BRIDGE_ACTION=" + string(action), "--env", "AGENT_HARBOR_BRIDGE_EXPECTED=" + sessionStamp(s), "--env", "AGENT_HARBOR_BRIDGE_OVERRIDE=" + override}
+	wsID, placeholderTabID, hasWS := resolveOrCreateSessionWorkspace(os.Getenv("HERDR_SOCKET_PATH"), s.WorkingDirectory)
+	if hasWS && wsID != "" {
+		args = append(args, "--workspace", wsID)
+	}
 	if selection != nil {
 		data, err := json.Marshal(selection)
 		if err != nil || len(data) > 4096 {
@@ -185,6 +189,7 @@ func openPaneOptions(s session, action launchKind, override string, selection *c
 	cmd := exec.Command(herdr, args...)
 	out, err := cmd.Output()
 	if err != nil {
+		closeCreatedWorkspaceOnFailure(os.Getenv("HERDR_SOCKET_PATH"), wsID, placeholderTabID)
 		return fmt.Errorf("could not open the Herdr session pane: %w", err)
 	}
 	var result struct {
@@ -200,13 +205,14 @@ func openPaneOptions(s session, action launchKind, override string, selection *c
 	if json.Unmarshal(out, &result) != nil || result.Result.PluginPane.Pane.TabID == "" {
 		return errors.New("Herdr did not return the new session tab")
 	}
+	closeWorkspacePlaceholderTab(os.Getenv("HERDR_SOCKET_PATH"), placeholderTabID, result.Result.PluginPane.Pane.TabID)
 	if resultPath != "" {
 		if err := awaitRecoveryLaunch(resultPath); err != nil {
 			return err
 		}
 	}
 	// The returned tab belongs to this just-opened plugin pane.
-	if err := exec.Command(herdr, "tab", "rename", result.Result.PluginPane.Pane.TabID, s.Name).Run(); err != nil {
+	if err := exec.Command(herdr, "tab", "rename", result.Result.PluginPane.Pane.TabID, herdrTabLabel(s.Name)).Run(); err != nil {
 		return errors.New("session opened, but its tab name could not be set")
 	}
 	if result.Result.PluginPane.Pane.PaneID != "" {

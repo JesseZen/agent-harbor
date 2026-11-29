@@ -1,0 +1,659 @@
+diff --git a/src/client/shell/agent_sidebar.rs b/src/client/shell/agent_sidebar.rs
+index e43ab8cc..fd958359 100644
+--- a/src/client/shell/agent_sidebar.rs
++++ b/src/client/shell/agent_sidebar.rs
+@@ -12,11 +12,73 @@ use super::*;
+ 
+ pub(super) struct AgentRow {
+     pub(super) pane_id: String,
++    pub(super) workspace_id: String,
++    pub(super) workspace_label: String,
+     pub(super) status: crate::api::schema::AgentStatus,
+     pub(super) focused: bool,
+     pub(super) rows: Vec<Vec<crate::ui::ResolvedToken>>,
+ }
+ 
++pub(super) enum AgentListItem<T> {
++    Header(String),
++    Entry(T),
++}
++
++pub(super) fn harbor_popup_command(
++    commands: &[crate::config::CustomCommandKeybind],
++) -> Option<crate::config::CustomCommandKeybind> {
++    commands
++        .iter()
++        .find(|cmd| {
++            cmd.action == crate::config::CustomCommandAction::Popup
++                && (cmd.description.as_deref() == Some("Agent Harbor sessions")
++                    || cmd.command.contains(" _app"))
++        })
++        .cloned()
++}
++
++fn harbor_button_shortcut(cmd: &crate::config::CustomCommandKeybind) -> Option<String> {
++    let raw = cmd
++        .bindings
++        .bindings
++        .iter()
++        .find(|binding| !binding.label.starts_with("prefix+"))
++        .map(|binding| binding.label.as_str())?;
++    if let Some(letter) = raw.strip_prefix("ctrl+alt+") {
++        if letter.len() == 1 {
++            return Some(format!("^Alt+{}", letter.to_ascii_uppercase()));
++        }
++    }
++    if let Some(letter) = raw.strip_prefix("ctrl+") {
++        if letter.len() == 1 {
++            return Some(format!("^{}", letter.to_ascii_uppercase()));
++        }
++    }
++    if let Some(letter) = raw.strip_prefix("alt+") {
++        if letter.len() == 1 {
++            return Some(format!("Alt+{}", letter.to_ascii_uppercase()));
++        }
++    }
++    if raw.starts_with('f')
++        && raw.len() >= 2
++        && raw.len() <= 3
++        && raw[1..].bytes().all(|b| b.is_ascii_digit())
++    {
++        return Some(raw.to_ascii_uppercase());
++    }
++    Some(raw.to_string())
++}
++
++pub(super) fn render_agent_group_header(
++    buffer: &mut Buffer,
++    rect: Rect,
++    label: &str,
++    config: &ClientShellConfig,
++) {
++    let style = Style::default().fg(config.palette.overlay0);
++    Paragraph::new(Line::from(ratatui::text::Span::styled(label, style))).render(rect, buffer);
++}
++
+ pub(super) fn ordered_agent_pane_ids(
+     snapshot: &ClientShellSnapshot,
+     sort: crate::config::AgentPanelSortConfig,
+@@ -68,10 +130,22 @@ pub(super) fn render_agent_panel(
+     }
+ 
+     let rows = agent_rows(snapshot, config, None);
++    let grouped = config.agent_panel_sort == crate::config::AgentPanelSortConfig::Spaces
++        && snapshot.agent_view_label.is_none();
++    let mut items = Vec::with_capacity(rows.len());
++    let mut last_group: Option<String> = None;
++    for row in rows {
++        if grouped && last_group.as_deref() != Some(row.workspace_id.as_str()) {
++            let label = format!(" Local · {}", row.workspace_label);
++            last_group = Some(row.workspace_id.clone());
++            items.push(AgentListItem::Header(label));
++        }
++        items.push(AgentListItem::Entry(row));
++    }
+     render_agent_list(
+         buffer,
+         area,
+-        &rows,
++        &items,
+         snapshot
+             .agent_view_label
+             .as_ref()
+@@ -79,10 +153,18 @@ pub(super) fn render_agent_panel(
+         config,
+         agent_scroll,
+         hits,
+-        |row| row.rows.len(),
+-        |buffer, rect, row, hits| {
+-            hits.agents.push((rect, row.pane_id.clone()));
+-            render_agent_row(buffer, rect, row, config);
++        |item| match item {
++            AgentListItem::Header(_) => 1,
++            AgentListItem::Entry(row) => row.rows.len(),
++        },
++        |buffer, rect, item, hits| match item {
++            AgentListItem::Header(label) => {
++                render_agent_group_header(buffer, rect, label, config);
++            }
++            AgentListItem::Entry(row) => {
++                hits.agents.push((rect, row.pane_id.clone()));
++                render_agent_row(buffer, rect, row, config);
++            }
+         },
+     );
+ }
+@@ -148,6 +230,69 @@ pub(super) fn render_agent_panel_header(
+             })
+             .add_modifier(Modifier::BOLD),
+     );
++    hits.agent_harbor_button = Rect::default();
++    if let Some(cmd) = harbor_popup_command(&config.keybinds.keybinds.custom_commands) {
++        let gap_start = area.x.saturating_add(8);
++        let gap_end = sort_rect.x.saturating_sub(1);
++        let gap_width = gap_end.saturating_sub(gap_start) as usize;
++        if gap_width >= 2 {
++            let shortcut = harbor_button_shortcut(&cmd);
++            let full_spans = shortcut.as_deref().map(|key| {
++                (
++                    display_width("⚓") + 1 + display_width(key) + 2,
++                    vec![
++                        ratatui::text::Span::styled(" ⚓", Style::default().fg(config.palette.accent)),
++                        ratatui::text::Span::styled(
++                            format!(" {key} "),
++                            Style::default().fg(config.palette.overlay1),
++                        ),
++                    ],
++                )
++            });
++            let compact_full = shortcut.as_deref().map(|key| {
++                (
++                    display_width("⚓") + 1 + display_width(key),
++                    vec![
++                        ratatui::text::Span::styled("⚓", Style::default().fg(config.palette.accent)),
++                        ratatui::text::Span::styled(
++                            format!(" {key}"),
++                            Style::default().fg(config.palette.overlay1),
++                        ),
++                    ],
++                )
++            });
++            let (btn_width, spans, pill_bg) = if let Some((w, spans)) =
++                full_spans.filter(|(w, _)| *w <= gap_width)
++            {
++                (w as u16, spans, Some(config.palette.surface0))
++            } else if let Some((w, spans)) = compact_full.filter(|(w, _)| *w <= gap_width) {
++                (w as u16, spans, None)
++            } else {
++                let w = display_width("⚓").min(gap_width) as u16;
++                (
++                    w,
++                    vec![ratatui::text::Span::styled(
++                        "⚓",
++                        Style::default().fg(config.palette.accent),
++                    )],
++                    None,
++                )
++            };
++            if btn_width > 0 {
++                let btn_x = gap_start
++                    .saturating_add(((gap_width as u16).saturating_sub(btn_width)) / 2);
++                let btn_rect = Rect::new(btn_x, area.y + 1, btn_width, 1);
++                let mut para = Paragraph::new(Line::from(spans));
++                if let Some(bg) = pill_bg {
++                    para = para.style(Style::default().bg(bg));
++                }
++                para.render(btn_rect, buffer);
++                if config.mouse_capture {
++                    hits.agent_harbor_button = btn_rect;
++                }
++            }
++        }
++    }
+     true
+ }
+ 
+@@ -312,6 +457,8 @@ pub(super) fn agent_row(
+     );
+     Some(AgentRow {
+         pane_id: agent.pane_id.clone(),
++        workspace_id: agent.workspace_id.clone(),
++        workspace_label: workspace.label.clone(),
+         status: agent.agent_status,
+         focused: agent.focused,
+         rows,
+diff --git a/src/client/shell/endpoint_agents.rs b/src/client/shell/endpoint_agents.rs
+index b56b41fa..8fe0f7a0 100644
+--- a/src/client/shell/endpoint_agents.rs
++++ b/src/client/shell/endpoint_agents.rs
+@@ -62,31 +62,62 @@ pub(super) fn render_expanded(
+         return;
+     }
+     let rows = agent_rows(endpoints, active_endpoint_id, config);
++    let grouped = config.agent_panel_sort == crate::config::AgentPanelSortConfig::Spaces
++        && agent_view_label.is_none();
++    let items = group_endpoint_agent_rows(rows, grouped);
+     super::agent_sidebar::render_agent_list(
+         buffer,
+         area,
+-        &rows,
++        &items,
+         agent_view_label.map(|_| " no matching agents"),
+         config,
+         agent_scroll,
+         hits,
+-        |row| row.agent.rows.len(),
+-        |buffer, rect, row, hits| {
+-            super::agent_sidebar::render_agent_row(buffer, rect, &row.agent, config);
+-            if row.stale {
+-                buffer.set_style(
+-                    rect,
+-                    Style::default()
+-                        .fg(config.palette.overlay0)
+-                        .add_modifier(Modifier::DIM),
+-                );
++        |item| match item {
++            super::agent_sidebar::AgentListItem::Header(_) => 1,
++            super::agent_sidebar::AgentListItem::Entry(row) => row.agent.rows.len(),
++        },
++        |buffer, rect, item, hits| match item {
++            super::agent_sidebar::AgentListItem::Header(label) => {
++                super::agent_sidebar::render_agent_group_header(buffer, rect, label, config);
++            }
++            super::agent_sidebar::AgentListItem::Entry(row) => {
++                super::agent_sidebar::render_agent_row(buffer, rect, &row.agent, config);
++                if row.stale {
++                    buffer.set_style(
++                        rect,
++                        Style::default()
++                            .fg(config.palette.overlay0)
++                            .add_modifier(Modifier::DIM),
++                    );
++                }
++                hits.endpoint_agents
++                    .push((rect, row.endpoint_id.clone(), row.agent.pane_id.clone()));
+             }
+-            hits.endpoint_agents
+-                .push((rect, row.endpoint_id.clone(), row.agent.pane_id.clone()));
+         },
+     );
+ }
+ 
++fn group_endpoint_agent_rows(
++    rows: Vec<EndpointAgentRow>,
++    grouped: bool,
++) -> Vec<super::agent_sidebar::AgentListItem<EndpointAgentRow>> {
++    let mut items = Vec::with_capacity(rows.len());
++    let mut last_group: Option<(ClientEndpointId, String)> = None;
++    for row in rows {
++        if grouped {
++            let group_key = (row.endpoint_id.clone(), row.agent.workspace_id.clone());
++            if last_group.as_ref() != Some(&group_key) {
++                let header = format!(" {} · {}", row.machine_label, row.agent.workspace_label);
++                last_group = Some(group_key);
++                items.push(super::agent_sidebar::AgentListItem::Header(header));
++            }
++        }
++        items.push(super::agent_sidebar::AgentListItem::Entry(row));
++    }
++    items
++}
++
+ impl ClientShellState {
+     pub(super) fn reveal_endpoint_agent(
+         &mut self,
+@@ -98,17 +129,31 @@ impl ClientShellState {
+             return;
+         }
+         let rows = agent_rows(&self.endpoints, &self.active_endpoint_id, &self.config);
+-        let Some(target) = rows
+-            .iter()
+-            .position(|row| &row.endpoint_id == endpoint_id && row.agent.pane_id == pane_id)
+-        else {
++        let grouped = self.config.agent_panel_sort == crate::config::AgentPanelSortConfig::Spaces
++            && self
++                .snapshot
++                .as_deref()
++                .and_then(|s| s.agent_view_label.as_ref())
++                .is_none();
++        let items = group_endpoint_agent_rows(rows, grouped);
++        let Some(target) = items.iter().position(|item| match item {
++            super::agent_sidebar::AgentListItem::Entry(row) => {
++                &row.endpoint_id == endpoint_id && row.agent.pane_id == pane_id
++            }
++            super::agent_sidebar::AgentListItem::Header(_) => false,
++        }) else {
+             return;
+         };
+-        let heights = rows
++        let heights = items
+             .iter()
+-            .map(|row| row.agent.rows.len().max(1).min(u16::MAX as usize) as u16)
++            .map(|item| match item {
++                super::agent_sidebar::AgentListItem::Header(_) => 1,
++                super::agent_sidebar::AgentListItem::Entry(row) => {
++                    row.agent.rows.len().max(1).min(u16::MAX as usize) as u16
++                }
++            })
+             .collect::<Vec<_>>();
+-        let mut gaps = vec![self.config.agents.row_gap; rows.len()];
++        let mut gaps = vec![self.config.agents.row_gap; items.len()];
+         if let Some(last) = gaps.last_mut() {
+             *last = 0;
+         }
+diff --git a/src/client/shell/mouse.rs b/src/client/shell/mouse.rs
+index 8e873d68..094cac09 100644
+--- a/src/client/shell/mouse.rs
++++ b/src/client/shell/mouse.rs
+@@ -2038,6 +2038,14 @@ impl ClientShellState {
+                     outcome.repaint = true;
+                     return;
+                 }
++                if super::contains(self.hits.agent_harbor_button, point) {
++                    if let Some(binding) = super::agent_sidebar::harbor_popup_command(
++                        &self.config.keybinds.keybinds.custom_commands,
++                    ) {
++                        self.record_binding(crate::input::KeybindMatch::Command(binding), outcome);
++                    }
++                    return;
++                }
+                 if self.handle_endpoint_machine_click(point, outcome) {
+                     return;
+                 }
+diff --git a/src/client/shell/render.rs b/src/client/shell/render.rs
+index 248216c1..fbae8150 100644
+--- a/src/client/shell/render.rs
++++ b/src/client/shell/render.rs
+@@ -89,8 +89,26 @@ pub(super) fn render_mode_bar(
+                     (" ".to_owned(), base),
+                     ("esc".to_owned(), key),
+                     (" cancel  ".to_owned(), base),
+-                    (prefix, key),
+-                    (" send prefix  ".to_owned(), base),
++                ]);
++                let mut custom_count = 0usize;
++                for cmd in &keybinds.keybinds.custom_commands {
++                    let Some(rhs) = cmd.bindings.prefix_rhs_label() else {
++                        continue;
++                    };
++                    let Some(short) = prefix_command_hint_label(cmd) else {
++                        continue;
++                    };
++                    segments.push((rhs, key));
++                    segments.push((format!(" {short}  "), base));
++                    custom_count += 1;
++                }
++                if custom_count == 0 {
++                    segments.extend([
++                        (prefix, key),
++                        (" send prefix  ".to_owned(), base),
++                    ]);
++                }
++                segments.extend([
+                     (prefix_rhs(&keybinds.keybinds.workspace_picker), key),
+                     (" workspace nav  ".to_owned(), base),
+                     (prefix_rhs(&keybinds.keybinds.help), key),
+@@ -327,6 +345,7 @@ pub(super) fn render_shell(
+         hits.workspace_scrollbar = Rect::default();
+         hits.agent_scrollbar = Rect::default();
+         hits.agent_sort_toggle = Rect::default();
++        hits.agent_harbor_button = Rect::default();
+         hits.new_workspace = Rect::default();
+         hits.machines.clear();
+         hits.workspaces.clear();
+@@ -340,6 +359,16 @@ pub(super) fn render_shell(
+     hits
+ }
+ 
++fn prefix_command_hint_label(cmd: &crate::config::CustomCommandKeybind) -> Option<&'static str> {
++    match cmd.description.as_deref() {
++        Some("Agent Harbor sessions") => Some("harbor"),
++        Some("Manage Magpie connections") => Some("magpie"),
++        Some("Agent Harbor settings") => Some("settings"),
++        Some("New Harbor session") => Some("new"),
++        _ => None,
++    }
++}
++
+ pub(super) fn put_right_text(buffer: &mut Buffer, area: Rect, y: u16, text: &str, style: Style) {
+     let width = display_width(text).min(area.width);
+     put_text(
+diff --git a/src/client/shell/state.rs b/src/client/shell/state.rs
+index 5a732920..182a4831 100644
+--- a/src/client/shell/state.rs
++++ b/src/client/shell/state.rs
+@@ -100,6 +100,7 @@ pub(super) struct ShellHitMap {
+     pub(super) agent_scroll_metrics: Option<crate::pane::ScrollMetrics>,
+     pub(super) agent_max_scroll: usize,
+     pub(super) agent_sort_toggle: Rect,
++    pub(super) agent_harbor_button: Rect,
+     pub(super) sidebar_divider: Rect,
+     pub(super) sidebar_section_divider: Rect,
+     pub(super) sidebar_toggle: Rect,
+diff --git a/src/client/shell/tabs.rs b/src/client/shell/tabs.rs
+index 3fdcf7dc..79665969 100644
+--- a/src/client/shell/tabs.rs
++++ b/src/client/shell/tabs.rs
+@@ -79,7 +79,7 @@ pub(crate) fn render_tab_bar(
+                 } else {
+                     palette.overlay0
+                 })
+-                .bg(palette.surface0),
++                .bg(palette.panel_bg),
+         );
+         x = hits.tab_scroll_left.right();
+         content
+@@ -91,6 +91,7 @@ pub(crate) fn render_tab_bar(
+ 
+     let mut first_visible = None;
+     let mut last_visible = None;
++    let mut prev_focused = false;
+     for (index, tab) in tabs.iter().enumerate().skip(*tab_scroll) {
+         let name = tab_label(tab);
+         let desired = desired_widths[index];
+@@ -99,33 +100,53 @@ pub(crate) fn render_tab_bar(
+         if width == 0 {
+             break;
+         }
++        if first_visible.is_some() && !prev_focused && !tab.focused && x > content.x {
++            put_text(
++                buffer,
++                x.saturating_sub(1),
++                area.y,
++                1,
++                "│",
++                Style::default().fg(palette.surface_dim).bg(palette.panel_bg),
++            );
++        }
+         let rect = Rect::new(x, area.y, width, 1);
+-        let style = if tab.focused {
+-            let base = Style::default()
+-                .fg(panel_contrast_fg(palette))
+-                .bg(palette.accent);
+-            if tab.custom_label {
+-                base.add_modifier(Modifier::BOLD)
+-            } else {
+-                base
+-            }
++        let bg = if tab.focused {
++            palette.active_row_bg
++        } else {
++            palette.panel_bg
++        };
++        buffer.set_style(rect, Style::default().bg(bg));
++        let text_style = if tab.focused {
++            Style::default()
++                .fg(palette.text)
++                .bg(bg)
++                .add_modifier(Modifier::BOLD)
+         } else if tab.custom_label {
+-            Style::default().fg(palette.overlay1).bg(palette.surface0)
++            Style::default().fg(palette.overlay1).bg(bg)
+         } else {
+-            Style::default().fg(palette.overlay0).bg(palette.surface0)
++            Style::default().fg(palette.overlay0).bg(bg)
+         };
+-        let padding = width.saturating_sub(display_width(&name));
+-        let left = padding / 2;
+-        let text = format!(
+-            "{empty:left$}{name}{empty:right_padding$}",
+-            empty = "",
+-            left = left as usize,
+-            right_padding = padding.saturating_sub(left) as usize,
+-        );
+-        put_text(buffer, rect.x, rect.y, rect.width, &text, style);
++        if width >= 4 {
++            let dot = if tab.focused { "●" } else { "○" };
++            let dot_style = Style::default()
++                .fg(if tab.focused {
++                    palette.accent
++                } else {
++                    palette.overlay0
++                })
++                .bg(bg);
++            put_text(buffer, rect.x.saturating_add(1), rect.y, 1, dot, dot_style);
++            let label_x = rect.x.saturating_add(3);
++            let label_width = rect.right().saturating_sub(label_x).saturating_sub(1);
++            put_text(buffer, label_x, rect.y, label_width, &name, text_style);
++        } else {
++            put_text(buffer, rect.x, rect.y, rect.width, &name, text_style);
++        }
+         hits.tabs.push((rect, tab.tab_id.clone()));
+         first_visible.get_or_insert(index);
+         last_visible = Some(index);
++        prev_focused = tab.focused;
+         x = x.saturating_add(width + 1);
+         if width < desired {
+             break;
+@@ -147,7 +168,7 @@ pub(crate) fn render_tab_bar(
+                 } else {
+                     palette.overlay0
+                 })
+-                .bg(palette.surface0),
++                .bg(palette.panel_bg),
+         );
+         hits.new_tab = Rect::new(
+             hits.tab_scroll_right.right(),
+diff --git a/src/client/shell/tests/agents_worktrees_notifications.rs b/src/client/shell/tests/agents_worktrees_notifications.rs
+index df09f464..9ca302ca 100644
+--- a/src/client/shell/tests/agents_worktrees_notifications.rs
++++ b/src/client/shell/tests/agents_worktrees_notifications.rs
+@@ -1682,3 +1682,138 @@ fn semantic_notifications_use_client_policy_and_stable_navigation_targets() {
+     assert!(state.visible_notification.is_none());
+     assert_eq!(state.pending_notifications.len(), 1);
+ }
++
++#[test]
++fn harbor_sidebar_button_dispatches_popup_and_grouped_mode_renders_headers() {
++    let mut cfg = Config::default();
++    cfg.keys.command.push(crate::config::CommandKeybindConfig {
++        key: crate::config::BindingConfig::Many(vec!["prefix+a".into(), "f2".into()]),
++        command: "'/tmp/ah' _app".into(),
++        action_type: crate::config::CommandKeybindType::Popup,
++        description: Some("Agent Harbor sessions".into()),
++        width: None,
++        height: None,
++    });
++    let mut projected = snapshot();
++    projected.workspaces[0].label = "proj-alpha".into();
++    projected
++        .commands
++        .push(crate::protocol::ClientShellCommand {
++            command_id: "cmd_harbor".into(),
++            binding_label: "prefix+a".into(),
++            binding_labels: vec!["prefix+a".into(), "f2".into()],
++            action: crate::protocol::ClientShellCommandAction::Popup,
++            description: Some("Agent Harbor sessions".into()),
++        });
++    projected.agents.push(ClientShellAgent {
++        pane_id: "pane_1".into(),
++        workspace_id: "ws_1".into(),
++        tab_id: "tab_1".into(),
++        name: Some("codex".into()),
++        display_agent: Some("codex".into()),
++        agent: Some("codex".into()),
++        title: Some("alpha-task".into()),
++        terminal_title: None,
++        terminal_title_stripped: None,
++        agent_status: AgentStatus::Idle,
++        state_change_seq: 1,
++        state_labels: Vec::new(),
++        tokens: Vec::new(),
++        focused: true,
++    });
++
++    let mut state = ClientShellState::new(ClientShellConfig::from_config(&cfg));
++    state.set_snapshot(Box::new(projected));
++    state.set_pane_surface(surface());
++    let frame = state.compose(106, 30).expect("harbor sidebar frame");
++    let plain = frame
++        .cells
++        .iter()
++        .map(|cell| cell.symbol.as_str())
++        .collect::<String>();
++    assert!(plain.contains("⚓"), "expected harbor button icon in frame");
++    assert!(plain.contains("F2"), "expected F2 badge in harbor button");
++    assert!(
++        plain.contains("Local · proj-alpha"),
++        "expected grouped machine · workspace header in agent sidebar"
++    );
++
++    // Verify Prefix mode bar dynamically reflects configured prefix+ shortcuts.
++    state.mode = ClientShellMode::Prefix;
++    let prefix_frame = state.compose(106, 30).expect("prefix mode bar frame");
++    let prefix_plain = prefix_frame
++        .cells
++        .iter()
++        .map(|cell| cell.symbol.as_str())
++        .collect::<String>();
++    assert!(
++        prefix_plain.contains("a harbor"),
++        "expected dynamic 'a harbor' hint in prefix mode bar"
++    );
++    state.mode = ClientShellMode::Terminal;
++    state.compose(106, 30).expect("restore terminal frame");
++
++    let btn = state.hits.agent_harbor_button;
++    assert!(btn.width > 0 && btn.height == 1, "expected clickable harbor button rect");
++    let click = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
++        kind: MouseEventKind::Down(MouseButton::Left),
++        column: btn.x,
++        row: btn.y,
++        modifiers: KeyModifiers::empty(),
++    })]);
++    assert!(
++        state.popup_pending && !click.actions.is_empty(),
++        "clicking harbor button should dispatch popup custom command: actions={:?}",
++        click.actions
++    );
++}
++
++#[test]
++fn tab_bar_uses_soft_surface_and_dot_without_solid_accent_fill() {
++    let mut projected = snapshot();
++    projected.tabs[0].label = "active-tab".into();
++    projected.tabs[0].custom_label = true;
++    projected.tabs.push(ClientShellTab {
++        tab_id: "tab_2".into(),
++        workspace_id: "ws_1".into(),
++        number: 2,
++        label: "idle-tab".into(),
++        custom_label: true,
++        focused: false,
++        zoomed: false,
++        agent_status: AgentStatus::Idle,
++    });
++
++    let config = ClientShellConfig::from_config(&Config::default());
++    let mut buffer = Buffer::empty(Rect::new(0, 0, 80, 1));
++    let mut tab_scroll = 0;
++    let mut reveal = false;
++    let mut hits = ShellHitMap::default();
++    crate::client::shell::render::render_tab_bar(
++        &mut buffer,
++        Rect::new(0, 0, 80, 1),
++        &projected,
++        &config,
++        &mut tab_scroll,
++        &mut reveal,
++        None,
++        &mut hits,
++    );
++    assert_eq!(hits.tabs.len(), 2);
++    let active_rect = hits.tabs[0].0;
++    let inactive_rect = hits.tabs[1].0;
++    assert_eq!(
++        buffer[(active_rect.x, active_rect.y)].bg,
++        config.palette.active_row_bg
++    );
++    assert_ne!(
++        buffer[(active_rect.x, active_rect.y)].bg,
++        config.palette.accent
++    );
++    assert_eq!(buffer[(active_rect.x + 1, active_rect.y)].symbol(), "●");
++    assert_eq!(
++        buffer[(inactive_rect.x, inactive_rect.y)].bg,
++        config.palette.panel_bg
++    );
++    assert_eq!(buffer[(inactive_rect.x + 1, inactive_rect.y)].symbol(), "○");
++}

@@ -9,7 +9,7 @@ if [ ! -f "$work/assets/.complete" ]; then
 mkdir -p "$work/assets/herdr" "$work/assets/magpie" "$work/assets/codex-auth"
 git clone https://github.com/herdrdev/herdr.git "$work/herdr"
 git -C "$work/herdr" checkout ee5bfb5041bb3e4a49d591c72308aae3c81ecdde
-git -C "$work/herdr" apply "$root/docs/herdr-resume-command.patch" "$root/docs/herdr-remote-executable.patch"
+git -C "$work/herdr" apply "$root/docs/herdr-resume-command.patch" "$root/docs/herdr-remote-executable.patch" "$root/docs/herdr-ui-polish.patch"
 (cd "$work/herdr" && cargo build --release --locked)
 herdr=$work/assets/herdr/herdr-candidate-$target
 cp "$work/herdr/target/release/herdr" "$herdr"

@@ -307,6 +307,16 @@ func openManagedSessionPaneWithAction(s session, cli managedHerdrCLI, opts paneL
 		}
 		args = append(args, "--env", "AGENT_HARBOR_BRIDGE_START_RESULT="+startResultPath)
 	}
+	var createdWSID, placeholderTabID string
+	if opts.Placement == "tab" {
+		if wsID, tabID, hasWS := resolveOrCreateSessionWorkspace(cli.Socket, s.WorkingDirectory); hasWS && wsID != "" {
+			args = append(args, "--workspace", wsID)
+			if tabID != "" {
+				createdWSID = wsID
+				placeholderTabID = tabID
+			}
+		}
+	}
 	if opts.Placement == "split" {
 		args = append(args, "--direction", opts.Direction)
 		target := opts.TargetPane
@@ -324,6 +334,7 @@ func openManagedSessionPaneWithAction(s session, cli managedHerdrCLI, opts paneL
 	}
 	out, err := runManagedHerdr(cli, args...)
 	if err != nil {
+		closeCreatedWorkspaceOnFailure(cli.Socket, createdWSID, placeholderTabID)
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && len(exitErr.Stderr) > 0 {
 			return paneLaunchResult{}, fmt.Errorf("could not open the Herdr session pane: %s", strings.TrimSpace(string(exitErr.Stderr)))
@@ -345,13 +356,16 @@ func openManagedSessionPaneWithAction(s session, cli managedHerdrCLI, opts paneL
 	}
 	paneID := opened.Result.PluginPane.Pane.PaneID
 	tabID := opened.Result.PluginPane.Pane.TabID
+	if opts.Placement == "tab" {
+		closeWorkspacePlaceholderTab(cli.Socket, placeholderTabID, tabID)
+	}
 	if recoveryResultPath != "" {
 		if err := awaitRecoveryLaunch(recoveryResultPath); err != nil {
 			return paneLaunchResult{}, err
 		}
 	}
 	if opts.Placement == "tab" {
-		if _, err := runManagedHerdr(cli, "tab", "rename", tabID, s.Name); err != nil {
+		if _, err := runManagedHerdr(cli, "tab", "rename", tabID, herdrTabLabel(s.Name)); err != nil {
 			return paneLaunchResult{}, errors.New("session opened, but its tab name could not be set")
 		}
 	}

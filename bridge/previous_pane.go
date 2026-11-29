@@ -104,7 +104,7 @@ func inspectPreviousPane(s session, checkPending bool) (previousPane, error) {
 	}
 	matched := false
 	for _, t := range tabs.Result.Tabs {
-		if t.ID == s.HerdrTab && t.Label == s.Name {
+		if t.ID == s.HerdrTab && (t.Label == s.Name || t.Label == herdrTabLabel(s.Name)) {
 			result.Label = t.Label
 			matched = true
 		}

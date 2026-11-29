@@ -185,22 +185,21 @@ func captureAutomaticSessionName(id, token string) {
 			if agentRPC(s.HerdrSocket, "tab.get", map[string]any{"tab_id": s.HerdrTab}, &tab) != nil || tab.Tab.ID != s.HerdrTab {
 				return nil, nil
 			}
-			for _, label := range []string{pane.Pane.Label, tab.Tab.Label} {
-				if label != "" && label != s.Name && label != name {
-					// A name set directly in Herdr takes precedence too.
-					all[i].AutoNamePending = false
-					all[i].AutoNameSync = false
-					return all, nil
-				}
+			if (pane.Pane.Label != "" && pane.Pane.Label != s.Name && pane.Pane.Label != name) || !herdrTabLabelMatches(tab.Tab.Label, s.Name, name) {
+				// A name set directly in Herdr takes precedence too.
+				all[i].AutoNamePending = false
+				all[i].AutoNameSync = false
+				return all, nil
 			}
-			if all[i].Name == name && !all[i].AutoNamePending && pane.Pane.Label == name && tab.Tab.Label == name {
+			tabName := herdrTabLabel(name)
+			if all[i].Name == name && !all[i].AutoNamePending && pane.Pane.Label == name && tab.Tab.Label == tabName {
 				return nil, nil
 			}
 			var result map[string]any
 			if err := agentRPC(s.HerdrSocket, "pane.rename", map[string]any{"pane_id": s.HerdrPane, "label": name}, &result); err != nil {
 				return nil, err
 			}
-			if err := agentRPC(s.HerdrSocket, "tab.rename", map[string]any{"tab_id": s.HerdrTab, "label": name}, &result); err != nil {
+			if err := agentRPC(s.HerdrSocket, "tab.rename", map[string]any{"tab_id": s.HerdrTab, "label": tabName}, &result); err != nil {
 				return nil, err
 			}
 			all[i].Name = name
@@ -588,22 +587,21 @@ func captureAutomaticAGYSessionName(s session, id, token string) {
 			if agentRPC(s.HerdrSocket, "tab.get", map[string]any{"tab_id": s.HerdrTab}, &tab) != nil || tab.Tab.ID != s.HerdrTab {
 				return nil, nil
 			}
-			for _, label := range []string{pane.Pane.Label, tab.Tab.Label} {
-				if label != "" && label != all[i].Name && label != name {
-					// A name set directly in Herdr locks automatic renaming too.
-					all[i].AutoNamePending = false
-					all[i].AutoNameSync = false
-					return all, nil
-				}
+			if (pane.Pane.Label != "" && pane.Pane.Label != all[i].Name && pane.Pane.Label != name) || !herdrTabLabelMatches(tab.Tab.Label, all[i].Name, name) {
+				// A name set directly in Herdr locks automatic renaming too.
+				all[i].AutoNamePending = false
+				all[i].AutoNameSync = false
+				return all, nil
 			}
-			if all[i].Name == name && !all[i].AutoNamePending && pane.Pane.Label == name && tab.Tab.Label == name {
+			tabName := herdrTabLabel(name)
+			if all[i].Name == name && !all[i].AutoNamePending && pane.Pane.Label == name && tab.Tab.Label == tabName {
 				return nil, nil
 			}
 			var result map[string]any
 			if err := agentRPC(s.HerdrSocket, "pane.rename", map[string]any{"pane_id": s.HerdrPane, "label": name}, &result); err != nil {
 				return nil, err
 			}
-			if err := agentRPC(s.HerdrSocket, "tab.rename", map[string]any{"tab_id": s.HerdrTab, "label": name}, &result); err != nil {
+			if err := agentRPC(s.HerdrSocket, "tab.rename", map[string]any{"tab_id": s.HerdrTab, "label": tabName}, &result); err != nil {
 				return nil, err
 			}
 			all[i].Name = name

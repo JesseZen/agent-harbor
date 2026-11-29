@@ -483,7 +483,7 @@ func (h harborService) RenameObserved(expected sessionView, name string) error {
 	if err := agentRPC(expected.HerdrSocket, "pane.rename", map[string]any{"pane_id": expected.HerdrPane, "label": strings.TrimSpace(name)}, &result); err != nil {
 		return err
 	}
-	return agentRPC(expected.HerdrSocket, "tab.rename", map[string]any{"tab_id": expected.HerdrTab, "label": name}, &result)
+	return agentRPC(expected.HerdrSocket, "tab.rename", map[string]any{"tab_id": expected.HerdrTab, "label": herdrTabLabel(name)}, &result)
 }
 
 func (harborService) Remove(a sessionApproval) error {

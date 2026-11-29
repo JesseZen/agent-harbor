@@ -40,17 +40,23 @@ func readPopupFile(path string) (string, error) {
 }
 
 func generatedConfigExecutable(config string, shortcuts shortcutPreferences) string {
-	_, status, found := strings.Cut(config, `tab_bar_right = [{ type = "command", command = `)
-	var command string
-	if !found || json.NewDecoder(strings.NewReader(status)).Decode(&command) != nil || !strings.HasPrefix(command, "'") {
-		return ""
+	extract := func(prefix, suffix string) string {
+		_, rest, found := strings.Cut(config, prefix)
+		var command string
+		if !found || json.NewDecoder(strings.NewReader(rest)).Decode(&command) != nil || !strings.HasPrefix(command, "'") {
+			return ""
+		}
+		quoted, ok := strings.CutSuffix(command[1:], suffix)
+		if !ok {
+			return ""
+		}
+		return strings.ReplaceAll(quoted, "'\\''", "'")
 	}
-	quoted, ok := strings.CutSuffix(command[1:], "' _status")
-	if !ok {
-		return ""
+	executable := extract("type = \"popup\"\ncommand = ", "' _app")
+	if executable == "" {
+		executable = extract(`tab_bar_right = [{ type = "command", command = `, "' _status")
 	}
-	executable := strings.ReplaceAll(quoted, "'\\''", "'")
-	if filepath.IsAbs(executable) && (config == configWithShortcuts(executable, shortcuts) || shortcuts == defaultShortcuts() && config == legacyHerdrConfig(executable)) {
+	if filepath.IsAbs(executable) && recognizedHerdrConfig(config, executable, shortcuts) {
 		return executable
 	}
 	return ""
@@ -79,7 +85,9 @@ func (f popupFiles) prepare(root string, env []string, entry packageEntry, bin s
 	var server popupServer
 	if pending != "" {
 		var backup popupBackup
-		if json.Unmarshal([]byte(pending), &backup) != nil || !entry.ownsVersion(backup.Executable) || backup.Selector != entry.selector ||
+		validBackupExec := json.Unmarshal([]byte(pending), &backup) == nil && backup.Executable != "" &&
+			(backup.Executable == bin || backup.Executable == nextBin || entry.ownsVersion(backup.Executable))
+		if !validBackupExec || backup.Selector != entry.selector ||
 			generatedConfigExecutable(backup.Config, shortcuts) != backup.Executable ||
 			(previous != backup.Config && previous != next) || (manifest != herdrManifest(backup.Executable) && manifest != nextManifest) {
 			return errors.New("popup upgrade journal does not match the workspace files or installation")
@@ -107,7 +115,7 @@ func (f popupFiles) prepare(root string, env []string, entry packageEntry, bin s
 		}
 	}
 	if running {
-		if priorBin == nextBin {
+		if priorBin == nextBin && previous == next {
 			if manifest == "" {
 				return errors.New("managed Harbor plugin manifest is missing")
 			}

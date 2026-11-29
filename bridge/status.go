@@ -1,66 +1,60 @@
 package main
 
-import (
-	"encoding/json"
-	"io"
-	"net/http"
-	"os"
-	"path/filepath"
-	"strings"
-	"time"
-)
+import "strings"
 
-// The tab bar reads only Harbor's recorded default and makes one bounded
-// loopback request. A reachable server is not evidence of configuration identity.
+// harborStatus renders the compact Herdr tab_bar_right badge using only local
+// shortcut preferences, keeping the tab bar concise without network probes.
 func harborStatus() string {
-	entry := "⚓ Harbor ^B a · Magpie ^B m"
-	root, err := bridgeHome()
-	if err != nil {
-		return entry + " · unknown"
+	p := defaultShortcuts()
+	if root, err := bridgeHome(); err == nil {
+		loaded, readErr := readShortcuts(root)
+		if readErr != nil {
+			return "⚓"
+		}
+		p = loaded
 	}
-	if p, e := readShortcuts(root); e == nil {
-		prefix := statusKey(p.prefixes()[0])
-		harbor := strings.Replace(p.bindings(shortcutHarbor)[0], "prefix+", prefix+" ", 1)
-		magpie := strings.Replace(p.bindings(shortcutMagpie)[0], "prefix+", prefix+" ", 1)
-		entry = "⚓ Harbor " + harbor + " · Magpie " + magpie
-	} else {
-		entry = "⚓ Harbor · shortcut settings need attention"
+	key := preferredHarborStatusKey(p)
+	if key == "" {
+		return "⚓"
 	}
-	data, err := os.ReadFile(filepath.Join(root, "magpie.json"))
-	if os.IsNotExist(err) {
-		return entry + " · local"
+	return "⚓ " + key
+}
+
+func preferredHarborStatusKey(p shortcutPreferences) string {
+	bindings := p.bindings(shortcutHarbor)
+	if len(bindings) == 0 {
+		return ""
 	}
-	var registry magpieRegistry
-	if err != nil || json.Unmarshal(data, &registry) != nil {
-		return entry + " · unknown"
+	for _, b := range bindings {
+		if !strings.HasPrefix(b, "prefix+") {
+			return statusKey(b)
+		}
 	}
-	instance, ok := registry.defaultInstance()
-	if !ok {
-		return entry + " · local"
-	}
-	base, err := parseGatewayAddress(instance.Address)
-	if err != nil {
-		return entry + " · unknown"
-	}
-	client := &http.Client{Timeout: 150 * time.Millisecond, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	defer client.CloseIdleConnections()
-	response, err := client.Get(base + "/")
-	if err != nil {
-		return entry + " · offline"
-	}
-	defer response.Body.Close()
-	var report struct {
-		Name string `json:"name"`
-	}
-	if response.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&report) != nil || report.Name != "magpie" {
-		return entry + " · unknown"
-	}
-	return entry + " · online (identity unchecked)"
+	prefix := statusKey(p.prefixes()[0])
+	return strings.Replace(bindings[0], "prefix+", prefix+" ", 1)
 }
 
 func statusKey(key string) string {
+	if letter, ok := strings.CutPrefix(key, "ctrl+alt+"); ok && len(letter) == 1 {
+		return "^Alt+" + strings.ToUpper(letter)
+	}
 	if letter, ok := strings.CutPrefix(key, "ctrl+"); ok && len(letter) == 1 {
 		return "^" + strings.ToUpper(letter)
+	}
+	if letter, ok := strings.CutPrefix(key, "alt+"); ok && len(letter) == 1 {
+		return "Alt+" + strings.ToUpper(letter)
+	}
+	if strings.HasPrefix(key, "f") && len(key) >= 2 && len(key) <= 3 {
+		allDigits := true
+		for i := 1; i < len(key); i++ {
+			if key[i] < '0' || key[i] > '9' {
+				allDigits = false
+				break
+			}
+		}
+		if allDigits {
+			return strings.ToUpper(key)
+		}
 	}
 	return key
 }

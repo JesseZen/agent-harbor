@@ -953,15 +953,15 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m.update(msg.result)
 	case appResult:
-		if msg.err == nil && m.action == stopAndRemoveAction {
-			return m.closePopup()
-		}
 		m.screen = "sessions"
 		m.notice = "Action completed"
 		if msg.err != nil {
 			m.notice = msg.err.Error()
 			m.screen = "error"
-		} else if m.action == "remove" {
+		} else if m.action == "remove" || m.action == stopAndRemoveAction {
+			if m.action == stopAndRemoveAction {
+				m.notice = "Stopped and removed " + m.reviewed.Name + "."
+			}
 			nextID := m.neighborRowIDAfterRemoval(m.reviewed.ID)
 			for i := range m.sessions {
 				if m.sessions[i].ID == m.reviewed.ID {

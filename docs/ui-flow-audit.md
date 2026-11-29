@@ -43,19 +43,19 @@ macOS arm64 上使用真实 Herdr 0.9.5 / tmux 3.6b 和合成会话，在 `160×
 待验证项：
 - Unicode 15 PNG 批量重渲染、Linux amd64 / 远端 SSH 工作区实机与原生终端像素截图。
 
-## 弹窗右上角回退与关闭控件（2026-11-28）
+## 弹窗右上角回退与关闭控件（2026-11-29 更新）
 
 已实现：
-- 按页面层级渲染顶栏窗口控件（`bridge/app_header_controls.go`）：复用第 0 行标题栏右侧空白区，零新增高度与嵌套边框。5 个顶层主 Tab（`Sessions`、`Extensions`、`Connections · Gateways/Remote`、`Accounts`、`Settings` 总览）及不可取消等待页（`Working` / `busy` / `magpie-busy` / `accounts-resetting`）仅渲染 2 格宽右缘对齐关闭热区 ` ✕`（`win:close`，与右侧滚动条同在第 `Width-1` 列垂直对齐）；有上级入口的子页面、确认页、详情页、`Archived` 视图、`Settings` 子页、`New session` 工作台及 `Options` 编辑器同时渲染 ` ←   ✕`（`win:back` + `win:close`）。
-- 鼠标交互与防误触语义：常态使用 `muted` 暗灰字，悬停高亮复用 `selBg`（`NO_COLOR` 下显示 `[←]` / `>✕`，`AGENT_HARBOR_ASCII=1` 退化为纯 ASCII `<` / `x`）。点击 `←` 直接退回上一级页面（在 `Archived` 搜索聚焦、`Extensions Discover` 搜索聚焦、`New session` 子页搜索/编辑态与 `Remote` 第 2 步内联编辑态下均一步退回上级，无需二次点击）；点击 `✕` 清理在途轮询/远端探测/登录监听并直接退出整个弹窗（不影响后台独立 Herdr tab 中的 CLI 升级任务）；在嵌套 `Settings` Tab（含子页）或 `Options` 存在未保存修改时，首次点击 `✕` 先展示未保存告警，再次点击才丢弃改动并关闭整个弹窗。
-- 长文档固定顶栏与滚动条避让（`bridge/app_ui.go` `PinnedTop`）：`secondaryDocument`、`reviewLayout`、`Connections`、`Accounts`、`Settings` 绑定页、`Extensions Discover`、`New session` / `Options` 与 `Remote` 详情/进度页固定第 0 行标题栏不随正文滚出视口，右侧比例滚动条 `scrollRail` 自第 1 行起绘制，确保滚动状态下 `←` / `✕` 始终可见可点且不被 `│`/`█` 覆盖。
+- 按页面层级渲染顶栏窗口控件（`bridge/app_header_controls.go`、`bridge/app_style.go`）：复用第 0 行标题栏右侧，零新增高度与嵌套边框。常规宽度下每个按钮为 **5 列宽**（极窄 `< 20` 列退化为 3 列），主 Tab 及不可取消等待页渲染右缘对齐的 `  ✕  `（`win:close`，`#6E383C` 暗红底 + `#ECECF2` 亮白粗体，悬停 `#B84A52`），有上级入口的子页面（含 `Archived`、`Settings` 子页、`New session` 工作台及 `Options`）在左侧 **0 间距无缝并排** 渲染 `  ←  `（`win:back`，`#4B505F` 灰蓝底 + `#ECECF2` 亮白粗体，悬停 `#80D8CF` 青绿底配深字），总宽 10 列、右缘直达 Harbor 弹窗 `Width-1` 列。`NO_COLOR` / `AGENT_HARBOR_ASCII=1` 退化为 `[ ← ][ ✕ ]` / `[ < ][ x ]`（悬停 `[>←<]` / `[>✕<]`）。
+- 手机触控容错与防误触：按钮正下方第 1 行在没有任何现有可点击控件且无可见正文（忽略最右列 1 格非交互滚动条）时，热区隐形向下扩展至第 1 行（`5×2`，界面无额外边框/底色），不抢占 Tab 或正文点击。点击 `←` 一步退回上级，点击 `✕` 清理在途任务并退出弹窗（`Settings` 或 `Options` 未保存修改先告警再关闭）。
+- 长文档固定顶栏与滚动条避让（`bridge/app_ui.go` `PinnedTop`）：`secondaryDocument`、`reviewLayout`、`Connections`、`Accounts`、`Settings` 绑定页、`Extensions Discover`、`New session` / `Options` 与 `Remote` 详情/进度页固定第 0 行标题栏不随正文滚出视口，右侧比例滚动条 `scrollRail` 自第 1 行起绘制。
 
 验证结果（macOS arm64）：
-- 隔离 `env -i` 下 `GOWORK=off go vet ./...`、专项与跨页 `-race` 回归组及全量 `go test -count=1 ./...`（`215.95s`）全部通过。
-- 隔离真实 Herdr `0.9.5` / tmux 四尺寸弹窗门禁 `bridge/tests/header_controls_popup.py`（原生 `codex 0.172.0`，外层 `160×45`、`100×30`、`80×24`、`60×24`）全量通过。
+- 隔离 `env -i` 下 `GOWORK=off go vet ./...`、专项 `TestHeaderControls*`（含 TrueColor 色值、无缝贴合、第 1 行容错热区与 Tab/正文防误抢、无色与 ASCII 6 尺寸零溢出）全部通过。
+- 隔离真实 Herdr `0.9.5` / tmux 四尺寸弹窗门禁 `bridge/tests/header_controls_popup.py`（原生 `codex`，外层 `160×45`、`100×30`、`80×24`、`60×24`，含窄屏第 1 行空白容错点击关闭）全量通过。
 
 待验证项：
-- Linux amd64 / 远端工作区实机与原生终端像素截图。
+- `bridge/tests/render_terminal.cjs` Unicode 15 批量重渲染（本轮以真实 Herdr ANSI 捕获经 Chrome ANSI 渲染目视复核）、Linux amd64 / 远端工作区实机与原生终端像素截图。
 
 ## AGY 原生风格会话底栏、Codex/AGY 整体+单轮双缓存与 Codex 右栏预览接入（2026-11-28）
 
@@ -76,10 +76,10 @@ macOS arm64 上使用真实 Herdr 0.9.5 / tmux 3.6b 和合成会话，在 `160×
 
 待验证项：本机 `./bridge/dev-run.sh` 真机已登录 AGY `Inherit` / `Harbor` 切换实测、真实官方 Codex 线上额度、Linux/远端工作区实机与原生终端像素截图。
 
-## Sessions 运行中会话移除（2026-11-28）
+## Sessions 运行中会话移除（2026-11-29 更新）
 
-- `x` 打开确认页。运行中显示 `Stop and remove` 和当前状态，`Working` 明示任务会中断。Enter 或点击底栏确认，Esc 返回原会话。确认后由独立进程等客户端退出并取得启动锁，关闭目标窗格，移除记录和预览。从别的窗格发起时，成功后也关闭弹窗，发起操作的窗格可继续使用。停止或删除失败时，仍打开的弹窗显示原因。已停止和 Archived 会话沿用 `Remove record`。
-- macOS arm64 隔离 Herdr 0.9.5 / tmux 3.6b 覆盖外层 `160×45`、`100×30`、`80×24`、`60×24`，验证取消、等待、启动锁交接、退出后移除和历史保留。拒绝退出或窗格已有其他前台任务时，记录和窗格均保留。Codex 0.172.0 和 AGY 测试客户端分别从目标窗格和另一个窗格发起操作，均成功关窗、删除记录，另一窗格仍可输入。真实登录 AGY、Linux 和远端工作区待验证。[测试入口](../bridge/tests/README.md#sessions-stopped-preview)
+- `x` 打开确认页。运行中显示 `Stop and remove` 和当前状态，`Working` 明示任务会中断；说明改为关闭目标窗格并移除 Harbor 记录（不再提及关闭当前弹窗）。Enter 或点击底栏确认，Esc 返回原会话。确认后由独立进程等客户端退出并取得启动锁，关闭目标窗格，移除记录和预览。从别的窗格发起时，成功后默认**保留弹窗打开**、回到 `Sessions` 列表并切焦相邻行，同时显示 `Stopped and removed <名称>.`；从目标会话自身窗格发起时，关闭该宿主窗格会由 Herdr 连带关闭挂在其上的弹窗，移除流程仍正常完成。停止或删除失败时，仍打开的弹窗显示原因。已停止和 Archived 会话沿用 `Remove record`。
+- macOS arm64 隔离 Herdr 0.9.5 / tmux 3.6b 覆盖外层 `160×45`、`100×30`、`80×24`、`60×24`（`sessions_stopped_preview.py` 与 `stop_remove_clients.py`），验证取消、等待、启动锁交接、从目标窗格自删与从另一窗格删除后弹窗留在列表、以及历史保留。拒绝退出或窗格已有其他前台任务时，记录和窗格均保留。Codex 与 AGY 测试客户端均通过。真实登录 AGY、Linux 和远端工作区待验证。[测试入口](../bridge/tests/README.md#sessions-stopped-preview)
 
 ## Harbor Codex 会话底栏（2026-11-28）
 

@@ -105,13 +105,16 @@ def exercise(root, tools, client):
                 if panes() != {survivor}:
                     return False
                 saved = records()
-                if remove:
+                if remove and from_target:
                     return not saved and '┌popup' not in frame
+                if remove:
+                    return not saved and 'Search sessions' in frame and 'Stopped and removed Stop fixture.' in frame
                 return len(saved) == 1 and saved[0].get('last_exit_at') and 'Search sessions' in frame
 
             until(completed, f'{client}: {action} completed')
-            if not remove:
+            if not (remove and from_target):
                 keys('q')
+                until(lambda: '┌popup' not in capture(), 'close popup after return to Sessions')
             marker = f'survivor-{action.replace(" ", "-")}-{from_target}'
             rpc('pane.send_input', pane_id=survivor, text=f"printf 'survivor-%s\\n' '{marker[9:]}'", keys=['Enter'])
             until(lambda: marker in capture(), 'surviving pane usable')

@@ -486,7 +486,8 @@ def exercise(args, root: Path):
         name = 'Remove fixture'
 
         def live_remove_row(activity):
-            return any(name in line and activity.title() in line for line in capture().splitlines())
+            prefix = name[:10]
+            return any((name in line or prefix in line) and activity.title() in line for line in capture().splitlines())
 
         def filter_remove_fixture():
             key('/')
@@ -522,10 +523,25 @@ def exercise(args, root: Path):
                 tm('resize-window', '-t', 'stopped:0', '-x', str(columns), '-y', str(rows))
                 until(lambda: popup_size() == inner, f'resize {columns}x{rows}')
 
-            record = open_remove_fixture(f'run-remove-{columns}', '1.0', 'working', from_target=columns == 160)
+            from_target = columns == 160
+            record = open_remove_fixture(f'run-remove-{columns}', '1.0', 'working', from_target=from_target)
             frame = capture()
+            popup_lines = []
+            popup_left = -1
+            for line in frame.splitlines():
+                if '┌popup' in line:
+                    popup_left = line.index('┌popup')
+                    continue
+                if popup_left >= 0:
+                    if '└' in line[popup_left:] and '┘' in line[popup_left:]:
+                        break
+                    right_bar = line.rfind('│')
+                    if right_bar > popup_left:
+                        popup_lines.append(line[popup_left + 1:right_bar])
+            popup_text = ' '.join(' '.join(popup_lines).split())
             for value in ('Working', 'interrupt the current task', 'conversation history is kept', 'Cancel'):
-                assert value in ' '.join(frame.replace('│', ' ').split()), (columns, value, frame)
+                assert value in popup_text, (columns, value, frame)
+            assert 'this popup' not in popup_text, (columns, frame)
             save_ansi('stop-remove-confirm', columns)
 
             key('Escape')
@@ -551,9 +567,14 @@ def exercise(args, root: Path):
                 time.sleep(0.35)
                 assert 'Stopping…' in capture(), 'removal must wait for the runner lock'
             until(lambda: all(r['id'] != remove_id for r in json.loads(sessions_file.read_text())), 'record removed')
-            until(lambda: popup_size() is None, 'confirmation popup closed')
+            if from_target:
+                until(lambda: popup_size() is None, 'target pane close also closed its host popup')
+            else:
+                until(
+                    lambda: popup_size() is not None and f'Stopped and removed {name}.' in capture(),
+                    'popup stayed open on Sessions with removal notice',
+                )
             assert all(p['pane_id'] != record['herdr_pane'] for p in rpc('pane.list')['panes'])
-            rpc('pane.focus', pane_id=prior2)
             assert not (snap_dir / f'{remove_id}.json').exists()
             assert history.read_bytes() == original_history
             try:
@@ -563,9 +584,11 @@ def exercise(args, root: Path):
             else:
                 raise AssertionError('removed fixture process is still running')
             save_ansi('stop-remove-success', columns)
-            key('C-b', 'a')
-            until(lambda: popup_size() is not None, 'reopen Sessions on surviving pane')
-            filter_remove_fixture()
+            if from_target:
+                rpc('pane.focus', pane_id=prior2)
+                key('C-b', 'a')
+                until(lambda: popup_size() is not None, 'reopen Sessions on surviving pane')
+                filter_remove_fixture()
 
         record = open_remove_fixture('run-remove-timeout', 'ignore', 'idle')
         assert 'Idle' in capture() and 'interrupt the current task' not in capture()

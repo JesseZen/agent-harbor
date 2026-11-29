@@ -150,12 +150,12 @@ def main():
                 return idx + 1, lines[idx + 1]
         raise AssertionError(f"popup border not found in:\n{capture()}")
 
-    def click_header_glyph(glyph: str):
+    def click_header_glyph(glyph: str, row_offset: int = 0):
         row_idx, line = popup_header_row()
         pos = line.rfind(glyph)
         assert pos >= 0, f"glyph {glyph!r} not found in popup header row: {line!r}"
         col_1based = str_cells(line[:pos]) + 1
-        row_1based = row_idx + 1
+        row_1based = row_idx + 1 + row_offset
         tm(
             "send-keys",
             "-t",
@@ -308,7 +308,8 @@ def main():
                 click_header_glyph("✕")
                 wait_absent("┌popup")
             else:
-                click_header_glyph("✕")
+                # Verify row-1 blank touch-tolerance click directly below ✕ closes popup on narrow/mobile sizes.
+                click_header_glyph("✕", row_offset=1)
                 wait_absent("┌popup")
 
         print("PASS: header_controls_popup verified across 160x45, 100x30, 80x24, 60x24")

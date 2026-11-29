@@ -15,28 +15,80 @@ const (
 	winCloseID = "win:close"
 )
 
-func renderWindowControlButton(glyph string, hovered, flushRight bool) string {
-	label := " " + glyph + " "
-	if flushRight {
-		label = " " + glyph
-	}
-	if colorOff() && hovered {
-		if flushRight {
-			label = ">" + glyph
+func renderWindowControlButton(glyph string, isClose, hovered bool, width int) string {
+	var label string
+	if colorOff() {
+		if width >= 5 {
+			if hovered {
+				label = "[>" + glyph + "<]"
+			} else {
+				label = "[ " + glyph + " ]"
+			}
 		} else {
-			label = "[" + glyph + "]"
+			if hovered {
+				label = ">" + glyph + "<"
+			} else {
+				label = "[" + glyph + "]"
+			}
+		}
+		return label
+	}
+	if width >= 5 {
+		label = "  " + glyph + "  "
+	} else {
+		label = " " + glyph + " "
+	}
+	var fgRole, bgRole string
+	if isClose {
+		fgRole = "text"
+		bgRole = "closeBg"
+		if hovered {
+			bgRole = "closeHoverBg"
+		}
+	} else {
+		fgRole = "text"
+		bgRole = "border"
+		if hovered {
+			fgRole = "ink"
+			bgRole = "brand"
 		}
 	}
-	style := fg("muted")
-	if hovered {
-		style = fg("text").Bold(true).Background(lipgloss.Color(harborPalette["selBg"]))
-	}
+	style := lipgloss.NewStyle().
+		Foreground(lipgloss.Color(harborPalette[fgRole])).
+		Background(lipgloss.Color(harborPalette[bgRole])).
+		Bold(true)
 	return paint(style, label)
 }
 
-// stampWindowControls places top-right Back (subpages only) and Close targets on
-// row 0 without adding a chrome line or nested border. Close aligns vertically
-// with the right-edge scroll rail (column Width-1).
+func windowControlRow1Safe(p uiPage, btnX, btnW int) bool {
+	if p.Height < 5 || len(p.Lines) < 2 {
+		return false
+	}
+	for _, r := range p.Hits {
+		if r.ID == winBackID || r.ID == winCloseID {
+			continue
+		}
+		if r.Y <= 1 && 1 < r.Y+r.H && r.X < btnX+btnW && btnX < r.X+r.W {
+			return false
+		}
+	}
+	plain := ansi.Strip(p.Lines[1])
+	rowW := max(1, p.Width-1)
+	if ansi.StringWidth(plain) == rowW {
+		trimmed := strings.TrimRight(plain, "│█|#")
+		if ansi.StringWidth(plain)-ansi.StringWidth(trimmed) == 1 {
+			plain = trimmed
+		}
+	}
+	plain = strings.TrimRight(plain, " ")
+	return 1+ansi.StringWidth(plain) <= btnX
+}
+
+// stampWindowControls places seamless, high-contrast top-right Back (subpages
+// only) and Close targets on row 0, flush with column Width-1, without adding a
+// chrome line or nested border. When row 1 directly underneath a button is
+// unoccupied by interactive hits or text, the hit target extends to row 1 for
+// easier mobile touch input while remaining visually unchanged.
 func stampWindowControls(p uiPage, showBack bool, hover string) uiPage {
 	if p.tooSmall || len(p.Lines) == 0 || p.Height < 4 || p.Width < 14 {
 		return p
@@ -46,16 +98,20 @@ func stampWindowControls(p uiPage, showBack bool, hover string) uiPage {
 	if asciiUI() {
 		backGlyph, closeGlyph, ellipsis = "<", "x", "."
 	}
+	btnW := 5
+	if rowW < 20 {
+		btnW = 3
+	}
 	if rowW < 15 {
 		showBack = false
 	}
-	closeBtn := renderWindowControlButton(closeGlyph, hover == winCloseID, true)
+	closeBtn := renderWindowControlButton(closeGlyph, true, hover == winCloseID, btnW)
 	controls := closeBtn
-	controlsW := 2
+	controlsW := btnW
 	if showBack {
-		backBtn := renderWindowControlButton(backGlyph, hover == winBackID, false)
-		controls = backBtn + " " + closeBtn
-		controlsW = 6
+		backBtn := renderWindowControlButton(backGlyph, false, hover == winBackID, btnW)
+		controls = backBtn + closeBtn
+		controlsW = btnW * 2
 	}
 
 	leftBudget := max(1, rowW-controlsW-2)
@@ -71,9 +127,19 @@ func stampWindowControls(p uiPage, showBack bool, hover string) uiPage {
 		}
 	}
 	if showBack {
-		hits = append(hits, uiRect{X: 1 + rowW - controlsW, Y: 0, W: 3, H: 1, ID: winBackID})
+		backX := 1 + rowW - controlsW
+		backH := 1
+		if windowControlRow1Safe(p, backX, btnW) {
+			backH = 2
+		}
+		hits = append(hits, uiRect{X: backX, Y: 0, W: btnW, H: backH, ID: winBackID})
 	}
-	hits = append(hits, uiRect{X: 1 + rowW - 2, Y: 0, W: 2, H: 1, ID: winCloseID})
+	closeX := 1 + rowW - btnW
+	closeH := 1
+	if windowControlRow1Safe(p, closeX, btnW) {
+		closeH = 2
+	}
+	hits = append(hits, uiRect{X: closeX, Y: 0, W: btnW, H: closeH, ID: winCloseID})
 	p.Hits = hits
 	return p
 }

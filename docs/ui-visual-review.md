@@ -20,11 +20,11 @@
 
 已在 macOS arm64 隔离真实 Herdr `0.9.5` / tmux `3.6b` 下通过 `new_session_workbench_popup.py`、`header_controls_popup.py` 与 `cli_clients_popup.py` 四尺寸实机校验及 Go 7 尺寸零溢出测试；Unicode 15 PNG 重渲染、Linux/远端实机与原生终端像素截图待补。
 
-## 弹窗右上角回退与关闭控件（2026-11-28）
+## 弹窗右上角回退与关闭控件（2026-11-29 更新）
 
-弹窗顶栏控件直接锚定在第 0 行标题栏最右侧（`✕` 与右侧滚动条同在第 `Width-1` 列垂直对齐），不增加独立工具栏行或外框：顶层主 Tab 仅渲染 2 格宽的暗灰 ` ✕`；进入带上级入口的子页面（含 `New session` 工作台与 `Options`）时在左侧并列渲染 3 格宽 ` ← ` 并留 1 格缓冲间距（总宽 6 格，`←` 与 `✕` 间保持 3 格视觉间距），左侧超长标题预留至少 2 格呼吸间距后截断。`✕` 选用东亚宽度中立的 `U+2715`（避免 `U+00D7` 在 CJK 终端倍宽错位），常态为低对比度 `muted` 灰字，悬停切换 `text` 粗体配 `selBg` 底色；`NO_COLOR` 悬停使用等宽 `[←]` / `>✕`，`AGENT_HARBOR_ASCII=1` 退化为 `<` / `x`。长文档滚动时第 0 行固定不动，比例滚动条从第 1 行起绘制，正下方垂直承接 `✕` 而不遮挡按钮。
+弹窗顶栏控件锚定在第 0 行标题栏最右侧（右缘直达 Harbor PTY 的 `Width-1` 列，正下方承接比例滚动条），不增加独立工具栏行或外框：按钮放大为 **5 列宽**高对比色块（`< 20` 列退化为 3 列），主 Tab 渲染 `  ✕  `（`#6E383C` 暗红底 + `#ECECF2` 亮白粗体，悬停 `#B84A52`）；进入带上级入口的子页面时在左侧 **0 间距无缝并排** 渲染 `  ←  `（`#4B505F` 灰蓝底 + `#ECECF2` 亮白粗体，悬停 `#80D8CF` 青绿底配 `#22252E` 深字），总宽 10 列，左侧超长标题预留至少 2 格呼吸间距后截断。`NO_COLOR` / `AGENT_HARBOR_ASCII=1` 退化为 `[ ← ][ ✕ ]` / `[ < ][ x ]`（悬停 `[>←<]` / `[>✕<]`）。长文档滚动时第 0 行固定不动，比例滚动条从第 1 行起绘制；按钮正下方第 1 行空白区域开启隐形向下容错热区（`5×2`），界面不绘制额外边框。注：Herdr 自身弹窗外框在 PTY 左右两侧保留 1 格 `#181825` 边框边距，位于 Harbor 控制范围之外。
 
-已在 macOS arm64 隔离真实 Herdr `0.9.5` / tmux（外层 `160×45`、`100×30`、`80×24`、`60×24`）运行 `bridge/tests/header_controls_popup.py` 采集 22 帧脱敏 ANSI（`header-sessions`、`header-details` 滚动态、`header-archived` 搜索态、`header-confirm`、`header-settings` 及 `160×45` 下的 `header-settings-sub`、`header-settings-unsaved`），经仓库 `bridge/tests/render_terminal.cjs`（Unicode 15-graphemes，`--check-divider`，`60×24` 带 `--rows 24`）生成 PNG 并逐帧目视核对：四尺寸边框与右缘对齐完整、`80×24`（内层 `41×16`）与 `60×24`（内层 `46×15`）窄屏标题与 `←  ✕` 无碰撞、滚动详情页顶栏固定且滚动条起点准确、未保存红色告警层次分明（属真实终端捕获的 Unicode 15 重渲染，非原生像素截图）。Linux/远端实机与原生终端像素截图待补。
+已在 macOS arm64 隔离真实 Herdr `0.9.5` / tmux（外层 `160×45`、`100×30`、`80×24`、`60×24`）通过 `bridge/tests/header_controls_popup.py` 并以 Chrome ANSI 渲染目视核对宽屏与 `60×24` 手机窄屏的 `Sessions` 与 `Session details`（属真实终端 ANSI 捕获的浏览器重渲染，非原生终端像素截图）；Unicode 15 `render_terminal.cjs` 重渲染、Linux/远端实机与原生终端像素截图待补。
 
 ## AGY 原生风格底栏与 Codex/AGY 双缓存右栏预览（2026-11-28）
 
@@ -34,11 +34,11 @@ Harbor `Sessions` 宽屏右栏预览对 Codex 与 AGY 统一采用双层缓存�
 
 已在 macOS arm64 捕获 10 帧脱敏 ANSI（AGY 底栏 `160/100/80/60` 四尺寸、`Sessions` Codex 收起/展开对比、Herdr 弹窗 `Details` 四尺寸），经 `bridge/tests/render_terminal.cjs`（Unicode 15-graphemes，`--check-divider`）重渲染为 PNG 并逐张目视核对（捕获了原 `Last turn cache` / `Reported thread` 15 字符标签导致的 1 列右偏并修正为 `Turn cache` / `Thread ID` 严格对齐第 16 列）。真机已登录 AGY 实切、Linux/远端实机与原生终端像素截图待补。
 
-## Sessions 运行中会话移除（2026-11-28）
+## Sessions 运行中会话移除（2026-11-29 更新）
 
-`Stop and remove` 复用确认页的会话字段和固定底栏。名称下展示状态，`Working` 的中断说明用琥珀色并保留文字提示。确认文案说明会关闭目标窗格和本次弹窗，窄屏折行，底栏仍可见。执行页沿用相同标题和会话名显示等待状态。成功后直接关闭弹窗。失败页显示原因、记录保留提示和返回动作。
+`Stop and remove` 复用确认页的会话字段和固定底栏。名称下展示状态，`Working` 的中断说明用琥珀色并保留文字提示。确认文案说明会关闭目标窗格并移除 Harbor 记录（保留历史），窄屏折行，底栏仍可见。执行页沿用相同标题和会话名显示等待状态。从其他窗格发起成功后保持弹窗打开、回到 `Sessions` 列表并展示 `Stopped and removed <名称>.`；从目标窗格发起时随目标窗格一同关闭。失败页显示原因、记录保留提示和返回动作。
 
-macOS arm64 隔离 Herdr 0.9.5 / tmux 3.6b 覆盖外层 `160×45`、`100×30`、`80×24`、`60×24` 的确认、进度、成功关窗和最窄尺寸的超时页。20 帧终端捕获通过 Unicode 15 重渲染检查，`60×24` 确认页的关窗说明和底栏操作均完整可见。Linux、远端和原生终端像素截图待验证。
+macOS arm64 隔离 Herdr 0.9.5 / tmux 3.6b 覆盖外层 `160×45`、`100×30`、`80×24`、`60×24` 的确认、进度、成功返回/关窗与超时保护，并经 Chrome ANSI 渲染目视核对 `100×30` 确认页与成功后留弹窗列表页（真实终端 ANSI 捕获的浏览器重渲染，非原生像素截图）。Unicode 15 `render_terminal.cjs` 复核、Linux、远端和原生终端像素截图待补。
 
 ## Harbor Codex 会话底栏（2026-11-28）
 

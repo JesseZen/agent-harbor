@@ -20,6 +20,7 @@ var harborPalette = map[string]string{
 	"section": "#BEB7F2", "title": "#94B9EF", "key": "#B4B7C2",
 	"ok": "#99C793", "warn": "#DAB77E", "bad": "#E3A09B",
 	"idle": "#9397A4", "selBg": "#3A4050",
+	"closeBg": "#6E383C", "closeHoverBg": "#B84A52",
 }
 
 // keysMark prefixes body lines that list keyboard shortcuts ("s start  x stop").

@@ -6,7 +6,9 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/muesli/termenv"
 )
 
 func findPageHit(p uiPage, id string) (uiRect, bool) {
@@ -349,13 +351,23 @@ func TestHeaderControlsPinnedScrollRailSizesHoverAndASCII(t *testing.T) {
 	if strings.HasSuffix(strings.TrimRight(lines[0], " "), "│") || strings.HasSuffix(strings.TrimRight(lines[0], " "), "█") {
 		t.Fatalf("scrollRail overwrote row 0 close button: %q", lines[0])
 	}
+	closeHit, ok := findPageHit(p, winCloseID)
+	if !ok || closeHit.W != 5 || closeHit.X+closeHit.W-1 != m.width-1 {
+		t.Fatalf("scrolled detail win:close hit %v not 5-wide flush with right edge %d", closeHit, m.width-1)
+	}
+	backHit, ok := findPageHit(p, winBackID)
+	if !ok || backHit.W != 5 || backHit.X+backHit.W != closeHit.X {
+		t.Fatalf("scrolled detail win:back hit %v not 5-wide seamless next to close %v", backHit, closeHit)
+	}
+	if backHit.H != 2 || closeHit.H != 2 {
+		t.Fatalf("expected row-1 blank touch tolerance (H=2), got back=%v close=%v", backHit, closeHit)
+	}
 	hasRail := false
-	closeCol := ansi.StringWidth(strings.TrimSuffix(lines[0], "✕"))
 	for _, line := range lines[1 : len(lines)-2] {
 		if idx := strings.IndexAny(line, "│█"); idx >= 0 {
 			hasRail = true
-			if railCol := ansi.StringWidth(line[:idx]); railCol != closeCol {
-				t.Fatalf("close glyph col %d != scroll rail col %d:\nrow0: %q\nrowN: %q", closeCol, railCol, lines[0], line)
+			if railCol := ansi.StringWidth(line[:idx]); railCol != closeHit.X+closeHit.W-1 {
+				t.Fatalf("close right edge %d != scroll rail col %d:\nrow0: %q\nrowN: %q", closeHit.X+closeHit.W-1, railCol, lines[0], line)
 			}
 			break
 		}
@@ -363,30 +375,101 @@ func TestHeaderControlsPinnedScrollRailSizesHoverAndASCII(t *testing.T) {
 	if !hasRail {
 		t.Fatal("expected scroll rail on body rows >= 1")
 	}
-	if _, ok := findPageHit(p, winBackID); !ok {
-		t.Fatal("scrolled detail lost win:back hit")
-	}
-	if closeHit, ok := findPageHit(p, winCloseID); !ok || closeHit.X+closeHit.W-1 != m.width-1 {
-		t.Fatalf("scrolled detail win:close hit %v not flush with right edge %d", closeHit, m.width-1)
-	}
 
-	// NO_COLOR hover indicators.
+	// Row-1 blank touch tolerance must never steal clicks from tabs or occupied row-1 cells.
+	t.Run("row1_touch_tolerance_and_guard", func(t *testing.T) {
+		sm := newHarborModel(svc)
+		sm.width, sm.height = 46, 15
+		sm.sessions = svc.Sessions
+		sp := sm.renderedPage()
+		cHit, ok := findPageHit(sp, winCloseID)
+		if !ok || cHit.H != 2 {
+			t.Fatalf("expected 5x2 close hit on 46x15 Sessions with blank right tab area, got %v", cHit)
+		}
+		// Clicking row 1 directly beneath ✕ closes popup cleanly.
+		_, cmd := sm.Update(tea.MouseMsg{X: cHit.X + 2, Y: 1, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+		if !isQuitCmd(cmd) {
+			t.Fatal("clicking row-1 blank tolerance zone under ✕ did not close popup")
+		}
+		// Clicking an existing tab on row 1 still navigates instead of closing.
+		navHit, ok := findPageHit(sp, "nav:settings")
+		if !ok {
+			t.Fatal("missing nav:settings hit")
+		}
+		if sp.target(navHit.X, 1) != "nav:settings" {
+			t.Fatalf("expected nav:settings at (%d,1), got %q", navHit.X, sp.target(navHit.X, 1))
+		}
+		// When row 1 has text under the button, H stays 1.
+		occupied := newUIPage(46, 15)
+		occupied.line("⚓ Harbor › Details")
+		occupied.line(strings.Repeat("x", 44))
+		occupied = stampWindowControls(occupied, true, "")
+		if bh, _ := findPageHit(occupied, winBackID); bh.H != 1 {
+			t.Fatalf("expected H=1 when row 1 text occupies back columns, got %v", bh)
+		}
+		if ch, _ := findPageHit(occupied, winCloseID); ch.H != 1 {
+			t.Fatalf("expected H=1 when row 1 text occupies close columns, got %v", ch)
+		}
+	})
+
+	// TrueColor seamless high-contrast chips and hover colors.
+	t.Run("truecolor_seamless_chips", func(t *testing.T) {
+		old := lipgloss.ColorProfile()
+		lipgloss.SetColorProfile(termenv.TrueColor)
+		t.Cleanup(func() { lipgloss.SetColorProfile(old) })
+
+		hm := m
+		row0 := strings.Split(hm.View(), "\n")[0]
+		plain0 := ansi.Strip(row0)
+		if !strings.HasSuffix(plain0, "  ←    ✕  ") {
+			t.Fatalf("expected seamless 5+5 suffix \"  ←    ✕  \", got %q", plain0)
+		}
+		if w := ansi.StringWidth(plain0); w != hm.width {
+			t.Fatalf("row0 width=%d != %d: %q", w, hm.width, plain0)
+		}
+		// Distinct idle backgrounds (#4B505F for Back, #6E383C for Close).
+		backIdleSeq := termenv.RGBColor(harborPalette["border"]).Sequence(true)
+		closeIdleSeq := termenv.RGBColor(harborPalette["closeBg"]).Sequence(true)
+		if !strings.Contains(row0, backIdleSeq) || !strings.Contains(row0, closeIdleSeq) {
+			t.Fatalf("expected high-contrast Back (%s) and Close (%s) backgrounds, got %q", backIdleSeq, closeIdleSeq, row0)
+		}
+		bHit, _ := findPageHit(hm.renderedPage(), winBackID)
+		next, _ := hm.Update(tea.MouseMsg{X: bHit.X + 2, Y: 0, Action: tea.MouseActionMotion})
+		hmBackHov := next.(harborModel)
+		backHoverSeq := termenv.RGBColor(harborPalette["brand"]).Sequence(true)
+		if r0 := strings.Split(hmBackHov.View(), "\n")[0]; !strings.Contains(r0, backHoverSeq) {
+			t.Fatalf("expected brand hover bg (%s) on Back, got %q", backHoverSeq, r0)
+		}
+		cHit, _ := findPageHit(hm.renderedPage(), winCloseID)
+		next, _ = hm.Update(tea.MouseMsg{X: cHit.X + 2, Y: 0, Action: tea.MouseActionMotion})
+		hmCloseHov := next.(harborModel)
+		closeHoverSeq := termenv.RGBColor(harborPalette["closeHoverBg"]).Sequence(true)
+		if r0 := strings.Split(hmCloseHov.View(), "\n")[0]; !strings.Contains(r0, closeHoverSeq) {
+			t.Fatalf("expected closeHoverBg (%s) on Close, got %q", closeHoverSeq, r0)
+		}
+	})
+
+	// NO_COLOR idle brackets and hover indicators.
 	t.Run("no_color_hover", func(t *testing.T) {
 		t.Setenv("NO_COLOR", "1")
 		hm := m
+		row0Idle := strings.Split(hm.View(), "\n")[0]
+		if !strings.Contains(row0Idle, "[ ← ][ ✕ ]") {
+			t.Fatalf("expected monochrome seamless brackets [ ← ][ ✕ ], got %q", row0Idle)
+		}
 		backHit, _ := findPageHit(hm.renderedPage(), winBackID)
 		next, _ := hm.Update(tea.MouseMsg{X: backHit.X + 1, Y: 0, Action: tea.MouseActionMotion})
 		hm = next.(harborModel)
 		row0 := strings.Split(hm.View(), "\n")[0]
-		if !strings.Contains(row0, "[←]") {
-			t.Fatalf("expected monochrome hover bracket [←], got %q", row0)
+		if !strings.Contains(row0, "[>←<]") {
+			t.Fatalf("expected monochrome hover bracket [>←<], got %q", row0)
 		}
 		closeHit, _ := findPageHit(hm.renderedPage(), winCloseID)
 		next, _ = hm.Update(tea.MouseMsg{X: closeHit.X + 1, Y: 0, Action: tea.MouseActionMotion})
 		hm = next.(harborModel)
 		row0 = strings.Split(hm.View(), "\n")[0]
-		if !strings.Contains(row0, ">✕") {
-			t.Fatalf("expected monochrome hover marker >✕, got %q", row0)
+		if !strings.Contains(row0, "[>✕<]") {
+			t.Fatalf("expected monochrome hover marker [>✕<], got %q", row0)
 		}
 	})
 

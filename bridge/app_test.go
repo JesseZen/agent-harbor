@@ -95,10 +95,16 @@ func TestHarborStopAndRemoveRequireReview(t *testing.T) {
 }
 
 func TestHarborStopAndRemoveFooterClickAndProgress(t *testing.T) {
-	f := &fakeApplicationService{Sessions: []sessionView{{
-		session: session{ID: "one", Name: "API", CLI: "codex"},
-		Runtime: runtimeObservation{Presence: "observed", Activity: "idle"},
-	}}}
+	f := &fakeApplicationService{Sessions: []sessionView{
+		{
+			session: session{ID: "one", Name: "API", CLI: "codex"},
+			Runtime: runtimeObservation{Presence: "observed", Activity: "idle"},
+		},
+		{
+			session: session{ID: "two", Name: "Worker", CLI: "codex"},
+			Runtime: runtimeObservation{Presence: "observed", Activity: "idle"},
+		},
+	}}
 	m := newHarborModel(f)
 	m.width, m.height = 40, 15
 	model, _ := m.Update(m.Init()())
@@ -118,12 +124,21 @@ func TestHarborStopAndRemoveFooterClickAndProgress(t *testing.T) {
 		if next, again := progress.Update(uiKey("enter")); again != nil || next.(harborModel).screen != "busy" {
 			t.Fatal("repeated Enter while stopping")
 		}
-		_, quit := progress.Update(complete())
-		if quit == nil {
-			t.Fatal("confirmed removal left the popup open")
+		after, nextCmd := progress.Update(complete())
+		if nextCmd != nil {
+			if _, quit := nextCmd().(tea.QuitMsg); quit {
+				t.Fatal("successful stop and remove must keep the popup open by default")
+			}
 		}
-		if _, ok := quit().(tea.QuitMsg); !ok {
-			t.Fatal("successful stop and remove must close the popup")
+		doneModel := settleApp(after, nextCmd).(harborModel)
+		if doneModel.screen != "sessions" {
+			t.Fatalf("expected return to sessions list, got %q", doneModel.screen)
+		}
+		if sel, ok := doneModel.selected(); !ok || sel.ID != "two" {
+			t.Fatalf("expected neighbor session focused after removal, got %+v ok=%v", sel, ok)
+		}
+		if done := doneModel.View(); !strings.Contains(done, "Stopped and removed API.") {
+			t.Fatal(done)
 		}
 		return
 	}

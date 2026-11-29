@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -28,6 +29,104 @@ func claudeTUIFixture(t *testing.T) (*fakeApplicationService, profileBinding, se
 	f := &fakeApplicationService{ProfileRecords: []profile{p}, Sessions: []sessionView{s},
 		Env: &appEnvironment{ClaudeVersion: "2.1.332", Directory: s.WorkingDirectory}}
 	return f, b, s
+}
+
+func TestClaudeTUIClientActivationKeepsDraftOrActiveBinding(t *testing.T) {
+	f, first, _ := claudeTUIFixture(t)
+	secondProfile := f.ProfileRecords[0]
+	secondProfile.ID, secondProfile.Name = "other-claude", "Other Claude"
+	secondProfile.Clients = []profileClientHome{{ID: "other-env", Client: claudeClient, Home: "/fixture/other"}}
+	f.ProfileRecords = append(f.ProfileRecords, secondProfile)
+	second, _ := bindingOf(secondProfile, claudeClient)
+	stale := second
+	stale.EnvironmentID = "stale"
+	for _, tc := range []struct {
+		name          string
+		draft, active *profileBinding
+		want          profileBinding
+	}{
+		{name: "draft wins", draft: &second, active: &first, want: second},
+		{name: "active wins over first registry entry", active: &second, want: second},
+		{name: "invalid draft falls back to active", draft: &stale, active: &second, want: second},
+		{name: "invalid active falls back to default", active: &stale, want: first},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newHarborModel(f)
+			m.draft.Profile, m.activeProfile = tc.draft, tc.active
+			next, cmd, _ := activateClient(m, clientCapability{Target: claudeClient, Command: claudeClient, Available: true})
+			result := settleApp(next, cmd).(harborModel)
+			if result.draft.Profile == nil || *result.draft.Profile != tc.want || result.notice != "" {
+				t.Fatalf("Claude activation selected %+v, notice %q, want %+v", result.draft.Profile, result.notice, tc.want)
+			}
+		})
+	}
+}
+
+func TestClaudeTUISwitchToNeutralPreservesCompatibleBinding(t *testing.T) {
+	f, claude, _ := claudeTUIFixture(t)
+	isolated := profile{ID: "isolated", WorkspaceID: claude.WorkspaceID, Kind: profileIsolated,
+		Clients: []profileClientHome{{ID: "isolated-env", Client: "codex", Home: "/fixture/isolated"}}}
+	savedCodex, _ := bindingOf(isolated, "codex")
+	agy := profile{ID: "agy", WorkspaceID: claude.WorkspaceID, Kind: profileExisting,
+		Clients: []profileClientHome{{ID: "agy-env", Client: agyClient, Home: "/fixture/agy"}}}
+	existing := profile{ID: "existing", WorkspaceID: claude.WorkspaceID, Kind: profileExisting,
+		Clients: []profileClientHome{{ID: "existing-env", Client: "codex", Home: "/fixture/existing"}}}
+	for _, tc := range []struct {
+		kind       string
+		compatible bool
+	}{{"pi", true}, {"opencode", true}, {"pi", false}} {
+		f.ProfileRecords = append(f.ProfileRecords[:1], agy, isolated)
+		if tc.compatible {
+			f.ProfileRecords = append(f.ProfileRecords, existing)
+		}
+		m := newHarborModel(f)
+		m.profiles, m.activeProfile = f.ProfileRecords, &claude
+		m.formCodexProfile = &savedCodex
+		m.draft = sessionDraft{Client: claudeClient, Profile: &claude, Connection: "local"}
+		next, cmd, _ := activateClient(m, clientCapability{Target: tc.kind, Command: tc.kind, Available: true})
+		result := settleApp(next, cmd).(harborModel)
+		if result.formCodexProfile == nil || *result.formCodexProfile != savedCodex {
+			t.Fatalf("switch to %s lost the saved Codex binding", tc.kind)
+		}
+		if tc.compatible {
+			want, _ := bindingOf(existing, tc.kind)
+			if result.draft.Profile == nil || *result.draft.Profile != want || result.selectedClient() != tc.kind {
+				t.Fatalf("switch to %s selected %+v, want %+v", tc.kind, result.draft.Profile, want)
+			}
+		} else if result.draft.Profile == nil || *result.draft.Profile != claude || result.selectedClient() != claudeClient || !strings.Contains(result.notice, "Existing environment") {
+			t.Fatalf("switch without a compatible Profile should show a notice and keep Claude: %+v, %q", result.draft, result.notice)
+		}
+	}
+}
+
+func TestClaudeTUIReviewShowsSettingsFileChange(t *testing.T) {
+	f := newClaudeStageFixture(t)
+	s := f.readySession(t)
+	f.transcript(t, f.project)
+	view, err := f.service.Get(s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newHarborModel(f.service)
+	m.width, m.height = 100, 30
+	m.sessions = []sessionView{view}
+	review := func() harborModel {
+		next, cmd := m.inspectEnter(view, false)
+		result := settleApp(next, cmd).(harborModel)
+		if result.screen != "confirm" || result.recoveryBlocked != "" {
+			t.Fatalf("could not review Claude recovery: %s, %q", result.screen, result.recoveryBlocked)
+		}
+		return result
+	}
+	before := review()
+	if strings.Contains(before.confirmView(), claudeConnectionChangedNotice) {
+		t.Fatal("unchanged settings triggered a connection notice")
+	}
+	writeClaudeFixture(t, filepath.Join(f.config, "settings.local.json"), `{"env":{"ANTHROPIC_BASE_URL":"https://example.test"}}`)
+	after := review()
+	if !strings.Contains(after.confirmView(), claudeConnectionChangedNotice) {
+		t.Fatal("recovery confirmation did not show that the saved settings changed")
+	}
 }
 
 func TestClaudeTUIFormReviewAndDetailsFit(t *testing.T) {

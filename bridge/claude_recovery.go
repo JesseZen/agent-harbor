@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"syscall"
@@ -101,7 +102,8 @@ func claudeIntegrationReady(herdr, dir string, env []string) (bool, error) {
 	var settings struct {
 		Hooks struct {
 			SessionStart []struct {
-				Hooks []struct{ Type, Command string }
+				Matcher string
+				Hooks   []struct{ Type, Command string }
 			}
 		}
 	}
@@ -112,6 +114,12 @@ func claudeIntegrationReady(herdr, dir string, env []string) (bool, error) {
 	// Herdr's POSIX quoting and Harbor's equivalent single-quote escaping.
 	herdrQuote := "'" + strings.ReplaceAll(hook, "'", "'\"'\"'") + "'"
 	for _, group := range settings.Hooks.SessionStart {
+		if group.Matcher != "" {
+			re, err := regexp.Compile(group.Matcher)
+			if err != nil || !re.MatchString("startup") || !re.MatchString("resume") || !re.MatchString("clear") {
+				continue
+			}
+		}
 		for _, entry := range group.Hooks {
 			if entry.Type == "command" && (entry.Command == "bash "+herdrQuote+" session" || entry.Command == "bash "+shellQuote(hook)+" session") {
 				return true, nil
@@ -355,10 +363,25 @@ func checkClaudeActiveWriter(project, id string, env []string) error {
 	if err != nil {
 		return err
 	}
-	out, _ := claudeProbe(binary, project, env, "agents", "--json")
+	out, stderr, err := claudeProbeWithStderr(binary, project, env, "agents", "--json")
+	out = bytes.TrimSpace(out)
+	failed := errors.New("could not verify active Claude sessions via claude agents --json; retry recovery")
+	if errors.Is(err, context.DeadlineExceeded) {
+		return failed
+	}
+	if len(out) == 0 {
+		// Older CLIs can reject the command or option, and minimal wrappers
+		// can ignore the probe and exit successfully without output.
+		if err == nil || claudeAgentsUnsupported(stderr) {
+			return nil
+		}
+		return failed
+	}
+	// Claude exits with status 1 when it returns an empty array. Parse the
+	// output even after a nonzero exit so a reported writer still blocks.
 	var entries []json.RawMessage
-	if json.Unmarshal(out, &entries) != nil {
-		return nil // Older CLIs may not support agents --json.
+	if json.Unmarshal(out, &entries) != nil || entries == nil {
+		return failed
 	}
 	for _, raw := range entries {
 		var entry struct {
@@ -392,6 +415,20 @@ func checkClaudeActiveWriter(project, id string, env []string) error {
 	return nil
 }
 
+func claudeAgentsUnsupported(stderr []byte) bool {
+	message := strings.ToLower(string(stderr))
+	for _, diagnostic := range []string{
+		"unknown command", "unknown subcommand", "unknown option",
+		"unrecognized command", "unrecognized subcommand", "unrecognized option",
+		"no such command", "invalid option", "unexpected argument",
+	} {
+		if strings.Contains(message, diagnostic) {
+			return true
+		}
+	}
+	return false
+}
+
 func claudeAgentInactive(state string) bool {
 	switch state {
 	case "done", "failed", "stopped", "exited", "inactive", "finished", "completed":
@@ -401,8 +438,7 @@ func claudeAgentInactive(state string) bool {
 	}
 }
 
-func hashClaudeRecoveryConfig(digests hash.Hash, project string, e profileClientEnvironment) error {
-	paths := append(claudeSettingsPaths(project, e.Home), claudeHookPath(e.Home))
+func hashClaudeConfigFiles(digests hash.Hash, paths []string) error {
 	encode := json.NewEncoder(digests)
 	for _, path := range paths {
 		data, err := readClaudeFile(path)
@@ -418,6 +454,15 @@ func hashClaudeRecoveryConfig(digests hash.Hash, project string, e profileClient
 			return err
 		}
 	}
+	return nil
+}
+
+func hashClaudeRecoveryConfig(digests hash.Hash, project string, e profileClientEnvironment) error {
+	paths := append(claudeSettingsPaths(project, e.Home), claudeHookPath(e.Home))
+	if err := hashClaudeConfigFiles(digests, paths); err != nil {
+		return err
+	}
+	encode := json.NewEncoder(digests)
 	var pairs []string
 	for _, pair := range e.Environment {
 		key, _, _ := strings.Cut(pair, "=")

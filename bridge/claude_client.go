@@ -35,16 +35,25 @@ func claudeVersionForBinary(binary string, env []string) string {
 }
 
 func claudeProbe(binary, dir string, env []string, args ...string) ([]byte, error) {
+	out, _, err := claudeProbeWithStderr(binary, dir, env, args...)
+	return out, err
+}
+
+func claudeProbeWithStderr(binary, dir string, env []string, args ...string) ([]byte, []byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Dir, cmd.Env = dir, env
 	cmd.WaitDelay = 100 * time.Millisecond
 	out := &limitedBuffer{limit: 1 << 20}
-	cmd.Stdout = out
+	stderr := &limitedBuffer{limit: 16 << 10}
+	cmd.Stdout, cmd.Stderr = out, stderr
 	err := cmd.Run()
-	if len(out.data) >= out.limit {
-		return nil, errors.New("Claude Code probe exceeded its output limit")
+	if ctx.Err() != nil {
+		return out.data, stderr.data, ctx.Err()
 	}
-	return out.data, err
+	if len(out.data) >= out.limit {
+		return nil, nil, errors.New("Claude Code probe exceeded its output limit")
+	}
+	return out.data, stderr.data, err
 }

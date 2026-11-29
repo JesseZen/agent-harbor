@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,6 +32,14 @@ func (harborService) ensureClaudeProfile() (profile, error) {
 	}
 	defer unlock()
 	err = withProfiles(true, func(r *profileRegistry) (bool, error) {
+		for _, p := range r.Profiles {
+			if p.ID == r.SelectedID && p.Kind == profileExisting {
+				if _, err := bindingOf(p, claudeClient); err == nil {
+					result = p
+					return false, nil
+				}
+			}
+		}
 		for _, p := range r.Profiles {
 			if p.Kind == profileExisting {
 				if _, err := bindingOf(p, claudeClient); err == nil {
@@ -175,6 +185,10 @@ func checkClaudeProfileClaim(s session, original profile, target string) error {
 	if s.ClaudeEnvironment != nil && s.ClaudeEnvironment.ConfigDir != target {
 		return errors.New("selected Claude configuration directory differs from the saved session environment")
 	}
+	if s.Profile == nil && s.ClaudeEnvironment == nil && len(original.OriginalPaths) == 0 &&
+		s.Conversation != nil && validClientReference(claudeClient, s.Conversation.Reference) {
+		return checkClaudeTranscript(target, s.WorkingDirectory, s.Conversation.Reference.Value)
+	}
 	return nil
 }
 
@@ -188,6 +202,7 @@ type claudeSessionEnvironment struct {
 	APIProvider     string   `json:"api_provider,omitempty"`
 	ConnectionEnv   []string `json:"connection_env,omitempty"`
 	BaseURL         string   `json:"base_url,omitempty"`
+	SettingsDigest  string   `json:"settings_digest,omitempty"`
 }
 
 func claudeEnvironmentEvidence(project string, e profileClientEnvironment) (claudeSessionEnvironment, error) {
@@ -267,6 +282,11 @@ func claudeConnectionVariable(key string) bool {
 
 func claudeConnectionEvidence(binary, project, config string, env []string) (claudeSessionEnvironment, error) {
 	var result claudeSessionEnvironment
+	digests := sha256.New()
+	if err := hashClaudeConfigFiles(digests, claudeSettingsPaths(project, config)); err != nil {
+		return result, err
+	}
+	result.SettingsDigest = hex.EncodeToString(digests.Sum(nil))
 	for _, pair := range env {
 		key, _, _ := strings.Cut(pair, "=")
 		if claudeConnectionVariable(key) {
@@ -319,7 +339,13 @@ func (h harborService) ClaudeRecoveryConnectionChanged(s session) (bool, error) 
 }
 
 func claudeConnectionSummaryChanged(saved *claudeSessionEnvironment, current claudeSessionEnvironment) bool {
-	return saved != nil && saved.Executable != "" && (saved.AuthMethod != current.AuthMethod || saved.APIProvider != current.APIProvider ||
+	if saved == nil {
+		return false
+	}
+	if saved.SettingsDigest != "" && saved.SettingsDigest != current.SettingsDigest {
+		return true
+	}
+	return saved.Executable != "" && (saved.AuthMethod != current.AuthMethod || saved.APIProvider != current.APIProvider ||
 		saved.BaseURL != current.BaseURL || !slices.Equal(saved.ConnectionEnv, current.ConnectionEnv))
 }
 

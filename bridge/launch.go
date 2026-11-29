@@ -406,9 +406,6 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 		}
 		return fmt.Errorf("client could not start; retry this session: %w", err)
 	}
-	if activateCapture != nil {
-		activateCapture()
-	}
 	if err := withSessions(func(all []session) ([]session, error) {
 		for i := range all {
 			if all[i].ID == s.ID && all[i].RunToken == plan.Token {
@@ -445,6 +442,11 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 		_ = cmd.Wait()
 		restore()
 		return err
+	}
+	if activateCapture != nil {
+		// Identity reports need the recorded process group and Profile
+		// environment, including the settings just accepted for this run.
+		activateCapture()
 	}
 	if releaseProfile != nil {
 		releaseProfile()

@@ -39,7 +39,8 @@ func activeDuplicateConversation(all []session, self session, ref herdrIdentity)
 		if !processGroupActive(other.ProcessGroup) && !sessionLaunchPending(other) {
 			continue
 		}
-		if other.Conversation != nil && other.Conversation.Reference == ref {
+		if other.Conversation != nil && (other.Conversation.Reference == ref ||
+			other.Conversation.ObservedReference != nil && *other.Conversation.ObservedReference == ref) {
 			return true
 		}
 		if self.CLI == "codex" && ref.Kind == "id" && other.CodexSessionID != "" && other.CodexSessionID == ref.Value {
@@ -117,6 +118,15 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 						blocked = true
 					}
 					ref = nil
+				}
+				if s.CLI == claudeClient && s.ProcessGroup > 0 && ref != nil {
+					facts, err := readProcessFacts(s.ProcessGroup)
+					if err == nil && !profileProcessMatches(*s, facts) {
+						state = "association_lost"
+						blocked = true
+						finalReadUnresolved = true
+						ref = nil
+					}
 				}
 				if ref != nil && !validClientReference(s.CLI, *ref) {
 					state = "invalid_report"

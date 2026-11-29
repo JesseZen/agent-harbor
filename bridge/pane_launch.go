@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -12,6 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/charmbracelet/x/term"
 )
 
 type paneLaunchOptions struct {
@@ -131,7 +134,7 @@ func runManagedHerdr(cli managedHerdrCLI, args ...string) ([]byte, error) {
 	return cmd.Output()
 }
 
-func prepareCLIRecovery(d *sessionDraft, herdrBin, recoverySetup string) error {
+func prepareCLIRecovery(d *sessionDraft, herdrBin, recoverySetup string, jsonOutput bool) error {
 	if (d.Client != "codex" && d.Client != agyClient && d.Client != claudeClient) || d.Profile == nil {
 		if recoverySetup != "" {
 			return errors.New("--recovery-setup is only supported for codex, agy and claude")
@@ -160,25 +163,34 @@ func prepareCLIRecovery(d *sessionDraft, herdrBin, recoverySetup string) error {
 		return err
 	}
 	s := session{CLI: d.Client, Profile: d.Profile, WorkingDirectory: d.Directory}
-	if d.Client == claudeClient {
-		err = prepareClaudeRecovery(s, env, herdrBin, env.Environment, d.RecoveryChoice, nil, io.Discard)
-		if errors.Is(err, errRecoveryChoice) {
-			return fmt.Errorf("Claude Code requires explicit recovery hook setup; pass --recovery-setup prepare or --recovery-setup skip: %w", err)
-		}
+	prepare := prepareCodexRecoveryChoice
+	label, disclosure := "This Profile", "Conversation recovery needs Herdr's Codex identity hooks in this Profile. Codex will ask you to trust them."
+	switch d.Client {
+	case claudeClient:
+		prepare, label, disclosure = prepareClaudeRecovery, claudeLabel, claudeSetupDisclosure
+	case agyClient:
+		prepare, label, disclosure = prepareAGYRecovery, "Antigravity CLI", "Herdr's Antigravity hook changes the shared client configuration. Recovery requires Python 3."
+	}
+	err = prepare(s, env, herdrBin, env.Environment, d.RecoveryChoice, nil, io.Discard)
+	if !errors.Is(err, errRecoveryChoice) {
 		return err
 	}
-	if d.Client == agyClient {
-		err = prepareAGYRecovery(s, env, herdrBin, env.Environment, d.RecoveryChoice, nil, io.Discard)
-		if errors.Is(err, errRecoveryChoice) {
-			return errors.New("Antigravity CLI requires explicit recovery hook setup; pass --recovery-setup prepare or --recovery-setup skip")
-		}
-		return err
+	if jsonOutput || !term.IsTerminal(os.Stdin.Fd()) || !term.IsTerminal(os.Stdout.Fd()) {
+		return fmt.Errorf("%s requires explicit recovery hook setup; pass --recovery-setup prepare or --recovery-setup skip: %w", label, err)
 	}
-	err = prepareCodexRecoveryChoice(s, env, herdrBin, env.Environment, d.RecoveryChoice, nil, io.Discard)
-	if errors.Is(err, errRecoveryChoice) {
-		return errors.New("this Profile requires explicit recovery hook setup; pass --recovery-setup prepare or --recovery-setup skip")
+	fmt.Fprintln(os.Stderr, disclosure)
+	fmt.Fprint(os.Stderr, "Type yes to prepare recovery, skip to open without automatic recovery, or Enter to cancel: ")
+	reply, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	switch strings.TrimSpace(reply) {
+	case "skip":
+		d.RecoveryChoice = "skip"
+		return nil
+	case "yes":
+		d.RecoveryChoice = "yes"
+		return prepare(s, env, herdrBin, env.Environment, d.RecoveryChoice, nil, os.Stderr)
+	default:
+		return errors.New("recovery setup cancelled; no session was created")
 	}
-	return err
 }
 
 func resolveDefaultMagpieInstance(b *profileBinding) (string, error) {

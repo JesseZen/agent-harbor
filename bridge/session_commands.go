@@ -492,23 +492,7 @@ func newSessionCommand(alias string, args []string) error {
 			return err
 		}
 		if draft.Profile == nil {
-			var p profile
-			if clientVal == agyClient || clientVal == claudeClient {
-				p, err = (harborService{}).ensureExistingClientProfile(clientVal)
-			} else {
-				p, err = appService.EnsureProfiles()
-			}
-			if err != nil {
-				return err
-			}
-			b, err := bindingOf(p, clientVal)
-			if err != nil && clientVal == "codex" {
-				if codexProf, ensureErr := (harborService{}).ensureCodexProfile(false); ensureErr == nil {
-					b, err = bindingOf(codexProf, "codex")
-				} else {
-					err = ensureErr
-				}
-			}
+			b, err := defaultNewCLIProfile(clientVal)
 			if err != nil {
 				return err
 			}
@@ -536,7 +520,7 @@ func newSessionCommand(alias string, args []string) error {
 				return errors.New("start cancelled")
 			}
 		}
-		if err := prepareCLIRecovery(&validated, cli.Binary, recoveryVal); err != nil {
+		if err := prepareCLIRecovery(&validated, cli.Binary, recoveryVal, *jsonOutput); err != nil {
 			return err
 		}
 		s, err := appService.Create(validated)
@@ -556,13 +540,22 @@ func newSessionCommand(alias string, args []string) error {
 		if err != nil {
 			return err
 		}
-	} else if draft.Client != "codex" && os.Getenv("HERDR_PLUGIN_ENTRYPOINT_ID") != "session" {
-		root, err := bridgeHome()
-		if err != nil {
-			return err
+	} else if draft.Client != "codex" {
+		if os.Getenv("HERDR_PLUGIN_ENTRYPOINT_ID") != "session" {
+			root, err := bridgeHome()
+			if err != nil {
+				return err
+			}
+			if os.Getenv("HERDR_BIN_PATH") == "" || !managedSocket(root, os.Getenv("HERDR_SOCKET_PATH")) {
+				return errors.New("create a native session from the managed Herdr workspace or pass --pane")
+			}
 		}
-		if os.Getenv("HERDR_BIN_PATH") == "" || !managedSocket(root, os.Getenv("HERDR_SOCKET_PATH")) {
-			return errors.New("create a native session from the managed Herdr workspace or pass --pane")
+		if draft.Profile == nil {
+			b, err := defaultNewCLIProfile(clientVal)
+			if err != nil {
+				return err
+			}
+			draft.Profile = &b
 		}
 	}
 	if draft.Connection == "magpie" && draft.Instance == "" && alias == "new" {
@@ -609,7 +602,7 @@ func newSessionCommand(alias string, args []string) error {
 			if herdrBin == "" {
 				return errors.New("preparing recovery hooks requires managed Herdr; open Harbor first or pass --recovery-setup skip")
 			}
-			if err := prepareCLIRecovery(&validated, herdrBin, recoveryVal); err != nil {
+			if err := prepareCLIRecovery(&validated, herdrBin, recoveryVal, *jsonOutput); err != nil {
 				return err
 			}
 			draft = validated
@@ -648,6 +641,46 @@ func newSessionCommand(alias string, args []string) error {
 	}
 	return appService.Start(sessionApproval{Session: s, Confirmed: true})
 }
+
+func defaultNewCLIProfile(client string) (profileBinding, error) {
+	if client == agyClient || client == claudeClient {
+		p, err := (harborService{}).ensureExistingClientProfile(client)
+		if err != nil {
+			return profileBinding{}, err
+		}
+		return bindingOf(p, client)
+	}
+	p, err := appService.EnsureProfiles()
+	if err != nil {
+		return profileBinding{}, err
+	}
+	if b, err := bindingOf(p, client); err == nil {
+		return b, nil
+	}
+	if client != "codex" {
+		profiles, err := appService.Profiles()
+		if err != nil {
+			return profileBinding{}, err
+		}
+		for _, candidate := range profiles {
+			if candidate.Kind == profileExisting {
+				if b, err := bindingOf(candidate, client); err == nil {
+					return b, nil
+				}
+			}
+		}
+	}
+	p, err = (harborService{}).ensureCodexProfile(false)
+	if err != nil {
+		return profileBinding{}, err
+	}
+	b, err := bindingOf(p, client)
+	if err != nil && client != "codex" {
+		return b, fmt.Errorf("register or select a compatible Existing environment for %s: %w", clientLabel(client), err)
+	}
+	return b, err
+}
+
 func resumeCommand(args []string) error {
 	flags := flag.NewFlagSet("resume", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)

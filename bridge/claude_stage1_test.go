@@ -148,7 +148,11 @@ func newClaudeStageFixture(t *testing.T) claudeStageFixture {
 case "$*" in
  --version) echo '2.1.332 (Claude Code)';;
  'auth status --json') printf '{"configDirectory":"%s","authMethod":"oauth","apiProvider":"firstParty","token":"private-fixture-token"}\n' "${CLAUDE_FIXTURE_AUTH_DIR:-$CLAUDE_CONFIG_DIR}";;
- 'agents --json') echo "$CLAUDE_FIXTURE_AGENTS";;
+ 'agents --json')
+   printf '%s' "$CLAUDE_FIXTURE_AGENTS"
+   printf '%s' "$CLAUDE_FIXTURE_AGENTS_STDERR" >&2
+   if [ "$CLAUDE_FIXTURE_AGENTS_WAIT" = yes ]; then exec /bin/sleep 10; fi
+   exit "${CLAUDE_FIXTURE_AGENTS_EXIT:-0}";;
  *) printf '%s\n%s\n%s\n' "$CLAUDE_CONFIG_DIR" "$AH_PROFILE_ENVIRONMENT" "$*" > "$HOME/launched";;
 esac
 `)
@@ -212,6 +216,28 @@ func (f claudeStageFixture) resolve(t *testing.T, b profileBinding) profileClien
 		t.Fatal(err)
 	}
 	return e
+}
+
+func TestClaudeProfileDefaultsToSelectedBinding(t *testing.T) {
+	f := newClaudeStageFixture(t)
+	first := f.createProfile(t)
+	otherHome := filepath.Join(f.root, "second-claude")
+	claudeFixtureMkdir(t, otherHome)
+	other, err := f.service.CreateProfile(profileCreateRequest{Name: "Other Claude", Kind: profileExisting, Client: claudeClient, ExistingHome: otherHome})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := bindingOf(other, claudeClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.service.SelectProfile(second); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.service.EnsureClaudeProfileBinding()
+	if err != nil || got != second {
+		t.Fatalf("selected Claude binding = %+v, %v, want %+v (first: %+v)", got, err, second, first)
+	}
 }
 
 func TestClaudeProfileDedicatedBindingAndDirectoryIdentity(t *testing.T) {
@@ -388,6 +414,10 @@ func (f claudeStageFixture) cli(t *testing.T) testBridge {
 		t.Fatal(err)
 	}
 	server := startFakeHerdrServer(t, f.state)
+	server.setIntegrations([]clientCapability{
+		{Target: "pi", Command: "pi", Available: true},
+		{Target: "opencode", Command: "opencode", Available: true},
+	})
 	env := replaceEnvironment(os.Environ(), map[string]*string{
 		"BRIDGE_TEST_PROCESS": new("1"), "HERDR_PLUGIN_ID": new("agent-harbor.bridge"),
 		"HERDR_PLUGIN_ENTRYPOINT_ID": new("session"), "HERDR_PANE_ID": new("w1:p1"),
@@ -451,6 +481,16 @@ func TestClaudeLegacyListingAndExplicitClaim(t *testing.T) {
 	otherBind, _ := bindingOf(other, claudeClient)
 	if err := f.service.ReviewSessionProfile(sessionApproval{Session: withEvidence, Confirmed: true}, otherBind); err == nil || !strings.Contains(err.Error(), "saved session environment") {
 		t.Fatalf("claim ignored saved Claude evidence: %v", err)
+	}
+	f.transcript(t, f.project)
+	if out, err := b.command("profiles", "review", unbound.ID, other.ID, "--confirm"); err == nil || !strings.Contains(out, "transcript") {
+		t.Fatalf("claimed unbound conversation in a config without its transcript: %s, %v", out, err)
+	}
+	if err := changeSessionRecord(draft.ID, func(session) (*session, error) { return &draft, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := b.command("profiles", "review", draft.ID, other.ID, "--confirm"); err != nil {
+		t.Fatalf("unstarted claim still needs only human review: %s, %v", out, err)
 	}
 	for _, s := range []session{unbound, compat} {
 		if out, err := b.command("profiles", "review", s.ID, target.ProfileID, "--confirm"); err != nil {
@@ -586,6 +626,39 @@ func TestClaudeHookPrepareSkipCancelAndPrerequisites(t *testing.T) {
 	}
 }
 
+func TestClaudeSessionStartMatcherCoversRecoveryAndSwitches(t *testing.T) {
+	f := newClaudeStageFixture(t)
+	s := f.readySession(t)
+	e := f.resolve(t, *s.Profile)
+	fixture, err := os.ReadFile(filepath.Join(f.root, "herdr-settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, matcher := range []string{"startup", "[", "startup|resume|clear", ""} {
+		t.Run(matcher, func(t *testing.T) {
+			settings := strings.Replace(string(fixture), "^(startup|resume|clear|compact|fork)$", matcher, 1)
+			writeClaudeFixture(t, filepath.Join(f.config, "settings.json"), settings)
+			wantReady := matcher == "startup|resume|clear" || matcher == ""
+			ready, err := claudeIntegrationReady(f.herdr, f.project, e.Environment)
+			if err != nil || ready != wantReady {
+				t.Errorf("hook ready = %t, %v, want %t", ready, err, wantReady)
+			}
+			if !wantReady {
+				if err := checkClaudeRecoveryIntegration(s, e, f.herdr, e.Environment); err == nil {
+					t.Error("recovery accepted a narrowed or invalid matcher")
+				}
+				if err := prepareClaudeRecovery(s, e, f.herdr, e.Environment, "yes", nil, io.Discard); err != nil {
+					t.Fatal(err)
+				}
+				got, err := os.ReadFile(filepath.Join(f.config, "settings.json"))
+				if err != nil || !bytes.Equal(got, fixture) {
+					t.Fatalf("Prepare did not repair matcher: %s, %v", got, err)
+				}
+			}
+		})
+	}
+}
+
 func TestClaudeNewCLIUsesDedicatedProfileAndRecoveryChoice(t *testing.T) {
 	f := newClaudeStageFixture(t)
 	p, err := f.service.CreateProfile(profileCreateRequest{Name: "Selected Codex", Kind: profileIsolated})
@@ -655,6 +728,112 @@ func TestClaudeNewCLIUsesDedicatedProfileAndRecoveryChoice(t *testing.T) {
 	}
 }
 
+func TestClaudeNewPanePromptsOnlyOnInteractiveTerminal(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("Python 3 is needed to open a test PTY")
+	}
+	f := newClaudeStageFixture(t)
+	b := f.cli(t)
+	args := []string{"new", "--pane", "--dir", f.project, "--client", claudeClient}
+	if out, err := b.command(args...); err == nil || !strings.Contains(out, "--recovery-setup prepare") || strings.Contains(out, "Type yes") {
+		t.Fatalf("non-TTY launch should require an explicit flag: %s, %v", out, err)
+	}
+	for _, tc := range []struct {
+		name, reply, want string
+		json, fail        bool
+	}{
+		{name: "JSON", json: true, fail: true, want: "--recovery-setup prepare"},
+		{name: "cancel", reply: "\n", fail: true, want: "cancelled"},
+		{name: "skip", reply: "skip\n", want: "Type yes"},
+		{name: "prepare", reply: "yes\n", want: "Type yes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cliArgs := append([]string{os.Args[0], "-test.run=^TestBridgeProcess$", "--"}, args...)
+			if tc.json {
+				cliArgs = append(cliArgs, "--json")
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, python, append([]string{"-I", "-B", "-c", `
+import os, pty, sys
+reply = sys.argv[1].encode()
+tail = b""
+def read_prompt(fd):
+    global reply, tail
+    data = os.read(fd, 4096)
+    window = tail + data
+    if reply and b"or Enter to cancel:" in window:
+        os.write(fd, reply)
+        reply = b""
+    tail = window[-64:]
+    return data
+sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[2:], master_read=read_prompt)))
+`, tc.reply}, cliArgs...)...)
+			cmd.Env = b.env
+			output, err := cmd.CombinedOutput()
+			if (err != nil) != tc.fail || !bytes.Contains(output, []byte(tc.want)) || tc.json && bytes.Contains(output, []byte("Type yes")) {
+				t.Fatalf("TTY recovery choice: %s, %v", output, err)
+			}
+		})
+	}
+	views, err := f.service.List()
+	if err != nil || len(views) != 2 || views[0].RecoverySetupSkipped == views[1].RecoverySetupSkipped {
+		t.Fatalf("expected one skipped record and one prepared record: %+v, %v", views, err)
+	}
+	if install, err := os.ReadFile(filepath.Join(f.root, "install-log")); err != nil || string(install) != "installed\n" {
+		t.Fatalf("expected only yes to prepare the hook: %q, %v", install, err)
+	}
+}
+
+func TestClaudeSelectionAllowsNeutralCLILaunch(t *testing.T) {
+	for _, tc := range []struct {
+		client         string
+		pane, existing bool
+	}{
+		{client: "pi", pane: true, existing: true},
+		{client: "opencode", pane: true},
+		{client: "pi", existing: true},
+	} {
+		t.Run(fmt.Sprintf("%s/pane=%t/existing=%t", tc.client, tc.pane, tc.existing), func(t *testing.T) {
+			f := newClaudeStageFixture(t)
+			claude := f.createProfile(t)
+			if err := f.service.SelectProfile(claude); err != nil {
+				t.Fatal(err)
+			}
+			home, sqlite := filepath.Join(f.root, "codex"), filepath.Join(f.root, "sqlite")
+			writeClaudeFixture(t, filepath.Join(home, "config.toml"), "")
+			if tc.existing {
+				if _, err := f.service.CreateProfile(profileCreateRequest{Name: "Existing environment", Kind: profileExisting, ExistingHome: home, ExistingSQLite: sqlite}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			native, err := os.ReadFile("/usr/bin/true")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(f.bin, tc.client), native, 0700); err != nil {
+				t.Fatal(err)
+			}
+			b := f.cli(t)
+			args := []string{"new", "--client", tc.client, "--dir", f.project}
+			if tc.pane {
+				args = append(args, "--pane", "--json")
+			}
+			if out, err := b.command(args...); err != nil {
+				t.Fatalf("neutral launch: %s, %v", out, err)
+			}
+			views, err := f.service.List()
+			if err != nil || len(views) != 1 || views[0].Profile == nil || views[0].Profile.Client != tc.client || views[0].Profile.EnvironmentID == claude.EnvironmentID {
+				t.Fatalf("neutral launch binding: %+v, %v", views, err)
+			}
+			if e := f.resolve(t, *views[0].Profile); e.Kind != profileExisting || e.Home != home {
+				t.Fatalf("unexpected neutral environment: %+v", e)
+			}
+		})
+	}
+}
+
 func TestClaudeExactRecoveryReferenceAndPlan(t *testing.T) {
 	ref := claudeFixtureReference(claudeFixtureA)
 	s := session{CLI: claudeClient, Version: 3, Conversation: &conversationEvidence{Reference: ref}}
@@ -693,6 +872,11 @@ func (f claudeStageFixture) readySession(t *testing.T) session {
 	if err := prepareClaudeRecovery(s, e, f.herdr, e.Environment, "yes", nil, io.Discard); err != nil {
 		t.Fatal(err)
 	}
+	evidence, err := claudeEnvironmentEvidence(s.WorkingDirectory, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.ClaudeEnvironment = &evidence
 	now := time.Now().UTC()
 	s.Started, s.Version, s.Recovery = true, 3, "ready"
 	s.LastStartedAt, s.LastExitAt, s.RunToken = &now, &now, "prior"
@@ -746,12 +930,32 @@ func TestClaudeRecoveryPrechecksTranscriptAndActiveWriter(t *testing.T) {
 	}
 	t.Setenv("CLAUDE_FIXTURE_AGENTS", fmt.Sprintf(`[{"sessionId":%q,"state":"working"}]`, claudeFixtureA))
 	check("active in another Claude Code process")
-	for _, response := range []string{
-		fmt.Sprintf(`[{"sessionId":%q,"state":"stopped"},{"sessionId":%q,"pid":414,"status":"busy"}]`, claudeFixtureA, claudeFixtureB),
-		"stub output with no JSON",
+	t.Setenv("CLAUDE_FIXTURE_AGENTS", fmt.Sprintf(`[{"sessionId":%q,"state":"stopped"},{"sessionId":%q,"pid":414,"status":"busy"}]`, claudeFixtureA, claudeFixtureB))
+	check("")
+	for _, tc := range []struct{ name, stdout, stderr, exit, wait, want string }{
+		{name: "Claude exit 1 with no sessions", stdout: "[]", exit: "1"},
+		{name: "active JSON despite exit 1", stdout: fmt.Sprintf(`[{"sessionId":%q,"pid":413}]`, claudeFixtureA), exit: "1", want: "PID 413"},
+		{name: "successful silent stub", stdout: " \n"},
+		{name: "older CLI", stderr: "error: unknown command 'agents'", exit: "1"},
+		{name: "older option", stderr: "error: unrecognized option '--json'", exit: "1"},
+		{name: "failed", stderr: "synthetic-probe-details", exit: "1", want: "could not verify active Claude sessions"},
+		{name: "malformed JSON", stdout: "stub output with no JSON", want: "could not verify active Claude sessions"},
+		{name: "not an array", stdout: "null", want: "could not verify active Claude sessions"},
+		{name: "timed out despite output", stdout: "[]", stderr: "unknown command", wait: "yes", want: "could not verify active Claude sessions"},
 	} {
-		t.Setenv("CLAUDE_FIXTURE_AGENTS", response)
-		check("")
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CLAUDE_FIXTURE_AGENTS", tc.stdout)
+			t.Setenv("CLAUDE_FIXTURE_AGENTS_STDERR", tc.stderr)
+			t.Setenv("CLAUDE_FIXTURE_AGENTS_EXIT", tc.exit)
+			t.Setenv("CLAUDE_FIXTURE_AGENTS_WAIT", tc.wait)
+			err := checkClaudeActiveWriter(f.project, claudeFixtureA, f.resolve(t, *s.Profile).Environment)
+			switch {
+			case tc.want == "" && err != nil:
+				t.Fatalf("unexpected blocker: %v", err)
+			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "synthetic-probe-details")):
+				t.Fatalf("probe result = %v, want %q without raw stderr", err, tc.want)
+			}
+		})
 	}
 	b := f.cli(t)
 	t.Setenv("CLAUDE_FIXTURE_AGENTS", fmt.Sprintf(`[{"sessionId":%q,"pid":413,"status":"busy"}]`, claudeFixtureA))
@@ -778,6 +982,12 @@ func TestClaudeLaunchExecutesExactResumeWithoutChangingSavedTarget(t *testing.T)
 	s := f.readySession(t)
 	f.transcript(t, f.project)
 	b := f.cli(t)
+	settings := filepath.Join(f.project, ".claude", "settings.local.json")
+	claudeFixtureMkdir(t, filepath.Dir(settings))
+	writeClaudeFixture(t, settings, `{"env":{"ANTHROPIC_BASE_URL":"https://example.test/path","ANTHROPIC_API_KEY":"synthetic-private-marker"}}`)
+	if out, err := b.command("resume", "--pane", "--json", "--yes", s.ID); err == nil || !strings.Contains(out, "Claude connection settings changed") {
+		t.Errorf("unreviewed settings change did not block CLI resume: %s, %v", out, err)
+	}
 	fingerprint, err := recoveryConnectionFingerprint(s)
 	if err != nil {
 		t.Fatal(err)
@@ -809,6 +1019,16 @@ func TestClaudeLaunchExecutesExactResumeWithoutChangingSavedTarget(t *testing.T)
 	}
 	if ref, err := savedReferenceForReview(current); err != nil || ref != s.Conversation.Reference {
 		t.Fatalf("saved UUID could not be explicitly reviewed: %+v, %v", ref, err)
+	}
+	if changed, err := f.service.ClaudeRecoveryConnectionChanged(current); err != nil || changed {
+		t.Fatalf("confirmed settings did not become the baseline: %t, %v", changed, err)
+	}
+	if !claudeConnectionSummaryChanged(s.ClaudeEnvironment, *current.ClaudeEnvironment) {
+		t.Error("updated baseline does not reflect the reviewed settings change")
+	}
+	evidence, err := json.Marshal(current.ClaudeEnvironment)
+	if err != nil || bytes.Contains(evidence, []byte("synthetic-private-marker")) || bytes.Contains(evidence, []byte("example.test")) {
+		t.Fatalf("settings contents persisted in the session environment: %s, %v", evidence, err)
 	}
 }
 
@@ -843,6 +1063,19 @@ func TestClaudeRecoveryFingerprintAndConnectionSummary(t *testing.T) {
 		filepath.Join(f.project, ".claude", "settings.json"), filepath.Join(f.root, ".claude", "settings.local.json"),
 	} {
 		t.Run(filepath.Base(filepath.Dir(path))+"/"+filepath.Base(path), func(t *testing.T) {
+			data, readErr := os.ReadFile(path)
+			if readErr != nil && !os.IsNotExist(readErr) {
+				t.Fatal(readErr)
+			}
+			t.Cleanup(func() {
+				if os.IsNotExist(readErr) {
+					if err := os.Remove(path); err != nil {
+						t.Error(err)
+					}
+				} else {
+					writeClaudeFixture(t, path, string(data))
+				}
+			})
 			before, err := recoveryConnectionFingerprint(s)
 			if err != nil {
 				t.Fatal(err)
@@ -851,6 +1084,10 @@ func TestClaudeRecoveryFingerprintAndConnectionSummary(t *testing.T) {
 			writeClaudeFixture(t, path, `{"synthetic":"config changed"}`)
 			if err := checkRecoveryFingerprint(s, before); !errors.Is(err, errRecoveryStale) {
 				t.Fatalf("config change was accepted: %v", err)
+			}
+			wantChanged := path != claudeHookPath(f.config)
+			if changed, err := f.service.ClaudeRecoveryConnectionChanged(s); err != nil || changed != wantChanged {
+				t.Fatalf("saved connection summary change = %t, %v, want %t", changed, err, wantChanged)
 			}
 		})
 	}
@@ -868,7 +1105,7 @@ func TestClaudeRecoveryFingerprintAndConnectionSummary(t *testing.T) {
 }
 
 func TestClaudeCandidateIdentityStateMachine(t *testing.T) {
-	for _, scenario := range []string{"new then switch", "resume wrong first", "resume then switch twice", "no report", "duplicate target"} {
+	for _, scenario := range []string{"new then switch", "resume wrong first", "resume then switch twice", "no report", "duplicate target", "duplicate observed target", "wrong foreground config"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newClaudeStageFixture(t)
 			b := f.cli(t)
@@ -880,7 +1117,7 @@ func TestClaudeCandidateIdentityStateMachine(t *testing.T) {
 
 			s := f.createSession(t)
 			s.RunToken, s.Started = "current-run", true
-			s.HerdrSocket, s.HerdrPane = socket, "w1:p1"
+			s.HerdrSocket, s.HerdrPane, s.HerdrSocketIdentity = socket, "w1:p1", socketIdentity(socket)
 			// A different ID with the same saved binding is occupied in this scenario.
 			var initial *conversationEvidence
 			if scenario != "new then switch" {
@@ -891,10 +1128,26 @@ func TestClaudeCandidateIdentityStateMachine(t *testing.T) {
 				}
 				s.Conversation = initial
 			}
+			if scenario == "wrong foreground config" {
+				if _, err := readProcessFacts(os.Getpid()); errors.Is(err, errProcessUnsupported) {
+					t.Skip(err)
+				}
+				child := startFactsHelper(t, f.root, map[string]string{
+					"CLAUDE_CONFIG_DIR":      filepath.Join(f.root, "different-config"),
+					"AH_PROFILE_WORKSPACE":   s.Profile.WorkspaceID,
+					"AH_PROFILE_ID":          s.Profile.ProfileID,
+					"AH_PROFILE_ENVIRONMENT": s.Profile.EnvironmentID,
+				})
+				s.ProcessGroup = child.pid()
+			}
 			if err := withSessions(func([]session) ([]session, error) {
 				records := []session{s}
 				if scenario == "duplicate target" {
 					records = append(records, session{ID: strings.Repeat("e", 32), CLI: claudeClient, ProcessGroup: 1, Profile: s.Profile, Conversation: &conversationEvidence{Reference: claudeFixtureReference(claudeFixtureB)}})
+				}
+				if scenario == "duplicate observed target" {
+					reported := claudeFixtureReference(claudeFixtureB)
+					records = append(records, session{ID: strings.Repeat("e", 32), CLI: claudeClient, ProcessGroup: 1, Profile: s.Profile, Conversation: &conversationEvidence{Reference: claudeFixtureReference(claudeFixtureC), ObservedReference: &reported, Status: "conflict"}})
 				}
 				return records, nil
 			}); err != nil {
@@ -945,11 +1198,18 @@ func TestClaudeCandidateIdentityStateMachine(t *testing.T) {
 				}
 				report(claudeFixtureA)
 			case "no report":
+			case "wrong foreground config":
+				report(claudeFixtureB)
+				lost := wait(claudeFixtureA, "association_lost", 0)
+				if lost.Recovery != "needs_review" || lost.Conversation.ObservedReference != nil {
+					t.Fatalf("foreign report was retained as evidence: %+v", lost)
+				}
+				return
 			default:
 				report(claudeFixtureA)
 				wait(claudeFixtureA, "observed", 0)
 				report(claudeFixtureB)
-				if scenario == "duplicate target" {
+				if scenario == "duplicate target" || scenario == "duplicate observed target" {
 					duplicate := wait(claudeFixtureA, "conflict", 0)
 					if !strings.Contains(duplicate.IdentityWarning, "already active") {
 						t.Fatal(duplicate.IdentityWarning)
@@ -989,7 +1249,7 @@ func TestClaudeCandidateIdentityStateMachine(t *testing.T) {
 					final.IdentityWarning != "Recovery was not confirmed by a fresh Claude SessionStart hook report; saved conversation retained for review." {
 					t.Fatalf("quiet recovery lost the reviewable UUID: %+v, %v", final, err)
 				}
-			case "resume wrong first", "duplicate target":
+			case "resume wrong first", "duplicate target", "duplicate observed target":
 				options, err := recoveryCandidates(final)
 				if err != nil || len(options) != 2 || options[0].Reference.Value != claudeFixtureA || options[1].Reference.Value != claudeFixtureB || final.Recovery != "needs_review" {
 					t.Fatalf("lost conflicting evidence on exit: %+v, %v", options, err)

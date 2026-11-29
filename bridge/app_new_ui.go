@@ -917,6 +917,15 @@ func activateClient(m harborModel, c clientCapability) (tea.Model, tea.Cmd, bool
 		var binding profileBinding
 		var profiles []profile
 		return m.serviceTask(func() error {
+			for _, candidate := range []*profileBinding{m.draft.Profile, m.activeProfile} {
+				if candidate != nil && candidate.Client == claudeClient {
+					if _, err := m.service.ResolveProfileClient(profileClientRequest{Binding: *candidate}); err == nil {
+						binding = *candidate
+						profiles, _ = m.service.Profiles()
+						return nil
+					}
+				}
+			}
 			var err error
 			binding, err = m.service.EnsureClaudeProfileBinding()
 			if err == nil {
@@ -1033,6 +1042,31 @@ func activateClient(m harborModel, c clientCapability) (tea.Model, tea.Cmd, bool
 					needCodexProfile = true
 				}
 			}
+		} else if fromDedicatedNative {
+			var neutralBinding profileBinding
+			for _, p := range m.profiles {
+				if p.Kind != profileExisting {
+					continue
+				}
+				candidate, err := bindingOf(p, kind)
+				if err != nil {
+					continue
+				}
+				if neutralBinding.ProfileID == "" {
+					neutralBinding = candidate
+				}
+				if m.formCodexProfile != nil {
+					if codex, err := bindingOf(p, "codex"); err == nil && codex == *m.formCodexProfile {
+						neutralBinding = candidate
+						break
+					}
+				}
+			}
+			if neutralBinding.ProfileID == "" {
+				m.notice = "Register or select a compatible Existing environment for " + clientLabel(kind) + "."
+				return m, nil, true
+			}
+			binding = neutralBinding
 		}
 		var environment profileClientEnvironment
 		var profileEnv appEnvironment
@@ -1085,7 +1119,7 @@ func activateClient(m harborModel, c clientCapability) (tea.Model, tea.Cmd, bool
 			if hasProfileEnv {
 				n.environment = profileEnv
 			}
-			if kind != agyClient {
+			if kind == "codex" {
 				savedBinding := binding
 				n.formCodexProfile = &savedBinding
 			}

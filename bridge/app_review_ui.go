@@ -75,6 +75,15 @@ func (m harborModel) reviewEvidence() []string {
 }
 
 const claudeRecoveryUncertainty = "Shared Claude config/login and external writers: unverified. Confirm account and settings in Claude before continuing."
+const claudeIsolatedRecoveryUncertainty = "Isolated Claude Profile: login and external writers in this Profile are not verified."
+
+func (m harborModel) claudeRecoveryNote() string {
+	if p, ok := m.profileForBinding(m.reviewed.Profile); ok && p.Kind == profileIsolated {
+		return claudeIsolatedRecoveryUncertainty
+	}
+	return claudeRecoveryUncertainty
+}
+
 const claudeConnectionChangedNotice = "Claude connection settings changed since the previous run."
 
 func sessionRemoveImpact(client string) string {
@@ -187,7 +196,7 @@ func (m harborModel) reviewLayout() uiPage {
 	if m.action == "query-resume" || isResume && m.reviewed.CLI == claudeClient {
 		uncertainty := "Current login and other writers: unverified."
 		if m.reviewed.CLI == claudeClient {
-			uncertainty = claudeRecoveryUncertainty
+			uncertainty = m.claudeRecoveryNote()
 			if m.reviewedClaudeConnectionChanged {
 				for _, line := range strings.Split(ansi.Wrap(claudeConnectionChangedNotice, max(1, m.width-2), ""), "\n") {
 					p.line(paint(fg("warn"), line))

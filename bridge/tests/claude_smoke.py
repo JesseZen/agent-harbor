@@ -34,10 +34,17 @@ class ClaudeWorkspace:
         for source, destination, label in [(args.binary, self.binary, "Harbor"), (args.herdr, self.herdr, "Herdr")]:
             shutil.copy2(verify_native_executable(source, label), destination)
         if synthetic:
-            self.claude.write_text("""#!/bin/sh
+            self.claude.write_text(r"""#!/bin/sh
 case "$*" in
 --version) echo '2.1.332 (Claude Code)';;
-'auth status --json') printf '{"authMethod":"api_key","apiProvider":"firstParty","configDirectory":"%s"}\n' "$CLAUDE_CONFIG_DIR";;
+'auth status --json')
+    case "$CLAUDE_CONFIG_DIR" in
+    */profiles/*)
+        printf '{"loggedIn":false,"configDirectory":"%s"}\n' "$CLAUDE_CONFIG_DIR"
+        exit 1;;
+    *)
+        printf '{"loggedIn":true,"authMethod":"api_key","apiProvider":"firstParty","configDirectory":"%s"}\n' "$CLAUDE_CONFIG_DIR";;
+    esac;;
 'agents --json') echo '[]';;
 *) printf 'CLAUDE_FIXTURE_READY\n'; read -r choice;;
 esac
@@ -161,9 +168,81 @@ esac
             (evidence / f"{name}-{self.width}.ansi").write_text(capture)
 
 
+def exercise_isolated(w, evidence, inner_width):
+    w.key("Escape")
+    w.wait_text("Search sessions")
+    w.key("p")
+    w.wait_text("Harbor · Profiles")
+    for name in ("Profile A", "Profile B"):
+        w.key("n")
+        w.wait_text("Profile name")
+        w.tm("send-keys", "-t", "fixture:0.0", "-l", name)
+        w.key("Enter")
+        w.wait_text(name)
+    registry = w.state / "profiles.json"
+    profiles = {p["name"]: p for p in json.loads(registry.read_text())["profiles"]}
+    assert {"Claude environment", "Profile A", "Profile B"} <= profiles.keys(), profiles
+
+    w.key("Escape")
+    w.wait_text("Search sessions")
+    w.key("n")
+    w.wait_text("Shared Claude config:")
+    w.key("Down", "Down", "Right")
+    w.wait_text("Isolated Claude Profile:")
+    w.wait_text("Profile A")
+    if inner_width >= 90:
+        w.key("Tab")
+        w.wait_text("Claude Profiles")
+        w.snapshot(evidence, "claude-profile-drawer")
+        w.key("Down", "Enter")
+    else:
+        w.key("Right")
+    w.wait_text("Profile B")
+    w.key("Right")
+    w.wait_text("Shared Claude config:")
+    w.key("Left")
+    w.wait_text("Isolated Claude Profile:")
+    w.snapshot(evidence, "claude-profile-isolated")
+
+    w.key("C-s")
+    w.wait_text("CLAUDE_FIXTURE_READY")
+    record = w.records()[-1]
+    p = profiles["Profile B"]
+    binding = next(c for c in p["clients"] if c["client"] == "claude")
+    assert record["profile"]["profile_id"] == p["id"] and record["profile"]["environment_id"] == binding["id"], record
+    assert Path(record["claude_environment"]["config_dir"]) == Path(binding["home"]), record
+    assert (Path(binding["home"]) / "hooks/herdr-agent-state.sh").is_file()
+    a = next(c for c in profiles["Profile A"]["clients"] if c["client"] == "claude")
+    assert not list(Path(a["home"]).iterdir())
+    w.key("Enter")
+    w.wait(lambda: w.record(record["id"]).get("last_exit_at"), "isolated fixture exit")
+
+    def wait_claude_status(text):
+        def observed():
+            lines = w.screen().splitlines()
+            return any("Claude Code" in band and text in row for band, row in zip(lines, lines[1:]))
+        w.wait(observed, f"Claude account status: {text}")
+
+    w.open_popup()
+    w.key("a")
+    wait_claude_status("Signed in · api_key")
+    w.key("p")
+    w.wait_text("Harbor · Profiles")
+    w.key("Up", "Up", "Down", "Down", "Enter")
+    wait_claude_status("Not signed in")
+    if inner_width >= 60:
+        w.wait_text("Profile: Profile B · signed out")
+    w.key("r")
+    wait_claude_status("Not signed in")
+    w.snapshot(evidence, "claude-account-isolated")
+
+
 def exercise(args, root, width, height):
     w = ClaudeWorkspace(root, args, width, height, synthetic=True)
     try:
+        # Make the fixture an existing Claude environment before startup.
+        settings = w.config / "settings.json"
+        settings.write_text("{}\n")
         w.start()
         w.new_popup()
         inner = popup_box_info(w.screen())[1]
@@ -175,7 +254,7 @@ def exercise(args, root, width, height):
         w.key("Escape")
         w.wait_text("New session")
         assert w.records() == [] and {p["pane_id"] for p in w.panes()} == {p["pane_id"] for p in before}
-        assert not (w.config / "settings.json").exists()
+        assert settings.read_text() == "{}\n"
         w.setup_popup()
         w.key("s")
         w.wait_text("CLAUDE_FIXTURE_READY")
@@ -235,7 +314,9 @@ def exercise(args, root, width, height):
         w.wait_text("Originally saved")
         w.wait_text("Last reported")
         w.snapshot(args.evidence, "claude-conflict")
-        print(f"PASS Claude popup {width}x{height} -> {inner[0]}x{inner[1]} (default, Cancel, Skip, Prepare, recovery, Details, conflict)", flush=True)
+        exercise_isolated(w, args.evidence, inner[0])
+        print(f"PASS Claude popup {width}x{height} -> {inner[0]}x{inner[1]} "
+              "(shared setup and recovery, isolated Profiles, Accounts)", flush=True)
     finally:
         w.stop()
 

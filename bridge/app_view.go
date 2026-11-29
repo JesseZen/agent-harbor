@@ -265,7 +265,7 @@ func (m harborModel) confirmView() string {
 			if m.reviewedClaudeConnectionChanged {
 				lines = append(lines, "⚠ "+claudeConnectionChangedNotice)
 			}
-			lines = append(lines, note(claudeRecoveryUncertainty))
+			lines = append(lines, note(m.claudeRecoveryNote()))
 		} else {
 			lines = append(lines, note("Native route or login may have changed; verify both."), note("A provider name does not verify its destination."))
 		}

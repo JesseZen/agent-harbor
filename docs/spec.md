@@ -35,28 +35,42 @@ captured reference stop before recovery confirmation and require explicit
 association with the original Conversation. Normal identity observations do not
 produce warning banners; blocking summaries stay brief and details retain evidence.
 
-Claude Code Stage 1 uses the Native connection and a dedicated existing
-environment Profile. Harbor binds the canonical `CLAUDE_CONFIG_DIR` (or
-`$HOME/.claude`) and validates both the configuration and the project directory
-identity before launch and recovery. Claude manages login, model settings and
-folder trust in its terminal. A Claude-only installation can open Harbor.
-Existing Claude records with an unbound or borrowed Profile remain inspectable
-and require an explicit claim of their original configuration directory.
+Claude Code uses the Native connection. A Claude-only installation can open
+Harbor. In New session, choose an isolated Profile or a registered existing
+Claude environment. When several Profiles are available, use the Profile
+stepper or the drawer in the wide layout. On the CLI, use
+`ah new --client claude --profile <ID>` to select either kind. An isolated
+Profile keeps its own configuration, history, and login. Explicitly choosing
+a legacy Codex-only isolated Profile for Claude initializes its empty Claude
+directories. An existing environment binds the canonical `CLAUDE_CONFIG_DIR`
+(or `$HOME/.claude`) and uses Claude's shared settings and login. Harbor
+validates configuration and project directory identities before launch and
+recovery. Existing Claude records with an unbound or borrowed Profile remain
+inspectable and require an explicit claim of their original configuration
+directory.
 
-Before launching a new Claude session, Harbor checks Herdr's `SessionStart` hook,
-the shared settings and Python 3. Prepare installs the hook with Herdr, Skip
-starts without automatic identity capture, and Cancel keeps the draft. Harbor
-accepts the main conversation UUID only from a fresh `herdr:claude` report after
-folder trust. Accounts refers Claude logins to the native terminal, and
+Before launching a new Claude session, Harbor checks Herdr's `SessionStart`
+hook, the bound settings, and Python 3. Eligible isolated Profiles prepare
+the hook automatically. For shared settings or hooks that need a choice,
+Prepare installs the hook with Herdr, Skip starts without automatic identity
+capture, and Cancel keeps the draft. Harbor accepts the main conversation UUID
+only from a fresh `herdr:claude` report after folder trust.
+
+Accounts inspects the active Profile's existing Claude binding or the first
+registered Claude binding and displays the official login status when
+available. Refresh repeats the read-only check. Run `/login` or
+`claude auth login` in a Claude session bound to the displayed Profile.
 Extensions and Codex account operations require a Codex Profile.
 
 Recovery uses exactly `claude --resume <UUID>` after checking the bound
 directories, hooks, local transcript and available Claude writer evidence.
 Harbor identifies changed connection settings for explicit review. The saved
-UUID survives a wrong first report or a recovery with no fresh report. Once the
-original UUID has been confirmed in the current run, a verified `/resume` or
-`/clear` can update the target and append its transition to Details. See the
-[Stage 1 specification](claude-code-spec.md) and the
+UUID and original Profile survive a wrong first report or a recovery with no
+fresh report. The recovery review identifies isolated Profile login and
+external writers as unverified. After the original UUID is confirmed in the
+current run, a verified `/resume` or `/clear` can update the target and append
+its transition to Details. See the
+[Claude Code specification](claude-code-spec.md) and the
 [acceptance fixtures](../bridge/tests/README.md#claude-code-stage-1).
 
 Sessions uses Enter to focus a verified live terminal or review recovery after

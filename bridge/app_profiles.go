@@ -157,6 +157,10 @@ func (m harborModel) profilePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 				}
 			}
 		}
+		if m.screen == "accounts" {
+			cmd := m.syncClaudeAccountBinding()
+			return m, cmd, true
+		}
 		return m, nil, true
 	}
 	if !strings.HasPrefix(m.screen, "profile-") {
@@ -226,6 +230,10 @@ func (m harborModel) profilePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			if m.profileReturn != "" {
 				m.screen, m.scroll, m.uiFocus = m.profileReturn, m.profileReturnScroll, ""
 				m.profileReturn = ""
+				if m.screen == "accounts" {
+					cmd := m.syncClaudeAccountBinding()
+					return m, cmd, true
+				}
 			}
 		} else {
 			m.screen = "profile-list"
@@ -342,6 +350,9 @@ func (m harborModel) profilePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 					return nil
 				}
 				n.activeProfile = &b
+				n.claudeAccountGeneration++
+				n.claudeAccountRequest = profileBinding{}
+				n.claudeAccount = nil
 				if b.Client == "codex" {
 					n.accountProfile = &b
 					n.accountSnapshot = nil
@@ -466,29 +477,55 @@ func (m harborModel) profileDisplayLabel(b *profileBinding) string {
 	if b == nil {
 		return "Existing environment · review required"
 	}
-	for _, p := range m.profiles {
-		if p.ID == b.ProfileID && p.WorkspaceID == b.WorkspaceID {
-			label := p.Name
-			if _, legacy := legacyClaudeProfile(session{CLI: b.Client, Profile: b}, []profile{p}); legacy {
-				return label + " · Claude environment review required"
-			}
-			if p.Kind == profileExisting {
-				label += " · shared existing environment"
-			}
-			return label
+	if p, ok := m.profileForBinding(b); ok {
+		label := p.Name
+		if _, legacy := legacyClaudeProfile(session{CLI: b.Client, Profile: b}, []profile{p}); legacy {
+			return label + " · Claude environment review required"
 		}
+		if p.Kind == profileExisting {
+			label += " · shared existing environment"
+		}
+		return label
 	}
 	return "Profile " + b.ProfileID
+}
+
+func (m harborModel) profileForBinding(b *profileBinding) (profile, bool) {
+	if b != nil {
+		for _, p := range m.profiles {
+			if p.ID == b.ProfileID && p.WorkspaceID == b.WorkspaceID {
+				return p, true
+			}
+		}
+	}
+	return profile{}, false
+}
+
+// existingClaudeBinding prefers the supplied Profile, even when it was
+// selected through Codex. A Profile without a Claude binding is skipped.
+func existingClaudeBinding(profiles []profile, preferred *profileBinding) profileBinding {
+	var first profileBinding
+	for _, p := range profiles {
+		b, err := bindingOf(p, claudeClient)
+		if err != nil {
+			continue
+		}
+		if preferred != nil && p.ID == preferred.ProfileID && p.WorkspaceID == preferred.WorkspaceID {
+			return b
+		}
+		if first.ProfileID == "" {
+			first = b
+		}
+	}
+	return first
 }
 
 func (m harborModel) profileShortLabel(b *profileBinding) string {
 	if b == nil {
 		return "Unbound"
 	}
-	for _, p := range m.profiles {
-		if p.ID == b.ProfileID && p.WorkspaceID == b.WorkspaceID {
-			return p.Name
-		}
+	if p, ok := m.profileForBinding(b); ok {
+		return p.Name
 	}
 	return "Profile " + b.ProfileID
 }

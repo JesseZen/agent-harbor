@@ -50,9 +50,29 @@ func (m harborModel) codexSelectableProfiles() []profile {
 	return out
 }
 
+func (m harborModel) claudeSelectableProfiles() []profile {
+	var out []profile
+	for _, p := range m.profiles {
+		if _, err := bindingOf(p, claudeClient); p.Kind == profileIsolated || p.Kind == profileExisting && err == nil {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func (m harborModel) formSelectableProfiles() []profile {
+	switch m.selectedClient() {
+	case "codex":
+		return m.codexSelectableProfiles()
+	case claudeClient:
+		return m.claudeSelectableProfiles()
+	}
+	return nil
+}
+
 func (m harborModel) workbenchFieldOrder() []int {
 	fields := []int{formProject, formClient}
-	if m.selectedClient() == "codex" && len(m.codexSelectableProfiles()) > 1 {
+	if len(m.formSelectableProfiles()) > 1 {
 		fields = append(fields, formProfile)
 	}
 	fields = append(fields, formConnection, formModel)
@@ -260,7 +280,7 @@ func (m harborModel) formHasRightDrawer(field int) bool {
 	case formProject, formClient:
 		return true
 	case formProfile:
-		return len(m.codexSelectableProfiles()) > 1
+		return len(m.formSelectableProfiles()) > 1
 	case formConnection:
 		return m.selectedClient() == "codex" && m.draft.Connection == "magpie"
 	case formModel:
@@ -686,7 +706,7 @@ func (m harborModel) newFormWorkbenchFooter(split bool) ([]uiAction, string) {
 func (m harborModel) newFormWorkbenchPage() uiPage {
 	p := newUIPage(m.width, m.height)
 	headerTitle := "New session"
-	if len(m.codexSelectableProfiles()) <= 1 && m.draft.Profile != nil {
+	if len(m.formSelectableProfiles()) <= 1 && m.draft.Profile != nil {
 		headerTitle = "New session · " + m.profileDisplayLabel(m.draft.Profile)
 	}
 	p.title(headerTitle)
@@ -708,15 +728,26 @@ func (m harborModel) newFormWorkbenchPage() uiPage {
 	if split && m.selectedClient() == agyClient && m.height >= 16 {
 		bottomNotes = append(bottomNotes, paint(fg("muted"), ansi.Truncate("Shared OS Keychain login: external account switches outside Harbor cannot be verified.", max(1, p.Width-2), "…")))
 	}
-	if m.selectedClient() == claudeClient {
-		bottomNotes = append(bottomNotes, paint(fg("muted"), ansi.Truncate(claudeSharedConfigNote, max(1, p.Width-2), "…")))
+	claudeNotes := m.claudeDraftNoteLines(p.Width)
+	if split && m.formFocus != formName {
+		bottomNotes = append(bottomNotes, claudeNotes...)
 	}
+	bodyH := m.height - len(p.Lines) - barLines
+	if m.notice != "" {
+		bodyH--
+	}
+	if bodyH-len(bottomNotes) < 10 {
+		split = false
+	}
+	if split {
+		bodyH -= len(bottomNotes)
+	} else {
+		bodyH -= len(claudeNotes)
+		bottomNotes = nil
+	}
+	bodyH = max(1, bodyH)
 	if m.notice != "" {
 		bottomNotes = append(bottomNotes, paint(fg("warn"), ansi.Truncate(cleanUI(m.notice), max(1, p.Width-2), "…")))
-	}
-	bodyH := max(1, m.height-len(p.Lines)-barLines-len(bottomNotes))
-	if bodyH < 10 {
-		split = false
 	}
 
 	if split {
@@ -788,10 +819,10 @@ func (m harborModel) renderNewFormLeftColumn(page *uiPage, bodyH int, split bool
 		}
 	}
 
-	codexProfs := m.codexSelectableProfiles()
-	profSegs := make([]string, len(codexProfs))
+	profs := m.formSelectableProfiles()
+	profSegs := make([]string, len(profs))
 	profSegIdx := 0
-	for i, prof := range codexProfs {
+	for i, prof := range profs {
 		profSegs[i] = prof.Name
 		if m.draft.Profile != nil && m.draft.Profile.ProfileID == prof.ID {
 			profSegIdx = i
@@ -847,8 +878,8 @@ func (m harborModel) renderNewFormLeftColumn(page *uiPage, bodyH int, split bool
 		case formProfile:
 			row.Value = m.profileShortLabel(m.draft.Profile)
 			row.Applied = true
-			row.Stepper = len(codexProfs) > 1
-			if len(codexProfs) <= 3 {
+			row.Stepper = len(profs) > 1
+			if len(profs) <= 3 {
 				row.Segments = profSegs
 				row.SegmentIdx = profSegIdx
 			}
@@ -965,6 +996,11 @@ func (m harborModel) renderNewFormLeftColumn(page *uiPage, bodyH int, split bool
 		}
 		if subline != "" && len(page.Lines) < bodyH {
 			page.line(paint(fg("muted"), ansi.Truncate("  "+cleanUI(subline), w, "…")))
+		}
+	}
+	if !split {
+		for _, line := range m.claudeDraftNoteLines(page.Width) {
+			page.line(line)
 		}
 	}
 }
@@ -1201,7 +1237,7 @@ func (m harborModel) renderRightClientDrawer(page *uiPage, bodyH int, active boo
 			case "codex":
 				wrapMuted("Supports isolated Profiles, Native sign-in, Magpie routing, and Harbor status line.")
 			case claudeClient:
-				wrapMuted(claudeSharedConfigNote)
+				wrapMuted(claudeClientProfileNote)
 			case agyClient:
 				wrapMuted("Uses official Google / Gemini Enterprise sign-in via shared OS Keychain. External account switches outside Harbor cannot be verified; Magpie routing is disabled.")
 			default:
@@ -1226,8 +1262,12 @@ func (m harborModel) renderRightClientDrawer(page *uiPage, bodyH int, active boo
 }
 
 func (m harborModel) renderRightProfileDrawer(page *uiPage, bodyH int, active bool) {
-	renderDrawerHeader(page, "Codex Profiles", active)
-	profs := m.codexSelectableProfiles()
+	title := "Codex Profiles"
+	if m.selectedClient() == claudeClient {
+		title = "Claude Profiles"
+	}
+	renderDrawerHeader(page, title, active)
+	profs := m.formSelectableProfiles()
 	curIdx := 0
 	for i, prof := range profs {
 		if m.draft.Profile != nil && m.draft.Profile.ProfileID == prof.ID {
@@ -1250,7 +1290,7 @@ func (m harborModel) renderRightProfileDrawer(page *uiPage, bodyH int, active bo
 		page.listRow(id, selectorMark(selected), prof.Name, string(prof.Kind), m.rowStyle(id, active && i == cursor, selected))
 	}
 	page.scrollRail(listTop, len(page.Lines)-listTop, len(profs), start)
-	if len(page.Lines)+2 <= bodyH {
+	if m.selectedClient() == "codex" && len(page.Lines)+2 <= bodyH {
 		page.line("")
 		addCodexOptionNote(page, "Each isolated Profile keeps its own CODEX_HOME, login, history, and remembered launch options.")
 	}
@@ -1771,8 +1811,12 @@ func (m harborModel) renderRightLaunchSummary(page *uiPage, bodyH int) {
 	if m.formFieldVisible(formOptions) {
 		addRow("Options", m.newSessionOptionsSummaryForWidth(max(12, w-16)))
 	}
-	if client == claudeClient && len(page.Lines) < bodyH {
-		page.line(paint(fg("muted"), ansi.Truncate(claudeSharedConfigNote, w, "…")))
+	if client == claudeClient && m.formFocus == formName {
+		for _, line := range m.claudeDraftNoteLines(page.Width) {
+			if len(page.Lines) < bodyH {
+				page.line(line)
+			}
+		}
 	} else if client == agyClient && len(page.Lines)+2 <= bodyH {
 		page.line("")
 		addCodexOptionNote(page, "Shared OS Keychain login: external account switches outside Harbor cannot be verified.")
@@ -1841,7 +1885,7 @@ func (m harborModel) cycleFormClient(delta int) (tea.Model, tea.Cmd, bool) {
 }
 
 func (m harborModel) cycleFormProfile(delta int) (tea.Model, tea.Cmd, bool) {
-	profs := m.codexSelectableProfiles()
+	profs := m.formSelectableProfiles()
 	if len(profs) <= 1 {
 		return m, nil, true
 	}
@@ -1852,8 +1896,14 @@ func (m harborModel) cycleFormProfile(delta int) (tea.Model, tea.Cmd, bool) {
 			break
 		}
 	}
-	target := profs[(idx+len(profs)+delta)%len(profs)]
-	binding, err := bindingOf(target, "codex")
+	return m.selectDraftProfile(profs[(idx+len(profs)+delta)%len(profs)])
+}
+
+func (m harborModel) selectDraftProfile(p profile) (tea.Model, tea.Cmd, bool) {
+	if m.selectedClient() == claudeClient {
+		return m.switchDraftClaudeProfile(&p)
+	}
+	binding, err := bindingOf(p, "codex")
 	if err != nil {
 		return m, nil, true
 	}
@@ -1904,7 +1954,7 @@ func (m *harborModel) enterWorkbenchRightPane() tea.Cmd {
 			}
 		}
 	case formProfile:
-		for i, p := range m.codexSelectableProfiles() {
+		for i, p := range m.formSelectableProfiles() {
 			if m.draft.Profile != nil && m.draft.Profile.ProfileID == p.ID {
 				m.profileCursor = i
 				break
@@ -2377,7 +2427,7 @@ func (m harborModel) newFormRightPaneKey(key tea.KeyMsg) (tea.Model, tea.Cmd, bo
 		return m, nil, true
 
 	case formProfile:
-		profs := m.codexSelectableProfiles()
+		profs := m.formSelectableProfiles()
 		switch k {
 		case "esc", "left", "h":
 			m.formPane = "left"
@@ -2388,12 +2438,8 @@ func (m harborModel) newFormRightPaneKey(key tea.KeyMsg) (tea.Model, tea.Cmd, bo
 			m.profileCursor = min(max(0, len(profs)-1), m.profileCursor+1)
 		case "enter":
 			if m.profileCursor >= 0 && m.profileCursor < len(profs) {
-				if b, err := bindingOf(profs[m.profileCursor], "codex"); err == nil {
-					next, cmd, _ := m.switchDraftCodexProfile(b)
-					nm := next.(harborModel)
-					nm.formPane = "left"
-					return nm, cmd, true
-				}
+				m.formPane = "left"
+				return m.selectDraftProfile(profs[m.profileCursor])
 			}
 		}
 		return m, nil, true
@@ -2870,11 +2916,9 @@ func (m harborModel) newFormWorkbenchMouse(mouse tea.MouseMsg, page uiPage, spli
 						return activateClient(m, ready[segIdx])
 					}
 				case formProfile:
-					profs := m.codexSelectableProfiles()
+					profs := m.formSelectableProfiles()
 					if segIdx >= 0 && segIdx < len(profs) {
-						if b, err := bindingOf(profs[segIdx], "codex"); err == nil {
-							return m.switchDraftCodexProfile(b)
-						}
+						return m.selectDraftProfile(profs[segIdx])
 					}
 				case formConnection:
 					if segIdx == 0 {
@@ -2944,7 +2988,7 @@ func (m harborModel) newFormWorkbenchMouse(mouse tea.MouseMsg, page uiPage, spli
 		}
 	case strings.HasPrefix(target, "new-profile:"):
 		pid := strings.TrimPrefix(target, "new-profile:")
-		for i, p := range m.codexSelectableProfiles() {
+		for i, p := range m.formSelectableProfiles() {
 			if p.ID == pid {
 				if m.formPane == "right" && m.profileCursor == i {
 					return m.newFormRightPaneKey(uiKey("enter"))

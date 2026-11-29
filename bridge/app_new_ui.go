@@ -8,7 +8,29 @@ import (
 )
 
 // Client rows carry upstream target IDs rather than indices into a changing list.
-const claudeSharedConfigNote = "Shared Claude config: login, model, and folder trust are managed in Claude."
+const (
+	claudeSharedConfigNote   = "Shared Claude config: login, model, and folder trust are managed in Claude."
+	claudeIsolatedConfigNote = "Isolated Claude Profile: config, history, and login belong to this Profile."
+	claudeClientProfileNote  = "Uses Native sign-in with an isolated Profile or an existing Claude environment."
+)
+
+func (m harborModel) claudeDraftConfigNote() string {
+	if p, ok := m.profileForBinding(m.draft.Profile); ok && p.Kind == profileIsolated {
+		return claudeIsolatedConfigNote
+	}
+	return claudeSharedConfigNote
+}
+
+func (m harborModel) claudeDraftNoteLines(width int) []string {
+	if m.selectedClient() != claudeClient {
+		return nil
+	}
+	lines := strings.Split(ansi.Wrap(m.claudeDraftConfigNote(), max(1, width-2), ""), "\n")
+	for i, line := range lines {
+		lines[i] = paint(fg("muted"), line)
+	}
+	return lines
+}
 
 func (m harborModel) claudeClientAvailable(c clientCapability) bool {
 	return c.nativeExecutableReady() || m.environment.ClaudeVersion != "" || m.selectedClient() == claudeClient
@@ -380,7 +402,11 @@ func (m harborModel) newSessionPage() (uiPage, bool) {
 	case "new-recovery":
 		setup := "Recovery needs Herdr’s Codex identity hooks in this Profile. Prepare enables hooks; Codex will ask you to trust them."
 		if m.selectedClient() == claudeClient {
-			setup = claudeSetupDisclosure + " Claude asks for folder trust inside its terminal."
+			setup = claudeSetupDisclosure
+			if p, ok := m.profileForBinding(m.draft.Profile); ok && p.Kind == profileIsolated {
+				setup = "Prepare updates settings.json and hooks/herdr-agent-state.sh in this Profile. Recovery requires Python 3."
+			}
+			setup = m.claudeDraftConfigNote() + "\n\n" + setup + " Claude asks for folder trust inside its terminal."
 		} else if m.selectedClient() == agyClient {
 			setup = "Prepare installs Herdr's hook in shared Antigravity settings, also used outside Harbor. The hook needs Python 3."
 		}
@@ -432,7 +458,7 @@ func (m harborModel) newSessionPage() (uiPage, bool) {
 		if len(rows) > 0 {
 			c := rows[min(max(0, m.clientCursor), len(rows)-1)]
 			if c.clientKind() == claudeClient && m.claudeClientAvailable(c) {
-				for _, line := range strings.Split(ansi.Wrap(claudeSharedConfigNote, max(1, p.Width-2), ""), "\n") {
+				for _, line := range strings.Split(ansi.Wrap(claudeClientProfileNote, max(1, p.Width-2), ""), "\n") {
 					p.line(paint(fg("muted"), line))
 				}
 			} else if c.clientKind() == agyClient {
@@ -587,7 +613,7 @@ func (m harborModel) newSessionPage() (uiPage, bool) {
 		magpie := m.formSaved.Connection == "magpie"
 		if m.selectedClient() == claudeClient {
 			p.listRow("new-native", selectorMark(true), "Native", "Official Claude login or API settings", m.rowStyle("new-native", true, true))
-			for _, line := range strings.Split(ansi.Wrap("Magpie routing is unavailable for Claude in Stage 1.", max(1, p.Width-2), ""), "\n") {
+			for _, line := range strings.Split(ansi.Wrap("Magpie routing is unavailable for Claude.", max(1, p.Width-2), ""), "\n") {
 				p.line(paint(fg("muted"), line))
 			}
 		} else if m.selectedClient() == agyClient {
@@ -907,6 +933,66 @@ func (m harborModel) newSessionPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 	return n, c, true
 }
 
+func (m harborModel) switchDraftClaudeProfile(target *profile) (tea.Model, tea.Cmd, bool) {
+	var binding profileBinding
+	var profiles []profile
+	return m.serviceTask(func() error {
+		var err error
+		if target != nil {
+			binding, err = bindingOf(*target, claudeClient)
+			if err != nil && target.Kind == profileIsolated {
+				binding, err = m.service.EnsureProfileClaudeBinding(target.ID)
+			}
+		} else {
+			for _, candidate := range []*profileBinding{m.draft.Profile, m.activeProfile} {
+				if candidate == nil {
+					continue
+				}
+				if candidate.Client == claudeClient {
+					binding = *candidate
+					break
+				}
+				if p, ok := m.profileForBinding(candidate); ok && p.Kind == profileIsolated {
+					binding, err = bindingOf(p, claudeClient)
+					if err != nil {
+						binding, err = m.service.EnsureProfileClaudeBinding(p.ID)
+					}
+					break
+				}
+			}
+			if binding.ProfileID == "" && err == nil {
+				binding, err = m.service.EnsureClaudeProfileBinding()
+			}
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := m.service.ResolveProfileClient(profileClientRequest{Binding: binding}); err != nil {
+			return err
+		}
+		profiles, _ = m.service.Profiles()
+		return nil
+	}, func(n *harborModel, err error) tea.Cmd {
+		if err != nil {
+			n.notice = err.Error()
+			return nil
+		}
+		if n.draft.Profile != nil && n.draft.Profile.Client == "codex" {
+			n.formCodexProfile = n.draft.Profile
+		}
+		if profiles != nil {
+			n.profiles = profiles
+		}
+		n.setDraftClient(claudeClient)
+		n.draft.Profile, n.draft.Connection = &binding, "local"
+		n.draft.Instance, n.draft.Model = "", ""
+		n.draft.ResponsesFormat, n.draft.ResponsesLiteModel = "", ""
+		n.screen, n.formPane, n.formDrawerMode, n.uiFocus, n.notice = "new-form", "left", "", "", ""
+		n.ensureValidFormFocus()
+		return nil
+	})
+}
+
 func activateClient(m harborModel, c clientCapability) (tea.Model, tea.Cmd, bool) {
 	kind := c.clientKind()
 	if kind != "codex" && !c.nativeExecutableReady() && !(kind == claudeClient && m.claudeClientAvailable(c)) {
@@ -914,44 +1000,7 @@ func activateClient(m harborModel, c clientCapability) (tea.Model, tea.Cmd, bool
 		return m, nil, true
 	}
 	if kind == claudeClient {
-		var binding profileBinding
-		var profiles []profile
-		return m.serviceTask(func() error {
-			for _, candidate := range []*profileBinding{m.draft.Profile, m.activeProfile} {
-				if candidate != nil && candidate.Client == claudeClient {
-					if _, err := m.service.ResolveProfileClient(profileClientRequest{Binding: *candidate}); err != nil {
-						return err
-					}
-					binding = *candidate
-					profiles, _ = m.service.Profiles()
-					return nil
-				}
-			}
-			var err error
-			binding, err = m.service.EnsureClaudeProfileBinding()
-			if err == nil {
-				profiles, _ = m.service.Profiles()
-			}
-			return err
-		}, func(n *harborModel, err error) tea.Cmd {
-			if err != nil {
-				n.notice = err.Error()
-				return nil
-			}
-			if n.draft.Profile != nil && n.draft.Profile.Client == "codex" {
-				n.formCodexProfile = n.draft.Profile
-			}
-			if profiles != nil {
-				n.profiles = profiles
-			}
-			n.setDraftClient(claudeClient)
-			n.draft.Profile, n.draft.Connection = &binding, "local"
-			n.draft.Instance, n.draft.Model = "", ""
-			n.draft.ResponsesFormat, n.draft.ResponsesLiteModel = "", ""
-			n.screen, n.formPane, n.formDrawerMode, n.uiFocus, n.notice = "new-form", "left", "", "", ""
-			n.ensureValidFormFocus()
-			return nil
-		})
+		return m.switchDraftClaudeProfile(nil)
 	}
 	if kind == agyClient {
 		var prevNonAGY *profileBinding

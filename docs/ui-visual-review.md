@@ -1,5 +1,16 @@
 # Harbor 视觉一致性检查
 
+## Claude Code Stage 2（2026-11-30）
+
+Claude Profile 步进器与抽屉复用 Codex 控件，窄屏保留单列步进。独立和共享配置
+说明随草稿切换，窄屏折行。恢复确认沿用原文档页；Accounts 在宽屏横条标出 Profile
+和登录状态，窄屏横条保留 `Native terminal`，下方状态行和登录指引继续可读。
+
+macOS arm64 上，隔离 Herdr 0.9.5 / tmux 四尺寸弹窗共 29 帧脱敏 ANSI
+通过 Unicode 15 重渲染和分隔线检查。抽查宽屏抽屉及宽窄屏的 Profile、Accounts
+画面。Go 渲染测试覆盖五种尺寸、`NO_COLOR` 与 `AGENT_HARBOR_ASCII=1`。
+Linux、远端弹窗与原生终端像素截图仍待验证。
+
 ## Claude Code Stage 1（2026-11-29）
 
 Claude 沿用 New session 的客户端选择、只读字段、共享底栏和窄屏单栏。

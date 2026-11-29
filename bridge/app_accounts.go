@@ -157,8 +157,9 @@ func (m *harborModel) beginAccountInspect() tea.Cmd {
 	if m.activeProfile != nil && m.activeProfile.Client == claudeClient {
 		m.accountProfile = nil
 	}
+	claude := m.beginClaudeAccountInspect()
 	if m.accountProfile == nil {
-		return m.beginAGYAccountInspect()
+		return tea.Batch(m.beginAGYAccountInspect(), claude)
 	}
 	m.agyAccountGeneration++
 	if cached, ok := m.accountCache[*m.accountProfile]; ok {
@@ -166,7 +167,40 @@ func (m *harborModel) beginAccountInspect() tea.Cmd {
 		m.reconcileAccountRow()
 	}
 	m.accountUsagePending = true
-	return m.inspectAccounts(*m.accountProfile)
+	return tea.Batch(m.inspectAccounts(*m.accountProfile), claude)
+}
+
+func (m *harborModel) syncClaudeAccountBinding() tea.Cmd {
+	if m.claudeAccountRequest == existingClaudeBinding(m.profiles, m.activeProfile) {
+		return nil
+	}
+	return m.beginClaudeAccountInspect()
+}
+
+func (m *harborModel) beginClaudeAccountInspect() tea.Cmd {
+	m.claudeAccountGeneration++
+	binding := existingClaudeBinding(m.profiles, m.activeProfile)
+	m.claudeAccountRequest = binding
+	m.claudeAccount = nil
+	if binding.ProfileID == "" {
+		return nil
+	}
+
+	generation, service := m.claudeAccountGeneration, m.service
+	ctx := m.refreshContext
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return func() tea.Msg {
+		status, err := service.InspectClaudeAccount(ctx, binding)
+		if err == nil {
+			err = service.ValidateProfileResult(status.Binding, binding)
+		}
+		if err != nil {
+			status = claudeAccountStatus{Binding: binding, Notice: "Claude Code login status unavailable"}
+		}
+		return appClaudeAccountStatus{generation: generation, status: status}
+	}
 }
 
 func (m *harborModel) beginAGYAccountInspect() tea.Cmd {
@@ -306,6 +340,11 @@ type appAccountStatus struct {
 	agy           *agyAccountSnapshot
 	agyLoaded     bool
 	err           error
+}
+
+type appClaudeAccountStatus struct {
+	generation uint64
+	status     claudeAccountStatus
 }
 
 type appAGYAccountStatus struct {

@@ -1,11 +1,11 @@
 ---
 name: agent-harbor
-description: "Launch and coordinate Agent Harbor (`ah`) managed AI sessions inside Herdr across Codex (Native or Magpie with Profile isolation, Responses Lite, and launch options), Antigravity CLI (`agy`, Native-only on shared OS Keychain), Claude Code (Native on a dedicated existing Profile), and other Herdr-discovered native CLIs (`pi`, `opencode`, etc.). Use when asked to summon, review with, inspect, resume, stop, or coordinate Harbor-managed agent sessions."
+description: "Launch and coordinate Agent Harbor (`ah`) managed AI sessions inside Herdr across Codex (Native or Magpie with Profile isolation, Responses Lite, and launch options), Antigravity CLI (`agy`, Native-only on shared OS Keychain), Claude Code (Native with isolated or existing Profiles), and other Herdr-discovered native CLIs (`pi`, `opencode`, etc.). Use when asked to summon, review with, inspect, resume, stop, or coordinate Harbor-managed agent sessions."
 ---
 
 # Agent Harbor (`ah`)
 
-Agent Harbor manages AI CLI sessions inside a Herdr workspace with explicit client/connection boundaries, Profile isolation (for Codex), optional Magpie routing (Codex only), Harbor status lines, and exact conversation recovery.
+Agent Harbor manages AI CLI sessions inside a Herdr workspace with explicit client/connection boundaries, Profile isolation (for Codex and Claude Code), optional Magpie routing (Codex only), Harbor status lines, and exact conversation recovery.
 
 When creating a Harbor-managed session, **use `ah new --pane ...`** instead of bare `herdr agent start`. Bare `herdr agent start` skips Harbor Profiles, connection/isolation checks, launch options, and Harbor session tracking.
 
@@ -13,7 +13,7 @@ When creating a Harbor-managed session, **use `ah new --pane ...`** instead of b
 
 - **Codex (`--client codex`, default)**: supports `--connection local` (Native, per-Profile `$CODEX_HOME`) and `--connection magpie` (Magpie gateway with caller-only official models, provider models, routing groups, and optional Responses Lite).
 - **Antigravity CLI (`--client agy`)**: **Native-only (`--connection local`)** on the default shared OS Keychain environment (`Antigravity environment`). Magpie routing is disabled for `agy`, and Magpie Antigravity provider routes are blocked. Use canonical kind `agy` (never `antigravity_cli`).
-- **Claude Code (`--client claude`)**: Native-only on a dedicated existing Profile. Claude manages login, model, and folder trust inside its terminal.
+- **Claude Code (`--client claude`)**: Native-only with an isolated Profile or a registered existing Claude environment. Claude manages login, model, and folder trust inside its terminal.
 - **Other Herdr-discovered clients** (e.g. `pi`, `opencode` — check `ah cli status --json` and Herdr `integration.list`): **Native-only (`--connection local`)** on a shared `existing-environment` Profile, without Codex/AGY-specific launch flags.
 
 ## 1. Discover available clients, profiles, gateways, models, and sessions
@@ -84,21 +84,24 @@ ah new --pane --dir "$PWD" \
 
 ### Claude Code Native (example)
 
-Harbor uses the dedicated Claude environment by default. Prepare updates
-shared Claude settings and requires Python 3. Use Skip when asked to open
-without automatic recovery.
+Create an isolated Profile with `ah profiles new NAME` and get its ID from
+`ah profiles list`. An isolated Claude Profile has its own empty configuration
+and history on creation. Run `/login` or `claude auth login` in a Claude
+session bound to that Profile. Harbor prepares eligible isolated recovery
+hooks automatically when Python 3 is available.
 
 ```bash
 ah new --pane --dir "$PWD" \
-  --client claude \
+  --client claude --profile "<PROFILE_ID>" \
   --name "claude-task" \
-  --recovery-setup prepare \
   --placement tab --wait --json
 ```
 
-Register another existing Claude config directory with
-`ah profiles existing --client claude --home /absolute/config NAME`, then pass
-its Profile ID with `--profile`. For a stopped legacy Claude record, inspect
+To use shared Claude settings, register an existing config directory with
+`ah profiles existing --client claude --home /absolute/config NAME` and pass
+its ID with `--profile`. Prepare updates those shared settings and requires
+Python 3. Use Skip when asked to open without automatic recovery.
+For a stopped legacy Claude record, inspect
 `ah show SESSION_ID`, verify the original configuration directory, then use
 `ah profiles review SESSION_ID PROFILE_ID --confirm`.
 
@@ -111,7 +114,7 @@ Common flags:
 - `--name NAME`: session and pane name (also sets the tab name when `--placement tab`).
 - `--role ROLE`: optional short subagent role label shown as `@role` in the Sessions tree (1–16 non-whitespace chars, e.g. `audit`, `api`, `research`).
 - `--standalone` / `--parent SESSION_ID`: `ah new` run inside a managed Harbor session automatically links the new session under the calling session (`parent_session_id` / `root_session_id` in `ah sessions --json`); pass `--standalone` to create an unrelated top-level session or `--parent` to override.
-- `--profile ID`: explicit Profile ID (defaults to the selected Codex Profile, shared Antigravity environment, or dedicated Claude environment for the requested client).
+- `--profile ID`: select a Profile explicitly. With `--client claude`, accepts an isolated or existing Claude Profile. Without the flag, Harbor uses the selected compatible Profile or the client's native environment.
 - `--recovery-setup prepare|skip`: required non-interactively if the target existing Codex Profile (or an isolated Profile with `hooks=false`) or shared AGY or Claude environment does not have Herdr hooks prepared yet (`agy` hook setup modifies shared `~/.gemini/config` and requires `python3`).
 - `--pane`: open inside the running managed Herdr workspace instead of taking over the current terminal.
 - `--placement tab|split`: `tab` (new tab) or `split` (split current/target pane).

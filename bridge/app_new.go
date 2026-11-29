@@ -2,9 +2,10 @@ package main
 
 import (
 	"fmt"
+	"strings"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
-	"strings"
 )
 
 type appDirectoryValidated struct {
@@ -59,14 +60,20 @@ func (m *harborModel) prepareNewSession() tea.Cmd {
 		var profiles []profile
 		if err == nil && (env.Profile == nil || env.Profile.Client != claudeClient) && env.ClaudeVersion != "" &&
 			(env.LastClient == claudeClient || (env.CodexVersion == "" || env.CodexVersion == "unknown") && (env.AGYVersion == "" || env.AGYVersion == "unknown")) {
-			var binding profileBinding
-			binding, err = service.EnsureClaudeProfileBinding()
+			profiles, _ = service.Profiles()
+			binding := existingClaudeBinding(profiles, env.Profile)
+			if binding.ProfileID == "" {
+				binding, err = service.EnsureClaudeProfileBinding()
+				if err == nil {
+					profiles, _ = service.Profiles()
+				}
+			}
 			if err == nil {
 				env, err = service.ProfileEnvironment(binding)
 			}
-			if err == nil {
-				profiles, _ = service.Profiles()
-			}
+		}
+		if err == nil && env.Profile != nil && env.Profile.Client == claudeClient && profiles == nil {
+			profiles, _ = service.Profiles()
 		}
 		if err == nil && env.Profile != nil && env.Profile.Client == "codex" && env.LastConnection == "" &&
 			(env.CodexVersion == "" || env.CodexVersion == "unknown") &&

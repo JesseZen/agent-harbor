@@ -234,6 +234,10 @@ type harborModel struct {
 	referenceAccepted   bool
 	newOnOpen           bool
 
+	claudeAccount           *claudeAccountStatus
+	claudeAccountRequest    profileBinding
+	claudeAccountGeneration uint64
+
 	reviewedClaudeConnectionChanged bool
 }
 
@@ -862,22 +866,25 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		n.pollScheduled = true
 		return n, tea.Batch(cmd, n.refreshTimer())
 	case appLoaded:
+		if msg.generation != m.listGeneration {
+			return m, nil
+		}
 		if msg.profiles != nil {
 			m.profiles = msg.profiles
 		}
 		if m.activeProfile == nil && msg.initialProfile != nil {
 			m.activeProfile = msg.initialProfile
 		}
-		if msg.generation != m.listGeneration {
-			return m, nil
-		}
 		var accounts tea.Cmd
 		if m.screen == "accounts" {
 			if m.accountProfile == nil && m.activeProfile != nil && m.activeProfile.Client == "codex" {
 				m.accountProfile = m.activeProfile
 				accounts = m.beginAccountInspect()
-			} else if m.agyAccount == nil {
-				accounts = m.beginAGYAccountInspect()
+			} else {
+				if m.agyAccount == nil {
+					accounts = m.beginAGYAccountInspect()
+				}
+				accounts = tea.Batch(accounts, m.syncClaudeAccountBinding())
 			}
 		}
 		var extensions tea.Cmd

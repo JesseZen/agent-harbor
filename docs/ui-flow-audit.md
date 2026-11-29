@@ -1,5 +1,24 @@
 # UI 实机走查 — 2026-11-17
 
+## Claude Code Stage 2（2026-11-30）
+
+Profiles 可新建独立 Claude 环境。选择 Claude Code 后，New session 会在有多个
+可用 Profile 时显示 Profile 步进器，宽屏可用 Tab 进入右栏抽屉。显式选中旧的
+Codex-only 独立 Profile 时补建 Claude 目录。新建与恢复准备按草稿显示独立或
+共享配置说明；恢复确认按会话保存的 Profile 说明登录和外部写入者的核查范围。
+
+Accounts 优先检查当前 Profile 已有的 Claude 绑定，缺少绑定时使用第一个已注册的
+Claude 绑定。页面显示登录状态，引导用户在对应 Profile 的 Claude 终端登录。
+`r` 与 Codex、Antigravity 一起刷新状态。检查只读，切换 Profile 后丢弃过期结果。
+
+macOS arm64 上，隔离 Herdr 0.9.5 / tmux 与合成 Claude 通过
+`160×45`、`100×30`、`80×24`、`60×24` 弹窗验收。覆盖创建两个独立
+Profile、切换共享与独立 Profile、按选定绑定启动并准备 hook，以及 Accounts
+切换与刷新。Go 竞态测试通过，覆盖旧 Profile 补建、恢复文案和过期账号结果。
+
+双 Profile 的官方账号登录、macOS Keychain、Linux amd64 凭据文件与跨机 SSH
+隔离仍待按 [Stage 2 验收条件](claude-code-spec.md#43-阶段-2-验收条件) 验证。
+
 ## Claude Code Stage 1（2026-11-29）
 
 仅安装 Claude Code 的工作区可打开 Harbor。新建表单将 Claude 列入

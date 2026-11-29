@@ -270,10 +270,7 @@ func (m harborModel) accountOverview(p *uiPage) {
 		if p.Width >= 60 {
 			p.line("")
 		}
-		appendAccountClient(p, claudeLabel, "Native terminal")
-		for _, line := range strings.Split(ansi.Wrap("Manage Claude login inside the Claude terminal in Stage 1.", max(1, p.Width-2), ""), "\n") {
-			p.line(paint(fg("muted"), line))
-		}
+		m.appendClaudeAccountSection(p)
 	}
 	if p.Width >= 60 || m.agyAccount == nil || !m.agyAccount.Observed || m.activeProfile != nil && m.activeProfile.Client == claudeClient {
 		appendClaude()
@@ -284,6 +281,42 @@ func (m harborModel) accountOverview(p *uiPage) {
 	} else {
 		m.appendAGYAccountSection(p, !codexPrintedHeader)
 		appendClaude()
+	}
+}
+
+func (m harborModel) appendClaudeAccountSection(p *uiPage) {
+	binding := existingClaudeBinding(m.profiles, m.activeProfile)
+	meta := "Native terminal"
+	if binding.ProfileID == "" {
+		appendAccountClient(p, claudeLabel, meta)
+		p.emptyState("Manage Claude login in its terminal.")
+		return
+	}
+
+	state, row := "checking…", "Checking login…"
+	if status := m.claudeAccount; status != nil && status.Binding == binding {
+		switch {
+		case !status.Checked:
+			state, row = "unavailable", firstNonEmpty(status.Notice, "Claude Code login status unavailable")
+		case status.LoggedIn:
+			state, row = "signed in", "Signed in"
+			if status.AuthMethod != "" {
+				row += " · " + status.AuthMethod
+			}
+		default:
+			state, row = "signed out", "Not signed in"
+		}
+	}
+	if p.Width >= 60 {
+		name := cleanUI(m.profileShortLabel(&binding))
+		prefix, suffix := "Profile: ", " · "+state
+		nameWidth := p.Width - 2 - ansi.StringWidth(claudeLabel+prefix+suffix) - 7
+		meta = prefix + ansi.Truncate(name, max(1, nameWidth), "…") + suffix
+	}
+	appendAccountClient(p, claudeLabel, meta)
+	p.line(paint(fg("text"), ansi.Truncate(cleanUI(row), max(1, p.Width-2), "…")))
+	for _, line := range strings.Split(ansi.Wrap("Run /login or claude auth login inside a Claude session in this Profile.", max(1, p.Width-2), ""), "\n") {
+		p.line(paint(fg("muted"), line))
 	}
 }
 
@@ -1053,6 +1086,13 @@ func (m *harborModel) applyAccountRead(read appAccountRead) tea.Cmd {
 }
 
 func (m harborModel) accountsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
+	if claude, ok := msg.(appClaudeAccountStatus); ok {
+		if claude.generation == m.claudeAccountGeneration &&
+			claude.status.Binding == m.claudeAccountRequest && claude.status.Binding == existingClaudeBinding(m.profiles, m.activeProfile) {
+			m.claudeAccount = &claude.status
+		}
+		return m, nil, true
+	}
 	if agyStatus, ok := msg.(appAGYAccountStatus); ok {
 		if agyStatus.generation != m.agyAccountGeneration {
 			return m, nil, true

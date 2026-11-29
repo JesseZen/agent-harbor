@@ -250,8 +250,19 @@ func (m harborModel) updateFrame(msg tea.Msg) (tea.Model, tea.Cmd) {
 	oldID := m.searchSelectedID()
 	next, cmd := m.update(msg)
 	n := next.(harborModel)
-	switch msg.(type) {
+	switch msg := msg.(type) {
 	case appLoaded:
+		if msg.generation != m.listGeneration {
+			break
+		}
+		n.popupOrigin = sessionPopupOrigin{}
+		if msg.err == nil && oldID == "" && m.screen == "sessions" && m.settings == nil &&
+			!m.archivedView && m.filter == "" && m.searchFocus == "" {
+			if id := m.popupOrigin.sessionID(n.sessions); id != "" {
+				n.focusSessionRowID(id)
+				break
+			}
+		}
 		if oldID != "" && !strings.HasPrefix(oldID, "toggle:") && !strings.HasPrefix(m.screen, "magpie") && m.screen != "new-instance" && m.screen != "new-catalog" {
 			found := false
 			for _, v := range n.sessions {

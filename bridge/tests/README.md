@@ -47,6 +47,8 @@ Keychain.
 runs an isolated Herdr/tmux popup with 110+ sessions (9 verified live Active runs,
 100 Stopped records, and an External agent) under a disposable Profile and synthetic
 client history file. It verifies pure-keyboard `j`/`k` crossing across collapsed groups,
+initial focus on a folded live session at all four popup sizes, focus from the
+External agent, first-row fallback from an ordinary shell, and selection after refresh,
 live resurfacing when a folded `Idle` session transitions to `working` (with Herdr
 process group unchanged), in-place `▸ Show N more` / `▾ Show less` expand and column
 alignment across outer `160×45`, `100×30`, `80×24`, and `60×24`, deep collapse via `z`

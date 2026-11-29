@@ -36,8 +36,12 @@ association with the original Conversation. Normal identity observations do not
 produce warning banners; blocking summaries stay brief and details retain evidence.
 
 Sessions uses Enter to focus a verified live terminal or review recovery after
-the run ends. The recovery path checks the previous pane and can proceed with
-its verified idle shell still open. A complete saved reference and connection
+the run ends. When the Sessions popup opens from a Herdr pane that matches a
+currently observed session, the list initially selects that session and scrolls
+it into view, including sessions hidden by folding. Without a match it selects
+the first row. Refreshes keep the user's selection while it is listed. The
+recovery path checks the previous pane and can proceed with its verified idle
+shell still open. A complete saved reference and connection
 need one confirmation. A conversation conflict with two complete references
 requires an explicit choice between the originally saved and last reported
 conversations. Details shows the complete references and their evidence. If

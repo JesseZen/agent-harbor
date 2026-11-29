@@ -67,6 +67,43 @@ func makeOrganizeSession(id, name string, presence, activity string, opts ...fun
 	return v
 }
 
+func TestSessionsInitialFocusUsesObservedOpeningPane(t *testing.T) {
+	origin := sessionPopupOrigin{pane: "w1:p9", socket: "/fixture/herdr.sock", identity: "1:2"}
+	first := makeOrganizeSession("first", "First", "observed", "idle")
+	differentSocket := makeOrganizeSession("other", "Other socket", "observed", "idle", func(s *sessionView) {
+		s.HerdrPane, s.HerdrSocket, s.Runtime.Instance = origin.pane, "/other/herdr.sock", origin.identity
+	})
+	oldSocket := makeOrganizeSession("old", "Old socket", "observed", "idle", func(s *sessionView) {
+		s.HerdrPane, s.HerdrSocket, s.Runtime.Instance = origin.pane, origin.socket, "1:1"
+	})
+	stopped := makeOrganizeSession("stopped", "Stopped", "confirmed_exit", "unknown", func(s *sessionView) {
+		s.HerdrPane, s.HerdrSocket, s.Runtime.Instance = origin.pane, origin.socket, origin.identity
+	})
+	current := makeOrganizeSession("current", "Current", "observed", "idle", func(s *sessionView) {
+		s.HerdrPane, s.HerdrSocket, s.Runtime.Instance = origin.pane, origin.socket, origin.identity
+	})
+	views := []sessionView{first, differentSocket, oldSocket, stopped}
+	for _, tc := range []struct {
+		name string
+		rows []sessionView
+		want string
+	}{
+		{"observed match", append(views, current), current.ID},
+		{"no observed match", views, first.ID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newHarborModel(nil)
+			defer m.cancelRefresh()
+			m.popupOrigin = origin
+			next, _ := m.Update(appLoaded{sessions: tc.rows})
+			m = next.(harborModel)
+			if selected, ok := m.selected(); !ok || selected.ID != tc.want {
+				t.Fatalf("selected %q, want %q", selected.ID, tc.want)
+			}
+		})
+	}
+}
+
 func TestSessionsPinPersistenceOrderingAndTransition(t *testing.T) {
 	t.Setenv("TERM", "xterm-256color")
 	t.Setenv("AGENT_HARBOR_ASCII", "0")

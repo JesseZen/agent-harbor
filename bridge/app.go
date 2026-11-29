@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -39,6 +40,24 @@ type appLoaded struct {
 	sessions       []sessionView
 	err            error
 }
+
+type sessionPopupOrigin struct {
+	pane, socket, identity string
+}
+
+func (o sessionPopupOrigin) sessionID(sessions []sessionView) string {
+	if o.identity == "" {
+		return ""
+	}
+	for _, s := range sessions {
+		if !s.Archived && s.Runtime.Presence == "observed" && s.HerdrPane == o.pane &&
+			s.HerdrSocket == o.socket && s.Runtime.Instance == o.identity {
+			return s.ID
+		}
+	}
+	return ""
+}
+
 type appNewReady struct {
 	generation  uint64
 	environment appEnvironment
@@ -90,6 +109,7 @@ type harborModel struct {
 	pollScheduled    bool
 	selectionMissing bool
 	discoveryNotice  string
+	popupOrigin      sessionPopupOrigin
 
 	uiFocus             string
 	uiHover             string
@@ -1737,6 +1757,8 @@ func runHarborApp(newSession bool) error {
 	if newSession {
 		m.newOnOpen = true
 		m.screen = "new-project-loading"
+	} else if pane, socket := os.Getenv("HERDR_ACTIVE_PANE_ID"), os.Getenv("HERDR_SOCKET_PATH"); pane != "" && socket != "" {
+		m.popupOrigin = sessionPopupOrigin{pane: pane, socket: socket, identity: socketIdentity(socket)}
 	}
 	defer m.cancelRefresh()
 	_, err := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseAllMotion()).Run()

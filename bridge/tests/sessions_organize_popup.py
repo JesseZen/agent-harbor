@@ -341,9 +341,37 @@ def exercise(args, root):
         time.sleep(0.1)
         report(ext_pane, 'idle')
 
-        # Open Harbor popup at 160x45 (wide split).
+        # The opening pane can be below the initial fold and outside the viewport.
+        opening_pane = active_panes['Active Idle 08']
+        for cols, rows in ((160, 45), (100, 30), (80, 24), (60, 24)):
+            tm('resize-window', '-t', 'org:0', '-x', str(cols), '-y', str(rows))
+            rpc('pane.focus', pane_id=opening_pane)
+            wait_for(lambda: info(opening_pane)['focused'], 'managed opening pane focused')
+            key('C-b', 'a')
+            wait_for(lambda: '> ● Active Idle 08' in capture(), f'{cols}x{rows} opening session selected')
+            save('opening-session', cols)
+            if cols == 160:
+                key('k')
+                wait_for(lambda: '> ● Active Idle 05' in capture(), 'cursor moved above opening session')
+                time.sleep(2.2)  # The background refresh must keep the new selection.
+                assert '> ● Active Idle 05' in capture(), capture()
+            key('q')
+            wait_for(lambda: '┌popup' not in capture(), 'closed managed pane popup')
+
+        rpc('pane.focus', pane_id=ext_pane)
+        wait_for(lambda: info(ext_pane)['focused'], 'external opening pane focused')
         key('C-b', 'a')
-        wait_for(lambda: 'Show 3 more' in capture() and 'Show 94 more' in capture(), 'initial folded popup (110+ records)')
+        wait_for(lambda: '> ● codex' in capture(), 'external opening session selected')
+        key('q')
+        wait_for(lambda: '┌popup' not in capture(), 'closed External pane popup')
+
+        # Open Harbor popup at 160x45 (wide split).
+        tm('resize-window', '-t', 'org:0', '-x', '160', '-y', '45')
+        rpc('pane.focus', pane_id=prior)
+        wait_for(lambda: info(prior)['focused'], 'shell pane focused')
+        key('C-b', 'a')
+        wait_for(lambda: '> ● Active Work' in capture() and 'Show 3 more' in capture() and 'Show 94 more' in capture(),
+                 'shell popup defaults to first row with initial folds (110+ records)')
         save('01-wide-folded', 160)
         check_column_alignment(capture(), '160x45 collapsed', expanded=False)
 

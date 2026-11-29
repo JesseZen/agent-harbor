@@ -269,7 +269,23 @@ func (h harborService) EnsureProfiles() (profile, error) {
 				return p, h.SelectProfile(b)
 			}
 		}
-		return h.createInitialCodexProfile(true)
+		p, err := h.createInitialCodexProfile(true)
+		if err != nil {
+			return profile{}, err
+		}
+		codexInstalled := codexVersion(env)
+		if codexInstalled != "" && codexInstalled != "unknown" && claudeVersion(env) != "" {
+			records, err := initialProfileSessions()
+			if err != nil {
+				return profile{}, err
+			}
+			if hasClaudeProfileData(env, records) {
+				if _, err := ensureExistingClaudeProfile(); err != nil {
+					return profile{}, err
+				}
+			}
+		}
+		return p, nil
 	}
 	selected := profiles[0]
 	err = withProfiles(false, func(r *profileRegistry) (bool, error) {

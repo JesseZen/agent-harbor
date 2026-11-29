@@ -320,6 +320,10 @@ func (m harborModel) appendClaudeAccountSection(p *uiPage) {
 			nameWidth = min(nameWidth, p.Width-2-ansi.StringWidth("── "+claudeLabel+" ("+suffix+") "))
 		}
 		meta = ansi.Truncate(profName, nameWidth, "…") + suffix
+	case profName != "":
+		suffix := " · " + state
+		nameWidth := max(1, p.Width-ansi.StringWidth("── "+claudeLabel+" ("+suffix+") "))
+		meta = ansi.Truncate(profName, nameWidth, "…") + suffix
 	}
 	appendAccountClient(p, claudeLabel, meta)
 	p.line(paint(fg("text"), ansi.Truncate(cleanUI(row), max(1, p.Width-2), "…")))

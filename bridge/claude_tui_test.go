@@ -588,7 +588,10 @@ func TestClaudeTUIAccountsRefreshAndRejectsStaleProfiles(t *testing.T) {
 				case size[0] == 58:
 					meta = "Profile A Pro…" + meta
 				case size[0] < 44:
-					meta = "Native terminal"
+					meta = "Profile A"
+					if !strings.Contains(view, "Profile A") {
+						t.Fatalf("%v omitted the displayed Claude Profile name:\n%s", size, view)
+					}
 				case size[0] == 44 && colorOff():
 					meta += ")"
 				}
@@ -649,6 +652,51 @@ func TestClaudeTUIAccountsRefreshAndRejectsStaleProfiles(t *testing.T) {
 	next, _ = m.Update(stale)
 	if status := next.(harborModel).claudeAccount; status == nil || !status.LoggedIn || status.AuthMethod != "oauth" {
 		t.Fatalf("refresh lost the new result: %+v", status)
+	}
+}
+
+type pendingClaudeAGYFallbackService struct {
+	*fakeApplicationService
+	agyBinding profileBinding
+	agyCalls   int
+}
+
+func (f *pendingClaudeAGYFallbackService) ProfileEnvironment(b profileBinding) (appEnvironment, error) {
+	return appEnvironment{
+		Profile: &b, Directory: "/fixture/project", CodexVersion: "unknown",
+		AGYVersion: "1.0.0", ClaudeVersion: "2.1.332", LastClient: claudeClient,
+		AGYOptions: agyOptions{Model: "saved-agy-model"},
+	}, nil
+}
+
+func (f *pendingClaudeAGYFallbackService) EnsureAGYProfileBinding() (profileBinding, error) {
+	f.agyCalls++
+	return f.agyBinding, nil
+}
+
+func TestClaudeTUINewSessionKeepsPendingBindingAheadOfAGYFallback(t *testing.T) {
+	p := profile{ID: "legacy", WorkspaceID: "fixture-ws", Name: "Legacy", Kind: profileIsolated,
+		Clients: []profileClientHome{{ID: "codex-env", Client: "codex"}}}
+	codex := bindingFor(p)
+	agy := profileBinding{WorkspaceID: p.WorkspaceID, ProfileID: "agy", EnvironmentID: "agy-env", Client: agyClient}
+	service := &pendingClaudeAGYFallbackService{
+		fakeApplicationService: &fakeApplicationService{
+			ProfileRecords: []profile{p}, SelectedProfile: &codex,
+			Env: &appEnvironment{Profile: &codex},
+		},
+		agyBinding: agy,
+	}
+	m := newHarborModel(service)
+	m.activeProfile = &codex
+	m = settleApp(m, m.prepareNewSession()).(harborModel)
+	if service.agyCalls != 0 {
+		t.Fatalf("AGY fallback ran %d times despite a pending Claude binding", service.agyCalls)
+	}
+	if !isPendingClaudeBinding(m.draft.Profile) || m.draft.Profile.ProfileID != p.ID || m.draft.Client != claudeClient {
+		t.Fatalf("new session lost its pending Claude binding: %+v", m.draft)
+	}
+	if m.draft.AGYOptions != nil {
+		t.Fatalf("Claude draft retained saved AGY options: %+v", m.draft.AGYOptions)
 	}
 }
 

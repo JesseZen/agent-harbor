@@ -1193,6 +1193,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.draft.Profile != nil && m.draft.Profile.Client == claudeClient {
 			m.draft.Client, m.draft.Connection = claudeClient, "local"
 			m.draft.Instance, m.draft.Model, m.draft.CodexOptions = "", "", nil
+			m.draft.AGYOptions = nil
 		}
 		m.models, m.modelsInstance = msg.models, m.draft.Instance
 		m.newInstances = nil

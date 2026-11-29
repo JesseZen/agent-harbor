@@ -74,7 +74,7 @@ func (m *harborModel) prepareNewSession() tea.Cmd {
 		if err == nil && env.Profile != nil && env.Profile.Client == claudeClient && profiles == nil {
 			profiles, _ = service.Profiles()
 		}
-		if err == nil && env.Profile != nil && env.Profile.Client == "codex" && env.LastConnection == "" &&
+		if err == nil && draftProfile == nil && env.Profile != nil && env.Profile.Client == "codex" && env.LastConnection == "" &&
 			(env.CodexVersion == "" || env.CodexVersion == "unknown") &&
 			env.AGYVersion != "" && env.AGYVersion != "unknown" {
 			if ensurer, ok := service.(interface {

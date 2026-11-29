@@ -285,11 +285,11 @@ func TestClaudeStage2WorkspaceDefaultWithAmbientClaudeData(t *testing.T) {
 	for _, tc := range []struct {
 		name, otherClient, wantClient, wantName string
 		wantKind                                profileKind
-		codexData                               bool
+		codexData, wantClaudeProfile            bool
 	}{
-		{name: "Claude only", wantClient: claudeClient, wantName: "Claude environment", wantKind: profileExisting},
-		{name: "Codex installed", otherClient: "codex", wantClient: "codex", wantName: "Default", wantKind: profileIsolated},
-		{name: "Codex installed with data", otherClient: "codex", wantClient: "codex", wantName: "Existing environment", wantKind: profileExisting, codexData: true},
+		{name: "Claude only", wantClient: claudeClient, wantName: "Claude environment", wantKind: profileExisting, wantClaudeProfile: true},
+		{name: "Codex installed", otherClient: "codex", wantClient: "codex", wantName: "Default", wantKind: profileIsolated, wantClaudeProfile: true},
+		{name: "Codex installed with data", otherClient: "codex", wantClient: "codex", wantName: "Existing environment", wantKind: profileExisting, codexData: true, wantClaudeProfile: true},
 		{name: "Antigravity installed", otherClient: agyClient, wantClient: "codex", wantName: "Default", wantKind: profileIsolated},
 		{name: "Claude unavailable", otherClient: "none", wantClient: "codex", wantName: "Default", wantKind: profileIsolated},
 	} {
@@ -324,6 +324,20 @@ func TestClaudeStage2WorkspaceDefaultWithAmbientClaudeData(t *testing.T) {
 			}
 			if tc.wantClient == claudeClient && env.LocalHome != ambient {
 				t.Fatal("Claude Profile did not bind the ambient configuration")
+			}
+			profiles, err := f.service.Profiles()
+			if err != nil {
+				t.Fatal(err)
+			}
+			foundClaude := false
+			for _, registered := range profiles {
+				if registered.Name == "Claude environment" && registered.Kind == profileExisting &&
+					len(registered.Clients) == 1 && registered.Clients[0].Client == claudeClient {
+					foundClaude = true
+				}
+			}
+			if foundClaude != tc.wantClaudeProfile {
+				t.Fatalf("Claude environment registration = %t, want %t: %+v", foundClaude, tc.wantClaudeProfile, profiles)
 			}
 		})
 	}

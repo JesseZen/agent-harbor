@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -107,26 +108,39 @@ type remoteWizardState struct {
 	probe       *remoteProbeResult
 	probeErr    string
 
-	harborMode    remoteInstallMode
-	codexMode     remoteInstallMode
-	customBinary  string
-	stateDir      string
-	releaseTag    string
-	advancedOpen  bool
-	checkCursor   int
-	editingField  remoteWizardField
-	editInput     textinput.Model
-	nativeConfirm bool
+	harborMode     remoteInstallMode
+	harborCustom   bool
+	cliSource      remoteInstallMode
+	selectedCLIs   map[string]bool
+	moreCLIsOpen   bool
+	customBinary   string
+	stateDir       string
+	releaseTag     string
+	advancedOpen   bool
+	checkCursor    int
+	editingField   remoteWizardField
+	editInput      textinput.Model
+	nativeConfirm  bool
 
-	setupCancel context.CancelFunc
-	setupEvents chan remoteSetupEvent
-	running     bool
-	cancelling  bool
-	steps       []remoteStep
-	setupDone   bool
-	setupErr    string
-	setupLog    bool
-	savedWS     *remoteWorkspace
+	setupCancel           context.CancelFunc
+	setupEvents           chan remoteSetupEvent
+	running               bool
+	cancelling            bool
+	steps                 []remoteStep
+	setupDone             bool
+	setupSkippedCLIs      bool
+	setupErr              string
+	setupErrLog           string
+	setupErrStepID        string
+	setupErrClientID      string
+	setupErrIsNetwork     bool
+	setupLog              bool
+	savedWS               *remoteWorkspace
+	checkpointKey         string
+	completedHarborPath   string
+	completedWorkspace    *remoteWorkspace
+	completedMachineSaved bool
+	completedCLIs         map[string]bool
 }
 
 type remoteUIState struct {
@@ -451,13 +465,148 @@ func (m *harborModel) beginWizardProbe() tea.Cmd {
 }
 
 type wizardCheckOption struct {
-	ID       string
-	Kind     string // "harbor", "codex", "advanced", "continue"
-	Label    string
-	Value    string
-	Selected bool
-	Mode     remoteInstallMode
-	Field    remoteWizardField
+	ID        string
+	Group     string // "harbor", "clis", "advanced"
+	Kind      string // "harbor-mode", "harbor-binary", "cli-source", "cli-item", "cli-more", "advanced"
+	Label     string
+	Value     string
+	Selected  bool
+	Checked   bool
+	Installed bool
+	ReadOnly  bool
+	Stepper   bool
+	Drill     bool
+	ClientID  string
+	Field     remoteWizardField
+}
+
+func (w remoteWizardState) harborModeChoices() []struct {
+	Mode   remoteInstallMode
+	Custom bool
+	Label  string
+} {
+	var out []struct {
+		Mode   remoteInstallMode
+		Custom bool
+		Label  string
+	}
+	if w.probe != nil && w.probe.HarborPath != "" {
+		ver := strings.TrimSpace(w.probe.HarborVersion)
+		if ver == "" {
+			ver = "installed"
+		}
+		out = append(out, struct {
+			Mode   remoteInstallMode
+			Custom bool
+			Label  string
+		}{Mode: remoteInstallNone, Custom: false, Label: "Reuse " + ver})
+	}
+	out = append(out,
+		struct {
+			Mode   remoteInstallMode
+			Custom bool
+			Label  string
+		}{Mode: remoteInstallRemote, Custom: false, Label: "Server download"},
+		struct {
+			Mode   remoteInstallMode
+			Custom bool
+			Label  string
+		}{Mode: remoteInstallLocalUpload, Custom: false, Label: "Local upload"},
+		struct {
+			Mode   remoteInstallMode
+			Custom bool
+			Label  string
+		}{Mode: remoteInstallNone, Custom: true, Label: "Custom path"},
+	)
+	return out
+}
+
+func (w remoteWizardState) currentHarborChoiceLabel() string {
+	for _, ch := range w.harborModeChoices() {
+		if ch.Mode == w.harborMode && ch.Custom == w.harborCustom {
+			return ch.Label
+		}
+	}
+	if w.harborCustom {
+		return "Custom path"
+	}
+	return "Server download"
+}
+
+func (w *remoteWizardState) cycleHarborMode(delta int) {
+	choices := w.harborModeChoices()
+	if len(choices) == 0 {
+		return
+	}
+	idx := 0
+	for i, ch := range choices {
+		if ch.Mode == w.harborMode && ch.Custom == w.harborCustom {
+			idx = i
+			break
+		}
+	}
+	next := choices[(idx+len(choices)+delta)%len(choices)]
+	w.harborMode = next.Mode
+	w.harborCustom = next.Custom
+	if !next.Custom {
+		w.customBinary = ""
+	}
+}
+
+func (w remoteWizardState) effectiveCLISource() remoteInstallMode {
+	switch w.cliSource {
+	case remoteInstallCNMirror, remoteInstallLocalUpload, remoteInstallRemote:
+		return w.cliSource
+	default:
+		return remoteInstallRemote
+	}
+}
+
+func remoteCLISourceLabel(mode remoteInstallMode) string {
+	switch mode {
+	case remoteInstallCNMirror:
+		return "China mirror (npmmirror)"
+	case remoteInstallLocalUpload:
+		return "Local upload (Codex)"
+	default:
+		return "Official"
+	}
+}
+
+func (w *remoteWizardState) cycleCLISource(delta int) {
+	order := []remoteInstallMode{remoteInstallRemote, remoteInstallCNMirror, remoteInstallLocalUpload}
+	cur := w.effectiveCLISource()
+	idx := 0
+	for i, m := range order {
+		if m == cur {
+			idx = i
+			break
+		}
+	}
+	w.cliSource = order[(idx+len(order)+delta)%len(order)]
+}
+
+func (w remoteWizardState) selectedCLIList() []string {
+	if len(w.selectedCLIs) == 0 {
+		return nil
+	}
+	var out []string
+	for _, spec := range remoteWizardCLICatalog() {
+		if w.selectedCLIs[spec.ID] {
+			out = append(out, spec.ID)
+		}
+	}
+	return out
+}
+
+func (w remoteWizardState) selectedCLINames() []string {
+	var out []string
+	for _, spec := range remoteWizardCLICatalog() {
+		if w.selectedCLIs[spec.ID] {
+			out = append(out, spec.Name)
+		}
+	}
+	return out
 }
 
 func (m harborModel) wizardCheckOptions() []wizardCheckOption {
@@ -466,103 +615,138 @@ func (m harborModel) wizardCheckOptions() []wizardCheckOption {
 	if p == nil {
 		return nil
 	}
-	opts := []wizardCheckOption{}
-	if p.HarborPath != "" {
-		ver := strings.TrimSpace(p.HarborVersion)
-		if ver == "" {
-			ver = p.HarborPath
-		}
+	opts := []wizardCheckOption{
+		{
+			ID:      "harbor:mode",
+			Group:   "harbor",
+			Kind:    "harbor-mode",
+			Label:   "Method",
+			Value:   w.currentHarborChoiceLabel(),
+			Stepper: true,
+		},
+	}
+	if w.harborCustom {
 		opts = append(opts, wizardCheckOption{
-			ID:       "harbor:reuse",
-			Kind:     "harbor",
-			Label:    "Reuse installed Harbor",
-			Value:    ver,
-			Selected: w.harborMode == remoteInstallNone && strings.TrimSpace(w.customBinary) == "",
-			Mode:     remoteInstallNone,
+			ID:    "harbor:binary",
+			Group: "harbor",
+			Kind:  "harbor-binary",
+			Label: "Binary path",
+			Value: orPlaceholder(w.customBinary, "Set absolute path"),
+			Field: remoteFieldBinary,
+			Drill: true,
 		})
 	}
-	opts = append(opts,
-		wizardCheckOption{
-			ID:       "harbor:remote",
-			Kind:     "harbor",
-			Label:    "Download on server (install.sh)",
-			Value:    "Server fetches release from GitHub",
-			Selected: w.harborMode == remoteInstallRemote,
-			Mode:     remoteInstallRemote,
-		},
-		wizardCheckOption{
-			ID:       "harbor:local",
-			Kind:     "harbor",
-			Label:    "Download locally & upload via SSH",
-			Value:    "Best for offline or restricted servers",
-			Selected: w.harborMode == remoteInstallLocalUpload,
-			Mode:     remoteInstallLocalUpload,
-		},
-		wizardCheckOption{
-			ID:       "harbor:custom",
-			Kind:     "harbor",
-			Label:    "Use custom binary path",
-			Value:    orPlaceholder(w.customBinary, "Set absolute path"),
-			Selected: w.harborMode == remoteInstallNone && (p.HarborPath == "" || strings.TrimSpace(w.customBinary) != ""),
-			Mode:     remoteInstallNone,
-			Field:    remoteFieldBinary,
-		},
-	)
 
-	// Codex setup row when Codex is missing/unsupported/limited or Harbor isn't installed yet.
-	codexNeedsChoice := p.CodexStatus == nil || p.CodexStatus.Compatibility != "compatible"
-	if codexNeedsChoice {
+	opts = append(opts, wizardCheckOption{
+		ID:      "cli:source",
+		Group:   "clis",
+		Kind:    "cli-source",
+		Label:   "Source",
+		Value:   remoteCLISourceLabel(w.effectiveCLISource()),
+		Stepper: true,
+	})
+
+	catalog := remoteWizardCLICatalog()
+	secondaryCount := 0
+	for _, spec := range catalog {
+		if !spec.Primary {
+			secondaryCount++
+			continue
+		}
+		opts = append(opts, remoteWizardCLIOption(spec, w, p))
+	}
+	if secondaryCount > 0 {
+		moreLabel := fmt.Sprintf("More CLIs (%d)", secondaryCount)
+		moreVal := "Gemini CLI, OpenCode, Pi"
+		if w.moreCLIsOpen {
+			moreLabel = "Hide more CLIs"
+			moreVal = ""
+		}
 		opts = append(opts, wizardCheckOption{
-			ID:    "codex:mode",
-			Kind:  "codex",
-			Label: "Codex CLI setup",
-			Value: codexModeLabel(w.codexMode, p.CodexStatus),
+			ID:    "cli:more",
+			Group: "clis",
+			Kind:  "cli-more",
+			Label: moreLabel,
+			Value: moreVal,
+			Drill: !w.moreCLIsOpen,
 		})
+		if w.moreCLIsOpen {
+			for _, spec := range catalog {
+				if spec.Primary {
+					continue
+				}
+				opts = append(opts, remoteWizardCLIOption(spec, w, p))
+			}
+		}
 	}
 
 	if w.advancedOpen {
 		opts = append(opts,
 			wizardCheckOption{
 				ID:    "adv:name",
+				Group: "advanced",
 				Kind:  "advanced",
 				Label: "Machine name",
 				Value: orPlaceholder(w.machineName, w.targetParsed.DefaultName),
 				Field: remoteFieldName,
+				Drill: true,
 			},
 			wizardCheckOption{
 				ID:    "adv:state",
+				Group: "advanced",
 				Kind:  "advanced",
 				Label: "State directory",
 				Value: orPlaceholder(w.stateDir, orPlaceholder(p.DefaultStateDir, "Default server state")),
 				Field: remoteFieldState,
+				Drill: true,
 			},
 			wizardCheckOption{
 				ID:    "adv:version",
+				Group: "advanced",
 				Kind:  "advanced",
 				Label: "Release tag",
 				Value: orPlaceholder(w.releaseTag, "Latest channel"),
 				Field: remoteFieldVersion,
+				Drill: true,
 			},
 		)
 	}
 	return opts
 }
 
-func codexModeLabel(mode remoteInstallMode, st *remoteCodexStatus) string {
-	switch mode {
-	case remoteInstallRemote:
-		return "Install on server (official)"
-	case remoteInstallCNMirror:
-		return "Install on server (China mirror / npmmirror)"
-	case remoteInstallLocalUpload:
-		return "Download locally & upload"
-	case remoteInstallAuto:
-		return "Auto-install if missing"
-	default:
-		if st != nil && st.Compatibility == "limited" {
-			return "Keep existing (limited)"
+func remoteWizardCLIOption(spec remoteCLIInstallSpec, w remoteWizardState, p *remoteProbeResult) wizardCheckOption {
+	installed := p.cliIsInstalled(spec.ID)
+	canInstall := spec.CanOfficial || spec.CanCNMirror || spec.CanLocalUpload
+	val := ""
+	switch {
+	case installed:
+		if st := p.cliStatusFor(spec.ID); st != nil && st.Version != "" {
+			val = "installed · " + st.Version
+		} else {
+			val = "installed"
 		}
-		return "Keep existing / skip"
+	case !canInstall:
+		val = "install manually on server"
+	default:
+		switch {
+		case spec.CanLocalUpload && spec.CanCNMirror:
+			val = "official / npmmirror / local"
+		case spec.CanCNMirror:
+			val = "official / npmmirror"
+		default:
+			val = "official"
+		}
+	}
+	return wizardCheckOption{
+		ID:        "cli:toggle:" + spec.ID,
+		Group:     "clis",
+		Kind:      "cli-item",
+		Label:     spec.Name,
+		Value:     val,
+		Checked:   w.selectedCLIs[spec.ID],
+		Installed: installed,
+		ReadOnly:  installed || !canInstall,
+		ClientID:  spec.ID,
 	}
 }
 
@@ -578,6 +762,8 @@ func (m *harborModel) applyProbeDefaults(res remoteProbeResult) {
 	w.probe = &res
 	w.probing = false
 	w.probeErr = ""
+	w.harborCustom = false
+	w.customBinary = ""
 	if res.HarborPath != "" {
 		w.harborMode = remoteInstallNone
 	} else if !res.HasCurl {
@@ -585,22 +771,40 @@ func (m *harborModel) applyProbeDefaults(res remoteProbeResult) {
 	} else {
 		w.harborMode = remoteInstallRemote
 	}
-	switch {
-	case res.CodexStatus != nil && res.CodexStatus.Compatibility == "compatible":
-		w.codexMode = remoteInstallNone
-	case res.CodexStatus != nil && res.CodexStatus.Compatibility == "limited":
-		w.codexMode = remoteInstallNone
-	case res.CodexStatus != nil && (res.CodexStatus.Compatibility == "missing" || res.CodexStatus.Compatibility == "unsupported"):
-		if w.harborMode == remoteInstallLocalUpload {
-			w.codexMode = remoteInstallLocalUpload
-		} else {
-			w.codexMode = remoteInstallRemote
-		}
-	default:
-		// Harbor not installed yet; let Step 3 decide after authoritative cli probe.
-		w.codexMode = remoteInstallAuto
+	// All AI CLIs start unchecked by default; user explicitly ticks any they want.
+	w.selectedCLIs = map[string]bool{}
+	if w.cliSource == "" {
+		w.cliSource = remoteInstallRemote
 	}
+	w.resetSetupCheckpoints()
 	w.checkCursor = 0
+}
+
+func (w remoteWizardState) setupCheckpointKey(name, binary string) string {
+	return strings.Join([]string{
+		w.targetParsed.Target,
+		strings.TrimSpace(name),
+		strings.TrimSpace(w.stateDir),
+		string(w.harborMode),
+		strings.TrimSpace(binary),
+		strings.TrimSpace(w.releaseTag),
+	}, "\x00")
+}
+
+func (w *remoteWizardState) resetSetupCheckpoints() {
+	w.checkpointKey = ""
+	w.completedHarborPath = ""
+	w.completedWorkspace = nil
+	w.completedMachineSaved = false
+	w.completedCLIs = map[string]bool{}
+	w.setupSkippedCLIs = false
+	w.setupErr = ""
+	w.setupErrLog = ""
+	w.setupErrStepID = ""
+	w.setupErrClientID = ""
+	w.setupErrIsNetwork = false
+	w.setupLog = false
+	w.savedWS = nil
 }
 
 func (m *harborModel) startRemoteFieldEdit(field remoteWizardField) {
@@ -625,7 +829,10 @@ func (m *harborModel) commitRemoteFieldEdit() bool {
 	val := strings.TrimSpace(w.editInput.Value())
 	switch w.editingField {
 	case remoteFieldName:
-		if val != "" {
+		if val == "" {
+			w.machineName = w.targetParsed.DefaultName
+			w.nameCustomized = false
+		} else {
 			if strings.HasPrefix(val, "-") || strings.ContainsAny(val, "\x00\r\n") {
 				m.remote.notice = "Invalid machine name."
 				return false
@@ -647,6 +854,7 @@ func (m *harborModel) commitRemoteFieldEdit() bool {
 		w.customBinary = val
 		if val != "" {
 			w.harborMode = remoteInstallNone
+			w.harborCustom = true
 		}
 	case remoteFieldVersion:
 		if val != "" {
@@ -663,7 +871,7 @@ func (m *harborModel) commitRemoteFieldEdit() bool {
 	return true
 }
 
-func (m *harborModel) beginWizardSetup() tea.Cmd {
+func (m *harborModel) beginWizardSetup(resume bool) tea.Cmd {
 	svc := m.remoteService()
 	if svc == nil {
 		m.remote.notice = "Remote machine service is unavailable."
@@ -680,7 +888,7 @@ func (m *harborModel) beginWizardSetup() tea.Cmd {
 	}
 	binary := strings.TrimSpace(w.customBinary)
 	if w.harborMode == remoteInstallNone {
-		if binary == "" && w.probe != nil {
+		if binary == "" && w.probe != nil && !w.harborCustom {
 			binary = w.probe.HarborPath
 		}
 		if !validRemotePath(binary) {
@@ -699,29 +907,73 @@ func (m *harborModel) beginWizardSetup() tea.Cmd {
 		}
 	}
 
+	currentKey := w.setupCheckpointKey(name, binary)
+	canReuse := w.checkpointKey != "" && w.checkpointKey == currentKey
+	if !resume && !canReuse {
+		w.resetSetupCheckpoints()
+	} else if !canReuse {
+		// Upstream inputs (such as harborMode when switching server download <-> local upload)
+		// changed on retry; drop Harbor/workspace/save checkpoints that no longer match.
+		w.resetSetupCheckpoints()
+	}
+	w.checkpointKey = currentKey
+	effectiveResume := resume || canReuse
+
 	m.cancelRemoteTasks()
 	m.remote.setupGen++
 	gen := m.remote.setupGen
 	ctx, cancel := context.WithCancel(m.remoteParentContext())
 	w.setupCancel = cancel
 	w.cancelling = false
+
+	var completedCopy map[string]bool
+	if effectiveResume && len(w.completedCLIs) > 0 {
+		completedCopy = map[string]bool{}
+		for k, v := range w.completedCLIs {
+			if v {
+				completedCopy[k] = true
+			}
+		}
+	}
+	var resumeWS *remoteWorkspace
+	if effectiveResume && w.completedWorkspace != nil {
+		cp := *w.completedWorkspace
+		resumeWS = &cp
+	}
+	resumeHarbor := ""
+	if effectiveResume {
+		resumeHarbor = w.completedHarborPath
+	}
+
 	req := remoteSetupRequest{
-		Name:       name,
-		Target:     w.targetParsed.Target,
-		HarborMode: w.harborMode,
-		CodexMode:  w.codexMode,
-		Binary:     binary,
-		StateDir:   strings.TrimSpace(w.stateDir),
-		Version:    strings.TrimSpace(w.releaseTag),
-		Native:     true,
-		Probe:      w.probe,
+		Name:                name,
+		Target:              w.targetParsed.Target,
+		HarborMode:          w.harborMode,
+		CLIs:                w.selectedCLIList(),
+		CLISource:           w.effectiveCLISource(),
+		Binary:              binary,
+		StateDir:            strings.TrimSpace(w.stateDir),
+		Version:             strings.TrimSpace(w.releaseTag),
+		Native:              true,
+		Probe:               w.probe,
+		ResumeHarborPath:    resumeHarbor,
+		ResumeWorkspace:     resumeWS,
+		ResumeMachineSaved:  effectiveResume && w.completedMachineSaved,
+		ResumeCompletedCLIs: completedCopy,
 	}
 	w.steps = buildRemoteSetupSteps(req)
 	w.running = true
 	w.setupDone = false
+	w.setupSkippedCLIs = false
 	w.setupErr = ""
+	w.setupErrLog = ""
+	w.setupErrStepID = ""
+	w.setupErrClientID = ""
+	w.setupErrIsNetwork = false
 	w.setupLog = false
-	w.savedWS = nil
+	if !effectiveResume {
+		w.savedWS = nil
+	}
 	ch := make(chan remoteSetupEvent, 32)
 	w.setupEvents = ch
 	m.remote.notice = ""
@@ -731,9 +983,14 @@ func (m *harborModel) beginWizardSetup() tea.Cmd {
 	go func() {
 		defer close(ch)
 		ws, err := svc.RunRemoteSetup(ctx, req, func(step remoteStep) {
+			ev := remoteSetupEvent{step: step}
 			select {
-			case ch <- remoteSetupEvent{step: step}:
-			case <-ctx.Done():
+			case ch <- ev:
+			default:
+				select {
+				case ch <- ev:
+				case <-ctx.Done():
+				}
 			}
 		})
 		select {
@@ -759,13 +1016,40 @@ func waitRemoteSetupEventCmd(gen uint64, ch <-chan remoteSetupEvent) tea.Cmd {
 }
 
 func (m *harborModel) applyRemoteStepUpdate(step remoteStep) {
-	for i := range m.remote.wizard.steps {
-		if m.remote.wizard.steps[i].ID == step.ID {
-			m.remote.wizard.steps[i] = step
+	w := &m.remote.wizard
+	if step.State == remoteStepDone {
+		if step.HarborPath != "" {
+			w.completedHarborPath = step.HarborPath
+		}
+		if step.Workspace != nil && step.Workspace.ID != "" {
+			cp := *step.Workspace
+			w.completedWorkspace = &cp
+			w.savedWS = &cp
+		}
+		if step.MachineSaved {
+			w.completedMachineSaved = true
+		}
+		if step.ClientID != "" {
+			if w.completedCLIs == nil {
+				w.completedCLIs = map[string]bool{}
+			}
+			w.completedCLIs[step.ClientID] = true
+		}
+	} else if step.State == remoteStepFailed {
+		w.setupErrStepID = step.ID
+		w.setupErrClientID = step.ClientID
+		w.setupErrIsNetwork = step.IsNetwork
+		if step.FullLog != "" {
+			w.setupErrLog = step.FullLog
+		}
+	}
+	for i := range w.steps {
+		if w.steps[i].ID == step.ID {
+			w.steps[i] = step
 			return
 		}
 	}
-	m.remote.wizard.steps = append(m.remote.wizard.steps, step)
+	w.steps = append(w.steps, step)
 }
 
 func (m harborModel) remotePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
@@ -858,17 +1142,59 @@ func (m harborModel) remotePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			m.remote.wizard.cancelling = false
 			m.remote.wizard.setupCancel = nil
 			m.remote.wizard.setupEvents = nil
+			if v.event.ws.ID != "" {
+				ws := v.event.ws
+				m.remote.wizard.savedWS = &ws
+				m.remote.wizard.completedWorkspace = &ws
+			}
 			if v.event.err != nil {
+				var rErr *remoteSetupError
+				if errors.As(v.event.err, &rErr) {
+					if rErr.StepID != "" {
+						m.remote.wizard.setupErrStepID = rErr.StepID
+					}
+					if rErr.ClientID != "" {
+						m.remote.wizard.setupErrClientID = rErr.ClientID
+					}
+					if rErr.FullLog != "" {
+						m.remote.wizard.setupErrLog = rErr.FullLog
+					}
+					if !wasCancelling {
+						m.remote.wizard.setupErrIsNetwork = rErr.IsNetwork
+					}
+				} else if !wasCancelling {
+					if m.remote.wizard.setupErrLog == "" {
+						m.remote.wizard.setupErrLog = v.event.err.Error()
+					}
+					if !m.remote.wizard.setupErrIsNetwork {
+						m.remote.wizard.setupErrIsNetwork = classifyRemoteNetworkError(v.event.err.Error())
+					}
+				}
 				if wasCancelling {
 					m.remote.wizard.setupErr = "Cancelled by user."
+					m.remote.wizard.setupErrIsNetwork = false
 				} else {
 					m.remote.wizard.setupErr = v.event.err.Error()
+				}
+				// Reconcile any step left in remoteStepRunning if cancel raced with emit.
+				for i := range m.remote.wizard.steps {
+					if m.remote.wizard.steps[i].State == remoteStepRunning {
+						m.remote.wizard.steps[i].State = remoteStepFailed
+						if wasCancelling {
+							m.remote.wizard.steps[i].Detail = "cancelled by user"
+						} else if m.remote.wizard.steps[i].Detail == "" {
+							m.remote.wizard.steps[i].Detail = m.remote.wizard.setupErr
+						}
+						if m.remote.wizard.setupErrStepID == "" {
+							m.remote.wizard.setupErrStepID = m.remote.wizard.steps[i].ID
+							m.remote.wizard.setupErrClientID = m.remote.wizard.steps[i].ClientID
+						}
+					}
 				}
 				return m, nil, true
 			}
 			m.remote.wizard.setupDone = true
-			ws := v.event.ws
-			m.remote.wizard.savedWS = &ws
+			m.remote.wizard.completedMachineSaved = true
 			return m, nil, true
 		}
 		m.applyRemoteStepUpdate(v.event.step)
@@ -894,8 +1220,18 @@ func (m harborModel) remoteMouseInput(v tea.MouseMsg) (tea.Model, tea.Cmd, bool)
 		case "remote-list":
 			rows := m.filteredRemoteMachines()
 			m.remote.cursor = min(max(0, len(rows)-1), m.remote.cursor+1)
-		case "remote-detail":
+		case "remote-detail", "remote-add-progress":
 			m.scroll++
+		case "remote-add-target":
+			cands := m.wizardHostCandidates()
+			if len(cands) > 0 {
+				m.remote.wizard.hostCursor = min(len(cands)-1, m.remote.wizard.hostCursor+1)
+			}
+		case "remote-add-check":
+			opts := m.wizardCheckOptions()
+			if len(opts) > 0 && m.remote.wizard.editingField == "" {
+				m.remote.wizard.checkCursor = min(len(opts)-1, m.remote.wizard.checkCursor+1)
+			}
 		}
 		return m, nil, true
 	}
@@ -903,8 +1239,14 @@ func (m harborModel) remoteMouseInput(v tea.MouseMsg) (tea.Model, tea.Cmd, bool)
 		switch m.screen {
 		case "remote-list":
 			m.remote.cursor = max(0, m.remote.cursor-1)
-		case "remote-detail":
+		case "remote-detail", "remote-add-progress":
 			m.scroll = max(0, m.scroll-1)
+		case "remote-add-target":
+			m.remote.wizard.hostCursor = max(0, m.remote.wizard.hostCursor-1)
+		case "remote-add-check":
+			if m.remote.wizard.editingField == "" {
+				m.remote.wizard.checkCursor = max(0, m.remote.wizard.checkCursor-1)
+			}
 		}
 		return m, nil, true
 	}
@@ -972,12 +1314,31 @@ func (m harborModel) remoteActivate(id string) (tea.Model, tea.Cmd, bool) {
 		}
 	}
 	if strings.HasPrefix(id, "remote-opt:") && m.screen == "remote-add-check" {
-		optID := strings.TrimPrefix(id, "remote-opt:")
+		if m.remote.wizard.editingField != "" {
+			m.remote.wizard.editingField = ""
+			m.remote.wizard.editInput.Blur()
+		}
+		raw := strings.TrimPrefix(id, "remote-opt:")
+		delta := 1
+		isArrow := false
+		if strings.HasSuffix(raw, ":prev") {
+			raw = strings.TrimSuffix(raw, ":prev")
+			delta = -1
+			isArrow = true
+		} else if strings.HasSuffix(raw, ":next") {
+			raw = strings.TrimSuffix(raw, ":next")
+			delta = 1
+			isArrow = true
+		}
 		opts := m.wizardCheckOptions()
 		for i, opt := range opts {
-			if opt.ID == optID {
+			if opt.ID == raw {
+				alreadyFocused := m.remote.wizard.checkCursor == i
 				m.remote.wizard.checkCursor = i
-				return m.applyWizardCheckOption(opt)
+				if !alreadyFocused && !isArrow {
+					return m, nil, true
+				}
+				return m.applyWizardCheckOption(opt, delta)
 			}
 		}
 	}
@@ -1173,6 +1534,9 @@ func (m harborModel) updateWizardTargetKey(v tea.KeyMsg, key string) (tea.Model,
 		m.input.Blur()
 		m.screen = "remote-list"
 		m.remote.notice = ""
+		if m.remote.wizard.completedMachineSaved {
+			return m, m.loadRemoteMachinesCmd(), true
+		}
 		return m, nil, true
 	case "down":
 		if len(cands) > 0 {
@@ -1268,6 +1632,22 @@ func (m harborModel) updateWizardCheckKey(v tea.KeyMsg, key string) (tea.Model, 
 	case "k", "up":
 		w.checkCursor = max(0, w.checkCursor-1)
 		return m, nil, true
+	case "left", "h":
+		if len(opts) > 0 {
+			idx := min(max(0, w.checkCursor), len(opts)-1)
+			if opts[idx].Stepper {
+				return m.applyWizardCheckOption(opts[idx], -1)
+			}
+		}
+		return m, nil, true
+	case "right", "l":
+		if len(opts) > 0 {
+			idx := min(max(0, w.checkCursor), len(opts)-1)
+			if opts[idx].Stepper {
+				return m.applyWizardCheckOption(opts[idx], 1)
+			}
+		}
+		return m, nil, true
 	case "a":
 		w.advancedOpen = !w.advancedOpen
 		opts = m.wizardCheckOptions()
@@ -1279,73 +1659,103 @@ func (m harborModel) updateWizardCheckKey(v tea.KeyMsg, key string) (tea.Model, 
 		m.startRemoteFieldEdit(remoteFieldName)
 		return m, nil, true
 	case "ctrl+s":
-		cmd := m.beginWizardSetup()
+		cmd := m.beginWizardSetup(false)
 		return m, cmd, true
 	case " ":
 		if len(opts) > 0 {
 			idx := min(max(0, w.checkCursor), len(opts)-1)
-			return m.applyWizardCheckOption(opts[idx])
+			return m.applyWizardCheckOption(opts[idx], 1)
 		}
 		return m, nil, true
 	case "enter":
 		if len(opts) == 0 {
-			cmd := m.beginWizardSetup()
+			cmd := m.beginWizardSetup(false)
 			return m, cmd, true
 		}
 		idx := min(max(0, w.checkCursor), len(opts)-1)
 		opt := opts[idx]
-		if opt.Kind == "advanced" || opt.Kind == "codex" || (opt.Kind == "harbor" && opt.Field == remoteFieldBinary && strings.TrimSpace(w.customBinary) == "") {
-			return m.applyWizardCheckOption(opt)
+		switch opt.Kind {
+		case "advanced", "harbor-binary", "cli-item", "cli-more", "harbor-mode", "cli-source":
+			return m.applyWizardCheckOption(opt, 1)
 		}
-		if opt.Kind == "harbor" && !opt.Selected {
-			return m.applyWizardCheckOption(opt)
-		}
-		cmd := m.beginWizardSetup()
+		cmd := m.beginWizardSetup(false)
 		return m, cmd, true
 	}
 	return m, nil, true
 }
 
-func (m harborModel) applyWizardCheckOption(opt wizardCheckOption) (tea.Model, tea.Cmd, bool) {
+func (m harborModel) applyWizardCheckOption(opt wizardCheckOption, delta int) (tea.Model, tea.Cmd, bool) {
 	w := &m.remote.wizard
 	switch opt.Kind {
-	case "harbor":
-		if opt.Field == remoteFieldBinary {
-			w.harborMode = remoteInstallNone
-			m.startRemoteFieldEdit(remoteFieldBinary)
+	case "harbor-mode":
+		w.cycleHarborMode(delta)
+		m.remote.notice = ""
+	case "harbor-binary":
+		w.harborMode = remoteInstallNone
+		w.harborCustom = true
+		m.startRemoteFieldEdit(remoteFieldBinary)
+	case "cli-source":
+		w.cycleCLISource(delta)
+		m.remote.notice = ""
+	case "cli-item":
+		if opt.Installed {
+			m.remote.notice = fmt.Sprintf("%s is already installed on this server.", opt.Label)
 			return m, nil, true
 		}
-		w.customBinary = ""
-		w.harborMode = opt.Mode
-		// Keep Codex download transfer mode aligned automatically when Codex needs installation.
-		if w.codexMode == remoteInstallRemote || w.codexMode == remoteInstallLocalUpload {
-			if opt.Mode == remoteInstallLocalUpload {
-				w.codexMode = remoteInstallLocalUpload
-			} else if opt.Mode == remoteInstallRemote {
-				w.codexMode = remoteInstallRemote
-			}
+		if opt.ReadOnly {
+			m.remote.notice = fmt.Sprintf("%s must be installed manually on the server.", opt.Label)
+			return m, nil, true
 		}
-	case "codex":
-		switch w.codexMode {
-		case remoteInstallRemote:
-			w.codexMode = remoteInstallCNMirror
-		case remoteInstallCNMirror:
-			w.codexMode = remoteInstallLocalUpload
-		case remoteInstallLocalUpload:
-			w.codexMode = remoteInstallNone
-		case remoteInstallNone:
-			if w.probe != nil && w.probe.HarborPath == "" {
-				w.codexMode = remoteInstallAuto
-			} else {
-				w.codexMode = remoteInstallRemote
-			}
-		default:
-			w.codexMode = remoteInstallRemote
+		if w.selectedCLIs == nil {
+			w.selectedCLIs = map[string]bool{}
 		}
+		if w.selectedCLIs[opt.ClientID] {
+			delete(w.selectedCLIs, opt.ClientID)
+		} else {
+			w.selectedCLIs[opt.ClientID] = true
+		}
+		m.remote.notice = ""
+	case "cli-more":
+		w.moreCLIsOpen = !w.moreCLIsOpen
+		opts := m.wizardCheckOptions()
+		if w.checkCursor >= len(opts) {
+			w.checkCursor = max(0, len(opts)-1)
+		}
+		m.remote.notice = ""
 	case "advanced":
 		m.startRemoteFieldEdit(opt.Field)
 	}
 	return m, nil, true
+}
+
+func (w remoteWizardState) failedOnCLIStep() bool {
+	return strings.HasPrefix(w.setupErrStepID, "install-cli:")
+}
+
+func (w remoteWizardState) canRetryWithCNMirror() bool {
+	if !w.failedOnCLIStep() || w.effectiveCLISource() == remoteInstallCNMirror {
+		return false
+	}
+	spec, ok := findRemoteCLISpec(w.setupErrClientID)
+	return !ok || spec.CanCNMirror
+}
+
+func (w remoteWizardState) canRetryWithLocalUpload() bool {
+	if w.failedOnCLIStep() {
+		spec, ok := findRemoteCLISpec(w.setupErrClientID)
+		return ok && spec.CanLocalUpload && w.effectiveCLISource() != remoteInstallLocalUpload
+	}
+	if w.setupErrStepID != "" && w.setupErrStepID != "install-harbor" {
+		return false
+	}
+	if w.completedHarborPath != "" {
+		return false
+	}
+	return w.harborMode == remoteInstallRemote || w.harborMode == remoteInstallLocalUpload
+}
+
+func (w remoteWizardState) canSkipFailedCLIs() bool {
+	return w.failedOnCLIStep() && (w.completedMachineSaved || w.savedWS != nil)
 }
 
 func (m harborModel) updateWizardProgressKey(key string) (tea.Model, tea.Cmd, bool) {
@@ -1369,7 +1779,11 @@ func (m harborModel) updateWizardProgressKey(key string) (tea.Model, tea.Cmd, bo
 				savedName = w.targetParsed.DefaultName
 			}
 			cmd := m.openRemoteMachines()
-			m.remote.notice = fmt.Sprintf("Saved %q. Select it in Herdr's machine sidebar.", savedName)
+			if w.setupSkippedCLIs {
+				m.remote.notice = fmt.Sprintf("Saved %q. Install AI CLIs anytime in CLI clients.", savedName)
+			} else {
+				m.remote.notice = fmt.Sprintf("Saved %q. Select it in Herdr's machine sidebar.", savedName)
+			}
 			m.selectRemoteMachineByLabel(savedName)
 			return m, cmd, true
 		}
@@ -1382,6 +1796,20 @@ func (m harborModel) updateWizardProgressKey(key string) (tea.Model, tea.Cmd, bo
 	case "up", "k":
 		m.scroll = max(0, m.scroll-1)
 		return m, nil, true
+	case "d":
+		if w.canSkipFailedCLIs() {
+			w.setupErr = ""
+			w.setupErrLog = ""
+			w.setupDone = true
+			w.setupSkippedCLIs = true
+			for i := range w.steps {
+				if strings.HasPrefix(w.steps[i].ID, "install-cli:") && w.steps[i].State != remoteStepDone {
+					w.steps[i].State = remoteStepSkipped
+					w.steps[i].Detail = "skipped"
+				}
+			}
+		}
+		return m, nil, true
 	case "pgdown":
 		m.scroll += max(1, m.height/2)
 		return m, nil, true
@@ -1392,25 +1820,44 @@ func (m harborModel) updateWizardProgressKey(key string) (tea.Model, tea.Cmd, bo
 		m.screen = "remote-add-check"
 		m.scroll = 0
 		return m, nil, true
-	case "i":
+	case "l", "i":
 		w.setupLog = !w.setupLog
 		return m, nil, true
 	case "r":
-		cmd := m.beginWizardSetup()
+		cmd := m.beginWizardSetup(true)
 		return m, cmd, true
+	case "m":
+		if w.canRetryWithCNMirror() {
+			w.cliSource = remoteInstallCNMirror
+			cmd := m.beginWizardSetup(true)
+			return m, cmd, true
+		}
+		return m, nil, true
 	case "s":
-		// Flip remote <-> local-upload transfer mode on failure and retry immediately.
+		if w.failedOnCLIStep() {
+			// Flip ONLY CLI transfer mode without re-running already-installed Harbor.
+			if w.effectiveCLISource() == remoteInstallLocalUpload {
+				w.cliSource = remoteInstallRemote
+			} else if w.canRetryWithLocalUpload() {
+				w.cliSource = remoteInstallLocalUpload
+			} else {
+				return m, nil, true
+			}
+			cmd := m.beginWizardSetup(true)
+			return m, cmd, true
+		}
+		// Harbor transfer mode switch (remote <-> local-upload) only when Harbor install itself failed.
+		if !w.canRetryWithLocalUpload() {
+			return m, nil, true
+		}
 		if w.harborMode == remoteInstallRemote {
 			w.harborMode = remoteInstallLocalUpload
 		} else if w.harborMode == remoteInstallLocalUpload {
 			w.harborMode = remoteInstallRemote
+		} else {
+			return m, nil, true
 		}
-		if w.codexMode == remoteInstallRemote || w.codexMode == remoteInstallAuto {
-			w.codexMode = remoteInstallLocalUpload
-		} else if w.codexMode == remoteInstallLocalUpload {
-			w.codexMode = remoteInstallRemote
-		}
-		cmd := m.beginWizardSetup()
+		cmd := m.beginWizardSetup(true)
 		return m, cmd, true
 	}
 	return m, nil, true

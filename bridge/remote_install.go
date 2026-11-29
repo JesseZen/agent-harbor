@@ -53,7 +53,7 @@ type remoteMachine struct {
 	Error            string `json:"error,omitempty"`
 }
 
-// Mirrors cliStatus JSON from CLI Client Manager (`agent-harbor cli probe codex --json`).
+// Mirrors cliStatus JSON from CLI Client Manager (`agent-harbor cli status --json`).
 type remoteCodexStatus struct {
 	ID               string `json:"id"`
 	Name             string `json:"name"`
@@ -68,6 +68,39 @@ type remoteCodexStatus struct {
 	Error            string `json:"error,omitempty"`
 }
 
+type remoteCLIStatus = remoteCodexStatus
+
+type remoteCLIInstallSpec struct {
+	ID             string
+	Name           string
+	Binary         string
+	Primary        bool
+	CanOfficial    bool
+	CanCNMirror    bool
+	CanLocalUpload bool
+}
+
+func remoteWizardCLICatalog() []remoteCLIInstallSpec {
+	return []remoteCLIInstallSpec{
+		{ID: "codex", Name: "Codex", Binary: "codex", Primary: true, CanOfficial: true, CanCNMirror: true, CanLocalUpload: true},
+		{ID: "claude", Name: "Claude Code", Binary: "claude", Primary: true, CanOfficial: true, CanCNMirror: true, CanLocalUpload: false},
+		{ID: "agy", Name: "Antigravity", Binary: "agy", Primary: true, CanOfficial: false, CanCNMirror: false, CanLocalUpload: false},
+		{ID: "gemini", Name: "Gemini CLI", Binary: "gemini", Primary: false, CanOfficial: true, CanCNMirror: true, CanLocalUpload: false},
+		{ID: "opencode", Name: "OpenCode", Binary: "opencode", Primary: false, CanOfficial: true, CanCNMirror: true, CanLocalUpload: false},
+		{ID: "pi", Name: "Pi", Binary: "pi", Primary: false, CanOfficial: true, CanCNMirror: true, CanLocalUpload: false},
+	}
+}
+
+func findRemoteCLISpec(id string) (remoteCLIInstallSpec, bool) {
+	norm := normalizeCLIID(id)
+	for _, spec := range remoteWizardCLICatalog() {
+		if spec.ID == norm {
+			return spec, true
+		}
+	}
+	return remoteCLIInstallSpec{}, false
+}
+
 type remoteProbeResult struct {
 	Target          string             `json:"target"`
 	OS              string             `json:"os"`
@@ -78,27 +111,81 @@ type remoteProbeResult struct {
 	CodexPath       string             `json:"codex_path,omitempty"`
 	CodexVersion    string             `json:"codex_version,omitempty"`
 	CodexStatus     *remoteCodexStatus `json:"codex_status,omitempty"`
+	CLIStatuses     []remoteCLIStatus  `json:"cli_statuses,omitempty"`
+	DetectedCLIs    map[string]string  `json:"detected_clis,omitempty"`
 	HasCurl         bool               `json:"has_curl"`
 	HasTar          bool               `json:"has_tar"`
 	HasSHA256       bool               `json:"has_sha256"`
+	HasNPM          bool               `json:"has_npm"`
 	DefaultPrefix   string             `json:"default_prefix,omitempty"`
 	DefaultBinDir   string             `json:"default_bin_dir,omitempty"`
 	DefaultStateDir string             `json:"default_state_dir,omitempty"`
 }
 
+func (p *remoteProbeResult) cliStatusFor(id string) *remoteCLIStatus {
+	if p == nil {
+		return nil
+	}
+	norm := normalizeCLIID(id)
+	for i := range p.CLIStatuses {
+		if normalizeCLIID(p.CLIStatuses[i].ID) == norm {
+			return &p.CLIStatuses[i]
+		}
+	}
+	if norm == "codex" && p.CodexStatus != nil {
+		return p.CodexStatus
+	}
+	return nil
+}
+
+func (p *remoteProbeResult) cliDetectedPath(id string) string {
+	if p == nil {
+		return ""
+	}
+	if st := p.cliStatusFor(id); st != nil && st.Installed {
+		if st.Path != "" {
+			return st.Path
+		}
+		return st.ResolvedPath
+	}
+	norm := normalizeCLIID(id)
+	if p.DetectedCLIs != nil {
+		if path := strings.TrimSpace(p.DetectedCLIs[norm]); path != "" {
+			return path
+		}
+	}
+	if norm == "codex" {
+		return strings.TrimSpace(p.CodexPath)
+	}
+	return ""
+}
+
+func (p *remoteProbeResult) cliIsInstalled(id string) bool {
+	if st := p.cliStatusFor(id); st != nil {
+		return st.Installed && st.Compatibility != "unsupported"
+	}
+	return p.cliDetectedPath(id) != ""
+}
+
 type remoteSetupRequest struct {
-	Name        string
-	Target      string
-	Port        string
-	HarborMode  remoteInstallMode
-	CodexMode   remoteInstallMode
-	Binary      string
-	StateDir    string
-	Prefix      string
-	BinDir      string
-	Version     string
-	Native      bool
-	Probe       *remoteProbeResult
+	Name                string
+	Target              string
+	Port                string
+	HarborMode          remoteInstallMode
+	CodexMode           remoteInstallMode // legacy single-CLI caller support
+	CLIs                []string          // selected CLI IDs to install (empty by default)
+	CLISource           remoteInstallMode // remote (official), cn-mirror, or local
+	Binary              string
+	StateDir            string
+	Prefix              string
+	BinDir              string
+	Version             string
+	Native              bool
+	Probe               *remoteProbeResult
+	ResumeHarborPath    string
+	ResumeWorkspace     *remoteWorkspace
+	ResumeMachineSaved  bool
+	ResumeCompletedCLIs map[string]bool
 }
 
 type remoteStepState string
@@ -112,10 +199,62 @@ const (
 )
 
 type remoteStep struct {
-	ID     string          `json:"id"`
-	Label  string          `json:"label"`
-	State  remoteStepState `json:"state"`
-	Detail string          `json:"detail,omitempty"`
+	ID           string           `json:"id"`
+	Label        string           `json:"label"`
+	State        remoteStepState  `json:"state"`
+	Detail       string           `json:"detail,omitempty"`
+	ClientID     string           `json:"client_id,omitempty"`
+	FullLog      string           `json:"full_log,omitempty"`
+	IsNetwork    bool             `json:"is_network,omitempty"`
+	HarborPath   string           `json:"harbor_path,omitempty"`
+	Workspace    *remoteWorkspace `json:"workspace,omitempty"`
+	MachineSaved bool             `json:"machine_saved,omitempty"`
+}
+
+type remoteSetupError struct {
+	StepID    string
+	ClientID  string
+	Summary   string
+	FullLog   string
+	IsNetwork bool
+	Cause     error
+}
+
+func (e *remoteSetupError) Error() string {
+	if strings.TrimSpace(e.Summary) != "" {
+		return e.Summary
+	}
+	if e.Cause != nil {
+		return e.Cause.Error()
+	}
+	return "remote setup failed"
+}
+
+func (e *remoteSetupError) Unwrap() error { return e.Cause }
+
+func classifyRemoteNetworkError(text string) bool {
+	lower := strings.ToLower(text)
+	for _, nonNet := range []string{
+		"eacces", "eperm", "permission denied", "http 404", "sha-256 mismatch", "checksum mismatch",
+	} {
+		if strings.Contains(lower, nonNet) {
+			return false
+		}
+	}
+	for _, needle := range []string{
+		"dial tcp", "i/o timeout", "timed out", "timeout", "deadline exceeded",
+		"connection refused", "connection reset", "network is unreachable", "no route to host",
+		"could not resolve", "no such host", "temporary failure in name resolution",
+		"eai_again", "enotfound", "etimedout", "econnreset", "econnrefused", "esockettimedout",
+		"tls", "handshake", "unexpected eof", "ssl",
+		"http 403", "http 429", "http 502", "http 503", "http 504",
+		"curl: (6)", "curl: (7)", "curl: (28)", "curl: (35)", "curl: (56)",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 // Uses CLI Client Manager's cross-platform verified package downloader; tests may override.
@@ -189,6 +328,11 @@ func sanitizeRemoteMachine(rm remoteMachine) remoteMachine {
 }
 
 func runRemoteSSHCommand(ctx context.Context, target string, args ...string) ([]byte, error) {
+	out, _, err := runRemoteSSHCommandDetailed(ctx, target, args...)
+	return out, err
+}
+
+func runRemoteSSHCommandDetailed(ctx context.Context, target string, args ...string) ([]byte, string, error) {
 	quoted := make([]string, len(args))
 	for i, arg := range args {
 		quoted[i] = shellQuote(arg)
@@ -198,38 +342,73 @@ func runRemoteSSHCommand(ctx context.Context, target string, args ...string) ([]
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
+		fullLog := combineRemoteLogs(stderr.String(), stdout.String())
 		msg := firstDiagnosticLine(stderr.String())
 		if msg == "" {
 			msg = firstDiagnosticLine(stdout.String())
 		}
 		if msg != "" {
-			return stdout.Bytes(), fmt.Errorf("%w: %s", err, msg)
+			return stdout.Bytes(), fullLog, fmt.Errorf("%w: %s", err, msg)
 		}
-		return stdout.Bytes(), err
+		return stdout.Bytes(), fullLog, err
 	}
-	return stdout.Bytes(), nil
+	return stdout.Bytes(), "", nil
 }
 
-func firstDiagnosticLine(s string) string {
-	cleaned := strings.TrimSpace(cleanUI(s))
-	if cleaned == "" {
-		return ""
+func isSSHNoiseLine(trimmed string) bool {
+	return strings.HasPrefix(trimmed, "Warning: Permanently added ") ||
+		strings.HasPrefix(trimmed, "Pseudo-terminal will not be allocated")
+}
+
+func cleanRemoteLogLines(s string) []string {
+	if strings.TrimSpace(s) == "" {
+		return nil
 	}
 	var kept []string
-	for _, line := range strings.Split(cleaned, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue
-		}
-		if strings.HasPrefix(trimmed, "Warning: Permanently added ") {
+	for _, line := range strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(cleanUI(line))
+		if trimmed == "" || isSSHNoiseLine(trimmed) {
 			continue
 		}
 		kept = append(kept, trimmed)
 	}
-	out := strings.Join(kept, " | ")
-	if out == "" {
-		out = cleaned
+	return kept
+}
+
+func combineRemoteLogs(stderrStr, stdoutStr string) string {
+	var sections []string
+	if lines := cleanRemoteLogLines(stderrStr); len(lines) > 0 {
+		sections = append(sections, strings.Join(lines, "\n"))
 	}
+	if lines := cleanRemoteLogLines(stdoutStr); len(lines) > 0 {
+		sections = append(sections, strings.Join(lines, "\n"))
+	}
+	out := strings.Join(sections, "\n")
+	if len(out) > 8192 {
+		out = out[len(out)-8192:]
+	}
+	return out
+}
+
+func firstDiagnosticLine(s string) string {
+	lines := cleanRemoteLogLines(s)
+	if len(lines) == 0 {
+		return ""
+	}
+	// Strip Harbor's CLI boilerplate wrapper lines ("Error", "Recovery",
+	// "Check the session details and try again.") when extracting the core reason.
+	var core []string
+	for _, line := range lines {
+		switch line {
+		case "Error", "Recovery", "Check the session details and try again.":
+			continue
+		}
+		core = append(core, line)
+	}
+	if len(core) > 0 {
+		lines = core
+	}
+	out := strings.Join(lines, " | ")
 	if len(out) > 400 {
 		out = out[:400] + "…"
 	}
@@ -399,12 +578,20 @@ codex=$(command -v codex 2>/dev/null || true)
 has_curl=0; command -v curl >/dev/null 2>&1 && has_curl=1 || true
 has_tar=0; command -v tar >/dev/null 2>&1 && has_tar=1 || true
 has_sha=0; (command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1) && has_sha=1 || true
-printf 'OS=%s\nARCH=%s\nHOME=%s\nHARBOR=%s\nHARBOR_VERSION=%s\nCODEX=%s\nHAS_CURL=%s\nHAS_TAR=%s\nHAS_SHA256=%s\n' \
-  "$os" "$arch" "$HOME" "$harbor" "$harbor_ver" "$codex" "$has_curl" "$has_tar" "$has_sha"
+has_npm=0; command -v npm >/dev/null 2>&1 && has_npm=1 || true
+printf 'OS=%s\nARCH=%s\nHOME=%s\nHARBOR=%s\nHARBOR_VERSION=%s\nCODEX=%s\nHAS_CURL=%s\nHAS_TAR=%s\nHAS_SHA256=%s\nHAS_NPM=%s\n' \
+  "$os" "$arch" "$HOME" "$harbor" "$harbor_ver" "$codex" "$has_curl" "$has_tar" "$has_sha" "$has_npm"
+for cli in codex claude agy gemini opencode pi; do
+  cli_path=$(command -v "$cli" 2>/dev/null || true)
+  if [ -n "$cli_path" ]; then
+    printf 'CLI_%s=%s\n' "$cli" "$cli_path"
+  fi
+done
 `
 
-// Probe SSH reachability, remote OS/arch, installed Harbor, and (when Harbor is
-// present) authoritative Codex status via `<harbor> cli probe codex --json`.
+// Probe SSH reachability, remote OS/arch, installed Harbor, npm availability,
+// and installed AI CLIs via `<harbor> cli status --json` (falling back to
+// lightweight PATH detection when Harbor is not installed yet).
 func probeRemoteHost(ctx context.Context, rawTarget, port, stateDir string) (remoteProbeResult, error) {
 	parsed, err := parseSSHTargetInput(rawTarget, port)
 	if err != nil {
@@ -422,14 +609,20 @@ func probeRemoteHost(ctx context.Context, rawTarget, port, stateDir string) (rem
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
+		msg := firstDiagnosticLine(stderr.String())
+		if msg == "" {
+			msg = firstDiagnosticLine(stdout.String())
+		}
 		if msg == "" {
 			msg = err.Error()
 		}
-		return remoteProbeResult{}, fmt.Errorf("SSH check failed for %s: %s", parsed.Target, firstDiagnosticLine(msg))
+		return remoteProbeResult{}, fmt.Errorf("SSH check failed for %s: %s", parsed.Target, msg)
 	}
 
-	res := remoteProbeResult{Target: parsed.Target}
+	res := remoteProbeResult{
+		Target:       parsed.Target,
+		DetectedCLIs: map[string]string{},
+	}
 	scanner := bufio.NewScanner(bytes.NewReader(stdout.Bytes()))
 	for scanner.Scan() {
 		k, v, ok := strings.Cut(scanner.Text(), "=")
@@ -437,27 +630,37 @@ func probeRemoteHost(ctx context.Context, rawTarget, port, stateDir string) (rem
 			continue
 		}
 		v = sanitizeRemoteText(v)
-		switch k {
-		case "OS":
+		switch {
+		case k == "OS":
 			res.OS = v
-		case "ARCH":
+		case k == "ARCH":
 			res.Arch = v
-		case "HOME":
+		case k == "HOME":
 			res.Home = v
-		case "HARBOR":
+		case k == "HARBOR":
 			res.HarborPath = v
-		case "HARBOR_VERSION":
+		case k == "HARBOR_VERSION":
 			res.HarborVersion = v
-		case "CODEX":
+		case k == "CODEX":
 			res.CodexPath = v
-		case "CODEX_VERSION":
+			if v != "" {
+				res.DetectedCLIs["codex"] = v
+			}
+		case k == "CODEX_VERSION":
 			res.CodexVersion = v
-		case "HAS_CURL":
+		case k == "HAS_CURL":
 			res.HasCurl = v == "1"
-		case "HAS_TAR":
+		case k == "HAS_TAR":
 			res.HasTar = v == "1"
-		case "HAS_SHA256":
+		case k == "HAS_SHA256":
 			res.HasSHA256 = v == "1"
+		case k == "HAS_NPM":
+			res.HasNPM = v == "1"
+		case strings.HasPrefix(k, "CLI_") && v != "":
+			id := normalizeCLIID(strings.TrimPrefix(k, "CLI_"))
+			if id != "" {
+				res.DetectedCLIs[id] = v
+			}
 		}
 	}
 	if res.OS != "linux" && res.OS != "darwin" {
@@ -473,25 +676,77 @@ func probeRemoteHost(ctx context.Context, rawTarget, port, stateDir string) (rem
 	}
 
 	if res.HarborPath != "" {
-		st, probeErr := probeRemoteCodex(probeCtx, parsed.Target, res.HarborPath, stateDir)
+		statuses, probeErr := probeRemoteCLIs(probeCtx, parsed.Target, res.HarborPath, stateDir)
 		if probeErr != nil {
 			res.CodexStatus = &remoteCodexStatus{
 				ID:            "codex",
 				Name:          "Codex",
 				Compatibility: "unknown",
-				Warning:       fmt.Sprintf("Remote Harbor could not run 'cli probe codex' (may be an older release): %s. Choose Download or Upload to upgrade Harbor.", sanitizeRemoteText(probeErr.Error())),
+				Warning:       fmt.Sprintf("Remote Harbor could not run 'cli status' (may be an older release): %s. Choose Download or Upload to upgrade Harbor.", sanitizeRemoteText(probeErr.Error())),
 			}
 			return res, nil
 		}
-		res.CodexStatus = &st
-		if st.Path != "" {
-			res.CodexPath = st.Path
-		}
-		if st.Version != "" {
-			res.CodexVersion = st.Version
+		res.CLIStatuses = statuses
+		for i := range statuses {
+			st := statuses[i]
+			if st.Installed && st.Path != "" {
+				res.DetectedCLIs[normalizeCLIID(st.ID)] = st.Path
+			}
+			if normalizeCLIID(st.ID) == "codex" {
+				cp := st
+				res.CodexStatus = &cp
+				if st.Path != "" {
+					res.CodexPath = st.Path
+				}
+				if st.Version != "" {
+					res.CodexVersion = st.Version
+				}
+			}
 		}
 	}
 	return res, nil
+}
+
+// Probe all AI CLIs on the remote host via `<harbor> cli status --json [--state ...]`,
+// falling back gracefully if an older Harbor returns a single Codex JSON object.
+func probeRemoteCLIs(ctx context.Context, target, harborPath, stateDir string) ([]remoteCLIStatus, error) {
+	if !validRemotePath(harborPath) {
+		return nil, errors.New("remote Harbor executable path must be absolute")
+	}
+	args := []string{harborPath, "cli", "status"}
+	if stateDir != "" {
+		if !validRemotePath(stateDir) {
+			return nil, errors.New("remote state directory must be an absolute path")
+		}
+		args = append(args, "--state", stateDir)
+	}
+	args = append(args, "--json")
+
+	out, err := runRemoteSSHCommand(ctx, target, args...)
+	if err != nil {
+		// Compatibility fallback for older Harbor binaries that only accept `cli probe codex`.
+		st, codexErr := probeRemoteCodex(ctx, target, harborPath, stateDir)
+		if codexErr != nil {
+			return nil, err
+		}
+		return []remoteCLIStatus{st}, nil
+	}
+	trimmed := bytes.TrimSpace(out)
+	if len(trimmed) > 0 && trimmed[0] == '[' {
+		var list []remoteCLIStatus
+		if err := json.Unmarshal(trimmed, &list); err != nil {
+			return nil, fmt.Errorf("invalid cli status JSON: %w", err)
+		}
+		for i := range list {
+			list[i] = sanitizeRemoteCodexStatus(list[i])
+		}
+		return list, nil
+	}
+	var single remoteCLIStatus
+	if err := json.Unmarshal(trimmed, &single); err != nil {
+		return nil, fmt.Errorf("invalid cli status JSON: %w", err)
+	}
+	return []remoteCLIStatus{sanitizeRemoteCodexStatus(single)}, nil
 }
 
 // Authoritative remote Codex check aligned with CLI Client Manager contract.
@@ -795,15 +1050,20 @@ func downloadHarborReleaseLocally(ctx context.Context, targetOS, targetArch, rel
 
 // Install Harbor directly on the remote host via the official distribution/install.sh.
 func installHarborRemoteDirect(ctx context.Context, target, prefix, binDir, releaseTag string) (string, error) {
+	p, _, err := installHarborRemoteDirectDetailed(ctx, target, prefix, binDir, releaseTag)
+	return p, err
+}
+
+func installHarborRemoteDirectDetailed(ctx context.Context, target, prefix, binDir, releaseTag string) (string, string, error) {
 	if prefix != "" && !validRemotePath(prefix) {
-		return "", errors.New("install prefix must be an absolute path")
+		return "", "", errors.New("install prefix must be an absolute path")
 	}
 	if binDir != "" && !validRemotePath(binDir) {
-		return "", errors.New("bin directory must be an absolute path")
+		return "", "", errors.New("bin directory must be an absolute path")
 	}
 	if releaseTag != "" {
 		if err := validateReleaseTag(releaseTag); err != nil {
-			return "", err
+			return "", "", err
 		}
 	}
 
@@ -849,45 +1109,59 @@ printf '%%s\n' %s
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
+		fullLog := combineRemoteLogs(stderr.String(), stdout.String())
+		msg := firstDiagnosticLine(stderr.String())
+		if msg == "" {
+			msg = firstDiagnosticLine(stdout.String())
+		}
 		if msg == "" {
 			msg = err.Error()
 		}
-		return "", fmt.Errorf("remote Harbor download/install failed: %s", firstDiagnosticLine(msg))
+		return "", fullLog, fmt.Errorf("remote Harbor download/install failed: %s", msg)
 	}
 	installedPath := strings.TrimSpace(stdout.String())
 	if !validRemotePath(installedPath) {
-		return "", fmt.Errorf("remote installer returned unexpected path %q", installedPath)
+		return "", combineRemoteLogs(stderr.String(), stdout.String()), fmt.Errorf("remote installer returned unexpected path %q", installedPath)
 	}
-	return installedPath, nil
+	return installedPath, "", nil
 }
 
 // Upload a locally downloaded & verified Harbor release tarball over SSH and
 // install it with the exact distribution/install.sh directory layout.
 func installHarborLocalUpload(ctx context.Context, target, targetOS, targetArch, prefix, binDir, releaseTag string) (string, error) {
+	p, _, err := installHarborLocalUploadDetailed(ctx, target, targetOS, targetArch, prefix, binDir, releaseTag)
+	return p, err
+}
+
+func installHarborLocalUploadDetailed(ctx context.Context, target, targetOS, targetArch, prefix, binDir, releaseTag string) (string, string, error) {
 	if prefix != "" && !validRemotePath(prefix) {
-		return "", errors.New("install prefix must be an absolute path")
+		return "", "", errors.New("install prefix must be an absolute path")
 	}
 	if binDir != "" && !validRemotePath(binDir) {
-		return "", errors.New("bin directory must be an absolute path")
+		return "", "", errors.New("bin directory must be an absolute path")
 	}
 	archivePath, expectedSHA, resolvedTag, err := downloadHarborReleaseLocally(ctx, targetOS, targetArch, releaseTag)
 	if err != nil {
-		return "", err
+		return "", err.Error(), err
 	}
-	return uploadAndInstallHarborArchive(ctx, target, targetOS, archivePath, expectedSHA, resolvedTag, prefix, binDir)
+	return uploadAndInstallHarborArchiveDetailed(ctx, target, targetOS, archivePath, expectedSHA, resolvedTag, prefix, binDir)
 }
 
 func uploadAndInstallHarborArchive(ctx context.Context, target, targetOS, archivePath, expectedSHA, releaseTag, prefix, binDir string) (string, error) {
+	p, _, err := uploadAndInstallHarborArchiveDetailed(ctx, target, targetOS, archivePath, expectedSHA, releaseTag, prefix, binDir)
+	return p, err
+}
+
+func uploadAndInstallHarborArchiveDetailed(ctx context.Context, target, targetOS, archivePath, expectedSHA, releaseTag, prefix, binDir string) (string, string, error) {
 	if err := validateReleaseTag(releaseTag); err != nil {
-		return "", err
+		return "", "", err
 	}
 	if len(expectedSHA) != 64 || !isLowerHex(strings.ToLower(expectedSHA)) {
-		return "", errors.New("invalid SHA-256 checksum")
+		return "", "", errors.New("invalid SHA-256 checksum")
 	}
 	f, err := os.Open(archivePath)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	defer f.Close()
 
@@ -968,17 +1242,57 @@ printf '%%s\n' "$bin_dir/agent-harbor"
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
+		fullLog := combineRemoteLogs(stderr.String(), stdout.String())
+		msg := firstDiagnosticLine(stderr.String())
+		if msg == "" {
+			msg = firstDiagnosticLine(stdout.String())
+		}
 		if msg == "" {
 			msg = err.Error()
 		}
-		return "", fmt.Errorf("local upload & install of Harbor failed: %s", firstDiagnosticLine(msg))
+		return "", fullLog, fmt.Errorf("local upload & install of Harbor failed: %s", msg)
 	}
 	installedPath := strings.TrimSpace(stdout.String())
 	if !validRemotePath(installedPath) {
-		return "", fmt.Errorf("remote upload install returned unexpected path %q", installedPath)
+		return "", combineRemoteLogs(stderr.String(), stdout.String()), fmt.Errorf("remote upload install returned unexpected path %q", installedPath)
 	}
-	return installedPath, nil
+	return installedPath, "", nil
+}
+
+// Install a CLI client directly on the remote host via `<harbor> cli install <client> [--mirror cn] [--state ...] --json`.
+func installRemoteCLIDirect(ctx context.Context, target, harborPath, stateDir, clientID, installSource string) (remoteCLIStatus, string, error) {
+	if !validRemotePath(harborPath) {
+		return remoteCLIStatus{}, "", errors.New("remote Harbor executable path must be absolute")
+	}
+	norm := normalizeCLIID(clientID)
+	if !isValidCLIID(norm) {
+		return remoteCLIStatus{}, "", fmt.Errorf("invalid CLI client %q", clientID)
+	}
+	args := []string{harborPath, "cli", "install", norm}
+	if installSource == cliInstallSourceCNMirror {
+		args = append(args, "--mirror", "cn")
+	}
+	if stateDir != "" {
+		if !validRemotePath(stateDir) {
+			return remoteCLIStatus{}, "", errors.New("remote state directory must be an absolute path")
+		}
+		args = append(args, "--state", stateDir)
+	}
+	args = append(args, "--json")
+
+	out, fullLog, err := runRemoteSSHCommandDetailed(ctx, target, args...)
+	if err != nil {
+		label := norm
+		if spec, ok := findRemoteCLISpec(norm); ok {
+			label = spec.Name
+		}
+		return remoteCLIStatus{}, fullLog, fmt.Errorf("remote %s install failed: %w", label, err)
+	}
+	var st remoteCLIStatus
+	if err := json.Unmarshal(out, &st); err != nil {
+		return remoteCLIStatus{}, combineRemoteLogs("", string(out)), fmt.Errorf("invalid cli install JSON: %w", err)
+	}
+	return sanitizeRemoteCodexStatus(st), "", nil
 }
 
 // Install Codex directly on the remote host via `<harbor> cli install codex [--mirror cn] [--state ...] --json`.
@@ -987,57 +1301,45 @@ func installRemoteCodexDirect(ctx context.Context, target, harborPath, stateDir 
 }
 
 func installRemoteCodexWithMirror(ctx context.Context, target, harborPath, stateDir, installSource string) (remoteCodexStatus, error) {
-	if !validRemotePath(harborPath) {
-		return remoteCodexStatus{}, errors.New("remote Harbor executable path must be absolute")
-	}
-	args := []string{harborPath, "cli", "install", "codex"}
-	if installSource == cliInstallSourceCNMirror {
-		args = append(args, "--mirror", "cn")
-	}
-	if stateDir != "" {
-		if !validRemotePath(stateDir) {
-			return remoteCodexStatus{}, errors.New("remote state directory must be an absolute path")
-		}
-		args = append(args, "--state", stateDir)
-	}
-	args = append(args, "--json")
-
-	out, err := runRemoteSSHCommand(ctx, target, args...)
-	if err != nil {
-		return remoteCodexStatus{}, fmt.Errorf("remote Codex install failed: %w", err)
-	}
-	var st remoteCodexStatus
-	if err := json.Unmarshal(out, &st); err != nil {
-		return remoteCodexStatus{}, fmt.Errorf("invalid cli install JSON: %w", err)
-	}
-	return sanitizeRemoteCodexStatus(st), nil
+	st, _, err := installRemoteCLIDirect(ctx, target, harborPath, stateDir, "codex", installSource)
+	return st, err
 }
 
 // Download Codex locally for (targetOS, targetArch), stream the verified .tar.gz
 // over SSH into a private remote temp dir, and invoke remote
 // `<harbor> cli install codex [--state ...] --from-archive <tmp.tar.gz> --sha256 <hex> --json`.
 func installRemoteCodexLocalUpload(ctx context.Context, target, harborPath, stateDir, targetOS, targetArch string) (remoteCodexStatus, error) {
+	st, _, err := installRemoteCodexLocalUploadDetailed(ctx, target, harborPath, stateDir, targetOS, targetArch)
+	return st, err
+}
+
+func installRemoteCodexLocalUploadDetailed(ctx context.Context, target, harborPath, stateDir, targetOS, targetArch string) (remoteCodexStatus, string, error) {
 	if !validRemotePath(harborPath) {
-		return remoteCodexStatus{}, errors.New("remote Harbor executable path must be absolute")
+		return remoteCodexStatus{}, "", errors.New("remote Harbor executable path must be absolute")
 	}
 	if stateDir != "" && !validRemotePath(stateDir) {
-		return remoteCodexStatus{}, errors.New("remote state directory must be an absolute path")
+		return remoteCodexStatus{}, "", errors.New("remote state directory must be an absolute path")
 	}
 	archivePath, expectedSHA, _, err := remoteCodexDownloader(ctx, targetOS, targetArch)
 	if err != nil {
-		return remoteCodexStatus{}, err
+		return remoteCodexStatus{}, err.Error(), err
 	}
-	return uploadAndInstallRemoteCodexArchive(ctx, target, harborPath, stateDir, archivePath, expectedSHA)
+	return uploadAndInstallRemoteCodexArchiveDetailed(ctx, target, harborPath, stateDir, archivePath, expectedSHA)
 }
 
 func uploadAndInstallRemoteCodexArchive(ctx context.Context, target, harborPath, stateDir, archivePath, expectedSHA string) (remoteCodexStatus, error) {
+	st, _, err := uploadAndInstallRemoteCodexArchiveDetailed(ctx, target, harborPath, stateDir, archivePath, expectedSHA)
+	return st, err
+}
+
+func uploadAndInstallRemoteCodexArchiveDetailed(ctx context.Context, target, harborPath, stateDir, archivePath, expectedSHA string) (remoteCodexStatus, string, error) {
 	expectedSHA = strings.ToLower(strings.TrimSpace(expectedSHA))
 	if len(expectedSHA) != 64 || !isLowerHex(expectedSHA) {
-		return remoteCodexStatus{}, errors.New("invalid Codex archive SHA-256")
+		return remoteCodexStatus{}, "", errors.New("invalid Codex archive SHA-256")
 	}
 	f, err := os.Open(archivePath)
 	if err != nil {
-		return remoteCodexStatus{}, err
+		return remoteCodexStatus{}, "", err
 	}
 	defer f.Close()
 
@@ -1065,20 +1367,78 @@ cat > "$archive"
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
+		fullLog := combineRemoteLogs(stderr.String(), stdout.String())
+		msg := firstDiagnosticLine(stderr.String())
+		if msg == "" {
+			msg = firstDiagnosticLine(stdout.String())
+		}
 		if msg == "" {
 			msg = err.Error()
 		}
-		return remoteCodexStatus{}, fmt.Errorf("offline Codex upload/install failed: %s", firstDiagnosticLine(msg))
+		return remoteCodexStatus{}, fullLog, fmt.Errorf("offline Codex upload/install failed: %s", msg)
 	}
 	var st remoteCodexStatus
 	if err := json.Unmarshal(stdout.Bytes(), &st); err != nil {
-		return remoteCodexStatus{}, fmt.Errorf("invalid remote cli install JSON: %w", err)
+		return remoteCodexStatus{}, combineRemoteLogs(stderr.String(), stdout.String()), fmt.Errorf("invalid remote cli install JSON: %w", err)
 	}
-	return sanitizeRemoteCodexStatus(st), nil
+	return sanitizeRemoteCodexStatus(st), "", nil
+}
+
+type remoteCLIPlanItem struct {
+	ID    string
+	Name  string
+	Mode  remoteInstallMode
+	Label string
+}
+
+func effectiveRemoteCLIPlan(req remoteSetupRequest) []remoteCLIPlanItem {
+	source := req.CLISource
+	if source == "" || source == remoteInstallAuto {
+		source = remoteInstallRemote
+	}
+	ids := req.CLIs
+	// Backwards compatibility for callers using legacy CodexMode.
+	if len(ids) == 0 && req.CodexMode != "" && req.CodexMode != remoteInstallNone && req.CodexMode != remoteInstallAuto {
+		ids = []string{"codex"}
+		source = req.CodexMode
+	}
+	seen := map[string]bool{}
+	var out []remoteCLIPlanItem
+	for _, raw := range ids {
+		id := normalizeCLIID(raw)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		spec, ok := findRemoteCLISpec(id)
+		if !ok {
+			spec = remoteCLIInstallSpec{ID: id, Name: id, Binary: id, CanOfficial: true, CanCNMirror: true}
+		}
+		mode := source
+		if mode == remoteInstallLocalUpload && !spec.CanLocalUpload {
+			// Only Codex supports cross-platform verified tarball upload; fall back to official for others.
+			mode = remoteInstallRemote
+		}
+		srcTag := "official"
+		switch mode {
+		case remoteInstallCNMirror:
+			srcTag = "China mirror"
+		case remoteInstallLocalUpload:
+			srcTag = "local upload"
+		}
+		out = append(out, remoteCLIPlanItem{
+			ID:    spec.ID,
+			Name:  spec.Name,
+			Mode:  mode,
+			Label: fmt.Sprintf("Install %s (%s)", spec.Name, srcTag),
+		})
+	}
+	return out
 }
 
 // Build the ordered setup steps shown in Step 3 of the Add wizard.
+// Machine preparation and saving always run BEFORE optional CLI installs so a
+// CLI download/network failure never blocks saving a reachable Harbor host.
 func buildRemoteSetupSteps(req remoteSetupRequest) []remoteStep {
 	steps := []remoteStep{
 		{ID: "verify-ssh", Label: "Verify SSH access", State: remoteStepPending},
@@ -1088,22 +1448,23 @@ func buildRemoteSetupSteps(req remoteSetupRequest) []remoteStep {
 	} else if req.HarborMode == remoteInstallLocalUpload {
 		steps = append(steps, remoteStep{ID: "install-harbor", Label: "Download Harbor locally & upload over SSH", State: remoteStepPending})
 	}
-	steps = append(steps, remoteStep{ID: "probe-codex", Label: "Verify remote Codex CLI", State: remoteStepPending})
-	if req.CodexMode == remoteInstallRemote {
-		steps = append(steps, remoteStep{ID: "install-codex", Label: "Install managed Codex on server", State: remoteStepPending})
-	} else if req.CodexMode == remoteInstallCNMirror {
-		steps = append(steps, remoteStep{ID: "install-codex", Label: "Install Codex via China mirror (npmmirror)", State: remoteStepPending})
-	} else if req.CodexMode == remoteInstallLocalUpload {
-		steps = append(steps, remoteStep{ID: "install-codex", Label: "Download Codex locally & upload over SSH", State: remoteStepPending})
-	}
 	steps = append(steps,
 		remoteStep{ID: "prepare-workspace", Label: "Prepare isolated remote workspace", State: remoteStepPending},
 		remoteStep{ID: "save-machine", Label: "Save machine in Herdr", State: remoteStepPending},
 	)
+	for _, item := range effectiveRemoteCLIPlan(req) {
+		steps = append(steps, remoteStep{
+			ID:       "install-cli:" + item.ID,
+			Label:    item.Label,
+			State:    remoteStepPending,
+			ClientID: item.ID,
+		})
+	}
 	return steps
 }
 
-// Execute end-to-end remote machine setup with live step progress reporting.
+// Execute end-to-end remote machine setup with live step progress reporting
+// and checkpoint reuse so retries never re-run already succeeded steps.
 func runRemoteSetup(ctx context.Context, req remoteSetupRequest, emit func(remoteStep)) (remoteWorkspace, error) {
 	if emit == nil {
 		emit = func(remoteStep) {}
@@ -1131,8 +1492,10 @@ func runRemoteSetup(ctx context.Context, req remoteSetupRequest, emit func(remot
 	if err != nil {
 		return remoteWorkspace{}, err
 	}
-	if err := validateHerdrRemoteSupportAndUniqueName(ctx, env, name); err != nil {
-		return remoteWorkspace{}, err
+	if !req.ResumeMachineSaved {
+		if err := validateHerdrRemoteSupportAndUniqueName(ctx, env, name); err != nil {
+			return remoteWorkspace{}, err
+		}
 	}
 
 	// Step 1: Verify SSH access (reuse preflight probe or probe now).
@@ -1143,14 +1506,24 @@ func runRemoteSetup(ctx context.Context, req remoteSetupRequest, emit func(remot
 	} else {
 		probe, err = probeRemoteHost(ctx, parsed.Target, "", req.StateDir)
 		if err != nil {
-			emit(remoteStep{ID: "verify-ssh", Label: "Verify SSH access", State: remoteStepFailed, Detail: err.Error()})
-			return remoteWorkspace{}, err
+			rErr := &remoteSetupError{
+				StepID:    "verify-ssh",
+				Summary:   err.Error(),
+				FullLog:   err.Error(),
+				IsNetwork: classifyRemoteNetworkError(err.Error()),
+				Cause:     err,
+			}
+			emit(remoteStep{ID: "verify-ssh", Label: "Verify SSH access", State: remoteStepFailed, Detail: rErr.Summary, FullLog: rErr.FullLog, IsNetwork: rErr.IsNetwork})
+			return remoteWorkspace{}, rErr
 		}
 	}
 	emit(remoteStep{ID: "verify-ssh", Label: "Verify SSH access", State: remoteStepDone, Detail: probe.OS + "/" + probe.Arch})
 
-	// Step 2: Resolve or install Harbor binary.
-	binary := strings.TrimSpace(req.Binary)
+	// Step 2: Resolve or install Harbor binary (reusing checkpoint if already completed).
+	binary := strings.TrimSpace(req.ResumeHarborPath)
+	if binary == "" {
+		binary = strings.TrimSpace(req.Binary)
+	}
 	if binary == "" {
 		binary = probe.HarborPath
 	}
@@ -1162,117 +1535,171 @@ func runRemoteSetup(ctx context.Context, req remoteSetupRequest, emit func(remot
 			harborMode = remoteInstallRemote
 		}
 	}
-	switch harborMode {
-	case remoteInstallRemote:
-		emit(remoteStep{ID: "install-harbor", Label: "Download & install Harbor on server", State: remoteStepRunning})
-		binary, err = installHarborRemoteDirect(ctx, parsed.Target, req.Prefix, req.BinDir, req.Version)
-		if err != nil {
-			emit(remoteStep{ID: "install-harbor", Label: "Download & install Harbor on server", State: remoteStepFailed, Detail: err.Error()})
-			return remoteWorkspace{}, err
+	if req.ResumeHarborPath != "" && (harborMode == remoteInstallRemote || harborMode == remoteInstallLocalUpload) {
+		label := "Download & install Harbor on server"
+		if harborMode == remoteInstallLocalUpload {
+			label = "Download Harbor locally & upload over SSH"
 		}
-		emit(remoteStep{ID: "install-harbor", Label: "Download & install Harbor on server", State: remoteStepDone, Detail: binary})
-	case remoteInstallLocalUpload:
-		emit(remoteStep{ID: "install-harbor", Label: "Download Harbor locally & upload over SSH", State: remoteStepRunning})
-		binary, err = installHarborLocalUpload(ctx, parsed.Target, probe.OS, probe.Arch, req.Prefix, req.BinDir, req.Version)
-		if err != nil {
-			emit(remoteStep{ID: "install-harbor", Label: "Download Harbor locally & upload over SSH", State: remoteStepFailed, Detail: err.Error()})
-			return remoteWorkspace{}, err
-		}
-		emit(remoteStep{ID: "install-harbor", Label: "Download Harbor locally & upload over SSH", State: remoteStepDone, Detail: binary})
-	case remoteInstallNone, "":
-		if !validRemotePath(binary) {
-			return remoteWorkspace{}, errors.New("remote Harbor executable path is required")
-		}
-	default:
-		return remoteWorkspace{}, fmt.Errorf("unsupported Harbor install mode %q", harborMode)
-	}
-
-	// Step 3: Authoritative Codex probe on remote Harbor.
-	emit(remoteStep{ID: "probe-codex", Label: "Verify remote Codex CLI", State: remoteStepRunning})
-	codexSt, err := probeRemoteCodex(ctx, parsed.Target, binary, req.StateDir)
-	if err != nil {
-		emit(remoteStep{ID: "probe-codex", Label: "Verify remote Codex CLI", State: remoteStepFailed, Detail: err.Error()})
-		return remoteWorkspace{}, err
-	}
-	codexDetail := codexSt.Compatibility
-	if codexSt.Version != "" {
-		codexDetail = codexSt.Version + " (" + codexSt.Compatibility + ")"
-	}
-	emit(remoteStep{ID: "probe-codex", Label: "Verify remote Codex CLI", State: remoteStepDone, Detail: codexDetail})
-
-	// Step 4: Optional Codex install via CLI Client Manager contract.
-	codexMode := req.CodexMode
-	if codexMode == remoteInstallAuto {
-		if codexSt.Compatibility == "missing" || codexSt.Compatibility == "unsupported" {
-			if harborMode == remoteInstallLocalUpload {
-				codexMode = remoteInstallLocalUpload
-			} else {
-				codexMode = remoteInstallRemote
+		emit(remoteStep{ID: "install-harbor", Label: label, State: remoteStepDone, Detail: binary, HarborPath: binary})
+	} else {
+		switch harborMode {
+		case remoteInstallRemote:
+			emit(remoteStep{ID: "install-harbor", Label: "Download & install Harbor on server", State: remoteStepRunning})
+			var fullLog string
+			binary, fullLog, err = installHarborRemoteDirectDetailed(ctx, parsed.Target, req.Prefix, req.BinDir, req.Version)
+			if err != nil {
+				if fullLog == "" {
+					fullLog = err.Error()
+				}
+				rErr := &remoteSetupError{
+					StepID:    "install-harbor",
+					Summary:   err.Error(),
+					FullLog:   fullLog,
+					IsNetwork: classifyRemoteNetworkError(err.Error() + "\n" + fullLog),
+					Cause:     err,
+				}
+				emit(remoteStep{ID: "install-harbor", Label: "Download & install Harbor on server", State: remoteStepFailed, Detail: rErr.Summary, FullLog: rErr.FullLog, IsNetwork: rErr.IsNetwork})
+				return remoteWorkspace{}, rErr
 			}
-		} else {
-			codexMode = remoteInstallNone
+			emit(remoteStep{ID: "install-harbor", Label: "Download & install Harbor on server", State: remoteStepDone, Detail: binary, HarborPath: binary})
+		case remoteInstallLocalUpload:
+			emit(remoteStep{ID: "install-harbor", Label: "Download Harbor locally & upload over SSH", State: remoteStepRunning})
+			var fullLog string
+			binary, fullLog, err = installHarborLocalUploadDetailed(ctx, parsed.Target, probe.OS, probe.Arch, req.Prefix, req.BinDir, req.Version)
+			if err != nil {
+				if fullLog == "" {
+					fullLog = err.Error()
+				}
+				rErr := &remoteSetupError{
+					StepID:    "install-harbor",
+					Summary:   err.Error(),
+					FullLog:   fullLog,
+					IsNetwork: classifyRemoteNetworkError(err.Error() + "\n" + fullLog),
+					Cause:     err,
+				}
+				emit(remoteStep{ID: "install-harbor", Label: "Download Harbor locally & upload over SSH", State: remoteStepFailed, Detail: rErr.Summary, FullLog: rErr.FullLog, IsNetwork: rErr.IsNetwork})
+				return remoteWorkspace{}, rErr
+			}
+			emit(remoteStep{ID: "install-harbor", Label: "Download Harbor locally & upload over SSH", State: remoteStepDone, Detail: binary, HarborPath: binary})
+		case remoteInstallNone, "":
+			if !validRemotePath(binary) {
+				return remoteWorkspace{}, errors.New("remote Harbor executable path is required")
+			}
+		default:
+			return remoteWorkspace{}, fmt.Errorf("unsupported Harbor install mode %q", harborMode)
 		}
-	}
-	switch codexMode {
-	case remoteInstallRemote:
-		emit(remoteStep{ID: "install-codex", Label: "Install managed Codex on server", State: remoteStepRunning})
-		codexSt, err = installRemoteCodexDirect(ctx, parsed.Target, binary, req.StateDir)
-		if err != nil {
-			emit(remoteStep{ID: "install-codex", Label: "Install managed Codex on server", State: remoteStepFailed, Detail: err.Error()})
-			return remoteWorkspace{}, err
-		}
-		emit(remoteStep{ID: "install-codex", Label: "Install managed Codex on server", State: remoteStepDone, Detail: codexSt.Version})
-	case remoteInstallCNMirror:
-		emit(remoteStep{ID: "install-codex", Label: "Install Codex via China mirror (npmmirror)", State: remoteStepRunning})
-		codexSt, err = installRemoteCodexWithMirror(ctx, parsed.Target, binary, req.StateDir, cliInstallSourceCNMirror)
-		if err != nil {
-			emit(remoteStep{ID: "install-codex", Label: "Install Codex via China mirror (npmmirror)", State: remoteStepFailed, Detail: err.Error()})
-			return remoteWorkspace{}, err
-		}
-		emit(remoteStep{ID: "install-codex", Label: "Install Codex via China mirror (npmmirror)", State: remoteStepDone, Detail: codexSt.Version})
-	case remoteInstallLocalUpload:
-		emit(remoteStep{ID: "install-codex", Label: "Download Codex locally & upload over SSH", State: remoteStepRunning})
-		codexSt, err = installRemoteCodexLocalUpload(ctx, parsed.Target, binary, req.StateDir, probe.OS, probe.Arch)
-		if err != nil {
-			emit(remoteStep{ID: "install-codex", Label: "Download Codex locally & upload over SSH", State: remoteStepFailed, Detail: err.Error()})
-			return remoteWorkspace{}, err
-		}
-		emit(remoteStep{ID: "install-codex", Label: "Download Codex locally & upload over SSH", State: remoteStepDone, Detail: codexSt.Version})
 	}
 
-	// Step 5: Prepare isolated remote workspace.
-	emit(remoteStep{ID: "prepare-workspace", Label: "Prepare isolated remote workspace", State: remoteStepRunning})
-	w, err := runRemotePrepare(ctx, parsed.Target, binary, req.StateDir, req.Native)
-	if err != nil {
-		emit(remoteStep{ID: "prepare-workspace", Label: "Prepare isolated remote workspace", State: remoteStepFailed, Detail: err.Error()})
-		return remoteWorkspace{}, err
+	// Step 3: Prepare isolated remote workspace (reusing checkpoint if already completed).
+	var w remoteWorkspace
+	if req.ResumeWorkspace != nil && req.ResumeWorkspace.ID != "" {
+		w = *req.ResumeWorkspace
+		wCopy := w
+		emit(remoteStep{ID: "prepare-workspace", Label: "Prepare isolated remote workspace", State: remoteStepDone, Detail: w.State, Workspace: &wCopy})
+	} else {
+		emit(remoteStep{ID: "prepare-workspace", Label: "Prepare isolated remote workspace", State: remoteStepRunning})
+		var fullLog string
+		w, fullLog, err = runRemotePrepareDetailed(ctx, parsed.Target, binary, req.StateDir, req.Native)
+		if err != nil {
+			if fullLog == "" {
+				fullLog = err.Error()
+			}
+			rErr := &remoteSetupError{
+				StepID:    "prepare-workspace",
+				Summary:   err.Error(),
+				FullLog:   fullLog,
+				IsNetwork: classifyRemoteNetworkError(err.Error() + "\n" + fullLog),
+				Cause:     err,
+			}
+			emit(remoteStep{ID: "prepare-workspace", Label: "Prepare isolated remote workspace", State: remoteStepFailed, Detail: rErr.Summary, FullLog: rErr.FullLog, IsNetwork: rErr.IsNetwork})
+			return remoteWorkspace{}, rErr
+		}
+		wCopy := w
+		emit(remoteStep{ID: "prepare-workspace", Label: "Prepare isolated remote workspace", State: remoteStepDone, Detail: w.State, Workspace: &wCopy})
 	}
-	emit(remoteStep{ID: "prepare-workspace", Label: "Prepare isolated remote workspace", State: remoteStepDone, Detail: w.State})
 
-	// Step 6: Save machine in Herdr with detached TTY & askpass disabled so OpenSSH
-	// can never block or prompt over the popup if auth changed after preflight.
-	emit(remoteStep{ID: "save-machine", Label: "Save machine in Herdr", State: remoteStepRunning})
-	saveCtx, saveCancel := context.WithTimeout(ctx, 30*time.Second)
-	defer saveCancel()
-	save := herdrCommandContext(saveCtx, env, "machine", "add", parsed.Target, "--label", name, "--remote-session", w.Session, "--remote-executable", w.Executable)
-	save.Stdin = nil
-	save.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	emptyDisplay := ""
-	neverAskpass := "never"
-	save.Env = replaceEnvironment(save.Env, map[string]*string{
-		"DISPLAY":             &emptyDisplay,
-		"SSH_ASKPASS_REQUIRE": &neverAskpass,
-	})
-	saveOut, err := save.CombinedOutput()
-	if err != nil {
-		detail := firstDiagnosticLine(strings.TrimSpace(string(saveOut)))
+	// Step 4: Save machine in Herdr before optional CLI installs so the host is
+	// immediately usable even if a CLI download hits network issues.
+	if req.ResumeMachineSaved {
+		emit(remoteStep{ID: "save-machine", Label: "Save machine in Herdr", State: remoteStepDone, Detail: name, MachineSaved: true})
+	} else {
+		emit(remoteStep{ID: "save-machine", Label: "Save machine in Herdr", State: remoteStepRunning})
+		saveCtx, saveCancel := context.WithTimeout(ctx, 30*time.Second)
+		defer saveCancel()
+		save := herdrCommandContext(saveCtx, env, "machine", "add", parsed.Target, "--label", name, "--remote-session", w.Session, "--remote-executable", w.Executable)
+		save.Stdin = nil
+		save.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		emptyDisplay := ""
+		neverAskpass := "never"
+		save.Env = replaceEnvironment(save.Env, map[string]*string{
+			"DISPLAY":             &emptyDisplay,
+			"SSH_ASKPASS_REQUIRE": &neverAskpass,
+		})
+		saveOut, saveErr := save.CombinedOutput()
+		if saveErr != nil {
+			detail := firstDiagnosticLine(strings.TrimSpace(string(saveOut)))
+			if detail == "" {
+				detail = saveErr.Error()
+			}
+			rErr := &remoteSetupError{
+				StepID:    "save-machine",
+				Summary:   fmt.Sprintf("remote workspace prepared, but machine was not saved: %s", detail),
+				FullLog:   combineRemoteLogs(string(saveOut), ""),
+				IsNetwork: classifyRemoteNetworkError(detail),
+				Cause:     saveErr,
+			}
+			emit(remoteStep{ID: "save-machine", Label: "Save machine in Herdr", State: remoteStepFailed, Detail: detail, FullLog: rErr.FullLog, IsNetwork: rErr.IsNetwork})
+			return w, rErr
+		}
+		emit(remoteStep{ID: "save-machine", Label: "Save machine in Herdr", State: remoteStepDone, Detail: name, MachineSaved: true})
+	}
+
+	// Step 5: Optional selected AI CLI installs (reusing already-completed CLIs on retry).
+	for _, item := range effectiveRemoteCLIPlan(req) {
+		stepID := "install-cli:" + item.ID
+		if req.ResumeCompletedCLIs != nil && req.ResumeCompletedCLIs[item.ID] {
+			emit(remoteStep{ID: stepID, Label: item.Label, State: remoteStepDone, Detail: "installed", ClientID: item.ID})
+			continue
+		}
+		emit(remoteStep{ID: stepID, Label: item.Label, State: remoteStepRunning, ClientID: item.ID})
+		var st remoteCLIStatus
+		var fullLog string
+		switch item.Mode {
+		case remoteInstallCNMirror:
+			st, fullLog, err = installRemoteCLIDirect(ctx, parsed.Target, binary, req.StateDir, item.ID, cliInstallSourceCNMirror)
+		case remoteInstallLocalUpload:
+			if item.ID == "codex" {
+				st, fullLog, err = installRemoteCodexLocalUploadDetailed(ctx, parsed.Target, binary, req.StateDir, probe.OS, probe.Arch)
+			} else {
+				err = fmt.Errorf("local upload is only available for Codex; use Official or China mirror for %s", item.Name)
+				fullLog = err.Error()
+			}
+		default:
+			st, fullLog, err = installRemoteCLIDirect(ctx, parsed.Target, binary, req.StateDir, item.ID, cliInstallSourceOfficial)
+		}
+		if err != nil {
+			if fullLog == "" {
+				fullLog = err.Error()
+			}
+			isNet := classifyRemoteNetworkError(err.Error() + "\n" + fullLog)
+			rErr := &remoteSetupError{
+				StepID:    stepID,
+				ClientID:  item.ID,
+				Summary:   err.Error(),
+				FullLog:   fullLog,
+				IsNetwork: isNet,
+				Cause:     err,
+			}
+			emit(remoteStep{ID: stepID, Label: item.Label, State: remoteStepFailed, Detail: rErr.Summary, ClientID: item.ID, FullLog: rErr.FullLog, IsNetwork: rErr.IsNetwork})
+			return w, rErr
+		}
+		detail := st.Version
 		if detail == "" {
-			detail = err.Error()
+			detail = "installed"
 		}
-		emit(remoteStep{ID: "save-machine", Label: "Save machine in Herdr", State: remoteStepFailed, Detail: detail})
-		return remoteWorkspace{}, fmt.Errorf("remote workspace prepared, but machine was not saved: %s", detail)
+		emit(remoteStep{ID: stepID, Label: item.Label, State: remoteStepDone, Detail: detail, ClientID: item.ID})
 	}
-	emit(remoteStep{ID: "save-machine", Label: "Save machine in Herdr", State: remoteStepDone, Detail: name})
+
 	return w, nil
 }
 
@@ -1300,6 +1727,11 @@ func validateHerdrRemoteSupportAndUniqueName(ctx context.Context, env []string, 
 }
 
 func runRemotePrepare(ctx context.Context, target, binary, state string, native bool) (remoteWorkspace, error) {
+	w, _, err := runRemotePrepareDetailed(ctx, target, binary, state, native)
+	return w, err
+}
+
+func runRemotePrepareDetailed(ctx context.Context, target, binary, state string, native bool) (remoteWorkspace, string, error) {
 	remoteArgs := []string{binary, "remote", "prepare"}
 	if state != "" {
 		remoteArgs = append(remoteArgs, "--state", state)
@@ -1310,13 +1742,23 @@ func runRemotePrepare(ctx context.Context, target, binary, state string, native 
 	prepCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	cmd := remoteSSH(prepCtx, target, remoteArgs...)
-	output, err := cmd.Output()
-	if err != nil {
-		return remoteWorkspace{}, fmt.Errorf("remote preparation failed; check SSH access, the installed package and remote onboarding: %w", err)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		fullLog := combineRemoteLogs(stderr.String(), stdout.String())
+		msg := firstDiagnosticLine(stderr.String())
+		if msg == "" {
+			msg = firstDiagnosticLine(stdout.String())
+		}
+		if msg != "" {
+			return remoteWorkspace{}, fullLog, fmt.Errorf("remote preparation failed: %s", msg)
+		}
+		return remoteWorkspace{}, fullLog, fmt.Errorf("remote preparation failed; check SSH access, the installed package and remote onboarding: %w", err)
 	}
 	var w remoteWorkspace
-	if err := json.Unmarshal(output, &w); err != nil || w.Version != 1 || !validRemoteID(w.ID) || w.Session != herdrSession || !validRemotePath(w.State) || w.Executable != filepath.Join(w.State, "herdr", "bin", "remote-herdr-"+w.ID) || len(w.Environment) != 0 {
-		return remoteWorkspace{}, errors.New("remote returned an invalid workspace description; no machine was saved")
+	if err := json.Unmarshal(stdout.Bytes(), &w); err != nil || w.Version != 1 || !validRemoteID(w.ID) || w.Session != herdrSession || !validRemotePath(w.State) || w.Executable != filepath.Join(w.State, "herdr", "bin", "remote-herdr-"+w.ID) || len(w.Environment) != 0 {
+		return remoteWorkspace{}, combineRemoteLogs(stderr.String(), stdout.String()), errors.New("remote returned an invalid workspace description; no machine was saved")
 	}
-	return w, nil
+	return w, "", nil
 }

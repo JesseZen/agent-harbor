@@ -178,7 +178,7 @@ def main():
         '    exit 0\n'
         '    ;;\n'
         '  *"harbor-probe"*)\n'
-        '    printf "OS=linux\\nARCH=amd64\\nHOME=/home/dev\\nHARBOR=\\nHARBOR_VERSION=\\nCODEX=\\nCODEX_VERSION=\\nHAS_CURL=1\\nHAS_TAR=1\\nHAS_SHA256=1\\n"\n'
+        '    printf "OS=linux\\nARCH=amd64\\nHOME=/home/dev\\nHARBOR=\\nHARBOR_VERSION=\\nCODEX=\\nCODEX_VERSION=\\nHAS_CURL=1\\nHAS_TAR=1\\nHAS_SHA256=1\\nHAS_NPM=1\\n"\n'
         '    exit 0\n'
         '    ;;\n'
         '  *)\n'
@@ -249,7 +249,7 @@ def main():
         launcher.chmod(0o700)
 
         tm("new-session", "-d", "-s", "app", "-x", "160", "-y", "45", str(launcher))
-        wait("Harbor ^B a")
+        wait("⚓ F2")
 
         # Seed one saved machine into Herdr's managed catalog so Remote machines shows a real row.
         herdr_cfg_dir = root / "harbor/herdr/config"
@@ -286,7 +286,8 @@ def main():
             keys("Enter")
             wait("2 Check & setup")
             wait("linux/amd64")
-            wait("Download locally & upload")
+            wait("Method")
+            wait("AI CLIs")
             snapshot("remote-wizard-step2", cols)
 
             if idx == 0:
@@ -296,8 +297,12 @@ def main():
                 snapshot("remote-wizard-step2-advanced", cols)
                 keys("a")
 
-                # Select "Download locally & upload via SSH" (2nd option) and verify '?' Help.
+                # Cycle Install source to China mirror and check Codex, then verify '?' Help.
+                keys("Down", "Right")
+                wait("China mirror")
                 keys("Down", "Space")
+                wait("1 selected")
+                snapshot("remote-wizard-step2-cli-selected", cols)
                 keys("?")
                 wait("Page actions")
                 snapshot("remote-wizard-help", cols)

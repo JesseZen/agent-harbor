@@ -149,7 +149,7 @@ func addRemote(args []string) error {
 	target := f.String("ssh", "", "SSH target")
 	port := f.String("port", "", "SSH port")
 	binary := f.String("binary", "", "installed remote Harbor executable")
-	installMode := f.String("install", "", "install Harbor/Codex mode: none, auto, remote, local")
+	installMode := f.String("install", "", "install Harbor mode: none, auto, remote, local")
 	state := f.String("state", "", "remote state directory")
 	native := f.Bool("native", false, "select remote native configuration")
 	if err := f.Parse(args[1:]); err != nil {
@@ -208,7 +208,6 @@ func addRemote(args []string) error {
 		Name:       name,
 		Target:     parsed.Target,
 		HarborMode: mode,
-		CodexMode:  remoteInstallAuto,
 		Binary:     *binary,
 		StateDir:   *state,
 		Native:     *native,

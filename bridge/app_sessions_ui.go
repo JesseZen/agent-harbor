@@ -99,13 +99,21 @@ func (m harborModel) sessionActions(more bool) []uiAction {
 	}
 	s, ok := m.selected()
 	if !ok {
+		showCLIs := len(m.visibleRows()) == 0 && !m.selectionMissing
 		if !more {
+			if showCLIs {
+				actions = append(actions, uiAction{ID: "action:c", Label: "CLI clients", Key: "c"})
+			}
 			if n := m.archivedCount(); n > 0 {
 				actions = append(actions, uiAction{ID: "action:g", Label: m.archivedActionLabel(), Key: "g"})
 			}
 			return actions
 		}
-		moreActions := []uiAction{{ID: "action:g", Label: m.archivedActionLabel(), Key: "g"}}
+		moreActions := []uiAction{}
+		if showCLIs {
+			moreActions = append(moreActions, uiAction{ID: "action:c", Label: "CLI clients", Key: "c"})
+		}
+		moreActions = append(moreActions, uiAction{ID: "action:g", Label: m.archivedActionLabel(), Key: "g"})
 		return append(moreActions, uiAction{ID: "back", Label: "Back", Key: "esc"})
 	}
 	label := "Check recovery"

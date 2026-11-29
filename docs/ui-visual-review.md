@@ -14,6 +14,12 @@ TUI 侧收束为单一只读可搜索 `Models` 页（`race-models`），沿用 H
 
 已在 macOS arm64 完成 Go 四尺寸（`105×33`/`57×21`/`41×16`/`46×15`）彩色与 `NO_COLOR`+`ASCII` 零溢出回归，以及隔离真实 Herdr `0.9.5` / tmux 四尺寸（外层 `160×45`、`100×30`、`80×24`、`60×24`）实机捕获（`bridge/tests/session_reconfigure_popup.py`）。真实运行中客户端热重启恢复、Unicode 15 PNG 重渲染、Linux/远端实机与原生终端像素截图待补。
 
+## Remote SSH 向导多 CLI / 网络诊断与开屏精简（2026-11-29）
+
+`Connections › Remote machines › Add` 的 Step 2 统一采用 `groupBand`（`Server check` / `Harbor` / `AI CLIs` / `Advanced`）与共享 `controlRow` 步进器（`Method`、`Source`）+ 多 CLI 勾选行（默认全不勾），在 `160×45`、`100×30` 宽屏左右双栏展示 `Setup summary` 与能力/缺 `npm` 提示，`80×24`、`60×24` 窄屏自动退化为单列与比例滚动条，`Method`/`Source` 与主要 CLI 名称在 41 列弹窗内不截断。Step 3 在失败态增加网络问题黄色诊断提示、`i Full log` 折叠日志区与分场景恢复底栏（`m China mirror`、`s Local upload`、`d Skip CLI & done`）。
+
+已在 macOS arm64 完成四尺寸隔离 `app_remote_test.go`（彩色 / `NO_COLOR` / `AGENT_HARBOR_ASCII=1`）及真实 Herdr `0.9.5` / tmux `bridge/tests/remote_ssh_popup.py` 验收通过；真实远端 SSH 实机、Unicode 15 PNG 重渲染与原生终端像素截图待补。
+
 ## Sessions 打开时定位当前会话（2026-11-29）
 
 复用列表原有的 `>` 和强调色。目标折叠时会显示该行，其他会话仍按原分组折叠。窄屏使用现有滚动逻辑让目标行及其元数据进入可视区域。宽屏预览从该会话开始。

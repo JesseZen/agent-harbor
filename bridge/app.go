@@ -1671,6 +1671,13 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			s, ok := m.selected()
 			if !ok {
+				if key == "c" && !m.archivedView && len(m.visibleRows()) == 0 && !m.selectionMissing {
+					m.cliReturn = "sessions"
+					m.screen = "cli-clients"
+					m.scroll = 0
+					m.notice = ""
+					return m, m.beginCLIInspect()
+				}
 				return m, nil
 			}
 			if s.External && key != "enter" && key != "i" {

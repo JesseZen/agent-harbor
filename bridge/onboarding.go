@@ -13,8 +13,9 @@ import (
 	"github.com/charmbracelet/x/term"
 )
 
-// Startup checks dependencies only. Connections are chosen per Session;
-// probing never binds or starts a Magpie instance.
+// Startup checks only the hard workspace dependency (Herdr). AI CLIs and
+// Magpie connections are managed inside the workspace; probing never binds
+// or starts a Magpie instance.
 type onboardingReport struct {
 	Herdr, Codex, Antigravity, Magpie string
 	Ready                             bool
@@ -26,19 +27,11 @@ type onboardingService interface {
 	Onboarding() (onboardingReport, error)
 }
 
-type onboardingCodexInstaller interface {
-	InstallCodex(ctx context.Context, installSource string) (cliStatus, error)
-}
-
-func (harborService) InstallCodex(ctx context.Context, installSource string) (cliStatus, error) {
-	return installCLIWithSource(ctx, "codex", installSource, nil)
-}
-
 func (harborService) Onboarding() (onboardingReport, error) {
 	r := onboardingReport{
 		Herdr:       "missing; install bundled Herdr 0.9.5",
-		Codex:       "missing or unsupported executable; install native Codex",
-		Antigravity: "not found; install native Antigravity CLI (agy)",
+		Codex:       "not installed (optional; install in CLI clients)",
+		Antigravity: "not installed (optional; install in CLI clients)",
 		Magpie:      "not bundled; local sessions remain available",
 	}
 	root, err := bridgeHome()
@@ -52,7 +45,7 @@ func (harborService) Onboarding() (onboardingReport, error) {
 	if err != nil {
 		return r, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	command := herdrCommand(env, "--version")
 	probe := exec.CommandContext(ctx, command.Path, command.Args[1:]...)
@@ -60,13 +53,20 @@ func (harborService) Onboarding() (onboardingReport, error) {
 	if out, e := probe.Output(); e == nil {
 		r.Herdr = strings.TrimSpace(string(out))
 	}
+	// Herdr is the only hard dependency to open a Harbor workspace; AI CLIs
+	// (Codex, Antigravity, Claude Code, Gemini, OpenCode, Pi) and Magpie are
+	// optional and managed inside Harbor. Return immediately on the fast path
+	// without spawning extra CLI/Magpie version subprocesses.
+	if r.Herdr == "herdr 0.9.5" {
+		r.Ready = true
+		return r, nil
+	}
 	if v := codexVersion(os.Environ()); v != "unknown" {
 		r.Codex = v
 	}
 	if v := agyVersion(os.Environ()); v != "" {
 		r.Antigravity = v
 	}
-	r.Ready = r.Herdr == "herdr 0.9.5" && (strings.HasPrefix(r.Codex, "codex-cli ") || agyVersionPattern.MatchString(r.Antigravity))
 	if path, e := bundledMagpiePath(); e == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		cmd := exec.CommandContext(ctx, path, "--version")
@@ -90,13 +90,6 @@ type onboardingRefreshed struct {
 	err    error
 }
 
-type onboardingCodexInstalled struct {
-	source string
-	status cliStatus
-	report onboardingReport
-	err    error
-}
-
 type onboardingModel struct {
 	scroll     int
 	help       bool
@@ -105,24 +98,9 @@ type onboardingModel struct {
 
 	service       onboardingService
 	report        onboardingReport
-	installSource string
-	installing    bool
 	busy, done    bool
 	notice        string
 	width, height int
-}
-
-func (m onboardingModel) effectiveInstallSource() string {
-	if m.installSource == cliInstallSourceCNMirror {
-		return cliInstallSourceCNMirror
-	}
-	return cliInstallSourceOfficial
-}
-
-func (m onboardingModel) canInstallCodex() bool {
-	return !m.report.Ready &&
-		m.report.Herdr == "herdr 0.9.5" &&
-		!strings.HasPrefix(m.report.Codex, "codex-cli ")
 }
 
 func (m onboardingModel) Init() tea.Cmd { return nil }
@@ -140,7 +118,6 @@ func (m onboardingModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.height = msg.Height
 	case onboardingRefreshed:
 		m.busy = false
-		m.installing = false
 		if msg.err != nil {
 			m.notice = msg.err.Error()
 		} else {
@@ -152,25 +129,6 @@ func (m onboardingModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.notice = "Checks refreshed"
 			m.scroll = 0
 		}
-	case onboardingCodexInstalled:
-		m.busy = false
-		m.installing = false
-		if msg.err != nil {
-			errText := msg.err.Error()
-			if msg.source == cliInstallSourceOfficial && (strings.Contains(errText, "403") || strings.Contains(strings.ToLower(errText), "timeout") || strings.Contains(strings.ToLower(errText), "connection")) {
-				errText += " — Press s to switch to China mirror (npmmirror), then press i to retry."
-			}
-			m.notice = errText
-			m.scroll = 0
-			return m, nil
-		}
-		m.report = msg.report
-		if m.report.Ready {
-			m.done = true
-			return m, tea.Quit
-		}
-		m.notice = fmt.Sprintf("Installed Codex %s. Press r to refresh.", orUnknown(msg.status.Version))
-		m.scroll = 0
 	case tea.KeyMsg:
 		if m.busy {
 			return m, nil
@@ -192,41 +150,6 @@ func (m onboardingModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.helpScroll = m.scroll
 			m.scroll = 0
 			return m, nil
-		case "s":
-			if m.canInstallCodex() {
-				if m.effectiveInstallSource() == cliInstallSourceCNMirror {
-					m.installSource = cliInstallSourceOfficial
-				} else {
-					m.installSource = cliInstallSourceCNMirror
-				}
-				m.notice = "Install source: " + cliInstallSourceLabel(m.effectiveInstallSource())
-			}
-			return m, nil
-		case "i":
-			if !m.canInstallCodex() {
-				return m, nil
-			}
-			installer, ok := m.service.(onboardingCodexInstaller)
-			if !ok {
-				m.notice = "Codex installer is unavailable in this environment."
-				return m, nil
-			}
-			source := m.effectiveInstallSource()
-			m.busy = true
-			m.installing = true
-			m.notice = ""
-			svc := m.service
-			return m, func() tea.Msg {
-				st, err := installer.InstallCodex(context.Background(), source)
-				if err != nil {
-					return onboardingCodexInstalled{source: source, err: err}
-				}
-				r, rErr := svc.Onboarding()
-				if rErr != nil {
-					return onboardingCodexInstalled{source: source, status: st, err: rErr}
-				}
-				return onboardingCodexInstalled{source: source, status: st, report: r}
-			}
 		case "r":
 			m.busy = true
 			return m, func() tea.Msg { r, e := m.service.Onboarding(); return onboardingRefreshed{r, e} }
@@ -245,7 +168,7 @@ func (m onboardingModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.done = true
 				return m, tea.Quit
 			}
-			m.notice = "Fix the dependency reported above, then refresh."
+			m.notice = "Fix the Herdr dependency reported above, then press r to refresh."
 		}
 
 	}

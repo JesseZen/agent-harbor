@@ -36,6 +36,24 @@
 待验证项：
 - 真实运行中 Codex/AGY 客户端的端到端 `ah edit --restart` 与 TUI `Apply & restart` 实机重启恢复、Unicode 15 PNG 重渲染、Linux amd64 / 远端工作区实机与原生终端像素截图。
 
+## Remote SSH 向导多 CLI / 源切换 / 网络诊断与开屏方案 A（2026-11-29）
+
+已实现：
+- **Remote SSH 3 步向导升级**（`bridge/remote_install.go`、`bridge/app_remote.go`、`bridge/app_remote_ui.go`、`bridge/cli_install.go`）：
+  - 探针新增远端 `npm` 与多 CLI 检测（有 Harbor 时走 `cli status --json`，兼容旧版单对象回退）；Step 2 改用 `groupBand` + `controlRow` 步进器（`Method`、`Source`）与多 CLI 勾选列表（Codex / Claude Code / Antigravity 及折叠 `More CLIs`：Gemini CLI / OpenCode / Pi），**默认全不勾**，右侧摘要主动提示缺 `npm` 或离线传包适用范围。
+  - Step 3 调整为先 `Prepare` + `Save machine in Herdr`，再按需安装勾选的 CLI；修复 `firstDiagnosticLine` 被 SSH `Warning: Permanently added...` 吞掉真实报错的缺陷，接入网络失败判定与 `i Full log` 展开。
+  - 失败恢复按断点复用已成功步骤（不再重下 Harbor 或重复保存机器），CLI 网络失败时优先提供 `m China mirror`、`s Local upload`、`d Skip CLI & done`、`r Retry`。
+  - `installCLIWithSource` 放开非 Codex 的 npm 客户在官方源与中国源的通用安装。
+- **开屏启动方案 A**（`bridge/onboarding.go`、`bridge/app_secondary_ui.go`、`bridge/app_sessions_ui.go`、`bridge/app.go`）：
+  - 开屏仅校验硬依赖 `Herdr 0.9.5`，不再因未安装 Codex/Antigravity 阻断进入工作区；空 `Sessions` 底栏新增 `c CLI clients` 快捷入口直达多客户端管理页。
+
+验证结果（macOS arm64）：
+- 隔离 `env -i` 下 `GOWORK=off go test`（Remote / Onboarding / CLI 回归组及全量 `go test -count=1 ./...` 核验）与 `go vet ./...` 通过。
+- 隔离真实 Herdr `0.9.5` / tmux 弹窗门禁 `bridge/tests/remote_ssh_popup.py` 四尺寸（`160×45`、`100×30`、`80×24`、`60×24`）通过。
+
+待验证项：
+- 真实 CNB/Linux 服务器端到端建连与切中国源实测、Unicode 15 PNG 重渲染与原生终端像素截图。
+
 ## Sessions 打开时定位当前会话（2026-11-29）
 
 Sessions 首次加载按 Herdr 提供的打开前窗格、工作区 socket 和监听实例匹配当前观测到的会话。目标在折叠组内也会出现在可视区域。普通 shell 或无法匹配的窗格仍从首行开始。用户移动光标后，后台刷新按会话 ID 保持选择。

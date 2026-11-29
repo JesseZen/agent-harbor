@@ -240,23 +240,11 @@ func (m onboardingModel) secondaryActions() []uiAction {
 	if m.help {
 		return []uiAction{{ID: "onboard:esc", Label: "Back", Key: "esc"}}
 	}
-	actions := []uiAction{}
-	if m.canInstallCodex() {
-		srcLabel := "China mirror"
-		if m.effectiveInstallSource() == cliInstallSourceCNMirror {
-			srcLabel = "Official source"
-		}
-		actions = append(actions,
-			uiAction{ID: "onboard:i", Label: "Install Codex", Key: "i", Primary: true},
-			uiAction{ID: "onboard:s", Label: srcLabel, Key: "s"},
-		)
+	return []uiAction{
+		{ID: "onboard:r", Label: "Refresh", Key: "r", Primary: true},
+		{ID: "onboard:esc", Label: "Cancel", Key: "esc"},
+		{ID: "onboard:?", Label: "Help", Key: "?"},
 	}
-	actions = append(actions,
-		uiAction{ID: "onboard:r", Label: "Refresh", Key: "r"},
-		uiAction{ID: "onboard:esc", Label: "Cancel", Key: "esc"},
-		uiAction{ID: "onboard:?", Label: "Help", Key: "?"},
-	)
-	return actions
 }
 func (m onboardingModel) secondaryPage() uiPage {
 	w, h := m.width, m.height
@@ -267,32 +255,25 @@ func (m onboardingModel) secondaryPage() uiPage {
 		h = 24
 	}
 	title := "Dependency checks"
-	body := "Herdr: " + m.report.Herdr + "\nCodex: " + m.report.Codex + "\nAntigravity: " + m.report.Antigravity + "\nMagpie: " + m.report.Magpie
-	if m.canInstallCodex() {
-		src := m.effectiveInstallSource()
-		detail := "Official (releases.openai.com)"
-		if src == cliInstallSourceCNMirror {
-			detail = "China mirror (" + cnNPMRegistry() + " via npm)"
-		}
-		body += "\n\nCodex install source: " + detail
+	body := "Herdr: " + m.report.Herdr + "\nMagpie: " + m.report.Magpie
+	if m.report.Codex != "" {
+		body += "\nCodex: " + m.report.Codex
 	}
+	if m.report.Antigravity != "" {
+		body += "\nAntigravity: " + m.report.Antigravity
+	}
+	body += "\n\nHerdr 0.9.5 is required to open the workspace. AI CLIs are managed inside Harbor under CLI clients."
 	if m.help {
 		title = "Keyboard help"
 		rows := []helpRow{
-			{"i", "Install Codex using the selected source"},
-			{"s", "Toggle Codex install source (Official / China mirror)"},
-			{"r", "Refresh checks and open the workspace when ready"},
+			{"r", "Refresh checks and open the workspace when Herdr is ready"},
 			{"Esc / q", "Exit"},
 			{"^D / ^U", "Scroll"},
 		}
 		body = renderHelp(w, []helpSection{{"Dependencies", rows}})
 	}
 	if m.busy {
-		if m.installing {
-			body += "\n\nInstalling Codex (" + cliInstallSourceLabel(m.effectiveInstallSource()) + ")…"
-		} else {
-			body += "\n\nChecking dependencies…"
-		}
+		body += "\n\nChecking dependencies…"
 	}
 	if m.notice != "" {
 		body += "\n⚠ " + m.notice

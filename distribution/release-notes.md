@@ -1,14 +1,13 @@
-Changes in v0.1.0-dev.16:
+Changes in v0.1.0-dev.17:
 
-- Add Antigravity CLI (`agy`) support across session launch, options, status line telemetry, Accounts status/switch, recovery, and Magpie Antigravity isolation.
-- Rebuild Linux Herdr candidate binaries on Ubuntu 22.04 so Linux packages work on glibc 2.35+ distributions (such as Ubuntu 22.04 and Debian 12).
-- Add Connections Remote machines TUI with a 3-step SSH setup wizard, SSH in-band resize, and a generic CLI client manager with onboarding/mirror install and background updates.
-- Refactor New session into a dual-pane workbench with inline steppers and reasoning pickers, add Sessions parent-child hierarchy, stopped-session previews, confirmed stop-and-remove, popup Back/Close header controls, and a Herdr shortcuts Settings subpage.
-- Add scriptable Herdr pane launch/resume/stop CLI flags, built-in agent skill (`ah --skill`), and Harbor status line providers for Codex and AGY.
+- Upgrade the Remote SSH 3-step setup wizard: probe remote `npm` and multi-CLI status, let users opt in to installing any supported AI CLI (Codex, Claude Code, Gemini CLI, OpenCode, Pi; all unchecked by default) with Official / China mirror (`npmmirror`) / Local upload sources, save the remote machine before optional CLI installs, filter SSH host-key noise, classify real network errors, add `i Full log`, and reuse checkpoints on retry/source-switch (`m China mirror`, `s Local upload`, `d Skip CLI & done`).
+- Simplify startup dependency checks (Plan A): open the workspace directly whenever bundled Herdr 0.9.5 is ready without blocking on missing AI CLIs, and add a `c CLI clients` shortcut on empty Sessions.
+- Extend `ah cli install` to install npm-backed AI CLIs (Claude Code, Gemini CLI, OpenCode, Pi) on both Official and China mirror sources.
+- Add `ah edit` (including `--restart` mid-task reconfiguration and same-instance Codex model switching) and Model Race Web workbench improvements.
 
 Native development candidate for macOS and Linux, arm64 and amd64.
 
-Includes Agent Harbor, patched Herdr 0.9.5 (`harbor-v2`), patched Magpie 0.1.4786 (`harbor-v3`) and upstream codex-auth 0.4.0. Install the Codex or Antigravity CLI separately; native and official npm installations are supported. Local dependency patches are not upstream releases.
+Includes Agent Harbor, patched Herdr 0.9.5 (`harbor-v2`), patched Magpie 0.1.4786 (`harbor-v3`) and upstream codex-auth 0.4.0. Install AI CLIs separately or from CLI clients inside Harbor. Local dependency patches are not upstream releases.
 
 Install (no sudo):
 

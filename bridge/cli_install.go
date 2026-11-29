@@ -1030,36 +1030,52 @@ func clearCLIManagedAndCustomPreference(clientID string) {
 }
 
 // Install a CLI client using either the official source (Harbor-managed archive
-// for Codex) or the China npm mirror (npm_config_registry=registry.npmmirror.com).
+// for Codex, or official npm for npm-backed CLIs) or the China npm mirror
+// (npm_config_registry=registry.npmmirror.com).
 func installCLIWithSource(ctx context.Context, clientID, rawInstallSource string, onProgress cliProgressFunc) (cliStatus, error) {
 	installSource, err := normalizeCLIInstallSource(rawInstallSource)
 	if err != nil {
 		return cliStatus{}, err
 	}
-	if installSource == cliInstallSourceOfficial {
-		return installManagedCLIWithProgress(ctx, clientID, onProgress)
-	}
 	st, err := probeCLIClient(ctx, clientID, os.Environ())
 	if err != nil {
 		return cliStatus{}, err
 	}
-	plan, err := buildCLIUpdatePlanWithSource(st, false, installSource)
-	if err != nil {
-		return cliStatus{}, err
+	adapter, ok := findStaticOrGenericCLIAdapter(st)
+	if !ok {
+		return cliStatus{}, fmt.Errorf("invalid CLI client %q", clientID)
 	}
-	if len(plan.Command) == 0 {
-		return cliStatus{}, fmt.Errorf("China mirror install is unavailable for %s", st.Name)
+	if installSource == cliInstallSourceOfficial && adapter.canManageInstall() {
+		return installManagedCLIWithProgress(ctx, clientID, onProgress)
 	}
-	if _, lookErr := exec.LookPath(plan.Command[0]); lookErr != nil {
-		return cliStatus{}, fmt.Errorf("%s is required on PATH for China mirror install (%s)", plan.Command[0], plan.DisplayCommand)
+	mirrorPkg := cliMirrorNPMPackage(st, adapter)
+	if mirrorPkg == "" {
+		if installSource == cliInstallSourceCNMirror {
+			return cliStatus{}, fmt.Errorf("China mirror install is unavailable for %s", st.Name)
+		}
+		return cliStatus{}, fmt.Errorf("automatic install is unavailable for %s", st.Name)
+	}
+	cmdArgs := []string{"npm", "install", "--global", "--", mirrorPkg + "@latest"}
+	var extraEnv []string
+	displayCmd := "npm install --global -- " + mirrorPkg + "@latest"
+	if installSource == cliInstallSourceCNMirror {
+		reg := cnNPMRegistry()
+		extraEnv = []string{"npm_config_registry=" + reg}
+		displayCmd = fmt.Sprintf("npm_config_registry=%s npm install --global -- %s@latest", reg, mirrorPkg)
+	}
+	if _, lookErr := exec.LookPath(cmdArgs[0]); lookErr != nil {
+		if installSource == cliInstallSourceCNMirror {
+			return cliStatus{}, fmt.Errorf("%s is required on PATH for China mirror install (%s)", cmdArgs[0], displayCmd)
+		}
+		return cliStatus{}, fmt.Errorf("%s is required on PATH to install %s (%s)", cmdArgs[0], st.Name, displayCmd)
 	}
 	if onProgress != nil {
-		onProgress(cliDownloadProgress{Stage: cliStageRunning, LogLine: "Running: " + plan.DisplayCommand})
+		onProgress(cliDownloadProgress{Stage: cliStageRunning, LogLine: "Running: " + displayCmd})
 	}
 	runCtx, cancel := context.WithTimeout(ctx, cliDownloadTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(runCtx, plan.Command[0], plan.Command[1:]...)
-	cmd.Env = append(os.Environ(), plan.Env...)
+	cmd := exec.CommandContext(runCtx, cmdArgs[0], cmdArgs[1:]...)
+	cmd.Env = append(os.Environ(), extraEnv...)
 	cmd.WaitDelay = 3 * time.Second
 	outBuf := &limitedBuffer{limit: 256 << 10}
 	cmd.Stdout = outBuf
@@ -1070,20 +1086,20 @@ func installCLIWithSource(ctx context.Context, clientID, rawInstallSource string
 			snippet = snippet[len(snippet)-300:]
 		}
 		if snippet != "" {
-			return st, fmt.Errorf("%s failed: %w (%s)", plan.DisplayCommand, runErr, snippet)
+			return st, fmt.Errorf("%s failed: %w (%s)", displayCmd, runErr, snippet)
 		}
-		return st, fmt.Errorf("%s failed: %w", plan.DisplayCommand, runErr)
+		return st, fmt.Errorf("%s failed: %w", displayCmd, runErr)
 	}
-	clearCLIManagedAndCustomPreference(plan.ClientID)
+	clearCLIManagedAndCustomPreference(st.ID)
 	if onProgress != nil {
 		onProgress(cliDownloadProgress{Stage: cliStageActivating, LogLine: "Probing installed " + st.Name + "…"})
 	}
-	updated, probeErr := probeCLIClient(ctx, plan.ClientID, os.Environ())
+	updated, probeErr := probeCLIClient(ctx, st.ID, os.Environ())
 	if probeErr != nil {
 		return st, probeErr
 	}
 	if !updated.Installed {
-		return updated, fmt.Errorf("%s finished, but %s was not found on PATH", plan.DisplayCommand, st.BinaryName)
+		return updated, fmt.Errorf("%s finished, but %s was not found on PATH", displayCmd, st.BinaryName)
 	}
 	return updated, nil
 }

@@ -1,8 +1,6 @@
 package main
 
 import (
-	"context"
-	"errors"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"os"
@@ -120,74 +118,57 @@ func TestOnboardingVersionTimeoutOffersRetryWithoutClaimingMissingMagpie(t *test
 	}
 }
 
-type fakeOnboardingInstaller struct {
-	fakeOnboardingService
-	installCalls []string
-	installErr   error
-	installSt    cliStatus
-}
-
-func (f *fakeOnboardingInstaller) InstallCodex(_ context.Context, source string) (cliStatus, error) {
-	f.installCalls = append(f.installCalls, source)
-	if f.installErr != nil {
-		return cliStatus{}, f.installErr
+func TestOnboardingReadyWithHerdrOnlyEvenWithoutAICLIs(t *testing.T) {
+	b := newTestBridge(t)
+	for _, pair := range b.env {
+		key, value, _ := strings.Cut(pair, "=")
+		t.Setenv(key, value)
 	}
-	return f.installSt, nil
+	herdrStub := filepath.Join(b.root, "bin", "herdr")
+	if err := os.WriteFile(herdrStub, []byte("#!/bin/sh\necho 'herdr 0.9.5'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Remove codex fixture and ensure no AI CLIs are on PATH.
+	_ = os.Remove(filepath.Join(b.root, "bin", "codex"))
+	t.Setenv("PATH", filepath.Join(b.root, "bin")+":/usr/bin:/bin")
+	t.Setenv("AGENT_HARBOR_HERDR_BIN", herdrStub)
+
+	r, err := (harborService{}).Onboarding()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.Ready {
+		t.Fatalf("expected onboarding Ready=true when Herdr 0.9.5 is available even without AI CLIs: %+v", r)
+	}
+	if err := ensureOnboarding(harborService{}); err != nil {
+		t.Fatalf("ensureOnboarding should open workspace without blocking on missing AI CLIs: %v", err)
+	}
 }
 
-func TestOnboardingToggleSourceAndInstallCodex(t *testing.T) {
-	inst := &fakeOnboardingInstaller{
-		fakeOnboardingService: fakeOnboardingService{
-			report: onboardingReport{Ready: true, Herdr: "herdr 0.9.5", Codex: "codex-cli 0.172.0"},
+func TestOnboardingBlocksOnlyWhenHerdrIsMissingOrIncompatible(t *testing.T) {
+	m := onboardingModel{
+		service: &fakeOnboardingService{
+			report: onboardingReport{Ready: true, Herdr: "herdr 0.9.5"},
 		},
-		installErr: errors.New("failed to fetch Codex SHA256SUMS: HTTP 403 from https://releases.openai.com/codex"),
-	}
-	var m tea.Model = onboardingModel{
-		service: inst,
-		width:   80,
-		height:  24,
+		width:  80,
+		height: 24,
 		report: onboardingReport{
-			Herdr:       "herdr 0.9.5",
-			Codex:       "missing or unsupported executable; install native Codex",
-			Antigravity: "not found; install native Antigravity CLI (agy)",
-			Magpie:      "magpie 0.1.4786-harbor-dev",
+			Herdr:  "missing; install bundled Herdr 0.9.5",
+			Magpie: "magpie 0.1.4786-harbor-dev",
 		},
 	}
-
-	// Official install hits 403 -> suggests switching to China mirror with 's'.
-	m, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'i'}})
-	if cmd == nil {
-		t.Fatal("expected install command")
+	next := appKey(m, "enter")
+	om := next.(onboardingModel)
+	if om.done {
+		t.Fatal("should not proceed when Herdr is missing")
 	}
-	m, _ = m.Update(cmd())
-	om := m.(onboardingModel)
-	if om.done || !strings.Contains(om.notice, "China mirror") {
-		t.Fatalf("expected China mirror retry hint on 403, got done=%v notice=%q", om.done, om.notice)
+	view := om.View()
+	if !strings.Contains(view, "Herdr: missing") || !strings.Contains(view, "CLI clients") {
+		t.Fatalf("unexpected onboarding view:\n%s", view)
 	}
-
-	// Toggle source with 's' -> switches to cn-mirror.
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
-	om = m.(onboardingModel)
-	if om.effectiveInstallSource() != cliInstallSourceCNMirror {
-		t.Fatalf("expected cn-mirror after pressing s, got %q", om.effectiveInstallSource())
-	}
-	if !strings.Contains(om.View(), "npmmirror") {
-		t.Fatalf("expected npmmirror in onboarding view:\n%s", om.View())
-	}
-
-	// Retry install with cn-mirror -> succeeds and marks onboarding done.
-	inst.installErr = nil
-	inst.installSt = cliStatus{ID: "codex", Name: "Codex", Installed: true, Version: "0.172.0"}
-	m, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'i'}})
-	if cmd == nil {
-		t.Fatal("expected retry install command")
-	}
-	m, _ = m.Update(cmd())
-	om = m.(onboardingModel)
-	if !om.done {
-		t.Fatalf("expected onboarding done after Codex install, notice=%q", om.notice)
-	}
-	if len(inst.installCalls) != 2 || inst.installCalls[0] != cliInstallSourceOfficial || inst.installCalls[1] != cliInstallSourceCNMirror {
-		t.Fatalf("unexpected installCalls: %#v", inst.installCalls)
+	// Refresh once Herdr is ready -> marks done and opens workspace.
+	refreshed := appKey(om, "r")
+	if !refreshed.(onboardingModel).done {
+		t.Fatal("expected refresh to complete once Herdr is ready")
 	}
 }

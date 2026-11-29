@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -174,6 +175,10 @@ func fetchMagpieCodexCatalog(address string) ([]byte, []magpieCodexModel, error)
 }
 
 func fetchMagpieCodexCatalogVariant(address string, lite bool) ([]byte, []magpieCodexModel, error) {
+	return fetchMagpieCodexCatalogContext(context.Background(), address, lite)
+}
+
+func fetchMagpieCodexCatalogContext(ctx context.Context, address string, lite bool) ([]byte, []magpieCodexModel, error) {
 	base, err := parseGatewayAddress(address)
 	if err != nil {
 		return nil, nil, errors.New("cannot use an unverified Magpie catalog address")
@@ -183,7 +188,7 @@ func fetchMagpieCodexCatalogVariant(address string, lite bool) ([]byte, []magpie
 	if lite {
 		endpoint += "?responses_format=lite"
 	}
-	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, nil, errors.New("cannot prepare the Magpie Codex catalog request")
 	}

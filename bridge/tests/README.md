@@ -1,5 +1,10 @@
 # Product acceptance gates
 
+## Connections › Models › Model Race (Web)
+
+`python3 -B bridge/tests/model_race_popup.py --binary HARBOR --herdr HERDR --codex NATIVE_CODEX [--output ANSI_DIR]`
+runs an isolated Herdr `0.9.5` / tmux workspace across outer `160×45`, `100×30`, `80×24`, and `60×24` popups against local loopback mock Magpie and ModelTrace servers (no real model requests) with an isolated stub browser opener. It verifies `Connections → Models` (`o`) while retaining existing Magpie management actions, searchable read-only model browsing and effort metadata, `Enter` (`Race (Web)`) launching the background local Race Web daemon via a `0600` redirect file, closing the popup while the background daemon stays alive, authenticating via `/auth` cookie + CSRF header, running a free-mixed 4-slot Race (Candy + Pelican SVG with inline `data:image/svg+xml;base64,...` + Fingerprint + Custom prompt), `ah race stop` cleanup, and sanitized ANSI captures for `render_terminal.cjs`.
+
 ## Sessions parent-child hierarchy tree and collapsed roll-up
 
 `python3 -B bridge/tests/sessions_hierarchy_popup.py --binary HARBOR --herdr HERDR --codex NATIVE_CODEX [--output ANSI_DIR]`

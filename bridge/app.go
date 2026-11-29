@@ -188,6 +188,8 @@ type harborModel struct {
 	cli                  cliUIState
 	cliReturn            string
 	remote               remoteUIState
+	raceSvc              modelRaceService
+	race                 modelRaceUIState
 	reviewedSelection   *codexSelection
 	selectionReviewErr  error
 	selectionFallback   bool
@@ -237,7 +239,7 @@ func newHarborModel(s applicationService) harborModel {
 	input := textinput.New()
 	input.CharLimit = 1024
 	ctx, cancel := context.WithCancel(context.Background())
-	return harborModel{refreshContext: ctx, cancelRefresh: cancel, refreshing: true, service: s, width: 80, height: 24, input: input, screen: "sessions"}
+	return harborModel{refreshContext: ctx, cancelRefresh: cancel, refreshing: true, service: s, raceSvc: newModelRace(), width: 80, height: 24, input: input, screen: "sessions"}
 }
 func newMagpieModel(s applicationService) harborModel {
 	m := newHarborModel(s)
@@ -1792,6 +1794,7 @@ func runHarborApp(newSession bool) error {
 
 func runMagpieApp() error {
 	m := newMagpieModel(appService)
+	defer m.cancelRefresh()
 	_, err := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseAllMotion()).Run()
 	return err
 }

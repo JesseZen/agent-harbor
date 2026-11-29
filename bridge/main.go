@@ -130,6 +130,10 @@ func run(args []string) error {
 		return agyStatusLineCommand(args[1:])
 	case "_codex-statusline":
 		return codexStatusLineCommand(args[1:])
+	case "_race-web":
+		return runRaceWebDaemon(args[1:])
+	case "race":
+		return raceCommand(args[1:])
 	case "magpie":
 		return magpieCommand(args[1:])
 	case "models":
@@ -202,8 +206,9 @@ func run(args []string) error {
 		return appService.Start(sessionApproval{Session: s, Observation: &view.Runtime, Confirmed: true})
 	case "help", "--help", "-h":
 		fmt.Println("  update [--version TAG] | uninstall  manage a script installation (ah is an alias)")
-		fmt.Println("agent-harbor-bridge: open, stop, settings, settings-recover, create, start, sessions, show, edit, bind, verify, reassociate, resume, stop-session, rename, remove, focus, route, new, models, magpie, profiles, cli, skill")
+		fmt.Println("agent-harbor-bridge: open, stop, settings, settings-recover, create, start, sessions, show, edit, bind, verify, reassociate, resume, stop-session, rename, remove, focus, route, new, models, race, magpie, profiles, cli, skill")
 		fmt.Println("  magpie status|bind|start|stop|manage|web|use  verified Magpie instances")
+		fmt.Println("  race [status|stop] [--instance ID] [--model ID]  local Model Race Web workbench")
 		fmt.Println("  profiles list|new|existing|select|rename|default|review  client environments")
 		fmt.Println("  cli status|probe|check|install|update|set-path|clear-path  manage AI CLI clients")
 		fmt.Println("  --skill  print the Agent Harbor skill file for AI coding agents")
@@ -242,7 +247,7 @@ Recovery:
 }
 
 func usage() error {
-	return errors.New("usage: agent-harbor-bridge {open|stop|settings|settings-recover|create|start|sessions|show|edit|bind|verify|resume|stop-session|rename|remove|focus|route|new|models|magpie|profiles|cli|remote|skill}")
+	return errors.New("usage: agent-harbor-bridge {open|stop|settings|settings-recover|create|start|sessions|show|edit|bind|verify|resume|stop-session|rename|remove|focus|route|new|models|race|magpie|profiles|cli|remote|skill}")
 }
 
 func checkDirectory(path string) (string, error) {

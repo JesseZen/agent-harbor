@@ -268,6 +268,47 @@ explicit sign-out. API-only catalogs do not include cached official choices.
 The integrated Profile-bound creation candidate is covered by that maintainer
 acceptance report; per-scenario automated evidence remains separately recorded.
 
+Connections opens **Models** for a selected, verified Magpie instance. The
+catalog shows API models and routing groups available through that gateway.
+From **Models** (`Enter`, `Race (Web)`) or via CLI (`ah race`), Harbor starts or
+reuses a local loopback background **Race Web** server (auto-exiting after idle
+inactivity, stoppable via `ah race stop`) and opens it in the host browser via a
+private `0600` redirect file. Closing the TUI popup keeps the background Race
+Web workbench running.
+
+**Model Race** compares models, routing groups, reasoning efforts, and test
+exercises without creating a client Conversation. A Race supports up to eight
+independently configured slots: each slot chooses its own model or routing
+group, optional reasoning effort advertised by the catalog, optional
+`max_output_tokens`, and exercise mode (**Candy**, **Pelican SVG**,
+**Fingerprint**, or **Custom prompt**). Users can mix exercises freely for a
+single route (e.g. a 1-route × 3-test suite) or broadcast a single exercise or
+custom prompt across multiple routes and efforts. Run all starts the filled
+slots concurrently and streams live progress via SSE. Each slot reports status,
+first visible text latency, duration, observed Magpie route and fallback status,
+and the actual upstream error or incomplete reason on failure. Users can cancel
+an active run or retry an individual failed slot.
+
+The candy exercise shows the original answer. The pelican exercise (and any
+custom prompt returning standalone SVG) validates standalone SVG on the backend
+and renders an inline image-mode preview (`data:image/svg+xml;base64,...`) in
+the Web UI alongside raw source, copy, and `.svg` download. Neither exercise
+supplies a capability score. Fingerprint slots in the same run share three
+ModelTrace challenges sent as separate model requests; if ModelTrace is
+unreachable, only Fingerprint slots fail while other modes in the same run
+proceed. Harbor sends completed Fingerprint responses to the locally configured
+ModelTrace analyzer and shows its candidate or an unknown result. Samples with
+missing route evidence or different observed routes are shown as unknown. If
+ModelTrace never supplied the original challenges, start a new Race. A candidate
+describes similarity to the reference bank, whose coverage and samples can
+differ from the route under test. Race uses regular Magpie Responses and the
+gateway's existing provider configuration. A caller-only Codex login has its own
+session path.
+
+Completed Races are stored in private Harbor state. Opening history or saving a
+result prunes the instance's history to at most five completed Races from the
+last 24 hours. Magpie manages its own request logs and upstream usage.
+
 The proposed [Codex and Magpie architecture](magpie-codex-architecture.md) and
 [coordination spec](magpie-codex-coordination-spec.md) describe a
 login-preserving connection and client-owned model selection. They are target

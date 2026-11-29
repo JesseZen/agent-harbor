@@ -213,6 +213,10 @@ func parseCatalogGatewayAddress(address string) (string, error) {
 }
 
 func fetchCatalogWithOfficial(address string, official func() []catalogModel) ([]catalogModel, error) {
+	return fetchCatalogContext(context.Background(), address, official)
+}
+
+func fetchCatalogContext(ctx context.Context, address string, official func() []catalogModel) ([]catalogModel, error) {
 	base, err := parseCatalogGatewayAddress(address)
 	if err != nil {
 		return nil, err
@@ -223,7 +227,11 @@ func fetchCatalogWithOfficial(address string, official func() []catalogModel) ([
 	}
 	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
 	endpoint.Path = "/api/hello"
-	hello, err := client.Get(endpoint.String())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	hello, err := client.Do(req)
 	if err != nil {
 		return nil, errors.New("cannot reach Magpie; check its address and make sure Magpie is running")
 	}
@@ -238,7 +246,11 @@ func fetchCatalogWithOfficial(address string, official func() []catalogModel) ([
 		return nil, errors.New("the local service did not identify itself as Magpie; check the gateway address")
 	}
 	endpoint.Path = "/v1/models"
-	resp, err := client.Get(endpoint.String())
+	req, err = http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, errors.New("cannot reach the local Magpie catalog; check its address and make sure Magpie is running")
 	}
@@ -247,22 +259,32 @@ func fetchCatalogWithOfficial(address string, official func() []catalogModel) ([
 		return nil, fmt.Errorf("Magpie catalog request failed\n  HTTP status: %d\n  Error code: catalog_http_error\n  Recovery: check Magpie's local gateway", resp.StatusCode)
 	}
 	var data struct {
-		Models []catalogModel `json:"data"`
+		Models []struct {
+			catalogModel
+			ReasoningLevels json.RawMessage `json:"reasoning_levels"`
+		} `json:"data"`
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, (2<<20)+1))
 	if err != nil || len(body) > 2<<20 || !utf8.Valid(body) || json.NewDecoder(bytes.NewReader(body)).Decode(&data) != nil || data.Models == nil {
 		return nil, errors.New("Magpie returned an invalid model catalog")
 	}
 	filtered := make([]catalogModel, 0, len(data.Models))
-	for i := range data.Models {
-		data.Models[i].SupportsResponsesLite = identity.ResponsesLite && data.Models[i].SupportsResponsesLite
-		if data.Models[i].ID == "" {
+	for _, entry := range data.Models {
+		model := entry.catalogModel
+		model.SupportsResponsesLite = identity.ResponsesLite && model.SupportsResponsesLite
+		if model.ID == "" {
 			return nil, errors.New("Magpie returned a model without an ID")
 		}
-		if isBlockedAntigravityCatalogModel(data.Models[i]) {
+		if isBlockedAntigravityCatalogModel(model) {
 			continue
 		}
-		filtered = append(filtered, data.Models[i])
+		var efforts []string
+		if len(model.SupportedEfforts) == 0 && json.Unmarshal(entry.ReasoningLevels, &efforts) == nil {
+			for _, effort := range efforts {
+				model.SupportedEfforts = appendCodexEffort(model.SupportedEfforts, effort)
+			}
+		}
+		filtered = append(filtered, model)
 	}
 	if identity.CallerOnly && official != nil {
 		filtered = append(official(), filtered...)

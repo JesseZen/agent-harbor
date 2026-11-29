@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -14,12 +15,20 @@ import (
 const managedAntigravityRestartHint = "Harbor-managed Magpie is running without Antigravity isolation; stop and restart it explicitly (`ah magpie stop && ah magpie start`, or Stop then Start in Connections) before continuing"
 
 func requireManagedAntigravityIsolation(address string) error {
+	return requireManagedAntigravityIsolationContext(context.Background(), address)
+}
+
+func requireManagedAntigravityIsolationContext(ctx context.Context, address string) error {
 	base, err := parseGatewayAddress(address)
 	if err != nil {
 		return err
 	}
 	client := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	response, err := client.Get(base + "/api/hello")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/hello", nil)
+	if err != nil {
+		return err
+	}
+	response, err := client.Do(req)
 	if err != nil {
 		return errors.New("Harbor-managed Magpie gateway is unavailable")
 	}

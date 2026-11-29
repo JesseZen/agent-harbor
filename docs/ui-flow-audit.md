@@ -1,5 +1,21 @@
 # UI 实机走查 — 2026-11-17
 
+## Connections › Models › Model Race Web（2026-11-29）
+
+已实现（精简 TUI `bridge/app_model_race.go`、`bridge/app_model_race_ui.go`、`bridge/app_model_race_test.go` + 后台回环 Web 守护进程与零构建前端 `bridge/model_race.go`、`bridge/model_race_http.go`、`bridge/model_race_preview.go`、`bridge/model_race_web.go`、`bridge/raceweb/{index.html,app.css,app.js}`、`bridge/model_race_test.go`、`bridge/model_race_web_test.go` 及 `main.go` / `app.go` / `app_feedback.go` / `app_page_routes.go` / `app_header_controls.go` / `app_magpie_ui.go` / `app_help_ui.go` 注册）：
+- **入口与非回归**：在 `Connections`（`Magpie gateways`）保留既有 `Enter`（Manage selected providers）、`s`/`x`/`w`/`b`/`i`/`m` 与 `New session` 流程，为选中已验证 Magpie 实例提供 `o Models`（未验证实例沿用单处禁用原因提示，不进入不可用页面）。进入 `Models` 时通过 `modelRaceInstanceIdentity(r.magpieInstance)` 绑定当前已验证实例身份，若同 ID 同地址被重绑到不同配置身份，立即清空过时目录与搜索词。
+- **只读可搜索 `Models` 页（`race-models`）**：异步加载 `Catalog(instanceID)`，无搜索词时复用 `groupBand` 分组（`Routing groups` / 各 provider），`/` 实时过滤（直配 ID/显示名优先于描述模糊命中，文本输入独占 `q`/`?`/`r`/`hjkl` 等字符，逐层 `Esc` 清除/失焦/返回）；底部信息带展示当前聚焦模型的显示名、`SupportedEfforts` 与说明；`r` 刷新、`Enter`（`Race (Web)`）或双击当前行异步拉起/复用后台本地 Race Web 服务并经 `0600` 私有跳转文件打开浏览器（预选当前实例与聚焦模型）；关闭弹窗（`q`/`Ctrl+C`/顶栏 `✕`）不中断后台 Web 服务。
+- **后台本地 Race Web 与 CLI（`ah race [status|stop]` / `_race-web`）**：
+  - 仅监听 `127.0.0.1` 回环端口，通过 `web.lock` + `web.json` + `web.key`（`0600`）复用或安全停止自有守护进程，默认空闲 30 分钟（无 SSE 客户端且无在途运行）自动退出；通过 `Host` 校验、`/auth` 一次性换取 `HttpOnly; SameSite=Lax` 会话 Cookie 并剥离 URL 令牌、严格 CSP（`script-src 'self'`，无内联脚本）与写接口 `X-Harbor-Race` 头防 CSRF。
+  - **自由混搭槽位与自定义题目**：支持 1–8 个独立槽位，每槽自选模型/路由组、`Effort`、可选 `max_output_tokens` 与题型（`Custom` 含可自定义主题变量的 `SVG Draw` 与 `Free Prompt` / `Candy` / `Fingerprint`），提供一键 `1 Route Suite` 与批量应用抽屉；通过 SSE（`/api/instances/{id}/events`）实时流式推送进度、TTFT、总耗时、实际观测路由/fallback 与完整上游失败/截断原因；同轮多槽 `Fingerprint` 共享 3 道 ModelTrace 挑战题，`observedRoute` 持续推进 `after=<seq>` 等待路由完成，ModelTrace 离线仅在 Fingerprint 槽提示而不阻断其他槽位；独立 SVG 输出经后端校验后以 `data:image/svg+xml;base64,...` 在卡片内原地并排预览；当前会话结果与磁盘历史隔离，支持历史查看与回填。
+
+验证结果（macOS arm64）：
+- 隔离环境下 `TERM=xterm-256color LANG=en_US.UTF-8 GOWORK=off go vet ./...` 与 `-race` 专项组（`TestModelRace*`、`TestRaceWeb*`、`TestConnection*`、`TestHeaderControls*`、`TestCatalog*`）全部通过。
+- 隔离真实 Herdr `0.9.5` / tmux 四尺寸门禁 `bridge/tests/model_race_popup.py` 及真实无头 Chrome 端到端（`file://open.html -> /auth -> 303`、历史隔离、SVG 变量模板与预览、桌面与窄屏截图目检、零控制台/网络错误）通过，并完成本地 ModelTrace + 真实路由 `Likely gpt-6.2-sol` 实测。
+
+待验证项：
+- Unicode 15 PNG 渲染复核、Linux amd64 / 远端工作区实机。
+
 ## 会话参数编辑、Codex 同实例换模型、`ah edit` 与运行中一键重启恢复（2026-11-29）
 
 已实现：

@@ -10,7 +10,7 @@ type appNoticeExpired struct{ id uint64 }
 
 // Text fields own printable input, including the details shortcut.
 func (m harborModel) editingText() bool {
-	if m.codexEditorText() || m.agyEditorText() || m.remoteEditingText() || m.newFormEditingText() {
+	if m.codexEditorText() || m.agyEditorText() || m.remoteEditingText() || m.newFormEditingText() || m.modelRaceEditingText() {
 		return true
 	}
 	if m.screen == "new-directory" {
@@ -186,6 +186,9 @@ func (m harborModel) updateFrame(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case appWorkbenchMagpieLoaded:
 		next, cmd, _ := m.newSessionPageInput(msg)
 		return next, cmd
+	case appRaceCatalogLoaded, appRaceWebOpened:
+		next, cmd, _ := m.modelRacePageInput(msg)
+		return next, cmd
 	}
 	if m.settings != nil && !isRuntimeRefresh(msg) {
 		return m.update(msg)
@@ -336,6 +339,9 @@ func (m harborModel) feedbackLine() string {
 
 func ordinaryNotice(s string) bool {
 	if strings.HasPrefix(s, "Stopped and removed ") {
+		return true
+	}
+	if s == "Opening Model Race in browser…" || strings.HasPrefix(s, "Opened Model Race in browser") {
 		return true
 	}
 	return s == "Directory selected" || s == "Directory selected. Enter continues." || strings.HasPrefix(s, "Original environment binding recorded;") || s == "Action completed" || s == "Magpie action completed" || s == "Directory ready. Enter continues." || s == "Profile saved" || strings.HasPrefix(s, "Profile selected:") || strings.HasPrefix(s, "Default saved;") || s == codexOptionsSaved || s == agyOptionsSaved || strings.HasPrefix(s, "Pinned ") || strings.HasPrefix(s, "Unpinned ") || strings.HasPrefix(s, "Archived ") || strings.HasPrefix(s, "Unarchived ") || strings.HasPrefix(s, "Sessions: ")

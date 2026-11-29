@@ -157,6 +157,27 @@ The Magpie screen binds external instances, chooses the default for new sessions
 
 The managed Magpie UI uses Harbor's separate client configuration paths. An external Magpie UI uses that instance's environment; its agent-model controls can change the client settings in that environment, including settings used by native sessions.
 
+Open **Connections → Models** (`o`) on a verified Magpie instance to browse API
+models and routing groups, then press `Enter` (**Race (Web)**) — or run
+`ah race` directly — to launch Harbor's local loopback **Model Race Web**
+workbench in your browser (use `ah race status` / `ah race stop` to inspect or
+stop the background server; it also exits automatically after idle inactivity).
+Each slot independently picks a model or routing group, reasoning effort,
+optional `max_output_tokens`, and test mode (**Candy**, **Pelican SVG**,
+**Fingerprint**, or **Custom prompt**), so you can run a single route against
+multiple tests or race multiple routes on the same prompt. Standalone SVG
+outputs preview inline in image mode right inside each card. Requests use the
+selected gateway's regular Responses API. Races keep a local history of at most
+five completed batches per instance, expiring after 24 hours.
+
+Fingerprint mode uses a local [ModelTrace](https://github.com/xqy2006/ModelTrace)
+Python backend on the workspace host. Start it separately, following its
+project instructions. Harbor defaults to `http://127.0.0.1:7860`. Set
+`AGENT_HARBOR_MODELTRACE_URL` before starting the Race Web server to use a
+different loopback port. Harbor asks ModelTrace for challenges and sends it the
+model outputs for analysis. The Magpie gateway handles provider credentials.
+Candy, Pelican SVG, and Custom prompts work using the gateway alone.
+
 Magpie Library can share skills and MCP servers with a specific project: open the managed Magpie web page with `Ctrl+B m`, then `w`, and use Library's Projects section to add the project and select the items and Codex target. Review the resulting project files: Magpie may place skills in `.agents/skills`, configure MCP in `.codex/config.toml`, and update `.gitignore`. The managed instance's global Codex target uses its isolated home, so assigning a global skill there does not automatically put it in your normal Codex home. Codex plugins remain managed by Codex; assigning a Library item does not install a Codex plugin.
 
 Manage conversation history with the client’s own tools. Harbor no longer deletes client history. `x` removes only the Harbor record and preserves the conversation; running or starting records must be stopped first.

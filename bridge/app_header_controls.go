@@ -346,6 +346,10 @@ func (m harborModel) handleWindowControlMouse(msg tea.Msg) (tea.Model, tea.Cmd, 
 		m.input.SetValue("")
 		m.input.Blur()
 	}
+	if m.screen == raceModelsScreen && m.race.modelsSearching {
+		m.race.modelsSearching = false
+		m.input.Blur()
+	}
 	next, cmd := m.updateFrame(uiKey("esc"))
 	return next, cmd, true
 }

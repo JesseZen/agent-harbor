@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Harbor · Model Race</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23121620'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-size='18' fill='%237dd3c8'%3E%E2%9A%93%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">&#9875;</span>
+          <span class="brand-title">Harbor</span>
+          <span class="brand-sep">/</span>
+          <span class="brand-sub">Model Race</span>
+        </div>
+        <div class="instance-group">
+          <label class="sr-only" for="instanceSelect">Magpie instance</label>
+          <select id="instanceSelect" class="select select-instance"></select>
+          <span id="instanceMeta" class="instance-meta"></span>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <div class="history-group">
+          <label class="sr-only" for="historySelect">Run history</label>
+          <select id="historySelect" class="select select-history"></select>
+        </div>
+        <button id="refreshBtn" class="btn btn-ghost btn-sm" title="Refresh instances and model catalog">Refresh</button>
+        <button id="stopServerBtn" class="btn btn-ghost btn-sm btn-danger-subtle" title="Stop Harbor Race Web background server">Stop</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <div id="historyBanner" class="history-banner hidden" role="region" aria-label="History run banner">
+      <div class="history-banner-info">
+        <span class="history-pill">History</span>
+        <span id="historyBannerText" class="history-banner-text"></span>
+      </div>
+      <div class="history-banner-actions">
+        <button id="loadHistorySlotsBtn" class="btn btn-secondary btn-sm">Load into workbench</button>
+        <button id="backToLiveBtn" class="btn btn-primary btn-sm">Back to workbench</button>
+      </div>
+    </div>
+
+    <section id="commandBar" class="command-bar" aria-label="Race controls">
+      <div class="command-row">
+        <div class="command-left">
+          <button id="addSlotBtn" class="btn btn-secondary">+ Add slot</button>
+          <button id="suiteBtn" class="btn btn-ghost" title="Fill slots with Slot 1's route across built-in tests">1 Route Suite</button>
+          <button id="batchToggleBtn" class="btn btn-ghost" aria-expanded="false" aria-controls="batchDrawer">Batch apply</button>
+        </div>
+        <div class="command-right">
+          <div class="layout-toggle" role="group" aria-label="Grid columns">
+            <button class="seg-btn active" data-cols="auto" title="Auto columns">Auto</button>
+            <button class="seg-btn" data-cols="1" title="1 column">1</button>
+            <button class="seg-btn" data-cols="2" title="2 columns">2</button>
+            <button class="seg-btn" data-cols="3" title="3 columns">3</button>
+          </div>
+          <span id="estimatePill" class="estimate-pill">0 req</span>
+          <button id="clearResultsBtn" class="btn btn-ghost btn-sm hidden" title="Clear current results from cards">Clear results</button>
+          <button id="cancelRunBtn" class="btn btn-danger hidden">Cancel</button>
+          <button id="runAllBtn" class="btn btn-primary" title="Run all filled slots (Cmd/Ctrl+Enter)">
+            <span>Run all</span>
+            <kbd class="kbd">&#8984;&#8629;</kbd>
+          </button>
+        </div>
+      </div>
+
+      <div id="batchDrawer" class="batch-drawer hidden">
+        <div class="batch-drawer-head">
+          <span class="batch-label">Apply to all slots</span>
+          <div id="batchModeGroup" class="pill-tabs" role="tablist" aria-label="Batch test type">
+            <button type="button" class="pill-tab active" data-batch-mode="svg">SVG Draw</button>
+            <button type="button" class="pill-tab" data-batch-mode="prompt">Free Prompt</button>
+            <button type="button" class="pill-tab" data-batch-mode="candy">Candy</button>
+            <button type="button" class="pill-tab" data-batch-mode="fingerprint">Fingerprint</button>
+          </div>
+          <button id="applyAllBtn" class="btn btn-secondary btn-sm batch-apply-cta">Apply to all</button>
+        </div>
+
+        <div id="batchSvgBody" class="batch-body">
+          <div class="batch-input-row">
+            <label class="field-label-inline" for="batchSvgSubject">Draw subject</label>
+            <input id="batchSvgSubject" type="text" class="input" placeholder="e.g. a pelican riding a bicycle">
+          </div>
+          <div id="batchSvgChips" class="chip-row"></div>
+        </div>
+
+        <div id="batchPromptBody" class="batch-body hidden">
+          <textarea id="batchCustomPrompt" class="textarea" rows="3" placeholder="Enter any prompt to race across all slots..."></textarea>
+          <div id="batchPromptChips" class="chip-row"></div>
+        </div>
+
+        <div id="batchInfoBody" class="batch-body hidden">
+          <div id="batchInfoText" class="batch-info-text"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="slotsGrid" class="slots-grid" aria-label="Race slots"></section>
+  </main>
+
+  <div id="toastStack" class="toast-stack" aria-live="polite" aria-atomic="true"></div>
+
+  <div id="modalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-panel">
+      <div class="modal-header">
+        <div id="modalTitle" class="modal-title"></div>
+        <div class="modal-actions">
+          <button id="modalCopyBtn" class="btn btn-ghost btn-sm">Copy</button>
+          <button id="modalDownloadBtn" class="btn btn-ghost btn-sm hidden">Download .svg</button>
+          <button id="modalCloseBtn" class="btn btn-secondary btn-sm">Close</button>
+        </div>
+      </div>
+      <div id="modalBody" class="modal-body"></div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

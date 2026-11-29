@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,13 +41,13 @@ const (
 )
 
 type gatewayProbe struct {
-	Address        string `json:"address"`
-	State          string `json:"state"`
-	Reason         string `json:"reason,omitempty"`
-	Version        string `json:"version,omitempty"`
-	PID            int    `json:"pid,omitempty"`
-	Serves         string `json:"serves,omitempty"`
-	Executable     string `json:"executable,omitempty"`
+	Address              string `json:"address"`
+	State                string `json:"state"`
+	Reason               string `json:"reason,omitempty"`
+	Version              string `json:"version,omitempty"`
+	PID                  int    `json:"pid,omitempty"`
+	Serves               string `json:"serves,omitempty"`
+	Executable           string `json:"executable,omitempty"`
 	ConfigDir            string `json:"config_dir,omitempty"`
 	ConfigEvidence       string `json:"config_evidence,omitempty"`
 	ConfigWarning        string `json:"config_warning,omitempty"`
@@ -70,6 +71,10 @@ func (p gatewayProbe) managementEnvironment() []string {
 // probeGateway asks an address for Magpie's self-report and, when that
 // succeeds, reads the serving process to establish its configuration.
 func probeGateway(address string) gatewayProbe {
+	return probeGatewayContext(context.Background(), address)
+}
+
+func probeGatewayContext(ctx context.Context, address string) gatewayProbe {
 	base, err := parseGatewayAddress(address)
 	if err != nil {
 		// The input may carry credentials, such as the managed instance's own
@@ -84,7 +89,11 @@ func probeGateway(address string) gatewayProbe {
 			return http.ErrUseLastResponse
 		},
 	}
-	response, err := client.Get(base + "/")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/", nil)
+	if err != nil {
+		return probe
+	}
+	response, err := client.Do(req)
 	if err != nil {
 		return probe
 	}
@@ -95,9 +104,9 @@ func probeGateway(address string) gatewayProbe {
 		return probe
 	}
 	var report struct {
-		Name    string `json:"name"`
-		Version string `json:"version"`
-		PID     int    `json:"pid"`
+		Name                 string `json:"name"`
+		Version              string `json:"version"`
+		PID                  int    `json:"pid"`
 		Serves               string `json:"serves"`
 		AntigravityIsolation bool   `json:"antigravity_isolation"`
 	}

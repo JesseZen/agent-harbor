@@ -67,10 +67,14 @@ func (h harborService) ProfileMagpieCatalog(ctx context.Context, req profileClie
 }
 
 func enrichCatalogEfforts(address string, models []catalogModel) {
+	enrichCatalogEffortsContext(context.Background(), address, models)
+}
+
+func enrichCatalogEffortsContext(ctx context.Context, address string, models []catalogModel) {
 	if len(models) == 0 {
 		return
 	}
-	_, codexModels, err := fetchMagpieCodexCatalog(address)
+	_, codexModels, err := fetchMagpieCodexCatalogContext(ctx, address, false)
 	if err != nil || len(codexModels) == 0 {
 		return
 	}

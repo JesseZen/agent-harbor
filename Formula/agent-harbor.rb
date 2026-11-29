@@ -1,26 +1,26 @@
 class AgentHarbor < Formula
   desc "AI CLI sessions with Profiles, conversation recovery and optional routing"
   homepage "https://github.com/JesseZen/agent-harbor"
-  version "0.1.0-dev.15"
+  version "0.1.0-dev.16"
   license "MIT"
 
   on_macos do
     if Hardware::CPU.arm?
-      url "https://github.com/JesseZen/agent-harbor/releases/download/v0.1.0-dev.15/agent-harbor-v0.1.0-dev.15-darwin-arm64.tar.gz"
-      sha256 "7ea178f0e448f8faba7ba4bd62b415d4fbd21d6955bd64cf41bbb6f914d9a312"
+      url "https://github.com/JesseZen/agent-harbor/releases/download/v0.1.0-dev.16/agent-harbor-v0.1.0-dev.16-darwin-arm64.tar.gz"
+      sha256 "38f7a14bb09de8b7690041081ad1bfa190012f80b083d521346ef99778a1eeab"
     else
-      url "https://github.com/JesseZen/agent-harbor/releases/download/v0.1.0-dev.15/agent-harbor-v0.1.0-dev.15-darwin-amd64.tar.gz"
-      sha256 "584095b942f5732f9975517f1a49d6f59c1bf35e2aa40a391f9ac3533b4f549c"
+      url "https://github.com/JesseZen/agent-harbor/releases/download/v0.1.0-dev.16/agent-harbor-v0.1.0-dev.16-darwin-amd64.tar.gz"
+      sha256 "bd38ce9a7b788068b22189bebd12148f9cdb34ba0c6415881b500fb3076edabc"
     end
   end
 
   on_linux do
     if Hardware::CPU.arm?
-      url "https://github.com/JesseZen/agent-harbor/releases/download/v0.1.0-dev.15/agent-harbor-v0.1.0-dev.15-linux-arm64.tar.gz"
-      sha256 "48eaf4231e27e5174d7e7bf33d5a5ff6cdab7d2e34577b9ccd1a867420093a63"
+      url "https://github.com/JesseZen/agent-harbor/releases/download/v0.1.0-dev.16/agent-harbor-v0.1.0-dev.16-linux-arm64.tar.gz"
+      sha256 "800bb5b78c417e7199e1ffcadcd9ff978fa2722371bd304284dfbb697b51c3b0"
     else
-      url "https://github.com/JesseZen/agent-harbor/releases/download/v0.1.0-dev.15/agent-harbor-v0.1.0-dev.15-linux-amd64.tar.gz"
-      sha256 "fe4c9a06067bea1ba6249256670152c86bc3ad4a531d733132bd94ef763ffc95"
+      url "https://github.com/JesseZen/agent-harbor/releases/download/v0.1.0-dev.16/agent-harbor-v0.1.0-dev.16-linux-amd64.tar.gz"
+      sha256 "15748a99d975fddf763a8bff1c67713850dd65b1be8fe1b7f54a6da4784f7f64"
     end
   end
 
@@ -32,12 +32,18 @@ class AgentHarbor < Formula
   end
 
   def caveats
-    <<~EOS
+    <<~'HARBOR_CAVEATS'
       Run ah or agent-harbor. Install the native Codex CLI separately.
       Update: brew upgrade agent-harbor. Uninstall: brew uninstall agent-harbor.
       Accounts, configuration and conversations are retained on uninstall.
       This is a development candidate with local Herdr and Magpie patches.
-    EOS
+
+      After upgrading:
+      If Harbor-managed Magpie is running, updating does not restart it.
+      Wait for active requests to finish, then run: ah magpie stop && ah magpie start
+
+      Release notes: https://github.com/JesseZen/agent-harbor/releases/tag/v0.1.0-dev.16
+    HARBOR_CAVEATS
   end
 
   test do

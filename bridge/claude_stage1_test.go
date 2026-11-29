@@ -652,6 +652,7 @@ func TestClaudeSessionStartMatcherCoversRecoveryAndSwitches(t *testing.T) {
 		{"clear, startup , resume, compact", true},
 		{"startup,resume", false},
 		{"startup,resume,cleared", false},
+		{"startup,resume,clear,compact*", false},
 		{"startup,resume,clear,.*", false},
 		{"^(startup|resume|clear|compact,fork)$", true},
 	} {

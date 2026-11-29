@@ -93,6 +93,18 @@ func readClaudeSettings(path string, settings any) error {
 	return nil
 }
 
+func exactListCharsOnly(matcher string) bool {
+	for _, char := range matcher {
+		switch {
+		case 'A' <= char && char <= 'Z', 'a' <= char && char <= 'z', '0' <= char && char <= '9':
+		case char == '_', char == ',', char == ' ':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func claudeIntegrationReady(herdr, dir string, env []string) (bool, error) {
 	current, err := recoveryIntegrationStatus(herdr, dir, env, claudeClient)
 	if err != nil || !current {
@@ -117,7 +129,7 @@ func claudeIntegrationReady(herdr, dir string, env []string) (bool, error) {
 		matcher := group.Matcher
 		switch {
 		case matcher == "" || matcher == "*":
-		case strings.Contains(matcher, ",") && !strings.ContainsAny(matcher, `^$|()[]+?\.`):
+		case strings.Contains(matcher, ",") && exactListCharsOnly(matcher):
 			tokens := make(map[string]bool)
 			for _, token := range strings.Split(matcher, ",") {
 				tokens[strings.TrimSpace(token)] = true

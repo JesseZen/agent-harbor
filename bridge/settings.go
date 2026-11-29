@@ -11,19 +11,19 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 )
 
 type shortcutPreferences struct {
-	Harbor               string `json:"harbor"`
-	Settings             string `json:"settings"`
-	Magpie               string `json:"magpie"`
-	Prefix               string `json:"prefix,omitempty"`
-	New                  string `json:"new_session,omitempty"`
-	MobileWidthThreshold int    `json:"mobile_width_threshold,omitempty"`
+	Harbor               string            `json:"harbor"`
+	Settings             string            `json:"settings"`
+	Magpie               string            `json:"magpie"`
+	Prefix               string            `json:"prefix,omitempty"`
+	New                  string            `json:"new_session,omitempty"`
+	MobileWidthThreshold int               `json:"mobile_width_threshold,omitempty"`
+	HerdrKeys            herdrKeyOverrides `json:"herdr_keys,omitzero"`
 }
 
 func defaultShortcuts() shortcutPreferences {
@@ -75,7 +75,7 @@ var prefixActionSyntax = regexp.MustCompile(`^prefix\+[a-z,.;/]$`)
 var directShortcutSyntax = regexp.MustCompile(`^((ctrl\+(alt\+)?|alt\+)[a-z]|f([1-9]|1[0-2]))$`)
 
 func validateShortcuts(p shortcutPreferences) error {
-	seen := map[string]int{}
+	seen := map[string]string{}
 	for _, action := range []int{shortcutPrefix, shortcutHarbor, shortcutSettings, shortcutMagpie, shortcutNew} {
 		keys := p.bindings(action)
 		if len(keys) == 0 && action != shortcutNew {
@@ -86,9 +86,25 @@ func validateShortcuts(p shortcutPreferences) error {
 				return err
 			}
 			if owner, exists := seen[key]; exists {
-				return fmt.Errorf("%s already uses %s", settingsLabels[owner], key)
+				return fmt.Errorf("%s already uses %s", owner, key)
 			}
-			seen[key] = action
+			seen[key] = settingsLabels[action]
+		}
+	}
+	for i, spec := range herdrKeySpecs {
+		raw := strings.TrimSpace(spec.Get(p.HerdrKeys))
+		if raw != "" && raw != herdrKeyUnbound {
+			for _, key := range strings.Fields(raw) {
+				if err := validateHerdrKeyBinding(spec, key); err != nil {
+					return err
+				}
+			}
+		}
+		for _, key := range p.herdrBindings(i) {
+			if owner, exists := seen[key]; exists {
+				return fmt.Errorf("%s already uses %s", owner, key)
+			}
+			seen[key] = spec.Label
 		}
 	}
 	if p.MobileWidthThreshold != 0 && (p.MobileWidthThreshold < 40 || p.MobileWidthThreshold > 200) {
@@ -102,7 +118,7 @@ func validateShortcutKey(action int, key string) error {
 	if !prefixAction && !directShortcutSyntax.MatchString(key) {
 		return fmt.Errorf("%s has an unsupported shortcut: %s", settingsLabels[action], key)
 	}
-	if key == "ctrl+v" || prefixAction && strings.Contains("bceghjklnopqrsvwxz", strings.TrimPrefix(key, "prefix+")) {
+	if key == "ctrl+v" || (prefixAction && herdrStaticReservedPrefix[key]) {
 		return fmt.Errorf("%s is reserved by Herdr", key)
 	}
 	return nil
@@ -210,8 +226,9 @@ func applyShortcutOverrides(config, bin string, p shortcutPreferences) string {
 		`key = "prefix+a"`, "key = "+herdrShortcutValue(p.bindings(shortcutHarbor)),
 		`key = "prefix+m"`, "key = "+herdrShortcutValue(p.bindings(shortcutMagpie)),
 	).Replace(config)
-	if !slices.Equal(p.prefixes(), defaultShortcuts().prefixes()) {
-		config = strings.Replace(config, "[[keys.command]]", "[keys]\nprefix = "+herdrShortcutValue(p.prefixes())+"\n\n[[keys.command]]", 1)
+	if keyLines := p.herdrKeysConfigLines(); len(keyLines) > 0 {
+		block := "[keys]\n" + strings.Join(keyLines, "\n") + "\n\n[[keys.command]]"
+		config = strings.Replace(config, "[[keys.command]]", block, 1)
 	}
 	if p.MobileWidthThreshold > 0 {
 		config = strings.Replace(config, "[ui]\n", fmt.Sprintf("[ui]\nmobile_width_threshold = %d\n", p.MobileWidthThreshold), 1)

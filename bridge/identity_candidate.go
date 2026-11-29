@@ -40,7 +40,8 @@ func activeDuplicateConversation(all []session, self session, ref herdrIdentity)
 			continue
 		}
 		if other.Conversation != nil && (other.Conversation.Reference == ref ||
-			other.Conversation.ObservedReference != nil && *other.Conversation.ObservedReference == ref) {
+			self.CLI == claudeClient && other.Conversation.Status == "conflict" &&
+				other.Conversation.ObservedReference != nil && *other.Conversation.ObservedReference == ref) {
 			return true
 		}
 		if self.CLI == "codex" && ref.Kind == "id" && other.CodexSessionID != "" && other.CodexSessionID == ref.Value {

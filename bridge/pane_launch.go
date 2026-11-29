@@ -157,28 +157,40 @@ func prepareCLIRecovery(d *sessionDraft, herdrBin, recoverySetup string, jsonOut
 	if err != nil {
 		return err
 	}
-	defer release()
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
 	env, err := appService.ResolveProfileClient(profileClientRequest{Binding: *d.Profile})
 	if err != nil {
 		return err
 	}
 	s := session{CLI: d.Client, Profile: d.Profile, WorkingDirectory: d.Directory}
-	prepare := prepareCodexRecoveryChoice
-	label, disclosure := "This Profile", "Conversation recovery needs Herdr's Codex identity hooks in this Profile. Codex will ask you to trust them."
 	switch d.Client {
-	case claudeClient:
-		prepare, label, disclosure = prepareClaudeRecovery, claudeLabel, claudeSetupDisclosure
+	case "codex":
+		err = prepareCodexRecoveryChoice(s, env, herdrBin, env.Environment, d.RecoveryChoice, nil, io.Discard)
+		if errors.Is(err, errRecoveryChoice) {
+			return errors.New("this Profile requires explicit recovery hook setup; pass --recovery-setup prepare or --recovery-setup skip")
+		}
+		return err
 	case agyClient:
-		prepare, label, disclosure = prepareAGYRecovery, "Antigravity CLI", "Herdr's Antigravity hook changes the shared client configuration. Recovery requires Python 3."
+		err = prepareAGYRecovery(s, env, herdrBin, env.Environment, d.RecoveryChoice, nil, io.Discard)
+		if errors.Is(err, errRecoveryChoice) {
+			return errors.New("Antigravity CLI requires explicit recovery hook setup; pass --recovery-setup prepare or --recovery-setup skip")
+		}
+		return err
 	}
-	err = prepare(s, env, herdrBin, env.Environment, d.RecoveryChoice, nil, io.Discard)
+	err = prepareClaudeRecovery(s, env, herdrBin, env.Environment, d.RecoveryChoice, nil, io.Discard)
 	if !errors.Is(err, errRecoveryChoice) {
 		return err
 	}
 	if jsonOutput || !term.IsTerminal(os.Stdin.Fd()) || !term.IsTerminal(os.Stdout.Fd()) {
-		return fmt.Errorf("%s requires explicit recovery hook setup; pass --recovery-setup prepare or --recovery-setup skip: %w", label, err)
+		return fmt.Errorf("Claude Code requires explicit recovery hook setup; pass --recovery-setup prepare or --recovery-setup skip: %w", err)
 	}
-	fmt.Fprintln(os.Stderr, disclosure)
+	release()
+	release = nil
+	fmt.Fprintln(os.Stderr, claudeSetupDisclosure)
 	fmt.Fprint(os.Stderr, "Type yes to prepare recovery, skip to open without automatic recovery, or Enter to cancel: ")
 	reply, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 	switch strings.TrimSpace(reply) {
@@ -186,8 +198,18 @@ func prepareCLIRecovery(d *sessionDraft, herdrBin, recoverySetup string, jsonOut
 		d.RecoveryChoice = "skip"
 		return nil
 	case "yes":
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		release, err = acquireProfileClient(ctx, *d.Profile)
+		if err != nil {
+			return err
+		}
+		env, err = appService.ResolveProfileClient(profileClientRequest{Binding: *d.Profile})
+		if err != nil {
+			return err
+		}
 		d.RecoveryChoice = "yes"
-		return prepare(s, env, herdrBin, env.Environment, d.RecoveryChoice, nil, os.Stderr)
+		return prepareClaudeRecovery(s, env, herdrBin, env.Environment, d.RecoveryChoice, nil, os.Stderr)
 	default:
 		return errors.New("recovery setup cancelled; no session was created")
 	}

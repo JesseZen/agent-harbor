@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -32,31 +33,49 @@ func claudeTUIFixture(t *testing.T) (*fakeApplicationService, profileBinding, se
 }
 
 func TestClaudeTUIClientActivationKeepsDraftOrActiveBinding(t *testing.T) {
-	f, first, _ := claudeTUIFixture(t)
-	secondProfile := f.ProfileRecords[0]
-	secondProfile.ID, secondProfile.Name = "other-claude", "Other Claude"
-	secondProfile.Clients = []profileClientHome{{ID: "other-env", Client: claudeClient, Home: "/fixture/other"}}
-	f.ProfileRecords = append(f.ProfileRecords, secondProfile)
+	f := newClaudeStageFixture(t)
+	first := f.createProfile(t)
+	otherHome := filepath.Join(f.root, "other-claude")
+	claudeFixtureMkdir(t, otherHome)
+	secondProfile, err := f.service.CreateProfile(profileCreateRequest{Name: "Other Claude", Kind: profileExisting, Client: claudeClient, ExistingHome: otherHome})
+	if err != nil {
+		t.Fatal(err)
+	}
 	second, _ := bindingOf(secondProfile, claudeClient)
-	stale := second
-	stale.EnvironmentID = "stale"
 	for _, tc := range []struct {
 		name          string
 		draft, active *profileBinding
-		want          profileBinding
+		want          *profileBinding
+		missingRoot   bool
 	}{
-		{name: "draft wins", draft: &second, active: &first, want: second},
-		{name: "active wins over first registry entry", active: &second, want: second},
-		{name: "invalid draft falls back to active", draft: &stale, active: &second, want: second},
-		{name: "invalid active falls back to default", active: &stale, want: first},
+		{name: "draft wins", draft: &second, active: &first, want: &second},
+		{name: "active wins over first registry entry", active: &second, want: &second},
+		{name: "missing draft root", draft: &second, active: &first, want: &second, missingRoot: true},
+		{name: "missing active root", active: &second, missingRoot: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m := newHarborModel(f)
+			var wantNotice string
+			if tc.missingRoot {
+				if err := os.Rename(otherHome, otherHome+"-away"); err != nil {
+					t.Fatal(err)
+				}
+				defer func() {
+					if err := os.Rename(otherHome+"-away", otherHome); err != nil {
+						t.Error(err)
+					}
+				}()
+				_, err := f.service.ResolveProfileClient(profileClientRequest{Binding: second})
+				if err == nil {
+					t.Fatal("missing Claude root resolved")
+				}
+				wantNotice = err.Error()
+			}
+			m := newHarborModel(f.service)
 			m.draft.Profile, m.activeProfile = tc.draft, tc.active
 			next, cmd, _ := activateClient(m, clientCapability{Target: claudeClient, Command: claudeClient, Available: true})
 			result := settleApp(next, cmd).(harborModel)
-			if result.draft.Profile == nil || *result.draft.Profile != tc.want || result.notice != "" {
-				t.Fatalf("Claude activation selected %+v, notice %q, want %+v", result.draft.Profile, result.notice, tc.want)
+			if !sameProfileBinding(result.draft.Profile, tc.want) || result.notice != wantNotice {
+				t.Fatalf("Claude activation selected %+v with notice %q, want %+v with notice %q", result.draft.Profile, result.notice, tc.want, wantNotice)
 			}
 		})
 	}
@@ -71,16 +90,21 @@ func TestClaudeTUISwitchToNeutralPreservesCompatibleBinding(t *testing.T) {
 		Clients: []profileClientHome{{ID: "agy-env", Client: agyClient, Home: "/fixture/agy"}}}
 	existing := profile{ID: "existing", WorkspaceID: claude.WorkspaceID, Kind: profileExisting,
 		Clients: []profileClientHome{{ID: "existing-env", Client: "codex", Home: "/fixture/existing"}}}
+	fallback := profile{ID: "fallback", WorkspaceID: claude.WorkspaceID, Kind: profileExisting,
+		Clients: []profileClientHome{{ID: "fallback-env", Client: "codex", Home: "/fixture/fallback"}}}
 	for _, tc := range []struct {
 		kind       string
 		compatible bool
 	}{{"pi", true}, {"opencode", true}, {"pi", false}} {
 		f.ProfileRecords = append(f.ProfileRecords[:1], agy, isolated)
-		if tc.compatible {
-			f.ProfileRecords = append(f.ProfileRecords, existing)
-		}
 		m := newHarborModel(f)
-		m.profiles, m.activeProfile = f.ProfileRecords, &claude
+		m.activeProfile = &claude
+		if tc.compatible {
+			f.ProfileRecords = append(f.ProfileRecords, fallback, existing)
+			active, _ := bindingOf(existing, "codex")
+			m.activeProfile = &active
+		}
+		m.profiles = f.ProfileRecords
 		m.formCodexProfile = &savedCodex
 		m.draft = sessionDraft{Client: claudeClient, Profile: &claude, Connection: "local"}
 		next, cmd, _ := activateClient(m, clientCapability{Target: tc.kind, Command: tc.kind, Available: true})

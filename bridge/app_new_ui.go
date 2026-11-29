@@ -919,11 +919,12 @@ func activateClient(m harborModel, c clientCapability) (tea.Model, tea.Cmd, bool
 		return m.serviceTask(func() error {
 			for _, candidate := range []*profileBinding{m.draft.Profile, m.activeProfile} {
 				if candidate != nil && candidate.Client == claudeClient {
-					if _, err := m.service.ResolveProfileClient(profileClientRequest{Binding: *candidate}); err == nil {
-						binding = *candidate
-						profiles, _ = m.service.Profiles()
-						return nil
+					if _, err := m.service.ResolveProfileClient(profileClientRequest{Binding: *candidate}); err != nil {
+						return err
 					}
+					binding = *candidate
+					profiles, _ = m.service.Profiles()
+					return nil
 				}
 			}
 			var err error
@@ -1060,6 +1061,9 @@ func activateClient(m harborModel, c clientCapability) (tea.Model, tea.Cmd, bool
 						neutralBinding = candidate
 						break
 					}
+				}
+				if binding.Client == claudeClient && m.activeProfile != nil && p.ID == m.activeProfile.ProfileID {
+					neutralBinding = candidate
 				}
 			}
 			if neutralBinding.ProfileID == "" {

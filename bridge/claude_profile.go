@@ -286,13 +286,20 @@ func claudeConnectionEvidence(binary, project, config string, env []string) (cla
 	if err := hashClaudeConfigFiles(digests, claudeSettingsPaths(project, config)); err != nil {
 		return result, err
 	}
-	result.SettingsDigest = hex.EncodeToString(digests.Sum(nil))
+	var pairs []string
 	for _, pair := range env {
 		key, _, _ := strings.Cut(pair, "=")
 		if claudeConnectionVariable(key) {
+			pairs = append(pairs, pair)
 			result.ConnectionEnv = append(result.ConnectionEnv, key)
 		}
 	}
+	slices.Sort(pairs)
+	for _, pair := range pairs {
+		digest := sha256.Sum256([]byte(pair))
+		digests.Write(digest[:])
+	}
+	result.SettingsDigest = hex.EncodeToString(digests.Sum(nil))
 	slices.Sort(result.ConnectionEnv)
 	result.ConnectionEnv = slices.Compact(result.ConnectionEnv)
 	if endpoint, err := url.Parse(environmentValue(env, "ANTHROPIC_BASE_URL")); err == nil && (endpoint.Scheme == "http" || endpoint.Scheme == "https") && endpoint.Hostname() != "" {
@@ -339,13 +346,8 @@ func (h harborService) ClaudeRecoveryConnectionChanged(s session) (bool, error) 
 }
 
 func claudeConnectionSummaryChanged(saved *claudeSessionEnvironment, current claudeSessionEnvironment) bool {
-	if saved == nil {
-		return false
-	}
-	if saved.SettingsDigest != "" && saved.SettingsDigest != current.SettingsDigest {
-		return true
-	}
-	return saved.Executable != "" && (saved.AuthMethod != current.AuthMethod || saved.APIProvider != current.APIProvider ||
+	return saved != nil && saved.Executable != "" && (saved.SettingsDigest == "" || saved.SettingsDigest != current.SettingsDigest ||
+		saved.AuthMethod != current.AuthMethod || saved.APIProvider != current.APIProvider ||
 		saved.BaseURL != current.BaseURL || !slices.Equal(saved.ConnectionEnv, current.ConnectionEnv))
 }
 

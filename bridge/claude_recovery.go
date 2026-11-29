@@ -114,8 +114,8 @@ func claudeIntegrationReady(herdr, dir string, env []string) (bool, error) {
 	// Herdr's POSIX quoting and Harbor's equivalent single-quote escaping.
 	herdrQuote := "'" + strings.ReplaceAll(hook, "'", "'\"'\"'") + "'"
 	for _, group := range settings.Hooks.SessionStart {
-		if group.Matcher != "" {
-			re, err := regexp.Compile(group.Matcher)
+		if group.Matcher != "" && group.Matcher != "*" {
+			re, err := regexp.Compile("^(?:" + group.Matcher + ")$")
 			if err != nil || !re.MatchString("startup") || !re.MatchString("resume") || !re.MatchString("clear") {
 				continue
 			}
@@ -369,18 +369,13 @@ func checkClaudeActiveWriter(project, id string, env []string) error {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return failed
 	}
-	if len(out) == 0 {
-		// Older CLIs can reject the command or option, and minimal wrappers
-		// can ignore the probe and exit successfully without output.
-		if err == nil || claudeAgentsUnsupported(stderr) {
-			return nil
-		}
-		return failed
-	}
 	// Claude exits with status 1 when it returns an empty array. Parse the
 	// output even after a nonzero exit so a reported writer still blocks.
 	var entries []json.RawMessage
-	if json.Unmarshal(out, &entries) != nil || entries == nil {
+	if decodeErr := json.Unmarshal(out, &entries); decodeErr != nil || entries == nil {
+		if err != nil && claudeAgentsUnsupported(bytes.Join([][]byte{out, stderr}, []byte("\n"))) {
+			return nil
+		}
 		return failed
 	}
 	for _, raw := range entries {

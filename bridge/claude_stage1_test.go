@@ -30,7 +30,7 @@ func TestClaudeOnlyOnboarding(t *testing.T) {
 	t.Setenv("PATH", root)
 	t.Setenv("AGENT_HARBOR_HERDR_BIN", filepath.Join(root, "herdr"))
 	writeClaudeFixture(t, filepath.Join(root, "herdr"), "#!/bin/sh\nprintf 'herdr 0.9.5\\n'\n")
-	writeClaudeFixture(t, filepath.Join(root, "claude"), "#!/bin/sh\nprintf '2.1.332 (Claude Code)\\n'\n")
+	writeClaudeFixture(t, filepath.Join(root, "claude"), "#!/bin/sh\ncase \"$*\" in 'agents --json') echo '[]';; *) echo '2.1.332 (Claude Code)';; esac\n")
 
 	report, err := (harborService{}).Onboarding()
 	if err != nil || !report.Ready || report.Claude != "2.1.332" || strings.HasPrefix(report.Codex, "codex-cli ") || agyVersionPattern.MatchString(report.Antigravity) {
@@ -59,19 +59,19 @@ func TestClaudeVersionHonorsClientManager(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", filepath.Join(root, "bridge"))
 	env := []string{"PATH=" + root}
-	writeClaudeFixture(t, filepath.Join(root, "claude"), "#!/bin/sh\nprintf '2.1.6\\n'\n")
+	writeClaudeFixture(t, filepath.Join(root, "claude"), "#!/bin/sh\ncase \"$*\" in 'agents --json') echo '[]';; *) echo '2.1.6';; esac\n")
 	if got := claudeVersion(env); got != "2.1.6" {
 		t.Fatalf("semver probe = %q", got)
 	}
 	custom := filepath.Join(root, "custom")
-	writeClaudeFixture(t, custom, "#!/bin/sh\nprintf '2.1.9 (Claude Code)\\n'\n")
+	writeClaudeFixture(t, custom, "#!/bin/sh\ncase \"$*\" in 'agents --json') echo '[]';; *) echo '2.1.9 (Claude Code)';; esac\n")
 	if _, err := setCLICustomPath(context.Background(), "claude", custom); err != nil {
 		t.Fatal(err)
 	}
 	if got := claudeVersion(env); got != "2.1.9" {
 		t.Fatalf("custom probe = %q", got)
 	}
-	writeClaudeFixture(t, custom, "#!/bin/sh\nprintf '2.1.9 (some other tool)\\n'\n")
+	writeClaudeFixture(t, custom, "#!/bin/sh\ncase \"$*\" in 'agents --json') echo '[]';; *) echo '2.1.9 (some other tool)';; esac\n")
 	if got := claudeVersion(env); got != "" {
 		t.Fatalf("unrecognized output treated as Claude readiness: %q", got)
 	}
@@ -101,7 +101,7 @@ esac
 	if out, err := b.command("remote", "prepare", "--state", state, "--native"); err == nil || !strings.Contains(out, "Codex, Antigravity CLI, or Claude Code") {
 		t.Fatalf("remote readiness without a client: %s, %v", out, err)
 	}
-	writeClaudeFixture(t, filepath.Join(bin, "claude"), "#!/bin/sh\necho '2.1.332 (Claude Code)'\n")
+	writeClaudeFixture(t, filepath.Join(bin, "claude"), "#!/bin/sh\ncase \"$*\" in 'agents --json') echo '[]';; *) echo '2.1.332 (Claude Code)';; esac\n")
 	if out, err := b.command("remote", "prepare", "--state", state, "--native"); err != nil {
 		t.Fatalf("Claude-only remote preparation: %s, %v", out, err)
 	}
@@ -149,7 +149,7 @@ case "$*" in
  --version) echo '2.1.332 (Claude Code)';;
  'auth status --json') printf '{"configDirectory":"%s","authMethod":"oauth","apiProvider":"firstParty","token":"private-fixture-token"}\n' "${CLAUDE_FIXTURE_AUTH_DIR:-$CLAUDE_CONFIG_DIR}";;
  'agents --json')
-   printf '%s' "$CLAUDE_FIXTURE_AGENTS"
+   printf '%s' "${CLAUDE_FIXTURE_AGENTS-[]}"
    printf '%s' "$CLAUDE_FIXTURE_AGENTS_STDERR" >&2
    if [ "$CLAUDE_FIXTURE_AGENTS_WAIT" = yes ]; then exec /bin/sleep 10; fi
    exit "${CLAUDE_FIXTURE_AGENTS_EXIT:-0}";;
@@ -634,11 +634,11 @@ func TestClaudeSessionStartMatcherCoversRecoveryAndSwitches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, matcher := range []string{"startup", "[", "startup|resume|clear", ""} {
+	for _, matcher := range []string{"startup", "start|res|cle", "[", "startup|resume|clear", "", "*"} {
 		t.Run(matcher, func(t *testing.T) {
 			settings := strings.Replace(string(fixture), "^(startup|resume|clear|compact|fork)$", matcher, 1)
 			writeClaudeFixture(t, filepath.Join(f.config, "settings.json"), settings)
-			wantReady := matcher == "startup|resume|clear" || matcher == ""
+			wantReady := matcher == "startup|resume|clear" || matcher == "" || matcher == "*"
 			ready, err := claudeIntegrationReady(f.herdr, f.project, e.Environment)
 			if err != nil || ready != wantReady {
 				t.Errorf("hook ready = %t, %v, want %t", ready, err, wantReady)
@@ -756,7 +756,7 @@ func TestClaudeNewPanePromptsOnlyOnInteractiveTerminal(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, python, append([]string{"-I", "-B", "-c", `
-import os, pty, sys
+import fcntl, glob, os, pty, sys
 reply = sys.argv[1].encode()
 tail = b""
 def read_prompt(fd):
@@ -764,6 +764,11 @@ def read_prompt(fd):
     data = os.read(fd, 4096)
     window = tail + data
     if reply and b"or Enter to cancel:" in window:
+        locks = glob.glob(os.path.join(os.environ["AGENT_HARBOR_BRIDGE_HOME"], "profile-client-*.lock"))
+        assert locks
+        for lock in locks:
+            with open(lock, "r+") as f:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         os.write(fd, reply)
         reply = b""
     tail = window[-64:]
@@ -935,9 +940,11 @@ func TestClaudeRecoveryPrechecksTranscriptAndActiveWriter(t *testing.T) {
 	for _, tc := range []struct{ name, stdout, stderr, exit, wait, want string }{
 		{name: "Claude exit 1 with no sessions", stdout: "[]", exit: "1"},
 		{name: "active JSON despite exit 1", stdout: fmt.Sprintf(`[{"sessionId":%q,"pid":413}]`, claudeFixtureA), exit: "1", want: "PID 413"},
-		{name: "successful silent stub", stdout: " \n"},
+		{name: "successful silent stub", stdout: " \n", want: "could not verify active Claude sessions"},
+		{name: "successful unknown option", stderr: "error: unrecognized option '--json'", want: "could not verify active Claude sessions"},
 		{name: "older CLI", stderr: "error: unknown command 'agents'", exit: "1"},
 		{name: "older option", stderr: "error: unrecognized option '--json'", exit: "1"},
+		{name: "older CLI reports on stdout", stdout: "error: unknown command 'agents'", exit: "1"},
 		{name: "failed", stderr: "synthetic-probe-details", exit: "1", want: "could not verify active Claude sessions"},
 		{name: "malformed JSON", stdout: "stub output with no JSON", want: "could not verify active Claude sessions"},
 		{name: "not an array", stdout: "null", want: "could not verify active Claude sessions"},
@@ -1056,6 +1063,9 @@ func TestClaudeRecoveryFingerprintAndConnectionSummary(t *testing.T) {
 			if err := checkRecoveryFingerprint(s, saved); !errors.Is(err, errRecoveryStale) || strings.Contains(err.Error(), change.second) && len(change.second) > 2 {
 				t.Fatalf("connection change was accepted or exposed: %v", err)
 			}
+			if changed, err := f.service.ClaudeRecoveryConnectionChanged(s); err != nil || !changed {
+				t.Fatalf("saved connection change was missed: %t, %v", changed, err)
+			}
 		})
 	}
 	for _, path := range []string{
@@ -1094,8 +1104,13 @@ func TestClaudeRecoveryFingerprintAndConnectionSummary(t *testing.T) {
 	t.Setenv("ANTHROPIC_BASE_URL", "https://localhost/another/path")
 	e := f.resolve(t, *s.Profile)
 	current, err := claudeEnvironmentEvidence(s.WorkingDirectory, e)
-	if err != nil || claudeConnectionSummaryChanged(s.ClaudeEnvironment, current) {
-		t.Fatalf("path-only change should preserve safe summary: %v", err)
+	if err != nil || !claudeConnectionSummaryChanged(s.ClaudeEnvironment, current) || current.BaseURL != s.ClaudeEnvironment.BaseURL {
+		t.Fatalf("path-only change should change the digest and preserve the displayed host: %v", err)
+	}
+	legacy := current
+	legacy.SettingsDigest = ""
+	if !claudeConnectionSummaryChanged(&legacy, current) {
+		t.Fatal("baseline without a settings digest did not require review")
 	}
 	t.Setenv("ANTHROPIC_BASE_URL", "https://new.example/path")
 	current, err = claudeEnvironmentEvidence(s.WorkingDirectory, f.resolve(t, *s.Profile))

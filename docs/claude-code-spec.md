@@ -103,3 +103,37 @@ Herdr 的 Claude v11 hook 匹配 `SessionStart` 的 `startup|resume|clear|compac
    - 在已确认运行内执行真实 `/clear`（及同配置根 `/resume`）验证恢复目标更新与 `History` 记录；同时验证恢复启动报异 ID、目录替换、历史文件缺失及后台同 ID 活跃进程时的阻断与原目标保留。
 4. **平台、远端与真实账号记录口径**：
    - 分别报告 macOS arm64、CNB Linux amd64、隔离 SSH 远端（断线重连 vs 服务端重启恢复）及真实账号实测覆盖情况；夹具无法替代的真实项目授权、官方登录或受控环境操作提前向用户说明，由用户亲自完成。
+
+---
+
+## 4. 阶段 2：独立 Claude Profile 与官方登录（增量规格）
+
+状态：已确认，阶段 2 实施中。
+
+### 4.1 用户流程（CLI 与 TUI）
+- **创建与选择独立 Profile**：
+  - **CLI**：`ah profiles new <NAME>` 创建隔离 Profile 时，同时初始化空的 Codex 与 Claude 专属目录（`<bridgeHome>/profiles/<id>/claude` 与 `claude-runtime`，权限 `0700`，不导入任何宿主凭据、API Key、配置或历史）；`ah profiles select <ID>` 支持选择任意含 Codex、Claude 或 AGY 的 Profile；`ah new --client claude --profile <ID> ...` 直接绑定目标隔离或现有 Claude Profile。
+  - **历史隔离 Profile 兼容补建**：阶段 2 前已创建的隔离 Profile（`profiles.json` 中仅含 `codex` 客户端条目），仅在用户显式指定该 Profile 新建 Claude 会话或显式选择 Claude 绑定时初始化空的 `claude` / `claude-runtime` 目录并追加专属 `EnvironmentID`；只读查询与恢复路径绝不隐式创建目录。
+  - **全新安装默认环境**：当宿主既无既有 `~/.codex` 数据也无 `~/.claude` 数据及旧会话记录时，`EnsureProfiles` 创建的隔离 `Default` 同时具备 `codex` 与 `claude` 隔离根；若 `~/.claude` 已有用户数据，继续保留显式的 `Claude environment`（`existing-environment`）不覆盖用户原环境。
+- **新建会话选 Profile（TUI `New session`）**：
+  - 选中 `Claude Code` 且存在多个可用 Claude Profile（如 `Claude environment`、`Profile A`、`Profile B`）时，主表单展示 `Profile` 行并支持 `←/→` 步进切换与右栏抽屉选择（与多 Codex Profile 交互一致）。
+  - 选中隔离 Profile 时，底栏说明切换为 `Isolated Claude Profile: config, history, and login belong to this Profile.`；选中现有环境时保持共享目录提示。
+- **隔离 Profile 的 Herdr Hook 自动准备**：
+  - 与隔离 Codex Profile 规则一致：隔离 Claude Profile 在首次启动时若 `disableAllHooks` 未置真且 `PATH` 有 `python3`，自动在 `<Profile>/claude` 下执行 `herdr integration install claude` 并校验 `SessionStart` hook，不再重复弹出共享环境确认页；显式传入 `--recovery-setup skip`、`disableAllHooks: true` 或缺少 `python3` 时仍按原规则处理。
+- **官方登录与 `Accounts` 状态展示**：
+  - 登录与登出完全走 Claude Code 官方交互流程（在绑定到该 Profile 的受管窗格内运行 `claude` → `/login` 或 `claude auth login` / `claude auth logout`）。Harbor 绝不读取、复制、改写或代存 `.credentials.json` 或系统 Keychain 凭据。
+  - **TUI `Accounts` 页**：`Claude Code` 分组对当前选中（或活动）的 Claude Profile 以只读短超时调用 `claude auth status --json`，核对返回的 `configDirectory` 与绑定目录一致后，展示脱敏状态（如 `Signed in · claude.ai`、`Signed in · api_key` 或 `Not signed in` 及所属 Profile 名），并说明在该 Profile 的 Claude 终端内执行官方登录/切换。
+
+### 4.2 隔离边界与恢复规则
+1. **环境变量净化与注入**：解析 `profileIsolated` 的 Claude 绑定时，校验 `<Profile>/claude` 与 `<Profile>/claude-runtime` 为当前用户私有 `0700` 规范目录且 `HomeIdentity` / `RuntimeIdentity` 未变、与任何其他 Profile 目录无重叠；从继承环境中剥离宿主 `CLAUDE_CONFIG_DIR`、`ANTHROPIC_*`、`CLAUDE_CODE_OAUTH_TOKEN`、`CLAUDE_CODE_USE_BEDROCK`、`CLAUDE_CODE_USE_VERTEX`、`CLAUDE_CODE_USE_FOUNDRY`、`CLAUDE_CODE_USE_ANTHROPIC_AWS`、`CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD`、`CLAUDE_CODE_USE_MANTLE` 及 `AGENT_HARBOR_MAGPIE_KEY`，注入绑定的 `CLAUDE_CONFIG_DIR`、`TMPDIR` 与 `XDG_RUNTIME_DIR`，保留 `HOME`、`PATH`、Git/SSH 与普通开发工具。
+2. **跨 Profile 并发与恢复归属**：同一项目目录下可同时运行或分别停止 `Profile A` 与 `Profile B` 的 Claude 会话。当全局当前选中为 `Profile B` 时恢复 `Profile A` 的已停止会话，Harbor 严格按会话记录的 `Profile A` `EnvironmentID` 解析配置根、核查 `Profile A` 下的 `<UUID_A>.jsonl`、hook、`SettingsDigest` 与活跃写进程，启动 `claude --resume <UUID_A>` 回到 `Profile A` 的登录与历史，绝不串入 `Profile B`。
+
+### 4.3 阶段 2 验收条件
+1. **Go 单元与竞态测试**：覆盖新隔离 Profile 双客户端目录创建、旧隔离 Profile 显式补建 `claude` 根、宿主 `ANTHROPIC_*` / `CLAUDE_*` 环境变量剥离、隔离 Profile 自动安装 hook、多 Claude Profile 下 `New session` 切换与 `Accounts` 只读 `auth status` 展示、当选中 B 时精确恢复 A、以及目录缺失/替换/越权权限（非 `0700`）阻断。
+2. **双 Profile 隔离真机客户端验收（macOS arm64 + CNB Linux amd64 + 跨机 SSH 远端）**：
+   - 在同一项目下创建两个隔离 Claude Profile（`Profile A`、`Profile B`），验证两者各自的 `CLAUDE_CONFIG_DIR`（`claude auth status --json` 的 `configDirectory`）、认证来源、Herdr hook、对话历史（`<Profile>/claude/projects/.../<UUID>.jsonl`）完全独立；
+   - 验证选中 `Profile B` 时恢复 `Profile A` 会话仍携带 `Profile A` 的第一轮上下文并命中 `Profile A` 各自配置的上游/凭据，且 `Profile B` 配置与历史零改动；
+   - **平台凭据存储实证分别记录**：
+     - **macOS Keychain**：核验两个 `CLAUDE_CONFIG_DIR` 对应的 Keychain service 命名空间（`Claude Code-credentials-<sha256_8>`）区分行为与真实官方登录证据（涉及真实账号登录时由用户在受管终端亲自完成）；
+     - **Linux 凭据文件**：在 CNB Linux amd64 上核验两个隔离配置根各自的凭据文件（`<CLAUDE_CONFIG_DIR>/.credentials.json`）与 `claude auth status --json` 隔离；
+     - **跨机 SSH 远端**：核验远端服务端两个隔离 Profile 的配置根、登录状态、断线重连及重启后按原 Profile 恢复。

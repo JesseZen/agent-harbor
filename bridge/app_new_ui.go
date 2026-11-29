@@ -939,39 +939,14 @@ func (m harborModel) switchDraftClaudeProfile(target *profile) (tea.Model, tea.C
 	return m.serviceTask(func() error {
 		var err error
 		if target != nil {
-			binding, err = bindingOf(*target, claudeClient)
-			if err != nil && target.Kind == profileIsolated {
-				binding, err = m.service.EnsureProfileClaudeBinding(target.ID)
-			}
+			binding, err = claudeDraftBinding(*target)
 		} else {
-			for _, candidate := range []*profileBinding{m.draft.Profile, m.activeProfile} {
-				if candidate == nil {
-					continue
-				}
-				if candidate.Client == claudeClient {
-					binding = *candidate
-					break
-				}
-				if p, ok := m.profileForBinding(candidate); ok && p.Kind == profileIsolated {
-					binding, err = bindingOf(p, claudeClient)
-					if err != nil {
-						binding, err = m.service.EnsureProfileClaudeBinding(p.ID)
-					}
-					break
-				}
-			}
-			if binding.ProfileID == "" && err == nil {
-				binding, err = m.service.EnsureClaudeProfileBinding()
-			}
+			binding, profiles, err = newSessionClaudeProfile(m.service, m.draft.Profile, m.activeProfile)
 		}
-		if err != nil {
-			return err
+		if err == nil && binding.EnvironmentID != "" {
+			_, err = m.service.ResolveProfileClient(profileClientRequest{Binding: binding})
 		}
-		if _, err := m.service.ResolveProfileClient(profileClientRequest{Binding: binding}); err != nil {
-			return err
-		}
-		profiles, _ = m.service.Profiles()
-		return nil
+		return err
 	}, func(n *harborModel, err error) tea.Cmd {
 		if err != nil {
 			n.notice = err.Error()
@@ -984,7 +959,8 @@ func (m harborModel) switchDraftClaudeProfile(target *profile) (tea.Model, tea.C
 			n.profiles = profiles
 		}
 		n.setDraftClient(claudeClient)
-		n.draft.Profile, n.draft.Connection = &binding, "local"
+		n.setDraftProfile(&binding)
+		n.draft.Connection = "local"
 		n.draft.Instance, n.draft.Model = "", ""
 		n.draft.ResponsesFormat, n.draft.ResponsesLiteModel = "", ""
 		n.screen, n.formPane, n.formDrawerMode, n.uiFocus, n.notice = "new-form", "left", "", "", ""
@@ -1050,7 +1026,7 @@ func activateClient(m harborModel, c clientCapability) (tea.Model, tea.Cmd, bool
 					n.environment.AGYVersion = agyEnv.AGYVersion
 				}
 			}
-			n.draft.Profile = &binding
+			n.setDraftProfile(&binding)
 			n.draft.Connection = "local"
 			n.draft.Instance, n.draft.Model = "", ""
 			n.draft.ResponsesFormat, n.draft.ResponsesLiteModel = "", ""
@@ -1176,7 +1152,7 @@ func activateClient(m harborModel, c clientCapability) (tea.Model, tea.Cmd, bool
 				savedBinding := binding
 				n.formCodexProfile = &savedBinding
 			}
-			n.draft.Profile = &binding
+			n.setDraftProfile(&binding)
 			n.setDraftClient(kind)
 			if kind == "codex" && fromDedicatedNative {
 				n.draft.CodexOptions = n.environment.CodexOptions.saved()

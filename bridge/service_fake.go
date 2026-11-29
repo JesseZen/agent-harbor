@@ -314,10 +314,7 @@ func (f *fakeApplicationService) EnsureClaudeProfileBinding() (profileBinding, e
 			if p.ID != f.SelectedProfile.ProfileID {
 				continue
 			}
-			if p.Kind == profileIsolated {
-				return f.EnsureProfileClaudeBinding(p.ID)
-			}
-			if b, err := bindingOf(p, claudeClient); err == nil {
+			if b, err := claudeDraftBinding(p); err == nil {
 				return b, nil
 			}
 		}

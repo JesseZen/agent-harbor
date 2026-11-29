@@ -71,9 +71,6 @@ func (h harborService) ensureClaudeProfile() (profile, error) {
 		return profile{}, err
 	}
 	if result.ID != "" {
-		if _, err := bindingOf(result, claudeClient); err != nil {
-			return ensureIsolatedClaudeProfile(result.ID)
-		}
 		return result, nil
 	}
 	return ensureExistingClaudeProfile()
@@ -240,12 +237,10 @@ func resolveClaudeProfile(b profileBinding, p profile, h profileClientHome) (pro
 func isolatedClaudeVariable(key string) bool {
 	switch key {
 	case "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_API_KEY_HELPER_TTL_MS",
-		"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
-		"CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
-		"CLAUDE_CODE_USE_MANTLE", "AGENT_HARBOR_MAGPIE_KEY":
+		"AGENT_HARBOR_MAGPIE_KEY":
 		return true
 	default:
-		return strings.HasPrefix(key, "ANTHROPIC_")
+		return strings.HasPrefix(key, "ANTHROPIC_") || strings.HasPrefix(key, "CLAUDE_CODE_USE_")
 	}
 }
 

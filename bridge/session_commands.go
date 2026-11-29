@@ -480,9 +480,15 @@ func newSessionCommand(alias string, args []string) error {
 	}
 
 	if *profileID != "" {
-		b, err := findProfileBinding(*profileID, clientVal)
-		if clientVal == claudeClient && errors.Is(err, ErrProfileUnsupported) {
-			b, err = appService.EnsureProfileClaudeBinding(*profileID)
+		p, err := findProfile(*profileID)
+		if err != nil {
+			return err
+		}
+		var b profileBinding
+		if clientVal == claudeClient {
+			b, err = claudeDraftBinding(p)
+		} else {
+			b, err = bindingOf(p, clientVal)
 		}
 		if err != nil {
 			return err

@@ -297,7 +297,7 @@ func (m harborModel) appendClaudeAccountSection(p *uiPage) {
 	if status := m.claudeAccount; status != nil && status.Binding == binding {
 		switch {
 		case !status.Checked:
-			state, row = "unavailable", firstNonEmpty(status.Notice, "Claude Code login status unavailable")
+			state, row = "unverified", firstNonEmpty(status.Notice, "Claude Code login status unavailable")
 		case status.LoggedIn:
 			state, row = "signed in", "Signed in"
 			if status.AuthMethod != "" {
@@ -307,11 +307,19 @@ func (m harborModel) appendClaudeAccountSection(p *uiPage) {
 			state, row = "signed out", "Not signed in"
 		}
 	}
-	if p.Width >= 60 {
-		name := cleanUI(m.profileShortLabel(&binding))
+	profName := cleanUI(m.profileShortLabel(&binding))
+	switch {
+	case p.Width >= 60 && profName != "":
 		prefix, suffix := "Profile: ", " · "+state
 		nameWidth := p.Width - 2 - ansi.StringWidth(claudeLabel+prefix+suffix) - 7
-		meta = prefix + ansi.Truncate(name, max(1, nameWidth), "…") + suffix
+		meta = prefix + ansi.Truncate(profName, max(1, nameWidth), "…") + suffix
+	case p.Width >= 44 && profName != "":
+		suffix := " · " + state
+		nameWidth := 14
+		if colorOff() {
+			nameWidth = min(nameWidth, p.Width-2-ansi.StringWidth("── "+claudeLabel+" ("+suffix+") "))
+		}
+		meta = ansi.Truncate(profName, nameWidth, "…") + suffix
 	}
 	appendAccountClient(p, claudeLabel, meta)
 	p.line(paint(fg("text"), ansi.Truncate(cleanUI(row), max(1, p.Width-2), "…")))

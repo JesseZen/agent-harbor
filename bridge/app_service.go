@@ -47,7 +47,7 @@ func (h harborService) EnsureClaudeProfileBinding() (profileBinding, error) {
 	if err != nil {
 		return profileBinding{}, err
 	}
-	return bindingOf(p, claudeClient)
+	return claudeDraftBinding(p)
 }
 
 func (h harborService) InspectClaudeAccount(ctx context.Context, b profileBinding) (claudeAccountStatus, error) {
@@ -73,6 +73,10 @@ func (h harborService) InspectClaudeAccount(ctx context.Context, b profileBindin
 	}
 	if errors.Is(err, errClaudeAuthDirectory) {
 		return result, err
+	}
+	if err == nil && status.ConfigDirectory == "" {
+		result.Notice = "Claude auth status did not report configDirectory; open a Claude session to verify login."
+		return result, nil
 	}
 	if err != nil || status.LoggedIn == nil {
 		result.Notice = "Claude Code login status unavailable"

@@ -61,11 +61,12 @@ func (o sessionPopupOrigin) sessionID(sessions []sessionView) string {
 }
 
 type appNewReady struct {
-	generation  uint64
-	environment appEnvironment
-	profiles    []profile
-	models      []catalogModel
-	err         error
+	generation   uint64
+	environment  appEnvironment
+	draftProfile *profileBinding
+	profiles     []profile
+	models       []catalogModel
+	err          error
 }
 type appCreated struct {
 	record session
@@ -1179,6 +1180,9 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			Instance: msg.environment.LastMagpieInstance, Model: msg.environment.LastMagpieModel,
 			CodexOptions: msg.environment.CodexOptions.saved(),
 		}
+		if msg.draftProfile != nil {
+			m.draft.Profile = msg.draftProfile
+		}
 		if msg.environment.Profile != nil && msg.environment.Profile.Client == agyClient {
 			m.draft.Client = agyClient
 			m.draft.Connection = "local"
@@ -1186,7 +1190,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.draft.CodexOptions = nil
 			m.draft.AGYOptions = msg.environment.AGYOptions.saved()
 		}
-		if msg.environment.Profile != nil && msg.environment.Profile.Client == claudeClient {
+		if m.draft.Profile != nil && m.draft.Profile.Client == claudeClient {
 			m.draft.Client, m.draft.Connection = claudeClient, "local"
 			m.draft.Instance, m.draft.Model, m.draft.CodexOptions = "", "", nil
 		}
@@ -1226,6 +1230,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.screen = msg.page
 		m.notice = ""
 		if msg.err != nil {
+			m.draft.RecoveryChoice = ""
 			m.notice = msg.err.Error()
 		}
 		return m, nil
@@ -1253,6 +1258,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			if msg.err != nil {
+				m.draft.RecoveryChoice = ""
 				m.screen = "new-form"
 				m.formFocus = 0
 				m.notice = msg.err.Error()

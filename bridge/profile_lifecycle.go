@@ -21,6 +21,14 @@ func bindingOf(p profile, client string) (profileBinding, error) {
 	return profileBinding{}, ErrProfileUnsupported
 }
 
+func claudeDraftBinding(p profile) (profileBinding, error) {
+	b, err := bindingOf(p, claudeClient)
+	if err != nil && p.Kind == profileIsolated && len(p.Clients) == 1 && p.Clients[0].Client == "codex" {
+		return profileBinding{WorkspaceID: p.WorkspaceID, ProfileID: p.ID, Client: claudeClient}, nil
+	}
+	return b, err
+}
+
 func primaryProfileBinding(p profile) (profileBinding, error) {
 	if b, err := bindingOf(p, "codex"); err == nil {
 		return b, nil
@@ -77,22 +85,10 @@ func (h harborService) createInitialCodexProfile(selectCreated bool) (profile, e
 	}
 	hasCodexData := profileDirectoryHasData(home) || sqlite != home && profileDirectoryHasData(sqlite)
 	for _, r := range records {
-		if r.CLI != agyClient && r.CLI != claudeClient {
+		if r.CLI != agyClient {
 			hasCodexData = true
 			break
 		}
-	}
-	hasClaudeData := hasClaudeProfileData(env, records)
-	if selectCreated && !hasCodexData && hasClaudeData {
-		p, err := ensureExistingClaudeProfile()
-		if err != nil {
-			return profile{}, err
-		}
-		b, err := bindingOf(p, claudeClient)
-		if err != nil {
-			return profile{}, err
-		}
-		return p, h.SelectProfile(b)
 	}
 	req := profileCreateRequest{Name: "Default", Kind: profileIsolated}
 	if hasCodexData {
@@ -114,19 +110,19 @@ func (h harborService) createInitialCodexProfile(selectCreated bool) (profile, e
 	return p, nil
 }
 
-func (h harborService) ensureNativeClientProfile(client string) (profile, error) {
+func (h harborService) ensureNativeClientBinding(client string) (profileBinding, error) {
 	switch client {
 	case claudeClient:
-		return h.ensureClaudeProfile()
+		return h.EnsureClaudeProfileBinding()
 	case agyClient:
-		return h.ensureAGYProfile()
+		return h.EnsureAGYProfileBinding()
 	default:
-		return profile{}, ErrProfileUnsupported
+		return profileBinding{}, ErrProfileUnsupported
 	}
 }
 
-// EnsureProfileClaudeBinding is an explicit selection effect. Resolution and
-// recovery can only use a binding already present in the registry.
+// EnsureProfileClaudeBinding provisions a legacy isolated Profile on explicit
+// Profile selection or session creation.
 func (harborService) EnsureProfileClaudeBinding(profileID string) (profileBinding, error) {
 	if !validID(profileID) {
 		return profileBinding{}, ErrProfileIdentity
@@ -252,6 +248,27 @@ func (h harborService) EnsureProfiles() (profile, error) {
 		return profile{}, err
 	}
 	if len(profiles) == 0 {
+		env, err := userEnvironment()
+		if err != nil {
+			return profile{}, err
+		}
+		if codexVersion(env) == "unknown" && agyVersion(env) == "" && claudeVersion(env) != "" {
+			records, err := initialProfileSessions()
+			if err != nil {
+				return profile{}, err
+			}
+			if hasClaudeProfileData(env, records) {
+				p, err := ensureExistingClaudeProfile()
+				if err != nil {
+					return profile{}, err
+				}
+				b, err := bindingOf(p, claudeClient)
+				if err != nil {
+					return profile{}, err
+				}
+				return p, h.SelectProfile(b)
+			}
+		}
 		return h.createInitialCodexProfile(true)
 	}
 	selected := profiles[0]

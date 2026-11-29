@@ -316,8 +316,16 @@ func (m harborModel) updateForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m *harborModel) setDraftProfile(binding *profileBinding) {
+	if !sameProfileBinding(m.draft.Profile, binding) {
+		m.draft.RecoveryChoice = ""
+	}
+	m.draft.Profile = binding
+}
+
 func (m *harborModel) setDraftClient(client string) {
 	if m.selectedClient() != client {
+		m.draft.RecoveryChoice = ""
 		m.draft.CodexOptions = nil
 		m.draft.AGYOptions = nil
 		if client == "codex" {

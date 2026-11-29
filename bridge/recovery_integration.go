@@ -202,11 +202,7 @@ func prepareNativeTerminalDraft(d sessionDraft, recoverySetup string, in io.Read
 	}
 	service := harborService{}
 	if d.Profile == nil {
-		selected, err := service.ensureNativeClientProfile(d.Client)
-		if err != nil {
-			return d, err
-		}
-		binding, err := bindingOf(selected, d.Client)
+		binding, err := service.ensureNativeClientBinding(d.Client)
 		if err != nil {
 			return d, err
 		}
@@ -245,6 +241,13 @@ func (h harborService) PrepareRecovery(d sessionDraft) error {
 func (h harborService) prepareBoundRecovery(d sessionDraft, in io.Reader, out io.Writer) error {
 	if (d.Client != "codex" && d.Client != agyClient && d.Client != claudeClient) || d.Profile == nil || os.Getenv("HERDR_BIN_PATH") == "" {
 		return nil
+	}
+	if d.Client == claudeClient && isPendingClaudeBinding(d.Profile) {
+		var err error
+		d, err = h.provisionClaudeDraft(d)
+		if err != nil {
+			return err
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

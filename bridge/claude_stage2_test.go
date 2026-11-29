@@ -185,6 +185,7 @@ func TestClaudeStage2DefaultInitializationAndSelection(t *testing.T) {
 	for _, tc := range []struct {
 		name                                             string
 		claudeFirst, codexData, claudeData, legacyClaude bool
+		codexAvailable                                   bool
 	}{
 		{name: "clean workspace"},
 		{name: "clean Claude-only workspace", claudeFirst: true},
@@ -192,10 +193,13 @@ func TestClaudeStage2DefaultInitializationAndSelection(t *testing.T) {
 		{name: "existing Claude through workspace initialization", claudeData: true},
 		{name: "legacy Claude session", claudeFirst: true, legacyClaude: true},
 		{name: "Claude first with existing Codex", claudeFirst: true, codexData: true},
-		{name: "existing Codex and Claude", codexData: true, claudeData: true},
+		{name: "existing Codex and Claude", codexData: true, claudeData: true, codexAvailable: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newClaudeStageFixtureWithoutData(t)
+			if tc.codexAvailable {
+				installClaudeTestCodex(t, f.bin)
+			}
 			if tc.codexData {
 				writeClaudeFixture(t, filepath.Join(f.root, "codex", "config.toml"), "")
 			}
@@ -270,13 +274,68 @@ func TestClaudeStage2DefaultInitializationAndSelection(t *testing.T) {
 	}
 }
 
+func installClaudeTestCodex(t *testing.T, bin string) {
+	t.Helper()
+	if err := writeNativeClientFixture(filepath.Join(bin, "codex"), []byte("#!/bin/sh\necho 'codex-cli 0.172.0'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestClaudeStage2WorkspaceDefaultWithAmbientClaudeData(t *testing.T) {
+	for _, tc := range []struct {
+		name, otherClient, wantClient, wantName string
+		wantKind                                profileKind
+		codexData                               bool
+	}{
+		{name: "Claude only", wantClient: claudeClient, wantName: "Claude environment", wantKind: profileExisting},
+		{name: "Codex installed", otherClient: "codex", wantClient: "codex", wantName: "Default", wantKind: profileIsolated},
+		{name: "Codex installed with data", otherClient: "codex", wantClient: "codex", wantName: "Existing environment", wantKind: profileExisting, codexData: true},
+		{name: "Antigravity installed", otherClient: agyClient, wantClient: "codex", wantName: "Default", wantKind: profileIsolated},
+		{name: "Claude unavailable", otherClient: "none", wantClient: "codex", wantName: "Default", wantKind: profileIsolated},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newClaudeStageFixtureWithoutData(t)
+			t.Setenv("CLAUDE_CONFIG_DIR", "")
+			ambient := filepath.Join(f.root, ".claude")
+			claudeFixtureMkdir(t, ambient)
+			writeClaudeFixture(t, filepath.Join(ambient, "existing-data"), "synthetic Claude settings")
+			switch tc.otherClient {
+			case "codex":
+				installClaudeTestCodex(t, f.bin)
+			case agyClient:
+				if err := writeNativeClientFixture(filepath.Join(f.bin, agyClient), []byte("#!/bin/sh\necho 1.0.0\n"), 0700); err != nil {
+					t.Fatal(err)
+				}
+			case "none":
+				if err := os.Remove(filepath.Join(f.bin, claudeClient)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.codexData {
+				writeClaudeFixture(t, filepath.Join(f.root, "codex", "config.toml"), "")
+			}
+			p, err := f.service.EnsureProfiles()
+			if err != nil || p.Kind != tc.wantKind || p.Name != tc.wantName {
+				t.Fatalf("initialized %+v, %v, want %s (%s)", p, err, tc.wantName, tc.wantKind)
+			}
+			env, err := f.service.Environment()
+			if err != nil || env.Profile == nil || env.Profile.ProfileID != p.ID || env.Profile.Client != tc.wantClient {
+				t.Fatalf("selected %+v, %v, want %s binding for %s", env.Profile, err, tc.wantClient, p.Name)
+			}
+			if tc.wantClient == claudeClient && env.LocalHome != ambient {
+				t.Fatal("Claude Profile did not bind the ambient configuration")
+			}
+		})
+	}
+}
+
 func TestClaudeStage2IsolatedEnvironmentStripsAmbientAuth(t *testing.T) {
 	f := newClaudeStageFixture(t)
 	drop := []string{
 		"ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_FUTURE_SELECTOR",
 		"CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_API_KEY_HELPER_TTL_MS", "CLAUDE_CODE_USE_BEDROCK",
 		"CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_ANTHROPIC_AWS",
-		"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", "CLAUDE_CODE_USE_MANTLE", "AGENT_HARBOR_MAGPIE_KEY",
+		"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", "CLAUDE_CODE_USE_MANTLE", "CLAUDE_CODE_USE_FUTURE_PROVIDER", "AGENT_HARBOR_MAGPIE_KEY",
 	}
 	for _, key := range drop {
 		t.Setenv(key, "ambient-test-value")
@@ -311,6 +370,7 @@ func TestClaudeStage2IsolatedEnvironmentStripsAmbientAuth(t *testing.T) {
 	}
 	shared := f.resolve(t, claudeBindingForTest(t, existing))
 	if environmentValue(shared.Environment, "ANTHROPIC_API_KEY") != "ambient-test-value" ||
+		environmentValue(shared.Environment, "CLAUDE_CODE_USE_FUTURE_PROVIDER") != "ambient-test-value" ||
 		environmentValue(shared.Environment, "CLAUDE_CONFIG_DIR") != f.config {
 		t.Fatal("the existing Profile lost its ambient configuration")
 	}
@@ -605,6 +665,16 @@ echo 'secret diagnostic marker' >&2
 	}
 	t.Setenv("CLAUDE_TEST_AUTH_DIR", "")
 	t.Setenv("CLAUDE_TEST_LOGGED_IN", "true")
+	t.Setenv("CLAUDE_TEST_AUTH_METHOD", "claude.ai")
+	got, err = f.service.InspectClaudeAccount(context.Background(), a)
+	if err != nil || got.Checked || got.LoggedIn || got.AuthMethod != "" || got.Notice != "Claude auth status did not report configDirectory; open a Claude session to verify login." {
+		t.Fatalf("missing configuration directory reported a verified login: %+v, %v", got, err)
+	}
+	connection, err := claudeConnectionEvidence(binary, ae.Home, ae.Home, f.resolve(t, a).Environment)
+	if err != nil || connection.AuthMethod != "claude.ai" {
+		t.Fatalf("launch evidence rejected a missing configuration directory: %+v, %v", connection, err)
+	}
+	t.Setenv("CLAUDE_TEST_AUTH_DIR", ae.Home)
 	t.Setenv("CLAUDE_TEST_AUTH_METHOD", "private-fixture-token")
 	t.Setenv("CLAUDE_TEST_API_PROVIDER", "secret@example.test")
 	got, err = f.service.InspectClaudeAccount(context.Background(), a)

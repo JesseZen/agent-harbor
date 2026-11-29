@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -106,7 +108,7 @@ func TestClaudeTUISwitchToNeutralPreservesCompatibleBinding(t *testing.T) {
 		}
 		m.profiles = f.ProfileRecords
 		m.formCodexProfile = &savedCodex
-		m.draft = sessionDraft{Client: claudeClient, Profile: &claude, Connection: "local"}
+		m.draft = sessionDraft{Client: claudeClient, Profile: &claude, Connection: "local", RecoveryChoice: "skip"}
 		next, cmd, _ := activateClient(m, clientCapability{Target: tc.kind, Command: tc.kind, Available: true})
 		result := settleApp(next, cmd).(harborModel)
 		if result.formCodexProfile == nil || *result.formCodexProfile != savedCodex {
@@ -114,7 +116,7 @@ func TestClaudeTUISwitchToNeutralPreservesCompatibleBinding(t *testing.T) {
 		}
 		if tc.compatible {
 			want, _ := bindingOf(existing, tc.kind)
-			if result.draft.Profile == nil || *result.draft.Profile != want || result.selectedClient() != tc.kind {
+			if result.draft.Profile == nil || *result.draft.Profile != want || result.selectedClient() != tc.kind || result.draft.RecoveryChoice != "" {
 				t.Fatalf("switch to %s selected %+v, want %+v", tc.kind, result.draft.Profile, want)
 			}
 		} else if result.draft.Profile == nil || *result.draft.Profile != claude || result.selectedClient() != claudeClient || !strings.Contains(result.notice, "Existing environment") {
@@ -347,13 +349,17 @@ func TestClaudeTUIMultiProfileWorkbench(t *testing.T) {
 				}
 				key("right")
 				checkDraft(a.ID, claudeIsolatedConfigNote)
-				if got := claudeBindingForTest(t, f.ProfileRecords[1]); *m.draft.Profile != got {
-					t.Fatalf("%v draft did not use the provisioned binding: %v", size, got)
+				if m.draft.Profile.EnvironmentID != "" || len(f.ProfileRecords[1].Clients) != 1 {
+					t.Fatalf("%v stepper unexpectedly provisioned the legacy Profile", size)
 				}
 				key("right")
 				checkDraft(b.ID, claudeIsolatedConfigNote)
+				m.draft.RecoveryChoice = "yes"
 				key("right")
 				checkDraft(shared.ProfileID, claudeSharedConfigNote)
+				if m.draft.RecoveryChoice != "" {
+					t.Fatalf("%v Profile stepper carried approval into the shared Profile", size)
+				}
 				key("left")
 				checkDraft(b.ID, claudeIsolatedConfigNote)
 				if m.newSessionIsSplit() {
@@ -367,6 +373,7 @@ func TestClaudeTUIMultiProfileWorkbench(t *testing.T) {
 					key("up")
 					key("enter")
 					checkDraft(a.ID, claudeIsolatedConfigNote)
+					m.draft.RecoveryChoice = "skip"
 					key("tab")
 					for _, hit := range m.newFormWorkbenchPage().Hits {
 						if hit.ID == "new-profile:"+shared.ProfileID {
@@ -379,6 +386,9 @@ func TestClaudeTUIMultiProfileWorkbench(t *testing.T) {
 						}
 					}
 					checkDraft(shared.ProfileID, claudeSharedConfigNote)
+					if m.draft.RecoveryChoice != "" || len(f.ProfileRecords[1].Clients) != 1 {
+						t.Fatalf("%v drawer carried approval or provisioned the legacy Profile", size)
+					}
 					key("right")
 				}
 				m.formFocus = formName
@@ -395,6 +405,126 @@ func TestClaudeTUIMultiProfileWorkbench(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestClaudeTUINewCancelDefersLegacyProfileProvisioning(t *testing.T) {
+	f := newClaudeStage2HookFixture(t)
+	p := claudeStage2CodexOnly(t, f)
+	codex := bindingFor(p)
+	if err := f.service.SelectProfile(codex); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENT_HARBOR_BRIDGE_LAUNCH_CWD", f.project)
+	before := claudeStage2Registry(t, f)
+	base := filepath.Join(f.state, "profiles", p.ID)
+	assertUnprovisioned := func() {
+		t.Helper()
+		if !bytes.Equal(before, claudeStage2Registry(t, f)) {
+			t.Fatal("preview changed profiles.json")
+		}
+		for _, name := range []string{"claude", "claude-runtime"} {
+			if _, err := os.Lstat(filepath.Join(base, name)); !os.IsNotExist(err) {
+				t.Fatalf("preview touched %s: %v", name, err)
+			}
+		}
+	}
+	m := newHarborModel(f.service)
+	m.width, m.height = 100, 30
+	key := func(k string) {
+		t.Helper()
+		next, cmd := m.Update(uiKey(k))
+		m = settleApp(next, cmd).(harborModel)
+	}
+	key("n")
+	if m.screen != "new-form" || !isPendingClaudeBinding(m.draft.Profile) || m.draft.Profile.ProfileID != p.ID ||
+		!sameProfileBinding(m.activeProfile, &codex) || m.claudeDraftConfigNote() != claudeIsolatedConfigNote {
+		t.Fatalf("new form did not preview the isolated Claude Profile: %s, %+v, %s", m.screen, m.draft.Profile, m.notice)
+	}
+	assertUnprovisioned()
+	key("esc")
+	if m.screen != "sessions" {
+		t.Fatalf("cancel left the form open: %s", m.screen)
+	}
+	assertUnprovisioned()
+	activation := m
+	activation.draft = sessionDraft{Profile: &codex, Connection: "local", RecoveryChoice: "skip"}
+	activated, activate, _ := activateClient(activation, clientCapability{Target: claudeClient, Command: claudeClient, Available: true})
+	activation = settleApp(activated, activate).(harborModel)
+	if !isPendingClaudeBinding(activation.draft.Profile) || activation.draft.Profile.ProfileID != p.ID || activation.draft.RecoveryChoice != "" {
+		t.Fatalf("switch to Claude should preview the legacy Profile and clear approval: %+v", activation.draft)
+	}
+	assertUnprovisioned()
+	key("n")
+	// Exercise the normal submit command through record creation without opening a pane.
+	next, cmd := m.Update(uiKey("ctrl+s"))
+	msg := cmd().(appPreparedDraft)
+	if msg.result.err != nil {
+		t.Fatal(msg.result.err)
+	}
+	next, open := next.Update(msg)
+	created := next.(harborModel).reviewed
+	profiles, err := f.service.Profiles()
+	if err != nil || len(profiles) != 1 || len(profiles[0].Clients) != 2 || open == nil ||
+		!sameProfileBinding(created.Profile, msg.draft.Profile) || created.CLI != claudeClient {
+		t.Fatalf("submit did not provision and create the Claude session: %+v, %+v, %v", created, profiles, err)
+	}
+	bound := claudeBindingForTest(t, profiles[0])
+	if !sameProfileBinding(created.Profile, &bound) {
+		t.Fatalf("session did not use the provisioned binding: %+v, want %+v", created.Profile, bound)
+	}
+	if _, err := os.Stat(filepath.Join(base, "claude", "hooks", "herdr-agent-state.sh")); err != nil {
+		t.Fatalf("missing prepared hook: %v", err)
+	}
+	assertEmptyPrivateClaudeRoot(t, filepath.Join(base, "claude-runtime"))
+	if records, err := initialProfileSessions(); err != nil || len(records) != 1 || records[0].ID != created.ID {
+		t.Fatalf("expected a stored session for %s: %+v, %v", created.ID, records, err)
+	}
+}
+
+type claudeRecoveryFailureService struct {
+	*fakeApplicationService
+	failPrepare bool
+	err         error
+}
+
+func (f claudeRecoveryFailureService) PrepareRecovery(d sessionDraft) error {
+	if d.RecoveryChoice == "" {
+		return errRecoveryChoice
+	}
+	if f.failPrepare {
+		return f.err
+	}
+	return nil
+}
+
+func (f claudeRecoveryFailureService) Create(sessionDraft) (session, error) {
+	return session{}, f.err
+}
+
+func TestClaudeTUIFailedRecoverySetupClearsChoice(t *testing.T) {
+	for _, failPrepare := range []bool{true, false} {
+		for _, choice := range []string{"y", "s"} {
+			f, shared, view := claudeTUIFixture(t)
+			failure := errors.New("fixture creation failed")
+			m := newHarborModel(claudeRecoveryFailureService{f, failPrepare, failure})
+			m.screen, m.formActive = "new-form", true
+			m.draft = sessionDraft{Profile: &shared, Client: claudeClient, Connection: "local", Directory: view.WorkingDirectory}
+			next, cmd := m.Update(uiKey("ctrl+s"))
+			next = settleApp(next, cmd)
+			if got := next.(harborModel).screen; got != "new-recovery" {
+				t.Fatalf("expected setup choice, got %s", got)
+			}
+			next, cmd = next.Update(uiKey(choice))
+			m = settleApp(next, cmd).(harborModel)
+			if m.screen != "new-form" || m.notice != failure.Error() || m.draft.RecoveryChoice != "" {
+				t.Fatalf("failPrepare=%v, %s retained approval after failure: %s, %q, %q", failPrepare, choice, m.screen, m.notice, m.draft.RecoveryChoice)
+			}
+			next, cmd = m.Update(uiKey("ctrl+s"))
+			if m = settleApp(next, cmd).(harborModel); m.screen != "new-recovery" {
+				t.Fatalf("retry did not ask for a fresh choice: %s, %q", m.screen, m.notice)
+			}
+		}
 	}
 }
 
@@ -448,17 +578,22 @@ func TestClaudeTUIAccountsRefreshAndRejectsStaleProfiles(t *testing.T) {
 			if mode == "ascii" {
 				t.Setenv("AGENT_HARBOR_ASCII", "1")
 			}
-			for _, size := range [][2]int{{160, 45}, {100, 30}, {80, 24}, {60, 24}, {46, 15}} {
+			for _, size := range [][2]int{{160, 45}, {100, 30}, {80, 24}, {60, 24}, {58, 21}, {46, 15}, {44, 15}, {43, 15}} {
 				resized, _ := m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 				view := ansi.Strip(resized.View())
 				assertClaudeTUIFits(t, size, "accounts", view)
 				meta := " · signed in"
 				method := "Signed in · claude.ai"
+				switch {
+				case size[0] == 58:
+					meta = "Profile A Pro…" + meta
+				case size[0] < 44:
+					meta = "Native terminal"
+				case size[0] == 44 && colorOff():
+					meta += ")"
+				}
 				if mode == "ascii" {
 					meta, method = chromeText(meta), chromeText(method)
-				}
-				if size[0] < 60 {
-					meta = "Native terminal"
 				}
 				if !strings.Contains(view, meta) || !strings.Contains(view, method) {
 					t.Fatalf("%v expected signed in and %q:\n%s", size, meta, view)
@@ -495,6 +630,17 @@ func TestClaudeTUIAccountsRefreshAndRejectsStaleProfiles(t *testing.T) {
 		if !strings.Contains(view, want) {
 			t.Fatalf("Accounts missing %q:\n%s", want, view)
 		}
+	}
+	narrow := m
+	narrow.width, narrow.height = 58, 21
+	if view := ansi.Strip(narrow.View()); !strings.Contains(view, "Profile B · signed out") {
+		t.Fatalf("narrow Accounts lost the second Profile:\n%s", view)
+	}
+	status := *narrow.claudeAccount
+	status.Checked = false
+	narrow.claudeAccount = &status
+	if view := ansi.Strip(narrow.View()); !strings.Contains(view, "Profile B · unverified") {
+		t.Fatalf("narrow Accounts lost the unverified status:\n%s", view)
 	}
 	stale := m.beginClaudeAccountInspect()()
 	f.ClaudeAccounts[claudeB] = claudeAccountStatus{Checked: true, LoggedIn: true, AuthMethod: "oauth"}

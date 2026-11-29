@@ -40,8 +40,8 @@ Harbor. In New session, choose an isolated Profile or a registered existing
 Claude environment. When several Profiles are available, use the Profile
 stepper or the drawer in the wide layout. On the CLI, use
 `ah new --client claude --profile <ID>` to select either kind. An isolated
-Profile keeps its own configuration, history, and login. Explicitly choosing
-a legacy Codex-only isolated Profile for Claude initializes its empty Claude
+Profile keeps its own configuration, history, and login. Submitting a Claude
+session with a legacy Codex-only isolated Profile initializes its empty Claude
 directories. An existing environment binds the canonical `CLAUDE_CONFIG_DIR`
 (or `$HOME/.claude`) and uses Claude's shared settings and login. Harbor
 validates configuration and project directory identities before launch and

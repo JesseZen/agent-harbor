@@ -232,6 +232,7 @@ func (h harborService) get(ctx context.Context, id string, cached bool) (session
 }
 func (h harborService) Draft(d sessionDraft) (sessionDraft, error) {
 	var environment profileClientEnvironment
+	pendingClaude := isPendingClaudeBinding(d.Profile)
 	if d.Client == agyIntegrationTarget || (d.Profile != nil && d.Profile.Client == agyIntegrationTarget) {
 		return d, errors.New("use canonical client kind \"agy\" instead of \"antigravity_cli\"")
 	}
@@ -242,10 +243,12 @@ func (h harborService) Draft(d sessionDraft) (sessionDraft, error) {
 		if d.Client != d.Profile.Client {
 			return d, ErrProfileIdentity
 		}
-		var err error
-		environment, err = h.ResolveProfileClient(profileClientRequest{Binding: *d.Profile})
-		if err != nil {
-			return d, err
+		if !pendingClaude {
+			var err error
+			environment, err = h.ResolveProfileClient(profileClientRequest{Binding: *d.Profile})
+			if err != nil {
+				return d, err
+			}
 		}
 		if d.Connection == "magpie" && d.Client != claudeClient {
 			form, err := h.ProfileCodexConnection(context.Background(), profileClientRequest{Binding: *d.Profile})
@@ -267,7 +270,7 @@ func (h harborService) Draft(d sessionDraft) (sessionDraft, error) {
 		}
 		if d.Client == claudeClient {
 			env := environment.Environment
-			if d.Profile == nil {
+			if d.Profile == nil || pendingClaude {
 				var err error
 				env, err = userEnvironment()
 				if err != nil {
@@ -383,7 +386,36 @@ func (h harborService) Draft(d sessionDraft) (sessionDraft, error) {
 	if err := agyOptionsValue(d.AGYOptions).validate(d.Client, true); err != nil {
 		return d, err
 	}
+	if pendingClaude {
+		return h.provisionClaudeDraft(d)
+	}
 	return d, nil
+}
+
+func isPendingClaudeBinding(b *profileBinding) bool {
+	return b != nil && b.Client == claudeClient && b.EnvironmentID == ""
+}
+
+func (h harborService) provisionClaudeDraft(d sessionDraft) (sessionDraft, error) {
+	profiles, err := h.Profiles()
+	if err != nil {
+		return d, err
+	}
+	for _, p := range profiles {
+		if p.ID != d.Profile.ProfileID || p.WorkspaceID != d.Profile.WorkspaceID || p.Kind != profileIsolated {
+			continue
+		}
+		binding, err := h.EnsureProfileClaudeBinding(p.ID)
+		if err != nil {
+			return d, err
+		}
+		if _, err := h.ResolveProfileClient(profileClientRequest{Binding: binding}); err != nil {
+			return d, err
+		}
+		d.Profile = &binding
+		return d, nil
+	}
+	return d, ErrProfileIdentity
 }
 func (h harborService) Create(d sessionDraft) (session, error) {
 	if d.Client == agyIntegrationTarget {
@@ -397,11 +429,7 @@ func (h harborService) Create(d sessionDraft) (session, error) {
 	}
 	if d.Profile == nil {
 		if d.Client == agyClient || d.Client == claudeClient {
-			p, err := h.ensureNativeClientProfile(d.Client)
-			if err != nil {
-				return session{}, err
-			}
-			b, err := bindingOf(p, d.Client)
+			b, err := h.ensureNativeClientBinding(d.Client)
 			if err != nil {
 				return session{}, err
 			}

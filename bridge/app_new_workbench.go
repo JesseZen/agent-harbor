@@ -53,7 +53,7 @@ func (m harborModel) codexSelectableProfiles() []profile {
 func (m harborModel) claudeSelectableProfiles() []profile {
 	var out []profile
 	for _, p := range m.profiles {
-		if _, err := bindingOf(p, claudeClient); p.Kind == profileIsolated || p.Kind == profileExisting && err == nil {
+		if _, err := claudeDraftBinding(p); err == nil {
 			out = append(out, p)
 		}
 	}
@@ -490,7 +490,7 @@ func (m harborModel) switchDraftCodexProfile(binding profileBinding) (tea.Model,
 		}
 		n.environment = env
 		n.formCodexProfile = &b
-		n.draft.Profile = &b
+		n.setDraftProfile(&b)
 		n.draft.Client = "codex"
 		conn := preferredConn
 		if conn == "" {

@@ -62,6 +62,9 @@ func (m harborModel) inspectEnter(expected sessionView, recheck bool) (tea.Model
 				if msg.blocked == nil {
 					msg.blocked = metadataErr
 				}
+				if msg.blocked == nil && v.CLI == claudeClient {
+					msg.claudeConnectionChanged, msg.blocked = m.service.ClaudeRecoveryConnectionChanged(v.session)
+				}
 			}
 			for index := range msg.candidates {
 				candidate := &msg.candidates[index]
@@ -119,6 +122,7 @@ func (m harborModel) finishEnterInspection(msg appSessionInspected) (tea.Model, 
 	m.nativeReview = msg.nativeConfig
 	m.recoveryFingerprint = msg.fingerprint
 	m.reviewedAGYStatus = msg.agyStatus
+	m.reviewedClaudeConnectionChanged = msg.claudeConnectionChanged
 	m.reviewedSelection, m.selectionReviewErr, m.selectionFallback = nil, nil, false
 	if msg.err != nil {
 		m.recoveryBlocked = msg.err.Error()

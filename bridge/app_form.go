@@ -3,8 +3,8 @@ package main
 import (
 	"errors"
 	"fmt"
-	"strings"
 	tea "github.com/charmbracelet/bubbletea"
+	"strings"
 )
 
 const (
@@ -253,7 +253,7 @@ func (m harborModel) updateForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return n, c
 		}
 	case "new-connection":
-		if (k == "up" || k == "down") && m.selectedClient() != agyClient {
+		if (k == "up" || k == "down") && m.selectedClient() != agyClient && m.selectedClient() != claudeClient {
 			m.connectionCursor = 1 - m.connectionCursor
 		}
 		if k == "enter" {

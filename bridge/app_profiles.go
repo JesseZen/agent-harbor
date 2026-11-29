@@ -33,6 +33,14 @@ func (m harborModel) activeProfileLabel() string {
 	}
 	return m.profileDisplayLabel(m.activeProfile)
 }
+func (m harborModel) canReviewProfile(s session) bool {
+	if s.CLI == claudeClient {
+		_, legacy := legacyClaudeProfile(s, m.profiles)
+		return legacy
+	}
+	return s.Profile == nil
+}
+
 func (m harborModel) profilePage() (uiPage, bool) {
 	if !strings.HasPrefix(m.screen, "profile-") {
 		return uiPage{}, false
@@ -40,10 +48,23 @@ func (m harborModel) profilePage() (uiPage, bool) {
 	if m.screen == "profile-bind" && m.profileReview != nil {
 		r := m.profileReview
 		original := r.Session.CodexHome
+		originalLabel, homeLabel := "Recorded original client home", "Client home"
+		if r.Session.CLI == claudeClient {
+			originalLabel, homeLabel = "Recorded original Claude config", "Selected Claude config"
+			if r.Session.ClaudeEnvironment != nil {
+				original = r.Session.ClaudeEnvironment.ConfigDir
+			} else if p, ok := legacyClaudeProfile(r.Session, m.profiles); ok {
+				original = claudeConfigRoot(replaceEnvironment(nil, p.OriginalPaths))
+			}
+		}
 		if original == "" {
 			original = "Unknown — independently verify the original environment before binding"
 		}
-		body := fmt.Sprintf("Session: %s\nRecorded original client home: %s\n\nSelected existing environment: %s\nClient home: %s\nSQLite: %s\n\nConfirm only after checking this is the Conversation's original environment. No history or credentials will be moved. External clients may share this environment.\n%s", r.Session.Name, original, r.Environment.ProfileName, r.Environment.Home, r.Environment.SQLite, m.notice)
+		body := fmt.Sprintf("Session: %s\n%s: %s\n\nSelected existing environment: %s\n%s: %s", r.Session.Name, originalLabel, original, r.Environment.ProfileName, homeLabel, r.Environment.Home)
+		if r.Environment.SQLite != "" {
+			body += "\nSQLite: " + r.Environment.SQLite
+		}
+		body += "\n\nConfirm this is the Conversation's original environment. Binding preserves history and credentials in their current location. External clients may share this environment.\n" + m.notice
 		return secondaryDocument(m.width, m.height, "Review original environment", body, []uiAction{{ID: "profile:confirm-bind", Label: "Bind original environment", Key: "ctrl+y"}, {ID: "profile:esc", Label: "Cancel", Key: "esc"}}, m.uiFocus, m.scroll), true
 	}
 	if m.screen == "profile-new" || m.screen == "profile-rename" {
@@ -65,7 +86,7 @@ func (m harborModel) profilePage() (uiPage, bool) {
 		}
 	}
 	actions = append(actions, uiAction{ID: "profile:esc", Label: "Back", Key: "esc"})
-	if s, ok := m.selected(); ok && !s.External && s.Profile == nil {
+	if s, ok := m.selected(); ok && !s.External && m.canReviewProfile(s.session) {
 		actions = append(actions, uiAction{ID: "profile:b", Label: "Bind reviewed original environment", Key: "b"})
 	}
 	p.shortcuts(actions, m.uiFocus)
@@ -125,7 +146,7 @@ func (m harborModel) profilePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			b, err := primaryProfileBinding(result.selected)
 			if err == nil {
 				m.activeProfile = &b
-				if b.Client != agyClient {
+				if b.Client == "codex" {
 					m.accountProfile = &b
 					m.accountSnapshot = nil
 					if m.screen == "accounts" {
@@ -321,7 +342,7 @@ func (m harborModel) profilePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 					return nil
 				}
 				n.activeProfile = &b
-				if b.Client != agyClient {
+				if b.Client == "codex" {
 					n.accountProfile = &b
 					n.accountSnapshot = nil
 					n.accountRow = ""
@@ -352,7 +373,7 @@ func (m harborModel) profilePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 				if n.profileReturn == "extensions" {
 					n.screen, n.scroll, n.uiFocus = "extensions", n.profileReturnScroll, ""
 					n.profileReturn = ""
-					if b.Client == agyClient {
+					if b.Client != "codex" {
 						return nil
 					}
 					return n.beginExtensionsInspect()
@@ -401,7 +422,7 @@ func (m harborModel) profilePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			return m.loadCodexDefaults(binding, "", false)
 		}
 	case "b":
-		if s, ok := m.selected(); ok && !s.External && s.Profile == nil && m.profileCursor < len(m.profiles) {
+		if s, ok := m.selected(); ok && !s.External && m.canReviewProfile(s.session) && m.profileCursor < len(m.profiles) {
 			b, err := bindingOf(m.profiles[m.profileCursor], s.CLI)
 			if err != nil {
 				m.notice = err.Error()
@@ -448,6 +469,9 @@ func (m harborModel) profileDisplayLabel(b *profileBinding) string {
 	for _, p := range m.profiles {
 		if p.ID == b.ProfileID && p.WorkspaceID == b.WorkspaceID {
 			label := p.Name
+			if _, legacy := legacyClaudeProfile(session{CLI: b.Client, Profile: b}, []profile{p}); legacy {
+				return label + " · Claude environment review required"
+			}
 			if p.Kind == profileExisting {
 				label += " · shared existing environment"
 			}

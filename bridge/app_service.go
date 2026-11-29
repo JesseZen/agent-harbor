@@ -10,16 +10,16 @@ import (
 )
 
 type appEnvironment struct {
-	Profile                                        *profileBinding
-	DefaultInstance, LastConnection                string
-	LastMagpieInstance, LastMagpieModel            string
-	CodexVersion, AGYVersion, LocalHome, Directory string
-	NativeConfig                                   string
-	Projects                                       []string
-	Clients                                        []clientCapability
-	ClientDiscovery                                string
-	CodexOptions                                   codexOptions
-	AGYOptions                                     agyOptions
+	Profile                                                       *profileBinding
+	DefaultInstance, LastConnection, LastClient                   string
+	LastMagpieInstance, LastMagpieModel                           string
+	CodexVersion, AGYVersion, ClaudeVersion, LocalHome, Directory string
+	NativeConfig                                                  string
+	Projects                                                      []string
+	Clients                                                       []clientCapability
+	ClientDiscovery                                               string
+	CodexOptions                                                  codexOptions
+	AGYOptions                                                    agyOptions
 }
 
 func (h harborService) Environment() (appEnvironment, error) {
@@ -40,6 +40,14 @@ func (h harborService) EnsureAGYProfileBinding() (profileBinding, error) {
 		return profileBinding{}, err
 	}
 	return bindingOf(selected, agyClient)
+}
+
+func (h harborService) EnsureClaudeProfileBinding() (profileBinding, error) {
+	p, err := h.ensureClaudeProfile()
+	if err != nil {
+		return profileBinding{}, err
+	}
+	return bindingOf(p, claudeClient)
 }
 
 func (h harborService) EnsureCodexProfileBinding() (profileBinding, error) {
@@ -67,11 +75,12 @@ func (h harborService) ProfileEnvironment(binding profileBinding) (appEnvironmen
 		return appEnvironment{}, err
 	}
 	result := appEnvironment{
-		Profile:      &binding,
-		CodexVersion: codexVersion(clientEnv.Environment),
-		AGYVersion:   agyVersion(clientEnv.Environment),
-		LocalHome:    clientEnv.Home,
-		Directory:    cwd,
+		Profile:       &binding,
+		CodexVersion:  codexVersion(clientEnv.Environment),
+		AGYVersion:    agyVersion(clientEnv.Environment),
+		ClaudeVersion: claudeVersion(clientEnv.Environment),
+		LocalHome:     clientEnv.Home,
+		Directory:     cwd,
 	}
 	if binding.Client == "codex" && client.LastCodexOptions != nil {
 		result.CodexOptions = codexOptionsValue(client.LastCodexOptions)
@@ -97,9 +106,13 @@ func (h harborService) ProfileEnvironment(binding profileBinding) (appEnvironmen
 		return result, err
 	}
 	seen := map[string]bool{}
+	var latestClient session
 	var latest session
 	var latestMagpie session
 	for _, s := range sessions {
+		if s.Profile != nil && (latestClient.CLI == "" || s.CreatedAt.After(latestClient.CreatedAt)) {
+			latestClient = s
+		}
 		if s.Profile != nil && *s.Profile == binding && (s.Mode == "local" || s.Mode == "magpie") && (latest.Mode == "" || !s.CreatedAt.Before(latest.CreatedAt)) {
 			latest = s
 		}
@@ -111,6 +124,7 @@ func (h harborService) ProfileEnvironment(binding profileBinding) (appEnvironmen
 			seen[s.WorkingDirectory] = true
 		}
 	}
+	result.LastClient = latestClient.CLI
 	result.LastConnection = latest.Mode
 	result.LastMagpieInstance = latestMagpie.InstanceID
 	result.LastMagpieModel = latestMagpie.MagpieModel

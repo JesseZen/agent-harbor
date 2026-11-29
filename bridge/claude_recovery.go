@@ -24,6 +24,13 @@ const (
 	claudeSetupDisclosure = "Prepare updates settings.json and hooks/herdr-agent-state.sh in the shared Claude configuration. Recovery requires Python 3."
 )
 
+func exactClaudeRecoveryCommand(s session) string {
+	if s.CLI != claudeClient || s.Conversation == nil || !validClientReference(claudeClient, s.Conversation.Reference) {
+		return ""
+	}
+	return "claude --resume " + s.Conversation.Reference.Value
+}
+
 func claudeHookPath(config string) string {
 	return filepath.Join(config, "hooks", "herdr-agent-state.sh")
 }

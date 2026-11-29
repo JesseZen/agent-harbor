@@ -61,6 +61,7 @@ type observedRoute struct {
 // reviewed by the user; changes invalidate it at the atomic launch boundary.
 type applicationService interface {
 	EnsureProfiles() (profile, error)
+	EnsureClaudeProfileBinding() (profileBinding, error)
 	SelectProfile(profileBinding) error
 	SetProfileDefaultInstance(profileBinding, string) error
 	RememberMagpieSelection(profileBinding, string, string) error
@@ -79,6 +80,7 @@ type applicationService interface {
 	ViewPreviousPane(previousPane) error
 	ClosePreviousPane(previousPane) error
 	RecoveryMetadata(session) (map[string]string, string, error)
+	ClaudeRecoveryConnectionChanged(session) (bool, error)
 	ManagementContext() (string, error)
 	AuxiliaryAcknowledged(string) (bool, error)
 	AcknowledgeAuxiliary(string) error

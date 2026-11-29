@@ -243,12 +243,16 @@ func checkClaudeEnvironment(s session, e profileClientEnvironment) error {
 	if err := checkClaudeDirectories(s, e); err != nil {
 		return err
 	}
+	_, err := currentClaudeConnection(s, e)
+	return err
+}
+
+func currentClaudeConnection(s session, e profileClientEnvironment) (claudeSessionEnvironment, error) {
 	binary, err := resolveNeutralCLIBinary(claudeClient, claudeClient, e.Environment)
 	if err != nil {
-		return err
+		return claudeSessionEnvironment{}, err
 	}
-	_, err = claudeConnectionEvidence(binary, s.WorkingDirectory, e.Home, e.Environment)
-	return err
+	return claudeConnectionEvidence(binary, s.WorkingDirectory, e.Home, e.Environment)
 }
 
 func claudeConnectionVariable(key string) bool {
@@ -303,6 +307,15 @@ func claudeConnectionEvidence(binary, project, config string, env []string) (cla
 		result.APIProvider = "other"
 	}
 	return result, nil
+}
+
+func (h harborService) ClaudeRecoveryConnectionChanged(s session) (bool, error) {
+	e, err := sessionClientEnvironment(s)
+	if err != nil {
+		return false, err
+	}
+	current, err := currentClaudeConnection(s, e)
+	return claudeConnectionSummaryChanged(s.ClaudeEnvironment, current), err
 }
 
 func claudeConnectionSummaryChanged(saved *claudeSessionEnvironment, current claudeSessionEnvironment) bool {

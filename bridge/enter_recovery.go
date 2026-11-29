@@ -148,6 +148,13 @@ func recoveryConnectionFingerprint(s session) (string, error) {
 		if err := hashClaudeRecoveryConfig(hash, s.WorkingDirectory, claudeEnv); err != nil {
 			return "", err
 		}
+		current, err := currentClaudeConnection(s, claudeEnv)
+		if err != nil {
+			return "", err
+		}
+		if err := json.NewEncoder(hash).Encode([]string{current.AuthMethod, current.APIProvider}); err != nil {
+			return "", err
+		}
 	}
 	if s.Mode == "magpie" {
 		r, err := loadMagpieRegistry()

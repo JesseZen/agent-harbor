@@ -87,11 +87,12 @@ func (m *harborModel) invalidateExtensionsCache() {
 }
 
 func (m *harborModel) beginExtensionsInspect() tea.Cmd {
+	if m.activeProfile != nil && m.activeProfile.Client != "codex" {
+		m.ext.profile, m.ext.snapshot = nil, nil
+		m.ext.err = "Extensions are available only for Codex Profiles; press p to select a Codex Profile."
+		return nil
+	}
 	if m.ext.profile == nil && m.activeProfile != nil {
-		if m.activeProfile.Client == agyClient {
-			m.ext.err = "Extensions are available only for Codex Profiles; press p to select a Codex Profile."
-			return nil
-		}
 		b := *m.activeProfile
 		m.ext.profile = &b
 	}

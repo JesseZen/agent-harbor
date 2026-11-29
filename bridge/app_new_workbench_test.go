@@ -16,6 +16,8 @@ func TestNewSessionWorkbenchDualPaneSteppersTabDrawersAndNarrowFallback(t *testi
 	lipgloss.SetColorProfile(termenv.TrueColor)
 	defer lipgloss.SetColorProfile(oldProfile)
 	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("HERDR_ACTIVE_PANE_CWD", "")
+	t.Setenv("AGENT_HARBOR_BRIDGE_LAUNCH_CWD", "")
 	t.Setenv("NO_COLOR", "")
 	_ = os.Unsetenv("NO_COLOR")
 
@@ -323,9 +325,9 @@ func TestWorkbenchClientDrawerTieredOrderingFoldingAndFirstClassStepper(t *testi
 	m.draft = sessionDraft{Directory: m.environment.Directory, Connection: "local"}
 
 	view := cleanUI(m.View())
-	// 1. Even with 8 installed executables, left-column stepper directly exposes [Codex] · Antigravity!
-	if !strings.Contains(view, "[Codex] · Antigravity") {
-		t.Fatalf("left Client stepper hid Antigravity behind experimental CLIs:\n%s", view)
+	// 1. Even with 8 installed executables, left-column stepper exposes the current client and its selector!
+	if !strings.Contains(view, "◀ Codex ▶") {
+		t.Fatalf("left Client stepper does not expose client switching:\n%s", view)
 	}
 	// 2. Right drawer places Supported (Codex 0.172.0, Antigravity CLI 1.5.19) at top, Installed · experimental next, and folds 9 hook-only items at bottom!
 	for _, want := range []string{"Supported", "Native + Magpie · 0.172.0", "Antigravity CLI", "Native only · 1.5.19", "Installed · experimental", "Claude Code", "OpenCode", "Not installed / hook only (9)"} {
@@ -336,8 +338,8 @@ func TestWorkbenchClientDrawerTieredOrderingFoldingAndFirstClassStepper(t *testi
 	if strings.Contains(view, "codex-cli 0.172.0") || strings.Contains(view, "mastracode") {
 		t.Fatalf("expected deduplicated Codex version and folded hook-only items:\n%s", view)
 	}
-	idxSupported := strings.Index(view, "Antigravity CLI")
-	idxExp := strings.Index(view, "Claude Code")
+	idxSupported := strings.Index(view, "Claude Code")
+	idxExp := strings.Index(view, "Installed · experimental")
 	idxFold := strings.Index(view, "Not installed / hook only (9)")
 	if !(idxSupported < idxExp && idxExp < idxFold) {
 		t.Fatalf("wrong tier ordering: supported=%d exp=%d fold=%d\n%s", idxSupported, idxExp, idxFold, view)
@@ -359,4 +361,3 @@ func TestWorkbenchClientDrawerTieredOrderingFoldingAndFirstClassStepper(t *testi
 		t.Fatalf("collapsing toggle row did not hide hook-only targets:\n%s", cleanUI(state.View()))
 	}
 }
-

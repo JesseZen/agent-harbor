@@ -1,5 +1,19 @@
 # Harbor 视觉一致性检查
 
+## Claude Code Stage 1（2026-11-29）
+
+Claude 沿用 New session 的客户端选择、只读字段、共享底栏和窄屏单栏。
+恢复准备与确认沿用文档页和双候选选择。窄屏截断的命令和路径可在 Details
+查看。Accounts 的 Claude Code 分组显示 Native terminal，说明登录由原生
+终端管理。
+
+macOS arm64 上使用隔离 Herdr 0.9.5 / tmux 3.6b，外层到弹窗内层实测为
+`160×45 → 105×33`、`100×30 → 57×21`、`80×24 → 41×16` 和
+`60×24 → 46×15`。New session、恢复准备、恢复确认、Details 与冲突选择
+共 20 帧脱敏 ANSI 通过 Unicode 15 重渲染和分隔线检查。Go 渲染测试覆盖
+五种尺寸、无色与 ASCII。Linux 与远端弹窗、原生像素截图仍待验证。
+[验收步骤](../bridge/tests/README.md#claude-code-stage-1)
+
 ## Sessions 打开时定位当前会话（2026-11-29）
 
 复用列表原有的 `>` 和强调色。目标折叠时会显示该行，其他会话仍按原分组折叠。窄屏使用现有滚动逻辑让目标行及其元数据进入可视区域。宽屏预览从该会话开始。

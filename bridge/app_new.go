@@ -57,6 +57,17 @@ func (m *harborModel) prepareNewSession() tea.Cmd {
 			env, err = service.Environment()
 		}
 		var profiles []profile
+		if err == nil && (env.Profile == nil || env.Profile.Client != claudeClient) && env.ClaudeVersion != "" &&
+			(env.LastClient == claudeClient || (env.CodexVersion == "" || env.CodexVersion == "unknown") && (env.AGYVersion == "" || env.AGYVersion == "unknown")) {
+			var binding profileBinding
+			binding, err = service.EnsureClaudeProfileBinding()
+			if err == nil {
+				env, err = service.ProfileEnvironment(binding)
+			}
+			if err == nil {
+				profiles, _ = service.Profiles()
+			}
+		}
 		if err == nil && env.Profile != nil && env.Profile.Client == "codex" && env.LastConnection == "" &&
 			(env.CodexVersion == "" || env.CodexVersion == "unknown") &&
 			env.AGYVersion != "" && env.AGYVersion != "unknown" {
@@ -72,7 +83,7 @@ func (m *harborModel) prepareNewSession() tea.Cmd {
 			}
 		}
 		var models []catalogModel
-		if err == nil && (preferred == "magpie" || preferred == "" && env.LastConnection == "magpie") && env.LastMagpieInstance != "" && env.LastMagpieModel != "" {
+		if err == nil && (env.Profile == nil || env.Profile.Client == "codex") && (preferred == "magpie" || preferred == "" && env.LastConnection == "magpie") && env.LastMagpieInstance != "" && env.LastMagpieModel != "" {
 			models, _ = catalogForDraft(service, sessionDraft{Profile: env.Profile}, env.LastMagpieInstance)
 		}
 		return appNewReady{environment: env, profiles: profiles, models: models, err: err, generation: generation}

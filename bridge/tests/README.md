@@ -1,5 +1,31 @@
 # Product acceptance gates
 
+## Claude Code Stage 1
+
+Run with the Harbor build and a verified native Herdr 0.9.5 companion, using a
+canonical isolated `--work-root`. The popup fixture uses synthetic Claude
+output and the real Herdr installer. The real-client fixture copies native
+Claude Code 2.1.332 and uses a loopback Anthropic Messages endpoint with a
+synthetic key. It keeps the folder trust prompt enabled. Use the optional
+`--codex` argument to include a native Codex companion.
+
+```sh
+python3 -B bridge/tests/claude_smoke.py --binary HARBOR --herdr HERDR \
+  --work-root WORK_ROOT --evidence ANSI_DIR
+python3 -B bridge/tests/second_client_real.py --binary HARBOR --herdr HERDR \
+  --claude CLAUDE --work-root WORK_ROOT
+```
+
+The popup fixture covers the Claude-only default, recovery setup choices,
+recovery confirmation, Details, and conflict targets at 160×45, 100×30, 80×24,
+and 60×24. The real fixture checks folder trust, official UUID capture,
+Messages history across normal exit and workspace restart, in-run
+`/resume` and `/clear`, and recovery blockers. Both stop their recorded
+fixture-owned workspace socket before deleting temporary state.
+Render the sanitized ANSI captures with
+`render_terminal.cjs --check-divider` and Unicode 15. Render the 60-column
+captures with `--rows 24` since the renderer's historical default is 20 rows.
+
 ## Sessions parent-child hierarchy tree and collapsed roll-up
 
 `python3 -B bridge/tests/sessions_hierarchy_popup.py --binary HARBOR --herdr HERDR --codex NATIVE_CODEX [--output ANSI_DIR]`

@@ -377,6 +377,10 @@ func (m *harborModel) syncEnvironmentFromCLIStatuses() {
 			if st.Installed && st.Version != "" {
 				m.environment.CodexVersion = st.Version
 			}
+		case claudeClient:
+			if st.Installed && st.Version != "" {
+				m.environment.ClaudeVersion = st.Version
+			}
 		case agyClient, "antigravity":
 			if st.Installed && st.Version != "" {
 				m.environment.AGYVersion = st.Version

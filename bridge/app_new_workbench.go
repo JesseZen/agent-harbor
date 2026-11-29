@@ -161,6 +161,10 @@ func (m harborModel) stepperCreationClients() []clientCapability {
 			if (m.environment.CodexVersion != "" && m.environment.CodexVersion != "unknown") || current == "codex" {
 				out = append(out, c)
 			}
+		case claudeClient:
+			if m.claudeClientAvailable(c) {
+				out = append(out, c)
+			}
 		case agyClient:
 			if c.nativeExecutableReady() || m.environment.AGYVersion != "" || current == agyClient {
 				out = append(out, c)
@@ -197,7 +201,7 @@ func (m harborModel) workbenchClientDrawerEntries() []wbClientEntry {
 	for _, c := range all {
 		kind := c.clientKind()
 		switch {
-		case kind == "codex":
+		case kind == "codex" || kind == claudeClient && m.claudeClientAvailable(c):
 			supported = append(supported, c)
 		case kind == agyClient && (c.nativeExecutableReady() || m.environment.AGYVersion != "" || m.selectedClient() == agyClient):
 			supported = append(supported, c)
@@ -455,6 +459,9 @@ func (m harborModel) switchDraftCodexProfile(binding profileBinding) (tea.Model,
 		if env.AGYVersion == "" && n.environment.AGYVersion != "" {
 			env.AGYVersion = n.environment.AGYVersion
 		}
+		if env.ClaudeVersion == "" {
+			env.ClaudeVersion = n.environment.ClaudeVersion
+		}
 		if len(env.Projects) == 0 && len(n.environment.Projects) > 0 {
 			env.Projects = n.environment.Projects
 		}
@@ -512,6 +519,9 @@ func (m harborModel) newSessionReadiness() (glyph, role, headline, subline strin
 	}
 	if client == agyClient && m.environment.AGYVersion == "" {
 		return badG, "bad", "Antigravity CLI (agy) not installed", "Press c to configure CLI clients."
+	}
+	if client == claudeClient && m.environment.ClaudeVersion == "" {
+		return badG, "bad", "Claude Code not installed", "Press c to configure Claude Code in CLI clients."
 	}
 	if m.newSessionUsesMagpie() {
 		if m.draft.Instance == "" {
@@ -653,7 +663,7 @@ func (m harborModel) newFormWorkbenchFooter(split bool) ([]uiAction, string) {
 		actions[0].Disabled = "Creating…"
 	}
 	clientMissing := (m.selectedClient() == "codex" && (m.environment.CodexVersion == "" || m.environment.CodexVersion == "unknown")) ||
-		(m.selectedClient() == agyClient && m.environment.AGYVersion == "")
+		(m.selectedClient() == agyClient && m.environment.AGYVersion == "") || (m.selectedClient() == claudeClient && m.environment.ClaudeVersion == "")
 	if clientMissing || m.formFocus == formClient {
 		actions = append(actions, uiAction{ID: "new-manage-cli", Label: "CLI clients", Key: "c"})
 	}
@@ -697,6 +707,9 @@ func (m harborModel) newFormWorkbenchPage() uiPage {
 	bottomNotes := []string{}
 	if split && m.selectedClient() == agyClient && m.height >= 16 {
 		bottomNotes = append(bottomNotes, paint(fg("muted"), ansi.Truncate("Shared OS Keychain login: external account switches outside Harbor cannot be verified.", max(1, p.Width-2), "…")))
+	}
+	if m.selectedClient() == claudeClient {
+		bottomNotes = append(bottomNotes, paint(fg("muted"), ansi.Truncate(claudeSharedConfigNote, max(1, p.Width-2), "…")))
 	}
 	if m.notice != "" {
 		bottomNotes = append(bottomNotes, paint(fg("warn"), ansi.Truncate(cleanUI(m.notice), max(1, p.Width-2), "…")))
@@ -857,6 +870,8 @@ func (m harborModel) renderNewFormLeftColumn(page *uiPage, bodyH int, split bool
 				row.Applied = true
 			} else if m.selectedClient() == agyClient {
 				row.Value = "Native · OS Keychain"
+			} else if m.selectedClient() == claudeClient {
+				row.Value = "Native · Claude settings & login"
 			} else {
 				row.Value = "Native · " + m.selectedClient()
 			}
@@ -887,7 +902,11 @@ func (m harborModel) renderNewFormLeftColumn(page *uiPage, bodyH int, split bool
 				if m.selectedClient() == "codex" && m.environment.NativeConfig != "" {
 					row.Value = m.environment.NativeConfig
 				} else {
-					row.Value = "Native " + m.selectedClient() + " config"
+					if m.selectedClient() == claudeClient {
+						row.Value = "Native Claude config"
+					} else {
+						row.Value = "Native " + m.selectedClient() + " config"
+					}
 				}
 			}
 		case formOptions:
@@ -1143,6 +1162,8 @@ func (m harborModel) renderRightClientDrawer(page *uiPage, bodyH int, active boo
 			} else {
 				status = "Not installed · press c to install"
 			}
+		} else if kind == claudeClient && m.claudeClientAvailable(c) {
+			status = "Native only · " + orUnknown(m.environment.ClaudeVersion)
 		} else if kind == agyClient && (c.nativeExecutableReady() || m.environment.AGYVersion != "") {
 			status = "Native only · " + orUnknown(shortCLIVersion(m.environment.AGYVersion))
 		} else if c.nativeExecutableReady() {
@@ -1179,6 +1200,8 @@ func (m harborModel) renderRightClientDrawer(page *uiPage, bodyH int, active boo
 			switch focused.client.clientKind() {
 			case "codex":
 				wrapMuted("Supports isolated Profiles, Native sign-in, Magpie routing, and Harbor status line.")
+			case claudeClient:
+				wrapMuted(claudeSharedConfigNote)
 			case agyClient:
 				wrapMuted("Uses official Google / Gemini Enterprise sign-in via shared OS Keychain. External account switches outside Harbor cannot be verified; Magpie routing is disabled.")
 			default:
@@ -1722,6 +1745,8 @@ func (m harborModel) renderRightLaunchSummary(page *uiPage, bodyH int) {
 		ver = shortCLIVersion(m.environment.CodexVersion)
 	} else if client == agyClient {
 		ver = shortCLIVersion(m.environment.AGYVersion)
+	} else if client == claudeClient {
+		ver = shortCLIVersion(m.environment.ClaudeVersion)
 	}
 	addRow("Client", strings.TrimSpace(newSessionClientDisplayLabel(client)+" "+ver))
 	if m.draft.Profile != nil {
@@ -1732,6 +1757,9 @@ func (m harborModel) renderRightLaunchSummary(page *uiPage, bodyH int) {
 		addRow("Model", firstNonEmpty(m.draft.Model, "choose model"))
 	} else {
 		addRow("Connection", "Native")
+		if client == claudeClient {
+			addRow("Model", "Native Claude config")
+		}
 		if client == agyClient {
 			cur := ""
 			if m.draft.AGYOptions != nil {
@@ -1743,7 +1771,9 @@ func (m harborModel) renderRightLaunchSummary(page *uiPage, bodyH int) {
 	if m.formFieldVisible(formOptions) {
 		addRow("Options", m.newSessionOptionsSummaryForWidth(max(12, w-16)))
 	}
-	if client == agyClient && len(page.Lines)+2 <= bodyH {
+	if client == claudeClient && len(page.Lines) < bodyH {
+		page.line(paint(fg("muted"), ansi.Truncate(claudeSharedConfigNote, w, "…")))
+	} else if client == agyClient && len(page.Lines)+2 <= bodyH {
 		page.line("")
 		addCodexOptionNote(page, "Shared OS Keychain login: external account switches outside Harbor cannot be verified.")
 	} else if m.newSessionUsesMagpie() && len(page.Lines)+2 <= bodyH {
@@ -2105,7 +2135,7 @@ func (m harborModel) newFormWorkbenchInput(msg tea.Msg) (tea.Model, tea.Cmd, boo
 		return m, nil, true
 	case "c":
 		clientMissing := (m.selectedClient() == "codex" && (m.environment.CodexVersion == "" || m.environment.CodexVersion == "unknown")) ||
-			(m.selectedClient() == agyClient && m.environment.AGYVersion == "")
+			(m.selectedClient() == agyClient && m.environment.AGYVersion == "") || (m.selectedClient() == claudeClient && m.environment.ClaudeVersion == "")
 		if m.formFocus == formClient || clientMissing {
 			return m.openCLIFromNewForm()
 		}

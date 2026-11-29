@@ -809,7 +809,7 @@ func TestAccountsDualClientColumnAlignmentWithCodex(t *testing.T) {
 			t.Fatalf("width %d expected single shared column header:\n%s", spec.w, plain)
 		}
 		if spec.w >= 60 {
-			for _, want := range []string{"Profile: coding · saved logins", "Not supported", "OS Keychain · single login"} {
+			for _, want := range []string{"Profile: coding · saved logins", "Native terminal", "OS Keychain · single login"} {
 				if !strings.Contains(plain, want) {
 					t.Fatalf("width %d missing %q:\n%s", spec.w, want, plain)
 				}

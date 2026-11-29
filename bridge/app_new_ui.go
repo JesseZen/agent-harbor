@@ -8,6 +8,12 @@ import (
 )
 
 // Client rows carry upstream target IDs rather than indices into a changing list.
+const claudeSharedConfigNote = "Shared Claude config: login, model, and folder trust are managed in Claude."
+
+func (m harborModel) claudeClientAvailable(c clientCapability) bool {
+	return c.nativeExecutableReady() || m.environment.ClaudeVersion != "" || m.selectedClient() == claudeClient
+}
+
 func (m harborModel) creationClients() []clientCapability {
 	out := []clientCapability{{Target: "codex", Label: "Codex", Available: true}}
 	seen := map[string]bool{"codex": true}
@@ -16,6 +22,9 @@ func (m harborModel) creationClients() []clientCapability {
 			out = append(out, c)
 			seen[c.Target] = true
 		}
+	}
+	if !seen[claudeClient] && (m.environment.ClaudeVersion != "" || m.selectedClient() == claudeClient) {
+		out = append(out, clientCapability{Target: claudeClient, Label: claudeLabel, Command: claudeClient})
 	}
 	return out
 }
@@ -30,6 +39,7 @@ func (m harborModel) visibleCreationClients() []clientCapability {
 	}
 	return out
 }
+
 type agyModelPickerRow struct {
 	Key    string
 	Value  string
@@ -369,7 +379,9 @@ func (m harborModel) newSessionPage() (uiPage, bool) {
 	switch m.screen {
 	case "new-recovery":
 		setup := "Recovery needs Herdr’s Codex identity hooks in this Profile. Prepare enables hooks; Codex will ask you to trust them."
-		if m.selectedClient() == agyClient {
+		if m.selectedClient() == claudeClient {
+			setup = claudeSetupDisclosure + " Claude asks for folder trust inside its terminal."
+		} else if m.selectedClient() == agyClient {
 			setup = "Prepare installs Herdr's hook in shared Antigravity settings, also used outside Harbor. The hook needs Python 3."
 		}
 		return secondaryDocument(m.width, m.height, "Conversation recovery", "Profile: "+m.profileDisplayLabel(m.draft.Profile)+"\n\n"+setup+"\n\nSkip opens without automatic recovery. No conversation identity will be inferred.\n\nCancel returns to the form without creating a record or terminal.", []uiAction{{ID: "recovery:yes", Label: "Prepare and create", Key: "y"}, {ID: "recovery:skip", Label: "Skip and create", Key: "s"}, {ID: "recovery:esc", Label: "Cancel", Key: "esc"}, {ID: "recovery:?", Label: "Help", Key: "?"}}, m.uiFocus, m.scroll), true
@@ -399,6 +411,9 @@ func (m harborModel) newSessionPage() (uiPage, bool) {
 			status := "Native start: unknown · hook only"
 			if kind == "codex" {
 				status = "Native + Magpie · " + orUnknown(m.environment.CodexVersion)
+			} else if kind == claudeClient && m.claudeClientAvailable(c) {
+				label = claudeLabel
+				status = "Native only · " + orUnknown(m.environment.ClaudeVersion)
 			} else if kind == agyClient && c.nativeExecutableReady() {
 				status = "Native only · " + orUnknown(m.environment.AGYVersion)
 			} else if c.nativeExecutableReady() {
@@ -416,7 +431,11 @@ func (m harborModel) newSessionPage() (uiPage, bool) {
 		rows = m.visibleCreationClients()
 		if len(rows) > 0 {
 			c := rows[min(max(0, m.clientCursor), len(rows)-1)]
-			if c.clientKind() == agyClient {
+			if c.clientKind() == claudeClient && m.claudeClientAvailable(c) {
+				for _, line := range strings.Split(ansi.Wrap(claudeSharedConfigNote, max(1, p.Width-2), ""), "\n") {
+					p.line(paint(fg("muted"), line))
+				}
+			} else if c.clientKind() == agyClient {
 				p.line(paint(fg("muted"), "Native Google / Gemini Enterprise sign-in · shared OS Keychain"))
 				p.line(paint(fg("muted"), "Magpie: disabled for Antigravity sessions"))
 			} else if c.Target != "codex" {
@@ -566,7 +585,12 @@ func (m harborModel) newSessionPage() (uiPage, bool) {
 		p.title("Connection")
 		native := m.formSaved.Connection == "local"
 		magpie := m.formSaved.Connection == "magpie"
-		if m.selectedClient() == agyClient {
+		if m.selectedClient() == claudeClient {
+			p.listRow("new-native", selectorMark(true), "Native", "Official Claude login or API settings", m.rowStyle("new-native", true, true))
+			for _, line := range strings.Split(ansi.Wrap("Magpie routing is unavailable for Claude in Stage 1.", max(1, p.Width-2), ""), "\n") {
+				p.line(paint(fg("muted"), line))
+			}
+		} else if m.selectedClient() == agyClient {
 			p.listRow("new-native", selectorMark(native), "Native", "Official Google / Gemini Enterprise sign-in", m.rowStyle("new-native", true, native))
 			p.line(paint(fg("muted"), "Magpie routing is disabled for Antigravity CLI sessions."))
 			p.Hint = "Enter select Native · Esc back"
@@ -885,13 +909,43 @@ func (m harborModel) newSessionPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 
 func activateClient(m harborModel, c clientCapability) (tea.Model, tea.Cmd, bool) {
 	kind := c.clientKind()
-	if kind != "codex" && !c.nativeExecutableReady() {
+	if kind != "codex" && !c.nativeExecutableReady() && !(kind == claudeClient && m.claudeClientAvailable(c)) {
 		m.notice = "Hook integration only; upstream native startup is unverified."
 		return m, nil, true
 	}
+	if kind == claudeClient {
+		var binding profileBinding
+		var profiles []profile
+		return m.serviceTask(func() error {
+			var err error
+			binding, err = m.service.EnsureClaudeProfileBinding()
+			if err == nil {
+				profiles, _ = m.service.Profiles()
+			}
+			return err
+		}, func(n *harborModel, err error) tea.Cmd {
+			if err != nil {
+				n.notice = err.Error()
+				return nil
+			}
+			if n.draft.Profile != nil && n.draft.Profile.Client == "codex" {
+				n.formCodexProfile = n.draft.Profile
+			}
+			if profiles != nil {
+				n.profiles = profiles
+			}
+			n.setDraftClient(claudeClient)
+			n.draft.Profile, n.draft.Connection = &binding, "local"
+			n.draft.Instance, n.draft.Model = "", ""
+			n.draft.ResponsesFormat, n.draft.ResponsesLiteModel = "", ""
+			n.screen, n.formPane, n.formDrawerMode, n.uiFocus, n.notice = "new-form", "left", "", "", ""
+			n.ensureValidFormFocus()
+			return nil
+		})
+	}
 	if kind == agyClient {
 		var prevNonAGY *profileBinding
-		if m.draft.Profile != nil && m.draft.Profile.Client != agyClient {
+		if m.draft.Profile != nil && m.draft.Profile.Client == "codex" {
 			copyBinding := *m.draft.Profile
 			prevNonAGY = &copyBinding
 		}
@@ -958,9 +1012,9 @@ func activateClient(m harborModel, c clientCapability) (tea.Model, tea.Cmd, bool
 	}
 	if m.draft.Profile != nil {
 		binding := *m.draft.Profile
-		fromAGY := binding.Client == agyClient
+		fromDedicatedNative := binding.Client == agyClient || binding.Client == claudeClient
 		needCodexProfile := false
-		if kind == "codex" && fromAGY {
+		if kind == "codex" && fromDedicatedNative {
 			switch {
 			case m.formCodexProfile != nil && m.formCodexProfile.Client == "codex":
 				binding = *m.formCodexProfile
@@ -1001,14 +1055,14 @@ func activateClient(m harborModel, c clientCapability) (tea.Model, tea.Cmd, bool
 					refreshedProfiles = list
 				}
 			}
-			if kind == "codex" && binding.Client == agyClient {
+			if kind == "codex" && (binding.Client == agyClient || binding.Client == claudeClient) {
 				return ErrProfileUnsupported
 			}
 			environment, err = m.service.ResolveProfileClient(profileClientRequest{Binding: binding})
 			if err != nil {
 				return err
 			}
-			if kind == "codex" && fromAGY {
+			if kind == "codex" && fromDedicatedNative {
 				if env, envErr := m.service.ProfileEnvironment(binding); envErr == nil {
 					profileEnv = env
 					hasProfileEnv = true
@@ -1037,7 +1091,7 @@ func activateClient(m harborModel, c clientCapability) (tea.Model, tea.Cmd, bool
 			}
 			n.draft.Profile = &binding
 			n.setDraftClient(kind)
-			if kind == "codex" && fromAGY {
+			if kind == "codex" && fromDedicatedNative {
 				n.draft.CodexOptions = n.environment.CodexOptions.saved()
 				if n.draft.Connection != "magpie" {
 					n.draft.Instance, n.draft.Model = n.environment.LastMagpieInstance, n.environment.LastMagpieModel

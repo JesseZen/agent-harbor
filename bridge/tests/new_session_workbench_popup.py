@@ -120,6 +120,7 @@ def main():
     p.add_argument("--codex", required=True)
     p.add_argument("--codex-auth", required=True)
     p.add_argument("--output", default="")
+    p.add_argument("--work-root", type=pathlib.Path, default=pathlib.Path("/private/tmp"))
     args = p.parse_args()
 
     binary = pathlib.Path(args.binary).resolve(strict=True)
@@ -138,7 +139,7 @@ def main():
     srv = start_mock_magpie()
     magpie_url = f"http://127.0.0.1:{srv.server_address[1]}"
 
-    root = pathlib.Path(tempfile.mkdtemp(prefix="harbor-wb-popup-", dir="/private/tmp")).resolve()
+    root = pathlib.Path(tempfile.mkdtemp(prefix="harbor-wb-popup-", dir=args.work_root.resolve(strict=True))).resolve()
     out_dir = pathlib.Path(args.output).resolve() if args.output else None
     if out_dir:
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -159,6 +160,7 @@ def main():
         ("XDG_CACHE_HOME", "cache"),
         ("XDG_RUNTIME_DIR", "runtime"),
         ("TMPDIR", "tmp"),
+        ("CLAUDE_CONFIG_DIR", "claude"),
         ("CODEX_HOME", "codex"),
         ("CODEX_SQLITE_HOME", "sqlite"),
     ]:
@@ -249,9 +251,14 @@ def main():
         launcher.chmod(0o700)
 
         tm("new-session", "-d", "-s", "wb", "-x", "160", "-y", "45", str(launcher))
-        wait("Harbor ^B a", label="Herdr workspace bar")
-        recorded_sock = find_owned_socket(root)
+        deadline = time.monotonic() + 25
+        while recorded_sock[0] is None and time.monotonic() < deadline:
+            recorded_sock = find_owned_socket(root)
+            if recorded_sock[0] is None:
+                time.sleep(.15)
         assert recorded_sock[0] is not None, "Expected fixture-owned Herdr socket inside root"
+
+        wait("spaces", label="Herdr attached")
 
         # 1. Outer 160x45 (wide dual-pane workbench ~105x33)
         keys("C-b", "a")

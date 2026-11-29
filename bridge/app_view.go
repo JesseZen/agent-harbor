@@ -58,6 +58,14 @@ func (m harborModel) details(s sessionView) string {
 		lines = append(lines, kv("Archived", archivedValue), note("Unarchive this session before starting or resuming."))
 	}
 	lines = append(lines, "", "📂 WORKSPACE", kv("Project", s.WorkingDirectory), kv("CLI", strings.TrimSpace(s.CLI+" "+s.CLIVersion)))
+	if evidence := s.ClaudeEnvironment; evidence != nil {
+		lines = append(lines, "", "CLAUDE ENVIRONMENT", kv("Config dir", evidence.ConfigDir), kv("Executable", orUnknown(evidence.Executable)), kv("Version", orUnknown(evidence.Version)))
+		for _, field := range [][2]string{{"Auth method", evidence.AuthMethod}, {"API provider", evidence.APIProvider}, {"Base URL", evidence.BaseURL}, {"Connection env", strings.Join(evidence.ConnectionEnv, ", ")}} {
+			if field[1] != "" {
+				lines = append(lines, kv(field[0], cleanUI(field[1])))
+			}
+		}
+	}
 	if hierLines := sessionHierarchyDetailsLines(m.sessions, s); len(hierLines) > 0 {
 		lines = append(lines, hierLines...)
 	}
@@ -159,7 +167,7 @@ func (m harborModel) details(s sessionView) string {
 			lines = append(lines, note("v reviews the saved identity before recovery."))
 		}
 	}
-	lines = append(lines, "", "💬 CONVERSATION", kv("Conversation", orUnknown(s.CodexSessionID)), kv("ID source", orUnknown(s.ConversationIDSource)), kv("Writer check", orUnknown(s.WriterLockCheck)))
+	lines = append(lines, "", "💬 CONVERSATION", kv("Conversation", orUnknown(sessionConversationID(s.session))), kv("ID source", orUnknown(s.ConversationIDSource)), kv("Writer check", orUnknown(s.WriterLockCheck)))
 	lines = append(lines, "", "🛟 RECOVERY", kv("Herdr agent", orUnknown(s.HerdrAgentName)), kv("Recovery", orUnknown(s.Recovery)))
 	if s.HerdrPane != "" && !s.Running {
 		lines = append(lines, kv("Previous Herdr pane", s.HerdrPane), note("Enter checks whether the previous run ended before recovery."))
@@ -230,9 +238,13 @@ func (m harborModel) confirmView() string {
 		model = m.reviewedSelection.Model
 	}
 	lines := []string{"🚢 " + m.reviewed.Name, "", kv("Project", m.reviewed.WorkingDirectory), kv("Client", orUnknown(m.reviewed.CLI)), kv("Connection", strings.TrimSpace(m.reviewed.Mode+" "+model))}
-	if (m.action == "resume" || m.action == "query-resume") && m.reviewed.CLI == agyClient {
-		if cmd := exactAGYRecoveryCommand(m.selectedRecoveryTarget()); cmd != "" {
+	if m.action == "resume" || m.action == "query-resume" {
+		target := m.selectedRecoveryTarget()
+		if cmd := firstNonEmpty(exactClaudeRecoveryCommand(target), exactAGYRecoveryCommand(target)); cmd != "" {
 			lines = append(lines, kv("Command", cmd))
+		}
+		if target.ClaudeEnvironment != nil {
+			lines = append(lines, kv("Config dir", target.ClaudeEnvironment.ConfigDir))
 		}
 	}
 	if m.reviewed.CLI == agyClient && (m.action == "resume" || m.action == "query-resume" || m.action == "start") {
@@ -249,7 +261,14 @@ func (m harborModel) confirmView() string {
 		}
 	}
 	if m.reviewed.Mode == "local" && (m.action == "resume" || m.action == "query-resume" || m.action == "review-reference") {
-		lines = append(lines, note("Native route or login may have changed; verify both."), note("A provider name does not verify its destination."))
+		if m.reviewed.CLI == claudeClient {
+			if m.reviewedClaudeConnectionChanged {
+				lines = append(lines, "⚠ "+claudeConnectionChangedNotice)
+			}
+			lines = append(lines, note(claudeRecoveryUncertainty))
+		} else {
+			lines = append(lines, note("Native route or login may have changed; verify both."), note("A provider name does not verify its destination."))
+		}
 	}
 	if m.action == "review-reference" && m.reviewed.Conversation != nil {
 		c := m.reviewed.Conversation
@@ -310,9 +329,11 @@ func (m harborModel) confirmView() string {
 		}
 		lines = append(lines, note(m.stopAndRemoveImpact()))
 	case "remove":
-		lines = append(lines, "🗑 Remove only the Harbor record", note("Codex history is kept."))
+		lines = append(lines, "🗑 Remove only the Harbor record", note(sessionRemoveImpact(m.reviewed.CLI)))
 	case "query-resume":
-		lines = append(lines, "Development query candidate", note("Query proves syntax only. Conversation existence, login and external writers cannot be verified."), note("Resume confirms this saved conversation and connection in one step."))
+		if m.reviewed.CLI != claudeClient {
+			lines = append(lines, "Development query candidate", note("Query proves syntax only. Conversation existence, login and external writers cannot be verified."), note("Resume confirms this saved conversation and connection in one step."))
+		}
 		fallthrough
 	case "resume":
 		lines = append(lines, "🚀 Resume this conversation", note("Confirm the intended account and no other writer."))

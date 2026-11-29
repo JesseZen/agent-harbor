@@ -1,5 +1,24 @@
 # UI 实机走查 — 2026-11-17
 
+## Claude Code Stage 1（2026-11-29）
+
+仅安装 Claude Code 的工作区可打开 Harbor。新建表单将 Claude 列入
+`Supported`，使用专属现有环境 Profile。Connection 和 Model 只读，登录、
+模型与目录信任在 Claude 终端处理。恢复准备沿用 Prepare、Skip、Cancel。
+未绑定或借用 Codex 环境 ID 的旧 Claude 会话可在 Profiles 核对原配置路径并认领。
+Accounts 指引用户回到原生终端，Extensions 仅接受 Codex Profile。
+
+Sessions 在目录信任提示期间显示 Pending ID。正式上报后，恢复确认展示
+`claude --resume <UUID>`、Profile 和配置目录。连接摘要变更会提示复核。
+冲突选择保留原 UUID 与上报 UUID；Details 展示配置证据和会话切换记录。
+
+macOS arm64 隔离 Herdr 0.9.5 / tmux 3.6b 四尺寸弹窗验证通过。
+真实 Claude Code 2.1.332 使用回环 Messages 服务与合成凭据验证目录信任、
+正常退出及工作区重启后的上下文恢复、`/clear` 与 `/resume` 切换、
+活动写入者、目录替换与缺失 transcript 的阻断。另在真实恢复启动中注入
+错误 hook 报告，确认原 UUID 保留并进入冲突复核。Linux amd64、隔离 SSH
+远端与真实账号登录仍待实机验证。[验收步骤](../bridge/tests/README.md#claude-code-stage-1)
+
 ## Sessions 打开时定位当前会话（2026-11-29）
 
 Sessions 首次加载按 Herdr 提供的打开前窗格、工作区 socket 和监听实例匹配当前观测到的会话。目标在折叠组内也会出现在可视区域。普通 shell 或无法匹配的窗格仍从首行开始。用户移动光标后，后台刷新按会话 ID 保持选择。

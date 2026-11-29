@@ -154,6 +154,9 @@ func (m *harborModel) beginAccountInspect() tea.Cmd {
 	m.accountSnapshot = nil
 	m.accountUsagePending = false
 	m.accountUsageError = ""
+	if m.activeProfile != nil && m.activeProfile.Client == claudeClient {
+		m.accountProfile = nil
+	}
 	if m.accountProfile == nil {
 		return m.beginAGYAccountInspect()
 	}

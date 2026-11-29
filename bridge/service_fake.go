@@ -11,6 +11,7 @@ import (
 // This fake is intentionally independent of disk, HTTP and the production store.
 type fakeApplicationService struct {
 	ProfileRecords   []profile
+	Env              *appEnvironment
 	SelectedProfile  *profileBinding
 	ContextInstance  string
 	DirectoryMatches []string
@@ -190,6 +191,9 @@ func (f *fakeApplicationService) Verify(s session, id, dir string) error {
 var _ applicationService = (*fakeApplicationService)(nil)
 
 func (f *fakeApplicationService) Environment() (appEnvironment, error) {
+	if f.Env != nil {
+		return *f.Env, f.call("environment")
+	}
 	return appEnvironment{CodexVersion: "codex-cli 0.167.0", LocalHome: "/home/test/.codex"}, f.call("environment")
 }
 func (f *fakeApplicationService) NativeCodexConfig() string {
@@ -256,6 +260,10 @@ func (f *fakeApplicationService) ClosePreviousPane(p previousPane) error {
 	return f.call("close-previous-pane " + p.Session.ID)
 }
 
+func (*fakeApplicationService) ClaudeRecoveryConnectionChanged(session) (bool, error) {
+	return false, nil
+}
+
 func (*fakeApplicationService) RecoveryMetadata(session) (map[string]string, string, error) {
 	return nil, "", nil
 }
@@ -294,6 +302,15 @@ func (f *fakeApplicationService) CreateProfile(req profileCreateRequest) (profil
 	f.ProfileRecords = append(f.ProfileRecords, p)
 	return p, nil
 }
+func (f *fakeApplicationService) EnsureClaudeProfileBinding() (profileBinding, error) {
+	for _, p := range f.ProfileRecords {
+		if b, err := bindingOf(p, claudeClient); err == nil {
+			return b, nil
+		}
+	}
+	return profileBinding{}, ErrProfileNotFound
+}
+
 func (f *fakeApplicationService) EnsureProfiles() (profile, error) {
 	if len(f.ProfileRecords) == 0 {
 		return profile{}, ErrProfileNotReady

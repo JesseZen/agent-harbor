@@ -551,7 +551,7 @@ func (m harborModel) renderSessionPrimaryLine(entry sessionListEntry, row uiRowS
 	icon, word := m.sessionIndicator(s, row, !wide)
 	badge, role := sessionStatusBadge(s)
 	diag := ""
-	if badge != "" && (wide && badge != "Pending ID" || !wide && badge != sessionWord(s)) {
+	if badge != "" && (wide && (badge != "Pending ID" || s.CLI == claudeClient) || !wide && badge != sessionWord(s)) {
 		diag = paint(row.style(role), " ["+badge+"]")
 	}
 	rollup := ""

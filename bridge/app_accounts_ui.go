@@ -266,14 +266,25 @@ func (m harborModel) accountOverview(p *uiPage) {
 			p.emptyState("  No saved logins")
 		}
 	}
-	if p.Width >= 60 {
-		p.line("")
+	appendClaude := func() {
+		if p.Width >= 60 {
+			p.line("")
+		}
+		appendAccountClient(p, claudeLabel, "Native terminal")
+		for _, line := range strings.Split(ansi.Wrap("Manage Claude login inside the Claude terminal in Stage 1.", max(1, p.Width-2), ""), "\n") {
+			p.line(paint(fg("muted"), line))
+		}
 	}
-	appendAccountClient(p, "Claude Code", "Not supported")
-	if p.Width >= 60 {
-		p.line("")
+	if p.Width >= 60 || m.agyAccount == nil || !m.agyAccount.Observed || m.activeProfile != nil && m.activeProfile.Client == claudeClient {
+		appendClaude()
+		if p.Width >= 60 {
+			p.line("")
+		}
+		m.appendAGYAccountSection(p, !codexPrintedHeader)
+	} else {
+		m.appendAGYAccountSection(p, !codexPrintedHeader)
+		appendClaude()
 	}
-	m.appendAGYAccountSection(p, !codexPrintedHeader)
 }
 
 func (m harborModel) appendAGYAccountSection(p *uiPage, showHeader bool) {

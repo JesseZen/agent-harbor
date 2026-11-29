@@ -26,6 +26,8 @@ type appSessionInspected struct {
 	selectionErr      error
 	agyStatus         *agyStatusSnapshot
 	err               error
+
+	claudeConnectionChanged bool
 }
 
 type appContextReady struct {
@@ -231,6 +233,8 @@ type harborModel struct {
 	clientCursor        int
 	referenceAccepted   bool
 	newOnOpen           bool
+
+	reviewedClaudeConnectionChanged bool
 }
 
 func newHarborModel(s applicationService) harborModel {
@@ -869,7 +873,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		var accounts tea.Cmd
 		if m.screen == "accounts" {
-			if m.accountProfile == nil && m.activeProfile != nil && m.activeProfile.Client != agyClient {
+			if m.accountProfile == nil && m.activeProfile != nil && m.activeProfile.Client == "codex" {
 				m.accountProfile = m.activeProfile
 				accounts = m.beginAccountInspect()
 			} else if m.agyAccount == nil {
@@ -878,7 +882,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		var extensions tea.Cmd
 		if m.screen == "extensions" && m.ext.profile == nil && m.activeProfile != nil {
-			if m.activeProfile.Client == agyClient {
+			if m.activeProfile.Client != "codex" {
 				m.ext.err = "Extensions are available only for Codex Profiles; press p to select a Codex Profile."
 			} else {
 				b := *m.activeProfile
@@ -1159,7 +1163,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			connection = "local"
 		}
 		m.formCodexProfile = nil
-		if msg.environment.Profile != nil && msg.environment.Profile.Client != agyClient {
+		if msg.environment.Profile != nil && msg.environment.Profile.Client == "codex" {
 			b := *msg.environment.Profile
 			m.formCodexProfile = &b
 		}
@@ -1174,6 +1178,10 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.draft.Instance, m.draft.Model = "", ""
 			m.draft.CodexOptions = nil
 			m.draft.AGYOptions = msg.environment.AGYOptions.saved()
+		}
+		if msg.environment.Profile != nil && msg.environment.Profile.Client == claudeClient {
+			m.draft.Client, m.draft.Connection = claudeClient, "local"
+			m.draft.Instance, m.draft.Model, m.draft.CodexOptions = "", "", nil
 		}
 		m.models, m.modelsInstance = msg.models, m.draft.Instance
 		m.newInstances = nil
@@ -1627,12 +1635,12 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.screen = "accounts"
 			m.accountRow = ""
 			m.scroll = 0
-			if m.activeProfile != nil && m.activeProfile.Client != agyClient {
+			if m.activeProfile != nil && m.activeProfile.Client == "codex" {
 				b := *m.activeProfile
 				m.accountProfile = &b
 				m.accountSnapshot = nil
 			}
-			if m.formActive && m.draft.Profile != nil && m.draft.Profile.Client != agyClient {
+			if m.formActive && m.draft.Profile != nil && m.draft.Profile.Client == "codex" {
 				b := *m.draft.Profile
 				m.accountProfile = &b
 				m.accountSnapshot = nil

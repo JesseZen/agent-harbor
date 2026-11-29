@@ -1181,6 +1181,8 @@ exit 0
 		t.Fatalf("AGY launch should use neutral session entrypoint:\n%s", string(callsBytes))
 	}
 
+	// The parent test process must resolve the same isolated agy binary as the CLI subprocess.
+	t.Setenv("PATH", environmentValue(b.env, "PATH"))
 	// Prepare a stopped AGY session and test resume --pane hook check (fail before prepare, succeed after).
 	now := time.Now().UTC()
 	envEvidence, err := agyEnvironmentEvidence(b.project, profileClientEnvironment{

@@ -1,6 +1,6 @@
 ---
 name: agent-harbor
-description: "Launch and coordinate Agent Harbor (`ah`) managed AI sessions inside Herdr across Codex (Native or Magpie with Profile isolation, Responses Lite, and launch options), Antigravity CLI (`agy`, Native-only on shared OS Keychain), and other Herdr-discovered native CLIs (`claude`, `pi`, `opencode`, etc.). Use when asked to summon, review with, inspect, resume, stop, or coordinate Harbor-managed agent sessions."
+description: "Launch and coordinate Agent Harbor (`ah`) managed AI sessions inside Herdr across Codex (Native or Magpie with Profile isolation, Responses Lite, and launch options), Antigravity CLI (`agy`, Native-only on shared OS Keychain), Claude Code (Native on a dedicated existing Profile), and other Herdr-discovered native CLIs (`pi`, `opencode`, etc.). Use when asked to summon, review with, inspect, resume, stop, or coordinate Harbor-managed agent sessions."
 ---
 
 # Agent Harbor (`ah`)
@@ -13,7 +13,8 @@ When creating a Harbor-managed session, **use `ah new --pane ...`** instead of b
 
 - **Codex (`--client codex`, default)**: supports `--connection local` (Native, per-Profile `$CODEX_HOME`) and `--connection magpie` (Magpie gateway with caller-only official models, provider models, routing groups, and optional Responses Lite).
 - **Antigravity CLI (`--client agy`)**: **Native-only (`--connection local`)** on the default shared OS Keychain environment (`Antigravity environment`). Magpie routing is disabled for `agy`, and Magpie Antigravity provider routes are blocked. Use canonical kind `agy` (never `antigravity_cli`).
-- **Other Herdr-discovered clients** (e.g. `claude`, `pi`, `opencode` — check `ah cli status --json` and Herdr `integration.list`): **Native-only (`--connection local`)** on a shared `existing-environment` Profile, without Codex/AGY-specific launch flags.
+- **Claude Code (`--client claude`)**: Native-only on a dedicated existing Profile. Claude manages login, model, and folder trust inside its terminal.
+- **Other Herdr-discovered clients** (e.g. `pi`, `opencode` — check `ah cli status --json` and Herdr `integration.list`): **Native-only (`--connection local`)** on a shared `existing-environment` Profile, without Codex/AGY-specific launch flags.
 
 ## 1. Discover available clients, profiles, gateways, models, and sessions
 
@@ -81,18 +82,25 @@ ah new --pane --dir "$PWD" \
   --no-focus --wait --json
 ```
 
-### Other native clients (example)
+### Claude Code Native (example)
 
-Neutral Herdr-discovered clients require a shared `existing-environment` Profile (pass `--profile <EXISTING_PROFILE_ID>` from `ah profiles list` if your selected Profile is isolated):
+Harbor uses the dedicated Claude environment by default. Prepare updates
+shared Claude settings and requires Python 3. Use Skip when asked to open
+without automatic recovery.
 
 ```bash
 ah new --pane --dir "$PWD" \
   --client claude \
-  --profile "<EXISTING_PROFILE_ID>" \
   --name "claude-task" \
-  --placement tab \
-  --no-focus --wait --json
+  --recovery-setup prepare \
+  --placement tab --wait --json
 ```
+
+Register another existing Claude config directory with
+`ah profiles existing --client claude --home /absolute/config NAME`, then pass
+its Profile ID with `--profile`. For a stopped legacy Claude record, inspect
+`ah show SESSION_ID`, verify the original configuration directory, then use
+`ah profiles review SESSION_ID PROFILE_ID --confirm`.
 
 ### Useful flags for `ah new`
 
@@ -103,8 +111,8 @@ Common flags:
 - `--name NAME`: session and pane name (also sets the tab name when `--placement tab`).
 - `--role ROLE`: optional short subagent role label shown as `@role` in the Sessions tree (1–16 non-whitespace chars, e.g. `audit`, `api`, `research`).
 - `--standalone` / `--parent SESSION_ID`: `ah new` run inside a managed Harbor session automatically links the new session under the calling session (`parent_session_id` / `root_session_id` in `ah sessions --json`); pass `--standalone` to create an unrelated top-level session or `--parent` to override.
-- `--profile ID`: explicit Profile ID (defaults to the currently selected Codex Profile or shared Antigravity environment).
-- `--recovery-setup prepare|skip`: required non-interactively if the target existing Codex Profile (or an isolated Profile with `hooks=false`) or shared AGY environment does not have Herdr hooks prepared yet (`agy` hook setup modifies shared `~/.gemini/config` and requires `python3`).
+- `--profile ID`: explicit Profile ID (defaults to the selected Codex Profile, shared Antigravity environment, or dedicated Claude environment for the requested client).
+- `--recovery-setup prepare|skip`: required non-interactively if the target existing Codex Profile (or an isolated Profile with `hooks=false`) or shared AGY or Claude environment does not have Herdr hooks prepared yet (`agy` hook setup modifies shared `~/.gemini/config` and requires `python3`).
 - `--pane`: open inside the running managed Herdr workspace instead of taking over the current terminal.
 - `--placement tab|split`: `tab` (new tab) or `split` (split current/target pane).
 - `--direction right|down`: split direction (with `--placement split`).
@@ -191,7 +199,7 @@ ah resume --pane --placement split --direction right --no-focus --wait --yes --j
 Flags for `ah resume --pane`:
 
 - Supports the same layout and readiness flags as `ah new --pane`: `--placement tab|split`, `--direction right|down`, `--target-pane PANE_ID`, `--no-focus`, `--wait`, `--wait-timeout 30s`, `--yes`, `--json`.
-- `--yes` confirms unambiguous recovery and explicitly accepts query uncertainty (the local Herdr query verifies reference syntax only; external writers, current login, and conversation existence are not verified).
+- `--yes` confirms unambiguous recovery and explicitly accepts query uncertainty for the current Native login or Magpie route. Harbor checks the Claude transcript and reported active writers. Review changed Claude connection settings interactively.
 - Emits the same JSON object (`session_id`, `conversation_id`, `pane_id`, `tab_id`, `herdr_bin`, `ready`, `agent_status`, `interactive_ready`, and saved overrides).
 - Refuses non-interactive recovery when a session has a conversation conflict, missing reference, changed Magpie instance, broken AGY environment/hooks, active foreground work in its previous pane, or is archived; report those blockers to the user for interactive review instead of guessing.
 

@@ -484,6 +484,15 @@ func prepareManagedPaneResume(sessionID string, cli managedHerdrCLI, reviewedSes
 	if reviewedFingerprint != "" && fingerprint != reviewedFingerprint {
 		return session{}, nil, nil, errRecoveryStale
 	}
+	if s.CLI == claudeClient && reviewedFingerprint == "" {
+		changed, err := (harborService{}).ClaudeRecoveryConnectionChanged(s)
+		if err != nil {
+			return session{}, nil, nil, err
+		}
+		if changed {
+			return session{}, nil, nil, errors.New("Claude connection settings changed; resume interactively to review the current connection")
+		}
+	}
 	selection := reviewedSelection
 	if selection == nil && s.Mode == "magpie" && s.CLI == "codex" && !joinedCodex(s) {
 		last, err := appService.CodexSelection(context.Background(), s)

@@ -73,6 +73,21 @@ func (m harborModel) reviewEvidence() []string {
 	}
 	return lines
 }
+
+const claudeRecoveryUncertainty = "Shared Claude config/login and external writers: unverified. Confirm account and settings in Claude before continuing."
+const claudeConnectionChangedNotice = "Claude connection settings changed since the previous run."
+
+func sessionRemoveImpact(client string) string {
+	switch client {
+	case claudeClient:
+		return "Claude history is kept. Remove only the Harbor record."
+	case agyClient:
+		return "Antigravity history is kept. Remove only the Harbor record."
+	default:
+		return "Codex history is kept. Remove only the Harbor record."
+	}
+}
+
 func (m harborModel) reviewLayout() uiPage {
 	p := newUIPage(m.width, m.height)
 	title := reviewActionLabel(m.action)
@@ -135,9 +150,14 @@ func (m harborModel) reviewLayout() uiPage {
 	if m.action != "start" && m.action != stopAndRemoveAction && !m.isEnterRecovery() {
 		p.field("", "💬", "Conversation", orUnknown(conversation), false, false)
 	}
-	if (m.action == "query-resume" || m.action == "resume") && m.reviewed.CLI == agyClient && m.recoveryBlocked == "" && !(m.choosingRecoveryTarget() && m.recoveryCursor < 0) {
-		if cmd := exactAGYRecoveryCommand(m.selectedRecoveryTarget()); cmd != "" {
+	isResume := m.action == "query-resume" || m.action == "resume"
+	if isResume && m.recoveryBlocked == "" && !(m.choosingRecoveryTarget() && m.recoveryCursor < 0) {
+		target := m.selectedRecoveryTarget()
+		if cmd := firstNonEmpty(exactClaudeRecoveryCommand(target), exactAGYRecoveryCommand(target)); cmd != "" {
 			p.field("", "", "Command", cleanUI(cmd), false, false)
+		}
+		if target.ClaudeEnvironment != nil {
+			p.field("", "", "Config dir", cleanUI(target.ClaudeEnvironment.ConfigDir), false, false)
 		}
 	}
 	if m.reviewed.CLI == agyClient && (m.action == "query-resume" || m.action == "resume" || m.action == "start") {
@@ -150,10 +170,7 @@ func (m harborModel) reviewLayout() uiPage {
 			p.field("", "", "Last observed", cleanUI(observed), false, false)
 		}
 	}
-	removeImpact := "Codex history is kept. Remove only the Harbor record."
-	if m.reviewed.CLI == agyClient {
-		removeImpact = "Antigravity history is kept. Remove only the Harbor record."
-	}
+	removeImpact := sessionRemoveImpact(m.reviewed.CLI)
 	impact := map[string]string{"start": "", "stop": "The conversation stays resumable.", "remove": removeImpact, "review-reference": "Save this review only. This does not resume the conversation.", "query-resume": "", "resume": "", "close-previous": "Close only the inspected idle shell; keep conversation and record."}[m.action]
 	impactRole := "muted"
 	if m.action == stopAndRemoveAction {
@@ -167,9 +184,16 @@ func (m harborModel) reviewLayout() uiPage {
 			p.line(paint(fg(impactRole), line))
 		}
 	}
-	if m.action == "query-resume" {
+	if m.action == "query-resume" || isResume && m.reviewed.CLI == claudeClient {
 		uncertainty := "Current login and other writers: unverified."
-		if m.reviewed.CLI == agyClient {
+		if m.reviewed.CLI == claudeClient {
+			uncertainty = claudeRecoveryUncertainty
+			if m.reviewedClaudeConnectionChanged {
+				for _, line := range strings.Split(ansi.Wrap(claudeConnectionChangedNotice, max(1, m.width-2), ""), "\n") {
+					p.line(paint(fg("warn"), line))
+				}
+			}
+		} else if m.reviewed.CLI == agyClient {
 			uncertainty = "Shared OS Keychain login and external writers: unverified. Confirm the active Google account in agy before continuing."
 		}
 		for _, line := range strings.Split(ansi.Wrap(uncertainty, max(1, m.width-2), ""), "\n") {

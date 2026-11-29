@@ -26,6 +26,37 @@ Render the sanitized ANSI captures with
 `render_terminal.cjs --check-divider` and Unicode 15. Render the 60-column
 captures with `--rows 24` since the renderer's historical default is 20 rows.
 
+## Claude Code Stage 2 isolated Profiles
+
+On macOS arm64, build Harbor from `bridge/` and run the gate with native Claude
+Code 2.1.332, the bundled Herdr 0.9.5 candidate, and tmux. Use a fresh, short
+canonical directory under `/private/tmp` for `WORK_ROOT`.
+
+```sh
+python3 -B bridge/tests/claude_profiles_real.py --binary HARBOR --herdr HERDR \
+  --claude CLAUDE --work-root WORK_ROOT
+```
+
+The Claude-only workspace creates `Claude-A` and `Claude-B` through the CLI.
+It seeds project trust and two synthetic keys for separate loopback Anthropic
+Messages endpoints. The gate checks the native auth and projects directories,
+stripping of ambient Anthropic overrides, automatic hook installation, and
+concurrent runs with distinct SessionStart UUIDs and transcripts.
+
+After both clients exit and the workspace restarts, it verifies that Harbor
+recovers each exact UUID and first-turn context while the other Profile is
+selected. It compares Profile B's directory entries, metadata and file contents
+before and after A's recovery and checks that B's endpoint receives no requests
+during that recovery. A wrong-Profile claim, missing transcript and mode
+`0755` configuration root must each block recovery before a new pane opens.
+Restoring mode `0700` allows A to resume.
+
+The runner sandboxes its subprocesses on macOS to block Keychain access and
+non-loopback network connections. It stops only its owned workspace and removes
+its temporary state. Official login, platform credential storage, Linux amd64
+and cross-machine SSH recovery have separate acceptance criteria in the
+[Stage 2 spec](../../docs/claude-code-spec.md#4-阶段-2独立-claude-profile-与官方登录增量规格).
+
 ## Sessions parent-child hierarchy tree and collapsed roll-up
 
 `python3 -B bridge/tests/sessions_hierarchy_popup.py --binary HARBOR --herdr HERDR --codex NATIVE_CODEX [--output ANSI_DIR]`

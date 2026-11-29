@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -120,6 +121,10 @@ func opaqueProfileID() (string, error) {
 
 // Reads do not initialize a registry, create homes, or migrate old sessions.
 func withProfiles(create bool, fn func(*profileRegistry) (bool, error)) error {
+	return withProfileRegistry(create, nil, fn)
+}
+
+func withProfileRegistry(create bool, created *profileDirectories, fn func(*profileRegistry) (bool, error)) error {
 	root, err := bridgeHome()
 	if err != nil {
 		return err
@@ -175,6 +180,14 @@ func withProfiles(create bool, fn func(*profileRegistry) (bool, error)) error {
 	} else if !os.IsNotExist(e) {
 		return e
 	}
+	committed := false
+	if created != nil {
+		defer func() {
+			if !committed {
+				created.remove()
+			}
+		}()
+	}
 	changed, err := fn(&r)
 	if err != nil || !changed {
 		return err
@@ -183,7 +196,36 @@ func withProfiles(create bool, fn func(*profileRegistry) (bool, error)) error {
 	if err != nil {
 		return err
 	}
-	return writeStateFile(path, append(data, '\n'))
+	data = append(data, '\n')
+	if err := writeStateFile(path, data); err != nil {
+		// A directory sync can fail after the registry was already replaced.
+		// Keep the roots if the new registry is visible or cannot be checked.
+		written, readErr := os.ReadFile(path)
+		committed = bytes.Equal(written, data) || readErr != nil && !os.IsNotExist(readErr)
+		return err
+	}
+	committed = true
+	return nil
+}
+
+type profileDirectories []string
+
+func (created *profileDirectories) make(path string) (string, error) {
+	if _, err := profileDirectory(filepath.Dir(path), true); err != nil {
+		return "", err
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		return "", fmt.Errorf("could not create Profile directory %q: %w", path, errors.Join(ErrProfileHome, err))
+	}
+	*created = append(*created, path)
+	return profileDirectory(path, true)
+}
+
+func (created profileDirectories) remove() {
+	for i := len(created) - 1; i >= 0; i-- {
+		// Remove only empty directories created by this provisioning attempt.
+		_ = syscall.Rmdir(created[i])
+	}
 }
 
 // Canonical directories only: even a symlink in an ancestor is rejected.
@@ -273,7 +315,8 @@ func (harborService) CreateProfile(req profileCreateRequest) (profile, error) {
 	if req.Client == claudeClient && (req.Kind != profileExisting || req.ExistingSQLite != "") {
 		return result, ErrProfileUnsupported
 	}
-	err := withProfiles(true, func(r *profileRegistry) (bool, error) {
+	var created profileDirectories
+	err := withProfileRegistry(true, &created, func(r *profileRegistry) (bool, error) {
 		if req.Client == claudeClient {
 			env, err := userEnvironment()
 			if err != nil {
@@ -291,37 +334,36 @@ func (harborService) CreateProfile(req profileCreateRequest) (profile, error) {
 			return false, err
 		}
 		root, _ := bridgeHome()
+		base := filepath.Join(root, "profiles", id)
 		h := profileClientHome{ID: envID, Client: "codex"}
 		if req.Kind == profileIsolated {
 			if req.ExistingHome != "" || req.ExistingSQLite != "" {
 				return false, ErrProfileIdentity
 			}
-			base := filepath.Join(root, "profiles", id)
 			h.Home, h.SQLite, h.Runtime = filepath.Join(base, "codex"), filepath.Join(base, "sqlite"), filepath.Join(base, "runtime")
-			for _, dir := range []string{filepath.Join(root, "profiles"), base, h.Home, h.SQLite, h.Runtime} {
-				if _, err := profileDirectory(filepath.Dir(dir), true); err != nil {
+			if _, err := profileDirectory(filepath.Dir(base), true); err != nil {
+				if _, err := created.make(filepath.Dir(base)); err != nil {
 					return false, err
 				}
-				if err := os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
-					return false, err
-				}
-				if _, err := profileDirectory(dir, true); err != nil {
+			}
+			if _, err := created.make(base); err != nil {
+				return false, err
+			}
+			for _, dir := range []struct {
+				path     string
+				identity *string
+			}{{h.Home, &h.HomeIdentity}, {h.SQLite, &h.SQLiteIdentity}, {h.Runtime, &h.RuntimeIdentity}} {
+				if *dir.identity, err = created.make(dir.path); err != nil {
 					return false, err
 				}
 			}
 		} else {
 			h.Home, h.SQLite = req.ExistingHome, req.ExistingSQLite
-		}
-		h.HomeIdentity, err = profileDirectory(h.Home, req.Kind == profileIsolated)
-		if err != nil {
-			return false, err
-		}
-		h.SQLiteIdentity, err = profileDirectory(h.SQLite, req.Kind == profileIsolated)
-		if err != nil {
-			return false, err
-		}
-		if h.Runtime != "" {
-			h.RuntimeIdentity, err = profileDirectory(h.Runtime, true)
+			h.HomeIdentity, err = profileDirectory(h.Home, false)
+			if err != nil {
+				return false, err
+			}
+			h.SQLiteIdentity, err = profileDirectory(h.SQLite, false)
 			if err != nil {
 				return false, err
 			}
@@ -330,6 +372,11 @@ func (harborService) CreateProfile(req profileCreateRequest) (profile, error) {
 			return false, err
 		}
 		result = profile{ID: id, WorkspaceID: r.WorkspaceID, Name: name, Kind: req.Kind, Clients: []profileClientHome{h}}
+		if req.Kind == profileIsolated && req.Client == "" {
+			if err := addIsolatedClaudeHome(r.Profiles, &result, base, &created); err != nil {
+				return false, err
+			}
+		}
 		if req.Kind == profileExisting {
 			env, err := userEnvironment()
 			if err != nil {

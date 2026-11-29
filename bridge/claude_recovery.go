@@ -185,11 +185,12 @@ func checkClaudeHooksDisabled(project string, env []string) error {
 }
 
 func claudeHookEnvironment(s session, e profileClientEnvironment, herdr string, env []string) error {
-	if s.Profile == nil || e.Binding != *s.Profile || e.Kind != profileExisting || e.Home == "" ||
+	if s.Profile == nil || e.Binding != *s.Profile || e.Home == "" ||
 		herdr == "" || environmentValue(env, "CLAUDE_CONFIG_DIR") != e.Home {
 		return errors.New("cannot check Claude recovery hooks in the recorded Profile")
 	}
-	return nil
+	_, _, err := claudeDirectories(e.Kind, e.Home, e.Runtime)
+	return err
 }
 
 func claudeHookPrerequisites(project string, env []string) error {
@@ -215,12 +216,15 @@ func prepareClaudeRecovery(s session, e profileClientEnvironment, herdr string, 
 		return nil
 	}
 	if choice == "" {
-		if in == nil {
+		if e.Kind == profileIsolated && prerequisiteErr == nil {
+			choice = "yes"
+		} else if in == nil {
 			return errors.Join(errRecoveryChoice, prerequisiteErr, statusErr)
+		} else {
+			fmt.Fprintln(out, claudeSetupDisclosure)
+			fmt.Fprint(out, "Type yes to prepare recovery, skip to open without automatic recovery, or Enter to cancel: ")
+			choice, _ = bufio.NewReader(in).ReadString('\n')
 		}
-		fmt.Fprintln(out, claudeSetupDisclosure)
-		fmt.Fprint(out, "Type yes to prepare recovery, skip to open without automatic recovery, or Enter to cancel: ")
-		choice, _ = bufio.NewReader(in).ReadString('\n')
 	}
 	switch strings.TrimSpace(choice) {
 	case "skip":
@@ -245,7 +249,7 @@ func prepareClaudeRecovery(s session, e profileClientEnvironment, herdr string, 
 	hook := claudeHookPath(e.Home)
 	if _, err := os.Lstat(filepath.Dir(hook)); !os.IsNotExist(err) {
 		if _, err := profileDirectory(filepath.Dir(hook), false); err != nil {
-			return errors.New("Claude hook directory is unsafe to update; repair the shared configuration")
+			return errors.New("Claude hook directory is unsafe to update; repair the Profile configuration")
 		}
 	}
 	for _, path := range []string{filepath.Join(e.Home, "settings.json"), hook} {

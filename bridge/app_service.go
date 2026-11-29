@@ -50,6 +50,39 @@ func (h harborService) EnsureClaudeProfileBinding() (profileBinding, error) {
 	return bindingOf(p, claudeClient)
 }
 
+func (h harborService) InspectClaudeAccount(ctx context.Context, b profileBinding) (claudeAccountStatus, error) {
+	if b.Client != claudeClient {
+		return claudeAccountStatus{}, ErrProfileUnsupported
+	}
+	if err := ctx.Err(); err != nil {
+		return claudeAccountStatus{}, err
+	}
+	e, err := h.ResolveProfileClient(profileClientRequest{Binding: b})
+	if err != nil {
+		return claudeAccountStatus{}, err
+	}
+	result := claudeAccountStatus{Binding: b, ProfileName: e.ProfileName, Kind: e.Kind, ConfigDir: e.Home}
+	binary, err := resolveNeutralCLIBinary(claudeClient, claudeClient, e.Environment)
+	if err != nil {
+		result.Notice = "Claude Code executable unavailable"
+		return result, nil
+	}
+	status, err := probeClaudeAuth(ctx, binary, e.Home, e.Home, e.Environment)
+	if ctx.Err() != nil {
+		return result, ctx.Err()
+	}
+	if errors.Is(err, errClaudeAuthDirectory) {
+		return result, err
+	}
+	if err != nil || status.LoggedIn == nil {
+		result.Notice = "Claude Code login status unavailable"
+		return result, nil
+	}
+	result.Checked, result.LoggedIn = true, *status.LoggedIn
+	result.AuthMethod, result.APIProvider = status.AuthMethod, status.APIProvider
+	return result, nil
+}
+
 func (h harborService) EnsureCodexProfileBinding() (profileBinding, error) {
 	selected, err := h.ensureCodexProfile(false)
 	if err != nil {

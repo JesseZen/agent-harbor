@@ -481,6 +481,9 @@ func newSessionCommand(alias string, args []string) error {
 
 	if *profileID != "" {
 		b, err := findProfileBinding(*profileID, clientVal)
+		if clientVal == claudeClient && errors.Is(err, ErrProfileUnsupported) {
+			b, err = appService.EnsureProfileClaudeBinding(*profileID)
+		}
 		if err != nil {
 			return err
 		}
@@ -643,8 +646,11 @@ func newSessionCommand(alias string, args []string) error {
 }
 
 func defaultNewCLIProfile(client string) (profileBinding, error) {
-	if client == agyClient || client == claudeClient {
-		p, err := (harborService{}).ensureExistingClientProfile(client)
+	if client == claudeClient {
+		return appService.EnsureClaudeProfileBinding()
+	}
+	if client == agyClient {
+		p, err := (harborService{}).ensureAGYProfile()
 		if err != nil {
 			return profileBinding{}, err
 		}

@@ -202,7 +202,7 @@ func prepareNativeTerminalDraft(d sessionDraft, recoverySetup string, in io.Read
 	}
 	service := harborService{}
 	if d.Profile == nil {
-		selected, err := service.ensureExistingClientProfile(d.Client)
+		selected, err := service.ensureNativeClientProfile(d.Client)
 		if err != nil {
 			return d, err
 		}

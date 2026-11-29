@@ -8,21 +8,30 @@ import (
 	"os"
 )
 
-func findProfileBinding(id, client string) (profileBinding, error) {
+func findProfile(id string) (profile, error) {
 	all, err := appService.Profiles()
 	if err != nil {
-		return profileBinding{}, err
+		return profile{}, err
 	}
 	for _, p := range all {
 		if p.ID == id {
-			if client == "" {
-				return primaryProfileBinding(p)
-			}
-			return bindingOf(p, client)
+			return p, nil
 		}
 	}
-	return profileBinding{}, ErrProfileNotFound
+	return profile{}, ErrProfileNotFound
 }
+
+func findProfileBinding(id, client string) (profileBinding, error) {
+	p, err := findProfile(id)
+	if err != nil {
+		return profileBinding{}, err
+	}
+	if client == "" {
+		return primaryProfileBinding(p)
+	}
+	return bindingOf(p, client)
+}
+
 func profileCommand(args []string) error {
 	if len(args) == 0 {
 		return errors.New("usage: profiles list|new|existing|select|rename|default|review")
@@ -57,7 +66,25 @@ func profileCommand(args []string) error {
 			return err
 		}
 		return json.NewEncoder(os.Stdout).Encode(p)
-	case "select", "rename", "default":
+	case "select":
+		if len(args) != 2 {
+			return errors.New("usage: profiles select ID")
+		}
+		p, err := findProfile(args[1])
+		if err != nil {
+			return err
+		}
+		b, err := primaryProfileBinding(p)
+		if err != nil {
+			return err
+		}
+		if p.Kind == profileIsolated {
+			if _, err := appService.EnsureProfileClaudeBinding(p.ID); err != nil {
+				return err
+			}
+		}
+		return appService.SelectProfile(b)
+	case "rename", "default":
 		if len(args) < 2 {
 			return errors.New("Profile ID required")
 		}
@@ -69,9 +96,6 @@ func profileCommand(args []string) error {
 		if err != nil {
 			return err
 		}
-		if args[0] == "select" && len(args) == 2 {
-			return appService.SelectProfile(b)
-		}
 		if args[0] == "rename" && len(args) == 3 {
 			return appService.RenameProfile(b, args[2])
 		}
@@ -82,7 +106,7 @@ func profileCommand(args []string) error {
 			}
 			return appService.SetProfileDefaultInstance(b, id)
 		}
-		return errors.New("usage: profiles select ID | rename ID NAME | default ID INSTANCE_ID|shared")
+		return errors.New("usage: profiles rename ID NAME | default ID INSTANCE_ID|shared")
 	case "review":
 		if len(args) != 4 || args[3] != "--confirm" {
 			return errors.New("inspect show SESSION_ID and profiles list first; usage: profiles review SESSION_ID PROFILE_ID --confirm; existing environment only, no data is moved")

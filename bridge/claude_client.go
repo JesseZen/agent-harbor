@@ -40,7 +40,11 @@ func claudeProbe(binary, dir string, env []string, args ...string) ([]byte, erro
 }
 
 func claudeProbeWithStderr(binary, dir string, env []string, args ...string) ([]byte, []byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	return claudeProbeContext(context.Background(), binary, dir, env, args...)
+}
+
+func claudeProbeContext(ctx context.Context, binary, dir string, env []string, args ...string) ([]byte, []byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Dir, cmd.Env = dir, env

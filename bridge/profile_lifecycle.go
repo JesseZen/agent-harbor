@@ -31,6 +31,29 @@ func primaryProfileBinding(p profile) (profileBinding, error) {
 	return bindingOf(p, claudeClient)
 }
 
+func initialProfileSessions() ([]session, error) {
+	var records []session
+	err := withSessions(func(all []session) ([]session, error) {
+		records = all
+		return nil, nil
+	})
+	return records, err
+}
+
+func profileDirectoryHasData(path string) bool {
+	entries, err := os.ReadDir(path)
+	return len(entries) > 0 || err != nil && !os.IsNotExist(err)
+}
+
+func hasClaudeProfileData(env []string, records []session) bool {
+	for _, record := range records {
+		if record.CLI == claudeClient {
+			return true
+		}
+	}
+	return profileDirectoryHasData(claudeConfigRoot(env))
+}
+
 func (h harborService) createInitialCodexProfile(selectCreated bool) (profile, error) {
 	env, err := userEnvironment()
 	if err != nil {
@@ -48,19 +71,29 @@ func (h harborService) createInitialCodexProfile(selectCreated bool) (profile, e
 	if sqlite == "" {
 		sqlite = home
 	}
-	var records []session
-	if err := withSessions(func(all []session) ([]session, error) { records = all; return nil, nil }); err != nil {
+	records, err := initialProfileSessions()
+	if err != nil {
 		return profile{}, err
 	}
-	hasLegacyClientSession := false
+	hasCodexData := profileDirectoryHasData(home) || sqlite != home && profileDirectoryHasData(sqlite)
 	for _, r := range records {
-		if r.CLI != agyClient {
-			hasLegacyClientSession = true
+		if r.CLI != agyClient && r.CLI != claudeClient {
+			hasCodexData = true
 			break
 		}
 	}
-	entries, readErr := os.ReadDir(home)
-	hasCodexData := hasLegacyClientSession || len(entries) > 0 || readErr != nil && !os.IsNotExist(readErr)
+	hasClaudeData := hasClaudeProfileData(env, records)
+	if selectCreated && !hasCodexData && hasClaudeData {
+		p, err := ensureExistingClaudeProfile()
+		if err != nil {
+			return profile{}, err
+		}
+		b, err := bindingOf(p, claudeClient)
+		if err != nil {
+			return profile{}, err
+		}
+		return p, h.SelectProfile(b)
+	}
 	req := profileCreateRequest{Name: "Default", Kind: profileIsolated}
 	if hasCodexData {
 		req = profileCreateRequest{Name: "Existing environment", Kind: profileExisting, ExistingHome: home, ExistingSQLite: sqlite}
@@ -81,7 +114,7 @@ func (h harborService) createInitialCodexProfile(selectCreated bool) (profile, e
 	return p, nil
 }
 
-func (h harborService) ensureExistingClientProfile(client string) (profile, error) {
+func (h harborService) ensureNativeClientProfile(client string) (profile, error) {
 	switch client {
 	case claudeClient:
 		return h.ensureClaudeProfile()
@@ -90,6 +123,63 @@ func (h harborService) ensureExistingClientProfile(client string) (profile, erro
 	default:
 		return profile{}, ErrProfileUnsupported
 	}
+}
+
+// EnsureProfileClaudeBinding is an explicit selection effect. Resolution and
+// recovery can only use a binding already present in the registry.
+func (harborService) EnsureProfileClaudeBinding(profileID string) (profileBinding, error) {
+	if !validID(profileID) {
+		return profileBinding{}, ErrProfileIdentity
+	}
+	unlock, err := lockProfileInitialization()
+	if err != nil {
+		return profileBinding{}, err
+	}
+	defer unlock()
+	p, err := ensureIsolatedClaudeProfile(profileID)
+	if err != nil {
+		return profileBinding{}, err
+	}
+	return bindingOf(p, claudeClient)
+}
+
+// Called with the initialization lock held.
+func ensureIsolatedClaudeProfile(profileID string) (profile, error) {
+	var selected profile
+	var created profileDirectories
+	err := withProfileRegistry(false, &created, func(r *profileRegistry) (bool, error) {
+		for i := range r.Profiles {
+			p := &r.Profiles[i]
+			if p.ID != profileID {
+				continue
+			}
+			if !validID(p.ID) || p.WorkspaceID != r.WorkspaceID {
+				return false, ErrProfileIdentity
+			}
+			if p.Kind != profileIsolated {
+				return false, ErrProfileUnsupported
+			}
+			if _, err := bindingOf(*p, claudeClient); err == nil {
+				selected = *p
+				return false, nil
+			}
+			if len(p.Clients) != 1 || p.Clients[0].Client != "codex" {
+				return false, ErrProfileUnsupported
+			}
+			root, err := bridgeHome()
+			if err != nil {
+				return false, err
+			}
+			base := filepath.Join(root, "profiles", p.ID)
+			if err := addIsolatedClaudeHome(r.Profiles, p, base, &created); err != nil {
+				return false, err
+			}
+			selected = *p
+			return true, nil
+		}
+		return false, ErrProfileNotFound
+	})
+	return selected, err
 }
 
 func lockProfileInitialization() (func(), error) {

@@ -118,6 +118,14 @@ type claudeStageFixture struct {
 
 func newClaudeStageFixture(t *testing.T) claudeStageFixture {
 	t.Helper()
+	f := newClaudeStageFixtureWithoutData(t)
+	claudeFixtureMkdir(t, f.config)
+	writeClaudeFixture(t, filepath.Join(f.config, "existing-data"), "synthetic preexisting Claude data")
+	return f
+}
+
+func newClaudeStageFixtureWithoutData(t *testing.T) claudeStageFixture {
+	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -338,6 +346,8 @@ func TestClaudeProfileDedicatedBindingAndDirectoryIdentity(t *testing.T) {
 func TestClaudeDefaultConfigWithoutOverride(t *testing.T) {
 	f := newClaudeStageFixture(t)
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	claudeFixtureMkdir(t, filepath.Join(f.root, ".claude"))
+	writeClaudeFixture(t, filepath.Join(f.root, ".claude", "existing-data"), "synthetic preexisting Claude data")
 	b := f.createProfile(t)
 	if e := f.resolve(t, b); e.Home != filepath.Join(f.root, ".claude") {
 		t.Fatal(e.Home)
@@ -681,7 +691,10 @@ func TestClaudeSessionStartMatcherCoversRecoveryAndSwitches(t *testing.T) {
 
 func TestClaudeNewCLIUsesDedicatedProfileAndRecoveryChoice(t *testing.T) {
 	f := newClaudeStageFixture(t)
-	p, err := f.service.CreateProfile(profileCreateRequest{Name: "Selected Codex", Kind: profileIsolated})
+	p, err := f.service.CreateProfile(profileCreateRequest{
+		Name: "Selected Codex", Kind: profileExisting,
+		ExistingHome: filepath.Join(f.root, "codex"), ExistingSQLite: filepath.Join(f.root, "sqlite"),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

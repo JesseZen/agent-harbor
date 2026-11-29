@@ -62,6 +62,8 @@ type observedRoute struct {
 type applicationService interface {
 	EnsureProfiles() (profile, error)
 	EnsureClaudeProfileBinding() (profileBinding, error)
+	EnsureProfileClaudeBinding(string) (profileBinding, error)
+	InspectClaudeAccount(context.Context, profileBinding) (claudeAccountStatus, error)
 	SelectProfile(profileBinding) error
 	SetProfileDefaultInstance(profileBinding, string) error
 	RememberMagpieSelection(profileBinding, string, string) error
@@ -395,7 +397,7 @@ func (h harborService) Create(d sessionDraft) (session, error) {
 	}
 	if d.Profile == nil {
 		if d.Client == agyClient || d.Client == claudeClient {
-			p, err := h.ensureExistingClientProfile(d.Client)
+			p, err := h.ensureNativeClientProfile(d.Client)
 			if err != nil {
 				return session{}, err
 			}

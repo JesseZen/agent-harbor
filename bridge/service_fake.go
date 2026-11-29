@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os/exec"
+	"path/filepath"
 	"time"
 )
 
@@ -34,6 +35,8 @@ type fakeApplicationService struct {
 	AGYSwitch        *agySwitchReadiness
 	AGYSwitchCheck   func(context.Context) (agySwitchReadiness, error)
 	AGYSwitchErr     error
+	ClaudeAccounts   map[profileBinding]claudeAccountStatus
+	ClaudeAccountErr error
 }
 
 func (f *fakeApplicationService) call(action string) error {
@@ -299,16 +302,83 @@ func (f *fakeApplicationService) CreateProfile(req profileCreateRequest) (profil
 		home = "/profiles/" + id
 	}
 	p := profile{ID: id, WorkspaceID: "11111111111111111111111111111111", Name: req.Name, Kind: req.Kind, Clients: []profileClientHome{{ID: envID, Client: client, Home: home}}}
+	if p.Kind == profileIsolated && req.Client == "" {
+		addFakeClaudeHome(&p)
+	}
 	f.ProfileRecords = append(f.ProfileRecords, p)
 	return p, nil
 }
 func (f *fakeApplicationService) EnsureClaudeProfileBinding() (profileBinding, error) {
+	if f.SelectedProfile != nil {
+		for _, p := range f.ProfileRecords {
+			if p.ID != f.SelectedProfile.ProfileID {
+				continue
+			}
+			if p.Kind == profileIsolated {
+				return f.EnsureProfileClaudeBinding(p.ID)
+			}
+			if b, err := bindingOf(p, claudeClient); err == nil {
+				return b, nil
+			}
+		}
+	}
 	for _, p := range f.ProfileRecords {
-		if b, err := bindingOf(p, claudeClient); err == nil {
+		if b, err := bindingOf(p, claudeClient); err == nil && (p.Kind == profileExisting || f.SelectedProfile == nil) {
 			return b, nil
 		}
 	}
 	return profileBinding{}, ErrProfileNotFound
+}
+
+func addFakeClaudeHome(p *profile) {
+	id, _ := opaqueProfileID()
+	base := filepath.Join("/profiles", p.ID)
+	p.Clients = append(p.Clients, profileClientHome{
+		ID: id, Client: claudeClient, Home: filepath.Join(base, "claude"), Runtime: filepath.Join(base, "claude-runtime"),
+	})
+}
+
+func (f *fakeApplicationService) EnsureProfileClaudeBinding(id string) (profileBinding, error) {
+	if f.Err != nil {
+		return profileBinding{}, f.Err
+	}
+	for i := range f.ProfileRecords {
+		p := &f.ProfileRecords[i]
+		if p.ID != id {
+			continue
+		}
+		if p.Kind != profileIsolated {
+			return profileBinding{}, ErrProfileUnsupported
+		}
+		if b, err := bindingOf(*p, claudeClient); err == nil {
+			return b, nil
+		}
+		if len(p.Clients) != 1 || p.Clients[0].Client != "codex" {
+			return profileBinding{}, ErrProfileUnsupported
+		}
+		addFakeClaudeHome(p)
+		return bindingOf(*p, claudeClient)
+	}
+	return profileBinding{}, ErrProfileNotFound
+}
+
+func (f *fakeApplicationService) InspectClaudeAccount(ctx context.Context, b profileBinding) (claudeAccountStatus, error) {
+	if b.Client != claudeClient {
+		return claudeAccountStatus{}, ErrProfileUnsupported
+	}
+	if err := ctx.Err(); err != nil {
+		return claudeAccountStatus{}, err
+	}
+	if f.ClaudeAccountErr != nil {
+		return claudeAccountStatus{}, f.ClaudeAccountErr
+	}
+	e, err := f.ResolveProfileClient(profileClientRequest{Binding: b})
+	if err != nil {
+		return claudeAccountStatus{}, err
+	}
+	result := f.ClaudeAccounts[b]
+	result.Binding, result.ProfileName, result.Kind, result.ConfigDir = b, e.ProfileName, e.Kind, e.Home
+	return result, nil
 }
 
 func (f *fakeApplicationService) EnsureProfiles() (profile, error) {
@@ -353,12 +423,12 @@ func (f *fakeApplicationService) ResolveProfileClient(req profileClientRequest) 
 		if p.ID == req.Binding.ProfileID && p.WorkspaceID == req.Binding.WorkspaceID {
 			for _, c := range p.Clients {
 				if c.ID == req.Binding.EnvironmentID && (c.Client == req.Binding.Client || p.Kind == profileExisting && profileCompatibilityBinding(req.Binding.Client, c.Client)) {
-					e := profileClientEnvironment{Binding: req.Binding, ProfileName: p.Name, Kind: p.Kind, Home: c.Home, Executable: true}
+					e := profileClientEnvironment{Binding: req.Binding, ProfileName: p.Name, Kind: p.Kind, Home: c.Home, SQLite: c.SQLite, Runtime: c.Runtime, Executable: true}
 					if c.Client == claudeClient {
-						if p.Kind != profileExisting {
-							return profileClientEnvironment{}, ErrProfileUnsupported
-						}
 						e.Environment = []string{"CLAUDE_CONFIG_DIR=" + c.Home}
+						if p.Kind == profileIsolated {
+							e.Environment = append(e.Environment, "TMPDIR="+c.Runtime, "XDG_RUNTIME_DIR="+c.Runtime)
+						}
 					}
 					return e, nil
 				}

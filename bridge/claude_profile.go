@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -24,28 +25,68 @@ func claudeConfigRoot(env []string) string {
 	return ""
 }
 
-func (harborService) ensureClaudeProfile() (profile, error) {
+func (h harborService) ensureClaudeProfile() (profile, error) {
 	var result profile
 	unlock, err := lockProfileInitialization()
 	if err != nil {
 		return result, err
 	}
 	defer unlock()
-	err = withProfiles(true, func(r *profileRegistry) (bool, error) {
+	err = withProfiles(false, func(r *profileRegistry) (bool, error) {
 		for _, p := range r.Profiles {
-			if p.ID == r.SelectedID && p.Kind == profileExisting {
-				if _, err := bindingOf(p, claudeClient); err == nil {
+			if p.ID == r.SelectedID {
+				if _, err := bindingOf(p, claudeClient); p.Kind == profileIsolated || err == nil {
 					result = p
 					return false, nil
 				}
 			}
 		}
 		for _, p := range r.Profiles {
-			if p.Kind == profileExisting {
-				if _, err := bindingOf(p, claudeClient); err == nil {
-					result = p
-					return false, nil
-				}
+			if _, err := bindingOf(p, claudeClient); err == nil && (p.Kind == profileExisting || r.SelectedID == "") {
+				result = p
+				return false, nil
+			}
+		}
+		return false, nil
+	})
+	if errors.Is(err, ErrProfileNotFound) {
+		env, envErr := userEnvironment()
+		if envErr != nil {
+			return profile{}, envErr
+		}
+		records, readErr := initialProfileSessions()
+		if readErr != nil {
+			return profile{}, readErr
+		}
+		if !hasClaudeProfileData(env, records) {
+			result, err = h.createInitialCodexProfile(true)
+			if err != nil {
+				return profile{}, err
+			}
+			if _, err := bindingOf(result, claudeClient); err != nil {
+				result = profile{}
+			}
+		}
+	} else if err != nil {
+		return profile{}, err
+	}
+	if result.ID != "" {
+		if _, err := bindingOf(result, claudeClient); err != nil {
+			return ensureIsolatedClaudeProfile(result.ID)
+		}
+		return result, nil
+	}
+	return ensureExistingClaudeProfile()
+}
+
+// Called with the initialization lock held.
+func ensureExistingClaudeProfile() (profile, error) {
+	var result profile
+	err := withProfiles(true, func(r *profileRegistry) (bool, error) {
+		for _, p := range r.Profiles {
+			if _, err := bindingOf(p, claudeClient); p.Kind == profileExisting && err == nil {
+				result = p
+				return false, nil
 			}
 		}
 		env, err := userEnvironment()
@@ -56,6 +97,31 @@ func (harborService) ensureClaudeProfile() (profile, error) {
 		return err == nil, err
 	})
 	return result, err
+}
+
+func addIsolatedClaudeHome(profiles []profile, p *profile, base string, created *profileDirectories) error {
+	id, err := opaqueProfileID()
+	if err != nil {
+		return err
+	}
+	home := profileClientHome{
+		ID: id, Client: claudeClient,
+		Home: filepath.Join(base, "claude"), Runtime: filepath.Join(base, "claude-runtime"),
+	}
+	if home.HomeIdentity, err = created.make(home.Home); err != nil {
+		return err
+	}
+	if home.RuntimeIdentity, err = created.make(home.Runtime); err != nil {
+		return err
+	}
+	if err := checkProfileAliases(profiles, p.ID, home); err != nil {
+		return err
+	}
+	if err := checkProfileAliases([]profile{*p}, p.ID, home); err != nil {
+		return err
+	}
+	p.Clients = append(p.Clients, home)
+	return nil
 }
 
 // Called with the registry locked. Only default initialization may create the
@@ -117,15 +183,25 @@ func claudePathAliases(a, b string) bool {
 }
 
 func resolveClaudeProfile(b profileBinding, p profile, h profileClientHome) (profileClientEnvironment, error) {
-	if p.Kind != profileExisting {
-		return profileClientEnvironment{}, ErrProfileUnsupported
+	if p.Kind == profileIsolated {
+		root, err := bridgeHome()
+		if err != nil {
+			return profileClientEnvironment{}, err
+		}
+		base := filepath.Join(root, "profiles", p.ID)
+		if h.Home != filepath.Join(base, "claude") || h.Runtime != filepath.Join(base, "claude-runtime") || h.SQLite != "" {
+			return profileClientEnvironment{}, ErrProfileIdentity
+		}
 	}
-	id, err := profileDirectory(h.Home, false)
+	homeID, runtimeID, err := claudeDirectories(p.Kind, h.Home, h.Runtime)
 	if err != nil {
-		return profileClientEnvironment{}, fmt.Errorf("Claude configuration directory: %w", err)
+		return profileClientEnvironment{}, err
 	}
-	if !directoryIdentityMatches(h.HomeIdentity, id) {
+	if !directoryIdentityMatches(h.HomeIdentity, homeID) {
 		return profileClientEnvironment{}, fmt.Errorf("Claude configuration directory: %w", ErrProfileIdentity)
+	}
+	if p.Kind == profileIsolated && !directoryIdentityMatches(h.RuntimeIdentity, runtimeID) {
+		return profileClientEnvironment{}, fmt.Errorf("Claude runtime directory: %w", ErrProfileIdentity)
 	}
 	profiles, err := (harborService{}).Profiles()
 	if err != nil {
@@ -139,16 +215,56 @@ func resolveClaudeProfile(b profileBinding, p profile, h profileClientHome) (pro
 		return profileClientEnvironment{}, err
 	}
 	paths := make(map[string]*string, len(p.OriginalPaths)+1)
-	for _, key := range userPathKeys {
-		if value, ok := p.OriginalPaths[key]; ok {
-			paths[key] = value
+	if p.Kind == profileIsolated {
+		for _, pair := range env {
+			key, _, _ := strings.Cut(pair, "=")
+			if isolatedClaudeVariable(key) {
+				paths[key] = nil
+			}
+		}
+		paths["TMPDIR"], paths["XDG_RUNTIME_DIR"] = &h.Runtime, &h.Runtime
+	} else {
+		for _, key := range userPathKeys {
+			if value, ok := p.OriginalPaths[key]; ok {
+				paths[key] = value
+			}
 		}
 	}
 	paths["CLAUDE_CONFIG_DIR"] = &h.Home
 	return profileClientEnvironment{
-		Binding: b, ProfileName: p.Name, Kind: p.Kind, Home: h.Home,
+		Binding: b, ProfileName: p.Name, Kind: p.Kind, Home: h.Home, Runtime: h.Runtime,
 		Environment: replaceEnvironment(env, paths), Executable: true,
 	}, nil
+}
+
+func isolatedClaudeVariable(key string) bool {
+	switch key {
+	case "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_API_KEY_HELPER_TTL_MS",
+		"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+		"CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+		"CLAUDE_CODE_USE_MANTLE", "AGENT_HARBOR_MAGPIE_KEY":
+		return true
+	default:
+		return strings.HasPrefix(key, "ANTHROPIC_")
+	}
+}
+
+func claudeDirectories(kind profileKind, home, runtime string) (homeID, runtimeID string, err error) {
+	if kind != profileExisting && kind != profileIsolated {
+		return "", "", ErrProfileUnsupported
+	}
+	private := kind == profileIsolated
+	homeID, err = profileDirectory(home, private)
+	if err != nil {
+		return "", "", fmt.Errorf("Claude configuration directory: %w", err)
+	}
+	if private || runtime != "" {
+		runtimeID, err = profileDirectory(runtime, private)
+		if err != nil {
+			return "", "", fmt.Errorf("Claude runtime directory: %w", err)
+		}
+	}
+	return homeID, runtimeID, nil
 }
 
 var errClaudeProfileReview = errors.New("legacy Claude session requires review of its original configuration directory; use ah profiles review")
@@ -205,6 +321,56 @@ type claudeSessionEnvironment struct {
 	SettingsDigest  string   `json:"settings_digest,omitempty"`
 }
 
+type claudeAccountStatus struct {
+	Binding     profileBinding `json:"binding"`
+	ProfileName string         `json:"profile_name"`
+	Kind        profileKind    `json:"kind"`
+	ConfigDir   string         `json:"config_dir"`
+	LoggedIn    bool           `json:"logged_in"`
+	AuthMethod  string         `json:"auth_method,omitempty"`
+	APIProvider string         `json:"api_provider,omitempty"`
+	Checked     bool           `json:"checked"`
+	Notice      string         `json:"notice,omitempty"`
+}
+
+type claudeAuthStatus struct {
+	ConfigDirectory string `json:"configDirectory"`
+	LoggedIn        *bool  `json:"loggedIn"`
+	AuthMethod      string `json:"authMethod"`
+	APIProvider     string `json:"apiProvider"`
+}
+
+var errClaudeAuthDirectory = errors.New("Claude Code auth status reported a different configuration directory; verify the recorded Profile")
+
+func probeClaudeAuth(ctx context.Context, binary, dir, config string, env []string) (claudeAuthStatus, error) {
+	out, _, err := claudeProbeContext(ctx, binary, dir, env, "auth", "status", "--json")
+	var status claudeAuthStatus
+	if json.Unmarshal(out, &status) != nil {
+		return claudeAuthStatus{}, errors.New("Claude Code did not return a usable auth status")
+	}
+	// The documented signed-out result is JSON with exit status 1.
+	var exitErr *exec.ExitError
+	if err != nil && !(errors.As(err, &exitErr) && exitErr.ExitCode() == 1 && status.LoggedIn != nil && !*status.LoggedIn) {
+		return claudeAuthStatus{}, errors.New("Claude Code could not check auth status")
+	}
+	if status.ConfigDirectory != "" && status.ConfigDirectory != config {
+		return claudeAuthStatus{}, errClaudeAuthDirectory
+	}
+	// Keep only known categories. Never return account, credential, or
+	// arbitrary probe output to the caller.
+	switch status.AuthMethod {
+	case "", "claude.ai", "oauth", "oauth_token", "api_key", "api_key_helper", "apiKey", "api-key", "console", "bedrock", "vertex", "foundry", "third_party", "none":
+	default:
+		status.AuthMethod = "other"
+	}
+	switch status.APIProvider {
+	case "", "firstParty", "anthropic", "bedrock", "vertex", "foundry", "awsBedrock", "vertexAi", "microsoftFoundry":
+	default:
+		status.APIProvider = "other"
+	}
+	return status, nil
+}
+
 func claudeEnvironmentEvidence(project string, e profileClientEnvironment) (claudeSessionEnvironment, error) {
 	binary, err := resolveNeutralCLIBinary(claudeClient, claudeClient, e.Environment)
 	if err != nil {
@@ -214,12 +380,12 @@ func claudeEnvironmentEvidence(project string, e profileClientEnvironment) (clau
 }
 
 func claudeEvidenceForBinary(project string, e profileClientEnvironment, binary string, env []string) (claudeSessionEnvironment, error) {
-	if e.Kind != profileExisting || e.Home == "" || environmentValue(env, "CLAUDE_CONFIG_DIR") != e.Home {
+	if e.Home == "" || environmentValue(env, "CLAUDE_CONFIG_DIR") != e.Home {
 		return claudeSessionEnvironment{}, ErrProfileIdentity
 	}
-	configID, err := profileDirectory(e.Home, false)
+	configID, _, err := claudeDirectories(e.Kind, e.Home, e.Runtime)
 	if err != nil {
-		return claudeSessionEnvironment{}, fmt.Errorf("Claude configuration directory: %w", err)
+		return claudeSessionEnvironment{}, err
 	}
 	projectID, err := observedDirectoryIdentity(project)
 	if err != nil {
@@ -235,14 +401,14 @@ func claudeEvidenceForBinary(project string, e profileClientEnvironment, binary 
 }
 
 func checkClaudeDirectories(s session, e profileClientEnvironment) error {
-	if s.ClaudeEnvironment == nil || s.Mode != "local" || e.Kind != profileExisting ||
+	if s.ClaudeEnvironment == nil || s.Mode != "local" ||
 		e.Home == "" || environmentValue(e.Environment, "CLAUDE_CONFIG_DIR") != e.Home {
-		return errors.New("Claude recovery requires its recorded existing environment and Native connection")
+		return errors.New("Claude recovery requires its recorded Profile and Native connection")
 	}
 	saved := s.ClaudeEnvironment
-	configID, err := profileDirectory(e.Home, false)
+	configID, _, err := claudeDirectories(e.Kind, e.Home, e.Runtime)
 	if err != nil {
-		return fmt.Errorf("Claude configuration directory: %w", err)
+		return err
 	}
 	if saved.ConfigDir != e.Home || !directoryIdentityMatches(saved.ConfigIdentity, configID) {
 		return fmt.Errorf("Claude configuration directory: %w", ErrProfileIdentity)
@@ -309,34 +475,11 @@ func claudeConnectionEvidence(binary, project, config string, env []string) (cla
 	if endpoint, err := url.Parse(environmentValue(env, "ANTHROPIC_BASE_URL")); err == nil && (endpoint.Scheme == "http" || endpoint.Scheme == "https") && endpoint.Hostname() != "" {
 		result.BaseURL = endpoint.Scheme + "://" + endpoint.Host
 	}
-	var status struct {
-		ConfigDirectory string `json:"configDirectory"`
-		AuthMethod      string `json:"authMethod"`
-		APIProvider     string `json:"apiProvider"`
+	status, err := probeClaudeAuth(context.Background(), binary, project, config, env)
+	if errors.Is(err, errClaudeAuthDirectory) {
+		return result, err
 	}
-	out, err := claudeProbe(binary, project, env, "auth", "status", "--json")
-	if err != nil || json.Unmarshal(out, &status) != nil {
-		return result, nil
-	}
-	if status.ConfigDirectory != "" && status.ConfigDirectory != config {
-		return result, errors.New("Claude Code auth status reported a different configuration directory; verify the recorded Profile")
-	}
-	// Store only known categories. Account, credential, and arbitrary probe
-	// output can never enter a Harbor record.
-	switch status.AuthMethod {
-	case "claude.ai", "oauth", "api_key", "apiKey", "api-key", "console", "bedrock", "vertex", "foundry", "none":
-		result.AuthMethod = status.AuthMethod
-	case "":
-	default:
-		result.AuthMethod = "other"
-	}
-	switch status.APIProvider {
-	case "firstParty", "anthropic", "bedrock", "vertex", "foundry", "awsBedrock", "vertexAi", "microsoftFoundry":
-		result.APIProvider = status.APIProvider
-	case "":
-	default:
-		result.APIProvider = "other"
-	}
+	result.AuthMethod, result.APIProvider = status.AuthMethod, status.APIProvider
 	return result, nil
 }
 

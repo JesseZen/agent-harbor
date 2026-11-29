@@ -1,13 +1,14 @@
-Changes in v0.1.0-dev.15:
+Changes in v0.1.0-dev.16:
 
-- Update bundled Magpie to 0.1.4786 with caller-only forwarding and Profile isolation. Fix the pre-routing watchdog interrupting slow official Codex responses after they have been forwarded.
-- Offer Responses or Responses Lite per Codex session on a compatible Magpie route, and preserve the selected format during recovery.
-- Add a read-only live session preview, pinning and archiving, and a split Codex Options editor.
-- Keep Harbor's saved Conversation in sync with verified in-window Codex switches.
+- Add Antigravity CLI (`agy`) support across session launch, options, status line telemetry, Accounts status/switch, recovery, and Magpie Antigravity isolation.
+- Rebuild Linux Herdr candidate binaries on Ubuntu 22.04 so Linux packages work on glibc 2.35+ distributions (such as Ubuntu 22.04 and Debian 12).
+- Add Connections Remote machines TUI with a 3-step SSH setup wizard, SSH in-band resize, and a generic CLI client manager with onboarding/mirror install and background updates.
+- Refactor New session into a dual-pane workbench with inline steppers and reasoning pickers, add Sessions parent-child hierarchy, stopped-session previews, confirmed stop-and-remove, popup Back/Close header controls, and a Herdr shortcuts Settings subpage.
+- Add scriptable Herdr pane launch/resume/stop CLI flags, built-in agent skill (`ah --skill`), and Harbor status line providers for Codex and AGY.
 
 Native development candidate for macOS and Linux, arm64 and amd64.
 
-Includes Agent Harbor, patched Herdr 0.9.5, patched Magpie 0.1.4786 and upstream codex-auth 0.4.0. Install the Codex CLI separately; native and official npm installations are supported. Local dependency patches are not upstream releases.
+Includes Agent Harbor, patched Herdr 0.9.5 (`harbor-v2`), patched Magpie 0.1.4786 (`harbor-v3`) and upstream codex-auth 0.4.0. Install the Codex or Antigravity CLI separately; native and official npm installations are supported. Local dependency patches are not upstream releases.
 
 Install (no sudo):
 
@@ -28,4 +29,4 @@ brew install jessezen/agent-harbor/agent-harbor
 
 Use `brew upgrade agent-harbor` and `brew uninstall agent-harbor` for Homebrew installations.
 
-The release workflow runs native package/install tests on all four platforms. Real Codex account and recovery acceptance has a separate scope documented in the repository; a package test is not full client acceptance. Linux binaries require glibc 2.39 or later (for example Ubuntu 24.04). macOS builds are unsigned developer candidates, without Apple notarization.
+The release workflow runs native package/install tests on all four platforms. Real client account and recovery acceptance has a separate scope documented in the repository; a package test is not full client acceptance. Linux binaries require glibc 2.35 or later (for example Ubuntu 22.04 or Debian 12). macOS builds are unsigned developer candidates, without Apple notarization.

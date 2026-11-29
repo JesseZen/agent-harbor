@@ -1183,6 +1183,7 @@ exit 0
 
 	// Prepare a stopped AGY session and test resume --pane hook check (fail before prepare, succeed after).
 	now := time.Now().UTC()
+	t.Setenv("PATH", filepath.Join(b.root, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
 	envEvidence, err := agyEnvironmentEvidence(b.project, profileClientEnvironment{
 		Home:        filepath.Join(b.root, ".gemini", "antigravity-cli"),
 		Environment: b.env,

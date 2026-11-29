@@ -39,6 +39,12 @@ func activeDuplicateConversation(all []session, self session, ref herdrIdentity)
 		if !processGroupActive(other.ProcessGroup) && !sessionLaunchPending(other) {
 			continue
 		}
+		if self.CLI == claudeClient && other.Conversation != nil && other.Conversation.LiveReference != nil {
+			if *other.Conversation.LiveReference == ref {
+				return true
+			}
+			continue
+		}
 		if other.Conversation != nil && (other.Conversation.Reference == ref ||
 			self.CLI == claudeClient && other.Conversation.Status == "conflict" &&
 				other.Conversation.ObservedReference != nil && *other.Conversation.ObservedReference == ref) {
@@ -132,6 +138,13 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 				if ref != nil && !validClientReference(s.CLI, *ref) {
 					state = "invalid_report"
 					ref = nil
+				}
+				var liveRef *herdrIdentity
+				if s.CLI == claudeClient && !finishing && state != "pending" {
+					liveRef = ref
+				}
+				if s.Conversation != nil {
+					s.Conversation.LiveReference = liveRef
 				}
 				if ref == nil {
 					// Herdr clears agent_session when a client exits. A final
@@ -233,7 +246,7 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 				now := time.Now().UTC()
 				if expected == nil {
 					s.Version = 3
-					s.Conversation = &conversationEvidence{Reference: *ref, Provenance: "herdr-pane-observation", ObservedAt: now, Pane: pane, SocketIdentity: socketID, RunToken: token, Status: status}
+					s.Conversation = &conversationEvidence{Reference: *ref, LiveReference: liveRef, Provenance: "herdr-pane-observation", ObservedAt: now, Pane: pane, SocketIdentity: socketID, RunToken: token, Status: status}
 				} else if canFollow {
 					prev := expected.Reference
 					if prev.Value == "" && s.CodexSessionID != "" {

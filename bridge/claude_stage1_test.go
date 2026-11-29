@@ -350,19 +350,24 @@ func TestClaudeEnvironmentEvidenceAndProcessMatch(t *testing.T) {
 	t.Setenv("ANTHROPIC_AUTH_TOKEN", "synthetic-private-token")
 	t.Setenv("ANTHROPIC_DEFAULT_SONNET_MODEL", "synthetic-private-model")
 	t.Setenv("ANTHROPIC_BASE_URL", "https://user:secret@localhost:8080/secret/path?token=secret#secret")
+	t.Setenv("HTTP_PROXY", "http://user:proxy-secret-marker@localhost:8081")
+	t.Setenv("https_proxy", "http://user:proxy-secret-marker@localhost:8082")
+	t.Setenv("All_Proxy", "http://user:proxy-secret-marker@localhost:8083")
+	t.Setenv("no_proxy", "proxy-secret-marker.example")
 	s := f.createSession(t)
 	evidence := s.ClaudeEnvironment
+	wantConnectionEnv := []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "All_Proxy", "HTTP_PROXY", "https_proxy", "no_proxy"}
 	if evidence == nil || evidence.Executable != filepath.Join(f.bin, "claude") || evidence.Version != "2.1.332" ||
 		evidence.ConfigDir != f.config || evidence.ConfigIdentity == "" || evidence.ProjectIdentity == "" ||
 		evidence.AuthMethod != "oauth" || evidence.APIProvider != "firstParty" || evidence.BaseURL != "https://localhost:8080" ||
-		!reflect.DeepEqual(evidence.ConnectionEnv, []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_DEFAULT_SONNET_MODEL"}) {
+		!reflect.DeepEqual(evidence.ConnectionEnv, wantConnectionEnv) {
 		t.Fatalf("unexpected Claude evidence: %+v", evidence)
 	}
 	raw, err := os.ReadFile(filepath.Join(f.state, "sessions.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, marker := range []string{"synthetic-private-key", "synthetic-private-token", "synthetic-private-model", "private-fixture-token", "user:secret", "/secret/path", "token=secret", "#secret"} {
+	for _, marker := range []string{"synthetic-private-key", "synthetic-private-token", "synthetic-private-model", "private-fixture-token", "user:secret", "/secret/path", "token=secret", "#secret", "proxy-secret-marker"} {
 		if bytes.Contains(raw, []byte(marker)) {
 			t.Fatal("session store retained a connection or probe fixture value")
 		}
@@ -634,16 +639,30 @@ func TestClaudeSessionStartMatcherCoversRecoveryAndSwitches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, matcher := range []string{"startup", "start|res|cle", "[", "startup|resume|clear", "", "*"} {
-		t.Run(matcher, func(t *testing.T) {
-			settings := strings.Replace(string(fixture), "^(startup|resume|clear|compact|fork)$", matcher, 1)
+	for _, tc := range []struct {
+		matcher string
+		ready   bool
+	}{
+		{"startup", false},
+		{"start|res|cle", false},
+		{"[", false},
+		{"startup|resume|clear", true},
+		{"", true},
+		{"*", true},
+		{"clear, startup , resume, compact", true},
+		{"startup,resume", false},
+		{"startup,resume,cleared", false},
+		{"startup,resume,clear,.*", false},
+		{"^(startup|resume|clear|compact,fork)$", true},
+	} {
+		t.Run(tc.matcher, func(t *testing.T) {
+			settings := strings.Replace(string(fixture), jsonString("^(startup|resume|clear|compact|fork)$"), jsonString(tc.matcher), 1)
 			writeClaudeFixture(t, filepath.Join(f.config, "settings.json"), settings)
-			wantReady := matcher == "startup|resume|clear" || matcher == "" || matcher == "*"
 			ready, err := claudeIntegrationReady(f.herdr, f.project, e.Environment)
-			if err != nil || ready != wantReady {
-				t.Errorf("hook ready = %t, %v, want %t", ready, err, wantReady)
+			if err != nil || ready != tc.ready {
+				t.Errorf("hook ready = %t, %v, want %t", ready, err, tc.ready)
 			}
-			if !wantReady {
+			if !tc.ready {
 				if err := checkClaudeRecoveryIntegration(s, e, f.herdr, e.Environment); err == nil {
 					t.Error("recovery accepted a narrowed or invalid matcher")
 				}
@@ -1043,6 +1062,7 @@ func TestClaudeRecoveryFingerprintAndConnectionSummary(t *testing.T) {
 	f := newClaudeStageFixture(t)
 	t.Setenv("ANTHROPIC_API_KEY", "first-secret-marker")
 	t.Setenv("ANTHROPIC_BASE_URL", "https://localhost/a?k=first")
+	t.Setenv("https_proxy", "http://user:first-proxy-secret@localhost:8080")
 	s := f.readySession(t)
 	saved, err := recoveryConnectionFingerprint(s)
 	if err != nil || len(saved) != 64 {
@@ -1057,6 +1077,10 @@ func TestClaudeRecoveryFingerprintAndConnectionSummary(t *testing.T) {
 		{"CLAUDE_CODE_USE_FOUNDRY", "1"},
 		{"ANTHROPIC_MODEL", "different"},
 		{"ANTHROPIC_DEFAULT_OPUS_MODEL", "different"},
+		{"HTTP_PROXY", "http://user:other-proxy-secret@localhost:8081"},
+		{"https_proxy", "http://user:other-proxy-secret@localhost:8080"},
+		{"All_Proxy", "http://user:other-proxy-secret@localhost:8082"},
+		{"no_proxy", "other-proxy-secret.example"},
 	} {
 		t.Run(change.key, func(t *testing.T) {
 			t.Setenv(change.key, change.second)
@@ -1186,67 +1210,86 @@ func TestClaudeCandidateIdentityStateMachine(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			wait := func(wantID, status string, count int) session {
+			wait := func(wantID, liveID, status string, count int) session {
 				t.Helper()
+				var live *herdrIdentity
+				if liveID != "" {
+					live = new(claudeFixtureReference(liveID))
+				}
 				deadline := time.Now().Add(5 * time.Second)
 				for time.Now().Before(deadline) {
 					current, err := getSession(s.ID)
 					if err != nil {
 						t.Fatal(err)
 					}
-					if c := current.Conversation; c != nil && c.Reference.Value == wantID && c.Status == status && len(c.History) == count {
+					if c := current.Conversation; c != nil && c.Reference.Value == wantID && c.Status == status && len(c.History) == count && reflect.DeepEqual(c.LiveReference, live) {
 						return current
 					}
 					time.Sleep(20 * time.Millisecond)
 				}
 				current, _ := getSession(s.ID)
-				t.Fatalf("wanted %s %s with %d transitions, got %+v", wantID, status, count, current.Conversation)
+				t.Fatalf("wanted %s %s with %d transitions and live ID %q, got %+v", wantID, status, count, liveID, current.Conversation)
 				return session{}
 			}
 			var latest string
 			switch scenario {
 			case "resume wrong first":
 				report(claudeFixtureB)
-				wrong := wait(claudeFixtureA, "conflict", 0)
+				wrong := wait(claudeFixtureA, claudeFixtureB, "conflict", 0)
 				if wrong.Recovery != "needs_review" || wrong.Conversation.ObservedReference == nil || wrong.Conversation.ObservedReference.Value != claudeFixtureB {
 					t.Fatalf("wrong startup report overwrote or lost evidence: %+v", wrong.Conversation)
 				}
+				other := session{ID: strings.Repeat("e", 32), CLI: claudeClient, Profile: s.Profile}
+				wrong.ProcessGroup = 1
+				if !activeDuplicateConversation([]session{wrong}, other, claudeFixtureReference(claudeFixtureB)) || activeDuplicateConversation([]session{wrong}, other, claudeFixtureReference(claudeFixtureA)) {
+					t.Fatal("wrong startup report should only occupy the live UUID")
+				}
 				report(claudeFixtureA)
+				returned := wait(claudeFixtureA, claudeFixtureA, "conflict", 0)
+				returned.ProcessGroup = 1
+				if !activeDuplicateConversation([]session{returned}, other, claudeFixtureReference(claudeFixtureA)) || activeDuplicateConversation([]session{returned}, other, claudeFixtureReference(claudeFixtureB)) {
+					t.Fatal("return to the saved UUID should free the conflicting UUID")
+				}
 			case "no report":
 			case "wrong foreground config":
 				report(claudeFixtureB)
-				lost := wait(claudeFixtureA, "association_lost", 0)
+				lost := wait(claudeFixtureA, "", "association_lost", 0)
 				if lost.Recovery != "needs_review" || lost.Conversation.ObservedReference != nil {
 					t.Fatalf("foreign report was retained as evidence: %+v", lost)
 				}
 				return
 			default:
 				report(claudeFixtureA)
-				wait(claudeFixtureA, "observed", 0)
+				wait(claudeFixtureA, claudeFixtureA, "observed", 0)
 				report(claudeFixtureB)
 				if scenario == "duplicate target" || scenario == "duplicate observed target" {
-					duplicate := wait(claudeFixtureA, "conflict", 0)
+					duplicate := wait(claudeFixtureA, claudeFixtureB, "conflict", 0)
 					if !strings.Contains(duplicate.IdentityWarning, "already active") {
 						t.Fatal(duplicate.IdentityWarning)
 					}
 					break
 				}
-				switched := wait(claudeFixtureB, "observed", 1)
+				switched := wait(claudeFixtureB, claudeFixtureB, "observed", 1)
 				if move := switched.Conversation.History[0]; move.From.Value != claudeFixtureA || move.To.Value != claudeFixtureB || move.RunToken != s.RunToken || switched.Recovery != "ready" {
 					t.Fatalf("incorrect first transition: %+v", move)
 				}
 				latest = claudeFixtureB
 				if scenario == "resume then switch twice" {
 					report(claudeFixtureC)
-					switched = wait(claudeFixtureC, "observed", 2)
+					switched = wait(claudeFixtureC, claudeFixtureC, "observed", 2)
 					if move := switched.Conversation.History[1]; move.From.Value != claudeFixtureB || move.To.Value != claudeFixtureC {
 						t.Fatalf("incorrect second transition: %+v", move)
 					}
 					latest = claudeFixtureC
 				}
 			}
-			if err := os.Remove(filepath.Join(f.root, "pane-report")); err != nil && !os.IsNotExist(err) {
-				t.Fatal(err)
+			if scenario != "resume wrong first" {
+				if err := os.Remove(filepath.Join(f.root, "pane-report")); err != nil && !os.IsNotExist(err) {
+					t.Fatal(err)
+				}
+			}
+			if scenario == "duplicate target" {
+				wait(claudeFixtureA, "", "conflict", 0)
 			}
 			err := finish()
 			finish = nil
@@ -1256,6 +1299,9 @@ func TestClaudeCandidateIdentityStateMachine(t *testing.T) {
 			final, err := getSession(s.ID)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if final.Conversation == nil || final.Conversation.LiveReference != nil {
+				t.Fatalf("exit left unexpected conversation evidence: %+v", final.Conversation)
 			}
 			switch scenario {
 			case "no report":
@@ -1275,5 +1321,29 @@ func TestClaudeCandidateIdentityStateMachine(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestClaudeBeginRunClearsLiveReference(t *testing.T) {
+	f := newClaudeStageFixture(t)
+	s := f.readySession(t)
+	s.Conversation.LiveReference = new(claudeFixtureReference(claudeFixtureB))
+	if err := changeSessionRecord(s.ID, func(session) (*session, error) { return &s, nil }); err != nil {
+		t.Fatal(err)
+	}
+	plan := runPlan{Profile: s.Profile, SessionID: s.ID, Token: "new-run"}
+	if err := beginRun(s, resumeConversation, plan); err != nil {
+		t.Fatal(err)
+	}
+	started, err := getSession(s.ID)
+	if err != nil || started.Conversation.LiveReference != nil || started.Conversation.Reference != s.Conversation.Reference {
+		t.Fatalf("new run carried forward the previous live reference: %+v, %v", started.Conversation, err)
+	}
+	if err := undoFailedStart(s, plan); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := getSession(s.ID)
+	if err != nil || !sameSession(s, restored) {
+		t.Fatalf("failed start did not restore the previous record: %+v, %v", restored.Conversation, err)
 	}
 }

@@ -31,6 +31,7 @@ func appendConversationHistory(history []conversationTransition, entry conversat
 type conversationEvidence struct {
 	PrimarySelection  *primarySelectionEvidence `json:"primary_selection,omitempty"`
 	ObservedReference *herdrIdentity            `json:"observed_reference,omitempty"`
+	LiveReference     *herdrIdentity            `json:"live_reference,omitempty"`
 	Reference         herdrIdentity             `json:"reference"`
 	Provenance        string                    `json:"provenance"`
 	ObservedAt        time.Time                 `json:"observed_at"`

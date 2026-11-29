@@ -114,8 +114,19 @@ func claudeIntegrationReady(herdr, dir string, env []string) (bool, error) {
 	// Herdr's POSIX quoting and Harbor's equivalent single-quote escaping.
 	herdrQuote := "'" + strings.ReplaceAll(hook, "'", "'\"'\"'") + "'"
 	for _, group := range settings.Hooks.SessionStart {
-		if group.Matcher != "" && group.Matcher != "*" {
-			re, err := regexp.Compile("^(?:" + group.Matcher + ")$")
+		matcher := group.Matcher
+		switch {
+		case matcher == "" || matcher == "*":
+		case strings.Contains(matcher, ",") && !strings.ContainsAny(matcher, `^$|()[]+?\.`):
+			tokens := make(map[string]bool)
+			for _, token := range strings.Split(matcher, ",") {
+				tokens[strings.TrimSpace(token)] = true
+			}
+			if !tokens["startup"] || !tokens["resume"] || !tokens["clear"] {
+				continue
+			}
+		default:
+			re, err := regexp.Compile("^(?:" + matcher + ")$")
 			if err != nil || !re.MatchString("startup") || !re.MatchString("resume") || !re.MatchString("clear") {
 				continue
 			}

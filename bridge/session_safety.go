@@ -98,6 +98,9 @@ func beginRun(expected session, kind launchKind, plan runPlan) error {
 			now := time.Now().UTC()
 			s.LastStartedAt = &now
 			s.RunToken, s.CodexHome = plan.Token, plan.Home
+			if s.Conversation != nil {
+				s.Conversation.LiveReference = nil
+			}
 			if s.CodexSessionID != "" {
 				s.Recovery = "needs_review"
 			}
@@ -116,6 +119,11 @@ func undoFailedStart(previous session, plan runPlan) error {
 				expected.Started, expected.ProcessGroup = true, 0
 				expected.LastStartedAt = all[i].LastStartedAt
 				expected.RunToken, expected.CodexHome = plan.Token, plan.Home
+				if c := expected.Conversation; c != nil && c.LiveReference != nil {
+					conversation := *c
+					conversation.LiveReference = nil
+					expected.Conversation = &conversation
+				}
 				if expected.CodexSessionID != "" {
 					expected.Recovery = "needs_review"
 				}

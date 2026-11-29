@@ -160,9 +160,21 @@ binding, shared by that binding's Native and Magpie drafts. Cancel discards
 unapplied changes; applying and cancelling creation still remembers the choices.
 Creating records a copy, so later defaults and recent choices do not change what
 Harbor passes on recovery. Sessions → Details shows saved overrides separately
-from the last verified Codex context window, when available. A stopped session
-can edit options for its next launch without changing the Conversation,
-Profile, or connection. Missing path or model evidence is not silently replaced.
+from the last verified Codex context window, when available. Both stopped and
+running Profile-bound Codex and Antigravity sessions can open Options directly
+from Sessions (`O`, also in `More…`) or from Details (`o`). A stopped session
+edits options (and, for Magpie Codex sessions, switches model or Responses
+format within the same recorded Magpie instance; for Antigravity, switches model
+and launch options) for its next launch without changing the Conversation,
+Profile, or connection. Editing a running session requires explicit confirmation
+to stop the process, save the updated options, and resume the same unambiguous
+Conversation via a detached worker (`Stop, apply & resume`), surfacing an amber
+interruption warning when `Working` and refusing `Blocked`, conflicted, or
+unverified sessions. The `ah edit` CLI provides the same stopped-session edit
+and `--restart --yes` idle-session stop/apply/resume flow with `--json` output,
+refusing `Working` and `Blocked` sessions non-interactively while keeping
+Profile, connection mode, and Magpie instance boundaries fixed. Missing path or
+model evidence is not silently replaced.
 Harbor passes explicit Sandbox and Approval overrides to the private Codex App
 Server and supplies them to its connected `--remote` TUI through a session-owned
 Codex profile (`--profile agent-harbor-<session>`), instead of CLI permission

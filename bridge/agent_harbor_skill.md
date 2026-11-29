@@ -171,15 +171,64 @@ HERDR="${herdr_bin:-herdr}"
 
 To coordinate with an **already running** Harbor session (only when the user asks to reuse or talk to it), discover its `herdr_pane` and live state via `ah sessions --json` (or `"$HERDR" agent list`), confirm it is `idle`/`done` (not `working` or `blocked`), and use `"$HERDR" agent prompt <PANE_ID> ... --wait` + `agent read`. Because Herdr exposes pane-to-pane prompting without a built-in shared message bus, multi-turn exchanges between two agents work best as a request/reply loop driven by one coordinator (or by telling the peer your own `$HERDR_PANE_ID` / a shared temporary Markdown file for long replies).
 
+### Sending logical keys and interrupting a peer agent via Herdr
+
+When you need terminal-level control over another running agent pane (for example, interrupting an off-track generation or inspecting the live screen), use Herdr's native key and screen commands directly rather than wrapping them:
+
+```bash
+# Interrupt a working agent cleanly (use `esc` or `ctrl+c`), then inspect its viewport:
+"$HERDR" agent send-keys "$pane_id" esc
+"$HERDR" agent read "$pane_id" --source visible --lines 40
+
+# Send explicit keys (`enter`, `esc`, `ctrl+c`, etc.) or raw text to a pane when genuinely needed:
+"$HERDR" agent send-keys "$pane_id" enter
+"$HERDR" pane send-text "$pane_id" "literal text"
+```
+
+Keep these boundaries when using `send-keys`:
+- **Do not drive interactive client menus (such as `/model` or `/permissions`) via simulated keystrokes** to change model, reasoning, or sandbox settings — use `ah edit` (Section 5) instead, which validates options, keeps Harbor metadata in sync, and handles startup-level flags reliably.
+- **Never send `enter` or keys to approve trust, login, or permission prompts** when `agent_status` is `blocked`; read the pane and ask the user.
+
 If the agent is in an alternate-screen TUI and a long reply scrolled beyond `recent-unwrapped`, ask it in a follow-up prompt to write its full reply to a temporary Markdown file and return the path, then read that file directly.
 
-## 5. Stop and resume a Harbor-managed session
+## 5. Stop, edit/reconfigure, and resume a Harbor-managed session
 
 To stop a running session you created (preserving its conversation history and Harbor record):
 
 ```bash
 ah stop-session --yes --json <SESSION_ID>
 ```
+
+### Edit saved options or model on a stopped session (`ah edit`)
+
+For Codex (Native or Magpie) and Antigravity CLI (`agy`) sessions, you can update saved launch overrides (and switch models within the same Magpie instance for Codex, or any available model for `agy`) with `ah edit` (put all flags **before** `<SESSION_ID>`). Pass `inherit` to clear a string/numeric override, `--clear-add-dirs` / `--clear-skip-permissions` / `--clear-model` to clear specific overrides, or `--reset` to reset all saved options before applying new flags:
+
+```bash
+# Codex (stopped): update sandbox/approval/reasoning (and Magpie model within the same instance)
+ah edit --model "<MODEL_ID>" --sandbox workspace-write --approval never --reasoning xhigh --json <SESSION_ID>
+
+# Codex (stopped): clear sandbox/reasoning back to inherited defaults
+ah edit --sandbox inherit --reasoning inherit --json <SESSION_ID>
+
+# Antigravity CLI (stopped): change model, permission mode, or sandbox
+ah edit --model "<AGY_MODEL_ID>" --permission-mode accept-edits --sandbox on --json <SESSION_ID>
+```
+
+### Reconfigure a running session mid-task (`ah edit --restart`)
+
+To change model, reasoning, sandbox, or other launch options on a currently running **idle/done** session while preserving its exact Conversation ID, pass `--restart --yes` (supports the same layout and readiness flags as `ah resume --pane`: `--placement`, `--direction`, `--target-pane`, `--no-focus`, `--wait`, `--wait-timeout`, `--json`):
+
+```bash
+ah edit --restart --yes --no-focus --wait --json \
+  --sandbox workspace-write \
+  --reasoning high \
+  <SESSION_ID>
+```
+
+Safety boundaries for `ah edit`:
+- `ah edit` never changes a session's Profile, connection mode (`local` vs `magpie`), or Magpie instance (same-instance model switches only for Codex Magpie; Native Codex cannot pass `--model`).
+- `--restart` refuses `working` or `blocked` sessions (wait until `idle`/`done`, or interrupt with `"$HERDR" agent send-keys <PANE_ID> esc` first) and refuses sessions without an unambiguous captured Conversation ID.
+- All option and model validations run before stopping a running session so invalid flags never disrupt a live pane.
 
 To resume a stopped, unambiguous Harbor session (Codex, AGY, or other supported native client) in a managed Herdr pane, reusing its exact saved Conversation ID, Profile, connection, model, and saved options (put all flags **before** `<SESSION_ID>`):
 

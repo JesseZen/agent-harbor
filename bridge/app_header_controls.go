@@ -242,7 +242,7 @@ func (m harborModel) hasUnsavedOptionsOnClose() bool {
 			return true
 		}
 		if ed.session != nil {
-			return !reflect.DeepEqual(ed.value, codexOptionsValue(ed.session.CodexOptions)) || ed.responsesFormat != ed.session.ResponsesFormat
+			return !reflect.DeepEqual(ed.value, ed.initial) || ed.model != ed.initialModel || ed.responsesFormat != ed.initialResponses
 		}
 		if ed.defaults != nil {
 			return !reflect.DeepEqual(ed.value, ed.defaults.Saved)

@@ -1,5 +1,25 @@
 # UI 实机走查 — 2026-11-17
 
+## 会话参数编辑、Codex 同实例换模型、`ah edit` 与运行中一键重启恢复（2026-11-29）
+
+已实现：
+- **服务层与持久化**（`bridge/session_edit.go`、`bridge/store.go`、`bridge/codex_joined.go`、`bridge/magpie_codex.go`、`bridge/codex_options_runtime.go`、`bridge/session_codex_options.go`）：
+  - 新增 `SaveSessionCodexUpdate` 与 `SessionMagpieCatalog`：允许对已停止的 Codex 会话更新所有 launch options，并允许 Magpie Codex 会话在同一已记录 Magpie 实例内切换模型与 `Responses format`（不跨 Profile、不跨连接模式、不跨实例、严拒被禁 Antigravity 路由）；caller-only 会话记录 `magpie_model_override` 并在下次 resume 注入 `-c model=...`（未改过的既有会话仍保持原样让 Codex 恢复线程模型），API-only 会话同步更新归属该会话的 `agent-harbor-<id>.config.toml`（保留既有标志与无关配置）。
+  - 新增独立 `Setsid` 后台 worker（`_reconfigure-session` / `ReconfigureRunningSession`）：在发送 `SIGTERM` 前完成参数校验、模型目录校验、进程归属与单一无冲突对话恢复前置校验；通过后再执行停进程 → 等待退出落盘 → 保存新参数 → 关闭旧窗格 → 原对话 ID 恢复新窗格（即使从目标窗格自身弹窗发起也不会被中途中断）。
+- **CLI 与 Skill**（`bridge/session_edit_command.go`、`bridge/main.go`、`bridge/agent_harbor_skill.md`）：
+  - 新增 `ah edit [FLAGS] <SESSION_ID>`：支持 Codex（含 Magpie 同实例 `--model`、`--responses-format`）与 AGY 全量参数修改、`inherit` / `--clear-*` / `--reset`、`--json` 输出，以及 `--restart --yes`（对 `idle`/`done` 运行中会话一键停/改/恢复，默认拒绝 `working` 与 `blocked`）。
+  - 更新 `agent_harbor_skill.md`：补齐 `herdr agent send-keys`（`esc`/`ctrl+c`/`enter`）、`herdr pane send-text` 与 `ah edit` / `--restart` 用法，明确禁止用模拟按键盲操作 `/model` 菜单或擅自确认 `blocked` 弹窗。
+- **TUI 入口与运行中确认流**（`bridge/app_session_edit.go`、`bridge/app_codex_options*.go`、`bridge/app_agy_options*.go`、`bridge/app_sessions_ui.go`、`bridge/app.go`、`bridge/app_secondary_ui.go`、`bridge/app_header_controls.go`、`bridge/app_review_ui.go`）：
+  - `Sessions` 列表 `More…` 与快捷键 `O`（`Shift+O`，不与 `o` 预览展开冲突）以及 `Session details` 的 `o` 对所有受管 Codex/AGY 会话（含运行中）常驻开放 `Options`。
+  - Codex Magpie 会话 `Options` 的 `Execution` 顶部新增 `Model` 项并接入 `Responses format` 联动；运行中会话主动作显示 `Apply & restart`，按 `Ctrl+S` 进入单列 `restart-confirm` 确认页（`Working` 展示琥珀色中断告警，`Blocked`/无对话 ID/冲突直接拒绝并说明原因，`Esc` 保留草稿返回编辑页）。
+
+验证结果（macOS arm64）：
+- 隔离 `env -i` 下 `GOWORK=off go vet ./...`、专项 `-race` 回归组（`TestSaveSessionCodexUpdate*`、`TestRunningRestartBlockReason`、`TestEditSessionCommand*`、`TestAgentSkillDocuments*`、`TestTUISessionsOptions*`、`TestTUIRunningSession*`、`TestTUISessionEditViewports*`）及全量 `go test -count=1 ./...`（配合原生 `herdr` 复验 `onboarding_test.go`）全部通过。
+- 隔离真实 Herdr `0.9.5` / tmux 四尺寸弹窗门禁 `bridge/tests/session_reconfigure_popup.py`（外层 `160×45`、`100×30`、`80×24`、`60×24`）通过，实测编译版 `agent-harbor edit --json` 与弹窗 `More…` → `O` → `Codex options` → 切换模型 → `^S` 保存并落盘。
+
+待验证项：
+- 真实运行中 Codex/AGY 客户端的端到端 `ah edit --restart` 与 TUI `Apply & restart` 实机重启恢复、Unicode 15 PNG 重渲染、Linux amd64 / 远端工作区实机与原生终端像素截图。
+
 ## Sessions 打开时定位当前会话（2026-11-29）
 
 Sessions 首次加载按 Herdr 提供的打开前窗格、工作区 socket 和监听实例匹配当前观测到的会话。目标在折叠组内也会出现在可视区域。普通 shell 或无法匹配的窗格仍从首行开始。用户移动光标后，后台刷新按会话 ID 保持选择。

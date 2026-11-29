@@ -1650,7 +1650,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		case "r":
 			return m.requestRefresh()
-		case "enter", "s", "x", "e", "i", "c", "d", "v":
+		case "enter", "s", "x", "e", "O", "i", "c", "d", "v":
 			if key == "enter" {
 				row, ok := m.selectedRow()
 				if !ok {
@@ -1738,6 +1738,11 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						window = reader.ObservedCodexWindow(s.session)
 					}
 					return appRoute{s.ID, route, err, window}
+				}
+			case "O":
+				if canOpenSessionOptions(s) {
+					cmd := m.openSessionOptions(s, "sessions")
+					return m, cmd
 				}
 			case "e":
 				m.reviewed = s.session

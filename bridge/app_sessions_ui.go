@@ -139,6 +139,11 @@ func (m harborModel) sessionActions(more bool) []uiAction {
 		}
 		actions = append(actions,
 			uiAction{ID: "action:e", Label: "Rename", Key: "e"},
+		)
+		if canOpenSessionOptions(s) {
+			actions = append(actions, uiAction{ID: "action:O", Label: "Options", Key: "O"})
+		}
+		actions = append(actions,
 			uiAction{ID: "action:x", Label: "Remove record", Key: "x"},
 			uiAction{ID: "action:P", Label: pinLabel, Key: "P"},
 			uiAction{ID: "action:A", Label: "Archive", Key: "A", Disabled: archiveBlockReason(s)},

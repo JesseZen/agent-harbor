@@ -31,8 +31,10 @@ func joinedCodexArgs(s session, kind launchKind) []string {
 	}
 	// On resume the saved thread already owns its provider. Even repeating
 	// "openai" is an override that makes Codex discard the saved model/effort.
+	// Only pass an explicit model override when Harbor recorded a user-edited
+	// Magpie model selection for this session.
 	args = append(args, "-c", "openai_base_url="+strconv.Quote(base))
-	if kind == newConversation && s.MagpieModel != codexDefaultModel {
+	if (kind == newConversation || s.MagpieModelOverride) && s.MagpieModel != "" && s.MagpieModel != codexDefaultModel {
 		args = append(args, "-c", "model="+strconv.Quote(s.MagpieModel))
 	}
 	return args

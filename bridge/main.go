@@ -26,6 +26,23 @@ func main1(args []string) int {
 		}
 		return 0
 	}
+	if len(args) == 1 && args[0] == "_reconfigure-session" {
+		var req sessionReconfigureRequest
+		if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil {
+			fmt.Fprintln(os.Stderr, "invalid reconfigure request")
+			return 1
+		}
+		res, err := (harborService{}).finishReconfigureSession(req)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(res); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
+	}
 	if err := run(args); err != nil {
 		fmt.Fprintf(os.Stderr, "\nError\n  %v\n\nRecovery\n  Check the session details and try again.\n\n", err)
 		return 1
@@ -150,6 +167,8 @@ func run(args []string) error {
 		return nil
 	case "resume":
 		return resumeCommand(args[1:])
+	case "edit":
+		return editSessionCommand(args[1:])
 	case "stop-session":
 		return stopSessionCommand(args[1:])
 	case "focus":
@@ -183,7 +202,7 @@ func run(args []string) error {
 		return appService.Start(sessionApproval{Session: s, Observation: &view.Runtime, Confirmed: true})
 	case "help", "--help", "-h":
 		fmt.Println("  update [--version TAG] | uninstall  manage a script installation (ah is an alias)")
-		fmt.Println("agent-harbor-bridge: open, stop, settings, settings-recover, create, start, sessions, show, bind, verify, reassociate, resume, stop-session, rename, remove, focus, route, new, models, magpie, profiles, cli, skill")
+		fmt.Println("agent-harbor-bridge: open, stop, settings, settings-recover, create, start, sessions, show, edit, bind, verify, reassociate, resume, stop-session, rename, remove, focus, route, new, models, magpie, profiles, cli, skill")
 		fmt.Println("  magpie status|bind|start|stop|manage|web|use  verified Magpie instances")
 		fmt.Println("  profiles list|new|existing|select|rename|default|review  client environments")
 		fmt.Println("  cli status|probe|check|install|update|set-path|clear-path  manage AI CLI clients")
@@ -223,7 +242,7 @@ Recovery:
 }
 
 func usage() error {
-	return errors.New("usage: agent-harbor-bridge {open|stop|settings|settings-recover|create|start|sessions|show|bind|verify|resume|stop-session|rename|remove|focus|route|new|models|magpie|profiles|cli|remote|skill}")
+	return errors.New("usage: agent-harbor-bridge {open|stop|settings|settings-recover|create|start|sessions|show|edit|bind|verify|resume|stop-session|rename|remove|focus|route|new|models|magpie|profiles|cli|remote|skill}")
 }
 
 func checkDirectory(path string) (string, error) {

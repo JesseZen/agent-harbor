@@ -24,9 +24,10 @@ const (
 	optionDirectories
 	optionResponsesFormat
 	optionStatusLine
+	optionModel
 )
 
-var codexOptionLabels = []string{"Sandbox", "Approval", "Reasoning", "Service tier", "Context window", "Auto compact", "Post-turn compact", "Writable dirs", "Responses format", "Status line"}
+var codexOptionLabels = []string{"Sandbox", "Approval", "Reasoning", "Service tier", "Context window", "Auto compact", "Post-turn compact", "Writable dirs", "Responses format", "Status line", "Model"}
 
 const customCodexOption = "Custom…"
 
@@ -73,6 +74,10 @@ func (o codexOptions) compactExceedsWindow(choice string) bool {
 type codexOptionEditor struct {
 	value                    codexOptions
 	initial                  codexOptions
+	model                    string
+	initialModel             string
+	modelsRequest            *codexSessionModelsRequest
+	modelsLoaded             *codexSessionModelsLoaded
 	field                    int
 	mode                     string
 	cursor                   int
@@ -90,6 +95,17 @@ type codexOptionEditor struct {
 	initialResponses         responsesFormat
 	automaticResponses       responsesFormat
 	responsesLiteUnavailable string
+}
+
+type codexSessionModelsRequest struct {
+	binding    profileBinding
+	instanceID string
+}
+
+type codexSessionModelsLoaded struct {
+	request *codexSessionModelsRequest
+	models  []catalogModel
+	err     error
 }
 
 func cloneCodexOptions(o codexOptions) codexOptions {
@@ -141,6 +157,8 @@ func (editor codexOptionEditor) fieldModified(field int) bool {
 		return editor.responsesFormat != editor.initialResponses
 	case optionStatusLine:
 		return editor.value.StatusLine != editor.initial.StatusLine
+	case optionModel:
+		return editor.model != editor.initialModel
 	}
 	return false
 }
@@ -167,13 +185,16 @@ func (editor codexOptionEditor) fieldApplied(field int) bool {
 		return editor.responsesFormat != "" && editor.responsesFormat != responsesAutomatic
 	case optionStatusLine:
 		return editor.value.StatusLine == "harbor"
+	case optionModel:
+		return editor.model != ""
 	}
 	return false
 }
 
 type codexReasoningRequest struct {
-	draft   sessionDraft
-	session *sessionView
+	draft         sessionDraft
+	session       *sessionView
+	overrideModel string
 }
 
 type codexReasoningLoaded struct {
@@ -317,14 +338,70 @@ func (editor codexOptionEditor) title() string {
 		return "Profiles › Codex defaults"
 	case "detail":
 		return "Session details › Codex options"
+	case "sessions":
+		return "Sessions › Codex options"
 	default:
 		return "New session › Options"
 	}
 }
 
+func (editor codexOptionEditor) isMagpieSession() bool {
+	return editor.session != nil && editor.session.Mode == "magpie"
+}
+
+func (editor codexOptionEditor) isRunningSession() bool {
+	return editor.session != nil && isSessionObservedRunning(*editor.session)
+}
+
+func (editor codexOptionEditor) availableSessionModels() []catalogModel {
+	if editor.modelsLoaded == nil {
+		return nil
+	}
+	return editor.modelsLoaded.models
+}
+
+func (editor *codexOptionEditor) syncSessionResponsesSupport() {
+	if !editor.isMagpieSession() {
+		return
+	}
+	editor.automaticResponses = ""
+	editor.responsesLiteUnavailable = ""
+	if editor.model == "" {
+		editor.responsesLiteUnavailable = "Choose a Magpie model to check Lite support."
+		return
+	}
+	if editor.modelsLoaded == nil {
+		if editor.modelsRequest != nil {
+			editor.responsesLiteUnavailable = "Loading Magpie model catalog…"
+		} else {
+			editor.responsesLiteUnavailable = "Lite support could not be checked."
+		}
+		return
+	}
+	if editor.modelsLoaded.err != nil {
+		editor.responsesLiteUnavailable = "Lite support could not be checked: " + editor.modelsLoaded.err.Error()
+		return
+	}
+	for _, candidate := range editor.modelsLoaded.models {
+		if candidate.ID == editor.model {
+			if candidate.SupportsResponsesLite {
+				editor.automaticResponses = responsesLite
+			} else {
+				editor.automaticResponses = responsesStandard
+				editor.responsesLiteUnavailable = "This route does not advertise Responses Lite."
+			}
+			return
+		}
+	}
+	editor.responsesLiteUnavailable = "This model is not currently listed in the Magpie catalog."
+}
+
 func (editor codexOptionEditor) fields() []int {
 	if editor.returnScreen == "profile-list" {
 		return []int{optionWindow, optionCompact, optionPostTurn}
+	}
+	if editor.isMagpieSession() {
+		return []int{optionModel, optionSandbox, optionApproval, optionReasoning, optionServiceTier, optionResponsesFormat, optionWindow, optionCompact, optionPostTurn, optionDirectories, optionStatusLine}
 	}
 	if editor.responsesFormat != "" {
 		return []int{optionSandbox, optionApproval, optionReasoning, optionServiceTier, optionResponsesFormat, optionWindow, optionCompact, optionPostTurn, optionDirectories, optionStatusLine}
@@ -334,6 +411,8 @@ func (editor codexOptionEditor) fields() []int {
 
 func (editor codexOptionEditor) currentChoice() string {
 	switch editor.field {
+	case optionModel:
+		return editor.model
 	case optionSandbox:
 		return editor.value.SandboxMode
 	case optionApproval:
@@ -357,6 +436,26 @@ func (editor codexOptionEditor) currentChoice() string {
 
 func (editor codexOptionEditor) quickChoicesFor(field int) []string {
 	switch field {
+	case optionModel:
+		models := editor.availableSessionModels()
+		if len(models) == 0 {
+			if editor.model != "" {
+				return []string{editor.model}
+			}
+			return nil
+		}
+		out := make([]string, 0, len(models)+1)
+		seenCurrent := editor.model == ""
+		for _, candidate := range models {
+			out = append(out, candidate.ID)
+			if candidate.ID == editor.model {
+				seenCurrent = true
+			}
+		}
+		if !seenCurrent {
+			out = append([]string{editor.model}, out...)
+		}
+		return out
 	case optionSandbox:
 		return codexSandboxModes
 	case optionApproval:
@@ -412,6 +511,13 @@ func (editor codexOptionEditor) selectedChoice(choices []string) string {
 
 func (editor *codexOptionEditor) selectChoice(value string) {
 	switch editor.field {
+	case optionModel:
+		if editor.model != value {
+			editor.model = value
+			editor.reasoning = nil
+			editor.reasoningRequest = nil
+			editor.syncSessionResponsesSupport()
+		}
 	case optionSandbox:
 		editor.value.SandboxMode = value
 	case optionApproval:
@@ -532,8 +638,50 @@ func codexOptionDescription(field int, choice string) string {
 			return "Inject Harbor's native-style status line with context, cache, and confirmed quota or balance on next launch."
 		}
 		return "Use Codex's effective status line and provider configuration for this session."
+	case optionModel:
+		return "Switch the Magpie model or routing group within this session's recorded Magpie instance."
 	default:
 		return "Extra writable paths for Workspace write. Use absolute paths on the session's host."
+	}
+}
+
+func (m *harborModel) openCodexSessionOptions(editor codexOptionEditor) tea.Cmd {
+	if editor.isMagpieSession() {
+		editor.field = optionModel
+		editor.model = editor.session.MagpieModel
+		editor.initialModel = editor.session.MagpieModel
+		editor.responsesFormat = editor.session.ResponsesFormat
+		if editor.responsesFormat == "" {
+			editor.responsesFormat = responsesAutomatic
+		}
+		editor.initialResponses = editor.responsesFormat
+	}
+	m.openCodexOptions(editor)
+	if m.codexEditor.isMagpieSession() {
+		return m.requestCodexSessionModels()
+	}
+	return nil
+}
+
+func (m *harborModel) requestCodexSessionModels() tea.Cmd {
+	editor := &m.codexEditor
+	if !editor.isMagpieSession() || editor.session.Profile == nil || editor.session.InstanceID == "" {
+		return nil
+	}
+	req := &codexSessionModelsRequest{
+		binding:    *editor.session.Profile,
+		instanceID: editor.session.InstanceID,
+	}
+	sess := editor.session.session
+	editor.modelsRequest = req
+	editor.syncSessionResponsesSupport()
+	return func() tea.Msg {
+		if svc, ok := m.service.(codexSessionCatalogService); ok {
+			models, err := svc.SessionMagpieCatalog(sess)
+			return codexSessionModelsLoaded{request: req, models: models, err: err}
+		}
+		models, err := m.service.ProfileCatalog(req.binding, req.instanceID)
+		return codexSessionModelsLoaded{request: req, models: models, err: err}
 	}
 }
 
@@ -555,6 +703,7 @@ func (m *harborModel) openCodexOptions(editor codexOptionEditor) {
 		}
 	}
 	editor.initial = cloneCodexOptions(editor.value)
+	editor.initialModel = editor.model
 	editor.initialResponses = editor.responsesFormat
 	m.codexEditor = editor
 	m.screen, m.scroll, m.uiFocus, m.notice = codexOptionsScreen, 0, "", ""
@@ -577,6 +726,17 @@ func (m harborModel) codexOptionsInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		if loaded.request == editor.reasoningRequest {
 			editor.reasoning = &loaded
 			if editor.field == optionReasoning && editor.mode == "choose" {
+				editor.openChoices()
+			}
+		}
+		return m, nil, true
+	}
+	if loaded, ok := msg.(codexSessionModelsLoaded); ok {
+		if loaded.request == editor.modelsRequest {
+			editor.modelsRequest = nil
+			editor.modelsLoaded = &loaded
+			editor.syncSessionResponsesSupport()
+			if editor.field == optionModel && editor.mode == "choose" {
 				editor.openChoices()
 			}
 		}
@@ -714,6 +874,10 @@ func (m harborModel) codexOptionsInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		if key == "y" {
 			return m.applyCodexEditor()
 		}
+	case "restart-confirm":
+		if key == "y" || key == "enter" {
+			return m.applyCodexEditor()
+		}
 	case "choose":
 		choices := editor.fieldChoices()
 		if delta != 0 {
@@ -812,7 +976,13 @@ func (m harborModel) codexOptionsInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			return m, cmd, true
 		case "ctrl+r":
 			editor.value, m.notice = codexOptions{}, ""
-			if editor.responsesFormat != "" {
+			if editor.isMagpieSession() {
+				editor.model = editor.initialModel
+				editor.reasoning = nil
+				editor.reasoningRequest = nil
+				editor.responsesFormat = responsesAutomatic
+				editor.syncSessionResponsesSupport()
+			} else if editor.responsesFormat != "" {
 				editor.responsesFormat = responsesAutomatic
 			}
 		case "ctrl+s":
@@ -820,6 +990,10 @@ func (m harborModel) codexOptionsInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		case "r":
 			if editor.defaults != nil {
 				return m.loadCodexDefaults(editor.binding, editor.project, false)
+			}
+			if editor.isMagpieSession() && editor.field == optionModel {
+				cmd := m.requestCodexSessionModels()
+				return m, cmd, true
 			}
 		case "p":
 			if editor.defaults != nil {
@@ -861,11 +1035,17 @@ func (m *harborModel) requestCodexReasoning() tea.Cmd {
 		editor.reasoning = &codexReasoningLoaded{err: errors.New("Model catalog unavailable")}
 		return nil
 	}
-	request := &codexReasoningRequest{draft: m.draft, session: editor.session}
+	request := &codexReasoningRequest{draft: m.draft, session: editor.session, overrideModel: editor.model}
 	editor.reasoningRequest = request
 	return func() tea.Msg {
 		result := codexReasoningLoaded{request: request}
 		if request.session != nil {
+			if request.overrideModel != "" && request.session.Mode == "magpie" {
+				if modelSvc, ok := m.service.(codexSessionReasoningModelService); ok {
+					result.choices, result.err = modelSvc.SessionCodexReasoningChoicesForModel(request.session.session, request.overrideModel)
+					return result
+				}
+			}
 			result.choices, result.err = service.SessionCodexReasoningChoices(request.session.session)
 		} else {
 			result.choices, result.err = service.CodexReasoningChoices(request.draft)
@@ -881,8 +1061,53 @@ func (m harborModel) applyCodexEditor() (tea.Model, tea.Cmd, bool) {
 		cmd := m.requestCodexReasoning()
 		return m, cmd, true
 	}
+	if editor.isRunningSession() {
+		if reason := runningRestartBlockReason(*editor.session); reason != "" {
+			m.notice = reason
+			return m, nil, true
+		}
+		if editor.mode != "restart-confirm" {
+			m.codexEditor.mode = "restart-confirm"
+			m.notice = ""
+			return m, nil, true
+		}
+		reconfig, ok := m.service.(sessionReconfigureService)
+		if !ok {
+			m.codexEditor.mode = ""
+			m.notice = "Session reconfiguration is unavailable in this environment."
+			return m, nil, true
+		}
+		update := codexSessionUpdate{
+			Options:         editor.value,
+			Model:           editor.model,
+			ModelSet:        editor.isMagpieSession() && editor.model != editor.initialModel,
+			ResponsesFormat: editor.responsesFormat,
+			ResponsesSet:    editor.isMagpieSession() && editor.responsesFormat != editor.initialResponses,
+		}
+		req := sessionReconfigureRequest{
+			Expected:     *editor.session,
+			Codex:        &update,
+			AllowWorking: true,
+			PaneOpts:     paneLaunchOptions{Placement: "tab"},
+		}
+		return m.serviceTask(func() error {
+			_, err := reconfig.ReconfigureRunningSession(req)
+			return err
+		}, func(next *harborModel, err error) tea.Cmd {
+			next.codexEditor.mode = ""
+			if err != nil {
+				next.codexEditorError(err)
+				return next.requestCodexReasoning()
+			}
+			next.notice = sessionReconfiguredNotice
+			next.screen, next.scroll = editor.returnScreen, 0
+			next.codexEditor = codexOptionEditor{}
+			return next.load()
+		})
+	}
 	service, ok := m.service.(codexOptionService)
-	if !ok {
+	updater, hasUpdater := m.service.(codexSessionUpdateService)
+	if !ok && !(editor.session != nil && hasUpdater) {
 		m.notice = "Codex options are unavailable in this environment."
 		return m, nil, true
 	}
@@ -898,6 +1123,16 @@ func (m harborModel) applyCodexEditor() (tea.Model, tea.Cmd, bool) {
 			saved, err = service.SaveProfileCodexDefaults(*editor.defaults, editor.value)
 			return err
 		case editor.session != nil:
+			if hasUpdater {
+				update := codexSessionUpdate{
+					Options:         editor.value,
+					Model:           editor.model,
+					ModelSet:        editor.isMagpieSession() && editor.model != editor.initialModel,
+					ResponsesFormat: editor.responsesFormat,
+					ResponsesSet:    editor.isMagpieSession() && editor.responsesFormat != editor.initialResponses,
+				}
+				return updater.SaveSessionCodexUpdate(*editor.session, update)
+			}
 			return service.SaveSessionCodexOptions(*editor.session, editor.value)
 		default:
 			if m.draft.Profile == nil {

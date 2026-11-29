@@ -85,6 +85,7 @@ type session struct {
 	ResponsesFormat      responsesFormat     `json:"responses_format,omitempty"`
 	ResponsesLiteModel   string              `json:"responses_lite_model,omitempty"`
 	MagpieModel          string              `json:"magpie_model,omitempty"`
+	MagpieModelOverride  bool                `json:"magpie_model_override,omitempty"`
 	CodexSessionID       string              `json:"codex_session_id,omitempty"`
 	ReportedCodexID      string              `json:"reported_codex_session_id,omitempty"`
 	Recovery             string              `json:"recovery"`

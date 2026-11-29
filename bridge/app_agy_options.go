@@ -217,9 +217,15 @@ func (editor agyOptionEditor) title() string {
 	switch editor.returnScreen {
 	case "detail":
 		return "Session details › Antigravity options"
+	case "sessions":
+		return "Sessions › Antigravity options"
 	default:
 		return "New session › Options"
 	}
+}
+
+func (editor agyOptionEditor) isRunningSession() bool {
+	return editor.session != nil && isSessionObservedRunning(*editor.session)
 }
 
 func (editor agyOptionEditor) fields() []int {
@@ -769,6 +775,10 @@ func (m harborModel) agyOptionsInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		delta = 1
 	}
 	switch editor.mode {
+	case "restart-confirm":
+		if key == "y" || key == "enter" {
+			return m.applyAGYEditor()
+		}
 	case "choose":
 		choices := editor.fieldChoices()
 		if delta != 0 && len(choices) > 0 {
@@ -897,6 +907,44 @@ func (m harborModel) applyAGYEditor() (tea.Model, tea.Cmd, bool) {
 	if err := editor.value.validate(agyClient, false); err != nil {
 		m.agyEditorError(err)
 		return m, nil, true
+	}
+	if editor.isRunningSession() {
+		if reason := runningRestartBlockReason(*editor.session); reason != "" {
+			m.notice = reason
+			return m, nil, true
+		}
+		if editor.mode != "restart-confirm" {
+			m.agyEditor.mode = "restart-confirm"
+			m.notice = ""
+			return m, nil, true
+		}
+		reconfig, ok := m.service.(sessionReconfigureService)
+		if !ok {
+			m.agyEditor.mode = ""
+			m.notice = "Session reconfiguration is unavailable in this environment."
+			return m, nil, true
+		}
+		opts := editor.value
+		req := sessionReconfigureRequest{
+			Expected:     *editor.session,
+			AGY:          &opts,
+			AllowWorking: true,
+			PaneOpts:     paneLaunchOptions{Placement: "tab"},
+		}
+		return m.serviceTask(func() error {
+			_, err := reconfig.ReconfigureRunningSession(req)
+			return err
+		}, func(next *harborModel, err error) tea.Cmd {
+			next.agyEditor.mode = ""
+			if err != nil {
+				next.agyEditorError(err)
+				return nil
+			}
+			next.notice = sessionReconfiguredNotice
+			next.screen, next.scroll = editor.returnScreen, 0
+			next.agyEditor = agyOptionEditor{}
+			return next.load()
+		})
 	}
 	service, ok := m.service.(agyOptionService)
 	if !ok {

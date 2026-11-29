@@ -1,5 +1,11 @@
 # Harbor 视觉一致性检查
 
+## 会话参数编辑、Codex 同实例换模型与运行中重启确认（2026-11-29）
+
+`Sessions` 列表 `More…` 新增 `O Options`（`Shift+O`，保留 `o` 用于右栏上下文展开），`Session details` 的 `o` 对已停止与运行中的 Codex/AGY 会话均可见。Magpie Codex 会话 `Options` 复用既有双栏/单列 `controlRow` 步进器与分组横条，在 `Execution` 顶部新增 `Model`（含右栏候选说明与 `Lite` 标记，修改后琥珀色 `warn` 标亮并同步刷新 `Responses format` 可用性与 `Reasoning` 选项）；运行中会话的底栏主动作显示 `^S Apply & restart`，按 `Ctrl+S` 切换为单列 `restart-confirm` 确认页（对齐展示状态、Conversation ID、新选项摘要与 `Working` 琥珀色中断警示，固定底栏 `↵ Stop, apply & resume  ⎋ Back`）。窄屏（`80×24` / `60×24`）退化为单列 + 比例滚动条，标题按顶栏 `←  ✕` 预留宽度自然截断，完整支持 `NO_COLOR` 与 `AGENT_HARBOR_ASCII=1`。
+
+已在 macOS arm64 完成 Go 四尺寸（`105×33`/`57×21`/`41×16`/`46×15`）彩色与 `NO_COLOR`+`ASCII` 零溢出回归，以及隔离真实 Herdr `0.9.5` / tmux 四尺寸（外层 `160×45`、`100×30`、`80×24`、`60×24`）实机捕获（`bridge/tests/session_reconfigure_popup.py`）。真实运行中客户端热重启恢复、Unicode 15 PNG 重渲染、Linux/远端实机与原生终端像素截图待补。
+
 ## Sessions 打开时定位当前会话（2026-11-29）
 
 复用列表原有的 `>` 和强调色。目标折叠时会显示该行，其他会话仍按原分组折叠。窄屏使用现有滚动逻辑让目标行及其元数据进入可视区域。宽屏预览从该会话开始。

@@ -22,13 +22,15 @@ func (m harborModel) secondaryContent() (string, string, []uiAction, bool) {
 		actions := []uiAction{back}
 		if s, ok := m.selected(); ok {
 			body = m.details(s)
-			if m.notice == codexOptionsSaved || m.notice == agyOptionsSaved {
+			if m.notice == codexOptionsSaved || m.notice == agyOptionsSaved || m.notice == sessionReconfiguredNotice {
 				body = cleanUI(m.notice) + "\n\n" + body
 			}
-			if canEditCodexOptions(s) {
-				actions = append(actions, uiAction{ID: "secondary:o", Label: "Codex options", Key: "o"})
-			} else if canEditAGYOptions(s) {
-				actions = append(actions, uiAction{ID: "secondary:o", Label: "Antigravity options", Key: "o"})
+			if canOpenSessionOptions(s) {
+				if s.CLI == "codex" {
+					actions = append(actions, uiAction{ID: "secondary:o", Label: "Codex options", Key: "o"})
+				} else if s.CLI == agyClient {
+					actions = append(actions, uiAction{ID: "secondary:o", Label: "Antigravity options", Key: "o"})
+				}
 			}
 		}
 		return "Session details", body, actions, true
@@ -164,13 +166,9 @@ func (m harborModel) secondaryPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 		key = strings.TrimPrefix(m.uiFocus, "secondary:")
 	}
 	if m.screen == "detail" && key == "o" {
-		if selected, ok := m.selected(); ok {
-			if canEditCodexOptions(selected) {
-				m.openCodexOptions(codexOptionEditor{returnScreen: "detail", session: &selected, value: codexOptionsValue(selected.CodexOptions)})
-			} else if canEditAGYOptions(selected) {
-				cmd := m.openAGYOptions(agyOptionEditor{returnScreen: "detail", session: &selected, value: agyOptionsValue(selected.AGYOptions), binding: selected.Profile, project: selected.WorkingDirectory})
-				return m, cmd, true
-			}
+		if selected, ok := m.selected(); ok && canOpenSessionOptions(selected) {
+			cmd := m.openSessionOptions(selected, "detail")
+			return m, cmd, true
 		}
 		return m, nil, true
 	}

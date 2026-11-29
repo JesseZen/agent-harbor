@@ -33,6 +33,10 @@ type fakeApplicationService struct {
 	AGYSwitch        *agySwitchReadiness
 	AGYSwitchCheck   func(context.Context) (agySwitchReadiness, error)
 	AGYSwitchErr     error
+	LastReconfigure  *sessionReconfigureRequest
+	ReconfigureErr   error
+	SavedCodexUpdate *codexSessionUpdate
+	SavedAGYOptions  *agyOptions
 }
 
 func (f *fakeApplicationService) call(action string) error {
@@ -541,4 +545,67 @@ func (f *fakeApplicationService) CheckAGYSwitchReadiness(ctx context.Context) (a
 	}
 	snap, _ := f.InspectAGYAccount(ctx)
 	return agySwitchReadiness{Snapshot: snap}, nil
+}
+
+func (f *fakeApplicationService) SaveSessionCodexUpdate(expected sessionView, update codexSessionUpdate) error {
+	if err := f.call("save-codex-update " + expected.ID); err != nil {
+		return err
+	}
+	if !canEditCodexOptions(expected) {
+		return errors.New("only stopped, Profile-bound Codex sessions can change options")
+	}
+	cp := update
+	f.SavedCodexUpdate = &cp
+	for i := range f.Sessions {
+		if f.Sessions[i].ID == expected.ID {
+			f.Sessions[i].CodexOptions = update.Options.saved()
+			if update.ModelSet {
+				f.Sessions[i].MagpieModel = update.Model
+				if joinedCodex(f.Sessions[i].session) {
+					f.Sessions[i].MagpieModelOverride = update.Model != codexDefaultModel
+				}
+			}
+			if update.ResponsesSet {
+				f.Sessions[i].ResponsesFormat = update.ResponsesFormat
+			}
+			return nil
+		}
+	}
+	return errors.New("session not found")
+}
+
+func (f *fakeApplicationService) ReconfigureRunningSession(req sessionReconfigureRequest) (sessionReconfigureResult, error) {
+	cp := req
+	f.LastReconfigure = &cp
+	if err := f.call("reconfigure " + req.Expected.ID); err != nil {
+		return sessionReconfigureResult{}, err
+	}
+	if f.ReconfigureErr != nil {
+		return sessionReconfigureResult{}, f.ReconfigureErr
+	}
+	for i := range f.Sessions {
+		if f.Sessions[i].ID == req.Expected.ID {
+			if req.Codex != nil {
+				f.Sessions[i].CodexOptions = req.Codex.Options.saved()
+				if req.Codex.ModelSet {
+					f.Sessions[i].MagpieModel = req.Codex.Model
+					if joinedCodex(f.Sessions[i].session) {
+						f.Sessions[i].MagpieModelOverride = req.Codex.Model != codexDefaultModel
+					}
+				}
+				if req.Codex.ResponsesSet {
+					f.Sessions[i].ResponsesFormat = req.Codex.ResponsesFormat
+				}
+			}
+			if req.AGY != nil {
+				f.Sessions[i].AGYOptions = req.AGY.saved()
+			}
+			return sessionReconfigureResult{
+				Session:   f.Sessions[i].session,
+				Restarted: true,
+				Pane:      paneLaunchResult{PaneID: "pane-restarted", TabID: "tab-restarted", Ready: true, AgentStatus: "idle"},
+			}, nil
+		}
+	}
+	return sessionReconfigureResult{}, errors.New("session not found")
 }

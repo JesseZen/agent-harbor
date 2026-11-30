@@ -4,39 +4,68 @@ import (
 	"context"
 	"errors"
 	"os/exec"
+	"strings"
 	"time"
 )
 
 // UI tests can seed results and inspect calls without starting any process.
 // This fake is intentionally independent of disk, HTTP and the production store.
 type fakeApplicationService struct {
-	ProfileRecords   []profile
-	SelectedProfile  *profileBinding
-	ContextInstance  string
-	DirectoryMatches []string
-	Acknowledged     map[string]bool
-	Reports          []instanceReport
-	Sessions         []sessionView
-	KnownInstances   []magpieInstance
-	Models           []catalogModel
-	Route            observedRoute
-	Selection        *codexSelection
-	SelectionErr     error
-	LastApproval     *sessionApproval
-	Extensions       map[profileBinding]extensionSnapshot
-	SkillSearch      map[profileBinding][]skillCatalogItem
-	ExecCommands     []string
-	Calls            []string
-	Err              error
-	AGYAccount       *agyAccountSnapshot
-	AGYAccountErr    error
-	AGYSwitch        *agySwitchReadiness
-	AGYSwitchCheck   func(context.Context) (agySwitchReadiness, error)
-	AGYSwitchErr     error
-	LastReconfigure  *sessionReconfigureRequest
-	ReconfigureErr   error
-	SavedCodexUpdate *codexSessionUpdate
-	SavedAGYOptions  *agyOptions
+	ProfileRecords             []profile
+	SelectedProfile            *profileBinding
+	ContextInstance            string
+	DirectoryMatches           []string
+	Acknowledged               map[string]bool
+	Reports                    []instanceReport
+	Sessions                   []sessionView
+	KnownInstances             []magpieInstance
+	Models                     []catalogModel
+	Route                      observedRoute
+	Selection                  *codexSelection
+	SelectionErr               error
+	LastApproval               *sessionApproval
+	Extensions                 map[profileBinding]extensionSnapshot
+	SkillSearch                map[profileBinding][]skillCatalogItem
+	ExecCommands               []string
+	Calls                      []string
+	Err                        error
+	AGYAccount                 *agyAccountSnapshot
+	AGYAccountErr              error
+	AGYSwitch                  *agySwitchReadiness
+	AGYSwitchCheck             func(context.Context) (agySwitchReadiness, error)
+	AGYSwitchErr               error
+	LastReconfigure            *sessionReconfigureRequest
+	ReconfigureErr             error
+	SavedCodexUpdate           *codexSessionUpdate
+	SavedAGYOptions            *agyOptions
+	ExtScopes                  []extensionScope
+	ExtStatusSummary           map[string]extensionStatusSummary
+	ExtSkillsV2                map[string]skillSnapshot
+	ExtCodexRPCSkills          map[string][]skillEntry
+	ExtSkillSearchV2           map[string][]skillCatalogItem
+	ExtSkillSyncResult         *bundledSkillSyncResult
+	ExtSkillInstallResult      *skillInstallResult
+	ExtHooksV2                 map[string]hooksSnapshot
+	ExtHookDryRunResult        *clientHookDryRunResult
+	ExtHookDryRunResults       map[string]clientHookDryRunResult
+	ExtWorkspaceHookRunResult  *workspaceHookRunResult
+	ExtHerdrNotifDelivery      string
+	ExtHerdrNotifDelay         int
+	ExtHerdrNotifSound         bool
+	ExtMCPV2                   map[string]mcpSnapshot
+	ExtMCPProbeResult          *mcpProbeResult
+	ExtMCPProbeResults         map[string]mcpProbeResult
+	ExtMCPCopyPlan             *mcpCopyPlan
+	ExtPluginsV2               map[string]pluginsSnapshot
+	ExtPluginCatalog           map[string]pluginCatalogResult
+	ExtPluginCatalogErr        error
+	ExtPluginMarketplaces      map[string][]pluginMarketplaceItem
+	ExtPluginMarketplaceNotice map[string]string
+	ExtPluginActionOutcome     *extensionCommandOutcome
+	ExtPluginSyncPlan          *pluginSyncPlan
+	ExtPluginSyncResult        *pluginSyncResult
+	ExtActionErr               map[string]error
+	ExtEditorCommands          []string
 }
 
 func (f *fakeApplicationService) call(action string) error {
@@ -608,4 +637,670 @@ func (f *fakeApplicationService) ReconfigureRunningSession(req sessionReconfigur
 		}
 	}
 	return sessionReconfigureResult{}, errors.New("session not found")
+}
+
+var _ extensionsV2Service = (*fakeApplicationService)(nil)
+
+func (f *fakeApplicationService) extCall(action string) error {
+	f.Calls = append(f.Calls, action)
+	if f.ExtActionErr != nil {
+		if err := f.ExtActionErr[action]; err != nil {
+			return err
+		}
+	}
+	return f.Err
+}
+
+func fakeScopeLookup[T any](m map[string]T, scope extensionScope) (T, string, bool) {
+	var zero T
+	if m == nil {
+		return zero, "", false
+	}
+	norm := normalizeExtensionScope(scope)
+	if v, ok := m[norm.scopeKey()]; ok {
+		return v, norm.scopeKey(), true
+	}
+	if norm.Binding != nil && norm.Binding.ProfileID != "" {
+		k := string(norm.EnvKind) + ":" + norm.Binding.ProfileID
+		if v, ok := m[k]; ok {
+			return v, k, true
+		}
+	}
+	if v, ok := m[string(norm.EnvKind)]; ok {
+		return v, string(norm.EnvKind), true
+	}
+	if v, ok := m["*"]; ok {
+		return v, "*", true
+	}
+	return zero, "", false
+}
+
+func (f *fakeApplicationService) ExtensionScopes(_ context.Context) ([]extensionScope, error) {
+	if err := f.extCall("ext-scopes"); err != nil {
+		return nil, err
+	}
+	if f.ExtScopes != nil {
+		return append([]extensionScope(nil), f.ExtScopes...), nil
+	}
+	scopes := []extensionScope{{EnvKind: extEnvShared}}
+	addedAGY := false
+	for _, p := range f.ProfileRecords {
+		if b, err := bindingOf(p, "codex"); err == nil {
+			cp := b
+			scopes = append(scopes, extensionScope{EnvKind: extEnvCodex, Binding: &cp})
+		}
+		if !addedAGY {
+			if b, err := bindingOf(p, agyClient); err == nil {
+				cp := b
+				scopes = append(scopes, extensionScope{EnvKind: extEnvAGY, Binding: &cp})
+				addedAGY = true
+			}
+		}
+	}
+	return scopes, nil
+}
+
+func (f *fakeApplicationService) ExtensionStatusSummary(ctx context.Context, scope extensionScope) (extensionStatusSummary, error) {
+	norm := normalizeExtensionScope(scope)
+	if err := f.extCall("ext-status"); err != nil {
+		return extensionStatusSummary{Scope: norm}, err
+	}
+	if s, _, ok := fakeScopeLookup(f.ExtStatusSummary, norm); ok {
+		if s.Scope.EnvKind == "" {
+			s.Scope = norm
+		}
+		return s, nil
+	}
+	summary := extensionStatusSummary{Scope: norm}
+	if sk, _, ok := fakeScopeLookup(f.ExtSkillsV2, norm); ok {
+		summary.SkillCount = len(sk.Skills)
+		for _, item := range sk.Skills {
+			if item.IsBuiltIn {
+				summary.BuiltInSkill = item.BuiltInStatus
+				break
+			}
+		}
+		summary.Warnings = append(summary.Warnings, sk.Warnings...)
+	}
+	if hk, _, ok := fakeScopeLookup(f.ExtHooksV2, norm); ok {
+		summary.Bridges = append([]hookBridgeItem(nil), hk.Bridges...)
+		summary.HookCount = len(hk.ClientHooks) + len(hk.WorkspaceHooks)
+		summary.Warnings = append(summary.Warnings, hk.Warnings...)
+	}
+	if mc, _, ok := fakeScopeLookup(f.ExtMCPV2, norm); ok {
+		summary.MCPCount = len(mc.Servers)
+		summary.Warnings = append(summary.Warnings, mc.Warnings...)
+	}
+	if pl, _, ok := fakeScopeLookup(f.ExtPluginsV2, norm); ok {
+		summary.PluginCount = len(pl.Plugins)
+		summary.Warnings = append(summary.Warnings, pl.Warnings...)
+	}
+	_ = ctx
+	return summary, nil
+}
+
+func (f *fakeApplicationService) InspectSkillsV2(_ context.Context, scope extensionScope) (skillSnapshot, error) {
+	norm := normalizeExtensionScope(scope)
+	if err := f.extCall("ext-skills-inspect"); err != nil {
+		return skillSnapshot{Scope: norm}, err
+	}
+	if snap, _, ok := fakeScopeLookup(f.ExtSkillsV2, norm); ok {
+		if snap.Scope.EnvKind == "" {
+			snap.Scope = norm
+		}
+		snap.Skills = append([]skillEntry(nil), snap.Skills...)
+		return snap, nil
+	}
+	return skillSnapshot{Scope: norm, SkillsCLI: "path"}, nil
+}
+
+func (f *fakeApplicationService) InspectCodexRPCSkillsV2(_ context.Context, scope extensionScope) ([]skillEntry, error) {
+	norm := normalizeExtensionScope(scope)
+	if err := f.extCall("ext-skills-rpc"); err != nil {
+		return nil, err
+	}
+	if items, _, ok := fakeScopeLookup(f.ExtCodexRPCSkills, norm); ok {
+		return append([]skillEntry(nil), items...), nil
+	}
+	return nil, nil
+}
+
+func (f *fakeApplicationService) SearchSkillsCatalog(_ context.Context, scope extensionScope, query string) ([]skillCatalogItem, error) {
+	norm := normalizeExtensionScope(scope)
+	if err := f.extCall("ext-skills-search:" + strings.TrimSpace(query)); err != nil {
+		return nil, err
+	}
+	if items, _, ok := fakeScopeLookup(f.ExtSkillSearchV2, norm); ok {
+		return append([]skillCatalogItem(nil), items...), nil
+	}
+	if norm.Binding != nil && f.SkillSearch != nil {
+		if items, ok := f.SkillSearch[*norm.Binding]; ok {
+			return append([]skillCatalogItem(nil), items...), nil
+		}
+	}
+	return nil, nil
+}
+
+func (f *fakeApplicationService) ToggleSkillV2(_ context.Context, scope extensionScope, item skillEntry, enabled bool) error {
+	norm := normalizeExtensionScope(scope)
+	if err := f.extCall("ext-skill-toggle:" + item.ID); err != nil {
+		return err
+	}
+	if snap, key, ok := fakeScopeLookup(f.ExtSkillsV2, norm); ok {
+		snap.Skills = append([]skillEntry(nil), snap.Skills...)
+		for i := range snap.Skills {
+			if snap.Skills[i].ID == item.ID {
+				snap.Skills[i].Enabled = enabled
+			}
+		}
+		f.ExtSkillsV2[key] = snap
+	}
+	return nil
+}
+
+func (f *fakeApplicationService) SyncBundledSkill(_ context.Context, _ extensionScope, target string) (bundledSkillSyncResult, error) {
+	if err := f.extCall("ext-skill-sync:" + target); err != nil {
+		return bundledSkillSyncResult{}, err
+	}
+	if f.ExtSkillSyncResult != nil {
+		return *f.ExtSkillSyncResult, nil
+	}
+	return bundledSkillSyncResult{
+		Status:    "updated",
+		TargetDir: "/home/test/.agents/skills/agent-harbor",
+		Files:     []string{"SKILL.md"},
+	}, nil
+}
+
+func (f *fakeApplicationService) ShareSkillV2(_ context.Context, scope extensionScope, item skillEntry) error {
+	norm := normalizeExtensionScope(scope)
+	if err := f.extCall("ext-skill-share:" + item.ID); err != nil {
+		return err
+	}
+	if snap, key, ok := fakeScopeLookup(f.ExtSkillsV2, norm); ok {
+		snap.Skills = append([]skillEntry(nil), snap.Skills...)
+		for i := range snap.Skills {
+			if snap.Skills[i].ID == item.ID {
+				snap.Skills[i].Shareable = false
+				snap.Skills[i].Scope = "shared"
+			}
+		}
+		f.ExtSkillsV2[key] = snap
+	}
+	return nil
+}
+
+func (f *fakeApplicationService) InstallSkillV2(_ context.Context, _ extensionScope, spec string, toProject bool) (skillInstallResult, error) {
+	dest := "global"
+	if toProject {
+		dest = "project"
+	}
+	if err := f.extCall("ext-skill-install:" + dest + ":" + spec); err != nil {
+		return skillInstallResult{}, err
+	}
+	if f.ExtSkillInstallResult != nil {
+		return *f.ExtSkillInstallResult, nil
+	}
+	return skillInstallResult{
+		Name:   spec,
+		Dir:    "/home/test/.agents/skills/" + spec,
+		Action: "installed",
+	}, nil
+}
+
+func (f *fakeApplicationService) UpdateSkillV2(_ context.Context, _ extensionScope, item skillEntry) (skillInstallResult, error) {
+	if err := f.extCall("ext-skill-update:" + item.ID); err != nil {
+		return skillInstallResult{}, err
+	}
+	if f.ExtSkillInstallResult != nil {
+		return *f.ExtSkillInstallResult, nil
+	}
+	return skillInstallResult{
+		Name:   item.Name,
+		Dir:    item.Dir,
+		Action: "updated",
+	}, nil
+}
+
+func (f *fakeApplicationService) RemoveSkillV2(_ context.Context, scope extensionScope, item skillEntry) error {
+	norm := normalizeExtensionScope(scope)
+	if err := f.extCall("ext-skill-remove:" + item.ID); err != nil {
+		return err
+	}
+	if snap, key, ok := fakeScopeLookup(f.ExtSkillsV2, norm); ok {
+		next := make([]skillEntry, 0, len(snap.Skills))
+		for _, s := range snap.Skills {
+			if s.ID != item.ID {
+				next = append(next, s)
+			}
+		}
+		snap.Skills = next
+		f.ExtSkillsV2[key] = snap
+	}
+	return nil
+}
+
+func (f *fakeApplicationService) InspectHooksV2(_ context.Context, scope extensionScope) (hooksSnapshot, error) {
+	norm := normalizeExtensionScope(scope)
+	if err := f.extCall("ext-hooks-inspect"); err != nil {
+		return hooksSnapshot{Scope: norm}, err
+	}
+	if snap, _, ok := fakeScopeLookup(f.ExtHooksV2, norm); ok {
+		if snap.Scope.EnvKind == "" {
+			snap.Scope = norm
+		}
+		snap.Bridges = append([]hookBridgeItem(nil), snap.Bridges...)
+		snap.ClientHooks = append([]clientHookItem(nil), snap.ClientHooks...)
+		snap.WorkspaceHooks = append([]workspaceHookEntry(nil), snap.WorkspaceHooks...)
+		return snap, nil
+	}
+	return hooksSnapshot{Scope: norm}, nil
+}
+
+func (f *fakeApplicationService) RepairHookBridgeV2(_ context.Context, scope extensionScope, bridgeID string) error {
+	norm := normalizeExtensionScope(scope)
+	if err := f.extCall("ext-hook-repair:" + bridgeID); err != nil {
+		return err
+	}
+	if snap, key, ok := fakeScopeLookup(f.ExtHooksV2, norm); ok {
+		snap.Bridges = append([]hookBridgeItem(nil), snap.Bridges...)
+		for i := range snap.Bridges {
+			if snap.Bridges[i].ID == bridgeID {
+				snap.Bridges[i].Status = "ready"
+				snap.Bridges[i].Fixable = false
+			}
+		}
+		f.ExtHooksV2[key] = snap
+	}
+	return nil
+}
+
+func (f *fakeApplicationService) UpdateHerdrNotificationsV2(_ context.Context, delivery string, delaySeconds int, soundEnabled bool) error {
+	if err := f.extCall("ext-herdr-notifications:" + delivery); err != nil {
+		return err
+	}
+	f.ExtHerdrNotifDelivery = delivery
+	f.ExtHerdrNotifDelay = delaySeconds
+	f.ExtHerdrNotifSound = soundEnabled
+	return nil
+}
+
+func (f *fakeApplicationService) ToggleClientHookV2(_ context.Context, scope extensionScope, item clientHookItem, enabled bool) error {
+	norm := normalizeExtensionScope(scope)
+	if err := f.extCall("ext-client-hook-toggle:" + item.ID); err != nil {
+		return err
+	}
+	if snap, key, ok := fakeScopeLookup(f.ExtHooksV2, norm); ok {
+		snap.ClientHooks = append([]clientHookItem(nil), snap.ClientHooks...)
+		for i := range snap.ClientHooks {
+			if snap.ClientHooks[i].ID == item.ID {
+				snap.ClientHooks[i].Enabled = enabled
+			}
+		}
+		f.ExtHooksV2[key] = snap
+	}
+	return nil
+}
+
+func (f *fakeApplicationService) DryRunClientHookV2(_ context.Context, _ extensionScope, item clientHookItem) (clientHookDryRunResult, error) {
+	if err := f.extCall("ext-client-hook-dryrun:" + item.ID); err != nil {
+		return clientHookDryRunResult{}, err
+	}
+	if f.ExtHookDryRunResults != nil {
+		if r, ok := f.ExtHookDryRunResults[item.ID]; ok {
+			return r, nil
+		}
+		if r, ok := f.ExtHookDryRunResults[item.Name]; ok {
+			return r, nil
+		}
+	}
+	if f.ExtHookDryRunResult != nil {
+		return *f.ExtHookDryRunResult, nil
+	}
+	return clientHookDryRunResult{
+		HookName:     item.Name,
+		Client:       item.Client,
+		Event:        item.Event,
+		Command:      item.Command,
+		ExitCode:     0,
+		DurationMs:   12,
+		Stdout:       "{}\n",
+		ValidJSON:    true,
+		ContractNote: "valid JSON object ({})",
+	}, nil
+}
+
+func (f *fakeApplicationService) InstallHookTemplateV2(_ context.Context, _ extensionScope, tmpl hookTemplate, toProject bool) error {
+	dest := "global"
+	if toProject {
+		dest = "project"
+	}
+	return f.extCall("ext-hook-template-install:" + dest + ":" + tmpl.ID)
+}
+
+func (f *fakeApplicationService) RemoveClientHookV2(_ context.Context, scope extensionScope, item clientHookItem) error {
+	norm := normalizeExtensionScope(scope)
+	if err := f.extCall("ext-client-hook-remove:" + item.ID); err != nil {
+		return err
+	}
+	if snap, key, ok := fakeScopeLookup(f.ExtHooksV2, norm); ok {
+		next := make([]clientHookItem, 0, len(snap.ClientHooks))
+		for _, h := range snap.ClientHooks {
+			if h.ID != item.ID {
+				next = append(next, h)
+			}
+		}
+		snap.ClientHooks = next
+		f.ExtHooksV2[key] = snap
+	}
+	return nil
+}
+
+func (f *fakeApplicationService) UpsertWorkspaceHookV2(_ context.Context, hook workspaceEventHook) error {
+	if err := f.extCall("ext-ws-hook-upsert:" + hook.ID); err != nil {
+		return err
+	}
+	entry := workspaceHookEntry{
+		ID:                 hook.ID,
+		Name:               hook.Name,
+		Enabled:            hook.Enabled,
+		Events:             append([]string(nil), hook.Events...),
+		MinDurationSeconds: hook.MinDurationSeconds,
+		OnlyUnfocused:      hook.OnlyUnfocused,
+		Clients:            append([]string(nil), hook.Clients...),
+		Command:            hook.Command,
+		TimeoutSeconds:     hook.TimeoutSeconds,
+	}
+	for key, snap := range f.ExtHooksV2 {
+		updated := false
+		hooks := append([]workspaceHookEntry(nil), snap.WorkspaceHooks...)
+		for i := range hooks {
+			if hooks[i].ID == hook.ID {
+				hooks[i] = entry
+				updated = true
+				break
+			}
+		}
+		if !updated {
+			hooks = append(hooks, entry)
+		}
+		snap.WorkspaceHooks = hooks
+		f.ExtHooksV2[key] = snap
+	}
+	return nil
+}
+
+func (f *fakeApplicationService) ToggleWorkspaceHookV2(_ context.Context, id string, enabled bool) error {
+	if err := f.extCall("ext-ws-hook-toggle:" + id); err != nil {
+		return err
+	}
+	for key, snap := range f.ExtHooksV2 {
+		hooks := append([]workspaceHookEntry(nil), snap.WorkspaceHooks...)
+		for i := range hooks {
+			if hooks[i].ID == id {
+				hooks[i].Enabled = enabled
+			}
+		}
+		snap.WorkspaceHooks = hooks
+		f.ExtHooksV2[key] = snap
+	}
+	return nil
+}
+
+func (f *fakeApplicationService) RemoveWorkspaceHookV2(_ context.Context, id string) error {
+	if err := f.extCall("ext-ws-hook-remove:" + id); err != nil {
+		return err
+	}
+	for key, snap := range f.ExtHooksV2 {
+		next := make([]workspaceHookEntry, 0, len(snap.WorkspaceHooks))
+		for _, h := range snap.WorkspaceHooks {
+			if h.ID != id {
+				next = append(next, h)
+			}
+		}
+		snap.WorkspaceHooks = next
+		f.ExtHooksV2[key] = snap
+	}
+	return nil
+}
+
+func (f *fakeApplicationService) TestWorkspaceHookV2(_ context.Context, hook workspaceEventHook) (workspaceHookRunResult, error) {
+	if err := f.extCall("ext-ws-hook-test:" + hook.ID); err != nil {
+		return workspaceHookRunResult{}, err
+	}
+	if f.ExtWorkspaceHookRunResult != nil {
+		return *f.ExtWorkspaceHookRunResult, nil
+	}
+	return workspaceHookRunResult{
+		HookID:     hook.ID,
+		HookName:   hook.Name,
+		Event:      workspaceHookEventIdle,
+		Command:    hook.Command,
+		ExitCode:   0,
+		DurationMs: 15,
+		Stdout:     "ok\n",
+	}, nil
+}
+
+func (f *fakeApplicationService) InspectMCPV2(_ context.Context, scope extensionScope) (mcpSnapshot, error) {
+	norm := normalizeExtensionScope(scope)
+	if err := f.extCall("ext-mcp-inspect"); err != nil {
+		return mcpSnapshot{Scope: norm}, err
+	}
+	if snap, _, ok := fakeScopeLookup(f.ExtMCPV2, norm); ok {
+		if snap.Scope.EnvKind == "" {
+			snap.Scope = norm
+		}
+		snap.Servers = append([]mcpServerItem(nil), snap.Servers...)
+		return snap, nil
+	}
+	return mcpSnapshot{Scope: norm}, nil
+}
+
+func (f *fakeApplicationService) ToggleMCPV2(_ context.Context, scope extensionScope, item mcpServerItem, enabled bool) error {
+	norm := normalizeExtensionScope(scope)
+	if err := f.extCall("ext-mcp-toggle:" + item.Name); err != nil {
+		return err
+	}
+	if snap, key, ok := fakeScopeLookup(f.ExtMCPV2, norm); ok {
+		snap.Servers = append([]mcpServerItem(nil), snap.Servers...)
+		for i := range snap.Servers {
+			if snap.Servers[i].ID == item.ID || snap.Servers[i].Name == item.Name {
+				snap.Servers[i].Enabled = enabled
+			}
+		}
+		f.ExtMCPV2[key] = snap
+	}
+	return nil
+}
+
+func (f *fakeApplicationService) AddMCPV2(_ context.Context, scope extensionScope, req mcpAddRequest) error {
+	norm := normalizeExtensionScope(scope)
+	if err := f.extCall("ext-mcp-add:" + req.Name); err != nil {
+		return err
+	}
+	if snap, key, ok := fakeScopeLookup(f.ExtMCPV2, norm); ok {
+		client := string(norm.EnvKind)
+		transport := req.Transport
+		if transport == "" {
+			transport = mcpDetectTransport(req.Command, req.URL)
+		}
+		snap.Servers = append(append([]mcpServerItem(nil), snap.Servers...), mcpServerItem{
+			ID:         client + ":global:" + req.Name,
+			Name:       req.Name,
+			Client:     client,
+			Transport:  transport,
+			Command:    req.Command,
+			Args:       append([]string(nil), req.Args...),
+			URL:        req.URL,
+			Enabled:    req.Enabled == nil || *req.Enabled,
+			Toggleable: true,
+		})
+		f.ExtMCPV2[key] = snap
+	}
+	return nil
+}
+
+func (f *fakeApplicationService) RemoveMCPV2(_ context.Context, scope extensionScope, item mcpServerItem) error {
+	norm := normalizeExtensionScope(scope)
+	if err := f.extCall("ext-mcp-remove:" + item.Name); err != nil {
+		return err
+	}
+	if snap, key, ok := fakeScopeLookup(f.ExtMCPV2, norm); ok {
+		next := make([]mcpServerItem, 0, len(snap.Servers))
+		for _, s := range snap.Servers {
+			if s.ID != item.ID && s.Name != item.Name {
+				next = append(next, s)
+			}
+		}
+		snap.Servers = next
+		f.ExtMCPV2[key] = snap
+	}
+	return nil
+}
+
+func (f *fakeApplicationService) ProbeMCPV2(_ context.Context, _ extensionScope, item mcpServerItem) (mcpProbeResult, error) {
+	if err := f.extCall("ext-mcp-probe:" + item.Name); err != nil {
+		return mcpProbeResult{}, err
+	}
+	if f.ExtMCPProbeResults != nil {
+		if r, ok := f.ExtMCPProbeResults[item.ID]; ok {
+			return r, nil
+		}
+		if r, ok := f.ExtMCPProbeResults[item.Name]; ok {
+			return r, nil
+		}
+	}
+	if f.ExtMCPProbeResult != nil {
+		return *f.ExtMCPProbeResult, nil
+	}
+	return mcpProbeResult{
+		Connected:  true,
+		DurationMs: 42,
+		ServerName: item.Name,
+		Tools:      []string{"ping"},
+		ToolCount:  1,
+	}, nil
+}
+
+func (f *fakeApplicationService) PlanMCPCopyV2(_ context.Context, item mcpServerItem, targetScope extensionScope) (mcpCopyPlan, error) {
+	norm := normalizeExtensionScope(targetScope)
+	if err := f.extCall("ext-mcp-copy-plan:" + item.Name); err != nil {
+		return mcpCopyPlan{}, err
+	}
+	if f.ExtMCPCopyPlan != nil {
+		return *f.ExtMCPCopyPlan, nil
+	}
+	return buildMCPCopyPlan(item, string(norm.EnvKind)), nil
+}
+
+func (f *fakeApplicationService) ExecuteMCPCopyV2(_ context.Context, plan mcpCopyPlan, _ extensionScope) error {
+	return f.extCall("ext-mcp-copy-exec:" + plan.ServerName)
+}
+
+func (f *fakeApplicationService) InspectPluginsV2(_ context.Context, scope extensionScope) (pluginsSnapshot, error) {
+	norm := normalizeExtensionScope(scope)
+	if err := f.extCall("ext-plugins-inspect"); err != nil {
+		return pluginsSnapshot{Scope: norm}, err
+	}
+	if snap, _, ok := fakeScopeLookup(f.ExtPluginsV2, norm); ok {
+		if snap.Scope.EnvKind == "" {
+			snap.Scope = norm
+		}
+		snap.Plugins = append([]pluginEntry(nil), snap.Plugins...)
+		snap.Marketplaces = append([]pluginMarketplaceItem(nil), snap.Marketplaces...)
+		return snap, nil
+	}
+	return pluginsSnapshot{Scope: norm}, nil
+}
+
+func (f *fakeApplicationService) InspectPluginsCatalogV2(_ context.Context, scope extensionScope) (pluginCatalogResult, error) {
+	norm := normalizeExtensionScope(scope)
+	if err := f.extCall("ext-plugins-catalog"); err != nil {
+		return pluginCatalogResult{State: pluginCatalogError, Error: err.Error()}, err
+	}
+	if f.ExtPluginCatalogErr != nil {
+		return pluginCatalogResult{State: pluginCatalogError, Error: f.ExtPluginCatalogErr.Error()}, f.ExtPluginCatalogErr
+	}
+	if res, _, ok := fakeScopeLookup(f.ExtPluginCatalog, norm); ok {
+		return res, nil
+	}
+	return pluginCatalogResult{State: pluginCatalogEmpty}, nil
+}
+
+func (f *fakeApplicationService) ListMarketplacesV2(_ context.Context, scope extensionScope) ([]pluginMarketplaceItem, string, error) {
+	norm := normalizeExtensionScope(scope)
+	if err := f.extCall("ext-plugins-marketplaces"); err != nil {
+		return nil, "", err
+	}
+	items, _, _ := fakeScopeLookup(f.ExtPluginMarketplaces, norm)
+	notice, _, _ := fakeScopeLookup(f.ExtPluginMarketplaceNotice, norm)
+	return append([]pluginMarketplaceItem(nil), items...), notice, nil
+}
+
+func (f *fakeApplicationService) TogglePluginV2(_ context.Context, scope extensionScope, entry pluginEntry, enabled bool) (extensionCommandOutcome, error) {
+	norm := normalizeExtensionScope(scope)
+	if err := f.extCall("ext-plugin-toggle:" + entry.ID); err != nil {
+		return extensionCommandOutcome{ExitCode: -1, Err: err, ErrorText: err.Error()}, err
+	}
+	if snap, key, ok := fakeScopeLookup(f.ExtPluginsV2, norm); ok {
+		snap.Plugins = append([]pluginEntry(nil), snap.Plugins...)
+		for i := range snap.Plugins {
+			if snap.Plugins[i].ID == entry.ID {
+				snap.Plugins[i].Enabled = enabled
+			}
+		}
+		f.ExtPluginsV2[key] = snap
+	}
+	if f.ExtPluginActionOutcome != nil {
+		return *f.ExtPluginActionOutcome, f.ExtPluginActionOutcome.Err
+	}
+	return extensionCommandOutcome{ExitCode: 0}, nil
+}
+
+func (f *fakeApplicationService) RunPluginActionV2(_ context.Context, _ extensionScope, action, target string) (extensionCommandOutcome, error) {
+	if err := f.extCall("ext-plugin-action:" + action + ":" + target); err != nil {
+		return extensionCommandOutcome{ExitCode: -1, Err: err, ErrorText: err.Error()}, err
+	}
+	if f.ExtPluginActionOutcome != nil {
+		return *f.ExtPluginActionOutcome, f.ExtPluginActionOutcome.Err
+	}
+	return extensionCommandOutcome{ExitCode: 0}, nil
+}
+
+func (f *fakeApplicationService) PlanPluginSyncV2(_ context.Context, src, dst profileBinding) (pluginSyncPlan, error) {
+	if err := f.extCall("ext-plugin-sync-plan"); err != nil {
+		return pluginSyncPlan{}, err
+	}
+	if f.ExtPluginSyncPlan != nil {
+		return *f.ExtPluginSyncPlan, nil
+	}
+	return pluginSyncPlan{
+		SourceProfile: src,
+		TargetProfile: dst,
+		SourceName:    "Source",
+		TargetName:    "Target",
+	}, nil
+}
+
+func (f *fakeApplicationService) ExecutePluginSyncV2(_ context.Context, plan pluginSyncPlan) (pluginSyncResult, error) {
+	if err := f.extCall("ext-plugin-sync-exec"); err != nil {
+		return pluginSyncResult{Plan: plan}, err
+	}
+	if f.ExtPluginSyncResult != nil {
+		return *f.ExtPluginSyncResult, nil
+	}
+	return pluginSyncResult{
+		Plan:      plan,
+		Succeeded: len(plan.MarketplacesToAdd) + len(plan.PluginsToInstall),
+		Skipped:   len(plan.AlreadyInstalled),
+	}, nil
+}
+
+func (f *fakeApplicationService) ExtensionEditorCommand(_ context.Context, configPath string) (*exec.Cmd, error) {
+	f.ExtEditorCommands = append(f.ExtEditorCommands, configPath)
+	if err := f.extCall("ext-editor:" + configPath); err != nil {
+		return nil, err
+	}
+	return exec.Command("true"), nil
 }

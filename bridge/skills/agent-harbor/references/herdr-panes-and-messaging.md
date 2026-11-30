@@ -1,0 +1,54 @@
+# Herdr Pane Layouts, Prompting & `send-keys`
+
+## Layouts, background tabs, multi-agent fan-out, and hiding panes
+
+Choose the layout that fits the task while keeping user focus undisturbed (`--no-focus`):
+
+- **Background tab (silent / out of sight)**: use `--placement tab --no-focus`. Ideal when the user wants background work without shrinking the current terminal, or when launching multiple agents in parallel.
+- **Single side split**: use `--placement split --direction right --no-focus` (or `--direction down`).
+- **Stacked column on the right**: open the first pane with `--placement split --direction right --no-focus` to get `pane_1`, then stack additional panes underneath it with `--placement split --direction down --target-pane "$pane_1" --no-focus` (and chain `--target-pane "$pane_2"` as needed).
+- **Multiple agents in parallel**: invoke `ah new --pane --dir "$PWD" --client <CLIENT> [--connection magpie --model <MODEL_ID> --yes] --placement tab --no-focus --wait --json` once per agent to collect distinct `pane_id` values, submit prompts concurrently with `"$HERDR" agent prompt "$pane_id" ... --wait`, verify `agent_status`, and collect results with `agent read`. Prefer `--placement tab` over repeated splits for 3+ agents.
+- **Temporarily hide or reorganize split panes**: Herdr does not fold splits into a strip, but you can hide neighbor splits while keeping them running with `"$herdr_bin" pane zoom` on the primary pane (run again to unzoom), or move a split pane to another tab with `"$herdr_bin" pane move`.
+
+## Send prompts, read results, and talk to existing agents
+
+Parse `pane_id`, `ready`, `agent_status`, and `herdr_bin` from the JSON returned by `ah new` or `ah resume`. If `herdr_bin` is omitted or empty, fall back to `herdr` on `PATH` (when `HERDR_ENV=1`).
+
+Always check `ready == true` before prompting. If `ready == false` or `agent_status == "blocked"`, inspect the pane first and ask the user before approving anything:
+
+```bash
+HERDR="${herdr_bin:-herdr}"
+
+# Inspect if ready=false or agent_status="blocked":
+"$HERDR" agent read "$pane_id" --source recent-unwrapped --lines 80
+
+# Submit the task and wait until the agent reaches idle, done, or blocked:
+# Check the returned JSON `agent_status` before assuming completion; if "blocked",
+# inspect the pane and report the approval prompt to the user instead of reading it as a final answer.
+"$HERDR" agent prompt "$pane_id" "Review the uncommitted diff in this repo and report actionable findings." --wait --timeout 300000
+
+# Read the response once `agent_status` is "idle" or "done":
+"$HERDR" agent read "$pane_id" --source recent-unwrapped --lines 200
+```
+
+To coordinate with an **already running** Harbor session (only when the user asks to reuse or talk to it), discover its `herdr_pane` and live state via `ah sessions --json` (or `"$HERDR" agent list`), confirm it is `idle`/`done` (not `working` or `blocked`), and use `"$HERDR" agent prompt <PANE_ID> ... --wait` + `agent read`. Because Herdr exposes pane-to-pane prompting without a built-in shared message bus, multi-turn exchanges between two agents work best as a request/reply loop driven by one coordinator (or by telling the peer your own `$HERDR_PANE_ID` / a shared temporary Markdown file for long replies).
+
+## Sending logical keys and interrupting a peer agent
+
+When you need terminal-level control over another running agent pane (for example, interrupting an off-track generation or inspecting the live screen), use Herdr's native key and screen commands directly rather than wrapping them:
+
+```bash
+# Interrupt a working agent cleanly (use `esc` or `ctrl+c`), then inspect its viewport:
+"$HERDR" agent send-keys "$pane_id" esc
+"$HERDR" agent read "$pane_id" --source visible --lines 40
+
+# Send explicit keys (`enter`, `esc`, `ctrl+c`, etc.) or raw text to a pane when genuinely needed:
+"$HERDR" agent send-keys "$pane_id" enter
+"$HERDR" pane send-text "$pane_id" "literal text"
+```
+
+Keep these boundaries when using `send-keys`:
+- **Do not drive interactive client menus (such as `/model` or `/permissions`) via simulated keystrokes** to change model, reasoning, or sandbox settings — use `ah edit` instead, which validates options, keeps Harbor metadata in sync, and handles startup-level flags reliably.
+- **Never send `enter` or keys to approve trust, login, or permission prompts** when `agent_status` is `blocked`; read the pane and ask the user.
+
+If the agent is in an alternate-screen TUI and a long reply scrolled beyond `recent-unwrapped`, ask it in a follow-up prompt to write its full reply to a temporary Markdown file and return the path, then read that file directly.

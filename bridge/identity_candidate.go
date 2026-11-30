@@ -281,6 +281,7 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 		})
 	}
 	var captureErr error
+	var hookTracker workspaceHookTracker
 	active := false
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -311,6 +312,7 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 		}
 		if !finishing && err == nil {
 			captureAutomaticSessionName(id, token)
+			observeWorkspaceHooksSample(&hookTracker, id, token, client, socket, pane)
 		}
 	}
 	activate := func() {
@@ -355,4 +357,85 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 		}
 		return captureErr
 	}
+}
+
+// observeWorkspaceHooksSample observes pane activity transitions and dispatches
+// enabled Harbor workspace hooks ("idle" / "blocked") asynchronously. It exits
+// immediately on a fast os.Stat check when no workspace hooks are enabled, and
+// isolates all errors so identity capture and recovery state are never affected.
+func observeWorkspaceHooksSample(tracker *workspaceHookTracker, id, token, client, socket, pane string) {
+	if tracker == nil || socket == "" || pane == "" {
+		return
+	}
+	root, err := bridgeHome()
+	if err != nil || !hasEnabledWorkspaceHooks(root) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	var status string
+	var focused bool
+	var tabID string
+
+	var paneResp struct {
+		Pane struct {
+			ID          string `json:"pane_id"`
+			Tab         string `json:"tab_id"`
+			AgentStatus string `json:"agent_status"`
+			Focused     bool   `json:"focused"`
+			Active      bool   `json:"active"`
+		} `json:"pane"`
+	}
+	if err := agentRPCContext(ctx, socket, "pane.get", map[string]any{"pane_id": pane}, &paneResp); err == nil && paneResp.Pane.ID == pane {
+		status = paneResp.Pane.AgentStatus
+		focused = paneResp.Pane.Focused || paneResp.Pane.Active
+		tabID = paneResp.Pane.Tab
+	}
+	if status == "" {
+		if _, agents, err := herdrAgentSnapshotOnSocket(ctx, socket); err == nil {
+			for _, a := range agents {
+				if a.Pane == pane {
+					status = a.Activity
+					if tabID == "" {
+						tabID = a.Tab
+					}
+					break
+				}
+			}
+		}
+	}
+	if status == "" {
+		return
+	}
+	event, durationMs, ok := tracker.Observe(status, focused, time.Now())
+	if !ok {
+		return
+	}
+	sessionName := ""
+	project := ""
+	if s, err := getSession(id); err == nil && (token == "" || s.RunToken == token) {
+		sessionName = s.Name
+		project = s.WorkingDirectory
+		if tabID == "" {
+			tabID = s.HerdrTab
+		}
+		if client == "" {
+			client = s.CLI
+		}
+	}
+	if tabID == "" {
+		tabID = os.Getenv("HERDR_TAB_ID")
+	}
+	dispatchWorkspaceHooksAsync(root, workspaceHookEvent{
+		Event:       event,
+		SessionID:   id,
+		SessionName: sessionName,
+		Client:      client,
+		Project:     project,
+		PaneID:      pane,
+		TabID:       tabID,
+		DurationMs:  durationMs,
+		Timestamp:   time.Now().UTC().Format(time.RFC3339),
+	}, focused, os.Environ())
 }

@@ -100,23 +100,9 @@ executable path overrides as an escape hatch for manual pinning or rollback.
 See [Workspace shortcuts](workspace-shortcuts.md) and
 [CLI Client Manager](cli-client-manager-spec.md).
 
-Extensions (`🧩 Extensions`) manages Skills for the active Profile. The home
-page lists shared `~/.agents/skills` and `$CODEX_HOME/skills` from disk first and
-then merges Skill metadata from the Codex App Server `skills/list` RPC in the
-background. Returning to Extensions in the same popup reuses the Profile's
-snapshot for 30 seconds. `r` scans again. Skill enablement belongs to the
-active Profile's `$CODEX_HOME/config.toml` (`[[skills.config]]`).
+Extensions (`🧩 Extensions`) manages cross-client assets across Shared (`~/.agents`), Codex Profiles, Antigravity (`agy`), and an optional project directory (`e` switches environment, `w` switches project scope). A five-category secondary bar (`1 Skills · 2 Hooks · 3 MCP · 4 Plugins · 5 Rules & Agents`, switched via `Tab`/`Shift+Tab` or `1`–`5`) lazily loads and caches each `(scope, category)` snapshot for 30 seconds (`r` refreshes), rendering a 48%/52% list-and-preview split at `>=90` columns and a single column with `Enter` Details below 90 columns.
 
-`d` opens Discover Skills in Harbor. `a` accepts a keyword or a repository
-source. Keywords use the same Skills catalog JSON search, and a repository
-source opens the Skills CLI installer. Search, selection and the outcome of
-installing a selected result stay in Discover. Installation, update and removal
-use the `skills` CLI, resolved from `AGENT_HARBOR_SKILLS_BIN`, the companion
-directory, `PATH`, or `npx skills`.
-
-`b` opens the Plugins placeholder and `m` from there opens the Marketplaces
-placeholder. Plugin and Marketplace management are pending. See the
-[Extensions handoff](extensions-handoff.md) for past implementation and runtime findings.
+`1 Skills` scans built-in `agent-harbor` (progressively split into `SKILL.md` + `references/*.md`, synced via `u` or `ah skill sync`), project `.agents/skills`, shared `~/.agents/skills`, `$CODEX_HOME/skills`, and `~/.gemini/config/skills`, merges Codex `skills/list` RPC in the background, toggles Codex `[[skills.config]]` per Profile, shares single-client skills to `~/.agents/skills`, searches `skills.sh` JSON (`d`), and performs pure-Go root-confined Git/tarball installs (`a`) and updates (`u`) without requiring Node. `2 Hooks` surfaces Harbor & Herdr system bridges (Herdr recovery hooks, StatusLine bridge, and Herdr native `[ui.toast]`/`[ui.sound]` stored via `shortcuts.json` for upgrade compatibility), inspects/toggles/dry-runs client `hooks.json` with 3 templates, and manages cross-client outer workspace event hooks (`workspace-hooks.json`, detached on `exited` and anti-spam filtered on `idle`/`blocked`). `3 MCP` inspects Codex `config.toml` (filtering internal `agent_harbor_statusline`) and AGY `mcp_config.json` with redacted secrets, lossless toggles, live 6-second Stdio/Streamable HTTP `initialize`+`tools/list` probes (`t`), and secret-stripping cross-environment copies (`y`). `4 Plugins` lists installed plugins with right-pane bundle breakdowns (`Skills`/`Hooks`/`MCP`/`Rules`), supports AGY enable/disable, separates stdout/stderr for Codex `0.172+` (`Loaded`/`Partial` 401/`Empty`/`Error`) in `d` Discover, manages Marketplaces (`m`), and supports declarative cross-Profile Codex plugin sync (`y`). `5 Rules & Agents` remains a placeholder. Companion CLI commands `ah skill [sync]` and `ah ext status|list --json` expose redacted automation views. See [Extensions v2 spec](extensions-v2-spec.md).
 
 New session → Options shows **Responses format** for Codex with a Magpie
 connection, in the Execution group after Service tier. The new-session Options

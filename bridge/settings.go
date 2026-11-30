@@ -24,6 +24,9 @@ type shortcutPreferences struct {
 	New                  string            `json:"new_session,omitempty"`
 	MobileWidthThreshold int               `json:"mobile_width_threshold,omitempty"`
 	HerdrKeys            herdrKeyOverrides `json:"herdr_keys,omitzero"`
+	ToastDelivery        string            `json:"toast_delivery,omitempty"`
+	ToastDelaySeconds    int               `json:"toast_delay_seconds,omitempty"`
+	SoundEnabled         bool              `json:"sound_enabled,omitempty"`
 }
 
 func defaultShortcuts() shortcutPreferences {
@@ -110,7 +113,47 @@ func validateShortcuts(p shortcutPreferences) error {
 	if p.MobileWidthThreshold != 0 && (p.MobileWidthThreshold < 40 || p.MobileWidthThreshold > 200) {
 		return fmt.Errorf("mobile width threshold must be 0 (default) or between 40 and 200 columns")
 	}
+	if err := validateHerdrNotifications(p.ToastDelivery, p.ToastDelaySeconds); err != nil {
+		return err
+	}
 	return nil
+}
+
+func validateHerdrNotifications(delivery string, delaySeconds int) error {
+	switch delivery {
+	case "", "off", "herdr", "terminal", "system":
+	default:
+		return fmt.Errorf("unsupported toast delivery %q (expected off, herdr, terminal, or system)", delivery)
+	}
+	if delaySeconds < 0 || delaySeconds > 60 {
+		return fmt.Errorf("toast delay must be between 0 and 60 seconds")
+	}
+	return nil
+}
+
+func (p shortcutPreferences) effectiveToastDelivery() string {
+	if p.ToastDelivery == "" {
+		return "off"
+	}
+	return p.ToastDelivery
+}
+
+func (p shortcutPreferences) herdrNotificationConfigBlocks() []string {
+	var blocks []string
+	var toastLines []string
+	if p.ToastDelivery != "" && p.ToastDelivery != "off" {
+		toastLines = append(toastLines, fmt.Sprintf("delivery = %s", strconv.Quote(p.ToastDelivery)))
+	}
+	if p.ToastDelaySeconds > 0 {
+		toastLines = append(toastLines, fmt.Sprintf("delay_seconds = %d", p.ToastDelaySeconds))
+	}
+	if len(toastLines) > 0 {
+		blocks = append(blocks, "[ui.toast]\n"+strings.Join(toastLines, "\n"))
+	}
+	if p.SoundEnabled {
+		blocks = append(blocks, "[ui.sound]\nenabled = true")
+	}
+	return blocks
 }
 
 func validateShortcutKey(action int, key string) error {
@@ -226,6 +269,10 @@ func applyShortcutOverrides(config, bin string, p shortcutPreferences) string {
 		`key = "prefix+a"`, "key = "+herdrShortcutValue(p.bindings(shortcutHarbor)),
 		`key = "prefix+m"`, "key = "+herdrShortcutValue(p.bindings(shortcutMagpie)),
 	).Replace(config)
+	if blocks := p.herdrNotificationConfigBlocks(); len(blocks) > 0 {
+		block := strings.Join(blocks, "\n\n") + "\n\n[[keys.command]]"
+		config = strings.Replace(config, "[[keys.command]]", block, 1)
+	}
 	if keyLines := p.herdrKeysConfigLines(); len(keyLines) > 0 {
 		block := "[keys]\n" + strings.Join(keyLines, "\n") + "\n\n[[keys.command]]"
 		config = strings.Replace(config, "[[keys.command]]", block, 1)
@@ -273,7 +320,39 @@ func saveShortcuts(p, expected shortcutPreferences) error {
 	if err != nil {
 		return err
 	}
-	if err = ensureHome(root); err != nil {
+	return saveShortcutsAt(root, func(old shortcutPreferences) (shortcutPreferences, error) {
+		if old != expected {
+			return shortcutPreferences{}, errors.New("shortcuts changed in another window. Reopen Settings to load them")
+		}
+		return p, nil
+	})
+}
+
+func updateHerdrNotificationPreferences(root string, delivery string, delaySeconds int, soundEnabled bool) error {
+	if err := validateHerdrNotifications(delivery, delaySeconds); err != nil {
+		return err
+	}
+	if root == "" {
+		var err error
+		root, err = bridgeHome()
+		if err != nil {
+			return err
+		}
+	}
+	if delivery == "off" {
+		delivery = ""
+	}
+	return saveShortcutsAt(root, func(old shortcutPreferences) (shortcutPreferences, error) {
+		next := old
+		next.ToastDelivery = delivery
+		next.ToastDelaySeconds = delaySeconds
+		next.SoundEnabled = soundEnabled
+		return next, nil
+	})
+}
+
+func saveShortcutsAt(root string, mutate func(old shortcutPreferences) (shortcutPreferences, error)) error {
+	if err := ensureHome(root); err != nil {
 		return err
 	}
 	lock, err := os.OpenFile(filepath.Join(root, "herdr-open.lock"), os.O_CREATE|os.O_RDWR, 0600)
@@ -293,8 +372,12 @@ func saveShortcuts(p, expected shortcutPreferences) error {
 	if err != nil {
 		return err
 	}
-	if old != expected {
-		return errors.New("shortcuts changed in another window. Reopen Settings to load them")
+	p, err := mutate(old)
+	if err != nil {
+		return err
+	}
+	if err := validateShortcuts(p); err != nil {
+		return err
 	}
 	env, snapshot, err := managedEnvironment(root)
 	if err != nil {

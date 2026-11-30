@@ -111,90 +111,91 @@ type harborModel struct {
 	discoveryNotice  string
 	popupOrigin      sessionPopupOrigin
 
-	uiFocus             string
-	uiHover             string
-	rowHover            string
-	closeWarned         bool
-	stopRemoveNextID    string
-	mousePosition       *tea.MouseMsg
-	settings            *settingsModel
-	mouseListScreen     string
-	mouseListStart      int
-	detailScroll        int
-	picker              directoryPicker
-	previousPane        previousPane
-	recoveryCandidates  []recoveryCandidate
-	recoveryCursor      int
-	recoveryBlocked     string
-	recoveryRetry       bool
-	recoveryFingerprint string
-	directoryChoices    []string
-	directoryCursor     int
-	scroll              int
-	generation          uint64
-	listGeneration      uint64
-	routeSessionID      string
-	codexWindow         codexWindowObservation
-	service             applicationService
-	grouper             sessionGrouper
-	width, height       int
-	sessions            []sessionView
-	cursor              int
-	archivedView        bool
-	archivedFilter      string
-	expandedGroups      map[string]bool
-	nodeCollapsed       map[string]bool
-	flatSessions        bool
-	keepSelectedID      string
-	sessionsReturnID    string
-	searchFocus         string
-	filter              string
-	input               textinput.Model
-	screen              string
-	previous            string
-	action              string
-	reviewed            session
-	reviewedObservation *runtimeObservation
-	notice              string
-	noticeID            uint64
-	noticeTransient     bool
-	errorReturn         string
-	noticeCanStart      bool
-	route               observedRoute
-	environment         appEnvironment
-	nativeReview        string
-	accountResult       string
-	accountWaiting      *accountExec
-	accountWaitReason   string
-	accountProfile      *profileBinding
-	accountGeneration   uint64
-	accountSnapshot     *profileAccountResult
-	accountCache        map[profileBinding]profileAccountResult
-	accountUsagePending bool
-	accountUsageError   string
-	accountRow          string
-	accountListScroll    int
-	accountResetReview   string
-	accountResetNotice   string
-	agyAccount           *agyAccountSnapshot
-	agyAccountGeneration uint64
-	agySwitchPending     bool
-	agySwitchWaiting     bool
-	agySwitchLaunch      bool
-	agySwitchGeneration  uint64
-	agySwitchReady       *agySwitchReadiness
-	accountResultAGY     bool
-	ext                  extensionState
-	cli                  cliUIState
-	cliReturn            string
-	remote               remoteUIState
-	raceSvc              modelRaceService
-	race                 modelRaceUIState
-	reviewedSelection   *codexSelection
-	selectionReviewErr  error
-	selectionFallback   bool
-	formActive          bool
-	formFocus           int
+	uiFocus                string
+	uiHover                string
+	rowHover               string
+	closeWarned            bool
+	stopRemoveNextID       string
+	mousePosition          *tea.MouseMsg
+	hitCache               *uiHitCache
+	settings               *settingsModel
+	mouseListScreen        string
+	mouseListStart         int
+	detailScroll           int
+	picker                 directoryPicker
+	previousPane           previousPane
+	recoveryCandidates     []recoveryCandidate
+	recoveryCursor         int
+	recoveryBlocked        string
+	recoveryRetry          bool
+	recoveryFingerprint    string
+	directoryChoices       []string
+	directoryCursor        int
+	scroll                 int
+	generation             uint64
+	listGeneration         uint64
+	routeSessionID         string
+	codexWindow            codexWindowObservation
+	service                applicationService
+	grouper                sessionGrouper
+	width, height          int
+	sessions               []sessionView
+	cursor                 int
+	archivedView           bool
+	archivedFilter         string
+	expandedGroups         map[string]bool
+	nodeCollapsed          map[string]bool
+	flatSessions           bool
+	keepSelectedID         string
+	sessionsReturnID       string
+	searchFocus            string
+	filter                 string
+	input                  textinput.Model
+	screen                 string
+	previous               string
+	action                 string
+	reviewed               session
+	reviewedObservation    *runtimeObservation
+	notice                 string
+	noticeID               uint64
+	noticeTransient        bool
+	errorReturn            string
+	noticeCanStart         bool
+	route                  observedRoute
+	environment            appEnvironment
+	nativeReview           string
+	accountResult          string
+	accountWaiting         *accountExec
+	accountWaitReason      string
+	accountProfile         *profileBinding
+	accountGeneration      uint64
+	accountSnapshot        *profileAccountResult
+	accountCache           map[profileBinding]profileAccountResult
+	accountUsagePending    bool
+	accountUsageError      string
+	accountRow             string
+	accountListScroll      int
+	accountResetReview     string
+	accountResetNotice     string
+	agyAccount             *agyAccountSnapshot
+	agyAccountGeneration   uint64
+	agySwitchPending       bool
+	agySwitchWaiting       bool
+	agySwitchLaunch        bool
+	agySwitchGeneration    uint64
+	agySwitchReady         *agySwitchReadiness
+	accountResultAGY       bool
+	ext                    extensionState
+	cli                    cliUIState
+	cliReturn              string
+	remote                 remoteUIState
+	raceSvc                modelRaceService
+	race                   modelRaceUIState
+	reviewedSelection      *codexSelection
+	selectionReviewErr     error
+	selectionFallback      bool
+	formActive             bool
+	formFocus              int
 	formPane               string
 	formNameEditing        bool
 	formNameSaved          string
@@ -202,44 +203,44 @@ type harborModel struct {
 	formOptionsField       int
 	formClientsShowMissing bool
 	workbenchMagpieGen     uint64
-	workbenchMagpieBusy bool
-	formSaved           sessionDraft
-	formCodexProfile    *profileBinding
-	creationConnections map[profileBinding]string
-	codexEditor         codexOptionEditor
-	agyEditor           agyOptionEditor
-	agyModels           []agyModelCandidate
-	agyModelsNotice     string
-	agyModelsLoading    bool
-	agyModelsLoaded     bool
-	agyModelsCursor     int
-	agyModelVariants    map[string]int
-	agyModelsReq        *agyModelsRequest
-	reviewedAGYStatus   *agyStatusSnapshot
-	creating            bool
-	draft               sessionDraft
-	reports             []instanceReport
-	instanceCursor      int
-	instanceID          string
-	contextInstance     string
-	newInstances        []instanceReport
-	instanceFilter      string
-	models              []catalogModel
-	modelsInstance      string
-	catalogFilter       string
-	catalogCursor       int
-	catalogEfforts      map[string]string
-	connectionCursor    int
-	clientCursor        int
-	referenceAccepted   bool
-	newOnOpen           bool
+	workbenchMagpieBusy    bool
+	formSaved              sessionDraft
+	formCodexProfile       *profileBinding
+	creationConnections    map[profileBinding]string
+	codexEditor            codexOptionEditor
+	agyEditor              agyOptionEditor
+	agyModels              []agyModelCandidate
+	agyModelsNotice        string
+	agyModelsLoading       bool
+	agyModelsLoaded        bool
+	agyModelsCursor        int
+	agyModelVariants       map[string]int
+	agyModelsReq           *agyModelsRequest
+	reviewedAGYStatus      *agyStatusSnapshot
+	creating               bool
+	draft                  sessionDraft
+	reports                []instanceReport
+	instanceCursor         int
+	instanceID             string
+	contextInstance        string
+	newInstances           []instanceReport
+	instanceFilter         string
+	models                 []catalogModel
+	modelsInstance         string
+	catalogFilter          string
+	catalogCursor          int
+	catalogEfforts         map[string]string
+	connectionCursor       int
+	clientCursor           int
+	referenceAccepted      bool
+	newOnOpen              bool
 }
 
 func newHarborModel(s applicationService) harborModel {
 	input := textinput.New()
 	input.CharLimit = 1024
 	ctx, cancel := context.WithCancel(context.Background())
-	return harborModel{refreshContext: ctx, cancelRefresh: cancel, refreshing: true, service: s, raceSvc: newModelRace(), width: 80, height: 24, input: input, screen: "sessions"}
+	return harborModel{refreshContext: ctx, cancelRefresh: cancel, refreshing: true, service: s, raceSvc: newModelRace(), width: 80, height: 24, input: input, screen: "sessions", hitCache: newUIHitCache()}
 }
 func newMagpieModel(s applicationService) harborModel {
 	m := newHarborModel(s)
@@ -879,14 +880,9 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		var extensions tea.Cmd
-		if m.screen == "extensions" && m.ext.profile == nil && m.activeProfile != nil {
-			if m.activeProfile.Client == agyClient {
-				m.ext.err = "Extensions are available only for Codex Profiles; press p to select a Codex Profile."
-			} else {
-				b := *m.activeProfile
-				m.ext.profile = &b
-				extensions = m.beginExtensionsInspect()
-			}
+		if m.screen == "extensions" && !m.ext.initialized {
+			m.ensureExtensionsScope()
+			extensions = m.beginExtensionsInspect()
 		}
 		m.refreshing = false
 		previousDiscovery := m.discoveryNotice
@@ -1795,13 +1791,17 @@ func runHarborApp(newSession bool) error {
 		m.popupOrigin = sessionPopupOrigin{pane: pane, socket: socket, identity: socketIdentity(socket)}
 	}
 	defer m.cancelRefresh()
-	_, err := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseAllMotion()).Run()
+	prog, closeCoalescer := newCoalescedTeaProgram(m, tea.WithAltScreen(), tea.WithMouseAllMotion())
+	defer closeCoalescer()
+	_, err := prog.Run()
 	return err
 }
 
 func runMagpieApp() error {
 	m := newMagpieModel(appService)
 	defer m.cancelRefresh()
-	_, err := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseAllMotion()).Run()
+	prog, closeCoalescer := newCoalescedTeaProgram(m, tea.WithAltScreen(), tea.WithMouseAllMotion())
+	defer closeCoalescer()
+	_, err := prog.Run()
 	return err
 }

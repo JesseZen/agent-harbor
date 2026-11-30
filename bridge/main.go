@@ -69,10 +69,9 @@ func run(args []string) error {
 		fmt.Println("agent-harbor-bridge " + version)
 		return nil
 	case "skill", "--skill":
-		if len(args) != 1 {
-			return errors.New("usage: skill")
-		}
-		return printAgentSkill()
+		return runSkillCommand(args[1:])
+	case "ext", "extensions":
+		return runExtensionsCommand(args[1:])
 	case "_herdr-config-check":
 		if len(args) != 3 {
 			return errors.New("invalid managed Herdr context check")
@@ -206,12 +205,13 @@ func run(args []string) error {
 		return appService.Start(sessionApproval{Session: s, Observation: &view.Runtime, Confirmed: true})
 	case "help", "--help", "-h":
 		fmt.Println("  update [--version TAG] | uninstall  manage a script installation (ah is an alias)")
-		fmt.Println("agent-harbor-bridge: open, stop, settings, settings-recover, create, start, sessions, show, edit, bind, verify, reassociate, resume, stop-session, rename, remove, focus, route, new, models, race, magpie, profiles, cli, skill")
+		fmt.Println("agent-harbor-bridge: open, stop, settings, settings-recover, create, start, sessions, show, edit, bind, verify, reassociate, resume, stop-session, rename, remove, focus, route, new, models, race, magpie, profiles, cli, ext, skill")
 		fmt.Println("  magpie status|bind|start|stop|manage|web|use  verified Magpie instances")
 		fmt.Println("  race [status|stop] [--instance ID] [--model ID]  local Model Race Web workbench")
 		fmt.Println("  profiles list|new|existing|select|rename|default|review  client environments")
 		fmt.Println("  cli status|probe|check|install|update|set-path|clear-path  manage AI CLI clients")
-		fmt.Println("  --skill  print the Agent Harbor skill file for AI coding agents")
+		fmt.Println("  ext status|list <skills|hooks|mcp|plugins> [--env ...] [--json]  inspect Extensions")
+		fmt.Println("  skill [sync [--dir PATH] [--project PATH] [--json]]  print or sync the Agent Harbor skill")
 		fmt.Println(`
 First use:
   Install Codex on PATH, then run agent-harbor with no arguments.
@@ -247,7 +247,7 @@ Recovery:
 }
 
 func usage() error {
-	return errors.New("usage: agent-harbor-bridge {open|stop|settings|settings-recover|create|start|sessions|show|edit|bind|verify|resume|stop-session|rename|remove|focus|route|new|models|race|magpie|profiles|cli|remote|skill}")
+	return errors.New("usage: agent-harbor-bridge {open|stop|settings|settings-recover|create|start|sessions|show|edit|bind|verify|resume|stop-session|rename|remove|focus|route|new|models|race|magpie|profiles|cli|remote|ext|skill}")
 }
 
 func checkDirectory(path string) (string, error) {

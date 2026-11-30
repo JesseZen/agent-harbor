@@ -529,6 +529,7 @@ func TestEditSessionCommandCLIStoppedCodexAndAGY(t *testing.T) {
 }
 
 func TestAgentSkillDocumentsEditAndSendKeys(t *testing.T) {
+	allSkillText := harborAgentSkillAllText()
 	for _, want := range []string{
 		"agent send-keys",
 		"pane send-text",
@@ -536,8 +537,8 @@ func TestAgentSkillDocumentsEditAndSendKeys(t *testing.T) {
 		"--restart --yes",
 		"Do not drive interactive client menus",
 	} {
-		if !strings.Contains(harborAgentSkill, want) {
-			t.Fatalf("agent_harbor_skill.md missing %q", want)
+		if !strings.Contains(allSkillText, want) {
+			t.Fatalf("bundled agent-harbor skill missing %q", want)
 		}
 	}
 }

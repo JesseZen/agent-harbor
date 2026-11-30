@@ -114,7 +114,8 @@ func TestHeaderControlsRootVsSubpagesAndNewSessionExclusion(t *testing.T) {
 	subScreens := []string{
 		"sessions-more", "detail", "help", "rename", "filter", "error", "delete-history",
 		"confirm", "confirm-evidence",
-		"extensions-discover", "extensions-plugins", "extensions-marketplaces", "extensions-detail", "extensions-add", "extensions-remove-confirm",
+		"extensions-discover", "extensions-plugin-discover", "extensions-marketplaces", "extensions-detail", "extensions-add", "extensions-remove-confirm",
+		"extensions-project", "extensions-herdr-notif", "extensions-hook-template", "extensions-workspace-hook-add", "extensions-mcp-add", "extensions-mcp-copy", "extensions-plugin-sync",
 		"magpie-detail", "magpie-confirm", "magpie-bind", "magpie-context",
 		"remote-detail", "remote-remove", "remote-add-target", "remote-add-check", "remote-add-progress",
 		"accounts-detail", "accounts-agy-detail", "accounts-agy-switch", "accounts-signout-confirm", "accounts-reset-confirm", "accounts-result",
@@ -256,6 +257,15 @@ func TestHeaderControlsMouseBackAndCloseBehavior(t *testing.T) {
 	m, _ = click(m, winBackID)
 	if m.screen != "extensions" || m.ext.discoverSearching {
 		t.Fatalf("extensions-discover did not exit in 1 click: screen=%q searching=%v", m.screen, m.ext.discoverSearching)
+	}
+	// 3b. Extensions Plugin Discover with active search focus exits in 1 click.
+	m = newHarborModel(svc)
+	m.screen = "extensions-plugin-discover"
+	m.ext.pluginCatalogSearching = true
+	m.input.Focus()
+	m, _ = click(m, winBackID)
+	if m.screen != "extensions" || m.ext.pluginCatalogSearching {
+		t.Fatalf("extensions-plugin-discover did not exit in 1 click: screen=%q searching=%v", m.screen, m.ext.pluginCatalogSearching)
 	}
 
 	// 4. Remote Step 2 with inline field editing active exits to Step 1 in 1 click.

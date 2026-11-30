@@ -326,19 +326,11 @@ func (m harborModel) profilePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 					n.accountSnapshot = nil
 					n.accountRow = ""
 					n.accountGeneration++
-					if n.ext.profile == nil || *n.ext.profile != b {
-						n.ext = extensionState{profile: &b, cache: n.ext.cache, generation: n.ext.generation + 1, discoverGeneration: n.ext.discoverGeneration + 1}
-					}
 				} else {
 					n.accountProfile = nil
 					n.accountSnapshot = nil
-					n.ext = extensionState{
-						cache:              n.ext.cache,
-						generation:         n.ext.generation + 1,
-						discoverGeneration: n.ext.discoverGeneration + 1,
-						err:                "Extensions are available only for Codex Profiles; press p to select a Codex Profile.",
-					}
 				}
+				n.syncExtensionsScopeToProfile(b)
 				n.generation++
 				n.screen = "sessions"
 				n.uiFocus = "list"
@@ -352,9 +344,6 @@ func (m harborModel) profilePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 				if n.profileReturn == "extensions" {
 					n.screen, n.scroll, n.uiFocus = "extensions", n.profileReturnScroll, ""
 					n.profileReturn = ""
-					if b.Client == agyClient {
-						return nil
-					}
 					return n.beginExtensionsInspect()
 				}
 				if n.profileReturn != "" {

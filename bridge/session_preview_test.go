@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -286,9 +287,17 @@ func TestPreviewResponsiveMetadataAndMouse(t *testing.T) {
 	if model.cursor != 0 || model.preview.offset != 1 || strings.Contains(model.View(), "BOTTOM-FIXTURE") {
 		t.Fatal("preview scroll changed the selection or did not crop the screen")
 	}
+	for i := 0; i < 35; i++ {
+		model.sessions = append(model.sessions, previewFixture(fmt.Sprintf("extra-%02d", i)))
+	}
 	step(tea.MouseMsg{X: 2, Y: geometry.top, Button: tea.MouseButtonWheelDown})
+	_, _, scrollTop := model.sessionListPlan(geometry)
+	if scrollTop == 0 || model.cursor != 0 || model.preview.offset != 1 || model.preview.target.id != "alpha" {
+		t.Fatalf("left list wheel did not scroll viewport independently: scrollTop=%d cursor=%d offset=%d target=%q", scrollTop, model.cursor, model.preview.offset, model.preview.target.id)
+	}
+	step(uiKey("down"))
 	if model.cursor != 1 || model.preview.offset != 0 || model.preview.target.id != "beta" {
-		t.Fatal("list scroll did not switch cleanly")
+		t.Fatalf("keyboard down did not switch cleanly to beta: cursor=%d offset=%d target=%q", model.cursor, model.preview.offset, model.preview.target.id)
 	}
 	step(tea.WindowSizeMsg{Width: 46, Height: 23})
 	for _, hit := range model.sessionsLayout().Hits {

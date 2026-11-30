@@ -215,6 +215,11 @@ func (m settingsModel) activeSectionID() string {
 func (m settingsModel) Init() tea.Cmd { return nil }
 
 func (m settingsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if tm, ok := msg.(throttledMouseMsg); ok {
+		msg = tm.mouse
+	} else if wb, ok := msg.(wheelBurstMsg); ok {
+		msg = wb.mouse
+	}
 	if key, ok := msg.(tea.KeyMsg); ok {
 		switch key.String() {
 		case "ctrl+z":
@@ -1010,7 +1015,9 @@ func (m settingsModel) bindingContent() uiPage {
 func (m settingsModel) View() string { return m.layout().view() }
 
 func runSettingsApp() error {
-	result, err := tea.NewProgram(newSettingsModel(), tea.WithAltScreen(), tea.WithMouseAllMotion()).Run()
+	prog, closeCoalescer := newCoalescedTeaProgram(newSettingsModel(), tea.WithAltScreen(), tea.WithMouseAllMotion())
+	result, err := prog.Run()
+	closeCoalescer()
 	if err != nil {
 		return err
 	}
@@ -1026,7 +1033,9 @@ func runSettingsApp() error {
 		if m.screen == "cli-clients" {
 			m.cliReturn = "settings"
 		}
-		_, err = tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseAllMotion()).Run()
+		prog2, closeCoalescer2 := newCoalescedTeaProgram(m, tea.WithAltScreen(), tea.WithMouseAllMotion())
+		defer closeCoalescer2()
+		_, err = prog2.Run()
 	}
 	return err
 }

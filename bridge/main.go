@@ -129,6 +129,8 @@ func run(args []string) error {
 		return agyStatusLineCommand(args[1:])
 	case "_codex-statusline":
 		return codexStatusLineCommand(args[1:])
+	case "_context-notice":
+		return contextNoticeCommand(args[1:])
 	case "_race-web":
 		return runRaceWebDaemon(args[1:])
 	case "race":
@@ -157,6 +159,8 @@ func run(args []string) error {
 			return err
 		}
 		return json.NewEncoder(os.Stdout).Encode(view)
+	case "context":
+		return contextCommand(args[1:])
 	case "reassociate":
 		return reassociateCommand(args[1:])
 	case "bind":
@@ -205,7 +209,8 @@ func run(args []string) error {
 		return appService.Start(sessionApproval{Session: s, Observation: &view.Runtime, Confirmed: true})
 	case "help", "--help", "-h":
 		fmt.Println("  update [--version TAG] | uninstall  manage a script installation (ah is an alias)")
-		fmt.Println("agent-harbor-bridge: open, stop, settings, settings-recover, create, start, sessions, show, edit, bind, verify, reassociate, resume, stop-session, rename, remove, focus, route, new, models, race, magpie, profiles, cli, ext, skill")
+		fmt.Println("agent-harbor-bridge: open, stop, settings, settings-recover, create, start, sessions, show, context, edit, bind, verify, reassociate, resume, stop-session, rename, remove, focus, route, new, models, race, magpie, profiles, cli, ext, skill")
+		fmt.Println("  context [--json] [SESSION_ID]  inspect context usage and compaction headroom")
 		fmt.Println("  magpie status|bind|start|stop|manage|web|use  verified Magpie instances")
 		fmt.Println("  race [status|stop] [--instance ID] [--model ID]  local Model Race Web workbench")
 		fmt.Println("  profiles list|new|existing|select|rename|default|review  client environments")
@@ -247,7 +252,7 @@ Recovery:
 }
 
 func usage() error {
-	return errors.New("usage: agent-harbor-bridge {open|stop|settings|settings-recover|create|start|sessions|show|edit|bind|verify|resume|stop-session|rename|remove|focus|route|new|models|race|magpie|profiles|cli|remote|ext|skill}")
+	return errors.New("usage: agent-harbor-bridge {open|stop|settings|settings-recover|create|start|sessions|show|context|edit|bind|verify|resume|stop-session|rename|remove|focus|route|new|models|race|magpie|profiles|cli|remote|ext|skill}")
 }
 
 func checkDirectory(path string) (string, error) {

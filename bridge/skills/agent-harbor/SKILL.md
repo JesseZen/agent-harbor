@@ -32,6 +32,7 @@ ah magpie status --json
 ah models --json                         # Codex Magpie catalog
 ah models --client agy --dir "$PWD" --json
 ah sessions --json
+ah context --json                        # current session context usage & compaction headroom
 ```
 
 Launch a managed pane (automatically linked under the calling Harbor session unless `--standalone` or `--parent <ID>` is passed; add `--role <label>` for `@role` tree tagging):
@@ -51,4 +52,4 @@ Then check `ready == true` (never auto-approve `agent_status == "blocked"`), sen
 - [Codex, Magpie & launch flags](references/codex-and-magpie.md) — Native vs Magpie routing, Responses Lite, examples, and all common + Codex flags (`--role`, `--standalone`, `--parent`, `--recovery-setup`, `--context-window`, sandbox/approval/compaction).
 - [Antigravity CLI (`agy`) & other native CLIs](references/antigravity-cli.md) — AGY Native-only rules, effort suffix handling, `--recovery-setup`, `--permission-mode`, and neutral Herdr-discovered clients.
 - [Herdr pane layouts, prompting & `send-keys`](references/herdr-panes-and-messaging.md) — Background tabs, splits, parallel fan-out, `pane zoom`/`move`, `agent prompt`/`read`, `agent send-keys`, `pane send-text`, and TUI reply workarounds.
-- [Edit, restart, resume, stop & boundaries](references/edit-resume-and-stop.md) — `ah edit` (`--restart --yes`), `ah resume --pane`, `ah stop-session --yes`, and safety/hygiene boundaries.
+- [Edit, restart, resume, stop & boundaries](references/edit-resume-and-stop.md) — `ah context`, `ah edit` (`--restart --yes`), `ah resume --pane`, `ah stop-session --yes`, and safety/hygiene boundaries.

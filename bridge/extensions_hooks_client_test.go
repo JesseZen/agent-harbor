@@ -617,8 +617,8 @@ func TestInstallHookTemplatesNoClobberAndDryRunPass(t *testing.T) {
 		t.Fatal(err)
 	}
 	agyTemplates := hookTemplatesForClient(agyClient)
-	if len(agyTemplates) != 3 {
-		t.Fatalf("expected 3 AGY templates, got %d", len(agyTemplates))
+	if len(agyTemplates) != 4 {
+		t.Fatalf("expected 4 AGY templates, got %d", len(agyTemplates))
 	}
 	for _, tmpl := range agyTemplates {
 		if err := installHookTemplate(agyPath, tmpl); err != nil {

@@ -19,6 +19,7 @@ func TestBundledAgentHarborSkillStructureAndSubagentRoutingRule(t *testing.T) {
 		"name: agent-harbor",
 		"native built-in subagents",
 		"ah new --pane",
+		"ah context --json",
 		"Cross-client",
 		"Magpie model/routing group",
 		"references/codex-and-magpie.md",

@@ -826,6 +826,10 @@ func (p *codexStatusLineProvider) maybeWriteSnapshot(
 			v := ctxPct
 			ctxSnap.UsedPercentage = &v
 		}
+		if state.Thread.Usage.Context.UsedTokens != nil && *state.Thread.Usage.Context.UsedTokens >= 0 {
+			u := *state.Thread.Usage.Context.UsedTokens
+			ctxSnap.UsedTokens = &u
+		}
 		if state.Thread.Usage.Context.ContextWindowSize != nil && *state.Thread.Usage.Context.ContextWindowSize > 0 {
 			ctxSnap.ContextWindowSize = *state.Thread.Usage.Context.ContextWindowSize
 		}

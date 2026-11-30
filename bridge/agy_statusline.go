@@ -119,6 +119,7 @@ type agyContextSnapshot struct {
 	TotalInputTokens    int64    `json:"total_input_tokens,omitempty"`
 	TotalOutputTokens   int64    `json:"total_output_tokens,omitempty"`
 	Exceeds200kTokens   *bool    `json:"exceeds_200k_tokens,omitempty"`
+	AutoCompactOverride string   `json:"auto_compact_override,omitempty"`
 }
 
 type agyCacheSnapshot struct {
@@ -230,6 +231,8 @@ func runAGYStatusLine(ctx context.Context, args []string, stdin io.Reader, stdou
 	if root != "" && snap.SessionID != "" && snap.RunToken != "" {
 		if writeErr := writeAGYStatusSnapshot(root, snap); writeErr != nil && stderr != nil {
 			fmt.Fprintf(stderr, "agy-statusline snapshot warning: %v\n", writeErr)
+		} else if writeErr == nil {
+			maybeRearmContextNoticeFromAGYSnapshot(root, snap, ts)
 		}
 	}
 
@@ -374,6 +377,9 @@ func buildAGYStatusSnapshotWithPrev(workspaceID, sessionID, runToken string, in 
 		if in.Exceeds200kTokens != nil {
 			v := *in.Exceeds200kTokens
 			ctxSnap.Exceeds200kTokens = &v
+		}
+		if override := normalizeAGYAutoCompact(os.Getenv(agyAutoCompactEnv)); validAGYAutoCompact(override) {
+			ctxSnap.AutoCompactOverride = override
 		}
 		snap.Context = ctxSnap
 	}

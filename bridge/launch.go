@@ -228,10 +228,14 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 	}
 	sessionIDEnv := s.ID
 	runTokenEnv := plan.Token
-	cmd.Env = replaceEnvironment(cmd.Env, map[string]*string{
+	envUpdates := map[string]*string{
 		"AGENT_HARBOR_SESSION_ID": &sessionIDEnv,
 		"AH_SESSION_RUN_TOKEN":    &runTokenEnv,
-	})
+	}
+	if ahBin, binErr := resolvedExecutable(); binErr == nil && ahBin != "" {
+		envUpdates["AGENT_HARBOR_BIN"] = &ahBin
+	}
+	cmd.Env = replaceEnvironment(cmd.Env, envUpdates)
 	var slArgs codexStatusLineArgs
 	slOK := false
 	if !neutral && s.CLI == "codex" && s.CodexOptions != nil && s.CodexOptions.StatusLine == "harbor" {

@@ -2122,7 +2122,7 @@ func validateClientHookStdout(client, event, stdout string) (bool, string) {
 	}
 }
 
-// hookTemplatesForClient returns 3 audited local hook templates tailored to the
+// hookTemplatesForClient returns audited local hook templates tailored to the
 // target client's event and JSON I/O contract.
 func hookTemplatesForClient(client string) []hookTemplate {
 	if strings.EqualFold(client, "codex") {
@@ -2187,6 +2187,15 @@ func hookTemplatesForClient(client string) []hookTemplate {
 			Event:       "SessionStart",
 			Description: "Inject a concise workspace checklist at session startup",
 			Command:     `sh -c 'cat >/dev/null; printf "{\"injectSteps\":[{\"systemMessage\":{\"systemMessage\":\"Workspace reminder: review repository guidelines and run tests before finalizing changes.\"}}]}\n"'`,
+			Timeout:     clientHookDefaultTemplateTimeout,
+		},
+		{
+			ID:          "harbor-context-notice",
+			Name:        "harbor-context-notice",
+			Client:      agyClient,
+			Event:       "PreInvocation",
+			Description: "Inform the agent once when context reaches 90% of the effective auto-compact limit (resets after compaction)",
+			Command:     `sh -c 'if [ -z "${AGENT_HARBOR_SESSION_ID:-}" ]; then cat >/dev/null; printf "{}\n"; elif [ -n "${AGENT_HARBOR_BIN:-}" ] && [ -x "$AGENT_HARBOR_BIN" ]; then exec "$AGENT_HARBOR_BIN" _context-notice --at 90%; elif command -v ah >/dev/null 2>&1; then exec ah _context-notice --at 90%; else cat >/dev/null; printf "{}\n"; fi'`,
 			Timeout:     clientHookDefaultTemplateTimeout,
 		},
 	}

@@ -1,5 +1,20 @@
 # Edit, Restart, Resume, Stop & Safety Boundaries
 
+## Inspect context usage & compaction headroom (`ah context`)
+
+To check your own Harbor session's current context usage and distance to auto-compaction (Codex and Antigravity CLI), or inspect a child/peer session by ID:
+
+```bash
+ah context --json                 # resolves current Harbor session automatically
+ah context --json <SESSION_ID>    # inspect a specific managed session
+```
+
+Key JSON fields:
+- `available` (`unavailable_reason` when telemetry is not yet recorded — updates after the first model turn).
+- `context_window_tokens`, `used_tokens` (estimated from `used_percentage`), `used_percentage`, `remaining_window_percentage`.
+- `auto_compact_setting`, `effective_limit_tokens`, `effective_limit_source` (`"auto_compact"` or `"context_window"`), `used_of_limit_percentage`, `remaining_to_limit_tokens`, `remaining_to_limit_percentage`.
+- `cache_hit_rate_percent` and `turn_cache_hit_percent` when available.
+
 ## Stop a running session
 
 To stop a running session you created (preserving its conversation history and Harbor record):

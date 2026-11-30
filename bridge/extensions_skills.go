@@ -1052,7 +1052,8 @@ func downloadAndExtractGitHubTarball(ctx context.Context, ownerRepo, dstDir stri
 				return err
 			}
 		case tar.TypeSymlink, tar.TypeLink:
-			return fmt.Errorf("tarball contains disallowed link %q", cleanRel)
+			// Ignore repo-level symlinks (e.g. AGENTS.md -> CLAUDE.md) during
+			// archive extraction; symlinks inside a selected skill remain blocked.
 		case tar.TypeXHeader, tar.TypeXGlobalHeader, tar.TypeGNULongName, tar.TypeGNULongLink:
 			// Metadata headers handled by archive/tar.
 		default:
@@ -1170,7 +1171,7 @@ func locateSkillDirInRoot(checkoutRoot *os.Root, sourceRootPath, subname string)
 		}
 
 		// Search discovered skills for a frontmatter name match.
-		discovered, discSymErr := discoverSkillsInRoot(checkoutRoot)
+		discovered, symHits, discSymErr := discoverSkillsInRoot(checkoutRoot)
 		for _, item := range discovered {
 			if strings.EqualFold(item.name, subname) || strings.EqualFold(path.Base(item.rel), subname) {
 				return item.rel, item.name, nil
@@ -1179,7 +1180,12 @@ func locateSkillDirInRoot(checkoutRoot *os.Root, sourceRootPath, subname string)
 		if symlinkErr != nil {
 			return "", "", symlinkErr
 		}
-		if discSymErr != nil {
+		for _, hit := range symHits {
+			if strings.EqualFold(path.Base(hit.rel), subname) {
+				return "", "", hit.err
+			}
+		}
+		if len(discovered) == 0 && discSymErr != nil {
 			return "", "", discSymErr
 		}
 		return "", "", fmt.Errorf("skill %q not found in source", subname)
@@ -1193,7 +1199,7 @@ func locateSkillDirInRoot(checkoutRoot *os.Root, sourceRootPath, subname string)
 		return "", deriveName(frontName, filepath.Base(sourceRootPath)), nil
 	}
 
-	discovered, discSymErr := discoverSkillsInRoot(checkoutRoot)
+	discovered, _, discSymErr := discoverSkillsInRoot(checkoutRoot)
 	switch len(discovered) {
 	case 0:
 		if discSymErr != nil {
@@ -1217,53 +1223,74 @@ type discoveredRepoSkill struct {
 	name string
 }
 
-func discoverSkillsInRoot(checkoutRoot *os.Root) ([]discoveredRepoSkill, error) {
-	searchRoots := []string{
-		"",
-		"skills",
-		path.Join(".agents", "skills"),
+type discoveredSkillSymlink struct {
+	rel string
+	err error
+}
+
+const (
+	maxSkillDiscoveryDepth = 5
+	maxSkillDiscoveryDirs  = 2000
+)
+
+func shouldSkipSkillDiscoveryDir(name string) bool {
+	switch name {
+	case ".git", "node_modules", ".venv", "venv", "vendor", "dist", "build", "target":
+		return true
 	}
+	return strings.HasPrefix(name, ".") && name != ".agents"
+}
+
+// discoverSkillsInRoot safely walks real subdirectories inside checkoutRoot
+// (never following symlinks, bounded by depth and directory count) to find
+// skills in flat, nested category (e.g. skills/productivity/handoff), or
+// plugin (e.g. plugins/<name>/skills/<skill>) layouts.
+func discoverSkillsInRoot(checkoutRoot *os.Root) ([]discoveredRepoSkill, []discoveredSkillSymlink, error) {
 	seen := map[string]bool{}
 	var found []discoveredRepoSkill
+	var symHits []discoveredSkillSymlink
 	var firstSymErr error
-	for _, relBase := range searchRoots {
-		if relBase != "" {
-			if err := validateRealDirInRoot(checkoutRoot, relBase); err != nil {
-				if errors.Is(err, errSkillSymlinkDisallowed) && firstSymErr == nil {
-					firstSymErr = err
-				}
-				continue
-			}
+	visitedDirs := 0
+
+	var walk func(relDir string, depth int)
+	walk = func(relDir string, depth int) {
+		if depth > maxSkillDiscoveryDepth || visitedDirs >= maxSkillDiscoveryDirs {
+			return
 		}
-		openTarget := relBase
+		visitedDirs++
+		openTarget := relDir
 		if openTarget == "" {
 			openTarget = "."
 		}
 		dirFile, err := checkoutRoot.Open(openTarget)
 		if err != nil {
-			continue
+			return
 		}
 		entries, readErr := dirFile.ReadDir(-1)
 		_ = dirFile.Close()
 		if readErr != nil {
-			continue
+			return
 		}
 		for _, entry := range entries {
 			name := entry.Name()
-			if strings.HasPrefix(name, ".") || name == "skills" {
+			if shouldSkipSkillDiscoveryDir(name) {
 				continue
 			}
 			rel := name
-			if relBase != "" {
-				rel = path.Join(relBase, name)
+			if relDir != "" {
+				rel = path.Join(relDir, name)
 			}
 			linfo, lerr := checkoutRoot.Lstat(rel)
 			if lerr != nil {
 				continue
 			}
 			if linfo.Mode()&os.ModeSymlink != 0 {
-				if firstSymErr == nil {
-					firstSymErr = fmt.Errorf("%w: %q is a symlink", errSkillSymlinkDisallowed, rel)
+				// Record symlink candidates (e.g. symlinked skill dirs) without letting
+				// unrelated repo root files like AGENTS.md abort discovery of real skills.
+				symErr := fmt.Errorf("%w: %q is a symlink", errSkillSymlinkDisallowed, rel)
+				symHits = append(symHits, discoveredSkillSymlink{rel: rel, err: symErr})
+				if firstSymErr == nil && path.Ext(name) == "" {
+					firstSymErr = symErr
 				}
 				continue
 			}
@@ -1277,25 +1304,28 @@ func discoverSkillsInRoot(checkoutRoot *os.Root) ([]discoveredRepoSkill, error) 
 			ok, frontName, serr := inspectSkillFileInRoot(candRoot)
 			_ = candRoot.Close()
 			if errors.Is(serr, errSkillSymlinkDisallowed) {
+				symHits = append(symHits, discoveredSkillSymlink{rel: rel, err: serr})
 				if firstSymErr == nil {
 					firstSymErr = serr
 				}
 				continue
 			}
-			if !ok {
+			if ok {
+				if !seen[rel] {
+					seen[rel] = true
+					if !isSafeSkillDirName(frontName) {
+						frontName = name
+					}
+					found = append(found, discoveredRepoSkill{rel: rel, name: frontName})
+				}
 				continue
 			}
-			if seen[rel] {
-				continue
-			}
-			seen[rel] = true
-			if !isSafeSkillDirName(frontName) {
-				frontName = name
-			}
-			found = append(found, discoveredRepoSkill{rel: rel, name: frontName})
+			walk(rel, depth+1)
 		}
 	}
-	return found, firstSymErr
+
+	walk("", 0)
+	return found, symHits, firstSymErr
 }
 
 // copySkillTreeFromRoot copies a skill directory tree from an already-opened,

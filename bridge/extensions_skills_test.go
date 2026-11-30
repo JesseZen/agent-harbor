@@ -703,3 +703,41 @@ func TestScanSkillsForScopeCodexCachedPluginAndAGYNameFold(t *testing.T) {
 		t.Fatalf("mergeSkillEntriesV2 failed to upgrade AGY-only row: %+v", merged)
 	}
 }
+
+func TestInstallSkillPureGoNestedCategoryAndPluginLayoutWithRootSymlink(t *testing.T) {
+	root := t.TempDir()
+	repo := filepath.Join(root, "skills-repo")
+	target := filepath.Join(root, "installed")
+	for _, pair := range [][2]string{
+		{filepath.Join(repo, "CLAUDE.md"), "# repo guide\n"},
+		{filepath.Join(repo, "skills", "productivity", "handoff", "SKILL.md"), "---\nname: handoff\ndescription: Session handoff\n---\nbody\n"},
+		{filepath.Join(repo, "plugins", "tui-design", "skills", "tui-design", "SKILL.md"), "---\nname: tui-design\ndescription: TUI design\n---\nbody\n"},
+	} {
+		if err := os.MkdirAll(filepath.Dir(pair[0]), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(pair[0], []byte(pair[1]), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Mirror mattpocock/skills root AGENTS.md -> CLAUDE.md symlink.
+	if err := os.Symlink("CLAUDE.md", filepath.Join(repo, "AGENTS.md")); err != nil {
+		t.Fatal(err)
+	}
+
+	res1, err := installSkillPureGo(context.Background(), repo+" --skill handoff", target)
+	if err != nil {
+		t.Fatalf("expected nested category skill install to succeed despite root AGENTS.md symlink: %v", err)
+	}
+	if res1.Name != "handoff" || res1.Metadata.Subpath != "skills/productivity/handoff" {
+		t.Fatalf("unexpected handoff install result: %+v", res1)
+	}
+
+	res2, err := installSkillPureGo(context.Background(), repo+" --skill tui-design", target)
+	if err != nil {
+		t.Fatalf("expected nested plugin skill install to succeed: %v", err)
+	}
+	if res2.Name != "tui-design" || res2.Metadata.Subpath != "plugins/tui-design/skills/tui-design" {
+		t.Fatalf("unexpected tui-design install result: %+v", res2)
+	}
+}

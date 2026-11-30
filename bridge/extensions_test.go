@@ -480,8 +480,8 @@ func TestExtensionsV2SkillsBuiltInSyncShareToggleAndPureGoDiscover(t *testing.T)
 	if m.screen != "extensions-discover" || !m.ext.discoverResults[0].Installed {
 		t.Fatalf("pure-Go Discover install did not stay in Discover & mark installed: screen=%q results=%+v", m.screen, m.ext.discoverResults)
 	}
-	if countCall(f.Calls, "ext-skill-install:global:owner/repo --skill react") != 1 || len(f.ExecCommands) != 0 {
-		t.Fatalf("expected pure-Go InstallSkillV2 without ExecProcess: calls=%v exec=%v", f.Calls, f.ExecCommands)
+	if countCall(f.Calls, "ext-skill-install:shared:owner/repo --skill react") != 1 || f.ExtLastSkillInstallTarget != skillInstallSharedGlobal || len(f.ExecCommands) != 0 {
+		t.Fatalf("expected pure-Go InstallSkillV2 without ExecProcess: target=%q calls=%v exec=%v", f.ExtLastSkillInstallTarget, f.Calls, f.ExecCommands)
 	}
 }
 
@@ -1957,6 +1957,288 @@ func TestExtensionsV2SkillsFoldedExpandedRenderSizesNoColorAndASCII(t *testing.T
 							for i := 0; i < len(plain); i++ {
 								if plain[i] > 127 {
 									t.Fatalf("mode=ascii state=%s size=%v row %d non-ASCII 0x%x in %q", st.name, sz, idx, plain[i], plain)
+								}
+							}
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestExtensionsV2SkillInstallTargetSelectorAndOverflow(t *testing.T) {
+	f, p1, b1, p2, _, pAGY, bAGY := extTestFixture(t)
+	f.ExtSkillSearchV2 = map[string][]skillCatalogItem{
+		"*": {
+			{ID: "owner/repo/alpha", Name: "Alpha", Source: "owner/repo", Skill: "alpha", Installs: 42},
+			{ID: "owner/repo/beta", Name: "Beta", Source: "owner/repo", Skill: "beta", Installs: 12},
+		},
+	}
+
+	const projDir = "/tmp/my-repo"
+	codexScope := extensionScope{EnvKind: extEnvCodex, Binding: &b1, ProjectDir: projDir}
+	agyScope := extensionScope{EnvKind: extEnvAGY, Binding: &bAGY, ProjectDir: projDir}
+	sharedProjScope := extensionScope{EnvKind: extEnvShared, ProjectDir: projDir}
+	sharedGlobalScope := extensionScope{EnvKind: extEnvShared}
+
+	newModel := func(scope extensionScope) harborModel {
+		m := newHarborModel(f)
+		m.width, m.height = 120, 32
+		m.profiles = []profile{p1, p2, pAGY}
+		m.activeProfile = &b1
+		m.screen = "extensions"
+		m.ext.initialized = true
+		m.ext.scope = normalizeExtensionScope(scope)
+		m.ext.category = extCatSkills
+		return m
+	}
+
+	// 1. Codex + Project: Discover cycles Shared -> This Profile -> Project -> Shared via `g` and installs with exact target.
+	m := newModel(codexScope)
+	m.screen = "extensions-discover"
+	m.ext.discoverSearching = false
+	m.ext.discoverResults = append([]skillCatalogItem(nil), f.ExtSkillSearchV2["*"]...)
+
+	view := ansi.Strip(m.View())
+	if !strings.Contains(view, "Shared Global") || !strings.Contains(view, "~/.agents/skills") || !strings.Contains(view, "Codex + AGY") || !strings.Contains(view, "Target: Shared") {
+		t.Fatalf("Codex Discover default Shared view missing expected hints:\n%s", view)
+	}
+	n, _ := m.Update(uiKey("g"))
+	m = n.(harborModel)
+	if m.ext.discoverTarget != skillInstallEnvOnly {
+		t.Fatalf("Codex Discover after 1st g: target=%q, want %q", m.ext.discoverTarget, skillInstallEnvOnly)
+	}
+	view = ansi.Strip(m.View())
+	if !strings.Contains(view, "This Profile") || !strings.Contains(view, "$CODEX_HOME/skills") || !strings.Contains(view, "Codex · "+p1.Name+" only") || !strings.Contains(view, "Target: This Profile") {
+		t.Fatalf("Codex Discover This Profile view missing expected hints:\n%s", view)
+	}
+	// Install Alpha into This Profile (`skillInstallEnvOnly`).
+	n, cmd := m.Update(uiKey("a"))
+	m = settleApp(n, cmd).(harborModel)
+	if f.ExtLastSkillInstallTarget != skillInstallEnvOnly || countCall(f.Calls, "ext-skill-install:env:owner/repo --skill alpha") != 1 {
+		t.Fatalf("Codex Discover install did not pass env target: target=%q calls=%v", f.ExtLastSkillInstallTarget, f.Calls)
+	}
+
+	// Cycle to Project (`g`) and install Beta into Project (`skillInstallProject`).
+	n, _ = m.Update(uiKey("g"))
+	m = n.(harborModel)
+	if m.ext.discoverTarget != skillInstallProject {
+		t.Fatalf("Codex Discover after 2nd g: target=%q, want %q", m.ext.discoverTarget, skillInstallProject)
+	}
+	view = ansi.Strip(m.View())
+	if !strings.Contains(view, "Current Project") || !strings.Contains(view, "my-repo/.agents/skills") || !strings.Contains(view, "This project · Codex + AGY") || !strings.Contains(view, "Target: Project") {
+		t.Fatalf("Codex Discover Project view missing expected hints:\n%s", view)
+	}
+	n, _ = m.Update(uiKey("j"))
+	m = n.(harborModel)
+	n, cmd = m.Update(uiKey("a"))
+	m = settleApp(n, cmd).(harborModel)
+	if f.ExtLastSkillInstallTarget != skillInstallProject || countCall(f.Calls, "ext-skill-install:project:owner/repo --skill beta") != 1 {
+		t.Fatalf("Codex Discover install did not pass project target: target=%q calls=%v", f.ExtLastSkillInstallTarget, f.Calls)
+	}
+
+	// 3rd `g` wraps back to Shared.
+	n, _ = m.Update(uiKey("g"))
+	m = n.(harborModel)
+	if m.ext.discoverTarget != skillInstallSharedGlobal {
+		t.Fatalf("Codex Discover 3rd g should wrap to shared, got %q", m.ext.discoverTarget)
+	}
+
+	// Clicking the target indicator line (`ext:discover-dest`) also cycles the target!
+	page := m.extensionsDiscoverPage()
+	var destRect *uiRect
+	for i := range page.Hits {
+		if page.Hits[i].ID == "ext:discover-dest" && page.Hits[i].Y < page.PinnedTop {
+			destRect = &page.Hits[i]
+			break
+		}
+	}
+	if destRect == nil {
+		t.Fatalf("expected pinned ext:discover-dest hit rect in Discover page, hits=%+v", page.Hits)
+	}
+	m.View() // populate hit cache
+	n, _ = m.Update(tea.MouseMsg{X: destRect.X + 2, Y: destRect.Y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	m = n.(harborModel)
+	if m.ext.discoverTarget != skillInstallEnvOnly {
+		t.Fatalf("clicking ext:discover-dest did not cycle target: got %q", m.ext.discoverTarget)
+	}
+
+	// 2. AGY + Project: Discover cycles Shared -> AGY only -> Project -> Shared.
+	m = newModel(agyScope)
+	m.screen = "extensions-discover"
+	m.ext.discoverSearching = false
+	m.ext.discoverResults = append([]skillCatalogItem(nil), f.ExtSkillSearchV2["*"]...)
+	n, _ = m.Update(uiKey("g"))
+	m = n.(harborModel)
+	if m.ext.discoverTarget != skillInstallEnvOnly {
+		t.Fatalf("AGY Discover 1st g: got %q, want env", m.ext.discoverTarget)
+	}
+	view = ansi.Strip(m.View())
+	if !strings.Contains(view, "AGY only") || !strings.Contains(view, "~/.gemini/config/skills") || !strings.Contains(view, "Antigravity only") || !strings.Contains(view, "Target: AGY only") {
+		t.Fatalf("AGY Discover env-only view missing expected hints:\n%s", view)
+	}
+	n, _ = m.Update(uiKey("g"))
+	m = n.(harborModel)
+	if m.ext.discoverTarget != skillInstallProject {
+		t.Fatalf("AGY Discover 2nd g: got %q, want project", m.ext.discoverTarget)
+	}
+	n, _ = m.Update(uiKey("g"))
+	m = n.(harborModel)
+	if m.ext.discoverTarget != skillInstallSharedGlobal {
+		t.Fatalf("AGY Discover 3rd g: got %q, want shared", m.ext.discoverTarget)
+	}
+
+	// 3. Shared + Project: 2 targets (Shared -> Project -> Shared).
+	m = newModel(sharedProjScope)
+	m.screen = "extensions-discover"
+	m.ext.discoverSearching = false
+	n, _ = m.Update(uiKey("g"))
+	m = n.(harborModel)
+	if m.ext.discoverTarget != skillInstallProject {
+		t.Fatalf("Shared+Project Discover 1st g: got %q, want project", m.ext.discoverTarget)
+	}
+	n, _ = m.Update(uiKey("g"))
+	m = n.(harborModel)
+	if m.ext.discoverTarget != skillInstallSharedGlobal {
+		t.Fatalf("Shared+Project Discover 2nd g: got %q, want shared", m.ext.discoverTarget)
+	}
+
+	// 4. Shared global-only: 1 target (Shared only), no switch hint, `g` is a no-op.
+	m = newModel(sharedGlobalScope)
+	m.screen = "extensions-discover"
+	m.ext.discoverSearching = false
+	m.ext.discoverTarget = skillInstallEnvOnly // stale target must auto-normalize
+	view = ansi.Strip(m.View())
+	if !strings.Contains(view, "Shared Global") || strings.Contains(view, "to switch") || strings.Contains(view, "g Target: Shared") {
+		t.Fatalf("Shared global-only Discover should show Shared Global without switch action:\n%s", view)
+	}
+	n, _ = m.Update(uiKey("g"))
+	m = n.(harborModel)
+	if normalizeSkillInstallTarget(m.ext.scope, m.ext.discoverTarget) != skillInstallSharedGlobal {
+		t.Fatalf("Shared global-only Discover g should stay shared, got %q", m.ext.discoverTarget)
+	}
+
+	// 5. Add Skill (`extensions-add`): `Tab` cycles targets and submits exact target to InstallSkillV2.
+	m = newModel(agyScope)
+	n, _ = m.Update(uiKey("a"))
+	m = n.(harborModel)
+	if m.screen != "extensions-add" || m.ext.addKind != "skill" || m.ext.addTarget != skillInstallSharedGlobal {
+		t.Fatalf("opening Add Skill failed: screen=%q kind=%q target=%q", m.screen, m.ext.addKind, m.ext.addTarget)
+	}
+	view = ansi.Strip(m.View())
+	if !strings.Contains(view, "Shared Global") || !strings.Contains(view, "[Tab to switch]") || !strings.Contains(view, "Target: Shared") {
+		t.Fatalf("Add Skill default view missing expected hints:\n%s", view)
+	}
+	n, _ = m.Update(uiKey("tab"))
+	m = n.(harborModel)
+	if m.ext.addTarget != skillInstallEnvOnly {
+		t.Fatalf("Add Skill after Tab on AGY: got %q, want env", m.ext.addTarget)
+	}
+	view = ansi.Strip(m.View())
+	if !strings.Contains(view, "AGY only") || !strings.Contains(view, "~/.gemini/config/skills") || !strings.Contains(view, "Antigravity only") || !strings.Contains(view, "Target: AGY only") {
+		t.Fatalf("Add Skill AGY env-only view missing expected hints:\n%s", view)
+	}
+	// Click ext:add-dest line to cycle to Project, then click again to cycle back to Shared, then Tab back to env-only.
+	addPage := m.extensionsAddPage()
+	var addDestRect *uiRect
+	for i := range addPage.Hits {
+		if addPage.Hits[i].ID == "ext:add-dest" && addPage.Hits[i].Y < m.height-2 {
+			addDestRect = &addPage.Hits[i]
+			break
+		}
+	}
+	if addDestRect == nil {
+		t.Fatalf("expected ext:add-dest hit rect in Add Skill page, hits=%+v", addPage.Hits)
+	}
+	m.View()
+	n, _ = m.Update(tea.MouseMsg{X: addDestRect.X + 2, Y: addDestRect.Y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	m = n.(harborModel)
+	if m.ext.addTarget != skillInstallProject {
+		t.Fatalf("clicking ext:add-dest did not advance to project, got %q", m.ext.addTarget)
+	}
+	// Type an owner/repo spec and press Enter -> installs to project!
+	m.input.SetValue("acme/skills-pack")
+	n, cmd = m.Update(uiKey("enter"))
+	m = settleApp(n, cmd).(harborModel)
+	if f.ExtLastSkillInstallTarget != skillInstallProject || countCall(f.Calls, "ext-skill-install:project:acme/skills-pack") != 1 {
+		t.Fatalf("Add Skill submit did not pass project target: target=%q calls=%v", f.ExtLastSkillInstallTarget, f.Calls)
+	}
+
+	// 6. Scroll math in extensions-discover keeps PinnedTop target indicator visible & cursor in view.
+	m = newModel(codexScope)
+	m.width, m.height = 80, 24
+	m.screen = "extensions-discover"
+	m.ext.discoverSearching = false
+	m.ext.discoverTarget = skillInstallEnvOnly
+	m.ext.discoverResults = make([]skillCatalogItem, 30)
+	for i := range m.ext.discoverResults {
+		m.ext.discoverResults[i] = skillCatalogItem{ID: fmt.Sprintf("org/repo/s%02d", i), Name: fmt.Sprintf("Skill %02d", i), Source: "org/repo"}
+	}
+	for i := 0; i < 25; i++ {
+		n, _ = m.Update(uiKey("down"))
+		m = n.(harborModel)
+	}
+	scrolledView := ansi.Strip(m.View())
+	if !strings.Contains(scrolledView, "This Profile") || !strings.Contains(scrolledView, "Skill 25") {
+		t.Fatalf("scrolled Discover view lost pinned target or selected row:\n%s", scrolledView)
+	}
+
+	// 7. Zero-overflow and ASCII-clean rendering across 60x24, 80x24, 100x30, 160x45 for Discover & Add across all targets.
+	sizes := [][2]int{{60, 24}, {80, 24}, {100, 30}, {160, 45}}
+	scopes := []extensionScope{codexScope, agyScope, sharedProjScope, sharedGlobalScope}
+	modes := []struct {
+		name  string
+		ascii bool
+		noCol bool
+	}{
+		{"color", false, false},
+		{"no_color", false, true},
+		{"ascii", true, true},
+	}
+	for _, mode := range modes {
+		t.Run(mode.name, func(t *testing.T) {
+			if mode.noCol {
+				t.Setenv("NO_COLOR", "1")
+			}
+			if mode.ascii {
+				t.Setenv("AGENT_HARBOR_ASCII", "1")
+			} else {
+				t.Setenv("AGENT_HARBOR_ASCII", "")
+				t.Setenv("TERM", "xterm-256color")
+			}
+			for _, sc := range scopes {
+				for _, tgt := range availableSkillInstallTargets(sc) {
+					for _, sz := range sizes {
+						for _, screen := range []string{"extensions-discover", "extensions-add"} {
+							mm := newModel(sc)
+							mm.width, mm.height = sz[0], sz[1]
+							mm.screen = screen
+							if screen == "extensions-discover" {
+								mm.ext.discoverSearching = false
+								mm.ext.discoverTarget = tgt
+								mm.ext.discoverResults = append([]skillCatalogItem(nil), f.ExtSkillSearchV2["*"]...)
+							} else {
+								mm.ext.addKind = "skill"
+								mm.ext.addTarget = tgt
+								mm.input.Focus()
+							}
+							out := mm.View()
+							lines := strings.Split(out, "\n")
+							if len(lines) != sz[1] {
+								t.Fatalf("mode=%s screen=%s env=%s target=%s size=%v: lines=%d != %d", mode.name, screen, sc.EnvKind, tgt, sz, len(lines), sz[1])
+							}
+							for idx, line := range lines {
+								if w := ansi.StringWidth(line); w > sz[0] {
+									t.Fatalf("mode=%s screen=%s env=%s target=%s size=%v row %d width=%d > %d: %q", mode.name, screen, sc.EnvKind, tgt, sz, idx, w, sz[0], ansi.Strip(line))
+								}
+								if mode.ascii {
+									plain := ansi.Strip(line)
+									for i := 0; i < len(plain); i++ {
+										if plain[i] > 127 {
+											t.Fatalf("mode=ascii screen=%s env=%s target=%s size=%v row %d non-ASCII 0x%x in %q", screen, sc.EnvKind, tgt, sz, idx, plain[i], plain)
+										}
+									}
 								}
 							}
 						}

@@ -284,11 +284,11 @@ type extensionState struct {
 	discoverScroll     int
 	discoverErr        string
 	discoverSubmitted  bool
-	discoverToProject  bool
+	discoverTarget     skillInstallTarget
 
 	// Generic Add subscreen (skill / plugin / marketplace)
-	addKind      string
-	addToProject bool
+	addKind   string
+	addTarget skillInstallTarget
 
 	// Unified Remove confirmation subscreen
 	removeKind          string
@@ -537,6 +537,166 @@ func (m harborModel) extScopeProjectLabel(projectDir string, compact bool) strin
 	return cleanUI(base)
 }
 
+func availableSkillInstallTargets(scope extensionScope) []skillInstallTarget {
+	scope = normalizeExtensionScope(scope)
+	targets := []skillInstallTarget{skillInstallSharedGlobal}
+	if scope.EnvKind == extEnvCodex || scope.EnvKind == extEnvAGY {
+		targets = append(targets, skillInstallEnvOnly)
+	}
+	if scope.normalizedProjectDir() != "" {
+		targets = append(targets, skillInstallProject)
+	}
+	return targets
+}
+
+func normalizeSkillInstallTarget(scope extensionScope, target skillInstallTarget) skillInstallTarget {
+	for _, cand := range availableSkillInstallTargets(scope) {
+		if cand == target {
+			return cand
+		}
+	}
+	return skillInstallSharedGlobal
+}
+
+func nextSkillInstallTarget(scope extensionScope, current skillInstallTarget) skillInstallTarget {
+	targets := availableSkillInstallTargets(scope)
+	cur := normalizeSkillInstallTarget(scope, current)
+	for i, cand := range targets {
+		if cand == cur {
+			return targets[(i+1)%len(targets)]
+		}
+	}
+	return skillInstallSharedGlobal
+}
+
+func (m harborModel) describeSkillInstallTarget(scope extensionScope, target skillInstallTarget) (shortLabel, pathHint, clientsHint string) {
+	scope = normalizeExtensionScope(scope)
+	target = normalizeSkillInstallTarget(scope, target)
+	switch target {
+	case skillInstallEnvOnly:
+		switch scope.EnvKind {
+		case extEnvCodex:
+			profileName := ""
+			if scope.Binding != nil {
+				profileName = strings.TrimSpace(m.profileShortLabel(scope.Binding))
+			}
+			clients := "Codex only"
+			if profileName != "" {
+				clients = "Codex · " + profileName + " only"
+			}
+			return "This Profile", "$CODEX_HOME/skills", clients
+		case extEnvAGY:
+			return "AGY only", "~/.gemini/config/skills", "Antigravity only"
+		}
+	case skillInstallProject:
+		repo := m.extScopeProjectLabel(scope.ProjectDir, true)
+		path := ".agents/skills"
+		if repo != "" {
+			path = repo + "/.agents/skills"
+		}
+		return "Project", path, "This project · Codex + AGY"
+	}
+	return "Shared", "~/.agents/skills", "Codex + AGY"
+}
+
+func (m harborModel) skillInstallTargetFullLabel(scope extensionScope, target skillInstallTarget) string {
+	scope = normalizeExtensionScope(scope)
+	target = normalizeSkillInstallTarget(scope, target)
+	switch target {
+	case skillInstallEnvOnly:
+		shortLabel, _, _ := m.describeSkillInstallTarget(scope, target)
+		return shortLabel
+	case skillInstallProject:
+		return "Current Project"
+	default:
+		return "Shared Global"
+	}
+}
+
+func (m harborModel) renderSkillInstallTargetLine(p *uiPage, hitID string, target skillInstallTarget, switchKey string) {
+	scope := normalizeExtensionScope(m.ext.scope)
+	target = normalizeSkillInstallTarget(scope, target)
+	shortLabel, pathHint, clientsHint := m.describeSkillInstallTarget(scope, target)
+	fullLabel := cleanUI(m.skillInstallTargetFullLabel(scope, target))
+	shortLabel = cleanUI(shortLabel)
+	pathHint = cleanUI(pathHint)
+	clientsHint = cleanUI(clientsHint)
+	canSwitch := len(availableSkillInstallTargets(scope)) > 1
+
+	maxW := max(1, p.Width-2)
+	prefixPlain := "Target: "
+	detailPlain := pathHint + " · " + clientsHint
+	if pathHint == "" {
+		detailPlain = clientsHint
+	} else if clientsHint == "" {
+		detailPlain = pathHint
+	}
+
+	suffixPlain := ""
+	if canSwitch && switchKey != "" {
+		suffixPlain = fmt.Sprintf("  [%s to switch]", switchKey)
+	}
+
+	labelPlain := fullLabel
+	shownDetail := detailPlain
+
+	measure := func(lbl, det, suf string) int {
+		w := ansi.StringWidth(prefixPlain) + ansi.StringWidth(lbl) + ansi.StringWidth(suf)
+		if det != "" {
+			w += 3 + ansi.StringWidth(det) // " (" + det + ")"
+		}
+		return w
+	}
+
+	if measure(labelPlain, shownDetail, suffixPlain) > maxW {
+		labelPlain = shortLabel
+		if measure(labelPlain, shownDetail, suffixPlain) > maxW && canSwitch && switchKey != "" {
+			shortSuffix := fmt.Sprintf(" [%s]", switchKey)
+			if measure(labelPlain, shownDetail, shortSuffix) <= maxW {
+				suffixPlain = shortSuffix
+			} else {
+				suffixPlain = shortSuffix
+				fixed := ansi.StringWidth(prefixPlain) + ansi.StringWidth(labelPlain) + ansi.StringWidth(suffixPlain)
+				if shownDetail != "" && maxW-fixed >= 6 {
+					shownDetail = ansi.Truncate(shownDetail, maxW-fixed-3, "…")
+				} else {
+					shownDetail = ""
+				}
+			}
+		} else if measure(labelPlain, shownDetail, suffixPlain) > maxW {
+			fixed := ansi.StringWidth(prefixPlain) + ansi.StringWidth(labelPlain) + ansi.StringWidth(suffixPlain)
+			if shownDetail != "" && maxW-fixed >= 6 {
+				shownDetail = ansi.Truncate(shownDetail, maxW-fixed-3, "…")
+			} else {
+				shownDetail = ""
+			}
+		}
+	}
+
+	labelStyle := fg("brand").Bold(true)
+	if canSwitch && m.uiHover == hitID {
+		labelStyle = labelStyle.Underline(true)
+	}
+	var line strings.Builder
+	line.WriteString(paint(fg("muted"), prefixPlain))
+	line.WriteString(paint(labelStyle, labelPlain))
+	if shownDetail != "" {
+		line.WriteString(paint(fg("muted"), " ("))
+		line.WriteString(paint(fg("text"), shownDetail))
+		line.WriteString(paint(fg("muted"), ")"))
+	}
+	if suffixPlain != "" {
+		line.WriteString(paint(fg("muted"), suffixPlain))
+	}
+
+	y := len(p.Lines)
+	p.line(line.String())
+	if canSwitch && hitID != "" {
+		plainW := measure(labelPlain, shownDetail, suffixPlain)
+		p.hit(hitID, 1, y, min(maxW, plainW), 1)
+	}
+}
+
 func (m *harborModel) deriveInitialExtensionScope() extensionScope {
 	scope := extensionScope{EnvKind: extEnvShared}
 	// 1. Derive from focused non-archived session when available.
@@ -643,6 +803,8 @@ func (m *harborModel) syncExtensionsScopeToProfile(b profileBinding) {
 	}
 	if !m.ext.scope.Equal(next) {
 		m.ext.scope = next
+		m.ext.discoverTarget = normalizeSkillInstallTarget(next, m.ext.discoverTarget)
+		m.ext.addTarget = normalizeSkillInstallTarget(next, m.ext.addTarget)
 		m.ext.generation++
 		m.ext.discoverGeneration++
 		m.ext.pluginCatalogGen++
@@ -936,6 +1098,8 @@ func (m *harborModel) switchExtensionScope(next extensionScope) tea.Cmd {
 	}
 	m.ext.initialized = true
 	m.ext.scope = next
+	m.ext.discoverTarget = normalizeSkillInstallTarget(next, m.ext.discoverTarget)
+	m.ext.addTarget = normalizeSkillInstallTarget(next, m.ext.addTarget)
 	m.ext.generation++
 	m.ext.discoverGeneration++
 	m.ext.pluginCatalogGen++
@@ -1736,12 +1900,9 @@ func (m harborModel) extensionsActions() []uiAction {
 		if m.ext.discoverCursor < len(m.ext.discoverResults) && !m.ext.discoverResults[m.ext.discoverCursor].Installed {
 			actions = append(actions, uiAction{ID: "ext:discover-install", Key: "a", Label: "Install", Primary: true})
 		}
-		if m.ext.scope.ProjectDir != "" {
-			destLabel := "Dest: Global"
-			if m.ext.discoverToProject {
-				destLabel = "Dest: Project"
-			}
-			actions = append(actions, uiAction{ID: "ext:discover-dest", Key: "g", Label: destLabel})
+		if len(availableSkillInstallTargets(m.ext.scope)) > 1 {
+			shortLabel, _, _ := m.describeSkillInstallTarget(m.ext.scope, m.ext.discoverTarget)
+			actions = append(actions, uiAction{ID: "ext:discover-dest", Key: "g", Label: "Target: " + shortLabel})
 		}
 		return append(actions, uiAction{ID: "ext:back", Key: "esc", Label: "Back"})
 
@@ -1922,12 +2083,9 @@ func (m harborModel) extensionsActions() []uiAction {
 		actions := []uiAction{
 			{ID: "ext:add-confirm", Key: "enter", Label: confirmLabel, Primary: true},
 		}
-		if m.ext.addKind == "skill" && m.ext.scope.ProjectDir != "" {
-			destLabel := "Dest: Global"
-			if m.ext.addToProject {
-				destLabel = "Dest: Project"
-			}
-			actions = append(actions, uiAction{ID: "ext:add-dest", Key: "tab", Label: destLabel})
+		if m.ext.addKind == "skill" && len(availableSkillInstallTargets(m.ext.scope)) > 1 {
+			shortLabel, _, _ := m.describeSkillInstallTarget(m.ext.scope, m.ext.addTarget)
+			actions = append(actions, uiAction{ID: "ext:add-dest", Key: "tab", Label: "Target: " + shortLabel})
 		}
 		return append(actions, uiAction{ID: "ext:back", Key: "esc", Label: "Cancel"})
 
@@ -3053,28 +3211,21 @@ func (m harborModel) extensionsProjectPage() uiPage {
 func (m harborModel) extensionsDiscoverPage() uiPage {
 	p := newUIPage(m.width, m.height)
 	p.title("Extensions / Discover Skills")
-	p.PinnedTop = 1
-	destStr := "Global (~/.agents/skills)"
-	if m.ext.discoverToProject && m.ext.scope.ProjectDir != "" {
-		destStr = "Project (" + m.extScopeProjectLabel(m.ext.scope.ProjectDir, true) + "/.agents/skills)"
-	}
-	p.line(paint(fg("muted"), "Install target: ") + paint(fg("text"), cleanUI(destStr)))
 	p.search(m.ext.discoverQuery, "Search skills.sh", m.ext.discoverSearching, m.input)
+	m.renderSkillInstallTargetLine(&p, "ext:discover-dest", m.ext.discoverTarget, "g")
+	p.PinnedTop = len(p.Lines)
 	p.shortcuts(m.extensionsActions(), "")
 	if !m.ext.discoverSearching && len(m.ext.discoverResults) > 0 {
 		p.Hint = "↑↓/jk select"
 	}
-	start := len(p.Lines)
 	if m.ext.busyText != "" {
 		p.line(paint(fg("brand"), "⏳ "+cleanUI(m.ext.busyText)))
-		start++
 	} else if m.ext.notice != "" {
 		role := "value"
 		if m.ext.noticeWarn {
 			role = "warn"
 		}
 		p.line(paint(fg(role), cleanUI(m.ext.notice)))
-		start++
 	}
 	if m.ext.discoverLoading {
 		p.emptyState("Searching Skills catalog…")
@@ -3098,7 +3249,6 @@ func (m harborModel) extensionsDiscoverPage() uiPage {
 		}
 		p.listRow(id, "", cleanUI(item.Name), meta, row)
 	}
-	_ = start
 	return p.finish(m.ext.discoverScroll)
 }
 
@@ -3108,13 +3258,17 @@ func (m *harborModel) ensureExtDiscoverCursorVisible() {
 		return
 	}
 	p := m.extensionsDiscoverPage()
-	// Locate the row line index inside the body (after PinnedTop):
-	// 1 install-target line + 3-line search box (+ optional busy/notice line).
-	headerLines := 4
+	if p.MaxScroll == 0 {
+		m.ext.discoverScroll = 0
+		return
+	}
+	// Title, 3-line search box, and 1-line install target indicator are pinned above the scrollable body.
+	headerLines := 0
 	if m.ext.busyText != "" || m.ext.notice != "" {
 		headerLines++
 	}
-	available := max(1, m.height-len(p.shortcutBar().Lines)-p.PinnedTop)
+	totalBody := headerLines + len(m.ext.discoverResults)
+	available := max(1, totalBody-p.MaxScroll)
 	rowTop := headerLines + max(0, min(m.ext.discoverCursor, len(m.ext.discoverResults)-1))
 	scroll := max(0, min(m.ext.discoverScroll, p.MaxScroll))
 	if rowTop < scroll {
@@ -3128,32 +3282,45 @@ func (m *harborModel) ensureExtDiscoverCursorVisible() {
 func (m harborModel) extensionsAddPage() uiPage {
 	title := "Add Skill"
 	placeholder := "owner/repo, owner/repo --skill name, Git URL, local path, or keyword"
-	note := "Target: Global (~/.agents/skills)"
-	if m.ext.addToProject && m.ext.scope.ProjectDir != "" {
-		note = "Target: Current Project (" + filepath.Join(m.ext.scope.ProjectDir, ".agents", "skills") + ")"
+	if m.ext.addKind == "" || m.ext.addKind == "skill" {
+		p := newUIPage(m.width, m.height)
+		p.title(title)
+		p.PinnedTop = 1
+		for _, line := range strings.Split(textEntry(m.input, m.width, placeholder), "\n") {
+			p.line(line)
+		}
+		m.renderSkillInstallTargetLine(&p, "ext:add-dest", m.ext.addTarget, "Tab")
+		if m.ext.notice != "" {
+			p.line("")
+			role := "value"
+			if m.ext.noticeWarn {
+				role = "warn"
+			}
+			for _, line := range strings.Split(ansi.Wrap(cleanUI(m.ext.notice), max(1, m.width-2), ""), "\n") {
+				p.line(paint(fg(role), line))
+			}
+		}
+		p.shortcuts(m.extensionsActions(), "")
+		return p.finish(0)
 	}
+	note := "Environment: " + m.extScopeEnvLabel(m.ext.scope, false)
 	switch m.ext.addKind {
 	case "plugin":
 		title = "Add Plugin"
 		placeholder = "pluginId, local path, or Git URL"
-		note = "Environment: " + m.extScopeEnvLabel(m.ext.scope, false)
 	case "marketplace":
 		title = "Add Marketplace Source"
 		placeholder = "Git URL or local marketplace path"
-		note = "Environment: " + m.extScopeEnvLabel(m.ext.scope, false)
 	case "agy-validate":
 		title = "Validate Antigravity Plugin / Marketplace"
 		placeholder = "Directory, plugin.json, .zip, marketplace.json, or URL"
-		note = "Environment: " + m.extScopeEnvLabel(m.ext.scope, false) + " (runs agy plugin validate <target> --json)"
+		note += " (runs agy plugin validate <target> --json)"
 	case "agy-link":
 		title = "Generate Antigravity Marketplace Link"
 		placeholder = "<marketplace> <target>"
-		note = "Environment: " + m.extScopeEnvLabel(m.ext.scope, false) + " (runs agy plugin link <mp> <target>)"
+		note += " (runs agy plugin link <mp> <target>)"
 	}
 	body := note + "\n\n" + textEntry(m.input, m.width, placeholder)
-	if m.ext.addKind == "skill" && m.ext.scope.ProjectDir != "" {
-		body += "\nPress Tab to switch between Global and Project destination."
-	}
 	if m.ext.notice != "" {
 		body += "\n\n" + m.ext.notice
 	}
@@ -4678,7 +4845,7 @@ func (m harborModel) extensionsKeyInput(key tea.KeyMsg) (tea.Model, tea.Cmd, boo
 		case "esc":
 			return m.extensionsActivate("ext:back")
 		case "tab":
-			if m.ext.addKind == "skill" && m.ext.scope.ProjectDir != "" {
+			if m.ext.addKind == "skill" && len(availableSkillInstallTargets(m.ext.scope)) > 1 {
 				return m.extensionsActivate("ext:add-dest")
 			}
 			return m, nil, true
@@ -5667,6 +5834,7 @@ func (m harborModel) extensionsActivate(id string) (tea.Model, tea.Cmd, bool) {
 
 	case "ext:discover":
 		m.screen = "extensions-discover"
+		m.ext.discoverTarget = normalizeSkillInstallTarget(m.ext.scope, m.ext.discoverTarget)
 		m.ext.notice = ""
 		m.ext.noticeWarn = false
 		return m.extensionsActivate("ext:discover-focus")
@@ -5685,8 +5853,8 @@ func (m harborModel) extensionsActivate(id string) (tea.Model, tea.Cmd, bool) {
 		return m, m.beginSkillsSearch(), true
 
 	case "ext:discover-dest":
-		if m.ext.scope.ProjectDir != "" {
-			m.ext.discoverToProject = !m.ext.discoverToProject
+		if len(availableSkillInstallTargets(m.ext.scope)) > 1 {
+			m.ext.discoverTarget = nextSkillInstallTarget(m.ext.scope, m.ext.discoverTarget)
 		}
 		return m, nil, true
 
@@ -5702,12 +5870,12 @@ func (m harborModel) extensionsActivate(id string) (tea.Model, tea.Cmd, bool) {
 		if strings.TrimSpace(item.Skill) != "" {
 			spec += " --skill " + strings.TrimSpace(item.Skill)
 		}
-		toProj := m.ext.discoverToProject && scope.ProjectDir != ""
+		target := normalizeSkillInstallTarget(scope, m.ext.discoverTarget)
 		idx := m.ext.discoverCursor
 		m.ext.busyText = fmt.Sprintf("Installing %s…", item.Name)
 		m.ext.notice = ""
 		return m, func() tea.Msg {
-			res, err := svc.InstallSkillV2(context.Background(), scope, spec, toProj)
+			res, err := svc.InstallSkillV2(context.Background(), scope, spec, target)
 			return appExtSkillActionDone{generation: gen, scopeKey: scopeKey, action: "install", target: item.Name, catalogIndex: idx, result: &res, err: err}
 		}, true
 
@@ -5717,7 +5885,7 @@ func (m harborModel) extensionsActivate(id string) (tea.Model, tea.Cmd, bool) {
 		switch m.activeExtCategory() {
 		case extCatSkills:
 			m.ext.addKind = "skill"
-			m.ext.addToProject = false
+			m.ext.addTarget = skillInstallSharedGlobal
 			m.input.SetValue("")
 			m.screen = "extensions-add"
 			return m, m.input.Focus(), true
@@ -5750,8 +5918,8 @@ func (m harborModel) extensionsActivate(id string) (tea.Model, tea.Cmd, bool) {
 		return m, nil, true
 
 	case "ext:add-dest":
-		if m.ext.scope.ProjectDir != "" {
-			m.ext.addToProject = !m.ext.addToProject
+		if len(availableSkillInstallTargets(m.ext.scope)) > 1 {
+			m.ext.addTarget = nextSkillInstallTarget(m.ext.scope, m.ext.addTarget)
 		}
 		return m, nil, true
 
@@ -5765,18 +5933,19 @@ func (m harborModel) extensionsActivate(id string) (tea.Model, tea.Cmd, bool) {
 		case "skill":
 			if !skillInputIsSource(value) {
 				m.ext.discoverQuery = value
+				m.ext.discoverTarget = normalizeSkillInstallTarget(scope, m.ext.addTarget)
 				if value == "" {
 					return m.extensionsActivate("ext:discover")
 				}
 				m.screen = "extensions-discover"
 				return m.extensionsActivate("ext:discover-search")
 			}
-			toProj := m.ext.addToProject && scope.ProjectDir != ""
+			target := normalizeSkillInstallTarget(scope, m.ext.addTarget)
 			m.screen = "extensions"
 			m.input.Blur()
 			m.ext.busyText = fmt.Sprintf("Installing %s…", value)
 			return m, func() tea.Msg {
-				res, err := svc.InstallSkillV2(context.Background(), scope, value, toProj)
+				res, err := svc.InstallSkillV2(context.Background(), scope, value, target)
 				return appExtSkillActionDone{generation: gen, scopeKey: scopeKey, action: "install", target: value, catalogIndex: -1, result: &res, err: err}
 			}, true
 

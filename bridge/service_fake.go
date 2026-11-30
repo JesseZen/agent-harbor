@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -45,6 +46,8 @@ type fakeApplicationService struct {
 	ExtSkillSearchV2           map[string][]skillCatalogItem
 	ExtSkillSyncResult         *bundledSkillSyncResult
 	ExtSkillInstallResult      *skillInstallResult
+	ExtLastSkillInstallTarget  skillInstallTarget
+	ExtSkillInstallTargets     []skillInstallTarget
 	ExtHooksV2                 map[string]hooksSnapshot
 	ExtHookDryRunResult        *clientHookDryRunResult
 	ExtHookDryRunResults       map[string]clientHookDryRunResult
@@ -830,20 +833,36 @@ func (f *fakeApplicationService) ShareSkillV2(_ context.Context, scope extension
 	return nil
 }
 
-func (f *fakeApplicationService) InstallSkillV2(_ context.Context, _ extensionScope, spec string, toProject bool) (skillInstallResult, error) {
-	dest := "global"
-	if toProject {
-		dest = "project"
+func (f *fakeApplicationService) InstallSkillV2(_ context.Context, scope extensionScope, spec string, target skillInstallTarget) (skillInstallResult, error) {
+	if target == "" {
+		target = skillInstallSharedGlobal
 	}
-	if err := f.extCall("ext-skill-install:" + dest + ":" + spec); err != nil {
+	f.ExtLastSkillInstallTarget = target
+	f.ExtSkillInstallTargets = append(f.ExtSkillInstallTargets, target)
+	if err := f.extCall("ext-skill-install:" + string(target) + ":" + spec); err != nil {
 		return skillInstallResult{}, err
 	}
 	if f.ExtSkillInstallResult != nil {
 		return *f.ExtSkillInstallResult, nil
 	}
+	dir := "/home/test/.agents/skills/" + spec
+	switch target {
+	case skillInstallEnvOnly:
+		if scope.EnvKind == extEnvAGY {
+			dir = "/home/test/.gemini/config/skills/" + spec
+		} else {
+			dir = "/profiles/codex/skills/" + spec
+		}
+	case skillInstallProject:
+		if proj := scope.normalizedProjectDir(); proj != "" {
+			dir = filepath.Join(proj, ".agents", "skills", spec)
+		} else {
+			dir = "/project/.agents/skills/" + spec
+		}
+	}
 	return skillInstallResult{
 		Name:   spec,
-		Dir:    "/home/test/.agents/skills/" + spec,
+		Dir:    dir,
 		Action: "installed",
 	}, nil
 }

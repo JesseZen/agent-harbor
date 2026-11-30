@@ -178,6 +178,14 @@ type skillEntry struct {
 	Symlink       bool                 `json:"symlink,omitempty"`
 }
 
+type skillInstallTarget string
+
+const (
+	skillInstallSharedGlobal skillInstallTarget = "shared"  // ~/.agents/skills (Codex + AGY)
+	skillInstallEnvOnly      skillInstallTarget = "env"     // $CODEX_HOME/skills (this Codex Profile only) or ~/.gemini/config/skills (AGY only)
+	skillInstallProject      skillInstallTarget = "project" // <ProjectDir>/.agents/skills (this repo, Codex + AGY)
+)
+
 type skillInstallResult struct {
 	Name      string              `json:"name"`
 	Dir       string              `json:"dir"`

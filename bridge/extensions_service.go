@@ -30,7 +30,7 @@ type extensionsV2Service interface {
 	ToggleSkillV2(context.Context, extensionScope, skillEntry, bool) error
 	SyncBundledSkill(context.Context, extensionScope, string) (bundledSkillSyncResult, error)
 	ShareSkillV2(context.Context, extensionScope, skillEntry) error
-	InstallSkillV2(context.Context, extensionScope, string, bool) (skillInstallResult, error)
+	InstallSkillV2(context.Context, extensionScope, string, skillInstallTarget) (skillInstallResult, error)
 	UpdateSkillV2(context.Context, extensionScope, skillEntry) (skillInstallResult, error)
 	RemoveSkillV2(context.Context, extensionScope, skillEntry) error
 
@@ -636,16 +636,14 @@ func (h harborService) ShareSkillV2(_ context.Context, scope extensionScope, ite
 	return shareSkillToGlobalPool(skillDir, userHome)
 }
 
-func (h harborService) InstallSkillV2(ctx context.Context, scope extensionScope, spec string, toProject bool) (skillInstallResult, error) {
+func (h harborService) InstallSkillV2(ctx context.Context, scope extensionScope, spec string, target skillInstallTarget) (skillInstallResult, error) {
 	scope = normalizeExtensionScope(scope)
-	var targetRoot string
-	if toProject {
-		projectDir := scope.normalizedProjectDir()
-		if projectDir == "" {
-			return skillInstallResult{}, errors.New("select a project directory to install into the project")
-		}
-		targetRoot = filepath.Join(projectDir, ".agents", "skills")
-	} else {
+	if target == "" {
+		target = skillInstallSharedGlobal
+	}
+
+	switch target {
+	case skillInstallSharedGlobal:
 		var userHome string
 		if scope.EnvKind == extEnvCodex && scope.Binding != nil {
 			resolved, err := h.ResolveProfileClient(profileClientRequest{Binding: *scope.Binding})
@@ -663,9 +661,60 @@ func (h harborService) InstallSkillV2(ctx context.Context, scope extensionScope,
 		if strings.TrimSpace(userHome) == "" {
 			return skillInstallResult{}, errors.New("user home directory is unavailable")
 		}
-		targetRoot = filepath.Join(filepath.Clean(userHome), ".agents", "skills")
+		targetRoot := filepath.Join(filepath.Clean(userHome), ".agents", "skills")
+		return installSkillPureGo(ctx, spec, targetRoot)
+
+	case skillInstallEnvOnly:
+		switch scope.EnvKind {
+		case extEnvCodex:
+			binding, err := requireCodexScopeBinding(scope)
+			if err != nil {
+				return skillInstallResult{}, err
+			}
+			var res skillInstallResult
+			err = h.WithProfileClient(ctx, profileClientRequest{Binding: binding}, profileConfig, func(pScope profileClientScope) error {
+				if strings.TrimSpace(pScope.Environment.Home) == "" {
+					return errors.New("Codex Profile home directory is unavailable")
+				}
+				targetRoot := filepath.Join(filepath.Clean(pScope.Environment.Home), "skills")
+				installed, ierr := installSkillPureGo(ctx, spec, targetRoot)
+				if ierr != nil {
+					return ierr
+				}
+				if verr := validateIsolatedProfileAfterWrite(pScope.Environment); verr != nil {
+					return verr
+				}
+				res = installed
+				return nil
+			})
+			return res, err
+
+		case extEnvAGY:
+			_, _, _, agyConfigDir, err := h.resolveNonCodexScopeEnv(scope)
+			if err != nil {
+				return skillInstallResult{}, err
+			}
+			if strings.TrimSpace(agyConfigDir) == "" {
+				return skillInstallResult{}, errors.New("Antigravity configuration directory is unavailable")
+			}
+			targetRoot := filepath.Join(filepath.Clean(agyConfigDir), "skills")
+			return installSkillPureGo(ctx, spec, targetRoot)
+
+		default:
+			return skillInstallResult{}, errors.New("select a Codex Profile or Antigravity environment to install for a single client")
+		}
+
+	case skillInstallProject:
+		projectDir := scope.normalizedProjectDir()
+		if projectDir == "" {
+			return skillInstallResult{}, errors.New("select a project directory to install into the project")
+		}
+		targetRoot := filepath.Join(projectDir, ".agents", "skills")
+		return installSkillPureGo(ctx, spec, targetRoot)
+
+	default:
+		return skillInstallResult{}, fmt.Errorf("unsupported skill install target %q", target)
 	}
-	return installSkillPureGo(ctx, spec, targetRoot)
 }
 
 func (h harborService) UpdateSkillV2(ctx context.Context, scope extensionScope, item skillEntry) (skillInstallResult, error) {

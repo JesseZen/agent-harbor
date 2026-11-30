@@ -394,7 +394,7 @@ func TestHarborServiceExtensionsV2AcrossScopes(t *testing.T) {
 
 	// 2. Skills: InstallSkillV2 (local source), InspectSkillsV2 on Shared/Codex/AGY, ToggleSkillV2, ShareSkillV2, RemoveSkillV2.
 	localSrc := writeTestSkillDir(t, extTestRealTempDir(t), "local-demo", "local-demo", "Local install test")
-	installRes, err := svc.InstallSkillV2(ctx, sharedScope, localSrc, false)
+	installRes, err := svc.InstallSkillV2(ctx, sharedScope, localSrc, skillInstallSharedGlobal)
 	if err != nil {
 		t.Fatalf("InstallSkillV2 failed: %v", err)
 	}
@@ -818,5 +818,117 @@ func TestExtensionsCLIMCPRedactsURLAndCLIArgs(t *testing.T) {
 		sanitized.Servers[0].Args[0] != "--api-key="+mcpSecretMask ||
 		sanitized.Servers[0].Args[2] != mcpSecretMask {
 		t.Fatalf("sanitizeMCPSnapshotForCLI did not redact Args: %#v", sanitized.Servers[0].Args)
+	}
+}
+
+func TestInstallSkillV2ExplicitTargets(t *testing.T) {
+	userHome, _, agyDir, projectDir := setupIsolatedExtTestEnv(t)
+	ctx := context.Background()
+	svc := harborService{}
+
+	codexProf, err := svc.CreateProfile(profileCreateRequest{Name: "Work", Kind: profileIsolated})
+	if err != nil {
+		t.Fatalf("CreateProfile failed: %v", err)
+	}
+	codexBinding, err := bindingOf(codexProf, "codex")
+	if err != nil {
+		t.Fatalf("bindingOf codex failed: %v", err)
+	}
+	resolvedCodex, err := svc.ResolveProfileClient(profileClientRequest{Binding: codexBinding})
+	if err != nil {
+		t.Fatalf("ResolveProfileClient failed: %v", err)
+	}
+
+	codexScope := extensionScope{EnvKind: extEnvCodex, Binding: &codexBinding, ProjectDir: projectDir}
+	agyScope := extensionScope{EnvKind: extEnvAGY, ProjectDir: projectDir}
+	sharedScope := extensionScope{EnvKind: extEnvShared, ProjectDir: projectDir}
+
+	srcRoot := extTestRealTempDir(t)
+	sharedSrc := writeTestSkillDir(t, srcRoot, "shared-skill", "shared-skill", "Shared global skill")
+	codexSrc := writeTestSkillDir(t, srcRoot, "codex-only-skill", "codex-only-skill", "Isolated Codex profile skill")
+	agySrc := writeTestSkillDir(t, srcRoot, "agy-only-skill", "agy-only-skill", "AGY only skill")
+	projSrc := writeTestSkillDir(t, srcRoot, "proj-skill", "proj-skill", "Project skill")
+
+	// 1. skillInstallSharedGlobal -> ~/.agents/skills/<name>
+	res, err := svc.InstallSkillV2(ctx, codexScope, sharedSrc, skillInstallSharedGlobal)
+	if err != nil {
+		t.Fatalf("InstallSkillV2(shared) failed: %v", err)
+	}
+	wantShared := filepath.Join(userHome, ".agents", "skills", "shared-skill")
+	if res.Dir != wantShared {
+		t.Fatalf("shared install dir = %q, want %q", res.Dir, wantShared)
+	}
+	if _, err := os.Stat(filepath.Join(wantShared, "SKILL.md")); err != nil {
+		t.Fatalf("expected SKILL.md at %s: %v", wantShared, err)
+	}
+
+	// 2. skillInstallEnvOnly on isolated Codex Profile -> $CODEX_HOME/skills/<name> ONLY
+	res, err = svc.InstallSkillV2(ctx, codexScope, codexSrc, skillInstallEnvOnly)
+	if err != nil {
+		t.Fatalf("InstallSkillV2(codex env-only) failed: %v", err)
+	}
+	wantCodex := filepath.Join(resolvedCodex.Home, "skills", "codex-only-skill")
+	if res.Dir != wantCodex {
+		t.Fatalf("codex env-only install dir = %q, want %q", res.Dir, wantCodex)
+	}
+	if _, err := os.Stat(filepath.Join(wantCodex, "SKILL.md")); err != nil {
+		t.Fatalf("expected SKILL.md at %s: %v", wantCodex, err)
+	}
+	if _, err := os.Lstat(filepath.Join(userHome, ".agents", "skills", "codex-only-skill")); !os.IsNotExist(err) {
+		t.Fatalf("codex env-only skill must NOT be installed in ~/.agents/skills")
+	}
+	if _, err := os.Lstat(filepath.Join(agyDir, "skills", "codex-only-skill")); !os.IsNotExist(err) {
+		t.Fatalf("codex env-only skill must NOT be installed in ~/.gemini/config/skills")
+	}
+
+	// 3. skillInstallEnvOnly on AGY -> ~/.gemini/config/skills/<name> ONLY
+	res, err = svc.InstallSkillV2(ctx, agyScope, agySrc, skillInstallEnvOnly)
+	if err != nil {
+		t.Fatalf("InstallSkillV2(agy env-only) failed: %v", err)
+	}
+	wantAGY := filepath.Join(agyDir, "skills", "agy-only-skill")
+	if res.Dir != wantAGY {
+		t.Fatalf("agy env-only install dir = %q, want %q", res.Dir, wantAGY)
+	}
+	if _, err := os.Stat(filepath.Join(wantAGY, "SKILL.md")); err != nil {
+		t.Fatalf("expected SKILL.md at %s: %v", wantAGY, err)
+	}
+	if _, err := os.Lstat(filepath.Join(userHome, ".agents", "skills", "agy-only-skill")); !os.IsNotExist(err) {
+		t.Fatalf("agy env-only skill must NOT be installed in ~/.agents/skills")
+	}
+	if _, err := os.Lstat(filepath.Join(resolvedCodex.Home, "skills", "agy-only-skill")); !os.IsNotExist(err) {
+		t.Fatalf("agy env-only skill must NOT be installed in Codex Profile skills")
+	}
+
+	// 4. skillInstallEnvOnly on Shared -> clear error
+	if _, err := svc.InstallSkillV2(ctx, sharedScope, codexSrc, skillInstallEnvOnly); err == nil || !strings.Contains(err.Error(), "select a Codex Profile or Antigravity environment to install for a single client") {
+		t.Fatalf("expected clear error for env-only on Shared scope, got %v", err)
+	}
+
+	// 5. skillInstallProject -> <project>/.agents/skills/<name>
+	res, err = svc.InstallSkillV2(ctx, sharedScope, projSrc, skillInstallProject)
+	if err != nil {
+		t.Fatalf("InstallSkillV2(project) failed: %v", err)
+	}
+	wantProj := filepath.Join(projectDir, ".agents", "skills", "proj-skill")
+	if res.Dir != wantProj {
+		t.Fatalf("project install dir = %q, want %q", res.Dir, wantProj)
+	}
+	if _, err := os.Stat(filepath.Join(wantProj, "SKILL.md")); err != nil {
+		t.Fatalf("expected SKILL.md at %s: %v", wantProj, err)
+	}
+	if _, err := os.Lstat(filepath.Join(userHome, ".agents", "skills", "proj-skill")); !os.IsNotExist(err) {
+		t.Fatalf("project skill must NOT be installed in ~/.agents/skills")
+	}
+
+	// 6. Empty target defaults to skillInstallSharedGlobal.
+	defaultSrc := writeTestSkillDir(t, srcRoot, "default-skill", "default-skill", "Default shared skill")
+	res, err = svc.InstallSkillV2(ctx, sharedScope, defaultSrc, "")
+	if err != nil {
+		t.Fatalf("InstallSkillV2(empty default) failed: %v", err)
+	}
+	wantDefault := filepath.Join(userHome, ".agents", "skills", "default-skill")
+	if res.Dir != wantDefault {
+		t.Fatalf("empty target install dir = %q, want %q", res.Dir, wantDefault)
 	}
 }

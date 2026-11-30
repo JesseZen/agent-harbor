@@ -92,14 +92,16 @@ func validRemotePath(path string) bool {
 	return filepath.IsAbs(path) && !strings.ContainsAny(path, "\x00\r\n")
 }
 
-// BatchMode=yes fails closed on unknown host keys by default while still honoring
-// explicit per-host ~/.ssh/config settings (for example ephemeral dev containers).
+// Match Herdr's saved-machine non-interactive SSH policy (BatchMode=yes +
+// StrictHostKeyChecking=yes) and disable ControlMaster multiplexing so a
+// pre-existing master socket opened with relaxed checks cannot mask a host
+// that Herdr will later reject on cold reconnect.
 func remoteSSH(ctx context.Context, target string, args ...string) *exec.Cmd {
 	quoted := make([]string, len(args))
 	for i, arg := range args {
 		quoted[i] = shellQuote(arg)
 	}
-	return exec.CommandContext(ctx, "ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", target, strings.Join(quoted, " "))
+	return exec.CommandContext(ctx, "ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ConnectTimeout=10", "--", target, strings.Join(quoted, " "))
 }
 
 func probeRemoteCommand(args []string) error {

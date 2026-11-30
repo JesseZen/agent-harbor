@@ -51,6 +51,7 @@ type remoteMachine struct {
 	RemoteExecutable string `json:"remote_executable,omitempty"`
 	Status           string `json:"status,omitempty"`
 	Error            string `json:"error,omitempty"`
+	Hint             string `json:"hint,omitempty"`
 }
 
 // Mirrors cliStatus JSON from CLI Client Manager (`agent-harbor cli status --json`).
@@ -268,11 +269,12 @@ var remoteCodexDownloader = func(ctx context.Context, targetOS, targetArch strin
 
 // Execute a POSIX sh script safely regardless of the remote account's login shell
 // (sh, bash, zsh, fish, tcsh), while keeping stdin free for streaming binary archives.
-// BatchMode=yes rejects unknown host keys by default while honoring ~/.ssh/config.
+// Enforce BatchMode=yes + StrictHostKeyChecking=yes and disable ControlMaster
+// multiplexing to match Herdr's cold-reconnect SSH policy up front.
 func remoteSSHPOSIXScript(ctx context.Context, target, tag, script string) *exec.Cmd {
 	encoded := base64.StdEncoding.EncodeToString([]byte(script))
 	wrapper := fmt.Sprintf(`/bin/sh -c 'eval "$(printf %%s "$1" | (base64 -d 2>/dev/null || base64 -D))"' %s %s`, tag, encoded)
-	return exec.CommandContext(ctx, "ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", target, wrapper)
+	return exec.CommandContext(ctx, "ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ConnectTimeout=10", "--", target, wrapper)
 }
 
 func isRemoteServerWorkspace() bool {
@@ -324,6 +326,7 @@ func sanitizeRemoteMachine(rm remoteMachine) remoteMachine {
 	rm.RemoteExecutable = sanitizeRemoteText(rm.RemoteExecutable)
 	rm.Status = sanitizeRemoteText(rm.Status)
 	rm.Error = sanitizeRemoteText(rm.Error)
+	rm.Hint = sanitizeRemoteText(rm.Hint)
 	return rm
 }
 
@@ -474,8 +477,37 @@ func checkRemoteMachinesStatus(ctx context.Context, labelOrID string) ([]remoteM
 	var rows []remoteMachine
 	if len(bytes.TrimSpace(stdout.Bytes())) > 0 {
 		if jsonErr := json.Unmarshal(stdout.Bytes(), &rows); jsonErr == nil {
+			var savedTargets map[string]string
+			loadSavedTargets := func() map[string]string {
+				if savedTargets != nil {
+					return savedTargets
+				}
+				savedTargets = map[string]string{}
+				listCmd := herdrCommandContext(ctx, env, "machine", "list", "--json")
+				if listOut, listErr := listCmd.Output(); listErr == nil {
+					var saved []remoteMachine
+					if json.Unmarshal(listOut, &saved) == nil {
+						for _, s := range saved {
+							s = sanitizeRemoteMachine(s)
+							if s.ID != "" && s.Target != "" {
+								savedTargets[s.ID] = s.Target
+							}
+						}
+					}
+				}
+				return savedTargets
+			}
 			for i := range rows {
 				rows[i] = sanitizeRemoteMachine(rows[i])
+				if rows[i].Error != "" && isSSHHostKeyError(rows[i].Error) {
+					if rows[i].Target == "" && rows[i].ID != "" {
+						rows[i].Target = loadSavedTargets()[rows[i].ID]
+					}
+					if rows[i].Target != "" {
+						cfg := resolveSSHHostKeyConfig(ctx, rows[i].Target)
+						rows[i].Hint = sanitizeRemoteText(sshHostKeyRecoveryHint(rows[i].Target, rows[i].Error, cfg))
+					}
+				}
 			}
 			return rows, nil
 		}
@@ -517,6 +549,13 @@ func reconnectRemoteMachine(ctx context.Context, labelOrID string) (string, erro
 		return "", fmt.Errorf("SSH authentication required for %q; run `agent-harbor remote reconnect %s` in a terminal", label, label)
 	default:
 		if rm.Error != "" {
+			if isSSHHostKeyError(rm.Error) {
+				hint := rm.Hint
+				if hint == "" {
+					hint = sshHostKeyRecoveryHint(rm.Target, rm.Error, sshHostKeyConfig{})
+				}
+				return "", fmt.Errorf("%s (%s): %s — %s", label, orUnknown(rm.Status), rm.Error, hint)
+			}
 			return "", fmt.Errorf("%s (%s): %s", label, orUnknown(rm.Status), rm.Error)
 		}
 		return "", fmt.Errorf("machine %q is unreachable (%s); run `agent-harbor remote reconnect %s` in a terminal", label, orUnknown(rm.Status), label)
@@ -609,9 +648,19 @@ func probeRemoteHost(ctx context.Context, rawTarget, port, stateDir string) (rem
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		msg := firstDiagnosticLine(stderr.String())
+		stderrStr, stdoutStr := stderr.String(), stdout.String()
+		if isSSHHostKeyError(stderrStr + "\n" + stdoutStr) {
+			msg := sshHostKeyErrorSummary(stderrStr, stdoutStr)
+			if msg == "" {
+				msg = err.Error()
+			}
+			cfg := resolveSSHHostKeyConfig(ctx, parsed.Target)
+			hint := sshHostKeyRecoveryHint(parsed.Target, stderrStr+"\n"+stdoutStr, cfg)
+			return remoteProbeResult{}, fmt.Errorf("SSH host key check failed for %s: %s\n%s", parsed.Target, msg, hint)
+		}
+		msg := firstDiagnosticLine(stderrStr)
 		if msg == "" {
-			msg = firstDiagnosticLine(stdout.String())
+			msg = firstDiagnosticLine(stdoutStr)
 		}
 		if msg == "" {
 			msg = err.Error()
@@ -1746,10 +1795,20 @@ func runRemotePrepareDetailed(ctx context.Context, target, binary, state string,
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		fullLog := combineRemoteLogs(stderr.String(), stdout.String())
-		msg := firstDiagnosticLine(stderr.String())
+		stderrStr, stdoutStr := stderr.String(), stdout.String()
+		fullLog := combineRemoteLogs(stderrStr, stdoutStr)
+		if isSSHHostKeyError(stderrStr + "\n" + stdoutStr) {
+			msg := sshHostKeyErrorSummary(stderrStr, stdoutStr)
+			if msg == "" {
+				msg = err.Error()
+			}
+			cfg := resolveSSHHostKeyConfig(ctx, target)
+			hint := sshHostKeyRecoveryHint(target, stderrStr+"\n"+stdoutStr, cfg)
+			return remoteWorkspace{}, fullLog, fmt.Errorf("remote preparation failed (SSH host key check): %s\n%s", msg, hint)
+		}
+		msg := firstDiagnosticLine(stderrStr)
 		if msg == "" {
-			msg = firstDiagnosticLine(stdout.String())
+			msg = firstDiagnosticLine(stdoutStr)
 		}
 		if msg != "" {
 			return remoteWorkspace{}, fullLog, fmt.Errorf("remote preparation failed: %s", msg)

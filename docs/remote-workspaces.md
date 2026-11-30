@@ -21,8 +21,11 @@ there (or inspect/install into the workspace's `--state` directory via
 providers. Harbor does not copy your laptop's credentials, conversation history,
 plugins or project files.
 
-Confirm ordinary SSH access and the server's host key through your usual SSH
-configuration. Then, from your laptop:
+Confirm ordinary SSH access and save the server's verified host key in
+`~/.ssh/known_hosts`. Both Harbor and Herdr enforce non-interactive strict
+host-key verification (`BatchMode=yes`, `StrictHostKeyChecking=yes`), so do not
+set `UserKnownHostsFile /dev/null` or rely on `StrictHostKeyChecking no` to
+skip recording the host key. Then, from your laptop:
 
 ```sh
 agent-harbor remote probe --ssh workbox [--port 2222] [--state /srv/harbor-state] [--json]

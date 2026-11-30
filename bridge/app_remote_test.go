@@ -714,3 +714,80 @@ func TestRemoteReviewRegressions(t *testing.T) {
 		t.Fatalf("expected clickable hit target for remote-row:p2 at 45x15, got hits: %+v", page.Hits)
 	}
 }
+
+func TestRemoteTUIHostKeyWarningsAndRecoveryHints(t *testing.T) {
+	svc := &fakeRemoteAppService{
+		fakeApplicationService: &fakeApplicationService{},
+		sshHosts: []sshConfigHost{
+			{Alias: "cnb", HostName: "cnb.space", StrictHostKeyChecking: "no", UserKnownHostsFile: "/dev/null"},
+			{Alias: "lab", HostName: "10.0.0.9", StrictHostKeyChecking: "no"},
+		},
+		machines: []remoteMachine{
+			{ID: "p1", Label: "cnb", Target: "cnb", Session: herdrSession, Enabled: true},
+		},
+		statuses: []remoteMachine{
+			{
+				ID:     "p1",
+				Status: "unreachable",
+				Error:  "remote platform detection failed: No RSA host key is known for cnb.space and you have requested strict checking. Host key verification failed.",
+				Hint:   "~/.ssh/config disables known_hosts (UserKnownHostsFile /dev/null); remove it and run `ssh cnb` once.",
+			},
+		},
+	}
+
+	// 1. Remote machines detail pane shows both the error and host-key recovery hint.
+	m := newRemoteTestModel(svc)
+	next, cmd := m.Update(uiKey("m"))
+	m = drainCmd(next.(harborModel), cmd)
+	detailView := cleanUI(m.View())
+	for _, want := range []string{"Host key verification failed", "UserKnownHostsFile /dev/null", "ssh cnb"} {
+		if !strings.Contains(detailView, want) {
+			t.Fatalf("expected %q in remote detail view:\n%s", want, detailView)
+		}
+	}
+
+	// 2. Step 1 wizard preview warns about UserKnownHostsFile /dev/null and StrictHostKeyChecking=no.
+	next, _ = m.Update(uiKey("a"))
+	m = next.(harborModel)
+	previewNull := cleanUI(m.View())
+	if !strings.Contains(previewNull, "UserKnownHostsFile /dev/null") {
+		t.Fatalf("expected Step 1 preview warning for /dev/null:\n%s", previewNull)
+	}
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m = next.(harborModel)
+	previewNo := cleanUI(m.View())
+	if !strings.Contains(previewNo, "StrictHostKeyChecking=no is overridden") {
+		t.Fatalf("expected Step 1 preview warning for StrictHostKeyChecking=no:\n%s", previewNo)
+	}
+
+	// 3. Step 2 probe error renders dedicated host-key guidance without duplicating generic Tip.
+	m.remote.wizard.targetParsed = parsedSSHTarget{Target: "cnb", Host: "cnb", DefaultName: "cnb"}
+	m.remote.wizard.probeErr = "SSH host key check failed for cnb: Host key verification failed.\nRemove UserKnownHostsFile /dev/null and run `ssh cnb` once."
+	m.screen = "remote-add-check"
+	checkView := cleanUI(m.View())
+	if !strings.Contains(checkView, "Remove UserKnownHostsFile /dev/null") {
+		t.Fatalf("expected dedicated host-key guidance in Step 2 error view:\n%s", checkView)
+	}
+	if strings.Contains(checkView, "Tip: run `ssh cnb` once in a terminal to verify host key trust and SSH key auth.") {
+		t.Fatalf("Step 2 should not duplicate generic Tip when dedicated host-key guidance is present:\n%s", checkView)
+	}
+
+	// 4. Short 45x15 popup allows scrolling Step 2 probe error view to reveal the recovery command.
+	m.width, m.height = 45, 15
+	m.scroll = 0
+	m.remote.wizard.probeErr = "SSH host key check failed for cnb: No RSA host key is known for cnb.space and you have requested strict checking. Host key verification failed.\n" +
+		sshHostKeyRecoveryHint("cnb", "Host key verification failed.", sshHostKeyConfig{
+			HostName:              "cnb.space",
+			Port:                  "22",
+			StrictHostKeyChecking: "false",
+			UserKnownHostsFile:    "/dev/null",
+		})
+	for i := 0; i < 12; i++ {
+		next, _ = m.Update(uiKey("j"))
+		m = next.(harborModel)
+	}
+	scrolledView := cleanUI(m.View())
+	if !strings.Contains(scrolledView, "ssh cnb") {
+		t.Fatalf("expected scrolled 45x15 Step 2 error view to reveal `ssh cnb`:\n%s", scrolledView)
+	}
+}

@@ -565,3 +565,103 @@ esac
 		t.Fatalf("expected non-interactive reconnect check to succeed for reachable host: msg=%q err=%v", msg, err)
 	}
 }
+
+func TestRemoteSSHCommandsEnforceStrictHostKeyChecking(t *testing.T) {
+	checkArgs := func(name string, args []string) {
+		t.Helper()
+		joined := strings.Join(args, " ")
+		for _, want := range []string{"-o BatchMode=yes", "-o StrictHostKeyChecking=yes", "-o ControlMaster=no", "-o ControlPath=none"} {
+			if !strings.Contains(joined, want) {
+				t.Fatalf("%s missing %q: %v", name, want, args)
+			}
+		}
+	}
+	checkArgs("remoteSSH", remoteSSH(context.Background(), "cnb", "echo", "ok").Args)
+	checkArgs("remoteSSHPOSIXScript", remoteSSHPOSIXScript(context.Background(), "cnb", "probe", "echo ok").Args)
+}
+
+func TestProbeRemoteHostReportsActionableHostKeyGuidance(t *testing.T) {
+	dir := t.TempDir()
+	argsLog := filepath.Join(dir, "ssh-args.log")
+	debugPrefix := strings.Repeat("debug1: Reading configuration data /etc/ssh/ssh_config\n", 12)
+	sshStub := `#!/bin/sh
+printf '%s\n' "$*" >> ` + shellQuote(argsLog) + `
+if [ "$1" = "-G" ]; then
+  printf 'hostname cnb.space\nport 22\nstricthostkeychecking false\nuserknownhostsfile /dev/null\n'
+  exit 0
+fi
+printf '%sNo RSA host key is known for cnb.space and you have requested strict checking.\nHost key verification failed.\n' ` + shellQuote(debugPrefix) + ` >&2
+exit 255
+`
+	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(sshStub), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+
+	_, err := probeRemoteHost(context.Background(), "cnb", "", "")
+	if err == nil {
+		t.Fatal("expected probeRemoteHost to fail on strict host-key error")
+	}
+	msg := err.Error()
+	for _, want := range []string{"SSH host key check failed for cnb", "Host key verification failed.", "UserKnownHostsFile /dev/null", "StrictHostKeyChecking no", "ssh cnb"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("expected %q in error:\n%s", want, msg)
+		}
+	}
+	logged, _ := os.ReadFile(argsLog)
+	if !strings.Contains(string(logged), "StrictHostKeyChecking=yes") || !strings.Contains(string(logged), "ControlPath=none") {
+		t.Fatalf("probe did not pass StrictHostKeyChecking=yes and ControlPath=none:\n%s", logged)
+	}
+}
+
+func TestCheckRemoteMachinesStatusEnrichesHostKeyHint(t *testing.T) {
+	b := newTestBridge(t)
+	sshStub := `#!/bin/sh
+if [ "$1" = "-G" ]; then
+  printf 'hostname cnb.space\nport 22\nstricthostkeychecking false\nuserknownhostsfile /dev/null\n'
+  exit 0
+fi
+exit 1
+`
+	// Match real Herdr schema: `machine status --json` omits `target`, while
+	// `machine list --json` supplies the saved target for each profile ID.
+	herdrStub := `#!/bin/sh
+case "$*" in
+  *--version*) echo 'herdr 0.9.5' ;;
+  *'machine list --json'*)
+    echo '[{"id":"p1","label":"cnb","target":"cnb","session":"agent-harbor","enabled":true}]'
+    ;;
+  *'machine status'*)
+    echo '[{"id":"p1","label":"cnb","status":"error","error":"remote platform detection failed: No RSA host key is known for cnb.space and you have requested strict checking. Host key verification failed."}]'
+    exit 1
+    ;;
+  *) echo '[]' ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(b.root, "bin", "ssh"), []byte(sshStub), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(b.root, "bin", "herdr"), []byte(herdrStub), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, pair := range b.env {
+		if k, v, ok := strings.Cut(pair, "="); ok {
+			t.Setenv(k, v)
+		}
+	}
+
+	rows, err := checkRemoteMachinesStatus(context.Background(), "cnb")
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("unexpected status rows: rows=%+v err=%v", rows, err)
+	}
+	if rows[0].Target != "cnb" {
+		t.Fatalf("expected target backfilled from machine list, got: %+v", rows[0])
+	}
+	if !strings.Contains(rows[0].Hint, "UserKnownHostsFile /dev/null") || !strings.Contains(rows[0].Hint, "ssh cnb") {
+		t.Fatalf("expected enriched host-key hint, got: %+v", rows[0])
+	}
+	_, recErr := reconnectRemoteMachine(context.Background(), "cnb")
+	if recErr == nil || !strings.Contains(recErr.Error(), "UserKnownHostsFile /dev/null") {
+		t.Fatalf("expected reconnect error to include host-key hint, got: %v", recErr)
+	}
+}

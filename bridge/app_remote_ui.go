@@ -305,6 +305,16 @@ func (m harborModel) renderRemoteDetailPane(right *uiPage, rm remoteMachine, ok 
 		for _, w := range strings.Split(ansi.Wrap("Error: "+cleanUI(rm.Error), max(12, right.Width-2), ""), "\n") {
 			right.line(paint(fg("bad"), w))
 		}
+		if isSSHHostKeyError(rm.Error) {
+			hint := cleanUI(rm.Hint)
+			if hint == "" {
+				hint = cleanUI(sshHostKeyRecoveryHint(rm.Target, rm.Error, sshHostKeyConfig{}))
+			}
+			right.line("")
+			for _, w := range strings.Split(ansi.Wrap(hint, max(12, right.Width-2), ""), "\n") {
+				right.line(paint(fg("warn"), w))
+			}
+		}
 	}
 	right.line("")
 	for _, w := range strings.Split(ansi.Wrap(fmt.Sprintf("Select %q in Herdr's machine sidebar to open its Harbor popup, files and sessions.", rm.Label), max(12, right.Width-2), ""), "\n") {
@@ -485,6 +495,19 @@ func (m harborModel) remoteWizardTargetPage() uiPage {
 				if matched.ProxyJump != "" {
 					renderDetailKV(&right, "ProxyJump", matched.ProxyJump, 14)
 				}
+				if sshKnownHostsDisabled(matched.UserKnownHostsFile) || sshKnownHostsFirstDisabled(matched.UserKnownHostsFile) {
+					right.line("")
+					warnMsg := fmt.Sprintf("Warning: UserKnownHostsFile %s skips user known_hosts; strict host-key verification requires a trusted host key.", cleanUI(matched.UserKnownHostsFile))
+					for _, line := range strings.Split(ansi.Wrap(warnMsg, max(12, rightW), ""), "\n") {
+						right.line(paint(fg("warn"), line))
+					}
+				} else if sshStrictHostKeyDisabled(matched.StrictHostKeyChecking) {
+					right.line("")
+					warnMsg := "Warning: StrictHostKeyChecking=no is overridden; host key must be saved in known_hosts."
+					for _, line := range strings.Split(ansi.Wrap(warnMsg, max(12, rightW), ""), "\n") {
+						right.line(paint(fg("warn"), line))
+					}
+				}
 			}
 		}
 		right.line("")
@@ -541,24 +564,49 @@ func (m harborModel) remoteWizardCheckPage() uiPage {
 	if w.probing {
 		p.line("")
 		p.line(paint(fg("brand"), fmt.Sprintf("Checking SSH access, platform, Harbor and AI CLIs on %s…", cleanUI(w.targetParsed.Target))))
-		p.line(paint(fg("muted"), "Non-interactive OpenSSH check (BatchMode=yes)."))
+		p.line(paint(fg("muted"), "Non-interactive OpenSSH check (BatchMode=yes, StrictHostKeyChecking=yes)."))
 		footer.shortcuts([]uiAction{{ID: "remote-act:esc", Label: "Cancel", Key: "esc"}}, m.uiFocus)
 		return p.withFooter(footer, m.height, 0)
 	}
 	if w.probeErr != "" || w.probe == nil {
+		p = newUIPage(m.width, 10000)
+		p.title("Add remote machine")
+		p.line(m.wizardStepHeader(2))
+		p.PinnedTop = 2
 		p.line("")
 		p.line(paint(fg("bad"), "Could not check "+cleanUI(w.targetParsed.Target)))
 		p.line("")
-		for _, line := range strings.Split(ansi.Wrap(cleanUI(w.probeErr), max(12, m.width-4), ""), "\n") {
+		errHead, errGuidance, hasGuidance := strings.Cut(w.probeErr, "\n")
+		for _, line := range strings.Split(ansi.Wrap(cleanUI(errHead), max(12, m.width-4), ""), "\n") {
 			p.line(paint(fg("text"), line))
 		}
 		p.line("")
-		p.line(paint(fg("muted"), fmt.Sprintf("Tip: run `ssh %s` once in a terminal to verify host key trust and SSH key auth.", w.targetParsed.Target)))
+		switch {
+		case hasGuidance && strings.TrimSpace(errGuidance) != "":
+			role := "muted"
+			if isSSHHostKeyError(w.probeErr) {
+				role = "warn"
+			}
+			for _, line := range strings.Split(ansi.Wrap(cleanUI(errGuidance), max(12, m.width-4), ""), "\n") {
+				p.line(paint(fg(role), line))
+			}
+		case isSSHHostKeyError(w.probeErr):
+			hint := cleanUI(sshHostKeyRecoveryHint(w.targetParsed.Target, w.probeErr, sshHostKeyConfig{}))
+			for _, line := range strings.Split(ansi.Wrap(hint, max(12, m.width-4), ""), "\n") {
+				p.line(paint(fg("warn"), line))
+			}
+		default:
+			tip := fmt.Sprintf("Tip: run `ssh %s` once in a terminal to verify host key trust and SSH key auth.", sshShellArg(w.targetParsed.Target))
+			for _, line := range strings.Split(ansi.Wrap(tip, max(12, m.width-4), ""), "\n") {
+				p.line(paint(fg("muted"), line))
+			}
+		}
 		footer.shortcuts([]uiAction{
 			{ID: "remote-act:r", Label: "Retry check", Key: "r", Primary: true},
 			{ID: "remote-act:esc", Label: "Back", Key: "esc"},
 		}, m.uiFocus)
-		return p.withFooter(footer, m.height, 0)
+		footer.Hint = scrollHint
+		return p.withFooter(footer, m.height, m.scroll)
 	}
 
 	if w.editingField != "" {

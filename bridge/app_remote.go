@@ -283,12 +283,14 @@ func (m *harborModel) checkRemoteStatusCmd(gen uint64) tea.Cmd {
 				if err != nil {
 					results[idx].Status = "unreachable"
 					results[idx].Error = err.Error()
+					results[idx].Hint = ""
 					return
 				}
 				for _, r := range rows {
 					if r.ID == target.ID || (r.ID == "" && len(rows) == 1) {
 						results[idx].Status = r.Status
 						results[idx].Error = r.Error
+						results[idx].Hint = r.Hint
 						return
 					}
 				}
@@ -453,6 +455,7 @@ func (m *harborModel) beginWizardProbe() tea.Cmd {
 	m.remote.wizard.probe = nil
 	m.remote.wizard.editingField = ""
 	m.remote.wizard.checkCursor = 0
+	m.scroll = 0
 	m.input.Blur()
 	m.screen = "remote-add-check"
 
@@ -1089,6 +1092,7 @@ func (m harborModel) remotePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 				if st, ok := byID[m.remote.machines[i].ID]; ok {
 					m.remote.machines[i].Status = st.Status
 					m.remote.machines[i].Error = st.Error
+					m.remote.machines[i].Hint = st.Hint
 				}
 			}
 		} else {
@@ -1619,6 +1623,16 @@ func (m harborModel) updateWizardCheckKey(v tea.KeyMsg, key string) (tea.Model, 
 		return m, cmd, true
 	}
 	if w.probeErr != "" || w.probe == nil {
+		switch key {
+		case "j", "down":
+			m.scroll++
+		case "k", "up":
+			m.scroll = max(0, m.scroll-1)
+		case "pgdown":
+			m.scroll += max(1, m.height-6)
+		case "pgup":
+			m.scroll = max(0, m.scroll-max(1, m.height-6))
+		}
 		return m, nil, true
 	}
 

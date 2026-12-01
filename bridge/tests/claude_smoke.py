@@ -453,7 +453,7 @@ def exercise_magpie(args, root, width, height):
         staged.replace(w.state / "sessions.json")
 
         w.open_popup()
-        w.key("o")
+        w.key("O")
         w.wait_text("api/beta")
         w.snapshot(args.evidence, "claude-s3-edit")
         w.key("Down", "Enter")
@@ -472,8 +472,8 @@ def exercise_magpie(args, root, width, height):
         w.snapshot(args.evidence, "claude-s3-recovery")
         time.sleep(.25)  # The review ignores Enter briefly after opening.
         w.key("Enter")
-        w.wait_text("CLAUDE_FIXTURE_READY --resume")
-        assert (w.bin / "launch-args.txt").read_text().splitlines() == ["--resume", conversation]
+        w.wait_text("CLAUDE_FIXTURE_READY --model")
+        assert (w.bin / "launch-args.txt").read_text().splitlines() == ["--model", "api/beta", "--resume", conversation]
         assert json.loads((w.bin / "launch-settings.json").read_text())["model"] == "api/beta"
         w.key("Enter")
         print(f"PASS Claude Magpie popup {width}x{height} -> {inner[0]}x{inner[1]} "

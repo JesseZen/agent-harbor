@@ -6,7 +6,7 @@
 | --- | --- |
 | New session | Claude Code 支持 Native 和 Magpie。Native 使用绑定 Profile 的配置和登录。Magpie 显示 Instance 和 API 模型，宽屏使用右栏抽屉，窄屏打开单列选择器。 |
 | Magpie 模型选择 | 核验网关的 Antigravity 隔离和禁用账号发现声明，仅显示固定 `<provider>/<model>`。首次应用前，借用已有的辅助路由披露和确认；网关离线、身份变更或缺少隔离时显示原因。 |
-| Sessions / Details | 展示记录中的 Magpie 实例和模型，Details 提供配置目录和保存的恢复命令。`o` 在原实例内换模型。停止的会话直接保存，运行中需确认停止并恢复原 UUID，Working 状态确认时提示中断。 |
+| Sessions / Details | 展示记录中的 Magpie 实例和模型，Details 提供配置目录和保存的恢复命令。Sessions 按 `O`，Details 按 `o` 在原实例内换模型。宽屏 Sessions 的 `o` 切换 Context 预览。停止的会话直接保存，运行中需确认停止并恢复原 UUID，Working 状态确认时提示中断。 |
 | Resume conversation | 显示原实例、模型、Profile 配置目录和 `claude --resume <UUID>`。网关或模型不可用时可修复后按 `r` 复查，启动失败后可在原页重试。 |
 
 隔离的 macOS arm64 Herdr 0.9.5 / tmux 门禁使用合成 Claude 和回环 Magpie，

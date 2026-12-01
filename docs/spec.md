@@ -72,7 +72,7 @@ available. Refresh repeats the read-only check. Run `/login` or
 Codex account operations require a Codex Profile. Extensions v2 has no
 Claude-specific scope. Selecting a Claude Profile uses Shared in Extensions.
 
-Recovery uses exactly `claude --resume <UUID>` after checking the bound
+Harbor checks the exact `claude --resume <UUID>` command from Herdr, the bound
 directories, hooks, local transcript and available Claude writer evidence.
 Harbor identifies changed connection settings for explicit review. The saved
 UUID and original Profile survive a wrong first report or a recovery with no
@@ -86,8 +86,8 @@ its transition to Details. See the
 Claude Magpie recovery also verifies the recorded gateway identity, isolation
 and saved model. The review shows the instance, model, Profile config directory
 and exact recovery UUID. A blocked review offers Recheck after the gateway has
-been repaired. Sessions and Details offer Change model (`o`) for Profile-bound
-Claude Magpie sessions, and `ah edit --model <PROVIDER/MODEL>` edits the same
+been repaired. For Profile-bound Claude Magpie sessions, change the model with
+`O` in Sessions or `o` in Details. `ah edit --model <PROVIDER/MODEL>` edits the same
 saved model on the recorded instance. For an idle or done session,
 `ah edit --model <PROVIDER/MODEL> --restart --yes` applies the model and resumes
 the captured UUID. The popup additionally offers explicit interruption

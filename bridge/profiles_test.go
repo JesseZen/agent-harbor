@@ -208,7 +208,7 @@ func TestProfileContractExecutionScopeAndStaleBinding(t *testing.T) {
 	if _, err := h.Create(sessionDraft{Client: "codex", Connection: "local", Directory: project, Profile: &req.Binding}); !errors.Is(err, ErrProfileHome) {
 		t.Fatal(err)
 	}
-	if err := checkSessionBase(record, newConversation, "", false); !errors.Is(err, ErrProfileHome) {
+	if err := checkSessionBase(record, newConversation, "", false, ""); !errors.Is(err, ErrProfileHome) {
 		t.Fatal(err)
 	}
 }

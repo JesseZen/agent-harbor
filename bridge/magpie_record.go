@@ -93,7 +93,6 @@ func managedProcessEnvironment(layout managedLayout, address, webKey string, sta
 		"MAGPIE_WEB_KEY":               &webKey,
 		"MAGPIE_NO_STATS":              new("1"),
 		"MAGPIE_ANTIGRAVITY_ISOLATION": new("1"),
-		"MAGPIE_NO_ACCOUNTS":           new("1"),
 	}
 	return replaceEnvironment(magpieBaseEnvironment(), updates)
 }
@@ -115,7 +114,6 @@ func managedChildEnvironment(layout managedLayout) []string {
 		"XDG_STATE_HOME":               new(filepath.Join(layout.Home, "state")),
 		"XDG_CACHE_HOME":               new(filepath.Join(layout.Home, "cache")),
 		"MAGPIE_ANTIGRAVITY_ISOLATION": new("1"),
-		"MAGPIE_NO_ACCOUNTS":           new("1"),
 	})
 }
 

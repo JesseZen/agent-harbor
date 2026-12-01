@@ -282,7 +282,7 @@ func openManagedSessionPane(s session, cli managedHerdrCLI, opts paneLaunchOptio
 	return openManagedSessionPaneWithAction(s, cli, opts, newConversation, "", nil, nil)
 }
 
-func openManagedSessionPaneWithAction(s session, cli managedHerdrCLI, opts paneLaunchOptions, action launchKind, override string, selection *codexSelection, recovery *recoveryApproval) (paneLaunchResult, error) {
+func openManagedSessionPaneWithAction(s session, cli managedHerdrCLI, opts paneLaunchOptions, action launchKind, override string, selection *codexSelection, recovery *recoveryApproval) (_ paneLaunchResult, err error) {
 	if err := waitForLaunchState(s); err != nil {
 		return paneLaunchResult{}, err
 	}
@@ -290,7 +290,7 @@ func openManagedSessionPaneWithAction(s session, cli managedHerdrCLI, opts paneL
 	if action == launchKind("query") {
 		checkKind = resumeConversation
 	}
-	if err := checkSessionSelection(s, checkKind, override, selection); err != nil {
+	if err := checkSessionSelection(s, checkKind, override, selection, ""); err != nil {
 		return paneLaunchResult{}, err
 	}
 	entrypoint := "codex"
@@ -350,6 +350,21 @@ func openManagedSessionPaneWithAction(s session, cli managedHerdrCLI, opts paneL
 			return paneLaunchResult{}, err
 		}
 		args = append(args, "--env", "AGENT_HARBOR_BRIDGE_START_RESULT="+startResultPath)
+	}
+	if claudeMagpieSession(s) {
+		cli.Env = replaceEnvironment(cli.Env, map[string]*string{claudeMagpieKeyEnv: nil})
+		keyPath, keyErr := stageClaudeMagpieKey(s)
+		if keyErr != nil {
+			return paneLaunchResult{}, keyErr
+		}
+		if keyPath != "" {
+			defer func() {
+				if err != nil {
+					_ = os.Remove(keyPath)
+				}
+			}()
+			args = append(args, "--env", claudeMagpieHandoffEnv+"="+filepath.Base(keyPath))
+		}
 	}
 	var createdWSID, placeholderTabID string
 	if opts.Placement == "tab" {
@@ -541,7 +556,7 @@ func prepareManagedPaneResume(sessionID string, cli managedHerdrCLI, reviewedSes
 	if err := verifyCodexSelection(context.Background(), s, selection); err != nil {
 		return session{}, nil, nil, err
 	}
-	if err := checkSessionSelection(s, resumeConversation, "", selection); err != nil {
+	if err := checkSessionSelection(s, resumeConversation, "", selection, ""); err != nil {
 		return session{}, nil, nil, err
 	}
 	plan, err := queryResume(s)

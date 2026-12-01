@@ -136,7 +136,7 @@ func (m harborModel) sessionActions(more bool) []uiAction {
 	}
 	reason := s.DiscoveryWarning
 	main := []uiAction{{ID: "action:enter", Label: label, Key: "enter", Primary: true, Disabled: reason}, {ID: "action:i", Label: "Details", Key: "i"}, {ID: "more", Label: "More…", Key: "."}}
-	changeModel := uiAction{ID: "action:O", Label: "Change model", Key: "o"}
+	changeModel := uiAction{ID: "action:O", Label: "Change model", Key: "O"}
 	if !more {
 		if claudeMagpieSession(s.session) && canOpenSessionOptions(s) {
 			main = append(main, changeModel)
@@ -1392,10 +1392,6 @@ func (m harborModel) updateSessionsUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 				})
 			case "o":
 				if view, ok := m.selected(); ok {
-					if claudeMagpieSession(view.session) && canOpenSessionOptions(view) {
-						cmd := m.openSessionOptions(view, "sessions")
-						return m, cmd, true
-					}
 					geometry := m.sessionGeometry()
 					if m.previewExpanded {
 						m.previewExpanded = false

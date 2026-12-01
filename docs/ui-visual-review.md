@@ -3,7 +3,7 @@
 ## Claude Code Stage 3（2026-12-01）
 
 - New session 复用 Connection 步进器。Magpie 模式下增加 Instance 和 API Model，复用网关与模型抽屉和窄屏选择页。模型选择页在主动作旁保留辅助路由披露。
-- Change model 复用可搜索列表。运行中应用改动时复用重启确认页，Working 显示中断警告。恢复确认及阻断页显示原网关、模型和 UUID。
+- Change model 复用可搜索列表，Sessions 用 `O`（也在 More…），Details 用 `o`。宽屏 Sessions 页脚的 `o Context` 切换预览。运行中应用改动时复用重启确认页，Working 显示中断警告。恢复确认及阻断页显示原网关、模型和 UUID。
 - macOS arm64 的隔离 Herdr 0.9.5 / tmux 四尺寸弹窗，以外层 `160×45`、`100×30`、`80×24`、`60×24` 捕获合成数据。使用 Unicode 15 重渲染的 40 张快照全部通过 `--check-divider`，Codex / Antigravity 新建工作台也通过四尺寸回归。
 - 图像为 ANSI 重渲染。真实 Claude / Magpie 请求和原生终端像素截图有各自的验收范围。
 

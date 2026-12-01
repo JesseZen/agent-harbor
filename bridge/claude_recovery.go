@@ -294,7 +294,7 @@ func checkClaudeRecovery(s session, e profileClientEnvironment, herdr string, en
 		return err
 	}
 	if claudeMagpieSession(s) {
-		if err := checkClaudeMagpieModel(s); err != nil {
+		if err := checkClaudeMagpieModel(s, ""); err != nil {
 			return err
 		}
 		env = claudeMagpieEnvironment(env)

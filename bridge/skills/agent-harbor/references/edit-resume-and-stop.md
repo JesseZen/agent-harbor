@@ -46,8 +46,8 @@ gateway. Discover available models with
 ah edit --model "<PROVIDER/MODEL>" --json <SESSION_ID>
 ```
 
-In the popup, press `o` from Sessions or Details. Native Claude uses the model
-configured in Claude.
+In the popup, press `O` from Sessions or `o` from Details. Native Claude uses
+the model configured in Claude.
 
 ## Reconfigure a running session mid-task (`ah edit --restart`)
 
@@ -85,9 +85,10 @@ Flags and boundaries for `ah resume --pane`:
 - Emits the same JSON object (`session_id`, `conversation_id`, `pane_id`, `tab_id`, `herdr_bin`, `ready`, `agent_status`, `interactive_ready`, and saved overrides).
 - Refuses non-interactive recovery when a session has a conversation conflict, missing reference, changed Magpie instance, broken AGY or Claude environment/hooks, an offline or unisolated Claude Magpie gateway, a missing Claude Magpie model, active foreground work in its previous pane, or is archived; report those blockers to the user for interactive review instead of guessing.
 
-For Claude, recovery checks the recorded Profile and local transcript and uses
-`claude --resume <UUID>`. Magpie also checks the recorded instance and API model
-and supplies fresh per-session settings. After repairing a gateway blocker,
+For Claude, recovery checks the recorded Profile, local transcript, and
+Herdr's `claude --resume <UUID>` command. For a Magpie session, Harbor also
+checks the recorded instance and supplies fresh per-session settings and the
+saved API model via `--model`. After repairing a gateway blocker,
 press `r` to recheck in the popup.
 
 ## Hygiene and safety boundaries

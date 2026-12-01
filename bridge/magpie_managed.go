@@ -178,7 +178,10 @@ func startManagedMagpie(options managedStartOptions) error {
 	cmd.Env = managedProcessEnvironment(layout, address, webKey, startedAt)
 	if callerOnly {
 		value := "1"
-		cmd.Env = replaceEnvironment(cmd.Env, map[string]*string{"MAGPIE_CODEX_CALLER_ONLY": &value})
+		cmd.Env = replaceEnvironment(cmd.Env, map[string]*string{
+			"MAGPIE_CODEX_CALLER_ONLY": &value,
+			"MAGPIE_NO_ACCOUNTS":       &value,
+		})
 	}
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}

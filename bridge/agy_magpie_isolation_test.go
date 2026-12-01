@@ -186,10 +186,10 @@ func TestAGYLegacyManagedMagpieRefusalAndExternalDisclosure(t *testing.T) {
 		MagpieModel:      "@codex-default",
 		Conversation:     obsConv,
 	}
-	if err := checkSessionBase(joinedSess, newConversation, "", false); err == nil || !strings.Contains(err.Error(), "Antigravity isolation") {
+	if err := checkSessionBase(joinedSess, newConversation, "", false, ""); err == nil || !strings.Contains(err.Error(), "Antigravity isolation") {
 		t.Fatalf("checkSessionBase(new) allowed joined Codex on unisolated external Magpie: %v", err)
 	}
-	if err := checkSessionBase(joinedSess, resumeConversation, "reviewed", false); err == nil || !strings.Contains(err.Error(), "Antigravity isolation") {
+	if err := checkSessionBase(joinedSess, resumeConversation, "reviewed", false, ""); err == nil || !strings.Contains(err.Error(), "Antigravity isolation") {
 		t.Fatalf("checkSessionBase(resume) allowed joined Codex on unisolated external Magpie: %v", err)
 	}
 	decision := planManagement(managedInst, gatewayProbe{State: gatewayVerified, Address: managedSrv.URL, ConfigDir: managedInst.ConfigDir}, "")
@@ -208,10 +208,10 @@ func TestAGYLegacyManagedMagpieRefusalAndExternalDisclosure(t *testing.T) {
 		MagpieModel:      "safe-api/model-a",
 		Conversation:     obsConv,
 	}
-	if err := checkSessionBase(s, newConversation, "", false); err == nil || !strings.Contains(err.Error(), "ah magpie stop && ah magpie start") {
+	if err := checkSessionBase(s, newConversation, "", false, ""); err == nil || !strings.Contains(err.Error(), "ah magpie stop && ah magpie start") {
 		t.Fatalf("checkSessionBase(new) accepted legacy managed Magpie: %v", err)
 	}
-	if err := checkSessionBase(s, resumeConversation, "reviewed", false); err == nil || !strings.Contains(err.Error(), "ah magpie stop && ah magpie start") {
+	if err := checkSessionBase(s, resumeConversation, "reviewed", false, ""); err == nil || !strings.Contains(err.Error(), "ah magpie stop && ah magpie start") {
 		t.Fatalf("checkSessionBase(resume) accepted legacy managed Magpie: %v", err)
 	}
 

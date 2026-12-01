@@ -19,7 +19,7 @@ import (
 )
 
 func confirmRecoveryReview(s session, in *bufio.Reader, override string) (*codexSelection, error) {
-	if err := checkSessionBase(s, resumeConversation, override, false); err != nil {
+	if err := checkSessionBase(s, resumeConversation, override, false, ""); err != nil {
 		return nil, err
 	}
 	var selection *codexSelection
@@ -42,7 +42,7 @@ func confirmRecoveryReview(s session, in *bufio.Reader, override string) (*codex
 		}
 		selection = &last
 	}
-	if err := checkSessionSelection(s, resumeConversation, override, selection); err != nil {
+	if err := checkSessionSelection(s, resumeConversation, override, selection, ""); err != nil {
 		return nil, err
 	}
 	if s.Recovery != "ready" {
@@ -343,6 +343,10 @@ func herdrPane() (err error) {
 	if err != nil {
 		return err
 	}
+	gatewayKey, err := takeClaudeMagpieKey(s, os.Getenv(claudeMagpieHandoffEnv))
+	if err != nil {
+		return err
+	}
 	if os.Getenv("AGENT_HARBOR_BRIDGE_EXPECTED") != sessionStamp(s) {
 		if recoveryHandshakePath() != "" {
 			return errRecoveryStale
@@ -362,12 +366,16 @@ func herdrPane() (err error) {
 		}
 		selection = &value
 	}
+	approval := sessionApproval{Session: s, MagpieSelection: selection, Confirmed: true, claudeGatewayKey: gatewayKey}
 	if action == "query" {
-		err = appService.Resume(sessionApproval{Session: s, MagpieSelection: selection, Confirmed: true, DevelopmentQuery: true, QueryUncertaintyAccepted: true, OverrideReason: os.Getenv("AGENT_HARBOR_BRIDGE_OVERRIDE")})
+		approval.DevelopmentQuery = true
+		approval.QueryUncertaintyAccepted = true
+		approval.OverrideReason = os.Getenv("AGENT_HARBOR_BRIDGE_OVERRIDE")
+		err = appService.Resume(approval)
 	} else if action == "resume" {
-		err = appService.Resume(sessionApproval{Session: s, MagpieSelection: selection, Confirmed: true})
+		err = appService.Resume(approval)
 	} else {
-		err = appService.Start(sessionApproval{Session: s, Confirmed: true})
+		err = appService.Start(approval)
 	}
 	if errors.Is(err, errManagedStop) {
 		return nil

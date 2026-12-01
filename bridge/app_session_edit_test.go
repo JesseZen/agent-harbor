@@ -378,8 +378,10 @@ func TestSessionEditClaudeMagpie(t *testing.T) {
 				m.width, m.height, m.sessions = width, 24, f.Sessions
 				if activity == "stopped" {
 					m = claudeTUIKey(m, "i")
+					m = claudeTUIKey(m, "o")
+				} else {
+					m = claudeTUIKey(m, "O")
 				}
-				m = claudeTUIKey(m, "o")
 				requireClaudeTUIView(t, m, "Change model", "gateway-a", "api/alpha", "api/beta")
 				if m.screen != claudeModelScreen || m.claudeEditor.session.InstanceID != view.InstanceID {
 					t.Fatalf("wrong editor target: %+v", m.claudeEditor)

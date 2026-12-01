@@ -843,6 +843,27 @@ func TestClaudeTUIMagpieCreation(t *testing.T) {
 	}
 }
 
+func TestClaudeTUIMagpieContextAndChangeModelShortcuts(t *testing.T) {
+	f, _, _ := claudeMagpieTUIFixture(t)
+	m := newHarborModel(f)
+	m.width, m.height, m.sessions = 150, 42, f.Sessions
+	requireClaudeTUIView(t, m, "o Context")
+	m = claudeTUIKey(m, "o")
+	if m.screen != "sessions" || !m.previewExpanded {
+		t.Fatal("Sessions o did not expand Context")
+	}
+	m = claudeTUIKey(m, "o")
+	if m.screen != "sessions" || m.previewExpanded {
+		t.Fatal("Sessions o did not collapse Context")
+	}
+	m = claudeTUIKey(m, ".")
+	requireClaudeTUIView(t, m, "O Change model")
+	m = claudeTUIKey(m, "O")
+	if m.screen != claudeModelScreen {
+		t.Fatal("More menu O did not open Change model")
+	}
+}
+
 func TestClaudeTUIMagpieRecoveryRecheck(t *testing.T) {
 	for _, reason := range []string{"Magpie instance offline", "disabled account discovery required", "Model unavailable in the recorded gateway"} {
 		t.Run(reason, func(t *testing.T) {

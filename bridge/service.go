@@ -49,6 +49,7 @@ type sessionApproval struct {
 	SavedReferenceAccepted   bool
 	Confirmed                bool
 	OverrideReason           string
+	claudeGatewayKey         string
 }
 type observedRoute struct {
 	Observed  bool   `json:"observed"`
@@ -363,7 +364,7 @@ func (h harborService) Draft(d sessionDraft) (sessionDraft, error) {
 		if err != nil {
 			return d, err
 		}
-		models, err := claudeMagpieCatalogForInstance(context.Background(), instance)
+		models, err := claudeMagpieCatalogForInstance(context.Background(), instance, "")
 		if err != nil {
 			return d, err
 		}
@@ -530,7 +531,7 @@ func (harborService) Start(a sessionApproval) error {
 	if a.Session.CodexSessionID != "" || a.Session.Conversation != nil || len(a.Session.Reassociations) > 0 {
 		return errors.New("existing conversation intent; use reassociate to review legacy identity, then resume")
 	}
-	return launchReviewed(a.Session, newConversation, a.OverrideReason)
+	return launchWithSelection(a.Session, newConversation, a.OverrideReason, nil, nil, a.claudeGatewayKey)
 }
 func (harborService) Resume(a sessionApproval) error {
 	if !a.Confirmed {
@@ -545,7 +546,7 @@ func (harborService) Resume(a sessionApproval) error {
 	if a.DevelopmentQuery || a.Session.Conversation != nil && a.Session.Conversation.Provenance == "reviewed-compatibility" {
 		return launchQuery(a)
 	}
-	return launchReviewed(a.Session, resumeConversation, a.OverrideReason)
+	return launchWithSelection(a.Session, resumeConversation, a.OverrideReason, nil, nil, a.claudeGatewayKey)
 }
 func (h harborService) Rename(id, name string) error {
 	v, _, err := currentRuntime(id)

@@ -25,6 +25,8 @@ from second_client_real import send, wait_identity
 MESSAGES = "/v1/messages"
 COUNT_TOKENS = MESSAGES + "/count_tokens"
 CANARY = "CANARY_SUBSCRIPTION_DO_NOT_READ_OR_LEAK"
+HEADER_CANARY = "CANARY_HEADER_DO_NOT_LEAK"
+NATIVE_MODEL = "claude-native-override-canary"
 NATIVE_KEY = "NATIVE_KEY"
 SONNET = "claude-sonnet-4-6"
 OPUS = "claude-opus-4-6"
@@ -353,6 +355,8 @@ class Session:
             data = json.loads(settings.read_text())
             assert data["model"] == self.model and data["env"]["ANTHROPIC_BASE_URL"] == self.gateway.url
             assert data["env"]["ANTHROPIC_API_KEY"] == data["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == ""
+            assert data["env"]["ANTHROPIC_MODEL"] == self.model
+            assert data["env"]["ANTHROPIC_CUSTOM_HEADERS"] == ""
 
     def exit(self, w, binding):
         w.focus(self.opened)
@@ -382,6 +386,12 @@ def fingerprint(path):
     return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, path.read_bytes()
 
 
+def native_settings_env(native):
+    return {"ANTHROPIC_API_KEY": native.key, "ANTHROPIC_BASE_URL": native.url,
+            "ANTHROPIC_CUSTOM_HEADERS": f"X-Native-Canary: {HEADER_CANARY}",
+            "ANTHROPIC_MODEL": NATIVE_MODEL}
+
+
 def seed_profile(w, native):
     name = "Profile Shared-Stage3"
     profile = json.loads(w.ah("profiles", "new", name).stdout)
@@ -390,7 +400,7 @@ def seed_profile(w, native):
     home = Path(binding["home"])
     assert home == w.state / "profiles" / profile["id"] / "claude" and not any(home.iterdir())
     for filename, data in (
-        ("settings.json", {"env": {"ANTHROPIC_API_KEY": native.key, "ANTHROPIC_BASE_URL": native.url}}),
+        ("settings.json", {"env": native_settings_env(native)}),
         (".credentials.json", {"claudeAiOauth": {"accessToken": CANARY, "refreshToken": CANARY,
                                                "expiresAt": int(time.time() * 1000) + 3600000,
                                                "scopes": ["user:inference"], "subscriptionType": "max"}}),
@@ -430,6 +440,8 @@ def assert_routes(sessions, model_offsets):
             wire = request.raw + json.dumps(request.body) + json.dumps(request.headers) + request.path
             if endpoint.label != "Native":
                 assert CANARY not in wire and NATIVE_KEY not in wire, f"Native credential reached {endpoint.label}"
+                assert HEADER_CANARY not in wire, f"Native custom header reached {endpoint.label}"
+                assert NATIVE_MODEL not in wire, f"Native model override reached {endpoint.label}"
             for session in sessions:
                 if session not in allowed:
                     assert session.first not in wire and session.second not in wire, (
@@ -516,8 +528,7 @@ def exercise(args, root):
         local.check_run(w, profile, binding)
         hook = config / "hooks/herdr-agent-state.sh"
         assert hook.is_file() and os.access(hook, os.X_OK)
-        assert json.loads(settings.read_text())["env"] == {
-            "ANTHROPIC_API_KEY": NATIVE_KEY, "ANTHROPIC_BASE_URL": native.url}
+        assert json.loads(settings.read_text())["env"] == native_settings_env(native)
         initial_settings = fingerprint(settings)
 
         def check_profile_files():
@@ -549,6 +560,8 @@ def exercise(args, root):
                            for block in tool_results(followup.messages)), "Read tool result missing fixture contents"
             w.wait_text(reply(session.upstream))
         assert first_turns.complete and first_turns.arrived == first_markers, "first streams did not overlap"
+        assert first_requests[local.label].headers.get("x-native-canary") == [HEADER_CANARY]
+        assert first_requests[local.label].model == NATIVE_MODEL
         assert_routes(sessions, dict.fromkeys((native, a, b), 0))
         check_profile_files()
         pass_check("four overlapping first turns used their own upstream keys and models")
@@ -601,7 +614,7 @@ def exercise(args, root):
         assert not list(Path(binding["runtime"]).rglob("settings-*.json"))
         assert_routes(sessions, offsets)
         check_profile_files()
-        pass_check("Magpie upstreams received neither Native credential and shared Profile files stayed unchanged")
+        pass_check("Magpie upstreams received no Native credential, custom header or model canary and shared Profile files stayed unchanged")
 
 
 def main():

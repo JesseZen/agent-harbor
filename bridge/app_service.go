@@ -280,7 +280,7 @@ func (h harborService) Open(a sessionApproval) (err error) {
 				return err
 			}
 		}
-		if err := checkSessionSelection(a.Session, resumeConversation, a.OverrideReason, a.MagpieSelection); err != nil {
+		if err := checkSessionSelection(a.Session, resumeConversation, a.OverrideReason, a.MagpieSelection, ""); err != nil {
 			return err
 		}
 		if a.Recovery != nil {
@@ -297,7 +297,7 @@ func (h harborService) Open(a sessionApproval) (err error) {
 			return err
 		}
 	}
-	if err := checkSessionSelection(a.Session, kind, a.OverrideReason, a.MagpieSelection); err != nil {
+	if err := checkSessionSelection(a.Session, kind, a.OverrideReason, a.MagpieSelection, ""); err != nil {
 		return err
 	}
 	// The pane rechecks the reviewed record and all launch checks atomically.

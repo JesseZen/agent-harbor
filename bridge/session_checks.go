@@ -9,10 +9,10 @@ import (
 
 // This order is shared by status, confirmation and the final launch check.
 func checkSession(s session, kind launchKind, override string) error {
-	return checkSessionBase(s, kind, override, true)
+	return checkSessionBase(s, kind, override, true, "")
 }
 
-func checkSessionBase(s session, kind launchKind, override string, checkModel bool) error {
+func checkSessionBase(s session, kind launchKind, override string, checkModel bool, gatewayKey string) error {
 	if err := validateProfileLaunch(s); err != nil {
 		return err
 	}
@@ -88,7 +88,7 @@ func checkSessionBase(s session, kind launchKind, override string, checkModel bo
 
 	}
 	if claudeMagpieSession(s) {
-		return checkClaudeMagpieModel(s)
+		return checkClaudeMagpieModel(s, gatewayKey)
 	}
 	if s.Mode == "magpie" {
 		if isBlockedAntigravityModelID(s.MagpieModel) {
@@ -133,12 +133,12 @@ func checkSessionBase(s session, kind launchKind, override string, checkModel bo
 
 // Keep the reviewed Harbor record intact for its compare-and-swap checks,
 // while checking availability of the model Codex actually last selected.
-func checkSessionSelection(s session, kind launchKind, override string, selection *codexSelection) error {
+func checkSessionSelection(s session, kind launchKind, override string, selection *codexSelection, gatewayKey string) error {
 	if kind == resumeConversation && s.Mode == "magpie" && s.CLI == "codex" && !joinedCodex(s) {
 		if selection == nil {
 			return errors.New("review the last Codex model before recovery")
 		}
 		s.MagpieModel = selection.Model
 	}
-	return checkSession(s, kind, override)
+	return checkSessionBase(s, kind, override, true, gatewayKey)
 }

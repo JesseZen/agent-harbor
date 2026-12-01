@@ -96,6 +96,9 @@ func queryResume(s session) (*resumeCommandPlan, error) {
 	if err != nil {
 		return nil, err
 	}
+	if claudeMagpieSession(s) {
+		env = replaceEnvironment(env, map[string]*string{claudeMagpieKeyEnv: nil, claudeMagpieHandoffEnv: nil})
+	}
 	command := herdrCommand(env, "agent", "resume-command")
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -143,12 +146,12 @@ func launchQuery(a sessionApproval) error {
 			return err
 		}
 	}
-	if err := checkSessionSelection(a.Session, resumeConversation, a.OverrideReason, a.MagpieSelection); err != nil {
+	if err := checkSessionSelection(a.Session, resumeConversation, a.OverrideReason, a.MagpieSelection, a.claudeGatewayKey); err != nil {
 		return err
 	}
 	plan, err := queryResume(a.Session)
 	if err != nil {
 		return err
 	}
-	return launchWithSelection(a.Session, resumeConversation, a.OverrideReason, plan, a.MagpieSelection)
+	return launchWithSelection(a.Session, resumeConversation, a.OverrideReason, plan, a.MagpieSelection, a.claudeGatewayKey)
 }

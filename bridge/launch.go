@@ -19,9 +19,9 @@ func launchReviewed(s session, kind launchKind, overrideReason string) error {
 	return launchWithPlan(s, kind, overrideReason, nil)
 }
 func launchWithPlan(s session, kind launchKind, overrideReason string, query *resumeCommandPlan) error {
-	return launchWithSelection(s, kind, overrideReason, query, nil)
+	return launchWithSelection(s, kind, overrideReason, query, nil, "")
 }
-func launchWithSelection(s session, kind launchKind, overrideReason string, query *resumeCommandPlan, selection *codexSelection) error {
+func launchWithSelection(s session, kind launchKind, overrideReason string, query *resumeCommandPlan, selection *codexSelection, gatewayKey string) error {
 	resultPath := recoveryHandshakePath()
 	var releaseProfile func()
 	if s.Profile != nil {
@@ -51,7 +51,7 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 			return err
 		}
 	}
-	if err := checkSessionSelection(s, kind, overrideReason, selection); err != nil {
+	if err := checkSessionSelection(s, kind, overrideReason, selection, gatewayKey); err != nil {
 		return err
 	}
 	if s.Profile == nil {
@@ -289,7 +289,7 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 			return err
 		}
 	}
-	if err := checkSessionSelection(s, kind, overrideReason, selection); err != nil {
+	if err := checkSessionSelection(s, kind, overrideReason, selection, gatewayKey); err != nil {
 		return err
 	}
 	if err := waitForLaunchState(s); err != nil {
@@ -367,12 +367,12 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 		}
 	}
 	if claudeMagpie {
-		settingsPath, err := writeClaudeMagpieSettings(s, environment, plan.Token)
+		settingsPath, err := writeClaudeMagpieSettings(s, environment, plan.Token, gatewayKey)
 		if err != nil {
 			return err
 		}
 		defer os.Remove(settingsPath)
-		cmd.Args = append([]string{cmd.Path, "--settings", settingsPath}, cmd.Args[1:]...)
+		cmd.Args = append([]string{cmd.Path, "--settings", settingsPath, "--model", s.MagpieModel}, cmd.Args[1:]...)
 	}
 	if err := beginRun(s, kind, plan); err != nil {
 		return err

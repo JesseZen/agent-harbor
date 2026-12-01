@@ -101,7 +101,8 @@ Magpie B blocks recovery without opening a pane or changing the saved record.
 It restarts B, switches A1 from Sonnet to Opus within Magpie A, and checks that
 all four sessions recover their original UUIDs and send first-turn history with
 their second turns. Both Magpie upstream captures are checked for the synthetic
-Native key and subscription canary.
+Native key, subscription canary, custom header and model override. The Native
+upstream verifies that the Profile's custom header and model override reach it.
 
 On macOS, subprocesses run under `sandbox-exec` with Keychain access and
 non-loopback egress blocked. On Linux, the same runner launches subprocesses

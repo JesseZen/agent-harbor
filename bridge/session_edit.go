@@ -128,7 +128,7 @@ func (h harborService) sessionMagpieCatalog(s session) ([]catalogModel, error) {
 		if err := validateProfileLaunch(s); err != nil {
 			return nil, err
 		}
-		return claudeSessionMagpieCatalog(context.Background(), s)
+		return claudeSessionMagpieCatalog(context.Background(), s, "")
 	}
 	if s.Profile == nil || s.InstanceID == "" {
 		return nil, errors.New("session has no recorded Profile or Magpie instance")
@@ -320,7 +320,7 @@ func validateClaudeSessionModel(ctx context.Context, s session, model string) er
 	if err := validateProfileLaunch(s); err != nil {
 		return err
 	}
-	models, err := claudeSessionMagpieCatalog(ctx, s)
+	models, err := claudeSessionMagpieCatalog(ctx, s, "")
 	if err != nil {
 		return err
 	}

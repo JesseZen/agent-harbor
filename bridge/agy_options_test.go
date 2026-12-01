@@ -623,7 +623,7 @@ func main() {
 	t.Setenv("FAKE_AGY_ARGV_JSON", launchLog)
 	t.Setenv("FAKE_AGY_COMPACT_OUT", launchCompactLog)
 	t.Setenv(agyAutoCompactEnv, "10%")
-	if err := launchWithSelection(rec, newConversation, "", nil, nil); err != nil {
+	if err := launchWithSelection(rec, newConversation, "", nil, nil, ""); err != nil {
 		t.Fatalf("new AGY launch failed: %v", err)
 	}
 	var launchArgs []string
@@ -683,7 +683,7 @@ func main() {
 	t.Setenv("FAKE_AGY_ARGV_JSON", resumeLog)
 	t.Setenv("FAKE_AGY_COMPACT_OUT", resumeCompactLog)
 	plan := &resumeCommandPlan{Version: 1, Kind: agyClient, Argv: []string{agyClient, "--conversation", convID}}
-	if err := launchWithSelection(resumedRec, resumeConversation, "", plan, nil); err != nil {
+	if err := launchWithSelection(resumedRec, resumeConversation, "", plan, nil, ""); err != nil {
 		t.Fatalf("resume AGY launch failed: %v", err)
 	}
 	var resumeArgs []string

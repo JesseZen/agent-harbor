@@ -24,6 +24,7 @@ import (
 const (
 	claudeStage3FirstModel = "vendor/claude-first"
 	claudeStage3OtherModel = "relay/claude-second"
+	claudeStage3NativeEnv  = `"env":{"ANTHROPIC_API_KEY":"native-synthetic-key","ANTHROPIC_CUSTOM_HEADERS":"X-Native-Canary: CANARY_HEADER_DO_NOT_LEAK","ANTHROPIC_MODEL":"claude-native-override-canary"}`
 )
 
 func TestClaudeStage3MagpieIsolationAndEnvironment(t *testing.T) {
@@ -31,7 +32,8 @@ func TestClaudeStage3MagpieIsolationAndEnvironment(t *testing.T) {
 		name, hello, want string
 		managed           bool
 	}{
-		{"missing declaration", `{"name":"magpie","antigravity_isolation":true}`, "ah magpie stop && ah magpie start", true},
+		{"missing declaration", `{"name":"magpie","antigravity_isolation":true}`, "MAGPIE_NO_ACCOUNTS=1", true},
+		{"managed antigravity on", `{"name":"magpie","no_account_discovery":true}`, "ah magpie stop && ah magpie start", true},
 		{"accounts on", `{"name":"magpie","antigravity_isolation":true,"no_account_discovery":false}`, "MAGPIE_NO_ACCOUNTS=1 and MAGPIE_ANTIGRAVITY_ISOLATION=1", false},
 		{"antigravity on", `{"name":"magpie","no_account_discovery":true}`, "MAGPIE_ANTIGRAVITY_ISOLATION=1", false},
 		{"identity missing", `{"name":"other","antigravity_isolation":true,"no_account_discovery":true}`, "account discovery", false},
@@ -73,8 +75,8 @@ func TestClaudeStage3MagpieIsolationAndEnvironment(t *testing.T) {
 		managedProcessEnvironment(layout, "http://127.0.0.1:3425", "synthetic-web-key", time.Now()),
 		managedChildEnvironment(layout),
 	} {
-		if environmentValue(env, "MAGPIE_NO_ACCOUNTS") != "1" {
-			t.Fatal("managed environment does not disable account discovery")
+		if _, ok := environmentValues(env)["MAGPIE_NO_ACCOUNTS"]; ok {
+			t.Fatal("base managed environment changed account discovery")
 		}
 	}
 	probe := gatewayProbe{Address: "http://127.0.0.1:3425", variables: selectProcessVariables([]string{"MAGPIE_NO_ACCOUNTS=1"})}
@@ -82,6 +84,60 @@ func TestClaudeStage3MagpieIsolationAndEnvironment(t *testing.T) {
 	env := mergedManagementEnvironment(&managementDecision{Environment: overrides, Unset: unset})
 	if environmentValue(env, "MAGPIE_NO_ACCOUNTS") != "1" {
 		t.Fatal("management did not keep the gateway's account-discovery mode")
+	}
+}
+
+func TestClaudeStage3ManagedMagpieKeepsAccountMode(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		callerOnly bool
+		wantEnv    string
+		wantHint   string
+	}{
+		{"caller-only", true, "1:1\n", "ah magpie stop && ah magpie start"},
+		{"legacy pool", false, "unset:unset\n", "legacy account pooling (no_account_discovery: false)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := tempRoot(t)
+			state := filepath.Join(root, "state")
+			t.Setenv("AGENT_HARBOR_BRIDGE_HOME", state)
+			t.Setenv("HOME", root)
+			if err := ensureHome(state); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("MAGPIE_NO_ACCOUNTS", "ambient")
+			bundled := filepath.Join(root, "bundled-magpie")
+			capture := filepath.Join(root, "serve-env")
+			t.Setenv("SERVE_ENV_CAPTURE", capture)
+			writeClaudeFixture(t, bundled, `#!/bin/sh
+if [ "$1" = serve ]; then
+    printf '%s:%s\n' "${MAGPIE_CODEX_CALLER_ONLY-unset}" "${MAGPIE_NO_ACCOUNTS-unset}" > "$SERVE_ENV_CAPTURE"
+fi
+`)
+			t.Setenv("AGENT_HARBOR_MAGPIE_BIN", bundled)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprint(w, `{"name":"magpie","antigravity_isolation":true,"no_account_discovery":false}`)
+			}))
+			defer srv.Close()
+			layout := managedLayoutFor(filepath.Join(state, "magpie"))
+			if err := writeManagedRecord(layout, managedRecord{Address: srv.URL, CodexCallerOnly: tc.callerOnly}); err != nil {
+				t.Fatal(err)
+			}
+			port := freeConsecutivePair(t)
+			if err := startManagedMagpie(managedStartOptions{Port: port, WebPort: port + 1}); err == nil || !strings.Contains(err.Error(), "during startup") {
+				t.Fatalf("fixture did not exit during startup: %v", err)
+			}
+			if data, err := os.ReadFile(capture); err != nil || string(data) != tc.wantEnv {
+				t.Fatalf("managed serve environment = %q, want %q: %v", data, tc.wantEnv, err)
+			}
+			err := requireClaudeMagpieIsolation(context.Background(), srv.URL, true)
+			if err == nil || !strings.Contains(err.Error(), tc.wantHint) {
+				t.Fatalf("managed isolation hint = %v, want %q", err, tc.wantHint)
+			}
+			if !tc.callerOnly && (!strings.Contains(err.Error(), "MAGPIE_NO_ACCOUNTS=1") || strings.Contains(err.Error(), "ah magpie stop")) {
+				t.Fatalf("legacy pool hint does not identify a compatible gateway: %v", err)
+			}
+		})
 	}
 }
 
@@ -251,10 +307,10 @@ func TestClaudeStage3NewSettingsAndCleanup(t *testing.T) {
 			claudeFixtureMkdir(t, filepath.Dir(claudeHookPath(e.Home)))
 			writeClaudeFixture(t, claudeHookPath(e.Home), "synthetic session hook")
 			shared := filepath.Join(e.Home, "settings.json")
-			hook := fmt.Sprintf(`{"model":"native","env":{"ANTHROPIC_API_KEY":"native-synthetic-key"},"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":%s}]}]}}`,
-				jsonString("bash "+shellQuote(claudeHookPath(e.Home))+" session"))
+			hook := fmt.Sprintf(`{"model":"native",%s,"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":%s}]}]}}`,
+				claudeStage3NativeEnv, jsonString("bash "+shellQuote(claudeHookPath(e.Home))+" session"))
 			writeClaudeFixture(t, shared, hook)
-			for _, key := range []string{"ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_OTHER"} {
+			for _, key := range []string{"ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_MODEL", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_OTHER"} {
 				t.Setenv(key, "synthetic-ambient")
 			}
 			f.installStage3ClaudeCapture(t)
@@ -320,7 +376,7 @@ func TestClaudeStage3NewSettingsAndCleanup(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			path, err := writeClaudeMagpieSettings(s, e, plan.Token)
+			path, err := writeClaudeMagpieSettings(s, e, plan.Token, "")
 			if err != nil || path == firstPath {
 				t.Fatalf("second run settings: %q, %v", path, err)
 			}
@@ -341,9 +397,9 @@ case "$*" in
  'agents --json') echo '[]'; exit 0;;
 esac
 [ "$1" = --settings ] && [ -f "$2" ] || exit 21
-[ "$#" = 2 ] || { [ "$#" = 4 ] && [ "$3" = --resume ] || exit 22; }
-[ -z "${ANTHROPIC_BASE_URL+x}${ANTHROPIC_API_KEY+x}${ANTHROPIC_AUTH_TOKEN+x}${ANTHROPIC_CUSTOM_HEADERS+x}${CLAUDE_CODE_OAUTH_TOKEN+x}${CLAUDE_CODE_USE_BEDROCK+x}${CLAUDE_CODE_USE_OTHER+x}${AGENT_HARBOR_MAGPIE_KEY+x}" ] || exit 23
-printf '%s\n%s\n%s\n' "$2" "$CLAUDE_CONFIG_DIR" "$4" > "$HOME/settings-capture"
+[ "$3" = --model ] && { [ "$#" = 4 ] || { [ "$#" = 6 ] && [ "$5" = --resume ]; }; } || exit 22
+[ -z "${ANTHROPIC_BASE_URL+x}${ANTHROPIC_API_KEY+x}${ANTHROPIC_AUTH_TOKEN+x}${ANTHROPIC_CUSTOM_HEADERS+x}${ANTHROPIC_MODEL+x}${CLAUDE_CODE_OAUTH_TOKEN+x}${CLAUDE_CODE_USE_BEDROCK+x}${CLAUDE_CODE_USE_OTHER+x}${AGENT_HARBOR_MAGPIE_KEY+x}${AGENT_HARBOR_BRIDGE_CLAUDE_KEY_ID+x}" ] || exit 23
+printf '%s\n%s\n%s\n%s\n' "$2" "$CLAUDE_CONFIG_DIR" "$4" "$6" > "$HOME/settings-capture"
 mode() {
   if [ "$(/usr/bin/uname)" = Darwin ]; then /usr/bin/stat -f %Lp "$1"; else /usr/bin/stat -c %a "$1"; fi
 }
@@ -364,7 +420,8 @@ func assertClaudeStage3Settings(t *testing.T, f claudeStageFixture, s session, e
 	if e.Kind == profileIsolated {
 		root = e.Runtime
 	}
-	if len(lines) != 4 || lines[0] != filepath.Join(root, s.ID, "settings-"+s.RunToken+".json") || lines[1] != e.Home || lines[2] != uuid {
+	if len(lines) != 5 || lines[0] != filepath.Join(root, s.ID, "settings-"+s.RunToken+".json") ||
+		lines[1] != e.Home || lines[2] != s.MagpieModel || lines[3] != uuid {
 		t.Fatalf("Claude settings argv capture: %q", capture)
 	}
 	if _, err := os.Stat(lines[0]); !errors.Is(err, os.ErrNotExist) {
@@ -383,7 +440,8 @@ func assertClaudeStage3Settings(t *testing.T, f claudeStageFixture, s session, e
 	}
 	want := map[string]string{
 		"ANTHROPIC_BASE_URL": s.MagpieURL, "ANTHROPIC_AUTH_TOKEN": token,
-		"ANTHROPIC_API_KEY": "", "CLAUDE_CODE_OAUTH_TOKEN": "",
+		"ANTHROPIC_API_KEY": "", "ANTHROPIC_CUSTOM_HEADERS": "", "CLAUDE_CODE_OAUTH_TOKEN": "",
+		"ANTHROPIC_MODEL":              s.MagpieModel,
 		"ANTHROPIC_DEFAULT_OPUS_MODEL": s.MagpieModel, "ANTHROPIC_DEFAULT_SONNET_MODEL": s.MagpieModel,
 		"ANTHROPIC_DEFAULT_HAIKU_MODEL": s.MagpieModel, "ANTHROPIC_SMALL_FAST_MODEL": s.MagpieModel,
 		"CLAUDE_CODE_SUBAGENT_MODEL": s.MagpieModel, "CLAUDE_CODE_USE_BEDROCK": "", "CLAUDE_CODE_USE_VERTEX": "",
@@ -483,7 +541,7 @@ func TestClaudeStage3RecoveryChecksAndRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	nativeChange := bytes.Replace(original, []byte(`{"hooks"`), []byte(`{"model":"native changed","env":{"ANTHROPIC_API_KEY":"native-only"},"hooks"`), 1)
+	nativeChange := bytes.Replace(original, []byte(`{"hooks"`), []byte(`{"model":"native changed",`+claudeStage3NativeEnv+`,"hooks"`), 1)
 	writeClaudeFixture(t, settings, string(nativeChange))
 	if _, current, err := f.service.RecoveryMetadata(s); err != nil || current != fingerprint {
 		t.Fatalf("native settings interfered with Magpie recovery: %q %v", current, err)
@@ -513,7 +571,9 @@ func TestClaudeStage3ResumeFromExternalShell(t *testing.T) {
 	f := newClaudeStageFixture(t)
 	_, instance := newClaudeStage3Gateway(t)
 	s := f.stage3ReadySession(t, instance)
+	f.installStage3ClaudeCapture(t)
 	b := f.cli(t)
+	paneEnv := b.env
 	for _, key := range []string{"HERDR_BIN_PATH", "HERDR_SOCKET_PATH"} {
 		t.Setenv(key, "")
 		if err := os.Unsetenv(key); err != nil {
@@ -524,11 +584,73 @@ func TestClaudeStage3ResumeFromExternalShell(t *testing.T) {
 		"HERDR_BIN_PATH": nil, "HERDR_SOCKET_PATH": nil,
 		"HERDR_PLUGIN_ID": nil, "HERDR_PLUGIN_ENTRYPOINT_ID": nil, "HERDR_PANE_ID": nil, "HERDR_TAB_ID": nil,
 	})
+	if err := os.Rename(f.herdr, f.herdr+"-original"); err != nil {
+		t.Fatal(err)
+	}
+	writeClaudeFixture(t, f.herdr, `#!/bin/sh
+case "$*" in
+ 'agent resume-command')
+   [ -z "${AGENT_HARBOR_MAGPIE_KEY+x}${AGENT_HARBOR_BRIDGE_CLAUDE_KEY_ID+x}" ] || exit 31;;
+ 'plugin pane open '*)
+   [ -z "${AGENT_HARBOR_MAGPIE_KEY+x}" ] || exit 31
+   for arg in "$@"; do
+       case "$arg" in
+           *synthetic-gateway-key*) exit 32;;
+           AGENT_HARBOR_BRIDGE_CLAUDE_KEY_ID=*) printf '%s' "${arg#*=}" > "$HOME/key-id";;
+       esac
+   done
+   if [ -f "$HOME/reject-pane" ]; then exit 33; fi;;
+esac
+exec "$0-original" "$@"
+`)
+	e := f.resolve(t, *s.Profile)
+	runtime, err := claudeMagpieRuntime(s, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block := filepath.Join(f.root, "reject-pane")
+	writeClaudeFixture(t, block, "")
+	if out, err := b.command("resume", "--pane", "--yes", "--json", s.ID); err == nil || !strings.Contains(out, "could not open the Herdr session pane") {
+		t.Fatalf("failed pane launch: %s %v", out, err)
+	}
+	if paths, err := filepath.Glob(filepath.Join(runtime, "gateway-key-*")); err != nil || len(paths) != 0 {
+		t.Fatalf("failed pane left a staged key: %v %v", paths, err)
+	}
+	if err := os.Remove(block); err != nil {
+		t.Fatal(err)
+	}
 	if out, err := b.command("resume", "--pane", "--yes", "--json", s.ID); err != nil {
 		t.Fatalf("external-shell resume: %s %v", out, err)
 	}
 	if _, _, err := f.service.RecoveryMetadata(s); err != nil {
 		t.Fatalf("external-shell recovery metadata: %v", err)
+	}
+	id, err := os.ReadFile(filepath.Join(f.root, "key-id"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(runtime, string(id))
+	if info, err := os.Stat(keyPath); err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("gateway key file must be private: %v %v", info, err)
+	}
+	if data, err := os.ReadFile(keyPath); err != nil || string(data) != "synthetic-gateway-key" {
+		t.Fatalf("wrong staged gateway key: %v", err)
+	}
+	b.env = replaceEnvironment(paneEnv, map[string]*string{
+		claudeMagpieKeyEnv: nil, claudeMagpieHandoffEnv: new(string(id)),
+		"AGENT_HARBOR_BRIDGE_SESSION": &s.ID, "AGENT_HARBOR_BRIDGE_ACTION": new("query"),
+		"AGENT_HARBOR_BRIDGE_EXPECTED": new(sessionStamp(s)),
+	})
+	if out, err := b.command("_pane"); err != nil {
+		t.Fatalf("resume with only the staged key: %s %v", out, err)
+	}
+	resumed, err := getSession(s.ID)
+	if err != nil || resumed.LastExitCode == nil || *resumed.LastExitCode != 0 || resumed.RunToken == s.RunToken {
+		t.Fatalf("staged key did not launch Claude: %+v %v", resumed, err)
+	}
+	assertClaudeStage3Settings(t, f, resumed, e, "synthetic-gateway-key", claudeFixtureA)
+	if _, err := os.Stat(keyPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("pane did not consume its one-use key: %v", err)
 	}
 }
 

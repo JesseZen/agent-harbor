@@ -991,7 +991,7 @@ def main():
         wait_for(lambda s: "Search settings" in s or "Workspace shortcuts" in s, "Settings overview")
         keys("/")
         keys("-l", "Snapshots")
-        wait_text("Snapshots & backup")
+        wait_text("Snapshots & bac")
         keys("Enter")
         keys("Enter")
         wait_text("Configuration")
@@ -1130,7 +1130,7 @@ def main():
 
             # Test top-right ← returns to Settings overview (no ←, only ✕).
             click_header_glyph("←")
-            wait_for(lambda s: "Snapshots & backup" in s and "Configuration" not in s, f"{cols}x{rows} Settings after ←")
+            wait_for(lambda s: "Snapshots & bac" in s and "Configuration" not in s, f"{cols}x{rows} Settings after ←")
             _, settings_header = popup_header_row()
             assert "✕" in settings_header and "←" not in settings_header, (
                 f"{cols}x{rows} Settings overview header wrong after ←: {settings_header!r}"

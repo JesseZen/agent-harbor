@@ -276,7 +276,13 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 				projectOverlays++
 			}
 		}
-		pre, err := restorePreRollbackHook(ctx, opts, overlays[:projectOverlays])
+		projects := overlays[:projectOverlays]
+		for i := range projects {
+			if err := projects[i].captureDestinationFiles(ctx); err != nil {
+				return result, err
+			}
+		}
+		pre, err := restorePreRollbackHook(ctx, opts, projects)
 		if err != nil {
 			return result, fmt.Errorf("pre-rollback backup failed: %w", err)
 		}
@@ -316,7 +322,7 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 
 	preserveCredentials := target.mode == restoreRollback && !manifest.IncludeCredentials
 	if preserveCredentials {
-		if err := preserveRestoreCredentials(ctx, root, next, rebind.registry); err != nil {
+		if err := preserveRestoreCredentials(ctx, root, next, rebind.registry, &result); err != nil {
 			return result, err
 		}
 	}

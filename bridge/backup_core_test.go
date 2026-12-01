@@ -305,6 +305,48 @@ func TestBackupCoreExistingClientReplacedSQLiteRoot(t *testing.T) {
 	}
 }
 
+func TestBackupCoreExistingClientSQLiteRootReplacedDuringCollection(t *testing.T) {
+	dir, root, cfg := backupTestWorkspaceSetup(t)
+	cfg.IncludeExistingClients = true
+	home, sqlite := filepath.Join(dir, "codex"), filepath.Join(dir, "sqlite")
+	backupTestWrite(t, filepath.Join(home, "history.db"), "triggers the SQLite wrapper", 0600)
+	backupTestWrite(t, filepath.Join(sqlite, "original"), "registered", 0600)
+	homeID, err := profileDirectory(home, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqliteID, err := profileDirectory(sqlite, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backupTestRegistry(t, root, []profile{{ID: backupTestProfile, Kind: profileExisting, Clients: []profileClientHome{{
+		ID: backupTestEnvironment, Client: "codex", Home: home, HomeIdentity: homeID, SQLite: sqlite, SQLiteIdentity: sqliteID,
+	}}}})
+	// Home collection invokes the SQLite tool after both roots have passed
+	// the initial identity checks and before the separate root is opened.
+	wrapper := filepath.Join(dir, "sqlite-replace-root")
+	backupTestWrite(t, wrapper, `#!/bin/sh
+set -eu
+mv "$BACKUP_TEST_SQLITE_ROOT" "$BACKUP_TEST_SQLITE_ROOT.old"
+mkdir "$BACKUP_TEST_SQLITE_ROOT"
+printf '%s\n' unverified > "$BACKUP_TEST_SQLITE_ROOT/replacement"
+`, 0700)
+	t.Setenv("BACKUP_TEST_SQLITE_ROOT", sqlite)
+	t.Setenv("AGENT_HARBOR_SQLITE3_BIN", wrapper)
+	var m backupManifest
+	cleanup, err := stageBackup(context.Background(), root, cfg, backupRunOptions{}, &m)
+	defer cleanup()
+	if err != nil || len(m.ExistingClients) != 1 || !m.ExistingClients[0].Incomplete ||
+		len(m.Warnings) != 1 || !strings.Contains(m.Warnings[0], sqlite) {
+		t.Fatalf("replaced client root: %#v, %v", m, err)
+	}
+	staged := filepath.Join(m.StageHarborPath, m.ExistingClients[0].StageRelPath)
+	backupTestRead(t, filepath.Join(staged, "home", "history.db"))
+	if _, err := os.Lstat(filepath.Join(staged, "sqlite")); !os.IsNotExist(err) {
+		t.Fatalf("replaced SQLite root was staged: %v", err)
+	}
+}
+
 func TestBackupCoreStorageOverlapAndMaximumPassword(t *testing.T) {
 	dir, root, cfg := backupTestWorkspaceSetup(t)
 	ctx, service := context.Background(), harborService{}

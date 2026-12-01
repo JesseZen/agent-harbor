@@ -367,13 +367,22 @@ func (s backupStager) stageExistingClient(profileID string, client profileClient
 		if source == "" {
 			continue
 		}
-		ok, err := s.copyTree(source, filepath.Join(dest, name), paths, true, false)
+		ok, err := s.copyTreeWithIdentity(source, filepath.Join(dest, name), paths, true, false, identities[name])
 		if err != nil {
 			return err
 		}
 		included = included || ok
 		if !ok {
 			skip(source)
+			if name == "sqlite" && source != client.Home && restoreContains(client.Home, source) {
+				rel, err := filepath.Rel(client.Home, source)
+				if err != nil {
+					return err
+				}
+				if err := os.RemoveAll(filepath.Join(dest, "home", rel)); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	if included || entry.Incomplete {
@@ -474,17 +483,30 @@ func backupCredentialName(name string) bool {
 }
 
 func (s backupStager) copyTree(source, dest string, paths backupPaths, sqlite, jsonOnly bool) (bool, error) {
+	return s.copyTreeWithIdentity(source, dest, paths, sqlite, jsonOnly, "")
+}
+
+func (s backupStager) copyTreeWithIdentity(source, dest string, paths backupPaths, sqlite, jsonOnly bool, identity string) (bool, error) {
 	if paths.contains(source) {
 		return false, nil
 	}
-	dir, _, _, err := openVerifiedDirectory(source, false)
+	dir, stat, info, err := openVerifiedDirectory(source, false)
 	if os.IsNotExist(err) {
 		return false, nil
 	}
 	if err != nil {
+		if identity != "" {
+			return false, nil
+		}
 		return false, fmt.Errorf("verify backup source directory: %w", err)
 	}
-	dir.Close()
+	defer dir.Close()
+	if identity != "" {
+		observed, err := directoryIdentityFromFD(int(dir.Fd()), stat)
+		if err != nil || !directoryIdentityMatches(identity, observed) {
+			return false, nil
+		}
+	}
 	err = filepath.WalkDir(source, func(path string, entry fs.DirEntry, walkErr error) error {
 		if err := s.ctx.Err(); err != nil {
 			return err
@@ -511,6 +533,12 @@ func (s backupStager) copyTree(source, dest string, paths backupPaths, sqlite, j
 		}
 		return err
 	})
+	if identity != "" && s.ctx.Err() == nil {
+		current, statErr := os.Lstat(source)
+		if statErr != nil || !os.SameFile(info, current) {
+			return false, os.RemoveAll(dest)
+		}
+	}
 	return err == nil, err
 }
 

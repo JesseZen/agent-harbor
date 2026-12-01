@@ -55,12 +55,26 @@ func stageRestorePath(ctx context.Context, source, target string) error {
 }
 
 func copyRestoreTree(ctx context.Context, source, target string, local bool) error {
-	if _, err := os.Lstat(source); os.IsNotExist(err) {
+	dir, err := os.OpenRoot(filepath.Dir(source))
+	if os.IsNotExist(err) {
 		return nil
-	} else if err != nil {
+	}
+	if err != nil {
 		return err
 	}
-	return filepath.WalkDir(source, func(path string, entry fs.DirEntry, err error) error {
+	defer dir.Close()
+	return copyRestoreRootTree(ctx, dir, filepath.Base(source), target, local)
+}
+
+func copyRestoreRootTree(ctx context.Context, dir *os.Root, source, target string, local bool) error {
+	info, err := dir.Lstat(source)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	copyEntry := func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -79,24 +93,28 @@ func copyRestoreTree(ctx context.Context, source, target string, local bool) err
 			return err
 		}
 		if local && entry.Type()&os.ModeSymlink != 0 {
-			link, err := os.Readlink(path)
+			link, err := dir.Readlink(path)
 			if err != nil {
 				return err
 			}
 			return os.Symlink(link, dest)
 		}
 		if !entry.Type().IsRegular() {
-			return fmt.Errorf("unexpected special file in restore source: %s", path)
+			return fmt.Errorf("unexpected special file in restore source: %s", filepath.Join(dir.Name(), path))
 		}
 		out, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if err != nil {
 			return err
 		}
-		return writeRestoreFile(ctx, path, out)
-	})
+		return writeRestoreFile(ctx, path, out, dir)
+	}
+	if !info.IsDir() {
+		return copyEntry(source, fs.FileInfoToDirEntry(info), nil)
+	}
+	return fs.WalkDir(dir.FS(), source, copyEntry)
 }
 
-func preserveRestoreCredentials(ctx context.Context, root, next string, restored profileRegistry) error {
+func preserveRestoreCredentials(ctx context.Context, root, next string, restored profileRegistry, result *restoreResult) error {
 	live, err := readRestoreRegistry(root)
 	if err != nil {
 		return err
@@ -109,6 +127,7 @@ func preserveRestoreCredentials(ctx context.Context, root, next string, restored
 			}
 		}
 	}
+	type credentialDirectory struct{ name, identity string }
 	for _, p := range restored.Profiles {
 		if p.Kind != profileIsolated {
 			continue
@@ -118,17 +137,22 @@ func preserveRestoreCredentials(ctx context.Context, root, next string, restored
 			if current.Client != c.Client {
 				continue
 			}
-			var dirs []string
+			var dirs []credentialDirectory
 			switch c.Client {
 			case "codex":
-				dirs = []string{"codex", "sqlite"}
+				dirs = []credentialDirectory{{"codex", current.HomeIdentity}, {"sqlite", current.SQLiteIdentity}}
 			case claudeClient:
-				dirs = []string{"claude"}
+				dirs = []credentialDirectory{{"claude", current.HomeIdentity}}
 			}
 			for _, dir := range dirs {
-				rel := filepath.Join("profiles", p.ID, dir)
-				if err := preserveProfileCredentials(ctx, filepath.Join(root, rel), filepath.Join(next, rel), dir == "codex"); err != nil {
+				rel := filepath.Join("profiles", p.ID, dir.name)
+				source := filepath.Join(root, rel)
+				verified, err := preserveProfileCredentials(ctx, source, filepath.Join(next, rel), dir.identity, dir.name == "codex")
+				if err != nil {
 					return err
+				}
+				if !verified {
+					result.Warnings = append(result.Warnings, fmt.Sprintf("Skipped preserving credentials from %s: live Profile directory identity could not be verified", source))
 				}
 			}
 		}
@@ -155,17 +179,30 @@ func preserveRestoreCredentials(ctx context.Context, root, next string, restored
 	})
 }
 
-func preserveProfileCredentials(ctx context.Context, source, target string, codex bool) error {
-	if err := restoreCheckPath(source); err != nil {
-		return err
+func preserveProfileCredentials(ctx context.Context, source, target, identity string, codex bool) (bool, error) {
+	verified, stat, info, err := openVerifiedDirectory(source, false)
+	if os.IsNotExist(err) {
+		return true, nil
 	}
-	if _, err := os.Lstat(source); os.IsNotExist(err) {
-		return nil
-	} else if err != nil {
-		return err
+	if err != nil {
+		return false, nil
 	}
-	return filepath.WalkDir(source, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || path == source {
+	defer verified.Close()
+	observed, err := directoryIdentityFromFD(int(verified.Fd()), stat)
+	if err != nil || !directoryIdentityMatches(identity, observed) {
+		return false, nil
+	}
+	dir, err := os.OpenRoot(source)
+	if err != nil {
+		return false, nil
+	}
+	defer dir.Close()
+	current, err := dir.Stat(".")
+	if err != nil || !os.SameFile(info, current) {
+		return false, nil
+	}
+	return true, fs.WalkDir(dir.FS(), ".", func(rel string, entry fs.DirEntry, err error) error {
+		if err != nil || rel == "." {
 			return err
 		}
 		if err := ctx.Err(); err != nil {
@@ -177,10 +214,6 @@ func preserveProfileCredentials(ctx context.Context, source, target string, code
 			}
 			return nil
 		}
-		rel, err := filepath.Rel(source, path)
-		if err != nil {
-			return err
-		}
 		if !backupCredentialName(entry.Name()) && !(codex && strings.EqualFold(rel, "accounts")) {
 			return nil
 		}
@@ -188,7 +221,7 @@ func preserveProfileCredentials(ctx context.Context, source, target string, code
 		if err := os.RemoveAll(dest); err != nil {
 			return err
 		}
-		if err := copyRestoreTree(ctx, path, dest, true); err != nil {
+		if err := copyRestoreRootTree(ctx, dir, rel, dest, true); err != nil {
 			return err
 		}
 		if entry.IsDir() {
@@ -210,11 +243,26 @@ func (r restoreContextReader) Read(buf []byte) (int, error) {
 	return r.Reader.Read(buf)
 }
 
-func writeRestoreFile(ctx context.Context, path string, out *os.File) (err error) {
+func writeRestoreFile(ctx context.Context, path string, out *os.File, root *os.Root) (err error) {
 	defer func() { err = errors.Join(err, out.Close()) }()
-	// The extractor's directory is private. Refuse unexpected links or
-	// special files even if the file changed between the walk and open.
-	in, err := os.OpenFile(path, os.O_RDONLY|(syscall.O_NOFOLLOW|syscall.O_NONBLOCK), 0)
+	// Refuse unexpected links or special files even if the entry changed
+	// between the walk and open.
+	const flags = os.O_RDONLY | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+	var in *os.File
+	var before os.FileInfo
+	if root == nil {
+		in, err = os.OpenFile(path, flags, 0)
+	} else {
+		// Root confines link resolution but can follow the final component.
+		before, err = root.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if !before.Mode().IsRegular() {
+			return errors.New("snapshot payload must be a regular file")
+		}
+		in, err = root.OpenFile(path, flags, 0)
+	}
 	if err != nil {
 		return err
 	}
@@ -223,7 +271,7 @@ func writeRestoreFile(ctx context.Context, path string, out *os.File) (err error
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() {
+	if !info.Mode().IsRegular() || before != nil && !os.SameFile(before, info) {
 		return errors.New("snapshot payload must be a regular file")
 	}
 	if _, err := io.Copy(out, restoreContextReader{ctx, in}); err != nil {
@@ -708,6 +756,36 @@ type restoreOverlay struct {
 	target        string
 	entries       []restoreOverlayEntry
 	allowNonempty bool
+	beforeBackup  map[string]os.FileInfo
+}
+
+func (o *restoreOverlay) captureDestinationFiles(ctx context.Context) error {
+	o.beforeBackup = make(map[string]os.FileInfo)
+	for _, item := range o.entries {
+		if item.mode.IsDir() {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		path := filepath.Join(o.target, item.rel)
+		if err := restoreCheckPath(filepath.Dir(path)); err != nil {
+			return err
+		}
+		info, err := os.Lstat(path)
+		if err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("inspect project destination before pre-rollback backup: %w", err)
+		}
+		o.beforeBackup[item.rel] = info
+	}
+	return nil
+}
+
+func sameRestoreFile(before, current os.FileInfo) bool {
+	if before == nil || current == nil {
+		return before == nil && current == nil
+	}
+	return os.SameFile(before, current) && before.Size() == current.Size() && before.ModTime().Equal(current.ModTime())
 }
 
 func newRestoreOverlay(source, target string, emptyDirs []string, allowLinks, allowNonempty bool) (restoreOverlay, int, error) {
@@ -1021,21 +1099,44 @@ func (o restoreOverlay) apply(ctx context.Context) (change restoreOverlayChange,
 		if err := restoreCheckPath(filepath.Dir(filepath.Join(o.target, item.rel))); err != nil {
 			return change, err
 		}
+		if item.mode.IsDir() {
+			info, err := change.root.Lstat(item.rel)
+			if os.IsNotExist(err) {
+				if err := change.root.Mkdir(item.rel, 0700); err != nil {
+					return change, err
+				}
+				change.files = append(change.files, restoreOverlayMove{rel: item.rel})
+			} else if err != nil {
+				return change, err
+			} else if !info.IsDir() {
+				return change, fmt.Errorf("restore directory changed: %s", item.rel)
+			}
+			continue
+		}
+		staged := filepath.Join(journal, "next")
+		if item.link != "" {
+			if err := change.root.Symlink(item.link, staged); err != nil {
+				return change, err
+			}
+		} else {
+			f, err := change.root.OpenFile(staged, os.O_CREATE|os.O_EXCL|os.O_WRONLY, item.mode.Perm())
+			if err != nil {
+				return change, err
+			}
+			if err := writeRestoreFile(ctx, item.source, f, nil); err != nil {
+				return change, err
+			}
+		}
+		if err := restoreCheckPath(filepath.Dir(filepath.Join(o.target, item.rel))); err != nil {
+			return change, err
+		}
 		info, err := change.root.Lstat(item.rel)
 		missing := os.IsNotExist(err)
 		if err != nil && !missing {
 			return change, err
 		}
-		if item.mode.IsDir() {
-			if missing {
-				if err := change.root.Mkdir(item.rel, 0700); err != nil {
-					return change, err
-				}
-				change.files = append(change.files, restoreOverlayMove{rel: item.rel})
-			} else if !info.IsDir() {
-				return change, fmt.Errorf("restore directory changed: %s", item.rel)
-			}
-			continue
+		if before, guarded := o.beforeBackup[item.rel]; guarded && !sameRestoreFile(before, info) {
+			return change, fmt.Errorf("project destination changed since the pre-rollback backup started: %s", filepath.Join(o.target, item.rel))
 		}
 		move := restoreOverlayMove{rel: item.rel}
 		if !missing {
@@ -1048,20 +1149,6 @@ func (o restoreOverlay) apply(ctx context.Context) (change restoreOverlayChange,
 			}
 		}
 		change.files = append(change.files, move)
-		staged := filepath.Join(journal, "next")
-		if item.link != "" {
-			if err := change.root.Symlink(item.link, staged); err != nil {
-				return change, err
-			}
-		} else {
-			f, err := change.root.OpenFile(staged, os.O_CREATE|os.O_EXCL|os.O_WRONLY, item.mode.Perm())
-			if err != nil {
-				return change, err
-			}
-			if err := writeRestoreFile(ctx, item.source, f); err != nil {
-				return change, err
-			}
-		}
 		if err := change.root.Rename(staged, item.rel); err != nil {
 			return change, err
 		}

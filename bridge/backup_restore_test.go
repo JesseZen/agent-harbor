@@ -335,6 +335,66 @@ func TestBackupRestoreRollbackSafetySnapshot(t *testing.T) {
 	}
 }
 
+func TestBackupRestoreRollbackRejectsProjectChangesAfterSafetySnapshotStarts(t *testing.T) {
+	for _, change := range []string{"modified", "created"} {
+		t.Run(change, func(t *testing.T) {
+			base, root, home := backupRestoreFixture(t)
+			if err := ensureHome(root); err != nil {
+				t.Fatal(err)
+			}
+			backupFixtureJSON(t, filepath.Join(root, "profiles.json"), profileRegistry{
+				Version: 1, WorkspaceID: restoreFixtureWorkspace, Profiles: []profile{},
+			})
+			state := filepath.Join(root, "shortcuts.json")
+			backupFixtureWrite(t, state, "live shortcuts")
+			repo, project := filepath.Join(base, "repo"), filepath.Join(home, "project")
+			first, edited := filepath.Join(project, "a.txt"), filepath.Join(project, "b.txt")
+			backupFixtureWrite(t, first, "live first file")
+			if change == "modified" {
+				backupFixtureWrite(t, edited, "original")
+				old := time.Unix(1000, 0)
+				if err := os.Chtimes(edited, old, old); err != nil {
+					t.Fatal(err)
+				}
+			}
+			m := backupFixtureManifest(root)
+			m.Projects = []backupProjectManifest{{ID: "project", OriginalPath: project, FileCount: 2}}
+			backupFixtureHooks(t, m, func(extract, payload string) {
+				backupFixtureStage(t, payload, repo, nil, nil)
+				backupFixtureWrite(t, filepath.Join(payload, "state", "shortcuts.json"), "snapshot shortcuts")
+				source := restoreExtractedPath(extract, project)
+				backupFixtureWrite(t, filepath.Join(source, "a.txt"), "snapshot first file")
+				backupFixtureWrite(t, filepath.Join(source, "b.txt"), "snapshot second file")
+			})
+			restorePreRollbackHook = func(_ context.Context, _ restoreOptions, projects []restoreOverlay) (backupRunResult, error) {
+				if len(projects) != 1 || projects[0].target != project {
+					t.Fatalf("pre-rollback projects: %+v", projects)
+				}
+				backupFixtureWrite(t, edited, "new edit")
+				return backupRunResult{SnapshotID: restoreFixturePreSnapshot}, nil
+			}
+			result, err := (harborService{}).RestoreWorkspace(context.Background(), restoreOptions{
+				Repository: repo, Confirmed: true, OverwriteProjects: true,
+			})
+			if err == nil || !strings.Contains(err.Error(), "changed since the pre-rollback backup started: "+edited) ||
+				result.PreRollbackSnapshot != restoreFixturePreSnapshot {
+				t.Fatalf("rollback result: %+v, %v", result, err)
+			}
+			for path, want := range map[string]string{first: "live first file", edited: "new edit", state: "live shortcuts"} {
+				if got := backupFixtureMustRead(t, path); got != want {
+					t.Errorf("%s contains %q, want %q", path, got, want)
+				}
+			}
+			if entries, err := os.ReadDir(project); err != nil || len(entries) != 2 {
+				t.Errorf("project journal cleanup: %v, %v", entries, err)
+			}
+			if _, err := os.Lstat(backupRestoreStageDir(root)); !os.IsNotExist(err) {
+				t.Errorf("restore staging cleanup: %v", err)
+			}
+		})
+	}
+}
+
 func TestBackupRestoreRollbackPreservesLocalCredentials(t *testing.T) {
 	base, root, home := backupRestoreFixture(t)
 	if err := ensureHome(root); err != nil {
@@ -357,9 +417,6 @@ func TestBackupRestoreRollbackPreservesLocalCredentials(t *testing.T) {
 			{ID: strings.Repeat("f", 32), Client: agyClient, Home: home, HomeIdentity: homeID},
 		}},
 	}
-	backupFixtureJSON(t, filepath.Join(root, "profiles.json"), profileRegistry{
-		Version: 1, WorkspaceID: restoreFixtureWorkspace, Profiles: profiles,
-	})
 	credentials := map[string]string{
 		filepath.Join(profilePath, "codex", "auth.json"):                         "current Codex login",
 		filepath.Join(profilePath, "codex", "accounts", "saved.auth.json"):       "saved Codex login",
@@ -374,6 +431,16 @@ func TestBackupRestoreRollbackPreservesLocalCredentials(t *testing.T) {
 	for path, content := range credentials {
 		backupFixtureWrite(t, filepath.Join(root, path), content)
 	}
+	for i := range profiles[0].Clients {
+		client := &profiles[0].Clients[i]
+		client.HomeIdentity, err = profileDirectory(client.Home, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	backupFixtureJSON(t, filepath.Join(root, "profiles.json"), profileRegistry{
+		Version: 1, WorkspaceID: restoreFixtureWorkspace, Profiles: profiles,
+	})
 	layout := managedLayoutFor(filepath.Join(root, "magpie"))
 	record := managedRecord{Address: "127.0.0.1:11111", WebAddress: "127.0.0.1:22222", ConfigDir: layout.DataDir, CodexCallerOnly: true}
 	backupFixtureJSON(t, layout.Record, record)
@@ -402,6 +469,60 @@ func TestBackupRestoreRollbackPreservesLocalCredentials(t *testing.T) {
 	if backupFixtureMustRead(t, filepath.Join(root, profilePath, "codex", "history.jsonl")) != "snapshot history" ||
 		backupFixtureMustRead(t, filepath.Join(project, "README")) != "snapshot project" {
 		t.Fatal("rollback did not restore history and project files")
+	}
+}
+
+func TestBackupRestoreRollbackSkipsCredentialsFromReplacedProfileHome(t *testing.T) {
+	base, root, _ := backupRestoreFixture(t)
+	if err := ensureHome(root); err != nil {
+		t.Fatal(err)
+	}
+	profileID := strings.Repeat("b", 32)
+	rel := filepath.Join("profiles", profileID, "codex")
+	liveHome := filepath.Join(root, rel)
+	backupFixtureWrite(t, filepath.Join(liveHome, "auth.json"), "original login")
+	identity, err := profileDirectory(liveHome, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profiles := []profile{{ID: profileID, WorkspaceID: restoreFixtureWorkspace, Kind: profileIsolated,
+		Clients: []profileClientHome{{ID: strings.Repeat("c", 32), Client: "codex", Home: liveHome, HomeIdentity: identity}},
+	}}
+	backupFixtureJSON(t, filepath.Join(root, "profiles.json"), profileRegistry{
+		Version: 1, WorkspaceID: restoreFixtureWorkspace, Profiles: profiles,
+	})
+	if err := os.Rename(liveHome, filepath.Join(base, "original-codex")); err != nil {
+		t.Fatal(err)
+	}
+	candidates := []string{"auth.json", "accounts/saved.auth.json", "nested/Client-OAuth.json"}
+	for _, path := range candidates {
+		backupFixtureWrite(t, filepath.Join(liveHome, path), "replacement credential")
+	}
+	repo := filepath.Join(base, "repo")
+	backupFixtureHooks(t, backupFixtureManifest(root), func(_, payload string) {
+		backupFixtureStage(t, payload, repo, profiles, nil)
+		backupFixtureWrite(t, filepath.Join(payload, rel, "history.jsonl"), "snapshot history")
+		if err := os.Mkdir(filepath.Join(payload, "profiles", profileID, "sqlite"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	})
+	result, err := (harborService{}).RestoreWorkspace(context.Background(), restoreOptions{
+		Repository: repo, Confirmed: true, SkipPreSnapshot: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Warnings) != 1 || !strings.Contains(result.Warnings[0], liveHome) ||
+		!strings.Contains(result.Warnings[0], "directory identity") {
+		t.Fatalf("credential warning: %v", result.Warnings)
+	}
+	for _, path := range candidates {
+		if _, err := os.Lstat(filepath.Join(liveHome, path)); !os.IsNotExist(err) {
+			t.Errorf("replacement credential %s was carried forward: %v", path, err)
+		}
+	}
+	if got := backupFixtureMustRead(t, filepath.Join(liveHome, "history.jsonl")); got != "snapshot history" {
+		t.Errorf("restored history: %q", got)
 	}
 }
 

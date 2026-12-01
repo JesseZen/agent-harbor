@@ -319,9 +319,9 @@ def _decode_http_body(handler: http.server.BaseHTTPRequestHandler) -> bytes:
     if enc == "zstd":
         try:
             from compression import zstd  # Python 3.14+
-            return zstd.decompress(raw)
-        except Exception:
-            pass
+        except ImportError:
+            return subprocess.run(["zstd", "-d", "-q"], input=raw, capture_output=True, check=True).stdout
+        return zstd.decompress(raw)
     return raw
 
 
@@ -1311,8 +1311,6 @@ def main():
             leaked = [p for p in paths_no_creds if p.endswith(forbidden) or forbidden in p]
             assert not leaked, f"Gate 2 (include_credentials=false) leaked forbidden path {forbidden!r}: {leaked}"
 
-        assert str(main_project / ".env") in paths_no_creds, ".harbor-backup-include did not preserve .env"
-        assert str(main_project / "src/main.txt") in paths_no_creds, "normal project file under $HOME missing (AGY profile overlap bug?)"
         assert any(p.endswith("/codex/history.jsonl") for p in paths_no_creds), "codex/history.jsonl missing"
         assert any(p.endswith("/claude/settings.json") for p in paths_no_creds), "claude/settings.json missing"
 
@@ -1321,6 +1319,9 @@ def main():
         assert str(nested_secret_proj) in skipped_paths, f"nested secret project should be skipped: {manifest_no_creds}"
         assert str(main_project) not in skipped_paths, f"project under $HOME must not be skipped when AGY Profile is registered at $HOME: {manifest_no_creds}"
         proj_manifest = next(p for p in manifest_no_creds["projects"] if p["original_path"] == str(main_project))
+        staged_project = bridge_1 / "backup/stage/projects" / proj_manifest["id"]
+        assert str(staged_project / ".env") in paths_no_creds, ".harbor-backup-include did not preserve .env"
+        assert str(staged_project / "src/main.txt") in paths_no_creds, "normal project file under $HOME missing (AGY profile overlap bug?)"
         assert "big.bin" in proj_manifest.get("skipped_large_files", []), proj_manifest
         assert "empty-subdir" in proj_manifest.get("empty_dirs", []), proj_manifest
         assert manifest_no_creds["managed_magpie"]["codex_caller_only"] is True
@@ -1473,16 +1474,20 @@ def main():
         ssd_pty = start_pty_herdr_workspace(ssd_bin_dir / "agent-harbor", ssd_env, ssd_bridge, root)
         ssd_proc, ssd_master_fd, ssd_stop_drain, ssd_recorded_socket = ssd_pty
 
-        # Simulate unplugged drive: remove `<repo>/config` first (unconditional across all filesystems).
-        (ssd_repo / "config").unlink()
+        # Hide the config for the manual check, keeping the initialized file intact.
+        ssd_repo_config = ssd_repo / "config"
+        detached_ssd_config = root / "detached-ssd-config"
+        ssd_repo_config.rename(detached_ssd_config)
         unmounted_manual = run_cmd([ssd_bin_dir / "agent-harbor", "backup", "now", "--json"], ssd_env, root, check=False, timeout=30)
+        detached_ssd_config.rename(ssd_repo_config)
         assert unmounted_manual.returncode != 0, "manual `ah backup now` must fail when <repo>/config is missing"
         assert "unmount" in (unmounted_manual.stderr + unmounted_manual.stdout).lower() or "unavailable" in (unmounted_manual.stderr + unmounted_manual.stdout).lower(), (
             unmounted_manual.stdout + unmounted_manual.stderr
         )
 
-        # Remove `<repo>` entirely before triggering stop hook so we also verify zero recreation.
-        shutil.rmtree(ssd_repo)
+        # Move the entire repository away before stop to verify zero recreation.
+        detached_ssd_repo = root / "detached-ssd-repo"
+        ssd_repo.rename(detached_ssd_repo)
         assert not ssd_repo.exists()
 
         stop_res = stop_owned_herdr_socket(ssd_bin_dir / "agent-harbor", ssd_env, root, ssd_bridge, ssd_recorded_socket, check=True)
@@ -1508,15 +1513,15 @@ def main():
 
         # Verify mismatched target_filesystem_id guard even when `<repo>/config` exists (works on
         # both persistent-UUID filesystems and OverlayFS/tmpfs containers where initial_fsid == "").
-        ssd_repo.mkdir(parents=True, mode=0o700)
-        write_private_file(ssd_repo / "config", "{}\n", mode=0o600)
+        detached_ssd_repo.rename(ssd_repo)
         ssd_cfg_path = ssd_bridge / "backup/backup.json"
         ssd_cfg_data = json.loads(ssd_cfg_path.read_text(encoding="utf-8"))
-        mismatched_fsid = "fsid:deadbeefcafebabe" if initial_fsid != "fsid:deadbeefcafebabe" else "fsid:cafebabedeadbeef"
-        ssd_cfg_data["target_filesystem_id"] = mismatched_fsid
+        ssd_cfg_data["target_filesystem_id"] = "fsid:deadbeefcafebabe"
         write_private_json(ssd_cfg_path, ssd_cfg_data)
         fsid_fail = run_cmd([ssd_bin_dir / "agent-harbor", "backup", "now", "--json"], ssd_env, root, check=False, timeout=30)
         assert fsid_fail.returncode != 0, "backup now must fail when target_filesystem_id mismatches"
+        fsid_output = fsid_fail.stdout + fsid_fail.stderr
+        assert "backup repository path is unavailable or unmounted; mount the backup disk" in fsid_output, fsid_output
         print(
             f"PASS Gate 4: Removable SSD unmount (skipped_unmounted, zero repo recreation) & filesystem-ID guard verified "
             f"(host_fsid={initial_fsid or '<none/overlayfs>'})",

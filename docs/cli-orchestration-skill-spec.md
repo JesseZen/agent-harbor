@@ -1,6 +1,6 @@
 # Agent Harbor CLI 排障、Codex 账号接口与多会话编排技能规格
 
-状态：已通过 Sol 6.2 xhigh 独立规格审阅并修订全部 10 条有效意见（6 P1 + 4 P2），准备实施 · 工作树 `.worktrees/cli-orchestration-skill`（分支 `feat/cli-orchestration-skill`，基线 `main` `83f3a32`）。
+状态：已完成实施，并通过 Sol 6.2 xhigh 规格审阅（10 项修订）与 Sol 6.2 high 实现审阅（7 项修复及回归验证） · 工作树 `.worktrees/cli-orchestration-skill`（分支 `feat/cli-orchestration-skill`，基线 `main` `83f3a32`）。
 
 本规格基于日常 AGY 冲突排障与多会话 Codex 编排实战沉淀（10 项反馈）及设计对齐结论，定义 Agent Harbor CLI（`ah`）与内嵌 `agent-harbor` 技能（`bridge/skills/agent-harbor/`）的目标行为、接口契约、安全边界与验收标准。
 

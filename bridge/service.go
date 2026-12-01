@@ -47,6 +47,7 @@ type sessionApproval struct {
 	DevelopmentQuery         bool
 	QueryUncertaintyAccepted bool
 	SavedReferenceAccepted   bool
+	KeepSavedShortcut        bool
 	AcceptObservedConflict   bool
 	Confirmed                bool
 	OverrideReason           string
@@ -352,39 +353,51 @@ func (h harborService) get(ctx context.Context, id string, cached bool) (session
 	}
 	isExternal := strings.HasPrefix(id, "external:")
 	if !isExternal {
-		foundRecord := false
-		for _, s := range all {
-			if s.ID == id {
-				foundRecord = true
+		var target *session
+		for i := range all {
+			if all[i].ID == id {
+				s := all[i]
+				target = &s
 				break
 			}
 		}
-		if !foundRecord {
+		if target == nil {
 			return sessionView{}, errors.New("session no longer available; refresh")
 		}
-	}
-	stubs := make([]sessionView, 0, len(all))
-	for _, s := range all {
-		stubs = append(stubs, sessionView{session: s})
-	}
-	merged, discoveryErr := mergeHerdrAgents(ctx, stubs)
-	if discoveryErr != nil && len(merged) == 0 {
-		return sessionView{}, discoveryErr
-	}
-	for _, v := range merged {
-		if v.ID != id {
-			continue
+		// Restrict runtime matching to the target pane and any competing non-archived
+		// records claiming that exact pane, avoiding 2s pane.process_info calls on unrelated panes.
+		scoped := make([]sessionView, 0, 2)
+		scoped = append(scoped, sessionView{session: *target})
+		if target.HerdrPane != "" {
+			for _, s := range all {
+				if s.ID == target.ID || s.Archived || s.HerdrPane != target.HerdrPane {
+					continue
+				}
+				scoped = append(scoped, sessionView{session: s})
+			}
 		}
+		for i := range scoped {
+			scoped[i].Runtime = unknownRuntime(scoped[i].session)
+			scoped[i].Running = false
+			scoped[i].Status = unobservedStatus(scoped[i].Runtime)
+		}
+		var discoveryErr error
+		if target.HerdrPane != "" {
+			socket, identity, agents, snapErr := herdrAgentSnapshot(ctx)
+			discoveryErr = snapErr
+			if snapErr == nil && socket != "" {
+				var matchingAgents []herdrAgent
+				for _, agent := range agents {
+					if agent.Pane == target.HerdrPane {
+						matchingAgents = append(matchingAgents, agent)
+					}
+				}
+				scoped = mergeHerdrAgentsWithSnapshot(ctx, scoped, socket, identity, matchingAgents)
+			}
+		}
+		v := scoped[0]
 		if discoveryErr != nil {
 			v.DiscoveryWarning = discoveryErr.Error()
-		}
-		if v.External {
-			if v.Reason != "" {
-				v.Health = "needs_review"
-			} else {
-				v.Health = "not_checked"
-			}
-			return v, nil
 		}
 		liveReason := v.Reason
 		var derived sessionView
@@ -411,6 +424,28 @@ func (h harborService) get(ctx context.Context, id string, cached bool) (session
 			v.AGYStatus = loadSessionAGYStatus(v.session)
 		} else if v.CLI == "codex" && v.RunToken != "" {
 			v.CodexStatus = loadSessionCodexStatus(v.session)
+		}
+		return v, nil
+	}
+	stubs := make([]sessionView, 0, len(all))
+	for _, s := range all {
+		stubs = append(stubs, sessionView{session: s})
+	}
+	merged, discoveryErr := mergeHerdrAgents(ctx, stubs)
+	if discoveryErr != nil && len(merged) == 0 {
+		return sessionView{}, discoveryErr
+	}
+	for _, v := range merged {
+		if v.ID != id {
+			continue
+		}
+		if discoveryErr != nil {
+			v.DiscoveryWarning = discoveryErr.Error()
+		}
+		if v.Reason != "" {
+			v.Health = "needs_review"
+		} else {
+			v.Health = "not_checked"
 		}
 		return v, nil
 	}

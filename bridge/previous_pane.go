@@ -264,8 +264,17 @@ func (h harborService) closeStoppedPane(s session, observation *runtimeObservati
 	review, err := h.PreviousPane(s)
 	switch {
 	case err != nil:
+		if expectedTerminal != "" {
+			terminal, checkErr := inspectCtx(context.Background())
+			if errors.Is(checkErr, errPaneNotFound) && socketIdentity(s.HerdrSocket) == s.HerdrSocketIdentity {
+				return nil
+			}
+			if checkErr == nil && terminal != "" && terminal != expectedTerminal {
+				return errors.New("previous pane changed while stopping")
+			}
+		}
 		err = closeFinishedRunner(s)
-	case review.SocketIdentity != s.HerdrSocketIdentity || !keepRecord && review.TerminalID != observation.Terminal:
+	case review.SocketIdentity != s.HerdrSocketIdentity || (expectedTerminal != "" && review.TerminalID != expectedTerminal) || (!keepRecord && review.TerminalID != observation.Terminal):
 		return errors.New("previous pane changed while stopping")
 	case keepRecord:
 		if expectedTerminal == "" {

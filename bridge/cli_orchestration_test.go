@@ -611,15 +611,48 @@ func TestAccountsCLIListUsageMergeAndSwitchGuards(t *testing.T) {
 	if len(listOut.Accounts) != 3 {
 		t.Fatalf("expected 3 accounts, got %+v", listOut.Accounts)
 	}
-	if !listOut.Accounts[0].UsageAvailable || !listOut.Accounts[0].QuotaExhausted || listOut.Accounts[0].Rem5h == nil || *listOut.Accounts[0].Rem5h != 0 {
+	if !*listOut.Accounts[0].UsageAvailable || !listOut.Accounts[0].QuotaExhausted || listOut.Accounts[0].Rem5h == nil || *listOut.Accounts[0].Rem5h != 0 {
 		t.Fatalf("acct-a should be fresh & exhausted: %+v", listOut.Accounts[0])
 	}
-	if !listOut.Accounts[1].UsageAvailable || listOut.Accounts[1].QuotaExhausted || listOut.Accounts[1].Rem5h == nil || *listOut.Accounts[1].Rem5h != 70 {
+	if !*listOut.Accounts[1].UsageAvailable || listOut.Accounts[1].QuotaExhausted || listOut.Accounts[1].Rem5h == nil || *listOut.Accounts[1].Rem5h != 70 {
 		t.Fatalf("acct-b should be fresh with 70%% remaining: %+v", listOut.Accounts[1])
 	}
-	if listOut.Accounts[2].UsageAvailable || listOut.Accounts[2].Rem5h != nil || listOut.Accounts[2].RefreshStatus != "http_401" {
-		t.Fatalf("acct-c failed refresh must be unavailable: %+v", listOut.Accounts[2])
+	if listOut.Accounts[2].UsageAvailable == nil || *listOut.Accounts[2].UsageAvailable || listOut.Accounts[2].Rem5h != nil || listOut.Accounts[2].RefreshStatus != "http_401" {
+		t.Fatalf("acct-c failed refresh must emit explicit usage_available=false: %+v", listOut.Accounts[2])
 	}
+	// Verify raw JSON explicitly includes `"usage_available":false` on failed refresh.
+	if !strings.Contains(out.String(), `"usage_available":false`) {
+		t.Fatalf("expected explicit usage_available:false in serialized JSON:\n%s", out.String())
+	}
+	// Tiny positive remaining (99.96% used -> 0.04% remaining) must NOT round to exhausted=true.
+	used9996 := 99.96
+	tinyEntry := buildAccountCLIEntry(savedCodexAccount{
+		Key: "acct-tiny",
+		Usage: &savedAccountUsage{
+			Source:  "api",
+			Primary: &savedUsageWindow{UsedPercent: &used9996, Minutes: 300},
+			Refresh: struct {
+				Status     string `json:"status"`
+				HTTPStatus int    `json:"http_status"`
+			}{Status: "ok", HTTPStatus: 200},
+		},
+	}, true)
+	if tinyEntry.QuotaExhausted {
+		t.Fatalf("positive remainder 0.04%% must not be marked quota_exhausted: %+v", tinyEntry)
+	}
+	tinyRaw, _ := json.Marshal(tinyEntry)
+	if strings.Contains(string(tinyRaw), `"quota_exhausted":true`) {
+		t.Fatalf("unexpected quota_exhausted in serialized JSON: %s", tinyRaw)
+	}
+
+	// Unbound current Codex session must fail explicitly instead of silently falling through.
+	unboundID := "99999999999999999999999999999999"
+	fake.sessions = append(fake.sessions, sessionView{session: session{ID: unboundID, Name: "legacy-unbound", CLI: "codex"}})
+	t.Setenv("AGENT_HARBOR_SESSION_ID", unboundID)
+	if _, err := resolveCodexAccountBinding("", "", true); err == nil || !strings.Contains(err.Error(), "no bound Codex Profile") {
+		t.Fatalf("expected explicit refusal for unbound current Codex session, got: %v", err)
+	}
+	t.Setenv("AGENT_HARBOR_SESSION_ID", "")
 
 	// 2. accounts switch requires explicit --profile/--session and --yes.
 	if err := runAccountsCommand([]string{"switch", "acct-b", "--yes"}, &out); err == nil {
@@ -825,4 +858,244 @@ func TestCloseStoppedPaneBoundedTeardownRaceAndTerminalReuseGuard(t *testing.T) 
 			t.Fatalf("retry exceeded bounded deadline: took %v", elapsed)
 		}
 	})
+}
+
+func TestReassociateShortcutsRejectMalformedCodexObservedAndConflictingKeepSaved(t *testing.T) {
+	b := newTestBridge(t)
+	for _, e := range b.env {
+		if k, v, ok := strings.Cut(e, "="); ok {
+			t.Setenv(k, v)
+		}
+	}
+	h := harborService{}
+	s, err := h.Create(sessionDraft{Directory: b.project, Connection: "local", Name: "malformed-codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	savedRef := herdrIdentity{Source: "herdr:codex", Agent: "codex", Kind: "id", Value: "11111111-1111-4111-8111-111111111111"}
+	badObserved := herdrIdentity{Source: "herdr:codex", Agent: "codex", Kind: "id", Value: "not-a-valid-uuid"}
+	now := time.Now().UTC()
+	s.Started = true
+	s.Version = 3
+	s.CodexSessionID = savedRef.Value
+	s.Recovery = "needs_review"
+	s.Conversation = &conversationEvidence{
+		Reference:            savedRef,
+		ObservedReference:    &badObserved,
+		ConflictingReference: &badObserved,
+		ObservedAt:           now.Add(-5 * time.Minute),
+		ConflictAt:           &now,
+		Provenance:           "herdr-pane-observation",
+		Status:               "conflict",
+	}
+	if err := withSessions(func(all []session) ([]session, error) {
+		all[0] = s
+		return all, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Malformed observed Codex ID must be rejected by --accept-observed AND at write boundary.
+	if err := reassociateCommand([]string{"--accept-observed", "--reason", "bad id", "--yes", s.ID}); err == nil {
+		t.Fatal("expected --accept-observed to reject non-UUID Codex reference")
+	}
+	if _, err := reassociateRecord(sessionApproval{Session: s, AcceptObservedConflict: true, Confirmed: true}, badObserved, "bad id"); err == nil {
+		t.Fatal("expected reassociateRecord write boundary to reject non-UUID Codex reference")
+	}
+
+	// Disagreeing Codex conflict evidence (CodexSessionID != Conversation.Reference) must propagate recoveryCandidates error in --keep-saved.
+	disagree := s
+	disagree.ReportedCodexID = "22222222-2222-4222-8222-222222222222"
+	disagree.Conversation = &conversationEvidence{
+		Reference:            savedRef,
+		ObservedReference:    &herdrIdentity{Source: "herdr:codex", Agent: "codex", Kind: "id", Value: "33333333-3333-4333-8333-333333333333"},
+		ConflictingReference: &herdrIdentity{Source: "herdr:codex", Agent: "codex", Kind: "id", Value: "33333333-3333-4333-8333-333333333333"},
+		Status:               "conflict",
+	}
+	if _, err := resolveReassociateShortcutRef(disagree, true, false); err == nil {
+		t.Fatal("expected --keep-saved to propagate recoveryCandidates disagreement error")
+	}
+}
+
+func TestCloseStoppedPaneReusedTerminalNeverClosedWhenPreviousPaneSucceeds(t *testing.T) {
+	shortRoot, err := os.MkdirTemp("/tmp", "ahreuse-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(shortRoot) })
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", shortRoot)
+	if err := withSessions(func(all []session) ([]session, error) { return all, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(shortRoot, "herdr"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Write a fake herdr CLI whose PreviousPane commands succeed on a REUSED terminal_id
+	// and log if `pane close` is ever called.
+	closeLog := filepath.Join(shortRoot, "close-called.txt")
+	fakeHerdr := filepath.Join(shortRoot, "fake-herdr")
+	script := `#!/bin/sh
+case "$*" in
+  *"pane get"*)
+    echo '{"result":{"pane":{"pane_id":"w1:p2","terminal_id":"term_NEW","tab_id":"w1:t2","agent":null}}}'
+    ;;
+  *"tab list"*)
+    echo '{"result":{"tabs":[{"tab_id":"w1:t2","label":"my-sess"}]}}'
+    ;;
+  *"pane process-info"*)
+    echo '{"result":{"process_info":{"pane_id":"w1:p2","shell_pid":1234,"foreground_processes":[{"pid":1234,"name":"zsh"}]}}}'
+    ;;
+  *"pane close"*)
+    echo "CLOSED" > "` + closeLog + `"
+    echo '{"result":{"ok":true}}'
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+`
+	if err := os.WriteFile(fakeHerdr, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENT_HARBOR_HERDR_BIN", fakeHerdr)
+
+	sockPath := filepath.Join(shortRoot, "herdr", "s.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				sc := bufio.NewScanner(c)
+				if !sc.Scan() {
+					return
+				}
+				var req struct {
+					ID string `json:"id"`
+				}
+				_ = json.Unmarshal(sc.Bytes(), &req)
+				resp, _ := json.Marshal(map[string]any{
+					"id":     req.ID,
+					"result": map[string]any{"pane": map[string]any{"pane_id": "w1:p2", "terminal_id": "term_NEW"}},
+				})
+				_, _ = c.Write(append(resp, '\n'))
+			}(conn)
+		}
+	}()
+
+	s := session{
+		ID:                  "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		Name:                "my-sess",
+		CLI:                 "codex",
+		Mode:                "local",
+		WorkingDirectory:    shortRoot,
+		HerdrSocket:         sockPath,
+		HerdrSocketIdentity: socketIdentity(sockPath),
+		HerdrPane:           "w1:p2",
+		HerdrTab:            "w1:t2",
+	}
+	if err := withSessions(func(all []session) ([]session, error) {
+		return []session{s}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	err = (harborService{}).closeStoppedPane(s, &runtimeObservation{Terminal: "term_orig"}, true)
+	if err == nil || !strings.Contains(err.Error(), "previous pane changed while stopping") {
+		t.Fatalf("expected reused terminal refusal, got: %v", err)
+	}
+	if _, statErr := os.Stat(closeLog); !os.IsNotExist(statErr) {
+		t.Fatal("pane close was called on a reused replacement terminal!")
+	}
+}
+
+func TestCheckManagedSessionsIdleReportsBusyRosterAlongsideUnverifiedWindow(t *testing.T) {
+	shortRoot, err := os.MkdirTemp("/tmp", "ahidle-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(shortRoot) })
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", shortRoot)
+	if err := withSessions(func(all []session) ([]session, error) { return all, nil }); err != nil {
+		t.Fatal(err)
+	}
+	sockDir := filepath.Join(shortRoot, "herdr")
+	if err := os.MkdirAll(sockDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	sockPath := filepath.Join(sockDir, "herdr.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				sc := bufio.NewScanner(c)
+				if !sc.Scan() {
+					return
+				}
+				var req struct {
+					ID     string `json:"id"`
+					Method string `json:"method"`
+				}
+				_ = json.Unmarshal(sc.Bytes(), &req)
+				resp, _ := json.Marshal(map[string]any{
+					"id":     req.ID,
+					"result": map[string]any{"agents": []any{}},
+				})
+				_, _ = c.Write(append(resp, '\n'))
+			}(conn)
+		}
+	}()
+	t.Setenv("HERDR_SOCKET_PATH", sockPath)
+
+	// Session 1: active ProcessGroup with no matching Herdr agent (unverified window).
+	// Session 2: launch lock held (sessionLaunchPending == true -> starting).
+	s1 := session{
+		ID:           "11111111111111111111111111111111",
+		Name:         "Unverified Pane",
+		CLI:          "codex",
+		Mode:         "local",
+		ProcessGroup: syscall.Getpgrp(),
+	}
+	now := time.Now().UTC()
+	s2 := session{
+		ID:            "22222222222222222222222222222222",
+		Name:          "Starting Pane",
+		CLI:           "codex",
+		Mode:          "local",
+		Started:       true,
+		LastStartedAt: &now,
+	}
+	lock, err := lockSession(s2.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+
+	_, err = checkManagedSessionsIdle(context.Background(), []session{s1, s2}, "the Profile login was not changed")
+	var pending *accountTurnPending
+	if !errors.As(err, &pending) {
+		t.Fatalf("expected *accountTurnPending preserving busy roster alongside unverified window, got: %v", err)
+	}
+	if len(pending.busy) != 1 || pending.busy[0].ID != s2.ID || pending.busy[0].State != "starting" {
+		t.Fatalf("missing busy starting session in pending.busy: %+v", pending.busy)
+	}
+	if !strings.Contains(pending.Error(), "Herdr could not verify window activity") {
+		t.Fatalf("expected unverified window detail alongside busy session, got: %q", pending.Error())
+	}
 }

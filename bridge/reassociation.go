@@ -68,6 +68,16 @@ func (harborService) Reassociate(a sessionApproval, ref herdrIdentity, reason st
 	return err
 }
 
+func validReassociateShortcutReference(client string, ref herdrIdentity) bool {
+	if !validClientReference(client, ref) {
+		return false
+	}
+	if client == "codex" {
+		return ref.Source == "herdr:codex" && ref.Agent == "codex" && ref.Kind == "id" && validCodexID(ref.Value)
+	}
+	return true
+}
+
 // Return exactly the record written under the launch lock. Recovery can carry
 // this approval forward without accepting a concurrently edited record.
 func reassociateRecord(a sessionApproval, ref herdrIdentity, reason string) (session, error) {
@@ -77,6 +87,9 @@ func reassociateRecord(a sessionApproval, ref herdrIdentity, reason string) (ses
 	}
 	if !validClientReference(a.Session.CLI, ref) {
 		return session{}, errors.New("complete upstream reference required; inspect Herdr identity or explicitly review a compatibility reference")
+	}
+	if (a.AcceptObservedConflict || a.KeepSavedShortcut) && !validReassociateShortcutReference(a.Session.CLI, ref) {
+		return session{}, errors.New("selected conversation reference is invalid for this client; inspect session details")
 	}
 	// Always perform a fresh, unfiltered runtime check before committing so
 	// live targets, failed Herdr discovery, and active duplicates cannot slip through.
@@ -142,10 +155,19 @@ func reassociateRecord(a sessionApproval, ref herdrIdentity, reason string) (ses
 			if candErr != nil || len(candidates) != 2 {
 				return nil, errors.New("no valid observed conflict candidate to accept; inspect session details")
 			}
-			if !sameConversationTarget(candidates[1].Reference, ref) || !validClientReference(s.CLI, candidates[1].Reference) {
-				return nil, errors.New("observed conflict reference does not match the recorded conflict candidate")
+			if !sameConversationTarget(candidates[1].Reference, ref) || !validReassociateShortcutReference(s.CLI, candidates[1].Reference) {
+				return nil, errors.New("observed conflict reference does not match a valid recorded conflict candidate")
 			}
 		} else {
+			if a.KeepSavedShortcut && recoveryConflict(s) {
+				candidates, candErr := recoveryCandidates(s)
+				if candErr != nil || len(candidates) < 1 {
+					return nil, fmt.Errorf("saved conflict candidate cannot be validated: %w", candErr)
+				}
+				if !sameConversationTarget(candidates[0].Reference, ref) || !validReassociateShortcutReference(s.CLI, candidates[0].Reference) {
+					return nil, errors.New("saved reference does not match a valid recorded conflict candidate")
+				}
+			}
 			if s.CodexSessionID != "" && (ref.Kind != "id" || ref.Value != s.CodexSessionID) {
 				return nil, errors.New("conflicting legacy reference; preserve the original and review the supplied reference")
 			}
@@ -208,7 +230,7 @@ func resolveReassociateShortcutRef(s session, keepSaved, acceptObserved bool) (h
 			return herdrIdentity{}, errors.New("session has no conflicting observed conversation to accept")
 		}
 		ref := candidates[1].Reference
-		if !validClientReference(s.CLI, ref) {
+		if !validReassociateShortcutReference(s.CLI, ref) {
 			return herdrIdentity{}, errors.New("observed conflict reference is incomplete or invalid for this client")
 		}
 		return ref, nil
@@ -216,11 +238,15 @@ func resolveReassociateShortcutRef(s session, keepSaved, acceptObserved bool) (h
 	if keepSaved {
 		if recoveryConflict(s) {
 			candidates, err := recoveryCandidates(s)
-			if err == nil && len(candidates) >= 1 && validClientReference(s.CLI, candidates[0].Reference) {
-				return candidates[0].Reference, nil
+			if err != nil {
+				return herdrIdentity{}, err
 			}
+			if len(candidates) < 1 || !validReassociateShortcutReference(s.CLI, candidates[0].Reference) {
+				return herdrIdentity{}, errors.New("saved conflict reference is incomplete or invalid for this client")
+			}
+			return candidates[0].Reference, nil
 		}
-		if s.Conversation != nil && validClientReference(s.CLI, s.Conversation.Reference) {
+		if s.Conversation != nil && validReassociateShortcutReference(s.CLI, s.Conversation.Reference) {
 			return s.Conversation.Reference, nil
 		}
 		if s.CLI == "codex" && validCodexID(s.CodexSessionID) {
@@ -359,6 +385,7 @@ func reassociateCommand(args []string) error {
 	approval := sessionApproval{
 		Session:                view.session,
 		Observation:            &obs,
+		KeepSavedShortcut:      keepSaved,
 		AcceptObservedConflict: acceptObserved,
 		Confirmed:              confirmed,
 	}

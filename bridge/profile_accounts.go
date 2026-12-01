@@ -108,11 +108,13 @@ type accountBusySession struct {
 }
 
 type accountTurnPending struct {
-	name string
-	busy []accountBusySession
+	name   string
+	busy   []accountBusySession
+	detail string
 }
 
 func (pending *accountTurnPending) Error() string {
+	base := "Waiting for " + pending.name + " to finish…"
 	if len(pending.busy) > 1 {
 		names := make([]string, 0, len(pending.busy))
 		for _, b := range pending.busy {
@@ -122,9 +124,12 @@ func (pending *accountTurnPending) Error() string {
 				names = append(names, b.Name)
 			}
 		}
-		return "Waiting for busy sessions to finish: " + strings.Join(names, ", ")
+		base = "Waiting for busy sessions to finish: " + strings.Join(names, ", ")
 	}
-	return "Waiting for " + pending.name + " to finish…"
+	if pending.detail != "" {
+		return base + "; " + pending.detail
+	}
+	return base
 }
 
 type profileAccountService interface {
@@ -397,6 +402,7 @@ func checkManagedSessionsIdle(ctx context.Context, sessions []session, refusalSu
 		}
 	}
 	var live []session
+	var unverifiedErr error
 	busy := append([]accountBusySession(nil), starting...)
 	firstName := ""
 	if len(starting) > 0 {
@@ -408,7 +414,10 @@ func checkManagedSessionsIdle(ctx context.Context, sessions []session, refusalSu
 		}
 		agent, ok := observed[index]
 		if !ok || !agent.LaunchPending && agent.Activity != "idle" && agent.Activity != "done" && agent.Activity != "working" && agent.Activity != "blocked" {
-			return nil, fmt.Errorf("%s: Herdr could not verify window activity; %s", view.Name, refusalSuffix)
+			if unverifiedErr == nil {
+				unverifiedErr = fmt.Errorf("%s: Herdr could not verify window activity; %s", view.Name, refusalSuffix)
+			}
+			continue
 		}
 		if agent.LaunchPending || agent.Activity == "working" || agent.Activity == "blocked" {
 			state := agent.Activity
@@ -423,7 +432,14 @@ func checkManagedSessionsIdle(ctx context.Context, sessions []session, refusalSu
 		live = append(live, view.session)
 	}
 	if len(busy) > 0 {
-		return nil, &accountTurnPending{name: firstName, busy: busy}
+		detail := ""
+		if unverifiedErr != nil {
+			detail = unverifiedErr.Error()
+		}
+		return nil, &accountTurnPending{name: firstName, busy: busy, detail: detail}
+	}
+	if unverifiedErr != nil {
+		return nil, unverifiedErr
 	}
 	return live, ctx.Err()
 }

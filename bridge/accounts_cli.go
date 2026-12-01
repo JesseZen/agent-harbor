@@ -23,7 +23,7 @@ type accountCLIEntry struct {
 	Workspace      string   `json:"workspace,omitempty"`
 	Plan           string   `json:"plan,omitempty"`
 	Active         bool     `json:"active"`
-	UsageAvailable bool     `json:"usage_available,omitempty"`
+	UsageAvailable *bool    `json:"usage_available,omitempty"`
 	RefreshStatus  string   `json:"refresh_status,omitempty"`
 	Rem5h          *float64 `json:"rem_5h,omitempty"`
 	Rem7d          *float64 `json:"rem_7d,omitempty"`
@@ -117,16 +117,41 @@ func resolveCodexAccountBinding(profileID, sessionID string, allowDefault bool) 
 		return profileBinding{}, errors.New("explicit --profile PROFILE_ID or --session SESSION_ID is required")
 	}
 	// 1. Prefer the calling Harbor session's bound Codex Profile when inside a Codex session.
+	// If the current session is an unbound legacy Codex session, refuse rather than silently querying another Profile.
 	if curID, err := resolveCurrentHarborSessionID(); err == nil && validID(curID) {
-		if v, err := appService.Get(curID); err == nil && v.CLI == "codex" && v.Profile != nil && v.Profile.Client == "codex" {
+		if v, err := appService.Get(curID); err == nil && v.CLI == "codex" {
+			if v.Profile == nil || v.Profile.Client != "codex" {
+				return profileBinding{}, fmt.Errorf("current Codex session %s has no bound Codex Profile; pass --profile PROFILE_ID", curID)
+			}
 			return *v.Profile, nil
 		}
 	}
-	// 2. Fall back to the workspace's selected/default Codex Profile.
-	if p, err := appService.EnsureProfiles(); err == nil {
-		if b, err := bindingOf(p, "codex"); err == nil {
-			return b, nil
+	// 2. Read-only lookup of the workspace's selected/existing Codex Profile (never provision via EnsureProfiles).
+	if _, isReal := appService.(harborService); isReal {
+		var resolved *profileBinding
+		_ = withProfiles(false, func(r *profileRegistry) (bool, error) {
+			if r.SelectedID != "" {
+				for _, p := range r.Profiles {
+					if p.ID == r.SelectedID {
+						if b, err := bindingOf(p, "codex"); err == nil {
+							resolved = &b
+							return false, nil
+						}
+					}
+				}
+			}
+			for _, p := range r.Profiles {
+				if b, err := bindingOf(p, "codex"); err == nil {
+					resolved = &b
+					return false, nil
+				}
+			}
+			return false, nil
+		})
+		if resolved != nil {
+			return *resolved, nil
 		}
+		return profileBinding{}, errors.New("no existing Codex Profile found; pass --profile PROFILE_ID or --session SESSION_ID")
 	}
 	if all, err := appService.Profiles(); err == nil {
 		for _, p := range all {
@@ -138,23 +163,22 @@ func resolveCodexAccountBinding(profileID, sessionID string, allowDefault bool) 
 	return profileBinding{}, errors.New("no Codex Profile available; pass --profile PROFILE_ID or --session SESSION_ID")
 }
 
-func remainingPercentFromUsed(w *savedUsageWindow) (*float64, string) {
+func remainingPercentFromUsed(w *savedUsageWindow) (rounded *float64, rawRemaining *float64, reset string) {
 	if w == nil || w.UsedPercent == nil {
-		return nil, ""
+		return nil, nil, ""
 	}
-	rem := 100.0 - *w.UsedPercent
-	if rem < 0 {
-		rem = 0
+	raw := 100.0 - *w.UsedPercent
+	if raw < 0 {
+		raw = 0
 	}
-	if rem > 100 {
-		rem = 100
+	if raw > 100 {
+		raw = 100
 	}
-	rem = math.Round(rem*10) / 10
-	reset := ""
+	r := math.Round(raw*10) / 10
 	if w.ResetsAt > 0 {
 		reset = time.Unix(w.ResetsAt, 0).UTC().Format(time.RFC3339)
 	}
-	return &rem, reset
+	return &r, &raw, reset
 }
 
 func buildAccountCLIEntry(a savedCodexAccount, usageRequested bool) accountCLIEntry {
@@ -166,6 +190,10 @@ func buildAccountCLIEntry(a savedCodexAccount, usageRequested bool) accountCLIEn
 		Plan:       a.Plan,
 		Active:     a.Active,
 	}
+	if usageRequested {
+		avail := false
+		entry.UsageAvailable = &avail
+	}
 	if a.Usage == nil {
 		if usageRequested {
 			entry.RefreshStatus = "unavailable"
@@ -174,10 +202,13 @@ func buildAccountCLIEntry(a savedCodexAccount, usageRequested bool) accountCLIEn
 	}
 	entry.RefreshStatus = a.Usage.Refresh.Status
 	if a.Usage.current() {
-		entry.UsageAvailable = true
-		entry.Rem5h, entry.Resets5hAt = remainingPercentFromUsed(a.Usage.Primary)
-		entry.Rem7d, entry.Resets7dAt = remainingPercentFromUsed(a.Usage.Secondary)
-		if (entry.Rem5h != nil && *entry.Rem5h <= 0) || (entry.Rem7d != nil && *entry.Rem7d <= 0) {
+		avail := true
+		entry.UsageAvailable = &avail
+		var raw5h, raw7d *float64
+		entry.Rem5h, raw5h, entry.Resets5hAt = remainingPercentFromUsed(a.Usage.Primary)
+		entry.Rem7d, raw7d, entry.Resets7dAt = remainingPercentFromUsed(a.Usage.Secondary)
+		// Compute exhaustion from the unrounded remainder so tiny positive values (e.g. 0.04%) do not round to 0%.
+		if (raw5h != nil && *raw5h <= 0) || (raw7d != nil && *raw7d <= 0) {
 			entry.QuotaExhausted = true
 		}
 	} else if usageRequested && entry.RefreshStatus == "" {
@@ -307,7 +338,7 @@ func runAccountsListCommand(args []string, stdout io.Writer) error {
 			fmt.Fprintf(stdout, "  plan=%s", a.Plan)
 		}
 		if fetchUsage {
-			if a.UsageAvailable {
+			if a.UsageAvailable != nil && *a.UsageAvailable {
 				if a.Rem5h != nil {
 					fmt.Fprintf(stdout, "  5h=%.0f%%", *a.Rem5h)
 				}
@@ -385,11 +416,14 @@ func runAccountsSwitchCommand(args []string, stdout io.Writer) error {
 	defer cancel()
 	res, err := accountSvc.ProfileCodexAccounts(ctx, codexAccountRequest{Profile: binding, Action: "switch", Selected: selectedKey}, nil, io.Discard, io.Discard)
 	if err != nil {
-		var pending *accountTurnPending
-		if errors.As(err, &pending) && jsonOutput {
-			busy := pending.busy
-			if len(busy) == 0 && pending.name != "" {
-				busy = []accountBusySession{{Name: pending.name, State: "busy"}}
+		if jsonOutput {
+			var busy []accountBusySession
+			var pending *accountTurnPending
+			if errors.As(err, &pending) {
+				busy = pending.busy
+				if len(busy) == 0 && pending.name != "" {
+					busy = []accountBusySession{{Name: pending.name, State: "busy"}}
+				}
 			}
 			_ = json.NewEncoder(stdout).Encode(accountSwitchOutput{
 				Switched:      false,

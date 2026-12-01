@@ -752,7 +752,7 @@ def main():
             assert view['runtime']['associated'], 'live owned client is unassociated'
             assert view['runtime']['activity']==row['agent_status'], 'Harbor activity differs from Herdr'
             assert view['runtime']['terminal_id']==row['terminal_id']
-            detail=json.loads(run([binary,'show',rec['id']]).stdout)
+            detail=json.loads(run([binary,'show','--json',rec['id']]).stdout)
             assert detail['runtime']['activity']==view['runtime']['activity']
             comparisons.append({'client':rec['cli'],'herdr':row['agent_status'],'harbor':view['runtime']['activity']})
         (root/'runtime-comparison.json').write_text(json.dumps(comparisons,indent=2))

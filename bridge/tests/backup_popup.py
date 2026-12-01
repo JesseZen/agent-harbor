@@ -7,7 +7,6 @@ import json
 import os
 import pathlib
 import re
-import secrets
 import shlex
 import shutil
 import stat
@@ -77,9 +76,11 @@ def parse_global(argv):
         elif arg.startswith("--repo="):
             repo = arg.split("=", 1)[1]
             i += 1
-        elif arg in ("-o", "--option"):
+        elif arg in ("-o", "--option", "--cache-dir", "-p", "--password-file", "--password-command"):
             i += 2
-        elif arg.startswith("--option="):
+        elif arg.startswith(("--option=", "--cache-dir=", "--password-file=", "--password-command=")):
+            i += 1
+        elif arg in ("--no-cache", "--no-lock", "--insecure-tls", "--quiet", "-q", "--verbose", "-v"):
             i += 1
         elif arg == "--json":
             rest.append(arg)
@@ -150,30 +151,41 @@ def copy_entry(src: pathlib.Path, data_root: pathlib.Path):
     copied_bytes = 0
     if not src.exists() and not src.is_symlink():
         return 0, 0
-    rel = str(src).lstrip("/")
+    abs_src = pathlib.Path(os.path.normpath(os.path.abspath(str(src))))
+    rel = str(abs_src).lstrip("/")
     dst = data_root / rel
-    if src.is_symlink():
+    if abs_src.is_symlink():
         dst.parent.mkdir(parents=True, exist_ok=True)
         if dst.exists() or dst.is_symlink():
             dst.unlink()
-        os.symlink(os.readlink(src), dst)
+        os.symlink(os.readlink(abs_src), dst)
         return 1, 0
-    if src.is_dir():
+    if abs_src.is_dir():
         dst.mkdir(parents=True, exist_ok=True)
-        for root, dirs, files in os.walk(src):
+        for root, dirs, files in os.walk(abs_src, followlinks=False):
             root_path = pathlib.Path(root)
             rel_dir = str(root_path).lstrip("/")
             (data_root / rel_dir).mkdir(parents=True, exist_ok=True)
+            real_dirs = []
+            for dname in sorted(dirs):
+                dpath = root_path / dname
+                if dpath.is_symlink():
+                    c_f, c_b = copy_entry(dpath, data_root)
+                    copied_files += c_f
+                    copied_bytes += c_b
+                else:
+                    real_dirs.append(dname)
+            dirs[:] = real_dirs
             for name in sorted(files):
                 fpath = root_path / name
                 c_f, c_b = copy_entry(fpath, data_root)
                 copied_files += c_f
                 copied_bytes += c_b
         return copied_files, copied_bytes
-    if src.is_file():
+    if abs_src.is_file():
         dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dst)
-        return 1, src.stat().st_size
+        shutil.copy2(abs_src, dst)
+        return 1, abs_src.stat().st_size
     return 0, 0
 
 
@@ -241,27 +253,44 @@ def cmd_backup(repo: pathlib.Path, password: str, args):
     verify_repo(repo, password)
     tags = []
     files_from_raw = []
+    files_from_verbatim = []
     paths = []
     i = 0
+    end_opts = False
     while i < len(args):
         a = args[i]
-        if a == "--json":
+        if end_opts:
+            paths.append(a)
+            i += 1
+        elif a == "--":
+            end_opts = True
+            i += 1
+        elif a == "--json":
             i += 1
         elif a == "--tag" and i + 1 < len(args):
-            tags.append(args[i + 1])
+            tags.extend(t for t in args[i + 1].split(",") if t)
             i += 2
         elif a.startswith("--tag="):
-            tags.append(a.split("=", 1)[1])
+            tags.extend(t for t in a.split("=", 1)[1].split(",") if t)
             i += 1
-        elif a == "--parent" and i + 1 < len(args):
+        elif a in ("--parent", "-H", "--host", "--cache-dir", "-o", "--option", "--exclude", "--exclude-file", "--iexclude") and i + 1 < len(args):
             i += 2
-        elif a.startswith("--parent="):
+        elif a.startswith(("--parent=", "--host=", "--cache-dir=", "--option=", "--exclude=", "--exclude-file=", "--iexclude=")):
             i += 1
         elif a == "--files-from-raw" and i + 1 < len(args):
             files_from_raw.append(args[i + 1])
             i += 2
         elif a.startswith("--files-from-raw="):
             files_from_raw.append(a.split("=", 1)[1])
+            i += 1
+        elif a in ("--files-from-verbatim", "--files-from") and i + 1 < len(args):
+            files_from_verbatim.append(args[i + 1])
+            i += 2
+        elif a.startswith("--files-from-verbatim="):
+            files_from_verbatim.append(a.split("=", 1)[1])
+            i += 1
+        elif a.startswith("--files-from="):
+            files_from_verbatim.append(a.split("=", 1)[1])
             i += 1
         elif a.startswith("-"):
             i += 1
@@ -276,20 +305,38 @@ def cmd_backup(repo: pathlib.Path, password: str, args):
 
     total_files = 0
     total_bytes = 0
-    recorded_paths = list(paths)
+    recorded_paths = []
+    seen_recorded = set()
+
+    def record_path(p_str: str):
+        cleaned = os.path.normpath(os.path.abspath(p_str))
+        if cleaned not in seen_recorded:
+            seen_recorded.add(cleaned)
+            recorded_paths.append(cleaned)
+        return pathlib.Path(cleaned)
 
     for raw_list in files_from_raw:
         raw_bytes = pathlib.Path(raw_list).read_bytes()
         for entry in raw_bytes.split(b"\x00"):
             if not entry:
                 continue
-            p = pathlib.Path(entry.decode("utf-8"))
+            p = record_path(entry.decode("utf-8"))
+            c_f, c_b = copy_entry(p, data_root)
+            total_files += c_f
+            total_bytes += c_b
+
+    for verb_list in files_from_verbatim:
+        for line in pathlib.Path(verb_list).read_text(encoding="utf-8").splitlines():
+            if not line:
+                continue
+            p = record_path(line)
             c_f, c_b = copy_entry(p, data_root)
             total_files += c_f
             total_bytes += c_b
 
     for p_str in paths:
-        c_f, c_b = copy_entry(pathlib.Path(p_str), data_root)
+        p = record_path(p_str)
+        c_f, c_b = copy_entry(p, data_root)
         total_files += c_f
         total_bytes += c_b
 
@@ -314,19 +361,62 @@ def cmd_backup(repo: pathlib.Path, password: str, args):
 
 def cmd_ls(repo: pathlib.Path, password: str, args):
     verify_repo(repo, password)
-    positional = [a for a in args if not a.startswith("-")]
+    positional = []
+    end_opts = False
+    for a in args:
+        if end_opts:
+            positional.append(a)
+        elif a == "--":
+            end_opts = True
+        elif not a.startswith("-"):
+            positional.append(a)
     if not positional:
         err_exit(1, "missing snapshot id for ls")
     snap = find_snapshot(repo, positional[0])
     filters = [p.rstrip("/") for p in positional[1:]]
     data_root = repo / "data" / snap.get("data_id", snap["id"])
-    print(json.dumps({"message_type": "snapshot", "id": snap["id"], "short_id": snap["id"][:8]}))
+    print(json.dumps({
+        "message_type": "snapshot",
+        "struct_type": "snapshot",
+        "id": snap["id"],
+        "short_id": snap["id"][:8],
+        "time": snap.get("time", ""),
+        "hostname": snap.get("hostname", "fixture-host"),
+        "tags": snap.get("tags", []),
+        "paths": snap.get("paths", []),
+    }))
     if not data_root.is_dir():
         return
-    for root, dirs, files in os.walk(data_root):
+    for root, dirs, files in os.walk(data_root, followlinks=False):
         dirs.sort()
         files.sort()
         root_p = pathlib.Path(root)
+        real_dirs = []
+        for dname in dirs:
+            full = root_p / dname
+            rel = full.relative_to(data_root)
+            abs_path = "/" + rel.as_posix()
+            if full.is_symlink():
+                if not filters or any(abs_path == f or abs_path.startswith(f + "/") for f in filters):
+                    print(json.dumps({
+                        "message_type": "node",
+                        "struct_type": "node",
+                        "name": dname,
+                        "type": "symlink",
+                        "path": abs_path,
+                        "size": 0,
+                    }))
+            else:
+                real_dirs.append(dname)
+                if not filters or any(abs_path == f or abs_path.startswith(f + "/") for f in filters):
+                    print(json.dumps({
+                        "message_type": "node",
+                        "struct_type": "node",
+                        "name": dname,
+                        "type": "dir",
+                        "path": abs_path,
+                    }))
+        dirs[:] = real_dirs
         for name in files:
             full = root_p / name
             rel = full.relative_to(data_root)
@@ -337,6 +427,7 @@ def cmd_ls(repo: pathlib.Path, password: str, args):
             size = 0 if full.is_symlink() else full.stat().st_size
             print(json.dumps({
                 "message_type": "node",
+                "struct_type": "node",
                 "name": name,
                 "type": node_type,
                 "path": abs_path,
@@ -346,7 +437,15 @@ def cmd_ls(repo: pathlib.Path, password: str, args):
 
 def cmd_dump(repo: pathlib.Path, password: str, args):
     verify_repo(repo, password)
-    positional = [a for a in args if not a.startswith("-")]
+    positional = []
+    end_opts = False
+    for a in args:
+        if end_opts:
+            positional.append(a)
+        elif a == "--":
+            end_opts = True
+        elif not a.startswith("-"):
+            positional.append(a)
     if len(positional) < 2:
         err_exit(1, "dump requires snapshot id and file path")
     snap = find_snapshot(repo, positional[0])
@@ -428,11 +527,22 @@ def cmd_restore(repo: pathlib.Path, password: str, args):
     dst_root = pathlib.Path(target)
     dst_root.mkdir(parents=True, exist_ok=True)
     if data_root.is_dir():
-        for root, dirs, files in os.walk(data_root):
+        for root, dirs, files in os.walk(data_root, followlinks=False):
             root_p = pathlib.Path(root)
             rel_dir = root_p.relative_to(data_root)
             (dst_root / rel_dir).mkdir(parents=True, exist_ok=True)
-            for name in files:
+            real_dirs = []
+            for dname in sorted(dirs):
+                src_d = root_p / dname
+                if src_d.is_symlink():
+                    dst_d = dst_root / rel_dir / dname
+                    if dst_d.exists() or dst_d.is_symlink():
+                        dst_d.unlink()
+                    os.symlink(os.readlink(src_d), dst_d)
+                else:
+                    real_dirs.append(dname)
+            dirs[:] = real_dirs
+            for name in sorted(files):
                 src_f = root_p / name
                 dst_f = dst_root / rel_dir / name
                 if src_f.is_symlink():
@@ -585,23 +695,64 @@ def find_owned_herdr_socket(root: pathlib.Path):
     for sock in root_resolved.rglob("herdr.sock"):
         try:
             st = sock.lstat()
-            if stat.S_ISSOCK(st.st_mode) and str(sock.parent.resolve(strict=True)).startswith(str(root_resolved) + os.sep):
+            parent = sock.parent.resolve(strict=True)
+            if stat.S_ISSOCK(st.st_mode) and (parent == root_resolved or parent.is_relative_to(root_resolved)):
                 return sock, (st.st_dev, st.st_ino)
         except OSError:
             continue
     return None, None
 
 
-def find_owned_tmux_socket(tmux_tmp: pathlib.Path, server_name: str):
-    tmux_tmp_resolved = tmux_tmp.resolve(strict=True)
-    for sock in tmux_tmp_resolved.rglob(server_name):
+RESTIC_GATE_WRAPPER = r'''#!__PYTHON__
+"""Fixture-only restic wrapper that optionally pauses one subcommand for busy/pending UI checks."""
+
+import json
+import os
+import pathlib
+import sys
+import time
+
+REAL_BIN = __REAL_BIN__
+GATE_FILE = __GATE_FILE__
+
+
+def extract_subcommand(argv):
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("-r", "--repo", "-o", "--option", "--cache-dir", "-p", "--password-file", "--password-command"):
+            i += 2
+        elif a.startswith("-"):
+            i += 1
+        else:
+            return a
+    return ""
+
+
+def main():
+    gate_path = pathlib.Path(GATE_FILE)
+    if gate_path.is_file():
         try:
-            st = sock.lstat()
-            if stat.S_ISSOCK(st.st_mode) and str(sock.parent.resolve(strict=True)).startswith(str(tmux_tmp_resolved)):
-                return sock, (st.st_dev, st.st_ino)
-        except OSError:
-            continue
-    return None, None
+            gate = json.loads(gate_path.read_text(encoding="utf-8"))
+        except Exception:
+            gate = None
+        if isinstance(gate, dict) and extract_subcommand(sys.argv[1:]) == gate.get("cmd"):
+            entered = gate.get("entered")
+            if entered:
+                try:
+                    pathlib.Path(entered).write_text("entered\n", encoding="utf-8")
+                except OSError:
+                    pass
+            release = gate.get("release")
+            deadline = time.monotonic() + float(gate.get("timeout", 15.0))
+            while release and not pathlib.Path(release).exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+    os.execv(REAL_BIN, [REAL_BIN, *sys.argv[1:]])
+
+
+if __name__ == "__main__":
+    main()
+'''
 
 
 def main():
@@ -622,9 +773,23 @@ def main():
     raw_root.chmod(0o700)
     root = canonical_pwd(raw_root)
 
+    # Keep tmux socket & runtime paths well below macOS 104-byte AF_UNIX limit.
+    short_sock_dir = None
+    if len(str(root / "tmux.sock")) > 80:
+        raw_short = pathlib.Path(tempfile.mkdtemp(prefix="ahbp-", dir="/tmp"))
+        raw_short.chmod(0o700)
+        short_sock_dir = canonical_pwd(raw_short)
+        tmux_socket = short_sock_dir / "t.sock"
+        sock_owner_root = short_sock_dir
+    else:
+        tmux_socket = root / "tmux.sock"
+        sock_owner_root = root
+
     tmux = shutil.which("tmux")
     if not tmux:
         shutil.rmtree(root, ignore_errors=True)
+        if short_sock_dir is not None:
+            shutil.rmtree(short_sock_dir, ignore_errors=True)
         raise RuntimeError("tmux is required")
 
     env = {
@@ -655,6 +820,12 @@ def main():
         d.mkdir(mode=0o700)
         env[key] = str(d)
 
+    if short_sock_dir is not None:
+        short_rt = short_sock_dir / "rt"
+        short_rt.mkdir(mode=0o700)
+        env["XDG_RUNTIME_DIR"] = str(short_rt)
+        env["TMUX_TMPDIR"] = str(short_sock_dir)
+
     (root / "codex/config.toml").write_text("check_for_update_on_startup = false\n", encoding="utf-8")
     bin_dir = root / "bin"
     bin_dir.mkdir(mode=0o700)
@@ -677,25 +848,34 @@ def main():
 
     # Resolve restic: explicit --restic -> real restic on ambient PATH -> deterministic Python fake.
     restic_kind = "fake"
+    restic_real_bin = bin_dir / "restic-real"
     if args.restic is not None:
         restic_src = verify_executable(args.restic, "--restic")
-        restic_bin = bin_dir / "restic"
-        shutil.copy2(restic_src, restic_bin)
-        restic_bin.chmod(0o700)
+        shutil.copy2(restic_src, restic_real_bin)
+        restic_real_bin.chmod(0o700)
         restic_kind = f"explicit ({restic_src})"
     else:
         system_restic = shutil.which("restic")
         if system_restic:
             restic_src = verify_executable(pathlib.Path(system_restic), "PATH restic")
-            restic_bin = bin_dir / "restic"
-            shutil.copy2(restic_src, restic_bin)
-            restic_bin.chmod(0o700)
+            shutil.copy2(restic_src, restic_real_bin)
+            restic_real_bin.chmod(0o700)
             restic_kind = f"system ({restic_src})"
         else:
-            restic_bin = bin_dir / "restic"
-            restic_bin.write_text(FAKE_RESTIC_SCRIPT, encoding="utf-8")
-            restic_bin.chmod(0o700)
+            fake_text = FAKE_RESTIC_SCRIPT.replace("#!/usr/bin/env python3", f"#!{sys.executable}", 1)
+            restic_real_bin.write_text(fake_text, encoding="utf-8")
+            restic_real_bin.chmod(0o700)
             restic_kind = "deterministic Python fake"
+
+    gate_file = root / "restic-gate.json"
+    restic_bin = bin_dir / "restic"
+    restic_bin.write_text(
+        RESTIC_GATE_WRAPPER.replace("__PYTHON__", sys.executable)
+        .replace("__REAL_BIN__", repr(str(restic_real_bin)))
+        .replace("__GATE_FILE__", repr(str(gate_file))),
+        encoding="utf-8",
+    )
+    restic_bin.chmod(0o700)
 
     bridge_home = root / "harbor"
     bridge_home.mkdir(mode=0o700)
@@ -720,7 +900,6 @@ def main():
     env["AGENT_HARBOR_BRIDGE_HOME"] = str(bridge_home)
     env["AGENT_HARBOR_RESTIC_BIN"] = str(restic_bin)
 
-    tmux_server = f"ah-bkp-{os.getpid()}-{secrets.token_hex(3)}"
     recorded_herdr_socket = (None, None)
     recorded_tmux_socket = (None, None)
 
@@ -741,7 +920,7 @@ def main():
         return res
 
     def tm(*tmux_args, check=True):
-        return run([tmux, "-f", "/dev/null", "-L", tmux_server, *tmux_args], check=check).stdout
+        return run([tmux, "-f", "/dev/null", "-S", str(tmux_socket), *tmux_args], check=check).stdout
 
     def capture(color=False):
         return tm("capture-pane", "-ep" if color else "-p", "-t", "app:0.0")
@@ -834,12 +1013,27 @@ def main():
         launcher.chmod(0o700)
 
         tm("new-session", "-d", "-s", "app", "-x", "160", "-y", "45", "-c", str(project_dir), str(launcher))
-        recorded_tmux_socket = find_owned_tmux_socket(root / "tmux-tmp", tmux_server)
-        assert recorded_tmux_socket[0] is not None, "failed to record isolated tmux server socket inside fixture"
+        t_st = tmux_socket.lstat()
+        assert stat.S_ISSOCK(t_st.st_mode), f"expected isolated tmux socket at {tmux_socket}"
+        recorded_tmux_socket = (tmux_socket, (t_st.st_dev, t_st.st_ino))
 
-        wait_text("Harbor ^B a", timeout=30.0)
-        recorded_herdr_socket = find_owned_herdr_socket(root)
-        assert recorded_herdr_socket[0] is not None, "failed to record fixture-owned Herdr socket"
+        herdr_dir = bridge_home / "herdr"
+        herdr_wrapper = herdr_dir / "bin" / "herdr"
+
+        def herdr_ui_ready(screen: str) -> bool:
+            nonlocal recorded_herdr_socket
+            if recorded_herdr_socket[0] is None and herdr_dir.is_dir():
+                recorded_herdr_socket = find_owned_herdr_socket(herdr_dir)
+            if recorded_herdr_socket[0] is None:
+                return False
+            if not any(tok in screen for tok in ("Harbor ^B a", "⚓ F2", "agents")):
+                return False
+            if herdr_wrapper.exists():
+                return run([herdr_wrapper, "pane", "list"], check=False, timeout=10).returncode == 0
+            return True
+
+        wait_for(herdr_ui_ready, "Herdr 0.9.5 UI readiness & owned herdr.sock", timeout=35.0)
+        assert recorded_herdr_socket[0] is not None, "failed to record fixture-owned Herdr socket under <bridgeHome>/herdr/"
 
         # 1. Open Settings -> Snapshots & backup -> verify unconfigured state.
         open_snapshots_from_settings()
@@ -949,6 +1143,116 @@ def main():
             wait_absent("┌popup")
             print(f"PASS Snapshots & backup popup verified at {cols}x{rows}", flush=True)
 
+        # 4. P2-2: Verify clicking ✕ while busy (backup mutation in flight) does NOT kill the popup,
+        #    and resizing across all 4 viewport sizes while rollback preview is pending keeps layout intact.
+        tm("resize-window", "-t", "app:0", "-x", "160", "-y", "45")
+        time.sleep(0.35)
+        open_snapshots_from_settings()
+        wait_for(
+            lambda s: "Loading…" not in s and "Loading snapshots…" not in s and "Recent snapshots" in s,
+            "Snapshots & backup ready before busy-close check",
+            timeout=25.0,
+        )
+
+        def arm_restic_gate(cmd_name: str):
+            entered = root / f"gate-{cmd_name}.entered"
+            release = root / f"gate-{cmd_name}.release"
+            for p in (entered, release, gate_file):
+                if p.exists():
+                    p.unlink()
+            gate_file.write_text(
+                json.dumps({"cmd": cmd_name, "entered": str(entered), "release": str(release), "timeout": 15.0}),
+                encoding="utf-8",
+            )
+            return entered, release
+
+        def clear_restic_gate(*paths):
+            for p in (*paths, gate_file):
+                if p.exists():
+                    try:
+                        p.unlink()
+                    except OSError:
+                        pass
+
+        # 4a. Slow backup mutation in flight (`busy`): clicking ✕ must NOT close the popup mid-mutation.
+        bkp_entered, bkp_release = arm_restic_gate("backup")
+        try:
+            keys("b")
+            wait_for(
+                lambda s: "Running backup snapshot" in s and bkp_entered.exists(),
+                "slow backup mutation in flight",
+                timeout=20.0,
+            )
+            click_header_glyph("✕")
+            time.sleep(0.45)
+            busy_screen = capture()
+            assert "┌popup" in busy_screen, f"clicking ✕ killed popup while backup mutation was busy:\n{busy_screen}"
+            assert "Running backup snapshot" in busy_screen or "Snapshots & backup" in busy_screen, (
+                f"popup left busy backup state prematurely after ✕:\n{busy_screen}"
+            )
+            bkp_release.write_text("go\n", encoding="utf-8")
+            wait_for(
+                lambda s: "Running backup snapshot" not in s and "Loading…" not in s and ("2 snapshots" in s or "Snapshot " in s),
+                "slow backup mutation completed cleanly",
+                timeout=25.0,
+            )
+        finally:
+            bkp_release.write_text("go\n", encoding="utf-8")
+            clear_restic_gate(bkp_entered, bkp_release)
+        print("PASS busy-close guard verified: ✕ ignored while backup mutation is in flight", flush=True)
+
+        # 4b. Pending preview resize check across all 4 sizes (160x45, 100x30, 80x24, 60x24).
+        # Re-open cleanly to guarantee cursor starts at row 0 (Repository), then open snapshot 0 while `dump` is paused.
+        click_header_glyph("✕")
+        wait_absent("┌popup")
+        open_snapshots_from_settings()
+        wait_for(
+            lambda s: "Loading…" not in s and "Loading snapshots…" not in s and "Recent snapshots" in s,
+            "Snapshots & backup ready before pending-preview resize check",
+            timeout=25.0,
+        )
+        # Cursor starts on Repository (0) -> 6 downs to snapshot 0 (Schedule, AutoStop, PreUpdate, Projects, Creds, snap:0).
+        keys("Down", "Down", "Down", "Down", "Down", "Down")
+        prev_entered, prev_release = arm_restic_gate("dump")
+        try:
+            keys("Enter")
+            wait_for(
+                lambda s: "Inspecting snapshot manifest" in s and prev_entered.exists(),
+                "pending rollback preview in flight",
+                timeout=20.0,
+            )
+            for cols, rows in OUTER_SIZES:
+                tm("resize-window", "-t", "app:0", "-x", str(cols), "-y", str(rows))
+                time.sleep(0.35)
+                pending_screen = capture()
+                assert "┌popup" in pending_screen, f"popup disappeared during pending preview resize to {cols}x{rows}:\n{pending_screen}"
+                _, pending_header = popup_header_row()
+                assert "←" in pending_header and "✕" in pending_header, (
+                    f"{cols}x{rows} pending preview header missing ←/✕: {pending_header!r}"
+                )
+                assert "Preview failed" not in pending_screen, (
+                    f"{cols}x{rows} pending preview failed during resize:\n{pending_screen}"
+                )
+                assert "Inspecting snapshot manifest" in pending_screen or "[1]" in pending_screen, (
+                    f"{cols}x{rows} pending preview layout broken during resize:\n{pending_screen}"
+                )
+            prev_release.write_text("go\n", encoding="utf-8")
+            wait_for(
+                lambda s: "[1]" in s and "[2]" in s and "Inspecting snapshot manifest" not in s,
+                "rollback preview completed cleanly after 4-size pending resize",
+                timeout=25.0,
+            )
+            finished_screen = capture()
+            assert "Preview failed" not in finished_screen, f"rollback preview failed after pending resize:\n{finished_screen}"
+        finally:
+            prev_release.write_text("go\n", encoding="utf-8")
+            clear_restic_gate(prev_entered, prev_release)
+        keys("Escape")
+        wait_text("Configuration")
+        click_header_glyph("✕")
+        wait_absent("┌popup")
+        print("PASS pending-preview 4-size resize verified across 160x45, 100x30, 80x24, 60x24", flush=True)
+
         print("PASS backup_popup 4-size acceptance complete", flush=True)
     finally:
         # Verify Herdr socket ownership strictly inside fixture root before stopping.
@@ -960,12 +1264,12 @@ def main():
                 if (
                     stat.S_ISSOCK(st.st_mode)
                     and (st.st_dev, st.st_ino) == sock_id
-                    and str(sock_parent).startswith(str(root) + os.sep)
+                    and sock_parent.is_relative_to(root)
                 ):
                     run([harbor_bin, "stop"], check=False, timeout=20)
         except Exception:
             pass
-        # Verify tmux server socket ownership strictly inside fixture root before killing server.
+        # Verify tmux server socket ownership strictly inside fixture socket root before killing server.
         try:
             t_sock, t_id = recorded_tmux_socket
             if t_sock is not None and t_id is not None and t_sock.exists():
@@ -974,12 +1278,14 @@ def main():
                 if (
                     stat.S_ISSOCK(st.st_mode)
                     and (st.st_dev, st.st_ino) == t_id
-                    and str(t_parent).startswith(str(root) + os.sep)
+                    and (t_parent == sock_owner_root or t_parent.is_relative_to(sock_owner_root))
                 ):
-                    run([tmux, "-f", "/dev/null", "-L", tmux_server, "kill-server"], check=False, timeout=10)
+                    run([tmux, "-f", "/dev/null", "-S", str(tmux_socket), "kill-server"], check=False, timeout=10)
         except Exception:
             pass
         shutil.rmtree(root, ignore_errors=True)
+        if short_sock_dir is not None:
+            shutil.rmtree(short_sock_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

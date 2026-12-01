@@ -101,9 +101,29 @@ func (login *stagedCodexLogin) close() {
 	}
 }
 
-type accountTurnPending struct{ name string }
+type accountBusySession struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	State string `json:"state"`
+}
+
+type accountTurnPending struct {
+	name string
+	busy []accountBusySession
+}
 
 func (pending *accountTurnPending) Error() string {
+	if len(pending.busy) > 1 {
+		names := make([]string, 0, len(pending.busy))
+		for _, b := range pending.busy {
+			if b.State != "" {
+				names = append(names, fmt.Sprintf("%s (%s)", b.Name, b.State))
+			} else {
+				names = append(names, b.Name)
+			}
+		}
+		return "Waiting for busy sessions to finish: " + strings.Join(names, ", ")
+	}
 	return "Waiting for " + pending.name + " to finish…"
 }
 
@@ -341,18 +361,23 @@ func accountIdleSessions(ctx context.Context, sessions []session) ([]session, er
 
 func checkManagedSessionsIdle(ctx context.Context, sessions []session, refusalSuffix string) ([]session, error) {
 	var views []sessionView
+	var starting []accountBusySession
 	for _, s := range sessions {
 		if s.Mode == "magpie" && !joinedCodex(s) {
 			continue
 		}
 		if sessionLaunchPending(s) {
-			return nil, &accountTurnPending{name: s.Name + " starting"}
+			starting = append(starting, accountBusySession{ID: s.ID, Name: s.Name, State: "starting"})
+			continue
 		}
 		if processGroupActive(s.ProcessGroup) {
 			views = append(views, sessionView{session: s})
 		}
 	}
 	if len(views) == 0 {
+		if len(starting) > 0 {
+			return nil, &accountTurnPending{name: starting[0].Name + " starting", busy: starting}
+		}
 		return nil, ctx.Err()
 	}
 	socket, identity, agents, err := herdrAgentSnapshot(ctx)
@@ -360,6 +385,9 @@ func checkManagedSessionsIdle(ctx context.Context, sessions []session, refusalSu
 		return nil, ctx.Err()
 	}
 	if err != nil {
+		if len(starting) > 0 {
+			return nil, &accountTurnPending{name: starting[0].Name + " starting", busy: starting}
+		}
 		return nil, fmt.Errorf("%s: Herdr activity is unavailable; %s", views[0].Name, refusalSuffix)
 	}
 	observed := make(map[int]herdrAgent)
@@ -369,7 +397,11 @@ func checkManagedSessionsIdle(ctx context.Context, sessions []session, refusalSu
 		}
 	}
 	var live []session
-	var pending *accountTurnPending
+	busy := append([]accountBusySession(nil), starting...)
+	firstName := ""
+	if len(starting) > 0 {
+		firstName = starting[0].Name + " starting"
+	}
 	for index, view := range views {
 		if !processGroupActive(view.ProcessGroup) {
 			continue
@@ -378,13 +410,20 @@ func checkManagedSessionsIdle(ctx context.Context, sessions []session, refusalSu
 		if !ok || !agent.LaunchPending && agent.Activity != "idle" && agent.Activity != "done" && agent.Activity != "working" && agent.Activity != "blocked" {
 			return nil, fmt.Errorf("%s: Herdr could not verify window activity; %s", view.Name, refusalSuffix)
 		}
-		if (agent.LaunchPending || agent.Activity == "working" || agent.Activity == "blocked") && pending == nil {
-			pending = &accountTurnPending{name: view.Name}
+		if agent.LaunchPending || agent.Activity == "working" || agent.Activity == "blocked" {
+			state := agent.Activity
+			if agent.LaunchPending {
+				state = "starting"
+			}
+			busy = append(busy, accountBusySession{ID: view.ID, Name: view.Name, State: state})
+			if firstName == "" {
+				firstName = view.Name
+			}
 		}
 		live = append(live, view.session)
 	}
-	if pending != nil {
-		return nil, pending
+	if len(busy) > 0 {
+		return nil, &accountTurnPending{name: firstName, busy: busy}
 	}
 	return live, ctx.Err()
 }

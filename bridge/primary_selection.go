@@ -130,7 +130,7 @@ func observeAfterPrimarySelection(s *session, ref *herdrIdentity) bool {
 	if s.Conversation.Status == "conflict" && s.Conversation.ObservedReference != nil && *s.Conversation.ObservedReference == *ref {
 		return false
 	}
-	s.Conversation.Status, s.Conversation.ObservedReference = "conflict", ref
+	recordConflictEvidence(s.Conversation, *ref, time.Now().UTC())
 	s.Recovery = "needs_review"
 	s.IdentityWarning = "Codex reported a different conversation without a confirmed primary selection. Review the saved target before recovery."
 	if valid {
@@ -196,6 +196,7 @@ func savePrimarySelection(id, socket, socketID string, report primarySelectionRe
 			reference := herdrIdentity{Source: "herdr:codex", Agent: "codex", Kind: "id", Value: report.SelectedID}
 			updated := *evidence
 			updated.Reference, updated.ObservedReference = reference, &reference
+			clearConflictEvidence(&updated)
 			updated.Status, updated.Provenance = "observed", "herdr-pane-observation"
 			updated.RunToken, updated.Pane, updated.SocketIdentity = report.RunToken, report.Pane, socketID
 			updated.ObservedAt = time.Now().UTC()

@@ -148,19 +148,11 @@ func run(args []string) error {
 	case "create", "new":
 		return newSessionCommand(args[0], args[1:])
 	case "sessions":
-		if len(args) > 2 || len(args) == 2 && args[1] != "--json" {
-			return errors.New("usage: sessions [--json]")
-		}
-		return listSessions(len(args) == 2)
+		return sessionsCommand(args[1:])
 	case "show":
-		if len(args) != 2 {
-			return errors.New("usage: show SESSION_ID")
-		}
-		view, err := appService.Get(args[1])
-		if err != nil {
-			return err
-		}
-		return json.NewEncoder(os.Stdout).Encode(view)
+		return showCommand(args[1:])
+	case "accounts":
+		return accountsCommand(args[1:])
 	case "context":
 		return contextCommand(args[1:])
 	case "reassociate":
@@ -211,7 +203,10 @@ func run(args []string) error {
 		return appService.Start(sessionApproval{Session: s, Observation: &view.Runtime, Confirmed: true})
 	case "help", "--help", "-h":
 		fmt.Println("  update [--version TAG] | uninstall  manage a script installation (ah is an alias)")
-		fmt.Println("agent-harbor-bridge: open, stop, settings, settings-recover, create, start, sessions, show, context, edit, bind, verify, reassociate, resume, stop-session, rename, remove, focus, route, new, models, race, magpie, profiles, cli, ext, skill")
+		fmt.Println("agent-harbor-bridge: open, stop, settings, settings-recover, create, start, sessions, show, context, edit, bind, verify, reassociate, resume, stop-session, rename, remove, focus, route, new, models, race, magpie, profiles, accounts, cli, ext, skill")
+		fmt.Println("  sessions [--running] [--health ...] [--client ...] [--dir ...] [--parent ...] [--limit N] [--all] [--json [--full]]")
+		fmt.Println("  show [--json] SESSION_ID  inspect one session's live, saved, and conflict identity")
+		fmt.Println("  accounts list|switch  inspect or switch scoped Codex Profile accounts")
 		fmt.Println("  context [--json] [SESSION_ID]  inspect context usage and compaction headroom")
 		fmt.Println("  magpie status|bind|start|stop|manage|web|use  verified Magpie instances")
 		fmt.Println("  race [status|stop] [--instance ID] [--model ID]  local Model Race Web workbench")
@@ -254,7 +249,7 @@ Recovery:
 }
 
 func usage() error {
-	return errors.New("usage: agent-harbor-bridge {open|stop|settings|settings-recover|create|start|sessions|show|context|edit|bind|verify|resume|stop-session|rename|remove|focus|route|new|models|race|magpie|profiles|cli|remote|ext|skill}")
+	return errors.New("usage: agent-harbor-bridge {open|stop|settings|settings-recover|create|start|sessions|show|context|edit|bind|verify|reassociate|resume|stop-session|rename|remove|focus|route|new|models|race|magpie|profiles|accounts|cli|remote|ext|skill}")
 }
 
 func checkDirectory(path string) (string, error) {
@@ -283,39 +278,4 @@ func checkDirectory(path string) (string, error) {
 		return "", errors.New("working directory is not a directory")
 	}
 	return abs, nil
-}
-
-func listSessions(jsonOutput bool) error {
-	sessions, err := appService.List()
-	if err != nil {
-		return err
-	}
-	if jsonOutput {
-		return json.NewEncoder(os.Stdout).Encode(sessions)
-	}
-	if len(sessions) == 0 {
-		fmt.Println("No sessions yet.")
-		return nil
-	}
-	for _, s := range sessions {
-		fmt.Printf("Session  %q\n  Name       %q\n  Directory  %q\n  CLI        %q\n  Connection %q\n  Status     %q\n", s.ID, s.Name, s.WorkingDirectory, s.CLI, s.Mode, s.Status)
-		fmt.Printf("  Profile    %q\n", profileLabel(s.Profile))
-		if s.DiscoveryWarning != "" {
-			fmt.Println("  Warning    " + s.DiscoveryWarning)
-		}
-		if s.Reason != "" {
-			fmt.Printf("  Health     %q\n  Reason     %q\n", "Needs attention", s.Reason)
-		}
-		if s.Mode == "magpie" {
-			fmt.Printf("  Instance   %q\n  Address    %q\n  Model      %q\n", s.InstanceID, s.MagpieURL, s.MagpieModel)
-		}
-		if s.CodexSessionID != "" {
-			fmt.Printf("  Codex ID   %s\n", s.CodexSessionID)
-		}
-		if s.ReportedCodexID != "" {
-			fmt.Printf("  Later ID   %s\n", s.ReportedCodexID)
-		}
-		fmt.Println()
-	}
-	return nil
 }

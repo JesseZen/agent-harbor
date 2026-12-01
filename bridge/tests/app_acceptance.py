@@ -323,7 +323,7 @@ def main():
             # The foreground run must still appear once and be focusable,
             # without claiming that its conversation identity is established.
             def fresh_target():
-                views=json.loads(run([binary,'sessions','--json']).stdout)
+                views=json.loads(run([binary,'sessions','--json','--full','--all']).stdout)
                 same=[v for v in views if v.get('herdr_pane')==rec['herdr_pane']]
                 if len(same)!=1 or same[0]['id']!=rec['id'] or same[0].get('external'):
                     return None
@@ -744,7 +744,7 @@ def main():
         (root/'connections-before.json').write_text(json.dumps(saved,indent=2))
         print('PASS three interactive UI-created Codex sessions, separate Magpie providers and native connection',flush=True)
         upstream=json.loads(run([wrapper,'agent','list']).stdout)['result']['agents']
-        observed=json.loads(run([binary,'sessions','--json']).stdout)
+        observed=json.loads(run([binary,'sessions','--json','--full','--all']).stdout)
         comparisons=[]
         for rec in records():
             row=next(x for x in upstream if x['pane_id']==rec['herdr_pane'])
@@ -791,7 +791,7 @@ def main():
             wait(lambda:any(x['pane_id']==manual and x.get('focused') for x in json.loads(run([wrapper,'pane','list']).stdout)['result']['panes']),'manual external pane focused')
             turn('AH_EXTERNAL_STATUS',native)
             def external_ready():
-                views=json.loads(run([binary,'sessions','--json']).stdout)
+                views=json.loads(run([binary,'sessions','--json','--full','--all']).stdout)
                 return next((x for x in views if x.get('external') and x['herdr_pane']==manual and x['runtime'].get('observed_reference')),None)
             extview=wait(external_ready,'manual external client in authoritative runtime')
             external_session_id=extview['runtime']['observed_reference']['value']
@@ -849,7 +849,7 @@ def main():
         print('PASS explicit restored-shell end evidence for all three original runs',flush=True)
 
         if a.replacement:
-            assert not any(r['running'] for r in json.loads(run([binary,'sessions','--json']).stdout)), 'restart silently recovered a client'
+            assert not any(r['running'] for r in json.loads(run([binary,'sessions','--json','--full','--all']).stdout)), 'restart silently recovered a client'
             for rec in records():
                 assert rec['conversation']['reference']==saved_references[rec['name']], 'restart changed full reference'
                 if rec['conversation']['status']!='observed':
@@ -872,7 +872,7 @@ def main():
                 if name=='UI-Native':
                     screen('Native route or login may have changed')
                     screen('A provider name does not verify its destination')
-                assert not next(r for r in json.loads(run([binary,'sessions','--json']).stdout) if r['name']==name)['running'], 'Details launched before confirmation'
+                assert not next(r for r in json.loads(run([binary,'sessions','--json','--full','--all']).stdout) if r['name']==name)['running'], 'Details launched before confirmation'
                 key('Escape');screen('Resume conversation');key('Up')
             key('Enter');screen('Ask Codex');time.sleep(1);turn(marker,relay)
             wait(lambda:any(first in marks and marker in marks for _,marks in relay.observed),'history '+name)
@@ -946,7 +946,7 @@ def main():
         popup();key('/');text('UI-B');key('Enter');key('s');screen('Stop process');reviewed_confirm();time.sleep(.5)
         if 'Harbor · Profile:' in capture():key('q')
         if a.replacement:
-            stopped=json.loads(run([binary,'sessions','--json']).stdout)
+            stopped=json.loads(run([binary,'sessions','--json','--full','--all']).stdout)
             (root/'after-ui-stop.json').write_text(json.dumps(stopped,indent=2))
             rec=next(r for r in stopped if r['name']=='UI-B')
             if rec['running']:
@@ -955,7 +955,7 @@ def main():
                 result=run([binary,'stop-session',rec['id']],check=False,input='yes\n')
                 (root/'explicit-stop-retry.txt').write_text(result.stdout+result.stderr)
                 assert result.returncode==0, 'explicit stop retry failed'
-            wait(lambda:not next(r for r in json.loads(run([binary,'sessions','--json']).stdout) if r['name']=='UI-B')['running'],'stopped UI-B before removal')
+            wait(lambda:not next(r for r in json.loads(run([binary,'sessions','--json','--full','--all']).stdout) if r['name']=='UI-B')['running'],'stopped UI-B before removal')
         history_before = {str(p): p.read_bytes() for p in (root/'codex/sessions').rglob('*'+saved['UI-B'][0]+'*') if p.is_file()}
         assert history_before
         popup();key('/');text('UI-B');key('Enter');key('x');screen('Remove record');reviewed_confirm()

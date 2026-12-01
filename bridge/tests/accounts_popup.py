@@ -333,7 +333,7 @@ def exercise_live_switch(args, provider, root, harbor, wrapper, run, wait, see, 
     wait(startup_ready, "Codex startup")
 
     def record():
-        return next(iter(json.loads(run(harbor, "sessions", "--json"))), {})
+        return next(iter(json.loads(run(harbor, "sessions", "--json", "--full", "--all"))), {})
 
     wait(lambda: record().get("process_group"), "Harbor recorded the running Codex")
     started = record()

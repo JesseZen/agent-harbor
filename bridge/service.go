@@ -47,6 +47,7 @@ type sessionApproval struct {
 	DevelopmentQuery         bool
 	QueryUncertaintyAccepted bool
 	SavedReferenceAccepted   bool
+	AcceptObservedConflict   bool
 	Confirmed                bool
 	OverrideReason           string
 	claudeGatewayKey         string
@@ -214,6 +215,129 @@ func (harborService) list(ctx context.Context, backgroundHealth bool) ([]session
 	}
 	return views, nil
 }
+type sessionListFilter struct {
+	IncludeArchived bool
+	RunningOnly     bool
+	Health          string
+	Client          string
+	Directory       string
+	ParentID        string
+	Limit           int
+}
+
+func normalizeFilterDirectory(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return ""
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return filepath.Clean(path)
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return filepath.Clean(abs)
+}
+
+func (harborService) listFiltered(ctx context.Context, filter sessionListFilter) ([]sessionView, error) {
+	var all []session
+	err := withSessions(func(records []session) ([]session, error) { all = append([]session{}, records...); return nil, nil })
+	if err != nil {
+		return nil, err
+	}
+	sort.SliceStable(all, func(i, j int) bool {
+		a, b := all[i].CreatedAt, all[j].CreatedAt
+		if all[i].LastActivityAt != nil {
+			a = *all[i].LastActivityAt
+		}
+		if all[j].LastActivityAt != nil {
+			b = *all[j].LastActivityAt
+		}
+		return a.After(b)
+	})
+	stubs := make([]sessionView, 0, len(all))
+	for _, s := range all {
+		stubs = append(stubs, sessionView{session: s})
+	}
+	merged, discoveryErr := mergeHerdrAgents(ctx, stubs)
+	if discoveryErr != nil {
+		if len(merged) == 0 {
+			return merged, discoveryErr
+		}
+		for i := range merged {
+			merged[i].DiscoveryWarning = discoveryErr.Error()
+		}
+	}
+	wantDir := normalizeFilterDirectory(filter.Directory)
+	wantClient := strings.ToLower(strings.TrimSpace(filter.Client))
+	wantHealth := strings.ToLower(strings.TrimSpace(filter.Health))
+	candidates := make([]sessionView, 0, len(merged))
+	for _, v := range merged {
+		if !filter.IncludeArchived && v.Archived {
+			continue
+		}
+		if filter.RunningOnly && !v.Running {
+			continue
+		}
+		if wantClient != "" && strings.ToLower(v.CLI) != wantClient {
+			continue
+		}
+		if wantDir != "" && normalizeFilterDirectory(v.WorkingDirectory) != wantDir {
+			continue
+		}
+		if filter.ParentID != "" && v.ParentID != filter.ParentID {
+			continue
+		}
+		candidates = append(candidates, v)
+	}
+	if wantHealth == "" && filter.Limit > 0 && len(candidates) > filter.Limit {
+		candidates = candidates[:filter.Limit]
+	}
+	out := make([]sessionView, 0, len(candidates))
+	for _, v := range candidates {
+		v = hydrateCLIViewHealthAndStatus(v)
+		if wantHealth != "" && strings.ToLower(v.Health) != wantHealth {
+			continue
+		}
+		out = append(out, v)
+		if filter.Limit > 0 && len(out) >= filter.Limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+func hydrateCLIViewHealthAndStatus(v sessionView) sessionView {
+	if v.External {
+		if v.Reason != "" {
+			v.Health = "needs_review"
+		} else {
+			v.Health = "not_checked"
+		}
+		return v
+	}
+	liveReason := v.Reason
+	derived := deriveSession(v.session)
+	v.WriterLockCheck = derived.WriterLockCheck
+	if liveReason != "" {
+		v.Reason = liveReason
+	} else {
+		v.Reason = derived.Reason
+	}
+	if v.Reason != "" {
+		v.Health = "needs_review"
+	} else {
+		v.Health = "ready"
+	}
+	if v.CLI == agyClient && v.RunToken != "" {
+		v.AGYStatus = loadSessionAGYStatus(v.session)
+	} else if v.CLI == "codex" && v.RunToken != "" {
+		v.CodexStatus = loadSessionCodexStatus(v.session)
+	}
+	return v
+}
+
 func (h harborService) Get(id string) (sessionView, error) {
 	return h.get(context.Background(), id, false)
 }
@@ -221,14 +345,74 @@ func (h harborService) GetContext(ctx context.Context, id string) (sessionView, 
 	return h.get(ctx, id, true)
 }
 func (h harborService) get(ctx context.Context, id string, cached bool) (sessionView, error) {
-	views, err := h.list(ctx, cached)
+	var all []session
+	err := withSessions(func(records []session) ([]session, error) { all = append([]session{}, records...); return nil, nil })
 	if err != nil {
 		return sessionView{}, err
 	}
-	for _, v := range views {
-		if v.ID == id {
+	isExternal := strings.HasPrefix(id, "external:")
+	if !isExternal {
+		foundRecord := false
+		for _, s := range all {
+			if s.ID == id {
+				foundRecord = true
+				break
+			}
+		}
+		if !foundRecord {
+			return sessionView{}, errors.New("session no longer available; refresh")
+		}
+	}
+	stubs := make([]sessionView, 0, len(all))
+	for _, s := range all {
+		stubs = append(stubs, sessionView{session: s})
+	}
+	merged, discoveryErr := mergeHerdrAgents(ctx, stubs)
+	if discoveryErr != nil && len(merged) == 0 {
+		return sessionView{}, discoveryErr
+	}
+	for _, v := range merged {
+		if v.ID != id {
+			continue
+		}
+		if discoveryErr != nil {
+			v.DiscoveryWarning = discoveryErr.Error()
+		}
+		if v.External {
+			if v.Reason != "" {
+				v.Health = "needs_review"
+			} else {
+				v.Health = "not_checked"
+			}
 			return v, nil
 		}
+		liveReason := v.Reason
+		var derived sessionView
+		if cached {
+			derived = cachedSessionHealth(v.session)
+		} else {
+			derived = deriveSession(v.session)
+		}
+		v.WriterLockCheck = derived.WriterLockCheck
+		if liveReason != "" {
+			v.Reason = liveReason
+		} else {
+			v.Reason = derived.Reason
+		}
+		if cached {
+			v.Health = derived.Health
+		} else {
+			v.Health = "not_checked"
+		}
+		if v.Reason != "" {
+			v.Health = "needs_review"
+		}
+		if v.CLI == agyClient && v.RunToken != "" {
+			v.AGYStatus = loadSessionAGYStatus(v.session)
+		} else if v.CLI == "codex" && v.RunToken != "" {
+			v.CodexStatus = loadSessionCodexStatus(v.session)
+		}
+		return v, nil
 	}
 	return sessionView{}, errors.New("session no longer available; refresh")
 }

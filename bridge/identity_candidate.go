@@ -167,9 +167,8 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 					}
 					if conflictObservedThisRun && !finalReadUnresolved && state == "missing" && s.Conversation != nil {
 						s.Conversation.Status = "conflict"
-						if conflictRef != nil && (s.Conversation.ObservedReference == nil || *s.Conversation.ObservedReference == s.Conversation.Reference) {
-							copied := *conflictRef
-							s.Conversation.ObservedReference = &copied
+						if conflictRef != nil {
+							recordConflictEvidence(s.Conversation, *conflictRef, now)
 						}
 						s.Recovery = "needs_review"
 						if conflictWarning != "" {
@@ -217,9 +216,8 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 					s.Recovery = "needs_review"
 					if s.Conversation != nil {
 						s.Conversation.Status = "conflict"
-						if conflictRef != nil && (s.Conversation.ObservedReference == nil || *s.Conversation.ObservedReference == s.Conversation.Reference) {
-							copied := *conflictRef
-							s.Conversation.ObservedReference = &copied
+						if conflictRef != nil {
+							recordConflictEvidence(s.Conversation, *conflictRef, now)
 						}
 					}
 					if conflictWarning != "" {
@@ -301,6 +299,7 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 						s.IdentityWarning = ""
 					}
 					if canFollow {
+						clearConflictEvidence(s.Conversation)
 						s.ReportedCodexID = ""
 						s.CandidateIDs = nil
 						s.Candidates = nil
@@ -315,13 +314,14 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 					if duplicateActive {
 						s.IdentityWarning = "Conversation is already active in another session; inspect details and review recovery."
 					} else {
-						s.IdentityWarning = "Pane identity is initial/unverified or changed; inspect show and use reassociate with the saved reference to explicitly review the original conversation and connection."
+						s.IdentityWarning = "Pane identity is initial/unverified or changed; inspect the active conversation in the pane (or 'ah show " + s.ID + "'), then stop the session to pick a target in Harbor Sessions (Enter) or run 'ah reassociate'."
 					}
 					if status == "conflict" {
 						finalReadUnresolved = false
 						copied := *ref
 						conflictRef = &copied
 						conflictWarning = s.IdentityWarning
+						recordConflictEvidence(s.Conversation, copied, now)
 					}
 					if s.CLI == "codex" && ref.Kind == "id" && ref.Value != s.CodexSessionID {
 						s.ReportedCodexID = ref.Value

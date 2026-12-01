@@ -182,7 +182,7 @@ def run_fixture(args, root, env, harbor, source_socket, proxy_socket, project):
         session_file.write_text(json.dumps(records + [ended]))
         session_file.chmod(0o600)
         def managed_runs():
-            views = json.loads(run(binary, 'sessions', '--json').strip())
+            views = json.loads(run(binary, 'sessions', '--json', '--full', '--all').strip())
             return all(any(view['id'] == record['id'] and view['runtime'].get('run_verified') for view in views)
                        for record in records)
         env['HERDR_SOCKET_PATH'] = str(proxy_socket)
@@ -190,7 +190,7 @@ def run_fixture(args, root, env, harbor, source_socket, proxy_socket, project):
             try:
                 until(managed_runs, 'verified fixture runs')
             except RuntimeError:
-                views = json.loads(run(binary, 'sessions', '--json'))
+                views = json.loads(run(binary, 'sessions', '--json', '--full', '--all'))
                 raise RuntimeError([(view['name'], view.get('external'), view['runtime']['presence'],
                                      view['runtime'].get('run_verified'), bool(view.get('discovery_warning')))
                                     for view in views]) from None

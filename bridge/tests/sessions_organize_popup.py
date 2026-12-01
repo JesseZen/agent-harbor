@@ -330,7 +330,7 @@ def exercise(args, root):
 
         # Wait until Harbor verifies all 9 live runs via Herdr.
         def all_live_verified():
-            views = json.loads(run(binary, 'sessions', '--json').strip())
+            views = json.loads(run(binary, 'sessions', '--json', '--full', '--all').strip())
             live = {v['name'] for v in views if v['runtime'].get('presence') == 'observed' and not v.get('external')}
             return len(live) == 9
         until(all_live_verified, '9 verified live runs')

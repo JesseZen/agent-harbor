@@ -84,7 +84,7 @@ def main():
         raise RuntimeError('timed out: ' + description)
 
     def records():
-        return json.loads(run([binary, 'sessions', '--json']).stdout)
+        return json.loads(run([binary, 'sessions', '--json', '--full', '--all']).stdout)
 
     try:
         assert run([root / 'bin/codex', '--version']).stdout.strip() == 'codex-cli 0.167.0', 'pinned version mismatch'

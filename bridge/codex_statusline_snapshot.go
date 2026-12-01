@@ -14,6 +14,7 @@ import (
 const (
 	codexStatusSnapshotSchemaVersion = 1
 	codexStatusMaxSnapshotBytes      = 256 << 10
+	codexQuotaFreshnessWindow        = 10 * time.Minute
 )
 
 type codexStatusModelSnapshot struct {
@@ -39,11 +40,38 @@ type codexStatusCacheSnapshot struct {
 }
 
 type codexStatusBillingSnapshot struct {
-	Kind          string   `json:"kind,omitempty"` // "official", "magpie_balance", "magpie_quota", "magpie_unknown", "waiting"
-	ProviderLabel string   `json:"provider_label,omitempty"`
-	BalanceText   string   `json:"balance_text,omitempty"`
-	Rem5h         *float64 `json:"rem_5h,omitempty"`
-	Rem7d         *float64 `json:"rem_7d,omitempty"`
+	Kind           string   `json:"kind,omitempty"` // "official", "magpie_balance", "magpie_quota", "magpie_unknown", "waiting"
+	ProviderLabel  string   `json:"provider_label,omitempty"`
+	BalanceText    string   `json:"balance_text,omitempty"`
+	Rem5h          *float64 `json:"rem_5h,omitempty"`
+	Rem7d          *float64 `json:"rem_7d,omitempty"`
+	QuotaExhausted bool     `json:"quota_exhausted,omitempty"`
+}
+
+// QuotaExhaustedAt reports whether the snapshot has fresh, known official or
+// Magpie quota telemetry showing an exhausted 5h or 7d window. Missing, stale,
+// or balance-routed snapshots return false (unknown / not quota-limited).
+func (s *codexStatusSnapshot) QuotaExhaustedAt(now time.Time) bool {
+	if s == nil || s.UpdatedAt.IsZero() {
+		return false
+	}
+	if now.Sub(s.UpdatedAt) > codexQuotaFreshnessWindow {
+		return false
+	}
+	if s.Billing.Kind != "official" && s.Billing.Kind != "magpie_quota" {
+		return false
+	}
+	if s.Billing.Rem5h != nil && *s.Billing.Rem5h <= 0 {
+		return true
+	}
+	if s.Billing.Rem7d != nil && *s.Billing.Rem7d <= 0 {
+		return true
+	}
+	return false
+}
+
+func (s *codexStatusSnapshot) QuotaExhausted() bool {
+	return s.QuotaExhaustedAt(time.Now().UTC())
 }
 
 // codexStatusSnapshot is the strict allowlisted local snapshot stored at mode 0600
@@ -77,6 +105,9 @@ func codexStatusSnapshotPath(stateRoot, workspaceID, sessionID, runToken string)
 }
 
 func writeCodexStatusSnapshot(stateRoot string, snap codexStatusSnapshot) error {
+	if !snap.UpdatedAt.IsZero() {
+		snap.Billing.QuotaExhausted = snap.QuotaExhaustedAt(snap.UpdatedAt)
+	}
 	path, err := codexStatusSnapshotPath(stateRoot, snap.WorkspaceID, snap.SessionID, snap.RunToken)
 	if err != nil {
 		return err
@@ -118,6 +149,7 @@ func readCodexStatusSnapshot(stateRoot, workspaceID, sessionID, runToken string)
 	if snap.SchemaVersion != codexStatusSnapshotSchemaVersion || snap.WorkspaceID != ws || snap.SessionID != sessionID || snap.RunToken != runToken {
 		return nil, errors.New("Codex status snapshot index mismatch")
 	}
+	snap.Billing.QuotaExhausted = snap.QuotaExhausted()
 	return &snap, nil
 }
 

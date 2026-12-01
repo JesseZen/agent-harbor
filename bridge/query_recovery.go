@@ -29,17 +29,59 @@ func appendConversationHistory(history []conversationTransition, entry conversat
 }
 
 type conversationEvidence struct {
-	PrimarySelection  *primarySelectionEvidence `json:"primary_selection,omitempty"`
-	ObservedReference *herdrIdentity            `json:"observed_reference,omitempty"`
-	LiveReference     *herdrIdentity            `json:"live_reference,omitempty"`
-	Reference         herdrIdentity             `json:"reference"`
-	Provenance        string                    `json:"provenance"`
-	ObservedAt        time.Time                 `json:"observed_at"`
-	Pane              string                    `json:"pane"`
-	SocketIdentity    string                    `json:"socket_identity"`
-	RunToken          string                    `json:"run_token"`
-	Status            string                    `json:"status"`
-	History           []conversationTransition  `json:"history,omitempty"`
+	PrimarySelection     *primarySelectionEvidence `json:"primary_selection,omitempty"`
+	ObservedReference    *herdrIdentity            `json:"observed_reference,omitempty"`
+	ConflictingReference *herdrIdentity            `json:"conflicting_reference,omitempty"`
+	LiveReference        *herdrIdentity            `json:"live_reference,omitempty"`
+	Reference            herdrIdentity             `json:"reference"`
+	Provenance           string                    `json:"provenance"`
+	ObservedAt           time.Time                 `json:"observed_at"`
+	ConflictAt           *time.Time                `json:"conflict_at,omitempty"`
+	Pane                 string                    `json:"pane"`
+	SocketIdentity       string                    `json:"socket_identity"`
+	RunToken             string                    `json:"run_token"`
+	Status               string                    `json:"status"`
+	History              []conversationTransition  `json:"history,omitempty"`
+}
+
+func recordConflictEvidence(e *conversationEvidence, ref herdrIdentity, now time.Time) {
+	if e == nil {
+		return
+	}
+	copied := ref
+	e.Status = "conflict"
+	e.ObservedReference = &copied
+	changed := e.ConflictingReference == nil || !sameConversationTarget(*e.ConflictingReference, copied)
+	e.ConflictingReference = &copied
+	if e.ConflictAt == nil || changed {
+		t := now.UTC()
+		e.ConflictAt = &t
+	}
+}
+
+func clearConflictEvidence(e *conversationEvidence) {
+	if e == nil {
+		return
+	}
+	e.ConflictingReference = nil
+	e.ConflictAt = nil
+}
+
+func sessionConflictingReference(s session) *herdrIdentity {
+	if c := s.Conversation; c != nil {
+		if c.ConflictingReference != nil && !sameConversationTarget(c.Reference, *c.ConflictingReference) {
+			copied := *c.ConflictingReference
+			return &copied
+		}
+		if c.ObservedReference != nil && !sameConversationTarget(c.Reference, *c.ObservedReference) {
+			copied := *c.ObservedReference
+			return &copied
+		}
+	}
+	if s.CLI == "codex" && s.ReportedCodexID != "" && s.ReportedCodexID != s.CodexSessionID {
+		return &herdrIdentity{Source: "herdr:codex", Agent: "codex", Kind: "id", Value: s.ReportedCodexID}
+	}
+	return nil
 }
 type resumeCommandPlan struct {
 	Version int      `json:"version"`

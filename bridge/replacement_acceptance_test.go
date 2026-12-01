@@ -32,7 +32,7 @@ func TestReplacementStatusExcludesPrivateWriterLock(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(b.root, "bridge", "sessions.json"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := b.command("show", s.ID)
+	out, err := b.command("show", "--json", s.ID)
 	if err != nil {
 		t.Fatal(out, err)
 	}

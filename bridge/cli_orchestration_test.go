@@ -1,0 +1,828 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+)
+
+type fakeAccountsAppService struct {
+	applicationService
+	profiles       []profile
+	sessions       []sessionView
+	inspectRes     profileAccountResult
+	inspectErr     error
+	usageRes       profileAccountResult
+	usageErr       error
+	switchRes      profileAccountResult
+	switchErr      error
+	lastSwitchReq  codexAccountRequest
+	lastInspectReq codexAccountRequest
+	usageCalled    bool
+}
+
+func (f *fakeAccountsAppService) Profiles() ([]profile, error) { return f.profiles, nil }
+func (f *fakeAccountsAppService) EnsureProfiles() (profile, error) {
+	if len(f.profiles) == 0 {
+		return profile{}, ErrProfileNotFound
+	}
+	return f.profiles[0], nil
+}
+func (f *fakeAccountsAppService) List() ([]sessionView, error) { return f.sessions, nil }
+func (f *fakeAccountsAppService) Get(id string) (sessionView, error) {
+	for _, s := range f.sessions {
+		if s.ID == id {
+			return s, nil
+		}
+	}
+	return sessionView{}, errors.New("session no longer available; refresh")
+}
+func (f *fakeAccountsAppService) ProfileCodexAccounts(_ context.Context, req codexAccountRequest, _ io.Reader, _, _ io.Writer) (profileAccountResult, error) {
+	switch req.Action {
+	case "inspect":
+		f.lastInspectReq = req
+		return f.inspectRes, f.inspectErr
+	case "usage":
+		f.usageCalled = true
+		return f.usageRes, f.usageErr
+	case "switch":
+		f.lastSwitchReq = req
+		return f.switchRes, f.switchErr
+	default:
+		return profileAccountResult{}, errors.New("unexpected action")
+	}
+}
+
+func TestConflictEvidenceHelpersAndLegacyCompatibility(t *testing.T) {
+	refA := herdrIdentity{Source: "herdr:agy", Agent: agyClient, Kind: "id", Value: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}
+	refB := herdrIdentity{Source: "herdr:agy", Agent: agyClient, Kind: "id", Value: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"}
+	refC := herdrIdentity{Source: "herdr:agy", Agent: agyClient, Kind: "id", Value: "cccccccc-cccc-4ccc-8ccc-cccccccccccc"}
+
+	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	t1 := t0.Add(5 * time.Minute)
+	t2 := t0.Add(10 * time.Minute)
+
+	ev := &conversationEvidence{Reference: refA, ObservedAt: t0, Status: "observed"}
+	recordConflictEvidence(ev, refB, t1)
+	if ev.Status != "conflict" || ev.ConflictingReference == nil || *ev.ConflictingReference != refB {
+		t.Fatalf("expected conflicting_reference refB, got %+v", ev)
+	}
+	if ev.ObservedReference == nil || *ev.ObservedReference != refB {
+		t.Fatalf("expected legacy observed_reference compat refB, got %+v", ev)
+	}
+	if ev.ConflictAt == nil || !ev.ConflictAt.Equal(t1) {
+		t.Fatalf("expected conflict_at %v, got %v", t1, ev.ConflictAt)
+	}
+	// Repeated poll for same conflict must not overwrite original ConflictAt.
+	recordConflictEvidence(ev, refB, t2)
+	if !ev.ConflictAt.Equal(t1) {
+		t.Fatalf("repeated same conflict overwrote ConflictAt: got %v want %v", ev.ConflictAt, t1)
+	}
+	// New conflicting reference updates ConflictAt.
+	recordConflictEvidence(ev, refC, t2)
+	if *ev.ConflictingReference != refC || !ev.ConflictAt.Equal(t2) {
+		t.Fatalf("new conflict did not update reference/ConflictAt: %+v", ev)
+	}
+	// Legacy record without ConflictingReference still resolves via ObservedReference.
+	legacy := session{
+		CLI:          agyClient,
+		Conversation: &conversationEvidence{Reference: refA, ObservedReference: &refB, Status: "conflict"},
+	}
+	got := sessionConflictingReference(legacy)
+	if got == nil || *got != refB {
+		t.Fatalf("legacy observed_reference fallback failed: %+v", got)
+	}
+	clearConflictEvidence(ev)
+	if ev.ConflictingReference != nil || ev.ConflictAt != nil {
+		t.Fatalf("clearConflictEvidence left fields set: %+v", ev)
+	}
+}
+
+func TestCodexQuotaExhaustedFreshnessAndRouteScoping(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	zero := 0.0
+	pos := 25.0
+
+	cases := []struct {
+		name string
+		snap *codexStatusSnapshot
+		want bool
+	}{
+		{
+			name: "nil snapshot is unknown",
+			snap: nil,
+			want: false,
+		},
+		{
+			name: "fresh official 5h zero is exhausted",
+			snap: &codexStatusSnapshot{
+				UpdatedAt: now.Add(-2 * time.Minute),
+				Billing:   codexStatusBillingSnapshot{Kind: "official", Rem5h: &zero, Rem7d: &pos},
+			},
+			want: true,
+		},
+		{
+			name: "fresh magpie_quota 7d zero is exhausted",
+			snap: &codexStatusSnapshot{
+				UpdatedAt: now.Add(-1 * time.Minute),
+				Billing:   codexStatusBillingSnapshot{Kind: "magpie_quota", Rem5h: &pos, Rem7d: &zero},
+			},
+			want: true,
+		},
+		{
+			name: "stale official snapshot (>10m) is unknown",
+			snap: &codexStatusSnapshot{
+				UpdatedAt: now.Add(-15 * time.Minute),
+				Billing:   codexStatusBillingSnapshot{Kind: "official", Rem5h: &zero},
+			},
+			want: false,
+		},
+		{
+			name: "hot-switched magpie_balance never false-triggers exhausted",
+			snap: &codexStatusSnapshot{
+				UpdatedAt: now.Add(-1 * time.Minute),
+				Billing:   codexStatusBillingSnapshot{Kind: "magpie_balance", Rem5h: &zero},
+			},
+			want: false,
+		},
+		{
+			name: "fresh official positive remaining is not exhausted",
+			snap: &codexStatusSnapshot{
+				UpdatedAt: now.Add(-1 * time.Minute),
+				Billing:   codexStatusBillingSnapshot{Kind: "official", Rem5h: &pos, Rem7d: &pos},
+			},
+			want: false,
+		},
+	}
+	for _, tc := range cases {
+		if got := tc.snap.QuotaExhaustedAt(now); got != tc.want {
+			t.Fatalf("%s: got %v want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestSessionsCLIFilteringSummaryFullAndTextOutput(t *testing.T) {
+	now := time.Now().UTC()
+	zero := 0.0
+	parentID := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	childID := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	archivedID := "cccccccccccccccccccccccccccccccc"
+	extID := "external:1234567890abcdef"
+	refSaved := herdrIdentity{Source: "herdr:agy", Agent: agyClient, Kind: "id", Value: "11111111-1111-4111-8111-111111111111"}
+	refConflict := herdrIdentity{Source: "herdr:agy", Agent: agyClient, Kind: "id", Value: "22222222-2222-4222-8222-222222222222"}
+	conflictAt := now.Add(-2 * time.Minute)
+
+	views := []sessionView{
+		{
+			session: session{
+				ID:               parentID,
+				Name:             "codex-main",
+				CLI:              "codex",
+				Mode:             "local",
+				WorkingDirectory: "/tmp/proj-a",
+				HerdrPane:        "w1:p1",
+				CodexSessionID:   "33333333-3333-4333-8333-333333333333",
+			},
+			Running: true,
+			Status:  "Done",
+			Runtime: runtimeObservation{Activity: "done", Presence: "observed"},
+			CodexStatus: &codexStatusSnapshot{
+				UpdatedAt: now.Add(-1 * time.Minute),
+				Model:     &codexStatusModelSnapshot{ID: "gpt-6.2-sol"},
+				Billing:   codexStatusBillingSnapshot{Kind: "official", Rem5h: &zero},
+			},
+		},
+		{
+			session: session{
+				ID:               childID,
+				Name:             "agy-child",
+				CLI:              agyClient,
+				Mode:             "local",
+				WorkingDirectory: "/tmp/proj-b",
+				ParentID:         parentID,
+				RootID:           parentID,
+				Role:             "review",
+				HerdrPane:        "w1:p2",
+				Conversation: &conversationEvidence{
+					Reference:            refSaved,
+					ConflictingReference: &refConflict,
+					ConflictAt:           &conflictAt,
+					ObservedAt:           now.Add(-10 * time.Minute),
+					Status:               "conflict",
+				},
+			},
+			Running: false,
+			Status:  "Stopped",
+			Reason:  "Conversation identity conflicts with the saved record.",
+		},
+		{
+			session: session{
+				ID:               archivedID,
+				Name:             "old-claude",
+				CLI:              claudeClient,
+				Mode:             "local",
+				WorkingDirectory: "/tmp/proj-a",
+				Archived:         true,
+			},
+			Running: false,
+			Status:  "Stopped",
+		},
+		{
+			session: session{
+				ID:               extID,
+				Name:             "manual-codex",
+				CLI:              "codex",
+				Mode:             "unknown",
+				WorkingDirectory: "/tmp/proj-a",
+				HerdrPane:        "w1:p9",
+			},
+			External: true,
+			Running:  true,
+			Status:   "Idle",
+			Runtime:  runtimeObservation{Activity: "idle", Presence: "observed"},
+		},
+	}
+
+	orig := appService
+	appService = &fakeAccountsAppService{sessions: views}
+	defer func() { appService = orig }()
+
+	// 1. Default --json hides archived and emits compact summaries.
+	var out bytes.Buffer
+	if err := runSessionsCommand([]string{"--json"}, &out); err != nil {
+		t.Fatalf("sessions --json failed: %v", err)
+	}
+	var summaries []sessionSummary
+	if err := json.Unmarshal(out.Bytes(), &summaries); err != nil {
+		t.Fatalf("decode summary JSON failed: %v\n%s", err, out.String())
+	}
+	if len(summaries) != 3 {
+		t.Fatalf("expected 3 non-archived summaries, got %d: %+v", len(summaries), summaries)
+	}
+	if !summaries[0].QuotaExhausted || summaries[0].Model != "gpt-6.2-sol" || summaries[0].Health != "ready" {
+		t.Fatalf("unexpected codex summary: %+v", summaries[0])
+	}
+	if summaries[1].ConflictingID != refConflict.Value || summaries[1].ConversationID != refSaved.Value || summaries[1].Role != "review" || summaries[1].Health != "needs_review" {
+		t.Fatalf("unexpected conflict child summary: %+v", summaries[1])
+	}
+	if !summaries[2].External || summaries[2].Health != "not_checked" {
+		t.Fatalf("external row must have health=not_checked, got %+v", summaries[2])
+	}
+
+	// 2. --health ready must exclude external not_checked rows and conflict rows.
+	out.Reset()
+	if err := runSessionsCommand([]string{"--json", "--health", "ready"}, &out); err != nil {
+		t.Fatalf("sessions --health ready failed: %v", err)
+	}
+	summaries = nil
+	if err := json.Unmarshal(out.Bytes(), &summaries); err != nil {
+		t.Fatal(err)
+	}
+	if len(summaries) != 1 || summaries[0].ID != parentID {
+		t.Fatalf("expected only parentID for --health ready, got %+v", summaries)
+	}
+
+	// 3. --all --full --json includes archived and full sessionView fields.
+	out.Reset()
+	if err := runSessionsCommand([]string{"--json", "--full", "--all"}, &out); err != nil {
+		t.Fatalf("sessions --json --full --all failed: %v", err)
+	}
+	var fullViews []sessionView
+	if err := json.Unmarshal(out.Bytes(), &fullViews); err != nil {
+		t.Fatal(err)
+	}
+	if len(fullViews) != 4 {
+		t.Fatalf("expected 4 full views with --all, got %d", len(fullViews))
+	}
+
+	// 4. --parent and --limit filters, plus empty array is [] not null.
+	out.Reset()
+	if err := runSessionsCommand([]string{"--json", "--parent", parentID, "--limit", "1"}, &out); err != nil {
+		t.Fatalf("sessions --parent --limit failed: %v", err)
+	}
+	summaries = nil
+	if err := json.Unmarshal(out.Bytes(), &summaries); err != nil {
+		t.Fatal(err)
+	}
+	if len(summaries) != 1 || summaries[0].ID != childID {
+		t.Fatalf("expected childID, got %+v", summaries)
+	}
+	out.Reset()
+	if err := runSessionsCommand([]string{"--json", "--client", "pi"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(out.String()) != "[]" {
+		t.Fatalf("expected [] for empty result, got %q", out.String())
+	}
+
+	// 5. Validation errors & --help.
+	if err := runSessionsCommand([]string{"--full"}, &out); err == nil {
+		t.Fatal("expected error for --full without --json")
+	}
+	if err := runSessionsCommand([]string{"--health", "bogus"}, &out); err == nil {
+		t.Fatal("expected error for invalid --health")
+	}
+	out.Reset()
+	if err := runSessionsCommand([]string{"--help"}, &out); err != nil || !strings.Contains(out.String(), "--running") {
+		t.Fatalf("sessions --help failed: %v %s", err, out.String())
+	}
+
+	// 6. Text output includes Pane, Saved ID, Conflict ID, Role, and Quota exhausted.
+	out.Reset()
+	if err := runSessionsCommand(nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	text := out.String()
+	for _, want := range []string{"Pane       w1:p2", "Saved ID    " + refSaved.Value, "Conflict ID " + refConflict.Value, "Role       \"@review\"", "Quota      exhausted"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("text output missing %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestShowCLISummaryJSONAndHelp(t *testing.T) {
+	now := time.Now().UTC()
+	id := "dddddddddddddddddddddddddddddddd"
+	saved := herdrIdentity{Source: "herdr:agy", Agent: agyClient, Kind: "id", Value: "11111111-1111-4111-8111-111111111111"}
+	conflict := herdrIdentity{Source: "herdr:agy", Agent: agyClient, Kind: "id", Value: "22222222-2222-4222-8222-222222222222"}
+	live := saved
+	conflictAt := now.Add(-3 * time.Minute)
+
+	orig := appService
+	appService = &fakeAccountsAppService{
+		sessions: []sessionView{{
+			session: session{
+				ID:               id,
+				Name:             "agy-main",
+				CLI:              agyClient,
+				Mode:             "local",
+				WorkingDirectory: "/tmp/work",
+				HerdrPane:        "w2:p1",
+				Conversation: &conversationEvidence{
+					Reference:            saved,
+					ConflictingReference: &conflict,
+					ObservedAt:           now.Add(-20 * time.Minute),
+					ConflictAt:           &conflictAt,
+					Status:               "conflict",
+					Provenance:           "herdr-pane-observation",
+				},
+			},
+			Running: true,
+			Status:  "Idle",
+			Health:  "needs_review",
+			Reason:  "Conversation identity conflicts with the saved record.",
+			Runtime: runtimeObservation{Presence: "observed", Activity: "idle", Reference: &live},
+		}},
+	}
+	defer func() { appService = orig }()
+
+	// --help exits cleanly without calling appService.Get("--help").
+	var out bytes.Buffer
+	if err := runShowCommand([]string{"--help"}, &out); err != nil || !strings.Contains(out.String(), "usage: show") {
+		t.Fatalf("show --help failed: %v %q", err, out.String())
+	}
+
+	// Default output is structured human-readable text.
+	out.Reset()
+	if err := runShowCommand([]string{id}, &out); err != nil {
+		t.Fatalf("show text failed: %v", err)
+	}
+	txt := out.String()
+	for _, want := range []string{"Runtime (Live)", "Live ID      " + live.Value, "Saved ID     " + saved.Value, "Conflict ID  " + conflict.Value, "Conflict At  " + conflictAt.UTC().Format(time.RFC3339), "Action Hint"} {
+		if !strings.Contains(txt, want) {
+			t.Fatalf("show summary missing %q:\n%s", want, txt)
+		}
+	}
+
+	// Both flag orders work for --json.
+	for _, args := range [][]string{{"--json", id}, {id, "--json"}} {
+		out.Reset()
+		if err := runShowCommand(args, &out); err != nil {
+			t.Fatalf("show %v failed: %v", args, err)
+		}
+		var view sessionView
+		if err := json.Unmarshal(out.Bytes(), &view); err != nil {
+			t.Fatalf("show %v did not emit valid JSON: %v\n%s", args, err, out.String())
+		}
+		if view.ID != id || view.Conversation.ConflictingReference == nil || view.Conversation.ConflictingReference.Value != conflict.Value {
+			t.Fatalf("unexpected show --json payload: %+v", view)
+		}
+	}
+}
+
+func TestReassociateShortcutsAcceptObservedAndOccupancyGuard(t *testing.T) {
+	b := newTestBridge(t)
+	for _, e := range b.env {
+		if k, v, ok := strings.Cut(e, "="); ok {
+			t.Setenv(k, v)
+		}
+	}
+	h := harborService{}
+	s1, err := h.Create(sessionDraft{Directory: b.project, Connection: "local", Name: "conflict-codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	savedRef := herdrIdentity{Source: "herdr:codex", Agent: "codex", Kind: "id", Value: "11111111-1111-4111-8111-111111111111"}
+	observedRef := herdrIdentity{Source: "herdr:codex", Agent: "codex", Kind: "id", Value: "22222222-2222-4222-8222-222222222222"}
+	now := time.Now().UTC()
+	s1.Started = true
+	s1.Version = 3
+	s1.CodexSessionID = savedRef.Value
+	s1.ReportedCodexID = observedRef.Value
+	s1.Recovery = "needs_review"
+	s1.Conversation = &conversationEvidence{
+		Reference:            savedRef,
+		ObservedReference:    &observedRef,
+		ConflictingReference: &observedRef,
+		ObservedAt:           now.Add(-5 * time.Minute),
+		ConflictAt:           &now,
+		Provenance:           "herdr-pane-observation",
+		Status:               "conflict",
+	}
+
+	// Second active session currently owns observedRef -> --accept-observed MUST be refused!
+	s2, err := h.Create(sessionDraft{Directory: b.project, Connection: "local", Name: "active-owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2.Started = true
+	s2.Version = 3
+	s2.ProcessGroup = syscall.Getpgrp()
+	s2.CodexSessionID = observedRef.Value
+	s2.Conversation = &conversationEvidence{Reference: observedRef, Status: "observed", Provenance: "herdr-pane-observation", ObservedAt: now}
+
+	if err := withSessions(func(all []session) ([]session, error) {
+		for i := range all {
+			switch all[i].ID {
+			case s1.ID:
+				all[i] = s1
+			case s2.ID:
+				all[i] = s2
+			}
+		}
+		return all, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Active owner blocks accepting observedRef.
+	if err := reassociateCommand([]string{"--accept-observed", "--reason", "try switch while busy", "--yes", s1.ID}); err == nil {
+		t.Fatal("expected refusal when observed conversation is active in another session")
+	}
+
+	// Clear active owner's ProcessGroup -> --accept-observed succeeds and updates target + audit trail.
+	if err := withSessions(func(all []session) ([]session, error) {
+		for i := range all {
+			if all[i].ID == s2.ID {
+				all[i].ProcessGroup = 0
+			}
+		}
+		return all, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reassociateCommand([]string{"--accept-observed", "--reason", "verified newer thread", "--yes", s1.ID}); err != nil {
+		t.Fatalf("expected --accept-observed to succeed: %v", err)
+	}
+	updated, err := getSession(s1.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Conversation == nil || updated.Conversation.Reference != observedRef || updated.CodexSessionID != observedRef.Value || updated.Recovery != "ready" {
+		t.Fatalf("unexpected record after --accept-observed: %+v", updated)
+	}
+	if updated.Conversation.ConflictingReference != nil || updated.Conversation.ConflictAt != nil || updated.ReportedCodexID != "" {
+		t.Fatalf("conflict fields were not cleared: %+v", updated.Conversation)
+	}
+	if strings.Contains(updated.IdentityWarning, "--development-query") {
+		t.Fatalf("obsolete --development-query still present in warning: %q", updated.IdentityWarning)
+	}
+	if len(updated.Reassociations) != 1 || !updated.Reassociations[0].Accepted {
+		t.Fatalf("missing audit trail: %+v", updated.Reassociations)
+	}
+
+	// Once conflict is resolved, --accept-observed must fail.
+	if err := reassociateCommand([]string{"--accept-observed", "--reason", "no conflict anymore", "--yes", s1.ID}); err == nil {
+		t.Fatal("expected --accept-observed to fail when session has no conflict")
+	}
+	// --keep-saved still works cleanly on non-conflicting saved record.
+	if err := reassociateCommand([]string{"--keep-saved", "--reason", "reconfirm saved", "--yes", s1.ID}); err != nil {
+		t.Fatalf("expected --keep-saved to succeed: %v", err)
+	}
+}
+
+func TestAccountsCLIListUsageMergeAndSwitchGuards(t *testing.T) {
+	pID := "11111111111111111111111111111111"
+	cID := "22222222222222222222222222222222"
+	sID := "33333333333333333333333333333333"
+	binding := profileBinding{ProfileID: pID, Client: "codex", EnvironmentID: cID}
+	used100 := 100.0
+	used30 := 30.0
+	used10 := 10.0
+
+	fake := &fakeAccountsAppService{
+		profiles: []profile{{
+			ID:      pID,
+			Name:    "coding",
+			Kind:    profileIsolated,
+			Clients: []profileClientHome{{ID: cID, Client: "codex", Home: "/tmp/codex"}},
+		}},
+		sessions: []sessionView{{
+			session: session{ID: sID, Name: "worker-1", CLI: "codex", Profile: &binding},
+		}},
+		inspectRes: profileAccountResult{
+			Profile:     binding,
+			ProfileName: "coding",
+			State:       "selected",
+			Selected:    "acct-a",
+			Accounts: []savedCodexAccount{
+				{Key: "acct-a", Alias: "main", Email: "a@example.com", Plan: "pro", Active: true},
+				{Key: "acct-b", Alias: "backup", Email: "b@example.com", Plan: "pro", Active: false},
+				{Key: "acct-c", Alias: "stale", Email: "c@example.com", Plan: "plus", Active: false},
+			},
+		},
+		usageRes: profileAccountResult{
+			Accounts: []savedCodexAccount{
+				{
+					Key: "acct-a",
+					Usage: &savedAccountUsage{
+						Source:  "api",
+						Primary: &savedUsageWindow{UsedPercent: &used100, Minutes: 300, ResetsAt: 1796170000},
+						Refresh: struct {
+							Status     string `json:"status"`
+							HTTPStatus int    `json:"http_status"`
+						}{Status: "ok", HTTPStatus: 200},
+					},
+				},
+				{
+					Key: "acct-b",
+					Usage: &savedAccountUsage{
+						Source:    "api",
+						Primary:   &savedUsageWindow{UsedPercent: &used30, Minutes: 300},
+						Secondary: &savedUsageWindow{UsedPercent: &used10, Minutes: 10080},
+						Refresh: struct {
+							Status     string `json:"status"`
+							HTTPStatus int    `json:"http_status"`
+						}{Status: "ok", HTTPStatus: 200},
+					},
+				},
+				{
+					Key: "acct-c",
+					Usage: &savedAccountUsage{
+						Source:  "cache",
+						Primary: &savedUsageWindow{UsedPercent: &used10, Minutes: 300},
+						Refresh: struct {
+							Status     string `json:"status"`
+							HTTPStatus int    `json:"http_status"`
+						}{Status: "http_401", HTTPStatus: 401},
+					},
+				},
+			},
+		},
+	}
+
+	orig := appService
+	appService = fake
+	defer func() { appService = orig }()
+
+	// 1. accounts list --session <ID> --usage --json merges by key and honors usage.current().
+	var out bytes.Buffer
+	if err := runAccountsCommand([]string{"list", "--session", sID, "--usage", "--json"}, &out); err != nil {
+		t.Fatalf("accounts list --usage failed: %v", err)
+	}
+	if !fake.usageCalled {
+		t.Fatal("expected usage action to be invoked when --usage is passed")
+	}
+	var listOut accountListOutput
+	if err := json.Unmarshal(out.Bytes(), &listOut); err != nil {
+		t.Fatalf("invalid accounts list JSON: %v\n%s", err, out.String())
+	}
+	if len(listOut.Accounts) != 3 {
+		t.Fatalf("expected 3 accounts, got %+v", listOut.Accounts)
+	}
+	if !listOut.Accounts[0].UsageAvailable || !listOut.Accounts[0].QuotaExhausted || listOut.Accounts[0].Rem5h == nil || *listOut.Accounts[0].Rem5h != 0 {
+		t.Fatalf("acct-a should be fresh & exhausted: %+v", listOut.Accounts[0])
+	}
+	if !listOut.Accounts[1].UsageAvailable || listOut.Accounts[1].QuotaExhausted || listOut.Accounts[1].Rem5h == nil || *listOut.Accounts[1].Rem5h != 70 {
+		t.Fatalf("acct-b should be fresh with 70%% remaining: %+v", listOut.Accounts[1])
+	}
+	if listOut.Accounts[2].UsageAvailable || listOut.Accounts[2].Rem5h != nil || listOut.Accounts[2].RefreshStatus != "http_401" {
+		t.Fatalf("acct-c failed refresh must be unavailable: %+v", listOut.Accounts[2])
+	}
+
+	// 2. accounts switch requires explicit --profile/--session and --yes.
+	if err := runAccountsCommand([]string{"switch", "acct-b", "--yes"}, &out); err == nil {
+		t.Fatal("expected switch without --profile/--session to fail")
+	}
+	if err := runAccountsCommand([]string{"switch", "--profile", pID, "acct-b"}, &out); err == nil {
+		t.Fatal("expected switch without --yes to fail")
+	}
+
+	// 3. Busy sessions block switch and emit structured JSON with all busy sessions.
+	fake.switchErr = &accountTurnPending{
+		name: "worker-1",
+		busy: []accountBusySession{
+			{ID: sID, Name: "worker-1", State: "working"},
+			{ID: "44444444444444444444444444444444", Name: "worker-2", State: "blocked"},
+		},
+	}
+	out.Reset()
+	err := runAccountsCommand([]string{"switch", "--session", sID, "acct-b", "--yes", "--json"}, &out)
+	if err == nil {
+		t.Fatal("expected busy sessions error on switch")
+	}
+	var blockedOut accountSwitchOutput
+	if jsonErr := json.Unmarshal(out.Bytes(), &blockedOut); jsonErr != nil {
+		t.Fatalf("expected structured blocked JSON, got %v: %q", jsonErr, out.String())
+	}
+	if blockedOut.Switched || len(blockedOut.BusySessions) != 2 {
+		t.Fatalf("unexpected blocked switch JSON: %+v", blockedOut)
+	}
+
+	// 4. Clean switch emits per-pane outcomes including switched vs not confirmed.
+	fake.switchErr = nil
+	fake.switchRes = profileAccountResult{
+		Profile:     binding,
+		ProfileName: "coding",
+		State:       "selected",
+		Selected:    "acct-b",
+		Accounts:    []savedCodexAccount{{Key: "acct-b", Alias: "backup", Active: true, Plan: "pro"}},
+		Sessions: []accountSessionOutcome{
+			{ID: sID, Name: "worker-1", State: "switched", Detail: "Selected login verified in this window."},
+			{ID: "55555555555555555555555555555555", Name: "worker-2", State: "not confirmed", Detail: "No reachable owned App Server."},
+		},
+	}
+	out.Reset()
+	if err := runAccountsCommand([]string{"switch", "--session", sID, "acct-b", "--yes", "--json"}, &out); err != nil {
+		t.Fatalf("expected switch to succeed: %v", err)
+	}
+	var okOut accountSwitchOutput
+	if err := json.Unmarshal(out.Bytes(), &okOut); err != nil {
+		t.Fatal(err)
+	}
+	if !okOut.Switched || okOut.Selected != "acct-b" || len(okOut.Sessions) != 2 || okOut.Sessions[0].State != "switched" || okOut.Sessions[1].State != "not confirmed" {
+		t.Fatalf("unexpected switch output: %+v", okOut)
+	}
+}
+
+func TestCloseStoppedPaneBoundedTeardownRaceAndTerminalReuseGuard(t *testing.T) {
+	b := newTestBridge(t)
+	for _, e := range b.env {
+		if k, v, ok := strings.Cut(e, "="); ok {
+			t.Setenv(k, v)
+		}
+	}
+	origTimeout, origPoll := stopPaneTeardownTimeout, stopPaneTeardownPoll
+	stopPaneTeardownTimeout = 180 * time.Millisecond
+	stopPaneTeardownPoll = 25 * time.Millisecond
+	defer func() {
+		stopPaneTeardownTimeout = origTimeout
+		stopPaneTeardownPoll = origPoll
+	}()
+
+	var sockSeq atomic.Int32
+	startFakeSocket := func(t *testing.T, handler func(method string, call int) (any, *struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	})) string {
+		t.Helper()
+		// Keep unix socket path short (< 104 bytes on macOS).
+		shortRoot, err := os.MkdirTemp("/tmp", "ahsp-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.RemoveAll(shortRoot) })
+		t.Setenv("AGENT_HARBOR_BRIDGE_HOME", shortRoot)
+		sockDir := filepath.Join(shortRoot, "herdr")
+		if err := os.MkdirAll(sockDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		sockPath := filepath.Join(sockDir, "s"+string(rune('0'+sockSeq.Add(1)))+".sock")
+		ln, err := net.Listen("unix", sockPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ln.Close() })
+		var calls atomic.Int32
+		go func() {
+			for {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				go func(c net.Conn) {
+					defer c.Close()
+					sc := bufio.NewScanner(c)
+					if !sc.Scan() {
+						return
+					}
+					var req struct {
+						ID     string `json:"id"`
+						Method string `json:"method"`
+					}
+					_ = json.Unmarshal(sc.Bytes(), &req)
+					n := int(calls.Add(1))
+					res, rpcErr := handler(req.Method, n)
+					resp := map[string]any{"id": req.ID}
+					if rpcErr != nil {
+						resp["error"] = rpcErr
+					} else {
+						resp["result"] = res
+					}
+					data, _ := json.Marshal(resp)
+					_, _ = c.Write(append(data, '\n'))
+				}(conn)
+			}
+		}()
+		return sockPath
+	}
+
+	notFoundErr := &struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}{Code: "pane_not_found", Message: "pane not found"}
+
+	t.Run("disappears within 250ms returns nil", func(t *testing.T) {
+		sock := startFakeSocket(t, func(method string, call int) (any, *struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		}) {
+			if method == "pane.get" && call >= 2 {
+				return nil, notFoundErr
+			}
+			return map[string]any{"pane": map[string]any{"pane_id": "w1:p2", "terminal_id": "term_orig"}}, nil
+		})
+		s := session{
+			ID:                  "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			HerdrSocket:         sock,
+			HerdrSocketIdentity: socketIdentity(sock),
+			HerdrPane:           "w1:p2",
+			HerdrTab:            "w1:t2",
+		}
+		obs := &runtimeObservation{Terminal: "term_orig"}
+		if err := (harborService{}).closeStoppedPane(s, obs, true); err != nil {
+			t.Fatalf("expected nil when pane disappears within teardown window, got %v", err)
+		}
+	})
+
+	t.Run("reused terminal fails immediately", func(t *testing.T) {
+		sock := startFakeSocket(t, func(method string, call int) (any, *struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		}) {
+			return map[string]any{"pane": map[string]any{"pane_id": "w1:p2", "terminal_id": "term_NEW"}}, nil
+		})
+		s := session{
+			ID:                  "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			HerdrSocket:         sock,
+			HerdrSocketIdentity: socketIdentity(sock),
+			HerdrPane:           "w1:p2",
+			HerdrTab:            "w1:t2",
+		}
+		obs := &runtimeObservation{Terminal: "term_orig"}
+		start := time.Now()
+		err := (harborService{}).closeStoppedPane(s, obs, true)
+		if err == nil {
+			t.Fatal("expected error when pane terminal_id changed")
+		}
+		if time.Since(start) > 150*time.Millisecond {
+			t.Fatalf("reused terminal should fail immediately, took %v", time.Since(start))
+		}
+	})
+
+	t.Run("still alive past deadline fails within bounded time", func(t *testing.T) {
+		sock := startFakeSocket(t, func(method string, call int) (any, *struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		}) {
+			return map[string]any{"pane": map[string]any{"pane_id": "w1:p2", "terminal_id": "term_orig"}}, nil
+		})
+		s := session{
+			ID:                  "cccccccccccccccccccccccccccccccc",
+			HerdrSocket:         sock,
+			HerdrSocketIdentity: socketIdentity(sock),
+			HerdrPane:           "w1:p2",
+			HerdrTab:            "w1:t2",
+		}
+		obs := &runtimeObservation{Terminal: "term_orig"}
+		start := time.Now()
+		err := (harborService{}).closeStoppedPane(s, obs, true)
+		if err == nil {
+			t.Fatal("expected error when pane stays alive past deadline")
+		}
+		if elapsed := time.Since(start); elapsed > 600*time.Millisecond {
+			t.Fatalf("retry exceeded bounded deadline: took %v", elapsed)
+		}
+	})
+}

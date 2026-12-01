@@ -317,7 +317,7 @@ def exercise(args, root: Path):
 
         # Verify Harbor sees both managed runs verified.
         def both_verified():
-            views = json.loads(run(str(binary), 'sessions', '--json', run_env=env).strip())
+            views = json.loads(run(str(binary), 'sessions', '--json', '--full', '--all', run_env=env).strip())
             return all(
                 any(v['id'] == sid and v['runtime'].get('run_verified') for v in views)
                 for sid in (id_alpha, id_beta)
@@ -379,8 +379,8 @@ def exercise(args, root: Path):
         assert 'ALPHA-WORKSPACE-FRAME' in (snap_dir / f'{id_alpha}.json').read_text()
         assert 'BETA-STOPPED-FRAME' in (snap_dir / f'{id_beta}.json').read_text()
 
-        # Verify `sessions --json` never leaks preview content.
-        exported = run(str(binary), 'sessions', '--json', run_env=env)
+        # Verify `sessions --json` (both compact and full) never leaks preview content.
+        exported = run(str(binary), 'sessions', '--json', run_env=env) + run(str(binary), 'sessions', '--json', '--full', '--all', run_env=env)
         assert 'ALPHA-WORKSPACE-FRAME' not in exported and 'BETA-STOPPED-FRAME' not in exported
 
         # Reopen fresh Herdr workspace on the same Harbor state dir!

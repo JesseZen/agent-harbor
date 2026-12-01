@@ -17,7 +17,7 @@ func TestLegacySessionIsMigratedWithoutLosingConversation(t *testing.T) {
 	if err := os.WriteFile(path, []byte(legacy), 0600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := b.command("show", "0123456789abcdef0123456789abcdef")
+	out, err := b.command("show", "--json", "0123456789abcdef0123456789abcdef")
 	if err != nil {
 		t.Fatal(out, err)
 	}
@@ -48,7 +48,7 @@ func TestRenameAndRemoveKeepCodexHistory(t *testing.T) {
 	if out, err := b.command("rename", id, "My project"); err != nil {
 		t.Fatal(out, err)
 	}
-	out, err := b.command("show", id)
+	out, err := b.command("show", "--json", id)
 	if err != nil {
 		t.Fatal(out, err)
 	}

@@ -19,7 +19,7 @@ func TestSessionStatusExplainsMissingIdentity(t *testing.T) {
 	if out, err := b.command("create", "--directory", b.project); err != nil {
 		t.Fatal(out, err)
 	}
-	out, err := b.command("show", b.sessions()[0].ID)
+	out, err := b.command("show", "--json", b.sessions()[0].ID)
 	if err != nil {
 		t.Fatal(out, err)
 	}
@@ -93,7 +93,7 @@ func checkCodexTermination(t *testing.T, source string) {
 	if err := os.Rename(b.project, b.project+"-moved"); err != nil {
 		t.Fatal(err)
 	}
-	out, err := b.command("show", record.ID)
+	out, err := b.command("show", "--json", record.ID)
 	if err != nil {
 		t.Fatal(out, err)
 	}

@@ -149,7 +149,7 @@ func (b testBridge) command(args ...string) (string, error) {
 
 func (b testBridge) sessions() []session {
 	b.t.Helper()
-	out, err := b.command("sessions", "--json")
+	out, err := b.command("sessions", "--json", "--full", "--all")
 	if err != nil {
 		b.t.Fatalf("sessions: %s: %v", out, err)
 	}

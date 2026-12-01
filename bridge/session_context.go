@@ -51,6 +51,7 @@ type sessionContextReport struct {
 	RemainingToLimitPct    *float64   `json:"remaining_to_limit_percentage,omitempty"`
 	CacheHitRatePercent    *float64   `json:"cache_hit_rate_percent,omitempty"`
 	TurnCacheHitPercent    *float64   `json:"turn_cache_hit_percent,omitempty"`
+	QuotaExhausted         bool       `json:"quota_exhausted,omitempty"`
 	usedOfLimitExact       *float64
 }
 
@@ -427,6 +428,7 @@ func buildSessionContextReport(v sessionView, envAGYAutoCompact string) sessionC
 				p := float64(snap.Cache.TurnPercent)
 				report.TurnCacheHitPercent = &p
 			}
+			report.QuotaExhausted = snap.QuotaExhausted()
 			if snap.Context != nil {
 				windowTokens = snap.Context.ContextWindowSize
 				if snap.Context.UsedTokens != nil && *snap.Context.UsedTokens >= 0 {

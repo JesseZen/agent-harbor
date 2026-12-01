@@ -11,17 +11,23 @@ import (
 
 func TestBundledAgentHarborSkillStructureAndSubagentRoutingRule(t *testing.T) {
 	lines := strings.Split(strings.TrimRight(harborAgentSkill, "\n"), "\n")
-	if len(lines) > 80 {
-		t.Fatalf("main SKILL.md has %d lines; must be <= 80 lines", len(lines))
+	if len(lines) > 100 {
+		t.Fatalf("main SKILL.md has %d lines; must be <= 100 lines", len(lines))
 	}
 
 	for _, want := range []string{
 		"name: agent-harbor",
 		"native built-in subagents",
 		"ah new --pane",
+		"ah show",
+		"ah sessions --running --json",
 		"ah context --json",
+		"ah accounts list --usage --json",
 		"Cross-client",
 		"Magpie model/routing group",
+		"do NOT invoke implement, code-review, or any external workflow skill, and do NOT spawn internal subagents",
+		"ah reassociate --yes",
+		"references/orchestration-playbook.md",
 		"references/codex-and-magpie.md",
 		"references/antigravity-cli.md",
 		"references/herdr-panes-and-messaging.md",
@@ -47,6 +53,7 @@ func TestBundledAgentHarborSkillStructureAndSubagentRoutingRule(t *testing.T) {
 		"references/codex-and-magpie.md",
 		"references/edit-resume-and-stop.md",
 		"references/herdr-panes-and-messaging.md",
+		"references/orchestration-playbook.md",
 	}
 	if len(files) != len(wantFiles) {
 		t.Fatalf("expected %d bundled files, got %d (%v)", len(wantFiles), len(files), sortedFileKeys(files))
@@ -69,6 +76,11 @@ func TestBundledAgentHarborSkillStructureAndSubagentRoutingRule(t *testing.T) {
 		"--restart --yes",
 		"Do not drive interactive client menus",
 		"--recovery-setup",
+		"ah accounts switch",
+		"usage_available",
+		"quota_exhausted",
+		"New activity",
+		"git worktree",
 	} {
 		if !strings.Contains(allText, want) {
 			t.Fatalf("bundled agent-harbor skill bundle missing %q", want)
@@ -87,7 +99,7 @@ func TestInspectAndSyncBundledAgentHarborSkill(t *testing.T) {
 	if st.Status != bundledSkillNotInstalled {
 		t.Fatalf("expected not_installed initially, got %+v", st)
 	}
-	if st.FileCount != 5 || st.BundledDigest == "" {
+	if st.FileCount != 6 || st.BundledDigest == "" {
 		t.Fatalf("unexpected initial bundled skill status: %+v", st)
 	}
 
@@ -96,7 +108,7 @@ func TestInspectAndSyncBundledAgentHarborSkill(t *testing.T) {
 	if err != nil {
 		t.Fatalf("syncBundledAgentHarborSkill failed: %v", err)
 	}
-	if res.Status != "installed" || res.Digest != st.BundledDigest || len(res.Files) != 5 {
+	if res.Status != "installed" || res.Digest != st.BundledDigest || len(res.Files) != 6 {
 		t.Fatalf("unexpected sync result: %+v", res)
 	}
 

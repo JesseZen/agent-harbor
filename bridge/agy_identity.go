@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-const agyDefaultConflictWarning = "Pane identity is initial/unverified or changed; inspect show and use reassociate with the saved reference to explicitly review the original conversation and connection."
+const agyDefaultConflictWarning = "Pane identity is initial/unverified or changed; inspect the active conversation in the pane (or 'ah show'), then stop the session to pick a target in Harbor Sessions (Enter) or run 'ah reassociate'."
 
 func agySnapshotSeenID(snap *agyStatusSnapshot, id string) bool {
 	if snap == nil || id == "" {
@@ -96,6 +96,9 @@ func setAGYInitialEvidence(s *session, ref, observed herdrIdentity, status, reco
 		RunToken:          token,
 		Status:            status,
 	}
+	if status == "conflict" && !sameConversationTarget(ref, obsCopy) {
+		recordConflictEvidence(s.Conversation, obsCopy, now)
+	}
 	if fromHook {
 		s.ConversationIDSource = "herdr-hook"
 	}
@@ -151,8 +154,7 @@ func (c *agyIdentityCapture) reconcile(
 				*finalReadUnresolved = false
 				*conflictRef = &copied
 				*conflictWarning = agyDefaultConflictWarning
-				s.Conversation.Status = "conflict"
-				s.Conversation.ObservedReference = &copied
+				recordConflictEvidence(s.Conversation, copied, now)
 				s.Recovery = "needs_review"
 				s.IdentityWarning = agyDefaultConflictWarning
 				if ref == nil || *ref == s.Conversation.Reference || *ref == copied || !agySnapshotSeenID(snap, ref.Value) {
@@ -269,9 +271,7 @@ func (c *agyIdentityCapture) protectConflict(s *session, ref *herdrIdentity, sna
 	}
 	s.Recovery = "needs_review"
 	if s.Conversation != nil {
-		s.Conversation.Status = "conflict"
-		copied := *conflictRef
-		s.Conversation.ObservedReference = &copied
+		recordConflictEvidence(s.Conversation, *conflictRef, time.Now().UTC())
 	}
 	if conflictWarning != "" {
 		s.IdentityWarning = conflictWarning

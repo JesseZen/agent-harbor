@@ -217,30 +217,48 @@ func (h harborService) ClosePreviousPane(review previousPane) error {
 	return nil
 }
 
+var (
+	stopPaneTeardownTimeout = 250 * time.Millisecond
+	stopPaneTeardownPoll    = 50 * time.Millisecond
+)
+
 func (h harborService) closeStoppedPane(s session, observation *runtimeObservation, keepRecord bool) error {
 	root, err := bridgeHome()
 	if err != nil || !managedSocket(root, s.HerdrSocket) || s.HerdrSocketIdentity == "" || socketIdentity(s.HerdrSocket) != s.HerdrSocketIdentity {
 		return errors.New("workspace changed while stopping; inspect the previous pane")
 	}
-	inspect := func() (string, error) {
+	inspectCtx := func(ctx context.Context) (string, error) {
 		var result struct {
 			Pane struct {
 				Terminal string `json:"terminal_id"`
 			} `json:"pane"`
 		}
-		err := agentRPC(s.HerdrSocket, "pane.get", map[string]any{"pane_id": s.HerdrPane}, &result)
+		err := agentRPCContext(ctx, s.HerdrSocket, "pane.get", map[string]any{"pane_id": s.HerdrPane}, &result)
 		if socketIdentity(s.HerdrSocket) != s.HerdrSocketIdentity {
 			return "", errors.New("workspace changed during pane inspection")
 		}
 		return result.Pane.Terminal, err
 	}
+	expectedTerminal := ""
+	if observation != nil {
+		expectedTerminal = observation.Terminal
+	}
 	if !keepRecord {
-		terminal, err := inspect()
+		terminal, err := inspectCtx(context.Background())
 		if errors.Is(err, errPaneNotFound) {
 			return nil
 		}
 		if err != nil || terminal == "" || observation == nil || terminal != observation.Terminal {
 			return errors.New("stopped pane identity changed; inspect it before removing the record")
+		}
+		expectedTerminal = terminal
+	} else if expectedTerminal == "" {
+		terminal, err := inspectCtx(context.Background())
+		if errors.Is(err, errPaneNotFound) {
+			return nil
+		}
+		if err == nil {
+			expectedTerminal = terminal
 		}
 	}
 	review, err := h.PreviousPane(s)
@@ -250,13 +268,40 @@ func (h harborService) closeStoppedPane(s session, observation *runtimeObservati
 	case review.SocketIdentity != s.HerdrSocketIdentity || !keepRecord && review.TerminalID != observation.Terminal:
 		return errors.New("previous pane changed while stopping")
 	case keepRecord:
+		if expectedTerminal == "" {
+			expectedTerminal = review.TerminalID
+		}
 		err = h.ClosePreviousPane(review)
 	default:
 		err = sessionHerdr(s, "pane", "close", s.HerdrPane)
 	}
 	if err != nil {
-		if _, checkErr := inspect(); errors.Is(checkErr, errPaneNotFound) {
-			return nil
+		// Herdr can auto-close a single-command tab right as the client exits.
+		// Poll read-only pane.get under one shared deadline, accepting pane_not_found
+		// only on the original socket and failing immediately if the terminal changed.
+		deadlineCtx, cancel := context.WithTimeout(context.Background(), stopPaneTeardownTimeout)
+		defer cancel()
+		for {
+			terminal, checkErr := inspectCtx(deadlineCtx)
+			if errors.Is(checkErr, errPaneNotFound) && socketIdentity(s.HerdrSocket) == s.HerdrSocketIdentity {
+				return nil
+			}
+			if socketIdentity(s.HerdrSocket) != s.HerdrSocketIdentity {
+				return errors.New("workspace changed while stopping; inspect the previous pane")
+			}
+			if checkErr == nil && expectedTerminal != "" && terminal != "" && terminal != expectedTerminal {
+				break
+			}
+			if deadlineCtx.Err() != nil {
+				break
+			}
+			timer := time.NewTimer(stopPaneTeardownPoll)
+			select {
+			case <-deadlineCtx.Done():
+				timer.Stop()
+				return fmt.Errorf("client stopped; inspect the previous pane: %w", err)
+			case <-timer.C:
+			}
 		}
 		return fmt.Errorf("client stopped; inspect the previous pane: %w", err)
 	}

@@ -168,7 +168,7 @@ def main():
         wait_for(lambda: text in screen(), text)
 
     def sessions():
-        return json.loads(run([bridge, "sessions", "--json"]).stdout)
+        return json.loads(run([bridge, "sessions", "--json", "--full", "--all"]).stdout)
 
     def open_ui():
         run([tmux, "-S", tmux_socket, "-f", "/dev/null", "new-session", "-d", "-s", "bridge-test", "-x", "140", "-y", "40", bridge, "open"], cwd=root / "project")

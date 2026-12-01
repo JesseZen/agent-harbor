@@ -238,7 +238,7 @@ func sameConversationTarget(a, b herdrIdentity) bool {
 
 func recoveryConflict(s session) bool {
 	c := s.Conversation
-	return len(s.CandidateIDs) > 0 || len(s.Candidates) > 0 || s.ReportedCodexID != "" && s.ReportedCodexID != s.CodexSessionID || c != nil && (c.Status == "conflict" || c.ObservedReference != nil && !sameConversationTarget(c.Reference, *c.ObservedReference) || neutralReferenceCheck(s) != nil)
+	return len(s.CandidateIDs) > 0 || len(s.Candidates) > 0 || s.ReportedCodexID != "" && s.ReportedCodexID != s.CodexSessionID || c != nil && (c.Status == "conflict" || c.ConflictingReference != nil && !sameConversationTarget(c.Reference, *c.ConflictingReference) || c.ObservedReference != nil && !sameConversationTarget(c.Reference, *c.ObservedReference) || neutralReferenceCheck(s) != nil)
 }
 
 func recoveryCandidates(s session) ([]recoveryCandidate, error) {
@@ -258,9 +258,9 @@ func recoveryCandidates(s session) ([]recoveryCandidate, error) {
 	var saved, reported herdrIdentity
 	if c := s.Conversation; c != nil {
 		saved = c.Reference
-		if c.ObservedReference != nil && !sameConversationTarget(saved, *c.ObservedReference) {
-			reported = *c.ObservedReference
-		}
+	}
+	if conflict := sessionConflictingReference(s); conflict != nil {
+		reported = *conflict
 	}
 	if s.CLI == "codex" {
 		if saved == (herdrIdentity{}) && validCodexID(s.CodexSessionID) {

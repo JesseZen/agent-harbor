@@ -7,24 +7,24 @@ description: "Launch and coordinate Agent Harbor (`ah`) managed AI sessions insi
 
 ## Mandatory subagent routing rule
 
-1. **Same-client routine delegation MUST prefer the client's native built-in subagents**: When delegating subtasks to the **same** AI client under the same connection and permissions (e.g. Codex→Codex, AGY→AGY), **always use your client's built-in subagent tool** (structured return values, no terminal capture truncation or extra pane overhead). Do **NOT** launch `ah new --pane` for routine same-client subtasks unless the user explicitly asks.
-2. **Use `agent-harbor` (`ah new --pane`) only for**:
+1. **Same-client routine delegation MUST prefer the client's native built-in subagents**: For routine subtasks on the **same** AI client under the same connection and permissions (e.g. Codex→Codex, AGY→AGY), **use your client's built-in subagent tool** (structured returns, no terminal capture overhead). Do **NOT** launch `ah new --pane` for lightweight same-client subtasks unless the user asks.
+2. **Use `agent-harbor` (`ah new --pane`) for**:
    - **Cross-client collaboration or review** (e.g. AGY launching Codex to review, or Codex launching AGY);
    - **Same-client with a different Magpie model/routing group or isolated Profile/sandbox** unavailable to native built-in subagents;
-   - **Visible or persistent Herdr panes/tabs** explicitly requested by the user for live observation, takeover, or independent recovery history.
+   - **Multi-stage heavy orchestration & Context Hygiene**: splitting large work into short-lived managed sessions on clean commits (monitored via `ah context --json` to prevent auto-compaction), parallel writers in separate `git worktree`s, or user-requested visible/recoverable panes and tabs.
 
-When creating a Harbor-managed session, **always use `ah new --pane ...`** instead of bare `herdr agent start` (which skips Harbor Profiles, isolation checks, launch options, and session tracking).
+Always use `ah new --pane ...` instead of bare `herdr agent start` (which skips Harbor Profiles, isolation checks, launch options, and session tracking).
 
 ## Supported clients at a glance
 
 - **Codex (`--client codex`, default)**: `--connection local` (Native, per-Profile `$CODEX_HOME`) or `--connection magpie` (Magpie models, routing groups, optional Responses Lite).
 - **Antigravity CLI (`--client agy`)**: **Native-only (`--connection local`)** on shared OS Keychain (`Antigravity environment`). Magpie routing is disabled; use canonical kind `agy` (never `antigravity_cli`).
-- **Claude Code (`--client claude`)**: Use `--connection local` for Claude settings and subscription login, or `--connection magpie --model <PROVIDER/MODEL> --yes` for a verified API gateway. Both use a bound isolated or existing Claude Profile.
+- **Claude Code (`--client claude`)**: `--connection local` (Claude settings & subscription login) or `--connection magpie --model <PROVIDER/MODEL> --yes` (verified API gateway), bound to an isolated or existing Claude Profile.
 - **Other Herdr-discovered native CLIs** (`pi`, `opencode`, …): **Native-only (`--connection local`)** on a shared `existing-environment` Profile.
 
 ## Quick-start discovery & launch
 
-Inspect live Harbor state first (never assume a hardcoded model or provider):
+Inspect live Harbor state first (never hardcode a model or provider):
 
 ```bash
 ah cli status --json
@@ -33,11 +33,14 @@ ah magpie status --json
 ah models --json                         # Codex Magpie catalog
 ah models --client agy --dir "$PWD" --json
 ah models --client claude --json          # Claude Magpie API models
-ah sessions --json
-ah context --json                        # current session context usage & compaction headroom
+ah sessions --running --json             # compact live summary (--all includes archived, --full for full view)
+ah sessions --health needs_review --json # inspect identity/recovery blockers
+ah show <SESSION_ID>                     # structured live/saved/conflict summary (--json for full view)
+ah context --json [SESSION_ID]           # context usage & compaction headroom
+ah accounts list --usage --json          # read-only Codex Profile accounts & live quota
 ```
 
-Launch a managed pane (automatically linked under the calling Harbor session unless `--standalone` or `--parent <ID>` is passed; add `--role <label>` for `@role` tree tagging):
+Launch a managed pane (auto-linked under the calling Harbor session unless `--standalone` or `--parent <ID>` is passed; add `--role <label>` for `@role` tree tagging):
 
 ```bash
 ah new --pane --dir "$PWD" \
@@ -47,11 +50,21 @@ ah new --pane --dir "$PWD" \
   --placement split --direction right --no-focus --wait --yes --json
 ```
 
-Then check `ready == true` (if `agent_status == "blocked"`, inspect with `agent read` first: you may confirm a workspace-trust prompt for a project/worktree path the user explicitly authorized, but never auto-approve command permissions, logins, or unrelated paths), send prompts via `"${herdr_bin:-herdr}" agent prompt "$pane_id" "..." --wait --timeout 300000`, and read with `agent read "$pane_id" --source recent-unwrapped --lines 200`.
+Check `ready == true` before prompting (if `ready == false` or `agent_status == "blocked"`, read `--source visible` first: you may confirm a workspace-trust prompt for an explicitly authorized project/worktree path, never command permissions, logins, or unrelated paths), then send prompts via `"${herdr_bin:-herdr}" agent prompt "$pane_id" "..." --wait --timeout 300000` and read replies with `agent read`.
+
+## Mandatory orchestration guardrails
+
+1. **Leaf-worker anti-nesting header**: Start every managed implementer, reviewer, or tester prompt with:
+   `Work directly in this main session: do NOT invoke implement, code-review, or any external workflow skill, and do NOT spawn internal subagents.`
+2. **Timeout, `blocked`, and alt-screen discipline**: On prompt timeout or `blocked`, read `"$HERDR" agent read "$pane_id" --source visible --lines 45` first. While `working`, **never** call `recent-unwrapped`, **never** resend the prompt, and **never** send `esc` (it interrupts the turn); continue waiting with `agent wait`. Only after confirming `agent_status` is `idle`/`done` **and** the visible screen shows a scrollback banner (`New activity · ↓ Back to bottom · esc`), send `agent send-keys "$pane_id" esc` to snap back to bottom before reading.
+3. **`done` does not prove success**: Codex 5h quota exhaustion silently returns `agent_status: "done"` (exit 0). Always check the visible pane for limit banners, check `quota_exhausted` in `ah sessions --running --json`, and verify real disk outputs (`git status` / `git diff`).
+4. **Quota recovery requires explicit authorization**: On quota exhaustion, run read-only `ah accounts list --session <ID> --usage --json` (trust only `usage_available: true`) and ask the user whether to switch accounts or hot-swap models. **Never** run `ah accounts switch --yes` or `ah edit --restart --yes --model ...` without explicit user authorization. After an authorized switch, send `Continue` only to panes whose switch outcome is `state == "switched"`.
+5. **Identity & verification boundaries**: **Never** run `ah reassociate --yes` without explicit user confirmation. **Never** blindly trust a worker's self-reported `PASS` — cross-check test script assumptions (env injections, mocks) and the real `git diff`.
 
 ## Reference guides (read on demand)
 
+- [Multi-session orchestration playbook](references/orchestration-playbook.md) — Session decomposition, `@role` + git worktree parallelism, `ah context --json` Context Hygiene, anti-nesting templates, and orchestrator verification checklist.
 - [Codex, Magpie & launch flags](references/codex-and-magpie.md) — Codex and Claude Magpie routing, Responses Lite, examples, and all common + Codex flags (`--role`, `--standalone`, `--parent`, `--recovery-setup`, `--context-window`, sandbox/approval/compaction).
 - [Antigravity CLI (`agy`), Claude Code & other native CLIs](references/antigravity-cli.md) — AGY effort suffixes and `--permission-mode`, Claude Native Profile selection, `--recovery-setup`, and neutral Herdr-discovered clients.
-- [Herdr pane layouts, prompting & `send-keys`](references/herdr-panes-and-messaging.md) — Background tabs, splits, parallel fan-out, `pane zoom`/`move`, `agent prompt`/`read`, `agent send-keys`, `pane send-text`, and TUI reply workarounds.
-- [Edit, restart, resume, stop & boundaries](references/edit-resume-and-stop.md) — `ah context`, `ah edit` (`--restart --yes`), `ah resume --pane`, `ah stop-session --yes`, and safety/hygiene boundaries.
+- [Herdr pane layouts, prompting & `send-keys`](references/herdr-panes-and-messaging.md) — Background tabs, splits, parallel fan-out, timeout/`blocked`/alt-screen recovery steps, `pane zoom`/`move`, `agent send-keys`, and `pane send-text`.
+- [Edit, restart, resume, accounts, stop & boundaries](references/edit-resume-and-stop.md) — `ah show`, `ah context`, `ah reassociate`, `ah accounts`, `ah edit` (`--restart --yes`), `ah resume --pane`, `ah stop-session --yes`, and safety boundaries.

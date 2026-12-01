@@ -78,7 +78,7 @@ def exercise(root, tools, client):
                 rpc('pane.report_agent', pane_id=target, source='fixture', agent='agy', state='idle')
             until(lambda: any(item.get('process_group') for item in records()), 'runner recorded')
             until(lambda: any(view.get('runtime', {}).get('run_verified') for view in
-                              json.loads(run(binary, 'sessions', '--json').stdout)), 'verified live target')
+                              json.loads(run(binary, 'sessions', '--json', '--full', '--all').stdout)), 'verified live target')
             until(lambda: 'Observation: missing' in records()[0].get('identity_warning', '') or
                   records()[0].get('conversation'), 'first periodic identity sample')
             host = target if from_target else survivor

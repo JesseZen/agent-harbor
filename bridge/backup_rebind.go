@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/BurntSushi/toml"
 )
@@ -364,9 +365,13 @@ func (r *restoreRebind) write(root, next string, opts restoreOptions, result *re
 			} else {
 				path, restored := r.existing[key]
 				if restored {
+					oldHome := c.Home
 					c.Home, c.SQLite = path.home, path.sqlite
 					if err := refreshExistingClient(c); err != nil {
 						return fmt.Errorf("verify restored Profile %s: %w", p.ID, err)
+					}
+					if c.Client == "codex" && c.SQLite != "" && oldHome != "" && oldHome != c.Home {
+						rebindCodexSQLiteRolloutPaths(root, c.SQLite, oldHome, c.Home, result)
 					}
 				} else if result.Mode == restoreCrossHost || incomplete[key] || !restoredClientVerified(*c, false) {
 					c.HomeIdentity, c.SQLiteIdentity, c.RuntimeIdentity = "", "", ""
@@ -414,6 +419,7 @@ func (r *restoreRebind) write(root, next string, opts restoreOptions, result *re
 }
 
 func rebindIsolatedClient(root, next, profileID string, c *profileClientHome, result *restoreResult) error {
+	oldHome := c.Home
 	var subhome, sqlite, run string
 	switch c.Client {
 	case "codex":
@@ -450,9 +456,79 @@ func rebindIsolatedClient(root, next, profileID string, c *profileClientHome, re
 		*item.path, *item.identity = filepath.Join(root, base, item.name), id
 	}
 	if c.Client == "codex" {
+		if oldHome != "" && oldHome != c.Home {
+			rebindCodexSQLiteRolloutPaths(root, filepath.Join(next, base, sqlite), oldHome, c.Home, result)
+		}
 		checkRestoredCodexPaths(filepath.Join(next, base, subhome, "config.toml"), *c, profileID, result)
 	}
 	return nil
+}
+
+// rebindCodexSQLiteRolloutPaths updates Codex's SQLite threads.rollout_path index
+// when CODEX_HOME relocates to a new path on cross-host restore so `codex resume <UUID>`
+// locates the restored rollout JSONL files under the rebound Profile root.
+func rebindCodexSQLiteRolloutPaths(bridgeRoot, sqliteDir, oldCodexHome, newCodexHome string, result *restoreResult) {
+	oldClean := filepath.Clean(oldCodexHome)
+	newClean := filepath.Clean(newCodexHome)
+	if oldClean == "" || newClean == "" || oldClean == newClean {
+		return
+	}
+	entries, err := os.ReadDir(sqliteDir)
+	if err != nil {
+		return
+	}
+	var dbPaths []string
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		full := filepath.Join(sqliteDir, entry.Name())
+		switch strings.ToLower(filepath.Ext(entry.Name())) {
+		case ".sqlite", ".sqlite3", ".db":
+			dbPaths = append(dbPaths, full)
+			continue
+		}
+		if f, err := os.Open(full); err == nil {
+			var hdr [16]byte
+			n, _ := f.Read(hdr[:])
+			_ = f.Close()
+			if n == 16 && string(hdr[:]) == "SQLite format 3\x00" {
+				dbPaths = append(dbPaths, full)
+			}
+		}
+	}
+	if len(dbPaths) == 0 {
+		return
+	}
+	tool := backupTool(bridgeRoot, "sqlite3", false)
+	if !tool.Available {
+		result.Warnings = append(result.Warnings, fmt.Sprintf("sqlite3 is unavailable to update Codex rollout paths in %s; install sqlite3 if Codex resume reports missing rollouts.", sqliteDir))
+		return
+	}
+	oldPrefix := strings.TrimRight(oldClean, "/") + "/"
+	newPrefix := strings.TrimRight(newClean, "/") + "/"
+	oldRunes := utf8.RuneCountInString(oldPrefix)
+	escOld := strings.ReplaceAll(oldPrefix, "'", "''")
+	escNew := strings.ReplaceAll(newPrefix, "'", "''")
+	for _, dbPath := range dbPaths {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		checkCmd := exec.CommandContext(ctx, tool.Path, dbPath, "SELECT 1 FROM pragma_table_info('threads') WHERE name='rollout_path' LIMIT 1;")
+		out, checkErr := checkCmd.Output()
+		cancel()
+		if checkErr != nil || strings.TrimSpace(string(out)) != "1" {
+			continue
+		}
+		sqlStmt := fmt.Sprintf(
+			"PRAGMA busy_timeout=5000; UPDATE threads SET rollout_path = '%s' || substr(rollout_path, %d) WHERE substr(rollout_path, 1, %d) = '%s';",
+			escNew, oldRunes+1, oldRunes, escOld,
+		)
+		ctxUpd, cancelUpd := context.WithTimeout(context.Background(), 15*time.Second)
+		updCmd := exec.CommandContext(ctxUpd, tool.Path, dbPath, sqlStmt)
+		if updOut, updErr := updCmd.CombinedOutput(); updErr != nil {
+			result.Warnings = append(result.Warnings, fmt.Sprintf("Could not update Codex SQLite rollout paths in %s: %s", filepath.Base(dbPath), strings.TrimSpace(string(updOut))))
+		}
+		cancelUpd()
+	}
 }
 
 func checkRestoredCodexPaths(path string, c profileClientHome, profileID string, result *restoreResult) {

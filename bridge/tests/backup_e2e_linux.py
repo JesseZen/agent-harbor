@@ -491,13 +491,10 @@ class LoopbackOpenAIResponses:
 def isolated_client_env(base_env: dict[str, str], **overrides: str) -> dict[str, str]:
     env = dict(base_env)
     for key in list(env):
-        if key.startswith(("ANTHROPIC_", "OPENAI_")):
+        if key.startswith(("ANTHROPIC_", "OPENAI_")) or key.upper() in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
             env.pop(key, None)
     env.update(
         {
-            "HTTP_PROXY": "http://127.0.0.1:1",
-            "HTTPS_PROXY": "http://127.0.0.1:1",
-            "ALL_PROXY": "http://127.0.0.1:1",
             "NO_PROXY": "127.0.0.1,localhost",
             "CLAUDE_CODE_USE_NATIVE_FILE_SEARCH": "1",
         }
@@ -552,15 +549,20 @@ def make_workspace_env(
 
 
 def run_cmd(cmd, env, cwd, check=True, timeout=90, stdin_text=None):
+    kwargs = {}
+    if stdin_text is None:
+        kwargs["stdin"] = subprocess.DEVNULL
+    else:
+        kwargs["input"] = stdin_text
     res = subprocess.run(
         list(map(str, cmd)),
         env=env,
         cwd=str(cwd),
-        input=stdin_text,
         text=True,
         capture_output=True,
         timeout=timeout,
         check=False,
+        **kwargs,
     )
     if check and res.returncode != 0:
         raise RuntimeError(

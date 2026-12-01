@@ -10,8 +10,10 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/charmbracelet/x/term"
@@ -129,14 +131,22 @@ func resolveManagedHerdrCLI() (managedHerdrCLI, error) {
 }
 
 func runManagedHerdr(cli managedHerdrCLI, args ...string) ([]byte, error) {
-	cmd := exec.Command(cli.Binary, args...)
+	return runManagedHerdrContext(context.Background(), cli, args...)
+}
+
+func runManagedHerdrContext(ctx context.Context, cli managedHerdrCLI, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, cli.Binary, args...)
 	cmd.Env = cli.Env
 	return cmd.Output()
 }
 
-func requestHerdrSessionPane(s session, cli managedHerdrCLI, args ...string) (_ []byte, err error) {
+func requestHerdrSessionPane(ctx context.Context, s session, cli managedHerdrCLI, args ...string) (_ []byte, err error) {
 	var stagedPath string
 	if claudeMagpieSession(s) {
+		sigCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+		defer stop()
+		ctx = sigCtx
+
 		var id string
 		id, stagedPath, err = stageClaudeMagpieKey(s)
 		if err != nil {
@@ -154,7 +164,10 @@ func requestHerdrSessionPane(s session, cli managedHerdrCLI, args ...string) (_ 
 		cli.Env = replaceEnvironment(cli.Env, map[string]*string{claudeMagpieKeyEnv: nil, claudeMagpieHandoffEnv: nil})
 		args = append(args, "--env", claudeMagpieHandoffEnv+"="+id)
 	}
-	out, err := runManagedHerdr(cli, args...)
+	out, err := runManagedHerdrContext(ctx, cli, args...)
+	if cancelErr := ctx.Err(); cancelErr != nil {
+		return nil, cancelErr
+	}
 	if err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && len(exitErr.Stderr) > 0 {
@@ -162,7 +175,7 @@ func requestHerdrSessionPane(s session, cli managedHerdrCLI, args ...string) (_ 
 		}
 		return nil, fmt.Errorf("could not open the Herdr session pane: %w", err)
 	}
-	if err := awaitClaudeMagpieKeyConsumed(stagedPath, claudeMagpieHandoffWait); err != nil {
+	if err := awaitClaudeMagpieKeyConsumed(ctx, stagedPath, claudeMagpieHandoffWait); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -410,7 +423,7 @@ func openManagedSessionPaneWithAction(s session, cli managedHerdrCLI, opts paneL
 	} else {
 		args = append(args, "--focus")
 	}
-	out, err := requestHerdrSessionPane(s, cli, args...)
+	out, err := requestHerdrSessionPane(context.Background(), s, cli, args...)
 	if err != nil {
 		closeCreatedWorkspaceOnFailure(cli.Socket, createdWSID, placeholderTabID)
 		return paneLaunchResult{}, err

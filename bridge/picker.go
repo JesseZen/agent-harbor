@@ -206,7 +206,7 @@ func openPaneOptions(s session, action launchKind, override string, selection *c
 	} else {
 		args = append(args, "--focus")
 	}
-	out, err := requestHerdrSessionPane(s, managedHerdrCLI{Binary: herdr, Env: os.Environ()}, args...)
+	out, err := requestHerdrSessionPane(context.Background(), s, managedHerdrCLI{Binary: herdr, Env: os.Environ()}, args...)
 	if err != nil {
 		closeCreatedWorkspaceOnFailure(os.Getenv("HERDR_SOCKET_PATH"), wsID, placeholderTabID)
 		return err

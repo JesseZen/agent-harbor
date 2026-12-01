@@ -285,7 +285,7 @@ func stageClaudeMagpieKey(s session) (id, stagedPath string, err error) {
 	if err != nil {
 		return "", "", err
 	}
-	pruneClaudeMagpieKeys(runtime)
+	pruneClaudeMagpieKeys(filepath.Dir(runtime))
 	id = claudeMagpieKeyFilePrefix + randomHexToken(24)
 	stagedPath = filepath.Join(runtime, id)
 	if err := writePrivate(stagedPath, []byte(key)); err != nil {
@@ -294,22 +294,29 @@ func stageClaudeMagpieKey(s session) (id, stagedPath string, err error) {
 	return id, stagedPath, nil
 }
 
-func pruneClaudeMagpieKeys(runtime string) {
-	entries, _ := os.ReadDir(runtime)
+func pruneClaudeMagpieKeys(root string) {
+	dirs, _ := os.ReadDir(root)
 	cutoff := time.Now().Add(-time.Minute)
-	for _, entry := range entries {
-		if !strings.HasPrefix(entry.Name(), claudeMagpieKeyFilePrefix) {
+	for _, dir := range dirs {
+		if !dir.IsDir() {
 			continue
 		}
-		if info, err := entry.Info(); err == nil && info.Mode().IsRegular() && info.ModTime().Before(cutoff) {
-			_ = os.Remove(filepath.Join(runtime, entry.Name()))
+		runtime := filepath.Join(root, dir.Name())
+		entries, _ := os.ReadDir(runtime)
+		for _, entry := range entries {
+			if !strings.HasPrefix(entry.Name(), claudeMagpieKeyFilePrefix) {
+				continue
+			}
+			if info, err := entry.Info(); err == nil && info.Mode().IsRegular() && info.ModTime().Before(cutoff) {
+				_ = os.Remove(filepath.Join(runtime, entry.Name()))
+			}
 		}
 	}
 }
 
-func awaitClaudeMagpieKeyConsumed(stagedPath string, timeout time.Duration) error {
+func awaitClaudeMagpieKeyConsumed(ctx context.Context, stagedPath string, timeout time.Duration) error {
 	if stagedPath == "" {
-		return nil
+		return ctx.Err()
 	}
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
@@ -318,12 +325,14 @@ func awaitClaudeMagpieKeyConsumed(stagedPath string, timeout time.Duration) erro
 	for {
 		_, err := os.Lstat(stagedPath)
 		if os.IsNotExist(err) {
-			return nil
+			return ctx.Err()
 		}
 		if err != nil {
 			return fmt.Errorf("could not check the staged Claude Magpie gateway key: %w", err)
 		}
 		select {
+		case <-ctx.Done():
+			return ctx.Err()
 		case <-timer.C:
 			return errors.New("timed out waiting for the Herdr pane to consume the staged Claude Magpie gateway key")
 		case <-ticker.C:

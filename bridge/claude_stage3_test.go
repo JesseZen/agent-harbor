@@ -587,6 +587,7 @@ case "$*" in
    done > "$HOME/pane-env.tmp"
    /bin/mv "$HOME/pane-env.tmp" "$HOME/pane-env"
    if [ -f "$HOME/reject-pane" ]; then exit 33; fi
+   if [ -f "$HOME/block-pane" ]; then exec /bin/sleep 30; fi
    echo '{"result":{"plugin_pane":{"pane":{"pane_id":"w1:p2","tab_id":"w1:t2"}}}}'
    exit 0;;
 esac
@@ -633,17 +634,18 @@ func TestClaudeStage3PaneGatewayKeyHandoff(t *testing.T) {
 				writeClaudeFixture(t, filepath.Join(f.root, "reject-pane"), "")
 			}
 			if tc.resume && tc.wantError == "" && tc.callerKey != "" {
-				runtime, err := claudeMagpieRuntime(prior, f.resolve(t, *prior.Profile))
-				if err != nil {
-					t.Fatal(err)
-				}
-				stale := filepath.Join(runtime, "gateway-key-"+strings.Repeat("a", 48))
-				if err := os.WriteFile(stale, []byte("expired fixture key"), 0600); err != nil {
-					t.Fatal(err)
-				}
+				siblingID := strings.Repeat("b", 32)
 				old := time.Now().Add(-2 * time.Minute)
-				if err := os.Chtimes(stale, old, old); err != nil {
-					t.Fatal(err)
+				for _, sessionID := range []string{prior.ID, siblingID} {
+					runtime := filepath.Join(runtimeRoot, sessionID)
+					claudeFixtureMkdir(t, runtime)
+					stale := filepath.Join(runtime, "gateway-key-"+strings.Repeat("a", 48))
+					if err := os.WriteFile(stale, []byte("expired fixture key"), 0600); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Chtimes(stale, old, old); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 			stagedKeys := func() []string {
@@ -716,6 +718,64 @@ func TestClaudeStage3PaneGatewayKeyHandoff(t *testing.T) {
 				t.Fatalf("caller returned with staged keys on disk: %v", remaining)
 			}
 		})
+	}
+}
+
+func TestClaudeStage3PaneGatewayKeySignalCleanup(t *testing.T) {
+	f := newClaudeStageFixture(t)
+	const key = "secret-sigint"
+	_, instance := newClaudeStage3Gateway(t, key)
+	caller := f.cli(t)
+	f.captureStage3PaneRequest(t)
+	writeClaudeFixture(t, filepath.Join(f.root, "block-pane"), "")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestBridgeProcess$", "--",
+		"new", "--pane", "--yes", "--json", "--dir", f.project, "--client", "claude",
+		"--connection", "magpie", "--instance", instance.ID, "--model", claudeStage3FirstModel, "--recovery-setup", "skip")
+	cmd.Env = append(caller.env, "GORACE=atexit_sleep_ms=0")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.WaitDelay = time.Second
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	var launchErr error
+	go func() {
+		launchErr = cmd.Wait()
+		close(done)
+	}()
+	defer func() {
+		// Also reap the command's output if a failed cleanup leaves fake Herdr running.
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		<-done
+	}()
+
+	keyPattern := filepath.Join(f.state, "claude-magpie-sessions", "*", "gateway-key-*")
+	waitForStage3PaneRequest(t, f.root, done)
+	paths, err := filepath.Glob(keyPattern)
+	if err != nil || len(paths) != 1 {
+		t.Fatalf("expected one staged key, got %v: %v", paths, err)
+	}
+	if info, err := os.Stat(paths[0]); err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("gateway key file must be private: %v %v", info, err)
+	}
+	if data, err := os.ReadFile(paths[0]); err != nil || string(data) != key {
+		t.Fatalf("wrong staged gateway key: %v", err)
+	}
+	if err := cmd.Process.Signal(syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if paths, err := filepath.Glob(keyPattern); err != nil || len(paths) != 0 {
+		t.Fatalf("interrupted caller left staged keys on disk: %v %v", paths, err)
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(launchErr, &exitErr) || exitErr.ExitCode() <= 0 || !strings.Contains(out.String(), context.Canceled.Error()) {
+		t.Fatalf("expected cancellation and a non-zero exit, got %q: %v", out.String(), launchErr)
 	}
 }
 

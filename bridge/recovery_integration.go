@@ -180,7 +180,7 @@ func sessionStatusBadge(s sessionView) (string, string) {
 	return "", ""
 }
 
-func prepareNativeTerminalDraft(d sessionDraft, recoverySetup string, in io.Reader, out io.Writer) (sessionDraft, error) {
+func prepareNativeTerminalDraft(d sessionDraft, recoverySetup string, yes bool, in io.Reader, out io.Writer) (sessionDraft, error) {
 	root, err := bridgeHome()
 	if err != nil {
 		return d, err
@@ -211,6 +211,11 @@ func prepareNativeTerminalDraft(d sessionDraft, recoverySetup string, in io.Read
 	d, err = service.Draft(d)
 	if err != nil {
 		return d, err
+	}
+	if d.Client == claudeClient && d.Connection == "magpie" {
+		if err := confirmClaudeMagpieAuxiliary(d.Instance, yes, false, in, out); err != nil {
+			return d, err
+		}
 	}
 	if d.RecoveryChoice == "skip" {
 		return d, nil
@@ -260,7 +265,7 @@ func (h harborService) prepareBoundRecovery(d sessionDraft, in io.Reader, out io
 	if err != nil {
 		return err
 	}
-	s := session{CLI: d.Client, Profile: d.Profile, WorkingDirectory: d.Directory}
+	s := session{CLI: d.Client, Mode: d.Connection, Profile: d.Profile, WorkingDirectory: d.Directory}
 	if d.Client == claudeClient {
 		return prepareClaudeRecovery(s, e, os.Getenv("HERDR_BIN_PATH"), e.Environment, d.RecoveryChoice, in, out)
 	}

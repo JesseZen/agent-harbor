@@ -58,7 +58,8 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 		return errors.New("legacy session requires explicit review of its original Profile environment before launch")
 	}
 	neutral := candidateNeutral(s)
-	if (s.CLI != "codex" && !neutral) || (neutral && s.Mode != "local") || (s.Mode != "local" && s.Mode != "magpie") {
+	claudeMagpie := claudeMagpieSession(s)
+	if s.Mode != "local" && (s.Mode != "magpie" || neutral && !claudeMagpie) {
 		return errors.New("this session's CLI or connection mode is unavailable")
 	}
 	lock, err := lockSession(s.ID)
@@ -95,9 +96,9 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 	args := []string{}
 	if joinedCodex(s) {
 		args = append(args, joinedCodexArgs(s, kind)...)
-	} else if s.Mode == "magpie" && s.CodexConnection == "api" {
+	} else if !neutral && s.Mode == "magpie" && s.CodexConnection == "api" {
 		args = append(args, apiOnlyCodexArgs(s, kind)...)
-	} else if s.Mode == "magpie" {
+	} else if s.Mode == "magpie" && !neutral {
 		model := s.MagpieModel
 		if kind == resumeConversation && selection != nil {
 			model = selection.Model
@@ -146,6 +147,9 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 	cmd := exec.Command(binary, args...)
 	cmd.Dir, cmd.Stdin, cmd.Stdout, cmd.Stderr = s.WorkingDirectory, os.Stdin, os.Stdout, os.Stderr
 	cmd.Env = environment.Environment
+	if claudeMagpie {
+		cmd.Env = claudeMagpieEnvironment(cmd.Env)
+	}
 	cmd.Env = profileProcessEnvironment(cmd.Env, s.Profile)
 	if s.Profile != nil {
 		policy := profilePolicyArguments(environment)
@@ -185,7 +189,7 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 		path := filepath.Dir(wrapper) + string(os.PathListSeparator) + environmentValue(cmd.Env, "PATH")
 		cmd.Env = replaceEnvironment(cmd.Env, map[string]*string{"HERDR_BIN": &wrapper, "PATH": &path})
 	}
-	if s.Mode == "magpie" && !joinedCodex(s) {
+	if s.CLI == "codex" && s.Mode == "magpie" && !joinedCodex(s) {
 		key := magpieCodexKey
 		cmd.Env = replaceEnvironment(cmd.Env, map[string]*string{"AGENT_HARBOR_MAGPIE_KEY": &key})
 		_, _, _, err := magpieCodexProfilePath(s.ID, cmd.Env)
@@ -291,7 +295,7 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 	if err := waitForLaunchState(s); err != nil {
 		return err
 	}
-	if s.Mode == "magpie" && !joinedCodex(s) {
+	if s.CLI == "codex" && s.Mode == "magpie" && !joinedCodex(s) {
 		model := s.MagpieModel
 		if kind == resumeConversation && selection != nil {
 			model = selection.Model
@@ -310,7 +314,7 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 	}
 	var claudeEvidence *claudeSessionEnvironment
 	if s.CLI == claudeClient {
-		evidence, err := claudeEvidenceForBinary(s.WorkingDirectory, environment, binary, cmd.Env)
+		evidence, err := claudeEvidenceForBinary(s, environment, binary, cmd.Env)
 		if err != nil {
 			return err
 		}
@@ -361,6 +365,14 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 			}
 			return fmt.Errorf("%w: %v", errRecoveryStale, err)
 		}
+	}
+	if claudeMagpie {
+		settingsPath, err := writeClaudeMagpieSettings(s, environment, plan.Token)
+		if err != nil {
+			return err
+		}
+		defer os.Remove(settingsPath)
+		cmd.Args = append([]string{cmd.Path, "--settings", settingsPath}, cmd.Args[1:]...)
 	}
 	if err := beginRun(s, kind, plan); err != nil {
 		return err

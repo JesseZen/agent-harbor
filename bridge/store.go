@@ -376,10 +376,13 @@ func createSessionIntent(d sessionDraft, address string, selected *magpieInstanc
 		s.AGYEnvironment = &evidence
 	}
 	if s.CLI == claudeClient {
-		if d.Profile == nil || s.Mode != "local" {
+		if d.Profile == nil || (s.Mode != "local" && s.Mode != "magpie") {
 			return session{}, ErrProfileIdentity
 		}
-		evidence, err := claudeEnvironmentEvidence(dir, environment)
+		if claudeMagpieSession(s) && selected == nil {
+			return session{}, errors.New("Claude Magpie requires a verified instance")
+		}
+		evidence, err := claudeEnvironmentEvidence(s, environment)
 		if err != nil {
 			return session{}, err
 		}

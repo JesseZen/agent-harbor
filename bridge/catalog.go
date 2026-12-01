@@ -44,16 +44,16 @@ type agyModelsOutput struct {
 func showModels(args []string) error {
 	flags := flag.NewFlagSet("models", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	client := flags.String("client", "codex", "client kind (codex or agy)")
-	address := flags.String("url", "", "local Magpie address (codex only)")
-	instance := flags.String("instance", "", "Magpie instance ID (codex only)")
+	client := flags.String("client", "codex", "client kind (codex, agy or claude)")
+	address := flags.String("url", "", "local Magpie address (codex or claude)")
+	instance := flags.String("instance", "", "Magpie instance ID (codex or claude)")
 	profileID := flags.String("profile", "", "explicit Profile ID")
 	dir := flags.String("dir", "", "project directory (agy only)")
 	flags.StringVar(dir, "directory", "", "project directory (agy only)")
 	refresh := flags.Bool("refresh", false, "bypass cached AGY model list (agy only)")
 	jsonOutput := flags.Bool("json", false, "JSON output")
 	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
-		return errors.New("usage: models [--client codex|agy] [--instance ID | --url http://127.0.0.1:PORT] [--profile ID] [--dir PATH] [--refresh] [--json]")
+		return errors.New("usage: models [--client codex|agy|claude] [--instance ID | --url http://127.0.0.1:PORT] [--profile ID] [--dir PATH] [--refresh] [--json]")
 	}
 	clientVal := strings.TrimSpace(*client)
 	if clientVal == "" {
@@ -64,7 +64,7 @@ func showModels(args []string) error {
 	}
 	if clientVal == agyClient {
 		if strings.TrimSpace(*address) != "" || strings.TrimSpace(*instance) != "" {
-			return errors.New("--url and --instance are only supported for --client codex")
+			return errors.New("--url and --instance are only supported for --client codex or claude")
 		}
 		projectDir := strings.TrimSpace(*dir)
 		if projectDir != "" {
@@ -132,8 +132,8 @@ func showModels(args []string) error {
 		}
 		return nil
 	}
-	if clientVal != "codex" {
-		return fmt.Errorf("models supports --client codex (Magpie catalog) or --client agy; %q has no Harbor model catalog", clientVal)
+	if clientVal != "codex" && clientVal != claudeClient {
+		return fmt.Errorf("models supports --client codex, agy or claude; %q has no Harbor model catalog", clientVal)
 	}
 	if strings.TrimSpace(*dir) != "" {
 		return errors.New("--dir is only supported for --client agy")
@@ -144,6 +144,44 @@ func showModels(args []string) error {
 	addrVal := strings.TrimSpace(*address)
 	instVal := strings.TrimSpace(*instance)
 	profVal := strings.TrimSpace(*profileID)
+	if clientVal == claudeClient {
+		if addrVal != "" {
+			if instVal != "" {
+				return errors.New("--url cannot be combined with --instance")
+			}
+			base, err := parseGatewayAddress(addrVal)
+			if err != nil {
+				return err
+			}
+			instVal = base
+		}
+		var binding *profileBinding
+		if profVal != "" {
+			b, err := findProfileBinding(profVal, claudeClient)
+			if err != nil {
+				return err
+			}
+			binding = &b
+		} else if addrVal == "" && instVal == "" {
+			b, err := appService.EnsureClaudeProfileBinding()
+			if err != nil {
+				return err
+			}
+			binding = &b
+		}
+		models, err := (harborService{}).ClaudeMagpieCatalog(context.Background(), binding, instVal)
+		if err != nil {
+			return err
+		}
+		if *jsonOutput {
+			return json.NewEncoder(os.Stdout).Encode(models)
+		}
+		fmt.Println("Claude Magpie models")
+		for _, model := range models {
+			fmt.Printf("\n  ID     %q\n  Name   %q\n", model.ID, model.DisplayName)
+		}
+		return nil
+	}
 	if addrVal != "" && (instVal != "" || profVal != "") {
 		return errors.New("--url cannot be combined with --instance or --profile")
 	}
@@ -170,7 +208,7 @@ func showModels(args []string) error {
 			}
 		}
 		if instVal == "" {
-			resolved, resErr := resolveDefaultMagpieInstance(binding)
+			resolved, resErr := resolveDefaultMagpieInstance(binding, clientVal)
 			if resErr != nil {
 				return resErr
 			}
@@ -217,6 +255,10 @@ func fetchCatalogWithOfficial(address string, official func() []catalogModel) ([
 }
 
 func fetchCatalogContext(ctx context.Context, address string, official func() []catalogModel) ([]catalogModel, error) {
+	return fetchGatewayCatalog(ctx, address, official, "")
+}
+
+func fetchGatewayCatalog(ctx context.Context, address string, official func() []catalogModel, token string) ([]catalogModel, error) {
 	base, err := parseCatalogGatewayAddress(address)
 	if err != nil {
 		return nil, err
@@ -225,7 +267,9 @@ func fetchCatalogContext(ctx context.Context, address string, official func() []
 	if err != nil {
 		return nil, err
 	}
-	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
+	transport := &http.Transport{Proxy: nil}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Timeout: 5 * time.Second, Transport: transport, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
 	endpoint.Path = "/api/hello"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {
@@ -249,6 +293,9 @@ func fetchCatalogContext(ctx context.Context, address string, official func() []
 	req, err = http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {
 		return nil, err
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	resp, err := client.Do(req)
 	if err != nil {

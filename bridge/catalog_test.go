@@ -162,7 +162,7 @@ func TestModelsCommandAGYAndDefaultMagpieInstance(t *testing.T) {
 	if out, err := b.command("models", "--client", "agy", "--instance", "managed"); err == nil || !strings.Contains(out, "--client codex") {
 		t.Fatalf("expected --instance rejection for agy, got: %s %v", out, err)
 	}
-	if out, err := b.command("models", "--client", "claude"); err == nil || !strings.Contains(out, "has no Harbor model catalog") {
+	if out, err := b.command("models", "--client", "pi"); err == nil || !strings.Contains(out, "has no Harbor model catalog") {
 		t.Fatalf("expected unsupported client rejection, got: %s %v", out, err)
 	}
 	out, err := b.command("models", "--client", "agy", "--dir", b.project, "--json")

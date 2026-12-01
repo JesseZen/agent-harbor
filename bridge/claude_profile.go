@@ -314,6 +314,8 @@ type claudeSessionEnvironment struct {
 	ConnectionEnv   []string `json:"connection_env,omitempty"`
 	BaseURL         string   `json:"base_url,omitempty"`
 	SettingsDigest  string   `json:"settings_digest,omitempty"`
+	MagpieURL       string   `json:"magpie_url,omitempty"`
+	MagpieModel     string   `json:"magpie_model,omitempty"`
 }
 
 type claudeAccountStatus struct {
@@ -366,15 +368,19 @@ func probeClaudeAuth(ctx context.Context, binary, dir, config string, env []stri
 	return status, nil
 }
 
-func claudeEnvironmentEvidence(project string, e profileClientEnvironment) (claudeSessionEnvironment, error) {
-	binary, err := resolveNeutralCLIBinary(claudeClient, claudeClient, e.Environment)
+func claudeEnvironmentEvidence(s session, e profileClientEnvironment) (claudeSessionEnvironment, error) {
+	env := e.Environment
+	if claudeMagpieSession(s) {
+		env = claudeMagpieEnvironment(env)
+	}
+	binary, err := resolveNeutralCLIBinary(claudeClient, claudeClient, env)
 	if err != nil {
 		return claudeSessionEnvironment{}, err
 	}
-	return claudeEvidenceForBinary(project, e, binary, e.Environment)
+	return claudeEvidenceForBinary(s, e, binary, env)
 }
 
-func claudeEvidenceForBinary(project string, e profileClientEnvironment, binary string, env []string) (claudeSessionEnvironment, error) {
+func claudeEvidenceForBinary(s session, e profileClientEnvironment, binary string, env []string) (claudeSessionEnvironment, error) {
 	if e.Home == "" || environmentValue(env, "CLAUDE_CONFIG_DIR") != e.Home {
 		return claudeSessionEnvironment{}, ErrProfileIdentity
 	}
@@ -382,11 +388,16 @@ func claudeEvidenceForBinary(project string, e profileClientEnvironment, binary 
 	if err != nil {
 		return claudeSessionEnvironment{}, err
 	}
-	projectID, err := observedDirectoryIdentity(project)
+	projectID, err := observedDirectoryIdentity(s.WorkingDirectory)
 	if err != nil {
 		return claudeSessionEnvironment{}, fmt.Errorf("Claude project: %w", err)
 	}
-	result, err := claudeConnectionEvidence(binary, project, e.Home, env)
+	var result claudeSessionEnvironment
+	if claudeMagpieSession(s) {
+		result, err = claudeMagpieConnectionEvidence(s)
+	} else {
+		result, err = claudeConnectionEvidence(binary, s.WorkingDirectory, e.Home, env)
+	}
 	if err != nil {
 		return claudeSessionEnvironment{}, err
 	}
@@ -396,9 +407,9 @@ func claudeEvidenceForBinary(project string, e profileClientEnvironment, binary 
 }
 
 func checkClaudeDirectories(s session, e profileClientEnvironment) error {
-	if s.ClaudeEnvironment == nil || s.Mode != "local" ||
+	if s.ClaudeEnvironment == nil || (s.Mode != "local" && !claudeMagpieSession(s)) ||
 		e.Home == "" || environmentValue(e.Environment, "CLAUDE_CONFIG_DIR") != e.Home {
-		return errors.New("Claude recovery requires its recorded Profile and Native connection")
+		return errors.New("Claude recovery requires its recorded Profile and connection")
 	}
 	saved := s.ClaudeEnvironment
 	configID, _, err := claudeDirectories(e.Kind, e.Home, e.Runtime)
@@ -423,7 +434,18 @@ func checkClaudeEnvironment(s session, e profileClientEnvironment) error {
 	return err
 }
 
+func claudeMagpieConnectionEvidence(s session) (claudeSessionEnvironment, error) {
+	address, err := parseGatewayAddress(s.MagpieURL)
+	if err != nil {
+		return claudeSessionEnvironment{}, err
+	}
+	return claudeSessionEnvironment{AuthMethod: "magpie", BaseURL: address, MagpieURL: address, MagpieModel: s.MagpieModel}, nil
+}
+
 func currentClaudeConnection(s session, e profileClientEnvironment) (claudeSessionEnvironment, error) {
+	if claudeMagpieSession(s) {
+		return claudeMagpieConnectionEvidence(s)
+	}
 	binary, err := resolveNeutralCLIBinary(claudeClient, claudeClient, e.Environment)
 	if err != nil {
 		return claudeSessionEnvironment{}, err
@@ -488,6 +510,9 @@ func (h harborService) ClaudeRecoveryConnectionChanged(s session) (bool, error) 
 }
 
 func claudeConnectionSummaryChanged(saved *claudeSessionEnvironment, current claudeSessionEnvironment) bool {
+	if saved != nil && current.AuthMethod == "magpie" {
+		return saved.AuthMethod != current.AuthMethod || saved.MagpieURL != current.MagpieURL || saved.MagpieModel != current.MagpieModel
+	}
 	return saved != nil && saved.Executable != "" && (saved.SettingsDigest == "" || saved.SettingsDigest != current.SettingsDigest ||
 		saved.AuthMethod != current.AuthMethod || saved.APIProvider != current.APIProvider ||
 		saved.BaseURL != current.BaseURL || !slices.Equal(saved.ConnectionEnv, current.ConnectionEnv))

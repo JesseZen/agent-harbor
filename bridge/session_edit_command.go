@@ -72,7 +72,7 @@ func isInheritKeyword(raw string) bool {
 func editSessionCommand(args []string) error {
 	flags := flag.NewFlagSet("edit", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	model := flags.String("model", "", "model or routing group ID (Codex Magpie or AGY; use 'inherit' to clear AGY model)")
+	model := flags.String("model", "", "model ID (Codex or Claude Magpie, or AGY; use 'inherit' to clear AGY model)")
 	clearModel := flags.Bool("clear-model", false, "clear AGY model override (inherit default)")
 	responsesFmt := flags.String("responses-format", "", "Magpie Responses format (automatic|responses|responses-lite)")
 	reasoning := flags.String("reasoning", "", "reasoning/effort level (Codex or AGY; 'inherit' to clear)")
@@ -166,7 +166,7 @@ func editSessionCommand(args []string) error {
 	if view.Profile == nil {
 		return errors.New("legacy session requires Profile review before editing options")
 	}
-	if view.CLI != "codex" && view.CLI != agyClient {
+	if view.CLI != "codex" && view.CLI != agyClient && !claudeMagpieSession(view.session) {
 		return fmt.Errorf("editing session options is not supported for --client %s", view.CLI)
 	}
 
@@ -178,8 +178,21 @@ func editSessionCommand(args []string) error {
 
 	var codexUpdate *codexSessionUpdate
 	var agyUpdate *agyOptions
+	var claudeModel string
 
 	switch view.CLI {
+	case claudeClient:
+		for _, option := range []string{"clear-model", "responses-format", "reasoning", "effort", "sandbox", "approval",
+			"service-tier", "context-window", "auto-compact", "post-turn-compact", "add-dir", "clear-add-dirs",
+			"permission-mode", "dangerously-skip-permissions", "skip-permissions", "clear-skip-permissions", "status-line", "reset"} {
+			if setFlags[option] {
+				return fmt.Errorf("--%s is not supported for Claude Code", option)
+			}
+		}
+		claudeModel = strings.TrimSpace(*model)
+		if claudeModel == "" || isInheritKeyword(claudeModel) {
+			return errors.New("Claude Magpie requires --model PROVIDER/MODEL")
+		}
 	case "codex":
 		if setFlags["permission-mode"] {
 			return errors.New("--permission-mode is only supported for --client agy")
@@ -395,6 +408,7 @@ func editSessionCommand(args []string) error {
 			Expected:     view,
 			Codex:        codexUpdate,
 			AGY:          agyUpdate,
+			ClaudeModel:  claudeModel,
 			AllowWorking: false,
 			PaneOpts:     paneOpts,
 		}
@@ -418,15 +432,17 @@ func editSessionCommand(args []string) error {
 		return printEditSessionOutput(res.Session, true, res.Pane, *jsonOutput)
 	}
 
-	// Stopped (or not yet started) session: apply options directly.
-	if view.CLI == "codex" {
-		if err := (harborService{}).SaveSessionCodexUpdate(view, *codexUpdate); err != nil {
-			return err
-		}
-	} else {
-		if err := (harborService{}).SaveSessionAGYOptions(view, *agyUpdate); err != nil {
-			return err
-		}
+	service := harborService{}
+	switch view.CLI {
+	case "codex":
+		err = service.SaveSessionCodexUpdate(view, *codexUpdate)
+	case agyClient:
+		err = service.SaveSessionAGYOptions(view, *agyUpdate)
+	case claudeClient:
+		err = service.SaveSessionClaudeModel(view, claudeModel)
+	}
+	if err != nil {
+		return err
 	}
 	updated, err := appService.Get(view.ID)
 	if err != nil {

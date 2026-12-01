@@ -418,7 +418,7 @@ func TestClaudeStage2RejectsUnsafeOrReplacedRoots(t *testing.T) {
 			if err := claudeHookEnvironment(s, e, f.herdr, e.Environment); !errors.Is(err, ErrProfileHome) {
 				t.Fatalf("hook preparation accepted non-private root: %v", err)
 			}
-			if _, err := claudeEvidenceForBinary(f.project, e, filepath.Join(f.bin, "claude"), e.Environment); !errors.Is(err, ErrProfileHome) {
+			if _, err := claudeEvidenceForBinary(s, e, filepath.Join(f.bin, "claude"), e.Environment); !errors.Is(err, ErrProfileHome) {
 				t.Fatalf("launch evidence accepted non-private root: %v", err)
 			}
 			if err := os.Rename(path, path+"-old"); err != nil {

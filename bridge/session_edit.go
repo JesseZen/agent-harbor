@@ -35,6 +35,7 @@ type sessionReconfigureRequest struct {
 	Expected     sessionView         `json:"expected"`
 	Codex        *codexSessionUpdate `json:"codex,omitempty"`
 	AGY          *agyOptions         `json:"agy,omitempty"`
+	ClaudeModel  string              `json:"claude_model,omitempty"`
 	AllowWorking bool                `json:"allow_working,omitempty"`
 	PaneOpts     paneLaunchOptions   `json:"pane_opts"`
 }
@@ -85,7 +86,7 @@ func runningRestartBlockReason(v sessionView) string {
 	if v.Profile == nil {
 		return "legacy session requires Profile review before editing options"
 	}
-	if v.CLI != "codex" && v.CLI != agyClient {
+	if v.CLI != "codex" && v.CLI != agyClient && !claudeMagpieSession(v.session) {
 		return fmt.Sprintf("editing session options is not supported for %s", v.CLI)
 	}
 	if v.Runtime.Activity == "blocked" {
@@ -115,6 +116,12 @@ func (h harborService) SessionMagpieCatalog(s session) ([]catalogModel, error) {
 }
 
 func (h harborService) sessionMagpieCatalog(s session) ([]catalogModel, error) {
+	if claudeMagpieSession(s) {
+		if err := validateProfileLaunch(s); err != nil {
+			return nil, err
+		}
+		return claudeSessionMagpieCatalog(context.Background(), s)
+	}
 	if s.Profile == nil || s.InstanceID == "" {
 		return nil, errors.New("session has no recorded Profile or Magpie instance")
 	}
@@ -295,6 +302,66 @@ func (h harborService) SaveSessionCodexUpdate(expected sessionView, update codex
 	})
 }
 
+func validateClaudeSessionModel(ctx context.Context, s session, model string) error {
+	if !claudeMagpieSession(s) {
+		return errors.New("Claude model editing requires a Magpie session")
+	}
+	if model == "" || isInheritKeyword(model) {
+		return errors.New("Claude Magpie requires an explicit provider/model")
+	}
+	if err := validateProfileLaunch(s); err != nil {
+		return err
+	}
+	models, err := claudeSessionMagpieCatalog(ctx, s)
+	if err != nil {
+		return err
+	}
+	return requireClaudeMagpieModel(models, model)
+}
+
+func (h harborService) SaveSessionClaudeModel(expected sessionView, model string) error {
+	if expected.External || expected.Archived || isSessionObservedRunning(expected) {
+		return errors.New("only stopped Harbor Claude Magpie sessions can change model")
+	}
+	model = strings.TrimSpace(model)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := validateClaudeSessionModel(ctx, expected.session, model); err != nil {
+		return err
+	}
+	release, err := acquireProfileClient(ctx, *expected.Profile)
+	if err != nil {
+		return err
+	}
+	defer release()
+	lock, err := lockSession(expected.ID)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := validateLaunchState(expected.session); err != nil {
+		return err
+	}
+	return changeSessionRecordLocked(expected.ID, func(current session) (*session, error) {
+		if !sameSession(current, expected.session) {
+			return nil, errors.New("session changed; review it again")
+		}
+		evidence, err := claudeMagpieConnectionEvidence(current)
+		if err != nil {
+			return nil, err
+		}
+		updatedEvidence := *current.ClaudeEnvironment
+		updatedEvidence.AuthMethod = evidence.AuthMethod
+		updatedEvidence.BaseURL = evidence.BaseURL
+		updatedEvidence.MagpieURL = evidence.MagpieURL
+		updatedEvidence.MagpieModel = model
+		current.ClaudeEnvironment = &updatedEvidence
+		current.MagpieModel = model
+		current.MagpieModelOverride = true
+		return &current, nil
+	})
+}
+
 func (h harborService) preflightRunningReconfigure(req sessionReconfigureRequest) error {
 	v := req.Expected
 	if !isSessionObservedRunning(v) {
@@ -328,6 +395,20 @@ func (h harborService) preflightRunningReconfigure(req sessionReconfigureRequest
 		}
 		if err := req.AGY.validate(agyClient, true); err != nil {
 			return err
+		}
+	case claudeClient:
+		if err := validateClaudeSessionModel(ctx, v.session, req.ClaudeModel); err != nil {
+			return err
+		}
+		current, _, err := currentRuntime(v.ID)
+		if err != nil {
+			return err
+		}
+		if !sameSession(current.session, v.session) || !sameRuntimeTarget(current.Runtime, v.Runtime) {
+			return errors.New("Claude runtime changed; review the session before restarting")
+		}
+		if current.Runtime.Activity != "idle" && current.Runtime.Activity != "done" {
+			return errors.New("wait until the Claude session is idle/done before restarting")
 		}
 	default:
 		return fmt.Errorf("reconfiguring session options is not supported for %s", v.CLI)
@@ -424,6 +505,21 @@ func (h harborService) finishReconfigureSession(req sessionReconfigureRequest) (
 	case agyClient:
 		if err := h.SaveSessionAGYOptions(stoppedView, *req.AGY); err != nil {
 			return sessionReconfigureResult{}, fmt.Errorf("session stopped, but saving options failed: %w", err)
+		}
+	case claudeClient:
+		if stoppedView.Conversation == nil || stoppedView.Conversation.Reference != req.Expected.Conversation.Reference ||
+			recoveryConflict(stoppedView.session) || queryReferenceCheck(stoppedView.session) != nil {
+			return sessionReconfigureResult{}, errors.New("Claude conversation changed while stopping; review its recovery target")
+		}
+		for {
+			err := h.SaveSessionClaudeModel(stoppedView, req.ClaudeModel)
+			if err == nil {
+				break
+			}
+			if !errors.Is(err, errSessionLockBusy) || !time.Now().Before(deadline) {
+				return sessionReconfigureResult{}, fmt.Errorf("session stopped, but saving the model failed: %w", err)
+			}
+			time.Sleep(50 * time.Millisecond)
 		}
 	default:
 		return sessionReconfigureResult{}, fmt.Errorf("unsupported client %q", stoppedView.CLI)

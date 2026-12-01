@@ -52,6 +52,7 @@ type gatewayProbe struct {
 	ConfigEvidence       string `json:"config_evidence,omitempty"`
 	ConfigWarning        string `json:"config_warning,omitempty"`
 	AntigravityIsolation bool   `json:"antigravity_isolation,omitempty"`
+	NoAccountDiscovery   bool   `json:"no_account_discovery,omitempty"`
 	variables            map[string]string
 }
 
@@ -82,9 +83,11 @@ func probeGatewayContext(ctx context.Context, address string) gatewayProbe {
 		return gatewayProbe{Address: redactAddress(address), State: gatewayUnknown, Reason: reasonNotLoopback + ": " + err.Error()}
 	}
 	probe := gatewayProbe{Address: base, State: gatewayOffline}
+	transport := &http.Transport{Proxy: nil}
+	defer transport.CloseIdleConnections()
 	client := &http.Client{
 		Timeout:   3 * time.Second,
-		Transport: &http.Transport{Proxy: nil},
+		Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -109,6 +112,7 @@ func probeGatewayContext(ctx context.Context, address string) gatewayProbe {
 		PID                  int    `json:"pid"`
 		Serves               string `json:"serves"`
 		AntigravityIsolation bool   `json:"antigravity_isolation"`
+		NoAccountDiscovery   bool   `json:"no_account_discovery"`
 	}
 	// A body that is valid JSON but not an object, such as a bare number or an
 	// array, decodes with an error; both cases mean the service is not Magpie.
@@ -117,6 +121,7 @@ func probeGatewayContext(ctx context.Context, address string) gatewayProbe {
 		return probe
 	}
 	probe.Version, probe.PID, probe.Serves, probe.AntigravityIsolation = report.Version, report.PID, report.Serves, report.AntigravityIsolation
+	probe.NoAccountDiscovery = report.NoAccountDiscovery
 	if response.StatusCode != http.StatusOK || report.Name != "magpie" {
 		probe.State, probe.Reason = gatewayNotMagpie, reasonNotMagpie
 		return probe

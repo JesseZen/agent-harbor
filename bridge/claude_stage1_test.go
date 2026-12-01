@@ -802,13 +802,12 @@ func TestClaudeNewPanePromptsOnlyOnInteractiveTerminal(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
-			cmd := exec.CommandContext(ctx, python, append([]string{"-I", "-B", "-c", `
-import fcntl, glob, os, pty, sys
+			cmd := exec.CommandContext(ctx, python, append([]string{"-I", "-B", "-c", bridgePTYFixture + `
+import fcntl, glob
 reply = sys.argv[1].encode()
 tail = b""
-def read_prompt(fd):
+def read_prompt(fd, data):
     global reply, tail
-    data = os.read(fd, 4096)
     window = tail + data
     if reply and b"or Enter to cancel:" in window:
         locks = glob.glob(os.path.join(os.environ["AGENT_HARBOR_BRIDGE_HOME"], "profile-client-*.lock"))
@@ -819,12 +818,12 @@ def read_prompt(fd):
         os.write(fd, reply)
         reply = b""
     tail = window[-64:]
-    return data
-sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[2:], master_read=read_prompt)))
+
+sys.exit(run_pty(sys.argv[2:], read_prompt))
 `, tc.reply}, cliArgs...)...)
 			cmd.Env = b.env
 			output, err := cmd.CombinedOutput()
-			if (err != nil) != tc.fail || !bytes.Contains(output, []byte(tc.want)) || tc.json && bytes.Contains(output, []byte("Type yes")) {
+			if ctx.Err() != nil || (err != nil) != tc.fail || !bytes.Contains(output, []byte(tc.want)) || tc.json && bytes.Contains(output, []byte("Type yes")) {
 				t.Fatalf("TTY recovery choice: %s, %v", output, err)
 			}
 		})
@@ -924,7 +923,7 @@ func (f claudeStageFixture) readySession(t *testing.T) session {
 	if err := prepareClaudeRecovery(s, e, f.herdr, e.Environment, "yes", nil, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	evidence, err := claudeEnvironmentEvidence(s.WorkingDirectory, e)
+	evidence, err := claudeEnvironmentEvidence(s, e)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1002,7 +1001,7 @@ func TestClaudeRecoveryPrechecksTranscriptAndActiveWriter(t *testing.T) {
 			t.Setenv("CLAUDE_FIXTURE_AGENTS_STDERR", tc.stderr)
 			t.Setenv("CLAUDE_FIXTURE_AGENTS_EXIT", tc.exit)
 			t.Setenv("CLAUDE_FIXTURE_AGENTS_WAIT", tc.wait)
-			err := checkClaudeActiveWriter(f.project, claudeFixtureA, f.resolve(t, *s.Profile).Environment)
+			err := checkClaudeActiveWriter(f.project, claudeFixtureA, f.resolve(t, *s.Profile).Environment, true)
 			switch {
 			case tc.want == "" && err != nil:
 				t.Fatalf("unexpected blocker: %v", err)
@@ -1155,7 +1154,7 @@ func TestClaudeRecoveryFingerprintAndConnectionSummary(t *testing.T) {
 	}
 	t.Setenv("ANTHROPIC_BASE_URL", "https://localhost/another/path")
 	e := f.resolve(t, *s.Profile)
-	current, err := claudeEnvironmentEvidence(s.WorkingDirectory, e)
+	current, err := claudeEnvironmentEvidence(s, e)
 	if err != nil || !claudeConnectionSummaryChanged(s.ClaudeEnvironment, current) || current.BaseURL != s.ClaudeEnvironment.BaseURL {
 		t.Fatalf("path-only change should change the digest and preserve the displayed host: %v", err)
 	}
@@ -1165,7 +1164,7 @@ func TestClaudeRecoveryFingerprintAndConnectionSummary(t *testing.T) {
 		t.Fatal("baseline without a settings digest did not require review")
 	}
 	t.Setenv("ANTHROPIC_BASE_URL", "https://new.example/path")
-	current, err = claudeEnvironmentEvidence(s.WorkingDirectory, f.resolve(t, *s.Profile))
+	current, err = claudeEnvironmentEvidence(s, f.resolve(t, *s.Profile))
 	if err != nil || !claudeConnectionSummaryChanged(s.ClaudeEnvironment, current) {
 		t.Fatalf("endpoint change did not change safe summary: %v", err)
 	}

@@ -144,7 +144,11 @@ func recoveryConnectionFingerprint(s session) (string, error) {
 			return "", err
 		}
 	}
-	if s.CLI == claudeClient {
+	if claudeMagpieSession(s) {
+		if err := json.NewEncoder(hash).Encode([]any{s.Mode, s.InstanceID, s.MagpieURL, s.MagpieModel, s.InstanceSnapshot}); err != nil {
+			return "", err
+		}
+	} else if s.CLI == claudeClient {
 		if err := hashClaudeRecoveryConfig(hash, s.WorkingDirectory, claudeEnv); err != nil {
 			return "", err
 		}
@@ -369,7 +373,7 @@ func (h harborService) approveEnterRecovery(a sessionApproval) (session, error) 
 	if err := checkRecoveryFingerprint(s, a.Recovery.Fingerprint); err != nil {
 		return s, err
 	}
-	if s.CLI == claudeClient && recoveryConflict(s) {
+	if s.CLI == claudeClient && (claudeMagpieSession(s) || recoveryConflict(s)) {
 		e, err := sessionClientEnvironment(updated)
 		if err != nil {
 			return s, err
@@ -391,7 +395,7 @@ func (h harborService) approveEnterRecovery(a sessionApproval) (session, error) 
 	if directory, err := checkDirectory(s.WorkingDirectory); err != nil || directory != s.WorkingDirectory {
 		return s, fmt.Errorf("%w: working directory is unavailable or changed", errRecoveryStale)
 	}
-	if s.Mode == "magpie" {
+	if s.Mode == "magpie" && !claudeMagpieSession(s) {
 		if isBlockedAntigravityModelID(s.MagpieModel) {
 			return s, errors.New("Magpie Antigravity routes (antigravity, agy-cli, antigravity-plugin) are disabled in Harbor; choose another provider or run Antigravity CLI natively")
 		}
@@ -401,7 +405,7 @@ func (h harborService) approveEnterRecovery(a sessionApproval) (session, error) 
 			}
 		}
 	}
-	if s.Mode == "magpie" && s.InstanceSnapshot != nil {
+	if s.Mode == "magpie" && !claudeMagpieSession(s) && s.InstanceSnapshot != nil {
 		probe := probeGateway(s.MagpieURL)
 		if health := s.InstanceSnapshot.health(probe); health.State == instanceChanged || health.State == instanceNotMagpie {
 			return s, fmt.Errorf("%w: Magpie instance %s", errRecoveryStale, health.State)

@@ -76,23 +76,24 @@ func managedProcessEnvironment(layout managedLayout, address, webKey string, sta
 		_ = os.MkdirAll(dir, 0700)
 	}
 	updates := map[string]*string{
-		processStartedAtVariable: new(startedAt.Format(time.RFC3339Nano)),
-		"HOME":                   &layout.Home,
-		"CODEX_HOME":             &layout.Home,
-		"CODEX_SQLITE_HOME":      &layout.Home,
-		"CLAUDE_CONFIG_DIR":      nil,
-		"GEMINI_CLI_HOME":        nil,
-		"PI_CODING_AGENT_DIR":    nil,
-		"OPENCODE_CONFIG":        nil,
-		"OPENCODE_CONFIG_DIR":    nil,
-		"XDG_CONFIG_HOME":        new(filepath.Join(layout.Home, "config")),
-		"XDG_DATA_HOME":          new(filepath.Join(layout.Home, "data")),
-		"XDG_STATE_HOME":         new(filepath.Join(layout.Home, "state")),
-		"XDG_CACHE_HOME":         new(filepath.Join(layout.Home, "cache")),
+		processStartedAtVariable:       new(startedAt.Format(time.RFC3339Nano)),
+		"HOME":                         &layout.Home,
+		"CODEX_HOME":                   &layout.Home,
+		"CODEX_SQLITE_HOME":            &layout.Home,
+		"CLAUDE_CONFIG_DIR":            nil,
+		"GEMINI_CLI_HOME":              nil,
+		"PI_CODING_AGENT_DIR":          nil,
+		"OPENCODE_CONFIG":              nil,
+		"OPENCODE_CONFIG_DIR":          nil,
+		"XDG_CONFIG_HOME":              new(filepath.Join(layout.Home, "config")),
+		"XDG_DATA_HOME":                new(filepath.Join(layout.Home, "data")),
+		"XDG_STATE_HOME":               new(filepath.Join(layout.Home, "state")),
+		"XDG_CACHE_HOME":               new(filepath.Join(layout.Home, "cache")),
 		"MAGPIE_ADDR":                  new(gatewayAddressOf(address)),
 		"MAGPIE_WEB_KEY":               &webKey,
 		"MAGPIE_NO_STATS":              new("1"),
 		"MAGPIE_ANTIGRAVITY_ISOLATION": new("1"),
+		"MAGPIE_NO_ACCOUNTS":           new("1"),
 	}
 	return replaceEnvironment(magpieBaseEnvironment(), updates)
 }
@@ -114,6 +115,7 @@ func managedChildEnvironment(layout managedLayout) []string {
 		"XDG_STATE_HOME":               new(filepath.Join(layout.Home, "state")),
 		"XDG_CACHE_HOME":               new(filepath.Join(layout.Home, "cache")),
 		"MAGPIE_ANTIGRAVITY_ISOLATION": new("1"),
+		"MAGPIE_NO_ACCOUNTS":           new("1"),
 	})
 }
 

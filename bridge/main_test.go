@@ -11,6 +11,42 @@ import (
 	"time"
 )
 
+// Python's pty.spawn waits for EOF on the PTY master. On macOS the master
+// can remain open without EOF after the CLI exits, so follow the child status.
+const bridgePTYFixture = `
+import errno, os, pty, select, sys
+
+def run_pty(argv, on_read=lambda fd, data: None):
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execv(argv[0], argv)
+
+    def copy_output():
+        try:
+            data = os.read(fd, 4096)
+        except OSError as exc:
+            if exc.errno != errno.EIO:
+                raise
+            return False
+        if data:
+            on_read(fd, data)
+            sys.stdout.buffer.write(data)
+        return bool(data)
+
+    try:
+        while True:
+            if select.select([fd], [], [], 0.1)[0]:
+                copy_output()
+            finished, status = os.waitpid(pid, os.WNOHANG)
+            if finished:
+                break
+        while select.select([fd], [], [], 0)[0] and copy_output():
+            pass
+        return os.waitstatus_to_exitcode(status)
+    finally:
+        os.close(fd)
+`
+
 // The test process exposes the same command boundary as the standalone binary.
 func TestBridgeProcess(t *testing.T) {
 	if os.Getenv("BRIDGE_TEST_PROCESS") != "1" {

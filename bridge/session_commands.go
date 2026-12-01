@@ -220,7 +220,7 @@ func newSessionCommand(alias string, args []string) error {
 	flags.StringVar(dir, "directory", "", "project directory")
 	connection := flags.String("connection", "local", "connection")
 	flags.StringVar(connection, "mode", "local", "connection")
-	model := flags.String("model", "", "model or routing group ID (Codex Magpie or AGY)")
+	model := flags.String("model", "", "model ID (Codex or Claude Magpie, or AGY)")
 	instance := flags.String("instance", "", "Magpie instance ID")
 	client := flags.String("client", "codex", "canonical client kind, e.g. codex or agy")
 	name := flags.String("name", "", "session name")
@@ -297,10 +297,7 @@ func newSessionCommand(alias string, args []string) error {
 		combinedEffort = effortVal
 	}
 
-	if clientVal == claudeClient && recoveryVal != "" && recoveryVal != "prepare" && recoveryVal != "skip" {
-		return errors.New("invalid --recovery-setup; choose prepare or skip")
-	}
-	if clientVal != "codex" && connVal == "magpie" {
+	if clientVal != "codex" && clientVal != claudeClient && connVal == "magpie" {
 		if clientVal == agyClient {
 			return errors.New("Antigravity CLI sessions support Native connection only; Magpie routing is disabled")
 		}
@@ -437,6 +434,25 @@ func newSessionCommand(alias string, args []string) error {
 		if !agyOpts.empty() {
 			draft.AGYOptions = agyOpts.saved()
 		}
+	case claudeClient:
+		for _, option := range []string{"responses-format", "reasoning", "effort", "sandbox", "approval", "service-tier",
+			"context-window", "auto-compact", "post-turn-compact", "add-dir", "permission-mode",
+			"dangerously-skip-permissions", "skip-permissions", "status-line"} {
+			if setFlags[option] {
+				return fmt.Errorf("--%s is not supported for --client claude", option)
+			}
+		}
+		if recoveryVal != "" && recoveryVal != "prepare" && recoveryVal != "skip" {
+			return errors.New("invalid --recovery-setup; choose prepare or skip")
+		}
+		if connVal == "magpie" {
+			if modelVal == "" {
+				return errors.New("--model PROVIDER/MODEL is required for Claude Magpie")
+			}
+			draft.Model = modelVal
+		} else if setFlags["model"] {
+			return errors.New("--model is not supported for --client claude with Native connection")
+		}
 	default:
 		if modelVal != "" {
 			return fmt.Errorf("--model is not supported for --client %s", clientVal)
@@ -474,7 +490,7 @@ func newSessionCommand(alias string, args []string) error {
 		if setFlags["status-line"] || statusLineVal != "" {
 			return fmt.Errorf("--status-line is not supported for --client %s", clientVal)
 		}
-		if recoveryVal != "" && clientVal != claudeClient {
+		if recoveryVal != "" {
 			return errors.New("--recovery-setup is only supported for codex, agy and claude")
 		}
 	}
@@ -507,8 +523,8 @@ func newSessionCommand(alias string, args []string) error {
 			}
 			draft.Profile = &b
 		}
-		if draft.Connection == "magpie" && draft.Instance == "" {
-			resolvedInstance, err := resolveDefaultMagpieInstance(draft.Profile)
+		if draft.Connection == "magpie" && draft.Instance == "" && draft.Client != claudeClient {
+			resolvedInstance, err := resolveDefaultMagpieInstance(draft.Profile, draft.Client)
 			if err != nil {
 				return err
 			}
@@ -518,7 +534,11 @@ func newSessionCommand(alias string, args []string) error {
 		if err != nil {
 			return err
 		}
-		if validated.Connection == "magpie" && !*yes {
+		if validated.Connection == "magpie" && validated.Client == claudeClient {
+			if err := confirmClaudeMagpieAuxiliary(validated.Instance, *yes, *jsonOutput, os.Stdin, os.Stdout); err != nil {
+				return err
+			}
+		} else if validated.Connection == "magpie" && !*yes {
 			if *jsonOutput {
 				return errors.New("Magpie may send auxiliary requests containing parts of this conversation to other models or providers; review the instance and model, then pass --yes to confirm")
 			}
@@ -545,7 +565,7 @@ func newSessionCommand(alias string, args []string) error {
 
 	if draft.Client == agyClient || draft.Client == claudeClient {
 		var err error
-		draft, err = prepareNativeTerminalDraft(draft, recoveryVal, os.Stdin, os.Stdout)
+		draft, err = prepareNativeTerminalDraft(draft, recoveryVal, *yes, os.Stdin, os.Stdout)
 		if err != nil {
 			return err
 		}
@@ -569,10 +589,10 @@ func newSessionCommand(alias string, args []string) error {
 	}
 	if draft.Connection == "magpie" && draft.Instance == "" && alias == "new" {
 		if draft.Profile != nil {
-			if resolvedInstance, err := resolveDefaultMagpieInstance(draft.Profile); err == nil {
+			if resolvedInstance, err := resolveDefaultMagpieInstance(draft.Profile, draft.Client); err == nil {
 				draft.Instance = resolvedInstance
 			}
-		} else if resolvedInstance, err := resolveDefaultMagpieInstance(nil); err == nil {
+		} else if resolvedInstance, err := resolveDefaultMagpieInstance(nil, draft.Client); err == nil {
 			draft.Instance = resolvedInstance
 		}
 	}
@@ -637,7 +657,7 @@ func newSessionCommand(alias string, args []string) error {
 			fmt.Println(appService.NativeCodexConfig())
 		}
 	}
-	if s.Mode == "magpie" && !*yes {
+	if s.Mode == "magpie" && s.CLI != claudeClient && !*yes {
 		fmt.Println("Magpie may send auxiliary requests containing parts of this conversation to other models or providers. Review the instance and selected model.")
 		var reply string
 		fmt.Print("Type yes to start: ")

@@ -105,7 +105,7 @@ func instanceManagementEnvironment(probe gatewayProbe) (overrides, unset []strin
 	// Magpie can edit client settings as well as its own configuration. Its
 	// management UI must not inherit the caller's client homes when the
 	// serving instance uses different ones (or leaves them unset).
-	for _, key := range []string{"MAGPIE_CODEX_CALLER_ONLY", "MAGPIE_ANTIGRAVITY_ISOLATION", "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "CODEX_HOME", "CODEX_SQLITE_HOME", "CLAUDE_CONFIG_DIR", "GEMINI_CLI_HOME", "PI_CODING_AGENT_DIR", "OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR"} {
+	for _, key := range []string{"MAGPIE_CODEX_CALLER_ONLY", "MAGPIE_ANTIGRAVITY_ISOLATION", "MAGPIE_NO_ACCOUNTS", "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "CODEX_HOME", "CODEX_SQLITE_HOME", "CLAUDE_CONFIG_DIR", "GEMINI_CLI_HOME", "PI_CODING_AGENT_DIR", "OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR"} {
 		if value := probe.variables[key]; value != "" {
 			overrides = append(overrides, key+"="+value)
 		} else {

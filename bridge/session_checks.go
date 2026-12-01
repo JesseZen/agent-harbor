@@ -87,6 +87,9 @@ func checkSessionBase(s session, kind launchKind, override string, checkModel bo
 		}
 
 	}
+	if claudeMagpieSession(s) {
+		return checkClaudeMagpieModel(s)
+	}
 	if s.Mode == "magpie" {
 		if isBlockedAntigravityModelID(s.MagpieModel) {
 			return errors.New("Magpie Antigravity routes (antigravity, agy-cli, antigravity-plugin) are disabled in Harbor; choose another provider or run Antigravity CLI natively")

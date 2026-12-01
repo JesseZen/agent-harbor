@@ -80,7 +80,7 @@ diff --git a/internal/gateway/codex_backend.go b/internal/gateway/codex_backend.
  		if strings.TrimPrefix(r.URL.Path, CodexPath) == "/responses" && s.serveResponsesSocket(w, r) {
  			return
  		}
-@@ -87,6 +132,23 @@ func (s *Server) codexBackend(w http.ResponseWriter, r *http.Request) {
+@@ -96,6 +141,23 @@ func (s *Server) codexBackend(w http.ResponseWriter, r *http.Request) {
  	if !ok {
  		return
  	}
@@ -107,7 +107,7 @@ diff --git a/internal/gateway/codex_backend.go b/internal/gateway/codex_backend.
 diff --git a/internal/gateway/unrouted.go b/internal/gateway/unrouted.go
 --- a/internal/gateway/unrouted.go
 +++ b/internal/gateway/unrouted.go
-@@ -222,10 +222,11 @@ type unroutedHold struct {
+@@ -226,10 +226,11 @@ type unroutedHold struct {
 -	agent  string
 -	w      *heldWriter
 -	cancel context.CancelCauseFunc
@@ -126,7 +126,7 @@ diff --git a/internal/gateway/unrouted.go b/internal/gateway/unrouted.go
  	// saved is closed once giveUp, having answered, has written its
  	// report: a test waits for it before its temp HOME goes
  	saved chan struct{}
-@@ -380,6 +381,32 @@ func noteWait(ctx context.Context, kind string) {
+@@ -401,6 +402,32 @@ func noteWait(ctx context.Context, kind string) {
  	return u.wait(kind)
  }
  
@@ -159,7 +159,7 @@ diff --git a/internal/gateway/unrouted.go b/internal/gateway/unrouted.go
  // waitKind is the time a request spent in one kind of known wait: how
  // many of it are under way, since when, and the time before that.
  type waitKind struct {
-@@ -663,7 +690,7 @@ func (u *unroutedHold) show() {
+@@ -687,7 +714,7 @@ func (u *unroutedHold) show() {
  	f := u.f
  	f.mu.Lock()
  	defer f.mu.Unlock()
@@ -168,7 +168,7 @@ diff --git a/internal/gateway/unrouted.go b/internal/gateway/unrouted.go
  		return
  	}
  	u.showLocked()
-@@ -701,6 +728,6 @@ func (u *unroutedHold) giveUp(unknown bool) {
+@@ -725,6 +752,6 @@ func (u *unroutedHold) giveUp(unknown bool) {
  	f := u.f
  	f.mu.Lock()
 -	if len(f.begun) > 0 || u.ended || u.over {
@@ -176,7 +176,7 @@ diff --git a/internal/gateway/unrouted.go b/internal/gateway/unrouted.go
  		f.mu.Unlock()
  		return
  	}
-@@ -736,5 +763,5 @@ func (u *unroutedHold) giveUp(unknown bool) {
+@@ -761,5 +788,5 @@ func (u *unroutedHold) giveUp(unknown bool) {
  	f.mu.Lock()
 -	if len(f.begun) > 0 || u.ended || u.over || !u.w.claim() {
 +	if len(f.begun) > 0 || u.forwarded || u.ended || u.over || !u.w.claim() {
@@ -187,7 +187,7 @@ diff --git a/internal/gateway/gateway.go b/internal/gateway/gateway.go
 index 4f2eccb..570b613 100644
 --- a/internal/gateway/gateway.go
 +++ b/internal/gateway/gateway.go
-@@ -1000,7 +1000,7 @@ func (s *Server) routes() *routeMux {
+@@ -1136,7 +1136,7 @@ func (s *Server) routes() *routeMux {
  	// Claude Desktop's third-party gateway looks for one here before it
  	// takes the address
  	mux.HandleFunc("GET /api/hello", func(w http.ResponseWriter, r *http.Request) {
@@ -196,7 +196,7 @@ index 4f2eccb..570b613 100644
  	})
  	// the Ollama API's model routes, for a client that takes a custom
  	// endpoint only as an Ollama server (ollama.go)
-@@ -5802,6 +5802,9 @@ func (s *Server) forward(ctx context.Context, p provider.Provider, to provider.P
+@@ -6678,6 +6678,9 @@ func (s *Server) forward(ctx context.Context, p provider.Provider, to provider.P
  
  // forwardOnce is one request to the provider, as forward makes it.
  func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provider.Protocol, path string, body []byte, in http.Header) (*http.Response, error) {
@@ -232,7 +232,7 @@ diff --git a/internal/provider/keepalive.go b/internal/provider/keepalive.go
 index 6ac2f52..54a1097 100644
 --- a/internal/provider/keepalive.go
 +++ b/internal/provider/keepalive.go
-@@ -127,6 +127,9 @@ func renewLogins(ctx context.Context, every time.Duration, atOnce int) []Renewal
+@@ -131,6 +131,9 @@ func renewLogins(ctx context.Context, every time.Duration, atOnce int) []Renewal
  	out := []Renewal{}
  	tried := 0
  	for _, l := range ls {
@@ -246,7 +246,7 @@ diff --git a/internal/provider/logins.go b/internal/provider/logins.go
 index 2db28ee..de40630 100644
 --- a/internal/provider/logins.go
 +++ b/internal/provider/logins.go
-@@ -975,6 +975,9 @@ func rememberLogins(force bool) {
+@@ -1068,6 +1068,9 @@ func rememberLogins(force bool) {
  	now := time.Now().UTC().Truncate(time.Second)
  	changed := false
  	for _, agent := range loginAgents {

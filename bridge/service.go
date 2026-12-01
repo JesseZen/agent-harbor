@@ -262,7 +262,7 @@ func (h harborService) Draft(d sessionDraft) (sessionDraft, error) {
 		d.Client = "codex"
 	}
 	if d.Client != "codex" {
-		if d.Connection != "local" {
+		if d.Connection != "local" && !(d.Client == claudeClient && d.Connection == "magpie") {
 			if d.Client == agyClient {
 				return d, errors.New("Antigravity CLI sessions support Native connection only; Magpie routing is disabled")
 			}
@@ -332,7 +332,44 @@ func (h harborService) Draft(d sessionDraft) (sessionDraft, error) {
 	if d.Connection != "local" && d.Connection != "magpie" {
 		return d, errors.New("choose local or magpie")
 	}
-	if d.Connection == "magpie" {
+	if d.Client == claudeClient {
+		if d.ResponsesFormat != "" || d.ResponsesLiteModel != "" || d.CodexConnection != "" {
+			return d, errors.New("Codex connection options are unavailable for Claude Code")
+		}
+		if d.Connection == "local" && (d.Model != "" || d.Instance != "") {
+			return d, errors.New("Claude Code uses the model and connection from its native configuration")
+		}
+	}
+	if d.Client == claudeClient && d.Connection == "magpie" {
+		d.Model = strings.TrimSpace(d.Model)
+		if d.Model == "" {
+			return d, errors.New("choose a provider/model for Claude Magpie")
+		}
+		if pendingClaude {
+			d, err = h.provisionClaudeDraft(d)
+			if err != nil {
+				return d, err
+			}
+			pendingClaude = false
+		}
+		if d.Instance == "" {
+			d.Instance, err = resolveDefaultMagpieInstance(d.Profile, d.Client)
+			if err != nil {
+				return d, err
+			}
+		}
+		instance, err := recordedClaudeMagpieInstance(d.Instance)
+		if err != nil {
+			return d, err
+		}
+		models, err := claudeMagpieCatalogForInstance(context.Background(), instance)
+		if err != nil {
+			return d, err
+		}
+		if err := requireClaudeMagpieModel(models, d.Model); err != nil {
+			return d, err
+		}
+	} else if d.Connection == "magpie" {
 		if isBlockedAntigravityModelID(d.Model) {
 			return d, errors.New("Magpie Antigravity routes (antigravity, agy-cli, antigravity-plugin) are disabled in Harbor; choose another provider or run Antigravity CLI natively")
 		}
@@ -373,9 +410,6 @@ func (h harborService) Draft(d sessionDraft) (sessionDraft, error) {
 		if !found {
 			return d, errors.New("selected Magpie model or routing group is unavailable")
 		}
-	}
-	if d.Client == claudeClient && (d.Model != "" || d.ResponsesFormat != "" || d.Instance != "" || d.CodexConnection != "") {
-		return d, errors.New("Claude Code uses the model and connection from its native configuration")
 	}
 	if d.Connection != "magpie" {
 		d.ResponsesFormat, d.ResponsesLiteModel = "", ""
@@ -421,7 +455,7 @@ func (h harborService) Create(d sessionDraft) (session, error) {
 	if d.Client == agyIntegrationTarget {
 		return session{}, errors.New("use canonical client kind \"agy\" instead of \"antigravity_cli\"")
 	}
-	if d.Client != "" && d.Client != "codex" && d.Connection == "magpie" {
+	if d.Client != "" && d.Client != "codex" && d.Client != claudeClient && d.Connection == "magpie" {
 		if d.Client == agyClient {
 			return session{}, errors.New("Antigravity CLI sessions support Native connection only; Magpie routing is disabled")
 		}

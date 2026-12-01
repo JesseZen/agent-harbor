@@ -121,7 +121,7 @@ func TestFutureKindUsesSharedNativeIdentityAndQuery(t *testing.T) {
 func TestAdditionalClientMagpieRequiresIsolationEvidence(t *testing.T) {
 	b := newTestBridge(t)
 	b.env = append(b.env, "AGENT_HARBOR_IDENTITY_CANDIDATE=1")
-	out, err := b.command("create", "--dir", b.project, "--client", "claude", "--connection", "magpie")
+	out, err := b.command("create", "--dir", b.project, "--client", "opencode", "--connection", "magpie")
 	if err == nil || !strings.Contains(out, "isolation unproven") {
 		t.Fatalf("Magpie incorrectly inferred from native client: %s %v", out, err)
 	}

@@ -204,6 +204,9 @@ func claudeHookPrerequisites(project string, env []string) error {
 }
 
 func prepareClaudeRecovery(s session, e profileClientEnvironment, herdr string, env []string, choice string, in io.Reader, out io.Writer) error {
+	if claudeMagpieSession(s) {
+		env = claudeMagpieEnvironment(env)
+	}
 	if err := claudeHookEnvironment(s, e, herdr, env); err != nil {
 		return err
 	}
@@ -243,8 +246,10 @@ func prepareClaudeRecovery(s session, e profileClientEnvironment, herdr string, 
 	if err != nil {
 		return err
 	}
-	if _, err := claudeConnectionEvidence(binary, s.WorkingDirectory, e.Home, env); err != nil {
-		return err
+	if !claudeMagpieSession(s) {
+		if _, err := claudeConnectionEvidence(binary, s.WorkingDirectory, e.Home, env); err != nil {
+			return err
+		}
 	}
 	hook := claudeHookPath(e.Home)
 	if _, err := os.Lstat(filepath.Dir(hook)); !os.IsNotExist(err) {
@@ -288,6 +293,12 @@ func checkClaudeRecovery(s session, e profileClientEnvironment, herdr string, en
 	if err := checkClaudeEnvironment(s, e); err != nil {
 		return err
 	}
+	if claudeMagpieSession(s) {
+		if err := checkClaudeMagpieModel(s); err != nil {
+			return err
+		}
+		env = claudeMagpieEnvironment(env)
+	}
 	if recoveryConflict(s) {
 		// Preview the shared environment before the user chooses a target.
 		return checkClaudeRecoveryIntegration(s, e, herdr, env)
@@ -309,7 +320,7 @@ func checkClaudeRecoveryTarget(s session, e profileClientEnvironment, herdr stri
 	if err := checkClaudeTranscript(e.Home, s.WorkingDirectory, id); err != nil {
 		return err
 	}
-	return checkClaudeActiveWriter(s.WorkingDirectory, id, env)
+	return checkClaudeActiveWriter(s.WorkingDirectory, id, env, !claudeMagpieSession(s))
 }
 
 func checkClaudeTranscript(config, project, id string) error {
@@ -385,7 +396,7 @@ func checkClaudeTranscriptHeader(path, project string) error {
 	return nil
 }
 
-func checkClaudeActiveWriter(project, id string, env []string) error {
+func checkClaudeActiveWriter(project, id string, env []string, allowUnsupported bool) error {
 	binary, err := resolveNeutralCLIBinary(claudeClient, claudeClient, env)
 	if err != nil {
 		return err
@@ -400,7 +411,7 @@ func checkClaudeActiveWriter(project, id string, env []string) error {
 	// output even after a nonzero exit so a reported writer still blocks.
 	var entries []json.RawMessage
 	if decodeErr := json.Unmarshal(out, &entries); decodeErr != nil || entries == nil {
-		if err != nil && claudeAgentsUnsupported(bytes.Join([][]byte{out, stderr}, []byte("\n"))) {
+		if allowUnsupported && err != nil && claudeAgentsUnsupported(bytes.Join([][]byte{out, stderr}, []byte("\n"))) {
 			return nil
 		}
 		return failed

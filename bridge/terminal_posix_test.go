@@ -23,7 +23,7 @@ func TestSessionClientForegroundHandoff(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, python, "-I", "-c", "import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))",
+	cmd := exec.CommandContext(ctx, python, "-I", "-B", "-c", bridgePTYFixture+"\nsys.exit(run_pty(sys.argv[1:]))",
 		os.Args[0], "-test.run=^TestSessionClientForegroundHandoff$")
 	cmd.Env = append(os.Environ(), child+"=1")
 	if output, err := cmd.CombinedOutput(); err != nil {

@@ -3,7 +3,7 @@ new file mode 100644
 index 0000000..cc41afa
 --- /dev/null
 +++ b/internal/gateway/antigravity_isolation_test.go
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,89 @@
 +package gateway
 +
 +import (
@@ -62,40 +62,35 @@ index 0000000..cc41afa
 +		t.Fatalf("mixed routing group did not exclude Antigravity members: %+v", cands)
 +	}
 +
-+	req := httptest.NewRequest(http.MethodGet, "/api/hello", nil)
-+	rec := httptest.NewRecorder()
-+	srv.Handler().ServeHTTP(rec, req)
-+	if rec.Code != http.StatusOK {
-+		t.Fatalf("/api/hello status %d", rec.Code)
-+	}
-+	var body struct {
-+		Name                 string `json:"name"`
-+		AntigravityIsolation bool   `json:"antigravity_isolation"`
-+	}
-+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-+		t.Fatal(err)
-+	}
-+	if body.Name != "magpie" || !body.AntigravityIsolation {
-+		t.Fatalf("unexpected /api/hello payload: %+v", body)
-+	}
-+
-+	rootReq := httptest.NewRequest(http.MethodGet, "/", nil)
-+	rootReq.RemoteAddr = "127.0.0.1:12345"
-+	rootRec := httptest.NewRecorder()
-+	srv.Handler().ServeHTTP(rootRec, rootReq)
-+	if rootRec.Code != http.StatusOK {
-+		t.Fatalf("GET / status %d", rootRec.Code)
-+	}
-+	var rootBody struct {
-+		Name                 string `json:"name"`
-+		PID                  int    `json:"pid"`
-+		AntigravityIsolation bool   `json:"antigravity_isolation"`
-+	}
-+	if err := json.Unmarshal(rootRec.Body.Bytes(), &rootBody); err != nil {
-+		t.Fatal(err)
-+	}
-+	if rootBody.Name != "magpie" || rootBody.PID <= 1 || !rootBody.AntigravityIsolation {
-+		t.Fatalf("GET / missing antigravity_isolation: %+v", rootBody)
++	for _, discoveryOff := range []bool{false, true} {
++		if discoveryOff {
++			t.Setenv("MAGPIE_NO_ACCOUNTS", "1")
++		} else {
++			t.Setenv("MAGPIE_NO_ACCOUNTS", "")
++		}
++		for _, path := range []string{"/api/hello", "/"} {
++			req := httptest.NewRequest(http.MethodGet, path, nil)
++			req.RemoteAddr = "127.0.0.1:12345"
++			rec := httptest.NewRecorder()
++			srv.Handler().ServeHTTP(rec, req)
++			if rec.Code != http.StatusOK {
++				t.Fatalf("GET %s status %d", path, rec.Code)
++			}
++			var body struct {
++				Name                 string `json:"name"`
++				PID                  int    `json:"pid"`
++				AntigravityIsolation bool   `json:"antigravity_isolation"`
++				NoAccountDiscovery   *bool  `json:"no_account_discovery"`
++			}
++			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
++				t.Fatal(err)
++			}
++			if body.Name != "magpie" || !body.AntigravityIsolation ||
++				body.NoAccountDiscovery == nil || *body.NoAccountDiscovery != discoveryOff ||
++				(path == "/" && body.PID <= 1) {
++				t.Fatalf("GET %s with discoveryOff=%t returned %s", path, discoveryOff, rec.Body)
++			}
++		}
 +	}
 +}
 diff --git a/internal/gateway/fallback.go b/internal/gateway/fallback.go
@@ -121,17 +116,18 @@ index 0d29025..ee484c4 100644
  	// takes the address
  	mux.HandleFunc("GET /api/hello", func(w http.ResponseWriter, r *http.Request) {
 -		writeJSON(w, 200, map[string]any{"name": "magpie", "version": Version, "codex_caller_only": settings.CodexCallerOnly(), "codex_profile_isolation": settings.CodexCallerOnly(), "codex_responses_lite": true})
-+		writeJSON(w, 200, map[string]any{"name": "magpie", "version": Version, "codex_caller_only": settings.CodexCallerOnly(), "codex_profile_isolation": settings.CodexCallerOnly(), "codex_responses_lite": true, "antigravity_isolation": settings.AntigravityIsolation()})
++		writeJSON(w, 200, map[string]any{"name": "magpie", "version": Version, "codex_caller_only": settings.CodexCallerOnly(), "codex_profile_isolation": settings.CodexCallerOnly(), "codex_responses_lite": true, "antigravity_isolation": settings.AntigravityIsolation(), "no_account_discovery": settings.AccountDiscoveryOff()})
  	})
  	// the Ollama API's model routes, for a client that takes a custom
  	// endpoint only as an Ollama server (ollama.go)
-@@ -1325,7 +1325,7 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
+@@ -1325,7 +1325,8 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
  	// which process serves, for another magpie on this computer to name it
  	// on its Routing page (#2606); not told to another machine
  	if local(r) {
 -		out["pid"], out["serves"] = os.Getpid(), Serves
 +		out["pid"], out["serves"], out["antigravity_isolation"] = os.Getpid(), Serves, settings.AntigravityIsolation()
  	}
++	out["no_account_discovery"] = settings.AccountDiscoveryOff()
  	// its MCP router has a server to give, for another magpie that has
  	// this one as a Remote magpie to give it a server of its own
 diff --git a/internal/plugin/host.go b/internal/plugin/host.go

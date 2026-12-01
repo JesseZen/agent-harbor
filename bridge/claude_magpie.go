@@ -1,0 +1,284 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/x/term"
+)
+
+func claudeMagpieSession(s session) bool {
+	return s.CLI == claudeClient && s.Mode == "magpie"
+}
+
+func requireClaudeMagpieIsolation(ctx context.Context, address string, isManaged bool) error {
+	base, err := parseGatewayAddress(address)
+	if err != nil {
+		return err
+	}
+	transport := &http.Transport{Proxy: nil}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Timeout: 3 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/hello", nil)
+	if err != nil {
+		return err
+	}
+	response, err := client.Do(req)
+	if err != nil {
+		return errors.New("Magpie instance offline; start the recorded gateway and retry")
+	}
+	defer response.Body.Close()
+	var hello struct {
+		Name                 string `json:"name"`
+		AntigravityIsolation bool   `json:"antigravity_isolation"`
+		NoAccountDiscovery   bool   `json:"no_account_discovery"`
+	}
+	const isolation = "Claude requires Magpie to report Antigravity isolation and disabled account discovery"
+	hint := isolation + "; start a compatible Magpie with MAGPIE_NO_ACCOUNTS=1 and MAGPIE_ANTIGRAVITY_ISOLATION=1"
+	if isManaged {
+		hint = isolation + "; use the current Harbor build and restart managed Magpie with `ah magpie stop && ah magpie start`"
+	}
+	if response.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&hello) != nil || hello.Name != "magpie" {
+		return fmt.Errorf("Magpie instance %s; %s", instanceNotMagpie, hint)
+	}
+	if !hello.AntigravityIsolation || !hello.NoAccountDiscovery {
+		return errors.New(hint)
+	}
+	return nil
+}
+
+func filterClaudeMagpieModels(models []catalogModel) []catalogModel {
+	filtered := make([]catalogModel, 0, len(models))
+	for _, model := range models {
+		provider, name, _ := strings.Cut(model.ID, "/")
+		if provider == "" || name == "" || isBlockedAntigravityModelID(model.ID) {
+			continue
+		}
+		switch strings.ToLower(provider) {
+		case "auto", "group":
+			continue
+		}
+		if strings.EqualFold(model.OwnedBy, "group") || strings.Contains(strings.ToLower(model.MagpieLabel), "routing group") {
+			continue
+		}
+		filtered = append(filtered, model)
+	}
+	return filtered
+}
+
+// ClaudeMagpieCatalog lists explicit API routes in an isolated gateway. An
+// explicit address is sufficient for listing. Session creation binds an instance.
+func (h harborService) ClaudeMagpieCatalog(ctx context.Context, binding *profileBinding, instanceOrAddr string) ([]catalogModel, error) {
+	if binding != nil {
+		if binding.Client != claudeClient {
+			return nil, ErrProfileIdentity
+		}
+		if _, err := h.ResolveProfileClient(profileClientRequest{Binding: *binding}); err != nil {
+			return nil, err
+		}
+	}
+	if address, err := parseGatewayAddress(instanceOrAddr); err == nil {
+		if err := requireClaudeMagpieIsolation(ctx, address, false); err != nil {
+			return nil, err
+		}
+		return fetchClaudeMagpieCatalog(ctx, address)
+	}
+	if instanceOrAddr == "" {
+		id, err := resolveDefaultMagpieInstance(binding, claudeClient)
+		if err != nil {
+			return nil, err
+		}
+		instanceOrAddr = id
+	}
+	instance, err := recordedClaudeMagpieInstance(instanceOrAddr)
+	if err != nil {
+		return nil, err
+	}
+	return claudeMagpieCatalogForInstance(ctx, instance)
+}
+
+func recordedClaudeMagpieInstance(id string) (magpieInstance, error) {
+	registry, err := loadMagpieRegistry()
+	if err != nil {
+		return magpieInstance{}, err
+	}
+	instance, ok := registry.find(id)
+	if !ok {
+		return magpieInstance{}, errors.New("recorded Magpie instance not found")
+	}
+	return instance, nil
+}
+
+func claudeMagpieCatalogForInstance(ctx context.Context, instance magpieInstance) ([]catalogModel, error) {
+	// The root report can build Magpie's model catalog, so check isolation
+	// through hello before asking for serving-process evidence.
+	if err := requireClaudeMagpieIsolation(ctx, instance.Address, instance.Kind == "managed"); err != nil {
+		return nil, err
+	}
+	health := instance.health(probeGatewayContext(ctx, instance.Address))
+	if health.State != instanceVerified {
+		return nil, fmt.Errorf("Magpie instance %s; verify the recorded gateway and retry", health.State)
+	}
+	if instance.ConfigDir == "" {
+		return nil, errors.New("Magpie instance configuration is unverified; verify the recorded gateway and retry")
+	}
+	return fetchClaudeMagpieCatalog(ctx, instance.Address)
+}
+
+func fetchClaudeMagpieCatalog(ctx context.Context, address string) ([]catalogModel, error) {
+	models, err := fetchGatewayCatalog(ctx, address, nil, claudeMagpieGatewayToken())
+	if err != nil {
+		return nil, err
+	}
+	return filterClaudeMagpieModels(models), nil
+}
+
+func requireClaudeMagpieModel(models []catalogModel, model string) error {
+	if !slices.ContainsFunc(models, func(m catalogModel) bool { return m.ID == model }) {
+		return fmt.Errorf("Claude Magpie model %q is unavailable in the recorded gateway", model)
+	}
+	return nil
+}
+
+// Both the registration and the serving process must agree with the session's
+// saved address and configuration. A gateway restart may change its PID.
+func claudeSessionMagpieCatalog(ctx context.Context, s session) ([]catalogModel, error) {
+	snapshot := s.InstanceSnapshot
+	if !claudeMagpieSession(s) || s.Profile == nil || snapshot == nil || s.InstanceID == "" {
+		return nil, errors.New("Claude Magpie requires a recorded Profile and verified Magpie instance")
+	}
+	instance, err := recordedClaudeMagpieInstance(s.InstanceID)
+	if err != nil {
+		return nil, err
+	}
+	if instance.ID != snapshot.ID || instance.Kind != snapshot.Kind || instance.Address != snapshot.Address ||
+		instance.Address != s.MagpieURL || instance.ConfigDir != snapshot.ConfigDir {
+		return nil, errors.New("Magpie instance changed; restore the recorded instance before retrying")
+	}
+	return claudeMagpieCatalogForInstance(ctx, instance)
+}
+
+func checkClaudeMagpieModel(s session) error {
+	models, err := claudeSessionMagpieCatalog(context.Background(), s)
+	if err != nil {
+		return err
+	}
+	return requireClaudeMagpieModel(models, s.MagpieModel)
+}
+
+func confirmClaudeMagpieAuxiliary(instanceID string, yes, jsonOutput bool, in io.Reader, out io.Writer) error {
+	instance, err := recordedClaudeMagpieInstance(instanceID)
+	if err != nil {
+		return err
+	}
+	if yes || instance.AuxiliaryAcknowledged {
+		return nil
+	}
+	const disclosure = "Magpie may send auxiliary requests containing parts of this conversation to other models or providers"
+	if input, ok := in.(*os.File); jsonOutput || ok && !term.IsTerminal(input.Fd()) {
+		return errors.New(disclosure + "; review the instance and model, then pass --yes to confirm")
+	}
+	fmt.Fprintln(out, disclosure+".")
+	fmt.Fprint(out, "Type yes to start: ")
+	reply, _ := bufio.NewReader(in).ReadString('\n')
+	if strings.TrimSpace(reply) != "yes" {
+		return errors.New("start cancelled")
+	}
+	return nil
+}
+
+func claudeMagpieGatewayToken() string {
+	// Magpie's loopback listener accepts a placeholder when no gateway key
+	// is needed. Named gateway keys are supplied explicitly by the caller.
+	if key := strings.TrimSpace(os.Getenv("AGENT_HARBOR_MAGPIE_KEY")); key != "" {
+		return key
+	}
+	return "magpie-local"
+}
+
+func claudeMagpieEnvironment(env []string) []string {
+	return slices.DeleteFunc(slices.Clone(env), func(pair string) bool {
+		key, _, _ := strings.Cut(pair, "=")
+		return strings.HasPrefix(key, "ANTHROPIC_") || strings.HasPrefix(key, "CLAUDE_CODE_USE_") ||
+			key == "CLAUDE_CODE_OAUTH_TOKEN" || key == "AGENT_HARBOR_MAGPIE_KEY"
+	})
+}
+
+func writeClaudeMagpieSettings(s session, e profileClientEnvironment, runToken string) (string, error) {
+	if token, err := hex.DecodeString(runToken); !validID(s.ID) || err != nil || len(token) != 24 {
+		return "", errors.New("invalid Claude Magpie session or run ID")
+	}
+	address, err := parseGatewayAddress(s.MagpieURL)
+	if err != nil {
+		return "", err
+	}
+	root := e.Runtime
+	if e.Kind != profileIsolated {
+		home, err := bridgeHome()
+		if err != nil {
+			return "", err
+		}
+		root = filepath.Join(home, "claude-magpie-sessions")
+		if err := ensureHome(home); err != nil {
+			return "", err
+		}
+		if err := os.Mkdir(root, 0700); err != nil && !os.IsExist(err) {
+			return "", err
+		}
+	}
+	if _, err := profileDirectory(root, true); err != nil {
+		return "", err
+	}
+	runtime := filepath.Join(root, s.ID)
+	if err := os.Mkdir(runtime, 0700); err != nil && !os.IsExist(err) {
+		return "", err
+	}
+	if _, err := profileDirectory(runtime, true); err != nil {
+		return "", err
+	}
+	settings := struct {
+		Model string            `json:"model"`
+		Env   map[string]string `json:"env"`
+	}{
+		Model: s.MagpieModel,
+		Env: map[string]string{
+			"ANTHROPIC_BASE_URL":                     address,
+			"ANTHROPIC_AUTH_TOKEN":                   claudeMagpieGatewayToken(),
+			"ANTHROPIC_API_KEY":                      "",
+			"CLAUDE_CODE_OAUTH_TOKEN":                "",
+			"ANTHROPIC_DEFAULT_OPUS_MODEL":           s.MagpieModel,
+			"ANTHROPIC_DEFAULT_SONNET_MODEL":         s.MagpieModel,
+			"ANTHROPIC_DEFAULT_HAIKU_MODEL":          s.MagpieModel,
+			"ANTHROPIC_SMALL_FAST_MODEL":             s.MagpieModel,
+			"CLAUDE_CODE_SUBAGENT_MODEL":             s.MagpieModel,
+			"CLAUDE_CODE_USE_BEDROCK":                "",
+			"CLAUDE_CODE_USE_VERTEX":                 "",
+			"CLAUDE_CODE_USE_FOUNDRY":                "",
+			"CLAUDE_CODE_USE_ANTHROPIC_AWS":          "",
+			"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD": "",
+			"CLAUDE_CODE_USE_MANTLE":                 "",
+		},
+	}
+	data, err := json.Marshal(settings)
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(runtime, "settings-"+runToken+".json")
+	if err := writePrivate(path, data); err != nil {
+		return "", err
+	}
+	return path, nil
+}

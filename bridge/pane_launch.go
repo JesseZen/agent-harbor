@@ -166,7 +166,7 @@ func prepareCLIRecovery(d *sessionDraft, herdrBin, recoverySetup string, jsonOut
 	if err != nil {
 		return err
 	}
-	s := session{CLI: d.Client, Profile: d.Profile, WorkingDirectory: d.Directory}
+	s := session{CLI: d.Client, Mode: d.Connection, Profile: d.Profile, WorkingDirectory: d.Directory}
 	switch d.Client {
 	case "codex":
 		err = prepareCodexRecoveryChoice(s, env, herdrBin, env.Environment, d.RecoveryChoice, nil, io.Discard)
@@ -215,7 +215,7 @@ func prepareCLIRecovery(d *sessionDraft, herdrBin, recoverySetup string, jsonOut
 	}
 }
 
-func resolveDefaultMagpieInstance(b *profileBinding) (string, error) {
+func resolveDefaultMagpieInstance(b *profileBinding, client string) (string, error) {
 	if b != nil {
 		p, _, err := resolveProfileRecord(*b)
 		if err != nil {
@@ -233,6 +233,9 @@ func resolveDefaultMagpieInstance(b *profileBinding) (string, error) {
 		return registry.Default, nil
 	}
 	if len(registry.Instances) == 1 {
+		if client == claudeClient {
+			return registry.Instances[0].ID, nil
+		}
 		probe := probeGateway(registry.Instances[0].Address)
 		if probe.State == gatewayVerified {
 			return registry.Instances[0].ID, nil

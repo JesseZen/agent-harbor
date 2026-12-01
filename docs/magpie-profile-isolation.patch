@@ -37,7 +37,7 @@
  	}
 --- a/internal/gateway/gateway.go
 +++ b/internal/gateway/gateway.go
-@@ -1000,7 +1000,7 @@
+@@ -1136,7 +1136,7 @@
  	// Claude Desktop's third-party gateway looks for one here before it
  	// takes the address
  	mux.HandleFunc("GET /api/hello", func(w http.ResponseWriter, r *http.Request) {

@@ -1,0 +1,1235 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+// defaultBackupUIControllerFactory lets integration stages wire the live backup/restore
+// engine into Settings › Snapshots & backup. When nil, a safe local read-only fallback
+// reads backup.json and status.json from bridgeHome() and reports clear mutation errors.
+var defaultBackupUIControllerFactory func() backupUIController
+
+type localReadOnlyBackupUIController struct{}
+
+var errBackupEngineNotWired = errors.New("backup engine is not wired in this build; run 'agent-harbor backup' from the CLI")
+
+func (localReadOnlyBackupUIController) Overview(_ context.Context) (backupOverview, error) {
+	root, err := bridgeHome()
+	if err != nil {
+		return backupOverview{}, err
+	}
+	ov := backupOverview{
+		BridgeHome: root,
+	}
+	cfg, configured, err := readBackupConfig(root)
+	if err != nil {
+		return ov, err
+	}
+	st, stErr := readBackupStatus(root)
+	if stErr != nil && !os.IsNotExist(stErr) {
+		ov.RepositoryNotice = stErr.Error()
+	}
+	ov.Status = st
+	if info, statErr := os.Lstat(backupRepoKeyPath(root)); statErr == nil && info.Mode().IsRegular() {
+		ov.HasManagedRepoKey = true
+	}
+	if configured {
+		cfgCopy := cfg
+		ov.Configured = true
+		ov.Config = &cfgCopy
+		ov.WorkspaceID = cfg.WriterWorkspaceID
+		ov.RepositoryReady = st.LastState != "skipped_unmounted"
+		if !ov.RepositoryReady && ov.RepositoryNotice == "" {
+			ov.RepositoryNotice = "Backup drive or repository path is currently unmounted."
+		}
+	}
+	return ov, nil
+}
+
+func (localReadOnlyBackupUIController) Init(_ context.Context, _ backupInitRequest) (backupConfig, error) {
+	return backupConfig{}, errBackupEngineNotWired
+}
+
+func (localReadOnlyBackupUIController) SaveConfig(_ backupConfig) (backupConfig, error) {
+	return backupConfig{}, errBackupEngineNotWired
+}
+
+func (localReadOnlyBackupUIController) RunNow(_ context.Context) (backupRunResult, error) {
+	return backupRunResult{}, errBackupEngineNotWired
+}
+
+func (localReadOnlyBackupUIController) ListSnapshots(_ context.Context, _ int) ([]backupSnapshot, error) {
+	root, err := bridgeHome()
+	if err != nil {
+		return nil, err
+	}
+	_, configured, err := readBackupConfig(root)
+	if err != nil {
+		return nil, err
+	}
+	if !configured {
+		return nil, nil
+	}
+	return nil, errBackupEngineNotWired
+}
+
+func (localReadOnlyBackupUIController) PreviewRestore(_ context.Context, _ string, _ bool) (restoreResult, error) {
+	return restoreResult{}, errBackupEngineNotWired
+}
+
+func (localReadOnlyBackupUIController) ExecuteRollback(_ context.Context, _ string, _, _ bool) (restoreResult, error) {
+	return restoreResult{}, errBackupEngineNotWired
+}
+
+func newDefaultBackupUIController() backupUIController {
+	if defaultBackupUIControllerFactory != nil {
+		if ctrl := defaultBackupUIControllerFactory(); ctrl != nil {
+			return ctrl
+		}
+	}
+	return localReadOnlyBackupUIController{}
+}
+
+func readLocalBackupSummary() string {
+	root, err := bridgeHome()
+	if err != nil {
+		return "Not configured"
+	}
+	cfg, configured, err := readBackupConfig(root)
+	if err != nil || !configured {
+		return "Not configured"
+	}
+	st, _ := readBackupStatus(root)
+	repoReady := st.LastState != "skipped_unmounted"
+	return formatBackupSummary(&cfg, st, repoReady, "")
+}
+
+func formatBackupOverviewSummary(ov backupOverview) string {
+	if !ov.Configured || ov.Config == nil {
+		return "Not configured"
+	}
+	return formatBackupSummary(ov.Config, ov.Status, ov.RepositoryReady, ov.RepositoryNotice)
+}
+
+func formatBackupSummary(cfg *backupConfig, st backupStatus, repoReady bool, repoNotice string) string {
+	if cfg == nil || strings.TrimSpace(cfg.Repository) == "" {
+		return "Not configured"
+	}
+	if st.LastState == "skipped_unmounted" || (!repoReady && (!isRemoteBackupRepository(cfg.Repository) || strings.Contains(strings.ToLower(repoNotice), "unmount"))) {
+		return "Drive unmounted"
+	}
+	if st.LastState == "error" {
+		return "Last backup failed"
+	}
+	sched := "Manual"
+	if cfg.ScheduleMinutes > 0 {
+		sched = fmt.Sprintf("Every %dm", cfg.ScheduleMinutes)
+	}
+	if !cfg.WriteAuthorized {
+		return "Auth pending · " + sched
+	}
+	if st.LastSuccessAt != nil && !st.LastSuccessAt.IsZero() {
+		return sched + " · Last " + st.LastSuccessAt.Local().Format("15:04")
+	}
+	return sched + " · Ready"
+}
+
+const (
+	backupModeMain     = "main"
+	backupModeInit     = "init"
+	backupModeRollback = "rollback"
+)
+
+const (
+	backupRowRepo        = 0
+	backupRowSchedule    = 1
+	backupRowAutoStop    = 2
+	backupRowPreUpdate   = 3
+	backupRowProjects    = 4
+	backupRowCredentials = 5
+	backupConfigRowCount = 6
+)
+
+const (
+	initFieldRepo         = 0
+	initFieldPassword     = 1
+	initFieldPasswordFile = 2
+	initFieldRcloneConfig = 3
+	initFieldIncludeCreds = 4
+	initFieldCount        = 5
+)
+
+var backupSchedulePresets = []int{0, 5, 15, 30, 60}
+
+func formatBackupScheduleValue(minutes int) string {
+	if minutes <= 0 {
+		return "Manual"
+	}
+	return fmt.Sprintf("%dm", minutes)
+}
+
+func stepBackupSchedule(current, delta int) int {
+	if idx := slices.Index(backupSchedulePresets, current); idx >= 0 {
+		n := len(backupSchedulePresets)
+		return backupSchedulePresets[(idx+delta+n)%n]
+	}
+	if delta > 0 {
+		for _, v := range backupSchedulePresets {
+			if v > current {
+				return v
+			}
+		}
+		return backupSchedulePresets[0]
+	}
+	for i := len(backupSchedulePresets) - 1; i >= 0; i-- {
+		if backupSchedulePresets[i] < current {
+			return backupSchedulePresets[i]
+		}
+	}
+	return backupSchedulePresets[len(backupSchedulePresets)-1]
+}
+
+type backupInitForm struct {
+	focus              int
+	repoInput          textinput.Model
+	passwordInput      textinput.Model
+	passwordFileInput  textinput.Model
+	rcloneConfigInput  textinput.Model
+	includeCredentials bool
+	errMsg             string
+}
+
+func newBackupInitForm() backupInitForm {
+	mk := func(limit int, masked bool) textinput.Model {
+		in := textinput.New()
+		in.CharLimit = limit
+		if masked {
+			in.EchoMode = textinput.EchoPassword
+			in.EchoCharacter = '•'
+		}
+		return in
+	}
+	return backupInitForm{
+		repoInput:         mk(512, false),
+		passwordInput:     mk(256, true),
+		passwordFileInput: mk(512, false),
+		rcloneConfigInput: mk(512, false),
+	}
+}
+
+func (f *backupInitForm) focusField(idx int) tea.Cmd {
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= initFieldCount {
+		idx = initFieldCount - 1
+	}
+	f.focus = idx
+	f.repoInput.Blur()
+	f.passwordInput.Blur()
+	f.passwordFileInput.Blur()
+	f.rcloneConfigInput.Blur()
+	switch idx {
+	case initFieldRepo:
+		return f.repoInput.Focus()
+	case initFieldPassword:
+		return f.passwordInput.Focus()
+	case initFieldPasswordFile:
+		return f.passwordFileInput.Focus()
+	case initFieldRcloneConfig:
+		return f.rcloneConfigInput.Focus()
+	default:
+		return nil
+	}
+}
+
+func (f *backupInitForm) clearSensitive() {
+	f.passwordInput.SetValue("")
+}
+
+type backupRollbackState struct {
+	snapshot          backupSnapshot
+	cursor            int // 0 = harbor-only choice, 1 = overwrite projects choice, 2 = stop-running toggle
+	overwriteProjects bool
+	stopRunning       bool
+	previewGen        uint64
+	previewLoading    bool
+	preview           *restoreResult
+	previewErr        string
+	errMsg            string
+}
+
+type backupSettingsState struct {
+	ctrl             backupUIController
+	gen              uint64
+	mode             string
+	cursor           int
+	loaded           bool
+	loadingOverview  bool
+	loadingSnapshots bool
+	busy             bool
+	busyLabel        string
+	overview         backupOverview
+	hasConfig        bool
+	savedCfg         backupConfig
+	draftCfg         backupConfig
+	snapshots        []backupSnapshot
+	snapshotsErr     string
+	unsavedWarn      bool
+	notice           string
+	noticeErr        bool
+	initForm         backupInitForm
+	rollback         backupRollbackState
+	mainScroll       int
+}
+
+func newBackupSettingsState(ctrl backupUIController) backupSettingsState {
+	if ctrl == nil {
+		ctrl = newDefaultBackupUIController()
+	}
+	return backupSettingsState{
+		ctrl:     ctrl,
+		mode:     backupModeMain,
+		draftCfg: defaultBackupConfig(),
+		savedCfg: defaultBackupConfig(),
+		initForm: newBackupInitForm(),
+	}
+}
+
+func (b backupSettingsState) hasUnsaved() bool {
+	if !b.hasConfig {
+		return false
+	}
+	return b.draftCfg.ScheduleMinutes != b.savedCfg.ScheduleMinutes ||
+		b.draftCfg.AutoOnStop != b.savedCfg.AutoOnStop ||
+		b.draftCfg.AutoPreUpdate != b.savedCfg.AutoPreUpdate ||
+		b.draftCfg.IncludeProjects != b.savedCfg.IncludeProjects ||
+		b.draftCfg.IncludeCredentials != b.savedCfg.IncludeCredentials
+}
+
+func (b backupSettingsState) configRowModified(row int) bool {
+	if !b.hasConfig {
+		return false
+	}
+	switch row {
+	case backupRowSchedule:
+		return b.draftCfg.ScheduleMinutes != b.savedCfg.ScheduleMinutes
+	case backupRowAutoStop:
+		return b.draftCfg.AutoOnStop != b.savedCfg.AutoOnStop
+	case backupRowPreUpdate:
+		return b.draftCfg.AutoPreUpdate != b.savedCfg.AutoPreUpdate
+	case backupRowProjects:
+		return b.draftCfg.IncludeProjects != b.savedCfg.IncludeProjects
+	case backupRowCredentials:
+		return b.draftCfg.IncludeCredentials != b.savedCfg.IncludeCredentials
+	default:
+		return false
+	}
+}
+
+func (b backupSettingsState) selectionChanged(other backupSettingsState) bool {
+	return b.mode != other.mode ||
+		b.cursor != other.cursor ||
+		b.initForm.focus != other.initForm.focus ||
+		b.rollback.cursor != other.rollback.cursor
+}
+
+func (b backupSettingsState) focusableMainRows() []int {
+	rows := []int{backupRowRepo}
+	if b.hasConfig {
+		rows = append(rows, backupRowSchedule, backupRowAutoStop, backupRowPreUpdate, backupRowProjects, backupRowCredentials)
+	}
+	for i := range b.snapshots {
+		rows = append(rows, backupConfigRowCount+i)
+	}
+	return rows
+}
+
+func (b *backupSettingsState) clampMainCursor() {
+	rows := b.focusableMainRows()
+	if len(rows) == 0 {
+		b.cursor = backupRowRepo
+		return
+	}
+	if slices.Contains(rows, b.cursor) {
+		return
+	}
+	b.cursor = rows[0]
+}
+
+// Async messages for the Snapshots & backup subpage.
+type backupOverviewLoadedMsg struct {
+	gen      uint64
+	overview backupOverview
+	err      error
+}
+
+type backupSnapshotsLoadedMsg struct {
+	gen       uint64
+	snapshots []backupSnapshot
+	err       error
+}
+
+type backupInitDoneMsg struct {
+	gen uint64
+	cfg backupConfig
+	err error
+}
+
+type backupConfigSavedMsg struct {
+	gen uint64
+	cfg backupConfig
+	err error
+}
+
+type backupRunDoneMsg struct {
+	gen    uint64
+	result backupRunResult
+	err    error
+}
+
+type backupPreviewDoneMsg struct {
+	gen        uint64
+	previewGen uint64
+	result     restoreResult
+	err        error
+}
+
+type backupRollbackDoneMsg struct {
+	gen    uint64
+	result restoreResult
+	err    error
+}
+
+func isBackupAsyncMsg(msg tea.Msg) bool {
+	switch msg.(type) {
+	case backupOverviewLoadedMsg,
+		backupSnapshotsLoadedMsg,
+		backupInitDoneMsg,
+		backupConfigSavedMsg,
+		backupRunDoneMsg,
+		backupPreviewDoneMsg,
+		backupRollbackDoneMsg:
+		return true
+	default:
+		return false
+	}
+}
+
+func (m settingsModel) backupCapturesKeys() bool {
+	return m.backupOpen && !m.help && !m.details && m.backup.mode == backupModeInit && m.backup.initForm.focus != initFieldIncludeCreds
+}
+
+func (m settingsModel) backupCapturesTab() bool {
+	return m.backupOpen && !m.help && !m.details && m.backup.mode == backupModeInit
+}
+
+func (m settingsModel) backupController() backupUIController {
+	if m.backup.ctrl != nil {
+		return m.backup.ctrl
+	}
+	return newDefaultBackupUIController()
+}
+
+func (m settingsModel) openBackupSubpage() (settingsModel, tea.Cmd) {
+	if m.backup.ctrl == nil {
+		m.backup.ctrl = newDefaultBackupUIController()
+	}
+	m.backupOpen = true
+	m.backup.mode = backupModeMain
+	m.backup.unsavedWarn = false
+	m.backup.notice = ""
+	m.backup.noticeErr = false
+	m.backup.snapshotsErr = ""
+	m.overviewScroll, m.scroll = m.scroll, 0
+	m.unsavedWarn = false
+	return m.startBackupRefresh(false)
+}
+
+func (m settingsModel) startBackupRefresh(keepNotice bool) (settingsModel, tea.Cmd) {
+	m.backup.gen++
+	gen := m.backup.gen
+	m.backup.loadingOverview = true
+	m.backup.loadingSnapshots = true
+	m.backup.snapshotsErr = ""
+	if !keepNotice {
+		m.backup.notice = ""
+		m.backup.noticeErr = false
+	}
+	ctrl := m.backupController()
+	loadOverview := func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		ov, err := ctrl.Overview(ctx)
+		return backupOverviewLoadedMsg{gen: gen, overview: ov, err: err}
+	}
+	loadSnapshots := func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		snaps, err := ctrl.ListSnapshots(ctx, 20)
+		return backupSnapshotsLoadedMsg{gen: gen, snapshots: snaps, err: err}
+	}
+	return m, tea.Batch(loadOverview, loadSnapshots)
+}
+
+func (m settingsModel) handleBackupMsg(msg tea.Msg) (settingsModel, tea.Cmd) {
+	switch v := msg.(type) {
+	case backupOverviewLoadedMsg:
+		if v.gen != m.backup.gen {
+			return m, nil
+		}
+		m.backup.loadingOverview = false
+		if v.err != nil {
+			m.backup.notice = v.err.Error()
+			m.backup.noticeErr = true
+			return m, nil
+		}
+		m.backup.loaded = true
+		m.backup.overview = v.overview
+		m.backupSummary = formatBackupOverviewSummary(v.overview)
+		if v.overview.Configured && v.overview.Config != nil {
+			wasUnsaved := m.backup.hasUnsaved()
+			m.backup.hasConfig = true
+			m.backup.savedCfg = *v.overview.Config
+			if !wasUnsaved {
+				m.backup.draftCfg = *v.overview.Config
+			}
+		} else {
+			m.backup.hasConfig = false
+			m.backup.savedCfg = defaultBackupConfig()
+			m.backup.draftCfg = defaultBackupConfig()
+		}
+		m.backup.clampMainCursor()
+		return m, nil
+
+	case backupSnapshotsLoadedMsg:
+		if v.gen != m.backup.gen {
+			return m, nil
+		}
+		m.backup.loadingSnapshots = false
+		if v.err != nil {
+			m.backup.snapshotsErr = v.err.Error()
+			m.backup.snapshots = nil
+		} else {
+			m.backup.snapshotsErr = ""
+			m.backup.snapshots = append([]backupSnapshot(nil), v.snapshots...)
+		}
+		m.backup.clampMainCursor()
+		return m, nil
+
+	case backupInitDoneMsg:
+		if v.gen != m.backup.gen {
+			return m, nil
+		}
+		m.backup.busy = false
+		m.backup.busyLabel = ""
+		if v.err != nil {
+			m.backup.initForm.errMsg = v.err.Error()
+			return m, nil
+		}
+		m.backup.initForm.clearSensitive()
+		m.backup.initForm.errMsg = ""
+		cfgCopy := v.cfg
+		m.backup.hasConfig = true
+		m.backup.savedCfg = v.cfg
+		m.backup.draftCfg = v.cfg
+		m.backup.overview.Configured = true
+		m.backup.overview.Config = &cfgCopy
+		m.backup.overview.RepositoryReady = true
+		m.backup.loaded = true
+		m.backupSummary = formatBackupOverviewSummary(m.backup.overview)
+		m.backup.mode = backupModeMain
+		m.backup.unsavedWarn = false
+		m.backup.notice = "Backup repository initialized."
+		m.backup.noticeErr = false
+		m.scroll = 0
+		return m.startBackupRefresh(true)
+
+	case backupConfigSavedMsg:
+		if v.gen != m.backup.gen {
+			return m, nil
+		}
+		m.backup.busy = false
+		m.backup.busyLabel = ""
+		if v.err != nil {
+			m.backup.notice = v.err.Error()
+			m.backup.noticeErr = true
+			return m, nil
+		}
+		cfgCopy := v.cfg
+		m.backup.hasConfig = true
+		m.backup.savedCfg = v.cfg
+		m.backup.draftCfg = v.cfg
+		m.backup.overview.Configured = true
+		m.backup.overview.Config = &cfgCopy
+		m.backup.loaded = true
+		m.backupSummary = formatBackupOverviewSummary(m.backup.overview)
+		m.backup.unsavedWarn = false
+		m.backup.notice = "Backup settings saved."
+		m.backup.noticeErr = false
+		return m, nil
+
+	case backupRunDoneMsg:
+		if v.gen != m.backup.gen {
+			return m, nil
+		}
+		m.backup.busy = false
+		m.backup.busyLabel = ""
+		if v.err != nil {
+			m.backup.notice = "Backup failed: " + v.err.Error()
+			m.backup.noticeErr = true
+			return m, nil
+		}
+		if v.result.Skipped {
+			reason := strings.TrimSpace(v.result.SkipReason)
+			if reason == "" {
+				reason = "skipped"
+			}
+			m.backup.notice = "Backup skipped: " + reason
+			m.backup.noticeErr = false
+		} else {
+			id := shortBackupID(v.result.ShortID, v.result.SnapshotID)
+			if id != "" {
+				m.backup.notice = fmt.Sprintf("Snapshot %s created (%d files).", id, v.result.FilesTotal)
+			} else {
+				m.backup.notice = "Snapshot created."
+			}
+			m.backup.noticeErr = false
+		}
+		return m.startBackupRefresh(true)
+
+	case backupPreviewDoneMsg:
+		if v.gen != m.backup.gen || m.backup.mode != backupModeRollback || v.previewGen != m.backup.rollback.previewGen {
+			return m, nil
+		}
+		m.backup.rollback.previewLoading = false
+		if v.err != nil {
+			m.backup.rollback.previewErr = v.err.Error()
+			return m, nil
+		}
+		resCopy := v.result
+		m.backup.rollback.preview = &resCopy
+		m.backup.rollback.previewErr = ""
+		return m, nil
+
+	case backupRollbackDoneMsg:
+		if v.gen != m.backup.gen {
+			return m, nil
+		}
+		m.backup.busy = false
+		m.backup.busyLabel = ""
+		if v.err != nil {
+			m.backup.rollback.errMsg = v.err.Error()
+			return m, nil
+		}
+		m.backup.mode = backupModeMain
+		m.scroll = m.backup.mainScroll
+		id := shortBackupID(v.result.ShortID, v.result.SnapshotID)
+		msgText := fmt.Sprintf("Restored snapshot %s.", id)
+		if v.result.PreRollbackSnapshot != "" {
+			msgText = fmt.Sprintf("Restored snapshot %s (safety snapshot %s).", id, shortBackupID("", v.result.PreRollbackSnapshot))
+		}
+		m.backup.notice = msgText
+		m.backup.noticeErr = false
+		return m.startBackupRefresh(true)
+	}
+	return m, nil
+}
+
+func (m settingsModel) updateBackupSubpage(v tea.KeyMsg) (settingsModel, tea.Cmd) {
+	if m.backup.busy {
+		return m, nil
+	}
+	switch m.backup.mode {
+	case backupModeInit:
+		return m.updateBackupInitKey(v)
+	case backupModeRollback:
+		return m.updateBackupRollbackKey(v)
+	default:
+		return m.updateBackupMainKey(v)
+	}
+}
+
+func (m settingsModel) updateBackupMainKey(v tea.KeyMsg) (settingsModel, tea.Cmd) {
+	key := v.String()
+	switch key {
+	case "?":
+		m.help = true
+		m.scroll = 0
+		return m, nil
+	case "i":
+		m.details = true
+		m.scroll = 0
+		return m, nil
+	case "esc", "q":
+		if m.backup.hasUnsaved() && !m.backup.unsavedWarn {
+			m.backup.unsavedWarn = true
+			m.backup.notice = "Unsaved backup changes — press ^S to save, or Esc again to discard."
+			m.backup.noticeErr = false
+			return m, nil
+		}
+		m.backup.draftCfg = m.backup.savedCfg
+		m.backup.unsavedWarn = false
+		m.backup.gen++ // invalidate in-flight read-only loads
+		m.backup.loadingOverview = false
+		m.backup.loadingSnapshots = false
+		m.backupOpen = false
+		m.scroll = m.overviewScroll
+		return m, nil
+	case "up", "down":
+		rows := m.backup.focusableMainRows()
+		if len(rows) > 0 {
+			delta := 1
+			if key == "up" {
+				delta = -1
+			}
+			at := slices.Index(rows, m.backup.cursor)
+			if at < 0 {
+				m.backup.cursor = rows[0]
+			} else {
+				m.backup.cursor = rows[(at+delta+len(rows))%len(rows)]
+			}
+		}
+		m.backup.unsavedWarn = false
+		return m, nil
+	case "pgup", "pgdown":
+		rows := m.backup.focusableMainRows()
+		if len(rows) > 0 {
+			at := max(0, slices.Index(rows, m.backup.cursor))
+			step := max(1, m.height-6)
+			if key == "pgup" {
+				m.backup.cursor = rows[max(0, at-step)]
+			} else {
+				m.backup.cursor = rows[min(len(rows)-1, at+step)]
+			}
+		}
+		m.backup.unsavedWarn = false
+		return m, nil
+	case "left", "right":
+		delta := 1
+		if key == "left" {
+			delta = -1
+		}
+		if m.backup.hasConfig && m.backup.cursor >= backupRowSchedule && m.backup.cursor < backupConfigRowCount {
+			m.stepBackupConfigRow(m.backup.cursor, delta)
+			m.backup.unsavedWarn = false
+		}
+		return m, nil
+	case " ":
+		if m.backup.hasConfig && m.backup.cursor >= backupRowSchedule && m.backup.cursor < backupConfigRowCount {
+			m.stepBackupConfigRow(m.backup.cursor, 1)
+			m.backup.unsavedWarn = false
+		}
+		return m, nil
+	case "c":
+		return m.openBackupInitDialog()
+	case "r":
+		m.backup.unsavedWarn = false
+		return m.startBackupRefresh(false)
+	case "b":
+		return m.triggerBackupRunNow()
+	case "ctrl+s":
+		return m.triggerBackupSaveConfig()
+	case "enter":
+		if m.backup.cursor == backupRowRepo {
+			return m.openBackupInitDialog()
+		}
+		if m.backup.hasConfig && m.backup.cursor >= backupRowSchedule && m.backup.cursor < backupConfigRowCount {
+			m.stepBackupConfigRow(m.backup.cursor, 1)
+			m.backup.unsavedWarn = false
+			return m, nil
+		}
+		snapIdx := m.backup.cursor - backupConfigRowCount
+		if snapIdx >= 0 && snapIdx < len(m.backup.snapshots) {
+			return m.openBackupRollbackView(m.backup.snapshots[snapIdx])
+		}
+	}
+	return m, nil
+}
+
+func (m *settingsModel) stepBackupConfigRow(row, delta int) {
+	switch row {
+	case backupRowSchedule:
+		m.backup.draftCfg.ScheduleMinutes = stepBackupSchedule(m.backup.draftCfg.ScheduleMinutes, delta)
+	case backupRowAutoStop:
+		m.backup.draftCfg.AutoOnStop = !m.backup.draftCfg.AutoOnStop
+	case backupRowPreUpdate:
+		m.backup.draftCfg.AutoPreUpdate = !m.backup.draftCfg.AutoPreUpdate
+	case backupRowProjects:
+		m.backup.draftCfg.IncludeProjects = !m.backup.draftCfg.IncludeProjects
+	case backupRowCredentials:
+		m.backup.draftCfg.IncludeCredentials = !m.backup.draftCfg.IncludeCredentials
+	}
+	m.backup.notice = ""
+	m.backup.noticeErr = false
+}
+
+func (m *settingsModel) setBackupConfigSegment(row, seg int) {
+	switch row {
+	case backupRowSchedule:
+		if seg >= 0 && seg < len(backupSchedulePresets) {
+			m.backup.draftCfg.ScheduleMinutes = backupSchedulePresets[seg]
+		}
+	case backupRowAutoStop:
+		m.backup.draftCfg.AutoOnStop = seg == 0
+	case backupRowPreUpdate:
+		m.backup.draftCfg.AutoPreUpdate = seg == 0
+	case backupRowProjects:
+		m.backup.draftCfg.IncludeProjects = seg == 0
+	case backupRowCredentials:
+		m.backup.draftCfg.IncludeCredentials = seg == 1
+	}
+	m.backup.unsavedWarn = false
+	m.backup.notice = ""
+	m.backup.noticeErr = false
+}
+
+func (m settingsModel) triggerBackupSaveConfig() (settingsModel, tea.Cmd) {
+	if !m.backup.hasConfig {
+		m.backup.notice = "Configure a backup repository first (press c)."
+		m.backup.noticeErr = true
+		return m, nil
+	}
+	if !m.backup.hasUnsaved() {
+		m.backup.notice = "No unsaved backup changes."
+		m.backup.noticeErr = false
+		return m, nil
+	}
+	cfg := m.backup.draftCfg
+	if cfg.Version == 0 {
+		cfg.Version = backupConfigVersion
+	}
+	if err := validateBackupConfig(cfg); err != nil {
+		m.backup.notice = err.Error()
+		m.backup.noticeErr = true
+		return m, nil
+	}
+	m.backup.busy = true
+	m.backup.busyLabel = "Saving backup settings…"
+	m.backup.unsavedWarn = false
+	gen := m.backup.gen
+	ctrl := m.backupController()
+	return m, func() tea.Msg {
+		saved, err := ctrl.SaveConfig(cfg)
+		return backupConfigSavedMsg{gen: gen, cfg: saved, err: err}
+	}
+}
+
+func (m settingsModel) triggerBackupRunNow() (settingsModel, tea.Cmd) {
+	if !m.backup.overview.Configured || !m.backup.hasConfig {
+		m.backup.notice = "Configure a backup repository first (press c)."
+		m.backup.noticeErr = true
+		return m, nil
+	}
+	if m.backup.overview.Config != nil && !m.backup.overview.Config.WriteAuthorized {
+		m.backup.notice = errBackupWriteNotAllowed.Error()
+		m.backup.noticeErr = true
+		return m, nil
+	}
+	m.backup.busy = true
+	m.backup.busyLabel = "Running backup snapshot…"
+	m.backup.unsavedWarn = false
+	m.backup.notice = ""
+	m.backup.noticeErr = false
+	gen := m.backup.gen
+	ctrl := m.backupController()
+	return m, func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		res, err := ctrl.RunNow(ctx)
+		return backupRunDoneMsg{gen: gen, result: res, err: err}
+	}
+}
+
+func (m settingsModel) openBackupInitDialog() (settingsModel, tea.Cmd) {
+	form := newBackupInitForm()
+	if m.backup.hasConfig {
+		form.repoInput.SetValue(m.backup.draftCfg.Repository)
+		form.repoInput.CursorEnd()
+		form.passwordFileInput.SetValue(m.backup.draftCfg.PasswordFile)
+		form.passwordFileInput.CursorEnd()
+		form.rcloneConfigInput.SetValue(m.backup.draftCfg.RcloneConfig)
+		form.rcloneConfigInput.CursorEnd()
+		form.includeCredentials = m.backup.draftCfg.IncludeCredentials
+	}
+	cmd := form.focusField(initFieldRepo)
+	m.backup.initForm = form
+	m.backup.mainScroll = m.scroll
+	m.backup.mode = backupModeInit
+	m.backup.unsavedWarn = false
+	m.scroll = 0
+	return m, cmd
+}
+
+func (m settingsModel) updateBackupInitKey(v tea.KeyMsg) (settingsModel, tea.Cmd) {
+	key := v.String()
+	switch key {
+	case "esc":
+		m.backup.initForm.clearSensitive()
+		m.backup.initForm.errMsg = ""
+		m.backup.mode = backupModeMain
+		m.scroll = m.backup.mainScroll
+		return m, nil
+	case "up", "shift+tab":
+		next := (m.backup.initForm.focus - 1 + initFieldCount) % initFieldCount
+		cmd := m.backup.initForm.focusField(next)
+		return m, cmd
+	case "down", "tab":
+		next := (m.backup.initForm.focus + 1) % initFieldCount
+		cmd := m.backup.initForm.focusField(next)
+		return m, cmd
+	case "ctrl+s", "enter":
+		return m.submitBackupInitForm()
+	}
+	if m.backup.initForm.focus == initFieldIncludeCreds {
+		switch key {
+		case "left", "right", " ", "h", "l":
+			m.backup.initForm.includeCredentials = !m.backup.initForm.includeCredentials
+			m.backup.initForm.errMsg = ""
+			return m, nil
+		}
+		return m, nil
+	}
+	var cmd tea.Cmd
+	switch m.backup.initForm.focus {
+	case initFieldRepo:
+		m.backup.initForm.repoInput, cmd = m.backup.initForm.repoInput.Update(v)
+	case initFieldPassword:
+		m.backup.initForm.passwordInput, cmd = m.backup.initForm.passwordInput.Update(v)
+	case initFieldPasswordFile:
+		m.backup.initForm.passwordFileInput, cmd = m.backup.initForm.passwordFileInput.Update(v)
+	case initFieldRcloneConfig:
+		m.backup.initForm.rcloneConfigInput, cmd = m.backup.initForm.rcloneConfigInput.Update(v)
+	}
+	m.backup.initForm.errMsg = ""
+	return m, cmd
+}
+
+func (m settingsModel) submitBackupInitForm() (settingsModel, tea.Cmd) {
+	repo := strings.TrimSpace(m.backup.initForm.repoInput.Value())
+	pw := m.backup.initForm.passwordInput.Value()
+	pwFile := strings.TrimSpace(m.backup.initForm.passwordFileInput.Value())
+	rcloneCfg := strings.TrimSpace(m.backup.initForm.rcloneConfigInput.Value())
+
+	if err := validateBackupRepositoryURI(repo); err != nil {
+		m.backup.initForm.errMsg = err.Error()
+		cmd := m.backup.initForm.focusField(initFieldRepo)
+		return m, cmd
+	}
+	if pwFile != "" && (!filepath.IsAbs(pwFile) || filepath.Clean(pwFile) != pwFile) {
+		m.backup.initForm.errMsg = "Password file path must be a clean absolute path."
+		cmd := m.backup.initForm.focusField(initFieldPasswordFile)
+		return m, cmd
+	}
+	if rcloneCfg != "" && (!filepath.IsAbs(rcloneCfg) || filepath.Clean(rcloneCfg) != rcloneCfg) {
+		m.backup.initForm.errMsg = "Rclone config path must be a clean absolute path."
+		cmd := m.backup.initForm.focusField(initFieldRcloneConfig)
+		return m, cmd
+	}
+	if pwFile == "" && strings.TrimSpace(pw) == "" && !m.backup.overview.HasManagedRepoKey {
+		m.backup.initForm.errMsg = "Enter a repository password or provide a password file path."
+		cmd := m.backup.initForm.focusField(initFieldPassword)
+		return m, cmd
+	}
+
+	includeProjects := true
+	scheduleMinutes := 0
+	if m.backup.hasConfig {
+		includeProjects = m.backup.draftCfg.IncludeProjects
+		scheduleMinutes = m.backup.draftCfg.ScheduleMinutes
+	}
+	var pwBytes []byte
+	if pw != "" {
+		pwBytes = []byte(pw)
+	}
+	req := backupInitRequest{
+		Repository:         repo,
+		PasswordFile:       pwFile,
+		PasswordFromStdin:  pwBytes,
+		RcloneConfig:       rcloneCfg,
+		ScheduleMinutes:    scheduleMinutes,
+		IncludeCredentials: m.backup.initForm.includeCredentials,
+		IncludeProjects:    &includeProjects,
+	}
+	m.backup.initForm.errMsg = ""
+	m.backup.busy = true
+	m.backup.busyLabel = "Initializing backup repository…"
+	gen := m.backup.gen
+	ctrl := m.backupController()
+	return m, func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		cfg, err := ctrl.Init(ctx, req)
+		return backupInitDoneMsg{gen: gen, cfg: cfg, err: err}
+	}
+}
+
+func (m settingsModel) openBackupRollbackView(snap backupSnapshot) (settingsModel, tea.Cmd) {
+	m.backup.mainScroll = m.scroll
+	m.backup.mode = backupModeRollback
+	m.backup.unsavedWarn = false
+	m.backup.rollback = backupRollbackState{
+		snapshot:          snap,
+		cursor:            0,
+		overwriteProjects: false,
+		stopRunning:       false,
+	}
+	m.scroll = 0
+	return m.startRollbackPreview()
+}
+
+func (m settingsModel) startRollbackPreview() (settingsModel, tea.Cmd) {
+	m.backup.rollback.previewGen++
+	m.backup.rollback.previewLoading = true
+	m.backup.rollback.previewErr = ""
+	m.backup.rollback.errMsg = ""
+	gen := m.backup.gen
+	pgen := m.backup.rollback.previewGen
+	snapID := m.backup.rollback.snapshot.ID
+	if snapID == "" {
+		snapID = m.backup.rollback.snapshot.ShortID
+	}
+	overwrite := m.backup.rollback.overwriteProjects
+	ctrl := m.backupController()
+	return m, func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		res, err := ctrl.PreviewRestore(ctx, snapID, overwrite)
+		return backupPreviewDoneMsg{gen: gen, previewGen: pgen, result: res, err: err}
+	}
+}
+
+func (m settingsModel) updateBackupRollbackKey(v tea.KeyMsg) (settingsModel, tea.Cmd) {
+	key := v.String()
+	switch key {
+	case "?":
+		m.help = true
+		m.scroll = 0
+		return m, nil
+	case "i":
+		m.details = true
+		m.scroll = 0
+		return m, nil
+	case "esc", "q":
+		m.backup.mode = backupModeMain
+		m.backup.rollback.errMsg = ""
+		m.scroll = m.backup.mainScroll
+		return m, nil
+	case "1":
+		m.backup.rollback.cursor = 0
+		if m.backup.rollback.overwriteProjects {
+			m.backup.rollback.overwriteProjects = false
+			return m.startRollbackPreview()
+		}
+		return m, nil
+	case "2":
+		m.backup.rollback.cursor = 1
+		if !m.backup.rollback.overwriteProjects {
+			m.backup.rollback.overwriteProjects = true
+			return m.startRollbackPreview()
+		}
+		return m, nil
+	case "x":
+		m.backup.rollback.stopRunning = !m.backup.rollback.stopRunning
+		m.backup.rollback.errMsg = ""
+		return m, nil
+	case "r":
+		return m.startRollbackPreview()
+	case "up", "down":
+		delta := 1
+		if key == "up" {
+			delta = -1
+		}
+		m.backup.rollback.cursor = (m.backup.rollback.cursor + delta + 3) % 3
+		if m.backup.rollback.cursor == 0 && m.backup.rollback.overwriteProjects {
+			m.backup.rollback.overwriteProjects = false
+			return m.startRollbackPreview()
+		}
+		if m.backup.rollback.cursor == 1 && !m.backup.rollback.overwriteProjects {
+			m.backup.rollback.overwriteProjects = true
+			return m.startRollbackPreview()
+		}
+		return m, nil
+	case " ":
+		switch m.backup.rollback.cursor {
+		case 0:
+			if m.backup.rollback.overwriteProjects {
+				m.backup.rollback.overwriteProjects = false
+				return m.startRollbackPreview()
+			}
+		case 1:
+			if !m.backup.rollback.overwriteProjects {
+				m.backup.rollback.overwriteProjects = true
+				return m.startRollbackPreview()
+			}
+		case 2:
+			m.backup.rollback.stopRunning = !m.backup.rollback.stopRunning
+			m.backup.rollback.errMsg = ""
+		}
+		return m, nil
+	case "enter":
+		return m.triggerBackupExecuteRollback()
+	}
+	return m, nil
+}
+
+func (m settingsModel) triggerBackupExecuteRollback() (settingsModel, tea.Cmd) {
+	if m.backup.rollback.previewLoading && m.backup.rollback.preview == nil {
+		m.backup.rollback.errMsg = "Wait for snapshot preview to finish before rolling back."
+		return m, nil
+	}
+	if m.backup.rollback.previewErr != "" {
+		m.backup.rollback.errMsg = "Snapshot preview failed; press r to retry before rolling back."
+		return m, nil
+	}
+	snapID := m.backup.rollback.snapshot.ID
+	if snapID == "" {
+		snapID = m.backup.rollback.snapshot.ShortID
+	}
+	overwrite := m.backup.rollback.overwriteProjects
+	stopRunning := m.backup.rollback.stopRunning
+	m.backup.rollback.errMsg = ""
+	m.backup.busy = true
+	m.backup.busyLabel = "Executing rollback…"
+	gen := m.backup.gen
+	ctrl := m.backupController()
+	return m, func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		res, err := ctrl.ExecuteRollback(ctx, snapID, overwrite, stopRunning)
+		return backupRollbackDoneMsg{gen: gen, result: res, err: err}
+	}
+}
+
+func (m settingsModel) updateBackupMouse(target string) (settingsModel, tea.Cmd) {
+	if m.backup.busy {
+		return m, nil
+	}
+	switch target {
+	case "backup:back":
+		return m.updateBackupSubpage(uiKey("esc"))
+	case "backup:save":
+		return m.updateBackupSubpage(tea.KeyMsg{Type: tea.KeyCtrlS})
+	case "backup:now":
+		return m.updateBackupSubpage(uiKey("b"))
+	case "backup:config":
+		return m.updateBackupSubpage(uiKey("c"))
+	case "backup:refresh":
+		return m.updateBackupSubpage(uiKey("r"))
+	case "backup:enter":
+		return m.updateBackupSubpage(uiKey("enter"))
+	case "backup:init:submit":
+		return m.submitBackupInitForm()
+	case "backup:rb:opt:0":
+		return m.updateBackupRollbackKey(uiKey("1"))
+	case "backup:rb:opt:1":
+		return m.updateBackupRollbackKey(uiKey("2"))
+	case "backup:rb:stop":
+		m.backup.rollback.cursor = 2
+		return m.updateBackupRollbackKey(uiKey("x"))
+	case "backup:rb:execute":
+		return m.triggerBackupExecuteRollback()
+	case "backup:rb:refresh":
+		return m.startRollbackPreview()
+	}
+
+	if rest, ok := strings.CutPrefix(target, "backup:cfg:"); ok {
+		parts := strings.Split(rest, ":")
+		row, err := strconv.Atoi(parts[0])
+		if err != nil || row < 0 || row >= backupConfigRowCount {
+			return m, nil
+		}
+		if row > 0 && !m.backup.hasConfig {
+			return m, nil
+		}
+		if len(parts) == 2 {
+			m.backup.cursor = row
+			if parts[1] == "prev" {
+				m.stepBackupConfigRow(row, -1)
+				m.backup.unsavedWarn = false
+				return m, nil
+			}
+			if parts[1] == "next" {
+				m.stepBackupConfigRow(row, 1)
+				m.backup.unsavedWarn = false
+				return m, nil
+			}
+		}
+		if len(parts) == 3 && parts[1] == "seg" {
+			if seg, err := strconv.Atoi(parts[2]); err == nil {
+				m.backup.cursor = row
+				m.setBackupConfigSegment(row, seg)
+				return m, nil
+			}
+		}
+		if m.backup.cursor == row {
+			return m.updateBackupMainKey(uiKey("enter"))
+		}
+		m.backup.cursor = row
+		m.backup.unsavedWarn = false
+		return m, nil
+	}
+
+	if rest, ok := strings.CutPrefix(target, "backup:snap:"); ok {
+		idx, err := strconv.Atoi(rest)
+		if err != nil || idx < 0 || idx >= len(m.backup.snapshots) {
+			return m, nil
+		}
+		row := backupConfigRowCount + idx
+		if m.backup.cursor == row {
+			return m.openBackupRollbackView(m.backup.snapshots[idx])
+		}
+		m.backup.cursor = row
+		m.backup.unsavedWarn = false
+		return m, nil
+	}
+
+	if rest, ok := strings.CutPrefix(target, "backup:init:"); ok {
+		parts := strings.Split(rest, ":")
+		field, err := strconv.Atoi(parts[0])
+		if err != nil || field < 0 || field >= initFieldCount {
+			return m, nil
+		}
+		if field == initFieldIncludeCreds {
+			cmd := m.backup.initForm.focusField(field)
+			if len(parts) == 2 && (parts[1] == "prev" || parts[1] == "next") {
+				m.backup.initForm.includeCredentials = !m.backup.initForm.includeCredentials
+				return m, cmd
+			}
+			if len(parts) == 3 && parts[1] == "seg" {
+				if seg, err := strconv.Atoi(parts[2]); err == nil {
+					m.backup.initForm.includeCredentials = seg == 1
+					return m, cmd
+				}
+			}
+			m.backup.initForm.includeCredentials = !m.backup.initForm.includeCredentials
+			return m, cmd
+		}
+		cmd := m.backup.initForm.focusField(field)
+		return m, cmd
+	}
+
+	return m, nil
+}
+
+func shortBackupID(shortID, fullID string) string {
+	if s := strings.TrimSpace(shortID); s != "" {
+		return s
+	}
+	s := strings.TrimSpace(fullID)
+	if len(s) > 8 {
+		return s[:8]
+	}
+	return s
+}

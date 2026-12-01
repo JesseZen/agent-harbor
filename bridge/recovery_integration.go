@@ -165,7 +165,7 @@ func sessionStatusBadge(s sessionView) (string, string) {
 	if s.External {
 		return "", ""
 	}
-	if recoveryConflict(s.session) || (s.Conversation != nil && s.Conversation.Status == "conflict") || (s.Runtime.RunVerified && conversationAssociationWarning(s.session, s.Runtime.Reference) != "") {
+	if recoveryConflict(s.session) || (s.Conversation != nil && s.Conversation.Status == "conflict") || (s.Runtime.RunVerified && conversationAssociationWarningWithAGYStatus(s.session, s.Runtime.Reference, s.AGYStatus) != "") {
 		return "Conflict", "warn"
 	}
 	if s.Conversation == nil && s.Started {

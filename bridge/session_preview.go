@@ -41,12 +41,13 @@ func targetForPreview(view sessionView) (previewTarget, string) {
 	case !view.External && (!runtime.Associated && !runtime.RunVerified || view.RunToken == "" || view.ProcessGroup <= 1 || recoveryConflict(view.session) && !runtime.RunVerified):
 		return previewTarget{}, "Terminal ownership needs review"
 	}
-	target := previewTarget{id: view.ID, socket: view.HerdrSocket, instance: runtime.Instance, workspace: runtime.Workspace, tab: view.HerdrTab, pane: view.HerdrPane, terminal: runtime.Terminal, client: view.CLI, run: view.RunToken, group: view.ProcessGroup, external: view.External, associated: runtime.Associated, verified: runtime.RunVerified}
+	normalized := canonicalAGYRuntimeObservation(view, runtime)
+	target := previewTarget{id: view.ID, socket: view.HerdrSocket, instance: normalized.Instance, workspace: normalized.Workspace, tab: view.HerdrTab, pane: view.HerdrPane, terminal: normalized.Terminal, client: view.CLI, run: view.RunToken, group: view.ProcessGroup, external: view.External, associated: normalized.Associated, verified: normalized.RunVerified}
 	if view.Profile != nil {
 		target.profile = *view.Profile
 	}
-	if runtime.Reference != nil {
-		target.reference = *runtime.Reference
+	if normalized.Reference != nil {
+		target.reference = *normalized.Reference
 	}
 	return target, ""
 }

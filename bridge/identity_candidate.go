@@ -87,6 +87,7 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 	baselineConfirmedThisRun := false
 	var conflictRef *herdrIdentity
 	var conflictWarning string
+	var agyCapture agyIdentityCapture
 	finalReadUnresolved := false
 	update := func(ref *herdrIdentity, state string) error {
 		return withSessions(func(all []session) ([]session, error) {
@@ -146,15 +147,22 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 				if s.Conversation != nil {
 					s.Conversation.LiveReference = liveRef
 				}
+				now := time.Now().UTC()
+				agySnap := agyCapture.loadSnapshotIfNeeded(*s, ref, state, finishing)
+				if agyCapture.reconcile(all, s, ref, agySnap, state, prevWarning, warning, pane, socketID, token, now, baselineUnknown, &blocked, &observedThisRun, &conflictObservedThisRun, &finalReadUnresolved, &conflictRef, &conflictWarning) {
+					return commit()
+				}
 				if ref == nil {
 					// Herdr clears agent_session when a client exits. A final
 					// empty report does not erase a fresh same-run acceptance
 					// or a conflict already recorded in this run; socket loss
 					// and read failures still gate recovery.
 					if finishing && observedThisRun && !blocked && !finalReadUnresolved && state == "missing" && s.Conversation != nil {
-						s.Conversation.Status = "observed"
-						s.Recovery = "ready"
-						s.IdentityWarning = ""
+						if !agyApplyFinishingMismatch(s, agySnap) {
+							s.Conversation.Status = "observed"
+							s.Recovery = "ready"
+							s.IdentityWarning = ""
+						}
 						return commit()
 					}
 					if conflictObservedThisRun && !finalReadUnresolved && state == "missing" && s.Conversation != nil {
@@ -221,6 +229,9 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 					}
 					return commit()
 				}
+				if agyCapture.protectConflict(s, ref, agySnap, conflictObservedThisRun, differs, conflictRef, conflictWarning, prevWarning) {
+					return commit()
+				}
 				duplicateActive := activeDuplicateConversation(all, *s, *ref)
 				validFollowRef := s.CLI != "codex" || (ref.Kind == "id" && validCodexID(ref.Value))
 				legacyConflict := (expected != nil && expected.Status == "conflict") || s.ReportedCodexID != ""
@@ -240,10 +251,10 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 					status = "conflict"
 					blocked = true
 					conflictObservedThisRun = true
-				} else if blocked {
+				} else if blocked || (s.CLI == agyClient && duplicateActive) {
 					status = "initial_unverified"
+					blocked = true
 				}
-				now := time.Now().UTC()
 				if expected == nil {
 					s.Version = 3
 					s.Conversation = &conversationEvidence{Reference: *ref, LiveReference: liveRef, Provenance: "herdr-pane-observation", ObservedAt: now, Pane: pane, SocketIdentity: socketID, RunToken: token, Status: status}
@@ -285,8 +296,10 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 						s.CodexSessionID = ref.Value
 					}
 					s.ConversationIDSource = "herdr-hook"
-					s.Recovery = "ready"
-					s.IdentityWarning = ""
+					if !finishing || !agyApplyFinishingMismatch(s, agySnap) {
+						s.Recovery = "ready"
+						s.IdentityWarning = ""
+					}
 					if canFollow {
 						s.ReportedCodexID = ""
 						s.CandidateIDs = nil

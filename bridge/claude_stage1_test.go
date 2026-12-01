@@ -73,12 +73,15 @@ func TestClaudeVersionHonorsClientManager(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", filepath.Join(root, "bridge"))
 	env := []string{"PATH=" + root}
-	writeClaudeFixture(t, filepath.Join(root, "claude"), "#!/bin/sh\ncase \"$*\" in 'agents --json') echo '[]';; *) echo '2.1.6';; esac\n")
+	fixture := filepath.Join(root, "claude")
+	writeClaudeFixture(t, fixture, "#!/bin/sh\ncase \"$*\" in 'agents --json') echo '[]';; *) echo '2.1.6';; esac\n")
+	warmFixtureExecutable(t, fixture, "--version")
 	if got := claudeVersion(env); got != "2.1.6" {
 		t.Fatalf("semver probe = %q", got)
 	}
 	custom := filepath.Join(root, "custom")
 	writeClaudeFixture(t, custom, "#!/bin/sh\ncase \"$*\" in 'agents --json') echo '[]';; *) echo '2.1.9 (Claude Code)';; esac\n")
+	warmFixtureExecutable(t, custom, "--version")
 	if _, err := setCLICustomPath(context.Background(), "claude", custom); err != nil {
 		t.Fatal(err)
 	}
@@ -86,6 +89,7 @@ func TestClaudeVersionHonorsClientManager(t *testing.T) {
 		t.Fatalf("custom probe = %q", got)
 	}
 	writeClaudeFixture(t, custom, "#!/bin/sh\ncase \"$*\" in 'agents --json') echo '[]';; *) echo '2.1.9 (some other tool)';; esac\n")
+	warmFixtureExecutable(t, custom, "--version")
 	if got := claudeVersion(env); got != "" {
 		t.Fatalf("unrecognized output treated as Claude readiness: %q", got)
 	}

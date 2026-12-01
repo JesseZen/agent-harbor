@@ -19,7 +19,8 @@ const (
 	settingCLIClients     = shortcutCount + 1
 	settingMobileWidth    = shortcutCount + 2
 	settingHerdrShortcuts = shortcutCount + 3
-	settingTotal          = shortcutCount + 4
+	settingBackup         = shortcutCount + 4
+	settingTotal          = shortcutCount + 5
 )
 
 var mobileWidthPresets = []int{0, 80, 96, 110}
@@ -61,7 +62,7 @@ var settingsSections = []settingsSection{
 	{
 		id:    "environment",
 		title: "Environment & Profiles",
-		items: []int{settingProfiles, settingCLIClients, settingMobileWidth},
+		items: []int{settingProfiles, settingCLIClients, settingBackup, settingMobileWidth},
 	},
 }
 
@@ -76,6 +77,8 @@ type settingsModel struct {
 	herdrQuery            string
 	herdrSearching        bool
 	herdrScroll           int
+	backupOpen            bool
+	backup                backupSettingsState
 	bindingsOpen          bool
 	bindingCursor         int
 	overviewScroll        int
@@ -88,10 +91,20 @@ type settingsModel struct {
 	hover, nav            string
 	profileSummary        string
 	cliSummary            string
+	backupSummary         string
 }
 
 func newSettingsModel() settingsModel {
-	m := settingsModel{width: 80, height: 24, values: defaultShortcuts(), input: textinput.New(), profileSummary: "Default", cliSummary: "Inspect & update CLIs"}
+	m := settingsModel{
+		width:          80,
+		height:         24,
+		values:         defaultShortcuts(),
+		input:          textinput.New(),
+		backup:         newBackupSettingsState(newDefaultBackupUIController()),
+		profileSummary: "Default",
+		cliSummary:     "Inspect & update CLIs",
+		backupSummary:  readLocalBackupSummary(),
+	}
 	m.input.CharLimit = 32
 	root, err := bridgeHome()
 	if err == nil {
@@ -128,6 +141,9 @@ func (m settingsModel) controlLabel(control int) string {
 	if control == settingCLIClients {
 		return "CLI clients"
 	}
+	if control == settingBackup {
+		return "Snapshots & backup"
+	}
 	if control == settingMobileWidth {
 		return "Mobile width threshold"
 	}
@@ -152,6 +168,15 @@ func (m settingsModel) controlValue(control int) string {
 			return m.cliSummary
 		}
 		return "Inspect & update CLIs"
+	}
+	if control == settingBackup {
+		if m.backup.loaded {
+			return formatBackupOverviewSummary(m.backup.overview)
+		}
+		if m.backupSummary != "" {
+			return m.backupSummary
+		}
+		return "Not configured"
 	}
 	if control == settingMobileWidth {
 		return formatMobileWidthThreshold(m.values.MobileWidthThreshold)
@@ -193,6 +218,8 @@ func (m settingsModel) controlDescription(control int) string {
 		return "Manage isolated Profiles, default Magpie instances, and Codex defaults."
 	case settingCLIClients:
 		return "Check installed AI CLI versions, compatibility, updates, and custom paths."
+	case settingBackup:
+		return "Encrypted incremental snapshots, cloud/local backup repository, and workspace rollback."
 	case settingMobileWidth:
 		return "Hide Herdr's desktop sidebar and switch to mobile header below this column width (80 cols fits iPhone Termius portrait)."
 	default:
@@ -225,9 +252,11 @@ func (m settingsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "ctrl+z":
 			return m, tea.Suspend
 		case "tab", "shift+tab":
-			return m, nil
+			if !m.backupCapturesTab() {
+				return m, nil
+			}
 		}
-		if !m.searching && !m.herdrSearching && !m.editing {
+		if !m.searching && !m.herdrSearching && !m.editing && !m.backupCapturesKeys() {
 			msg = navigationKey(key)
 		}
 	}
@@ -239,13 +268,19 @@ func (m settingsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	_, resized := msg.(tea.WindowSizeMsg)
 	if !n.help && !n.details && !n.searching && !n.herdrSearching && !n.editing &&
 		(resized || m.cursor != n.cursor || m.herdrCursor != n.herdrCursor || m.bindingCursor != n.bindingCursor ||
-			m.bindingsOpen != n.bindingsOpen || m.herdrOpen != n.herdrOpen || m.editing || m.help || m.details || m.searching && !n.searching || m.herdrSearching && !n.herdrSearching) {
+			m.bindingsOpen != n.bindingsOpen || m.herdrOpen != n.herdrOpen || m.backupOpen != n.backupOpen ||
+			m.backup.selectionChanged(n.backup) ||
+			m.editing || m.help || m.details || m.searching && !n.searching || m.herdrSearching && !n.herdrSearching) {
 		n.revealSelection()
 	}
 	return n, cmd
 }
 
 func (m *settingsModel) revealSelection() {
+	if m.backupOpen {
+		m.revealBackupSelection()
+		return
+	}
 	if m.herdrOpen && !m.bindingsOpen {
 		m.revealHerdrSelection()
 		return
@@ -268,6 +303,9 @@ func (m *settingsModel) revealSelection() {
 }
 
 func (m settingsModel) update(msg tea.Msg) (settingsModel, tea.Cmd) {
+	if isBackupAsyncMsg(msg) {
+		return m.handleBackupMsg(msg)
+	}
 	switch v := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = v.Width, v.Height
@@ -306,6 +344,9 @@ func (m settingsModel) update(msg tea.Msg) (settingsModel, tea.Cmd) {
 				m.scroll--
 			}
 			return m, nil
+		}
+		if m.backupOpen {
+			return m.updateBackupSubpage(v)
 		}
 		if m.bindingsOpen {
 			return m.updateBindings(v)
@@ -396,6 +437,9 @@ func (m settingsModel) update(msg tea.Msg) (settingsModel, tea.Cmd) {
 					n, cmd := m.navigate("cli-clients")
 					return n.(settingsModel), cmd
 				}
+				if m.cursor == settingBackup {
+					return m.openBackupSubpage()
+				}
 				if m.cursor == settingMobileWidth {
 					m.values.MobileWidthThreshold = nextMobileWidthPreset(m.values.MobileWidthThreshold)
 					m.unsavedWarn = false
@@ -444,6 +488,11 @@ func (m settingsModel) updateMouse(v tea.MouseMsg) (settingsModel, tea.Cmd) {
 		return m.update(uiKey("esc"))
 	case winCloseID:
 		return m.closeFromHeader()
+	}
+	if m.backupOpen && !m.help && !m.details {
+		return m.updateBackupMouse(target)
+	}
+	switch target {
 	case "search":
 		if m.herdrOpen {
 			m.herdrSearching = true
@@ -667,8 +716,17 @@ func (m settingsModel) nextControl(delta int) int {
 const shortcutScope = "Shortcuts affect only this Harbor workspace. Direct keys take priority over the focused terminal. A prefix binding works with every configured Herdr prefix."
 
 func (m settingsModel) closeFromHeader() (settingsModel, tea.Cmd) {
+	if m.backupOpen && m.backup.hasUnsaved() && !m.backup.unsavedWarn {
+		m.details, m.help = false, false
+		m.backup.mode = backupModeMain
+		m.backup.unsavedWarn = true
+		m.backup.notice = "Unsaved backup changes — press ^S to save, or close again to discard."
+		m.backup.noticeErr = false
+		m.scroll = 0
+		return m, nil
+	}
 	if m.hasUnsaved() && !m.unsavedWarn {
-		m.details, m.help, m.bindingsOpen, m.herdrOpen, m.editing, m.searching, m.herdrSearching = false, false, false, false, false, false, false
+		m.details, m.help, m.bindingsOpen, m.herdrOpen, m.backupOpen, m.editing, m.searching, m.herdrSearching = false, false, false, false, false, false, false, false
 		m.scroll = 0
 		m.unsavedWarn = true
 		m.notice = "Unsaved changes — press ^S to save, or Esc again to discard."
@@ -685,11 +743,17 @@ func (m settingsModel) layout() uiPage {
 	case m.help:
 		p = secondaryDocument(m.width, m.height, "Settings help", renderHelp(m.width, settingsHelp()), []uiAction{{ID: "back", Key: "Esc", Label: "Back"}}, "back", m.scroll)
 	case m.details:
-		text := m.notice
-		if text == "" {
-			text = shortcutScope
+		if m.backupOpen {
+			p = secondaryDocument(m.width, m.height, "Snapshots & backup · Details", m.backupDetailsText(), []uiAction{{ID: "back", Key: "Esc", Label: "Back"}}, "back", m.scroll)
+		} else {
+			text := m.notice
+			if text == "" {
+				text = shortcutScope
+			}
+			p = secondaryDocument(m.width, m.height, "Settings details", text, []uiAction{{ID: "back", Key: "Esc", Label: "Back"}}, "back", m.scroll)
 		}
-		p = secondaryDocument(m.width, m.height, "Settings details", text, []uiAction{{ID: "back", Key: "Esc", Label: "Back"}}, "back", m.scroll)
+	case m.backupOpen:
+		p = m.backupLayout()
 	case m.bindingsOpen:
 		p = m.bindingContent().finish(m.scroll)
 	case m.herdrOpen:
@@ -697,7 +761,7 @@ func (m settingsModel) layout() uiPage {
 	default:
 		p = m.overviewLayout()
 	}
-	return stampWindowControls(p, m.help || m.details || m.bindingsOpen || m.herdrOpen, m.hover)
+	return stampWindowControls(p, m.help || m.details || m.bindingsOpen || m.herdrOpen || m.backupOpen, m.hover)
 }
 
 func (m settingsModel) shortcutContent() uiPage {
@@ -723,6 +787,8 @@ func (m settingsModel) overviewFooter() uiPage {
 			label = "Open Profiles"
 		} else if m.cursor == settingCLIClients {
 			label = "Manage CLI clients"
+		} else if m.cursor == settingBackup {
+			label = "Open Snapshots & backup"
 		} else if m.cursor == settingMobileWidth {
 			label = "Cycle width"
 		} else if m.cursor == settingHerdrShortcuts {

@@ -1,0 +1,850 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+	"unicode"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/muesli/termenv"
+)
+
+type fakeBackupUIController struct {
+	mu sync.Mutex
+
+	overview    backupOverview
+	overviewErr error
+
+	snapshots    []backupSnapshot
+	snapshotsErr error
+
+	initErr error
+	initCfg *backupConfig
+
+	saveErr error
+
+	runRes backupRunResult
+	runErr error
+
+	previewRes restoreResult
+	previewErr error
+
+	rollbackRes restoreResult
+	rollbackErr error
+
+	overviewCalls int
+	listCalls     int
+	initReqs      []backupInitRequest
+	savedConfigs  []backupConfig
+	runCalls      int
+	previewCalls  []struct {
+		snapshotID        string
+		overwriteProjects bool
+	}
+	rollbackCalls []struct {
+		snapshotID        string
+		overwriteProjects bool
+		stopRunning       bool
+	}
+}
+
+func (f *fakeBackupUIController) Overview(_ context.Context) (backupOverview, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.overviewCalls++
+	return f.overview, f.overviewErr
+}
+
+func (f *fakeBackupUIController) Init(_ context.Context, req backupInitRequest) (backupConfig, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	reqCopy := req
+	if req.PasswordFromStdin != nil {
+		reqCopy.PasswordFromStdin = append([]byte(nil), req.PasswordFromStdin...)
+	}
+	f.initReqs = append(f.initReqs, reqCopy)
+	if f.initErr != nil {
+		return backupConfig{}, f.initErr
+	}
+	cfg := defaultBackupConfig()
+	if f.initCfg != nil {
+		cfg = *f.initCfg
+	}
+	cfg.Repository = req.Repository
+	cfg.PasswordFile = req.PasswordFile
+	cfg.RcloneConfig = req.RcloneConfig
+	cfg.IncludeCredentials = req.IncludeCredentials
+	if req.IncludeProjects != nil {
+		cfg.IncludeProjects = *req.IncludeProjects
+	}
+	if req.ScheduleMinutes > 0 {
+		cfg.ScheduleMinutes = req.ScheduleMinutes
+	}
+	cfgCopy := cfg
+	f.overview.Configured = true
+	f.overview.Config = &cfgCopy
+	f.overview.RepositoryReady = true
+	return cfg, nil
+}
+
+func (f *fakeBackupUIController) SaveConfig(cfg backupConfig) (backupConfig, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.savedConfigs = append(f.savedConfigs, cfg)
+	if f.saveErr != nil {
+		return backupConfig{}, f.saveErr
+	}
+	cfgCopy := cfg
+	f.overview.Configured = true
+	f.overview.Config = &cfgCopy
+	return cfg, nil
+}
+
+func (f *fakeBackupUIController) RunNow(_ context.Context) (backupRunResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.runCalls++
+	if f.runErr != nil {
+		return backupRunResult{}, f.runErr
+	}
+	res := f.runRes
+	if !res.Skipped && res.SnapshotID != "" {
+		f.snapshots = append([]backupSnapshot{{
+			ID:          res.SnapshotID,
+			ShortID:     res.ShortID,
+			Time:        res.CreatedAt,
+			Hostname:    "devbox",
+			WorkspaceID: "ws1234567890",
+			Trigger:     backupTriggerManual,
+			Complete:    true,
+		}}, f.snapshots...)
+		t := res.CreatedAt
+		f.overview.Status.LastSuccessAt = &t
+		f.overview.Status.LastState = "ok"
+		f.overview.Status.LastSnapshotID = res.SnapshotID
+	}
+	return res, nil
+}
+
+func (f *fakeBackupUIController) ListSnapshots(_ context.Context, _ int) ([]backupSnapshot, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.listCalls++
+	if f.snapshotsErr != nil {
+		return nil, f.snapshotsErr
+	}
+	return append([]backupSnapshot(nil), f.snapshots...), nil
+}
+
+func (f *fakeBackupUIController) PreviewRestore(_ context.Context, snapshotID string, overwriteProjects bool) (restoreResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.previewCalls = append(f.previewCalls, struct {
+		snapshotID        string
+		overwriteProjects bool
+	}{snapshotID, overwriteProjects})
+	if f.previewErr != nil {
+		return restoreResult{}, f.previewErr
+	}
+	res := f.previewRes
+	res.DryRun = true
+	if res.SnapshotID == "" {
+		res.SnapshotID = snapshotID
+	}
+	for i := range res.Projects {
+		res.Projects[i].WillWrite = overwriteProjects
+	}
+	return res, nil
+}
+
+func (f *fakeBackupUIController) ExecuteRollback(_ context.Context, snapshotID string, overwriteProjects, stopRunning bool) (restoreResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rollbackCalls = append(f.rollbackCalls, struct {
+		snapshotID        string
+		overwriteProjects bool
+		stopRunning       bool
+	}{snapshotID, overwriteProjects, stopRunning})
+	if f.rollbackErr != nil {
+		return restoreResult{}, f.rollbackErr
+	}
+	res := f.rollbackRes
+	if res.SnapshotID == "" {
+		res.SnapshotID = snapshotID
+	}
+	return res, nil
+}
+
+func settleSettings(m settingsModel, cmd tea.Cmd) settingsModel {
+	queue := []tea.Cmd{}
+	if cmd != nil {
+		queue = append(queue, cmd)
+	}
+	for steps := 0; len(queue) > 0 && steps < 32; steps++ {
+		c := queue[0]
+		queue = queue[1:]
+		msg := c()
+		if msg == nil {
+			continue
+		}
+		if batch, ok := msg.(tea.BatchMsg); ok {
+			for _, sub := range batch {
+				if sub != nil {
+					queue = append(queue, sub)
+				}
+			}
+			continue
+		}
+		next, nextCmd := m.Update(msg)
+		m = next.(settingsModel)
+		if nextCmd != nil {
+			queue = append(queue, nextCmd)
+		}
+	}
+	return m
+}
+
+func configuredFakeBackupController() *fakeBackupUIController {
+	lastOK := time.Date(2026, 12, 2, 14, 20, 0, 0, time.Local)
+	cfg := defaultBackupConfig()
+	cfg.Repository = "rclone:onedrive:agent-harbor"
+	cfg.ScheduleMinutes = 15
+	cfg.WriteAuthorized = true
+	return &fakeBackupUIController{
+		overview: backupOverview{
+			Configured:        true,
+			BridgeHome:        "/tmp/harbor",
+			WorkspaceID:       "ws9988776655",
+			Config:            &cfg,
+			HasManagedRepoKey: true,
+			RepositoryReady:   true,
+			Status: backupStatus{
+				LastSuccessAt:  &lastOK,
+				LastSnapshotID: "a1b2c3d4e5f60001",
+				LastTrigger:    backupTriggerSchedule,
+				LastState:      "ok",
+			},
+			Tools: []backupToolStatus{
+				{Name: "restic", Available: true, Required: true, Version: "0.18.0"},
+				{Name: "rclone", Available: true, Required: true, Version: "1.69.0"},
+			},
+		},
+		snapshots: []backupSnapshot{
+			{
+				ID:          "a1b2c3d4e5f60001",
+				ShortID:     "a1b2c3d4",
+				Time:        lastOK,
+				Hostname:    "macbook-pro",
+				WorkspaceID: "ws9988776655",
+				Trigger:     backupTriggerSchedule,
+				Complete:    true,
+			},
+			{
+				ID:          "b2c3d4e5f6000002",
+				ShortID:     "b2c3d4e5",
+				Time:        lastOK.Add(-45 * time.Minute),
+				Hostname:    "macbook-pro",
+				WorkspaceID: "ws9988776655",
+				Trigger:     backupTriggerPreUpdate,
+				Complete:    true,
+			},
+		},
+		runRes: backupRunResult{
+			SnapshotID: "c3d4e5f600000003",
+			ShortID:    "c3d4e5f6",
+			Trigger:    backupTriggerManual,
+			CreatedAt:  lastOK.Add(5 * time.Minute),
+			FilesTotal: 42,
+			BytesAdded: 128000,
+		},
+		previewRes: restoreResult{
+			Mode:             "rollback",
+			SnapshotID:       "a1b2c3d4e5f60001",
+			ShortID:          "a1b2c3d4",
+			ReboundProfiles:  2,
+			RestoredSessions: 5,
+			Projects: []restoreProjectPlan{
+				{
+					ID:               "proj-1",
+					SourcePath:       "/Users/dev/workspace/app",
+					TargetPath:       "/Users/dev/workspace/app",
+					FileCount:        18,
+					ExistingNonEmpty: true,
+				},
+			},
+			Manifest: &backupManifest{
+				IncludeCredentials: true,
+				SessionsCount:      5,
+				Profiles:           []backupProfileSummary{{ID: "p1", Name: "Work"}, {ID: "p2", Name: "Personal"}},
+			},
+		},
+		rollbackRes: restoreResult{
+			Mode:                "rollback",
+			SnapshotID:          "a1b2c3d4e5f60001",
+			ShortID:             "a1b2c3d4",
+			PreRollbackSnapshot: "f9e8d7c6b5a4",
+			ReboundProfiles:     2,
+			RestoredSessions:    5,
+		},
+	}
+}
+
+func withFakeBackupController(t *testing.T, ctrl backupUIController) {
+	t.Helper()
+	prev := defaultBackupUIControllerFactory
+	defaultBackupUIControllerFactory = func() backupUIController { return ctrl }
+	t.Cleanup(func() { defaultBackupUIControllerFactory = prev })
+}
+
+func clickSettingsHit(t *testing.T, m settingsModel, id string) (settingsModel, tea.Cmd) {
+	t.Helper()
+	p := m.layout()
+	r, ok := findPageHit(p, id)
+	if !ok {
+		t.Fatalf("missing hit %q in view:\n%s", id, ansi.Strip(p.view()))
+	}
+	next, cmd := m.Update(tea.MouseMsg{X: r.X, Y: r.Y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	return next.(settingsModel), cmd
+}
+
+func TestBackupTUISummaryStringsAndSettingsEntry(t *testing.T) {
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", t.TempDir())
+
+	t1420 := time.Date(2026, 12, 2, 14, 20, 0, 0, time.Local)
+	cfgManual := defaultBackupConfig()
+	cfgManual.Repository = "/Volumes/SSD/harbor"
+	cfgManual.WriteAuthorized = true
+
+	cfgAuthPending := cfgManual
+	cfgAuthPending.WriteAuthorized = false
+
+	cfgSched := cfgManual
+	cfgSched.ScheduleMinutes = 15
+
+	cases := []struct {
+		name string
+		ov   backupOverview
+		want string
+	}{
+		{name: "not configured", ov: backupOverview{}, want: "Not configured"},
+		{name: "auth pending", ov: backupOverview{Configured: true, Config: &cfgAuthPending, RepositoryReady: true}, want: "Auth pending · Manual"},
+		{name: "scheduled with last", ov: backupOverview{Configured: true, Config: &cfgSched, RepositoryReady: true, Status: backupStatus{LastSuccessAt: &t1420, LastState: "ok"}}, want: "Every 15m · Last 14:20"},
+		{name: "manual ready", ov: backupOverview{Configured: true, Config: &cfgManual, RepositoryReady: true}, want: "Manual · Ready"},
+		{name: "drive unmounted", ov: backupOverview{Configured: true, Config: &cfgManual, RepositoryReady: false, Status: backupStatus{LastState: "skipped_unmounted"}}, want: "Drive unmounted"},
+		{name: "last failed", ov: backupOverview{Configured: true, Config: &cfgManual, RepositoryReady: true, Status: backupStatus{LastState: "error", LastError: "disk full"}}, want: "Last backup failed"},
+	}
+	for _, tc := range cases {
+		if got := formatBackupOverviewSummary(tc.ov); got != tc.want {
+			t.Fatalf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+
+	// Verify local read-only fallback controller reads backup.json + status.json and errors cleanly on mutations.
+	prevFactory := defaultBackupUIControllerFactory
+	defaultBackupUIControllerFactory = nil
+	t.Cleanup(func() { defaultBackupUIControllerFactory = prevFactory })
+
+	root := filepath.Join(t.TempDir(), "harbor")
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", root)
+	if err := writeBackupConfig(root, cfgSched); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeBackupStatus(root, backupStatus{LastSuccessAt: &t1420, LastState: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	roCtrl := newDefaultBackupUIController()
+	ov, err := roCtrl.Overview(context.Background())
+	if err != nil || !ov.Configured || formatBackupOverviewSummary(ov) != "Every 15m · Last 14:20" {
+		t.Fatalf("read-only fallback overview mismatch: ov=%+v err=%v", ov, err)
+	}
+	if _, err := roCtrl.SaveConfig(cfgSched); err == nil {
+		t.Fatal("expected clear error from read-only SaveConfig")
+	}
+	if _, err := roCtrl.RunNow(context.Background()); err == nil {
+		t.Fatal("expected clear error from read-only RunNow")
+	}
+	if _, err := roCtrl.Init(context.Background(), backupInitRequest{}); err == nil {
+		t.Fatal("expected clear error from read-only Init")
+	}
+
+	// Settings overview shows "Snapshots & backup" under Environment & Profiles and opens subpage via Enter or mouse.
+	fake := configuredFakeBackupController()
+	withFakeBackupController(t, fake)
+
+	m := newSettingsModel()
+	m.width, m.height = 105, 33
+	view := ansi.Strip(m.View())
+	if !strings.Contains(view, "Snapshots & backup") || !strings.Contains(view, "Every 15m · Last 14:20") {
+		t.Fatalf("Settings overview missing Snapshots & backup entry or summary:\n%s", view)
+	}
+
+	// Clicking unfocused row focuses it; clicking again opens subpage and triggers async Overview + ListSnapshots.
+	backupControlID := "control:" + strconv.Itoa(settingBackup)
+	m, cmd := clickSettingsHit(t, m, backupControlID)
+	if m.backupOpen || m.cursor != settingBackup || cmd != nil {
+		t.Fatalf("first click should only focus settingBackup: cursor=%d open=%v", m.cursor, m.backupOpen)
+	}
+	m, cmd = clickSettingsHit(t, m, backupControlID)
+	if !m.backupOpen || cmd == nil {
+		t.Fatalf("second click should open backup subpage with async load cmd: open=%v cmd=%v", m.backupOpen, cmd)
+	}
+	m = settleSettings(m, cmd)
+	if fake.overviewCalls != 1 || fake.listCalls != 1 {
+		t.Fatalf("expected 1 Overview and 1 ListSnapshots call, got %d and %d", fake.overviewCalls, fake.listCalls)
+	}
+	subView := ansi.Strip(m.View())
+	for _, want := range []string{"Snapshots & backup", "Configuration", "Recent snapshots", "a1b2c3d4", "b2c3d4e5", "schedule", "pre-update"} {
+		if !strings.Contains(subView, want) {
+			t.Fatalf("subpage missing %q:\n%s", want, subView)
+		}
+	}
+}
+
+func TestBackupTUIKeyboardNavigationSteppersAndUnsavedGuard(t *testing.T) {
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", t.TempDir())
+	prevProfile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	t.Cleanup(func() { lipgloss.SetColorProfile(prevProfile) })
+
+	fake := configuredFakeBackupController()
+	withFakeBackupController(t, fake)
+
+	m := newSettingsModel()
+	m.width, m.height = 105, 33
+	m.cursor = settingBackup
+	next, cmd := m.Update(uiKey("enter"))
+	m = settleSettings(next.(settingsModel), cmd)
+
+	// Navigate down through Schedule, On workspace/session stop, Before ah update, Include projects, Include credentials, and snapshots.
+	stepKey := func(k tea.Msg) tea.Cmd {
+		n, c := m.Update(k)
+		m = n.(settingsModel)
+		return c
+	}
+
+	stepKey(uiKey("j")) // Schedule (currently 15m)
+	if m.backup.cursor != backupRowSchedule {
+		t.Fatalf("expected cursor on Schedule, got %d", m.backup.cursor)
+	}
+	stepKey(uiKey("l")) // 15m -> 30m
+	if m.backup.draftCfg.ScheduleMinutes != 30 || !m.backup.hasUnsaved() {
+		t.Fatalf("expected Schedule 30m and unsaved, got %d unsaved=%v", m.backup.draftCfg.ScheduleMinutes, m.backup.hasUnsaved())
+	}
+	stepKey(uiKey("right")) // 30m -> 60m
+	stepKey(uiKey("right")) // 60m -> Manual (0)
+	if m.backup.draftCfg.ScheduleMinutes != 0 {
+		t.Fatalf("expected wrap to Manual (0), got %d", m.backup.draftCfg.ScheduleMinutes)
+	}
+	stepKey(uiKey("left")) // Manual -> 60m
+	if m.backup.draftCfg.ScheduleMinutes != 60 {
+		t.Fatalf("expected reverse wrap to 60m, got %d", m.backup.draftCfg.ScheduleMinutes)
+	}
+
+	// Navigate to Include credentials and toggle On via Space; verify disclosure line & warn yellow styling.
+	for m.backup.cursor != backupRowCredentials {
+		stepKey(uiKey("down"))
+	}
+	stepKey(uiKey("space"))
+	if !m.backup.draftCfg.IncludeCredentials {
+		t.Fatal("Space did not toggle Include credentials to On")
+	}
+	rawView := m.View()
+	plainView := ansi.Strip(rawView)
+	if !strings.Contains(plainView, "Profile logins") || !strings.Contains(plainView, "Magpie") {
+		t.Fatalf("missing credentials disclosure line when Include credentials=On:\n%s", plainView)
+	}
+	if !strings.Contains(plainView, "Save") || !strings.Contains(plainView, "Unsaved changes") {
+		t.Fatalf("missing ^S Save action or Unsaved changes band meta:\n%s", plainView)
+	}
+	// Warn yellow (#DAB77E -> 218;183;126) must appear in TrueColor view for modified rows.
+	if !strings.Contains(rawView, "218;183;126") {
+		t.Fatalf("expected warn yellow ANSI highlight on modified backup rows")
+	}
+
+	// Mouse click on segmented stepper jumps directly to Manual (segment 0).
+	m, _ = clickSettingsHit(t, m, "backup:cfg:1:seg:0")
+	if m.backup.draftCfg.ScheduleMinutes != 0 {
+		t.Fatalf("clicking Manual segment failed: got %d", m.backup.draftCfg.ScheduleMinutes)
+	}
+	// Mouse click on :next steps Manual -> 5m.
+	m, _ = clickSettingsHit(t, m, "backup:cfg:1:next")
+	if m.backup.draftCfg.ScheduleMinutes != 5 {
+		t.Fatalf("clicking :next arrow failed: got %d", m.backup.draftCfg.ScheduleMinutes)
+	}
+
+	// Unsaved guard on win:back (←) warns once, does not discard.
+	m, _ = clickSettingsHit(t, m, winBackID)
+	if !m.backupOpen || !m.backup.unsavedWarn {
+		t.Fatalf("first win:back should warn without leaving: open=%v warn=%v", m.backupOpen, m.backup.unsavedWarn)
+	}
+	if !strings.Contains(ansi.Strip(m.View()), "Unsaved backup changes") {
+		t.Fatalf("missing unsaved backup changes warning:\n%s", ansi.Strip(m.View()))
+	}
+
+	// Reset unsavedWarn by moving cursor, then test win:close (✕) warns once without quitting popup.
+	stepKey(uiKey("down"))
+	m, cmd = clickSettingsHit(t, m, winCloseID)
+	if cmd != nil || !m.backupOpen || !m.backup.unsavedWarn {
+		t.Fatalf("first win:close with unsaved backup edits should warn: open=%v warn=%v cmd=%v", m.backupOpen, m.backup.unsavedWarn, cmd)
+	}
+
+	// Ctrl+S saves modified config via SaveConfig.
+	cmd = stepKey(tea.KeyMsg{Type: tea.KeyCtrlS})
+	if cmd == nil {
+		t.Fatal("Ctrl+S did not return SaveConfig cmd")
+	}
+	m = settleSettings(m, cmd)
+	if len(fake.savedConfigs) != 1 || fake.savedConfigs[0].ScheduleMinutes != 5 || !fake.savedConfigs[0].IncludeCredentials {
+		t.Fatalf("unexpected SaveConfig call: %+v", fake.savedConfigs)
+	}
+	if m.backup.hasUnsaved() {
+		t.Fatal("expected clean state after SaveConfig")
+	}
+
+	// Modify again and verify double-Esc discards changes and returns to Settings overview.
+	stepKey(uiKey("l")) // toggle On workspace/session stop
+	if !m.backup.hasUnsaved() {
+		t.Fatal("expected unsaved toggle")
+	}
+	stepKey(uiKey("esc"))
+	if !m.backupOpen || !m.backup.unsavedWarn {
+		t.Fatal("first Esc should warn")
+	}
+	stepKey(uiKey("esc"))
+	if m.backupOpen {
+		t.Fatal("second Esc should discard and return to Settings overview")
+	}
+	if m.backup.hasUnsaved() {
+		t.Fatal("discarded draft should be reset to saved config")
+	}
+}
+
+func TestBackupTUIRepoInitDialog(t *testing.T) {
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", t.TempDir())
+	fake := &fakeBackupUIController{
+		overview: backupOverview{Configured: false},
+	}
+	withFakeBackupController(t, fake)
+
+	m := newSettingsModel()
+	m.width, m.height = 105, 33
+	m.cursor = settingBackup
+	next, cmd := m.Update(uiKey("enter"))
+	m = settleSettings(next.(settingsModel), cmd)
+
+	stepKey := func(k tea.Msg) tea.Cmd {
+		n, c := m.Update(k)
+		m = n.(settingsModel)
+		return c
+	}
+
+	// Press 'c' to open repo init dialog.
+	stepKey(uiKey("c"))
+	if m.backup.mode != backupModeInit {
+		t.Fatalf("expected backupModeInit, got %q", m.backup.mode)
+	}
+
+	// Type repository URI containing navigation/shortcut letters (h, j, k, l, q, b, c, r) to prove input owns keys.
+	repoURI := "rclone:backblaze_hq:harbor-jkl"
+	for _, r := range repoURI {
+		stepKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	if m.backup.initForm.repoInput.Value() != repoURI {
+		t.Fatalf("repo input lost characters: got %q, want %q", m.backup.initForm.repoInput.Value(), repoURI)
+	}
+
+	// Tab to Password field and type secret; verify secret is NEVER rendered in plain view.
+	stepKey(tea.KeyMsg{Type: tea.KeyTab})
+	secret := "SuperSecretPassphrase99"
+	for _, r := range secret {
+		stepKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	if strings.Contains(ansi.Strip(m.View()), secret) {
+		t.Fatal("raw password leaked into rendered init dialog view")
+	}
+
+	// Tab twice to Rclone config, type clean path, Tab to Include credentials and toggle On.
+	stepKey(tea.KeyMsg{Type: tea.KeyTab}) // Password file path (leave empty)
+	stepKey(tea.KeyMsg{Type: tea.KeyTab}) // Rclone config
+	rclonePath := "/etc/harbor/rclone.conf"
+	for _, r := range rclonePath {
+		stepKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	stepKey(tea.KeyMsg{Type: tea.KeyTab}) // Include credentials
+	stepKey(uiKey("space"))
+	if !m.backup.initForm.includeCredentials {
+		t.Fatal("failed to toggle Include credentials in init dialog")
+	}
+
+	// Press Enter to submit Init.
+	cmd = stepKey(uiKey("enter"))
+	if cmd == nil {
+		t.Fatal("Enter in init dialog did not run Init")
+	}
+	m = settleSettings(m, cmd)
+	if len(fake.initReqs) != 1 {
+		t.Fatalf("expected 1 Init request, got %d", len(fake.initReqs))
+	}
+	req := fake.initReqs[0]
+	if req.Repository != repoURI || string(req.PasswordFromStdin) != secret || req.RcloneConfig != rclonePath || !req.IncludeCredentials {
+		t.Fatalf("unexpected Init request: %+v", req)
+	}
+	if m.backup.mode != backupModeMain || !m.backup.hasConfig {
+		t.Fatalf("expected return to main configured mode after Init, got mode=%q hasConfig=%v", m.backup.mode, m.backup.hasConfig)
+	}
+	if m.backup.initForm.passwordInput.Value() != "" {
+		t.Fatal("password input was not cleared after Init")
+	}
+
+	// Re-open with Enter on Repository row, reject credential-bearing URL, and cancel with win:back.
+	m.backup.cursor = backupRowRepo
+	stepKey(uiKey("enter"))
+	m.backup.initForm.repoInput.SetValue("rest:https://user:secret@host/repo")
+	stepKey(tea.KeyMsg{Type: tea.KeyCtrlS})
+	if m.backup.busy || len(fake.initReqs) != 1 || !strings.Contains(m.backup.initForm.errMsg, "must not embed a password") {
+		t.Fatalf("expected inline validation rejection for URL password, got err=%q busy=%v reqs=%d", m.backup.initForm.errMsg, m.backup.busy, len(fake.initReqs))
+	}
+	m, _ = clickSettingsHit(t, m, winBackID)
+	if m.backup.mode != backupModeMain {
+		t.Fatalf("win:back from init dialog did not return to main view: mode=%q", m.backup.mode)
+	}
+}
+
+func TestBackupTUIBackupNowAndSnapshotRollbackConfirm(t *testing.T) {
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", t.TempDir())
+	fake := configuredFakeBackupController()
+	withFakeBackupController(t, fake)
+
+	m := newSettingsModel()
+	m.width, m.height = 105, 33
+	m.cursor = settingBackup
+	next, cmd := m.Update(uiKey("enter"))
+	m = settleSettings(next.(settingsModel), cmd)
+
+	// Trigger Backup now ('b') and verify snapshot is created and list refreshes.
+	next, cmd = m.Update(uiKey("b"))
+	m = settleSettings(next.(settingsModel), cmd)
+	if fake.runCalls != 1 {
+		t.Fatalf("expected 1 RunNow call, got %d", fake.runCalls)
+	}
+	view := ansi.Strip(m.View())
+	if !strings.Contains(view, "c3d4e5f6") {
+		t.Fatalf("new snapshot c3d4e5f6 not visible after Backup now:\n%s", view)
+	}
+
+	// Move cursor down to first snapshot row (c3d4e5f6) and press Enter -> opens Rollback confirm & calls PreviewRestore.
+	for m.backup.cursor < backupConfigRowCount {
+		next, _ = m.Update(uiKey("down"))
+		m = next.(settingsModel)
+	}
+	if !strings.Contains(ansi.Strip(m.View()), "Inspect / Restore") {
+		t.Fatalf("footer should show Inspect / Restore when snapshot is focused:\n%s", ansi.Strip(m.View()))
+	}
+	next, cmd = m.Update(uiKey("enter"))
+	m = settleSettings(next.(settingsModel), cmd)
+	if m.backup.mode != backupModeRollback {
+		t.Fatalf("expected backupModeRollback, got %q", m.backup.mode)
+	}
+	if len(fake.previewCalls) != 1 || fake.previewCalls[0].snapshotID != "c3d4e5f600000003" || fake.previewCalls[0].overwriteProjects {
+		t.Fatalf("unexpected initial PreviewRestore call: %+v", fake.previewCalls)
+	}
+	rbView := ansi.Strip(m.View())
+	for _, want := range []string{
+		"Restore Harbor state & Profiles only",
+		"Restore Harbor state & overwrite project files",
+		"Stop running sessions before rollback",
+		"2 profiles",
+		"5 sessions",
+	} {
+		if !strings.Contains(rbView, want) {
+			t.Fatalf("rollback view missing %q:\n%s", want, rbView)
+		}
+	}
+
+	// Press '2' to select overwrite projects (re-triggers PreviewRestore with overwrite=true) and 'x' to toggle Stop running.
+	next, cmd = m.Update(uiKey("2"))
+	m = settleSettings(next.(settingsModel), cmd)
+	if !m.backup.rollback.overwriteProjects || len(fake.previewCalls) != 2 || !fake.previewCalls[1].overwriteProjects {
+		t.Fatalf("selecting [2] did not update overwriteProjects & preview: %+v", fake.previewCalls)
+	}
+	next, _ = m.Update(uiKey("x"))
+	m = next.(settingsModel)
+	if !m.backup.rollback.stopRunning || !strings.Contains(ansi.Strip(m.View()), "[x] Stop running sessions") {
+		t.Fatalf("pressing x did not toggle stopRunning:\n%s", ansi.Strip(m.View()))
+	}
+
+	// Press Enter -> executes ExecuteRollback(ctx, snapID, true, true) and returns to main view.
+	next, cmd = m.Update(uiKey("enter"))
+	m = settleSettings(next.(settingsModel), cmd)
+	if len(fake.rollbackCalls) != 1 {
+		t.Fatalf("expected 1 ExecuteRollback call, got %d", len(fake.rollbackCalls))
+	}
+	rc := fake.rollbackCalls[0]
+	if rc.snapshotID != "c3d4e5f600000003" || !rc.overwriteProjects || !rc.stopRunning {
+		t.Fatalf("unexpected ExecuteRollback args: %+v", rc)
+	}
+	if m.backup.mode != backupModeMain || !strings.Contains(ansi.Strip(m.View()), "Restored snapshot") {
+		t.Fatalf("expected return to main view with restore notice:\n%s", ansi.Strip(m.View()))
+	}
+
+	// Open rollback again, verify Esc returns cleanly without executing rollback.
+	next, cmd = m.Update(uiKey("enter"))
+	m = settleSettings(next.(settingsModel), cmd)
+	next, _ = m.Update(uiKey("esc"))
+	m = next.(settingsModel)
+	if m.backup.mode != backupModeMain || len(fake.rollbackCalls) != 1 {
+		t.Fatalf("Esc should return without rollback: mode=%q calls=%d", m.backup.mode, len(fake.rollbackCalls))
+	}
+
+	// Preview error blocks Enter rollback cleanly.
+	fake.previewErr = errors.New("repository unreachable")
+	next, cmd = m.Update(uiKey("enter"))
+	m = settleSettings(next.(settingsModel), cmd)
+	next, cmd = m.Update(uiKey("enter"))
+	m = next.(settingsModel)
+	if cmd != nil || len(fake.rollbackCalls) != 1 || !strings.Contains(ansi.Strip(m.View()), "Preview failed") {
+		t.Fatalf("preview error should block ExecuteRollback: cmd=%v calls=%d view:\n%s", cmd, len(fake.rollbackCalls), ansi.Strip(m.View()))
+	}
+}
+
+func TestBackupTUIAllFourViewportsNoColorAndASCII(t *testing.T) {
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", t.TempDir())
+
+	// Both outer terminal dimensions and actual Herdr inner popup dimensions for all 4 gates.
+	viewports := [][2]int{
+		{160, 45}, {105, 33},
+		{100, 30}, {57, 21},
+		{80, 24}, {41, 16},
+		{60, 24}, {46, 15},
+	}
+
+	renderModes := []struct {
+		name    string
+		noColor bool
+		ascii   bool
+	}{
+		{name: "color"},
+		{name: "no_color", noColor: true},
+		{name: "ascii", noColor: true, ascii: true},
+	}
+
+	for _, rm := range renderModes {
+		t.Run(rm.name, func(t *testing.T) {
+			if rm.noColor {
+				t.Setenv("NO_COLOR", "1")
+			}
+			if rm.ascii {
+				t.Setenv("AGENT_HARBOR_ASCII", "1")
+			}
+
+			fake := configuredFakeBackupController()
+			// Add enough snapshots to exercise scrolling and scrollRail at compact heights.
+			for i := 0; i < 6; i++ {
+				fake.snapshots = append(fake.snapshots, backupSnapshot{
+					ID:          "d4e5f600000000" + string(rune('a'+i)),
+					ShortID:     "d4e5f60" + string(rune('a'+i)),
+					Time:        time.Date(2026, 12, 1, 10+i, 0, 0, 0, time.Local),
+					Hostname:    "workstation-long-hostname",
+					WorkspaceID: "ws9988776655",
+					Trigger:     backupTriggerStop,
+					Complete:    true,
+				})
+			}
+			withFakeBackupController(t, fake)
+
+			for _, sz := range viewports {
+				w, h := sz[0], sz[1]
+				m := newSettingsModel()
+				m.width, m.height = w, h
+				m.cursor = settingBackup
+				next, cmd := m.Update(uiKey("enter"))
+				m = settleSettings(next.(settingsModel), cmd)
+				// Enable credentials disclosure and mark one unsaved change so all UI elements render.
+				m.backup.draftCfg.IncludeCredentials = true
+
+				checkPage := func(label string, model settingsModel) {
+					t.Helper()
+					p := model.layout()
+					view := p.view()
+					lines := strings.Split(view, "\n")
+					if len(lines) != h {
+						t.Fatalf("%s %dx%d: line count %d != height %d", label, w, h, len(lines), h)
+					}
+					for i, line := range lines {
+						if lw := ansi.StringWidth(line); lw > w {
+							t.Fatalf("%s %dx%d line %d width %d > %d: %q", label, w, h, i, lw, w, ansi.Strip(line))
+						}
+						if rm.noColor && strings.Contains(line, "\x1b[") {
+							t.Fatalf("%s %dx%d line %d emitted ANSI under NO_COLOR: %q", label, w, h, i, line)
+						}
+						if rm.ascii {
+							for _, r := range ansi.Strip(line) {
+								if r > unicode.MaxASCII {
+									t.Fatalf("%s %dx%d line %d emitted non-ASCII rune %q in %q", label, w, h, i, r, ansi.Strip(line))
+								}
+							}
+						}
+					}
+					// Top-right window controls must be present on row 0 and flush with right edge.
+					backHit, hasBack := findPageHit(p, winBackID)
+					closeHit, hasClose := findPageHit(p, winCloseID)
+					if !hasBack || !hasClose {
+						t.Fatalf("%s %dx%d missing header controls: back=%v close=%v", label, w, h, hasBack, hasClose)
+					}
+					if closeHit.Y != 0 || closeHit.X+closeHit.W-1 != w-1 || backHit.X+backHit.W != closeHit.X {
+						t.Fatalf("%s %dx%d header control geometry broken: back=%+v close=%+v", label, w, h, backHit, closeHit)
+					}
+					// Footer stays on bottom row.
+					if strings.TrimSpace(ansi.Strip(lines[len(lines)-1])) == "" {
+						t.Fatalf("%s %dx%d footer missing on bottom row", label, w, h)
+					}
+				}
+
+				// 1. Main view (top and scrolled down to snapshots).
+				checkPage("main-top", m)
+				for i := 0; i < backupConfigRowCount+2; i++ {
+					n, _ := m.Update(uiKey("down"))
+					m = n.(settingsModel)
+				}
+				checkPage("main-scrolled", m)
+				if _, ok := findPageHit(m.layout(), "backup:snap:2"); !ok {
+					t.Fatalf("main-scrolled %dx%d missing clickable hit for focused scrolled snapshot", w, h)
+				}
+
+				// 2. Rollback inspect & confirm view.
+				n, rbCmd := m.Update(uiKey("enter"))
+				rbModel := settleSettings(n.(settingsModel), rbCmd)
+				checkPage("rollback", rbModel)
+				if _, ok := findPageHit(rbModel.layout(), "backup:rb:opt:0"); !ok {
+					t.Fatalf("rollback %dx%d missing choiceRow [1] hit", w, h)
+				}
+
+				// 3. Repo init dialog (top and scrolled to bottom toggle).
+				n, _ = m.Update(uiKey("c"))
+				initModel := n.(settingsModel)
+				initModel.backup.initForm.passwordInput.SetValue("secret123")
+				initModel.backup.initForm.includeCredentials = true
+				checkPage("init-top", initModel)
+				if strings.Contains(ansi.Strip(initModel.View()), "secret123") {
+					t.Fatalf("init %dx%d leaked plaintext password", w, h)
+				}
+				for i := 0; i < initFieldIncludeCreds; i++ {
+					n, _ = initModel.Update(tea.KeyMsg{Type: tea.KeyTab})
+					initModel = n.(settingsModel)
+				}
+				checkPage("init-bottom", initModel)
+				if _, ok := findPageHit(initModel.layout(), "backup:init:4"); !ok {
+					t.Fatalf("init-bottom %dx%d missing Include credentials hit", w, h)
+				}
+			}
+		})
+	}
+}

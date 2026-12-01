@@ -1,0 +1,546 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"syscall"
+
+	"golang.org/x/sys/unix"
+)
+
+var errBackupSpecialFile = errors.New("backup source is not a regular file")
+
+func openBackupRegular(path string) (*os.File, error) {
+	before, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !before.Mode().IsRegular() {
+		return nil, errBackupSpecialFile
+	}
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if errors.Is(err, unix.ELOOP) {
+		return nil, errBackupSpecialFile
+	}
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	f := os.NewFile(uintptr(fd), path)
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || !os.SameFile(before, info) {
+		f.Close()
+		return nil, errBackupSpecialFile
+	}
+	return f, nil
+}
+
+type backupStager struct {
+	ctx                context.Context
+	root, stage        string
+	cfg                backupConfig
+	secrets, protected backupPaths
+	sqlite             backupToolStatus
+}
+
+func stageBackup(ctx context.Context, root string, cfg backupConfig, allowNewWriter bool, m *backupManifest) (string, func(), error) {
+	base := backupStageDir(root)
+	cleanup := func() { _ = os.RemoveAll(base) }
+	if err := os.RemoveAll(base); err != nil {
+		return "", cleanup, err
+	}
+	s := backupStager{ctx: ctx, root: root, stage: backupStageHarborDir(root), cfg: cfg, secrets: backupSecretPaths(root, cfg)}
+	if err := os.MkdirAll(s.stage, 0700); err != nil {
+		return "", cleanup, err
+	}
+	m.StageHarborPath, m.SourceBridgeHome = s.stage, root
+	m.SourceHomeDir, _ = os.UserHomeDir()
+	m.HarborVersion, m.GOOS, m.GOARCH = version, runtime.GOOS, runtime.GOARCH
+	m.Hostname, _ = os.Hostname()
+	m.Profiles = []backupProfileSummary{}
+
+	// The session sample is the only work performed under sessions.lock.
+	if err := s.stageSessions(); err != nil {
+		return "", cleanup, err
+	}
+	var sessions []session
+	if err := readBackupStageJSON(filepath.Join(s.stage, "state", "sessions.json"), &sessions); err != nil && !os.IsNotExist(err) {
+		return "", cleanup, fmt.Errorf("read staged sessions: %w", err)
+	}
+	m.SessionsCount = len(sessions)
+
+	if s.secrets.contains(filepath.Join(root, "profiles.json")) {
+		return "", cleanup, errors.New("profiles.json overlaps a protected backup path")
+	}
+	registry, err := readBackupProfiles(root)
+	if err != nil {
+		return "", cleanup, err
+	}
+	cfg, err = authorizeBackupWriter(cfg, registry.WorkspaceID, allowNewWriter)
+	if err != nil {
+		return "", cleanup, err
+	}
+	m.SourceWorkspaceID = registry.WorkspaceID
+	// Keep the staged registry and the protected-path inventory from the same
+	// atomic read, even when a Profile is added during the backup.
+	if err := writeBackupStageJSON(filepath.Join(s.stage, "state", "profiles.json"), registry.raw); err != nil {
+		return "", cleanup, err
+	}
+	s.protected = slices.Clone(s.secrets)
+	s.protected.add(root)
+	for _, p := range registry.Profiles {
+		for _, client := range p.Clients {
+			s.protected.add(client.Home)
+			s.protected.add(client.SQLite)
+			s.protected.add(client.Runtime)
+		}
+	}
+	for _, name := range []string{"magpie.json", "shortcuts.json", "workspace-hooks.json", "cli-clients.json"} {
+		if _, err := s.copyFile(filepath.Join(root, name), filepath.Join(s.stage, "state", name), false); err != nil {
+			return "", cleanup, err
+		}
+	}
+	if err := writeBackupStageJSON(filepath.Join(s.stage, "state", "backup", "backup.json"), cfg); err != nil {
+		return "", cleanup, err
+	}
+	if _, err := s.copyTree(filepath.Join(root, "model-race"), filepath.Join(s.stage, "state", "model-race"), s.controlledPaths(), false, true); err != nil {
+		return "", cleanup, err
+	}
+	s.sqlite = backupTool(root, "sqlite3", false)
+	if err := s.stageProfiles(registry.Profiles, m); err != nil {
+		return "", cleanup, err
+	}
+	if err := s.stageMagpie(m); err != nil {
+		return "", cleanup, err
+	}
+	if cfg.IncludeSharedSkills && m.SourceHomeDir != "" {
+		m.SharedSkillsIncluded, err = s.copyTree(filepath.Join(m.SourceHomeDir, ".agents", "skills"),
+			filepath.Join(s.stage, "shared", "skills"), s.protected, false, false)
+		if err != nil {
+			return "", cleanup, err
+		}
+	}
+
+	listPath := filepath.Join(base, "files.raw")
+	if cfg.IncludeProjects {
+		f, err := os.OpenFile(listPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil {
+			return "", cleanup, err
+		}
+		buf := bufio.NewWriter(f)
+		err = collectBackupProjects(ctx, cfg, s.protected, sessions, m, buf)
+		if err == nil {
+			err = buf.Flush()
+		}
+		if closeErr := f.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			return "", cleanup, err
+		}
+	} else {
+		listPath = ""
+	}
+	if err := writeBackupStageJSON(filepath.Join(s.stage, "manifest.json"), m); err != nil {
+		return "", cleanup, err
+	}
+	return listPath, cleanup, nil
+}
+
+func writeBackupStageJSON(path string, value any) error {
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	return writeStateFile(path, append(data, '\n'))
+}
+
+func readBackupStageJSON(path string, value any) error {
+	f, err := openBackupRegular(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return json.NewDecoder(f).Decode(value)
+}
+
+type backupProfileRegistry struct {
+	profileRegistry
+	raw json.RawMessage
+}
+
+func readBackupProfiles(root string) (backupProfileRegistry, error) {
+	f, err := openBackupRegular(filepath.Join(root, "profiles.json"))
+	if err != nil {
+		return backupProfileRegistry{}, err
+	}
+	defer f.Close()
+	var r backupProfileRegistry
+	r.raw, err = io.ReadAll(f)
+	if err != nil {
+		return r, err
+	}
+	if json.Unmarshal(r.raw, &r.profileRegistry) != nil || r.Version != 1 || !validID(r.WorkspaceID) {
+		return r, errors.New("invalid backup workspace Profile registry")
+	}
+	return r, nil
+}
+
+func (s backupStager) stageSessions() error {
+	lock, err := os.OpenFile(filepath.Join(s.root, "sessions.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := waitBackupLock(s.ctx, func() error {
+		err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+			return errBackupBusy
+		}
+		return err
+	}); err != nil {
+		return err
+	}
+	for _, name := range []string{"sessions.json", "session_organization.json", "session_responses.json"} {
+		if _, err := s.copyFile(filepath.Join(s.root, name), filepath.Join(s.stage, "state", name), false); err != nil {
+			return err
+		}
+	}
+	previews := filepath.Join(s.root, "stopped-previews")
+	if s.secrets.contains(previews) {
+		return nil
+	}
+	info, err := os.Lstat(previews)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return errors.New("stopped-previews must be a directory")
+	}
+	entries, err := os.ReadDir(previews)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.Type().IsRegular() && !strings.HasPrefix(entry.Name(), ".") && strings.HasSuffix(entry.Name(), ".json") {
+			if _, err := s.copyFile(filepath.Join(previews, entry.Name()), filepath.Join(s.stage, "state", "stopped-previews", entry.Name()), false); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// An explicit state collector may open its own source inside the bridge home
+// or a registered client root. All other registered roots and secrets stay
+// excluded during the walk.
+func (s backupStager) controlledPaths(allowed ...string) backupPaths {
+	var permits backupPaths
+	permits.add(s.root)
+	for _, path := range allowed {
+		permits.add(path)
+	}
+	paths := slices.Clone(s.secrets)
+	for _, path := range s.protected {
+		if !slices.Contains(permits, path) && !slices.Contains(paths, path) {
+			paths = append(paths, path)
+		}
+	}
+	return paths
+}
+
+func (s backupStager) stageProfiles(profiles []profile, m *backupManifest) error {
+	for _, p := range profiles {
+		if !validID(p.ID) {
+			return errors.New("invalid Profile ID in backup workspace")
+		}
+		summary := backupProfileSummary{ID: p.ID, Name: p.Name, Kind: p.Kind, Clients: []string{}}
+		var allowed []string
+		for _, client := range p.Clients {
+			summary.Clients = append(summary.Clients, client.Client)
+			allowed = append(allowed, client.Home, client.SQLite)
+		}
+		m.Profiles = append(m.Profiles, summary)
+		if p.Kind == profileIsolated {
+			source := filepath.Join(s.root, "profiles", p.ID)
+			ok, err := s.copyTree(source, filepath.Join(s.stage, "profiles", p.ID), s.controlledPaths(allowed...), true, false)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fmt.Errorf("isolated Profile %s directory is unavailable", p.ID)
+			}
+		}
+		if p.Kind == profileExisting && s.cfg.IncludeExistingClients {
+			for _, client := range p.Clients {
+				if err := s.stageExistingClient(p.ID, client, m); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (s backupStager) stageExistingClient(profileID string, client profileClientHome, m *backupManifest) error {
+	if !validID(client.ID) {
+		return errors.New("invalid client environment ID in backup workspace")
+	}
+	rel := filepath.Join("shared", "existing", profileID, client.ID)
+	dest := filepath.Join(s.stage, rel)
+	paths := s.controlledPaths(client.Home, client.SQLite)
+	sources := map[string]string{"home": client.Home, "sqlite": client.SQLite}
+	if client.Client == agyClient && client.Home != "" {
+		sources["home"] = ""
+		for _, name := range []string{"antigravity-cli", "config"} {
+			sources[filepath.Join("home", ".gemini", name)] = filepath.Join(client.Home, ".gemini", name)
+		}
+	}
+	var included bool
+	for _, name := range slices.Sorted(maps.Keys(sources)) {
+		source := sources[name]
+		if source == "" {
+			continue
+		}
+		ok, err := s.copyTree(source, filepath.Join(dest, name), paths, true, false)
+		if err != nil {
+			return err
+		}
+		included = included || ok
+		if !ok {
+			m.Warnings = append(m.Warnings, "Existing client backup path unavailable or protected: "+source)
+		}
+	}
+	if included {
+		m.ExistingClients = append(m.ExistingClients, backupExistingClientManifest{
+			ProfileID: profileID, EnvironmentID: client.ID, Client: client.Client,
+			OriginalHome: client.Home, OriginalSQL: client.SQLite, StageRelPath: rel,
+		})
+	}
+	return nil
+}
+
+func (s backupStager) stageMagpie(m *backupManifest) error {
+	layout := managedLayoutFor(filepath.Join(s.root, "magpie"))
+	paths := s.controlledPaths()
+	if paths.contains(layout.Root) || paths.contains(layout.Record) {
+		return nil
+	}
+	dir, _, _, err := openVerifiedDirectory(layout.Root, false)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("verify managed Magpie directory: %w", err)
+	}
+	dir.Close()
+	if s.cfg.IncludeCredentials {
+		unlock, err := lockBackupMagpie(s.ctx, layout)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
+
+	var record backupManagedMagpie
+	if err := readBackupStageJSON(layout.Record, &record); err == nil {
+		record.DataIncluded = false
+		m.ManagedMagpie = &record
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("read managed Magpie preferences: %w", err)
+	}
+	if !s.cfg.IncludeCredentials {
+		return nil
+	}
+	dest := filepath.Join(s.stage, "magpie")
+	data, err := s.copyTree(layout.DataDir, filepath.Join(dest, "bin", "data"), paths, true, false)
+	if err != nil {
+		return err
+	}
+	home, err := s.copyTree(layout.Home, filepath.Join(dest, "home"), paths, true, false)
+	if err != nil {
+		return err
+	}
+	key := false
+	if !paths.contains(layout.WebKey) {
+		key, err = s.copyFile(layout.WebKey, filepath.Join(dest, "web.key"), false)
+	}
+	if m.ManagedMagpie != nil {
+		m.ManagedMagpie.DataIncluded = data || home || key
+	}
+	return err
+}
+
+// lockManagedLifecycle is blocking. If the bounded stop hook gives up, release
+// the lock once the in-flight acquisition returns.
+func lockBackupMagpie(ctx context.Context, layout managedLayout) (func(), error) {
+	type acquisition struct {
+		unlock func()
+		err    error
+	}
+	result := make(chan acquisition)
+	go func() {
+		unlock, err := lockManagedLifecycle(layout)
+		select {
+		case result <- acquisition{unlock, err}:
+		case <-ctx.Done():
+			if unlock != nil {
+				unlock()
+			}
+		}
+	}()
+	select {
+	case r := <-result:
+		return r.unlock, r.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func omitBackupTreeEntry(name string, credentials, sqlite bool) bool {
+	lower := strings.ToLower(name)
+	return lower == "runtime" || lower == "claude-runtime" || strings.HasSuffix(lower, ".lock") ||
+		strings.HasSuffix(lower, ".sock") || strings.HasSuffix(lower, ".pid") ||
+		strings.HasPrefix(lower, "magpie-settings-") && strings.HasSuffix(lower, ".json") ||
+		sqlite && (strings.HasSuffix(lower, "-wal") || strings.HasSuffix(lower, "-shm") || strings.HasSuffix(lower, "-journal")) ||
+		!credentials && (lower == "auth.json" || strings.HasPrefix(lower, ".credentials") || strings.Contains(lower, "oauth"))
+}
+
+func (s backupStager) copyTree(source, dest string, paths backupPaths, sqlite, jsonOnly bool) (bool, error) {
+	if paths.contains(source) {
+		return false, nil
+	}
+	dir, _, _, err := openVerifiedDirectory(source, false)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("verify backup source directory: %w", err)
+	}
+	dir.Close()
+	err = filepath.WalkDir(source, func(path string, entry fs.DirEntry, walkErr error) error {
+		if err := s.ctx.Err(); err != nil {
+			return err
+		}
+		if walkErr != nil {
+			return walkErr
+		}
+		if path != source && (paths.contains(path) || omitBackupTreeEntry(entry.Name(), s.cfg.IncludeCredentials, sqlite)) {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, err := filepath.Rel(source, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dest, rel)
+		if entry.IsDir() {
+			return os.MkdirAll(target, 0700)
+		}
+		if entry.Type().IsRegular() && (!jsonOnly || strings.HasSuffix(entry.Name(), ".json")) {
+			_, err = s.copyFile(path, target, sqlite)
+		}
+		return err
+	})
+	return err == nil, err
+}
+
+func (s backupStager) copyFile(source, dest string, checkSQLite bool) (bool, error) {
+	if err := s.ctx.Err(); err != nil {
+		return false, err
+	}
+	if s.secrets.contains(source) {
+		return false, nil
+	}
+	f, err := openBackupRegular(source)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
+		return false, err
+	}
+	if checkSQLite {
+		var header [16]byte
+		n, err := f.ReadAt(header[:], 0)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return false, err
+		}
+		switch strings.ToLower(filepath.Ext(source)) {
+		case ".sqlite", ".sqlite3", ".db":
+			return true, s.copySQLite(source, dest)
+		}
+		if n == len(header) && string(header[:]) == "SQLite format 3\x00" {
+			return true, s.copySQLite(source, dest)
+		}
+	}
+	out, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return false, err
+	}
+	_, err = io.Copy(out, backupContextReader{ctx: s.ctx, Reader: f})
+	if closeErr := out.Close(); err == nil {
+		err = closeErr
+	}
+	return err == nil, err
+}
+
+type backupContextReader struct {
+	ctx context.Context
+	io.Reader
+}
+
+func (r backupContextReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.Reader.Read(p)
+}
+
+func (s backupStager) copySQLite(source, dest string) error {
+	if !s.sqlite.Available {
+		return errors.New(s.sqlite.Error + " to back up SQLite databases")
+	}
+	// Precreate with private permissions. SQLite dot commands parse quoted
+	// tokens themselves. A double-quoted token supports literal apostrophes.
+	f, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	target := "'" + dest + "'"
+	if strings.ContainsRune(dest, '\'') {
+		target = "\"" + strings.NewReplacer("\\", "\\\\", "\"", "\\\"", "\n", "\\n", "\r", "\\r", "\t", "\\t").Replace(dest) + "\""
+	}
+	cmd := backupChildCommand(s.ctx, s.sqlite.Path, source, "-batch", "-readonly", "-init", os.DevNull, ".timeout 5000", ".backup "+target)
+	if err := cmd.Run(); err != nil {
+		if s.ctx.Err() != nil {
+			return s.ctx.Err()
+		}
+		return fmt.Errorf("sqlite3 online backup failed for %s", source)
+	}
+	return nil
+}

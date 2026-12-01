@@ -1,0 +1,363 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/csv"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+	"unicode"
+
+	"golang.org/x/sys/unix"
+)
+
+func backupTool(root, name string, required bool) backupToolStatus {
+	tool := backupToolStatus{Name: name, Required: required}
+	override := "AGENT_HARBOR_" + strings.ToUpper(name) + "_BIN"
+	candidates := []string{filepath.Join(root, "cli-bin", name, name)}
+	if exe, err := resolvedExecutable(); err == nil {
+		candidates = append(candidates, filepath.Join(filepath.Dir(exe), name))
+	}
+	candidates = append(candidates, name)
+	if value := os.Getenv(override); value != "" {
+		candidates = []string{value}
+	}
+	for _, candidate := range candidates {
+		path, err := exec.LookPath(candidate)
+		if err != nil {
+			continue
+		}
+		info, err := os.Stat(path)
+		if err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {
+			path, err = filepath.Abs(path)
+			if err == nil {
+				tool.Available, tool.Path = true, path
+				return tool
+			}
+		}
+	}
+	tool.Error = fmt.Sprintf("install %s or set %s to its executable", name, override)
+	return tool
+}
+
+// The shared validator checks locator shape. Enforce the additional rules for
+// locators that will be passed to a tool or displayed from persisted state.
+func checkBackupRepository(repo string) error {
+	if err := validateBackupRepositoryURI(repo); err != nil {
+		return err
+	}
+	if strings.TrimSpace(repo) != repo || strings.ContainsFunc(repo, unicode.IsControl) {
+		return errors.New("backup repository must not contain surrounding whitespace or control characters")
+	}
+	if strings.HasPrefix(repo, "rclone:") && strings.ContainsFunc(repo, unicode.IsSpace) {
+		return errors.New("rclone repository must not contain whitespace")
+	}
+	if isRemoteBackupRepository(repo) {
+		_, address, _ := strings.Cut(repo, ":")
+		if strings.ContainsAny(address, "?#") {
+			return errors.New("backup repository must not contain URL query parameters or fragments")
+		}
+		if i := strings.Index(repo, "://"); i >= 0 {
+			u, err := url.Parse(repo[strings.LastIndex(repo[:i], ":")+1:])
+			if err != nil || u.User != nil {
+				return errors.New("backup repository URL must be valid and have no userinfo")
+			}
+		}
+	}
+	return nil
+}
+
+var backupEnvKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+func backupResticReserved(key string) bool {
+	return strings.HasPrefix(key, "RESTIC_PASSWORD") || strings.HasPrefix(key, "RESTIC_REPOSITORY")
+}
+
+func readBackupBackendEnv(root string) (map[string]string, []string, error) {
+	values := make(map[string]string)
+	f, err := openPrivateRegularReadOnly(backupBackendEnvPath(root), 65536)
+	if os.IsNotExist(err) {
+		return values, nil, nil
+	}
+	if err != nil {
+		return nil, nil, errors.New("backend.env must be a private regular file of at most 65536 bytes")
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 65537))
+	if err != nil || len(data) > 65536 {
+		return nil, nil, errors.New("could not read backend.env within 65536 bytes")
+	}
+	scanner := bufio.NewScanner(bytes.NewReader(data))
+	for line := 1; scanner.Scan(); line++ {
+		raw := scanner.Text()
+		if trimmed := strings.TrimSpace(raw); trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		key, value, ok := strings.Cut(raw, "=")
+		if !ok || !backupEnvKey.MatchString(key) || strings.ContainsRune(value, 0) {
+			return nil, nil, fmt.Errorf("invalid backend.env assignment on line %d", line)
+		}
+		if backupResticReserved(key) || key == "RCLONE_CONFIG" {
+			return nil, nil, fmt.Errorf("reserved backup environment variable on line %d of backend.env", line)
+		}
+		values[key] = value
+	}
+	if scanner.Err() != nil {
+		return nil, nil, errors.New("could not read backend.env")
+	}
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	return values, keys, nil
+}
+
+func backupPasswordPath(root, configured string) string {
+	if configured != "" {
+		return configured
+	}
+	managed := backupRepoKeyPath(root)
+	if _, err := os.Lstat(managed); !os.IsNotExist(err) {
+		return managed
+	}
+	for _, key := range []string{"AGENT_HARBOR_BACKUP_PASSWORD_FILE", "RESTIC_PASSWORD_FILE"} {
+		if path := os.Getenv(key); path != "" {
+			if absolute, err := filepath.Abs(path); err == nil {
+				return absolute
+			}
+		}
+	}
+	return managed
+}
+
+type backupRestic struct {
+	root, binary, repository, rclone string
+	env                              []string
+	password                         []byte
+}
+
+func newBackupRestic(root string, cfg backupConfig, password []byte) (backupRestic, error) {
+	if err := checkBackupRepository(cfg.Repository); err != nil {
+		return backupRestic{}, err
+	}
+	restic := backupTool(root, "restic", true)
+	if !restic.Available {
+		return backupRestic{}, errors.New(restic.Error)
+	}
+	r := backupRestic{root: root, binary: restic.Path, repository: cfg.Repository}
+	if strings.HasPrefix(cfg.Repository, "rclone:") {
+		rclone := backupTool(root, "rclone", true)
+		if !rclone.Available {
+			return backupRestic{}, errors.New(rclone.Error)
+		}
+		r.rclone = rclone.Path
+	}
+	values, _, err := readBackupBackendEnv(root)
+	if err != nil {
+		return backupRestic{}, err
+	}
+	// Rclone retains its ordinary default lookup when no config is selected.
+	// An inherited explicit path is cleared along with restic's input settings.
+	if cfg.RcloneConfig != "" {
+		f, err := openPrivateRegularReadOnly(cfg.RcloneConfig, 0)
+		if err != nil {
+			return backupRestic{}, errors.New("rclone config must be a private regular file")
+		}
+		f.Close()
+		values["RCLONE_CONFIG"] = cfg.RcloneConfig
+	}
+	for _, assignment := range os.Environ() {
+		key, _, _ := strings.Cut(assignment, "=")
+		if _, override := values[key]; !override && !backupResticReserved(key) && key != "RCLONE_CONFIG" {
+			r.env = append(r.env, assignment)
+		}
+	}
+	for key, value := range values {
+		r.env = append(r.env, key+"="+value)
+	}
+	if password == nil {
+		password, err = readValidatedPasswordBytes(backupPasswordPath(root, cfg.PasswordFile))
+		if err != nil {
+			return backupRestic{}, err
+		}
+	}
+	password = bytes.TrimRight(password, "\r\n")
+	if len(password) > 4096 || len(bytes.TrimSpace(password)) == 0 || bytes.ContainsAny(password, "\r\n\x00") {
+		return backupRestic{}, errors.New("repository password must be a non-empty single line of at most 4096 bytes")
+	}
+	r.password = password
+	return r, nil
+}
+
+type backupResticError struct {
+	operation string
+	code      int
+}
+
+func (e backupResticError) Error() string {
+	switch e.code {
+	case 3:
+		if e.operation == "backup" {
+			return "restic backup could not read all source files (exit 3)"
+		}
+	case 10:
+		return "restic repository does not exist (exit 10)"
+	case 11:
+		return "restic repository is locked (exit 11)"
+	case 12:
+		return "restic rejected the repository password (exit 12)"
+	}
+	return fmt.Sprintf("restic %s failed (exit %d); check repository access and tool configuration", e.operation, e.code)
+}
+
+func backupChildCommand(ctx context.Context, path string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(assignment string) bool {
+		key, _, _ := strings.Cut(assignment, "=")
+		return backupResticReserved(key)
+	})
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		} else {
+			return err
+		}
+	}
+	cmd.WaitDelay = time.Second
+	return cmd
+}
+
+func (r backupRestic) run(ctx context.Context, read func(io.Reader) error, operation string, args ...string) error {
+	// Use a credential file per command. Repository readers also work against
+	// an empty destination workspace, where backup/ may not exist yet.
+	passwordFile, cleanup, err := stageEphemeralPasswordFile(os.TempDir(), r.password)
+	if err != nil {
+		return errors.New("could not stage a private repository password file")
+	}
+	defer cleanup()
+	argv := []string{"-r", r.repository}
+	if r.rclone != "" {
+		program := r.rclone
+		if strings.ContainsAny(program, " \t\n'\\\"") {
+			program = "\"" + strings.NewReplacer("\\", "\\\\", "\"", "\\\"").Replace(program) + "\""
+		}
+		// Restic parses -o as CSV before the rclone backend parses the
+		// program as a shell-style argument list.
+		var option strings.Builder
+		encoder := csv.NewWriter(&option)
+		if err := encoder.Write([]string{"rclone.program=" + program}); err != nil {
+			return errors.New("could not encode the restic rclone program option")
+		}
+		encoder.Flush()
+		if err := encoder.Error(); err != nil {
+			return errors.New("could not encode the restic rclone program option")
+		}
+		argv = append(argv, "-o", strings.TrimSuffix(option.String(), "\n"))
+	}
+	argv = append(argv, operation)
+	cmd := backupChildCommand(ctx, r.binary, append(argv, args...)...)
+	cmd.Env = append(slices.Clone(r.env), "RESTIC_PASSWORD_FILE="+passwordFile)
+	// Child diagnostics can contain backend credentials. Only return the
+	// operation, documented exit codes, and errors produced by our parsers.
+	if read == nil {
+		err = cmd.Run()
+	} else {
+		var stdout io.ReadCloser
+		stdout, err = cmd.StdoutPipe()
+		if err == nil {
+			err = cmd.Start()
+			if err == nil {
+				readErr := read(stdout)
+				_, _ = io.Copy(io.Discard, stdout)
+				err = cmd.Wait()
+				if err == nil {
+					return readErr
+				}
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return backupResticError{operation, exit.ExitCode()}
+	}
+	if err != nil {
+		return fmt.Errorf("could not execute restic %s", operation)
+	}
+	return nil
+}
+
+func (r backupRestic) readJSON(ctx context.Context, target any, operation string, args ...string) error {
+	return r.run(ctx, func(out io.Reader) error {
+		if err := json.NewDecoder(out).Decode(target); err != nil {
+			return fmt.Errorf("invalid JSON from restic %s", operation)
+		}
+		return nil
+	}, operation, args...)
+}
+
+// Verify through the opened directory, including the repository's config entry.
+func backupRepositoryFilesystem(repo string, requireConfig bool) (string, error) {
+	f, stat, _, err := openVerifiedDirectory(repo, false)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if requireConfig {
+		var config unix.Stat_t
+		if err := unix.Fstatat(int(f.Fd()), "config", &config, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			return "", err
+		}
+		if config.Mode&unix.S_IFMT != unix.S_IFREG {
+			return "", errors.New("repository config must be a regular file")
+		}
+	}
+	return stableFilesystemIdentityFromFD(int(f.Fd()), stat)
+}
+
+func verifyBackupTarget(cfg backupConfig) error {
+	if isRemoteBackupRepository(cfg.Repository) {
+		return nil
+	}
+	id, err := backupRepositoryFilesystem(cfg.Repository, true)
+	if err != nil || cfg.TargetFilesystemID != "" && id != cfg.TargetFilesystemID {
+		return fmt.Errorf("%w; mount the backup disk or run 'ah backup init' to confirm the repository location", errBackupUnmounted)
+	}
+	return nil
+}
+
+// Only initialization may create a local repository. Check the nearest existing
+// ancestor before letting either Harbor or restic create anything below it.
+func prepareBackupRepositoryPath(path string) error {
+	for parent := path; ; parent = filepath.Dir(parent) {
+		f, _, _, err := openVerifiedDirectory(parent, false)
+		if err == nil {
+			f.Close()
+			break
+		}
+		if !os.IsNotExist(err) || parent == "/" {
+			return errors.New("local backup repository must be a directory with no symlink components")
+		}
+	}
+	if err := os.MkdirAll(path, 0700); err != nil {
+		return fmt.Errorf("create local repository directory: %w", err)
+	}
+	_, err := backupRepositoryFilesystem(path, false)
+	return err
+}

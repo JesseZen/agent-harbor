@@ -1,0 +1,917 @@
+package main
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+var backupDaemonStatusProvider = func(string) backupDaemonStatus { return backupDaemonStatus{} }
+
+func backupConfigRequired(root string) (backupConfig, error) {
+	cfg, ok, err := readBackupConfig(root)
+	if err == nil && !ok {
+		err = errBackupNotConfigured
+	}
+	if err == nil {
+		err = checkBackupRepository(cfg.Repository)
+	}
+	if err == nil {
+		err = checkBackupRepositoryLocation(root, cfg.Repository)
+	}
+	return cfg, err
+}
+
+func checkBackupRepositoryLocation(root, repo string) error {
+	if isRemoteBackupRepository(repo) {
+		return nil
+	}
+	if path, err := filepath.EvalSymlinks(root); err == nil {
+		root = path
+	}
+	reserved := backupPaths{backupStageDir(root), backupRestoreStageDir(root), backupConfigPath(root),
+		backupRepoKeyPath(root), backupBackendEnvPath(root), backupStatusPath(root), backupLockPath(root),
+		backupDaemonLockPath(root), backupDaemonStatePath(root)}
+	if backupWithin(backupRootDir(root), repo) || reserved.overlaps(repo) {
+		return errors.New("local repository overlaps a reserved Harbor backup path")
+	}
+	return nil
+}
+
+func waitBackupLock(ctx context.Context, try func() error) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := try(); !errors.Is(err, errBackupBusy) {
+			return err
+		}
+		timer := time.NewTimer(40 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+func lockBackupContext(ctx context.Context, root string, nonBlocking bool) (func(), error) {
+	if nonBlocking {
+		return acquireBackupLock(root, true)
+	}
+	var unlock func()
+	err := waitBackupLock(ctx, func() error {
+		var err error
+		unlock, err = acquireBackupLock(root, true)
+		return err
+	})
+	return unlock, err
+}
+
+func (harborService) BackupOverview(ctx context.Context) (backupOverview, error) {
+	root, err := bridgeHome()
+	if err != nil {
+		return backupOverview{}, err
+	}
+	overview := backupOverview{BridgeHome: root}
+	cfg, configured, err := readBackupConfig(root)
+	if err != nil {
+		return overview, err
+	}
+	if configured {
+		if err := checkBackupRepository(cfg.Repository); err != nil {
+			return overview, err
+		}
+		overview.Config = &cfg
+	}
+	overview.Configured = configured
+	if profiles, err := readBackupProfiles(root); err == nil {
+		overview.WorkspaceID = profiles.WorkspaceID
+	} else if !os.IsNotExist(err) {
+		return overview, err
+	}
+	if key, err := openPrivateRegularReadOnly(backupRepoKeyPath(root), 4096); err == nil {
+		overview.HasManagedRepoKey = true
+		key.Close()
+	}
+	_, overview.BackendEnvKeys, err = readBackupBackendEnv(root)
+	if err != nil {
+		return overview, err
+	}
+	overview.Status, err = readBackupStatus(root)
+	if err != nil {
+		return overview, err
+	}
+	overview.Daemon = backupDaemonStatusProvider(root)
+	overview.Tools = []backupToolStatus{
+		backupTool(root, "restic", true),
+		backupTool(root, "rclone", strings.HasPrefix(cfg.Repository, "rclone:")),
+		backupTool(root, "sqlite3", false),
+	}
+	if !configured {
+		overview.RepositoryNotice = errBackupNotConfigured.Error()
+		return overview, nil
+	}
+	if err := verifyBackupTarget(cfg); err != nil {
+		overview.RepositoryNotice = err.Error()
+		return overview, nil
+	}
+	// Bound the status probe so an unavailable backend cannot hang the CLI/UI.
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	r, err := newBackupRestic(root, cfg, nil)
+	if err == nil {
+		err = r.run(ctx, nil, "cat", "config")
+	}
+	overview.RepositoryReady = err == nil
+	if err != nil {
+		overview.RepositoryNotice = err.Error()
+	}
+	return overview, nil
+}
+
+func (harborService) BackupInit(ctx context.Context, req backupInitRequest) (backupConfig, error) {
+	root, err := bridgeHome()
+	if err != nil {
+		return backupConfig{}, err
+	}
+	if err := checkBackupRepository(req.Repository); err != nil {
+		return backupConfig{}, err
+	}
+	if req.PasswordFile != "" && req.PasswordFromStdin != nil {
+		return backupConfig{}, errors.New("choose either a password file or a password from stdin")
+	}
+	unlock, err := lockBackupContext(ctx, root, false)
+	if err != nil {
+		return backupConfig{}, err
+	}
+	defer unlock()
+	canonical, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return backupConfig{}, err
+	}
+	root = canonical
+
+	old, configured, err := readBackupConfig(root)
+	if err != nil {
+		return backupConfig{}, err
+	}
+	cfg := defaultBackupConfig()
+	if configured {
+		cfg = old
+	}
+	cfg.Repository = req.Repository
+	cfg.TargetFilesystemID = ""
+	if !configured || old.Repository != req.Repository || req.PasswordFile != "" || req.PasswordFromStdin != nil {
+		cfg.PasswordFile = req.PasswordFile
+	}
+	if !configured || old.Repository != req.Repository || req.RcloneConfig != "" {
+		cfg.RcloneConfig = req.RcloneConfig
+	}
+	cfg.ScheduleMinutes, cfg.IncludeCredentials = req.ScheduleMinutes, req.IncludeCredentials
+	if req.IncludeProjects != nil {
+		cfg.IncludeProjects = *req.IncludeProjects
+	}
+	if err := validateBackupConfig(cfg); err != nil {
+		return backupConfig{}, err
+	}
+	if err := checkBackupRepositoryLocation(root, cfg.Repository); err != nil {
+		return backupConfig{}, err
+	}
+	r, err := newBackupRestic(root, cfg, req.PasswordFromStdin)
+	if err != nil {
+		return backupConfig{}, err
+	}
+	registry, err := readBackupProfiles(root)
+	if os.IsNotExist(err) {
+		if err = withProfiles(true, func(*profileRegistry) (bool, error) { return true, nil }); err == nil {
+			registry, err = readBackupProfiles(root)
+		}
+	}
+	if err != nil {
+		return backupConfig{}, err
+	}
+	cfg, err = authorizeBackupWriter(cfg, registry.WorkspaceID, req.AllowNewWriter)
+	if err != nil {
+		return backupConfig{}, err
+	}
+
+	if !isRemoteBackupRepository(cfg.Repository) {
+		if err := prepareBackupRepositoryPath(cfg.Repository); err != nil {
+			return backupConfig{}, err
+		}
+	}
+	snapshots, err := r.snapshots(ctx, false)
+	var resticErr backupResticError
+	if errors.As(err, &resticErr) && resticErr.code == 10 {
+		if err = r.run(ctx, nil, "init"); err != nil {
+			return backupConfig{}, err
+		}
+	} else if err != nil {
+		return backupConfig{}, err
+	}
+	if len(snapshots) > 0 && snapshots[0].WorkspaceID != registry.WorkspaceID && !req.AllowNewWriter &&
+		(!configured || !old.WriteAuthorized || old.WriterWorkspaceID != registry.WorkspaceID || old.Repository != cfg.Repository) {
+		return backupConfig{}, errBackupWriteNotAllowed
+	}
+	if !isRemoteBackupRepository(cfg.Repository) {
+		cfg.TargetFilesystemID, err = backupRepositoryFilesystem(cfg.Repository, true)
+		if err != nil {
+			return backupConfig{}, fmt.Errorf("verify initialized local repository: %w", err)
+		}
+	}
+	if req.PasswordFromStdin != nil {
+		if err := saveBackupInitConfig(root, cfg, old, r.password); err != nil {
+			return backupConfig{}, err
+		}
+		return cfg, nil
+	}
+	return cfg, writeBackupConfig(root, cfg)
+}
+
+func saveBackupInitConfig(root string, cfg, previous backupConfig, password []byte) error {
+	keyPath := backupRepoKeyPath(root)
+	var oldKey []byte
+	if previous.Repository != "" && previous.PasswordFile == "" {
+		var err error
+		oldKey, err = readValidatedPasswordBytes(keyPath)
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	if err := writeStateFile(keyPath, append(slices.Clone(password), '\n')); err != nil {
+		return err
+	}
+	if err := writeBackupConfig(root, cfg); err != nil {
+		// writeStateFile may report a directory sync error after publishing
+		// the new configuration. Restore the old key only when the previous
+		// configuration is still visible and depends on it.
+		if persisted, ok, readErr := readBackupConfig(root); len(oldKey) > 0 && readErr == nil && ok &&
+			persisted.Repository != cfg.Repository && persisted.PasswordFile == "" {
+			err = errors.Join(err, writeStateFile(keyPath, append(oldKey, '\n')))
+		}
+		return err
+	}
+	return nil
+}
+
+func (harborService) BackupUpdateConfig(update func(*backupConfig) error) (backupConfig, error) {
+	root, err := bridgeHome()
+	if err != nil {
+		return backupConfig{}, err
+	}
+	unlock, err := acquireBackupLock(root, false)
+	if err != nil {
+		return backupConfig{}, err
+	}
+	defer unlock()
+	cfg, err := backupConfigRequired(root)
+	if err != nil {
+		return backupConfig{}, err
+	}
+	original := cfg
+	if err := update(&cfg); err != nil {
+		return backupConfig{}, err
+	}
+	if cfg.Repository != original.Repository || cfg.TargetFilesystemID != original.TargetFilesystemID ||
+		cfg.WriterWorkspaceID != original.WriterWorkspaceID || cfg.WriteAuthorized != original.WriteAuthorized {
+		return backupConfig{}, errors.New("use backup init or --allow-new-writer to change the repository or its writer")
+	}
+	return cfg, writeBackupConfig(root, cfg)
+}
+
+func authorizeBackupWriter(cfg backupConfig, workspaceID string, allow bool) (backupConfig, error) {
+	if !allow && (!cfg.WriteAuthorized || cfg.WriterWorkspaceID != "" && cfg.WriterWorkspaceID != workspaceID) {
+		return cfg, errBackupWriteNotAllowed
+	}
+	cfg.WriteAuthorized, cfg.WriterWorkspaceID = true, workspaceID
+	return cfg, nil
+}
+
+func (harborService) BackupRun(ctx context.Context, opts backupRunOptions) (backupRunResult, error) {
+	root, err := bridgeHome()
+	if err != nil {
+		return backupRunResult{}, err
+	}
+	unlock, err := lockBackupContext(ctx, root, opts.NonBlocking)
+	if opts.NonBlocking && errors.Is(err, errBackupBusy) {
+		return backupRunResult{Skipped: true, SkipReason: "busy", Trigger: opts.Trigger}, nil
+	}
+	if err != nil {
+		return backupRunResult{}, err
+	}
+	defer unlock()
+	return backupRunLocked(ctx, root, opts)
+}
+
+// backupRunLocked also serves a rollback that already holds backup.lock.
+func backupRunLocked(ctx context.Context, root string, opts backupRunOptions) (result backupRunResult, runErr error) {
+	root, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return result, err
+	}
+	cfg, err := backupConfigRequired(root)
+	if err != nil {
+		return result, err
+	}
+	if opts.Trigger == "" {
+		opts.Trigger = backupTriggerManual
+	}
+	switch opts.Trigger {
+	case backupTriggerManual, backupTriggerSchedule, backupTriggerStop, backupTriggerPreUpdate, backupTriggerPreRollback:
+	default:
+		return result, errors.New("invalid backup trigger")
+	}
+	for _, tag := range opts.ExtraTags {
+		if tag == "" || strings.TrimSpace(tag) != tag || strings.ContainsAny(tag, ",\r\n\x00") ||
+			tag == backupTagNamespace || tag == backupTagComplete || tag == backupTagPending ||
+			strings.HasPrefix(tag, "ws:") || strings.HasPrefix(tag, "trigger:") {
+			return result, errors.New("invalid or reserved backup tag")
+		}
+	}
+
+	started := time.Now().UTC()
+	result.CreatedAt, result.Trigger = started, opts.Trigger
+	status, err := readBackupStatus(root)
+	if err != nil {
+		return result, err
+	}
+	status.LastAttemptAt, status.LastTrigger, status.LastState = &started, opts.Trigger, "running"
+	status.LastError = ""
+	status.LastDurationMS, status.LastBytesAdded, status.LastFilesTotal, status.LastWarnings = 0, 0, 0, nil
+	if err := writeBackupStatus(root, status); err != nil {
+		return result, err
+	}
+	defer func() {
+		result.DurationMS = time.Since(started).Milliseconds()
+		status.LastDurationMS, status.LastWarnings = result.DurationMS, result.Warnings
+		switch {
+		case result.SnapshotID != "":
+			now := time.Now().UTC()
+			status.LastSuccessAt, status.LastSnapshotID, status.LastState = &now, result.SnapshotID, "ok"
+			status.LastBytesAdded, status.LastFilesTotal = result.BytesAdded, result.FilesTotal
+		case result.Skipped:
+			status.LastState = result.SkipReason
+		case runErr != nil:
+			status.LastState = "error"
+		}
+		if runErr != nil {
+			status.LastError = runErr.Error()
+		}
+		if err := writeBackupStatus(root, status); runErr == nil {
+			runErr = err
+		}
+	}()
+	if !cfg.WriteAuthorized && !opts.AllowNewWriter {
+		return result, errBackupWriteNotAllowed
+	}
+	if err := verifyBackupTarget(cfg); err != nil {
+		if opts.Trigger == backupTriggerSchedule || opts.Trigger == backupTriggerStop {
+			result.Skipped, result.SkipReason = true, "skipped_unmounted"
+			return result, nil
+		}
+		return result, err
+	}
+	r, err := newBackupRestic(root, cfg, nil)
+	if err != nil {
+		return result, err
+	}
+	manifest := backupManifest{
+		Version: backupManifestVersion, CreatedAt: started, Trigger: opts.Trigger,
+		IncludeCredentials: cfg.IncludeCredentials, IncludeProjects: cfg.IncludeProjects,
+		IncludeSharedSkills: cfg.IncludeSharedSkills, IncludeExistingClients: cfg.IncludeExistingClients,
+	}
+	list, cleanup, err := stageBackup(ctx, root, cfg, opts.AllowNewWriter, &manifest)
+	defer cleanup()
+	if err != nil {
+		return result, err
+	}
+	result.Warnings, result.SessionsCount, result.ProjectsCount = manifest.Warnings, manifest.SessionsCount, len(manifest.Projects)
+	workspaceTag := "ws:" + manifest.SourceWorkspaceID
+	args := []string{"--json", "--tag", backupTagNamespace, "--tag", backupTagPending, "--tag", "trigger:" + opts.Trigger, "--tag", workspaceTag}
+	for _, tag := range opts.ExtraTags {
+		args = append(args, "--tag", tag)
+	}
+	// The staging root is fixed across runs. Prefer the previous complete
+	// snapshot from this workspace when project file membership changes.
+	snapshots, err := r.snapshots(ctx, false)
+	if err != nil {
+		return result, err
+	}
+	for _, snapshot := range snapshots {
+		if snapshot.WorkspaceID == manifest.SourceWorkspaceID {
+			args = append(args, "--parent", snapshot.ID)
+			break
+		}
+	}
+	if list != "" {
+		args = append(args, "--files-from-raw", list)
+	}
+	args = append(args, manifest.StageHarborPath)
+	var summary struct {
+		Type           string `json:"message_type"`
+		ID             string `json:"snapshot_id"`
+		BytesAdded     int64  `json:"data_added"`
+		FilesProcessed int    `json:"total_files_processed"`
+	}
+	if err := r.run(ctx, func(out io.Reader) error {
+		return readBackupJSONLines(out, func(data json.RawMessage) error {
+			var event struct {
+				Type string `json:"message_type"`
+			}
+			if json.Unmarshal(data, &event) != nil {
+				return errors.New("invalid JSON from restic backup")
+			}
+			if event.Type == "summary" && json.Unmarshal(data, &summary) != nil {
+				return errors.New("invalid restic backup summary")
+			}
+			return nil
+		})
+	}, "backup", args...); err != nil {
+		return result, err
+	}
+	if summary.Type != "summary" || !validBackupSnapshotID(summary.ID) {
+		return result, errors.New("restic backup did not return a full snapshot ID")
+	}
+	manifestPath, err := r.manifestPath(ctx, summary.ID, filepath.Join(manifest.StageHarborPath, "manifest.json"))
+	if err != nil {
+		return result, err
+	}
+	if _, err := r.dumpManifest(ctx, summary.ID, manifestPath, manifest.SourceWorkspaceID); err != nil {
+		return result, err
+	}
+	if err := r.run(ctx, nil, "tag", "--add", backupTagComplete, "--remove", backupTagPending, summary.ID); err != nil {
+		return result, err
+	}
+	// Restic rewrites the snapshot object when tags change, assigning a new ID.
+	snapshots, err = r.snapshots(ctx, false)
+	if err != nil {
+		return result, err
+	}
+	for _, snapshot := range snapshots {
+		if snapshot.WorkspaceID == manifest.SourceWorkspaceID &&
+			(snapshot.Original == summary.ID || snapshot.ID == summary.ID) {
+			result.SnapshotID, result.ShortID = snapshot.ID, snapshot.ShortID
+			break
+		}
+	}
+	if result.SnapshotID == "" {
+		return result, errors.New("restic did not publish a completed snapshot ID")
+	}
+	result.BytesAdded, result.FilesTotal, result.Manifest = summary.BytesAdded, summary.FilesProcessed, &manifest
+	if !cfg.WriteAuthorized || cfg.WriterWorkspaceID != manifest.SourceWorkspaceID {
+		cfg, _ = authorizeBackupWriter(cfg, manifest.SourceWorkspaceID, true)
+		if err := writeBackupConfig(root, cfg); err != nil {
+			return result, err
+		}
+	}
+	if opts.Prune {
+		if err := verifyBackupTarget(cfg); err != nil {
+			return result, err
+		}
+		pruned, err := r.prune(ctx, cfg.Retention, manifest.SourceWorkspaceID, false)
+		result.PrunedCount = pruned.RemovedCount
+		if err != nil {
+			return result, err
+		}
+	}
+	return result, nil
+}
+
+type resticBackupSnapshot struct {
+	backupSnapshot
+	Original string `json:"original"`
+}
+
+func validBackupSnapshotID(id string) bool {
+	if len(id) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(id)
+	return err == nil
+}
+
+func (r backupRestic) snapshots(ctx context.Context, raw bool) ([]resticBackupSnapshot, error) {
+	args := []string{"--json"}
+	if !raw {
+		args = append(args, "--tag", backupTagComplete)
+	}
+	var snapshots []resticBackupSnapshot
+	if err := r.readJSON(ctx, &snapshots, "snapshots", args...); err != nil {
+		return nil, err
+	}
+	snapshots = slices.DeleteFunc(snapshots, func(s resticBackupSnapshot) bool {
+		return !validBackupSnapshotID(s.ID) || !raw &&
+			(!slices.Contains(s.Tags, backupTagComplete) || slices.Contains(s.Tags, backupTagPending))
+	})
+	for i := range snapshots {
+		s := &snapshots[i]
+		s.ShortID = s.ID[:8]
+		s.Complete = slices.Contains(s.Tags, backupTagComplete) && !slices.Contains(s.Tags, backupTagPending)
+		for _, tag := range s.Tags {
+			if ws, ok := strings.CutPrefix(tag, "ws:"); ok {
+				s.WorkspaceID = ws
+			}
+			if trigger, ok := strings.CutPrefix(tag, "trigger:"); ok {
+				s.Trigger = trigger
+			}
+		}
+	}
+	slices.SortFunc(snapshots, func(a, b resticBackupSnapshot) int {
+		if cmp := b.Time.Compare(a.Time); cmp != 0 {
+			return cmp
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	return snapshots, nil
+}
+
+func backupReader(opts backupListOptions) (backupRestic, error) {
+	root, err := bridgeHome()
+	if err != nil {
+		return backupRestic{}, err
+	}
+	if opts.PasswordFromStdin != nil && opts.PasswordFile != "" {
+		return backupRestic{}, errors.New("choose either a password file or a password from stdin")
+	}
+	for _, path := range []string{opts.PasswordFile, opts.RcloneConfig} {
+		if path != "" && (!filepath.IsAbs(path) || filepath.Clean(path) != path) {
+			return backupRestic{}, errors.New("password and rclone configuration paths must be clean absolute paths")
+		}
+	}
+	cfg, configured, err := readBackupConfig(root)
+	if err != nil {
+		return backupRestic{}, err
+	}
+	if opts.Repository != "" && (!configured || opts.Repository != cfg.Repository) {
+		cfg = backupConfig{Repository: opts.Repository}
+	} else if !configured {
+		return backupRestic{}, errBackupNotConfigured
+	}
+	if opts.PasswordFile != "" {
+		cfg.PasswordFile = opts.PasswordFile
+	}
+	if opts.RcloneConfig != "" {
+		cfg.RcloneConfig = opts.RcloneConfig
+	}
+	if err := checkBackupRepository(cfg.Repository); err != nil {
+		return backupRestic{}, err
+	}
+	if err := verifyBackupTarget(cfg); err != nil {
+		return backupRestic{}, err
+	}
+	return newBackupRestic(root, cfg, opts.PasswordFromStdin)
+}
+
+func (harborService) BackupSnapshots(ctx context.Context, opts backupListOptions) ([]backupSnapshot, error) {
+	if opts.Limit < 0 {
+		return nil, errors.New("snapshot limit must be nonnegative")
+	}
+	r, err := backupReader(opts)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := r.snapshots(ctx, opts.IncludeIncomplete)
+	if err != nil {
+		return nil, err
+	}
+	if opts.Limit > 0 && len(raw) > opts.Limit {
+		raw = raw[:opts.Limit]
+	}
+	snapshots := make([]backupSnapshot, 0, len(raw))
+	for _, s := range raw {
+		snapshots = append(snapshots, s.backupSnapshot)
+	}
+	return snapshots, nil
+}
+
+func (r backupRestic) resolveSnapshot(ctx context.Context, ref string) (backupSnapshot, error) {
+	snapshots, err := r.snapshots(ctx, false)
+	if err != nil {
+		return backupSnapshot{}, err
+	}
+	if ref == "latest" && len(snapshots) > 0 {
+		return snapshots[0].backupSnapshot, nil
+	}
+	var found backupSnapshot
+	if ref != "" && ref != "latest" {
+		ref = strings.ToLower(ref)
+		for _, s := range snapshots {
+			if !strings.HasPrefix(s.ID, ref) {
+				continue
+			}
+			if found.ID != "" {
+				return backupSnapshot{}, errors.New("snapshot ID is ambiguous; provide a longer ID")
+			}
+			found = s.backupSnapshot
+		}
+	}
+	if found.ID == "" {
+		return found, errors.New("no completed Harbor snapshot matches the requested ID")
+	}
+	return found, nil
+}
+
+func readBackupJSONLines(out io.Reader, handle func(json.RawMessage) error) error {
+	decoder := json.NewDecoder(out)
+	for {
+		var event json.RawMessage
+		err := decoder.Decode(&event)
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return errors.New("invalid JSON stream from restic")
+		}
+		if err := handle(event); err != nil {
+			return err
+		}
+	}
+}
+
+const backupManifestSuffix = "/backup/stage/harbor/manifest.json"
+
+func (r backupRestic) manifestPath(ctx context.Context, id, expected string) (string, error) {
+	var path string
+	var listedRoots []string
+	args := []string{"--json", id}
+	if expected != "" {
+		args = append(args, expected)
+	}
+	err := r.run(ctx, func(out io.Reader) error {
+		return readBackupJSONLines(out, func(data json.RawMessage) error {
+			var node struct {
+				Path       string   `json:"path"`
+				Type       string   `json:"type"`
+				Message    string   `json:"message_type"`
+				StructType string   `json:"struct_type"`
+				Paths      []string `json:"paths"`
+			}
+			if json.Unmarshal(data, &node) != nil {
+				return errors.New("invalid entry from restic ls")
+			}
+			if node.Message == "snapshot" || node.StructType == "snapshot" {
+				listedRoots = node.Paths
+				return nil
+			}
+			if node.Type != "file" || !filepath.IsAbs(node.Path) || filepath.Clean(node.Path) != node.Path ||
+				!strings.HasSuffix(node.Path, backupManifestSuffix) || expected != "" && expected != node.Path {
+				return nil
+			}
+			// The backup passes the staging directory explicitly and projects
+			// as individual files. A project's own manifest.json can have the
+			// same suffix, but its parent is not a snapshot source root.
+			if expected == "" && len(listedRoots) > 0 && !slices.Contains(listedRoots, filepath.Dir(node.Path)) {
+				return nil
+			}
+			if path != "" && path != node.Path {
+				return errors.New("snapshot contains multiple Harbor manifests")
+			}
+			path = node.Path
+			return nil
+		})
+	}, "ls", args...)
+	if err == nil && path == "" {
+		err = errors.New("snapshot is missing its Harbor manifest")
+	}
+	return path, err
+}
+
+func decodeBackupManifest(out io.Reader, path, workspace string) (backupManifest, error) {
+	var m backupManifest
+	decoder := json.NewDecoder(out)
+	if err := decoder.Decode(&m); err != nil {
+		return m, errors.New("invalid Harbor backup manifest JSON")
+	}
+	if err := decoder.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
+		return m, errors.New("invalid data after Harbor backup manifest")
+	}
+	if m.Version != backupManifestVersion || !filepath.IsAbs(m.SourceBridgeHome) ||
+		filepath.Clean(m.SourceBridgeHome) != m.SourceBridgeHome ||
+		m.StageHarborPath != backupStageHarborDir(m.SourceBridgeHome) ||
+		filepath.Join(m.StageHarborPath, "manifest.json") != path || !validID(m.SourceWorkspaceID) ||
+		workspace != "" && m.SourceWorkspaceID != workspace {
+		return m, errors.New("invalid Harbor backup manifest version, paths or workspace identity")
+	}
+	return m, nil
+}
+
+func (r backupRestic) dumpManifest(ctx context.Context, id, path, workspace string) (m backupManifest, err error) {
+	err = r.run(ctx, func(out io.Reader) error {
+		var decodeErr error
+		m, decodeErr = decodeBackupManifest(out, path, workspace)
+		return decodeErr
+	}, "dump", id, path)
+	return m, err
+}
+
+func (harborService) BackupReadManifest(ctx context.Context, snapshot string, opts backupListOptions) (backupManifest, string, error) {
+	r, err := backupReader(opts)
+	if err != nil {
+		return backupManifest{}, "", err
+	}
+	resolved, err := r.resolveSnapshot(ctx, snapshot)
+	if err != nil {
+		return backupManifest{}, "", err
+	}
+	path, err := r.manifestPath(ctx, resolved.ID, "")
+	if err != nil {
+		return backupManifest{}, "", err
+	}
+	m, err := r.dumpManifest(ctx, resolved.ID, path, resolved.WorkspaceID)
+	if err != nil {
+		return backupManifest{}, "", err
+	}
+	return m, resolved.ID, nil
+}
+
+func (harborService) BackupExtractSnapshot(ctx context.Context, snapshot, extractDir string, opts backupListOptions) (backupManifest, string, error) {
+	r, err := backupReader(opts)
+	if err != nil {
+		return backupManifest{}, "", err
+	}
+	resolved, err := r.resolveSnapshot(ctx, snapshot)
+	if err != nil {
+		return backupManifest{}, "", err
+	}
+	path, err := r.manifestPath(ctx, resolved.ID, "")
+	if err != nil {
+		return backupManifest{}, "", err
+	}
+	if !filepath.IsAbs(extractDir) || filepath.Clean(extractDir) != extractDir {
+		return backupManifest{}, "", errors.New("snapshot extraction directory must be a clean absolute path")
+	}
+	if !isRemoteBackupRepository(r.repository) && (backupPaths{r.repository}).overlaps(extractDir) {
+		return backupManifest{}, "", errors.New("snapshot extraction directory overlaps the backup repository")
+	}
+	if info, err := os.Lstat(extractDir); os.IsNotExist(err) {
+		parent, _, _, err := openVerifiedDirectory(filepath.Dir(extractDir), false)
+		if err != nil {
+			return backupManifest{}, "", err
+		}
+		parent.Close()
+		if err := os.Mkdir(extractDir, 0700); err != nil {
+			return backupManifest{}, "", err
+		}
+	} else if err != nil || !info.IsDir() {
+		return backupManifest{}, "", errors.New("snapshot extraction target must be a directory")
+	}
+	target, _, _, err := openVerifiedDirectory(extractDir, false)
+	if err != nil {
+		return backupManifest{}, "", err
+	}
+	defer target.Close()
+	if _, err := target.ReadDir(1); !errors.Is(err, io.EOF) {
+		return backupManifest{}, "", errors.New("snapshot extraction target must be empty")
+	}
+	if err := r.run(ctx, nil, "restore", resolved.ID, "--target", extractDir); err != nil {
+		return backupManifest{}, "", err
+	}
+	local := filepath.Join(extractDir, strings.TrimPrefix(path, "/"))
+	dir, _, _, err := openVerifiedDirectory(filepath.Dir(local), false)
+	if err != nil {
+		return backupManifest{}, "", err
+	}
+	defer dir.Close()
+	f, err := openBackupRegular(local)
+	if err != nil {
+		return backupManifest{}, "", err
+	}
+	defer f.Close()
+	m, err := decodeBackupManifest(f, path, resolved.WorkspaceID)
+	if err != nil {
+		return backupManifest{}, "", err
+	}
+	return m, resolved.ID, nil
+}
+
+func (harborService) BackupPrune(ctx context.Context, opts backupPruneOptions) (backupPruneResult, error) {
+	root, err := bridgeHome()
+	if err != nil {
+		return backupPruneResult{}, err
+	}
+	unlock, err := lockBackupContext(ctx, root, false)
+	if err != nil {
+		return backupPruneResult{}, err
+	}
+	defer unlock()
+	cfg, err := backupConfigRequired(root)
+	if err != nil {
+		return backupPruneResult{}, err
+	}
+	if err := verifyBackupTarget(cfg); err != nil {
+		return backupPruneResult{}, err
+	}
+	registry, err := readBackupProfiles(root)
+	if err != nil {
+		return backupPruneResult{}, err
+	}
+	authorized, err := authorizeBackupWriter(cfg, registry.WorkspaceID, opts.AllowNewWriter)
+	if err != nil {
+		return backupPruneResult{}, err
+	}
+	r, err := newBackupRestic(root, cfg, nil)
+	if err != nil {
+		return backupPruneResult{}, err
+	}
+	result, err := r.prune(ctx, cfg.Retention, registry.WorkspaceID, opts.DryRun)
+	if err == nil && !opts.DryRun && (cfg.WriteAuthorized != authorized.WriteAuthorized || cfg.WriterWorkspaceID != authorized.WriterWorkspaceID) {
+		err = writeBackupConfig(root, authorized)
+	}
+	return result, err
+}
+
+func (r backupRestic) prune(ctx context.Context, retention backupRetention, workspace string, dryRun bool) (backupPruneResult, error) {
+	result := backupPruneResult{DryRun: dryRun, RemovedIDs: []string{}}
+	// Repeated --tag filters broaden a restic forget policy (OR). A single
+	// comma-separated list limits removal to our completed workspace snapshots.
+	args := []string{"--json", "--tag", backupTagComplete + ",ws:" + workspace, "--group-by", "tags", "--prune"}
+	if dryRun {
+		args = append(args, "--dry-run")
+	}
+	haveRetention := false
+	for _, keep := range []struct {
+		option string
+		count  int
+	}{
+		{"--keep-last", retention.KeepLast}, {"--keep-hourly", retention.KeepHourly},
+		{"--keep-daily", retention.KeepDaily}, {"--keep-weekly", retention.KeepWeekly},
+	} {
+		if keep.count > 0 {
+			haveRetention = true
+			args = append(args, keep.option, strconv.Itoa(keep.count))
+		}
+	}
+	if !haveRetention {
+		return result, errors.New("set at least one backup retention count before pruning")
+	}
+	var groups []struct {
+		Remove []resticBackupSnapshot `json:"remove"`
+	}
+	if err := r.readJSON(ctx, &groups, "forget", args...); err != nil {
+		return result, err
+	}
+	for _, group := range groups {
+		for _, s := range group.Remove {
+			if validBackupSnapshotID(s.ID) {
+				result.RemovedIDs = append(result.RemovedIDs, s.ID)
+			}
+		}
+	}
+	slices.Sort(result.RemovedIDs)
+	result.RemovedCount = len(result.RemovedIDs)
+	return result, nil
+}
+
+func maybeRunStopBackupHook() {
+	if os.Getenv(suppressBackupHookEnv) == "1" {
+		return
+	}
+	root, err := bridgeHome()
+	if err != nil {
+		return
+	}
+	cfg, ok, err := readBackupConfig(root)
+	if err != nil || !ok || !cfg.WriteAuthorized || !cfg.AutoOnStop {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, _ = (harborService{}).BackupRun(ctx, backupRunOptions{Trigger: backupTriggerStop, NonBlocking: true})
+}
+
+func maybeRunPreUpdateBackup() error {
+	root, err := bridgeHome()
+	if err != nil {
+		return err
+	}
+	cfg, configured, err := readBackupConfig(root)
+	if err != nil || !configured || !cfg.WriteAuthorized || !cfg.AutoPreUpdate {
+		return err
+	}
+	ctx := context.Background()
+	unlock, err := lockBackupContext(ctx, root, false)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	cfg, configured, err = readBackupConfig(root)
+	if err != nil || !configured || !cfg.WriteAuthorized || !cfg.AutoPreUpdate {
+		return err
+	}
+	result, err := backupRunLocked(ctx, root, backupRunOptions{Trigger: backupTriggerPreUpdate})
+	if err == nil && result.SnapshotID == "" {
+		err = errors.New("pre-update backup did not produce a complete snapshot")
+	}
+	return err
+}

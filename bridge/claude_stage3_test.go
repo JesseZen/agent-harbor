@@ -153,8 +153,13 @@ type claudeStage3Gateway struct {
 	first   atomic.Bool
 }
 
-func newClaudeStage3Gateway(t *testing.T) (*claudeStage3Gateway, magpieInstance) {
+func newClaudeStage3Gateway(t *testing.T, callerKey string) (*claudeStage3Gateway, magpieInstance) {
 	t.Helper()
+	t.Setenv(claudeMagpieKeyEnv, callerKey)
+	key := strings.TrimSpace(callerKey)
+	if key == "" {
+		key = "magpie-local"
+	}
 	root := tempRoot(t)
 	config := filepath.Join(root, "xdg")
 	child := startFactsHelper(t, root, map[string]string{"HOME": root, "XDG_CONFIG_HOME": config})
@@ -178,7 +183,7 @@ func newClaudeStage3Gateway(t *testing.T) (*claudeStage3Gateway, magpieInstance)
 				"antigravity_isolation": true, "no_account_discovery": g.isolate.Load(), "codex_caller_only": true,
 			})
 		case "/v1/models":
-			if r.Header.Get("Authorization") != "Bearer synthetic-gateway-key" {
+			if r.Header.Get("Authorization") != "Bearer "+key {
 				http.Error(w, "gateway key required", http.StatusUnauthorized)
 				return
 			}
@@ -206,7 +211,6 @@ func newClaudeStage3Gateway(t *testing.T) (*claudeStage3Gateway, magpieInstance)
 	g.server = httptest.NewServer(g.handler)
 	g.address = g.server.URL
 	t.Cleanup(func() { g.server.Close() })
-	t.Setenv("AGENT_HARBOR_MAGPIE_KEY", "synthetic-gateway-key")
 	instance := magpieInstance{ID: "stage3", Address: g.address, Kind: "external", ConfigDir: filepath.Join(config, "magpie"), Name: "Stage 3 gateway"}
 	if err := withMagpieRegistry(func(r *magpieRegistry) error {
 		r.Default, r.Instances = instance.ID, []magpieInstance{instance}
@@ -235,7 +239,7 @@ func (g *claudeStage3Gateway) restart() {
 
 func TestClaudeStage3ModelsCLI(t *testing.T) {
 	f := newClaudeStageFixture(t)
-	g, instance := newClaudeStage3Gateway(t)
+	g, instance := newClaudeStage3Gateway(t, "synthetic-gateway-key")
 	profile := f.createProfile(t)
 	b := f.cli(t)
 	const expected = `[{"id":"relay/claude-second"},{"id":"vendor/claude-first","display_name":"Fixed API"}]`
@@ -298,7 +302,7 @@ func TestClaudeStage3NewSettingsAndCleanup(t *testing.T) {
 	for _, kind := range []profileKind{profileExisting, profileIsolated} {
 		t.Run(string(kind), func(t *testing.T) {
 			f := newClaudeStageFixture(t)
-			g, instance := newClaudeStage3Gateway(t)
+			g, instance := newClaudeStage3Gateway(t, "")
 			binding := f.createProfile(t)
 			if kind == profileIsolated {
 				binding = claudeBindingForTest(t, mustProfile(t, f.service, "Claude API"))
@@ -350,15 +354,12 @@ func TestClaudeStage3NewSettingsAndCleanup(t *testing.T) {
 				s.ClaudeEnvironment.MagpieURL != g.address || s.ClaudeEnvironment.MagpieModel != s.MagpieModel {
 				t.Fatalf("wrong Claude launch record: %+v", s)
 			}
-			firstPath := assertClaudeStage3Settings(t, f, s, e, "synthetic-gateway-key", "")
+			firstPath := assertClaudeStage3Settings(t, f, s, e, "magpie-local", "")
 			if data, err := os.ReadFile(shared); err != nil || string(data) != hook {
 				t.Fatalf("launch modified the bound settings: %v", err)
 			}
 			if _, err := os.Stat(filepath.Join(f.root, "unexpected-native-auth")); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("Magpie launch read Native auth status: %v", err)
-			}
-			if data, err := os.ReadFile(filepath.Join(f.state, "sessions.json")); err != nil || bytes.Contains(data, []byte("synthetic-gateway-key")) {
-				t.Fatal("gateway key escaped the settings file")
 			}
 			if err := (harborService{}).AcknowledgeAuxiliary(instance.ID); err != nil {
 				t.Fatal(err)
@@ -456,7 +457,7 @@ func assertClaudeStage3Settings(t *testing.T, f claudeStageFixture, s session, e
 
 func TestClaudeStage3RecoveryChecksAndRetry(t *testing.T) {
 	f := newClaudeStageFixture(t)
-	g, instance := newClaudeStage3Gateway(t)
+	g, instance := newClaudeStage3Gateway(t, "")
 	s := f.stage3ReadySession(t, instance)
 	b := f.cli(t)
 	t.Setenv("HERDR_SOCKET_PATH", environmentValue(b.env, "HERDR_SOCKET_PATH"))
@@ -561,29 +562,14 @@ func TestClaudeStage3RecoveryChecksAndRetry(t *testing.T) {
 	if err != nil || resumed.Conversation.Reference != s.Conversation.Reference || resumed.InstanceID != s.InstanceID || resumed.MagpieModel != s.MagpieModel {
 		t.Fatalf("resumed session changed identity: %+v %v", resumed, err)
 	}
-	assertClaudeStage3Settings(t, f, resumed, f.resolve(t, *s.Profile), "synthetic-gateway-key", claudeFixtureA)
+	assertClaudeStage3Settings(t, f, resumed, f.resolve(t, *s.Profile), "magpie-local", claudeFixtureA)
 	if after, err := os.ReadFile(settings); err != nil || !bytes.Equal(after, nativeChange) {
 		t.Fatalf("recovery modified the shared settings: %v", err)
 	}
 }
 
-func TestClaudeStage3ResumeFromExternalShell(t *testing.T) {
-	f := newClaudeStageFixture(t)
-	_, instance := newClaudeStage3Gateway(t)
-	s := f.stage3ReadySession(t, instance)
-	f.installStage3ClaudeCapture(t)
-	b := f.cli(t)
-	paneEnv := b.env
-	for _, key := range []string{"HERDR_BIN_PATH", "HERDR_SOCKET_PATH"} {
-		t.Setenv(key, "")
-		if err := os.Unsetenv(key); err != nil {
-			t.Fatal(err)
-		}
-	}
-	b.env = replaceEnvironment(b.env, map[string]*string{
-		"HERDR_BIN_PATH": nil, "HERDR_SOCKET_PATH": nil,
-		"HERDR_PLUGIN_ID": nil, "HERDR_PLUGIN_ENTRYPOINT_ID": nil, "HERDR_PANE_ID": nil, "HERDR_TAB_ID": nil,
-	})
+func (f claudeStageFixture) captureStage3PaneRequest(t *testing.T) {
+	t.Helper()
 	if err := os.Rename(f.herdr, f.herdr+"-original"); err != nil {
 		t.Fatal(err)
 	}
@@ -592,71 +578,175 @@ case "$*" in
  'agent resume-command')
    [ -z "${AGENT_HARBOR_MAGPIE_KEY+x}${AGENT_HARBOR_BRIDGE_CLAUDE_KEY_ID+x}" ] || exit 31;;
  'plugin pane open '*)
-   [ -z "${AGENT_HARBOR_MAGPIE_KEY+x}" ] || exit 31
+   [ -z "${AGENT_HARBOR_MAGPIE_KEY+x}${AGENT_HARBOR_BRIDGE_CLAUDE_KEY_ID+x}" ] || exit 31
    for arg in "$@"; do
        case "$arg" in
-           *synthetic-gateway-key*) exit 32;;
-           AGENT_HARBOR_BRIDGE_CLAUDE_KEY_ID=*) printf '%s' "${arg#*=}" > "$HOME/key-id";;
+           *caller-key-B*|*secret-B*) exit 32;;
+           AGENT_HARBOR_BRIDGE_*=*) printf '%s\n' "$arg";;
        esac
-   done
-   if [ -f "$HOME/reject-pane" ]; then exit 33; fi;;
+   done > "$HOME/pane-env.tmp"
+   /bin/mv "$HOME/pane-env.tmp" "$HOME/pane-env"
+   if [ -f "$HOME/reject-pane" ]; then exit 33; fi
+   echo '{"result":{"plugin_pane":{"pane":{"pane_id":"w1:p2","tab_id":"w1:t2"}}}}'
+   exit 0;;
 esac
 exec "$0-original" "$@"
 `)
-	e := f.resolve(t, *s.Profile)
-	runtime, err := claudeMagpieRuntime(s, e)
-	if err != nil {
-		t.Fatal(err)
+}
+
+func TestClaudeStage3PaneGatewayKeyHandoff(t *testing.T) {
+	for _, tc := range []struct {
+		name, callerKey, wantToken, wantError string
+		resume, reject                        bool
+	}{
+		{name: "new with named key", callerKey: " secret-B ", wantToken: "secret-B"},
+		{name: "new without key", wantToken: "magpie-local"},
+		{name: "new without runner", callerKey: "secret-B", wantToken: "secret-B", wantError: "timed out waiting for the Herdr pane to consume"},
+		{name: "external resume with named key", resume: true, callerKey: "caller-key-B", wantToken: "caller-key-B"},
+		{name: "external resume without key", resume: true, wantToken: "magpie-local"},
+		{name: "external resume rejected by Herdr", resume: true, reject: true, callerKey: "caller-key-B", wantToken: "caller-key-B", wantError: "could not open the Herdr session pane"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newClaudeStageFixture(t)
+			_, instance := newClaudeStage3Gateway(t, tc.callerKey)
+			f.installStage3ClaudeCapture(t)
+			caller := f.cli(t)
+			// Make the CLI's exit observable without the race runtime's exit delay.
+			caller.env = append(caller.env, "GORACE=atexit_sleep_ms=0")
+			pane := caller
+			caller.env = replaceEnvironment(caller.env, map[string]*string{
+				"HERDR_BIN_PATH": nil, "HERDR_SOCKET_PATH": nil, "HERDR_PLUGIN_ID": nil,
+				"HERDR_PLUGIN_ENTRYPOINT_ID": nil, "HERDR_PANE_ID": nil, "HERDR_TAB_ID": nil,
+			})
+			runtimeRoot := filepath.Join(f.state, "claude-magpie-sessions")
+			var prior session
+			var uuid string
+			args := []string{"new", "--pane", "--yes", "--json", "--dir", f.project, "--client", "claude",
+				"--connection", "magpie", "--instance", instance.ID, "--model", claudeStage3FirstModel, "--recovery-setup", "skip"}
+			if tc.resume {
+				prior = f.stage3ReadySession(t, instance)
+				uuid = claudeFixtureA
+				args = []string{"resume", "--pane", "--yes", "--json", prior.ID}
+			}
+			f.captureStage3PaneRequest(t)
+			if tc.reject {
+				writeClaudeFixture(t, filepath.Join(f.root, "reject-pane"), "")
+			}
+			if tc.resume && tc.wantError == "" && tc.callerKey != "" {
+				runtime, err := claudeMagpieRuntime(prior, f.resolve(t, *prior.Profile))
+				if err != nil {
+					t.Fatal(err)
+				}
+				stale := filepath.Join(runtime, "gateway-key-"+strings.Repeat("a", 48))
+				if err := os.WriteFile(stale, []byte("expired fixture key"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				old := time.Now().Add(-2 * time.Minute)
+				if err := os.Chtimes(stale, old, old); err != nil {
+					t.Fatal(err)
+				}
+			}
+			stagedKeys := func() []string {
+				paths, err := filepath.Glob(filepath.Join(runtimeRoot, "*", "gateway-key-*"))
+				if err != nil {
+					t.Error(err)
+				}
+				return paths
+			}
+			var out string
+			var launchErr error
+			var remaining []string
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				out, launchErr = caller.command(args...)
+				remaining = stagedKeys()
+			}()
+			t.Cleanup(func() { <-done })
+
+			if !tc.reject {
+				env := waitForStage3PaneRequest(t, f.root, done)
+				pane.env = append(pane.env, env...)
+				pane.env = append(pane.env, claudeMagpieKeyEnv+"=stale-key-A")
+				id := environmentValue(env, claudeMagpieHandoffEnv)
+				sessionID := environmentValue(env, "AGENT_HARBOR_BRIDGE_SESSION")
+				paths := stagedKeys()
+				if tc.callerKey == "" {
+					if id != "magpie-local" || len(paths) != 0 {
+						t.Fatalf("keyless handoff ID = %q, staged paths = %v", id, paths)
+					}
+				} else {
+					keyPath := filepath.Join(runtimeRoot, sessionID, id)
+					if len(paths) != 1 || paths[0] != keyPath {
+						t.Fatalf("expected only the current handoff file, got %v", paths)
+					}
+					if info, err := os.Stat(keyPath); err != nil || info.Mode().Perm() != 0600 {
+						t.Fatalf("gateway key file must be private: %v %v", info, err)
+					}
+					if data, err := os.ReadFile(keyPath); err != nil || string(data) != tc.wantToken {
+						t.Fatalf("wrong staged gateway key: %v", err)
+					}
+					select {
+					case <-done:
+						t.Fatalf("caller returned before the runner consumed the key: %s %v", out, launchErr)
+					case <-time.After(100 * time.Millisecond):
+					}
+				}
+				if tc.wantError == "" {
+					if out, err := pane.command("_pane"); err != nil {
+						t.Fatalf("pane runner: %s %v", out, err)
+					}
+					launched, err := getSession(sessionID)
+					if err != nil || launched.LastExitCode == nil || *launched.LastExitCode != 0 || launched.RunToken == prior.RunToken {
+						t.Fatalf("pane runner did not launch Claude: %+v %v", launched, err)
+					}
+					assertClaudeStage3Settings(t, f, launched, f.resolve(t, *launched.Profile), tc.wantToken, uuid)
+					if tc.callerKey != "" {
+						if data, err := os.ReadFile(filepath.Join(f.state, "sessions.json")); err != nil || bytes.Contains(data, []byte(tc.wantToken)) {
+							t.Fatalf("session store did not keep the gateway key private: %v", err)
+						}
+					}
+				}
+			}
+			<-done
+			if tc.wantError == "" && launchErr != nil || tc.wantError != "" && (launchErr == nil || !strings.Contains(out, tc.wantError)) {
+				t.Fatalf("caller output = %q, error = %v, want %q", out, launchErr, tc.wantError)
+			}
+			if len(remaining) != 0 {
+				t.Fatalf("caller returned with staged keys on disk: %v", remaining)
+			}
+		})
 	}
-	block := filepath.Join(f.root, "reject-pane")
-	writeClaudeFixture(t, block, "")
-	if out, err := b.command("resume", "--pane", "--yes", "--json", s.ID); err == nil || !strings.Contains(out, "could not open the Herdr session pane") {
-		t.Fatalf("failed pane launch: %s %v", out, err)
-	}
-	if paths, err := filepath.Glob(filepath.Join(runtime, "gateway-key-*")); err != nil || len(paths) != 0 {
-		t.Fatalf("failed pane left a staged key: %v %v", paths, err)
-	}
-	if err := os.Remove(block); err != nil {
-		t.Fatal(err)
-	}
-	if out, err := b.command("resume", "--pane", "--yes", "--json", s.ID); err != nil {
-		t.Fatalf("external-shell resume: %s %v", out, err)
-	}
-	if _, _, err := f.service.RecoveryMetadata(s); err != nil {
-		t.Fatalf("external-shell recovery metadata: %v", err)
-	}
-	id, err := os.ReadFile(filepath.Join(f.root, "key-id"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyPath := filepath.Join(runtime, string(id))
-	if info, err := os.Stat(keyPath); err != nil || info.Mode().Perm() != 0600 {
-		t.Fatalf("gateway key file must be private: %v %v", info, err)
-	}
-	if data, err := os.ReadFile(keyPath); err != nil || string(data) != "synthetic-gateway-key" {
-		t.Fatalf("wrong staged gateway key: %v", err)
-	}
-	b.env = replaceEnvironment(paneEnv, map[string]*string{
-		claudeMagpieKeyEnv: nil, claudeMagpieHandoffEnv: new(string(id)),
-		"AGENT_HARBOR_BRIDGE_SESSION": &s.ID, "AGENT_HARBOR_BRIDGE_ACTION": new("query"),
-		"AGENT_HARBOR_BRIDGE_EXPECTED": new(sessionStamp(s)),
-	})
-	if out, err := b.command("_pane"); err != nil {
-		t.Fatalf("resume with only the staged key: %s %v", out, err)
-	}
-	resumed, err := getSession(s.ID)
-	if err != nil || resumed.LastExitCode == nil || *resumed.LastExitCode != 0 || resumed.RunToken == s.RunToken {
-		t.Fatalf("staged key did not launch Claude: %+v %v", resumed, err)
-	}
-	assertClaudeStage3Settings(t, f, resumed, e, "synthetic-gateway-key", claudeFixtureA)
-	if _, err := os.Stat(keyPath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("pane did not consume its one-use key: %v", err)
+}
+
+func waitForStage3PaneRequest(t *testing.T, root string, callerDone <-chan struct{}) []string {
+	t.Helper()
+	path := filepath.Join(root, "pane-env")
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if data, err := os.ReadFile(path); err == nil {
+			return strings.Split(strings.TrimSpace(string(data)), "\n")
+		} else if !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		select {
+		case <-callerDone:
+			if data, err := os.ReadFile(path); err == nil {
+				return strings.Split(strings.TrimSpace(string(data)), "\n")
+			}
+			t.Fatal("caller returned without requesting a pane")
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("caller did not request a pane")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
 func TestClaudeStage3EditSameInstance(t *testing.T) {
 	f := newClaudeStageFixture(t)
-	_, instance := newClaudeStage3Gateway(t)
+	_, instance := newClaudeStage3Gateway(t, "")
 	s := f.stage3ReadySession(t, instance)
 	native := f.createSession(t)
 	b := f.cli(t)
@@ -716,7 +806,7 @@ func TestClaudeStage3EditRestartRunning(t *testing.T) {
 		t.Fatalf("build CLI fixture: %s %v", out, err)
 	}
 	f := newClaudeStageFixture(t)
-	_, instance := newClaudeStage3Gateway(t)
+	_, instance := newClaudeStage3Gateway(t, "")
 	s := f.stage3ReadySession(t, instance)
 	server := startFakeHerdrServer(t, f.state)
 	t.Setenv("HERDR_SOCKET_PATH", server.socket)

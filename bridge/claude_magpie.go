@@ -216,18 +216,20 @@ const (
 	claudeMagpieKeyEnv        = "AGENT_HARBOR_MAGPIE_KEY"
 	claudeMagpieHandoffEnv    = "AGENT_HARBOR_BRIDGE_CLAUDE_KEY_ID"
 	claudeMagpieKeyFilePrefix = "gateway-key-"
+	claudeMagpieLocalToken    = "magpie-local"
+	claudeMagpieHandoffWait   = 3 * time.Second
 )
 
 func claudeMagpieGatewayToken(handoffKey string) string {
+	if handoffKey != "" {
+		return handoffKey
+	}
 	// Magpie's loopback listener accepts a placeholder when no gateway key
 	// is needed. Named gateway keys are supplied explicitly by the caller.
 	if key := strings.TrimSpace(os.Getenv(claudeMagpieKeyEnv)); key != "" {
 		return key
 	}
-	if handoffKey != "" {
-		return handoffKey
-	}
-	return "magpie-local"
+	return claudeMagpieLocalToken
 }
 
 func claudeMagpieEnvironment(env []string) []string {
@@ -269,31 +271,72 @@ func claudeMagpieRuntime(s session, e profileClientEnvironment) (string, error) 
 	return runtime, nil
 }
 
-// The pane gets a random file ID. The key stays in private Harbor runtime
-// storage until the pane takes ownership, before any gateway checks.
-func stageClaudeMagpieKey(s session) (string, error) {
-	key := strings.TrimSpace(os.Getenv(claudeMagpieKeyEnv))
-	if key == "" {
-		return "", nil
+// The pane receives the local marker or a random ID for a one-use key file.
+func stageClaudeMagpieKey(s session) (id, stagedPath string, err error) {
+	key := claudeMagpieGatewayToken("")
+	if key == claudeMagpieLocalToken {
+		return claudeMagpieLocalToken, "", nil
 	}
 	e, err := sessionClientEnvironment(s)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	runtime, err := claudeMagpieRuntime(s, e)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	path := filepath.Join(runtime, claudeMagpieKeyFilePrefix+randomHexToken(24))
-	if err := writePrivate(path, []byte(key)); err != nil {
-		return "", err
+	pruneClaudeMagpieKeys(runtime)
+	id = claudeMagpieKeyFilePrefix + randomHexToken(24)
+	stagedPath = filepath.Join(runtime, id)
+	if err := writePrivate(stagedPath, []byte(key)); err != nil {
+		return "", "", err
 	}
-	return path, nil
+	return id, stagedPath, nil
+}
+
+func pruneClaudeMagpieKeys(runtime string) {
+	entries, _ := os.ReadDir(runtime)
+	cutoff := time.Now().Add(-time.Minute)
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), claudeMagpieKeyFilePrefix) {
+			continue
+		}
+		if info, err := entry.Info(); err == nil && info.Mode().IsRegular() && info.ModTime().Before(cutoff) {
+			_ = os.Remove(filepath.Join(runtime, entry.Name()))
+		}
+	}
+}
+
+func awaitClaudeMagpieKeyConsumed(stagedPath string, timeout time.Duration) error {
+	if stagedPath == "" {
+		return nil
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		_, err := os.Lstat(stagedPath)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("could not check the staged Claude Magpie gateway key: %w", err)
+		}
+		select {
+		case <-timer.C:
+			return errors.New("timed out waiting for the Herdr pane to consume the staged Claude Magpie gateway key")
+		case <-ticker.C:
+		}
+	}
 }
 
 func takeClaudeMagpieKey(s session, id string) (string, error) {
 	if id == "" {
 		return "", nil
+	}
+	if id == claudeMagpieLocalToken && claudeMagpieSession(s) {
+		return claudeMagpieLocalToken, nil
 	}
 	suffix, found := strings.CutPrefix(id, claudeMagpieKeyFilePrefix)
 	token, err := hex.DecodeString(suffix)

@@ -206,11 +206,10 @@ func openPaneOptions(s session, action launchKind, override string, selection *c
 	} else {
 		args = append(args, "--focus")
 	}
-	cmd := exec.Command(herdr, args...)
-	out, err := cmd.Output()
+	out, err := requestHerdrSessionPane(s, managedHerdrCLI{Binary: herdr, Env: os.Environ()}, args...)
 	if err != nil {
 		closeCreatedWorkspaceOnFailure(os.Getenv("HERDR_SOCKET_PATH"), wsID, placeholderTabID)
-		return fmt.Errorf("could not open the Herdr session pane: %w", err)
+		return err
 	}
 	var result struct {
 		Result struct {
@@ -343,6 +342,7 @@ func herdrPane() (err error) {
 	if err != nil {
 		return err
 	}
+	// Release the staged credential before session validation or preflight.
 	gatewayKey, err := takeClaudeMagpieKey(s, os.Getenv(claudeMagpieHandoffEnv))
 	if err != nil {
 		return err

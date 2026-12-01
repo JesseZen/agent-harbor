@@ -134,6 +134,40 @@ func runManagedHerdr(cli managedHerdrCLI, args ...string) ([]byte, error) {
 	return cmd.Output()
 }
 
+func requestHerdrSessionPane(s session, cli managedHerdrCLI, args ...string) (_ []byte, err error) {
+	var stagedPath string
+	if claudeMagpieSession(s) {
+		var id string
+		id, stagedPath, err = stageClaudeMagpieKey(s)
+		if err != nil {
+			return nil, err
+		}
+		if stagedPath != "" {
+			defer func() {
+				if err != nil {
+					if removeErr := os.Remove(stagedPath); removeErr != nil && !os.IsNotExist(removeErr) {
+						err = errors.Join(err, fmt.Errorf("could not remove the staged Claude Magpie gateway key: %w", removeErr))
+					}
+				}
+			}()
+		}
+		cli.Env = replaceEnvironment(cli.Env, map[string]*string{claudeMagpieKeyEnv: nil, claudeMagpieHandoffEnv: nil})
+		args = append(args, "--env", claudeMagpieHandoffEnv+"="+id)
+	}
+	out, err := runManagedHerdr(cli, args...)
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && len(exitErr.Stderr) > 0 {
+			return nil, fmt.Errorf("could not open the Herdr session pane: %s", strings.TrimSpace(string(exitErr.Stderr)))
+		}
+		return nil, fmt.Errorf("could not open the Herdr session pane: %w", err)
+	}
+	if err := awaitClaudeMagpieKeyConsumed(stagedPath, claudeMagpieHandoffWait); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func prepareCLIRecovery(d *sessionDraft, herdrBin, recoverySetup string, jsonOutput bool) error {
 	if (d.Client != "codex" && d.Client != agyClient && d.Client != claudeClient) || d.Profile == nil {
 		if recoverySetup != "" {
@@ -282,7 +316,7 @@ func openManagedSessionPane(s session, cli managedHerdrCLI, opts paneLaunchOptio
 	return openManagedSessionPaneWithAction(s, cli, opts, newConversation, "", nil, nil)
 }
 
-func openManagedSessionPaneWithAction(s session, cli managedHerdrCLI, opts paneLaunchOptions, action launchKind, override string, selection *codexSelection, recovery *recoveryApproval) (_ paneLaunchResult, err error) {
+func openManagedSessionPaneWithAction(s session, cli managedHerdrCLI, opts paneLaunchOptions, action launchKind, override string, selection *codexSelection, recovery *recoveryApproval) (paneLaunchResult, error) {
 	if err := waitForLaunchState(s); err != nil {
 		return paneLaunchResult{}, err
 	}
@@ -351,21 +385,6 @@ func openManagedSessionPaneWithAction(s session, cli managedHerdrCLI, opts paneL
 		}
 		args = append(args, "--env", "AGENT_HARBOR_BRIDGE_START_RESULT="+startResultPath)
 	}
-	if claudeMagpieSession(s) {
-		cli.Env = replaceEnvironment(cli.Env, map[string]*string{claudeMagpieKeyEnv: nil})
-		keyPath, keyErr := stageClaudeMagpieKey(s)
-		if keyErr != nil {
-			return paneLaunchResult{}, keyErr
-		}
-		if keyPath != "" {
-			defer func() {
-				if err != nil {
-					_ = os.Remove(keyPath)
-				}
-			}()
-			args = append(args, "--env", claudeMagpieHandoffEnv+"="+filepath.Base(keyPath))
-		}
-	}
 	var createdWSID, placeholderTabID string
 	if opts.Placement == "tab" {
 		if wsID, tabID, hasWS := resolveOrCreateSessionWorkspace(cli.Socket, s.WorkingDirectory); hasWS && wsID != "" {
@@ -391,14 +410,10 @@ func openManagedSessionPaneWithAction(s session, cli managedHerdrCLI, opts paneL
 	} else {
 		args = append(args, "--focus")
 	}
-	out, err := runManagedHerdr(cli, args...)
+	out, err := requestHerdrSessionPane(s, cli, args...)
 	if err != nil {
 		closeCreatedWorkspaceOnFailure(cli.Socket, createdWSID, placeholderTabID)
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && len(exitErr.Stderr) > 0 {
-			return paneLaunchResult{}, fmt.Errorf("could not open the Herdr session pane: %s", strings.TrimSpace(string(exitErr.Stderr)))
-		}
-		return paneLaunchResult{}, fmt.Errorf("could not open the Herdr session pane: %w", err)
+		return paneLaunchResult{}, err
 	}
 	var opened struct {
 		Result struct {

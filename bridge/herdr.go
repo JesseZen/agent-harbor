@@ -107,6 +107,7 @@ func prepareHerdr(root string, env []string, snapshot string) error {
 			nextBin = workspacePackageEntry(root)
 		}
 		ensureSidebarObserverRunning(root, env, nextBin)
+		ensureBackupDaemonRunning(root)
 		return nil
 	}
 	if err := writePrivate(fingerprintPath, []byte(fingerprint)); err != nil {
@@ -128,11 +129,13 @@ func prepareHerdr(root string, env []string, snapshot string) error {
 		case <-ticker.C:
 			running, err := herdrRunning(env)
 			if err == nil && running {
+				ensureBackupDaemonRunning(root)
 				return nil
 			}
 		case err := <-done:
 			// A server that exits before it is reachable did not start.
 			if running, _ := herdrRunning(env); running {
+				ensureBackupDaemonRunning(root)
 				return nil
 			}
 			return fmt.Errorf("managed Herdr stopped during startup: %v", err)
@@ -239,12 +242,14 @@ func stopHerdr() error {
 	if err != nil {
 		return err
 	}
+	_ = stopBackupDaemon(root)
 	captureStoppedPreviewsBeforeHerdrStop(context.Background(), root)
 	cmd := herdrCommand(env, "session", "stop", herdrSession)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("cannot stop managed Herdr: %w", err)
 	}
+	maybeRunStopBackupHook()
 	return nil
 }
 

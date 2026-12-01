@@ -135,6 +135,12 @@ func run(args []string) error {
 		return contextNoticeCommand(args[1:])
 	case "_race-web":
 		return runRaceWebDaemon(args[1:])
+	case "_backup-daemon":
+		return runBackupDaemonWorker(args[1:])
+	case "backup":
+		return backupCommand(args[1:])
+	case "restore":
+		return restoreCommand(args[1:])
 	case "race":
 		return raceCommand(args[1:])
 	case "magpie":
@@ -202,12 +208,14 @@ func run(args []string) error {
 		}
 		return appService.Start(sessionApproval{Session: s, Observation: &view.Runtime, Confirmed: true})
 	case "help", "--help", "-h":
-		fmt.Println("  update [--version TAG] | uninstall  manage a script installation (ah is an alias)")
-		fmt.Println("agent-harbor-bridge: open, stop, settings, settings-recover, create, start, sessions, show, context, edit, bind, verify, reassociate, resume, stop-session, rename, remove, focus, route, new, models, race, magpie, profiles, accounts, cli, ext, skill")
+		fmt.Println("  update [--version TAG] [--skip-backup] | uninstall  manage a script installation (ah is an alias)")
+		fmt.Println("agent-harbor-bridge: open, stop, settings, settings-recover, create, start, sessions, show, context, edit, bind, verify, reassociate, resume, stop-session, rename, remove, focus, route, new, models, race, magpie, profiles, accounts, cli, backup, restore, ext, skill")
 		fmt.Println("  sessions [--running] [--health ...] [--client ...] [--dir ...] [--parent ...] [--limit N] [--all] [--json [--full]]")
 		fmt.Println("  show [--json] SESSION_ID  inspect one session's live, saved, and conflict identity")
 		fmt.Println("  accounts list|switch  inspect or switch scoped Codex Profile accounts")
 		fmt.Println("  context [--json] [SESSION_ID]  inspect context usage and compaction headroom")
+		fmt.Println("  backup init|status|config|now|snapshots|prune|daemon  encrypted workspace snapshots")
+		fmt.Println("  restore [--snapshot ID] [--dry-run] [--yes]  rollback or rebind from a snapshot")
 		fmt.Println("  magpie status|bind|start|stop|manage|web|use  verified Magpie instances")
 		fmt.Println("  race [status|stop] [--instance ID] [--model ID]  local Model Race Web workbench")
 		fmt.Println("  profiles list|new|existing|select|rename|default|review  client environments")
@@ -249,7 +257,7 @@ Recovery:
 }
 
 func usage() error {
-	return errors.New("usage: agent-harbor-bridge {open|stop|settings|settings-recover|create|start|sessions|show|context|edit|bind|verify|reassociate|resume|stop-session|rename|remove|focus|route|new|models|race|magpie|profiles|accounts|cli|remote|ext|skill}")
+	return errors.New("usage: agent-harbor-bridge {open|stop|settings|settings-recover|create|start|sessions|show|context|edit|bind|verify|reassociate|resume|stop-session|rename|remove|focus|route|new|models|race|magpie|profiles|accounts|cli|backup|restore|remote|ext|skill}")
 }
 
 func checkDirectory(path string) (string, error) {

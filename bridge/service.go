@@ -890,7 +890,11 @@ func verifyStopProcess(s session) error {
 }
 
 func (h harborService) Stop(a sessionApproval) error {
-	return h.stop(a, true)
+	if err := h.stop(a, true); err != nil {
+		return err
+	}
+	maybeRunStopBackupHook()
+	return nil
 }
 
 func (h harborService) stop(a sessionApproval, closePane bool) error {

@@ -74,6 +74,42 @@ and `--check-divider` to render the sanitized captures. Render 60-column
 captures with `--rows 24`. This gate records synthetic client behavior inside
 real Herdr and tmux.
 
+## Claude Code Stage 3 concurrent Native and Magpie
+
+Run with native Claude Code 2.1.332, the Herdr 0.9.5 candidate, tmux,
+and a fresh build of Magpie 0.1.4786-harbor-dev from
+`distribution/magpie-build.sh`. Build Harbor from `bridge/`. Use absolute paths
+for the four binaries and a short existing `WORK_ROOT` under `/private/tmp`
+on macOS or `/tmp` on Linux.
+
+```sh
+python3 -B bridge/tests/claude_magpie_real.py --binary HARBOR --herdr HERDR \
+  --claude CLAUDE --magpie MAGPIE --work-root WORK_ROOT
+```
+
+The runner starts two independently configured Magpie gateways and three
+loopback Anthropic Messages endpoints. In one Claude Profile, it holds four
+first-turn streams open until all four requests reach their expected upstreams.
+The first session on Magpie A invokes Claude's built-in `Read` tool and sends
+the fixture contents back on the same Sonnet route. The gate also checks the
+filtered Claude catalog, per-run settings permissions and cleanup on `/exit`,
+and both shared Profile files against their baselines after hook setup.
+
+After restarting Harbor, the gate runs the resume CLI with the fixture's
+Herdr pane environment. It verifies that offline Magpie B blocks recovery
+without opening a pane or changing the saved record. It restarts B,
+switches A1 from Sonnet to Opus within Magpie A, and checks that all four
+sessions recover their original UUIDs and send first-turn history with their
+second turns. Both Magpie upstream captures are checked for the synthetic
+Native key and subscription canary.
+
+On macOS, subprocesses run under `sandbox-exec` with Keychain access and
+non-loopback egress blocked. On Linux, the same runner launches subprocesses
+directly with isolated homes and loopback endpoints. The gate stops its
+owned workspace and gateways and removes its scratch directory. Record
+macOS arm64 and CNB Linux amd64 results separately for
+[Stage 3 acceptance](../../docs/claude-code-spec.md#53-阶段-3-验收条件).
+
 ## Connections › Models › Model Race (Web)
 
 `python3 -B bridge/tests/model_race_popup.py --binary HARBOR --herdr HERDR --codex NATIVE_CODEX [--output ANSI_DIR]`

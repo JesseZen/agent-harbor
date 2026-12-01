@@ -29,18 +29,18 @@ Long-lived worker sessions accumulate file reads, build errors, and full test lo
 
 ## 3. Leaf-worker anti-nesting prompt templates
 
-Managed panes load the user's global skills (`~/.agents/skills/`). Without an explicit constraint, a leaf worker may invoke `implement` or `code-review` workflows and spawn internal subagents (multiplying quota burn 3x and duplicating outer Harbor review).
+Managed panes load the user's installed global and project skills. When an outer Harbor coordinator is already handling planning, implementation splitting, or independent review, an unconstrained leaf worker may trigger its own orchestration/review workflow skills and spawn internal subagents (duplicating outer review and multiplying quota usage).
 
-Always prepend the leaf-worker guardrail to the first prompt (unless the user explicitly requested a nested sub-coordinator):
+For **leaf workers** in a Harbor orchestration, prepend the generic anti-nesting guardrail to the first prompt. **Exception**: if the user explicitly asks the managed pane to run a specific skill or act as an autonomous sub-coordinator, omit this restriction (or name the specific skill(s) you want it to use):
 
 - **Implementer / fixer**:
-  > `Work directly in this main session: do NOT invoke implement, code-review, or any external workflow skill, and do NOT spawn internal subagents.`
+  > `Work directly in this main session: do NOT invoke nested orchestration or workflow skills and do NOT spawn internal subagents.`
   > Implement `<scope>` in `<worktree>` per `<spec-path>`, run targeted tests in an isolated temp environment, commit cleanly, and report commit SHA + test evidence.
 - **Read-only reviewer (`--sandbox read-only`)**:
-  > `Work directly in this main session: do NOT invoke implement, code-review, or any external workflow skill, and do NOT spawn internal subagents.`
+  > `Work directly in this main session: do NOT invoke nested orchestration or workflow skills and do NOT spawn internal subagents.`
   > Review `<diff-or-spec>` strictly for real bugs, regressions, edge cases, and security/isolation gaps; return prioritized P0/P1/P2 findings with file/line references.
 - **E2E verifier**:
-  > `Work directly in this main session: do NOT invoke implement, code-review, or any external workflow skill, and do NOT spawn internal subagents.`
+  > `Work directly in this main session: do NOT invoke nested orchestration or workflow skills and do NOT spawn internal subagents.`
   > Run isolated verification without injecting non-production environment overrides that hide external-terminal bugs; report exact commands, exit codes, and any assumptions made.
 
 ## 4. Orchestrator verification checklist

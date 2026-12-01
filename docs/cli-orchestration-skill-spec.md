@@ -300,8 +300,8 @@ ah reassociate -h | --help
 2. **Quick-start 命令更新**：
    - 推荐过滤用法：`ah sessions --running --json`、`ah sessions --health needs_review --json`、`ah show <SESSION_ID>`、`ah accounts list --usage --json`、`ah context --json <SESSION_ID>`。
 3. **新增“Mandatory orchestration guardrails（5 条必看防踩坑红线）”小节**（置顶在 Reference 列表前）：
-   1. **叶子会话防嵌套模板（#5）**：下发给受管实现/审阅/测试 worker 的首条 prompt 以如下约束开头：
-      `Work directly in this main session: do NOT invoke implement, code-review, or any external workflow skill, and do NOT spawn internal subagents.`
+   1. **叶子会话防嵌套模板（#5）**：外层 Harbor 编排派发**叶子 worker** 时，首条 prompt 默认以如下通用约束开头（不硬编码个人技能名；若用户明确想让该窗格运行特定工作流技能或自行调度子代理，则省略或按需放开）：
+      `Work directly in this main session: do NOT invoke nested orchestration or workflow skills and do NOT spawn internal subagents.`
    2. **超时、`blocked` 与 alt-screen 红线（#7，修复 P2 #9）**：`agent prompt --wait` 超时或返回 `blocked` 时，**先用 `--source visible` 读屏**，严禁对 `working` 窗格调 `recent-unwrapped`、重发 prompt 或发 `esc`（会中断回合）。只有确认 `agent_status` 为 `idle`/`done` **且**可见屏出现滚屏横幅（`New activity · ↓ Back to bottom · esc`）时，才先发 `agent send-keys <pane> esc` 贴底再读屏。
    3. **`done` 不等于任务成功（#8）**：Codex 5h 限流时 `herdr agent wait` 会静默返回 `done`。每次完成后先读可见屏核对是否出现限流横幅（兼容 `Inherit` 会话），并核对 `ah sessions --running --json` 的 `quota_exhausted` 与真实磁盘产出（`git status` / `git diff`）。
    4. **配额耗尽默认询问，授权才切（#8）**：发现限流时先只读查 `ah accounts list --session <ID> --usage --json`（只采信 `usage_available: true`）并向用户汇报选项；**未经明确授权禁止自动执行 `ah accounts switch --yes` 或 `ah edit --restart --yes --model ...`**；切号后仅对结果 `state == "switched"` 的目标窗格发 `Continue`，未确认或已关闭窗格需重开同一会话核对登录态。

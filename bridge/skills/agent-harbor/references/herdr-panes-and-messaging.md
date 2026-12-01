@@ -22,8 +22,8 @@ HERDR="${herdr_bin:-herdr}"
 # 1. Inspect if ready=false, agent_status="blocked", or prompt --wait timed out:
 "$HERDR" agent read "$pane_id" --source visible --lines 45
 
-# 2. Submit the task (prefix leaf workers with the anti-nesting header) and wait:
-"$HERDR" agent prompt "$pane_id" "Work directly in this main session: do NOT invoke implement, code-review, or any external workflow skill, and do NOT spawn internal subagents.
+# 2. Submit the task (for a leaf worker in an outer orchestration, prefix with the anti-nesting header; omit if the user wants it to run its own workflow skill) and wait:
+"$HERDR" agent prompt "$pane_id" "Work directly in this main session: do NOT invoke nested orchestration or workflow skills and do NOT spawn internal subagents.
 
 Review the uncommitted diff in this repo and report actionable findings." --wait --timeout 300000
 

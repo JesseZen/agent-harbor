@@ -54,8 +54,8 @@ Check `ready == true` before prompting (if `ready == false` or `agent_status == 
 
 ## Mandatory orchestration guardrails
 
-1. **Leaf-worker anti-nesting header**: Start every managed implementer, reviewer, or tester prompt with:
-   `Work directly in this main session: do NOT invoke implement, code-review, or any external workflow skill, and do NOT spawn internal subagents.`
+1. **Leaf-worker anti-nesting header**: When dispatching a **leaf worker** inside an outer Harbor orchestration (omit or relax this when the user explicitly wants the pane to run its own workflow skill or subagents), start the first prompt with:
+   `Work directly in this main session: do NOT invoke nested orchestration or workflow skills and do NOT spawn internal subagents.`
 2. **Timeout, `blocked`, and alt-screen discipline**: On prompt timeout or `blocked`, read `"$HERDR" agent read "$pane_id" --source visible --lines 45` first. While `working`, **never** call `recent-unwrapped`, **never** resend the prompt, and **never** send `esc` (it interrupts the turn); continue waiting with `agent wait`. Only after confirming `agent_status` is `idle`/`done` **and** the visible screen shows a scrollback banner (`New activity · ↓ Back to bottom · esc`), send `agent send-keys "$pane_id" esc` to snap back to bottom before reading.
 3. **`done` does not prove success**: Codex 5h quota exhaustion silently returns `agent_status: "done"` (exit 0). Always check the visible pane for limit banners, check `quota_exhausted` in `ah sessions --running --json`, and verify real disk outputs (`git status` / `git diff`).
 4. **Quota recovery requires explicit authorization**: On quota exhaustion, run read-only `ah accounts list --session <ID> --usage --json` (trust only `usage_available: true`) and ask the user whether to switch accounts or hot-swap models. **Never** run `ah accounts switch --yes` or `ah edit --restart --yes --model ...` without explicit user authorization. After an authorized switch, send `Continue` only to panes whose switch outcome is `state == "switched"`.

@@ -25,7 +25,7 @@ func TestBundledAgentHarborSkillStructureAndSubagentRoutingRule(t *testing.T) {
 		"ah accounts list --usage --json",
 		"Cross-client",
 		"Magpie model/routing group",
-		"do NOT invoke implement, code-review, or any external workflow skill, and do NOT spawn internal subagents",
+		"do NOT invoke nested orchestration or workflow skills and do NOT spawn internal subagents",
 		"ah reassociate --yes",
 		"references/orchestration-playbook.md",
 		"references/codex-and-magpie.md",

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -109,6 +110,63 @@ func magpieCodexProfile(id, model string, env []string) (string, error) {
 	return name, nil
 }
 
+// updateMagpieCodexProfileModel updates the session-owned Codex profile's model
+// (and optional reasoning effort) when Harbor explicitly changes the session's
+// Magpie model for an API-only / legacy Magpie Codex session. Unrelated keys
+// and tables in the owned profile are preserved.
+func updateMagpieCodexProfileModel(id, model, effort string, createIfMissing bool, env []string) error {
+	home, path, marker, err := magpieCodexProfilePath(id, env)
+	if err != nil {
+		return err
+	}
+	if !selectionTextValid(model, 512) {
+		return errors.New("invalid model for the Codex session profile")
+	}
+	existing, err := readOwnedCodexProfile(path, marker)
+	if errors.Is(err, os.ErrNotExist) {
+		if !createIfMissing {
+			return nil
+		}
+		if err := os.MkdirAll(home, 0700); err != nil {
+			return errors.New("cannot prepare Codex home for an isolated Magpie profile")
+		}
+		lines := []string{marker, "model = " + strconv.Quote(model)}
+		if effort != "" {
+			lines = append(lines, "model_reasoning_effort = "+strconv.Quote(effort))
+		}
+		return writePrivate(path, []byte(strings.Join(lines, "\n")+"\n"))
+	}
+	if err != nil {
+		return errors.New("Codex profile is unavailable or not owned by this session; review the conflict")
+	}
+	var preserved []string
+	inTable := false
+	for _, line := range strings.Split(strings.TrimRight(string(existing), "\n"), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == marker {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "[") {
+			inTable = true
+		}
+		if !inTable {
+			if key, _, ok := strings.Cut(trimmed, "="); ok {
+				switch strings.TrimSpace(key) {
+				case "model", "model_reasoning_effort":
+					continue
+				}
+			}
+		}
+		preserved = append(preserved, line)
+	}
+	lines := []string{marker, "model = " + strconv.Quote(model)}
+	if effort != "" {
+		lines = append(lines, "model_reasoning_effort = "+strconv.Quote(effort))
+	}
+	lines = append(lines, preserved...)
+	return writePrivate(path, []byte(strings.Join(lines, "\n")+"\n"))
+}
+
 // Copy Magpie's own Codex-format catalog unchanged. A CLI catalog override is
 // needed because a model_catalog_json in a native or project config otherwise
 // takes precedence over the provider's remote model_catalog_url.
@@ -117,6 +175,10 @@ func fetchMagpieCodexCatalog(address string) ([]byte, []magpieCodexModel, error)
 }
 
 func fetchMagpieCodexCatalogVariant(address string, lite bool) ([]byte, []magpieCodexModel, error) {
+	return fetchMagpieCodexCatalogContext(context.Background(), address, lite)
+}
+
+func fetchMagpieCodexCatalogContext(ctx context.Context, address string, lite bool) ([]byte, []magpieCodexModel, error) {
 	base, err := parseGatewayAddress(address)
 	if err != nil {
 		return nil, nil, errors.New("cannot use an unverified Magpie catalog address")
@@ -126,7 +188,7 @@ func fetchMagpieCodexCatalogVariant(address string, lite bool) ([]byte, []magpie
 	if lite {
 		endpoint += "?responses_format=lite"
 	}
-	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, nil, errors.New("cannot prepare the Magpie Codex catalog request")
 	}

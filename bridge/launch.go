@@ -232,10 +232,14 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 	}
 	sessionIDEnv := s.ID
 	runTokenEnv := plan.Token
-	cmd.Env = replaceEnvironment(cmd.Env, map[string]*string{
+	envUpdates := map[string]*string{
 		"AGENT_HARBOR_SESSION_ID": &sessionIDEnv,
 		"AH_SESSION_RUN_TOKEN":    &runTokenEnv,
-	})
+	}
+	if ahBin, binErr := resolvedExecutable(); binErr == nil && ahBin != "" {
+		envUpdates["AGENT_HARBOR_BIN"] = &ahBin
+	}
+	cmd.Env = replaceEnvironment(cmd.Env, envUpdates)
 	var slArgs codexStatusLineArgs
 	slOK := false
 	if !neutral && s.CLI == "codex" && s.CodexOptions != nil && s.CodexOptions.StatusLine == "harbor" {
@@ -389,11 +393,8 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 		copy := *s.Conversation
 		startupIdentity = &copy
 	}
-	var activateCapture func()
-	finishCapture := func() error { return nil }
-	if !(s.CLI == claudeClient && kind == newConversation && s.RecoverySetupSkipped) {
-		activateCapture, finishCapture = candidateIdentityCapture(s.ID, plan.Token, s.CLI, startupIdentity)
-	}
+	skipIdentity := s.CLI == claudeClient && kind == newConversation && s.RecoverySetupSkipped
+	activateCapture, finishCapture := candidateIdentityCapture(s.ID, plan.Token, s.CLI, startupIdentity, skipIdentity)
 	defer func() {
 		if finishCapture != nil {
 			_ = finishCapture()
@@ -443,11 +444,8 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 		restore()
 		return err
 	}
-	if activateCapture != nil {
-		// Identity reports need the recorded process group and Profile
-		// environment, including the settings just accepted for this run.
-		activateCapture()
-	}
+	// Reports need the recorded run and Profile, including the accepted settings.
+	activateCapture()
 	if releaseProfile != nil {
 		releaseProfile()
 		releaseProfile = nil
@@ -473,6 +471,8 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 	}
 	exitCode := cmd.ProcessState.ExitCode()
 	requestedStop := false
+	var exitSessionName, exitPaneID, exitTabID string
+	var exitDurationMs int64
 	recordErr := withSessions(func(all []session) ([]session, error) {
 		for i := range all {
 			if all[i].ID == s.ID && all[i].RunToken == plan.Token {
@@ -483,12 +483,42 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 				all[i].LastExitCode = &exitCode
 				all[i].ProcessGroup = 0
 				all[i].CodexServerPID, all[i].CodexServerSocket, all[i].CodexServerSocketID = 0, "", ""
+				exitSessionName = all[i].Name
+				exitPaneID = all[i].HerdrPane
+				exitTabID = all[i].HerdrTab
+				if all[i].LastStartedAt != nil {
+					exitDurationMs = max(now.Sub(*all[i].LastStartedAt).Milliseconds(), 0)
+				}
 
 				return all, nil
 			}
 		}
 		return nil, errors.New("session missing after exit")
 	})
+	if root, rootErr := bridgeHome(); rootErr == nil && hasEnabledWorkspaceHooks(root) {
+		code := exitCode
+		if exitSessionName == "" {
+			exitSessionName = s.Name
+		}
+		if exitPaneID == "" {
+			exitPaneID = os.Getenv("HERDR_PANE_ID")
+		}
+		if exitTabID == "" {
+			exitTabID = os.Getenv("HERDR_TAB_ID")
+		}
+		dispatchWorkspaceHooksDetached(root, workspaceHookEvent{
+			Event:       workspaceHookEventExited,
+			SessionID:   s.ID,
+			SessionName: exitSessionName,
+			Client:      s.CLI,
+			Project:     s.WorkingDirectory,
+			PaneID:      exitPaneID,
+			TabID:       exitTabID,
+			DurationMs:  exitDurationMs,
+			ExitCode:    &code,
+			Timestamp:   time.Now().UTC().Format(time.RFC3339),
+		}, false, os.Environ())
+	}
 	if recordErr != nil {
 		return recordErr
 	}

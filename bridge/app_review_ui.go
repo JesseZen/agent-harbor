@@ -140,7 +140,11 @@ func (m harborModel) reviewLayout() uiPage {
 	if m.reviewed.Mode == "magpie" && (m.action == "resume" || m.action == "query-resume") {
 		model := "Unavailable · inspect Details"
 		if joinedCodex(m.reviewed) {
-			model = "Codex saved selection"
+			if m.reviewed.MagpieModelOverride && m.reviewed.MagpieModel != "" && m.reviewed.MagpieModel != codexDefaultModel {
+				model = m.reviewed.MagpieModel
+			} else {
+				model = "Codex saved selection"
+			}
 		} else if m.reviewedSelection != nil {
 			model = m.reviewedSelection.Model
 			if m.reviewedSelection.Effort != "" {

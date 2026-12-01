@@ -98,16 +98,51 @@ func (f *fakeRemoteAppService) RunRemoteSetup(ctx context.Context, req remoteSet
 	ws, err := f.setupWS, f.setupErr
 	f.mu.Unlock()
 	steps := buildRemoteSetupSteps(req)
+	var rErr *remoteSetupError
+	failStepID := ""
+	if err != nil {
+		if re, ok := err.(*remoteSetupError); ok {
+			rErr = re
+			failStepID = re.StepID
+		}
+	}
 	for i, st := range steps {
 		st.State = remoteStepRunning
 		emit(st)
-		if err != nil && i == 1 {
+		shouldFail := false
+		if err != nil {
+			if failStepID != "" {
+				shouldFail = st.ID == failStepID
+			} else {
+				shouldFail = i == 1
+			}
+		}
+		if shouldFail {
 			st.State = remoteStepFailed
 			st.Detail = err.Error()
+			if rErr != nil {
+				st.FullLog = rErr.FullLog
+				st.IsNetwork = rErr.IsNetwork
+				st.ClientID = rErr.ClientID
+			} else {
+				st.IsNetwork = classifyRemoteNetworkError(err.Error())
+			}
 			emit(st)
+			if strings.HasPrefix(st.ID, "install-cli:") {
+				return ws, err
+			}
 			return remoteWorkspace{}, err
 		}
 		st.State = remoteStepDone
+		switch st.ID {
+		case "install-harbor":
+			st.HarborPath = "/home/dev/.local/bin/agent-harbor"
+		case "prepare-workspace":
+			cp := ws
+			st.Workspace = &cp
+		case "save-machine":
+			st.MachineSaved = true
+		}
 		emit(st)
 	}
 	if err != nil {
@@ -294,8 +329,11 @@ func TestRemoteAddThreeStepWizardProbeSwitchModeAndComplete(t *testing.T) {
 	if m.remote.wizard.harborMode != remoteInstallRemote {
 		t.Fatalf("expected default harborMode=remote when HasCurl=true, got %s", m.remote.wizard.harborMode)
 	}
+	if len(m.remote.wizard.selectedCLIList()) != 0 {
+		t.Fatalf("expected all AI CLIs unchecked by default, got %v", m.remote.wizard.selectedCLIList())
+	}
 	step2View := cleanUI(m.View())
-	for _, want := range []string{"2 Check & setup", "linux/amd64", "Download on server", "Download locally & upload", "Server native (--native)"} {
+	for _, want := range []string{"2 Check & setup", "linux/amd64", "Method", "Server download", "AI CLIs", "Source", "Codex", "Claude Code", "Antigravity", "Server native (--native)"} {
 		if !strings.Contains(step2View, want) {
 			t.Fatalf("missing %q in Step 2:\n%s", want, step2View)
 		}
@@ -308,22 +346,22 @@ func TestRemoteAddThreeStepWizardProbeSwitchModeAndComplete(t *testing.T) {
 		t.Fatalf("expected Advanced fields when toggled open")
 	}
 
-	// Start Step 3 -> fails on simulated remote download error.
+	// Start Step 3 -> fails on simulated remote Harbor download error.
 	next, cmd = m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
 	m = drainCmd(next.(harborModel), cmd)
 	if m.screen != "remote-add-progress" || !strings.Contains(m.remote.wizard.setupErr, "curl timed out") {
 		t.Fatalf("expected Step 3 failure, got screen=%s err=%q", m.screen, m.remote.wizard.setupErr)
 	}
 	failView := cleanUI(m.View())
-	if !strings.Contains(failView, "Switch to local upload") {
-		t.Fatalf("expected 1-key switch to local upload on remote download failure:\n%s", failView)
+	if !strings.Contains(failView, "Switch to local upload") || !strings.Contains(failView, "Network issue") {
+		t.Fatalf("expected network tip and 1-key switch to local upload on remote download failure:\n%s", failView)
 	}
 
 	// Clear error and press 's' to switch to local upload & retry -> succeeds!
 	svc.setupErr = nil
 	next, cmd = m.Update(uiKey("s"))
 	m = drainCmd(next.(harborModel), cmd)
-	if !m.remote.wizard.setupDone || svc.lastSetupReq.HarborMode != remoteInstallLocalUpload || svc.lastSetupReq.CodexMode != remoteInstallLocalUpload {
+	if !m.remote.wizard.setupDone || svc.lastSetupReq.HarborMode != remoteInstallLocalUpload || len(svc.lastSetupReq.CLIs) != 0 {
 		t.Fatalf("expected local-upload retry to succeed: done=%v req=%+v err=%q", m.remote.wizard.setupDone, svc.lastSetupReq, m.remote.wizard.setupErr)
 	}
 
@@ -332,6 +370,135 @@ func TestRemoteAddThreeStepWizardProbeSwitchModeAndComplete(t *testing.T) {
 	m = drainCmd(next.(harborModel), cmd)
 	if m.screen != "remote-list" || len(m.remote.machines) != 1 || m.remote.machines[0].Label != "workbox" {
 		t.Fatalf("expected return to remote-list with saved machine: screen=%s machines=%+v", m.screen, m.remote.machines)
+	}
+}
+
+func TestRemoteWizardMultiCLISelectionChinaMirrorAndSkipRecovery(t *testing.T) {
+	ws := remoteWorkspace{Version: 1, ID: strings.Repeat("c", 32), State: "/root/.local/state/agent-harbor"}
+	svc := &fakeRemoteAppService{
+		fakeApplicationService: &fakeApplicationService{},
+		sshHosts:               []sshConfigHost{{Alias: "cnb", HostName: "cnb.space", User: "root"}},
+		probeResult: remoteProbeResult{
+			Target:          "cnb",
+			OS:              "linux",
+			Arch:            "amd64",
+			Home:            "/root",
+			HasCurl:         true,
+			HasTar:          true,
+			HasSHA256:       true,
+			HasNPM:          true,
+			DefaultStateDir: "/root/.local/state/agent-harbor",
+		},
+		setupWS: ws,
+		setupErr: &remoteSetupError{
+			StepID:    "install-cli:codex",
+			ClientID:  "codex",
+			Summary:   "remote Codex install failed: dial tcp releases.openai.com:443: i/o timeout",
+			FullLog:   "Error: dial tcp releases.openai.com:443: i/o timeout\nCheck network connectivity.",
+			IsNetwork: true,
+		},
+	}
+	m := newRemoteTestModel(svc)
+	m.openRemoteAddWizard()
+	m.remote.wizard.targetParsed = parsedSSHTarget{Target: "cnb", Host: "cnb", DefaultName: "cnb"}
+	m.remote.wizard.machineName = "cnb"
+	m.applyProbeDefaults(svc.probeResult)
+	m.screen = "remote-add-check"
+
+	// Explicitly tick Codex (row index 2: 0=Install Harbor, 1=Install source, 2=Codex, 3=Claude Code).
+	next, _ := m.Update(uiKey("j"))
+	next, _ = next.(harborModel).Update(uiKey("j"))
+	next, _ = next.(harborModel).Update(uiKey(" "))
+	next, _ = next.(harborModel).Update(uiKey("j"))
+	next, _ = next.(harborModel).Update(uiKey(" "))
+	m = next.(harborModel)
+	if got := strings.Join(m.remote.wizard.selectedCLIList(), ","); got != "codex,claude" {
+		t.Fatalf("expected codex,claude selected, got %q", got)
+	}
+
+	// Start Step 3 -> Harbor + Prepare + Save succeed, then Codex official install hits network timeout.
+	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	m = drainCmd(next.(harborModel), cmd)
+	failView := cleanUI(m.View())
+	for _, want := range []string{"China mirror", "Local upload", "Skip CLI & done", "Full log", "npmmirror"} {
+		if !strings.Contains(failView, want) {
+			t.Fatalf("missing %q in CLI failure recovery view:\n%s", want, failView)
+		}
+	}
+	if !m.remote.wizard.completedMachineSaved || m.remote.wizard.completedHarborPath == "" {
+		t.Fatalf("expected checkpoints recorded before CLI failure: saved=%v harbor=%q", m.remote.wizard.completedMachineSaved, m.remote.wizard.completedHarborPath)
+	}
+
+	// Toggle full diagnostic log with 'i'.
+	next, _ = m.Update(uiKey("i"))
+	m = next.(harborModel)
+	if !strings.Contains(cleanUI(m.View()), "Diagnostic log") || !strings.Contains(cleanUI(m.View()), "Check network connectivity") {
+		t.Fatalf("expected diagnostic log expanded after 'i':\n%s", cleanUI(m.View()))
+	}
+
+	// Press 'm' -> switches ONLY CLI source to China mirror and retries reusing Harbor + Save checkpoints!
+	svc.setupErr = nil
+	next, cmd = m.Update(uiKey("m"))
+	m = drainCmd(next.(harborModel), cmd)
+	if !m.remote.wizard.setupDone {
+		t.Fatalf("expected China mirror retry to complete: err=%q", m.remote.wizard.setupErr)
+	}
+	if svc.lastSetupReq.CLISource != remoteInstallCNMirror || svc.lastSetupReq.HarborMode != remoteInstallRemote || !svc.lastSetupReq.ResumeMachineSaved || svc.lastSetupReq.ResumeHarborPath == "" {
+		t.Fatalf("expected China mirror retry to preserve Harbor mode and reuse checkpoints: %+v", svc.lastSetupReq)
+	}
+
+	// Verify P0 regression: pressing Esc ("Back to setup") after CLI failure, changing CLI source,
+	// and pressing Ctrl+S preserves completedMachineSaved/completedHarborPath checkpoints.
+	svc.setupErr = &remoteSetupError{
+		StepID:    "install-cli:claude",
+		ClientID:  "claude",
+		Summary:   "remote Claude Code install failed: ETIMEDOUT",
+		IsNetwork: true,
+	}
+	m.screen = "remote-add-check"
+	m.remote.wizard.cliSource = remoteInstallRemote
+	next, cmd = m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	m = drainCmd(next.(harborModel), cmd)
+	if m.remote.wizard.setupDone || !m.remote.wizard.canSkipFailedCLIs() {
+		t.Fatalf("expected skippable CLI failure state: screen=%s done=%v err=%q step=%q saved=%v", m.screen, m.remote.wizard.setupDone, m.remote.wizard.setupErr, m.remote.wizard.setupErrStepID, m.remote.wizard.completedMachineSaved)
+	}
+	// Back to setup via Esc -> change CLI source to China mirror -> Ctrl+S must keep checkpoints!
+	next, _ = m.Update(uiKey("esc"))
+	m = next.(harborModel)
+	if m.screen != "remote-add-check" {
+		t.Fatalf("expected esc from failed progress to return to remote-add-check, got %s", m.screen)
+	}
+	m.remote.wizard.cliSource = remoteInstallCNMirror
+	next, cmd = m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	m = drainCmd(next.(harborModel), cmd)
+	if !svc.lastSetupReq.ResumeMachineSaved || svc.lastSetupReq.ResumeHarborPath == "" {
+		t.Fatalf("Back to setup + Ctrl+S must preserve saved machine/Harbor checkpoints: %+v", svc.lastSetupReq)
+	}
+	// Verify 'd' skips failed CLI and marks done.
+	next, _ = m.Update(uiKey("d"))
+	m = next.(harborModel)
+	if !m.remote.wizard.setupDone || !m.remote.wizard.setupSkippedCLIs {
+		t.Fatalf("expected 'd' to skip failed CLI and finish saving machine")
+	}
+	if !strings.Contains(cleanUI(m.View()), "skipped remaining CLI installs") {
+		t.Fatalf("expected skipped CLI completion message:\n%s", cleanUI(m.View()))
+	}
+
+	// Verify P1 regression: prepare-workspace failure after install-harbor succeeded does NOT offer Harbor local upload.
+	svc.setupErr = &remoteSetupError{
+		StepID:    "prepare-workspace",
+		Summary:   "remote preparation failed: disk full",
+		IsNetwork: false,
+	}
+	m.openRemoteAddWizard()
+	m.remote.wizard.targetParsed = parsedSSHTarget{Target: "cnb", Host: "cnb", DefaultName: "cnb"}
+	m.remote.wizard.machineName = "cnb"
+	m.applyProbeDefaults(svc.probeResult)
+	m.screen = "remote-add-check"
+	next, cmd = m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	m = drainCmd(next.(harborModel), cmd)
+	if m.remote.wizard.canRetryWithLocalUpload() || strings.Contains(cleanUI(m.View()), "Switch to local upload") {
+		t.Fatalf("prepare-workspace failure after Harbor install must not offer Harbor local upload:\n%s", cleanUI(m.View()))
 	}
 }
 
@@ -382,6 +549,29 @@ func TestRemotePagesResponsiveSizesNoColorAndASCII(t *testing.T) {
 					x.remote.wizard.machineName = "workbox"
 					x.applyProbeDefaults(svc.probeResult)
 					x.screen = "remote-add-check"
+					return x
+				}},
+				{"remote-add-progress-fail", func(x harborModel) harborModel {
+					x.openRemoteAddWizard()
+					x.remote.wizard.targetParsed = parsedSSHTarget{Target: "workbox", Host: "workbox", DefaultName: "workbox"}
+					x.remote.wizard.machineName = "workbox"
+					p := svc.probeResult
+					p.HasNPM = true
+					x.applyProbeDefaults(p)
+					x.remote.wizard.steps = []remoteStep{
+						{ID: "verify-ssh", Label: "Verify SSH access", State: remoteStepDone, Detail: "linux/amd64"},
+						{ID: "install-harbor", Label: "Download & install Harbor on server", State: remoteStepDone, Detail: "/root/.local/bin/agent-harbor"},
+						{ID: "prepare-workspace", Label: "Prepare isolated remote workspace", State: remoteStepDone, Detail: "/root/.local/state/agent-harbor"},
+						{ID: "save-machine", Label: "Save machine in Herdr", State: remoteStepDone, Detail: "workbox", MachineSaved: true},
+						{ID: "install-cli:codex", Label: "Install Codex (official)", State: remoteStepFailed, Detail: "dial tcp releases.openai.com:443: i/o timeout", ClientID: "codex", IsNetwork: true},
+					}
+					x.remote.wizard.completedMachineSaved = true
+					x.remote.wizard.setupErr = "remote Codex install failed: dial tcp releases.openai.com:443: i/o timeout"
+					x.remote.wizard.setupErrStepID = "install-cli:codex"
+					x.remote.wizard.setupErrClientID = "codex"
+					x.remote.wizard.setupErrIsNetwork = true
+					x.remote.wizard.setupErrLog = "Error: dial tcp releases.openai.com:443: i/o timeout"
+					x.screen = "remote-add-progress"
 					return x
 				}},
 			}
@@ -522,5 +712,82 @@ func TestRemoteReviewRegressions(t *testing.T) {
 	}
 	if !foundRowHit {
 		t.Fatalf("expected clickable hit target for remote-row:p2 at 45x15, got hits: %+v", page.Hits)
+	}
+}
+
+func TestRemoteTUIHostKeyWarningsAndRecoveryHints(t *testing.T) {
+	svc := &fakeRemoteAppService{
+		fakeApplicationService: &fakeApplicationService{},
+		sshHosts: []sshConfigHost{
+			{Alias: "cnb", HostName: "cnb.space", StrictHostKeyChecking: "no", UserKnownHostsFile: "/dev/null"},
+			{Alias: "lab", HostName: "10.0.0.9", StrictHostKeyChecking: "no"},
+		},
+		machines: []remoteMachine{
+			{ID: "p1", Label: "cnb", Target: "cnb", Session: herdrSession, Enabled: true},
+		},
+		statuses: []remoteMachine{
+			{
+				ID:     "p1",
+				Status: "unreachable",
+				Error:  "remote platform detection failed: No RSA host key is known for cnb.space and you have requested strict checking. Host key verification failed.",
+				Hint:   "~/.ssh/config disables known_hosts (UserKnownHostsFile /dev/null); remove it and run `ssh cnb` once.",
+			},
+		},
+	}
+
+	// 1. Remote machines detail pane shows both the error and host-key recovery hint.
+	m := newRemoteTestModel(svc)
+	next, cmd := m.Update(uiKey("m"))
+	m = drainCmd(next.(harborModel), cmd)
+	detailView := cleanUI(m.View())
+	for _, want := range []string{"Host key verification failed", "UserKnownHostsFile /dev/null", "ssh cnb"} {
+		if !strings.Contains(detailView, want) {
+			t.Fatalf("expected %q in remote detail view:\n%s", want, detailView)
+		}
+	}
+
+	// 2. Step 1 wizard preview warns about UserKnownHostsFile /dev/null and StrictHostKeyChecking=no.
+	next, _ = m.Update(uiKey("a"))
+	m = next.(harborModel)
+	previewNull := cleanUI(m.View())
+	if !strings.Contains(previewNull, "UserKnownHostsFile /dev/null") {
+		t.Fatalf("expected Step 1 preview warning for /dev/null:\n%s", previewNull)
+	}
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m = next.(harborModel)
+	previewNo := cleanUI(m.View())
+	if !strings.Contains(previewNo, "StrictHostKeyChecking=no is overridden") {
+		t.Fatalf("expected Step 1 preview warning for StrictHostKeyChecking=no:\n%s", previewNo)
+	}
+
+	// 3. Step 2 probe error renders dedicated host-key guidance without duplicating generic Tip.
+	m.remote.wizard.targetParsed = parsedSSHTarget{Target: "cnb", Host: "cnb", DefaultName: "cnb"}
+	m.remote.wizard.probeErr = "SSH host key check failed for cnb: Host key verification failed.\nRemove UserKnownHostsFile /dev/null and run `ssh cnb` once."
+	m.screen = "remote-add-check"
+	checkView := cleanUI(m.View())
+	if !strings.Contains(checkView, "Remove UserKnownHostsFile /dev/null") {
+		t.Fatalf("expected dedicated host-key guidance in Step 2 error view:\n%s", checkView)
+	}
+	if strings.Contains(checkView, "Tip: run `ssh cnb` once in a terminal to verify host key trust and SSH key auth.") {
+		t.Fatalf("Step 2 should not duplicate generic Tip when dedicated host-key guidance is present:\n%s", checkView)
+	}
+
+	// 4. Short 45x15 popup allows scrolling Step 2 probe error view to reveal the recovery command.
+	m.width, m.height = 45, 15
+	m.scroll = 0
+	m.remote.wizard.probeErr = "SSH host key check failed for cnb: No RSA host key is known for cnb.space and you have requested strict checking. Host key verification failed.\n" +
+		sshHostKeyRecoveryHint("cnb", "Host key verification failed.", sshHostKeyConfig{
+			HostName:              "cnb.space",
+			Port:                  "22",
+			StrictHostKeyChecking: "false",
+			UserKnownHostsFile:    "/dev/null",
+		})
+	for i := 0; i < 12; i++ {
+		next, _ = m.Update(uiKey("j"))
+		m = next.(harborModel)
+	}
+	scrolledView := cleanUI(m.View())
+	if !strings.Contains(scrolledView, "ssh cnb") {
+		t.Fatalf("expected scrolled 45x15 Step 2 error view to reveal `ssh cnb`:\n%s", scrolledView)
 	}
 }

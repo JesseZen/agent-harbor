@@ -195,7 +195,12 @@ func (m harborModel) View() string {
 	if m.settings != nil && !m.servicePending {
 		return m.settings.View()
 	}
-	return m.renderedPage().view()
+	if cached, ok := m.hitCache.consumeMotionView(m.screen, m.width, m.height, m.rowHover, m.uiHover); ok {
+		return cached
+	}
+	out := m.renderedPage().view()
+	m.hitCache.storeView(m.screen, m.width, m.height, m.rowHover, m.uiHover, out)
+	return out
 }
 
 func fitBlock(s string, width, height int) string {

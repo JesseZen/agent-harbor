@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
@@ -9,7 +10,7 @@ import (
 
 func (m harborModel) codexOptionsIsSplit() bool {
 	editor := m.codexEditor
-	if editor.mode == "confirm" || editor.mode == "project" || m.width < 90 {
+	if editor.mode == "confirm" || editor.mode == "restart-confirm" || editor.mode == "project" || m.width < 90 {
 		return false
 	}
 	page := newUIPage(m.width, m.height)
@@ -37,15 +38,21 @@ func (m harborModel) codexOptionsPage() (uiPage, bool) {
 	case split:
 		leftWidth := max(42, min(50, page.Width*43/100))
 		left := newUIPage(leftWidth+2, capacity)
-		right := newUIPage(page.Width-leftWidth-4, max(capacity, len(editor.directoryDraft)+10))
+		right := newUIPage(page.Width-leftWidth-4, max(capacity, len(editor.directoryDraft)+len(editor.fieldChoices())+10))
 		m.codexOptionOverview(&left, true)
 		focused := m.codexOptionDetail(&right, editor.mode == "")
 		page.codexOptionColumns(left, right, capacity-1, focused)
 		return page.finish(0), true
+	case editor.mode == "restart-confirm" && editor.session != nil:
+		focused := renderOptionsRestartConfirm(&page, *editor.session, codexRestartChangeSummary(editor), m.notice)
+		return page.finish(max(0, focused-capacity+1)), true
 	case editor.mode == "":
 		focused := m.codexOptionOverview(&page, false)
 		editor.defaultNotes(&page)
 		addCodexOptionNote(&page, editor.choiceDescription(editor.currentChoice()))
+		if editor.field == optionModel {
+			addCodexOptionNote(&page, editor.sessionModelsNotice())
+		}
 		if editor.field == optionCompact {
 			addCodexOptionNote(&page, editor.compactNote())
 		}
@@ -58,7 +65,7 @@ func (m harborModel) codexOptionsPage() (uiPage, bool) {
 		}
 		return page.finish(max(0, focused-capacity+1)), true
 	default:
-		page.Height = max(page.Height, len(editor.directoryDraft)+10)
+		page.Height = max(page.Height, len(editor.directoryDraft)+len(editor.fieldChoices())+10)
 		focused := m.codexOptionDetail(&page, false)
 		page.Height = m.height
 		return page.finish(max(0, focused-capacity+1)), true
@@ -100,10 +107,14 @@ func (editor codexOptionEditor) controls(split bool) ([]uiAction, string) {
 		return actions, hint
 	case "confirm":
 		return []uiAction{{ID: "option:y", Label: "Save shared defaults", Key: "y"}, {ID: "option:esc", Label: "Cancel", Key: "esc"}}, ""
+	case "restart-confirm":
+		return []uiAction{{ID: "option:enter", Label: "Stop, apply & resume", Key: "enter", Primary: true}, {ID: "option:esc", Label: "Back", Key: "esc"}}, ""
 	default:
 		apply := "Apply"
 		if editor.defaults != nil {
 			apply = "Save"
+		} else if editor.isRunningSession() {
+			apply = "Apply & restart"
 		}
 		actions := []uiAction{
 			{ID: "option:ctrl+s", Label: apply, Key: "ctrl+s", Primary: true},
@@ -141,10 +152,15 @@ func (m harborModel) codexOptionOverview(page *uiPage, split bool) int {
 	}
 	focused := 0
 	leftActive := editor.mode == ""
+	hasModel := slices.Contains(fields, optionModel)
 	for _, field := range fields {
 		switch field {
-		case optionSandbox:
+		case optionModel:
 			page.groupBand("Execution", "")
+		case optionSandbox:
+			if !hasModel {
+				page.groupBand("Execution", "")
+			}
 		case optionWindow:
 			page.groupBand("Context", "")
 		case optionPostTurn:
@@ -155,6 +171,9 @@ func (m harborModel) codexOptionOverview(page *uiPage, split bool) int {
 			focused = len(page.Lines)
 		}
 		value := editor.value.displayField(field)
+		if field == optionModel {
+			value = editor.displayModelValue()
+		}
 		if field == optionResponsesFormat {
 			value = editor.responsesFormat.label()
 		}
@@ -224,6 +243,29 @@ func (editor codexOptionEditor) compactNote() string {
 		return fmt.Sprintf("%s is recommended for a %s window.", contextChoiceLabel(editor.value.recommendedCompact()), contextTokens(editor.value.ContextWindow))
 	}
 	return ""
+}
+
+func (editor codexOptionEditor) displayModelValue() string {
+	if editor.model == "" {
+		return "Inherited"
+	}
+	if editor.model == codexDefaultModel {
+		return "Codex default"
+	}
+	return cleanUI(editor.model)
+}
+
+func (editor codexOptionEditor) sessionModelsNotice() string {
+	if !editor.isMagpieSession() {
+		return ""
+	}
+	if editor.modelsRequest != nil {
+		return "Loading models from Magpie instance " + cleanUI(editor.session.InstanceID) + "…"
+	}
+	if editor.modelsLoaded != nil && editor.modelsLoaded.err != nil {
+		return "Magpie catalog unavailable: " + editor.modelsLoaded.err.Error()
+	}
+	return "Same-instance Magpie model switch (" + cleanUI(editor.session.InstanceID) + ")."
 }
 
 func (editor codexOptionEditor) reasoningNotice() string {
@@ -323,6 +365,9 @@ func (m harborModel) codexOptionDetail(page *uiPage, preview bool) int {
 		if editor.mode != "project" {
 			page.line("")
 			addCodexOptionNote(page, editor.choiceDescription(choice))
+			if editor.field == optionModel {
+				addCodexOptionNote(page, editor.sessionModelsNotice())
+			}
 			if editor.field == optionResponsesFormat && choice != string(responsesLite) {
 				addCodexOptionNote(page, editor.responsesLiteUnavailable)
 			}
@@ -344,6 +389,25 @@ func (m harborModel) codexOptionDetail(page *uiPage, preview bool) int {
 }
 
 func (editor codexOptionEditor) choiceDisplay(choice, selected string) (string, string) {
+	if editor.field == optionModel {
+		if choice == codexDefaultModel {
+			return "Codex default", "Choose model in Codex"
+		}
+		for _, candidate := range editor.availableSessionModels() {
+			if candidate.ID == choice {
+				note := cleanUI(candidate.Description)
+				if candidate.SupportsResponsesLite {
+					if note != "" {
+						note = "Lite · " + note
+					} else {
+						note = "Lite"
+					}
+				}
+				return cleanUI(choice), note
+			}
+		}
+		return cleanUI(choice), ""
+	}
 	if editor.field == optionResponsesFormat {
 		label := responsesFormat(choice).label()
 		if editor.choiceUnavailable(choice) {

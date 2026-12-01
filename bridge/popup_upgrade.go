@@ -87,9 +87,19 @@ func (f popupFiles) prepare(root string, env []string, entry packageEntry, bin s
 		var backup popupBackup
 		validBackupExec := json.Unmarshal([]byte(pending), &backup) == nil && backup.Executable != "" &&
 			(backup.Executable == bin || backup.Executable == nextBin || entry.ownsVersion(backup.Executable))
+		backupManifest := backup.effectiveManifest()
+		ownedExec := func(execPath string) bool {
+			return execPath != "" && (execPath == bin || execPath == nextBin || entry.ownsVersion(execPath))
+		}
+		previousMatchesBackupOrDest := previous == backup.Config || previous == next || ownedExec(priorBin)
+		manifestMatchesBackupOrDest := manifest == backupManifest || manifest == nextManifest ||
+			recognizedHerdrManifest(manifest, nextBin) ||
+			recognizedHerdrManifest(manifest, bin) ||
+			(ownedExec(priorBin) && recognizedHerdrManifest(manifest, priorBin))
 		if !validBackupExec || backup.Selector != entry.selector ||
 			generatedConfigExecutable(backup.Config, shortcuts) != backup.Executable ||
-			(previous != backup.Config && previous != next) || (manifest != herdrManifest(backup.Executable) && manifest != nextManifest) {
+			!recognizedHerdrManifest(backupManifest, backup.Executable) ||
+			!previousMatchesBackupOrDest || !manifestMatchesBackupOrDest {
 			return errors.New("popup upgrade journal does not match the workspace files or installation")
 		}
 		if running {
@@ -101,12 +111,12 @@ func (f popupFiles) prepare(root string, env []string, entry packageEntry, bin s
 		if err := f.restore(env, server, backup); err != nil {
 			return fmt.Errorf("popup upgrade recovery is incomplete: %w", err)
 		}
-		previous, priorBin, manifest = backup.Config, backup.Executable, herdrManifest(backup.Executable)
+		previous, priorBin, manifest = backup.Config, backup.Executable, backupManifest
 	}
 	if (running || previous != "") && (priorBin == "" || priorBin != bin && priorBin != nextBin && !entry.ownsVersion(priorBin)) {
 		return errors.New("the managed Herdr configuration is not recognized for this Harbor installation; it was left in place")
 	}
-	if manifest != "" && manifest != herdrManifest(priorBin) && !(previous == "" && manifest == nextManifest) {
+	if manifest != "" && !recognizedHerdrManifest(manifest, priorBin) && !(previous == "" && manifest == nextManifest) {
 		return errors.New("the managed Harbor plugin manifest was modified; it was left in place")
 	}
 	if entry.selector != "" {
@@ -115,7 +125,7 @@ func (f popupFiles) prepare(root string, env []string, entry packageEntry, bin s
 		}
 	}
 	if running {
-		if priorBin == nextBin && previous == next {
+		if priorBin == nextBin && previous == next && manifest == nextManifest {
 			if manifest == "" {
 				return errors.New("managed Harbor plugin manifest is missing")
 			}
@@ -130,7 +140,7 @@ func (f popupFiles) prepare(root string, env []string, entry packageEntry, bin s
 				return err
 			}
 		}
-		return f.migrate(env, server, popupBackup{previous, priorBin, entry.selector, false}, next, nextBin)
+		return f.migrate(env, server, popupBackup{Config: previous, Manifest: manifest, Executable: priorBin, Selector: entry.selector}, next, nextBin)
 	}
 	if err := os.MkdirAll(filepath.Dir(f.manifest), 0700); err != nil {
 		return err
@@ -148,8 +158,15 @@ func (f popupFiles) prepare(root string, env []string, entry packageEntry, bin s
 }
 
 type popupBackup struct {
-	Config, Executable, Selector string
-	Enabled                      bool
+	Config, Manifest, Executable, Selector string
+	Enabled                                bool
+}
+
+func (b popupBackup) effectiveManifest() string {
+	if b.Manifest != "" {
+		return b.Manifest
+	}
+	return legacyHerdrManifest(b.Executable)
 }
 
 func (f popupFiles) migrate(env []string, server popupServer, backup popupBackup, next, nextBin string) error {
@@ -190,7 +207,7 @@ func (f popupFiles) migrate(env []string, server popupServer, backup popupBackup
 }
 
 func (f popupFiles) restore(env []string, server popupServer, backup popupBackup) error {
-	if err := errors.Join(writePrivate(f.config, []byte(backup.Config)), writePrivate(f.manifest, []byte(herdrManifest(backup.Executable)))); err != nil {
+	if err := errors.Join(writePrivate(f.config, []byte(backup.Config)), writePrivate(f.manifest, []byte(backup.effectiveManifest()))); err != nil {
 		return err
 	}
 	if server.socket != "" {

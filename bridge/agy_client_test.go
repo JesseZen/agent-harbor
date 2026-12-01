@@ -397,7 +397,7 @@ fi
 		}
 
 		// Start capture with empty initial pane state, then emit the run's report (if any), then finalize.
-		startCapture, finishCapture := candidateIdentityCapture(sid, token, agyClient, startup)
+		startCapture, finishCapture := candidateIdentityCapture(sid, token, agyClient, startup, false)
 		startCapture()
 		if reportJSON != "" {
 			if err := os.WriteFile(reportFile, []byte(reportJSON), 0600); err != nil {
@@ -568,7 +568,7 @@ fi
 			return cur
 		}
 
-		startCapture, finishCapture := candidateIdentityCapture(sid, token, agyClient, startup)
+		startCapture, finishCapture := candidateIdentityCapture(sid, token, agyClient, startup, false)
 		startCapture()
 
 		// Step 1: Differing PreInvocation report B records conflict.
@@ -814,52 +814,53 @@ func TestAGYRejectsHerdrAliasAndPreservesCodexExtensionsAndDefaultNew(t *testing
 		t.Fatalf("validateProfileLaunch accepted Herdr alias antigravity_cli: %v", err)
 	}
 
-	// 2. Selecting AGY Profile must NOT allow Codex Extensions to write into AGY's data directory.
+	// 2. Selecting AGY Profile is supported in Extensions v2 (bound to Antigravity scope)
+	// while still never writing Codex config.toml into AGY's data directory.
 	ctx := context.Background()
-	if _, err := h.InspectExtensionsLocal(ctx, agyBind); !errors.Is(err, errExtensionsCodexOnly) {
-		t.Fatalf("InspectExtensionsLocal accepted AGY profile: %v", err)
+	agyScope := extensionScope{EnvKind: extEnvAGY, Binding: &agyBind}
+	if _, err := h.InspectSkillsV2(ctx, agyScope); err != nil {
+		t.Fatalf("InspectSkillsV2 rejected AGY scope: %v", err)
 	}
-	if _, err := h.InspectCodexSkills(ctx, agyBind); !errors.Is(err, errExtensionsCodexOnly) {
-		t.Fatalf("InspectCodexSkills accepted AGY profile: %v", err)
+	if _, err := h.InspectHooksV2(ctx, agyScope); err != nil {
+		t.Fatalf("InspectHooksV2 rejected AGY scope: %v", err)
 	}
-	if _, err := h.SearchSkills(ctx, agyBind, "go"); !errors.Is(err, errExtensionsCodexOnly) {
-		t.Fatalf("SearchSkills accepted AGY profile: %v", err)
+	if _, err := h.InspectMCPV2(ctx, agyScope); err != nil {
+		t.Fatalf("InspectMCPV2 rejected AGY scope: %v", err)
 	}
-	if err := h.ToggleExtension(ctx, agyBind, extensionItem{Path: filepath.Join(root, "skill", "SKILL.md")}, false); !errors.Is(err, errExtensionsCodexOnly) {
-		t.Fatalf("ToggleExtension accepted AGY profile: %v", err)
-	}
-	if _, err := h.ExtensionExecCommand(ctx, agyBind, "add", "owner/repo"); !errors.Is(err, errExtensionsCodexOnly) {
-		t.Fatalf("ExtensionExecCommand accepted AGY profile: %v", err)
+	if _, err := h.InspectPluginsV2(ctx, agyScope); err != nil {
+		t.Fatalf("InspectPluginsV2 rejected AGY scope: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, ".gemini", "antigravity-cli", "config.toml")); !os.IsNotExist(err) {
 		t.Fatal("Extensions wrote Codex config.toml into AGY data directory")
 	}
 
-	// UI guard: selecting AGY Profile keeps Extensions unbound, explains Codex-only scope,
-	// and hides unavailable Discover/Add/Update/Refresh actions and keybindings.
+	// Extensions v2 UI: selecting AGY Profile binds cleanly to Antigravity scope
+	// and enables all 5 categories, Discover, Add, Refresh, and Search.
 	m := newHarborModel(h)
 	m.activeProfile = &agyBind
-	if cmd := m.beginExtensionsInspect(); cmd != nil || m.ext.profile != nil || !strings.Contains(m.ext.err, "Codex Profiles") {
-		t.Fatalf("beginExtensionsInspect bound AGY profile: profile=%+v err=%q", m.ext.profile, m.ext.err)
+	cmd := m.beginExtensionsInspect()
+	if cmd == nil || m.ext.scope.EnvKind != extEnvAGY || m.ext.scope.Binding == nil || *m.ext.scope.Binding != agyBind {
+		t.Fatalf("beginExtensionsInspect did not bind AGY scope: scope=%+v cmd=%v err=%q", m.ext.scope, cmd != nil, m.ext.err)
 	}
 	m.screen = "extensions"
 	m.width, m.height = 100, 30
-	actions := m.extensionsActions()
-	if len(actions) != 1 || actions[0].ID != "ext:profile" {
-		t.Fatalf("Extensions exposed unavailable actions for AGY profile: %+v", actions)
-	}
 	extView := cleanUI(m.View())
-	for _, forbidden := range []string{"Discover", "Add", "Update", "Refresh", "Filter installed Skills"} {
-		if strings.Contains(extView, forbidden) {
-			t.Fatalf("Extensions view for AGY profile still showed %q:\n%s", forbidden, extView)
+	for _, want := range []string{"Antigravity", "1 Skills", "2 Hooks", "3 MCP", "4 Plugins", "5 Rules & Agents"} {
+		if !strings.Contains(extView, want) {
+			t.Fatalf("Extensions v2 view for AGY profile missing %q:\n%s", want, extView)
 		}
 	}
-	for _, k := range []string{"d", "a", "u", "r", "/"} {
-		next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)})
-		nm := next.(harborModel)
-		if cmd != nil || nm.screen != "extensions" || nm.ext.searching {
-			t.Fatalf("Extensions key %q was active for AGY profile: screen=%q searching=%v cmd=%v", k, nm.screen, nm.ext.searching, cmd != nil)
-		}
+	if strings.Contains(extView, "available only for Codex Profiles") {
+		t.Fatalf("Extensions v2 view still showed legacy Codex-only block:\n%s", extView)
+	}
+	// Verify `/` opens search and `d` opens Discover for AGY scope.
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	if !next.(harborModel).ext.searching {
+		t.Fatal("Extensions `/` search did not activate for AGY profile")
+	}
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("d")})
+	if next.(harborModel).screen != "extensions-discover" {
+		t.Fatalf("Extensions `d` did not open Discover for AGY profile: screen=%q", next.(harborModel).screen)
 	}
 
 	// 3. With AGY Profile selected, default `ah new` (Codex, Profile==nil) must still create a Codex session on the Codex Profile.

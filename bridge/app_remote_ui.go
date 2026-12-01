@@ -282,7 +282,7 @@ func (m harborModel) renderRemoteDetailPane(right *uiPage, rm remoteMachine, ok 
 			}
 			return
 		}
-		for _, line := range strings.Split(ansi.Wrap("Connect a Linux or macOS server over OpenSSH. Harbor can reuse an existing installation or deploy both Harbor and Codex automatically.", max(12, right.Width-2), ""), "\n") {
+		for _, line := range strings.Split(ansi.Wrap("Connect a Linux or macOS server over OpenSSH. Harbor can reuse an existing installation or deploy Harbor and optional AI CLIs automatically.", max(12, right.Width-2), ""), "\n") {
 			right.line(paint(fg("muted"), line))
 		}
 		right.line("")
@@ -304,6 +304,16 @@ func (m harborModel) renderRemoteDetailPane(right *uiPage, rm remoteMachine, ok 
 		right.line("")
 		for _, w := range strings.Split(ansi.Wrap("Error: "+cleanUI(rm.Error), max(12, right.Width-2), ""), "\n") {
 			right.line(paint(fg("bad"), w))
+		}
+		if isSSHHostKeyError(rm.Error) {
+			hint := cleanUI(rm.Hint)
+			if hint == "" {
+				hint = cleanUI(sshHostKeyRecoveryHint(rm.Target, rm.Error, sshHostKeyConfig{}))
+			}
+			right.line("")
+			for _, w := range strings.Split(ansi.Wrap(hint, max(12, right.Width-2), ""), "\n") {
+				right.line(paint(fg("warn"), w))
+			}
 		}
 	}
 	right.line("")
@@ -485,6 +495,19 @@ func (m harborModel) remoteWizardTargetPage() uiPage {
 				if matched.ProxyJump != "" {
 					renderDetailKV(&right, "ProxyJump", matched.ProxyJump, 14)
 				}
+				if sshKnownHostsDisabled(matched.UserKnownHostsFile) || sshKnownHostsFirstDisabled(matched.UserKnownHostsFile) {
+					right.line("")
+					warnMsg := fmt.Sprintf("Warning: UserKnownHostsFile %s skips user known_hosts; strict host-key verification requires a trusted host key.", cleanUI(matched.UserKnownHostsFile))
+					for _, line := range strings.Split(ansi.Wrap(warnMsg, max(12, rightW), ""), "\n") {
+						right.line(paint(fg("warn"), line))
+					}
+				} else if sshStrictHostKeyDisabled(matched.StrictHostKeyChecking) {
+					right.line("")
+					warnMsg := "Warning: StrictHostKeyChecking=no is overridden; host key must be saved in known_hosts."
+					for _, line := range strings.Split(ansi.Wrap(warnMsg, max(12, rightW), ""), "\n") {
+						right.line(paint(fg("warn"), line))
+					}
+				}
 			}
 		}
 		right.line("")
@@ -540,25 +563,50 @@ func (m harborModel) remoteWizardCheckPage() uiPage {
 	footer := newUIPage(m.width, m.height)
 	if w.probing {
 		p.line("")
-		p.line(paint(fg("brand"), fmt.Sprintf("Checking SSH access, platform, Harbor and Codex on %s…", cleanUI(w.targetParsed.Target))))
-		p.line(paint(fg("muted"), "Non-interactive OpenSSH check (BatchMode=yes)."))
+		p.line(paint(fg("brand"), fmt.Sprintf("Checking SSH access, platform, Harbor and AI CLIs on %s…", cleanUI(w.targetParsed.Target))))
+		p.line(paint(fg("muted"), "Non-interactive OpenSSH check (BatchMode=yes, StrictHostKeyChecking=yes)."))
 		footer.shortcuts([]uiAction{{ID: "remote-act:esc", Label: "Cancel", Key: "esc"}}, m.uiFocus)
 		return p.withFooter(footer, m.height, 0)
 	}
 	if w.probeErr != "" || w.probe == nil {
+		p = newUIPage(m.width, 10000)
+		p.title("Add remote machine")
+		p.line(m.wizardStepHeader(2))
+		p.PinnedTop = 2
 		p.line("")
 		p.line(paint(fg("bad"), "Could not check "+cleanUI(w.targetParsed.Target)))
 		p.line("")
-		for _, line := range strings.Split(ansi.Wrap(cleanUI(w.probeErr), max(12, m.width-4), ""), "\n") {
+		errHead, errGuidance, hasGuidance := strings.Cut(w.probeErr, "\n")
+		for _, line := range strings.Split(ansi.Wrap(cleanUI(errHead), max(12, m.width-4), ""), "\n") {
 			p.line(paint(fg("text"), line))
 		}
 		p.line("")
-		p.line(paint(fg("muted"), fmt.Sprintf("Tip: run `ssh %s` once in a terminal to verify host key trust and SSH key auth.", w.targetParsed.Target)))
+		switch {
+		case hasGuidance && strings.TrimSpace(errGuidance) != "":
+			role := "muted"
+			if isSSHHostKeyError(w.probeErr) {
+				role = "warn"
+			}
+			for _, line := range strings.Split(ansi.Wrap(cleanUI(errGuidance), max(12, m.width-4), ""), "\n") {
+				p.line(paint(fg(role), line))
+			}
+		case isSSHHostKeyError(w.probeErr):
+			hint := cleanUI(sshHostKeyRecoveryHint(w.targetParsed.Target, w.probeErr, sshHostKeyConfig{}))
+			for _, line := range strings.Split(ansi.Wrap(hint, max(12, m.width-4), ""), "\n") {
+				p.line(paint(fg("warn"), line))
+			}
+		default:
+			tip := fmt.Sprintf("Tip: run `ssh %s` once in a terminal to verify host key trust and SSH key auth.", sshShellArg(w.targetParsed.Target))
+			for _, line := range strings.Split(ansi.Wrap(tip, max(12, m.width-4), ""), "\n") {
+				p.line(paint(fg("muted"), line))
+			}
+		}
 		footer.shortcuts([]uiAction{
 			{ID: "remote-act:r", Label: "Retry check", Key: "r", Primary: true},
 			{ID: "remote-act:esc", Label: "Back", Key: "esc"},
 		}, m.uiFocus)
-		return p.withFooter(footer, m.height, 0)
+		footer.Hint = scrollHint
+		return p.withFooter(footer, m.height, m.scroll)
 	}
 
 	if w.editingField != "" {
@@ -578,7 +626,7 @@ func (m harborModel) remoteWizardCheckPage() uiPage {
 			{ID: "remote-act:r", Label: "Re-check", Key: "r"},
 			{ID: "remote-act:esc", Label: "Back", Key: "esc"},
 		}, m.uiFocus)
-		footer.Hint = "↑↓/jk select · ↵ toggle/continue"
+		footer.Hint = "↑↓/jk select · ←/→ cycle · space toggle · ctrl+s connect"
 	}
 	footerBar := footer.shortcutBar()
 
@@ -607,15 +655,16 @@ func (m harborModel) remoteWizardCheckPage() uiPage {
 
 	leftW := max(1, m.width-2)
 	if split {
-		leftW = max(44, min(54, m.width*52/100))
+		leftW = max(44, min(56, m.width*54/100))
 	}
-	left := newUIPage(leftW+2, max(available, 30))
+	left := newUIPage(leftW+2, max(available, 34))
+	left.FieldColumn = min(18, max(11, leftW*34/100))
 
 	// Compact Server Check block (all remote-origin strings sanitized via cleanUI).
 	probe := w.probe
-	okMark, warnMark := "✓", "!"
+	okMark, warnMark, dotMark := "✓", "!", "·"
 	if asciiUI() {
-		okMark, warnMark = "+", "!"
+		okMark, warnMark, dotMark = "+", "!", "."
 	}
 	left.groupBand("Server check", cleanUI(probe.OS)+"/"+cleanUI(probe.Arch))
 	left.line("  " + paint(fg("ok"), okMark) + " " + paint(fg("text"), "SSH reachable") + "  " + paint(fg("muted"), cleanUI(probe.Target)))
@@ -624,71 +673,107 @@ func (m harborModel) remoteWizardCheckPage() uiPage {
 	} else {
 		left.line("  " + paint(fg("warn"), warnMark) + " " + paint(fg("text"), "Harbor") + "  " + paint(fg("warn"), "Not installed"))
 	}
-	if probe.CodexStatus != nil {
-		compat := normalizeCodexCompatibility(probe.CodexStatus.Compatibility)
-		role := "ok"
-		mark := okMark
-		if compat == "limited" {
-			role, mark = "warn", warnMark
-		} else if compat != "compatible" {
-			role, mark = "bad", warnMark
-		}
-		summary := compat
-		if ver := cleanUI(probe.CodexStatus.Version); ver != "" {
-			summary = ver + " (" + compat + ")"
-		}
-		left.line("  " + paint(fg(role), mark) + " " + paint(fg("text"), "Codex CLI") + "  " + paint(fg(role), cleanUI(summary)))
-	} else if probe.CodexPath != "" {
-		left.line("  " + paint(fg("ok"), okMark) + " " + paint(fg("text"), "Codex CLI") + "  " + paint(fg("muted"), cleanUI(orUnknown(probe.CodexVersion))+" (verified after Harbor install)"))
-	} else {
-		left.line("  " + paint(fg("warn"), warnMark) + " " + paint(fg("text"), "Codex CLI") + "  " + paint(fg("warn"), "Not on PATH (checked after Harbor install)"))
-	}
+	left.line("  " + paint(fg("muted"), dotMark) + " " + paint(fg("text"), "Runtime") + "  " + paint(fg("muted"), cleanUI(remoteProbeRuntimeSummary(probe))))
 
-	left.groupBand("Setup options", "")
 	opts := m.wizardCheckOptions()
 	cursor := min(max(0, w.checkCursor), max(0, len(opts)-1))
 	focusedLine := 0
+	lastGroup := ""
 	for i, opt := range opts {
+		if opt.Group != lastGroup {
+			lastGroup = opt.Group
+			switch opt.Group {
+			case "harbor":
+				left.groupBand("Harbor", "")
+			case "clis":
+				meta := "optional"
+				if n := len(w.selectedCLIList()); n > 0 {
+					meta = fmt.Sprintf("%d selected", n)
+				}
+				left.groupBand("AI CLIs", meta)
+			case "advanced":
+				left.groupBand("Advanced", "")
+			}
+		}
 		id := "remote-opt:" + opt.ID
-		rs := m.rowStyle(id, i == cursor && w.editingField == "", opt.Selected)
+		isCur := i == cursor && w.editingField == ""
 		y := len(left.Lines)
 		if i == cursor {
 			focusedLine = y
 		}
 		switch opt.Kind {
-		case "harbor":
-			radio := "○ "
-			if opt.Selected {
-				radio = "● "
-			}
-			if asciiUI() {
-				radio = "( ) "
-				if opt.Selected {
-					radio = "(o) "
+		case "harbor-mode", "harbor-binary", "cli-source", "advanced":
+			left.controlRow(uiControlRow{
+				ID:         id,
+				Label:      opt.Label,
+				Value:      opt.Value,
+				Cursor:     isCur,
+				Hovered:    m.rowHover == id || strings.HasPrefix(m.rowHover, id+":"),
+				ActivePane: true,
+				Stepper:    opt.Stepper,
+				Drill:      opt.Drill,
+			})
+		case "cli-item":
+			rs := m.rowStyle(id, isCur, opt.Checked)
+			box, boxRole := "[ ] ", "muted"
+			switch {
+			case opt.Installed:
+				box, boxRole = okMark+"   ", "ok"
+			case opt.ReadOnly:
+				box, boxRole = dotMark+"   ", "muted"
+			case opt.Checked:
+				box, boxRole = "[x] ", "brand"
+				if !asciiUI() {
+					box = "[✓] "
 				}
 			}
-			prefix := rs.marker() + radio
-			labelText := ansi.Truncate(cleanUI(opt.Label), max(8, leftW-ansi.StringWidth(prefix)), "…")
-			line := paint(rs.style("text"), prefix+labelText)
-			// Only show compact inline value for Reuse (version) or Custom path when set.
-			if (opt.ID == "harbor:reuse" || (opt.Field == remoteFieldBinary && strings.TrimSpace(w.customBinary) != "")) &&
-				split && leftW-ansi.StringWidth(prefix+labelText) > 10 {
-				valW := max(4, leftW-ansi.StringWidth(prefix+labelText)-2)
-				line += "  " + paint(rs.style("muted"), ansi.Truncate(cleanUI(opt.Value), valW, "…"))
+			prefix := rs.marker()
+			labelMax := max(11, left.FieldColumn-ansi.StringWidth(prefix)-ansi.StringWidth(box)+4)
+			label := ansi.Truncate(cleanUI(opt.Label), labelMax, "…")
+			pad := strings.Repeat(" ", max(2, labelMax-ansi.StringWidth(label)))
+			usedW := ansi.StringWidth(prefix) + ansi.StringWidth(box) + ansi.StringWidth(label) + len(pad)
+			valW := max(4, leftW-usedW)
+			valRole := "muted"
+			if opt.Installed {
+				valRole = "ok"
+			} else if opt.Checked {
+				valRole = "value"
+			}
+			labelRole := "text"
+			if opt.ReadOnly && !isCur {
+				labelRole = "muted"
+			}
+			left.line(
+				paint(rs.style(labelRole), prefix) +
+					paint(rs.style(boxRole), box) +
+					paint(rs.style(labelRole), label+pad) +
+					paint(rs.style(valRole), ansi.Truncate(cleanUI(opt.Value), valW, "…")),
+			)
+			left.hit(id, 1, y, leftW, 1)
+		case "cli-more":
+			rs := m.rowStyle(id, isCur, false)
+			arrow := "▸ "
+			if w.moreCLIsOpen {
+				arrow = "▾ "
+			}
+			if asciiUI() {
+				arrow = "> "
+				if w.moreCLIsOpen {
+					arrow = "v "
+				}
+			}
+			prefix := rs.marker() + arrow
+			label := cleanUI(opt.Label)
+			line := paint(rs.style("section"), prefix+label)
+			if opt.Value != "" {
+				rem := leftW - ansi.StringWidth(prefix) - ansi.StringWidth(label) - 2
+				if rem > 6 {
+					line += "  " + paint(rs.style("muted"), ansi.Truncate(cleanUI(opt.Value), rem, "…"))
+				}
 			}
 			left.line(line)
-		case "codex", "advanced":
-			prefix := rs.marker()
-			labelW := 16
-			if leftW < 40 {
-				labelW = 14
-			}
-			label := ansi.Truncate(cleanUI(opt.Label), labelW, "…")
-			pad := strings.Repeat(" ", max(2, labelW-ansi.StringWidth(label)))
-			valW := max(6, leftW-ansi.StringWidth(prefix)-labelW-2)
-			left.line(paint(rs.style("text"), prefix+label+pad) + paint(rs.style("value"), ansi.Truncate(cleanUI(opt.Value), valW, "…")))
+			left.hit(id, 1, y, leftW, 1)
 		}
-		left.hit(id, 1, y, leftW, 1)
 	}
 
 	if w.editingField != "" {
@@ -706,14 +791,40 @@ func (m harborModel) remoteWizardCheckPage() uiPage {
 		renderDetailKV(&right, "Machine name", orPlaceholder(w.machineName, w.targetParsed.DefaultName), 14)
 		renderDetailKV(&right, "SSH target", w.targetParsed.Target, 14)
 		renderDetailKV(&right, "Harbor", harborModeSummary(w), 14)
-		renderDetailKV(&right, "Codex", codexModeLabel(w.codexMode, probe.CodexStatus), 14)
+		selNames := w.selectedCLINames()
+		if len(selNames) == 0 {
+			renderDetailKV(&right, "AI CLIs", "None (install later in CLI clients)", 14)
+		} else {
+			renderDetailKV(&right, "AI CLIs", strings.Join(selNames, ", "), 14)
+			renderDetailKV(&right, "CLI source", remoteCLISourceLabel(w.effectiveCLISource()), 14)
+		}
 		renderDetailKV(&right, "Client mode", "Server native (--native)", 14)
 		if w.stateDir != "" {
 			renderDetailKV(&right, "State dir", w.stateDir, 14)
 		}
 		right.line("")
-		for _, line := range strings.Split(ansi.Wrap("Uses the server's own client login and config. Local credentials and history are never copied.", max(12, rightW), ""), "\n") {
+		for _, line := range strings.Split(ansi.Wrap("Harbor connects and saves the machine first; selected AI CLIs install afterward so download issues never block connecting.", max(12, rightW), ""), "\n") {
 			right.line(paint(fg("muted"), line))
+		}
+		if len(selNames) > 0 && w.effectiveCLISource() == remoteInstallCNMirror && !probe.HasNPM {
+			right.line("")
+			for _, line := range strings.Split(ansi.Wrap("Warning: npm was not found on the server. China mirror requires npm; switch to Local upload (Codex) or install Node.js first.", max(12, rightW), ""), "\n") {
+				right.line(paint(fg("warn"), line))
+			}
+		} else if len(selNames) > 0 && w.effectiveCLISource() == remoteInstallLocalUpload {
+			hasNonCodex := false
+			for _, id := range w.selectedCLIList() {
+				if id != "codex" {
+					hasNonCodex = true
+					break
+				}
+			}
+			if hasNonCodex {
+				right.line("")
+				for _, line := range strings.Split(ansi.Wrap("Note: Local upload transfers Codex over SSH; other selected CLIs will install from Official source.", max(12, rightW), ""), "\n") {
+					right.line(paint(fg("warn"), line))
+				}
+			}
 		}
 		if probe.CodexStatus != nil && probe.CodexStatus.Warning != "" {
 			right.line("")
@@ -782,6 +893,31 @@ func (m harborModel) remoteWizardCheckPage() uiPage {
 	return p.dockFooter(footerBar, m.height, 0)
 }
 
+func remoteProbeRuntimeSummary(p *remoteProbeResult) string {
+	if p == nil {
+		return "unknown"
+	}
+	npmPart := "npm missing"
+	if p.HasNPM {
+		npmPart = "npm ready"
+	}
+	var found []string
+	for _, spec := range remoteWizardCLICatalog() {
+		if p.cliIsInstalled(spec.ID) {
+			if st := p.cliStatusFor(spec.ID); st != nil && st.Version != "" {
+				found = append(found, spec.ID+" "+st.Version)
+			} else {
+				found = append(found, spec.ID)
+			}
+		}
+	}
+	cliPart := "CLIs: none"
+	if len(found) > 0 {
+		cliPart = "CLIs: " + strings.Join(found, ", ")
+	}
+	return npmPart + " · " + cliPart
+}
+
 func harborModeSummary(w remoteWizardState) string {
 	switch w.harborMode {
 	case remoteInstallRemote:
@@ -792,7 +928,7 @@ func harborModeSummary(w remoteWizardState) string {
 		if strings.TrimSpace(w.customBinary) != "" {
 			return cleanUI(w.customBinary)
 		}
-		if w.probe != nil && w.probe.HarborPath != "" {
+		if w.probe != nil && w.probe.HarborPath != "" && !w.harborCustom {
 			return "Reuse " + cleanUI(w.probe.HarborPath)
 		}
 		return "Custom path"
@@ -826,6 +962,8 @@ func (m harborModel) remoteWizardProgressPage() uiPage {
 			}
 		case remoteStepFailed:
 			badge, role = "[!]", "bad"
+		case remoteStepSkipped:
+			badge, role = "[-]", "muted"
 		}
 		line := "  " + paint(fg(role).Bold(st.State == remoteStepRunning), badge) + " " + paint(fg("text"), cleanUI(st.Label))
 		if st.Detail != "" {
@@ -842,9 +980,16 @@ func (m harborModel) remoteWizardProgressPage() uiPage {
 		footer.shortcuts([]uiAction{{ID: "remote-act:esc", Label: "Cancel", Key: "esc"}}, m.uiFocus)
 	case w.setupDone:
 		p.line("")
-		p.line(paint(fg("ok").Bold(true), fmt.Sprintf("Saved %q.", cleanUI(name))))
-		for _, line := range strings.Split(ansi.Wrap(fmt.Sprintf("Select %q in Herdr's machine sidebar to open its remote Harbor workspace.", name), max(12, m.width-4), ""), "\n") {
-			p.line(paint(fg("muted"), line))
+		if w.setupSkippedCLIs {
+			p.line(paint(fg("ok").Bold(true), fmt.Sprintf("Saved %q (skipped remaining CLI installs).", cleanUI(name))))
+			for _, line := range strings.Split(ansi.Wrap(fmt.Sprintf("Select %q in Herdr's machine sidebar. You can install or configure AI CLIs anytime in CLI clients.", name), max(12, m.width-4), ""), "\n") {
+				p.line(paint(fg("muted"), line))
+			}
+		} else {
+			p.line(paint(fg("ok").Bold(true), fmt.Sprintf("Saved %q.", cleanUI(name))))
+			for _, line := range strings.Split(ansi.Wrap(fmt.Sprintf("Select %q in Herdr's machine sidebar to open its remote Harbor workspace.", name), max(12, m.width-4), ""), "\n") {
+				p.line(paint(fg("muted"), line))
+			}
 		}
 		footer.shortcuts([]uiAction{{ID: "remote-act:enter", Label: "Done", Key: "enter", Primary: true}}, m.uiFocus)
 	case w.setupErr != "":
@@ -852,15 +997,91 @@ func (m harborModel) remoteWizardProgressPage() uiPage {
 		for _, line := range strings.Split(ansi.Wrap("Failed: "+cleanUI(w.setupErr), max(12, m.width-4), ""), "\n") {
 			p.line(paint(fg("bad"), line))
 		}
-		actions := []uiAction{
-			{ID: "remote-act:r", Label: "Retry", Key: "r", Primary: true},
-		}
-		if w.harborMode == remoteInstallRemote || w.harborMode == remoteInstallLocalUpload || w.codexMode == remoteInstallRemote || w.codexMode == remoteInstallLocalUpload || w.codexMode == remoteInstallAuto {
-			switchLabel := "Switch to local upload"
-			if w.harborMode == remoteInstallLocalUpload || w.codexMode == remoteInstallLocalUpload {
-				switchLabel = "Switch to server download"
+		if w.setupErrIsNetwork {
+			tip := ""
+			if w.failedOnCLIStep() {
+				srcName := "official source"
+				switch w.effectiveCLISource() {
+				case remoteInstallCNMirror:
+					srcName = "China mirror (npmmirror)"
+				case remoteInstallLocalUpload:
+					srcName = "local upload"
+				}
+				switch {
+				case w.canRetryWithCNMirror() && w.probe != nil && w.probe.HasNPM:
+					tip = fmt.Sprintf("Network issue reaching %s. Server has npm — press m to retry via China mirror (npmmirror), or d to skip CLI.", srcName)
+				case w.canRetryWithLocalUpload():
+					tip = fmt.Sprintf("Network issue reaching %s. Press s to download locally and upload over SSH, or d to skip CLI.", srcName)
+				case w.canRetryWithCNMirror():
+					tip = fmt.Sprintf("Network issue reaching %s. Try China mirror (m, requires npm) or press d to skip CLI.", srcName)
+				default:
+					tip = fmt.Sprintf("Network issue via %s. Press d to skip CLI and finish connecting.", srcName)
+				}
+			} else if (w.setupErrStepID == "" || w.setupErrStepID == "install-harbor") && w.completedHarborPath == "" && w.harborMode == remoteInstallRemote {
+				tip = "Network issue reaching GitHub from server. Press s to download Harbor locally and upload over SSH."
 			}
-			actions = append(actions, uiAction{ID: "remote-act:s", Label: switchLabel, Key: "s"})
+			if tip != "" {
+				p.line("")
+				for _, line := range strings.Split(ansi.Wrap("Tip: "+tip, max(12, m.width-4), ""), "\n") {
+					p.line(paint(fg("warn"), line))
+				}
+			}
+		}
+		if w.setupLog && strings.TrimSpace(w.setupErrLog) != "" {
+			p.line("")
+			p.groupBand("Diagnostic log", "")
+			for _, rawLine := range strings.Split(strings.ReplaceAll(w.setupErrLog, "\r\n", "\n"), "\n") {
+				cleanedLine := strings.TrimSpace(cleanUI(rawLine))
+				if cleanedLine == "" {
+					continue
+				}
+				for _, wrapped := range strings.Split(ansi.Wrap(cleanedLine, max(12, m.width-4), ""), "\n") {
+					p.line(paint(fg("muted"), "  "+wrapped))
+				}
+			}
+		}
+
+		actions := []uiAction{}
+		hasPrimary := false
+		if w.failedOnCLIStep() {
+			if w.canRetryWithCNMirror() {
+				prim := w.setupErrIsNetwork && (w.probe == nil || w.probe.HasNPM)
+				if prim {
+					hasPrimary = true
+				}
+				actions = append(actions, uiAction{ID: "remote-act:m", Label: "China mirror", Key: "m", Primary: prim})
+			}
+			if w.canRetryWithLocalUpload() {
+				prim := !hasPrimary && w.setupErrIsNetwork
+				if prim {
+					hasPrimary = true
+				}
+				actions = append(actions, uiAction{ID: "remote-act:s", Label: "Local upload", Key: "s", Primary: prim})
+			}
+			if w.canSkipFailedCLIs() {
+				actions = append(actions, uiAction{ID: "remote-act:d", Label: "Skip CLI & done", Key: "d"})
+			}
+			actions = append(actions, uiAction{ID: "remote-act:r", Label: "Retry", Key: "r", Primary: !hasPrimary})
+		} else {
+			if w.canRetryWithLocalUpload() {
+				switchLabel := "Switch to local upload"
+				if w.harborMode == remoteInstallLocalUpload {
+					switchLabel = "Switch to server download"
+				}
+				prim := w.setupErrIsNetwork && w.harborMode == remoteInstallRemote
+				if prim {
+					hasPrimary = true
+				}
+				actions = append(actions, uiAction{ID: "remote-act:s", Label: switchLabel, Key: "s", Primary: prim})
+			}
+			actions = append([]uiAction{{ID: "remote-act:r", Label: "Retry", Key: "r", Primary: !hasPrimary}}, actions...)
+		}
+		if strings.TrimSpace(w.setupErrLog) != "" {
+			logLabel := "Full log"
+			if w.setupLog {
+				logLabel = "Hide log"
+			}
+			actions = append(actions, uiAction{ID: "remote-act:i", Label: logLabel, Key: "i"})
 		}
 		actions = append(actions, uiAction{ID: "remote-act:esc", Label: "Back to setup", Key: "esc"})
 		footer.shortcuts(actions, m.uiFocus)

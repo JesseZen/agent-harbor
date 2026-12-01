@@ -27,7 +27,8 @@ Profile、切换共享与独立 Profile、按选定绑定启动并准备 hook，
 `Supported`，使用专属现有环境 Profile。Connection 和 Model 只读，登录、
 模型与目录信任在 Claude 终端处理。恢复准备沿用 Prepare、Skip、Cancel。
 未绑定或借用 Codex 环境 ID 的旧 Claude 会话可在 Profiles 核对原配置路径并认领。
-Accounts 指引用户回到原生终端，Extensions 仅接受 Codex Profile。
+Accounts 指引用户回到原生终端。Extensions v2 选中 Claude Profile 时使用
+Shared 范围，暂无 Claude 专用范围。
 
 Sessions 在目录信任提示期间显示 Pending ID。正式上报后，恢复确认展示
 `claude --resume <UUID>`、Profile 和配置目录。连接摘要变更会提示复核。
@@ -39,6 +40,60 @@ macOS arm64 隔离 Herdr 0.9.5 / tmux 3.6b 四尺寸弹窗验证通过。
 活动写入者、目录替换与缺失 transcript 的阻断。另在真实恢复启动中注入
 错误 hook 报告，确认原 UUID 保留并进入冲突复核。Linux amd64、隔离 SSH
 远端与真实账号登录仍待实机验证。[验收步骤](../bridge/tests/README.md#claude-code-stage-1)
+
+## Connections › Models › Model Race Web（2026-11-29）
+
+已实现（精简 TUI `bridge/app_model_race.go`、`bridge/app_model_race_ui.go`、`bridge/app_model_race_test.go` + 后台回环 Web 守护进程与零构建前端 `bridge/model_race.go`、`bridge/model_race_http.go`、`bridge/model_race_preview.go`、`bridge/model_race_web.go`、`bridge/raceweb/{index.html,app.css,app.js}`、`bridge/model_race_test.go`、`bridge/model_race_web_test.go` 及 `main.go` / `app.go` / `app_feedback.go` / `app_page_routes.go` / `app_header_controls.go` / `app_magpie_ui.go` / `app_help_ui.go` 注册）：
+- **入口与非回归**：在 `Connections`（`Magpie gateways`）保留既有 `Enter`（Manage selected providers）、`s`/`x`/`w`/`b`/`i`/`m` 与 `New session` 流程，为选中已验证 Magpie 实例提供 `o Models`（未验证实例沿用单处禁用原因提示，不进入不可用页面）。进入 `Models` 时通过 `modelRaceInstanceIdentity(r.magpieInstance)` 绑定当前已验证实例身份，若同 ID 同地址被重绑到不同配置身份，立即清空过时目录与搜索词。
+- **只读可搜索 `Models` 页（`race-models`）**：异步加载 `Catalog(instanceID)`，无搜索词时复用 `groupBand` 分组（`Routing groups` / 各 provider），`/` 实时过滤（直配 ID/显示名优先于描述模糊命中，文本输入独占 `q`/`?`/`r`/`hjkl` 等字符，逐层 `Esc` 清除/失焦/返回）；底部信息带展示当前聚焦模型的显示名、`SupportedEfforts` 与说明；`r` 刷新、`Enter`（`Race (Web)`）或双击当前行异步拉起/复用后台本地 Race Web 服务并经 `0600` 私有跳转文件打开浏览器（预选当前实例与聚焦模型）；关闭弹窗（`q`/`Ctrl+C`/顶栏 `✕`）不中断后台 Web 服务。
+- **后台本地 Race Web 与 CLI（`ah race [status|stop]` / `_race-web`）**：
+  - 仅监听 `127.0.0.1` 回环端口，通过 `web.lock` + `web.json` + `web.key`（`0600`）复用或安全停止自有守护进程，默认空闲 30 分钟（无 SSE 客户端且无在途运行）自动退出；通过 `Host` 校验、`/auth` 一次性换取 `HttpOnly; SameSite=Lax` 会话 Cookie 并剥离 URL 令牌、严格 CSP（`script-src 'self'`，无内联脚本）与写接口 `X-Harbor-Race` 头防 CSRF。
+  - **自由混搭槽位与自定义题目**：支持 1–8 个独立槽位，每槽自选模型/路由组、`Effort`、可选 `max_output_tokens` 与题型（`Custom` 含可自定义主题变量的 `SVG Draw` 与 `Free Prompt` / `Candy` / `Fingerprint`），提供一键 `1 Route Suite` 与批量应用抽屉；通过 SSE（`/api/instances/{id}/events`）实时流式推送进度、TTFT、总耗时、实际观测路由/fallback 与完整上游失败/截断原因；同轮多槽 `Fingerprint` 共享 3 道 ModelTrace 挑战题，`observedRoute` 持续推进 `after=<seq>` 等待路由完成，ModelTrace 离线仅在 Fingerprint 槽提示而不阻断其他槽位；独立 SVG 输出经后端校验后以 `data:image/svg+xml;base64,...` 在卡片内原地并排预览；当前会话结果与磁盘历史隔离，支持历史查看与回填。
+
+验证结果（macOS arm64）：
+- 隔离环境下 `TERM=xterm-256color LANG=en_US.UTF-8 GOWORK=off go vet ./...` 与 `-race` 专项组（`TestModelRace*`、`TestRaceWeb*`、`TestConnection*`、`TestHeaderControls*`、`TestCatalog*`）全部通过。
+- 隔离真实 Herdr `0.9.5` / tmux 四尺寸门禁 `bridge/tests/model_race_popup.py` 及真实无头 Chrome 端到端（`file://open.html -> /auth -> 303`、历史隔离、SVG 变量模板与预览、桌面与窄屏截图目检、零控制台/网络错误）通过，并完成本地 ModelTrace + 真实路由 `Likely gpt-6.2-sol` 实测。
+
+待验证项：
+- Unicode 15 PNG 渲染复核、Linux amd64 / 远端工作区实机。
+
+## 会话参数编辑、Codex 同实例换模型、`ah edit` 与运行中一键重启恢复（2026-11-29）
+
+已实现：
+- **服务层与持久化**（`bridge/session_edit.go`、`bridge/store.go`、`bridge/codex_joined.go`、`bridge/magpie_codex.go`、`bridge/codex_options_runtime.go`、`bridge/session_codex_options.go`）：
+  - 新增 `SaveSessionCodexUpdate` 与 `SessionMagpieCatalog`：允许对已停止的 Codex 会话更新所有 launch options，并允许 Magpie Codex 会话在同一已记录 Magpie 实例内切换模型与 `Responses format`（不跨 Profile、不跨连接模式、不跨实例、严拒被禁 Antigravity 路由）；caller-only 会话记录 `magpie_model_override` 并在下次 resume 注入 `-c model=...`（未改过的既有会话仍保持原样让 Codex 恢复线程模型），API-only 会话同步更新归属该会话的 `agent-harbor-<id>.config.toml`（保留既有标志与无关配置）。
+  - 新增独立 `Setsid` 后台 worker（`_reconfigure-session` / `ReconfigureRunningSession`）：在发送 `SIGTERM` 前完成参数校验、模型目录校验、进程归属与单一无冲突对话恢复前置校验；通过后再执行停进程 → 等待退出落盘 → 保存新参数 → 关闭旧窗格 → 原对话 ID 恢复新窗格（即使从目标窗格自身弹窗发起也不会被中途中断）。
+- **CLI 与 Skill**（`bridge/session_edit_command.go`、`bridge/main.go`、`bridge/agent_harbor_skill.md`）：
+  - 新增 `ah edit [FLAGS] <SESSION_ID>`：支持 Codex（含 Magpie 同实例 `--model`、`--responses-format`）与 AGY 全量参数修改、`inherit` / `--clear-*` / `--reset`、`--json` 输出，以及 `--restart --yes`（对 `idle`/`done` 运行中会话一键停/改/恢复，默认拒绝 `working` 与 `blocked`）。
+  - 更新 `agent_harbor_skill.md`：补齐 `herdr agent send-keys`（`esc`/`ctrl+c`/`enter`）、`herdr pane send-text` 与 `ah edit` / `--restart` 用法，明确禁止用模拟按键盲操作 `/model` 菜单或擅自确认 `blocked` 弹窗。
+- **TUI 入口与运行中确认流**（`bridge/app_session_edit.go`、`bridge/app_codex_options*.go`、`bridge/app_agy_options*.go`、`bridge/app_sessions_ui.go`、`bridge/app.go`、`bridge/app_secondary_ui.go`、`bridge/app_header_controls.go`、`bridge/app_review_ui.go`）：
+  - `Sessions` 列表 `More…` 与快捷键 `O`（`Shift+O`，不与 `o` 预览展开冲突）以及 `Session details` 的 `o` 对所有受管 Codex/AGY 会话（含运行中）常驻开放 `Options`。
+  - Codex Magpie 会话 `Options` 的 `Execution` 顶部新增 `Model` 项并接入 `Responses format` 联动；运行中会话主动作显示 `Apply & restart`，按 `Ctrl+S` 进入单列 `restart-confirm` 确认页（`Working` 展示琥珀色中断告警，`Blocked`/无对话 ID/冲突直接拒绝并说明原因，`Esc` 保留草稿返回编辑页）。
+
+验证结果（macOS arm64）：
+- 隔离 `env -i` 下 `GOWORK=off go vet ./...`、专项 `-race` 回归组（`TestSaveSessionCodexUpdate*`、`TestRunningRestartBlockReason`、`TestEditSessionCommand*`、`TestAgentSkillDocuments*`、`TestTUISessionsOptions*`、`TestTUIRunningSession*`、`TestTUISessionEditViewports*`）及全量 `go test -count=1 ./...`（配合原生 `herdr` 复验 `onboarding_test.go`）全部通过。
+- 隔离真实 Herdr `0.9.5` / tmux 四尺寸弹窗门禁 `bridge/tests/session_reconfigure_popup.py`（外层 `160×45`、`100×30`、`80×24`、`60×24`）通过，实测编译版 `agent-harbor edit --json` 与弹窗 `More…` → `O` → `Codex options` → 切换模型 → `^S` 保存并落盘。
+
+待验证项：
+- 真实运行中 Codex/AGY 客户端的端到端 `ah edit --restart` 与 TUI `Apply & restart` 实机重启恢复、Unicode 15 PNG 重渲染、Linux amd64 / 远端工作区实机与原生终端像素截图。
+
+## Remote SSH 向导多 CLI / 源切换 / 网络诊断与开屏方案 A（2026-11-29）
+
+已实现：
+- **Remote SSH 3 步向导升级**（`bridge/remote_install.go`、`bridge/app_remote.go`、`bridge/app_remote_ui.go`、`bridge/cli_install.go`）：
+  - 探针新增远端 `npm` 与多 CLI 检测（有 Harbor 时走 `cli status --json`，兼容旧版单对象回退）；Step 2 改用 `groupBand` + `controlRow` 步进器（`Method`、`Source`）与多 CLI 勾选列表（Codex / Claude Code / Antigravity 及折叠 `More CLIs`：Gemini CLI / OpenCode / Pi），**默认全不勾**，右侧摘要主动提示缺 `npm` 或离线传包适用范围。
+  - Step 3 调整为先 `Prepare` + `Save machine in Herdr`，再按需安装勾选的 CLI；修复 `firstDiagnosticLine` 被 SSH `Warning: Permanently added...` 吞掉真实报错的缺陷，接入网络失败判定与 `i Full log` 展开。
+  - 失败恢复按断点复用已成功步骤（不再重下 Harbor 或重复保存机器），CLI 网络失败时优先提供 `m China mirror`、`s Local upload`、`d Skip CLI & done`、`r Retry`。
+  - `installCLIWithSource` 放开非 Codex 的 npm 客户在官方源与中国源的通用安装。
+- **开屏启动方案 A**（`bridge/onboarding.go`、`bridge/app_secondary_ui.go`、`bridge/app_sessions_ui.go`、`bridge/app.go`）：
+  - 开屏仅校验硬依赖 `Herdr 0.9.5`，不再因未安装 Codex/Antigravity 阻断进入工作区；空 `Sessions` 底栏新增 `c CLI clients` 快捷入口直达多客户端管理页。
+
+验证结果（macOS arm64）：
+- 隔离 `env -i` 下 `GOWORK=off go test`（Remote / Onboarding / CLI 回归组及全量 `go test -count=1 ./...` 核验）与 `go vet ./...` 通过。
+- 隔离真实 Herdr `0.9.5` / tmux 弹窗门禁 `bridge/tests/remote_ssh_popup.py` 四尺寸（`160×45`、`100×30`、`80×24`、`60×24`）通过。
+
+待验证项：
+- 真实 CNB/Linux 服务器端到端建连与切中国源实测、Unicode 15 PNG 重渲染与原生终端像素截图。
 
 ## Sessions 打开时定位当前会话（2026-11-29）
 

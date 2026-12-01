@@ -26,6 +26,26 @@ macOS arm64 上使用隔离 Herdr 0.9.5 / tmux 3.6b，外层到弹窗内层实�
 五种尺寸、无色与 ASCII。Linux 与远端弹窗、原生像素截图仍待验证。
 [验收步骤](../bridge/tests/README.md#claude-code-stage-1)
 
+## Connections › Models › Model Race Web（2026-11-29）
+
+TUI 侧收束为单一只读可搜索 `Models` 页（`race-models`），沿用 Harbor 深灰表面、语义色板、第 0 行固定路径标题（`PinnedTop = 1` + 右上角 `←` / `✕` 控件）、`groupBand` 分组横条、比例右侧滚动条、底部模型 `Efforts`/说明信息带与固定两行底栏（`↵ Race (Web)  r Refresh  ⎋ Back`），完整支持 `NO_COLOR=1` 与 `AGENT_HARBOR_ASCII=1`。
+
+重交互的 Model Race 棋盘整体迁移至随二进制内嵌的本地回环 Web 工作台（`bridge/raceweb/`），沿用 Harbor 深灰 + 青绿 `#7DD3C8` 视觉语言：单行顶栏切换已验证 Magpie 实例与查看历史；命令栏提供 `+ Add slot`、`1 Route Suite`、`Batch apply` 抽屉与列数切换；每张槽位卡独立配置路由（可搜索分组下拉）、`Reasoning effort`、`Max tokens` 与题型（`Custom` 含可自定义主题变量的 `SVG Draw` 与 `Free Prompt` / `Candy` / `Fingerprint`），原地流式展示 TTFT、耗时、实际观测路由/Fallback、完整上游报错及安全沙盒内联 SVG 预览（亮/网格/暗底色块、放大弹窗、复制与 `.svg` 下载）。
+
+已在 macOS arm64 通过 Go 7 尺寸（`160×45` 至 `36×12`）× 彩色/`NO_COLOR`/`ASCII` 零溢出测试、隔离真实 Herdr `0.9.5` / tmux 四尺寸实测、无头 Chrome 桌面/窄屏截图目检（0 控制台/网络报错）及本地 ModelTrace 真实路由指纹实测。Unicode 15 PNG 重渲染与 Linux / 远端工作区实机待补。
+
+## 会话参数编辑、Codex 同实例换模型与运行中重启确认（2026-11-29）
+
+`Sessions` 列表 `More…` 新增 `O Options`（`Shift+O`，保留 `o` 用于右栏上下文展开），`Session details` 的 `o` 对已停止与运行中的 Codex/AGY 会话均可见。Magpie Codex 会话 `Options` 复用既有双栏/单列 `controlRow` 步进器与分组横条，在 `Execution` 顶部新增 `Model`（含右栏候选说明与 `Lite` 标记，修改后琥珀色 `warn` 标亮并同步刷新 `Responses format` 可用性与 `Reasoning` 选项）；运行中会话的底栏主动作显示 `^S Apply & restart`，按 `Ctrl+S` 切换为单列 `restart-confirm` 确认页（对齐展示状态、Conversation ID、新选项摘要与 `Working` 琥珀色中断警示，固定底栏 `↵ Stop, apply & resume  ⎋ Back`）。窄屏（`80×24` / `60×24`）退化为单列 + 比例滚动条，标题按顶栏 `←  ✕` 预留宽度自然截断，完整支持 `NO_COLOR` 与 `AGENT_HARBOR_ASCII=1`。
+
+已在 macOS arm64 完成 Go 四尺寸（`105×33`/`57×21`/`41×16`/`46×15`）彩色与 `NO_COLOR`+`ASCII` 零溢出回归，以及隔离真实 Herdr `0.9.5` / tmux 四尺寸（外层 `160×45`、`100×30`、`80×24`、`60×24`）实机捕获（`bridge/tests/session_reconfigure_popup.py`）。真实运行中客户端热重启恢复、Unicode 15 PNG 重渲染、Linux/远端实机与原生终端像素截图待补。
+
+## Remote SSH 向导多 CLI / 网络诊断与开屏精简（2026-11-29）
+
+`Connections › Remote machines › Add` 的 Step 2 统一采用 `groupBand`（`Server check` / `Harbor` / `AI CLIs` / `Advanced`）与共享 `controlRow` 步进器（`Method`、`Source`）+ 多 CLI 勾选行（默认全不勾），在 `160×45`、`100×30` 宽屏左右双栏展示 `Setup summary` 与能力/缺 `npm` 提示，`80×24`、`60×24` 窄屏自动退化为单列与比例滚动条，`Method`/`Source` 与主要 CLI 名称在 41 列弹窗内不截断。Step 3 在失败态增加网络问题黄色诊断提示、`i Full log` 折叠日志区与分场景恢复底栏（`m China mirror`、`s Local upload`、`d Skip CLI & done`）。
+
+已在 macOS arm64 完成四尺寸隔离 `app_remote_test.go`（彩色 / `NO_COLOR` / `AGENT_HARBOR_ASCII=1`）及真实 Herdr `0.9.5` / tmux `bridge/tests/remote_ssh_popup.py` 验收通过；真实远端 SSH 实机、Unicode 15 PNG 重渲染与原生终端像素截图待补。
+
 ## Sessions 打开时定位当前会话（2026-11-29）
 
 复用列表原有的 `>` 和强调色。目标折叠时会显示该行，其他会话仍按原分组折叠。窄屏使用现有滚动逻辑让目标行及其元数据进入可视区域。宽屏预览从该会话开始。

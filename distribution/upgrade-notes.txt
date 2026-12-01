@@ -1,2 +1,0 @@
-If Harbor-managed Magpie is running, updating does not restart it.
-Wait for active requests to finish, then run: ah magpie stop && ah magpie start

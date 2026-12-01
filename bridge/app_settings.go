@@ -15,10 +15,11 @@ import (
 type settingsSaved struct{ err error }
 
 const (
-	settingProfiles    = shortcutCount
-	settingCLIClients  = shortcutCount + 1
-	settingMobileWidth = shortcutCount + 2
-	settingTotal       = shortcutCount + 3
+	settingProfiles       = shortcutCount
+	settingCLIClients     = shortcutCount + 1
+	settingMobileWidth    = shortcutCount + 2
+	settingHerdrShortcuts = shortcutCount + 3
+	settingTotal          = shortcutCount + 4
 )
 
 var mobileWidthPresets = []int{0, 80, 96, 110}
@@ -55,7 +56,7 @@ var settingsSections = []settingsSection{
 	{
 		id:    "shortcuts",
 		title: "Workspace shortcuts",
-		items: []int{shortcutPrefix, shortcutHarbor, shortcutMagpie, shortcutNew, shortcutSettings},
+		items: []int{shortcutPrefix, shortcutHarbor, shortcutMagpie, shortcutNew, shortcutSettings, settingHerdrShortcuts},
 	},
 	{
 		id:    "environment",
@@ -70,6 +71,11 @@ type settingsModel struct {
 	width, height, cursor int
 	values, saved         shortcutPreferences
 	input                 textinput.Model
+	herdrOpen             bool
+	herdrCursor           int
+	herdrQuery            string
+	herdrSearching        bool
+	herdrScroll           int
 	bindingsOpen          bool
 	bindingCursor         int
 	overviewScroll        int
@@ -106,6 +112,9 @@ func (m settingsModel) controlModified(control int) bool {
 	if control == settingMobileWidth {
 		return m.values.MobileWidthThreshold != m.saved.MobileWidthThreshold
 	}
+	if control == settingHerdrShortcuts {
+		return m.values.herdrModifiedCount(m.saved) > 0
+	}
 	if control < 0 || control >= shortcutCount {
 		return false
 	}
@@ -121,6 +130,9 @@ func (m settingsModel) controlLabel(control int) string {
 	}
 	if control == settingMobileWidth {
 		return "Mobile width threshold"
+	}
+	if control == settingHerdrShortcuts {
+		return "Herdr shortcuts"
 	}
 	if control >= 0 && control < shortcutCount {
 		return settingsLabels[control]
@@ -144,6 +156,15 @@ func (m settingsModel) controlValue(control int) string {
 	if control == settingMobileWidth {
 		return formatMobileWidthThreshold(m.values.MobileWidthThreshold)
 	}
+	if control == settingHerdrShortcuts {
+		if mod := m.values.herdrModifiedCount(m.saved); mod > 0 {
+			return fmt.Sprintf("%d modified ›", mod)
+		}
+		if n := m.values.herdrOverrideCount(); n > 0 {
+			return fmt.Sprintf("%d custom ›", n)
+		}
+		return fmt.Sprintf("%d common bindings ›", len(herdrKeySpecs))
+	}
 	if control >= 0 && control < shortcutCount {
 		value := strings.Join(m.values.bindings(control), " · ")
 		if value == "" {
@@ -166,6 +187,8 @@ func (m settingsModel) controlDescription(control int) string {
 		return "Directly open Harbor's New session form from any pane."
 	case shortcutSettings:
 		return "Open Harbor workspace settings from any pane."
+	case settingHerdrShortcuts:
+		return "Customize common Herdr navigation, tab, split, and sidebar shortcuts."
 	case settingProfiles:
 		return "Manage isolated Profiles, default Magpie instances, and Codex defaults."
 	case settingCLIClients:
@@ -192,6 +215,11 @@ func (m settingsModel) activeSectionID() string {
 func (m settingsModel) Init() tea.Cmd { return nil }
 
 func (m settingsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if tm, ok := msg.(throttledMouseMsg); ok {
+		msg = tm.mouse
+	} else if wb, ok := msg.(wheelBurstMsg); ok {
+		msg = wb.mouse
+	}
 	if key, ok := msg.(tea.KeyMsg); ok {
 		switch key.String() {
 		case "ctrl+z":
@@ -199,7 +227,7 @@ func (m settingsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "tab", "shift+tab":
 			return m, nil
 		}
-		if !m.searching && !m.editing {
+		if !m.searching && !m.herdrSearching && !m.editing {
 			msg = navigationKey(key)
 		}
 	}
@@ -209,15 +237,19 @@ func (m settingsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	n.scroll = max(0, min(n.scroll, n.layout().MaxScroll))
 	_, resized := msg.(tea.WindowSizeMsg)
-	if !n.help && !n.details && !n.searching && !n.editing &&
-		(resized || m.cursor != n.cursor || m.bindingCursor != n.bindingCursor ||
-			m.bindingsOpen != n.bindingsOpen || m.editing || m.help || m.details || m.searching && !n.searching) {
+	if !n.help && !n.details && !n.searching && !n.herdrSearching && !n.editing &&
+		(resized || m.cursor != n.cursor || m.herdrCursor != n.herdrCursor || m.bindingCursor != n.bindingCursor ||
+			m.bindingsOpen != n.bindingsOpen || m.herdrOpen != n.herdrOpen || m.editing || m.help || m.details || m.searching && !n.searching || m.herdrSearching && !n.herdrSearching) {
 		n.revealSelection()
 	}
 	return n, cmd
 }
 
 func (m *settingsModel) revealSelection() {
+	if m.herdrOpen && !m.bindingsOpen {
+		m.revealHerdrSelection()
+		return
+	}
 	if !m.bindingsOpen {
 		// Overview layout keeps the focused row visible via virtual scroll directly.
 		return
@@ -277,6 +309,9 @@ func (m settingsModel) update(msg tea.Msg) (settingsModel, tea.Cmd) {
 		}
 		if m.bindingsOpen {
 			return m.updateBindings(v)
+		}
+		if m.herdrOpen {
+			return m.updateHerdrSubpage(v)
 		}
 		if m.searching {
 			switch key {
@@ -367,6 +402,17 @@ func (m settingsModel) update(msg tea.Msg) (settingsModel, tea.Cmd) {
 					m.notice = "Mobile width threshold set to " + formatMobileWidthThreshold(m.values.MobileWidthThreshold) + ". Save (^S) to apply."
 					return m, nil
 				}
+				if m.cursor == settingHerdrShortcuts {
+					m.herdrOpen = true
+					m.herdrSearching = false
+					m.herdrQuery = ""
+					if m.herdrCursor < 0 || m.herdrCursor >= len(herdrKeySpecs) {
+						m.herdrCursor = 0
+					}
+					m.overviewScroll, m.scroll = m.scroll, 0
+					m.unsavedWarn = false
+					return m, nil
+				}
 				m.bindingsOpen = true
 				m.bindingCursor = 0
 				m.overviewScroll, m.scroll = m.scroll, 0
@@ -399,10 +445,15 @@ func (m settingsModel) updateMouse(v tea.MouseMsg) (settingsModel, tea.Cmd) {
 	case winCloseID:
 		return m.closeFromHeader()
 	case "search":
-		m.searching = true
+		if m.herdrOpen {
+			m.herdrSearching = true
+		} else {
+			m.searching = true
+		}
 		m.scroll = 0
 	case "details":
 		m.searching = false
+		m.herdrSearching = false
 		return m.update(uiKey("i"))
 	case "back":
 		return m.update(uiKey("esc"))
@@ -441,6 +492,13 @@ func (m settingsModel) updateMouse(v tea.MouseMsg) (settingsModel, tea.Cmd) {
 		}
 		m.bindingCursor = index
 		m.bindingNotice = ""
+	case "herdr":
+		index, _ := strconv.Atoi(suffix)
+		if m.herdrCursor == index && !m.herdrSearching {
+			return m.update(uiKey("enter"))
+		}
+		m.herdrCursor = index
+		m.herdrSearching = false
 	case "control":
 		index, _ := strconv.Atoi(suffix)
 		if m.cursor == index && !m.searching {
@@ -454,7 +512,7 @@ func (m settingsModel) updateMouse(v tea.MouseMsg) (settingsModel, tea.Cmd) {
 }
 
 func (m settingsModel) updateBindings(msg tea.KeyMsg) (settingsModel, tea.Cmd) {
-	keys := m.values.bindings(m.cursor)
+	keys := m.activeBindings()
 	if m.editing {
 		switch msg.String() {
 		case "esc":
@@ -462,23 +520,28 @@ func (m settingsModel) updateBindings(msg tea.KeyMsg) (settingsModel, tea.Cmd) {
 			m.bindingNotice = ""
 		case "enter":
 			key := strings.ToLower(strings.TrimSpace(m.input.Value()))
-			if err := validateShortcutKey(m.cursor, key); err != nil {
+			if err := m.validateActiveBindingKey(key); err != nil {
 				m.bindingNotice = err.Error()
 				return m, nil
 			}
-			for action := range shortcutCount {
-				if action != m.cursor && slices.Contains(m.values.bindings(action), key) {
-					m.bindingNotice = fmt.Sprintf("%s already uses %s", settingsLabels[action], key)
+			if conflict := m.checkBindingCollision(key); conflict != "" {
+				m.bindingNotice = conflict
+				return m, nil
+			}
+			for i, existing := range keys {
+				if i != m.bindingCursor && existing == key {
+					m.bindingNotice = fmt.Sprintf("%s already uses %s", m.activeBindingTitle(), key)
 					return m, nil
 				}
 			}
-			if m.bindingCursor == len(keys) {
-				keys = append(keys, key)
+			updated := append([]string(nil), keys...)
+			if m.bindingCursor == len(updated) {
+				updated = append(updated, key)
 			} else {
-				keys[m.bindingCursor] = key
+				updated[m.bindingCursor] = key
 			}
 			draft := m.values
-			draft.setBindings(m.cursor, keys)
+			m.setActiveBindings(&draft, updated)
 			if err := validateShortcuts(draft); err != nil {
 				m.bindingNotice = err.Error()
 				return m, nil
@@ -496,7 +559,16 @@ func (m settingsModel) updateBindings(msg tea.KeyMsg) (settingsModel, tea.Cmd) {
 	switch msg.String() {
 	case "esc":
 		m.bindingsOpen = false
-		m.scroll = m.overviewScroll
+		if m.herdrOpen {
+			m.scroll = m.herdrScroll
+			if filtered := m.filteredHerdr(); len(filtered) > 0 && !slices.Contains(filtered, m.herdrCursor) {
+				m.herdrCursor = filtered[0]
+			} else if len(filtered) == 0 {
+				m.herdrCursor = -1
+			}
+		} else {
+			m.scroll = m.overviewScroll
+		}
 	case "up":
 		m.bindingCursor = max(0, m.bindingCursor-1)
 		m.bindingNotice = ""
@@ -507,6 +579,18 @@ func (m settingsModel) updateBindings(msg tea.KeyMsg) (settingsModel, tea.Cmd) {
 		m.bindingCursor = max(0, m.bindingCursor-max(1, m.height-4))
 	case "pgdown":
 		m.bindingCursor = min(len(keys), m.bindingCursor+max(1, m.height-4))
+	case "ctrl+r":
+		if m.herdrOpen && m.herdrCursor >= 0 && m.herdrCursor < len(herdrKeySpecs) {
+			draft := m.values
+			herdrKeySpecs[m.herdrCursor].Set(&draft.HerdrKeys, "")
+			if err := validateShortcuts(draft); err != nil {
+				m.bindingNotice = err.Error()
+				return m, nil
+			}
+			m.values = draft
+			m.bindingCursor = min(m.bindingCursor, len(m.activeBindings()))
+			m.bindingNotice = "Restored Herdr default in draft."
+		}
 	case "enter":
 		value := ""
 		if m.bindingCursor < len(keys) {
@@ -522,11 +606,19 @@ func (m settingsModel) updateBindings(msg tea.KeyMsg) (settingsModel, tea.Cmd) {
 		if m.bindingCursor == len(keys) {
 			return m, nil
 		}
-		if len(keys) == 1 && m.cursor != shortcutNew {
-			m.bindingNotice = fmt.Sprintf("%s needs at least one shortcut", settingsLabels[m.cursor])
+		if len(keys) == 1 && !m.activeBindingOptional() {
+			m.bindingNotice = fmt.Sprintf("%s needs at least one shortcut", m.activeBindingTitle())
 			return m, nil
 		}
-		m.values.setBindings(m.cursor, slices.Delete(keys, m.bindingCursor, m.bindingCursor+1))
+		updated := slices.Delete(append([]string(nil), keys...), m.bindingCursor, m.bindingCursor+1)
+		draft := m.values
+		m.setActiveBindings(&draft, updated)
+		if err := validateShortcuts(draft); err != nil {
+			m.bindingNotice = err.Error()
+			return m, nil
+		}
+		m.values = draft
+		m.bindingCursor = min(m.bindingCursor, len(m.activeBindings()))
 		m.bindingNotice = ""
 	}
 	return m, nil
@@ -576,7 +668,7 @@ const shortcutScope = "Shortcuts affect only this Harbor workspace. Direct keys 
 
 func (m settingsModel) closeFromHeader() (settingsModel, tea.Cmd) {
 	if m.hasUnsaved() && !m.unsavedWarn {
-		m.details, m.help, m.bindingsOpen, m.editing, m.searching = false, false, false, false, false
+		m.details, m.help, m.bindingsOpen, m.herdrOpen, m.editing, m.searching, m.herdrSearching = false, false, false, false, false, false, false
 		m.scroll = 0
 		m.unsavedWarn = true
 		m.notice = "Unsaved changes — press ^S to save, or Esc again to discard."
@@ -600,10 +692,12 @@ func (m settingsModel) layout() uiPage {
 		p = secondaryDocument(m.width, m.height, "Settings details", text, []uiAction{{ID: "back", Key: "Esc", Label: "Back"}}, "back", m.scroll)
 	case m.bindingsOpen:
 		p = m.bindingContent().finish(m.scroll)
+	case m.herdrOpen:
+		p = m.herdrShortcutsLayout()
 	default:
 		p = m.overviewLayout()
 	}
-	return stampWindowControls(p, m.help || m.details || m.bindingsOpen, m.hover)
+	return stampWindowControls(p, m.help || m.details || m.bindingsOpen || m.herdrOpen, m.hover)
 }
 
 func (m settingsModel) shortcutContent() uiPage {
@@ -631,6 +725,8 @@ func (m settingsModel) overviewFooter() uiPage {
 			label = "Manage CLI clients"
 		} else if m.cursor == settingMobileWidth {
 			label = "Cycle width"
+		} else if m.cursor == settingHerdrShortcuts {
+			label = "Open Herdr shortcuts"
 		}
 		f.shortcut(uiAction{ID: "accept", Key: "Enter", Label: label}, false)
 	}
@@ -867,16 +963,18 @@ func (m settingsModel) overviewLayout() uiPage {
 
 func (m settingsModel) bindingContent() uiPage {
 	p := newUIPage(m.width, m.height)
-	p.line(paint(fg("brand"), "⚓ Settings · "+settingsLabels[m.cursor]))
+	p.line(paint(fg("brand"), "⚓ Settings · "+m.activeBindingTitle()))
 	p.PinnedTop = 1
-	keys := m.values.bindings(m.cursor)
+	keys := m.activeBindings()
 	if m.editing {
 		title, placeholder := "Edit shortcut", "e.g. prefix+a or ctrl+g"
 		if m.bindingCursor == len(keys) {
 			title = "Add shortcut"
 		}
-		if m.cursor == shortcutPrefix {
+		if !m.herdrOpen && m.cursor == shortcutPrefix {
 			placeholder = "e.g. ctrl+b or f12"
+		} else if m.herdrOpen {
+			placeholder = "e.g. prefix+b, alt+j or f3"
 		}
 		p.line(paint(fg("section"), title))
 		for _, line := range strings.Split(textEntry(m.input, p.Width, placeholder), "\n") {
@@ -900,8 +998,11 @@ func (m settingsModel) bindingContent() uiPage {
 			label = "Edit"
 		}
 		p.shortcuts([]uiAction{{ID: "accept", Key: "Enter", Label: label, Primary: true}, {ID: "back", Key: "Esc", Label: "Back"}}, "")
-		if m.bindingCursor < len(keys) && (len(keys) > 1 || m.cursor == shortcutNew) {
+		if m.bindingCursor < len(keys) && (len(keys) > 1 || m.activeBindingOptional()) {
 			p.shortcut(uiAction{ID: "remove", Key: "Delete", Label: "Remove"}, false)
+		}
+		if m.herdrOpen {
+			p.shortcut(uiAction{ID: "restore", Key: "Ctrl+R", Label: "Restore default"}, false)
 		}
 		p.Hint = "↑↓/jk select"
 	}
@@ -914,7 +1015,9 @@ func (m settingsModel) bindingContent() uiPage {
 func (m settingsModel) View() string { return m.layout().view() }
 
 func runSettingsApp() error {
-	result, err := tea.NewProgram(newSettingsModel(), tea.WithAltScreen(), tea.WithMouseAllMotion()).Run()
+	prog, closeCoalescer := newCoalescedTeaProgram(newSettingsModel(), tea.WithAltScreen(), tea.WithMouseAllMotion())
+	result, err := prog.Run()
+	closeCoalescer()
 	if err != nil {
 		return err
 	}
@@ -930,7 +1033,9 @@ func runSettingsApp() error {
 		if m.screen == "cli-clients" {
 			m.cliReturn = "settings"
 		}
-		_, err = tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseAllMotion()).Run()
+		prog2, closeCoalescer2 := newCoalescedTeaProgram(m, tea.WithAltScreen(), tea.WithMouseAllMotion())
+		defer closeCoalescer2()
+		_, err = prog2.Run()
 	}
 	return err
 }

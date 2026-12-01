@@ -2,24 +2,42 @@ package main
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
+	"time"
 )
 
 type sshConfigHost struct {
-	Alias        string `json:"alias"`
-	HostName     string `json:"hostname,omitempty"`
-	User         string `json:"user,omitempty"`
-	Port         string `json:"port,omitempty"`
-	IdentityFile string `json:"identity_file,omitempty"`
-	ProxyJump    string `json:"proxy_jump,omitempty"`
-	SourceFile   string `json:"source_file,omitempty"`
+	Alias                 string `json:"alias"`
+	HostName              string `json:"hostname,omitempty"`
+	User                  string `json:"user,omitempty"`
+	Port                  string `json:"port,omitempty"`
+	IdentityFile          string `json:"identity_file,omitempty"`
+	ProxyJump             string `json:"proxy_jump,omitempty"`
+	StrictHostKeyChecking string `json:"strict_host_key_checking,omitempty"`
+	UserKnownHostsFile    string `json:"user_known_hosts_file,omitempty"`
+	SourceFile            string `json:"source_file,omitempty"`
+}
+
+type sshHostKeyConfig struct {
+	HostName              string
+	HostKeyAlias          string
+	Port                  string
+	BatchMode             string
+	ControlMaster         string
+	ControlPath           string
+	StrictHostKeyChecking string
+	UserKnownHostsFile    string
 }
 
 type parsedSSHTarget struct {
@@ -91,6 +109,12 @@ func loadSSHConfigHosts(home string) []sshConfigHost {
 			}
 			if h.ProxyJump == "" {
 				h.ProxyJump = r.values["proxyjump"]
+			}
+			if h.StrictHostKeyChecking == "" {
+				h.StrictHostKeyChecking = r.values["stricthostkeychecking"]
+			}
+			if h.UserKnownHostsFile == "" {
+				h.UserKnownHostsFile = r.values["userknownhostsfile"]
 			}
 		}
 		hosts = append(hosts, h)
@@ -558,4 +582,345 @@ func matchSSHConfigHost(target string, hosts []sshConfigHost) (sshConfigHost, bo
 		}
 	}
 	return sshConfigHost{}, false
+}
+
+func sshStrictHostKeyDisabled(val string) bool {
+	switch strings.ToLower(strings.TrimSpace(val)) {
+	case "no", "false", "off":
+		return true
+	default:
+		return false
+	}
+}
+
+func sshOptionTruthy(val string) bool {
+	switch strings.ToLower(strings.TrimSpace(val)) {
+	case "yes", "true", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+func sshKnownHostsFirstDisabled(val string) bool {
+	tokens := splitSSHArgs(val)
+	if len(tokens) == 0 {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(tokens[0])) {
+	case "/dev/null", "none":
+		return true
+	default:
+		return false
+	}
+}
+
+func sshKnownHostsDisabled(val string) bool {
+	tokens := splitSSHArgs(val)
+	if len(tokens) == 0 {
+		return false
+	}
+	for _, tok := range tokens {
+		switch strings.ToLower(strings.TrimSpace(tok)) {
+		case "/dev/null", "none":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func sshHostKeyChangedError(msg string) bool {
+	lower := strings.ToLower(msg)
+	return strings.Contains(lower, "remote host identification has changed") ||
+		(strings.Contains(lower, "host key for ") && strings.Contains(lower, "has changed")) ||
+		(strings.Contains(lower, "offending ") && strings.Contains(lower, " key in "))
+}
+
+func isSSHHostKeyError(msg string) bool {
+	if sshHostKeyChangedError(msg) {
+		return true
+	}
+	lower := strings.ToLower(msg)
+	return strings.Contains(lower, "host key verification failed") ||
+		(strings.Contains(lower, "host key is known") && strings.Contains(lower, "strict checking"))
+}
+
+// Extract the host-key failure lines from full SSH output so verbose debug
+// logs (for example LogLevel DEBUG) cannot crowd out the failure before the
+// 400-byte diagnostic cap.
+func sshHostKeyErrorSummary(stderrStr, stdoutStr string) string {
+	var picked []string
+	for _, raw := range []string{stderrStr, stdoutStr} {
+		for _, line := range cleanRemoteLogLines(raw) {
+			lower := strings.ToLower(line)
+			if strings.HasPrefix(lower, "debug") && strings.Contains(lower, ":") {
+				continue
+			}
+			if isSSHHostKeyError(line) ||
+				strings.Contains(lower, "add correct host key") ||
+				strings.Contains(lower, "requested strict checking") {
+				picked = append(picked, line)
+			}
+		}
+		if len(picked) > 0 {
+			break
+		}
+	}
+	if len(picked) == 0 {
+		if msg := firstDiagnosticLine(stderrStr); msg != "" {
+			return msg
+		}
+		return firstDiagnosticLine(stdoutStr)
+	}
+	out := strings.Join(picked, " | ")
+	if len(out) > 400 {
+		out = out[:400] + "…"
+	}
+	return out
+}
+
+func parseSSHConfigResolveOutput(out string) sshHostKeyConfig {
+	var cfg sshHostKeyConfig
+	scanner := bufio.NewScanner(strings.NewReader(out))
+	for scanner.Scan() {
+		key, val, ok := strings.Cut(strings.TrimSpace(scanner.Text()), " ")
+		if !ok {
+			continue
+		}
+		val = strings.TrimSpace(val)
+		switch key {
+		case "hostname":
+			if cfg.HostName == "" {
+				cfg.HostName = val
+			}
+		case "hostkeyalias":
+			if cfg.HostKeyAlias == "" && !strings.EqualFold(val, "none") {
+				cfg.HostKeyAlias = val
+			}
+		case "port":
+			if cfg.Port == "" {
+				cfg.Port = val
+			}
+		case "batchmode":
+			if cfg.BatchMode == "" {
+				cfg.BatchMode = val
+			}
+		case "controlmaster":
+			if cfg.ControlMaster == "" {
+				cfg.ControlMaster = val
+			}
+		case "controlpath":
+			if cfg.ControlPath == "" {
+				cfg.ControlPath = val
+			}
+		case "stricthostkeychecking":
+			if cfg.StrictHostKeyChecking == "" {
+				cfg.StrictHostKeyChecking = val
+			}
+		case "userknownhostsfile":
+			if cfg.UserKnownHostsFile == "" {
+				cfg.UserKnownHostsFile = val
+			}
+		}
+	}
+	return cfg
+}
+
+type cappedBytesBuffer struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (c *cappedBytesBuffer) Write(p []byte) (int, error) {
+	remain := c.max - c.buf.Len()
+	if remain > 0 {
+		if len(p) > remain {
+			_, _ = c.buf.Write(p[:remain])
+		} else {
+			_, _ = c.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+// Inspect only non-secret host-key directives from `ssh -G` when diagnosing a
+// host-key verification failure. Uses process-group kill and WaitDelay so a
+// lingering Match exec helper cannot hold pipes open past the timeout.
+func resolveSSHHostKeyConfig(ctx context.Context, target string) sshHostKeyConfig {
+	target = strings.TrimSpace(target)
+	if target == "" || strings.HasPrefix(target, "-") || strings.ContainsAny(target, "\x00\r\n") {
+		return sshHostKeyConfig{}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(rctx, "ssh", "-G", "--", target)
+	var out cappedBytesBuffer
+	out.max = 256 << 10
+	cmd.Stdout = &out
+	cmd.Stderr = nil
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	cmd.WaitDelay = 250 * time.Millisecond
+	if err := cmd.Run(); err != nil {
+		return sshHostKeyConfig{}
+	}
+	return parseSSHConfigResolveOutput(out.buf.String())
+}
+
+func sshShellArg(value string) string {
+	if value == "" || strings.HasPrefix(value, "-") {
+		return shellQuote(value)
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			strings.IndexByte("@%_+:,./-", c) >= 0
+		if !ok {
+			return shellQuote(value)
+		}
+	}
+	return value
+}
+
+func sshInteractiveTrustCommand(target string, cfg sshHostKeyConfig) string {
+	trimmed := strings.TrimSpace(target)
+	if trimmed == "" {
+		return "ssh <target>"
+	}
+	var opts []string
+	if cp := strings.TrimSpace(cfg.ControlPath); cp != "" && !strings.EqualFold(cp, "none") {
+		opts = append(opts, "-o ControlMaster=no -o ControlPath=none")
+	} else if cm := strings.ToLower(strings.TrimSpace(cfg.ControlMaster)); cm != "" && cm != "no" && cm != "false" {
+		opts = append(opts, "-o ControlMaster=no -o ControlPath=none")
+	}
+	strictMode := strings.ToLower(strings.TrimSpace(cfg.StrictHostKeyChecking))
+	if sshOptionTruthy(cfg.BatchMode) || sshOptionTruthy(strictMode) || strictMode == "accept-new" {
+		opts = append(opts, "-o BatchMode=no -o StrictHostKeyChecking=ask")
+	}
+	if len(opts) == 0 {
+		return fmt.Sprintf("ssh %s", sshShellArg(trimmed))
+	}
+	return fmt.Sprintf("ssh %s %s", strings.Join(opts, " "), sshShellArg(trimmed))
+}
+
+func sshOffendingKnownHostsFile(errMsg string) string {
+	for _, line := range strings.Split(strings.ReplaceAll(errMsg, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(cleanUI(line))
+		lower := strings.ToLower(trimmed)
+		idx := strings.Index(lower, " key in ")
+		if idx < 0 || !strings.Contains(lower[:idx], "offending ") {
+			continue
+		}
+		rest := strings.TrimSpace(trimmed[idx+len(" key in "):])
+		if colon := strings.LastIndex(rest, ":"); colon > 0 {
+			if _, err := strconv.Atoi(strings.TrimSpace(rest[colon+1:])); err == nil {
+				return strings.TrimSpace(rest[:colon])
+			}
+		}
+	}
+	return ""
+}
+
+func isDefaultPrimaryKnownHostsPath(p string) bool {
+	clean := filepath.Clean(strings.TrimSpace(p))
+	if clean == "~/.ssh/known_hosts" {
+		return true
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return clean == filepath.Join(home, ".ssh", "known_hosts")
+	}
+	return false
+}
+
+func sshKeygenRemoveAction(target, errMsg string, cfg sshHostKeyConfig) string {
+	entry := ""
+	if alias := strings.TrimSpace(cfg.HostKeyAlias); alias != "" && !strings.EqualFold(alias, "none") {
+		entry = sshShellArg(alias)
+	} else {
+		host := strings.TrimSpace(cfg.HostName)
+		port := strings.TrimSpace(cfg.Port)
+		if parsed, err := parseSSHTargetInput(target, ""); err == nil {
+			if host == "" {
+				host = parsed.Host
+			}
+			if port == "" {
+				port = parsed.Port
+			}
+		}
+		if host == "" {
+			host = strings.TrimSpace(target)
+		}
+		host = strings.TrimPrefix(host, "[")
+		host = strings.TrimSuffix(host, "]")
+		if host != "" {
+			if port != "" && port != "22" {
+				entry = sshShellArg(fmt.Sprintf("[%s]:%s", host, port))
+			} else {
+				entry = sshShellArg(host)
+			}
+		}
+	}
+	if entry == "" {
+		return "remove the stale entry from your known_hosts file"
+	}
+	if offending := sshOffendingKnownHostsFile(errMsg); offending != "" {
+		if isDefaultPrimaryKnownHostsPath(offending) {
+			return fmt.Sprintf("remove the stale entry with `ssh-keygen -R %s`", entry)
+		}
+		return fmt.Sprintf("remove the stale entry with `ssh-keygen -f %s -R %s`", sshShellArg(offending), entry)
+	}
+	raw := strings.TrimSpace(cfg.UserKnownHostsFile)
+	if raw == "" {
+		return fmt.Sprintf("remove the stale entry with `ssh-keygen -R %s`", entry)
+	}
+	if sshKnownHostsDisabled(raw) {
+		return fmt.Sprintf("remove the stale %s entry from your known_hosts file", entry)
+	}
+	// OpenSSH `ssh -G` prints UserKnownHostsFile entries unquoted, so only use
+	// default `ssh-keygen -R` when the resolved file is strictly ~/.ssh/known_hosts.
+	if isDefaultPrimaryKnownHostsPath(raw) {
+		return fmt.Sprintf("remove the stale entry with `ssh-keygen -R %s`", entry)
+	}
+	tokens := splitSSHArgs(raw)
+	if len(tokens) == 1 {
+		return fmt.Sprintf("remove the stale entry with `ssh-keygen -f %s -R %s`", sshShellArg(tokens[0]), entry)
+	}
+	if len(tokens) == 2 && isDefaultPrimaryKnownHostsPath(tokens[0]) && strings.HasSuffix(filepath.Clean(tokens[1]), string(filepath.Separator)+"known_hosts2") {
+		return fmt.Sprintf("remove the stale entry with `ssh-keygen -R %s` (or check %s)", entry, cleanUI(tokens[1]))
+	}
+	return fmt.Sprintf("remove the stale %s entry from your configured known_hosts file (%s)", entry, cleanUI(raw))
+}
+
+func sshHostKeyRecoveryHint(target, errMsg string, cfg sshHostKeyConfig) string {
+	trimmed := strings.TrimSpace(target)
+	displayTarget := cleanUI(trimmed)
+	if displayTarget == "" {
+		displayTarget = "this host"
+	}
+	trustCmd := sshInteractiveTrustCommand(trimmed, cfg)
+	if sshHostKeyChangedError(errMsg) {
+		return fmt.Sprintf("Host key changed for %s. Verify fingerprint, %s, then run `%s`.", displayTarget, sshKeygenRemoveAction(trimmed, errMsg, cfg), trustCmd)
+	}
+	knownHostsOff := sshKnownHostsDisabled(cfg.UserKnownHostsFile) || sshKnownHostsFirstDisabled(cfg.UserKnownHostsFile)
+	strictOff := sshStrictHostKeyDisabled(cfg.StrictHostKeyChecking)
+	switch {
+	case knownHostsOff && strictOff:
+		return fmt.Sprintf("Remove UserKnownHostsFile %s and StrictHostKeyChecking no for %s in ~/.ssh/config, then run `%s` once to save its host key.", cleanUI(cfg.UserKnownHostsFile), displayTarget, trustCmd)
+	case knownHostsOff:
+		return fmt.Sprintf("Remove UserKnownHostsFile %s for %s in ~/.ssh/config, then run `%s` once to save its host key.", cleanUI(cfg.UserKnownHostsFile), displayTarget, trustCmd)
+	case strictOff:
+		return fmt.Sprintf("Herdr overrides StrictHostKeyChecking no. Remove it (or use accept-new) for %s in ~/.ssh/config and run `%s` once to save its host key.", displayTarget, trustCmd)
+	default:
+		return fmt.Sprintf("Host key for %s is not in known_hosts. Run `%s` once to verify and save it (remove UserKnownHostsFile /dev/null if set).", displayTarget, trustCmd)
+	}
 }

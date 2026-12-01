@@ -99,13 +99,21 @@ func (m harborModel) sessionActions(more bool) []uiAction {
 	}
 	s, ok := m.selected()
 	if !ok {
+		showCLIs := len(m.visibleRows()) == 0 && !m.selectionMissing
 		if !more {
+			if showCLIs {
+				actions = append(actions, uiAction{ID: "action:c", Label: "CLI clients", Key: "c"})
+			}
 			if n := m.archivedCount(); n > 0 {
 				actions = append(actions, uiAction{ID: "action:g", Label: m.archivedActionLabel(), Key: "g"})
 			}
 			return actions
 		}
-		moreActions := []uiAction{{ID: "action:g", Label: m.archivedActionLabel(), Key: "g"}}
+		moreActions := []uiAction{}
+		if showCLIs {
+			moreActions = append(moreActions, uiAction{ID: "action:c", Label: "CLI clients", Key: "c"})
+		}
+		moreActions = append(moreActions, uiAction{ID: "action:g", Label: m.archivedActionLabel(), Key: "g"})
 		return append(moreActions, uiAction{ID: "back", Label: "Back", Key: "esc"})
 	}
 	label := "Check recovery"
@@ -139,6 +147,11 @@ func (m harborModel) sessionActions(more bool) []uiAction {
 		}
 		actions = append(actions,
 			uiAction{ID: "action:e", Label: "Rename", Key: "e"},
+		)
+		if canOpenSessionOptions(s) {
+			actions = append(actions, uiAction{ID: "action:O", Label: "Options", Key: "O"})
+		}
+		actions = append(actions,
 			uiAction{ID: "action:x", Label: "Remove record", Key: "x"},
 			uiAction{ID: "action:P", Label: pinLabel, Key: "P"},
 			uiAction{ID: "action:A", Label: "Archive", Key: "A", Disabled: archiveBlockReason(s)},
@@ -343,19 +356,13 @@ func (m harborModel) sessionListPlan(geometry sessionGeometry) ([]sessionListEnt
 		}
 	}
 	totalLines := top
-	cursor := max(0, min(m.cursor, flatIdx-1))
-	itemTop, itemBottom, preferredTop := 0, rowH, 0
-	for _, e := range entries {
-		if !e.isHeader && e.index == cursor {
-			h := e.height(rowH)
-			itemTop = e.top
-			itemBottom = e.top + h
-			preferredTop = itemTop
-			if e.firstInGroup && bodyH >= h+1 {
-				preferredTop = itemTop - 1
-			}
-			break
-		}
+	maxScroll := max(0, totalLines-bodyH)
+	if m.mouseListScreen == m.screen && m.mouseListStart >= 0 {
+		return entries, totalLines, max(0, min(m.mouseListStart, maxScroll))
+	}
+	_, itemBottom, preferredTop, ok := m.sessionEntryBounds(entries, rowH, bodyH)
+	if !ok {
+		return entries, totalLines, 0
 	}
 	scrollTop := 0
 	if itemBottom > bodyH {
@@ -364,13 +371,8 @@ func (m harborModel) sessionListPlan(geometry sessionGeometry) ([]sessionListEnt
 	if scrollTop > preferredTop && preferredTop+bodyH >= itemBottom {
 		scrollTop = preferredTop
 	}
-	// Preserve the visible scroll offset on a click when it still contains the clicked row.
-	preservedClick := m.mouseListScreen == m.screen && m.mouseListStart >= 0 && m.mouseListStart <= itemTop && itemBottom <= m.mouseListStart+bodyH
-	if preservedClick {
-		scrollTop = m.mouseListStart
-	}
-	scrollTop = max(0, min(scrollTop, max(0, totalLines-bodyH)))
-	if !preservedClick && rowH == 2 && bodyH >= rowH {
+	scrollTop = max(0, min(scrollTop, maxScroll))
+	if rowH == 2 && bodyH >= rowH {
 		for _, entry := range entries {
 			if !entry.isHeader && !entry.isToggle && entry.top+1 == scrollTop && itemBottom <= entry.top+bodyH {
 				scrollTop = entry.top
@@ -379,6 +381,108 @@ func (m harborModel) sessionListPlan(geometry sessionGeometry) ([]sessionListEnt
 		}
 	}
 	return entries, totalLines, scrollTop
+}
+
+func (m harborModel) sessionEntryBounds(entries []sessionListEntry, rowH, bodyH int) (itemTop, itemBottom, preferredTop int, ok bool) {
+	flatCount := 0
+	for _, e := range entries {
+		if !e.isHeader {
+			flatCount++
+		}
+	}
+	if flatCount == 0 {
+		return 0, 0, 0, false
+	}
+	cursor := max(0, min(m.cursor, flatCount-1))
+	for _, e := range entries {
+		if !e.isHeader && e.index == cursor {
+			h := e.height(rowH)
+			top := e.top
+			bottom := e.top + h
+			pref := top
+			if e.firstInGroup && bodyH >= h+1 {
+				pref = top - 1
+			}
+			return top, bottom, pref, true
+		}
+	}
+	return 0, 0, 0, false
+}
+
+func (m harborModel) currentSessionScroll(g sessionGeometry, entries []sessionListEntry, totalLines int) int {
+	maxScroll := max(0, totalLines-g.body)
+	if m.mouseListScreen == m.screen && m.mouseListStart >= 0 {
+		return max(0, min(m.mouseListStart, maxScroll))
+	}
+	if hits, ok := m.hitCache.lookup(m.screen, m.width, m.height); ok {
+		for _, hit := range hits {
+			if !strings.HasPrefix(hit.ID, "session:") && !strings.HasPrefix(hit.ID, "toggle:") {
+				continue
+			}
+			for _, e := range entries {
+				if e.isHeader {
+					continue
+				}
+				id := "session:" + e.view.ID
+				if e.isToggle {
+					id = "toggle:" + e.groupID
+				}
+				if id == hit.ID {
+					return max(0, min(e.top-(hit.Y-g.top), maxScroll))
+				}
+			}
+		}
+	}
+	if m.mouseListStart > 0 {
+		return max(0, min(m.mouseListStart, maxScroll))
+	}
+	_, _, scrollTop := m.sessionListPlan(g)
+	return scrollTop
+}
+
+func (m *harborModel) moveSessionCursorWithScroll(delta int) {
+	g := m.sessionGeometry()
+	entries, totalLines, _ := m.sessionListPlan(g)
+	currentScroll := m.currentSessionScroll(g, entries, totalLines)
+
+	oldID := m.searchSelectedID()
+	m.selectionMissing = false
+	m.moveSessionCursor(delta)
+	if m.searchSelectedID() != oldID {
+		m.detailScroll = 0
+	}
+
+	g = m.sessionGeometry()
+	entries, totalLines, _ = m.sessionListPlan(g)
+	maxScroll := max(0, totalLines-g.body)
+	itemTop, itemBottom, preferredTop, ok := m.sessionEntryBounds(entries, g.row, g.body)
+	if !ok {
+		m.mouseListStart = 0
+		m.mouseListScreen = ""
+		return
+	}
+	clampedCurrent := max(0, min(currentScroll, maxScroll))
+	nextScroll := clampedCurrent
+	if preferredTop < nextScroll {
+		nextScroll = preferredTop
+	} else if itemBottom > nextScroll+g.body {
+		if g.body < itemBottom-itemTop {
+			nextScroll = itemTop
+		} else {
+			nextScroll = itemBottom - g.body
+		}
+	}
+	nextScroll = max(0, min(nextScroll, maxScroll))
+	if nextScroll != clampedCurrent && g.row == 2 && g.body >= g.row {
+		for _, entry := range entries {
+			if !entry.isHeader && !entry.isToggle && entry.top+1 == nextScroll && itemBottom <= entry.top+g.body {
+				nextScroll = entry.top
+				break
+			}
+		}
+	}
+	m.mouseListStart = nextScroll
+	m.mouseListScreen = m.screen
 }
 
 func sessionProjectShort(dir string) string {
@@ -545,6 +649,38 @@ func renderCollapsedRollup(rollup sessionRollup, row uiRowStyle) string {
 	return paint(row.style("muted"), " "+total)
 }
 
+func sessionObserverAlerts(s sessionView, row uiRowStyle) string {
+	if s.Runtime.Presence != "observed" {
+		return ""
+	}
+	parts := make([]string, 0, 2)
+	if (s.Runtime.Activity == "idle" || s.Runtime.Activity == "done") && s.Runtime.BackgroundActivity != "" {
+		bg := cleanUI(s.Runtime.BackgroundActivity)
+		if asciiUI() {
+			bg = strings.TrimSpace(strings.TrimPrefix(bg, "⧗"))
+			bg = "~" + bg
+		}
+		parts = append(parts, paint(row.style("warn"), bg))
+	}
+	if !s.External && s.CLI == "codex" && s.CodexStatus != nil {
+		warnings := evalCodexSidebarWarnings(s.CodexStatus)
+		if v := warnings["ctx_crit"]; v != "" {
+			parts = append(parts, paint(row.style("bad"), v))
+		} else if v := warnings["ctx_warn"]; v != "" {
+			parts = append(parts, paint(row.style("warn"), v))
+		}
+		if v := warnings["quota_crit"]; v != "" {
+			parts = append(parts, paint(row.style("bad"), v))
+		} else if v := warnings["quota_warn"]; v != "" {
+			parts = append(parts, paint(row.style("warn"), v))
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return paint(row.style("text"), " ") + strings.Join(parts, paint(row.style("muted"), " · "))
+}
+
 func (m harborModel) renderSessionPrimaryLine(entry sessionListEntry, row uiRowStyle, width int, wide bool, suffix string) string {
 	s := entry.view
 	meta := entry.tree
@@ -558,10 +694,14 @@ func (m harborModel) renderSessionPrimaryLine(entry sessionListEntry, row uiRowS
 	if meta.Active && meta.HasChildren && meta.Collapsed && meta.Rollup.Total > 0 {
 		rollup = renderCollapsedRollup(meta.Rollup, row)
 	}
-	buildRight := func(withRollup bool) string {
+	alerts := sessionObserverAlerts(s, row)
+	buildRight := func(withRollup, withAlerts bool) string {
 		r := ""
 		if withRollup && rollup != "" {
 			r = rollup
+		}
+		if withAlerts && alerts != "" {
+			r += alerts
 		}
 		if !wide && word != "" {
 			r += paint(row.style("text"), " ") + word
@@ -574,10 +714,14 @@ func (m harborModel) renderSessionPrimaryLine(entry sessionListEntry, row uiRowS
 		pinPrefix = "📌 "
 	}
 	pinW := ansi.StringWidth(pinPrefix)
-	right := buildRight(true)
+	right := buildRight(true, true)
 	space := width - prefixW - 2 - ansi.StringWidth(right)
+	if alerts != "" && space-pinW < 8 {
+		right = buildRight(true, false)
+		space = width - prefixW - 2 - ansi.StringWidth(right)
+	}
 	if rollup != "" && space-pinW < 6 {
-		right = buildRight(false)
+		right = buildRight(false, false)
 		space = width - prefixW - 2 - ansi.StringWidth(right)
 	}
 	space = max(1, space)
@@ -728,14 +872,14 @@ func (m harborModel) renderSessionSecondaryLineIndented(s sessionView, row uiRow
 }
 
 func (m harborModel) sessionsLayout() uiPage {
-	p := newUIPage(m.width, m.height)
-	if m.archivedView {
-		p.title("Archived")
-	} else {
-		p.line(paint(fg("brand"), m.sessionsTitle()))
-		p.tabs("sessions", m.uiHover, m.uiFocus)
-	}
 	if m.screen == "sessions-more" {
+		p := newUIPage(m.width, m.height)
+		if m.archivedView {
+			p.title("Archived")
+		} else {
+			p.line(paint(fg("brand"), m.sessionsTitle()))
+			p.tabs("sessions", m.uiHover, m.uiFocus)
+		}
 		if s, ok := m.selected(); ok {
 			p.line("Actions for " + cleanUI(s.Name))
 		} else if row, ok := m.selectedRow(); ok && row.Kind == sessionRowToggle {
@@ -747,7 +891,7 @@ func (m harborModel) sessionsLayout() uiPage {
 		p.Hint = "↑↓/jk actions · ? help"
 		return p.finish(0)
 	}
-	p = m.sessionsHeader()
+	p := m.sessionsHeader()
 	g := m.sessionsGeometryFor(p)
 	top, bodyH, leftW, split := g.top, g.body, g.left, g.split
 	left := newUIPage(leftW+2, bodyH)
@@ -856,10 +1000,16 @@ func (m harborModel) sessionsLayout() uiPage {
 	var right []string
 	if split {
 		if row, ok := m.selectedRow(); ok {
-			if row.Kind == sessionRowToggle {
-				right = m.renderTogglePreview(row, g.right)
+			previewKey := row.RowID()
+			if cachedRight, hit := m.hitCache.consumeSessionsPreview(previewKey, g.right, bodyH); hit {
+				right = cachedRight
 			} else {
-				right = m.previewPane(row.View, g)
+				if row.Kind == sessionRowToggle {
+					right = m.renderTogglePreview(row, g.right)
+				} else {
+					right = m.previewPane(row.View, g)
+				}
+				m.hitCache.storeSessionsPreview(previewKey, g.right, bodyH, right)
 			}
 		}
 	}
@@ -1016,6 +1166,14 @@ func (m harborModel) updateSessionsUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 					return next, cmd, true
 				}
 			}
+			return m, nil, true
+		}
+		if k == "up" || k == "down" || (m.searchFocus != "sessions" && (k == "k" || k == "j")) {
+			delta := 1
+			if k == "up" || k == "k" {
+				delta = -1
+			}
+			m.moveSessionCursorWithScroll(delta)
 			return m, nil, true
 		}
 		if m.searchFocus != "sessions" {
@@ -1230,19 +1388,32 @@ func (m harborModel) updateSessionsUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		}
 		return m, nil, false
 	}
-	mouse, ok := msg.(tea.MouseMsg)
-	if !ok {
+	wheelSteps := 0
+	var mouse tea.MouseMsg
+	switch v := msg.(type) {
+	case wheelBurstMsg:
+		mouse = v.mouse
+		wheelSteps = v.steps
+	case tea.MouseMsg:
+		mouse = v
+	default:
 		return m, nil, false
 	}
-	target := m.sessionsLayout().target(mouse.X, mouse.Y)
-	if mouse.Action == tea.MouseActionMotion {
+	if mouse.Action == tea.MouseActionMotion && wheelSteps == 0 {
+		target := m.cachedHitTarget(mouse.X, mouse.Y)
 		m.uiHover = strings.TrimPrefix(target, "nav:")
 		return m, nil, true
 	}
-	if mouse.Button == tea.MouseButtonWheelUp || mouse.Button == tea.MouseButtonWheelDown {
-		delta := 1
-		if mouse.Button == tea.MouseButtonWheelUp {
-			delta = -1
+	if wheelSteps != 0 || mouse.Button == tea.MouseButtonWheelUp || mouse.Button == tea.MouseButtonWheelDown {
+		if m.screen != "sessions" {
+			return m, nil, true
+		}
+		delta := wheelSteps
+		if delta == 0 {
+			delta = 1
+			if mouse.Button == tea.MouseButtonWheelUp {
+				delta = -1
+			}
 		}
 		g := m.sessionGeometry()
 		if mouse.Y < g.top || mouse.Y >= g.top+g.body || mouse.X < 1 || mouse.X > m.width-2 {
@@ -1256,13 +1427,17 @@ func (m harborModel) updateSessionsUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			}
 			return m, nil, true
 		}
-		m.moveSessionCursor(delta)
-		m.mouseListScreen = ""
+		_, totalLines, currentScroll := m.sessionListPlan(g)
+		maxScroll := max(0, totalLines-g.body)
+		step := delta * max(1, g.row)
+		m.mouseListStart = max(0, min(currentScroll+step, maxScroll))
+		m.mouseListScreen = m.screen
 		return m, nil, true
 	}
 	if mouse.Action != tea.MouseActionPress || mouse.Button != tea.MouseButtonLeft {
 		return m, nil, true
 	}
+	target := m.cachedHitTarget(mouse.X, mouse.Y)
 	if strings.HasPrefix(target, "fold:") {
 		m.toggleNodeFold(strings.TrimPrefix(target, "fold:"))
 		m.searchFocus = ""
@@ -1279,7 +1454,7 @@ func (m harborModel) updateSessionsUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 					return next, cmd, true
 				}
 				_, _, m.mouseListStart = m.sessionListPlan(m.sessionGeometry())
-				m.mouseListScreen = "sessions"
+				m.mouseListScreen = m.screen
 				m.focusSessionRowID(r.RowID())
 				m.selectionMissing = false
 				m.searchFocus = ""

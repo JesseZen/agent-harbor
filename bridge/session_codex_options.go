@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
-	"time"
 )
 
 func canEditCodexOptions(v sessionView) bool {
@@ -11,33 +9,7 @@ func canEditCodexOptions(v sessionView) bool {
 }
 
 func (h harborService) SaveSessionCodexOptions(expected sessionView, options codexOptions) error {
-	if !canEditCodexOptions(expected) {
-		return errors.New("only stopped, Profile-bound Codex sessions can change options")
-	}
-	if err := options.validate(expected.CLI, true); err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	return h.WithProfileClient(ctx, profileClientRequest{*expected.Profile}, profileConfig, func(profileClientScope) error {
-		lock, err := lockSession(expected.ID)
-		if err != nil {
-			return err
-		}
-		defer lock.Close()
-		if err := validateLaunchState(expected.session); err != nil {
-			return err
-		}
-		return withSessions(func(records []session) ([]session, error) {
-			for index := range records {
-				if records[index].ID == expected.ID && sameSession(records[index], expected.session) {
-					records[index].CodexOptions = options.saved()
-					return records, nil
-				}
-			}
-			return nil, errors.New("session changed; review it again")
-		})
-	})
+	return h.SaveSessionCodexUpdate(expected, codexSessionUpdate{Options: options})
 }
 
 func (rpc *codexConfigPipe) savedCodexModel(s session) (string, string, error) {
@@ -55,6 +27,10 @@ func (rpc *codexConfigPipe) savedCodexModel(s session) (string, string, error) {
 }
 
 func (h harborService) SessionCodexReasoningChoices(s session) (codexReasoningChoices, error) {
+	return h.SessionCodexReasoningChoicesForModel(s, "")
+}
+
+func (h harborService) SessionCodexReasoningChoicesForModel(s session, overrideModel string) (codexReasoningChoices, error) {
 	if s.Profile == nil || s.Profile.Client != "codex" || s.CLI != "codex" {
 		return codexReasoningChoices{}, ErrProfileUnsupported
 	}
@@ -80,10 +56,20 @@ func (h harborService) SessionCodexReasoningChoices(s session) (codexReasoningCh
 			}
 			model := initialCodexOptionModel(s, read)
 			provider := configValue[string](read.Config, "model_provider")
-			if kind == resumeConversation {
-				model, provider, err = rpc.savedCodexModel(s)
-				if err != nil {
-					return err
+			if overrideModel != "" && s.Mode == "magpie" {
+				if overrideModel == codexDefaultModel {
+					model = configValue[string](read.Config, "model")
+				} else {
+					model = overrideModel
+				}
+			} else if kind == resumeConversation {
+				if s.Mode == "magpie" && s.MagpieModelOverride && s.MagpieModel != "" && s.MagpieModel != codexDefaultModel {
+					model = s.MagpieModel
+				} else {
+					model, provider, err = rpc.savedCodexModel(s)
+					if err != nil {
+						return err
+					}
 				}
 			}
 			choices, err = sessionCodexReasoning(rpc, s, model, provider)

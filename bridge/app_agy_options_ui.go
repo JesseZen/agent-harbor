@@ -8,7 +8,7 @@ import (
 )
 
 func (m harborModel) agyOptionsIsSplit() bool {
-	if m.width < 90 {
+	if m.agyEditor.mode == "restart-confirm" || m.width < 90 {
 		return false
 	}
 	page := newUIPage(m.width, m.height)
@@ -41,6 +41,9 @@ func (m harborModel) agyOptionsPage() (uiPage, bool) {
 		focused := m.agyOptionDetail(&right, editor.mode == "")
 		page.codexOptionColumns(left, right, capacity-1, focused)
 		return page.finish(0), true
+	case editor.mode == "restart-confirm" && editor.session != nil:
+		focused := renderOptionsRestartConfirm(&page, *editor.session, agyRestartChangeSummary(editor), m.notice)
+		return page.finish(max(0, focused-capacity+1)), true
 	case editor.mode == "":
 		focused := m.agyOptionOverview(&page, false)
 		addCodexOptionNote(&page, editor.choiceDescription(editor.currentChoice()))
@@ -94,9 +97,15 @@ func (editor agyOptionEditor) controls(split bool) ([]uiAction, string) {
 			}
 		}
 		return actions, hint
+	case "restart-confirm":
+		return []uiAction{{ID: "agy-option:enter", Label: "Stop, apply & resume", Key: "enter", Primary: true}, {ID: "agy-option:esc", Label: "Back", Key: "esc"}}, ""
 	default:
+		apply := "Apply"
+		if editor.isRunningSession() {
+			apply = "Apply & restart"
+		}
 		actions := []uiAction{
-			{ID: "agy-option:ctrl+s", Label: "Apply", Key: "ctrl+s", Primary: true},
+			{ID: "agy-option:ctrl+s", Label: apply, Key: "ctrl+s", Primary: true},
 			{ID: "agy-option:enter", Label: "Edit", Key: "enter"},
 			{ID: "agy-option:esc", Label: "Cancel", Key: "esc"},
 			{ID: "agy-option:ctrl+r", Label: "Reset to inherited", Key: "ctrl+r"},

@@ -163,8 +163,8 @@ esac
 		t.Fatalf("expected authoritative CodexStatus, got: %+v", res.CodexStatus)
 	}
 	logged, _ := os.ReadFile(logPath)
-	if !strings.Contains(string(logged), "'cli' 'probe' 'codex' '--state' '/srv/state' '--json'") {
-		t.Fatalf("expected authoritative cli probe invocation with --state, got:\n%s", logged)
+	if !strings.Contains(string(logged), "'cli' 'status' '--state' '/srv/state' '--json'") {
+		t.Fatalf("expected authoritative cli status invocation with --state, got:\n%s", logged)
 	}
 }
 
@@ -311,9 +311,171 @@ esac
 	if w.ID != wid || w.Executable != execPath {
 		t.Fatalf("unexpected workspace: %+v", w)
 	}
-	want := "verify-ssh,install-harbor,probe-codex,install-codex,prepare-workspace,save-machine"
+	want := "verify-ssh,install-harbor,prepare-workspace,save-machine,install-cli:codex"
 	if strings.Join(doneIDs, ",") != want {
 		t.Fatalf("steps = %v, want %s", doneIDs, want)
+	}
+}
+
+func TestFirstDiagnosticLineStripsSSHNoiseAndClassifiesNetworkErrors(t *testing.T) {
+	sshNoiseOnly := "Warning: Permanently added 'cnb.space' (RSA) to the list of known hosts.\r\n"
+	if got := firstDiagnosticLine(sshNoiseOnly); got != "" {
+		t.Fatalf("SSH host-key warning alone should yield empty diagnostic so stdout is checked, got %q", got)
+	}
+	mixed := sshNoiseOnly + "\nError\n  failed to fetch Codex SHA256SUMS: dial tcp: i/o timeout\n\nRecovery\n  Check the session details and try again.\n"
+	got := firstDiagnosticLine(mixed)
+	if strings.Contains(got, "Permanently added") || !strings.Contains(got, "i/o timeout") {
+		t.Fatalf("unexpected diagnostic line: %q", got)
+	}
+	if !classifyRemoteNetworkError(got) {
+		t.Fatalf("expected timeout error to classify as network error: %q", got)
+	}
+	if classifyRemoteNetworkError("npm is required on PATH for China mirror install") {
+		t.Fatalf("missing npm should not classify as network error")
+	}
+	if classifyRemoteNetworkError("HTTP 404 from https://github.com/JesseZen/agent-harbor/releases/download/bad-tag/SHA256SUMS") {
+		t.Fatalf("HTTP 404 containing github.com URL must not classify as network error")
+	}
+	if classifyRemoteNetworkError("npm ERR! code EACCES permission denied https://registry.npmjs.org/@openai/codex") {
+		t.Fatalf("EACCES containing registry.npmjs.org URL must not classify as network error")
+	}
+}
+
+func TestRunRemoteSetupSavesMachineBeforeCLIsAndReusesCheckpointsOnMirrorRetry(t *testing.T) {
+	b := newTestBridge(t)
+	herdrStub := `#!/bin/sh
+case "$*" in
+  *--version*) echo 'herdr 0.9.5' ;;
+  *'machine add --help'*) echo 'Usage: herdr machine add --remote-executable PATH' ;;
+  *'machine list --json'*) echo '[]' ;;
+  *'machine add'*) echo "add" >> ` + shellQuote(filepath.Join(b.root, "herdr-add.log")) + `; echo 'saved' ;;
+  *) echo '{}' ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(b.root, "bin", "herdr"), []byte(herdrStub), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	wid := strings.Repeat("b", 32)
+	stateDir := "/srv/harbor-state"
+	execPath := filepath.Join(stateDir, "herdr", "bin", "remote-herdr-"+wid)
+	sshLog := filepath.Join(b.root, "ssh-calls.log")
+	sshStub := `#!/bin/sh
+cmd="$*"
+printf '%s\n' "$cmd" >> ` + shellQuote(sshLog) + `
+for last; do :; done
+b64=$(printf '%s\n' "$last" | awk '{print $NF}')
+decoded=$(printf '%s' "$b64" | base64 -d 2>/dev/null || printf '%s' "$b64" | base64 -D)
+case "$cmd" in
+  *"harbor-install"*)
+    echo '/home/dev/.local/bin/agent-harbor'
+    ;;
+  *"remote' 'prepare"*)
+    printf '{"version":1,"id":"%s","state":"%s","executable":"%s","session":"agent-harbor","herdr":"/usr/bin/herdr"}\n' ` + shellQuote(wid) + ` ` + shellQuote(stateDir) + ` ` + shellQuote(execPath) + `
+    ;;
+  *"harbor-exec"*)
+    case "$decoded" in
+      *"--mirror"*'cn'*)
+        if printf '%s' "$decoded" | grep -q "'claude'"; then
+          echo '{"id":"claude","name":"Claude Code","installed":true,"source":"npm","version":"2.1.0","compatibility":"compatible"}'
+        else
+          echo '{"id":"codex","name":"Codex","installed":true,"source":"npm","version":"0.175.0","compatibility":"compatible"}'
+        fi
+        ;;
+      *)
+        echo "Warning: Permanently added 'cnb.space' (RSA) to the list of known hosts." >&2
+        echo "Error: dial tcp releases.openai.com:443: i/o timeout"
+        exit 1
+        ;;
+    esac
+    ;;
+  *)
+    printf 'OS=linux\nARCH=amd64\nHOME=/home/dev\nHARBOR=\nHARBOR_VERSION=\nCODEX=\nHAS_CURL=1\nHAS_TAR=1\nHAS_SHA256=1\nHAS_NPM=1\n'
+    ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(b.root, "bin", "ssh"), []byte(sshStub), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, pair := range b.env {
+		if k, v, ok := strings.Cut(pair, "="); ok {
+			t.Setenv(k, v)
+		}
+	}
+
+	var savedHarbor string
+	var savedWS *remoteWorkspace
+	var machineSaved bool
+	ws, err := runRemoteSetup(context.Background(), remoteSetupRequest{
+		Name:       "CNB",
+		Target:     "cnb",
+		HarborMode: remoteInstallRemote,
+		CLIs:       []string{"codex", "claude"},
+		CLISource:  remoteInstallRemote,
+		StateDir:   stateDir,
+		Native:     true,
+	}, func(step remoteStep) {
+		if step.State == remoteStepDone {
+			if step.HarborPath != "" {
+				savedHarbor = step.HarborPath
+			}
+			if step.Workspace != nil {
+				cp := *step.Workspace
+				savedWS = &cp
+			}
+			if step.MachineSaved {
+				machineSaved = true
+			}
+		}
+	})
+	if err == nil {
+		t.Fatal("expected official CLI install to fail with timeout")
+	}
+	var rErr *remoteSetupError
+	if !strings.Contains(err.Error(), "i/o timeout") || strings.Contains(err.Error(), "Permanently added") {
+		t.Fatalf("expected clean timeout error without SSH warning, got: %v", err)
+	}
+	if !machineSaved || savedHarbor == "" || savedWS == nil || ws.ID != wid {
+		t.Fatalf("expected machine saved before CLI failure: saved=%v harbor=%q ws=%+v", machineSaved, savedHarbor, ws)
+	}
+	if ok := func() bool {
+		if re, ok := err.(*remoteSetupError); ok {
+			rErr = re
+			return true
+		}
+		return false
+	}(); !ok || !rErr.IsNetwork || rErr.ClientID != "codex" {
+		t.Fatalf("expected network remoteSetupError for codex, got: %#v", err)
+	}
+
+	// Retry with China mirror reusing checkpoints: must NOT re-install Harbor or re-run herdr machine add.
+	_ = os.WriteFile(sshLog, nil, 0600)
+	ws2, err := runRemoteSetup(context.Background(), remoteSetupRequest{
+		Name:               "CNB",
+		Target:             "cnb",
+		HarborMode:         remoteInstallRemote,
+		CLIs:               []string{"codex", "claude"},
+		CLISource:          remoteInstallCNMirror,
+		StateDir:           stateDir,
+		Native:             true,
+		Probe:              &remoteProbeResult{Target: "cnb", OS: "linux", Arch: "amd64", HasNPM: true},
+		ResumeHarborPath:   savedHarbor,
+		ResumeWorkspace:    savedWS,
+		ResumeMachineSaved: true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("China mirror resume retry failed: %v", err)
+	}
+	if ws2.ID != wid {
+		t.Fatalf("unexpected resumed workspace: %+v", ws2)
+	}
+	retrySSH, _ := os.ReadFile(sshLog)
+	if strings.Contains(string(retrySSH), "harbor-install") || strings.Contains(string(retrySSH), "remote' 'prepare") {
+		t.Fatalf("checkpoint resume should not re-run harbor install or remote prepare:\n%s", retrySSH)
+	}
+	addLog, _ := os.ReadFile(filepath.Join(b.root, "herdr-add.log"))
+	if strings.Count(string(addLog), "add") != 1 {
+		t.Fatalf("expected herdr machine add to run only once across retries, log=%q", addLog)
 	}
 }
 
@@ -401,5 +563,105 @@ esac
 	msg, err := reconnectRemoteMachine(context.Background(), "p1")
 	if err != nil || !strings.Contains(msg, "reachable") {
 		t.Fatalf("expected non-interactive reconnect check to succeed for reachable host: msg=%q err=%v", msg, err)
+	}
+}
+
+func TestRemoteSSHCommandsEnforceStrictHostKeyChecking(t *testing.T) {
+	checkArgs := func(name string, args []string) {
+		t.Helper()
+		joined := strings.Join(args, " ")
+		for _, want := range []string{"-o BatchMode=yes", "-o StrictHostKeyChecking=yes", "-o ControlMaster=no", "-o ControlPath=none"} {
+			if !strings.Contains(joined, want) {
+				t.Fatalf("%s missing %q: %v", name, want, args)
+			}
+		}
+	}
+	checkArgs("remoteSSH", remoteSSH(context.Background(), "cnb", "echo", "ok").Args)
+	checkArgs("remoteSSHPOSIXScript", remoteSSHPOSIXScript(context.Background(), "cnb", "probe", "echo ok").Args)
+}
+
+func TestProbeRemoteHostReportsActionableHostKeyGuidance(t *testing.T) {
+	dir := t.TempDir()
+	argsLog := filepath.Join(dir, "ssh-args.log")
+	debugPrefix := strings.Repeat("debug1: Reading configuration data /etc/ssh/ssh_config\n", 12)
+	sshStub := `#!/bin/sh
+printf '%s\n' "$*" >> ` + shellQuote(argsLog) + `
+if [ "$1" = "-G" ]; then
+  printf 'hostname cnb.space\nport 22\nstricthostkeychecking false\nuserknownhostsfile /dev/null\n'
+  exit 0
+fi
+printf '%sNo RSA host key is known for cnb.space and you have requested strict checking.\nHost key verification failed.\n' ` + shellQuote(debugPrefix) + ` >&2
+exit 255
+`
+	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(sshStub), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+
+	_, err := probeRemoteHost(context.Background(), "cnb", "", "")
+	if err == nil {
+		t.Fatal("expected probeRemoteHost to fail on strict host-key error")
+	}
+	msg := err.Error()
+	for _, want := range []string{"SSH host key check failed for cnb", "Host key verification failed.", "UserKnownHostsFile /dev/null", "StrictHostKeyChecking no", "ssh cnb"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("expected %q in error:\n%s", want, msg)
+		}
+	}
+	logged, _ := os.ReadFile(argsLog)
+	if !strings.Contains(string(logged), "StrictHostKeyChecking=yes") || !strings.Contains(string(logged), "ControlPath=none") {
+		t.Fatalf("probe did not pass StrictHostKeyChecking=yes and ControlPath=none:\n%s", logged)
+	}
+}
+
+func TestCheckRemoteMachinesStatusEnrichesHostKeyHint(t *testing.T) {
+	b := newTestBridge(t)
+	sshStub := `#!/bin/sh
+if [ "$1" = "-G" ]; then
+  printf 'hostname cnb.space\nport 22\nstricthostkeychecking false\nuserknownhostsfile /dev/null\n'
+  exit 0
+fi
+exit 1
+`
+	// Match real Herdr schema: `machine status --json` omits `target`, while
+	// `machine list --json` supplies the saved target for each profile ID.
+	herdrStub := `#!/bin/sh
+case "$*" in
+  *--version*) echo 'herdr 0.9.5' ;;
+  *'machine list --json'*)
+    echo '[{"id":"p1","label":"cnb","target":"cnb","session":"agent-harbor","enabled":true}]'
+    ;;
+  *'machine status'*)
+    echo '[{"id":"p1","label":"cnb","status":"error","error":"remote platform detection failed: No RSA host key is known for cnb.space and you have requested strict checking. Host key verification failed."}]'
+    exit 1
+    ;;
+  *) echo '[]' ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(b.root, "bin", "ssh"), []byte(sshStub), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(b.root, "bin", "herdr"), []byte(herdrStub), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, pair := range b.env {
+		if k, v, ok := strings.Cut(pair, "="); ok {
+			t.Setenv(k, v)
+		}
+	}
+
+	rows, err := checkRemoteMachinesStatus(context.Background(), "cnb")
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("unexpected status rows: rows=%+v err=%v", rows, err)
+	}
+	if rows[0].Target != "cnb" {
+		t.Fatalf("expected target backfilled from machine list, got: %+v", rows[0])
+	}
+	if !strings.Contains(rows[0].Hint, "UserKnownHostsFile /dev/null") || !strings.Contains(rows[0].Hint, "ssh cnb") {
+		t.Fatalf("expected enriched host-key hint, got: %+v", rows[0])
+	}
+	_, recErr := reconnectRemoteMachine(context.Background(), "cnb")
+	if recErr == nil || !strings.Contains(recErr.Error(), "UserKnownHostsFile /dev/null") {
+		t.Fatalf("expected reconnect error to include host-key hint, got: %v", recErr)
 	}
 }

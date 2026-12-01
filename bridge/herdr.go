@@ -102,6 +102,11 @@ func prepareHerdr(root string, env []string, snapshot string) error {
 		return err
 	}
 	if running {
+		nextBin := bin
+		if entry.selector != "" {
+			nextBin = workspacePackageEntry(root)
+		}
+		ensureSidebarObserverRunning(root, env, nextBin)
 		return nil
 	}
 	if err := writePrivate(fingerprintPath, []byte(fingerprint)); err != nil {
@@ -281,9 +286,21 @@ height = "80%%"
 `, status, app, magpie)
 }
 
-func herdrManifest(bin string) string {
+func legacyHerdrManifest(bin string) string {
 	path, _ := json.Marshal(bin)
 	return fmt.Sprintf("id = \"agent-harbor.bridge\"\nname = \"Agent Harbor\"\nversion = \"0.1.0\"\nmin_herdr_version = \"0.9.5\"\nplatforms = [\"linux\", \"macos\"]\n\n[[panes]]\nid = \"codex\"\ntitle = \"Codex\"\ncommand = [%s, \"_pane\"]\n\n[[panes]]\nid = \"session\"\ntitle = \"Native client\"\ncommand = [%s, \"_pane\"]\n", path, path)
+}
+
+func herdrManifest(bin string) string {
+	path, _ := json.Marshal(bin)
+	return fmt.Sprintf("id = \"agent-harbor.bridge\"\nname = \"Agent Harbor\"\nversion = \"0.1.0\"\nmin_herdr_version = \"0.9.5\"\nplatforms = [\"linux\", \"macos\"]\n\n[[startup]]\ncommand = [%s, \"_sidebar-observer\"]\n\n[[panes]]\nid = \"codex\"\ntitle = \"Codex\"\ncommand = [%s, \"_pane\"]\n\n[[panes]]\nid = \"session\"\ntitle = \"Native client\"\ncommand = [%s, \"_pane\"]\n", path, path, path)
+}
+
+func recognizedHerdrManifest(manifest, bin string) bool {
+	if bin == "" || manifest == "" {
+		return false
+	}
+	return manifest == herdrManifest(bin) || manifest == legacyHerdrManifest(bin)
 }
 
 func writePrivate(path string, data []byte) error {

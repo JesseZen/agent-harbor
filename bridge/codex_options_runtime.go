@@ -351,11 +351,16 @@ func codexOptionLaunchPlans(ctx context.Context, binary string, env profileClien
 		model := initialCodexOptionModel(s, read)
 		provider := configValue[string](read.Config, "model_provider")
 		if kind == resumeConversation {
-			model, provider, err = rpc.savedCodexModel(s)
-			if err != nil {
-				return err
+			if s.Mode == "magpie" && s.MagpieModelOverride && s.MagpieModel != "" && s.MagpieModel != codexDefaultModel {
+				model = s.MagpieModel
+				resumeModel = model
+			} else {
+				model, provider, err = rpc.savedCodexModel(s)
+				if err != nil {
+					return err
+				}
+				resumeModel = model
 			}
-			resumeModel = model
 		}
 		choices, err := sessionCodexReasoning(rpc, s, model, provider)
 		if err != nil {

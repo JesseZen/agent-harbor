@@ -10,7 +10,7 @@ type appNoticeExpired struct{ id uint64 }
 
 // Text fields own printable input, including the details shortcut.
 func (m harborModel) editingText() bool {
-	if m.codexEditorText() || m.agyEditorText() || m.remoteEditingText() || m.newFormEditingText() {
+	if m.codexEditorText() || m.agyEditorText() || m.remoteEditingText() || m.newFormEditingText() || m.modelRaceEditingText() {
 		return true
 	}
 	if m.screen == "new-directory" {
@@ -22,9 +22,7 @@ func (m harborModel) editingText() bool {
 	if m.searchFocus == m.screen {
 		return true
 	}
-	if m.screen == "extensions" && m.ext.searching ||
-		m.screen == "extensions-add" ||
-		m.screen == "extensions-discover" && m.ext.discoverSearching {
+	if m.extensionsEditingText() {
 		return true
 	}
 	switch m.screen {
@@ -36,6 +34,9 @@ func (m harborModel) editingText() bool {
 
 // Normalize page boundaries even when a specialized input handler returns early.
 func (m harborModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if tm, ok := msg.(throttledMouseMsg); ok {
+		msg = tm.mouse
+	}
 	if tick, ok := msg.(motionTick); ok {
 		return m.motionFrame(tick)
 	}
@@ -47,11 +48,30 @@ func (m harborModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		next, cmd = m.updatePage(msg)
 	}
 	model := next.(harborModel)
+	if isMouseMotionMsg(msg) || (isMouseWheelMsg(msg) && (model.screen == "sessions" || model.screen == "extensions")) {
+		// Mouse motion and viewport wheel scrolling never change selection,
+		// activity state, working directory, or preview target; skip heavy
+		// Sessions header/footer/tree syncs.
+		return model, cmd
+	}
 	visible := model.screen == "sessions" && model.settings == nil && !model.servicePending && !model.suspended && model.refreshContext != nil && model.refreshContext.Err() == nil
 	preview := model.syncPreview(msg, visible)
 	motion := model.syncMotion(visible)
 	branch := model.syncSessionBranch(msg, visible)
 	return model, tea.Batch(cmd, preview, motion, branch)
+}
+
+func isMouseMotionMsg(msg tea.Msg) bool {
+	mm, ok := msg.(tea.MouseMsg)
+	return ok && mm.Action == tea.MouseActionMotion
+}
+
+func isMouseWheelMsg(msg tea.Msg) bool {
+	if _, ok := msg.(wheelBurstMsg); ok {
+		return true
+	}
+	mm, ok := msg.(tea.MouseMsg)
+	return ok && (mm.Button == tea.MouseButtonWheelUp || mm.Button == tea.MouseButtonWheelDown)
 }
 
 func (m harborModel) updatePage(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -62,7 +82,7 @@ func (m harborModel) updatePage(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.suspended = true
 			return m, tea.Suspend
 		case "tab", "shift+tab":
-			if m.screen != "new-form" && m.screen != codexOptionsScreen && m.screen != agyOptionsScreen && m.screen != "new-directory" {
+			if m.screen != "new-form" && m.screen != codexOptionsScreen && m.screen != agyOptionsScreen && m.screen != "new-directory" && m.screen != "extensions" && !strings.HasPrefix(m.screen, "extensions-") {
 				return m, nil
 			}
 		}
@@ -160,13 +180,38 @@ func (m harborModel) updatePage(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmd = tea.Batch(cmd, tea.Tick(3*time.Second, func(time.Time) tea.Msg { return appNoticeExpired{id} }))
 		}
 	}
-	if page, ok := n.additionalPage(); ok && n.settings == nil {
-		n.scroll = max(0, min(n.scroll, page.MaxScroll))
+	isMouseMotion := isMouseMotionMsg(msg)
+	isMouseWheel := isMouseWheelMsg(msg)
+	if !isMouseMotion {
+		if !(isMouseWheel && n.screen == "extensions") {
+			if page, ok := n.additionalPage(); ok && n.settings == nil {
+				n.scroll = max(0, min(n.scroll, page.MaxScroll))
+			}
+		}
+		if n.screen == "confirm" || n.screen == "confirm-evidence" {
+			n.scroll = max(0, min(n.scroll, n.reviewLayout().MaxScroll))
+		}
+		if isMouseWheel && n.screen == "sessions" && n.preview.offset == m.preview.offset {
+			// Left-list wheel scroll does not change the right preview pane.
+			n.hitCache.invalidateHitsKeepPreview()
+		} else {
+			n.invalidateHitCache()
+		}
 	}
-	if n.screen == "confirm" || n.screen == "confirm-evidence" {
-		n.scroll = max(0, min(n.scroll, n.reviewLayout().MaxScroll))
+	if isMouseWheel && (n.screen == "sessions" || n.screen == "extensions") {
+		// Avoid an extra full-page render just to recompute rowHover during a
+		// wheel scroll; View() immediately renders the new frame and refreshes hitCache.
+		n.rowHover = ""
+	} else {
+		n.updateRowHover(m.screen, msg)
 	}
-	n.updateRowHover(m.screen, msg)
+	if isMouseMotion && n.screen == m.screen && n.settings == nil && !n.servicePending {
+		if n.rowHover == m.rowHover && n.uiHover == m.uiHover {
+			n.hitCache.armNoopMotionView()
+		} else {
+			n.hitCache.armMotionPreview()
+		}
+	}
 	return n, cmd
 }
 func (m harborModel) updateFrame(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -174,7 +219,7 @@ func (m harborModel) updateFrame(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case appAccountStatus, appAccountRead, appAccountDone, appAccountRetry:
 		next, cmd, _ := m.accountsPageInput(msg)
 		return next, cmd
-	case appExtensionsLocalLoaded, appCodexSkillsLoaded, appSkillsSearchLoaded, appExtensionToggled, appExtensionExecDone:
+	case extAsyncMsg:
 		next, cmd, _ := m.extensionsPageInput(msg)
 		return next, cmd
 	case appCLIProbed, appCLIChecked, appCLIJobStarted, appCLIJobsPolled, appCLIJobTick, appCLIJobCancelled, appCLIJobFocused, appCLIPathSaved:
@@ -185,6 +230,9 @@ func (m harborModel) updateFrame(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return next, cmd
 	case appWorkbenchMagpieLoaded:
 		next, cmd, _ := m.newSessionPageInput(msg)
+		return next, cmd
+	case appRaceCatalogLoaded, appRaceWebOpened:
+		next, cmd, _ := m.modelRacePageInput(msg)
 		return next, cmd
 	}
 	if m.settings != nil && !isRuntimeRefresh(msg) {
@@ -336,6 +384,9 @@ func (m harborModel) feedbackLine() string {
 
 func ordinaryNotice(s string) bool {
 	if strings.HasPrefix(s, "Stopped and removed ") {
+		return true
+	}
+	if s == "Opening Model Race in browser…" || strings.HasPrefix(s, "Opened Model Race in browser") {
 		return true
 	}
 	return s == "Directory selected" || s == "Directory selected. Enter continues." || strings.HasPrefix(s, "Original environment binding recorded;") || s == "Action completed" || s == "Magpie action completed" || s == "Directory ready. Enter continues." || s == "Profile saved" || strings.HasPrefix(s, "Profile selected:") || strings.HasPrefix(s, "Default saved;") || s == codexOptionsSaved || s == agyOptionsSaved || strings.HasPrefix(s, "Pinned ") || strings.HasPrefix(s, "Unpinned ") || strings.HasPrefix(s, "Archived ") || strings.HasPrefix(s, "Unarchived ") || strings.HasPrefix(s, "Sessions: ")

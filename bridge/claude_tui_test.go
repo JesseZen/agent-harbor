@@ -262,10 +262,6 @@ func TestClaudeTUIProfileClaimAndCrossTabGuards(t *testing.T) {
 			t.Fatal("explicit original Profile claim did not persist")
 		}
 		staleCodex := profileBinding{WorkspaceID: binding.WorkspaceID, Client: "codex", ProfileID: "stale-codex"}
-		m.ext.profile = &staleCodex
-		if cmd := m.beginExtensionsInspect(); cmd != nil || m.ext.profile != nil {
-			t.Fatal("Claude triggered Codex Extensions")
-		}
 		m.screen, m.accountProfile = "accounts", &staleCodex
 		m.beginAccountInspect()
 		next, _ = m.Update(appLoaded{profiles: m.profiles, initialProfile: &binding, generation: m.listGeneration})
@@ -276,6 +272,32 @@ func TestClaudeTUIProfileClaimAndCrossTabGuards(t *testing.T) {
 		if !strings.Contains(accountView, "Profile: Claude environment") || !strings.Contains(accountView, "Run /login") {
 			t.Fatalf("Claude account status and guidance missing:\n%s", accountView)
 		}
+	}
+}
+
+func TestClaudeExtensionsProfileSelectionUsesSharedScope(t *testing.T) {
+	for _, kind := range []profileKind{profileExisting, profileIsolated} {
+		t.Run(string(kind), func(t *testing.T) {
+			f, claude, view := claudeTUIFixture(t)
+			f.ProfileRecords[0].Kind = kind
+			codex := profileBinding{WorkspaceID: claude.WorkspaceID, ProfileID: "codex-profile", Client: "codex"}
+			m := newHarborModel(f)
+			m.width, m.height, m.screen = 80, 24, "profile-list"
+			m.profiles, m.sessions = f.ProfileRecords, f.Sessions
+			m.activeProfile, m.profileReturn = &codex, "extensions"
+			m.ext.initialized = true
+			m.ext.scope = extensionScope{EnvKind: extEnvCodex, Binding: &codex, ProjectDir: view.WorkingDirectory}
+
+			next, cmd := m.Update(uiKey("enter"))
+			m = settleApp(next, cmd).(harborModel)
+			wantScope := extensionScope{EnvKind: extEnvShared, ProjectDir: view.WorkingDirectory}
+			if m.screen != "extensions" || !sameProfileBinding(m.activeProfile, &claude) || !m.ext.scope.Equal(wantScope) {
+				t.Fatalf("selection left screen %q, Profile %+v, scope %+v", m.screen, m.activeProfile, m.ext.scope)
+			}
+			if m.ext.skills == nil || m.ext.err != "" || countCall(f.Calls, "ext-skills-rpc") != 0 {
+				t.Fatalf("shared Skills did not load independently of Codex: %q, calls %v", m.ext.err, f.Calls)
+			}
+		})
 	}
 }
 

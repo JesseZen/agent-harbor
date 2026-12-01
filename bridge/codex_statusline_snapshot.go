@@ -26,8 +26,9 @@ type codexStatusModelSnapshot struct {
 }
 
 type codexStatusContextSnapshot struct {
-	UsedPercentage    *int  `json:"used_percentage,omitempty"`
-	ContextWindowSize int64 `json:"context_window_size,omitempty"`
+	UsedPercentage    *int   `json:"used_percentage,omitempty"`
+	UsedTokens        *int64 `json:"used_tokens,omitempty"`
+	ContextWindowSize int64  `json:"context_window_size,omitempty"`
 }
 
 type codexStatusCacheSnapshot struct {
@@ -186,7 +187,9 @@ func loadSessionCodexStatus(s session) *codexStatusSnapshot {
 	}
 	if obs.ContextWindowSize > 0 {
 		ctx := &codexStatusContextSnapshot{ContextWindowSize: obs.ContextWindowSize}
-		if obs.UsedTokens >= 0 && obs.UsedTokens > 0 {
+		if obs.UsedTokens > 0 {
+			tok := obs.UsedTokens
+			ctx.UsedTokens = &tok
 			pct := int(math.Round(clampFloat(float64(obs.UsedTokens)*100.0/float64(obs.ContextWindowSize), 0, 100)))
 			ctx.UsedPercentage = &pct
 		}

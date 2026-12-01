@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
@@ -129,12 +130,22 @@ func parseSkillsCatalogResponse(data []byte) ([]skillCatalogItem, error) {
 }
 
 func fetchCodexRPCSkills(ctx context.Context, env profileClientEnvironment) ([]extensionItem, error) {
+	return fetchCodexRPCSkillsForCWD(ctx, env, "")
+}
+
+func fetchCodexRPCSkillsForCWD(ctx context.Context, env profileClientEnvironment, cwd string) ([]extensionItem, error) {
 	codex, err := profileAccountCodex(env)
 	if err != nil {
 		return nil, err
 	}
+	dir := env.Home
+	if trimmed := strings.TrimSpace(cwd); trimmed != "" {
+		if info, statErr := os.Stat(trimmed); statErr == nil && info.IsDir() {
+			dir = trimmed
+		}
+	}
 	var out []extensionItem
-	err = withCodexConfigPipe(ctx, codex, env, env.Home, nil, func(rpc *codexConfigPipe) error {
+	err = withCodexConfigPipe(ctx, codex, env, dir, nil, func(rpc *codexConfigPipe) error {
 		var raw json.RawMessage
 		if err := rpc.call("skills/list", map[string]any{}, &raw); err != nil {
 			return err
@@ -191,8 +202,19 @@ func parseRPCSkillsResponse(raw json.RawMessage, userHome, codexHome string) []e
 			scope = "global-shared"
 			source = "shared (~/.agents/skills)"
 		} else if codexHome != "" && canonical != "" && strings.HasPrefix(canonical, canonicalSkillPath(codexHome)+string(filepath.Separator)) {
-			scope = "profile"
-			source = "profile ($CODEX_HOME/skills)"
+			rel, relErr := filepath.Rel(canonicalSkillPath(codexHome), canonical)
+			parts := strings.Split(filepath.ToSlash(rel), "/")
+			switch {
+			case relErr == nil && len(parts) >= 4 && parts[0] == "plugins" && parts[1] == "cache":
+				scope = "codex-plugin"
+				source = "plugin (" + cleanUI(parts[3]) + ")"
+			case relErr == nil && len(parts) >= 2 && parts[0] == "skills" && parts[1] == ".system":
+				scope = "codex-system"
+				source = "codex (system)"
+			default:
+				scope = "profile"
+				source = "profile ($CODEX_HOME/skills)"
+			}
 		} else if source == "" {
 			source = "codex"
 		}

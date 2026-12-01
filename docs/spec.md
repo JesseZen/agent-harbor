@@ -60,7 +60,8 @@ Accounts inspects the active Profile's existing Claude binding or the first
 registered Claude binding and displays the official login status when
 available. Refresh repeats the read-only check. Run `/login` or
 `claude auth login` in a Claude session bound to the displayed Profile.
-Extensions and Codex account operations require a Codex Profile.
+Codex account operations require a Codex Profile. Extensions v2 has no
+Claude-specific scope. Selecting a Claude Profile uses Shared in Extensions.
 
 Recovery uses exactly `claude --resume <UUID>` after checking the bound
 directories, hooks, local transcript and available Claude writer evidence.
@@ -138,23 +139,9 @@ executable path overrides as an escape hatch for manual pinning or rollback.
 See [Workspace shortcuts](workspace-shortcuts.md) and
 [CLI Client Manager](cli-client-manager-spec.md).
 
-Extensions (`🧩 Extensions`) manages Skills for the active Profile. The home
-page lists shared `~/.agents/skills` and `$CODEX_HOME/skills` from disk first and
-then merges Skill metadata from the Codex App Server `skills/list` RPC in the
-background. Returning to Extensions in the same popup reuses the Profile's
-snapshot for 30 seconds. `r` scans again. Skill enablement belongs to the
-active Profile's `$CODEX_HOME/config.toml` (`[[skills.config]]`).
+Extensions (`🧩 Extensions`) manages cross-client assets across Shared (`~/.agents`), Codex Profiles, Antigravity (`agy`), and an optional project directory (`e` switches environment, `w` switches project scope). A five-category secondary bar (`1 Skills · 2 Hooks · 3 MCP · 4 Plugins · 5 Rules & Agents`, switched via `Tab`/`Shift+Tab` or `1`–`5`) lazily loads and caches each `(scope, category)` snapshot for 30 seconds (`r` refreshes), rendering a 48%/52% list-and-preview split at `>=90` columns and a single column with `Enter` Details below 90 columns.
 
-`d` opens Discover Skills in Harbor. `a` accepts a keyword or a repository
-source. Keywords use the same Skills catalog JSON search, and a repository
-source opens the Skills CLI installer. Search, selection and the outcome of
-installing a selected result stay in Discover. Installation, update and removal
-use the `skills` CLI, resolved from `AGENT_HARBOR_SKILLS_BIN`, the companion
-directory, `PATH`, or `npx skills`.
-
-`b` opens the Plugins placeholder and `m` from there opens the Marketplaces
-placeholder. Plugin and Marketplace management are pending. See the
-[Extensions handoff](extensions-handoff.md) for past implementation and runtime findings.
+`1 Skills` scans built-in `agent-harbor` (progressively split into `SKILL.md` + `references/*.md`, synced via `u` or `ah skill sync`), project `.agents/skills`, shared `~/.agents/skills`, `$CODEX_HOME/skills`, and `~/.gemini/config/skills`, merges Codex `skills/list` RPC in the background, toggles Codex `[[skills.config]]` per Profile, shares single-client skills to `~/.agents/skills`, searches `skills.sh` JSON (`d`), and performs pure-Go root-confined Git/tarball installs (`a`) and updates (`u`) without requiring Node. `2 Hooks` surfaces Harbor & Herdr system bridges (Herdr recovery hooks, StatusLine bridge, and Herdr native `[ui.toast]`/`[ui.sound]` stored via `shortcuts.json` for upgrade compatibility), inspects/toggles/dry-runs client `hooks.json` with 3 templates, and manages cross-client outer workspace event hooks (`workspace-hooks.json`, detached on `exited` and anti-spam filtered on `idle`/`blocked`). `3 MCP` inspects Codex `config.toml` (filtering internal `agent_harbor_statusline`) and AGY `mcp_config.json` with redacted secrets, lossless toggles, live 6-second Stdio/Streamable HTTP `initialize`+`tools/list` probes (`t`), and secret-stripping cross-environment copies (`y`). `4 Plugins` lists installed plugins with right-pane bundle breakdowns (`Skills`/`Hooks`/`MCP`/`Rules`), supports AGY enable/disable, separates stdout/stderr for Codex `0.172+` (`Loaded`/`Partial` 401/`Empty`/`Error`) in `d` Discover, manages Marketplaces (`m`), and supports declarative cross-Profile Codex plugin sync (`y`). `5 Rules & Agents` remains a placeholder. Companion CLI commands `ah skill [sync]` and `ah ext status|list --json` expose redacted automation views. See [Extensions v2 spec](extensions-v2-spec.md).
 
 New session → Options shows **Responses format** for Codex with a Magpie
 connection, in the Execution group after Service tier. The new-session Options
@@ -198,9 +185,21 @@ binding, shared by that binding's Native and Magpie drafts. Cancel discards
 unapplied changes; applying and cancelling creation still remembers the choices.
 Creating records a copy, so later defaults and recent choices do not change what
 Harbor passes on recovery. Sessions → Details shows saved overrides separately
-from the last verified Codex context window, when available. A stopped session
-can edit options for its next launch without changing the Conversation,
-Profile, or connection. Missing path or model evidence is not silently replaced.
+from the last verified Codex context window, when available. Both stopped and
+running Profile-bound Codex and Antigravity sessions can open Options directly
+from Sessions (`O`, also in `More…`) or from Details (`o`). A stopped session
+edits options (and, for Magpie Codex sessions, switches model or Responses
+format within the same recorded Magpie instance; for Antigravity, switches model
+and launch options) for its next launch without changing the Conversation,
+Profile, or connection. Editing a running session requires explicit confirmation
+to stop the process, save the updated options, and resume the same unambiguous
+Conversation via a detached worker (`Stop, apply & resume`), surfacing an amber
+interruption warning when `Working` and refusing `Blocked`, conflicted, or
+unverified sessions. The `ah edit` CLI provides the same stopped-session edit
+and `--restart --yes` idle-session stop/apply/resume flow with `--json` output,
+refusing `Working` and `Blocked` sessions non-interactively while keeping
+Profile, connection mode, and Magpie instance boundaries fixed. Missing path or
+model evidence is not silently replaced.
 Harbor passes explicit Sandbox and Approval overrides to the private Codex App
 Server and supplies them to its connected `--remote` TUI through a session-owned
 Codex profile (`--profile agent-harbor-<session>`), instead of CLI permission
@@ -294,6 +293,47 @@ explicit sign-out. API-only catalogs do not include cached official choices.
 The integrated Profile-bound creation candidate is covered by that maintainer
 acceptance report; per-scenario automated evidence remains separately recorded.
 
+Connections opens **Models** for a selected, verified Magpie instance. The
+catalog shows API models and routing groups available through that gateway.
+From **Models** (`Enter`, `Race (Web)`) or via CLI (`ah race`), Harbor starts or
+reuses a local loopback background **Race Web** server (auto-exiting after idle
+inactivity, stoppable via `ah race stop`) and opens it in the host browser via a
+private `0600` redirect file. Closing the TUI popup keeps the background Race
+Web workbench running.
+
+**Model Race** compares models, routing groups, reasoning efforts, and test
+exercises without creating a client Conversation. A Race supports up to eight
+independently configured slots: each slot chooses its own model or routing
+group, optional reasoning effort advertised by the catalog, optional
+`max_output_tokens`, and exercise mode (**Candy**, **Pelican SVG**,
+**Fingerprint**, or **Custom prompt**). Users can mix exercises freely for a
+single route (e.g. a 1-route × 3-test suite) or broadcast a single exercise or
+custom prompt across multiple routes and efforts. Run all starts the filled
+slots concurrently and streams live progress via SSE. Each slot reports status,
+first visible text latency, duration, observed Magpie route and fallback status,
+and the actual upstream error or incomplete reason on failure. Users can cancel
+an active run or retry an individual failed slot.
+
+The candy exercise shows the original answer. The pelican exercise (and any
+custom prompt returning standalone SVG) validates standalone SVG on the backend
+and renders an inline image-mode preview (`data:image/svg+xml;base64,...`) in
+the Web UI alongside raw source, copy, and `.svg` download. Neither exercise
+supplies a capability score. Fingerprint slots in the same run share three
+ModelTrace challenges sent as separate model requests; if ModelTrace is
+unreachable, only Fingerprint slots fail while other modes in the same run
+proceed. Harbor sends completed Fingerprint responses to the locally configured
+ModelTrace analyzer and shows its candidate or an unknown result. Samples with
+missing route evidence or different observed routes are shown as unknown. If
+ModelTrace never supplied the original challenges, start a new Race. A candidate
+describes similarity to the reference bank, whose coverage and samples can
+differ from the route under test. Race uses regular Magpie Responses and the
+gateway's existing provider configuration. A caller-only Codex login has its own
+session path.
+
+Completed Races are stored in private Harbor state. Opening history or saving a
+result prunes the instance's history to at most five completed Races from the
+last 24 hours. Magpie manages its own request logs and upstream usage.
+
 The proposed [Codex and Magpie architecture](magpie-codex-architecture.md) and
 [coordination spec](magpie-codex-coordination-spec.md) describe a
 login-preserving connection and client-owned model selection. They are target
@@ -303,6 +343,7 @@ A Profile groups Sessions that share personal client data and current login with
 one owned workspace/server. New installations get isolated Default; other Profiles
 can be created, renamed and selected without moving or restarting running Sessions.
 Codex has separate home, SQLite and runtime roots, with file credential backends.
+Claude has a separate configuration and history directory in isolated Profiles.
 Other clients retain native operation through an explicitly identified existing
 environment until their isolation capabilities are verified.
 
@@ -333,7 +374,8 @@ and user-added files. Homebrew owns its own installation lifecycle. The bundled
 Herdr and Magpie remain patched development candidates; distribution does not
 change their upstream acceptance or runtime evidence.
 
-Startup checks Herdr and Codex dependencies, then opens the workspace directly.
+Startup opens the workspace directly when Herdr 0.9.5 is available. Native
+client installation and management are available inside Harbor under CLI clients.
 It does not require a connection choice or start/bind Magpie. Each new Session
 chooses its own Native or Magpie connection. The new-session form starts with
 the last applied connection type for the same Profile and client. On reopening

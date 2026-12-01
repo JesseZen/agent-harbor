@@ -92,6 +92,9 @@ func (m harborModel) contextHelp() []helpSection {
 	if strings.HasPrefix(m.previous, "new-") {
 		sections = append(sections, helpSection{"Creation", []helpRow{{"←→ / h l", "Switch inline Client, Profile, Connection, or model reasoning"}, {"⇥ Tab", "Switch focus between left fields and right context drawer"}, {"^S", "Only Create saves and launches a session. Options Apply remembers values."}, {"Esc", "Leave inline input or right drawer first, then cancel creation"}}})
 	}
+	if strings.HasPrefix(m.previous, "race-") {
+		sections = append(sections, helpSection{"Models & Race Web", []helpRow{{"Enter", "Open Model Race Web in browser pre-selected to the focused model"}, {"/", "Filter models and routing groups"}, {"r", "Refresh gateway model catalog"}, {"Esc", "Clear search, blur search, or return to Connections (background Race Web keeps running)"}}})
+	}
 	return sections
 }
 func settingsHelp() []helpSection {

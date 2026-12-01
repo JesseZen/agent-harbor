@@ -30,11 +30,25 @@ func TestClaudeOnlyOnboarding(t *testing.T) {
 	t.Setenv("PATH", root)
 	t.Setenv("AGENT_HARBOR_HERDR_BIN", filepath.Join(root, "herdr"))
 	writeClaudeFixture(t, filepath.Join(root, "herdr"), "#!/bin/sh\nprintf 'herdr 0.9.5\\n'\n")
-	writeClaudeFixture(t, filepath.Join(root, "claude"), "#!/bin/sh\ncase \"$*\" in 'agents --json') echo '[]';; *) echo '2.1.332 (Claude Code)';; esac\n")
+	probe := filepath.Join(root, "claude-probed")
+	t.Setenv("CLAUDE_PROBE_MARKER", probe)
+	writeClaudeFixture(t, filepath.Join(root, "claude"), "#!/bin/sh\nprintf '%s' \"$*\" > \"$CLAUDE_PROBE_MARKER\"\necho '2.1.332 (Claude Code)'\n")
 
 	report, err := (harborService{}).Onboarding()
-	if err != nil || !report.Ready || report.Claude != "2.1.332" || strings.HasPrefix(report.Codex, "codex-cli ") || agyVersionPattern.MatchString(report.Antigravity) {
+	if err != nil || !report.Ready || report.Claude != "" {
 		t.Fatalf("Claude-only onboarding failed: %+v, %v", report, err)
+	}
+	if err := ensureOnboarding(harborService{}); err != nil {
+		t.Fatalf("Claude-only workspace entry blocked: %v", err)
+	}
+	if _, err := os.Stat(probe); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("ready path probed Claude: %v", err)
+	}
+
+	writeClaudeFixture(t, filepath.Join(root, "herdr"), "#!/bin/sh\nprintf 'herdr 0.9.4\\n'\n")
+	report, err = (harborService{}).Onboarding()
+	if err != nil || report.Ready || report.Claude != "2.1.332" {
+		t.Fatalf("fallback dependency report failed: %+v, %v", report, err)
 	}
 }
 
@@ -98,8 +112,8 @@ case "$*" in
 esac
 `)
 	state := filepath.Join(b.root, "bridge")
-	if out, err := b.command("remote", "prepare", "--state", state, "--native"); err == nil || !strings.Contains(out, "Codex, Antigravity CLI, or Claude Code") {
-		t.Fatalf("remote readiness without a client: %s, %v", out, err)
+	if out, err := b.command("remote", "prepare", "--state", state, "--native"); err != nil {
+		t.Fatalf("Herdr-only remote preparation: %s, %v", out, err)
 	}
 	writeClaudeFixture(t, filepath.Join(bin, "claude"), "#!/bin/sh\ncase \"$*\" in 'agents --json') echo '[]';; *) echo '2.1.332 (Claude Code)';; esac\n")
 	if out, err := b.command("remote", "prepare", "--state", state, "--native"); err != nil {
@@ -1157,6 +1171,52 @@ func TestClaudeRecoveryFingerprintAndConnectionSummary(t *testing.T) {
 	}
 }
 
+func TestClaudeRecoverySkipStillObservesWorkspaceHooks(t *testing.T) {
+	f := newClaudeStageFixture(t)
+	s := f.createSession(t)
+	server := startFakeHerdrServer(t, f.state)
+	server.setAgents([]herdrAgent{{Pane: "w1:p1", Tab: "w1:t1", Activity: "blocked"}})
+	t.Setenv("HERDR_SOCKET_PATH", server.socket)
+	t.Setenv("HERDR_PANE_ID", "w1:p1")
+	t.Setenv("HERDR_PLUGIN_ID", "agent-harbor.bridge")
+	t.Setenv("HERDR_PLUGIN_ENTRYPOINT_ID", "session")
+	writeClaudeFixture(t, filepath.Join(f.root, "pane-report"), fmt.Sprintf(
+		`{"result":{"pane":{"pane_id":"w1:p1","agent_session":{"agent":"claude","source":"herdr:claude","kind":"id","value":%q}}}}`, claudeFixtureA))
+	if err := upsertWorkspaceHook(f.state, workspaceEventHook{
+		ID: "claude-blocked", Name: "Claude blocked", Enabled: true,
+		Events: []string{workspaceHookEventBlocked}, Clients: []string{claudeClient},
+		Command: `/bin/cat > "$HOME/hook-event.json"`, TimeoutSeconds: 5,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	activate, finish := candidateIdentityCapture(s.ID, s.RunToken, claudeClient, nil, true)
+	activate()
+	t.Cleanup(func() {
+		if err := finish(); err != nil {
+			t.Error(err)
+		}
+	})
+
+	path := filepath.Join(f.root, "hook-event.json")
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		data, err := os.ReadFile(path)
+		var event workspaceHookEvent
+		if err == nil && json.Unmarshal(data, &event) == nil {
+			if event.SessionID != s.ID || event.Client != claudeClient || event.Event != workspaceHookEventBlocked {
+				t.Fatalf("unexpected workspace hook event: %+v", event)
+			}
+			current, err := getSession(s.ID)
+			if err != nil || current.Conversation != nil || current.IdentityWarning != s.IdentityWarning {
+				t.Fatalf("skipping identity changed the session: %+v, %v", current, err)
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("Claude workspace hook did not fire")
+}
+
 func TestClaudeCandidateIdentityStateMachine(t *testing.T) {
 	for _, scenario := range []string{"new then switch", "resume wrong first", "resume then switch twice", "no report", "duplicate target", "duplicate observed target", "wrong foreground config"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -1207,7 +1267,7 @@ func TestClaudeCandidateIdentityStateMachine(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			activate, finish := candidateIdentityCapture(s.ID, s.RunToken, claudeClient, initial)
+			activate, finish := candidateIdentityCapture(s.ID, s.RunToken, claudeClient, initial, false)
 			activate()
 			defer func() {
 				if finish != nil {

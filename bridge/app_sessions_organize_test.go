@@ -1106,7 +1106,7 @@ EOF
 
 	t.Setenv("HERDR_BIN_PATH", fakeHerdr)
 	t.Setenv("HERDR_PANE_ID", "p1")
-	activate, finish := candidateIdentityCapture(id, "tok-steady", "codex", nil)
+	activate, finish := candidateIdentityCapture(id, "tok-steady", "codex", nil, false)
 	activate()
 	defer func() { _ = finish() }()
 

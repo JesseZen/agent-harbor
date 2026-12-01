@@ -116,6 +116,7 @@ func removeSessionLocked(expected session) error {
 	if err == nil {
 		cleanupSessionAGYSnapshots(expected)
 		cleanupSessionCodexSnapshots(expected)
+		cleanupSessionContextNotices(expected)
 	}
 	return err
 }

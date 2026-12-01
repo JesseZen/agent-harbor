@@ -16,7 +16,7 @@ func (m *harborModel) updateRowHover(previousScreen string, msg tea.Msg) {
 	if m.mousePosition == nil {
 		return
 	}
-	for _, hit := range m.mouseRegions() {
+	for _, hit := range m.cachedMouseRegions() {
 		if hit.contains(m.mousePosition.X, m.mousePosition.Y) {
 			m.rowHover = hit.ID
 			return

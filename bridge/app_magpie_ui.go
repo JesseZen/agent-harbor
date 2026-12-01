@@ -16,7 +16,7 @@ func (m harborModel) connectionActions() []uiAction {
 		if r.Health != instanceVerified {
 			reason = managementFailure(r)
 		}
-		a = append(a, uiAction{ID: "conn:enter", Label: "Manage selected providers", Key: "enter", Primary: true, Disabled: reason}, uiAction{ID: "conn:i", Label: "Details", Key: "i"})
+		a = append(a, uiAction{ID: "conn:enter", Label: "Manage selected providers", Key: "enter", Primary: true, Disabled: reason}, uiAction{ID: "conn:o", Label: "Models", Key: "o", Disabled: reason}, uiAction{ID: "conn:i", Label: "Details", Key: "i"})
 	}
 	return append(a, uiAction{ID: "conn:s", Label: "Start Harbor-managed", Key: "s"}, uiAction{ID: "conn:x", Label: "Stop Harbor-managed", Key: "x"}, uiAction{ID: "conn:w", Label: "Harbor-managed web", Key: "w"}, uiAction{ID: "conn:m", Label: "Remote machines", Key: "m"})
 }
@@ -156,6 +156,14 @@ func (m harborModel) connectionActivate(id string) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 		}
+	}
+	if key == "o" {
+		rows := m.instanceRows()
+		if len(rows) == 0 {
+			m.notice = "No instance selected. Bind a running gateway or start a managed one."
+			return m, nil
+		}
+		return m.openModelRaceModels(rows[min(m.instanceCursor, len(rows)-1)])
 	}
 	if key == "b" {
 		m.uiFocus = ""

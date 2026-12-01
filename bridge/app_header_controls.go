@@ -194,6 +194,14 @@ func (m harborModel) withWindowControls(p uiPage) uiPage {
 }
 
 func (m harborModel) renderedPage() uiPage {
+	p := m.renderedPageUncached()
+	if m.hitCache != nil {
+		m.hitCache.store(m.screen, m.width, m.height, p.Hits)
+	}
+	return p
+}
+
+func (m harborModel) renderedPageUncached() uiPage {
 	if m.servicePending {
 		p := secondaryDocument(m.width, m.height, "Working", "Waiting for the service. Repeated actions are disabled.", []uiAction{{ID: "secondary:ctrl+c", Key: "ctrl+c", Label: "Close Harbor"}}, "", 0)
 		return m.withWindowControls(p)
@@ -242,7 +250,7 @@ func (m harborModel) hasUnsavedOptionsOnClose() bool {
 			return true
 		}
 		if ed.session != nil {
-			return !reflect.DeepEqual(ed.value, codexOptionsValue(ed.session.CodexOptions)) || ed.responsesFormat != ed.session.ResponsesFormat
+			return !reflect.DeepEqual(ed.value, ed.initial) || ed.model != ed.initialModel || ed.responsesFormat != ed.initialResponses
 		}
 		if ed.defaults != nil {
 			return !reflect.DeepEqual(ed.value, ed.defaults.Saved)
@@ -266,8 +274,13 @@ func (m harborModel) handleWindowControlMouse(msg tea.Msg) (tea.Model, tea.Cmd, 
 	if !ok || m.settings != nil {
 		return m, nil, false
 	}
-	page := m.renderedPage()
-	target := page.target(mouse.X, mouse.Y)
+	if mouse.Y > 1 {
+		if mouse.Action == tea.MouseActionPress && mouse.Button == tea.MouseButtonLeft {
+			m.closeWarned = false
+		}
+		return m, nil, false
+	}
+	target := m.cachedHitTarget(mouse.X, mouse.Y)
 	if target != winBackID && target != winCloseID {
 		if mouse.Action == tea.MouseActionPress && mouse.Button == tea.MouseButtonLeft {
 			m.closeWarned = false
@@ -312,6 +325,13 @@ func (m harborModel) handleWindowControlMouse(msg tea.Msg) (tea.Model, tea.Cmd, 
 		m.ext.discoverSearching = false
 		m.input.Blur()
 	}
+	if m.screen == "extensions-plugin-discover" && m.ext.pluginCatalogSearching {
+		m.ext.pluginCatalogSearching = false
+		m.input.Blur()
+	}
+	if m.screen == "extensions-add" || m.screen == "extensions-mcp-add" || m.screen == "extensions-workspace-hook-add" {
+		m.input.Blur()
+	}
 	if m.screen == "magpie-filter" {
 		m.input.Blur()
 		m.screen = "magpie"
@@ -344,6 +364,10 @@ func (m harborModel) handleWindowControlMouse(msg tea.Msg) (tea.Model, tea.Cmd, 
 	if m.screen == "new-catalog" || m.screen == "new-instance" || m.screen == "new-agy-model" || m.screen == "new-cli" {
 		m.uiFocus = ""
 		m.input.SetValue("")
+		m.input.Blur()
+	}
+	if m.screen == raceModelsScreen && m.race.modelsSearching {
+		m.race.modelsSearching = false
 		m.input.Blur()
 	}
 	next, cmd := m.updateFrame(uiKey("esc"))

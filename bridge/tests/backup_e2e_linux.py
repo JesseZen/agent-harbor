@@ -1004,6 +1004,21 @@ def main():
                 mode=0o600,
             )
 
+        # Install Herdr official hooks into the isolated Codex & Claude Profile roots on bridge_1
+        # so source sessions have authentic recovery integration before snapshotting.
+        run_cmd(
+            [herdr_bin, "integration", "install", "codex"],
+            isolated_client_env(env_1, CODEX_HOME=str(codex_home), CODEX_SQLITE_HOME=str(codex_sqlite)),
+            main_project,
+            timeout=20,
+        )
+        run_cmd(
+            [herdr_bin, "integration", "install", "claude"],
+            isolated_client_env(env_1, CLAUDE_CONFIG_DIR=str(claude_home)),
+            main_project,
+            timeout=20,
+        )
+
         # Seed Managed Magpie state (`instance.json`, `bin/data`, `home`, `web.key`) + `magpie.json`.
         magpie_root = bridge_1 / "magpie"
         magpie_data = magpie_root / "bin/data"
@@ -1055,6 +1070,8 @@ def main():
                 "cli": "codex",
                 "mode": "local",
                 "codex_home": str(codex_home),
+                "codex_session_id": codex_uuid,
+                "conversation_id_source": "observed",
                 "recovery": "ready",
                 "started": True,
                 "created_at": "2026-12-01T10:00:00Z",
@@ -1076,6 +1093,9 @@ def main():
                     "status": "observed",
                     "provenance": "herdr-pane-observation",
                     "observed_at": "2026-12-01T10:01:00Z",
+                    "pane": "w2:p1",
+                    "socket_identity": "dev:1:ino:2",
+                    "run_token": "run-e2e-codex-001",
                 },
             },
             {
@@ -1090,6 +1110,10 @@ def main():
                 "created_at": "2026-12-01T10:00:00Z",
                 "last_started_at": "2026-12-01T10:00:00Z",
                 "last_exit_at": "2026-12-01T10:06:00Z",
+                "run_token": "run-e2e-claude-001",
+                "herdr_tab": "t2",
+                "herdr_pane": "w2:p2",
+                "herdr_socket_identity": "dev:1:ino:2",
                 "profile": {
                     "workspace_id": source_ws_id,
                     "profile_id": profile_id,
@@ -1109,6 +1133,9 @@ def main():
                     "status": "observed",
                     "provenance": "herdr-pane-observation",
                     "observed_at": "2026-12-01T10:02:00Z",
+                    "pane": "w2:p2",
+                    "socket_identity": "dev:1:ino:2",
+                    "run_token": "run-e2e-claude-001",
                 },
             },
             {

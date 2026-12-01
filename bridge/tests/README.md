@@ -57,6 +57,23 @@ its temporary state. Official login, platform credential storage, Linux amd64
 and cross-machine SSH recovery have separate acceptance criteria in the
 [Stage 2 spec](../../docs/claude-code-spec.md#4-阶段-2独立-claude-profile-与官方登录增量规格).
 
+## Claude Code Stage 3 popup
+
+```sh
+python3 -B bridge/tests/claude_smoke.py --stage3 --binary HARBOR --herdr HERDR \
+  --work-root WORK_ROOT --evidence ANSI_DIR
+```
+
+The fixture uses a synthetic Claude CLI and an isolated loopback Magpie HTTP
+server. It exercises the four outer geometries used by the Native smoke test,
+including the Claude connection stepper, isolation check before catalog access,
+API-model filtering, auxiliary disclosure, per-session settings, stopped model
+edit, and recovery blocked by a missing model. Restoring the model and pressing
+Recheck resumes the exact seeded UUID on the recorded gateway. Use Unicode 15
+and `--check-divider` to render the sanitized captures. Render 60-column
+captures with `--rows 24`. This gate records synthetic client behavior inside
+real Herdr and tmux.
+
 ## Connections › Models › Model Race (Web)
 
 `python3 -B bridge/tests/model_race_popup.py --binary HARBOR --herdr HERDR --codex NATIVE_CODEX [--output ANSI_DIR]`

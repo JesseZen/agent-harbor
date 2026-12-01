@@ -22,7 +22,7 @@ func (m harborModel) secondaryContent() (string, string, []uiAction, bool) {
 		actions := []uiAction{back}
 		if s, ok := m.selected(); ok {
 			body = m.details(s)
-			if m.notice == codexOptionsSaved || m.notice == agyOptionsSaved || m.notice == sessionReconfiguredNotice {
+			if m.notice == codexOptionsSaved || m.notice == agyOptionsSaved || m.notice == sessionReconfiguredNotice || m.notice == claudeModelSavedNotice {
 				body = cleanUI(m.notice) + "\n\n" + body
 			}
 			if canOpenSessionOptions(s) {
@@ -30,7 +30,12 @@ func (m harborModel) secondaryContent() (string, string, []uiAction, bool) {
 					actions = append(actions, uiAction{ID: "secondary:o", Label: "Codex options", Key: "o"})
 				} else if s.CLI == agyClient {
 					actions = append(actions, uiAction{ID: "secondary:o", Label: "Antigravity options", Key: "o"})
+				} else if claudeMagpieSession(s.session) {
+					actions = append(actions, uiAction{ID: "secondary:o", Label: "Change model", Key: "o"})
 				}
+			}
+			if claudeMagpieSession(s.session) && m.routeSessionID == s.ID && m.route.Reason != "" {
+				actions = append(actions, uiAction{ID: "secondary:r", Label: "Recheck", Key: "r"})
 			}
 		}
 		return "Session details", body, actions, true
@@ -164,6 +169,11 @@ func (m harborModel) secondaryPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 	}
 	if key == "enter" && strings.HasPrefix(m.uiFocus, "secondary:") {
 		key = strings.TrimPrefix(m.uiFocus, "secondary:")
+	}
+	if m.screen == "detail" && key == "r" {
+		if selected, ok := m.selected(); ok && claudeMagpieSession(selected.session) {
+			return m, m.checkClaudeDetailsGateway(selected), true
+		}
 	}
 	if m.screen == "detail" && key == "o" {
 		if selected, ok := m.selected(); ok && canOpenSessionOptions(selected) {

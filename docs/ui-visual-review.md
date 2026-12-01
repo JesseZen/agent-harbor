@@ -1,5 +1,12 @@
 # Harbor 视觉一致性检查
 
+## Claude Code Stage 3（2026-12-01）
+
+- New session 复用 Connection 步进器。Magpie 模式下增加 Instance 和 API Model，复用网关与模型抽屉和窄屏选择页。模型选择页在主动作旁保留辅助路由披露。
+- Change model 复用可搜索列表。运行中应用改动时复用重启确认页，Working 显示中断警告。恢复确认及阻断页显示原网关、模型和 UUID。
+- macOS arm64 的隔离 Herdr 0.9.5 / tmux 四尺寸弹窗，以外层 `160×45`、`100×30`、`80×24`、`60×24` 捕获合成数据。使用 Unicode 15 重渲染的 40 张快照全部通过 `--check-divider`，Codex / Antigravity 新建工作台也通过四尺寸回归。
+- 图像为 ANSI 重渲染。真实 Claude / Magpie 请求和原生终端像素截图有各自的验收范围。
+
 ## Claude Code Stage 2（2026-11-30）
 
 Claude Profile 步进器与抽屉复用 Codex 控件，窄屏保留单列步进。独立和共享配置

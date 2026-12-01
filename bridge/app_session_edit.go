@@ -8,7 +8,18 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-const sessionReconfiguredNotice = "Options saved and session resumed."
+const (
+	sessionReconfiguredNotice = "Options saved and session resumed."
+	claudeModelSavedNotice    = "Claude model saved."
+	claudeModelScreen         = "claude-model"
+	claudeRestartScreen       = "claude-restart"
+)
+
+type claudeModelEditor struct {
+	session      sessionView
+	returnScreen string
+	model        string
+}
 
 func (m *harborModel) openSessionOptions(selected sessionView, returnScreen string) tea.Cmd {
 	if !canOpenSessionOptions(selected) {
@@ -16,6 +27,13 @@ func (m *harborModel) openSessionOptions(selected sessionView, returnScreen stri
 	}
 	copySelected := selected
 	switch selected.CLI {
+	case claudeClient:
+		m.claudeEditor = claudeModelEditor{session: selected, returnScreen: returnScreen}
+		m.screen, m.uiFocus, m.scroll = claudeModelScreen, "", 0
+		m.catalogFilter, m.catalogCursor, m.models = "", 0, nil
+		m.input.SetValue("")
+		m.input.Blur()
+		return m.loadClaudeSessionModels()
 	case "codex":
 		editor := codexOptionEditor{
 			returnScreen: returnScreen,
@@ -43,7 +61,12 @@ func renderOptionsRestartConfirm(page *uiPage, s sessionView, changeSummary, not
 		page.field("", "", "Conversation", cleanUI(id), false, false)
 	}
 	if changeSummary != "" {
-		page.field("", "", "New options", cleanUI(changeSummary), false, false)
+		label := "New options"
+		if claudeMagpieSession(s.session) {
+			label = "New model"
+			page.field("", "", "Instance", cleanUI(s.InstanceID), false, false)
+		}
+		page.field("", "", label, cleanUI(changeSummary), false, false)
 	}
 	page.line("")
 	impact := "This will stop the running session, save the updated options, and resume the same conversation."
@@ -51,6 +74,9 @@ func renderOptionsRestartConfirm(page *uiPage, s sessionView, changeSummary, not
 	if s.Runtime.Activity == "working" {
 		impact = "⚠ This session is currently working. Restarting will interrupt the current turn, save the updated options, and resume the same conversation."
 		impactRole = "warn"
+	}
+	if claudeMagpieSession(s.session) {
+		impact = strings.Replace(impact, "save the updated options", "save the new model", 1)
 	}
 	for _, line := range strings.Split(ansi.Wrap(impact, max(1, page.Width-3), ""), "\n") {
 		if line != "" {
@@ -60,6 +86,8 @@ func renderOptionsRestartConfirm(page *uiPage, s sessionView, changeSummary, not
 	uncertainty := "Current login and external writers remain unverified on recovery."
 	if s.CLI == agyClient {
 		uncertainty = "Shared OS Keychain login and external writers remain unverified on recovery."
+	} else if claudeMagpieSession(s.session) {
+		uncertainty = "External Claude writers remain unverified on recovery."
 	}
 	for _, line := range strings.Split(ansi.Wrap(uncertainty, max(1, page.Width-3), ""), "\n") {
 		if line != "" {
@@ -91,4 +119,151 @@ func codexRestartChangeSummary(editor codexOptionEditor) string {
 
 func agyRestartChangeSummary(editor agyOptionEditor) string {
 	return fmt.Sprintf("%s", editor.value.summary())
+}
+
+func (m *harborModel) loadClaudeSessionModels() tea.Cmd {
+	editor := m.claudeEditor
+	service, ok := m.service.(claudeSessionModelService)
+	if !ok {
+		m.notice = "Claude model editing is unavailable."
+		return nil
+	}
+	m.notice = "Checking the recorded Magpie gateway…"
+	m.models = nil
+	m.catalogCursor = 0
+	m.generation++
+	generation := m.generation
+	return func() tea.Msg {
+		models, err := service.SessionMagpieCatalog(editor.session.session)
+		return appCatalog{generation: generation, instance: editor.session.InstanceID, models: models, err: err}
+	}
+}
+
+func (m *harborModel) closeClaudeSessionModel() {
+	m.generation++
+	m.screen, m.scroll, m.uiFocus, m.notice = m.claudeEditor.returnScreen, 0, "", ""
+	m.claudeEditor = claudeModelEditor{}
+	m.input.Blur()
+	m.models, m.modelsInstance = nil, ""
+}
+
+func (m harborModel) claudeSessionModelPage() (uiPage, bool) {
+	switch m.screen {
+	case claudeModelScreen:
+		return m.connectionSelectorPage()
+	case claudeRestartScreen:
+		page := newUIPage(m.width, m.height)
+		page.title("Claude Code · Restart session")
+		page.PinnedTop = 1
+		renderOptionsRestartConfirm(&page, m.claudeEditor.session, m.claudeEditor.model, m.notice)
+		page.shortcuts([]uiAction{
+			{ID: "claude-restart:enter", Label: "Stop, apply & resume", Key: "enter", Primary: true},
+			{ID: "claude-restart:esc", Label: "Back", Key: "esc"},
+		}, "")
+		return page.finish(m.scroll), true
+	default:
+		return uiPage{}, false
+	}
+}
+
+func (m harborModel) claudeSessionModelInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
+	switch m.screen {
+	case claudeModelScreen:
+		return m.connectionSelectorInput(msg)
+	case claudeRestartScreen:
+		key := ""
+		switch v := msg.(type) {
+		case tea.KeyMsg:
+			key = v.String()
+		case tea.MouseMsg:
+			if v.Action == tea.MouseActionPress && v.Button == tea.MouseButtonLeft {
+				p, _ := m.claudeSessionModelPage()
+				key = strings.TrimPrefix(p.target(v.X, v.Y), "claude-restart:")
+			}
+		}
+		switch key {
+		case "esc":
+			m.screen, m.scroll = claudeModelScreen, 0
+		case "enter":
+			return m.saveClaudeSessionModel(m.claudeEditor.model)
+		case "up", "k":
+			m.scroll = max(0, m.scroll-1)
+		case "down", "j":
+			m.scroll++
+		case "pgup":
+			m.scroll = max(0, m.scroll-m.height/2)
+		case "pgdown":
+			m.scroll += m.height / 2
+		case "ctrl+c", "ctrl+g":
+			n, c := m.update(uiKey(key))
+			return n, c, true
+		}
+		return m, nil, true
+	}
+	return m, nil, false
+}
+
+func (m harborModel) selectClaudeSessionModel(model string) (tea.Model, tea.Cmd, bool) {
+	editor := m.claudeEditor
+	if editor.session.MagpieModel == model {
+		m.notice = "This model is already saved."
+		return m, nil, true
+	}
+	if isSessionObservedRunning(editor.session) {
+		if reason := runningRestartBlockReason(editor.session); reason != "" {
+			m.notice = reason
+			return m, nil, true
+		}
+		m.claudeEditor.model = model
+		m.screen, m.scroll, m.notice = claudeRestartScreen, 0, ""
+		m.input.Blur()
+		return m, nil, true
+	}
+	return m.saveClaudeSessionModel(model)
+}
+
+func (m harborModel) saveClaudeSessionModel(model string) (tea.Model, tea.Cmd, bool) {
+	editor := m.claudeEditor
+	restart := m.screen == claudeRestartScreen
+	return m.serviceTask(func() error {
+		if restart {
+			service, ok := m.service.(sessionReconfigureService)
+			if !ok {
+				return fmt.Errorf("session reconfiguration is unavailable")
+			}
+			_, err := service.ReconfigureRunningSession(sessionReconfigureRequest{
+				Expected: editor.session, ClaudeModel: model,
+				AllowWorking: editor.session.Runtime.Activity == "working",
+				PaneOpts:     paneLaunchOptions{Placement: "tab"},
+			})
+			return err
+		}
+		return m.service.(claudeSessionModelService).SaveSessionClaudeModel(editor.session, model)
+	}, func(n *harborModel, err error) tea.Cmd {
+		if err != nil {
+			n.screen, n.notice = claudeModelScreen, err.Error()
+			return nil
+		}
+		n.closeClaudeSessionModel()
+		n.routeSessionID = ""
+		n.notice = claudeModelSavedNotice
+		if restart {
+			n.notice = sessionReconfiguredNotice
+		}
+		return n.load()
+	})
+}
+
+func (m harborModel) checkClaudeDetailsGateway(s sessionView) tea.Cmd {
+	return func() tea.Msg {
+		result := appClaudeGatewayChecked{session: s.session}
+		if service, ok := m.service.(claudeSessionModelService); ok {
+			models, err := service.SessionMagpieCatalog(s.session)
+			if err == nil {
+				err = requireClaudeMagpieModel(models, s.MagpieModel)
+			}
+			result.err = err
+		}
+		return result
+	}
 }

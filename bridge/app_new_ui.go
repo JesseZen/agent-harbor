@@ -11,10 +11,13 @@ import (
 const (
 	claudeSharedConfigNote   = "Shared Claude config: login, model, and folder trust are managed in Claude."
 	claudeIsolatedConfigNote = "Isolated Claude Profile: config, history, and login belong to this Profile."
-	claudeClientProfileNote  = "Uses Native sign-in with an isolated Profile or an existing Claude environment."
+	claudeClientProfileNote  = "Use Native sign-in or a verified Magpie API gateway with an isolated or existing Claude Profile."
 )
 
 func (m harborModel) claudeDraftConfigNote() string {
+	if m.newSessionUsesMagpie() {
+		return "Magpie uses API models and per-session Claude settings."
+	}
 	if p, ok := m.profileForBinding(m.draft.Profile); ok && p.Kind == profileIsolated {
 		return claudeIsolatedConfigNote
 	}
@@ -439,7 +442,7 @@ func (m harborModel) newSessionPage() (uiPage, bool) {
 				status = "Native + Magpie · " + orUnknown(m.environment.CodexVersion)
 			} else if kind == claudeClient && m.claudeClientAvailable(c) {
 				label = claudeLabel
-				status = "Native only · " + orUnknown(m.environment.ClaudeVersion)
+				status = "Native + Magpie · " + orUnknown(m.environment.ClaudeVersion)
 			} else if kind == agyClient && c.nativeExecutableReady() {
 				status = "Native only · " + orUnknown(m.environment.AGYVersion)
 			} else if c.nativeExecutableReady() {
@@ -611,12 +614,7 @@ func (m harborModel) newSessionPage() (uiPage, bool) {
 		p.title("Connection")
 		native := m.formSaved.Connection == "local"
 		magpie := m.formSaved.Connection == "magpie"
-		if m.selectedClient() == claudeClient {
-			p.listRow("new-native", selectorMark(true), "Native", "Official Claude login or API settings", m.rowStyle("new-native", true, true))
-			for _, line := range strings.Split(ansi.Wrap("Magpie routing is unavailable for Claude.", max(1, p.Width-2), ""), "\n") {
-				p.line(paint(fg("muted"), line))
-			}
-		} else if m.selectedClient() == agyClient {
+		if m.selectedClient() == agyClient {
 			p.listRow("new-native", selectorMark(native), "Native", "Official Google / Gemini Enterprise sign-in", m.rowStyle("new-native", true, native))
 			p.line(paint(fg("muted"), "Magpie routing is disabled for Antigravity CLI sessions."))
 			p.Hint = "Enter select Native · Esc back"
@@ -958,14 +956,18 @@ func (m harborModel) switchDraftClaudeProfile(target *profile) (tea.Model, tea.C
 		if profiles != nil {
 			n.profiles = profiles
 		}
+		keepConnection := n.selectedClient() == claudeClient
 		n.setDraftClient(claudeClient)
 		n.setDraftProfile(&binding)
-		n.draft.Connection = "local"
-		n.draft.Instance, n.draft.Model = "", ""
+		if !keepConnection {
+			n.draft.Connection = "local"
+			n.draft.Instance, n.draft.Model = "", ""
+		}
+		n.draft.CodexConnection = ""
 		n.draft.ResponsesFormat, n.draft.ResponsesLiteModel = "", ""
 		n.screen, n.formPane, n.formDrawerMode, n.uiFocus, n.notice = "new-form", "left", "", "", ""
 		n.ensureValidFormFocus()
-		return nil
+		return n.prefetchWorkbenchMagpie()
 	})
 }
 

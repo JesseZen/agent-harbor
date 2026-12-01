@@ -169,7 +169,41 @@ func catalogModelRowNote(r catalogModel, grouped bool) string {
 	return strings.Join(parts, " · ")
 }
 
+func (m harborModel) magpieModelKind() string {
+	if m.selectedClient() == claudeClient {
+		return "API model"
+	}
+	return "model or group"
+}
+
+func (m harborModel) magpieFilterLabel() string {
+	if m.selectedClient() == claudeClient || m.screen == claudeModelScreen {
+		return "Filter API models"
+	}
+	return "Filter models and groups"
+}
+
+func (m harborModel) magpieModelEmptyState() string {
+	if m.selectedClient() == claudeClient || m.screen == claudeModelScreen {
+		if len(m.models) == 0 {
+			return "No API models available in this gateway"
+		}
+		return "No matching API models"
+	}
+	return "No matching models or groups"
+}
+
+func (m harborModel) magpiePickerHint() string {
+	if m.selectedClient() == claudeClient {
+		return "↑↓/jk select · / search · ⇥ fields"
+	}
+	return "↑↓/jk select · ←→/hl reasoning · / search · ⇥ fields"
+}
+
 func (m harborModel) catalogModelEfforts(model catalogModel) []string {
+	if m.selectedClient() == claudeClient || m.screen == claudeModelScreen {
+		return nil
+	}
 	var efforts []string
 	for _, effort := range model.SupportedEfforts {
 		efforts = appendCodexEffort(efforts, effort)
@@ -259,7 +293,11 @@ func (m harborModel) connectionSelectorPage() (uiPage, bool) {
 	case "new-instance-loading", "new-catalog-loading":
 		p.title("Loading connection…")
 	case "new-instance":
-		p.title("Magpie · Choose instance")
+		if m.selectedClient() == claudeClient {
+			p.title("Choose instance")
+		} else {
+			p.title("Magpie · Choose instance")
+		}
 		p.search(m.instanceFilter, "Filter instances", m.uiFocus == "selector-search", m.input)
 		rows := m.instanceRows()
 		if len(rows) == 0 && m.notice == "" {
@@ -283,7 +321,7 @@ func (m harborModel) connectionSelectorPage() (uiPage, bool) {
 			}
 		}
 		p.scrollRail(listTop, len(p.Lines)-listTop, len(rows), start)
-		if len(rows) > 0 {
+		if len(rows) > 0 && (m.selectedClient() != claudeClient || m.notice == "") {
 			r := rows[min(max(0, m.instanceCursor), len(rows)-1)]
 			p.line(cleanUI(r.Address))
 			wrap("Configuration: " + cleanUI(orUnknown(r.ConfigDir)))
@@ -299,10 +337,22 @@ func (m harborModel) connectionSelectorPage() (uiPage, bool) {
 			action.Disabled = "No selectable instance"
 		}
 		footer.shortcut(action, m.uiFocus == "selector-select")
-	case "new-catalog":
-		p.title("Magpie · Model or routing group")
-		p.line(paint(fg("muted"), ansi.Truncate(cleanUI(m.catalogInstanceLabel()), max(1, m.width-2), "…")))
-		p.search(m.catalogFilter, "Filter models and groups", m.uiFocus == "selector-search", m.input)
+	case "new-catalog", claudeModelScreen:
+		editing := m.screen == claudeModelScreen
+		claude := editing || m.selectedClient() == claudeClient
+		if editing {
+			p.title("Change model")
+		} else if claude {
+			p.title("API model")
+		} else {
+			p.title("Magpie · Model or routing group")
+		}
+		instance := m.catalogInstanceLabel()
+		if editing {
+			instance = m.claudeEditor.session.InstanceID + " · " + m.claudeEditor.session.MagpieModel
+		}
+		p.line(paint(fg("muted"), ansi.Truncate(cleanUI(instance), max(1, m.width-2), "…")))
+		p.search(m.catalogFilter, m.magpieFilterLabel(), m.uiFocus == "selector-search", m.input)
 		rows := m.filteredModels()
 		cursor := min(max(0, m.catalogCursor), max(0, len(rows)-1))
 		var focusedEfforts []string
@@ -383,6 +433,10 @@ func (m harborModel) connectionSelectorPage() (uiPage, bool) {
 		}
 		listTop := len(p.Lines)
 		count := max(1, m.height-(14+extra))
+		if claude {
+			// A Claude list only reserves space for the disclosure and shortcuts.
+			count = max(1, m.height-listTop-5-extra)
+		}
 		start := m.listStart(cursorItemIdx, count)
 		if start > 0 && start < len(items) && !items[start].isGroup && items[start-1].isGroup && cursorItemIdx-(start-1) < count {
 			start--
@@ -421,14 +475,17 @@ func (m harborModel) connectionSelectorPage() (uiPage, bool) {
 			label := catalogModelRowNote(r, showGroups)
 			id := "selector-model:" + r.ID
 			selected := m.formSaved.Connection == "magpie" && m.formSaved.Instance == m.draft.Instance && m.formSaved.Model == r.ID
+			if editing {
+				selected = r.ID == m.claudeEditor.session.MagpieModel
+			}
 			p.listRow(id, selectorMark(selected), r.ID, label, m.rowStyle(id, it.rowIdx == cursor, selected))
 			if !selected && m.catalogFilter != "" {
 				p.Lines[len(p.Lines)-1] = highlightSearch(p.Lines[len(p.Lines)-1], m.catalogFilter)
 			}
 		}
 		p.scrollRail(listTop, len(p.Lines)-listTop, len(items), start)
-		if len(rows) == 0 {
-			p.emptyState("No matching models or groups")
+		if len(rows) == 0 && m.notice == "" {
+			p.emptyState(m.magpieModelEmptyState())
 		}
 		if m.height >= 16 {
 			div := "─"
@@ -453,23 +510,38 @@ func (m harborModel) connectionSelectorPage() (uiPage, bool) {
 				p.line(paint(fg("muted"), line))
 			}
 		}
-		wrapMuted("Auxiliary requests may send conversation parts to other providers.")
-		wrapMuted("Groups may switch members; an ID does not prove the destination.")
-		if m.draftInstanceExternal() {
-			wrapMuted("External Magpie: direct Antigravity models are blocked, but external routing group members cannot be verified; use Harbor-managed Magpie for gateway-enforced isolation.")
+		if !editing {
+			wrapMuted("Auxiliary requests may send conversation parts to other providers.")
+		}
+		if !editing && m.selectedClient() != claudeClient {
+			wrapMuted("Groups may switch members; an ID does not prove the destination.")
+			if m.draftInstanceExternal() {
+				wrapMuted("External Magpie: direct Antigravity models are blocked, but external routing group members cannot be verified; use Harbor-managed Magpie for gateway-enforced isolation.")
+			}
 		}
 		action := uiAction{ID: "selector-apply", Label: "Acknowledge & apply", Key: "enter", Primary: true}
 		if len(rows) == 0 {
 			action.Disabled = "No matching models"
 		}
-		footer.shortcut(action, m.uiFocus == "selector-apply")
-		footer.shortcut(uiAction{ID: "selector-instances", Label: "Change instance", Key: "ctrl+o"}, m.uiFocus == "selector-instances")
+		if editing {
+			action.Label = "Save model"
+			if isSessionObservedRunning(m.claudeEditor.session) {
+				action.Label = "Apply & restart"
+			}
+			footer.shortcut(action, false)
+			footer.shortcut(uiAction{ID: "selector-recheck", Label: "Recheck", Key: "ctrl+r"}, false)
+		} else {
+			footer.shortcut(action, m.uiFocus == "selector-apply")
+			footer.shortcut(uiAction{ID: "selector-instances", Label: "Change instance", Key: "ctrl+o"}, m.uiFocus == "selector-instances")
+		}
 	case "new-notice":
 		p.line("Magpie · " + m.draft.Instance)
 		wrap("Auxiliary requests may send conversation parts to other providers.")
-		wrap("Groups may switch members; an ID does not prove the destination.")
-		if m.draftInstanceExternal() {
-			wrap("External Magpie: direct Antigravity models are blocked, but external routing group members cannot be verified; use Harbor-managed Magpie for gateway-enforced isolation.")
+		if m.selectedClient() != claudeClient {
+			wrap("Groups may switch members; an ID does not prove the destination.")
+			if m.draftInstanceExternal() {
+				wrap("External Magpie: direct Antigravity models are blocked, but external routing group members cannot be verified; use Harbor-managed Magpie for gateway-enforced isolation.")
+			}
 		}
 		footer.shortcut(uiAction{ID: "selector-ack", Label: "Acknowledge & apply", Key: "enter", Primary: true}, m.uiFocus == "selector-ack")
 	default:
@@ -512,9 +584,27 @@ func (m harborModel) connectionSelectorInput(msg tea.Msg) (tea.Model, tea.Cmd, b
 	if !ok {
 		return m, nil, false
 	}
+	editing := m.screen == claudeModelScreen
+	moveCatalog := func(key tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
+		if editing {
+			switch key.String() {
+			case "up", "k":
+				m.catalogCursor = max(0, m.catalogCursor-1)
+			case "down", "j":
+				m.catalogCursor = min(max(0, len(m.filteredModels())-1), m.catalogCursor+1)
+			}
+			return m, nil, true
+		}
+		n, c := m.updateForm(key)
+		return n, c, true
+	}
 	act := func(id string) (tea.Model, tea.Cmd, bool) {
 		switch {
 		case id == "selector-cancel":
+			if editing {
+				m.closeClaudeSessionModel()
+				return m, nil, true
+			}
 			n, c := m.updateForm(uiKey("esc"))
 			return n, c, true
 		case id == "search":
@@ -526,7 +616,9 @@ func (m harborModel) connectionSelectorInput(msg tea.Msg) (tea.Model, tea.Cmd, b
 			m.input.CursorEnd()
 			cmd := m.input.Focus()
 			return m, cmd, true
-		case id == "selector-instances":
+		case id == "selector-recheck" && editing:
+			return m, m.loadClaudeSessionModels(), true
+		case id == "selector-instances" && !editing:
 			cmd := m.formInstances(true)
 			return m, cmd, true
 		case id == "selector-apply":
@@ -536,6 +628,9 @@ func (m harborModel) connectionSelectorInput(msg tea.Msg) (tea.Model, tea.Cmd, b
 			}
 			// Explicit consent and selection are one action; Create alone launches.
 			row := rows[m.catalogCursor]
+			if editing {
+				return m.selectClaudeSessionModel(row.ID)
+			}
 			model, instance := row.ID, m.draft.Instance
 			nextOpts := codexOptionsValue(m.draft.CodexOptions)
 			updateEffort := len(m.catalogModelEfforts(row)) > 0
@@ -551,7 +646,9 @@ func (m harborModel) connectionSelectorInput(msg tea.Msg) (tea.Model, tea.Cmd, b
 			var binding *profileBinding
 			if m.draft.Profile != nil {
 				copy := *m.draft.Profile
-				binding = &copy
+				if copy.EnvironmentID != "" {
+					binding = &copy
+				}
 			}
 			return m.serviceTask(func() error {
 				ack, err := m.service.AuxiliaryAcknowledged(instance)
@@ -649,15 +746,18 @@ func (m harborModel) connectionSelectorInput(msg tea.Msg) (tea.Model, tea.Cmd, b
 		m.scroll += max(1, m.height/2)
 		return m, nil, true
 	}
-	if m.screen == "new-catalog" {
+	if m.screen == "new-catalog" || editing {
 		switch k {
+		case "ctrl+r":
+			if editing {
+				return act("selector-recheck")
+			}
 		case "ctrl+o":
 			return act("selector-instances")
 		case "enter":
 			return act("selector-apply")
 		case "up", "down":
-			n, c := m.updateForm(key)
-			return n, c, true
+			return moveCatalog(key)
 		case "left":
 			if m.cycleFocusedCatalogEffort(-1) {
 				return m, nil, true
@@ -681,7 +781,7 @@ func (m harborModel) connectionSelectorInput(msg tea.Msg) (tea.Model, tea.Cmd, b
 			}
 			return m, nil, true
 		}
-		if k == "esc" && m.screen == "new-catalog" {
+		if k == "esc" && (m.screen == "new-catalog" || editing) {
 			return act("selector-cancel")
 		}
 		if k == "esc" || k == "enter" {
@@ -732,8 +832,7 @@ func (m harborModel) connectionSelectorInput(msg tea.Msg) (tea.Model, tea.Cmd, b
 		}
 	case "up", "k", "down", "j":
 		m.uiFocus = ""
-		n, c := m.updateForm(key)
-		return n, c, true
+		return moveCatalog(key)
 	}
 	return m, nil, true
 }

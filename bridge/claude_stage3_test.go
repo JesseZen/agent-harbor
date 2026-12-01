@@ -623,6 +623,27 @@ func TestClaudeStage3EditRestartRunning(t *testing.T) {
 			t.Error("fixture client did not exit")
 		}
 	})
+	agent.Activity = "working"
+	server.setAgents([]herdrAgent{agent})
+	working, err := f.service.Get(s.ID)
+	if err != nil || working.Runtime.Activity != "working" {
+		t.Fatalf("fixture did not report Working: %v", err)
+	}
+	req := sessionReconfigureRequest{Expected: working, ClaudeModel: claudeStage3OtherModel}
+	if err := f.service.preflightRunningReconfigure(req); err == nil || !strings.Contains(err.Error(), "currently working") {
+		t.Fatalf("unconfirmed Working session passed preflight: %v", err)
+	}
+	req.AllowWorking = true
+	req.Expected.Runtime.Activity = "idle"
+	if err := f.service.preflightRunningReconfigure(req); err == nil {
+		t.Fatal("idle confirmation authorized interrupting a newly Working session")
+	}
+	req.Expected = working
+	if err := f.service.preflightRunningReconfigure(req); err != nil {
+		t.Fatalf("explicit Working confirmation did not pass preflight: %v", err)
+	}
+	agent.Activity = "idle"
+	server.setAgents([]herdrAgent{agent})
 	cmd := exec.Command(binary, "edit", "--model", claudeStage3OtherModel, "--restart", "--yes", "--json", s.ID)
 	out, err := cmd.CombinedOutput()
 	var output editSessionOutput

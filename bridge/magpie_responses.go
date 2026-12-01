@@ -60,8 +60,12 @@ func (s session) responsesFormatLabel() string {
 	return s.ResponsesFormat.label()
 }
 
+func (m harborModel) draftSupportsMagpie() bool {
+	return m.selectedClient() == "codex" || m.selectedClient() == claudeClient
+}
+
 func (m harborModel) newSessionUsesMagpie() bool {
-	return m.selectedClient() == "codex" && m.draft.Connection == "magpie"
+	return m.draftSupportsMagpie() && m.draft.Connection == "magpie"
 }
 
 func (m harborModel) automaticResponsesFormat() responsesFormat {

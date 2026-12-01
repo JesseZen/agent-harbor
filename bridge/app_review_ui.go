@@ -71,6 +71,9 @@ func (m harborModel) reviewEvidence() []string {
 	for _, line := range strings.Split(m.confirmView()+"\n\n"+m.notice, "\n") {
 		lines = append(lines, strings.Split(ansi.Wrap(cleanUI(line), max(1, m.width-2), ""), "\n")...)
 	}
+	if m.recoveryBlocked != "" && m.recoveryBlocked != m.notice {
+		lines = append(lines, strings.Split(ansi.Wrap(cleanUI(m.recoveryBlocked), max(1, m.width-2), ""), "\n")...)
+	}
 	return lines
 }
 
@@ -78,6 +81,9 @@ const claudeRecoveryUncertainty = "Shared Claude config/login and external write
 const claudeIsolatedRecoveryUncertainty = "Isolated Claude Profile: login and external writers in this Profile are not verified."
 
 func (m harborModel) claudeRecoveryNote() string {
+	if claudeMagpieSession(m.reviewed) {
+		return "External Claude writers remain unverified. Recovery uses per-session Magpie settings."
+	}
 	if p, ok := m.profileForBinding(m.reviewed.Profile); ok && p.Kind == profileIsolated {
 		return claudeIsolatedRecoveryUncertainty
 	}
@@ -126,20 +132,31 @@ func (m harborModel) reviewLayout() uiPage {
 		p.field("", "", "Profile", cleanUI(m.profileDisplayLabel(m.reviewed.Profile)), false, false)
 	}
 	p.field("", "📂", "Project", cleanUI(m.reviewed.WorkingDirectory), false, false)
-	p.field("", "🤖", "Client", cleanUI(m.reviewed.CLI), false, false)
+	claudeMagpie := claudeMagpieSession(m.reviewed)
+	client := m.reviewed.CLI
+	if claudeMagpie {
+		client += " · Magpie"
+	}
+	p.field("", "🤖", "Client", cleanUI(client), false, false)
 	connection := m.reviewed.Mode
 	if connection == "local" {
 		connection = "Native · client settings and login"
 	} else {
-		connection += " · " + m.reviewed.InstanceID
+		connection = "Magpie · " + m.reviewed.InstanceID
 		if m.action != "resume" && m.action != "query-resume" {
 			connection += " / " + m.reviewed.MagpieModel
 		}
 	}
-	p.field("", "🔌", "Connection", cleanUI(connection), false, false)
-	if m.reviewed.Mode == "magpie" && (m.action == "resume" || m.action == "query-resume") {
+	if claudeMagpie {
+		p.field("", "🔌", "Instance", cleanUI(m.reviewed.InstanceID), false, false)
+	} else {
+		p.field("", "🔌", "Connection", cleanUI(connection), false, false)
+	}
+	if claudeMagpie || m.reviewed.Mode == "magpie" && (m.action == "resume" || m.action == "query-resume") {
 		model := "Unavailable · inspect Details"
-		if joinedCodex(m.reviewed) {
+		if claudeMagpieSession(m.reviewed) {
+			model = m.reviewed.MagpieModel
+		} else if joinedCodex(m.reviewed) {
 			if m.reviewed.MagpieModelOverride && m.reviewed.MagpieModel != "" && m.reviewed.MagpieModel != codexDefaultModel {
 				model = m.reviewed.MagpieModel
 			} else {
@@ -164,13 +181,21 @@ func (m harborModel) reviewLayout() uiPage {
 		p.field("", "💬", "Conversation", orUnknown(conversation), false, false)
 	}
 	isResume := m.action == "query-resume" || m.action == "resume"
-	if isResume && m.recoveryBlocked == "" && !(m.choosingRecoveryTarget() && m.recoveryCursor < 0) {
+	if isResume && (m.recoveryBlocked == "" || claudeMagpieSession(m.reviewed)) && !(m.choosingRecoveryTarget() && m.recoveryCursor < 0) {
 		target := m.selectedRecoveryTarget()
 		if cmd := firstNonEmpty(exactClaudeRecoveryCommand(target), exactAGYRecoveryCommand(target)); cmd != "" {
-			p.field("", "", "Command", cleanUI(cmd), false, false)
+			if claudeMagpieSession(target) {
+				addCodexOptionNote(&p, cleanUI(cmd))
+			} else {
+				p.field("", "", "Command", cleanUI(cmd), false, false)
+			}
 		}
 		if target.ClaudeEnvironment != nil {
-			p.field("", "", "Config dir", cleanUI(target.ClaudeEnvironment.ConfigDir), false, false)
+			config := cleanUI(target.ClaudeEnvironment.ConfigDir)
+			if claudeMagpie {
+				config = middleTruncatePath(config, max(1, p.Width-2-p.fieldColumn()))
+			}
+			p.field("", "", "Config dir", config, false, false)
 		}
 	}
 	if m.reviewed.CLI == agyClient && (m.action == "query-resume" || m.action == "resume" || m.action == "start") {
@@ -216,7 +241,7 @@ func (m harborModel) reviewLayout() uiPage {
 			p.field("", "", "Saved identity", m.reviewed.Conversation.Status, false, false)
 		}
 	}
-	if (m.action == "query-resume" || m.action == "resume") && m.reviewed.Mode == "magpie" {
+	if (m.action == "query-resume" || m.action == "resume") && m.reviewed.Mode == "magpie" && !claudeMagpieSession(m.reviewed) {
 		for _, line := range strings.Split(ansi.Wrap("Routing group destinations can change.", max(1, m.width-2), ""), "\n") {
 			p.line(paint(fg("muted"), line))
 		}

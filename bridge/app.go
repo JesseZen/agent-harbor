@@ -78,6 +78,11 @@ type appPreviousPane struct {
 }
 type appOpened struct{ err error }
 type appResult struct{ err error }
+type appClaudeGatewayChecked struct {
+	session session
+	err     error
+}
+
 type appRoute struct {
 	id     string
 	route  observedRoute
@@ -243,6 +248,7 @@ type harborModel struct {
 	claudeAccountGeneration uint64
 
 	reviewedClaudeConnectionChanged bool
+	claudeEditor                    claudeModelEditor
 }
 
 func newHarborModel(s applicationService) harborModel {
@@ -1029,7 +1035,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.formActive && !msg.chooseInstance && len(m.newInstances) > 0 {
 			candidate := m.newInstances[m.instanceCursor]
-			if candidate.Health == instanceVerified && (candidate.ID == preferred || preferred == "" && len(m.newInstances) == 1) {
+			if (m.selectedClient() == claudeClient || candidate.Health == instanceVerified) && (candidate.ID == preferred || preferred == "" && len(m.newInstances) == 1) {
 				cmd := m.formCatalog(candidate.ID)
 				return m, cmd
 			}
@@ -1037,8 +1043,34 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.screen = "new-instance"
 		return m, nil
 	case appCatalog:
+		if m.screen == claudeModelScreen && msg.generation == m.generation && msg.instance == m.claudeEditor.session.InstanceID {
+			m.notice = ""
+			if msg.err != nil {
+				m.notice = msg.err.Error()
+			} else {
+				m.models = msg.models
+				for i, model := range m.filteredModels() {
+					if model.ID == m.claudeEditor.session.MagpieModel {
+						m.catalogCursor = i
+						break
+					}
+				}
+			}
+			return m, nil
+		}
 		if msg.generation != m.generation || msg.instance != m.draft.Instance || m.screen != "new-catalog-loading" {
 			return m, nil
+		}
+		if m.selectedClient() == claudeClient {
+			for i := range m.newInstances {
+				if m.newInstances[i].ID == msg.instance {
+					m.newInstances[i].Health = instanceVerified
+					if msg.err != nil {
+						m.newInstances[i].Health = "blocked"
+					}
+					break
+				}
+			}
 		}
 		if msg.err != nil {
 			m.notice = msg.err.Error()
@@ -1193,6 +1225,8 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.draft.Instance, m.draft.Model, m.draft.CodexOptions = "", "", nil
 			m.draft.AGYOptions = nil
 		}
+		m.workbenchMagpieGen++
+		m.workbenchMagpieBusy = false
 		m.models, m.modelsInstance = msg.models, m.draft.Instance
 		m.newInstances = nil
 		m.formActive = true
@@ -1225,7 +1259,8 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.creating = false
-		m.formFocus = min(formName, msg.focus)
+		m.formFocus = msg.focus
+		m.ensureValidFormFocus()
 		m.screen = msg.page
 		m.notice = ""
 		if msg.err != nil {
@@ -1273,6 +1308,14 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, func() tea.Msg {
 			return appOpened{m.service.Open(sessionApproval{Session: msg.record, Confirmed: true})}
 		}
+	case appClaudeGatewayChecked:
+		if s, ok := m.selected(); m.screen == "detail" && ok && sameSession(s.session, msg.session) {
+			m.routeSessionID, m.route = s.ID, observedRoute{}
+			if msg.err != nil {
+				m.route.Reason = msg.err.Error()
+			}
+		}
+		return m, nil
 	case appRoute:
 		s, ok := m.selected()
 		if ok && s.ID == msg.id {
@@ -1756,6 +1799,10 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, func() tea.Msg { pane, err := m.service.PreviousPane(s.session); return appPreviousPane{pane, err} }
 			case "i":
 				m.screen = "detail"
+				if claudeMagpieSession(s.session) {
+					m.routeSessionID = ""
+					return m, m.checkClaudeDetailsGateway(s)
+				}
 				return m, func() tea.Msg {
 					route, err := m.service.ObservedRoute(s.ID)
 					var window codexWindowObservation

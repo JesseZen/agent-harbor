@@ -51,16 +51,37 @@ ah new --pane --dir "$PWD" \
   --no-focus --wait --json
 ```
 
+### Claude Code on Magpie
+
+List deterministic API provider models for the intended gateway and select a
+`<PROVIDER/MODEL>` from that result. The gateway must report
+`antigravity_isolation: true` and `no_account_discovery: true` in `/api/hello`.
+The Claude catalog excludes routing groups, Antigravity routes and IDs without a
+provider prefix.
+
+```bash
+ah models --client claude --instance "<INSTANCE_ID>" --json
+ah new --pane --dir "$PWD" \
+  --client claude --profile "<PROFILE_ID>" \
+  --connection magpie --instance "<INSTANCE_ID>" \
+  --model "<PROVIDER/MODEL>" --yes --wait --json
+```
+
+Harbor passes a private per-session `--settings` file for the selected gateway
+and model. Claude subscription sign-in uses Native (`--connection local`),
+with `/login` inside the Claude session. Shared Claude Profiles without the
+Herdr hook need `--recovery-setup prepare|skip`.
+
 ## Common flags for `ah new`
 
 - `--dir PATH`: working directory for the session (required).
 - `--client KIND`: canonical client kind discovered by Herdr (`codex`, `agy`, `claude`, `pi`, `opencode`, …; default `codex`).
-- `--connection local|magpie`: native client config (default) or Magpie gateway (`codex` only).
+- `--connection local|magpie`: native client config (default) or Magpie gateway (`codex` and `claude`).
 - `--name NAME`: session and pane name (also sets the tab name when `--placement tab`).
 - `--role ROLE`: optional short subagent role label shown as `@role` in the Sessions tree (1–16 non-whitespace chars, e.g. `audit`, `api`, `research`).
 - `--standalone` / `--parent SESSION_ID`: `ah new` run inside a managed Harbor session automatically links the new session under the calling session (`parent_session_id` / `root_session_id` in `ah sessions --json`); pass `--standalone` to create an unrelated top-level session or `--parent` to override.
-- `--profile ID`: explicit Profile ID (defaults to the currently selected Codex Profile or shared Antigravity environment).
-- `--recovery-setup prepare|skip`: required non-interactively if the target existing Codex Profile (or an isolated Profile with `hooks=false`) or shared AGY environment does not have Herdr hooks prepared yet (`agy` hook setup modifies shared `~/.gemini/config` and requires `python3`).
+- `--profile ID`: explicit Profile ID (defaults depend on the client and current Profile).
+- `--recovery-setup prepare|skip`: required non-interactively if the target existing Codex Profile (or an isolated Profile with `hooks=false`) or a shared AGY or Claude environment needs Herdr hook preparation. AGY and Claude hook setup uses Python 3. Claude prepares eligible isolated Profiles automatically.
 - `--pane`: open inside the running managed Herdr workspace instead of taking over the current terminal.
 - `--placement tab|split`: `tab` (new tab) or `split` (split current/target pane).
 - `--direction right|down`: split direction (with `--placement split`).

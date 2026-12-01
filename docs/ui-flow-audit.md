@@ -1,5 +1,21 @@
 # UI 实机走查 — 2026-11-17
 
+## Claude Code Stage 3（2026-12-01）
+
+| 入口 | 已实现的行为 |
+| --- | --- |
+| New session | Claude Code 支持 Native 和 Magpie。Native 使用绑定 Profile 的配置和登录。Magpie 显示 Instance 和 API 模型，宽屏使用右栏抽屉，窄屏打开单列选择器。 |
+| Magpie 模型选择 | 核验网关的 Antigravity 隔离和禁用账号发现声明，仅显示固定 `<provider>/<model>`。首次应用前，借用已有的辅助路由披露和确认；网关离线、身份变更或缺少隔离时显示原因。 |
+| Sessions / Details | 展示记录中的 Magpie 实例和模型，Details 提供配置目录和保存的恢复命令。`o` 在原实例内换模型。停止的会话直接保存，运行中需确认停止并恢复原 UUID，Working 状态确认时提示中断。 |
+| Resume conversation | 显示原实例、模型、Profile 配置目录和 `claude --resume <UUID>`。网关或模型不可用时可修复后按 `r` 复查，启动失败后可在原页重试。 |
+
+隔离的 macOS arm64 Herdr 0.9.5 / tmux 门禁使用合成 Claude 和回环 Magpie，
+通过外层 `160×45`、`100×30`、`80×24`、`60×24` 四种尺寸。
+覆盖了模型过滤、缺少隔离声明、辅助路由确认、带会话级 `--settings` 创建、
+停止后换模型、模型下架阻断及恢复后提交同一 UUID。Go 测试覆盖 Working 确认、
+含糊身份阻断和恢复重试。真实 Claude / Magpie 并发路由与 Linux / 跨机运行
+由 [Stage 3 验收条件](claude-code-spec.md#53-阶段-3-验收条件) 单独记录。
+
 ## Claude Code Stage 2（2026-11-30）
 
 Profiles 可新建独立 Claude 环境。选择 Claude Code 后，New session 会在有多个

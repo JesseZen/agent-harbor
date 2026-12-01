@@ -38,6 +38,17 @@ ah edit --sandbox inherit --reasoning inherit --json <SESSION_ID>
 ah edit --model "<AGY_MODEL_ID>" --permission-mode accept-edits --sandbox on --json <SESSION_ID>
 ```
 
+Claude Magpie supports changing the saved API model on the session's recorded
+gateway. Discover available models with
+`ah models --client claude --instance <INSTANCE_ID> --json`, then run:
+
+```bash
+ah edit --model "<PROVIDER/MODEL>" --json <SESSION_ID>
+```
+
+In the popup, press `o` from Sessions or Details. Native Claude uses the model
+configured in Claude.
+
 ## Reconfigure a running session mid-task (`ah edit --restart`)
 
 To change model, reasoning, sandbox, or other launch options on a currently running **idle/done** session while preserving its exact Conversation ID, pass `--restart --yes` (supports the same layout and readiness flags as `ah resume --pane`: `--placement`, `--direction`, `--target-pane`, `--no-focus`, `--wait`, `--wait-timeout`, `--json`):
@@ -49,14 +60,19 @@ ah edit --restart --yes --no-focus --wait --json \
   <SESSION_ID>
 ```
 
+For a running Claude Magpie session with a captured UUID, use
+`ah edit --model <PROVIDER/MODEL> --restart --yes <SESSION_ID>` when idle or
+done. Harbor resumes that UUID with fresh per-session `--settings`. The TUI
+also allows a Working session to restart after explicit interruption confirmation.
+
 Safety boundaries for `ah edit`:
-- `ah edit` never changes a session's Profile, connection mode (`local` vs `magpie`), or Magpie instance (same-instance model switches only for Codex Magpie; Native Codex cannot pass `--model`).
+- `ah edit` never changes a session's Profile, connection mode (`local` vs `magpie`), or Magpie instance (same-instance model switches for Codex and Claude Magpie).
 - `--restart` refuses `working` or `blocked` sessions (wait until `idle`/`done`, or interrupt with `"$HERDR" agent send-keys <PANE_ID> esc` first) and refuses sessions without an unambiguous captured Conversation ID.
 - All option and model validations run before stopping a running session so invalid flags never disrupt a live pane.
 
 ## Resume a stopped session (`ah resume --pane`)
 
-To resume a stopped, unambiguous Harbor session (Codex, AGY, or other supported native client) in a managed Herdr pane, reusing its exact saved Conversation ID, Profile, connection, model, and saved options (put all flags **before** `<SESSION_ID>`):
+To resume a stopped, unambiguous Harbor session (Codex, Claude Code, AGY, or another supported client) in a managed Herdr pane, reusing its exact saved Conversation ID, Profile, connection, model, and saved options (put all flags **before** `<SESSION_ID>`):
 
 ```bash
 ah show <SESSION_ID>
@@ -67,7 +83,12 @@ Flags and boundaries for `ah resume --pane`:
 - Supports the same layout and readiness flags as `ah new --pane`: `--placement tab|split`, `--direction right|down`, `--target-pane PANE_ID`, `--no-focus`, `--wait`, `--wait-timeout 30s`, `--yes`, `--json`.
 - `--yes` confirms unambiguous recovery and explicitly accepts query uncertainty (the local Herdr query verifies reference syntax only; external writers, current login, and conversation existence are not verified).
 - Emits the same JSON object (`session_id`, `conversation_id`, `pane_id`, `tab_id`, `herdr_bin`, `ready`, `agent_status`, `interactive_ready`, and saved overrides).
-- Refuses non-interactive recovery when a session has a conversation conflict, missing reference, changed Magpie instance, broken AGY environment/hooks, active foreground work in its previous pane, or is archived; report those blockers to the user for interactive review instead of guessing.
+- Refuses non-interactive recovery when a session has a conversation conflict, missing reference, changed Magpie instance, broken AGY or Claude environment/hooks, an offline or unisolated Claude Magpie gateway, a missing Claude Magpie model, active foreground work in its previous pane, or is archived; report those blockers to the user for interactive review instead of guessing.
+
+For Claude, recovery checks the recorded Profile and local transcript and uses
+`claude --resume <UUID>`. Magpie also checks the recorded instance and API model
+and supplies fresh per-session settings. After repairing a gateway blocker,
+press `r` to recheck in the popup.
 
 ## Hygiene and safety boundaries
 

@@ -66,9 +66,17 @@ func isSessionObservedRunning(v sessionView) bool {
 	return v.Running || v.Runtime.Presence == "observed"
 }
 
+type claudeSessionModelService interface {
+	SessionMagpieCatalog(session) ([]catalogModel, error)
+	SaveSessionClaudeModel(sessionView, string) error
+}
+
 func canOpenSessionOptions(v sessionView) bool {
 	if v.External || v.Archived || v.Profile == nil {
 		return false
+	}
+	if claudeMagpieSession(v.session) {
+		return v.Profile.Client == claudeClient
 	}
 	if v.CLI != "codex" && v.CLI != agyClient {
 		return false
@@ -407,7 +415,8 @@ func (h harborService) preflightRunningReconfigure(req sessionReconfigureRequest
 		if !sameSession(current.session, v.session) || !sameRuntimeTarget(current.Runtime, v.Runtime) {
 			return errors.New("Claude runtime changed; review the session before restarting")
 		}
-		if current.Runtime.Activity != "idle" && current.Runtime.Activity != "done" {
+		workingConfirmed := req.AllowWorking && v.Runtime.Activity == "working" && current.Runtime.Activity == "working"
+		if current.Runtime.Activity != "idle" && current.Runtime.Activity != "done" && !workingConfirmed {
 			return errors.New("wait until the Claude session is idle/done before restarting")
 		}
 	default:

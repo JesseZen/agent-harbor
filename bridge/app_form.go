@@ -29,7 +29,7 @@ func (m harborModel) updateForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	k := msg.String()
 	back := func() (tea.Model, tea.Cmd) {
 		m.screen = "new-form"
-		m.formFocus = min(formName, m.formFocus)
+		m.ensureValidFormFocus()
 		m.scroll = 0
 		m.uiFocus = ""
 		m.input.Blur()
@@ -50,7 +50,7 @@ func (m harborModel) updateForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.notice = ""
 			return m, nil
 		}
-		if m.screen != "new-name" && m.screen != "new-cli" && m.screen != "new-agy-model" {
+		if m.screen != "new-name" && m.screen != "new-cli" && m.screen != "new-agy-model" && m.screen != "new-notice" {
 			m.draft = m.formSaved
 			m.catalogEfforts = nil
 		}
@@ -72,7 +72,7 @@ func (m harborModel) updateForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		case "enter":
 			m.notice = ""
-			if m.formFocus < formCreate {
+			if m.formFocus != formCreate && m.formFocus != formCancel {
 				m.draft.RecoveryChoice = ""
 			}
 			m.formSaved = m.draft
@@ -92,6 +92,9 @@ func (m harborModel) updateForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 				m.chooseConnection()
+			case formInstance:
+				cmd := m.formInstances(true)
+				return m, cmd
 			case formModel:
 				if m.selectedClient() == agyClient {
 					m.screen = "new-agy-model"
@@ -147,7 +150,7 @@ func (m harborModel) updateForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					}
 					if d.Connection == "magpie" {
 						if d.Instance == "" || d.Model == "" {
-							return reject(formConnection, "new-form", fmt.Errorf("Choose a Magpie instance and model or routing group."))
+							return reject(formModel, "new-form", errors.New("Choose a Magpie instance and model."))
 						}
 						ack, err := m.service.AuxiliaryAcknowledged(d.Instance)
 						if err != nil {
@@ -253,11 +256,11 @@ func (m harborModel) updateForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return n, c
 		}
 	case "new-connection":
-		if (k == "up" || k == "down") && m.selectedClient() != agyClient && m.selectedClient() != claudeClient {
+		if (k == "up" || k == "down") && m.draftSupportsMagpie() {
 			m.connectionCursor = 1 - m.connectionCursor
 		}
 		if k == "enter" {
-			if m.connectionCursor == 1 && m.selectedClient() != "codex" {
+			if m.connectionCursor == 1 && !m.draftSupportsMagpie() {
 				if m.selectedClient() == agyClient {
 					m.notice = "Antigravity CLI sessions support Native connection only; Magpie routing is disabled."
 				} else {
@@ -266,10 +269,10 @@ func (m harborModel) updateForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			if m.connectionCursor == 0 {
-				m.draft.Connection = "local"
-				m.draft.ResponsesFormat, m.draft.ResponsesLiteModel = "", ""
-				m.rememberConnection()
-				return back()
+				n, cmd, _ := m.setFormConnectionMode("local")
+				m = n.(harborModel)
+				m.screen, m.scroll, m.uiFocus = "new-form", 0, ""
+				return m, cmd
 			}
 			cmd := m.formInstances(false)
 			return m, cmd
@@ -326,6 +329,8 @@ func (m *harborModel) setDraftProfile(binding *profileBinding) {
 func (m *harborModel) setDraftClient(client string) {
 	if m.selectedClient() != client {
 		m.draft.RecoveryChoice = ""
+		m.workbenchMagpieGen++
+		m.workbenchMagpieBusy = false
 		m.draft.CodexOptions = nil
 		m.draft.AGYOptions = nil
 		if client == "codex" {
@@ -359,13 +364,30 @@ func (m *harborModel) formInstances(chooseInstance bool) tea.Cmd {
 	g, service := m.generation, m.service
 	m.screen, m.uiFocus, m.scroll = "new-instance-loading", "", 0
 	m.input.Blur()
+	client := m.selectedClient()
 	return func() tea.Msg {
-		reports, err := service.InstanceReports()
+		reports, err := creationInstanceReports(service, client)
 		return appNewInstances{generation: g, instances: reports, err: err, chooseInstance: chooseInstance}
 	}
 }
 
+func creationInstanceReports(service applicationService, client string) ([]instanceReport, error) {
+	if client != claudeClient {
+		return service.InstanceReports()
+	}
+	// The Claude catalog checks isolation before probing the serving process.
+	instances, err := service.Instances()
+	reports := make([]instanceReport, 0, len(instances))
+	for _, instance := range instances {
+		reports = append(reports, instanceReport{magpieInstance: instance, Health: "registered"})
+	}
+	return reports, err
+}
+
 func (m *harborModel) formCatalog(id string) tea.Cmd {
+	m.workbenchMagpieGen++
+	m.workbenchMagpieBusy = false
+	m.notice = ""
 	if m.draft.Instance != id {
 		m.setDraftModel("")
 	}

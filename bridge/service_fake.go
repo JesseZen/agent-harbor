@@ -72,6 +72,8 @@ type fakeApplicationService struct {
 	Env                        *appEnvironment
 	ClaudeAccounts             map[profileBinding]claudeAccountStatus
 	ClaudeAccountErr           error
+	ClaudeCatalogErr           error
+	ClaudeRecoveryErr          error
 }
 
 func (f *fakeApplicationService) call(action string) error {
@@ -221,6 +223,13 @@ func (f *fakeApplicationService) Instances() ([]magpieInstance, error) {
 func (f *fakeApplicationService) Catalog(id string) ([]catalogModel, error) {
 	return append([]catalogModel{}, f.Models...), f.call("catalog " + id)
 }
+func (f *fakeApplicationService) ClaudeMagpieCatalog(_ context.Context, _ *profileBinding, id string) ([]catalogModel, error) {
+	if err := f.call("claude-catalog " + id); err != nil {
+		return nil, err
+	}
+	return filterClaudeMagpieModels(f.Models), f.ClaudeCatalogErr
+}
+
 func (f *fakeApplicationService) Bind(id, conversation string) error { return f.call("bind " + id) }
 func (f *fakeApplicationService) Verify(s session, id, dir string) error {
 	return f.call("verify " + s.ID)
@@ -302,7 +311,10 @@ func (*fakeApplicationService) ClaudeRecoveryConnectionChanged(session) (bool, e
 	return false, nil
 }
 
-func (*fakeApplicationService) RecoveryMetadata(session) (map[string]string, string, error) {
+func (f *fakeApplicationService) RecoveryMetadata(s session) (map[string]string, string, error) {
+	if claudeMagpieSession(s) {
+		return nil, "", f.ClaudeRecoveryErr
+	}
 	return nil, "", nil
 }
 
@@ -712,6 +724,27 @@ func (f *fakeApplicationService) SaveSessionCodexUpdate(expected sessionView, up
 	return errors.New("session not found")
 }
 
+func (f *fakeApplicationService) SessionMagpieCatalog(s session) ([]catalogModel, error) {
+	if claudeMagpieSession(s) {
+		return f.ClaudeMagpieCatalog(context.Background(), s.Profile, s.InstanceID)
+	}
+	return f.Catalog(s.InstanceID)
+}
+
+func (f *fakeApplicationService) SaveSessionClaudeModel(expected sessionView, model string) error {
+	if err := f.call("save-claude-model " + expected.ID); err != nil {
+		return err
+	}
+	for i := range f.Sessions {
+		if sameSession(f.Sessions[i].session, expected.session) {
+			f.Sessions[i].MagpieModel = model
+			f.Sessions[i].MagpieModelOverride = true
+			return nil
+		}
+	}
+	return errors.New("session changed; review it again")
+}
+
 func (f *fakeApplicationService) ReconfigureRunningSession(req sessionReconfigureRequest) (sessionReconfigureResult, error) {
 	cp := req
 	f.LastReconfigure = &cp
@@ -737,6 +770,10 @@ func (f *fakeApplicationService) ReconfigureRunningSession(req sessionReconfigur
 			}
 			if req.AGY != nil {
 				f.Sessions[i].AGYOptions = req.AGY.saved()
+			}
+			if req.ClaudeModel != "" {
+				f.Sessions[i].MagpieModel = req.ClaudeModel
+				f.Sessions[i].MagpieModelOverride = true
 			}
 			return sessionReconfigureResult{
 				Session:   f.Sessions[i].session,

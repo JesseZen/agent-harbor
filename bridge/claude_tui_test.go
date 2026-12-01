@@ -3,10 +3,12 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
@@ -170,7 +172,7 @@ func TestClaudeTUIFormReviewAndDetailsFit(t *testing.T) {
 				m.width, m.height = size[0], size[1]
 				m = settleApp(m, m.prepareNewSession()).(harborModel)
 				if m.selectedClient() != claudeClient || m.draft.Profile == nil || *m.draft.Profile != binding ||
-					m.draft.Connection != "local" || !m.formFieldReadOnly(formConnection) || !m.formFieldReadOnly(formModel) || m.formFieldVisible(formOptions) {
+					m.draft.Connection != "local" || m.formFieldReadOnly(formConnection) || !m.formFieldReadOnly(formModel) || m.formFieldVisible(formOptions) {
 					t.Fatalf("Claude-only form selected incompatible controls: %+v", m.draft)
 				}
 				m.sessions = f.Sessions
@@ -751,5 +753,149 @@ func TestClaudeTUIAccountsDoesNotProvisionLegacyProfile(t *testing.T) {
 	}
 	if string(claudeStage2Registry(t, f)) != before {
 		t.Fatal("Accounts changed the Profile registry")
+	}
+}
+
+func claudeMagpieTUIFixture(t *testing.T) (*fakeApplicationService, profileBinding, sessionView) {
+	t.Helper()
+	f, binding, view := claudeTUIFixture(t)
+	instance := magpieInstance{ID: "gateway-a", Name: "Fixture gateway", Kind: "external", Address: "http://127.0.0.1:1234"}
+	f.KnownInstances = []magpieInstance{instance}
+	f.Models = []catalogModel{
+		{ID: "api/alpha", SupportedEfforts: []string{"high"}},
+		{ID: "api/beta"},
+		{ID: "gpt-official"},
+		{ID: "antigravity/blocked"},
+		{ID: "auto/coding", OwnedBy: "group"},
+	}
+	view.Version = 3
+	view.Mode, view.InstanceID, view.MagpieModel, view.MagpieURL = "magpie", instance.ID, "api/alpha", instance.Address
+	view.Runtime.Presence = "confirmed_exit"
+	view.Conversation.Provenance = "herdr-pane-observation"
+	view.Conversation.ObservedAt = time.Now()
+	view.Conversation.Pane, view.Conversation.SocketIdentity, view.Conversation.RunToken = "pane-1", "1:2", "run-1"
+	f.Sessions[0] = view
+	return f, binding, view
+}
+
+func claudeTUIKey(m harborModel, key string) harborModel {
+	next, cmd := m.Update(uiKey(key))
+	return settleApp(next, cmd).(harborModel)
+}
+
+func requireClaudeTUIView(t *testing.T, m harborModel, wants ...string) {
+	t.Helper()
+	view := ansi.Strip(m.View())
+	for _, want := range wants {
+		if !strings.Contains(view, want) {
+			t.Fatalf("%s missing %q:\n%s", m.screen, want, view)
+		}
+	}
+	for _, row := range strings.Split(view, "\n") {
+		if ansi.StringWidth(row) > m.width {
+			t.Fatalf("row exceeds width %d: %q", m.width, row)
+		}
+	}
+}
+
+func TestClaudeTUIMagpieCreation(t *testing.T) {
+	for _, width := range []int{160, 100, 80, 60} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			f, binding, _ := claudeMagpieTUIFixture(t)
+			f.Sessions = nil
+			m := newHarborModel(f)
+			m.width, m.height = width, 24
+			m.screen, m.formActive, m.formPane, m.formFocus = "new-form", true, "left", formConnection
+			m.environment = *f.Env
+			m.profiles = f.ProfileRecords
+			m.draft = sessionDraft{Client: claudeClient, Profile: &binding, Connection: "local", Directory: f.Env.Directory}
+			requireClaudeTUIView(t, m, "[Native]", "Magpie", "Native Claude config", "Shared Claude config:")
+			f.ClaudeCatalogErr = errors.New("Claude requires Magpie to report Antigravity isolation and disabled account discovery")
+			m = claudeTUIKey(m, "right")
+			requireClaudeTUIView(t, m, "[Magpie]", "Instance", "disabled account")
+			if m.draft.Instance != "gateway-a" || m.draft.Model != "" || m.formFieldVisible(formOptions) || len(m.models) != 0 {
+				t.Fatalf("invalid blocked draft: %+v", m.draft)
+			}
+			f.ClaudeCatalogErr = nil
+			m.formFocus = formModel
+			m = claudeTUIKey(m, "enter")
+			requireClaudeTUIView(t, m, "api/alpha", "api/beta", "Auxiliary", "Acknowledge")
+			for _, forbidden := range []string{"gpt-official", "antigravity/blocked", "auto/coding", "Reasoning", "Responses", "Options"} {
+				if strings.Contains(ansi.Strip(m.View()), forbidden) {
+					t.Fatalf("picker shows %q", forbidden)
+				}
+			}
+			if f.Acknowledged["gateway-a"] {
+				t.Fatal("opening the picker acknowledged auxiliary routing")
+			}
+			m = claudeTUIKey(m, "down")
+			m = claudeTUIKey(m, "enter")
+			if m.screen != "new-form" || m.draft.Model != "api/beta" || !f.Acknowledged["gateway-a"] || len(f.Sessions) != 0 {
+				t.Fatalf("unexpected model application: %+v, calls %v", m.draft, f.Calls)
+			}
+			m.formFocus = formConnection
+			m = claudeTUIKey(m, "left")
+			requireClaudeTUIView(t, m, "[Native]", "Native Claude config")
+			if m.draft.Connection != "local" || m.draft.Instance != "" || m.draft.Model != "" || m.formHasRightDrawer(formInstance) {
+				t.Fatalf("Native draft retained Magpie state: %+v", m.draft)
+			}
+		})
+	}
+}
+
+func TestClaudeTUIMagpieRecoveryRecheck(t *testing.T) {
+	for _, reason := range []string{"Magpie instance offline", "disabled account discovery required", "Model unavailable in the recorded gateway"} {
+		t.Run(reason, func(t *testing.T) {
+			f, _, view := claudeMagpieTUIFixture(t)
+			f.ClaudeRecoveryErr = errors.New(reason)
+			m := newHarborModel(f)
+			m.width, m.height, m.sessions = 60, 24, f.Sessions
+			m = claudeTUIKey(m, "enter")
+			requireClaudeTUIView(t, m, "Recovery blocked", reason, "Recheck", "gateway-a", "api/alpha", "claude --resume")
+			m = claudeTUIKey(m, "enter")
+			if f.LastApproval != nil || m.recoveryBlocked == "" {
+				t.Fatal("blocked recovery proceeded")
+			}
+			f.ClaudeRecoveryErr = nil
+			m = claudeTUIKey(m, "r")
+			requireClaudeTUIView(t, m, "Resume conversation", "gateway-a", "api/alpha", "/fixture/claude", "claude --resume")
+			if m.recoveryBlocked != "" || !sameSession(m.reviewed, view.session) {
+				t.Fatal("recheck did not preserve the recorded target")
+			}
+			m = claudeTUIKey(m, "esc")
+			f.ClaudeCatalogErr = errors.New(reason)
+			m = claudeTUIKey(m, "i")
+			title, body, _, _ := m.secondaryContent()
+			if title != "Session details" || !strings.Contains(body, reason) || !strings.Contains(body, exactClaudeRecoveryCommand(view.session)) {
+				t.Fatalf("details missing recovery data: %s", body)
+			}
+			f.ClaudeCatalogErr = nil
+			m = claudeTUIKey(m, "r")
+			if strings.Contains(m.details(view), reason) {
+				t.Fatal("Details kept a cleared gateway blocker")
+			}
+		})
+	}
+}
+
+func TestClaudeTUIMagpieRecoveryRetryKeepsTarget(t *testing.T) {
+	f, _, view := claudeMagpieTUIFixture(t)
+	m := newHarborModel(f)
+	m.width, m.height, m.sessions = 100, 24, f.Sessions
+	m = claudeTUIKey(m, "enter")
+	m.reviewOpenedAt = time.Time{}
+	f.Err = errors.New("Magpie instance offline; start the recorded gateway and retry")
+	m = claudeTUIKey(m, "enter")
+	requireClaudeTUIView(t, m, "Retry recovery", "Magpie instance offline", "gateway-a", "api/alpha")
+	if m.recoveryCursor != 0 || !sameSession(m.reviewed, view.session) {
+		t.Fatal("failed handoff changed the reviewed target")
+	}
+	f.Err = nil
+	m.reviewOpenedAt = time.Time{}
+	_ = claudeTUIKey(m, "enter")
+	if f.LastApproval == nil || f.LastApproval.Recovery == nil ||
+		f.LastApproval.Recovery.Target != view.Conversation.Reference ||
+		f.LastApproval.Session.InstanceID != view.InstanceID {
+		t.Fatalf("retry changed recovery intent: %+v", f.LastApproval)
 	}
 }

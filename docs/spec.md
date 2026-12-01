@@ -35,8 +35,8 @@ captured reference stop before recovery confirmation and require explicit
 association with the original Conversation. Normal identity observations do not
 produce warning banners; blocking summaries stay brief and details retain evidence.
 
-Claude Code uses the Native connection. A Claude-only installation can open
-Harbor. In New session, choose an isolated Profile or a registered existing
+Claude Code supports Native and Magpie connections. A Claude-only installation
+can open Harbor. In New session, choose an isolated Profile or a registered existing
 Claude environment. When several Profiles are available, use the Profile
 stepper or the drawer in the wide layout. On the CLI, use
 `ah new --client claude --profile <ID>` to select either kind. An isolated
@@ -48,6 +48,15 @@ validates configuration and project directory identities before launch and
 recovery. Existing Claude records with an unbound or borrowed Profile remain
 inspectable and require an explicit claim of their original configuration
 directory.
+
+Native uses Claude settings and subscription login. Magpie uses a registered
+gateway that advertises Antigravity isolation and disabled account discovery.
+New session shows Instance and a filtered catalog of deterministic
+`<provider>/<model>` API models when Magpie is selected. The model picker
+discloses auxiliary routing before the first acknowledgment for an instance.
+The CLI exposes the same catalog through `ah models --client claude --json`.
+Harbor writes private per-session settings for `claude --settings` on launch
+and recovery. Subscription login belongs to Native.
 
 Before launching a new Claude session, Harbor checks Herdr's `SessionStart`
 hook, the bound settings, and Python 3. Eligible isolated Profiles prepare
@@ -73,6 +82,16 @@ current run, a verified `/resume` or `/clear` can update the target and append
 its transition to Details. See the
 [Claude Code specification](claude-code-spec.md) and the
 [acceptance fixtures](../bridge/tests/README.md#claude-code-stage-1).
+
+Claude Magpie recovery also verifies the recorded gateway identity, isolation
+and saved model. The review shows the instance, model, Profile config directory
+and exact recovery UUID. A blocked review offers Recheck after the gateway has
+been repaired. Sessions and Details offer Change model (`o`) for Profile-bound
+Claude Magpie sessions, and `ah edit --model <PROVIDER/MODEL>` edits the same
+saved model on the recorded instance. For an idle or done session,
+`ah edit --model <PROVIDER/MODEL> --restart --yes` applies the model and resumes
+the captured UUID. The popup additionally offers explicit interruption
+confirmation for Working sessions.
 
 Sessions uses Enter to focus a verified live terminal or review recovery after
 the run ends. When the Sessions popup opens from a Herdr pane that matches a

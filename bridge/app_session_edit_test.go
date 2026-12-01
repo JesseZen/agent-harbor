@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -356,5 +357,69 @@ func TestTUISessionEditViewportsNoOverflowAndASCII(t *testing.T) {
 				assertNoOverflow(t, "agy-restart-confirm", sz.w, sz.h, m2.View())
 			}
 		})
+	}
+}
+
+func TestSessionEditClaudeMagpie(t *testing.T) {
+	for _, width := range []int{100, 60} {
+		for _, activity := range []string{"stopped", "idle", "done", "working", "blocked", "missing UUID"} {
+			t.Run(fmt.Sprintf("%d/%s", width, activity), func(t *testing.T) {
+				f, _, view := claudeMagpieTUIFixture(t)
+				if activity != "stopped" {
+					view.Running = true
+					view.Runtime.Presence, view.Runtime.Activity = "observed", activity
+				}
+				if activity == "missing UUID" {
+					view.Runtime.Activity = "idle"
+					view.Conversation = nil
+				}
+				f.Sessions[0] = view
+				m := newHarborModel(f)
+				m.width, m.height, m.sessions = width, 24, f.Sessions
+				if activity == "stopped" {
+					m = claudeTUIKey(m, "i")
+				}
+				m = claudeTUIKey(m, "o")
+				requireClaudeTUIView(t, m, "Change model", "gateway-a", "api/alpha", "api/beta")
+				if m.screen != claudeModelScreen || m.claudeEditor.session.InstanceID != view.InstanceID {
+					t.Fatalf("wrong editor target: %+v", m.claudeEditor)
+				}
+				m = claudeTUIKey(m, "down")
+				m = claudeTUIKey(m, "enter")
+				switch activity {
+				case "stopped":
+					if m.screen != "detail" || f.Sessions[0].MagpieModel != "api/beta" || f.LastReconfigure != nil {
+						t.Fatalf("stopped edit failed: %v", f.Calls)
+					}
+				case "blocked", "missing UUID":
+					if m.screen != claudeModelScreen || m.notice == "" || f.LastReconfigure != nil {
+						t.Fatalf("unsafe restart was offered: %q", m.notice)
+					}
+				default:
+					requireClaudeTUIView(t, m, "Restart session", "api/beta", "Stop, apply & resume")
+					if activity == "working" {
+						requireClaudeTUIView(t, m, "interrupt the current turn")
+					}
+					if f.LastReconfigure != nil {
+						t.Fatal("restart ran before confirmation")
+					}
+					m = claudeTUIKey(m, "esc")
+					if m.screen != claudeModelScreen || m.catalogCursor != 1 {
+						t.Fatal("cancel lost the selected model")
+					}
+					m = claudeTUIKey(m, "enter")
+					m = claudeTUIKey(m, "enter")
+					req := f.LastReconfigure
+					if req == nil || req.ClaudeModel != "api/beta" || req.AllowWorking != (activity == "working") ||
+						req.Codex != nil || req.AGY != nil || !sameSession(req.Expected.session, view.session) || m.screen != "sessions" {
+						t.Fatalf("wrong restart request: %+v", req)
+					}
+				}
+				if f.Sessions[0].InstanceID != view.InstanceID || !sameProfileBinding(f.Sessions[0].Profile, view.Profile) ||
+					f.Sessions[0].Conversation != view.Conversation {
+					t.Fatal("editing changed the gateway, Profile or conversation")
+				}
+			})
+		}
 	}
 }

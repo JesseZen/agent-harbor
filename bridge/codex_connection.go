@@ -154,6 +154,14 @@ func apiOnlyCodexArgs(s session, kind launchKind) []string {
 }
 
 func catalogForDraft(service applicationService, draft sessionDraft, id string) ([]catalogModel, error) {
+	if draft.Client == claudeClient {
+		binding := draft.Profile
+		if binding != nil && binding.EnvironmentID == "" {
+			// The isolated Claude environment is provisioned only on submission.
+			binding = nil
+		}
+		return service.ClaudeMagpieCatalog(context.Background(), binding, id)
+	}
 	if draft.Profile == nil {
 		return service.Catalog(id)
 	}

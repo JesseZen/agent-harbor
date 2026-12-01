@@ -136,7 +136,11 @@ func (m harborModel) sessionActions(more bool) []uiAction {
 	}
 	reason := s.DiscoveryWarning
 	main := []uiAction{{ID: "action:enter", Label: label, Key: "enter", Primary: true, Disabled: reason}, {ID: "action:i", Label: "Details", Key: "i"}, {ID: "more", Label: "More…", Key: "."}}
+	changeModel := uiAction{ID: "action:O", Label: "Change model", Key: "o"}
 	if !more {
+		if claudeMagpieSession(s.session) && canOpenSessionOptions(s) {
+			main = append(main, changeModel)
+		}
 		return append(main, actions...)
 	}
 	actions = []uiAction{{ID: "action:i", Label: "Details", Key: "i"}}
@@ -149,7 +153,11 @@ func (m harborModel) sessionActions(more bool) []uiAction {
 			uiAction{ID: "action:e", Label: "Rename", Key: "e"},
 		)
 		if canOpenSessionOptions(s) {
-			actions = append(actions, uiAction{ID: "action:O", Label: "Options", Key: "O"})
+			if claudeMagpieSession(s.session) {
+				actions = append(actions, changeModel)
+			} else {
+				actions = append(actions, uiAction{ID: "action:O", Label: "Options", Key: "O"})
+			}
 		}
 		actions = append(actions,
 			uiAction{ID: "action:x", Label: "Remove record", Key: "x"},
@@ -824,12 +832,28 @@ func (m harborModel) renderSessionSecondaryLineIndented(s sessionView, row uiRow
 		if s.Mode == "magpie" {
 			conn = "Magpie"
 		}
+		if claudeMagpieSession(s.session) {
+			conn += " · " + cleanUI(s.InstanceID)
+		}
 		parts = append(parts, segment{conn, "muted"})
-		if len(m.profiles) > 1 || s.Profile == nil {
+		if !claudeMagpieSession(s.session) && (len(m.profiles) > 1 || s.Profile == nil) {
 			parts = append(parts, segment{cleanUI(m.profileShortLabel(s.Profile)), "muted"})
 		}
 		if s.Mode == "magpie" && s.MagpieModel != "" {
 			parts = append(parts, segment{cleanUI(s.MagpieModel), "muted"})
+		}
+	}
+	if claudeMagpieSession(s.session) && !s.External {
+		required := indent
+		for _, part := range parts {
+			required += ansi.StringWidth(part.text) + 2
+		}
+		if required-2 > width {
+			parts = []segment{
+				{cleanUI(s.CLI), clientRole(s.CLI)},
+				{cleanUI(s.InstanceID), "muted"},
+				{cleanUI(s.MagpieModel), "muted"},
+			}
 		}
 	}
 	var b strings.Builder
@@ -847,7 +871,7 @@ func (m harborModel) renderSessionSecondaryLineIndented(s sessionView, row uiRow
 			used += 2
 		}
 		avail := width - used
-		if i == 0 && sessionProjectShort(s.WorkingDirectory) != "" {
+		if i == 0 && part.role == "value" {
 			reserve := ansi.StringWidth(cleanUI(s.CLI)) + 2
 			if !s.External {
 				reserve += 8
@@ -1368,6 +1392,10 @@ func (m harborModel) updateSessionsUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 				})
 			case "o":
 				if view, ok := m.selected(); ok {
+					if claudeMagpieSession(view.session) && canOpenSessionOptions(view) {
+						cmd := m.openSessionOptions(view, "sessions")
+						return m, cmd, true
+					}
 					geometry := m.sessionGeometry()
 					if m.previewExpanded {
 						m.previewExpanded = false

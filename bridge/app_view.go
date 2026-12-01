@@ -123,7 +123,12 @@ func (m harborModel) details(s sessionView) string {
 	lines = append(lines, "", "🔌 CONNECTION", kv("Connection", s.Mode))
 	if s.Mode == "magpie" {
 		modelLabel := "Selected ID"
-		if joinedCodex(s.session) {
+		if claudeMagpieSession(s.session) {
+			modelLabel = "Model"
+			if m.routeSessionID == s.ID && m.route.Reason != "" {
+				lines = append(lines, "⚠ "+cleanUI(m.route.Reason))
+			}
+		} else if joinedCodex(s.session) {
 			modelLabel = "Initial model"
 		}
 		lines = append(lines, kv(modelLabel, s.MagpieModel), kv("Instance", s.InstanceID), kv("Address", orUnknown(s.MagpieURL)))
@@ -145,7 +150,7 @@ func (m harborModel) details(s sessionView) string {
 			for _, route := range m.route.Auxiliary {
 				lines = append(lines, routeDetails("Auxiliary request", route))
 			}
-		} else {
+		} else if !claudeMagpieSession(s.session) {
 			lines = append(lines, kv("Observed route", "not observed"))
 			if m.routeSessionID == s.ID && m.route.Reason != "" {
 				lines = append(lines, note(m.route.Reason))
@@ -169,6 +174,11 @@ func (m harborModel) details(s sessionView) string {
 	}
 	lines = append(lines, "", "💬 CONVERSATION", kv("Conversation", orUnknown(sessionConversationID(s.session))), kv("ID source", orUnknown(s.ConversationIDSource)), kv("Writer check", orUnknown(s.WriterLockCheck)))
 	lines = append(lines, "", "🛟 RECOVERY", kv("Herdr agent", orUnknown(s.HerdrAgentName)), kv("Recovery", orUnknown(s.Recovery)))
+	if claudeMagpieSession(s.session) {
+		if cmd := exactClaudeRecoveryCommand(s.session); cmd != "" {
+			lines = append(lines, kv("Command", cmd))
+		}
+	}
 	if s.HerdrPane != "" && !s.Running {
 		lines = append(lines, kv("Previous Herdr pane", s.HerdrPane), note("Enter checks whether the previous run ended before recovery."))
 	}
@@ -342,7 +352,9 @@ func (m harborModel) confirmView() string {
 		fallthrough
 	case "resume":
 		lines = append(lines, "🚀 Resume this conversation", note("Confirm the intended account and no other writer."))
-		if m.reviewed.Mode == "magpie" {
+		if claudeMagpieSession(m.reviewed) {
+			lines = append(lines, kv("Instance", m.reviewed.InstanceID+" "+m.reviewed.MagpieURL), note(m.claudeRecoveryNote()))
+		} else if m.reviewed.Mode == "magpie" {
 			lines = append(lines, kv("Instance", m.reviewed.InstanceID+" "+m.reviewed.MagpieURL), note("Groups may change members; an ID is not proof."), note("Review in Magpie before confirming."))
 			if joinedCodex(m.reviewed) {
 				lines = append(lines, note("Codex restores the conversation's last model and reasoning setting."))

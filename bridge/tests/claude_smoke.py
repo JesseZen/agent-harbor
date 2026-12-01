@@ -4,12 +4,14 @@ import argparse
 import json
 import os
 import getpass
+import http.server
 import re
 from pathlib import Path
 import shlex
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -46,7 +48,14 @@ case "$*" in
         printf '{"loggedIn":true,"authMethod":"api_key","apiProvider":"firstParty","configDirectory":"%s"}\n' "$CLAUDE_CONFIG_DIR";;
     esac;;
 'agents --json') echo '[]';;
-*) printf 'CLAUDE_FIXTURE_READY\n'; read -r choice;;
+*)
+    if [ "$1" = "--settings" ]; then
+        cp "$2" "$(dirname "$0")/launch-settings.json"
+        shift 2
+        printf '%s\n' "$@" > "$(dirname "$0")/launch-args.txt"
+    fi
+    printf 'CLAUDE_FIXTURE_READY %s\n' "$*"
+    read -r choice;;
 esac
 """)
             self.claude.chmod(0o700)
@@ -321,17 +330,179 @@ def exercise(args, root, width, height):
         w.stop()
 
 
+def serve_fixture_magpie(root):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path in ("/", "/api/hello"):
+                if self.path == "/":
+                    # Keep evidence that Harbor checks hello before requesting the catalog.
+                    (root / "gateway-root-probed").touch()
+                payload = {"name": "magpie", "version": "0.1.4786-harbor-dev", "pid": os.getpid(),
+                           "serves": "gateway", "antigravity_isolation": True,
+                           "no_account_discovery": not (root / "unisolated").exists()}
+            elif self.path == "/v1/models":
+                payload = {"data": [
+                    {"id": model, "owned_by": provider}
+                    for model, provider in [
+                        ("api/alpha", "api"), ("api/beta", "api"),
+                        ("gpt-official", "openai"), ("antigravity/blocked", "antigravity"),
+                        ("auto/coding", "group"),
+                    ] if model != "api/beta" or not (root / "missing-model").exists()
+                ]}
+            else:
+                self.send_error(404)
+                return
+            body = json.dumps(payload).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        print(f"http://127.0.0.1:{server.server_port}", flush=True)
+        server.serve_forever()
+
+
+def exercise_magpie(args, root, width, height):
+    w = ClaudeWorkspace(root, args, width, height, synthetic=True)
+    gateway = subprocess.Popen(
+        [sys.executable, "-B", __file__, "--fixture-magpie", str(root)],
+        env=w.env, cwd=w.project, text=True, stdout=subprocess.PIPE,
+    )
+    try:
+        address = gateway.stdout.readline().strip()
+        assert address.startswith("http://127.0.0.1:"), address
+        (w.config / "settings.json").write_text("{}\n")
+        w.run(w.binary, "magpie", "bind", "--address", address)
+        registry = w.state / "magpie.json"
+        instance = json.loads(registry.read_text())["instances"][0]
+        instance_id = instance["id"]
+        assert not instance.get("auxiliary_acknowledged")
+
+        w.start()
+        w.new_popup()
+        inner = popup_box_info(w.screen())[1]
+        assert all(inner), w.screen()
+        wide = inner[0] >= 90
+        w.wait_text("Native Claude config")
+        w.snapshot(args.evidence, "claude-s3-native")
+
+        w.key("Down", "Enter")
+        w.wait_text("Native + Magpie")
+        w.snapshot(args.evidence, "claude-s3-client")
+        w.key("Tab" if wide else "Escape")
+        w.key("Down", "Right")
+        w.wait_text("Instance")
+        w.wait(lambda: (root / "gateway-root-probed").exists(), "gateway checked")
+        w.snapshot(args.evidence, "claude-s3-magpie")
+
+        # Verify the inline blocker, then revisit the same gateway after repair.
+        (root / "unisolated").touch()
+        (root / "gateway-root-probed").unlink(missing_ok=True)
+        w.key("Down", "Enter")
+        w.wait_text("Magpie gateways" if wide else "Filter instances")
+        w.snapshot(args.evidence, "claude-s3-instance")
+        w.key("Enter")
+        w.wait_text("Claude requires Magpie")
+        assert not (root / "gateway-root-probed").exists()
+        w.snapshot(args.evidence, "claude-s3-isolation")
+        (root / "unisolated").unlink()
+        w.key("Enter")
+        w.wait_text("Acknowledge & apply")
+        w.wait_text("api/alpha")
+        picker = w.screen()
+        assert "api/beta" in picker and all(text not in picker for text in ("gpt-official", "antigravity/blocked", "auto/coding", "Responses", "Options")), picker
+        assert "Auxiliary" in picker and "Acknowledge" in picker, picker
+        w.snapshot(args.evidence, "claude-s3-models")
+        w.key("Enter")
+        w.wait_text("New session")
+        w.wait_text("api/alpha")
+        assert json.loads(registry.read_text())["instances"][0]["auxiliary_acknowledged"]
+        assert w.records() == []
+        w.snapshot(args.evidence, "claude-s3-ready")
+        w.setup_popup()
+        w.key("y")
+        w.wait_text("CLAUDE_FIXTURE_READY")
+        settings = json.loads((w.bin / "launch-settings.json").read_text())
+        record = w.records()[0]
+        assert (record["cli"], record["mode"], record["instance_id"], record["magpie_model"]) == (
+            "claude", "magpie", instance_id, "api/alpha"), record
+        assert settings["model"] == "api/alpha" and settings["env"]["ANTHROPIC_BASE_URL"] == address, settings
+        w.key("Enter")
+        w.wait(lambda: w.record(record["id"]).get("last_exit_at"), "Magpie fixture exit")
+
+        session_id = record["id"]
+        record = w.record(session_id)
+        conversation = "02412345-6789-7abc-8def-0123456789ab"
+        history = w.config / "projects" / "fixture"
+        history.mkdir(parents=True)
+        (history / (conversation + ".jsonl")).write_text(json.dumps({"cwd": str(w.project)}) + "\n")
+        record.update(version=3, recovery="ready", conversation={
+            "reference": {"source": "herdr:claude", "agent": "claude", "kind": "id", "value": conversation},
+            "status": "observed", "provenance": "herdr-pane-observation",
+            "observed_at": record["last_started_at"], "pane": record["herdr_pane"],
+            "socket_identity": record["herdr_socket_identity"], "run_token": record["run_token"],
+        })
+        staged = w.state / "sessions.fixture"
+        staged.write_text(json.dumps([record]))
+        staged.chmod(0o600)
+        staged.replace(w.state / "sessions.json")
+
+        w.open_popup()
+        w.key("o")
+        w.wait_text("api/beta")
+        w.snapshot(args.evidence, "claude-s3-edit")
+        w.key("Down", "Enter")
+        w.wait(lambda: w.record(session_id)["magpie_model"] == "api/beta", "saved same-instance model")
+        w.wait_text("Search sessions")
+
+        (root / "missing-model").touch()
+        w.key("Enter")
+        w.wait_text("unavailable")
+        w.wait_text("Recheck")
+        w.snapshot(args.evidence, "claude-s3-recovery-blocked")
+        (root / "missing-model").unlink()
+        w.key("r")
+        w.wait_text("claude --resume")
+        w.wait_text("api/beta")
+        w.snapshot(args.evidence, "claude-s3-recovery")
+        time.sleep(.25)  # The review ignores Enter briefly after opening.
+        w.key("Enter")
+        w.wait_text("CLAUDE_FIXTURE_READY --resume")
+        assert (w.bin / "launch-args.txt").read_text().splitlines() == ["--resume", conversation]
+        assert json.loads((w.bin / "launch-settings.json").read_text())["model"] == "api/beta"
+        w.key("Enter")
+        print(f"PASS Claude Magpie popup {width}x{height} -> {inner[0]}x{inner[1]} "
+              "(isolation, model filtering, disclosure, launch, edit and Recheck)", flush=True)
+    finally:
+        try:
+            w.stop()
+        finally:
+            gateway.terminate()
+            gateway.wait(timeout=5)
+            gateway.stdout.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True, type=Path)
     parser.add_argument("--herdr", required=True, type=Path)
     parser.add_argument("--work-root", required=True, type=Path)
     parser.add_argument("--evidence", type=Path)
+    parser.add_argument("--stage3", action="store_true", help="Exercise the Claude Magpie popup")
     args = parser.parse_args()
     for width, height in ((160, 45), (100, 30), (80, 24), (60, 24)):
         with tempfile.TemporaryDirectory(prefix="c", dir=args.work_root.resolve(strict=True)) as scratch:
-            exercise(args, Path(scratch).resolve(), width, height)
+            run = exercise_magpie if args.stage3 else exercise
+            run(args, Path(scratch).resolve(), width, height)
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) == 3 and sys.argv[1] == "--fixture-magpie":
+        serve_fixture_magpie(Path(sys.argv[2]))
+    else:
+        main()

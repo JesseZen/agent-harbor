@@ -45,12 +45,12 @@ ah new --pane --dir "$PWD" \
 
 Create an isolated Profile with `ah profiles new NAME` and get its ID from
 `ah profiles list`. It starts with its own empty Claude configuration and
-history. Run `/login` or `claude auth login` in a session bound to that Profile.
+history. Run `/login` or `claude auth login` in a Native session bound to that Profile for subscription login.
 Harbor prepares eligible isolated SessionStart hooks automatically with Python 3.
 
 ```bash
 ah new --pane --dir "$PWD" \
-  --client claude --profile "<PROFILE_ID>" \
+  --client claude --connection local --profile "<PROFILE_ID>" \
   --name "claude-task" \
   --placement tab \
   --no-focus --wait --json
@@ -66,6 +66,14 @@ Inspect stopped records with `ah show SESSION_ID` before resuming. Harbor uses
 the saved UUID and checks the transcript and known active writers. Review changed
 connection settings interactively. To claim a legacy record, verify its original
 config directory before using `ah profiles review SESSION_ID PROFILE_ID --confirm`.
+
+## Claude Code Magpie (`--client claude`)
+
+Use `ah models --client claude --json` to discover API provider models, then
+launch with `--connection magpie --model <PROVIDER/MODEL> --yes`. The selected
+Magpie instance must advertise `antigravity_isolation: true` and
+`no_account_discovery: true`. Harbor uses a private per-session `--settings`
+file for launch and recovery. [Claude Magpie launch example](codex-and-magpie.md#claude-code-on-magpie)
 
 ## Other Herdr-discovered native CLIs (`pi`, `opencode`, …)
 

@@ -1,6 +1,6 @@
 ---
 name: agent-harbor
-description: "Launch and coordinate Agent Harbor (`ah`) managed AI sessions inside Herdr across Codex (Native or Magpie with Profile isolation, Responses Lite, and launch options), Antigravity CLI (`agy`, Native-only on shared OS Keychain), Claude Code (Native with isolated or existing Profiles), and other Herdr-discovered native CLIs (`pi`, `opencode`, etc.). Use when asked to summon, review with, inspect, resume, stop, or coordinate Harbor-managed agent sessions."
+description: "Launch and coordinate Agent Harbor (`ah`) managed AI sessions inside Herdr across Codex (Native or Magpie with Profile isolation, Responses Lite, and launch options), Antigravity CLI (`agy`, Native-only on shared OS Keychain), Claude Code (Native or Magpie API models with isolated or existing Profiles), and other Herdr-discovered native CLIs (`pi`, `opencode`, etc.). Use when asked to summon, review with, inspect, resume, stop, or coordinate Harbor-managed agent sessions."
 ---
 
 # Agent Harbor (`ah`)
@@ -19,7 +19,7 @@ When creating a Harbor-managed session, **always use `ah new --pane ...`** inste
 
 - **Codex (`--client codex`, default)**: `--connection local` (Native, per-Profile `$CODEX_HOME`) or `--connection magpie` (Magpie models, routing groups, optional Responses Lite).
 - **Antigravity CLI (`--client agy`)**: **Native-only (`--connection local`)** on shared OS Keychain (`Antigravity environment`). Magpie routing is disabled; use canonical kind `agy` (never `antigravity_cli`).
-- **Claude Code (`--client claude`)**: Native-only with an isolated Profile or a registered existing Claude environment. Claude manages login, model and folder trust in its terminal.
+- **Claude Code (`--client claude`)**: Use `--connection local` for Claude settings and subscription login, or `--connection magpie --model <PROVIDER/MODEL> --yes` for a verified API gateway. Both use a bound isolated or existing Claude Profile.
 - **Other Herdr-discovered native CLIs** (`pi`, `opencode`, …): **Native-only (`--connection local`)** on a shared `existing-environment` Profile.
 
 ## Quick-start discovery & launch
@@ -32,6 +32,7 @@ ah profiles list
 ah magpie status --json
 ah models --json                         # Codex Magpie catalog
 ah models --client agy --dir "$PWD" --json
+ah models --client claude --json          # Claude Magpie API models
 ah sessions --json
 ah context --json                        # current session context usage & compaction headroom
 ```
@@ -50,7 +51,7 @@ Then check `ready == true` (if `agent_status == "blocked"`, inspect with `agent 
 
 ## Reference guides (read on demand)
 
-- [Codex, Magpie & launch flags](references/codex-and-magpie.md) — Native vs Magpie routing, Responses Lite, examples, and all common + Codex flags (`--role`, `--standalone`, `--parent`, `--recovery-setup`, `--context-window`, sandbox/approval/compaction).
-- [Antigravity CLI (`agy`), Claude Code & other native CLIs](references/antigravity-cli.md) — AGY effort suffixes and `--permission-mode`, Claude Profile selection, `--recovery-setup`, and neutral Herdr-discovered clients.
+- [Codex, Magpie & launch flags](references/codex-and-magpie.md) — Codex and Claude Magpie routing, Responses Lite, examples, and all common + Codex flags (`--role`, `--standalone`, `--parent`, `--recovery-setup`, `--context-window`, sandbox/approval/compaction).
+- [Antigravity CLI (`agy`), Claude Code & other native CLIs](references/antigravity-cli.md) — AGY effort suffixes and `--permission-mode`, Claude Native Profile selection, `--recovery-setup`, and neutral Herdr-discovered clients.
 - [Herdr pane layouts, prompting & `send-keys`](references/herdr-panes-and-messaging.md) — Background tabs, splits, parallel fan-out, `pane zoom`/`move`, `agent prompt`/`read`, `agent send-keys`, `pane send-text`, and TUI reply workarounds.
 - [Edit, restart, resume, stop & boundaries](references/edit-resume-and-stop.md) — `ah context`, `ah edit` (`--restart --yes`), `ah resume --pane`, `ah stop-session --yes`, and safety/hygiene boundaries.

@@ -115,6 +115,7 @@ type applicationService interface {
 	ObservedRoute(string) (observedRoute, error)
 	Instances() ([]magpieInstance, error)
 	Catalog(string) ([]catalogModel, error)
+	ClaudeMagpieCatalog(context.Context, *profileBinding, string) ([]catalogModel, error)
 	Bind(string, string) error
 	Verify(session, string, string) error
 }

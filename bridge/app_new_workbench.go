@@ -13,7 +13,10 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-const formProfile = 8
+const (
+	formProfile  = 8
+	formInstance = 9
+)
 
 type appWorkbenchMagpieLoaded struct {
 	generation uint64
@@ -75,7 +78,11 @@ func (m harborModel) workbenchFieldOrder() []int {
 	if len(m.formSelectableProfiles()) > 1 {
 		fields = append(fields, formProfile)
 	}
-	fields = append(fields, formConnection, formModel)
+	fields = append(fields, formConnection)
+	if m.selectedClient() == claudeClient && m.newSessionUsesMagpie() {
+		fields = append(fields, formInstance)
+	}
+	fields = append(fields, formModel)
 	if m.formFieldVisible(formOptions) {
 		fields = append(fields, formOptions)
 	}
@@ -87,6 +94,9 @@ func (m harborModel) formFieldLabel(field int) string {
 	if field == formProfile {
 		return "Profile"
 	}
+	if field == formInstance {
+		return "Instance"
+	}
 	if field >= 0 && field < len(formLabels) {
 		return formLabels[field]
 	}
@@ -96,7 +106,7 @@ func (m harborModel) formFieldLabel(field int) string {
 func (m harborModel) formFieldReadOnly(field int) bool {
 	switch field {
 	case formConnection:
-		return m.selectedClient() != "codex"
+		return !m.draftSupportsMagpie()
 	case formModel:
 		return m.selectedClient() != agyClient && !m.newSessionUsesMagpie()
 	}
@@ -281,8 +291,8 @@ func (m harborModel) formHasRightDrawer(field int) bool {
 		return true
 	case formProfile:
 		return len(m.formSelectableProfiles()) > 1
-	case formConnection:
-		return m.selectedClient() == "codex" && m.draft.Connection == "magpie"
+	case formConnection, formInstance:
+		return m.newSessionUsesMagpie()
 	case formModel:
 		return m.selectedClient() == agyClient || m.newSessionUsesMagpie()
 	case formOptions:
@@ -409,14 +419,14 @@ func (m *harborModel) prefetchWorkbenchMagpie() tea.Cmd {
 		preferred = m.environment.DefaultInstance
 	}
 	return func() tea.Msg {
-		instances, err := service.InstanceReports()
+		instances, err := creationInstanceReports(service, draft.Client)
 		if err != nil {
 			return appWorkbenchMagpieLoaded{generation: gen, err: err}
 		}
 		chosenID := draft.Instance
 		if chosenID == "" {
 			for _, inst := range instances {
-				if inst.Health == instanceVerified && (inst.ID == preferred || (preferred == "" && len(instances) == 1)) {
+				if (draft.Client == claudeClient || inst.Health == instanceVerified) && (inst.ID == preferred || (preferred == "" && len(instances) == 1)) {
 					chosenID = inst.ID
 					break
 				}
@@ -424,7 +434,7 @@ func (m *harborModel) prefetchWorkbenchMagpie() tea.Cmd {
 		} else {
 			verified := false
 			for _, inst := range instances {
-				if inst.ID == chosenID && inst.Health == instanceVerified {
+				if inst.ID == chosenID && (draft.Client == claudeClient || inst.Health == instanceVerified) {
 					verified = true
 					break
 				}
@@ -439,6 +449,19 @@ func (m *harborModel) prefetchWorkbenchMagpie() tea.Cmd {
 			draft.Connection = "magpie"
 			draft.Instance = chosenID
 			models, catErr = catalogForDraft(service, draft, chosenID)
+			if draft.Client == claudeClient {
+				for i := range instances {
+					if instances[i].ID == chosenID {
+						if catErr == nil {
+							instances[i].Health = instanceVerified
+						} else {
+							instances[i].Health = "blocked"
+							instances[i].Detail = catErr.Error()
+						}
+						break
+					}
+				}
+			}
 		}
 		return appWorkbenchMagpieLoaded{
 			generation: gen,
@@ -544,10 +567,23 @@ func (m harborModel) newSessionReadiness() (glyph, role, headline, subline strin
 		return badG, "bad", "Claude Code not installed", "Press c to configure Claude Code in CLI clients."
 	}
 	if m.newSessionUsesMagpie() {
+		if client == claudeClient {
+			if m.workbenchMagpieBusy {
+				return warnG, "warn", "Checking Magpie gateway…", ""
+			}
+			for _, instance := range m.newInstances {
+				if instance.ID == m.draft.Instance && instance.Health == "blocked" {
+					return badG, "bad", "Magpie gateway blocked", ""
+				}
+			}
+		}
 		if m.draft.Instance == "" {
 			return warnG, "warn", "Select a Magpie gateway", "Focus Connection or Model to choose an instance."
 		}
 		if m.draft.Model == "" {
+			if client == claudeClient {
+				return warnG, "warn", "Select an API model", "Open Model to choose a provider/model."
+			}
 			return warnG, "warn", "Select a Magpie model", "Press Enter or Tab on Model to pick a model or group."
 		}
 		if m.draft.ResponsesFormat == responsesLite && m.automaticResponsesFormat() != "" && m.automaticResponsesFormat() != responsesLite {
@@ -567,6 +603,8 @@ func (m harborModel) newSessionReadiness() (glyph, role, headline, subline strin
 		}
 	} else if client == agyClient {
 		parts = append(parts, "Antigravity "+orUnknown(m.environment.AGYVersion), "Native Keychain")
+	} else if m.newSessionUsesMagpie() {
+		parts = append(parts, clientLabel(client), "Magpie ("+m.draft.Instance+")")
 	} else {
 		parts = append(parts, clientLabel(client), "Native")
 	}
@@ -640,7 +678,7 @@ func (m harborModel) newFormWorkbenchFooter(split bool) ([]uiAction, string) {
 				{ID: "new-profile-select", Label: "Select profile", Key: "enter", Primary: true},
 				{ID: "new-drawer-esc", Label: "Fields", Key: "esc"},
 			}, "↑↓/jk select · ⇥ fields"
-		case formConnection:
+		case formConnection, formInstance:
 			return []uiAction{
 				{ID: "selector-select", Label: "Select gateway", Key: "enter", Primary: true},
 				{ID: "new-drawer-esc", Label: "Fields", Key: "esc"},
@@ -665,7 +703,7 @@ func (m harborModel) newFormWorkbenchFooter(split bool) ([]uiAction, string) {
 				{ID: "selector-instances", Label: "Gateway", Key: "ctrl+o"},
 				{ID: "new-drawer-esc", Label: "Fields", Key: "esc"},
 				{ID: "new-create", Label: "Create", Key: "ctrl+s"},
-			}, "↑↓/jk select · ←→/hl reasoning · / search · ⇥ fields"
+			}, m.magpiePickerHint()
 		case formOptions:
 			return []uiAction{
 				{ID: "new-open-full-options", Label: "Full editor", Key: "enter", Primary: true},
@@ -691,7 +729,7 @@ func (m harborModel) newFormWorkbenchFooter(split bool) ([]uiAction, string) {
 		actions = append(actions, uiAction{ID: "new-details", Label: "Details", Key: "!"})
 	}
 
-	stepperFocused := m.formFocus == formClient || m.formFocus == formProfile || (m.formFocus == formConnection && m.selectedClient() == "codex")
+	stepperFocused := m.formFocus == formClient || m.formFocus == formProfile || (m.formFocus == formConnection && m.draftSupportsMagpie())
 	hint := "↑↓/jk fields"
 	if stepperFocused {
 		hint += " · ←→/hl switch"
@@ -733,9 +771,13 @@ func (m harborModel) newFormWorkbenchPage() uiPage {
 		bottomNotes = append(bottomNotes, claudeNotes...)
 	}
 	bodyH := m.height - len(p.Lines) - barLines
-	if m.notice != "" {
-		bodyH--
+	var noticeLines []string
+	if m.notice != "" && m.selectedClient() == claudeClient {
+		noticeLines = strings.Split(ansi.Wrap(cleanUI(m.notice), max(1, p.Width-2), ""), "\n")
+	} else if m.notice != "" {
+		noticeLines = []string{ansi.Truncate(cleanUI(m.notice), max(1, p.Width-2), "…")}
 	}
+	bodyH -= len(noticeLines)
 	if bodyH-len(bottomNotes) < 10 {
 		split = false
 	}
@@ -746,8 +788,8 @@ func (m harborModel) newFormWorkbenchPage() uiPage {
 		bottomNotes = nil
 	}
 	bodyH = max(1, bodyH)
-	if m.notice != "" {
-		bottomNotes = append(bottomNotes, paint(fg("warn"), ansi.Truncate(cleanUI(m.notice), max(1, p.Width-2), "…")))
+	for _, line := range noticeLines {
+		bottomNotes = append(bottomNotes, paint(fg("warn"), line))
 	}
 
 	if split {
@@ -884,7 +926,7 @@ func (m harborModel) renderNewFormLeftColumn(page *uiPage, bodyH int, split bool
 				row.SegmentIdx = profSegIdx
 			}
 		case formConnection:
-			if m.selectedClient() == "codex" {
+			if m.draftSupportsMagpie() {
 				connIdx := 0
 				val := "Native"
 				if m.draft.Connection == "magpie" {
@@ -901,11 +943,20 @@ func (m harborModel) renderNewFormLeftColumn(page *uiPage, bodyH int, split bool
 				row.Applied = true
 			} else if m.selectedClient() == agyClient {
 				row.Value = "Native · OS Keychain"
-			} else if m.selectedClient() == claudeClient {
-				row.Value = "Native · Claude settings & login"
 			} else {
 				row.Value = "Native · " + m.selectedClient()
 			}
+		case formInstance:
+			row.Value = firstNonEmpty(m.draft.Instance, "Choose instance")
+			for _, instance := range m.newInstances {
+				if instance.ID == m.draft.Instance && instance.Health == "blocked" {
+					row.Value += " · blocked"
+					row.Modified = true
+					break
+				}
+			}
+			row.Applied = m.draft.Instance != ""
+			row.Drill = true
 		case formModel:
 			switch {
 			case m.selectedClient() == agyClient:
@@ -925,7 +976,7 @@ func (m harborModel) renderNewFormLeftColumn(page *uiPage, bodyH int, split bool
 					row.Value = val
 					row.Applied = true
 				} else {
-					row.Value = "Choose model or group"
+					row.Value = "Choose " + m.magpieModelKind()
 					row.Modified = true
 				}
 				row.Drill = true
@@ -1026,7 +1077,7 @@ func (m harborModel) renderNewFormRightColumn(page *uiPage, bodyH int) {
 		m.renderRightClientDrawer(page, bodyH, rightActive)
 	case formProfile:
 		m.renderRightProfileDrawer(page, bodyH, rightActive)
-	case formConnection:
+	case formConnection, formInstance:
 		m.renderRightConnectionDrawer(page, bodyH, rightActive)
 	case formModel:
 		m.renderRightModelDrawer(page, bodyH, rightActive)
@@ -1199,7 +1250,7 @@ func (m harborModel) renderRightClientDrawer(page *uiPage, bodyH int, active boo
 				status = "Not installed · press c to install"
 			}
 		} else if kind == claudeClient && m.claudeClientAvailable(c) {
-			status = "Native only · " + orUnknown(m.environment.ClaudeVersion)
+			status = "Native + Magpie · " + orUnknown(m.environment.ClaudeVersion)
 		} else if kind == agyClient && (c.nativeExecutableReady() || m.environment.AGYVersion != "") {
 			status = "Native only · " + orUnknown(shortCLIVersion(m.environment.AGYVersion))
 		} else if c.nativeExecutableReady() {
@@ -1363,6 +1414,9 @@ func (m harborModel) renderRightConnectionDrawer(page *uiPage, bodyH int, active
 		if focused.ConfigDir != "" {
 			page.line(kvw("Config", ansi.Truncate(shortenHomePath(focused.ConfigDir), max(1, w-14), "…"), 13))
 		}
+		if m.selectedClient() == claudeClient && focused.Detail != "" && m.notice == "" {
+			addCodexOptionNote(page, focused.Detail)
+		}
 		for _, warning := range focused.Warnings {
 			addCodexOptionNote(page, warning)
 		}
@@ -1390,13 +1444,16 @@ func (m harborModel) renderRightModelDrawer(page *uiPage, bodyH int, active bool
 	}
 
 	renderDrawerHeader(page, "Model · "+m.draft.Instance, active)
-	if m.workbenchMagpieBusy && len(m.models) == 0 {
+	if m.workbenchMagpieBusy && (len(m.models) == 0 || m.modelsInstance != m.draft.Instance) {
 		page.emptyState("Loading models from Magpie…")
 		return
 	}
 	searchFocused := active && m.formDrawerMode == "search"
-	page.search(m.catalogFilter, "Filter models and groups", searchFocused, m.input)
+	page.search(m.catalogFilter, m.magpieFilterLabel(), searchFocused, m.input)
 
+	if m.selectedClient() == claudeClient && m.modelsInstance != m.draft.Instance && m.notice != "" {
+		return
+	}
 	rows := m.filteredModels()
 	cursor := min(max(0, m.catalogCursor), max(0, len(rows)-1))
 	if !active && m.draft.Model != "" {
@@ -1488,7 +1545,7 @@ func (m harborModel) renderRightModelDrawer(page *uiPage, bodyH int, active bool
 	page.FieldColumn = max(18, min(maxIDW+8, max(18, (page.Width-2)*48/100)))
 
 	if len(rows) == 0 {
-		page.emptyState("No matching models or groups")
+		page.emptyState(m.magpieModelEmptyState())
 	}
 	for i := start; i < min(len(items), start+capRows); i++ {
 		it := items[i]
@@ -1525,7 +1582,9 @@ func (m harborModel) renderRightModelDrawer(page *uiPage, bodyH int, active bool
 	}
 	if len(page.Lines) < bodyH {
 		disc := "Auxiliary calls may use other providers; group members can change."
-		if m.draftInstanceExternal() {
+		if m.selectedClient() == claudeClient {
+			disc = "Auxiliary calls may use other providers."
+		} else if m.draftInstanceExternal() {
 			disc = "External Magpie: group members cannot be verified; auxiliary calls may route elsewhere."
 		}
 		page.line(paint(fg("muted"), ansi.Truncate(disc, w, "…")))
@@ -1911,7 +1970,7 @@ func (m harborModel) selectDraftProfile(p profile) (tea.Model, tea.Cmd, bool) {
 }
 
 func (m harborModel) setFormConnectionMode(mode string) (tea.Model, tea.Cmd, bool) {
-	if m.selectedClient() != "codex" {
+	if !m.draftSupportsMagpie() {
 		m.notice = "Antigravity CLI uses Native sign-in only; Magpie routing is disabled."
 		return m, nil, true
 	}
@@ -1919,8 +1978,15 @@ func (m harborModel) setFormConnectionMode(mode string) (tea.Model, tea.Cmd, boo
 		return m, nil, true
 	}
 	m.notice = ""
+	m.draft.RecoveryChoice = ""
 	m.draft.Connection = mode
 	if mode == "local" {
+		m.workbenchMagpieGen++
+		m.workbenchMagpieBusy = false
+		if m.selectedClient() == claudeClient {
+			m.draft.Instance, m.draft.Model = "", ""
+			m.models, m.modelsInstance = nil, ""
+		}
 		m.draft.ResponsesFormat, m.draft.ResponsesLiteModel = "", ""
 		m.rememberConnection()
 		m.ensureValidFormFocus()
@@ -1960,7 +2026,7 @@ func (m *harborModel) enterWorkbenchRightPane() tea.Cmd {
 				break
 			}
 		}
-	case formConnection:
+	case formConnection, formInstance:
 		if m.newSessionUsesMagpie() && len(m.newInstances) == 0 {
 			return m.prefetchWorkbenchMagpie()
 		}
@@ -1989,6 +2055,9 @@ func (m *harborModel) enterWorkbenchRightPane() tea.Cmd {
 }
 
 func (m harborModel) applyRightMagpieModel() (tea.Model, tea.Cmd, bool) {
+	if m.selectedClient() == claudeClient && (m.workbenchMagpieBusy || m.modelsInstance != m.draft.Instance) {
+		return m, nil, true
+	}
 	rows := m.filteredModels()
 	if len(rows) == 0 {
 		return m, nil, true
@@ -2011,7 +2080,7 @@ func (m harborModel) applyRightMagpieModel() (tea.Model, tea.Cmd, bool) {
 	}
 	var rememberErr error
 	var binding *profileBinding
-	if m.draft.Profile != nil {
+	if m.draft.Profile != nil && m.draft.Profile.EnvironmentID != "" {
 		cp := *m.draft.Profile
 		binding = &cp
 	}
@@ -2054,7 +2123,7 @@ func (m harborModel) applyRightMagpieModel() (tea.Model, tea.Cmd, bool) {
 
 func (m harborModel) newFormWorkbenchInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	if loaded, ok := msg.(appWorkbenchMagpieLoaded); ok {
-		if loaded.generation != m.workbenchMagpieGen {
+		if loaded.generation != m.workbenchMagpieGen || !m.formActive || !m.newSessionUsesMagpie() {
 			return m, nil, true
 		}
 		m.workbenchMagpieBusy = false
@@ -2062,11 +2131,19 @@ func (m harborModel) newFormWorkbenchInput(msg tea.Msg) (tea.Model, tea.Cmd, boo
 			if len(loaded.instances) > 0 {
 				m.newInstances = loaded.instances
 			}
+			if m.selectedClient() == claudeClient {
+				m.draft.Instance = firstNonEmpty(loaded.instanceID, m.draft.Instance)
+				m.models, m.modelsInstance = nil, ""
+			}
 			m.notice = loaded.err.Error()
 			return m, nil, true
 		}
 		m.newInstances = loaded.instances
 		if loaded.instanceID != "" {
+			if m.selectedClient() == claudeClient && m.draft.Model != "" && !slices.ContainsFunc(loaded.models, func(model catalogModel) bool { return model.ID == m.draft.Model }) {
+				m.notice = requireClaudeMagpieModel(loaded.models, m.draft.Model).Error()
+				m.setDraftModel("")
+			}
 			m.draft.Instance = loaded.instanceID
 			m.models = loaded.models
 			m.modelsInstance = loaded.instanceID
@@ -2243,14 +2320,14 @@ func (m harborModel) newFormWorkbenchInput(msg tea.Msg) (tea.Model, tea.Cmd, boo
 		case formProfile:
 			return m.cycleFormProfile(delta)
 		case formConnection:
-			if m.selectedClient() == "codex" {
+			if m.draftSupportsMagpie() {
 				target := "magpie"
 				if m.draft.Connection == "magpie" {
 					target = "local"
 				}
 				return m.setFormConnectionMode(target)
 			}
-		case formProject, formModel, formOptions:
+		case formProject, formInstance, formModel, formOptions:
 			if delta > 0 && split && m.formHasRightDrawer(m.formFocus) {
 				cmd := m.enterWorkbenchRightPane()
 				return m, cmd, true
@@ -2282,7 +2359,7 @@ func (m harborModel) activateNewFormField(split bool) (tea.Model, tea.Cmd, bool)
 		return n, c, true
 	}
 	if split && m.formHasRightDrawer(m.formFocus) {
-		if m.formFocus == formConnection && m.draft.Connection == "local" && m.selectedClient() == "codex" {
+		if m.formFocus == formConnection && m.draft.Connection == "local" && m.draftSupportsMagpie() {
 			return m.setFormConnectionMode("magpie")
 		}
 		cmd := m.enterWorkbenchRightPane()
@@ -2444,7 +2521,7 @@ func (m harborModel) newFormRightPaneKey(key tea.KeyMsg) (tea.Model, tea.Cmd, bo
 		}
 		return m, nil, true
 
-	case formConnection:
+	case formConnection, formInstance:
 		return m.newFormGatewayDrawerKey(key, false)
 
 	case formModel:
@@ -2848,9 +2925,9 @@ func (m harborModel) newFormWorkbenchMouse(mouse tea.MouseMsg, page uiPage, spli
 			m.picker.list = false
 			return m, m.picker.query.Focus(), true
 		}
-		if m.formFocus == formConnection || (m.formFocus == formModel && m.selectedClient() == "codex" && m.draft.Instance == "") {
+		if m.formFocus == formConnection || m.formFocus == formInstance || (m.formFocus == formModel && m.newSessionUsesMagpie() && m.draft.Instance == "") {
 			m.input.SetValue(m.instanceFilter)
-		} else if m.formFocus == formModel && m.selectedClient() == "codex" {
+		} else if m.formFocus == formModel && m.newSessionUsesMagpie() {
 			m.input.SetValue(m.catalogFilter)
 		}
 		m.input.CursorEnd()

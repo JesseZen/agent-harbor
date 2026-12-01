@@ -298,13 +298,18 @@ func pruneClaudeMagpieKeys(root string) {
 	dirs, _ := os.ReadDir(root)
 	cutoff := time.Now().Add(-time.Minute)
 	for _, dir := range dirs {
-		if !dir.IsDir() {
+		if !dir.IsDir() || !validID(dir.Name()) {
 			continue
 		}
 		runtime := filepath.Join(root, dir.Name())
+		if _, err := profileDirectory(runtime, true); err != nil {
+			continue
+		}
 		entries, _ := os.ReadDir(runtime)
 		for _, entry := range entries {
-			if !strings.HasPrefix(entry.Name(), claudeMagpieKeyFilePrefix) {
+			suffix, found := strings.CutPrefix(entry.Name(), claudeMagpieKeyFilePrefix)
+			token, err := hex.DecodeString(suffix)
+			if !found || len(suffix) != 48 || err != nil || len(token) != 24 || strings.ToLower(suffix) != suffix {
 				continue
 			}
 			if info, err := entry.Info(); err == nil && info.Mode().IsRegular() && info.ModTime().Before(cutoff) {

@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -598,9 +599,10 @@ exec "$0-original" "$@"
 func TestClaudeStage3PaneGatewayKeyHandoff(t *testing.T) {
 	for _, tc := range []struct {
 		name, callerKey, wantToken, wantError string
-		resume, reject                        bool
+		resume, reject, isolated              bool
 	}{
 		{name: "new with named key", callerKey: " secret-B ", wantToken: "secret-B"},
+		{name: "isolated profile with named key", isolated: true, callerKey: "secret-B", wantToken: "secret-B"},
 		{name: "new without key", wantToken: "magpie-local"},
 		{name: "new without runner", callerKey: "secret-B", wantToken: "secret-B", wantError: "timed out waiting for the Herdr pane to consume"},
 		{name: "external resume with named key", resume: true, callerKey: "caller-key-B", wantToken: "caller-key-B"},
@@ -633,17 +635,33 @@ func TestClaudeStage3PaneGatewayKeyHandoff(t *testing.T) {
 			if tc.reject {
 				writeClaudeFixture(t, filepath.Join(f.root, "reject-pane"), "")
 			}
-			if tc.resume && tc.wantError == "" && tc.callerKey != "" {
-				siblingID := strings.Repeat("b", 32)
-				old := time.Now().Add(-2 * time.Minute)
-				for _, sessionID := range []string{prior.ID, siblingID} {
-					runtime := filepath.Join(runtimeRoot, sessionID)
-					claudeFixtureMkdir(t, runtime)
-					stale := filepath.Join(runtime, "gateway-key-"+strings.Repeat("a", 48))
-					if err := os.WriteFile(stale, []byte("expired fixture key"), 0600); err != nil {
+			siblingID := strings.Repeat("b", 32)
+			expiredKey := "gateway-key-" + strings.Repeat("a", 48)
+			const fixtureData = "old fixture file"
+			var untouched []string
+			if tc.isolated {
+				f.createProfile(t)
+				binding := claudeBindingForTest(t, mustProfile(t, f.service, "Claude API"))
+				runtimeRoot = f.resolve(t, binding).Runtime
+				args = append(args, "--profile", binding.ProfileID)
+				untouched = []string{
+					filepath.Join(runtimeRoot, "tool-cache", "gateway-key-backup"),
+					filepath.Join(runtimeRoot, "tool-cache", expiredKey),
+					filepath.Join(runtimeRoot, siblingID, "gateway-key-not-48-hex"),
+				}
+			}
+			if tc.isolated || tc.resume && tc.wantError == "" && tc.callerKey != "" {
+				expired := []string{filepath.Join(runtimeRoot, siblingID, expiredKey)}
+				if tc.resume {
+					expired = append(expired, filepath.Join(runtimeRoot, prior.ID, expiredKey))
+				}
+				old := time.Now().Add(-3 * time.Minute)
+				for _, path := range append(expired, untouched...) {
+					claudeFixtureMkdir(t, filepath.Dir(path))
+					if err := os.WriteFile(path, []byte(fixtureData), 0600); err != nil {
 						t.Fatal(err)
 					}
-					if err := os.Chtimes(stale, old, old); err != nil {
+					if err := os.Chtimes(path, old, old); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -653,7 +671,7 @@ func TestClaudeStage3PaneGatewayKeyHandoff(t *testing.T) {
 				if err != nil {
 					t.Error(err)
 				}
-				return paths
+				return slices.DeleteFunc(paths, func(path string) bool { return slices.Contains(untouched, path) })
 			}
 			var out string
 			var launchErr error
@@ -716,6 +734,11 @@ func TestClaudeStage3PaneGatewayKeyHandoff(t *testing.T) {
 			}
 			if len(remaining) != 0 {
 				t.Fatalf("caller returned with staged keys on disk: %v", remaining)
+			}
+			for _, path := range untouched {
+				if data, err := os.ReadFile(path); err != nil || string(data) != fixtureData {
+					t.Fatalf("client temp file %q did not survive pruning: %v", path, err)
+				}
 			}
 		})
 	}

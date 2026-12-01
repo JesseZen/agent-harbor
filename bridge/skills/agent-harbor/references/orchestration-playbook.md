@@ -12,6 +12,7 @@ Use this playbook when coordinating multi-stage implementation, verification, an
   - `@e2e` — end-to-end acceptance scripts and isolated runtime checks
   - `@review` — read-only (`--sandbox read-only`) independent specification or implementation review
 - **Parallel writers require separate git worktrees**: Never run two writing sessions concurrently in the same working directory. Give each parallel writer its own `git worktree` and branch, and prefer `--placement tab --no-focus` when running 3+ panes.
+- **Concurrent multi-account Codex workers (across isolated Profiles)**: Each isolated Codex Profile has its own `$CODEX_HOME`, file credential store, and idle/switch lock, so separate isolated Profiles can run different Codex accounts in parallel without competing for the same 5h quota or blocking each other's account switches. When the user explicitly authorizes which isolated Profiles to use, inspect each with `ah profiles list` and `ah accounts list --profile <ID> --usage --json` and pass distinct `--profile <ID>` values to parallel `ah new --pane` calls. Never silently pick across unapproved Profiles (they may separate personal and work accounts).
 
 ## 2. Context Hygiene & preventing mid-task auto-compaction
 

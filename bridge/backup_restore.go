@@ -522,11 +522,28 @@ func classifyRestoreTarget(root string, m backupManifest, setup map[string]bool)
 	}
 	t.workspaceID = remote.ID
 	prepared := remote.ID != "" && t.initial["herdr"] && t.initial[".agent-harbor-bridge"]
+	if prepared && t.initial["sessions.json"] {
+		var existingSessions []session
+		if err := readRestoreJSON(filepath.Join(root, "sessions.json"), &existingSessions); err != nil || len(existingSessions) > 0 {
+			return t, errors.New("restore target contains unrelated state; choose an empty Harbor workspace directory")
+		}
+	}
+	if prepared && t.initial["profiles.json"] {
+		reg, err := readRestoreRegistry(root)
+		if err != nil || reg.WorkspaceID != remote.ID {
+			return t, errors.New("restore target contains unrelated state; choose an empty Harbor workspace directory")
+		}
+	}
 	for _, entry := range entries {
 		switch name := entry.Name(); {
-		case prepared && name == "herdr" && entry.IsDir():
+		case prepared && (name == "herdr" || name == "runtime" || name == "profiles") && entry.IsDir():
 		case prepared && (name == "remote-context.json" || name == ".agent-harbor-bridge" ||
-			name == "remote-prepare.lock" || name == "herdr-open.lock") && entry.Type().IsRegular():
+			name == "onboarding.json" || name == "shortcuts.json" || name == "profiles.json" ||
+			name == "sessions.json" || name == "cli-clients.json" || name == "cli-update-cache.json" ||
+			name == "cli-clients.lock" || name == "cli-update-cache.lock" ||
+			name == "remote-prepare.lock" || name == "herdr-open.lock" ||
+			name == "profiles-init.lock" || name == "sessions.lock" ||
+			strings.HasPrefix(name, "profile-client-") && strings.HasSuffix(name, ".lock")) && entry.Type().IsRegular():
 		case setup != nil && !setup[name] && isRestoreBootstrapEntry(root, name, entry):
 		default:
 			return t, errors.New("restore target contains unrelated state; choose an empty Harbor workspace directory")

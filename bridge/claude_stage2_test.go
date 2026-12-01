@@ -311,6 +311,12 @@ func TestClaudeStage2WorkspaceDefaultWithAmbientClaudeData(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			for _, client := range []string{claudeClient, "codex", agyClient} {
+				path := filepath.Join(f.bin, client)
+				if _, err := os.Stat(path); err == nil {
+					warmFixtureExecutable(t, path, "--version")
+				}
+			}
 			if tc.codexData {
 				writeClaudeFixture(t, filepath.Join(f.root, "codex", "config.toml"), "")
 			}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -118,4 +119,15 @@ func writeNativeClientFixture(path string, script []byte, mode os.FileMode) erro
 		return err
 	}
 	return os.WriteFile(path, data, mode)
+}
+
+// macOS can spend the first invocation of a newly written executable on
+// launch checks. Exercise fixture executables before product probe deadlines.
+func warmFixtureExecutable(t *testing.T, path string, args ...string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if out, err := exec.CommandContext(ctx, path, args...).CombinedOutput(); err != nil {
+		t.Fatalf("fixture %s %v failed: %s: %v", path, args, out, err)
+	}
 }

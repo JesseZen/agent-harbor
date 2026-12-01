@@ -396,6 +396,7 @@ fi
 			t.Fatal(err)
 		}
 
+		warmFixtureExecutable(t, herdrPath, "pane", "get", "pane-agy-1")
 		// Start capture with empty initial pane state, then emit the run's report (if any), then finalize.
 		startCapture, finishCapture := candidateIdentityCapture(sid, token, agyClient, startup, false)
 		startCapture()

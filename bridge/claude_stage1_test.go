@@ -1266,6 +1266,7 @@ func TestClaudeCandidateIdentityStateMachine(t *testing.T) {
 				t.Fatal(err)
 			}
 
+			warmFixtureExecutable(t, f.herdr, "pane", "get", s.HerdrPane)
 			activate, finish := candidateIdentityCapture(s.ID, s.RunToken, claudeClient, initial, false)
 			activate()
 			defer func() {

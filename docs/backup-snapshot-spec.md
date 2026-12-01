@@ -1,6 +1,6 @@
 # Agent Harbor 安全快照、云网盘增量备份与跨机恢复规格（Snapshots & Backup）
 
-状态：已纳入 Codex GPT-6.2-Sol (High) 规格审阅全部 P0/P1/P2 修订（v2 实施基线） · 分支 `feat/backup-snapshot`（基线 `main` `09d233b`） · 目标平台：Linux 优先（兼顾 macOS 本地工作区与隔离验收）。
+状态：已完成实施与双轮 `Codex GPT-6.2-Sol (High)` 审阅修复，并通过 macOS 四尺寸 Herdr 弹窗门禁与 CNB Linux 6 道全组件端到端门禁 · 分支 `feat/backup-snapshot`（基线 `main` `09d233b`） · 目标平台：Linux 优先（兼顾 macOS 本地工作区与隔离验收）。
 
 本规格定义 Agent Harbor 的“时光机（Time Machine）”安全快照、周期性块级增量同步、同机误操作/升级回滚与临时机销毁后的异机恢复重绑定机制。术语沿用 [glossary.md](glossary.md)，目录与身份边界遵循 [profile-contract.md](profile-contract.md)、[runtime-state.md](runtime-state.md) 与 [tui.md](agents/tui.md)。
 

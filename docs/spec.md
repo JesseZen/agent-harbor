@@ -155,8 +155,20 @@ explicit confirmed updates in a non-focused background Herdr tab with live
 progress/log streaming (`Esc` keeps running, auto-closes on success, stays open
 on failure) without restarting running sessions, and allows per-CLI custom
 executable path overrides as an escape hatch for manual pinning or rollback.
-See [Workspace shortcuts](workspace-shortcuts.md) and
-[CLI Client Manager](cli-client-manager-spec.md).
+See [Workspace shortcuts](workspace-shortcuts.md),
+[CLI Client Manager](cli-client-manager-spec.md), and
+[Snapshots & backup](backup-snapshot-spec.md).
+
+Settings → Environment & Profiles → Snapshots & backup (`ah backup` and `ah restore`)
+provides encrypted block-level incremental snapshots via `restic` (supporting local
+or removable SSD paths, SFTP/S3, and `rclone:` cloud drives), optional scheduled
+background snapshots (`_backup-daemon`) plus bounded `stop` and script-install
+`pre-update` safety snapshots, same-host Time Machine rollback (with automatic
+`pre-rollback` safety snapshots and local credential preservation), and explicit
+cross-host restore/rebinding onto fresh or `remote prepare`d workspaces (refreshing
+`WorkspaceID`, directory/inode identities, `ClaudeEnvironment`/`AGYEnvironment`,
+Codex SQLite `rollout_path` prefixes, and isolated Herdr hooks while leaving write
+authorization suspended until `--allow-new-writer`).
 
 Extensions (`🧩 Extensions`) manages cross-client assets across Shared (`~/.agents`), Codex Profiles, Antigravity (`agy`), and an optional project directory (`e` switches environment, `w` switches project scope). A five-category secondary bar (`1 Skills · 2 Hooks · 3 MCP · 4 Plugins · 5 Rules & Agents`, switched via `Tab`/`Shift+Tab` or `1`–`5`) lazily loads and caches each `(scope, category)` snapshot for 30 seconds (`r` refreshes), rendering a 48%/52% list-and-preview split at `>=90` columns and a single column with `Enter` Details below 90 columns.
 

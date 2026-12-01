@@ -1,5 +1,37 @@
 # Product acceptance gates
 
+## Snapshots, cloud backup & cross-host restore
+
+Run the 4-size Herdr popup gate with a native Harbor build, native Herdr 0.9.5,
+and native Codex in a short canonical `--work-root`:
+
+```sh
+python3 -B bridge/tests/backup_popup.py --binary HARBOR --herdr HERDR \
+  --codex NATIVE_CODEX --work-root WORK_ROOT --output ANSI_DIR
+```
+
+Run the Linux end-to-end backup, WebDAV cloud sync, rollback, and cross-host
+restore gate with real `restic`, `rclone`, `sqlite3`, Herdr 0.9.5, and native
+`codex` / `claude` companions:
+
+```sh
+python3 -B bridge/tests/backup_e2e_linux.py --binary HARBOR --herdr HERDR \
+  --restic RESTIC --rclone RCLONE --sqlite3 SQLITE3 \
+  --codex CODEX --claude CLAUDE --magpie MAGPIE --work-root WORK_ROOT
+```
+
+The popup fixture verifies unconfigured and configured `Settings › Snapshots & backup`
+across outer `160×45`, `100×30`, `80×24`, and `60×24`, inline `Schedule` steppers,
+snapshot dry-run inspection (`[1]`/`[2]` rollback choices), busy-close protection,
+and pending-preview resizes. The Linux E2E runner starts a loopback `rclone serve webdav`
+cloud target and verifies live WAL SQLite `.backup` integrity, `include_credentials`
+and `$CODEX_HOME/accounts/` + AGY `$HOME` boundaries, `harbor-pending` rejection,
+unmounted removable-drive skipping (`skipped_unmounted`), same-host Time Machine
+rollback (`pre-rollback`), foreign workspace refusal, cross-host cloud restore with
+rebound `WorkspaceID`/identities/Codex SQLite `rollout_path` and real isolated
+`codex`/`claude` second-turn UUID continuation, plus `remote prepare --native`
+`WorkspaceID` alignment.
+
 ## Claude Code Stage 1
 
 Run with the Harbor build and a verified native Herdr 0.9.5 companion, using a

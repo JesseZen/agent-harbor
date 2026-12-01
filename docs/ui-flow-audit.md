@@ -1,5 +1,23 @@
 # UI 实机走查 — 2026-11-17
 
+## `Settings › Snapshots & backup` 安全快照、云网盘增量备份与回滚工作台（2026-12-02）
+
+已实现（`bridge/backup_*.go`、`bridge/restore_cli.go`、`bridge/app_backup.go`、`bridge/app_backup_ui.go`、`bridge/app_backup_test.go`、`bridge/app_settings.go`、`bridge/distribution.go`、`bridge/herdr.go`、`bridge/service.go`、`bridge/main.go`、`bridge/tests/backup_popup.py`、`bridge/tests/backup_e2e_linux.py`）：
+- **`Settings → Environment & Profiles` 入口与实时状态摘要**：新增 `Snapshots & backup` 项，按实时状态展示 `Not configured`、`Auth pending · Manual`、`Every <N>m · Last HH:MM`、`Manual · Last HH:MM`、`Drive unmounted` 或 `Last backup failed`；在 `80×24`（内宽 41 列）窄屏下左侧标签与右侧状态平稳省略共存。
+- **内嵌子页、仓库初始化与策略步进器**：
+  - 复用 `settingsModel` 内嵌子页路由、第 0 行固定 `PinnedTop = 1` 与右上角 `←` / `✕` 控件（在途备份/恢复 `busy` 期间拦截 `✕` 与 `Ctrl+C` 防中断损坏）；
+  - `Configuration` 分组采用共享 `groupBand` + `controlRow`：`Repository` 钻取配置 URI、口令文件路径或掩码口令初始化（`init`），`Schedule`（`Manual / 5m / 15m / 30m / 60m`）、`On workspace/session stop`、`Before ah update`、`Include projects`、`Include credentials`（开启时追加单行加密与凭据范围披露）；未保存修改以琥珀色 `warn` 标记，`Ctrl+S` 保存并同步启停 `_backup-daemon`，离开未保存草稿触发二次确认；
+  - `Recent snapshots` 分组列出已完成（`harbor-complete`）快照，`b` 立即增量快照，`r` 刷新，按 `Enter` 基于 `(snapshotID, overwriteProjects, generation)` 绑定异步执行 `--dry-run` 预览，使用共享 `choiceRow` 提供 `[1] Restore Harbor state & Profiles only` 与 `[2] Restore Harbor state & overwrite project files` 及 `[x] Stop running sessions before rollback` 确认回滚。
+- **CLI 与跨机恢复重绑定（`ah backup` / `ah restore`）**：完整支持 `restic` + `rclone`（`-o rclone.program`）云网盘与本地/外接 SSD（`TargetFilesystemID` 挂载核验、`skipped_unmounted` 零误创目录）、SQLite `.backup` 在线热备、项目硬链接/拷贝暂存防竞态、`$CODEX_HOME/accounts/` 等宿主路径凭据隔离、同机 `pre-rollback` 兜底快照与本机排除凭据保留、以及异机空目录/`remote prepare --native` 工作区的 `WorkspaceID`、目录 inode、`ClaudeEnvironment`/`AGYEnvironment`、托管 Magpie `CodexCallerOnly`、隔离 Herdr hooks 与 Codex SQLite `threads.rollout_path` 前缀重绑。
+
+验证结果（macOS arm64 + CNB Linux amd64）：
+- 隔离 `env -i` 下 macOS arm64 与 CNB Linux amd64 的 `GOWORK=off go vet ./...` 及 `-race` 专项回归组（`TestBackup*`、`TestRestore*`、`TestSettings*`、`TestDistribution*`、`TestHeaderControls*`）全部通过。
+- macOS arm64 隔离真实 Herdr `0.9.5` / tmux 四尺寸门禁 `bridge/tests/backup_popup.py`（外层 `160×45 → 105×33`、`100×30 → 57×21`、`80×24 → 41×16`、`60×24 → 46×15`，含在途 `busy` 关窗拦截与等待预览期间四尺寸动态缩放）全部通过，保留 9 帧脱敏 ANSI。
+- CNB Linux amd64 真实端到端门禁 `bridge/tests/backup_e2e_linux.py`（真实 `restic 0.18.0`、`rclone v1.60.1` 回环 WebDAV、`sqlite3 3.46.1`、`Herdr 0.9.5`、原生 `Codex 0.172.0` 与 `Claude Code 2.1.332`）全部 6 道门禁通过，验证销毁原工作区后从 WebDAV 云端恢复并以原 UUID 真实续接第 2 轮对话携带第 1 轮上下文。
+
+待验证项：
+- Unicode 15 PNG 批量重渲染、真实第三方商业网盘线上 OAuth 速率限制、真实已登录 AGY Keychain 跨机手动重登后的 `--conversation` 续接与原生终端像素截图。
+
 ## 冲突恢复目标选择与 `Sessions` 停机冲突提示（2026-12-01）
 
 已实现（`bridge/app_ui.go`、`bridge/app_enter_recovery.go`、`bridge/app_review_ui.go`、`bridge/sessions_presentation.go`、`bridge/app_sessions_ui.go`、`bridge/app_view.go`、`bridge/enter_recovery_test.go`、`bridge/tests/query_recovery_real.py`）：

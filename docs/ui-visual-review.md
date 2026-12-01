@@ -1,5 +1,11 @@
 # Harbor 视觉一致性检查
 
+## `Settings › Snapshots & backup` 安全快照与回滚确认（2026-12-02）
+
+`Snapshots & backup` 作为 `Settings` 下 `Environment & Profiles` 的内嵌子页，直接复用 Harbor 深灰底色、固定第 0 行标题栏（`PinnedTop = 1` + 右上角无缝并排 ` ←   ✕` 控件）、`groupBand` 分组横条（`Configuration` 与 `Recent snapshots`）、共享 `controlRow` 内联步进器（`‹ [Manual] · 5m · 15m · 30m · 60m ›` 与 `‹ [On] · Off ›`）、比例右侧滚动条与固定两行底栏。开启 `Include credentials` 时在配置区下方以柔和 `warn` 色单行披露加密凭据范围，未保存修改项沿用琥珀色高亮。快照检查与回滚确认页复用共享 `choiceRow`（`> ● [1]` / `  ○ [2]`，ASCII 退化 `> (*)` / `  ( )`）区分仅恢复 Harbor 状态与覆盖项目源码，窄屏（`80×24 → 41×16`、`60×24 → 46×15`）按单元格宽截断路径与快照元数据，并在异步预览到达后自动重定位焦点行，保持双选项与固定底栏完整可见，完整支持 `NO_COLOR=1` 与 `AGENT_HARBOR_ASCII=1`。
+
+已在 macOS arm64 完成 Go 四尺寸 × 彩色/`NO_COLOR`/`ASCII` 零溢出与鼠标热区单测，并通过隔离真实 Herdr `0.9.5` / tmux 四尺寸门禁 `bridge/tests/backup_popup.py` 捕获 9 帧脱敏 ANSI 逐帧核对排版与截断边界。Unicode 15 PNG 重渲染、Linux 弹窗视觉捕获与原生终端像素截图待补。
+
 ## 冲突恢复目标选择与 `Sessions` 停机冲突提示（2026-12-01）
 
 `Choose recovery target` 接入 `bridge/app_ui.go` 新增的共享单选控件 `choiceRow`，延续 Harbor 深灰底色、`> ` + `brand` 光标、`selBg` 鼠标悬停与固定两行底栏：未选态以 `  ○ [1]` / `  ○ [2]` 与 `warn` 顶部提示明确区分于静态说明，选定后切换为同高度 `section` 提示与 `> ● [1]` / `> ● [2]`（ASCII 退化 `  ( )` / `> (*)`，禁用态退化 `  ×` / `  (x)` + `unavailable` 且隐藏角标），切换选项时行位置零跳动。候选项以 `shortConversationID`、时间戳和（Codex/AGY）标题横向串联并按单元格宽度无折行截断，右侧热区止于滚动条列之前。高度 `>= 16` 时使用 `groupBand("Session", "")` 将交互选择区与只读 `Profile`/`Project`/`Client`/`Connection` 字段清晰区隔，`44×12` 与 `60×24`（内层 `46×15`）紧凑高度省略横条确保双候选与底栏完整可见。`Sessions` 宽屏右栏对可二选一的停机冲突在告警行下以单行 `value` 色展示 `Press Enter to choose which conversation to resume.`（最小分栏右宽 54 列内不截断，搜索焦态自动隐藏）。

@@ -1,8 +1,8 @@
-# Claude Code 原生接入规格（阶段 1：已有环境）
+# Claude Code 接入规格（阶段 1–3）
 
-状态：阶段 1 已确认，实施中 · 基线 `main` (`9dfe05c`) · 工作树 `.worktrees/claude-integration` (`feat/claude-integration`) · 本机客户端 `Claude Code 2.1.332`、随包 `Herdr 0.9.5` 候选版。
+状态：阶段 1–2 已完成独立审阅与验收，阶段 3（方案 A）已确认实施 · 基线同步 `main` (`bfe1328`) · 工作树 `.worktrees/claude-integration` (`feat/claude-integration`) · 本机客户端 `Claude Code 2.1.332`、随包 `Herdr 0.9.5`、`Magpie 0.1.4786-harbor-dev`。
 
-本规格定义阶段 1（已有环境的 Claude Code 原生接入）的用户流程、行为边界与验收条件；术语沿用 [glossary.md](glossary.md)。独立 Claude Profile 与 Claude 经 Magpie 使用 API 上游分别在阶段 2、阶段 3 增量补齐。主工作区未提交改动与历史独立目录 `.worktrees/claude-code` 保持原样不触碰。
+本规格定义 Claude Code 接入三阶段（阶段 1：已有环境原生接入；阶段 2：独立 Claude Profile；阶段 3：经 Magpie 使用 API 上游）的用户流程、行为边界与验收条件；术语沿用 [glossary.md](glossary.md)。与 `main` (`bfe1328`) 合入时保持 `main` 的 Herdr-only 快速启动契约、`Extensions v2` 当前客户端边界、`ah edit` 统一入口及模块化 `bridge/skills/agent-harbor/` 目录结构。主工作区未提交改动与历史独立目录 `.worktrees/claude-code` 保持原样不触碰。
 
 ---
 
@@ -137,3 +137,39 @@ Herdr 的 Claude v11 hook 匹配 `SessionStart` 的 `startup|resume|clear|compac
      - **macOS Keychain**：核验两个 `CLAUDE_CONFIG_DIR` 对应的 Keychain service 命名空间（`Claude Code-credentials-<sha256_8>`）区分行为与真实官方登录证据（涉及真实账号登录时由用户在受管终端亲自完成）；
      - **Linux 凭据文件**：在 CNB Linux amd64 上核验两个隔离配置根各自的凭据文件（`<CLAUDE_CONFIG_DIR>/.credentials.json`）与 `claude auth status --json` 隔离；
      - **跨机 SSH 远端**：核验远端服务端两个隔离 Profile 的配置根、登录状态、断线重连及重启后按原 Profile 恢复。
+
+
+---
+
+## 5. 阶段 3：Claude 经 Magpie 使用 API 上游（增量规格 · 已确认方案 A）
+
+状态：已确认方案 A，实施中。
+
+### 5.1 前置隔离实验结论与架构选型（方案 A）
+1. **不调用共享 `magpie claude` / `magpie claude run`**：
+   - 实测确认 `magpie claude <model>` 会改写共享 `<CLAUDE_CONFIG_DIR>/settings.json` 劫持同 Profile 并发 Native 会话，`magpie claude run` 共用单份 `<MagpieConfigDir>/claude-launch/settings.json` 且退出时 `ClaudeLaunchAfter` 回写用户 `settings.json`，无法满足同网关多模型并发与外部网关接入。
+2. **确认采用方案 A（Harbor 会话级私有 `--settings` + Magpie 1 行咽喉点隔离声明）**：
+   - 与 Harbor 启动 Codex Magpie 同构：Harbor 在私有运行时目录（`0700`）为每次 Claude Magpie 启动/恢复生成 `0600` 会话专属临时 `settings.json`（进程退出即清理），写入固定的 `model`、`env.ANTHROPIC_BASE_URL`（指向已核验 Magpie 网关地址）、`env.ANTHROPIC_AUTH_TOKEN`（网关访问凭据或无鉴权本地占位 token）、`env.ANTHROPIC_DEFAULT_OPUS_MODEL`、`env.ANTHROPIC_DEFAULT_SONNET_MODEL`、`env.ANTHROPIC_DEFAULT_HAIKU_MODEL`、`env.ANTHROPIC_SMALL_FAST_MODEL`、`env.CLAUDE_CODE_SUBAGENT_MODEL`，并将 `env.ANTHROPIC_API_KEY`、`env.CLAUDE_CODE_OAUTH_TOKEN` 与全部 `env.CLAUDE_CODE_USE_*` 显式置空覆盖，直接运行 `claude --settings <per_session.json> [--resume <UUID>]`。
+   - `<CLAUDE_CONFIG_DIR>/settings.json` 保持字节级零改写，其中的 Herdr `SessionStart` hook 与 `--settings <per_session.json>` 正常合并生效。
+   - **Magpie 侧最小咽喉点**：Harbor 托管 Magpie 启动环境默认注入 `MAGPIE_NO_ACCOUNTS=1`（与 `MAGPIE_CODEX_CALLER_ONLY=1` 兼容），并在 `docs/magpie-profile-isolation.patch` 的 `GET /api/hello` 新增布尔字段 `"no_account_discovery": settings.AccountDiscoveryOff()`。Harbor 在展示、新建、编辑与恢复 Claude Magpie 会话前，强制要求目标 Magpie 实例（无论 `managed` 或 `external`）同时满足 `antigravity_isolation: true` 与 `no_account_discovery: true`；若旧网关缺少该声明，阻断并提示重启或升级网关（如 `ah magpie stop && ah magpie start`）。
+
+### 5.2 用户流程与行为规则（CLI 与 TUI）
+1. **新建与模型目录（TUI `New session` 与 CLI `ah new` / `ah models`）**：
+   - **模型目录过滤**：`ah models --client claude [--instance <ID>] --json` 与 TUI 模型选择器复用已验证 Magpie 实例的 `/v1/models` 目录，仅保留明确的 `<provider>/<model>` API 提供商模型：排除无 `<provider>/` 前缀的缓存官方 Codex 模型、排除被禁的 Antigravity 路由（`antigravity`、`agy-cli`、`antigravity-plugin`）、阶段 3 首版排除跨提供商路由组（`owned_by == "group"` 或 `magpie_label` 含 `routing group` / `auto/*` 等动态组），确保会话固定到单一确定性 API 上游模型。
+   - **TUI `New session`**：选中 `Claude Code` 时，客户端标签更新为支持 Native 与 Magpie，`Connection` 行支持 `◀ [Native] · Magpie ▶` 切换；选 `Magpie` 时展示已验证网关实例与过滤后的 Claude API 模型选择器，以及 Magpie 辅助请求披露确认。
+   - **CLI `ah new`**：支持 `ah new --dir <PATH> --client claude [--profile <ID>] --connection magpie [--instance <ID>] --model <PROVIDER/MODEL> --yes [--recovery-setup prepare|skip] [--pane ... --json]`；`--connection local` 传 `--model` 仍明确拒绝。
+2. **会话模型编辑与在线重配（`ah edit` 与 TUI 会话重配）**：
+   - 对接 `main` (`bfe1328`) 新增的 `session_edit` 体系：Claude Magpie 会话（`CLI == "claude" && Mode == "magpie"`）支持 `ah edit --model <PROVIDER/MODEL> [--restart --yes ...] <SESSION_ID>` 及 TUI 同网关模型重配，在**同一已验证 Magpie 实例内**切换可用 API 模型并保留原对话 UUID 与绑定 Profile；不改变 Profile、连接模式（`local` vs `magpie`）或网关实例，且对 Native Claude 会话保持拒绝 `--model`。
+3. **订阅与 API 凭据边界**：
+   - Claude 官方订阅（`claude.ai` OAuth）仅走 `--connection local` 原生客户端；Magpie 会话只走网关配置的 API 型上游，宿主或同 Profile 原生凭据不会随请求发往网关，网关侧亦通过 `no_account_discovery: true` 禁止枚举或改写本机 Keychain / `.credentials.json`。
+4. **精确恢复与侧边栏状态**：
+   - 会话持久化 `Mode: "magpie"`、`InstanceID`、`InstanceSnapshot`、`MagpieURL`、`MagpieModel`（及 `MagpieModelOverride`）与绑定 Claude Profile。
+   - 恢复前除执行阶段 1/2 的 Profile 配置根、项目目录、`<UUID>.jsonl`、hook 与活跃写进程核查外，还强制复核原 Magpie 实例身份未变、在线健康、`antigravity_isolation: true`、`no_account_discovery: true` 且所选固定模型仍在目录可用；全部通过后用新生成的 `0600` 会话级 `--settings` + `claude --resume <UUID>` 恢复到原网关与原模型，任何不满足一律阻断并保留原记录，支持同页修复后重试。
+   - 同步更新 `bridge/skills/agent-harbor/`（`SKILL.md` 与 `references/`）中关于 Claude Native、独立 Profile、Magpie 连接及 `ah edit` 的说明。
+
+### 5.3 阶段 3 验收条件
+1. **Go 与 Magpie 单元/竞态测试**：覆盖 `/api/hello` `no_account_discovery` 探针与旧网关阻断提示、托管 Magpie 注入 `MAGPIE_NO_ACCOUNTS=1`、Claude Magpie 模型过滤、会话级 `0600` `--settings` 生成/注入/退出清理、`ah new` / `ah models --client claude` / `ah edit [--restart]`、TUI 四尺寸新建/模型选择/恢复确认渲染，以及恢复时网关离线/实例替换/隔离缺失/模型下架的阻断与重试。
+2. **同 Claude Profile 多路并发真机端到端验收（macOS arm64 + CNB Linux amd64）**：
+   - 使用真实 `Claude Code 2.1.332`、`Herdr 0.9.5`、含 `no_account_discovery` 补丁构建的 `Magpie 0.1.4786-harbor-dev` 及三个独立本地模拟 Anthropic Messages 上游（`Upstream Native`、`Upstream A`、`Upstream B`），在**同一个 Claude Profile** 下并发运行 **Native**、**Magpie A（模型 1 与同网关模型 2）**、**Magpie B（模型 3）**：
+     - 断言各会话首轮流式请求、工具调用回合（`tool_use` -> `tool_result`）均准确命中各自固定网关、模型与上游 API Key，订阅凭据零读取零泄漏，`<CLAUDE_CONFIG_DIR>/settings.json` 在并发运行与退出后字节级零改动；
+     - 停止会话并重启工作区/网关后分别恢复，断言各自回到原连接与原模型且第二轮请求携带首轮上下文；验证 `ah edit --model` 同网关切模型及网关停机阻断后重启重试恢复成功。

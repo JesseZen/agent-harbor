@@ -43,7 +43,7 @@ func (harborService) RecoveryMetadata(s session) (map[string]string, string, err
 		}
 		if err == nil {
 			if s.CLI == claudeClient {
-				err = checkClaudeRecovery(s, environment, os.Getenv("HERDR_BIN_PATH"), environment.Environment)
+				err = checkClaudeRecovery(s, environment, recoveryHerdrBinary(), environment.Environment)
 			} else {
 				err = checkEnterRecoveryIntegration(s, environment, environment.Environment)
 			}
@@ -52,8 +52,27 @@ func (harborService) RecoveryMetadata(s session) (map[string]string, string, err
 	return codexNameIndex(s), fingerprint, err
 }
 
+func recoveryHerdrBinary() string {
+	if herdr := os.Getenv("HERDR_BIN_PATH"); herdr != "" {
+		return herdr
+	}
+	if cli, err := resolveManagedHerdrCLI(); err == nil {
+		return cli.Binary
+	}
+	root, err := bridgeHome()
+	if err != nil {
+		return ""
+	}
+	managedEnv, _, err := managedEnvironment(root)
+	if err != nil {
+		return ""
+	}
+	herdr, _ := lookPathInEnv(herdrCommand(managedEnv).Path, managedEnv)
+	return herdr
+}
+
 func checkEnterRecoveryIntegration(s session, environment profileClientEnvironment, env []string) error {
-	return checkEnterRecoveryIntegrationWithHerdr(s, environment, env, os.Getenv("HERDR_BIN_PATH"))
+	return checkEnterRecoveryIntegrationWithHerdr(s, environment, env, recoveryHerdrBinary())
 }
 
 func checkEnterRecoveryIntegrationWithHerdr(s session, environment profileClientEnvironment, env []string, herdr string) error {
@@ -378,7 +397,7 @@ func (h harborService) approveEnterRecovery(a sessionApproval) (session, error) 
 		if err != nil {
 			return s, err
 		}
-		if err := checkClaudeRecovery(updated, e, os.Getenv("HERDR_BIN_PATH"), e.Environment); err != nil {
+		if err := checkClaudeRecovery(updated, e, recoveryHerdrBinary(), e.Environment); err != nil {
 			return s, err
 		}
 	}

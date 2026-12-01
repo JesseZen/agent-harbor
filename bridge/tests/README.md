@@ -95,12 +95,12 @@ the fixture contents back on the same Sonnet route. The gate also checks the
 filtered Claude catalog, per-run settings permissions and cleanup on `/exit`,
 and both shared Profile files against their baselines after hook setup.
 
-After restarting Harbor, the gate runs the resume CLI with the fixture's
-Herdr pane environment. It verifies that offline Magpie B blocks recovery
-without opening a pane or changing the saved record. It restarts B,
-switches A1 from Sonnet to Opus within Magpie A, and checks that all four
-sessions recover their original UUIDs and send first-turn history with their
-second turns. Both Magpie upstream captures are checked for the synthetic
+After restarting Harbor, the gate runs the resume CLI from an external shell
+without `HERDR_BIN_PATH` or `HERDR_SOCKET_PATH`. It verifies that offline
+Magpie B blocks recovery without opening a pane or changing the saved record.
+It restarts B, switches A1 from Sonnet to Opus within Magpie A, and checks that
+all four sessions recover their original UUIDs and send first-turn history with
+their second turns. Both Magpie upstream captures are checked for the synthetic
 Native key and subscription canary.
 
 On macOS, subprocesses run under `sandbox-exec` with Keychain access and

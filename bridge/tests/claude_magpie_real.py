@@ -66,13 +66,7 @@ class Workspace(ProfileWorkspace):
         super().stop()
 
     def resume_command(self, session_id, *, check=True):
-        # Match the Herdr context Harbor receives from a workspace pane.
-        # The resume approval uses HERDR_BIN_PATH for the Claude hook check.
-        sock, identity = self.recorded_socket
-        info = sock.lstat()
-        assert stat.S_ISSOCK(info.st_mode) and (info.st_dev, info.st_ino) == identity
-        return self.run("/usr/bin/env", f"HERDR_BIN_PATH={self.herdr}", f"HERDR_SOCKET_PATH={sock}",
-                        self.binary, "resume", "--pane", "--yes", "--json", session_id, check=check)
+        return self.ah("resume", "--pane", "--yes", "--json", session_id, check=check)
 
 
 class FirstTurns:

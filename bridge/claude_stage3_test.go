@@ -509,6 +509,29 @@ func TestClaudeStage3RecoveryChecksAndRetry(t *testing.T) {
 	}
 }
 
+func TestClaudeStage3ResumeFromExternalShell(t *testing.T) {
+	f := newClaudeStageFixture(t)
+	_, instance := newClaudeStage3Gateway(t)
+	s := f.stage3ReadySession(t, instance)
+	b := f.cli(t)
+	for _, key := range []string{"HERDR_BIN_PATH", "HERDR_SOCKET_PATH"} {
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.env = replaceEnvironment(b.env, map[string]*string{
+		"HERDR_BIN_PATH": nil, "HERDR_SOCKET_PATH": nil,
+		"HERDR_PLUGIN_ID": nil, "HERDR_PLUGIN_ENTRYPOINT_ID": nil, "HERDR_PANE_ID": nil, "HERDR_TAB_ID": nil,
+	})
+	if out, err := b.command("resume", "--pane", "--yes", "--json", s.ID); err != nil {
+		t.Fatalf("external-shell resume: %s %v", out, err)
+	}
+	if _, _, err := f.service.RecoveryMetadata(s); err != nil {
+		t.Fatalf("external-shell recovery metadata: %v", err)
+	}
+}
+
 func TestClaudeStage3EditSameInstance(t *testing.T) {
 	f := newClaudeStageFixture(t)
 	_, instance := newClaudeStage3Gateway(t)

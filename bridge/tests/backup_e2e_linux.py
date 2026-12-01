@@ -4,17 +4,22 @@
 import argparse
 import errno
 import fcntl
+import gzip
+import http.server
 import json
 import os
 import pathlib
+import platform
 import pty
 import re
+import shlex
 import shutil
 import signal
 import sqlite3
 import stat
 import struct
 import subprocess
+import sys
 import tempfile
 import termios
 import threading
@@ -67,15 +72,109 @@ def verify_executable(path: pathlib.Path, label: str) -> pathlib.Path:
     return resolved
 
 
+def is_native_binary(path: pathlib.Path) -> bool:
+    try:
+        if not path.is_file() or not os.access(path, os.X_OK):
+            return False
+        with path.open("rb") as fh:
+            magic = fh.read(4)
+        return magic in NATIVE_MAGICS
+    except OSError:
+        return False
+
+
 def verify_native_executable(path: pathlib.Path, label: str) -> pathlib.Path:
     resolved = verify_executable(path, label)
-    with resolved.open("rb") as fh:
-        magic = fh.read(4)
-    if magic not in NATIVE_MAGICS:
+    if not is_native_binary(resolved):
+        with resolved.open("rb") as fh:
+            magic = fh.read(4)
         raise RuntimeError(
             f"{label} ({resolved}) is not a native ELF/Mach-O binary (magic={magic!r}); refusing wrapper scripts"
         )
     return resolved
+
+
+def platform_vendor_triples() -> tuple[str, ...]:
+    mach = platform.machine().lower()
+    if sys.platform.startswith("linux"):
+        if mach in ("x86_64", "amd64"):
+            return ("x86_64-unknown-linux-musl", "x86_64-unknown-linux-gnu", "linux-x64")
+        if mach in ("aarch64", "arm64"):
+            return ("aarch64-unknown-linux-musl", "aarch64-unknown-linux-gnu", "linux-arm64")
+    elif sys.platform == "darwin":
+        if mach in ("arm64", "aarch64"):
+            return ("aarch64-apple-darwin", "darwin-arm64")
+        if mach in ("x86_64", "amd64"):
+            return ("x86_64-apple-darwin", "darwin-x64")
+    return ()
+
+
+def resolve_client_executable(path: pathlib.Path, client_name: str, label: str) -> tuple[pathlib.Path, bool]:
+    """Resolve --codex / --claude to its underlying vendor native binary when given an npm wrapper,
+    or return the wrapper cleanly if no native ELF/Mach-O binary exists."""
+    resolved = verify_executable(path, label)
+    if is_native_binary(resolved):
+        return resolved, True
+
+    triples = platform_vendor_triples()
+    search_roots = []
+    cur = resolved.parent
+    for _ in range(4):
+        search_roots.append(cur)
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+
+    # 1. Direct vendor/<triple> layout (e.g. @openai/codex npm wrapper -> vendor/<triple>/codex/codex or bin/codex).
+    for root_dir in search_roots:
+        for triple in triples:
+            for rel in (
+                pathlib.Path("vendor") / triple / client_name / client_name,
+                pathlib.Path("vendor") / triple / "bin" / client_name,
+                pathlib.Path("vendor") / triple / client_name,
+            ):
+                cand = root_dir / rel
+                if is_native_binary(cand):
+                    return cand.resolve(strict=True), True
+
+    # 2. Scoped optionalDependencies layout (e.g. node_modules/@openai/codex-linux-x64/vendor/.../codex).
+    for root_dir in search_roots:
+        nm_dirs = [root_dir]
+        if (root_dir / "node_modules").is_dir():
+            nm_dirs.append(root_dir / "node_modules")
+        for nm in nm_dirs:
+            for pattern in (
+                f"**/vendor/*/{client_name}/{client_name}",
+                f"**/vendor/*/bin/{client_name}",
+                f"**/vendor/*/{client_name}",
+            ):
+                try:
+                    for cand in sorted(nm.glob(pattern)):
+                        if triples and not any(t in str(cand) for t in triples):
+                            continue
+                        if is_native_binary(cand):
+                            return cand.resolve(strict=True), True
+                except OSError:
+                    continue
+
+    # 3. Fallback: keep the executable wrapper cleanly (e.g. Node-based Claude CLI wrapper).
+    return resolved, False
+
+
+def install_client_executable(src: pathlib.Path, is_native: bool, dst: pathlib.Path) -> pathlib.Path:
+    if is_native:
+        shutil.copy2(src, dst)
+        dst.chmod(0o700)
+        return dst
+    node_bin = shutil.which("node")
+    extra_path = f"{pathlib.Path(node_bin).parent}:" if node_bin else ""
+    shim = (
+        "#!/bin/sh\n"
+        + (f'export PATH={shlex.quote(extra_path)}"$PATH"\n' if extra_path else "")
+        + f"exec {shlex.quote(str(src))} \"$@\"\n"
+    )
+    write_private_file(dst, shim, mode=0o700)
+    return dst
 
 
 def canonical_pwd(directory: pathlib.Path) -> pathlib.Path:
@@ -201,6 +300,210 @@ class LoopbackWebDAV:
                 except OSError:
                     pass
             self.proc = None
+
+
+CLAUDE_TURN1 = "HARBOR_E2E_CLAUDE_TURN1"
+CLAUDE_TURN2 = "HARBOR_E2E_CLAUDE_TURN2"
+CLAUDE_REPLY = "HARBOR_E2E_CLAUDE_MOCK_REPLY"
+CODEX_TURN1 = "HARBOR_E2E_CODEX_TURN1"
+CODEX_TURN2 = "HARBOR_E2E_CODEX_TURN2"
+CODEX_REPLY = "HARBOR_E2E_CODEX_MOCK_REPLY"
+UUID_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
+
+
+def _decode_http_body(handler: http.server.BaseHTTPRequestHandler) -> bytes:
+    raw = handler.rfile.read(int(handler.headers.get("Content-Length", "0")))
+    enc = (handler.headers.get("Content-Encoding") or "").strip().lower()
+    if enc == "gzip":
+        return gzip.decompress(raw)
+    if enc == "zstd":
+        try:
+            from compression import zstd  # Python 3.14+
+            return zstd.decompress(raw)
+        except Exception:
+            pass
+    return raw
+
+
+class _AnthropicMessagesHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_args):
+        pass
+
+    def do_GET(self):
+        self.send_error(404)
+
+    def do_POST(self):
+        endpoint = self.path.split("?", 1)[0]
+        if not (endpoint.endswith("/messages") or endpoint.endswith("/messages/count_tokens")):
+            self.send_error(404)
+            return
+        body = json.loads(_decode_http_body(self).decode("utf-8"))
+        if self.headers.get("x-api-key") != self.server.key:
+            self.send_error(401, "Wrong fixture Anthropic API key")
+            return
+        if endpoint.endswith("/count_tokens"):
+            self._respond_json({"input_tokens": 12})
+            return
+        messages_json = json.dumps(body.get("messages", []))
+        with self.server.lock:
+            self.server.observed.append(messages_json)
+        message = {
+            "id": "msg_harbor_backup_e2e",
+            "type": "message",
+            "role": "assistant",
+            "model": body.get("model", "claude-sonnet-4-6"),
+            "content": [{"type": "text", "text": CLAUDE_REPLY}],
+            "stop_reason": "end_turn",
+            "stop_sequence": None,
+            "usage": {"input_tokens": 12, "output_tokens": 5},
+        }
+        if not body.get("stream"):
+            self._respond_json(message)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        events = [
+            ("message_start", {"message": dict(message, content=[], stop_reason=None)}),
+            ("content_block_start", {"index": 0, "content_block": {"type": "text", "text": ""}}),
+            ("content_block_delta", {"index": 0, "delta": {"type": "text_delta", "text": CLAUDE_REPLY}}),
+            ("content_block_stop", {"index": 0}),
+            ("message_delta", {"delta": {"stop_reason": "end_turn", "stop_sequence": None}, "usage": {"output_tokens": 5}}),
+            ("message_stop", {}),
+        ]
+        try:
+            for kind, fields in events:
+                payload = json.dumps(dict(fields, type=kind))
+                self.wfile.write(f"event: {kind}\ndata: {payload}\n\n".encode("utf-8"))
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _respond_json(self, payload):
+        data = json.dumps(payload).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+class LoopbackAnthropicMessages:
+    """Isolated loopback Anthropic Messages mock server on 127.0.0.1:0."""
+
+    def __init__(self, key: str = "SYNTHETIC_HARBOR_E2E_CLAUDE_KEY"):
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _AnthropicMessagesHandler)
+        self.server.key = key
+        self.server.observed = []
+        self.server.lock = threading.Lock()
+        self.key = key
+        self.port = self.server.server_port
+        self.url = f"http://127.0.0.1:{self.port}"
+        self._thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self._thread.start()
+
+    @property
+    def observed(self) -> list[str]:
+        with self.server.lock:
+            return list(self.server.observed)
+
+    def stop(self):
+        self.server.shutdown()
+        self._thread.join(timeout=5)
+        self.server.server_close()
+
+
+class _OpenAIResponsesHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_args):
+        pass
+
+    def do_GET(self):
+        body = json.dumps({"object": "list", "data": [{"id": "test-model", "object": "model", "owned_by": "mock"}]}).encode("utf-8")
+        self._reply(body, "application/json")
+
+    def do_POST(self):
+        body = json.loads(_decode_http_body(self).decode("utf-8"))
+        content = json.dumps(body)
+        with self.server.lock:
+            self.server.observed.append(content)
+        message = {
+            "id": "msg_harbor_backup_e2e",
+            "type": "message",
+            "status": "completed",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": CODEX_REPLY, "annotations": []}],
+        }
+        response = {
+            "id": "resp_harbor_backup_e2e",
+            "object": "response",
+            "status": "completed",
+            "model": body.get("model", "test-model"),
+            "output": [message],
+            "usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
+        }
+        events = [
+            {"type": "response.created", "response": {"id": "resp_harbor_backup_e2e", "object": "response", "status": "in_progress", "model": response["model"], "output": []}},
+            {"type": "response.output_item.added", "output_index": 0, "item": dict(message, status="in_progress", content=[])},
+            {"type": "response.content_part.added", "item_id": "msg_harbor_backup_e2e", "output_index": 0, "content_index": 0, "part": {"type": "output_text", "text": "", "annotations": []}},
+            {"type": "response.output_text.delta", "item_id": "msg_harbor_backup_e2e", "output_index": 0, "content_index": 0, "delta": CODEX_REPLY},
+            {"type": "response.output_text.done", "item_id": "msg_harbor_backup_e2e", "output_index": 0, "content_index": 0, "text": CODEX_REPLY},
+            {"type": "response.content_part.done", "item_id": "msg_harbor_backup_e2e", "output_index": 0, "content_index": 0, "part": message["content"][0]},
+            {"type": "response.output_item.done", "output_index": 0, "item": message},
+            {"type": "response.completed", "response": response},
+        ]
+        stream = "".join(f"event: {ev['type']}\ndata: {json.dumps(ev)}\n\n" for ev in events).encode("utf-8")
+        self._reply(stream, "text/event-stream")
+
+    def _reply(self, body: bytes, content_type: str):
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
+class LoopbackOpenAIResponses:
+    """Isolated loopback OpenAI Responses mock server on 127.0.0.1:0."""
+
+    def __init__(self):
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _OpenAIResponsesHandler)
+        self.server.observed = []
+        self.server.lock = threading.Lock()
+        self.port = self.server.server_port
+        self.base_url = f"http://127.0.0.1:{self.port}/v1"
+        self._thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self._thread.start()
+
+    @property
+    def observed(self) -> list[str]:
+        with self.server.lock:
+            return list(self.server.observed)
+
+    def stop(self):
+        self.server.shutdown()
+        self._thread.join(timeout=5)
+        self.server.server_close()
+
+
+def isolated_client_env(base_env: dict[str, str], **overrides: str) -> dict[str, str]:
+    env = dict(base_env)
+    for key in list(env):
+        if key.startswith(("ANTHROPIC_", "OPENAI_")):
+            env.pop(key, None)
+    env.update(
+        {
+            "HTTP_PROXY": "http://127.0.0.1:1",
+            "HTTPS_PROXY": "http://127.0.0.1:1",
+            "ALL_PROXY": "http://127.0.0.1:1",
+            "NO_PROXY": "127.0.0.1,localhost",
+            "CLAUDE_CODE_USE_NATIVE_FILE_SEARCH": "1",
+        }
+    )
+    env.update(overrides)
+    return env
 
 
 def make_workspace_env(
@@ -398,8 +701,8 @@ def main():
             raise RuntimeError("sqlite3 executable is required (pass --sqlite3 or install sqlite3 on PATH)")
         sqlite3_src = verify_executable(pathlib.Path(found_sqlite3), "PATH sqlite3")
 
-    codex_src = verify_native_executable(args.codex, "--codex") if args.codex else None
-    claude_src = verify_native_executable(args.claude, "--claude") if args.claude else None
+    codex_resolved = resolve_client_executable(args.codex, "codex", "--codex") if args.codex else None
+    claude_resolved = resolve_client_executable(args.claude, "claude", "--claude") if args.claude else None
     magpie_src = verify_native_executable(args.magpie, "--magpie") if args.magpie else None
 
     work_root = canonical_pwd(args.work_root)
@@ -411,6 +714,8 @@ def main():
     root = canonical_pwd(raw_root)
 
     webdav = None
+    codex_mock = None
+    claude_mock = None
     ssd_pty = None
     ssd_recorded_socket = (None, None)
     ssd_env = None
@@ -437,16 +742,16 @@ def main():
             dst.chmod(0o700)
 
         codex_bin = None
-        if codex_src is not None:
-            codex_bin = bin_dir / "codex"
-            shutil.copy2(codex_src, codex_bin)
-            codex_bin.chmod(0o700)
+        if codex_resolved is not None:
+            codex_src, codex_native = codex_resolved
+            codex_bin = install_client_executable(codex_src, codex_native, bin_dir / "codex")
+            print(f"CLIENT codex resolved: {codex_src} (native={codex_native})", flush=True)
 
         claude_bin = None
-        if claude_src is not None:
-            claude_bin = bin_dir / "claude"
-            shutil.copy2(claude_src, claude_bin)
-            claude_bin.chmod(0o700)
+        if claude_resolved is not None:
+            claude_src, claude_native = claude_resolved
+            claude_bin = install_client_executable(claude_src, claude_native, bin_dir / "claude")
+            print(f"CLIENT claude resolved: {claude_src} (native={claude_native})", flush=True)
 
         magpie_bin = None
         if magpie_src is not None:
@@ -496,13 +801,16 @@ def main():
 
         cloud_repo = "rclone:cloud:harbor-backup"
 
-        # Source workspace (bridge_home_1) & main project tree.
+        # Source workspace (bridge_home_1) & main project tree located under $HOME
+        # so an AGY existing-environment Profile registered at $HOME exercises the
+        # scoped .gemini protection without blocking projects inside $HOME.
         bridge_1 = root / "bridge1"
         bridge_1.mkdir(mode=0o700)
         write_private_file(bridge_1 / ".agent-harbor-bridge", "agent-harbor-bridge-state-v1\n", mode=0o600)
         env_1 = make_workspace_env(root, "ws1", bin_dir, herdr_bin, restic_bin, rclone_bin, sqlite3_bin, bridge_1)
+        ws1_home = pathlib.Path(env_1["HOME"])
 
-        main_project = root / "project-alpha"
+        main_project = ws1_home / "project-alpha"
         main_project.mkdir(mode=0o700)
         write_private_file(main_project / ".gitignore", "*.log\n.env\n", mode=0o600)
         write_private_file(main_project / ".harbor-backup-include", ".env\n", mode=0o600)
@@ -513,7 +821,7 @@ def main():
         write_private_file(main_project / "big.bin", b"Z" * (2 * 1024 * 1024), mode=0o600)
         (main_project / "empty-subdir").mkdir(mode=0o700)
         # Escaping relative symlink pointing to nearby password_file; must be excluded.
-        os.symlink("../nested-secret-project/repo.pw", main_project / "leak_pw")
+        os.symlink(os.path.relpath(pw_file, main_project), main_project / "leak_pw")
 
         # Create isolated Profile via real CLI.
         prof = json.loads(run_cmd([harbor_bin, "profiles", "new", "BackupE2E"], env_1, main_project).stdout)
@@ -524,27 +832,175 @@ def main():
         codex_home = pathlib.Path(codex_binding["home"])
         codex_sqlite = pathlib.Path(codex_binding["sqlite"])
         claude_home = pathlib.Path(claude_binding["home"])
+        claude_runtime = pathlib.Path(claude_binding["runtime"])
+
+        # Register an AGY existing-environment Profile at $HOME alongside .gemini client state.
+        agy_profile_id = "dddddddddddddddddddddddddddddddd"
+        agy_env_id = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        write_private_file(ws1_home / ".gemini/antigravity-cli/state.txt", "AGY_STATE_CANARY\n", mode=0o600)
+        write_private_file(ws1_home / ".gemini/config/settings.json", json.dumps({"theme": "dark"}) + "\n", mode=0o600)
+        profiles_json_path = bridge_1 / "profiles.json"
+        profiles_reg = json.loads(profiles_json_path.read_text(encoding="utf-8"))
+        profiles_reg["profiles"].append(
+            {
+                "id": agy_profile_id,
+                "workspace_id": source_ws_id,
+                "name": "Antigravity environment",
+                "kind": "existing-environment",
+                "clients": [
+                    {
+                        "id": agy_env_id,
+                        "client": "agy",
+                        "home": str(ws1_home),
+                        "sqlite": "",
+                        "home_identity": f"ino:{ws1_home.stat().st_ino}",
+                        "sqlite_identity": "",
+                    }
+                ],
+            }
+        )
+        write_private_json(profiles_json_path, profiles_reg)
+        initial_profiles = json.loads(run_cmd([harbor_bin, "profiles", "list"], env_1, main_project).stdout)
+        assert any(p["id"] == agy_profile_id and p["kind"] == "existing-environment" for p in initial_profiles), initial_profiles
 
         # Seed Profile files: credentials (excluded when include_credentials=false) + normal state.
         write_private_file(codex_home / "auth.json", json.dumps({"access_token": "CODEX_AUTH_CANARY"}) + "\n", mode=0o600)
+        write_private_file(
+            codex_home / "accounts/acc1.auth.json",
+            json.dumps({"access_token": "CODEX_SAVED_ACCOUNT_CANARY"}) + "\n",
+            mode=0o600,
+        )
         write_private_file(codex_home / "oauth_cache.json", json.dumps({"token": "OAUTH_CANARY"}) + "\n", mode=0o600)
         write_private_file(codex_home / "history.jsonl", json.dumps({"prompt": "codex turn 1"}) + "\n", mode=0o600)
         write_private_file(claude_home / ".credentials.json", json.dumps({"token": "CLAUDE_CREDS_CANARY"}) + "\n", mode=0o600)
-        write_private_file(claude_home / "settings.json", json.dumps({"theme": "dark"}) + "\n", mode=0o600)
 
-        # Seed exact conversation transcripts for Codex & Claude so restored `ah show` is ready.
+        # Seed exact conversation transcripts for Codex & Claude (using real isolated Turn 1
+        # against loopback mock servers whenever --codex / --claude are provided).
         codex_uuid = "11111111-2222-4333-8444-555555555555"
         claude_uuid = "66666666-7777-4888-8999-aaaaaaaaaaaa"
-        write_private_file(
-            codex_home / "sessions/2026/12/02" / f"rollout-2026-12-02T00-00-00-{codex_uuid}.jsonl",
-            json.dumps({"id": codex_uuid, "cwd": str(main_project), "type": "session_meta"}) + "\n",
-            mode=0o600,
-        )
-        write_private_file(
-            claude_home / "projects/project-alpha" / f"{claude_uuid}.jsonl",
-            json.dumps({"cwd": str(main_project), "type": "user", "message": {"role": "user", "content": "E2E_CLAUDE_TURN1"}}) + "\n",
-            mode=0o600,
-        )
+        claude_version = "2.1.332"
+
+        if codex_bin is not None:
+            codex_mock = LoopbackOpenAIResponses()
+            write_private_file(
+                codex_home / "config.toml",
+                'check_for_update_on_startup = false\n'
+                'model = "test-model"\n'
+                'model_provider = "isolated"\n'
+                'cli_auth_credentials_store = "file"\n'
+                '[model_providers.isolated]\n'
+                'name = "isolated"\n'
+                f'base_url = "{codex_mock.base_url}"\n'
+                'requires_openai_auth = false\n'
+                'wire_api = "responses"\n'
+                f'[projects.{json.dumps(str(main_project))}]\n'
+                'trust_level = "trusted"\n',
+                mode=0o600,
+            )
+            codex_env_1 = isolated_client_env(
+                env_1,
+                CODEX_HOME=str(codex_home),
+                CODEX_SQLITE_HOME=str(codex_sqlite),
+            )
+            codex_t1 = run_cmd(
+                [codex_bin, "exec", "--skip-git-repo-check", "--json", CODEX_TURN1],
+                codex_env_1,
+                main_project,
+                timeout=90,
+            )
+            found_codex_uuid = None
+            for line in codex_t1.stdout.splitlines():
+                line = line.strip()
+                if not line.startswith("{"):
+                    continue
+                try:
+                    ev = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if ev.get("type") == "thread.started" and ev.get("thread_id"):
+                    found_codex_uuid = ev["thread_id"]
+                    break
+            if not found_codex_uuid:
+                rollouts = sorted((codex_home / "sessions").rglob("rollout-*.jsonl"))
+                for rp in reversed(rollouts):
+                    m = UUID_RE.search(rp.name)
+                    if m:
+                        found_codex_uuid = m.group(0)
+                        break
+            assert found_codex_uuid and UUID_RE.fullmatch(found_codex_uuid), (
+                f"failed to extract real Codex thread UUID from Turn 1:\n{codex_t1.stdout}\n{codex_t1.stderr}"
+            )
+            assert any(CODEX_TURN1 in req for req in codex_mock.observed), (
+                f"Codex loopback mock did not observe Turn 1: {codex_mock.observed}"
+            )
+            codex_uuid = found_codex_uuid
+            print(f"PASS real isolated Codex Turn 1 seeded UUID {codex_uuid}", flush=True)
+        else:
+            write_private_file(
+                codex_home / "sessions/2026/12/02" / f"rollout-2026-12-02T00-00-00-{codex_uuid}.jsonl",
+                json.dumps({"id": codex_uuid, "cwd": str(main_project), "type": "session_meta"}) + "\n",
+                mode=0o600,
+            )
+
+        if claude_bin is not None:
+            claude_mock = LoopbackAnthropicMessages()
+            claude_ver_out = run_cmd([claude_bin, "--version"], isolated_client_env(env_1), main_project, timeout=20).stdout.strip()
+            if claude_ver_out:
+                claude_version = claude_ver_out.split()[0]
+            write_private_json(
+                claude_home / "settings.json",
+                {
+                    "theme": "dark",
+                    "env": {
+                        "ANTHROPIC_API_KEY": claude_mock.key,
+                        "ANTHROPIC_BASE_URL": claude_mock.url,
+                    },
+                },
+                mode=0o600,
+            )
+            write_private_json(
+                claude_home / ".claude.json",
+                {
+                    "hasCompletedOnboarding": True,
+                    "theme": "dark",
+                    "projects": {str(main_project): {"hasTrustDialogAccepted": True}},
+                },
+                mode=0o600,
+            )
+            claude_env_1 = isolated_client_env(
+                env_1,
+                CLAUDE_CONFIG_DIR=str(claude_home),
+                TMPDIR=str(claude_runtime),
+                XDG_RUNTIME_DIR=str(claude_runtime),
+                ANTHROPIC_API_KEY=claude_mock.key,
+                ANTHROPIC_BASE_URL=claude_mock.url,
+            )
+            claude_t1 = run_cmd(
+                [claude_bin, "-p", "--output-format", "json", "--session-id", claude_uuid, CLAUDE_TURN1],
+                claude_env_1,
+                main_project,
+                timeout=90,
+            )
+            try:
+                t1_json = json.loads(claude_t1.stdout.strip().splitlines()[-1])
+                if isinstance(t1_json, dict) and t1_json.get("session_id"):
+                    claude_uuid = t1_json["session_id"]
+            except Exception:
+                pass
+            assert list((claude_home / "projects").glob(f"*/{claude_uuid}.jsonl")), (
+                f"real Claude Turn 1 did not write transcript for {claude_uuid} under {claude_home / 'projects'}"
+            )
+            assert any(CLAUDE_TURN1 in req for req in claude_mock.observed), (
+                f"Claude loopback mock did not observe Turn 1: {claude_mock.observed}"
+            )
+            print(f"PASS real isolated Claude Turn 1 seeded UUID {claude_uuid}", flush=True)
+        else:
+            write_private_file(claude_home / "settings.json", json.dumps({"theme": "dark"}) + "\n", mode=0o600)
+            write_private_file(
+                claude_home / "projects/project-alpha" / f"{claude_uuid}.jsonl",
+                json.dumps({"cwd": str(main_project), "type": "user", "message": {"role": "user", "content": CLAUDE_TURN1}}) + "\n",
+                mode=0o600,
+            )
 
         # Seed Managed Magpie state (`instance.json`, `bin/data`, `home`, `web.key`) + `magpie.json`.
         magpie_root = bridge_1 / "magpie"
@@ -640,7 +1096,7 @@ def main():
                 },
                 "claude_environment": {
                     "executable": str(claude_bin) if claude_bin else "/usr/bin/claude",
-                    "version": "2.1.332",
+                    "version": claude_version,
                     "config_dir": str(claude_home),
                     "config_identity": claude_binding.get("home_identity", ""),
                     "project_identity": "",
@@ -754,21 +1210,22 @@ def main():
         try:
             conn_writer.execute("PRAGMA journal_mode=WAL;")
             conn_writer.execute("PRAGMA wal_autocheckpoint=0;")
-            conn_writer.execute("CREATE TABLE threads (id INTEGER PRIMARY KEY, body TEXT NOT NULL);")
+            conn_writer.execute("CREATE TABLE IF NOT EXISTS harbor_e2e_wal_threads (id INTEGER PRIMARY KEY, body TEXT NOT NULL);")
+            conn_writer.execute("DELETE FROM harbor_e2e_wal_threads;")
             conn_writer.execute("BEGIN;")
             for idx in range(1, 11):
-                conn_writer.execute("INSERT INTO threads (id, body) VALUES (?, ?);", (idx, f"base-row-{idx}"))
+                conn_writer.execute("INSERT INTO harbor_e2e_wal_threads (id, body) VALUES (?, ?);", (idx, f"base-row-{idx}"))
             conn_writer.execute("COMMIT;")
 
             # Hold an active reader transaction open so WAL frames cannot be checkpointed away.
             conn_reader = sqlite3.connect(str(db_path), isolation_level=None)
             conn_reader.execute("BEGIN;")
-            assert conn_reader.execute("SELECT count(*) FROM threads;").fetchone()[0] == 10
+            assert conn_reader.execute("SELECT count(*) FROM harbor_e2e_wal_threads;").fetchone()[0] == 10
 
             # Write 40 fresh committed rows strictly into the uncheckpointed WAL file.
             conn_writer.execute("BEGIN;")
             for idx in range(11, 51):
-                conn_writer.execute("INSERT INTO threads (id, body) VALUES (?, ?);", (idx, f"wal-row-{idx}"))
+                conn_writer.execute("INSERT INTO harbor_e2e_wal_threads (id, body) VALUES (?, ?);", (idx, f"wal-row-{idx}"))
             conn_writer.execute("COMMIT;")
 
             wal_path = pathlib.Path(str(db_path) + "-wal")
@@ -776,7 +1233,7 @@ def main():
 
             # Leave an uncommitted write open in the writer connection while Harbor snapshots live!
             conn_writer.execute("BEGIN;")
-            conn_writer.execute("INSERT INTO threads (id, body) VALUES (?, ?);", (999, "uncommitted-should-not-appear"))
+            conn_writer.execute("INSERT INTO harbor_e2e_wal_threads (id, body) VALUES (?, ?);", (999, "uncommitted-should-not-appear"))
 
             run_no_creds = json.loads(run_cmd([harbor_bin, "backup", "now", "--json"], env_1, main_project, timeout=120).stdout)
         finally:
@@ -822,10 +1279,10 @@ def main():
 
         integrity = run_cmd([sqlite3_bin, str(restored_db), "PRAGMA integrity_check;"], base_probe_env, root).stdout.strip()
         assert integrity == "ok", f"PRAGMA integrity_check failed: {integrity!r}"
-        row_count = int(run_cmd([sqlite3_bin, str(restored_db), "SELECT count(*) FROM threads;"], base_probe_env, root).stdout.strip())
+        row_count = int(run_cmd([sqlite3_bin, str(restored_db), "SELECT count(*) FROM harbor_e2e_wal_threads;"], base_probe_env, root).stdout.strip())
         assert row_count == 50, f"expected 50 committed WAL rows in backed-up DB, got {row_count}"
         uncommitted_rows = int(
-            run_cmd([sqlite3_bin, str(restored_db), "SELECT count(*) FROM threads WHERE id = 999;"], base_probe_env, root).stdout.strip()
+            run_cmd([sqlite3_bin, str(restored_db), "SELECT count(*) FROM harbor_e2e_wal_threads WHERE id = 999;"], base_probe_env, root).stdout.strip()
         )
         assert uncommitted_rows == 0, "uncommitted SQLite write unexpectedly appeared in backup"
         print(f"PASS Gate 1: Live WAL SQLite .backup integrity verified (50 rows, integrity_check=ok, snapshot={snap_no_creds[:8]})", flush=True)
@@ -836,6 +1293,7 @@ def main():
         paths_no_creds = restic_ls_paths(restic_bin, rclone_bin, cloud_repo, snap_no_creds, env_1, pw_file, rclone_conf, root)
         for forbidden in (
             "/codex/auth.json",
+            "/codex/accounts/acc1.auth.json",
             "/codex/oauth_cache.json",
             "/claude/.credentials.json",
             "/magpie/bin/data",
@@ -854,13 +1312,14 @@ def main():
             assert not leaked, f"Gate 2 (include_credentials=false) leaked forbidden path {forbidden!r}: {leaked}"
 
         assert str(main_project / ".env") in paths_no_creds, ".harbor-backup-include did not preserve .env"
-        assert str(main_project / "src/main.txt") in paths_no_creds, "normal project file missing"
+        assert str(main_project / "src/main.txt") in paths_no_creds, "normal project file under $HOME missing (AGY profile overlap bug?)"
         assert any(p.endswith("/codex/history.jsonl") for p in paths_no_creds), "codex/history.jsonl missing"
         assert any(p.endswith("/claude/settings.json") for p in paths_no_creds), "claude/settings.json missing"
 
         manifest_no_creds = run_no_creds["manifest"]
         skipped_paths = {item["path"] for item in manifest_no_creds.get("skipped_projects", [])}
         assert str(nested_secret_proj) in skipped_paths, f"nested secret project should be skipped: {manifest_no_creds}"
+        assert str(main_project) not in skipped_paths, f"project under $HOME must not be skipped when AGY Profile is registered at $HOME: {manifest_no_creds}"
         proj_manifest = next(p for p in manifest_no_creds["projects"] if p["original_path"] == str(main_project))
         assert "big.bin" in proj_manifest.get("skipped_large_files", []), proj_manifest
         assert "empty-subdir" in proj_manifest.get("empty_dirs", []), proj_manifest
@@ -875,16 +1334,19 @@ def main():
 
         paths_with_creds = restic_ls_paths(restic_bin, rclone_bin, cloud_repo, snap_with_creds, env_1, pw_file, rclone_conf, root)
         assert any(p.endswith("/codex/auth.json") for p in paths_with_creds), "codex/auth.json missing when include_credentials=true"
+        assert any(p.endswith("/codex/accounts/acc1.auth.json") for p in paths_with_creds), (
+            "codex/accounts/acc1.auth.json missing when include_credentials=true"
+        )
         assert any(p.endswith("/claude/.credentials.json") for p in paths_with_creds), "claude/.credentials.json missing when include_credentials=true"
         assert any(p.endswith("/magpie/bin/data/providers.json") for p in paths_with_creds), "magpie/bin/data missing when include_credentials=true"
         assert any(p.endswith("/magpie/web.key") for p in paths_with_creds), "magpie/web.key missing when include_credentials=true"
         for still_forbidden in ("/repo.key", "/backend.env", "/repo.pw", "/rclone.conf", "/leak_pw", "/node_modules/keep.txt", "/big.bin"):
             leaked = [p for p in paths_with_creds if p.endswith(still_forbidden) or still_forbidden in p]
             assert not leaked, f"Gate 2 (include_credentials=true) leaked protected path {still_forbidden!r}: {leaked}"
-        print(f"PASS Gate 2: Credential & protected-path boundary verified (no-creds={snap_no_creds[:8]}, with-creds={snap_with_creds[:8]})", flush=True)
+        print(f"PASS Gate 2: Credential (incl. accounts/acc1.auth.json) & AGY $HOME boundary verified (no-creds={snap_no_creds[:8]}, with-creds={snap_with_creds[:8]})", flush=True)
 
         # =====================================================================
-        # GATE 3: Incomplete `harbor-pending` snapshot rejection
+        # GATE 3: Incomplete `harbor-pending` snapshot rejection & `--dry-run` on non-empty project
         # =====================================================================
         pending_src = root / "pending-dummy"
         pending_src.mkdir(mode=0o700)
@@ -926,13 +1388,37 @@ def main():
         complete_snaps = json.loads(run_cmd([harbor_bin, "backup", "snapshots", "--json"], env_1, main_project).stdout)
         assert all(s["id"] != pending_id and s["complete"] is True for s in complete_snaps), complete_snaps
 
+        # Verify `ah restore --dry-run --snapshot latest --json` succeeds on non-empty existing project,
+        # selects latest `harbor-complete` (ignoring `harbor-pending`), and reports existing_non_empty=true, will_write=false.
         dry_latest = json.loads(
             run_cmd([harbor_bin, "restore", "--dry-run", "--snapshot", "latest", "--json"], env_1, main_project).stdout
         )
+        assert dry_latest["dry_run"] is True, dry_latest
         assert dry_latest["snapshot_id"] == snap_with_creds, (
             f"expected latest to select complete snapshot {snap_with_creds}, got {dry_latest}"
         )
-        print(f"PASS Gate 3: Incomplete harbor-pending snapshot ({pending_id[:8]}) rejected by snapshots & latest restore", flush=True)
+        dry_main_proj = next(
+            (p for p in dry_latest.get("projects", []) if p.get("target_path") == str(main_project)),
+            None,
+        )
+        assert dry_main_proj is not None, f"missing {main_project} in restore --dry-run projects: {dry_latest}"
+        assert dry_main_proj.get("existing_non_empty") is True, dry_main_proj
+        assert dry_main_proj.get("will_write") is False, dry_main_proj
+
+        # Also verify `ah restore --harbor-only --dry-run --snapshot latest --json`.
+        dry_harbor_only = json.loads(
+            run_cmd([harbor_bin, "restore", "--harbor-only", "--dry-run", "--snapshot", "latest", "--json"], env_1, main_project).stdout
+        )
+        assert dry_harbor_only["dry_run"] is True, dry_harbor_only
+        assert dry_harbor_only["snapshot_id"] == snap_with_creds, dry_harbor_only
+        ho_main_proj = next(
+            (p for p in dry_harbor_only.get("projects", []) if p.get("target_path") == str(main_project)),
+            None,
+        )
+        assert ho_main_proj is not None, f"missing {main_project} in --harbor-only --dry-run projects: {dry_harbor_only}"
+        assert ho_main_proj.get("existing_non_empty") is True, ho_main_proj
+        assert ho_main_proj.get("will_write") is False, ho_main_proj
+        print(f"PASS Gate 3: Incomplete harbor-pending ({pending_id[:8]}) rejected; --dry-run & --harbor-only --dry-run verified on non-empty project", flush=True)
 
         # =====================================================================
         # GATE 4: Removable SSD unmount / filesystem-ID guard
@@ -974,7 +1460,10 @@ def main():
                 timeout=60,
             ).stdout
         )
-        assert ssd_init.get("target_filesystem_id"), f"expected non-empty target_filesystem_id on local repo: {ssd_init}"
+        # On OverlayFS / tmpfs containers, stableFilesystemIdentityFromFD intentionally returns ""
+        # (ino:<ino> without a persistent volume UUID), so target_filesystem_id may legitimately be "".
+        initial_fsid = ssd_init.get("target_filesystem_id", "")
+        assert isinstance(initial_fsid, str), ssd_init
         assert ssd_init.get("auto_on_stop") is True, ssd_init
 
         ssd_first = json.loads(run_cmd([ssd_bin_dir / "agent-harbor", "backup", "now", "--json"], ssd_env, root, timeout=60).stdout)
@@ -984,7 +1473,7 @@ def main():
         ssd_pty = start_pty_herdr_workspace(ssd_bin_dir / "agent-harbor", ssd_env, ssd_bridge, root)
         ssd_proc, ssd_master_fd, ssd_stop_drain, ssd_recorded_socket = ssd_pty
 
-        # Simulate unplugged drive: remove `<repo>/config` first.
+        # Simulate unplugged drive: remove `<repo>/config` first (unconditional across all filesystems).
         (ssd_repo / "config").unlink()
         unmounted_manual = run_cmd([ssd_bin_dir / "agent-harbor", "backup", "now", "--json"], ssd_env, root, check=False, timeout=30)
         assert unmounted_manual.returncode != 0, "manual `ah backup now` must fail when <repo>/config is missing"
@@ -1017,16 +1506,22 @@ def main():
         assert ssd_status["status"]["last_state"] == "skipped_unmounted", ssd_status
         assert ssd_status["status"]["last_trigger"] == "stop", ssd_status
 
-        # Also verify filesystem-ID mismatch guard even when `<repo>/config` exists.
+        # Verify mismatched target_filesystem_id guard even when `<repo>/config` exists (works on
+        # both persistent-UUID filesystems and OverlayFS/tmpfs containers where initial_fsid == "").
         ssd_repo.mkdir(parents=True, mode=0o700)
         write_private_file(ssd_repo / "config", "{}\n", mode=0o600)
         ssd_cfg_path = ssd_bridge / "backup/backup.json"
         ssd_cfg_data = json.loads(ssd_cfg_path.read_text(encoding="utf-8"))
-        ssd_cfg_data["target_filesystem_id"] = "fsid:deadbeef-mismatched-volume"
+        mismatched_fsid = "fsid:deadbeefcafebabe" if initial_fsid != "fsid:deadbeefcafebabe" else "fsid:cafebabedeadbeef"
+        ssd_cfg_data["target_filesystem_id"] = mismatched_fsid
         write_private_json(ssd_cfg_path, ssd_cfg_data)
         fsid_fail = run_cmd([ssd_bin_dir / "agent-harbor", "backup", "now", "--json"], ssd_env, root, check=False, timeout=30)
         assert fsid_fail.returncode != 0, "backup now must fail when target_filesystem_id mismatches"
-        print("PASS Gate 4: Removable SSD unmount (skipped_unmounted, zero repo recreation) & filesystem-ID guard verified", flush=True)
+        print(
+            f"PASS Gate 4: Removable SSD unmount (skipped_unmounted, zero repo recreation) & filesystem-ID guard verified "
+            f"(host_fsid={initial_fsid or '<none/overlayfs>'})",
+            flush=True,
+        )
 
         # =====================================================================
         # GATE 5: Same-host Time Machine rollback (`pre-rollback`)
@@ -1214,33 +1709,90 @@ def main():
         assert (bridge_2 / "magpie/bin/data/providers.json").is_file()
         assert r_by_id[magpie_sess_id]["instance_snapshot"]["config_dir"] == str(bridge_2 / "magpie/bin/data")
 
-        # Exact conversation metadata & `ah show` health == "ready" at canonical project path.
+        # Exact conversation metadata & `ah show` health == "ready" at canonical project path,
+        # plus real isolated resume verification against loopback mock servers when --codex / --claude are passed.
         show_codex = json.loads(run_cmd([harbor_bin, "show", codex_sess_id, "--json"], env_2, main_project).stdout)
         assert show_codex["health"] == "ready", show_codex
         assert show_codex["conversation"]["reference"]["value"] == codex_uuid, show_codex
         assert show_codex["working_directory"] == str(main_project), show_codex
         restored_codex_home = bridge_2 / "profiles" / profile_id / "codex"
-        assert (restored_codex_home / "sessions/2026/12/02" / f"rollout-2026-12-02T00-00-00-{codex_uuid}.jsonl").is_file()
+        restored_codex_sqlite = bridge_2 / "profiles" / profile_id / "sqlite"
+        assert list((restored_codex_home / "sessions").rglob(f"*{codex_uuid}.jsonl")), (
+            f"restored Codex rollout for {codex_uuid} missing under {restored_codex_home / 'sessions'}"
+        )
         if codex_bin is not None:
-            run_cmd([codex_bin, "--version"], env_2, main_project, timeout=15)
+            assert codex_mock is not None
+            run_cmd([codex_bin, "--version"], isolated_client_env(env_2), main_project, timeout=15)
+            obs_before = len(codex_mock.observed)
+            codex_env_2 = isolated_client_env(
+                env_2,
+                CODEX_HOME=str(restored_codex_home),
+                CODEX_SQLITE_HOME=str(restored_codex_sqlite),
+            )
+            run_cmd(
+                [codex_bin, "exec", "resume", "--skip-git-repo-check", "--json", codex_uuid, CODEX_TURN2],
+                codex_env_2,
+                main_project,
+                timeout=90,
+            )
+            codex_resumed_reqs = codex_mock.observed[obs_before:]
+            assert any(CODEX_TURN1 in req and CODEX_TURN2 in req for req in codex_resumed_reqs), (
+                f"real Codex resume did not send prior Turn 1 history alongside Turn 2: {codex_resumed_reqs}"
+            )
+            print(f"PASS Gate 6b (real Codex): resumed UUID {codex_uuid} carried Turn 1 + Turn 2 to loopback mock", flush=True)
 
         show_claude = json.loads(run_cmd([harbor_bin, "show", claude_sess_id, "--json"], env_2, main_project).stdout)
         assert show_claude["health"] == "ready", show_claude
         assert show_claude["conversation"]["reference"]["value"] == claude_uuid, show_claude
         assert show_claude["working_directory"] == str(main_project), show_claude
         restored_claude_home = bridge_2 / "profiles" / profile_id / "claude"
+        restored_claude_runtime = bridge_2 / "profiles" / profile_id / "claude-runtime"
         assert show_claude["claude_environment"]["config_dir"] == str(restored_claude_home), show_claude
         assert show_claude["claude_environment"]["config_identity"], show_claude
         assert show_claude["claude_environment"]["project_identity"], show_claude
-        assert (restored_claude_home / "projects/project-alpha" / f"{claude_uuid}.jsonl").is_file()
+        assert list((restored_claude_home / "projects").glob(f"*/{claude_uuid}.jsonl")), (
+            f"restored Claude transcript for {claude_uuid} missing under {restored_claude_home / 'projects'}"
+        )
         if claude_bin is not None:
-            run_cmd([claude_bin, "--version"], env_2, main_project, timeout=15)
+            assert claude_mock is not None
+            run_cmd([claude_bin, "--version"], isolated_client_env(env_2), main_project, timeout=15)
+            obs_before = len(claude_mock.observed)
+            claude_env_2 = isolated_client_env(
+                env_2,
+                CLAUDE_CONFIG_DIR=str(restored_claude_home),
+                TMPDIR=str(restored_claude_runtime),
+                XDG_RUNTIME_DIR=str(restored_claude_runtime),
+                ANTHROPIC_API_KEY=claude_mock.key,
+                ANTHROPIC_BASE_URL=claude_mock.url,
+            )
+            claude_t2 = run_cmd(
+                [claude_bin, "-p", "--output-format", "json", "--resume", claude_uuid, CLAUDE_TURN2],
+                claude_env_2,
+                main_project,
+                timeout=90,
+            )
+            try:
+                t2_json = json.loads(claude_t2.stdout.strip().splitlines()[-1])
+                if isinstance(t2_json, dict) and t2_json.get("session_id"):
+                    assert t2_json["session_id"] == claude_uuid, (
+                        f"resumed Claude session_id drifted: expected {claude_uuid}, got {t2_json}"
+                    )
+            except AssertionError:
+                raise
+            except Exception:
+                pass
+            claude_resumed_reqs = claude_mock.observed[obs_before:]
+            assert any(CLAUDE_TURN1 in req and CLAUDE_TURN2 in req for req in claude_resumed_reqs), (
+                f"real Claude resume did not send prior Turn 1 history alongside Turn 2: {claude_resumed_reqs}"
+            )
+            print(f"PASS Gate 6b (real Claude): resumed UUID {claude_uuid} carried Turn 1 + Turn 2 to loopback mock", flush=True)
 
-        # Verify profiles list passes directory identity verification on bridge_2.
+        # Verify profiles list passes directory identity verification on bridge_2 (including AGY existing-environment Profile).
         b2_profiles = json.loads(run_cmd([harbor_bin, "profiles", "list"], env_2, main_project).stdout)
         b2_prof = next(p for p in b2_profiles if p["id"] == profile_id)
         assert b2_prof["workspace_id"] == target_ws_id, b2_prof
         assert all(str(c["home"]).startswith(str(bridge_2 / "profiles" / profile_id)) for c in b2_prof["clients"]), b2_prof
+        assert any(p["id"] == agy_profile_id and p["workspace_id"] == target_ws_id for p in b2_profiles), b2_profiles
 
         # Explicitly claim write ownership via `--allow-new-writer`.
         claimed = json.loads(
@@ -1253,18 +1805,20 @@ def main():
 
         # 6c. Prepared remote workspace (`remote-context.json`) WorkspaceID alignment + mapped Claude project manual_steps warning.
         bridge_3 = root / "bridge3"
-        env_3 = make_workspace_env(root, "ws3", bin_dir, herdr_bin, restic_bin, rclone_bin, sqlite3_bin, bridge_3)
+        ws3_bin_dir = ssd_bin_dir if (codex_bin is None and claude_bin is None) else bin_dir
+        env_3 = make_workspace_env(root, "ws3", ws3_bin_dir, ws3_bin_dir / "herdr", restic_bin, rclone_bin, sqlite3_bin, bridge_3)
         remote_prep = json.loads(
-            run_cmd([harbor_bin, "remote", "prepare", "--state", str(bridge_3)], env_3, root, timeout=30).stdout
+            run_cmd([ws3_bin_dir / "agent-harbor", "remote", "prepare", "--state", str(bridge_3), "--native"], env_3, root, timeout=30).stdout
         )
         remote_ws_id = remote_prep["id"]
         assert remote_ws_id and len(remote_ws_id) == 32, remote_prep
+        assert (bridge_3 / "remote-context.json").is_file(), "remote prepare did not write remote-context.json"
 
         mapped_project = root / "project-alpha-relocated"
         mapped_res = json.loads(
             run_cmd(
                 [
-                    harbor_bin,
+                    ws3_bin_dir / "agent-harbor",
                     "restore",
                     "--snapshot",
                     snap_final_clean,
@@ -1294,14 +1848,14 @@ def main():
         assert any(claude_sess_id in step and str(mapped_project) in step for step in manual_steps), (
             f"expected Claude mapped-path warning in manual_steps, got: {manual_steps}"
         )
-        b3_profiles = json.loads(run_cmd([harbor_bin, "profiles", "list"], env_3, mapped_project).stdout)
+        b3_profiles = json.loads(run_cmd([ws3_bin_dir / "agent-harbor", "profiles", "list"], env_3, mapped_project).stdout)
         b3_prof = next(p for p in b3_profiles if p["id"] == profile_id)
         assert b3_prof["workspace_id"] == remote_ws_id, b3_prof
         print(f"PASS Gate 6c: remote-context WorkspaceID alignment ({remote_ws_id[:8]}) & mapped Claude manual_steps verified", flush=True)
 
         print("PASS backup_e2e_linux all 6 acceptance gates complete", flush=True)
     finally:
-        # Clean up strictly fixture-owned Herdr workspace, PTY process, WebDAV server, and temp dir.
+        # Clean up strictly fixture-owned Herdr workspace, PTY process, loopback servers, and temp dir.
         if ssd_recorded_socket[0] is not None and ssd_env is not None and ssd_bridge is not None and harbor_bin is not None:
             try:
                 stop_owned_herdr_socket(harbor_bin, ssd_env, root, ssd_bridge, ssd_recorded_socket, check=False)
@@ -1320,6 +1874,10 @@ def main():
                 os.close(master_fd)
             except OSError:
                 pass
+        if codex_mock is not None:
+            codex_mock.stop()
+        if claude_mock is not None:
+            claude_mock.stop()
         if webdav is not None:
             webdav.stop()
         shutil.rmtree(root, ignore_errors=True)

@@ -1885,6 +1885,7 @@ def main():
         b3_profiles = json.loads(run_cmd([ws3_bin_dir / "agent-harbor", "profiles", "list"], env_3, mapped_project).stdout)
         b3_prof = next(p for p in b3_profiles if p["id"] == profile_id)
         assert b3_prof["workspace_id"] == remote_ws_id, b3_prof
+        run_cmd([ws3_bin_dir / "agent-harbor", "stop"], env_3, root, check=False, timeout=15)
         print(f"PASS Gate 6c: remote-context WorkspaceID alignment ({remote_ws_id[:8]}) & mapped Claude manual_steps verified", flush=True)
 
         print("PASS backup_e2e_linux all 6 acceptance gates complete", flush=True)

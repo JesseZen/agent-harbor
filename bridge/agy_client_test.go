@@ -6,11 +6,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1148,5 +1151,660 @@ func TestAGYRejectsNonObjectJSONSettingsAndPreservesExistingCodexHomeWhenAGYInit
 	}
 	if initProf3.Kind != profileExisting {
 		t.Fatalf("EnsureProfiles with legacy claude record created %q instead of %q", initProf3.Kind, profileExisting)
+	}
+}
+
+func TestAGYSubagentAndWorkflowSuppressionVsRealSwitches(t *testing.T) {
+	refOf := func(id string) herdrIdentity {
+		return herdrIdentity{Source: "herdr:antigravity_cli", Agent: agyClient, Kind: "id", Value: id}
+	}
+	reportJSON := func(id string) string {
+		return fmt.Sprintf(`{"result":{"pane":{"agent_session":{"source":"herdr:antigravity_cli","agent":"agy","kind":"id","value":%q}}}}`, id)
+	}
+
+	setupHarness := func(t *testing.T, sid, token string, initialConv *conversationEvidence, initialRecovery string) (stateDir, reportFile, pollsFile string, writeSnap func(convID string, seen ...string), readSess func() session, start func(), finish func() error) {
+		t.Helper()
+		root, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		stateDir = filepath.Join(root, "bridge")
+		if err := os.MkdirAll(stateDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("AGENT_HARBOR_BRIDGE_HOME", stateDir)
+
+		sockDir, err := os.MkdirTemp("/tmp", "ah-agy-sub-*")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+		sockPath := filepath.Join(sockDir, "h.sock")
+		ln, err := net.Listen("unix", sockPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+		go func() {
+			for {
+				conn, acceptErr := ln.Accept()
+				if acceptErr != nil {
+					return
+				}
+				_ = conn.Close()
+			}
+		}()
+
+		herdrPath := filepath.Join(root, "herdr")
+		reportFile = filepath.Join(root, "report.json")
+		pollsFile = filepath.Join(root, "polls.log")
+		script := fmt.Sprintf(`#!/bin/sh
+if [ -f %q ]; then
+  data=$(cat %q 2>/dev/null || true)
+  if [ -n "$data" ]; then
+    printf '%%s\n' "$data"
+    printf '%%s\n' "$data" >> %q
+    exit 0
+  fi
+fi
+echo '{"result":{"pane":{}}}'
+printf 'empty\n' >> %q
+`, reportFile, reportFile, pollsFile, pollsFile)
+		if err := os.WriteFile(herdrPath, []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("HERDR_BIN_PATH", herdrPath)
+		t.Setenv("HERDR_PANE_ID", "pane-agy-sub")
+		t.Setenv("HERDR_SOCKET_PATH", sockPath)
+		t.Setenv("HERDR_PLUGIN_ID", "agent-harbor.bridge")
+		t.Setenv("HERDR_PLUGIN_ENTRYPOINT_ID", "session")
+
+		var startup *conversationEvidence
+		if initialConv != nil {
+			cp := *initialConv
+			startup = &cp
+		}
+		if err := withSessions(func(_ []session) ([]session, error) {
+			return []session{{
+				ID:               sid,
+				Version:          3,
+				CLI:              agyClient,
+				Mode:             "local",
+				WorkingDirectory: root,
+				Started:          true,
+				RunToken:         token,
+				Recovery:         initialRecovery,
+				Conversation:     initialConv,
+			}}, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		writeSnap = func(convID string, seen ...string) {
+			t.Helper()
+			if len(seen) == 0 && convID != "" {
+				seen = []string{convID}
+			}
+			snap := agyStatusSnapshot{
+				SchemaVersion:       agyStatusSnapshotSchemaVersion,
+				WorkspaceID:         "local",
+				SessionID:           sid,
+				RunToken:            token,
+				UpdatedAt:           time.Now().UTC(),
+				ConversationID:      convID,
+				SeenConversationIDs: seen,
+			}
+			if err := writeAGYStatusSnapshot(stateDir, snap); err != nil {
+				t.Fatal(err)
+			}
+		}
+		readSess = func() session {
+			t.Helper()
+			cur, err := getSession(sid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return cur
+		}
+		start, finish = candidateIdentityCapture(sid, token, agyClient, startup)
+		return
+	}
+
+	waitPolls := func(t *testing.T, pollsFile string, minLines int) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if data, err := os.ReadFile(pollsFile); err == nil && strings.Count(string(data), "\n") >= minLines {
+				return
+			}
+			time.Sleep(40 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %d polls in %s", minLines, pollsFile)
+	}
+
+	// 1. In-process subagent & workflow reports (A -> subagent B -> workflow C -> A -> exit)
+	// must NOT mark conflict when foreground statusLine stays exclusively on A.
+	t.Run("subagent_and_workflow_suppressed_without_conflict", func(t *testing.T) {
+		const sid = "11111111111111111111111111111111"
+		const token = "run-agy-sub-ok"
+		savedRef := refOf("conv-main-a")
+		stateDir, reportFile, pollsFile, writeSnap, readSess, start, finish := setupHarness(
+			t, sid, token, &conversationEvidence{Status: "observed", Reference: savedRef}, "ready",
+		)
+		writeSnap("conv-main-a", "conv-main-a")
+		if err := os.WriteFile(reportFile, []byte(reportJSON("conv-main-a")), 0600); err != nil {
+			t.Fatal(err)
+		}
+		start()
+		waitPolls(t, pollsFile, 1)
+		deadline := time.Now().Add(4 * time.Second)
+		for time.Now().Before(deadline) {
+			if cur := readSess(); cur.Recovery == "ready" && cur.Conversation != nil && cur.Conversation.Status == "observed" {
+				break
+			}
+			time.Sleep(40 * time.Millisecond)
+		}
+
+		sessionsPath := filepath.Join(stateDir, "sessions.json")
+		infoBefore, err := os.Stat(sessionsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Subagent B reports PreInvocation while statusLine remains on conv-main-a.
+		_ = os.Remove(pollsFile)
+		if err := os.WriteFile(reportFile, []byte(reportJSON("conv-subagent-b")), 0600); err != nil {
+			t.Fatal(err)
+		}
+		waitPolls(t, pollsFile, 2)
+		duringB := readSess()
+		if duringB.Conversation == nil || duringB.Conversation.Status != "observed" || duringB.Conversation.Reference != savedRef || duringB.Recovery != "ready" || duringB.IdentityWarning != "" {
+			t.Fatalf("subagent B falsely flagged conflict: conv=%+v recovery=%q warn=%q", duringB.Conversation, duringB.Recovery, duringB.IdentityWarning)
+		}
+		infoDuringB, err := os.Stat(sessionsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !infoBefore.ModTime().Equal(infoDuringB.ModTime()) {
+			t.Fatalf("suppressed subagent B rewrote unchanged sessions.json (%v -> %v)", infoBefore.ModTime(), infoDuringB.ModTime())
+		}
+
+		// Workflow C reports PreInvocation while statusLine still remains on conv-main-a.
+		_ = os.Remove(pollsFile)
+		if err := os.WriteFile(reportFile, []byte(reportJSON("conv-workflow-c")), 0600); err != nil {
+			t.Fatal(err)
+		}
+		waitPolls(t, pollsFile, 2)
+		duringC := readSess()
+		if duringC.Conversation == nil || duringC.Conversation.Status != "observed" || duringC.Conversation.Reference != savedRef || duringC.Recovery != "ready" {
+			t.Fatalf("workflow C falsely flagged conflict: conv=%+v recovery=%q", duringC.Conversation, duringC.Recovery)
+		}
+
+		// Exit mid-workflow (Herdr clears agent_session) still preserves ready recovery for main A.
+		_ = os.Remove(reportFile)
+		if err := finish(); err != nil {
+			t.Fatal(err)
+		}
+		afterExit := readSess()
+		if afterExit.Conversation == nil || afterExit.Conversation.Status != "observed" || afterExit.Conversation.Reference != savedRef || afterExit.Recovery != "ready" || afterExit.IdentityWarning != "" {
+			t.Fatalf("mid-subagent/workflow exit degraded main A: conv=%+v recovery=%q warn=%q", afterExit.Conversation, afterExit.Recovery, afterExit.IdentityWarning)
+		}
+	})
+
+	// 2. Real TUI switch where PreInvocation(B) beats debounced statusLine(B), then user switches back to A and exits:
+	// delayed statusLine(B) arrival must promote B into a sticky conflict!
+	t.Run("debounced_statusline_after_preinvocation_promotes_conflict", func(t *testing.T) {
+		const sid = "22222222222222222222222222222222"
+		const token = "run-agy-debounce-race"
+		savedRef := refOf("conv-main-a")
+		otherRef := refOf("conv-switched-b")
+		_, reportFile, pollsFile, writeSnap, readSess, start, finish := setupHarness(
+			t, sid, token, &conversationEvidence{Status: "observed", Reference: savedRef}, "ready",
+		)
+		writeSnap("conv-main-a", "conv-main-a")
+		if err := os.WriteFile(reportFile, []byte(reportJSON("conv-main-a")), 0600); err != nil {
+			t.Fatal(err)
+		}
+		start()
+		waitPolls(t, pollsFile, 1)
+
+		// PreInvocation(B) arrives BEFORE statusLine updates from A to B.
+		_ = os.Remove(pollsFile)
+		if err := os.WriteFile(reportFile, []byte(reportJSON("conv-switched-b")), 0600); err != nil {
+			t.Fatal(err)
+		}
+		waitPolls(t, pollsFile, 2)
+
+		// Pane already clears (or returns to A) as debounced statusLine records B then A (Seen=[A, B], Current=A).
+		_ = os.Remove(reportFile)
+		writeSnap("conv-main-a", "conv-main-a", "conv-switched-b")
+		if err := finish(); err != nil {
+			t.Fatal(err)
+		}
+		got := readSess()
+		if got.Conversation == nil || got.Conversation.Status != "conflict" || got.Conversation.Reference != savedRef || got.Recovery != "needs_review" {
+			t.Fatalf("delayed statusLine confirmation failed to promote conflict: conv=%+v recovery=%q warn=%q", got.Conversation, got.Recovery, got.IdentityWarning)
+		}
+		if got.Conversation.ObservedReference == nil || *got.Conversation.ObservedReference != otherRef {
+			t.Fatalf("promoted conflict ObservedReference = %+v, want %+v", got.Conversation.ObservedReference, otherRef)
+		}
+	})
+
+	// 3. Initial bind (Conversation == nil): waits when snapshot is missing, ignores child B when snapshot=A,
+	// and binds A cleanly once PreInvocation(A) and statusLine(A) agree (even on fast exit after buffered A).
+	t.Run("initial_bind_waits_for_statusline_and_ignores_child", func(t *testing.T) {
+		const sid = "33333333333333333333333333333333"
+		const token = "run-agy-init-bind"
+		mainRef := refOf("conv-init-a")
+		_, reportFile, pollsFile, writeSnap, readSess, start, finish := setupHarness(
+			t, sid, token, nil, "needs_id",
+		)
+		// Report A while snapshot is still missing -> must hold pending without binding unverified ID.
+		_ = os.Remove(pollsFile)
+		if err := os.WriteFile(reportFile, []byte(reportJSON("conv-init-a")), 0600); err != nil {
+			t.Fatal(err)
+		}
+		start()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if cur := readSess(); strings.Contains(cur.IdentityWarning, "Waiting for foreground Antigravity statusLine") {
+				break
+			}
+			time.Sleep(40 * time.Millisecond)
+		}
+		unconfirmed := readSess()
+		if unconfirmed.Conversation != nil || unconfirmed.Recovery == "ready" || !strings.Contains(unconfirmed.IdentityWarning, "Waiting for foreground Antigravity statusLine") {
+			t.Fatalf("initial bind accepted ID without foreground statusLine snapshot: %+v", unconfirmed)
+		}
+
+		// If statusLine(A) arrives while pane already moved to child B (A never reports a second time!),
+		// seenHookAGYRefs must still confirm and bind A while ignoring child B!
+		_ = os.Remove(pollsFile)
+		if err := os.WriteFile(reportFile, []byte(reportJSON("conv-child-b")), 0600); err != nil {
+			t.Fatal(err)
+		}
+		writeSnap("conv-init-a", "conv-init-a")
+		deadline = time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if cur := readSess(); cur.Conversation != nil && cur.Conversation.Status == "observed" && cur.Recovery == "ready" {
+				break
+			}
+			time.Sleep(40 * time.Millisecond)
+		}
+		_ = os.Remove(reportFile)
+		if err := finish(); err != nil {
+			t.Fatal(err)
+		}
+		bound := readSess()
+		if bound.Conversation == nil || bound.Conversation.Reference != mainRef || bound.Conversation.Status != "observed" || bound.Recovery != "ready" {
+			t.Fatalf("initial bind lost single hook A when pane moved to child B: conv=%+v recovery=%q warn=%q", bound.Conversation, bound.Recovery, bound.IdentityWarning)
+		}
+	})
+
+	t.Run("promoted_conflict_b_not_clobbered_by_subagent_c", func(t *testing.T) {
+		const sid = "35353535353535353535353535353535"
+		const token = "run-agy-promote-no-clobber"
+		savedRef := refOf("conv-main-a")
+		switchedRef := refOf("conv-switched-b")
+		_, reportFile, pollsFile, writeSnap, readSess, start, finish := setupHarness(
+			t, sid, token, &conversationEvidence{Status: "observed", Reference: savedRef}, "ready",
+		)
+		writeSnap("conv-main-a", "conv-main-a")
+		_ = os.Remove(pollsFile)
+		if err := os.WriteFile(reportFile, []byte(reportJSON("conv-main-a")), 0600); err != nil {
+			t.Fatal(err)
+		}
+		start()
+		waitPolls(t, pollsFile, 2)
+
+		// PreInvocation(B) arrives first while statusLine still says [A] (buffered in ignoredAGYRefs).
+		_ = os.Remove(pollsFile)
+		if err := os.WriteFile(reportFile, []byte(reportJSON("conv-switched-b")), 0600); err != nil {
+			t.Fatal(err)
+		}
+		waitPolls(t, pollsFile, 2)
+
+		// Next: statusLine confirms Seen=[A, B], Current=A, while pane simultaneously reports subagent C!
+		_ = os.Remove(pollsFile)
+		if err := os.WriteFile(reportFile, []byte(reportJSON("conv-subagent-c")), 0600); err != nil {
+			t.Fatal(err)
+		}
+		writeSnap("conv-main-a", "conv-main-a", "conv-switched-b")
+		waitPolls(t, pollsFile, 2)
+
+		_ = os.Remove(reportFile)
+		if err := finish(); err != nil {
+			t.Fatal(err)
+		}
+		got := readSess()
+		if got.Conversation == nil || got.Conversation.Status != "conflict" || got.Conversation.Reference != savedRef || got.Recovery != "needs_review" {
+			t.Fatalf("expected conflict on A vs B: conv=%+v recovery=%q", got.Conversation, got.Recovery)
+		}
+		if got.Conversation.ObservedReference == nil || *got.Conversation.ObservedReference != switchedRef {
+			t.Fatalf("subagent C clobbered promoted conflict ObservedReference: got %+v, want %+v", got.Conversation.ObservedReference, switchedRef)
+		}
+	})
+
+	t.Run("long_idle_pause_with_residual_subagent_in_pane_stays_clean", func(t *testing.T) {
+		const sid = "36363636363636363636363636363636"
+		const token = "run-agy-long-idle"
+		savedRef := refOf("conv-main-a")
+		stateDir, reportFile, pollsFile, writeSnap, readSess, start, finish := setupHarness(
+			t, sid, token, &conversationEvidence{Status: "observed", Reference: savedRef}, "ready",
+		)
+		writeSnap("conv-main-a", "conv-main-a")
+		_ = os.Remove(pollsFile)
+		if err := os.WriteFile(reportFile, []byte(reportJSON("conv-main-a")), 0600); err != nil {
+			t.Fatal(err)
+		}
+		start()
+		waitPolls(t, pollsFile, 2)
+
+		// User cancels subagent B (pane still holds B) and leaves terminal idle for 1 hour:
+		// older UpdatedAt on the same live run's snapshot must NOT falsely flip B into conflict!
+		idleSnap := agyStatusSnapshot{
+			SchemaVersion:       agyStatusSnapshotSchemaVersion,
+			WorkspaceID:         "local",
+			SessionID:           sid,
+			RunToken:            token,
+			UpdatedAt:           time.Now().UTC().Add(-time.Hour),
+			ConversationID:      "conv-main-a",
+			SeenConversationIDs: []string{"conv-main-a"},
+			AgentState:          "idle",
+		}
+		if err := writeAGYStatusSnapshot(stateDir, idleSnap); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Remove(pollsFile)
+		if err := os.WriteFile(reportFile, []byte(reportJSON("conv-interrupted-subagent-b")), 0600); err != nil {
+			t.Fatal(err)
+		}
+		waitPolls(t, pollsFile, 2)
+		duringIdle := readSess()
+		if duringIdle.Conversation == nil || duringIdle.Conversation.Status != "observed" || duringIdle.Conversation.Reference != savedRef || duringIdle.Recovery != "ready" {
+			t.Fatalf("long idle pause falsely flipped residual subagent B into conflict: conv=%+v recovery=%q", duringIdle.Conversation, duringIdle.Recovery)
+		}
+
+		_ = os.Remove(reportFile)
+		if err := finish(); err != nil {
+			t.Fatal(err)
+		}
+		afterExit := readSess()
+		if afterExit.Conversation == nil || afterExit.Conversation.Status != "observed" || afterExit.Conversation.Reference != savedRef || afterExit.Recovery != "ready" {
+			t.Fatalf("exit after long idle pause degraded main A: conv=%+v recovery=%q", afterExit.Conversation, afterExit.Recovery)
+		}
+	})
+
+	t.Run("missing_snapshot_after_conflict_does_not_clobber_with_subagent_c", func(t *testing.T) {
+		const sid = "38383838383838383838383838383838"
+		const token = "run-agy-missing-snap-conflict"
+		savedRef := refOf("conv-main-a")
+		conflictB := refOf("conv-conflict-b")
+		stateDir, reportFile, pollsFile, writeSnap, readSess, start, finish := setupHarness(
+			t, sid, token, &conversationEvidence{Status: "observed", Reference: savedRef}, "ready",
+		)
+		writeSnap("conv-conflict-b", "conv-main-a", "conv-conflict-b")
+		_ = os.Remove(pollsFile)
+		if err := os.WriteFile(reportFile, []byte(reportJSON("conv-conflict-b")), 0600); err != nil {
+			t.Fatal(err)
+		}
+		start()
+		waitPolls(t, pollsFile, 2)
+
+		// Snapshot disappears/fails to read while subagent C reports: must preserve conflictB!
+		snapPath, err := agyStatusSnapshotPath(stateDir, "local", sid, token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Remove(snapPath)
+		_ = os.Remove(pollsFile)
+		if err := os.WriteFile(reportFile, []byte(reportJSON("conv-subagent-c")), 0600); err != nil {
+			t.Fatal(err)
+		}
+		waitPolls(t, pollsFile, 2)
+		_ = os.Remove(reportFile)
+		if err := finish(); err != nil {
+			t.Fatal(err)
+		}
+		got := readSess()
+		if got.Conversation == nil || got.Conversation.Status != "conflict" || got.Conversation.ObservedReference == nil || *got.Conversation.ObservedReference != conflictB {
+			t.Fatalf("missing snapshot allowed subagent C to clobber conflictB: conv=%+v", got.Conversation)
+		}
+	})
+
+	t.Run("duplicate_active_agy_conversation_stays_blocked_across_ticks", func(t *testing.T) {
+		const sid = "39393939393939393939393939393939"
+		const token = "run-agy-dup-active"
+		dupRef := refOf("conv-dup-active")
+		_, reportFile, pollsFile, writeSnap, readSess, start, finish := setupHarness(
+			t, sid, token, nil, "needs_id",
+		)
+		sleeper := exec.Command("/bin/sleep", "30")
+		sleeper.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := sleeper.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = syscall.Kill(-sleeper.Process.Pid, syscall.SIGKILL)
+			_ = sleeper.Wait()
+		})
+		if err := withSessions(func(all []session) ([]session, error) {
+			return append(all, session{
+				ID:           "99999999999999999999999999999999",
+				Version:      3,
+				CLI:          agyClient,
+				Mode:         "local",
+				Started:      true,
+				RunToken:     "other-active-run",
+				ProcessGroup: sleeper.Process.Pid,
+				Conversation: &conversationEvidence{Reference: dupRef, Status: "observed"},
+			}), nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		writeSnap("conv-dup-active", "conv-dup-active")
+		_ = os.Remove(pollsFile)
+		if err := os.WriteFile(reportFile, []byte(reportJSON("conv-dup-active")), 0600); err != nil {
+			t.Fatal(err)
+		}
+		start()
+		// Wait for at least 3 ticks to verify tick 2+ does NOT upgrade initial_unverified -> observed/ready!
+		waitPolls(t, pollsFile, 3)
+		during := readSess()
+		if during.Conversation == nil || during.Conversation.Status != "initial_unverified" || during.Recovery == "ready" {
+			t.Fatalf("duplicate active conversation upgraded to ready across ticks: conv=%+v recovery=%q", during.Conversation, during.Recovery)
+		}
+		_ = os.Remove(reportFile)
+		if err := finish(); err != nil {
+			t.Fatal(err)
+		}
+		after := readSess()
+		if after.Recovery == "ready" {
+			t.Fatalf("duplicate active conversation became ready on exit: conv=%+v recovery=%q", after.Conversation, after.Recovery)
+		}
+	})
+
+	t.Run("initial_bind_buffered_fast_exit_confirms_after_statusline", func(t *testing.T) {
+		const sid = "34343434343434343434343434343434"
+		const token = "run-agy-init-fast-exit"
+		mainRef := refOf("conv-fast-a")
+		_, reportFile, pollsFile, writeSnap, readSess, start, finish := setupHarness(
+			t, sid, token, nil, "needs_id",
+		)
+		_ = os.Remove(pollsFile)
+		if err := os.WriteFile(reportFile, []byte(reportJSON("conv-fast-a")), 0600); err != nil {
+			t.Fatal(err)
+		}
+		start()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if cur := readSess(); strings.Contains(cur.IdentityWarning, "Waiting for foreground Antigravity statusLine") {
+				break
+			}
+			time.Sleep(40 * time.Millisecond)
+		}
+		// Write statusLine(A) BEFORE clearing reportFile so any intervening tick sees statusLine(A) too,
+		// then clear reportFile and run finish() to verify fast-exit buffered confirmation.
+		writeSnap("conv-fast-a", "conv-fast-a")
+		_ = os.Remove(reportFile)
+		if err := finish(); err != nil {
+			t.Fatal(err)
+		}
+		bound := readSess()
+		if bound.Conversation == nil || bound.Conversation.Reference != mainRef || bound.Conversation.Status != "observed" || bound.Recovery != "ready" {
+			t.Fatalf("buffered fast-exit initial bind failed: conv=%+v recovery=%q warn=%q", bound.Conversation, bound.Recovery, bound.IdentityWarning)
+		}
+	})
+
+	// 4. StatusLine-only switch at exit (user viewed/opened B without prompting in B, then exited):
+	// keeps Reference=A without fabricating Conflict, but gates Recovery="needs_review".
+	t.Run("statusline_only_switch_at_exit_gates_recovery_review", func(t *testing.T) {
+		const sid = "44444444444444444444444444444444"
+		const token = "run-agy-sl-only"
+		savedRef := refOf("conv-main-a")
+		_, reportFile, pollsFile, writeSnap, readSess, start, finish := setupHarness(
+			t, sid, token, &conversationEvidence{Status: "observed", Reference: savedRef}, "ready",
+		)
+		writeSnap("conv-main-a", "conv-main-a")
+		if err := os.WriteFile(reportFile, []byte(reportJSON("conv-main-a")), 0600); err != nil {
+			t.Fatal(err)
+		}
+		start()
+		waitPolls(t, pollsFile, 2)
+
+		// User switches TUI screen to B without running a prompt in B, then exits.
+		_ = os.Remove(reportFile)
+		writeSnap("conv-unprompted-b", "conv-main-a", "conv-unprompted-b")
+		if err := finish(); err != nil {
+			t.Fatal(err)
+		}
+		got := readSess()
+		if got.Conversation == nil || got.Conversation.Reference != savedRef || got.Conversation.Status == "conflict" {
+			t.Fatalf("statusLine-only switch altered Reference or fabricated conflict: %+v", got.Conversation)
+		}
+		if got.Recovery != "needs_review" || !strings.Contains(got.IdentityWarning, "statusLine conversation") {
+			t.Fatalf("statusLine-only switch at exit did not gate recovery review: recovery=%q warn=%q", got.Recovery, got.IdentityWarning)
+		}
+	})
+}
+
+func TestAGYSubagentRuntimeBadgeAndPreviewStability(t *testing.T) {
+	t.Parallel()
+	const (
+		sid   = "55555555555555555555555555555555"
+		token = "run-agy-preview-stable"
+		sock  = "/tmp/fake-agy-preview.sock"
+		inst  = "1:2"
+		pane  = "w1:p2"
+		tab   = "w1:t2"
+		term  = "term-1"
+		ws    = "w1"
+	)
+	mainRef := herdrIdentity{Source: "herdr:antigravity_cli", Agent: agyClient, Kind: "id", Value: "conv-main-a"}
+	subRef := herdrIdentity{Source: "herdr:antigravity_cli", Agent: agyClient, Kind: "id", Value: "conv-sub-b"}
+	snapMain := &agyStatusSnapshot{
+		SchemaVersion:       agyStatusSnapshotSchemaVersion,
+		WorkspaceID:         "local",
+		SessionID:           sid,
+		RunToken:            token,
+		UpdatedAt:           time.Now().UTC(),
+		ConversationID:      "conv-main-a",
+		SeenConversationIDs: []string{"conv-main-a"},
+	}
+
+	baseSession := session{
+		ID:                  sid,
+		Version:             3,
+		CLI:                 agyClient,
+		Mode:                "local",
+		Started:             true,
+		RunToken:            token,
+		ProcessGroup:        4242,
+		HerdrSocket:         sock,
+		HerdrSocketIdentity: inst,
+		HerdrPane:           pane,
+		HerdrTab:            tab,
+		Recovery:            "ready",
+		Conversation: &conversationEvidence{
+			Reference:      mainRef,
+			Provenance:     "herdr-pane-observation",
+			Pane:           pane,
+			SocketIdentity: inst,
+			RunToken:       token,
+			Status:         "observed",
+		},
+	}
+
+	viewMain := sessionView{
+		session:   baseSession,
+		Running:   true,
+		Status:    "Working",
+		AGYStatus: snapMain,
+		Runtime: runtimeObservation{
+			Presence:   "observed",
+			Activity:   "working",
+			Instance:   inst,
+			Workspace:  ws,
+			Terminal:   term,
+			Associated: true,
+			Reference:  &mainRef,
+		},
+	}
+	viewDuringSubagent := sessionView{
+		session:   baseSession,
+		Running:   true,
+		Status:    "Working",
+		AGYStatus: snapMain,
+		Runtime: runtimeObservation{
+			Presence:    "observed",
+			Activity:    "working",
+			Instance:    inst,
+			Workspace:   ws,
+			Terminal:    term,
+			Associated:  false,
+			RunVerified: true,
+			Reference:   &subRef,
+		},
+	}
+
+	if warn := conversationAssociationWarningWithAGYStatus(viewDuringSubagent.session, &subRef, snapMain); warn != "" {
+		t.Fatalf("unexpected association warning during suppressed subagent: %q", warn)
+	}
+	if badge, _ := sessionStatusBadge(viewDuringSubagent); badge != "" {
+		t.Fatalf("unexpected badge %q during suppressed subagent", badge)
+	}
+	tMain, reasonMain := targetForPreview(viewMain)
+	tSub, reasonSub := targetForPreview(viewDuringSubagent)
+	if reasonMain != "" || reasonSub != "" || tMain != tSub {
+		t.Fatalf("previewTarget changed across A -> subagent B: main=(%+v,%q) sub=(%+v,%q)", tMain, reasonMain, tSub, reasonSub)
+	}
+	if !sameRuntimeTargetForView(viewDuringSubagent, viewMain.Runtime, viewDuringSubagent.Runtime) {
+		t.Fatal("sameRuntimeTargetForView rejected Stop/Rename approval across A -> suppressed subagent B")
+	}
+
+	// Without foreground confirmation (or if SeenConversationIDs contains subRef), must still surface Conflict!
+	snapSwitched := &agyStatusSnapshot{
+		SchemaVersion:       agyStatusSnapshotSchemaVersion,
+		WorkspaceID:         "local",
+		SessionID:           sid,
+		RunToken:            token,
+		UpdatedAt:           time.Now().UTC(),
+		ConversationID:      "conv-main-a",
+		SeenConversationIDs: []string{"conv-main-a", "conv-sub-b"},
+	}
+	viewRealSwitch := viewDuringSubagent
+	viewRealSwitch.AGYStatus = snapSwitched
+	if warn := conversationAssociationWarningWithAGYStatus(viewRealSwitch.session, &subRef, snapSwitched); warn == "" {
+		t.Fatal("expected association warning when SeenConversationIDs includes B")
+	}
+	if badge, _ := sessionStatusBadge(viewRealSwitch); badge != "Conflict" {
+		t.Fatalf("expected Conflict badge when SeenConversationIDs includes B, got %q", badge)
+	}
+	tSwitched, _ := targetForPreview(viewRealSwitch)
+	if tSwitched == tMain {
+		t.Fatalf("previewTarget unexpectedly normalized a real foreground switch: %+v", tSwitched)
+	}
+	if sameRuntimeTargetForView(viewRealSwitch, viewMain.Runtime, viewRealSwitch.Runtime) {
+		t.Fatal("sameRuntimeTargetForView unexpectedly accepted real foreground switch")
 	}
 }

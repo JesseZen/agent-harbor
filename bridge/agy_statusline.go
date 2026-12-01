@@ -12,9 +12,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -27,7 +29,10 @@ const (
 	agyStatusMaxStdinBytes         = 2 << 20
 	agyStatusMaxSnapshotBytes      = 256 << 10
 	agyStatusChainTimeout          = 4 * time.Second
+	agyMaxSeenConversations        = 16
 )
+
+var agyStatusLockTimeout = 2 * time.Second
 
 // agyStatusLineInput matches the official Antigravity CLI statusLine stdin JSON schema.
 // Only allowlisted telemetry fields are decoded; message text, prompts, transcripts,
@@ -142,13 +147,14 @@ type agyCacheSnapshot struct {
 // agyStatusSnapshot is the strict allowlisted local snapshot stored at mode 0600
 // under <bridgeHome>/runtime/agy-statusline/<workspace>/<session>/<run>.json.
 type agyStatusSnapshot struct {
-	SchemaVersion     int                       `json:"schema_version"`
-	WorkspaceID       string                    `json:"workspace_id"`
-	SessionID         string                    `json:"session_id"`
-	RunToken          string                    `json:"run_token"`
-	UpdatedAt         time.Time                 `json:"updated_at"`
-	ConversationID    string                    `json:"conversation_id,omitempty"`
-	ConversationTitle string                    `json:"conversation_title,omitempty"`
+	SchemaVersion       int                       `json:"schema_version"`
+	WorkspaceID         string                    `json:"workspace_id"`
+	SessionID           string                    `json:"session_id"`
+	RunToken            string                    `json:"run_token"`
+	UpdatedAt           time.Time                 `json:"updated_at"`
+	ConversationID      string                    `json:"conversation_id,omitempty"`
+	SeenConversationIDs []string                  `json:"seen_conversation_ids,omitempty"`
+	ConversationTitle   string                    `json:"conversation_title,omitempty"`
 	WorkingDir        string                    `json:"working_dir,omitempty"`
 	VCSBranch         string                    `json:"vcs_branch,omitempty"`
 	VCSDirty          bool                      `json:"vcs_dirty,omitempty"`
@@ -222,18 +228,43 @@ func runAGYStatusLine(ctx context.Context, args []string, stdin io.Reader, stdou
 	if root == "" {
 		root, _ = bridgeHome()
 	}
-	var prevSnap *agyStatusSnapshot
+	var snap agyStatusSnapshot
 	if root != "" && sidClean != "" && runClean != "" {
-		prevSnap, _ = readAGYStatusSnapshot(root, ws, sidClean, runClean)
-	}
-	snap := buildAGYStatusSnapshotWithPrev(ws, sidClean, runClean, input, prevSnap, ts)
-
-	if root != "" && snap.SessionID != "" && snap.RunToken != "" {
-		if writeErr := writeAGYStatusSnapshot(root, snap); writeErr != nil && stderr != nil {
-			fmt.Fprintf(stderr, "agy-statusline snapshot warning: %v\n", writeErr)
-		} else if writeErr == nil {
-			maybeRearmContextNoticeFromAGYSnapshot(root, snap, ts)
+		lockFile, lockErr := lockAGYStatusSnapshotRun(root, ws, sidClean, runClean)
+		if lockErr != nil {
+			if stderr != nil {
+				fmt.Fprintf(stderr, "agy-statusline snapshot warning: %v\n", lockErr)
+			}
+			// Render from the current input without overwriting a locked/newer on-disk snapshot.
+			snap = buildAGYStatusSnapshotWithPrev(ws, sidClean, runClean, input, nil, ts)
+		} else {
+			var prevSnap *agyStatusSnapshot
+			prevSnap, _ = readAGYStatusSnapshot(root, ws, sidClean, runClean)
+			candidate := buildAGYStatusSnapshotWithPrev(ws, sidClean, runClean, input, prevSnap, ts)
+			var writeErr error
+			if prevSnap != nil && !prevSnap.UpdatedAt.IsZero() && ts.Before(prevSnap.UpdatedAt) {
+				// Out-of-order late writer: preserve the newer snapshot and only merge SeenConversationIDs.
+				snap = *prevSnap
+				merged := mergeSeenConversationIDs(prevSnap, candidate.ConversationID)
+				if !slices.Equal(snap.SeenConversationIDs, merged) {
+					snap.SeenConversationIDs = merged
+					writeErr = writeAGYStatusSnapshot(root, snap)
+				}
+			} else {
+				snap = candidate
+				if snap.SessionID != "" && snap.RunToken != "" {
+					writeErr = writeAGYStatusSnapshot(root, snap)
+				}
+			}
+			unlockAGYStatusSnapshotRun(lockFile)
+			if writeErr != nil && stderr != nil {
+				fmt.Fprintf(stderr, "agy-statusline snapshot warning: %v\n", writeErr)
+			} else if writeErr == nil && snap.SessionID != "" && snap.RunToken != "" {
+				maybeRearmContextNoticeFromAGYSnapshot(root, snap, snap.UpdatedAt)
+			}
 		}
+	} else {
+		snap = buildAGYStatusSnapshotWithPrev(ws, sidClean, runClean, input, nil, ts)
 	}
 
 	chain := strings.TrimSpace(*chainCmd)
@@ -316,13 +347,14 @@ func buildAGYStatusSnapshotWithPrev(workspaceID, sessionID, runToken string, in 
 		}
 	}
 	snap := agyStatusSnapshot{
-		SchemaVersion:     agyStatusSnapshotSchemaVersion,
-		WorkspaceID:       sanitizeSnapshotToken(workspaceID, 128),
-		SessionID:         sanitizeSnapshotToken(sessionID, 128),
-		RunToken:          sanitizeSnapshotToken(runToken, 128),
-		UpdatedAt:         now.UTC(),
-		ConversationID:    convID,
-		ConversationTitle: title,
+		SchemaVersion:       agyStatusSnapshotSchemaVersion,
+		WorkspaceID:         sanitizeSnapshotToken(workspaceID, 128),
+		SessionID:           sanitizeSnapshotToken(sessionID, 128),
+		RunToken:            sanitizeSnapshotToken(runToken, 128),
+		UpdatedAt:           now.UTC(),
+		ConversationID:      convID,
+		SeenConversationIDs: mergeSeenConversationIDs(prev, convID),
+		ConversationTitle:   title,
 		WorkingDir:        workDir,
 		RunningSubagents:  runningSubs,
 		TaskCount:         max(0, in.TaskCount),
@@ -534,6 +566,30 @@ func validAGYSnapshotSegment(seg string) bool {
 	return true
 }
 
+func mergeSeenConversationIDs(prev *agyStatusSnapshot, current string) []string {
+	var seen []string
+	appendID := func(raw string) {
+		id := sanitizeSnapshotToken(raw, 256)
+		if id == "" || slices.Contains(seen, id) {
+			return
+		}
+		if len(seen) < agyMaxSeenConversations {
+			seen = append(seen, id)
+			return
+		}
+		// Keep the initial foreground ID in seen[0] and slide recent distinct IDs.
+		seen = append(seen[:1], append(seen[2:], id)...)
+	}
+	if prev != nil {
+		for _, id := range prev.SeenConversationIDs {
+			appendID(id)
+		}
+		appendID(prev.ConversationID)
+	}
+	appendID(current)
+	return seen
+}
+
 func agyStatusSnapshotPath(stateRoot, workspaceID, sessionID, runToken string) (string, error) {
 	if !filepath.IsAbs(stateRoot) {
 		return "", errors.New("state root must be absolute")
@@ -545,6 +601,50 @@ func agyStatusSnapshotPath(stateRoot, workspaceID, sessionID, runToken string) (
 		return "", errors.New("invalid AGY snapshot index key")
 	}
 	return filepath.Join(filepath.Clean(stateRoot), "runtime", "agy-statusline", workspaceID, sessionID, runToken+".json"), nil
+}
+
+func lockAGYStatusSnapshotRun(stateRoot, workspaceID, sessionID, runToken string) (*os.File, error) {
+	snapPath, err := agyStatusSnapshotPath(stateRoot, workspaceID, sessionID, runToken)
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Dir(snapPath)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	lockPath := strings.TrimSuffix(snapPath, ".json") + ".lock"
+	if info, statErr := os.Lstat(lockPath); statErr == nil && !info.Mode().IsRegular() {
+		return nil, errors.New("invalid AGY status lock file")
+	}
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	_ = f.Chmod(0600)
+	deadline := time.Now().Add(agyStatusLockTimeout)
+	for {
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return f, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN) {
+			_ = f.Close()
+			return nil, err
+		}
+		if time.Now().After(deadline) {
+			_ = f.Close()
+			return nil, errors.New("timed out acquiring AGY status snapshot lock")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func unlockAGYStatusSnapshotRun(f *os.File) {
+	if f == nil {
+		return
+	}
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	_ = f.Close()
 }
 
 func writeAGYStatusSnapshot(stateRoot string, snap agyStatusSnapshot) error {

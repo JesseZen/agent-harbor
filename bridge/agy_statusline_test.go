@@ -5,12 +5,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"math"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1450,5 +1453,176 @@ func TestAGYAutoTitleAnnotationFallbackAndGuards(t *testing.T) {
 	}
 	if got.Name != "Observed Without Snapshot" {
 		t.Fatalf("mismatched HistoryIdentity still read annotation file: %q", got.Name)
+	}
+}
+
+func TestAGYStatusLineSeenConversationsLockAndSlidingCap(t *testing.T) {
+	t.Parallel()
+	stateRoot, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		ws  = "ws-seen"
+		sid = "0123456789abcdef0123456789abcdef"
+		run = "run-seen-lock"
+	)
+
+	// 1. Legacy snapshot without SeenConversationIDs backfills ConversationID on next update.
+	legacy := agyStatusSnapshot{
+		SchemaVersion:  agyStatusSnapshotSchemaVersion,
+		WorkspaceID:    ws,
+		SessionID:      sid,
+		RunToken:       run,
+		UpdatedAt:      time.Now().UTC(),
+		ConversationID: "conv-legacy-0",
+	}
+	if err := writeAGYStatusSnapshot(stateRoot, legacy); err != nil {
+		t.Fatal(err)
+	}
+
+	emit := func(convID string) {
+		payload := fmt.Sprintf(`{"conversation_id":%q,"agent_state":"idle","version":"1.5.20"}`, convID)
+		if err := runAGYStatusLine(context.Background(), []string{
+			"--state-dir", stateRoot,
+			"--workspace", ws,
+			"--session", sid,
+			"--run", run,
+			"--quiet",
+		}, strings.NewReader(payload), &bytes.Buffer{}, &bytes.Buffer{}, time.Now); err != nil {
+			t.Fatalf("runAGYStatusLine(%s): %v", convID, err)
+		}
+	}
+
+	// Switch to conv-b, then back to conv-legacy-0: both must remain in SeenConversationIDs.
+	emit("conv-b")
+	emit("conv-legacy-0")
+	snap, err := readAGYStatusSnapshot(stateRoot, ws, sid, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"conv-legacy-0", "conv-b"}
+	if snap.ConversationID != "conv-legacy-0" || !slices.Equal(snap.SeenConversationIDs, want) {
+		t.Fatalf("A->B->A lost seen history: conv=%q seen=%v want=%v", snap.ConversationID, snap.SeenConversationIDs, want)
+	}
+
+	// 2. Concurrent statusLine updates serialize under the per-run lock without losing distinct IDs.
+	const workers = 8
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		id := fmt.Sprintf("conv-conc-%d", i)
+		go func(cid string) {
+			defer wg.Done()
+			emit(cid)
+		}(id)
+	}
+	wg.Wait()
+	snap, err = readAGYStatusSnapshot(stateRoot, ws, sid, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < workers; i++ {
+		cid := fmt.Sprintf("conv-conc-%d", i)
+		if !slices.Contains(snap.SeenConversationIDs, cid) {
+			t.Fatalf("concurrent statusLine lost %q from SeenConversationIDs: %v", cid, snap.SeenConversationIDs)
+		}
+	}
+
+	// 3. Sliding cap preserves seen[0] (initial conversation) and keeps newest IDs.
+	for i := 0; i < agyMaxSeenConversations+6; i++ {
+		emit(fmt.Sprintf("conv-cap-%d", i))
+	}
+	snap, err = readAGYStatusSnapshot(stateRoot, ws, sid, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.SeenConversationIDs) != agyMaxSeenConversations {
+		t.Fatalf("SeenConversationIDs len = %d, want %d", len(snap.SeenConversationIDs), agyMaxSeenConversations)
+	}
+	if snap.SeenConversationIDs[0] != "conv-legacy-0" {
+		t.Fatalf("sliding cap evicted initial conversation: got %q, want conv-legacy-0", snap.SeenConversationIDs[0])
+	}
+	newest := fmt.Sprintf("conv-cap-%d", agyMaxSeenConversations+5)
+	if snap.SeenConversationIDs[len(snap.SeenConversationIDs)-1] != newest {
+		t.Fatalf("sliding cap missed newest conversation %q: %v", newest, snap.SeenConversationIDs)
+	}
+}
+
+func TestAGYStatusLineOutOfOrderTimestampAndLockTimeoutNoClobber(t *testing.T) {
+	stateRoot, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		ws  = "ws-order"
+		sid = "abcdef0123456789abcdef0123456789"
+		run = "run-order-lock"
+	)
+
+	tNewer := time.Date(2026, 12, 1, 10, 0, 10, 0, time.UTC)
+	tOlder := time.Date(2026, 12, 1, 10, 0, 5, 0, time.UTC)
+
+	// 1. Newer callback B writes first, then delayed older callback A acquires lock later:
+	// ConversationID and UpdatedAt must stay at newer B, while A is still merged into SeenConversationIDs.
+	if err := runAGYStatusLine(context.Background(), []string{
+		"--state-dir", stateRoot, "--workspace", ws, "--session", sid, "--run", run, "--quiet",
+	}, strings.NewReader(`{"conversation_id":"conv-newer-b","conversation_title":"Newer B","agent_state":"working","version":"1.5.20"}`), &bytes.Buffer{}, &bytes.Buffer{}, func() time.Time { return tNewer }); err != nil {
+		t.Fatal(err)
+	}
+	if err := runAGYStatusLine(context.Background(), []string{
+		"--state-dir", stateRoot, "--workspace", ws, "--session", sid, "--run", run, "--quiet",
+	}, strings.NewReader(`{"conversation_id":"conv-older-a","conversation_title":"Older A","agent_state":"idle","version":"1.5.20"}`), &bytes.Buffer{}, &bytes.Buffer{}, func() time.Time { return tOlder }); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := readAGYStatusSnapshot(stateRoot, ws, sid, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.ConversationID != "conv-newer-b" || !snap.UpdatedAt.Equal(tNewer) || snap.ConversationTitle != "Newer B" || snap.AgentState != "working" {
+		t.Fatalf("late older callback regressed snapshot: %+v", snap)
+	}
+	if !slices.Equal(snap.SeenConversationIDs, []string{"conv-newer-b", "conv-older-a"}) {
+		t.Fatalf("late older callback did not merge SeenConversationIDs: %v", snap.SeenConversationIDs)
+	}
+
+	// 2. Lock timeout renders stdout without clobbering the locked on-disk snapshot.
+	snapPath, err := agyStatusSnapshotPath(stateRoot, ws, sid, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockPath := strings.TrimSuffix(snapPath, ".json") + ".lock"
+	lockHolder, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = syscall.Flock(int(lockHolder.Fd()), syscall.LOCK_UN)
+		_ = lockHolder.Close()
+	}()
+	if err := syscall.Flock(int(lockHolder.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+
+	origTimeout := agyStatusLockTimeout
+	agyStatusLockTimeout = 25 * time.Millisecond
+	defer func() { agyStatusLockTimeout = origTimeout }()
+
+	var outBuf, errBuf bytes.Buffer
+	tBlocked := time.Date(2026, 12, 1, 10, 0, 20, 0, time.UTC)
+	if err := runAGYStatusLine(context.Background(), []string{
+		"--state-dir", stateRoot, "--workspace", ws, "--session", sid, "--run", run,
+	}, strings.NewReader(`{"conversation_id":"conv-clobber-z","model":{"display_name":"Gemini 4"},"agent_state":"idle","version":"1.5.20"}`), &outBuf, &errBuf, func() time.Time { return tBlocked }); err != nil {
+		t.Fatalf("runAGYStatusLine on lock timeout returned error: %v", err)
+	}
+	if outBuf.Len() == 0 || !strings.Contains(errBuf.String(), "agy-statusline snapshot warning") {
+		t.Fatalf("expected rendered stdout and lock warning, got stdout=%q stderr=%q", outBuf.String(), errBuf.String())
+	}
+	snapAfter, err := readAGYStatusSnapshot(stateRoot, ws, sid, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapAfter.ConversationID != "conv-newer-b" || slices.Contains(snapAfter.SeenConversationIDs, "conv-clobber-z") {
+		t.Fatalf("lock-timed-out writer clobbered on-disk snapshot: %+v", snapAfter)
 	}
 }

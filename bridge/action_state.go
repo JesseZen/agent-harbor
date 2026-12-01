@@ -32,24 +32,31 @@ func currentRuntime(id string) (sessionView, []sessionView, error) {
 func sameRuntimeTarget(a, b runtimeObservation) bool {
 	return a.Instance == b.Instance && a.Terminal == b.Terminal && a.Workspace == b.Workspace && a.Presence == b.Presence && a.Associated == b.Associated && a.RunVerified == b.RunVerified && reflect.DeepEqual(a.Reference, b.Reference)
 }
-func validateApprovalRuntime(a sessionApproval) error {
+func sameRuntimeTargetForView(v sessionView, expected, current runtimeObservation) bool {
+	return sameRuntimeTarget(canonicalAGYRuntimeObservation(v, expected), canonicalAGYRuntimeObservation(v, current))
+}
+func validateApprovalRuntimeWithView(a sessionApproval) (sessionView, error) {
 	v, _, err := currentRuntime(a.Session.ID)
 	if err != nil {
-		return err
+		return sessionView{}, err
 	}
 	if !sameSession(v.session, a.Session) {
-		return errors.New("session changed; review it again")
+		return sessionView{}, errors.New("session changed; review it again")
 	}
-	if a.Observation != nil && !sameRuntimeTarget(*a.Observation, v.Runtime) {
-		return errors.New("runtime target changed; refresh and confirm again")
+	if a.Observation != nil && !sameRuntimeTargetForView(v, *a.Observation, v.Runtime) {
+		return sessionView{}, errors.New("runtime target changed; refresh and confirm again")
 	}
 	if v.External {
-		return errors.New("unmanaged agent is read-only")
+		return sessionView{}, errors.New("unmanaged agent is read-only")
 	}
 	if v.DiscoveryWarning != "" && a.Session.HerdrSocket != "" {
-		return errors.New(v.DiscoveryWarning)
+		return sessionView{}, errors.New(v.DiscoveryWarning)
 	}
-	return nil
+	return v, nil
+}
+func validateApprovalRuntime(a sessionApproval) error {
+	_, err := validateApprovalRuntimeWithView(a)
+	return err
 }
 func validateLaunchState(s session) error {
 	v, all, err := currentRuntime(s.ID)

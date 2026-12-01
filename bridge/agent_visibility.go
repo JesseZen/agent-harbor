@@ -191,8 +191,14 @@ func agentObservation(a herdrAgent, at time.Time, associated bool) runtimeObserv
 }
 
 func conversationAssociationWarning(s session, ref *herdrIdentity) string {
+	return conversationAssociationWarningWithAGYStatus(s, ref, nil)
+}
+
+func conversationAssociationWarningWithAGYStatus(s session, ref *herdrIdentity, agySnap *agyStatusSnapshot) string {
 	if ref != nil && (s.Conversation != nil && s.Conversation.Reference != *ref || s.CodexSessionID != "" && (ref.Kind != "id" || ref.Value != s.CodexSessionID)) {
-		return "Current conversation differs from the saved one."
+		if !agySubagentReferenceSuppressed(s, ref, agySnap) {
+			return "Current conversation differs from the saved one."
+		}
 	}
 	if s.Conversation != nil {
 		switch s.Conversation.Status {

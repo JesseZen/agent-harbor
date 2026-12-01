@@ -557,10 +557,10 @@ func captureAutomaticAGYSessionName(s session, id, token string) {
 				pane.Pane.ID != s.HerdrPane || pane.Pane.Tab != s.HerdrTab {
 				return nil, nil
 			}
-			if conversationAssociationWarning(all[i], pane.Pane.Reference) != "" {
+			if conversationAssociationWarningWithAGYStatus(all[i], pane.Pane.Reference, snap) != "" {
 				return nil, nil
 			}
-			if pane.Pane.Reference != nil && convID != "" && pane.Pane.Reference.Value != convID {
+			if pane.Pane.Reference != nil && convID != "" && pane.Pane.Reference.Value != convID && !agySubagentReferenceSuppressed(all[i], pane.Pane.Reference, snap) {
 				return nil, nil
 			}
 			views := make([]sessionView, len(all))

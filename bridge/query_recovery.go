@@ -78,7 +78,7 @@ func sessionConflictingReference(s session) *herdrIdentity {
 			return &copied
 		}
 	}
-	if s.CLI == "codex" && s.ReportedCodexID != "" && s.ReportedCodexID != s.CodexSessionID {
+	if s.CLI == "codex" && validCodexID(s.ReportedCodexID) && s.ReportedCodexID != s.CodexSessionID {
 		return &herdrIdentity{Source: "herdr:codex", Agent: "codex", Kind: "id", Value: s.ReportedCodexID}
 	}
 	return nil

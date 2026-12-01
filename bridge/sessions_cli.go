@@ -85,7 +85,11 @@ func sessionQuotaInfo(v sessionView) (exhausted bool, rem5h *float64) {
 		return false, nil
 	}
 	exhausted = v.CodexStatus.QuotaExhausted()
-	if v.CodexStatus.Billing.Rem5h != nil && !v.CodexStatus.UpdatedAt.IsZero() && time.Since(v.CodexStatus.UpdatedAt) <= codexQuotaFreshnessWindow {
+	refTime := v.CodexStatus.UpdatedAt
+	if v.CodexStatus.Billing.QuotaUpdatedAt != nil && !v.CodexStatus.Billing.QuotaUpdatedAt.IsZero() {
+		refTime = *v.CodexStatus.Billing.QuotaUpdatedAt
+	}
+	if v.CodexStatus.Billing.Rem5h != nil && !refTime.IsZero() && time.Since(refTime) <= codexQuotaFreshnessWindow {
 		val := *v.CodexStatus.Billing.Rem5h
 		rem5h = &val
 	}

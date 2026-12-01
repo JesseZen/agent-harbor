@@ -83,7 +83,7 @@ Safety boundaries for `ah edit`:
    ah accounts switch --session <SESSION_ID> <ACCOUNT_KEY> --yes --json
    ```
    - Switching is Profile-scoped and requires all running Native and joined-Magpie Codex sessions in that Profile to be `idle`/`done` (otherwise CLI exits non-zero and lists `busy_sessions`).
-   - Check the returned `sessions` array per pane: **only send `"Continue"` to the worker pane when that session's outcome has `state == "switched"`**. If a pane reports `"not confirmed"` or `"closed"`, reopen the same conversation (`ah resume --pane ...`) and verify the active login instead of assuming it switched.
+   - Check the returned `sessions` array per pane: **only send `"Continue"` to the worker pane when that session's outcome has `state == "switched"`**. If a pane reports `"not confirmed"`, the window may still be running (so `ah resume --pane` will refuse it): verify the window is idle, obtain user authorization to stop it (`ah stop-session --yes`), and then reopen with `ah resume --pane` to verify the active login. If it reports `"closed"`, reopen the same conversation (`ah resume --pane ...`) and verify the active login.
 5. **Authorized Magpie model hot-swap**: For an **existing Magpie-connected** Codex session, `ah edit --restart --yes --model "<PROVIDER/MODEL>" <SESSION_ID>` preserves the exact Conversation UUID and routes subsequent turns through the third-party provider. Note that Codex's native TUI may keep showing the previous ChatGPT account's `<5%` 5h warning banner even after requests move to the third-party API — rely on `ah show` / `codex_status.billing.kind` rather than that stale banner.
 
 ## Resume a stopped session (`ah resume --pane`) & conflict resolution (`ah reassociate`)

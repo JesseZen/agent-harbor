@@ -381,19 +381,17 @@ func (h harborService) get(ctx context.Context, id string, cached bool) (session
 			scoped[i].Running = false
 			scoped[i].Status = unobservedStatus(scoped[i].Runtime)
 		}
-		var discoveryErr error
-		if target.HerdrPane != "" {
-			socket, identity, agents, snapErr := herdrAgentSnapshot(ctx)
-			discoveryErr = snapErr
-			if snapErr == nil && socket != "" {
-				var matchingAgents []herdrAgent
+		socket, identity, agents, discoveryErr := herdrAgentSnapshot(ctx)
+		if discoveryErr == nil && socket != "" {
+			var matchingAgents []herdrAgent
+			if target.HerdrPane != "" {
 				for _, agent := range agents {
 					if agent.Pane == target.HerdrPane {
 						matchingAgents = append(matchingAgents, agent)
 					}
 				}
-				scoped = mergeHerdrAgentsWithSnapshot(ctx, scoped, socket, identity, matchingAgents)
 			}
+			scoped = mergeHerdrAgentsWithSnapshot(ctx, scoped, socket, identity, matchingAgents)
 		}
 		v := scoped[0]
 		if discoveryErr != nil {

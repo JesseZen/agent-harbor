@@ -1006,6 +1006,10 @@ esac
 	}); err != nil {
 		t.Fatal(err)
 	}
+	s, err = getSession(s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	err = (harborService{}).closeStoppedPane(s, &runtimeObservation{Terminal: "term_orig"}, true)
 	if err == nil || !strings.Contains(err.Error(), "previous pane changed while stopping") {
@@ -1097,5 +1101,316 @@ func TestCheckManagedSessionsIdleReportsBusyRosterAlongsideUnverifiedWindow(t *t
 	}
 	if !strings.Contains(pending.Error(), "Herdr could not verify window activity") {
 		t.Fatalf("expected unverified window detail alongside busy session, got: %q", pending.Error())
+	}
+}
+
+func TestGetPopulatesRuntimeInstanceForNeverStartedSessionWithLiveHerdr(t *testing.T) {
+	shortRoot, err := os.MkdirTemp("/tmp", "ahget-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(shortRoot) })
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", shortRoot)
+	if err := withSessions(func(all []session) ([]session, error) { return all, nil }); err != nil {
+		t.Fatal(err)
+	}
+	sockDir := filepath.Join(shortRoot, "herdr")
+	if err := os.MkdirAll(sockDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	sockPath := filepath.Join(sockDir, "herdr.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				sc := bufio.NewScanner(c)
+				if !sc.Scan() {
+					return
+				}
+				var req struct {
+					ID string `json:"id"`
+				}
+				_ = json.Unmarshal(sc.Bytes(), &req)
+				resp, _ := json.Marshal(map[string]any{
+					"id":     req.ID,
+					"result": map[string]any{"agents": []any{}},
+				})
+				_, _ = c.Write(append(resp, '\n'))
+			}(conn)
+		}
+	}()
+	t.Setenv("HERDR_SOCKET_PATH", sockPath)
+
+	s := session{
+		ID:               "1234567890abcdef1234567890abcdef",
+		Name:             "never-started",
+		CLI:              "codex",
+		Mode:             "local",
+		WorkingDirectory: shortRoot,
+		Started:          false,
+	}
+	if err := withSessions(func(all []session) ([]session, error) {
+		return []session{s}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	view, err := (harborService{}).Get(s.ID)
+	if err != nil {
+		t.Fatalf("Get failed: %v", err)
+	}
+	wantInstance := socketIdentity(sockPath)
+	if view.Runtime.Instance != wantInstance || view.Runtime.SnapshotAt.IsZero() {
+		t.Fatalf("Get missed live Herdr instance for never-started session: got %+v want instance %q", view.Runtime, wantInstance)
+	}
+	if err := validateApprovalRuntime(sessionApproval{Session: view.session, Observation: &view.Runtime, Confirmed: true}); err != nil {
+		t.Fatalf("validateApprovalRuntime rejected never-started session from Get as stale: %v", err)
+	}
+}
+
+func TestRecoveryCandidatesRejectsMalformedLegacyReportedCodexID(t *testing.T) {
+	s := session{
+		ID:              "abcdefabcdefabcdefabcdefabcdefab",
+		CLI:             "codex",
+		CodexSessionID:  "11111111-1111-4111-8111-111111111111",
+		ReportedCodexID: "not-a-uuid",
+		Recovery:        "needs_review",
+	}
+	if ref := sessionConflictingReference(s); ref != nil {
+		t.Fatalf("malformed ReportedCodexID should not produce conflict reference: %+v", ref)
+	}
+	if _, err := recoveryCandidates(s); err == nil {
+		t.Fatal("expected recoveryCandidates to reject malformed legacy ReportedCodexID")
+	}
+}
+
+func TestCloseStoppedPaneReplacementThenDisappearanceAndStalledRPC(t *testing.T) {
+	origTimeout, origPoll := stopPaneTeardownTimeout, stopPaneTeardownPoll
+	stopPaneTeardownTimeout = 150 * time.Millisecond
+	stopPaneTeardownPoll = 25 * time.Millisecond
+	defer func() {
+		stopPaneTeardownTimeout = origTimeout
+		stopPaneTeardownPoll = origPoll
+	}()
+
+	t.Run("replacement terminal observed in failed PreviousPane then disappears still fails", func(t *testing.T) {
+		shortRoot, err := os.MkdirTemp("/tmp", "ahrepdis-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.RemoveAll(shortRoot) })
+		t.Setenv("AGENT_HARBOR_BRIDGE_HOME", shortRoot)
+		if err := withSessions(func(all []session) ([]session, error) { return all, nil }); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(shortRoot, "herdr"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		// Fake herdr CLI: PreviousPane captures term_NEW, then fails foreground check (has other foreground work).
+		fakeHerdr := filepath.Join(shortRoot, "fake-herdr")
+		script := `#!/bin/sh
+case "$*" in
+  *"pane get"*)
+    echo '{"result":{"pane":{"pane_id":"w1:p2","terminal_id":"term_NEW","tab_id":"w1:t2","agent":null}}}'
+    ;;
+  *"tab list"*)
+    echo '{"result":{"tabs":[{"tab_id":"w1:t2","label":"my-sess"}]}}'
+    ;;
+  *"pane process-info"*)
+    echo '{"result":{"process_info":{"pane_id":"w1:p2","shell_pid":1234,"foreground_processes":[{"pid":5678,"name":"vim"}]}}}'
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+`
+		if err := os.WriteFile(fakeHerdr, []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("AGENT_HARBOR_HERDR_BIN", fakeHerdr)
+
+		// Socket returns pane_not_found right after (replacement terminal vanished).
+		sockPath := filepath.Join(shortRoot, "herdr", "s.sock")
+		ln, err := net.Listen("unix", sockPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ln.Close() })
+		go func() {
+			for {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				go func(c net.Conn) {
+					defer c.Close()
+					sc := bufio.NewScanner(c)
+					if !sc.Scan() {
+						return
+					}
+					var req struct {
+						ID string `json:"id"`
+					}
+					_ = json.Unmarshal(sc.Bytes(), &req)
+					resp, _ := json.Marshal(map[string]any{
+						"id":    req.ID,
+						"error": map[string]any{"code": "pane_not_found", "message": "pane not found"},
+					})
+					_, _ = c.Write(append(resp, '\n'))
+				}(conn)
+			}
+		}()
+
+		s := session{
+			ID:                  "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			Name:                "my-sess",
+			CLI:                 "codex",
+			Mode:                "local",
+			WorkingDirectory:    shortRoot,
+			HerdrSocket:         sockPath,
+			HerdrSocketIdentity: socketIdentity(sockPath),
+			HerdrPane:           "w1:p2",
+			HerdrTab:            "w1:t2",
+		}
+		if err := withSessions(func(all []session) ([]session, error) { return []session{s}, nil }); err != nil {
+			t.Fatal(err)
+		}
+		s, err = getSession(s.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = (harborService{}).closeStoppedPane(s, &runtimeObservation{Terminal: "term_orig"}, true)
+		if err == nil || !strings.Contains(err.Error(), "previous pane changed while stopping") {
+			t.Fatalf("expected reuse refusal even after disappearance, got: %v", err)
+		}
+	})
+
+	t.Run("stalled pane.get RPC is bounded by shared deadline", func(t *testing.T) {
+		shortRoot, err := os.MkdirTemp("/tmp", "ahstall-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.RemoveAll(shortRoot) })
+		t.Setenv("AGENT_HARBOR_BRIDGE_HOME", shortRoot)
+		if err := withSessions(func(all []session) ([]session, error) { return all, nil }); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(shortRoot, "herdr"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		// Force PreviousPane CLI failure fast, then stall the socket RPC for 1.5s.
+		t.Setenv("AGENT_HARBOR_HERDR_BIN", "/nonexistent-herdr-bin")
+		sockPath := filepath.Join(shortRoot, "herdr", "s.sock")
+		ln, err := net.Listen("unix", sockPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ln.Close() })
+		go func() {
+			for {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				go func(c net.Conn) {
+					defer c.Close()
+					time.Sleep(1500 * time.Millisecond)
+				}(conn)
+			}
+		}()
+
+		s := session{
+			ID:                  "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			Name:                "stalled",
+			CLI:                 "codex",
+			Mode:                "local",
+			WorkingDirectory:    shortRoot,
+			HerdrSocket:         sockPath,
+			HerdrSocketIdentity: socketIdentity(sockPath),
+			HerdrPane:           "w1:p2",
+			HerdrTab:            "w1:t2",
+		}
+		if err := withSessions(func(all []session) ([]session, error) { return []session{s}, nil }); err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		err = (harborService{}).closeStoppedPane(s, &runtimeObservation{Terminal: "term_orig"}, true)
+		if err == nil {
+			t.Fatal("expected error on stalled RPC")
+		}
+		if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+			t.Fatalf("stalled RPC escaped shared deadline: took %v", elapsed)
+		}
+	})
+}
+
+func TestAccountsCLIWeeklyOnlyPrimaryMapsTo7d(t *testing.T) {
+	used := 42.0
+	entry := buildAccountCLIEntry(savedCodexAccount{
+		Key: "acct-weekly-only",
+		Usage: &savedAccountUsage{
+			Source:  "api",
+			Primary: &savedUsageWindow{UsedPercent: &used, Minutes: 10080, ResetsAt: 1796200000},
+			Refresh: struct {
+				Status     string `json:"status"`
+				HTTPStatus int    `json:"http_status"`
+			}{Status: "ok", HTTPStatus: 200},
+		},
+	}, true)
+	if entry.Rem5h != nil || entry.Resets5hAt != "" {
+		t.Fatalf("weekly-only primary window must NOT populate 5h fields: %+v", entry)
+	}
+	if entry.Rem7d == nil || *entry.Rem7d != 58 || entry.Resets7dAt == "" {
+		t.Fatalf("weekly-only primary window should populate 7d fields (58%%): %+v", entry)
+	}
+}
+
+func TestCodexMagpieCachedQuotaExpiresAcrossRepeatedRendersDuringOutage(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	tracker := newCodexMagpieTracker("http://127.0.0.1:3437")
+	tracker.now = func() time.Time { return now }
+	tracker.OnSelection("thread-1", "prov/model-x")
+	tracker.IngestRoute("thread-1", magpieStatusRoute{
+		ID:    1,
+		Kind:  "main",
+		Asked: "prov/model-x",
+		Model: "prov/model-x",
+		Time:  now,
+	})
+	tracker.SetQuotas([]magpieQuotaCard{{
+		Provider: "prov",
+		Windows: []magpieQuotaSpan{
+			{Label: "5h", UsedPercent: 100, Minutes: 300},
+		},
+	}})
+
+	// At t0: fresh quota shows exhausted.
+	view0 := tracker.Snapshot("thread-1", "prov/model-x")
+	snap0 := codexStatusSnapshot{
+		UpdatedAt: now,
+		Billing:   codexStatusBillingSnapshot{Kind: "magpie_quota", Rem5h: view0.Quota5h, QuotaUpdatedAt: view0.QuotaUpdatedAt},
+	}
+	if !snap0.QuotaExhaustedAt(now) {
+		t.Fatalf("expected fresh 0%% Magpie quota to be exhausted: %+v", snap0.Billing)
+	}
+
+	// Simulate a 15-minute refresh outage: no new SetQuotas, but status line re-renders with new UpdatedAt.
+	later := now.Add(15 * time.Minute)
+	viewLater := tracker.Snapshot("thread-1", "prov/model-x")
+	snapLater := codexStatusSnapshot{
+		UpdatedAt: later,
+		Billing:   codexStatusBillingSnapshot{Kind: "magpie_quota", Rem5h: viewLater.Quota5h, QuotaUpdatedAt: viewLater.QuotaUpdatedAt},
+	}
+	if snapLater.QuotaExhaustedAt(later) {
+		t.Fatalf("stale cached Magpie quota must expire even when status-line UpdatedAt advances: %+v", snapLater.Billing)
 	}
 }

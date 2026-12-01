@@ -272,6 +272,9 @@ func recoveryCandidates(s session) ([]recoveryCandidate, error) {
 		if s.CodexSessionID != "" && s.CodexSessionID != saved.Value || s.ReportedCodexID != "" && s.ReportedCodexID != reported.Value {
 			return nil, errors.New("saved and reported evidence disagree; check Details before associating a conversation")
 		}
+		if !validReassociateShortcutReference("codex", saved) || !validReassociateShortcutReference("codex", reported) {
+			return nil, errors.New("original or last reported conversation is incomplete; check Details")
+		}
 	}
 	if !completeRecoveryReference(s.CLI, saved) || !completeRecoveryReference(s.CLI, reported) || sameConversationTarget(saved, reported) {
 		return nil, errors.New("original or last reported conversation is incomplete; check Details")

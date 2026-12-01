@@ -40,22 +40,33 @@ type codexStatusCacheSnapshot struct {
 }
 
 type codexStatusBillingSnapshot struct {
-	Kind           string   `json:"kind,omitempty"` // "official", "magpie_balance", "magpie_quota", "magpie_unknown", "waiting"
-	ProviderLabel  string   `json:"provider_label,omitempty"`
-	BalanceText    string   `json:"balance_text,omitempty"`
-	Rem5h          *float64 `json:"rem_5h,omitempty"`
-	Rem7d          *float64 `json:"rem_7d,omitempty"`
-	QuotaExhausted bool     `json:"quota_exhausted,omitempty"`
+	Kind           string     `json:"kind,omitempty"` // "official", "magpie_balance", "magpie_quota", "magpie_unknown", "waiting"
+	ProviderLabel  string     `json:"provider_label,omitempty"`
+	BalanceText    string     `json:"balance_text,omitempty"`
+	Rem5h          *float64   `json:"rem_5h,omitempty"`
+	Rem7d          *float64   `json:"rem_7d,omitempty"`
+	QuotaUpdatedAt *time.Time `json:"quota_updated_at,omitempty"`
+	QuotaExhausted bool       `json:"quota_exhausted,omitempty"`
 }
 
 // QuotaExhaustedAt reports whether the snapshot has fresh, known official or
 // Magpie quota telemetry showing an exhausted 5h or 7d window. Missing, stale,
 // or balance-routed snapshots return false (unknown / not quota-limited).
+// When Billing.QuotaUpdatedAt is present (e.g. cached Magpie quota across
+// render retries), freshness is measured from the last successful quota fetch
+// rather than the last status-line render time.
 func (s *codexStatusSnapshot) QuotaExhaustedAt(now time.Time) bool {
-	if s == nil || s.UpdatedAt.IsZero() {
+	if s == nil {
 		return false
 	}
-	if now.Sub(s.UpdatedAt) > codexQuotaFreshnessWindow {
+	refTime := s.UpdatedAt
+	if s.Billing.QuotaUpdatedAt != nil && !s.Billing.QuotaUpdatedAt.IsZero() {
+		refTime = *s.Billing.QuotaUpdatedAt
+	}
+	if refTime.IsZero() {
+		return false
+	}
+	if now.Sub(refTime) > codexQuotaFreshnessWindow {
 		return false
 	}
 	if s.Billing.Kind != "official" && s.Billing.Kind != "magpie_quota" {

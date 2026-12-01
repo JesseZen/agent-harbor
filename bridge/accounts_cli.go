@@ -205,8 +205,26 @@ func buildAccountCLIEntry(a savedCodexAccount, usageRequested bool) accountCLIEn
 		avail := true
 		entry.UsageAvailable = &avail
 		var raw5h, raw7d *float64
-		entry.Rem5h, raw5h, entry.Resets5hAt = remainingPercentFromUsed(a.Usage.Primary)
-		entry.Rem7d, raw7d, entry.Resets7dAt = remainingPercentFromUsed(a.Usage.Secondary)
+		// Map windows by window_minutes (matching Accounts TUI: 300=5h, 10080=7d)
+		// so weekly-only accounts with 10080 in Primary are not mislabeled as 5h.
+		for idx, w := range []*savedUsageWindow{a.Usage.Primary, a.Usage.Secondary} {
+			if w == nil || w.UsedPercent == nil {
+				continue
+			}
+			rem, raw, reset := remainingPercentFromUsed(w)
+			switch w.Minutes {
+			case 300:
+				entry.Rem5h, raw5h, entry.Resets5hAt = rem, raw, reset
+			case 10080:
+				entry.Rem7d, raw7d, entry.Resets7dAt = rem, raw, reset
+			case 0:
+				if idx == 0 && entry.Rem5h == nil {
+					entry.Rem5h, raw5h, entry.Resets5hAt = rem, raw, reset
+				} else if idx == 1 && entry.Rem7d == nil {
+					entry.Rem7d, raw7d, entry.Resets7dAt = rem, raw, reset
+				}
+			}
+		}
 		// Compute exhaustion from the unrounded remainder so tiny positive values (e.g. 0.04%) do not round to 0%.
 		if (raw5h != nil && *raw5h <= 0) || (raw7d != nil && *raw7d <= 0) {
 			entry.QuotaExhausted = true

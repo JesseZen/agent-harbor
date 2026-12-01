@@ -973,7 +973,7 @@ func (p *codexStatusLineProvider) renderMagpieBilling(ctx context.Context, threa
 	}
 	if view.Quota5h != nil || view.Quota7d != nil {
 		return p.buildProviderQuotaSegment(view.ProviderLabel, view.Quota5h, view.Quota7d),
-			codexStatusBillingSnapshot{Kind: "magpie_quota", ProviderLabel: provClean, Rem5h: view.Quota5h, Rem7d: view.Quota7d}
+			codexStatusBillingSnapshot{Kind: "magpie_quota", ProviderLabel: provClean, Rem5h: view.Quota5h, Rem7d: view.Quota7d, QuotaUpdatedAt: view.QuotaUpdatedAt}
 	}
 	plain := view.ProviderLabel + " balance —"
 	return slSegment{

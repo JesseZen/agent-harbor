@@ -62,12 +62,13 @@ type magpieUsageRequestRow struct {
 }
 
 type magpieBillingView struct {
-	Waiting       bool
-	ProviderLabel string
-	BalanceText   string
-	Quota5h       *float64
-	Quota7d       *float64
-	ConfirmedID   int64
+	Waiting        bool
+	ProviderLabel  string
+	BalanceText    string
+	Quota5h        *float64
+	Quota7d        *float64
+	QuotaUpdatedAt *time.Time
+	ConfirmedID    int64
 }
 
 type magpieThreadRouteState struct {
@@ -323,7 +324,12 @@ func (m *codexMagpieTracker) Snapshot(threadID, selectedModel string) magpieBill
 	if providerID == "" {
 		return magpieBillingView{Waiting: true}
 	}
-	return resolveMagpieBillingView(providerID, st.confirmed.ID, threadID, m.quotas, m.requests)
+	view := resolveMagpieBillingView(providerID, st.confirmed.ID, threadID, m.quotas, m.requests)
+	if (view.Quota5h != nil || view.Quota7d != nil) && !m.quotasAt.IsZero() {
+		ts := m.quotasAt.UTC()
+		view.QuotaUpdatedAt = &ts
+	}
+	return view
 }
 
 func magpieRouteProvider(model string) (string, string) {

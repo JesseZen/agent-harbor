@@ -14,8 +14,17 @@ func shortConversationID(id string) string {
 	if id == "" {
 		return "unknown"
 	}
-	if len(id) > 13 {
-		return id[:8] + "…" + id[len(id)-4:]
+	clusters := make([]string, 0, len(id))
+	for rest := id; rest != ""; {
+		cluster, _ := ansi.FirstGraphemeCluster(rest, ansi.GraphemeWidth)
+		if cluster == "" {
+			break
+		}
+		clusters = append(clusters, cluster)
+		rest = rest[len(cluster):]
+	}
+	if len(clusters) > 13 {
+		return strings.Join(clusters[:8], "") + "…" + strings.Join(clusters[len(clusters)-4:], "")
 	}
 	return id
 }
@@ -182,6 +191,9 @@ func (m harborModel) details(s sessionView) string {
 	if s.HerdrPane != "" && !s.Running {
 		lines = append(lines, kv("Previous Herdr pane", s.HerdrPane), note("Enter checks whether the previous run ended before recovery."))
 	}
+	if sessionHasRecoverableConflictChoice(s) {
+		lines = append(lines, note("Press Enter from Sessions to choose which conversation to resume."))
+	}
 	for _, c := range s.Candidates {
 		lines = append(lines, kv("Candidate", c.ID), kv("  Project", orUnknown(c.Directory)))
 		if !c.LastSeen.IsZero() {
@@ -253,7 +265,7 @@ func (m harborModel) confirmView() string {
 		model = m.reviewedSelection.Model
 	}
 	lines := []string{"🚢 " + m.reviewed.Name, "", kv("Project", m.reviewed.WorkingDirectory), kv("Client", orUnknown(m.reviewed.CLI)), kv("Connection", strings.TrimSpace(m.reviewed.Mode+" "+model))}
-	if m.action == "resume" || m.action == "query-resume" {
+	if m.showRecoveryCommand() {
 		target := m.selectedRecoveryTarget()
 		if cmd := firstNonEmpty(exactClaudeRecoveryCommand(target), exactAGYRecoveryCommand(target)); cmd != "" {
 			lines = append(lines, kv("Command", cmd))

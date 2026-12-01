@@ -59,12 +59,23 @@ func (m harborModel) reviewActions() []uiAction {
 		disabled = missingConversationRecovery
 	}
 	if m.isEnterRecovery() && m.recoveryCursor < 0 {
-		disabled = "Choose a recovery target"
+		if m.choosingRecoveryTarget() {
+			disabled = "Pick 1 or 2 first"
+		} else {
+			disabled = "Choose a recovery target"
+		}
 	}
 	if m.recoveryRetry && m.isEnterRecovery() {
 		label = "Retry recovery"
 	}
-	return append(out, uiAction{ID: "review:enter", Key: "enter", Label: label, Primary: true, Disabled: disabled}, uiAction{ID: "evidence", Key: "i", Label: "Details"}, uiAction{ID: "review:esc", Key: "esc", Label: "Cancel"})
+	enterAction := uiAction{ID: "review:enter", Key: "enter", Label: label, Primary: true, Disabled: disabled}
+	if len(out) > 0 && disabled != "" {
+		if m.width < 46 && enterAction.Label == "Resume conversation" {
+			enterAction.Label = "Resume"
+		}
+		return append(out, uiAction{ID: "evidence", Key: "i", Label: "Details"}, uiAction{ID: "review:esc", Key: "esc", Label: "Cancel"}, enterAction)
+	}
+	return append(out, enterAction, uiAction{ID: "evidence", Key: "i", Label: "Details"}, uiAction{ID: "review:esc", Key: "esc", Label: "Cancel"})
 }
 func (m harborModel) reviewEvidence() []string {
 	lines := []string{}
@@ -129,6 +140,9 @@ func (m harborModel) reviewLayout() uiPage {
 			}
 		}
 		m.recoveryBody(&p)
+		if m.choosingRecoveryTarget() && p.Height >= 16 {
+			p.groupBand("Session", "")
+		}
 		p.field("", "", "Profile", cleanUI(m.profileDisplayLabel(m.reviewed.Profile)), false, false)
 	}
 	p.field("", "📂", "Project", cleanUI(m.reviewed.WorkingDirectory), false, false)
@@ -181,7 +195,7 @@ func (m harborModel) reviewLayout() uiPage {
 		p.field("", "💬", "Conversation", orUnknown(conversation), false, false)
 	}
 	isResume := m.action == "query-resume" || m.action == "resume"
-	if isResume && (m.recoveryBlocked == "" || claudeMagpieSession(m.reviewed)) && !(m.choosingRecoveryTarget() && m.recoveryCursor < 0) {
+	if m.showRecoveryCommand() {
 		target := m.selectedRecoveryTarget()
 		if cmd := firstNonEmpty(exactClaudeRecoveryCommand(target), exactAGYRecoveryCommand(target)); cmd != "" {
 			if claudeMagpieSession(target) {

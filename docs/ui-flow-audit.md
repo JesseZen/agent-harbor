@@ -1,5 +1,24 @@
 # UI 实机走查 — 2026-11-17
 
+## 冲突恢复目标选择与 `Sessions` 停机冲突提示（2026-12-01）
+
+已实现（`bridge/app_ui.go`、`bridge/app_enter_recovery.go`、`bridge/app_review_ui.go`、`bridge/sessions_presentation.go`、`bridge/app_sessions_ui.go`、`bridge/app_view.go`、`bridge/enter_recovery_test.go`、`bridge/tests/query_recovery_real.py`）：
+- **共享单选控件 `uiChoiceRow` / `(*uiPage).choiceRow`**：提供统一的单选圆点（`> ●` / `  ○`，ASCII 退化 `> (*)` / `  ( )`）、快捷键角标 `[1]` / `[2]`、主标签与按单元格宽截断的 muted 附注、全行悬停 `selBg` 与不重叠右侧滚动条的点击热区；禁用态隐藏数字角标并使用 `×` / `(x)` + `unavailable` 明确区分（零点击热区），完整支持 `NO_COLOR=1` 与 `AGENT_HARBOR_ASCII=1`。
+- **`Choose recovery target` 交互与防跳动**：
+  - 保留初始 `recoveryCursor == -1`（必须显式选 1/2 才启用确认），将候选项上方提示固定为 1 行高度（未选时 `warn` 色提示选 1 或 2，选后切换为同高 `section` 色中性提示，彻底消除选中后整页上跳 1 行）；
+  - 补全候选项区分元数据：用 grapheme 安全的 `shortConversationID` 展示短 ID（不露完整 UUID，并对标题中嵌入的大小写候选 UUID 做缩写脱敏），修复 `Conversation.Status == "conflict"` 时漏掉 `Originally saved` 的 `ObservedAt` 时间戳，AGY 候选项依次回退读取 `.pbtxt` 注解标题与匹配 `ConversationID` 的 `AGYStatus` 标题/时间；
+  - 高度 `>= 16` 时在候选项与只读会话字段间加入共享 `groupBand("Session", "")` 分隔，`44×12` / `46×15` 紧凑高度省去横条以保留全部选项与底栏；
+  - 统一 `showRecoveryCommand()` 守卫，确保未选目标前摘要页与 `i Details` 均不提前展示恢复命令；
+  - 存在 `b Use recorded model` / `a Use saved conversation` 且主确认动作禁用时，优先排列活跃动作并在 `< 46` 列收紧禁用标签，确保 `Details` / `Cancel` 在 `41`–`57` 列均不丢热区。
+- **`Sessions` 停机冲突统一资格判定与可操作提示**：抽出共享 `sessionHasRecoverableConflictChoice`（要求非 External/Archived/Running、无离线告警、已启动、有 Profile 绑定、`Presence` 为 `historical_exit`/`confirmed_exit` 且存在 2 个有效候选），在宽屏右栏预览（非搜索焦态）与 `i Details` 明确提示 `Press Enter to choose which conversation to resume.`，并将 `Sessions` 底栏主动作收敛为满足资格才显示 `Choose recovery target`（否则退回 `Check recovery`）。
+
+验证结果（macOS arm64）：
+- 隔离 `env -i` 下 `GOWORK=off go vet ./...` 与 `-race` 专项组（`TestChoiceRow*`、`TestEnterRecovery*`、`TestReview*`、`TestSessionsPreviewStoppedConflict*`、`TestCodexSelection*`、`TestStoppedPreview*`、`TestHeaderControls*`，覆盖 `44×12`/`41×16`/`46×15`/`57×21`/`105×33` 彩色/`NO_COLOR`/`ASCII`、CJK 截断边界、TrueColor `selBg`、滚动条热区边界、Magpie 缺 Profile 窄屏底栏与 AGY `Details` 命令守卫）全部通过。
+- 隔离真实 Herdr `0.9.5` / tmux 四尺寸（外层 `160×45`、`100×30`、`80×24`、`60×24`）使用编译版 `agent-harbor` 实测通过并完成 Chrome TrueColor ANSI 重渲染目检，核对宽屏右栏可操作提示、`Choose recovery target` 未选/选 `1`/切 `2` 零跳动、`Session` 分隔条及 `60×24` 紧凑收束。
+
+待验证项：
+- `query_recovery_real.py` 实机端到端、Unicode 15 PNG 渲染复核、Linux amd64 / 远端工作区实机、真实登录态 AGY 冲突恢复与原生终端像素截图。
+
 ## Claude Code Stage 3（2026-12-01）
 
 | 入口 | 已实现的行为 |

@@ -1,5 +1,11 @@
 # Harbor 视觉一致性检查
 
+## 冲突恢复目标选择与 `Sessions` 停机冲突提示（2026-12-01）
+
+`Choose recovery target` 接入 `bridge/app_ui.go` 新增的共享单选控件 `choiceRow`，延续 Harbor 深灰底色、`> ` + `brand` 光标、`selBg` 鼠标悬停与固定两行底栏：未选态以 `  ○ [1]` / `  ○ [2]` 与 `warn` 顶部提示明确区分于静态说明，选定后切换为同高度 `section` 提示与 `> ● [1]` / `> ● [2]`（ASCII 退化 `  ( )` / `> (*)`，禁用态退化 `  ×` / `  (x)` + `unavailable` 且隐藏角标），切换选项时行位置零跳动。候选项以 `shortConversationID`、时间戳和（Codex/AGY）标题横向串联并按单元格宽度无折行截断，右侧热区止于滚动条列之前。高度 `>= 16` 时使用 `groupBand("Session", "")` 将交互选择区与只读 `Profile`/`Project`/`Client`/`Connection` 字段清晰区隔，`44×12` 与 `60×24`（内层 `46×15`）紧凑高度省略横条确保双候选与底栏完整可见。`Sessions` 宽屏右栏对可二选一的停机冲突在告警行下以单行 `value` 色展示 `Press Enter to choose which conversation to resume.`（最小分栏右宽 54 列内不截断，搜索焦态自动隐藏）。
+
+已在 macOS arm64 完成 Go 五尺寸（`44×12`/`41×16`/`46×15`/`57×21`/`105×33`）× 彩色/`NO_COLOR`/`ASCII` 零溢出与 TrueColor `selBg` 单测，以及隔离真实 Herdr `0.9.5` / tmux 四尺寸（外层 `160×45`、`100×30`、`80×24`、`60×24`）实机捕获与 Chrome ANSI 重渲染目检。Unicode 15 PNG 重渲染、Linux/远端工作区实机与原生终端像素截图待补。
+
 ## Claude Code Stage 3（2026-12-01）
 
 - New session 复用 Connection 步进器。Magpie 模式下增加 Instance 和 API Model，复用网关与模型抽屉和窄屏选择页。模型选择页在主动作旁保留辅助路由披露。

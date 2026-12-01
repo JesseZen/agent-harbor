@@ -236,10 +236,27 @@ func (m harborModel) previewHeaderContext(view sessionView, width int, expanded 
 			diagnosis = badge
 		}
 		lines = append(lines, paint(fg(role), ansi.Truncate(cleanUI(diagnosis), width, "…")))
+		if m.searchFocus != "sessions" && sessionHasRecoverableConflictChoice(view) {
+			lines = append(lines, paint(fg("value"), ansi.Truncate("Press Enter to choose which conversation to resume.", width, "…")))
+		}
 	} else if view.Runtime.LaunchPending && !view.Runtime.InteractiveReady {
 		lines = append(lines, paint(fg("muted"), ansi.Truncate("Waiting for interactive readiness", width, "…")))
 	}
 	return lines
+}
+
+func sessionHasRecoverableConflictChoice(view sessionView) bool {
+	if view.External || view.Archived || view.Running || view.DiscoveryWarning != "" || !view.Started || view.Profile == nil {
+		return false
+	}
+	if view.Runtime.Presence != "historical_exit" && view.Runtime.Presence != "confirmed_exit" {
+		return false
+	}
+	if !recoveryConflict(view.session) {
+		return false
+	}
+	candidates, err := recoveryCandidates(view.session)
+	return err == nil && len(candidates) >= 2
 }
 
 func previewConnection(view sessionView) string {

@@ -126,7 +126,11 @@ func (m harborModel) sessionActions(more bool) []uiAction {
 		label = "Resume conversation"
 	}
 	if s.Runtime.Presence != "observed" && recoveryConflict(s.session) {
-		label = "Choose recovery target"
+		if sessionHasRecoverableConflictChoice(s) {
+			label = "Choose recovery target"
+		} else {
+			label = "Check recovery"
+		}
 	}
 	if s.External {
 		label = "Enter terminal"

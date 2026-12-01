@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -15,6 +16,41 @@ func (m harborModel) isEnterRecovery() bool {
 
 func (m harborModel) choosingRecoveryTarget() bool {
 	return m.isEnterRecovery() && len(m.recoveryCandidates) > 1 && m.recoveryBlocked == "" && !m.recoveryRetry
+}
+
+func (m harborModel) showRecoveryCommand() bool {
+	return (m.action == "query-resume" || m.action == "resume") &&
+		(m.recoveryBlocked == "" || claudeMagpieSession(m.reviewed)) &&
+		!(m.choosingRecoveryTarget() && m.recoveryCursor < 0)
+}
+
+func replaceAllCaseInsensitive(s, old, repl string) string {
+	if old == "" {
+		return s
+	}
+	re, err := regexp.Compile("(?i)" + regexp.QuoteMeta(old))
+	if err != nil {
+		return strings.ReplaceAll(s, old, repl)
+	}
+	return re.ReplaceAllLiteralString(s, repl)
+}
+
+func sanitizeRecoveryTitle(title string, ids ...string) string {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return ""
+	}
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		short := shortConversationID(id)
+		if short != id {
+			title = replaceAllCaseInsensitive(title, id, short)
+		}
+	}
+	return title
 }
 
 func (m harborModel) selectedRecoveryTarget() session {
@@ -66,16 +102,30 @@ func (m harborModel) inspectEnter(expected sessionView, recheck bool) (tea.Model
 					msg.claudeConnectionChanged, msg.blocked = m.service.ClaudeRecoveryConnectionChanged(v.session)
 				}
 			}
+			candidateIDs := make([]string, 0, len(msg.candidates))
+			for _, c := range msg.candidates {
+				candidateIDs = append(candidateIDs, c.Reference.Value)
+			}
 			for index := range msg.candidates {
 				candidate := &msg.candidates[index]
 				candidate.Title = names[candidate.Reference.Value]
+				if candidate.Title == "" && v.CLI == agyClient {
+					candidate.Title = agyAnnotationTitle(v.session, candidate.Reference.Value)
+					if candidate.Title == "" && v.AGYStatus != nil && strings.TrimSpace(v.AGYStatus.ConversationID) == candidate.Reference.Value {
+						candidate.Title = strings.TrimSpace(v.AGYStatus.ConversationTitle)
+					}
+				}
+				candidate.Title = sanitizeRecoveryTitle(candidate.Title, candidateIDs...)
 				for _, evidence := range v.Candidates {
 					if evidence.ID == candidate.Reference.Value && evidence.LastSeen.After(candidate.Seen) {
 						candidate.Seen = evidence.LastSeen
 					}
 				}
-				if c := v.Conversation; c != nil && c.Status == "observed" && c.Reference == candidate.Reference && c.ObservedAt.After(candidate.Seen) {
+				if c := v.Conversation; c != nil && (c.Status == "observed" || c.Status == "conflict") && c.Reference == candidate.Reference && c.ObservedAt.After(candidate.Seen) {
 					candidate.Seen = c.ObservedAt
+				}
+				if candidate.Seen.IsZero() && v.CLI == agyClient && v.AGYStatus != nil && strings.TrimSpace(v.AGYStatus.ConversationID) == candidate.Reference.Value && v.AGYStatus.UpdatedAt.After(candidate.Seen) {
+					candidate.Seen = v.AGYStatus.UpdatedAt
 				}
 				if v.Mode == "magpie" && v.CLI == "codex" && !joinedCodex(v.session) && msg.blocked == nil {
 					selection, err := m.service.CodexSelection(m.refreshContext, recoveryTarget(v.session, candidate.Reference))
@@ -152,15 +202,27 @@ func (m harborModel) chooseRecoveryCandidate(index int) harborModel {
 	return m
 }
 
-func recoveryCandidateText(candidate recoveryCandidate) string {
-	label := candidate.Label
+func recoveryCandidateMeta(candidate recoveryCandidate, knownIDs ...string) string {
+	parts := make([]string, 0, 3)
+	if id := strings.TrimSpace(candidate.Reference.Value); id != "" {
+		parts = append(parts, shortConversationID(id))
+	}
 	if !candidate.Seen.IsZero() {
-		label += " · " + candidate.Seen.Local().Format("Jan 2 15:04")
+		parts = append(parts, candidate.Seen.Local().Format("Jan 2 15:04"))
 	}
-	if candidate.Title != "" {
-		label += " · " + candidate.Title
+	ids := append([]string{candidate.Reference.Value}, knownIDs...)
+	if title := sanitizeRecoveryTitle(candidate.Title, ids...); title != "" {
+		parts = append(parts, title)
 	}
-	return cleanUI(label)
+	return cleanUI(strings.Join(parts, " · "))
+}
+
+func recoveryCandidateText(candidate recoveryCandidate, knownIDs ...string) string {
+	label := cleanUI(candidate.Label)
+	if meta := recoveryCandidateMeta(candidate, knownIDs...); meta != "" {
+		return label + " · " + meta
+	}
+	return label
 }
 
 func (m harborModel) recoveryBody(p *uiPage) {
@@ -172,14 +234,28 @@ func (m harborModel) recoveryBody(p *uiPage) {
 	}
 	if m.choosingRecoveryTarget() {
 		if m.recoveryCursor < 0 {
-			p.line(paint(fg("muted"), "Choose a conversation (↑↓ or click):"))
+			prompt := "⚠ Choose target (1/2, ↑↓ or click):"
+			if p.Width >= 58 {
+				prompt = "⚠ Multiple conversations — pick 1 or 2 (↑↓ or click):"
+			}
+			p.line(paint(fg("warn"), prompt))
+		} else {
+			p.line(paint(fg("section"), "Target selected (1/2 or ↑↓ to switch):"))
+		}
+		knownIDs := make([]string, 0, len(m.recoveryCandidates))
+		for _, c := range m.recoveryCandidates {
+			knownIDs = append(knownIDs, c.Reference.Value)
 		}
 		for index, candidate := range m.recoveryCandidates {
 			id := "recovery-candidate:" + strconv.Itoa(index)
 			row := m.rowStyle(id, index == m.recoveryCursor, false)
-			y := len(p.Lines)
-			p.line(row.line(row.marker()+recoveryCandidateText(candidate), "text", p.Width-2))
-			p.hit(id, 1, y, p.Width-2, 1)
+			p.choiceRow(uiChoiceRow{
+				ID:    id,
+				Key:   strconv.Itoa(index + 1),
+				Label: candidate.Label,
+				Meta:  recoveryCandidateMeta(candidate, knownIDs...),
+				Row:   row,
+			})
 		}
 	} else if m.recoveryCursor >= 0 && m.recoveryCursor < len(m.recoveryCandidates) {
 		p.field("", "💬", "Conversation", recoveryCandidateText(m.recoveryCandidates[m.recoveryCursor]), false, false)

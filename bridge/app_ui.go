@@ -332,6 +332,97 @@ func (p *uiPage) listRow(id, icon, label, value string, row uiRowStyle) {
 	p.fieldLine(id, icon, label, value, row.marker(), row.style("text"), row.style("value"), false)
 }
 
+type uiChoiceRow struct {
+	ID    string
+	Key   string
+	Label string
+	Meta  string
+	Row   uiRowStyle
+}
+
+// choiceRow renders a reusable single-select radio option with an optional
+// shortcut badge ([1], [2]) and muted metadata suffix. It preserves NO_COLOR
+// and ASCII legibility, truncates cleanly to a single line without wrapping,
+// and registers the full row width as a mouse hit target.
+func (p *uiPage) choiceRow(r uiChoiceRow) {
+	y := len(p.Lines)
+	lineW := max(1, p.Width-2)
+	active := r.Row.cursor || r.Row.selected
+
+	radio := "○ "
+	if r.Row.disabled {
+		radio = "× "
+	} else if active {
+		radio = "● "
+	}
+	if asciiUI() {
+		switch {
+		case r.Row.disabled:
+			radio = "(x) "
+		case active:
+			radio = "(*) "
+		default:
+			radio = "( ) "
+		}
+	}
+	prefixText := r.Row.marker() + radio
+	keyText := ""
+	if !r.Row.disabled {
+		if k := cleanUI(strings.TrimSpace(r.Key)); k != "" {
+			keyText = "[" + k + "] "
+		}
+	}
+	labelText := cleanUI(r.Label)
+	metaText := cleanUI(strings.TrimSpace(r.Meta))
+	if r.Row.disabled {
+		if metaText == "" {
+			metaText = "unavailable"
+		} else {
+			metaText += " · unavailable"
+		}
+	}
+
+	prefixStyle := r.Row.style("value")
+	keyStyle := r.Row.style("section")
+	labelStyle := r.Row.style("text")
+	metaStyle := r.Row.style("muted")
+	if active && !r.Row.disabled {
+		prefixStyle = r.Row.style("text").Bold(true)
+		keyStyle = r.Row.style("text").Bold(true)
+		labelStyle = labelStyle.Bold(true)
+		metaStyle = r.Row.style("value")
+	}
+
+	used := 0
+	var b strings.Builder
+	writeSeg := func(text string, st lipgloss.Style) {
+		if used >= lineW || text == "" {
+			return
+		}
+		fitted := ansi.Truncate(text, lineW-used, "…")
+		w := ansi.StringWidth(fitted)
+		if w == 0 {
+			return
+		}
+		b.WriteString(paint(st, fitted))
+		used += w
+	}
+
+	writeSeg(prefixText, prefixStyle)
+	writeSeg(keyText, keyStyle)
+	writeSeg(labelText, labelStyle)
+	if metaText != "" && lineW-used >= 6 {
+		writeSeg(" · "+metaText, metaStyle)
+	}
+	if used < lineW {
+		b.WriteString(paint(r.Row.style("muted"), strings.Repeat(" ", lineW-used)))
+	}
+	p.line(b.String())
+	if !r.Row.disabled {
+		p.hit(r.ID, 1, y, lineW, 1)
+	}
+}
+
 func (p uiPage) fieldColumn() int {
 	return max(p.FieldColumn, min(24, max(20, p.Width/3)))
 }

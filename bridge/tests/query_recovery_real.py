@@ -175,12 +175,12 @@ try:
   state_path.write_text(json.dumps([altered]))
   popup();key('Enter');wait('Choose recovery target');wait('Originally saved');wait('Last reported');capture_ansi('conflict-recovery')
   time.sleep(.3);key('Enter');wait('Choose recovery target');assert records()==[altered], 'Enter without a choice wrote a target'
-  key('Down');wait('> Last reported')
+  key('Down');wait('> ● [2] Last reported')
   if a.width==160:
    tm('resize-window','-t','app:0','-x','60','-y','24')
-   until(lambda: all(len(line.rstrip())<=60 for line in capture().splitlines()) and '> Last reported' in capture(),'selected target at 60 columns')
+   until(lambda: all(len(line.rstrip())<=60 for line in capture().splitlines()) and '> ● [2] Last reported' in capture(),'selected target at 60 columns')
    wait('↑↓/jk select');capture_ansi('conflict-resized',60)
-   tm('resize-window','-t','app:0','-x',str(a.width),'-y',str(a.height));wait('> Last reported')
+   tm('resize-window','-t','app:0','-x',str(a.width),'-y',str(a.height));wait('> ● [2] Last reported')
   key('Enter');wait(SECOND);wait('Ask Codex')
   final=records()[0]
   assert final['codex_session_id']==reported['value'] and final['profile']==rec['profile'] and final['mode']==rec['mode']

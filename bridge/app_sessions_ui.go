@@ -649,6 +649,38 @@ func renderCollapsedRollup(rollup sessionRollup, row uiRowStyle) string {
 	return paint(row.style("muted"), " "+total)
 }
 
+func sessionObserverAlerts(s sessionView, row uiRowStyle) string {
+	if s.Runtime.Presence != "observed" {
+		return ""
+	}
+	parts := make([]string, 0, 2)
+	if (s.Runtime.Activity == "idle" || s.Runtime.Activity == "done") && s.Runtime.BackgroundActivity != "" {
+		bg := cleanUI(s.Runtime.BackgroundActivity)
+		if asciiUI() {
+			bg = strings.TrimSpace(strings.TrimPrefix(bg, "⧗"))
+			bg = "~" + bg
+		}
+		parts = append(parts, paint(row.style("warn"), bg))
+	}
+	if !s.External && s.CLI == "codex" && s.CodexStatus != nil {
+		warnings := evalCodexSidebarWarnings(s.CodexStatus)
+		if v := warnings["ctx_crit"]; v != "" {
+			parts = append(parts, paint(row.style("bad"), v))
+		} else if v := warnings["ctx_warn"]; v != "" {
+			parts = append(parts, paint(row.style("warn"), v))
+		}
+		if v := warnings["quota_crit"]; v != "" {
+			parts = append(parts, paint(row.style("bad"), v))
+		} else if v := warnings["quota_warn"]; v != "" {
+			parts = append(parts, paint(row.style("warn"), v))
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return paint(row.style("text"), " ") + strings.Join(parts, paint(row.style("muted"), " · "))
+}
+
 func (m harborModel) renderSessionPrimaryLine(entry sessionListEntry, row uiRowStyle, width int, wide bool, suffix string) string {
 	s := entry.view
 	meta := entry.tree
@@ -662,10 +694,14 @@ func (m harborModel) renderSessionPrimaryLine(entry sessionListEntry, row uiRowS
 	if meta.Active && meta.HasChildren && meta.Collapsed && meta.Rollup.Total > 0 {
 		rollup = renderCollapsedRollup(meta.Rollup, row)
 	}
-	buildRight := func(withRollup bool) string {
+	alerts := sessionObserverAlerts(s, row)
+	buildRight := func(withRollup, withAlerts bool) string {
 		r := ""
 		if withRollup && rollup != "" {
 			r = rollup
+		}
+		if withAlerts && alerts != "" {
+			r += alerts
 		}
 		if !wide && word != "" {
 			r += paint(row.style("text"), " ") + word
@@ -678,10 +714,14 @@ func (m harborModel) renderSessionPrimaryLine(entry sessionListEntry, row uiRowS
 		pinPrefix = "📌 "
 	}
 	pinW := ansi.StringWidth(pinPrefix)
-	right := buildRight(true)
+	right := buildRight(true, true)
 	space := width - prefixW - 2 - ansi.StringWidth(right)
+	if alerts != "" && space-pinW < 8 {
+		right = buildRight(true, false)
+		space = width - prefixW - 2 - ansi.StringWidth(right)
+	}
 	if rollup != "" && space-pinW < 6 {
-		right = buildRight(false)
+		right = buildRight(false, false)
 		space = width - prefixW - 2 - ansi.StringWidth(right)
 	}
 	space = max(1, space)

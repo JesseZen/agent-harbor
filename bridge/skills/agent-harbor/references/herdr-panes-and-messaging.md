@@ -14,7 +14,7 @@ Choose the layout that fits the task while keeping user focus undisturbed (`--no
 
 Parse `pane_id`, `ready`, `agent_status`, and `herdr_bin` from the JSON returned by `ah new` or `ah resume`. If `herdr_bin` is omitted or empty, fall back to `herdr` on `PATH` (when `HERDR_ENV=1`).
 
-Always check `ready == true` before prompting. If `ready == false` or `agent_status == "blocked"`, inspect the pane first and ask the user before approving anything:
+Always check `ready == true` before prompting. If `ready == false` or `agent_status == "blocked"`, inspect the visible pane first: you may confirm a workspace-trust prompt for a project or worktree directory the user explicitly authorized, but never auto-approve command permissions, logins, or trust prompts for unrelated paths:
 
 ```bash
 HERDR="${herdr_bin:-herdr}"
@@ -49,6 +49,6 @@ When you need terminal-level control over another running agent pane (for exampl
 
 Keep these boundaries when using `send-keys`:
 - **Do not drive interactive client menus (such as `/model` or `/permissions`) via simulated keystrokes** to change model, reasoning, or sandbox settings — use `ah edit` instead, which validates options, keeps Harbor metadata in sync, and handles startup-level flags reliably.
-- **Never send `enter` or keys to approve trust, login, or permission prompts** when `agent_status` is `blocked`; read the pane and ask the user.
+- **Never send `enter` or keys to approve login, command-permission, or unrelated trust prompts** when `agent_status` is `blocked`; read the pane and ask the user. Exception: if the visible screen is specifically a workspace-trust prompt for the exact project or worktree directory the user explicitly asked you to launch in, you may confirm it after verifying the displayed path.
 
 If the agent is in an alternate-screen TUI and a long reply scrolled beyond `recent-unwrapped`, ask it in a follow-up prompt to write its full reply to a temporary Markdown file and return the path, then read that file directly.

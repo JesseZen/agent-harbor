@@ -53,6 +53,7 @@ tab_bar_right = []
 row_gap = 0
 rows = [
   ["state_icon", { token = "pane", fg = "#cdd6f4", bold = true, dim = false }, { token = "agent", fg = "#89b4fa", bold = false, rules = [{ equals = "claude", fg = "#fab387" }, { equals = "pi", fg = "#94e2d5" }] }],
+  [{ token = "$bg", fg = "#f9e2af" }, { token = "$ctx_warn", fg = "#f9e2af" }, { token = "$ctx_crit", fg = "#f38ba8" }, { token = "$quota_warn", fg = "#f9e2af" }, { token = "$quota_crit", fg = "#f38ba8" }],
 ]
 
 [[keys.command]]

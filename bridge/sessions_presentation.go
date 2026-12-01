@@ -224,6 +224,12 @@ func (m harborModel) previewHeaderContext(view sessionView, width int, expanded 
 	} else if !view.External && view.CLI == "codex" && view.CodexStatus != nil {
 		lines = append(lines, m.previewCodexStatus(view.CodexStatus, width, expanded)...)
 	}
+	if view.Runtime.Presence == "observed" && (view.Runtime.Activity == "idle" || view.Runtime.Activity == "done") && view.Runtime.BackgroundActivity != "" {
+		bg := strings.TrimSpace(strings.TrimPrefix(cleanUI(view.Runtime.BackgroundActivity), "⧗"))
+		if bg != "" {
+			lines = append(lines, paint(fg("warn"), ansi.Truncate("Background: "+bg, width, "…")))
+		}
+	}
 	if badge, role := sessionStatusBadge(view); badge != "" && badge != "Offline" {
 		diagnosis := sessionAttention(view)
 		if diagnosis == "" {

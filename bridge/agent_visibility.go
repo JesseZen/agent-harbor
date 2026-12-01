@@ -12,37 +12,40 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"time"
 )
 
 type runtimeObservation struct {
-	Reference        *herdrIdentity `json:"observed_reference,omitempty"`
-	SnapshotAt       time.Time      `json:"snapshot_at"`
-	Instance         string         `json:"instance,omitempty"`
-	Activity         string         `json:"activity"`
-	Presence         string         `json:"presence"`
-	Source           string         `json:"source"`
-	ObservedAt       time.Time      `json:"observed_at"`
-	Workspace        string         `json:"workspace_id,omitempty"`
-	Terminal         string         `json:"terminal_id,omitempty"`
-	LaunchPending    bool           `json:"launch_pending"`
-	InteractiveReady bool           `json:"interactive_ready"`
-	Associated       bool           `json:"associated"`
-	RunVerified      bool           `json:"run_verified,omitempty"`
+	Reference          *herdrIdentity `json:"observed_reference,omitempty"`
+	SnapshotAt         time.Time      `json:"snapshot_at"`
+	Instance           string         `json:"instance,omitempty"`
+	Activity           string         `json:"activity"`
+	Presence           string         `json:"presence"`
+	Source             string         `json:"source"`
+	ObservedAt         time.Time      `json:"observed_at"`
+	Workspace          string         `json:"workspace_id,omitempty"`
+	Terminal           string         `json:"terminal_id,omitempty"`
+	LaunchPending      bool           `json:"launch_pending"`
+	InteractiveReady   bool           `json:"interactive_ready"`
+	Associated         bool           `json:"associated"`
+	RunVerified        bool           `json:"run_verified,omitempty"`
+	BackgroundActivity string         `json:"background_activity,omitempty"`
 }
 
 type herdrAgent struct {
-	Terminal         string         `json:"terminal_id"`
-	Workspace        string         `json:"workspace_id"`
-	Activity         string         `json:"agent_status"`
-	LaunchPending    bool           `json:"launch_pending"`
-	InteractiveReady bool           `json:"interactive_ready"`
-	Reference        *herdrIdentity `json:"agent_session"`
-	Pane             string         `json:"pane_id"`
-	Tab              string         `json:"tab_id"`
-	Client           string         `json:"agent"`
-	Name             string         `json:"name"`
-	Directory        string         `json:"cwd"`
+	Terminal         string            `json:"terminal_id"`
+	Workspace        string            `json:"workspace_id"`
+	Activity         string            `json:"agent_status"`
+	LaunchPending    bool              `json:"launch_pending"`
+	InteractiveReady bool              `json:"interactive_ready"`
+	Reference        *herdrIdentity    `json:"agent_session"`
+	Pane             string            `json:"pane_id"`
+	Tab              string            `json:"tab_id"`
+	Client           string            `json:"agent"`
+	Name             string            `json:"name"`
+	Directory        string            `json:"cwd"`
+	Tokens           map[string]string `json:"tokens,omitempty"`
 }
 
 const agentDiscoveryWarning = "Herdr agent discovery unavailable; recorded sessions are preserved. Reopen the managed workspace and refresh."
@@ -180,7 +183,11 @@ func agentObservation(a herdrAgent, at time.Time, associated bool) runtimeObserv
 	default:
 		activity = "unknown"
 	}
-	return runtimeObservation{Reference: a.Reference, Activity: activity, Presence: "observed", Source: "herdr.agent.list", ObservedAt: at, Workspace: a.Workspace, Terminal: a.Terminal, LaunchPending: a.LaunchPending, InteractiveReady: a.InteractiveReady, Associated: associated}
+	bg := ""
+	if (activity == "idle" || activity == "done") && len(a.Tokens) > 0 {
+		bg = strings.TrimSpace(cleanUI(a.Tokens["bg"]))
+	}
+	return runtimeObservation{Reference: a.Reference, Activity: activity, Presence: "observed", Source: "herdr.agent.list", ObservedAt: at, Workspace: a.Workspace, Terminal: a.Terminal, LaunchPending: a.LaunchPending, InteractiveReady: a.InteractiveReady, Associated: associated, BackgroundActivity: bg}
 }
 
 func conversationAssociationWarning(s session, ref *herdrIdentity) string {

@@ -125,6 +125,8 @@ func run(args []string) error {
 			return errors.New("usage: _refresh-session-names")
 		}
 		return refreshAutomaticSessionNames()
+	case "_sidebar-observer":
+		return runSidebarObserverCommand(args[1:])
 	case "_agy-statusline":
 		return agyStatusLineCommand(args[1:])
 	case "_codex-statusline":

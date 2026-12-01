@@ -45,7 +45,7 @@ ah new --pane --dir "$PWD" \
   --placement split --direction right --no-focus --wait --yes --json
 ```
 
-Then check `ready == true` (never auto-approve `agent_status == "blocked"`), send prompts via `"${herdr_bin:-herdr}" agent prompt "$pane_id" "..." --wait --timeout 300000`, and read with `agent read "$pane_id" --source recent-unwrapped --lines 200`.
+Then check `ready == true` (if `agent_status == "blocked"`, inspect with `agent read` first: you may confirm a workspace-trust prompt for a project/worktree path the user explicitly authorized, but never auto-approve command permissions, logins, or unrelated paths), send prompts via `"${herdr_bin:-herdr}" agent prompt "$pane_id" "..." --wait --timeout 300000`, and read with `agent read "$pane_id" --source recent-unwrapped --lines 200`.
 
 ## Reference guides (read on demand)
 

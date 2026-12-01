@@ -222,6 +222,7 @@ tab_bar_right = []
 row_gap = 0
 rows = [
   ["state_icon", { token = "pane", fg = "#cdd6f4", bold = true, dim = false }, { token = "agent", fg = "#89b4fa", bold = false, rules = [{ equals = "claude", fg = "#fab387" }, { equals = "pi", fg = "#94e2d5" }] }],
+  [{ token = "$bg", fg = "#f9e2af" }, { token = "$ctx_warn", fg = "#f9e2af" }, { token = "$ctx_crit", fg = "#f38ba8" }, { token = "$quota_warn", fg = "#f9e2af" }, { token = "$quota_crit", fg = "#f38ba8" }],
 ]
 
 [[keys.command]]
@@ -241,6 +242,15 @@ width = "80%%"
 height = "80%%"
 `, app, magpie)
 	return applyShortcutOverrides(config, bin, p)
+}
+
+func previousSingleRowConfigWithShortcuts(bin string, p shortcutPreferences) string {
+	return strings.Replace(
+		configWithShortcuts(bin, p),
+		"  [{ token = \"$bg\", fg = \"#f9e2af\" }, { token = \"$ctx_warn\", fg = \"#f9e2af\" }, { token = \"$ctx_crit\", fg = \"#f38ba8\" }, { token = \"$quota_warn\", fg = \"#f9e2af\" }, { token = \"$quota_crit\", fg = \"#f38ba8\" }],\n",
+		"",
+		1,
+	)
 }
 
 func previousCompactConfigWithShortcuts(bin string, p shortcutPreferences) string {
@@ -288,12 +298,12 @@ func applyShortcutOverrides(config, bin string, p shortcutPreferences) string {
 }
 
 func recognizedHerdrConfig(config, bin string, p shortcutPreferences) bool {
-	if config == configWithShortcuts(bin, p) || config == previousCompactConfigWithShortcuts(bin, p) || config == previousConfigWithShortcuts(bin, p) {
+	if config == configWithShortcuts(bin, p) || config == previousSingleRowConfigWithShortcuts(bin, p) || config == previousCompactConfigWithShortcuts(bin, p) || config == previousConfigWithShortcuts(bin, p) {
 		return true
 	}
 	if p == defaultShortcuts() {
 		legacy := legacyDefaultShortcuts()
-		if config == configWithShortcuts(bin, legacy) || config == previousCompactConfigWithShortcuts(bin, legacy) || config == previousConfigWithShortcuts(bin, legacy) || config == legacyHerdrConfig(bin) {
+		if config == configWithShortcuts(bin, legacy) || config == previousSingleRowConfigWithShortcuts(bin, legacy) || config == previousCompactConfigWithShortcuts(bin, legacy) || config == previousConfigWithShortcuts(bin, legacy) || config == legacyHerdrConfig(bin) {
 			return true
 		}
 	}

@@ -1,0 +1,837 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+const restoreFixtureSnapshot = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+const restoreFixturePreSnapshot = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+const restoreFixtureWorkspace = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+func backupRestoreFixture(t *testing.T) (base, root, home string) {
+	t.Helper()
+	base = t.TempDir()
+	root, home = filepath.Join(base, "harbor"), filepath.Join(base, "home")
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", root)
+	t.Setenv("HOME", home)
+	t.Setenv("HERDR_SOCKET_PATH", "")
+	t.Setenv("AGENT_HARBOR_HERDR_BIN", filepath.Join(base, "no-herdr"))
+	t.Setenv(originalEnvKey, "")
+	if err := os.Unsetenv(originalEnvKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(home, 0700); err != nil {
+		t.Fatal(err)
+	}
+	return base, root, home
+}
+
+func backupFixtureWrite(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func backupFixtureJSON(t *testing.T, path string, value any) {
+	t.Helper()
+	data, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backupFixtureWrite(t, path, string(data))
+}
+
+func backupFixtureManifest(source string) backupManifest {
+	return backupManifest{Version: backupManifestVersion, SourceBridgeHome: source, SourceWorkspaceID: restoreFixtureWorkspace,
+		StageHarborPath: backupStageHarborDir(source), IncludeProjects: true}
+}
+
+func backupFixtureHooks(t *testing.T, m backupManifest, build func(string, string)) {
+	t.Helper()
+	read, extract, pre := restoreReadManifestHook, restoreExtractSnapshotHook, restorePreRollbackHook
+	t.Cleanup(func() {
+		restoreReadManifestHook, restoreExtractSnapshotHook, restorePreRollbackHook = read, extract, pre
+	})
+	restoreReadManifestHook = func(_ context.Context, selector string, opts backupListOptions) (backupManifest, string, error) {
+		if selector == "" || opts.IncludeIncomplete {
+			t.Fatalf("unverified snapshot selection: %q %#v", selector, opts)
+		}
+		return m, restoreFixtureSnapshot, nil
+	}
+	restoreExtractSnapshotHook = func(_ context.Context, id, extractDir string, opts backupListOptions) (backupManifest, string, error) {
+		if id != restoreFixtureSnapshot || opts.IncludeIncomplete {
+			t.Fatalf("extraction did not pin a complete snapshot: %q %#v", id, opts)
+		}
+		if build == nil {
+			t.Fatal("unexpected snapshot extraction")
+		}
+		build(extractDir, restoreExtractedPath(extractDir, m.StageHarborPath))
+		return m, id, nil
+	}
+	restorePreRollbackHook = func(context.Context) (backupRunResult, error) {
+		t.Fatal("unexpected pre-rollback snapshot")
+		return backupRunResult{}, nil
+	}
+}
+
+func backupFixtureStage(t *testing.T, payload, repo string, profiles []profile, sessions []session) {
+	t.Helper()
+	if profiles == nil {
+		profiles = []profile{}
+	}
+	if sessions == nil {
+		sessions = []session{}
+	}
+	backupFixtureJSON(t, filepath.Join(payload, "state", "profiles.json"), profileRegistry{
+		Version: 1, WorkspaceID: restoreFixtureWorkspace, Profiles: profiles,
+	})
+	backupFixtureJSON(t, filepath.Join(payload, "state", "sessions.json"), sessions)
+	cfg := defaultBackupConfig()
+	cfg.Repository, cfg.ScheduleMinutes, cfg.WriterWorkspaceID = repo, 30, restoreFixtureWorkspace
+	backupFixtureJSON(t, filepath.Join(payload, "state", "backup", "backup.json"), cfg)
+}
+
+func backupFixtureMustRead(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestBackupRestoreDryRunCLIAndForeignTargets(t *testing.T) {
+	base, root, _ := backupRestoreFixture(t)
+	source := filepath.Join(base, "source")
+	project := filepath.Join(base, "old", "one")
+	newRoot := filepath.Join(base, "projects")
+	target := filepath.Join(newRoot, "one")
+	repo := filepath.Join(base, "repo")
+	rclone := filepath.Join(base, "rclone.conf")
+	m := backupFixtureManifest(source)
+	m.Projects = []backupProjectManifest{{ID: "project", OriginalPath: project, FileCount: 3}}
+	backupFixtureHooks(t, m, nil)
+	read := restoreReadManifestHook
+	restoreReadManifestHook = func(ctx context.Context, snapshot string, opts backupListOptions) (backupManifest, string, error) {
+		if snapshot != "01234567" || opts.Repository != repo || opts.RcloneConfig != rclone ||
+			string(opts.PasswordFromStdin) != "fixture-password" {
+			t.Errorf("restore flags did not reach the manifest reader")
+		}
+		return read(ctx, snapshot, opts)
+	}
+	args := []string{"--snapshot", "01234567", "--repo", repo, "--rclone-config", rclone,
+		"--password-stdin", "--save-password", "--projects-root", newRoot, "--dry-run", "--json",
+		"--map-dir", filepath.Join(base, "other") + "=" + filepath.Join(base, "different"),
+		"--map-dir", filepath.Join(base, "another") + "=" + filepath.Join(base, "third")}
+	var out bytes.Buffer
+	if err := runRestoreCommand(args, strings.NewReader("fixture-password\r\n"), &out); err != nil {
+		t.Fatal(err)
+	}
+	var result restoreResult
+	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Mode != restoreCrossHost || !result.DryRun || result.TargetWorkspaceID != "" || result.WriteAuthorized ||
+		result.SnapshotID != restoreFixtureSnapshot || len(result.Projects) != 1 || result.Projects[0].TargetPath != target {
+		t.Fatalf("unexpected plan: %#v", result)
+	}
+	for _, path := range []string{root, newRoot} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Fatalf("preview wrote %s: %v", path, err)
+		}
+	}
+	backupFixtureWrite(t, filepath.Join(root, "foreign"), "keep")
+	out.Reset()
+	if err := runRestoreCommand(args, strings.NewReader("fixture-password"), &out); err == nil || !strings.Contains(err.Error(), "unrelated state") {
+		t.Fatalf("accepted foreign state: %v", err)
+	}
+	if got := backupFixtureMustRead(t, filepath.Join(root, "foreign")); got != "keep" {
+		t.Fatal("foreign state changed")
+	}
+	if _, err := os.Stat(filepath.Join(root, ".agent-harbor-bridge")); !os.IsNotExist(err) {
+		t.Fatalf("foreign workspace became initialized: %v", err)
+	}
+}
+
+func TestBackupRestoreProjectPreflight(t *testing.T) {
+	base, root, home := backupRestoreFixture(t)
+	m := backupFixtureManifest(filepath.Join(base, "source"))
+	oldA, oldB := filepath.Join(base, "one", "proj"), filepath.Join(base, "two", "proj")
+	m.Projects = []backupProjectManifest{{OriginalPath: oldA}, {OriginalPath: oldB}}
+	target := filepath.Join(base, "target")
+	nonempty := filepath.Join(base, "nonempty")
+	backupFixtureWrite(t, filepath.Join(nonempty, "node_modules", "existing"), "keep")
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(base, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENT_HARBOR_BACKUP_PASSWORD_FILE", filepath.Join(base, "secret", "pw"))
+	protected := append(restoreStoragePaths(root, backupConfig{}, restoreOptions{}),
+		filepath.Join(base, "repo"), filepath.Join(home, ".codex"), filepath.Join(base, "pw"))
+	for _, tc := range []struct {
+		name string
+		opts restoreOptions
+	}{
+		{"same basename", restoreOptions{ProjectsRoot: target}},
+		{"same mapping", restoreOptions{MapDirs: map[string]string{oldA: target, oldB: target}}},
+		{"nested mapping", restoreOptions{MapDirs: map[string]string{oldA: target, oldB: filepath.Join(target, "nested")}}},
+		{"symlink parent", restoreOptions{MapDirs: map[string]string{oldA: filepath.Join(link, "nested")}}},
+		{"unclean target", restoreOptions{MapDirs: map[string]string{oldA: "/a//b"}}},
+		{"overlapping Harbor", restoreOptions{MapDirs: map[string]string{oldA: filepath.Join(root, "inside")}}},
+		{"overlapping repository", restoreOptions{MapDirs: map[string]string{oldA: filepath.Join(base, "repo")}}},
+		{"overlapping client", restoreOptions{MapDirs: map[string]string{oldA: home}}},
+		{"overlapping password", restoreOptions{MapDirs: map[string]string{oldA: filepath.Join(base, "pw")}}},
+		{"overlapping inherited password", restoreOptions{MapDirs: map[string]string{oldA: filepath.Join(base, "secret")}}},
+		{"unconfirmed overwrite", restoreOptions{OverwriteProjects: true, MapDirs: map[string]string{oldA: nonempty}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.opts.Snapshot = "latest"
+			if err := validateRestoreOptions(tc.opts); err != nil {
+				return
+			}
+			if _, err := planRestoreProjects(tc.opts, m, protected); err == nil {
+				t.Fatalf("unsafe destination was accepted: %#v", tc.opts)
+			}
+		})
+	}
+	opts := restoreOptions{HarborOnly: true, MapDirs: map[string]string{oldA: nonempty}}
+	plan, err := planRestoreProjects(opts, m, protected)
+	if err != nil || !plan[0].ExistingNonEmpty || plan[0].WillWrite {
+		t.Fatalf("Harbor-only mapping failed: %#v, %v", plan, err)
+	}
+}
+
+func TestBackupRestoreRollbackSafetySnapshot(t *testing.T) {
+	base, root, _ := backupRestoreFixture(t)
+	m := backupFixtureManifest(root)
+	repo := filepath.Join(base, "repo")
+	if err := ensureHome(root); err != nil {
+		t.Fatal(err)
+	}
+	backupFixtureJSON(t, filepath.Join(root, "profiles.json"), profileRegistry{
+		Version: 1, WorkspaceID: restoreFixtureWorkspace, Profiles: []profile{},
+	})
+	backupFixtureWrite(t, filepath.Join(root, "shortcuts.json"), "previous")
+	cfg := defaultBackupConfig()
+	cfg.Repository, cfg.ScheduleMinutes = repo, 17
+	if err := writeBackupConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	ranPre := false
+	backupFixtureHooks(t, m, func(_, payload string) {
+		if !ranPre {
+			t.Fatal("extracted before the pre-rollback backup")
+		}
+		backupFixtureStage(t, payload, repo, nil, nil)
+		backupFixtureWrite(t, filepath.Join(payload, "state", "shortcuts.json"), "snapshot")
+	})
+	opts := restoreOptions{Confirmed: true, Repository: filepath.Join(base, "read-only-override")}
+	restorePreRollbackHook = func(context.Context) (backupRunResult, error) {
+		return backupRunResult{Skipped: true}, nil
+	}
+	if _, err := (harborService{}).RestoreWorkspace(context.Background(), opts); err == nil || !strings.Contains(err.Error(), "complete") {
+		t.Fatalf("rollback continued without safe snapshot: %v", err)
+	}
+	if got := backupFixtureMustRead(t, filepath.Join(root, "shortcuts.json")); got != "previous" {
+		t.Fatal("failed pre-snapshot changed workspace")
+	}
+	restorePreRollbackHook = func(context.Context) (backupRunResult, error) {
+		held, err := restoreFileLockHeld(backupLockPath(root))
+		if !held || err != nil {
+			t.Fatalf("pre-rollback hook was called outside backup.lock: %v", err)
+		}
+		ranPre = true
+		return backupRunResult{SnapshotID: restoreFixturePreSnapshot}, nil
+	}
+	result, err := (harborService{}).RestoreWorkspace(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Mode != restoreRollback || result.TargetWorkspaceID != restoreFixtureWorkspace ||
+		result.PreRollbackSnapshot != restoreFixturePreSnapshot || !result.WriteAuthorized {
+		t.Fatalf("rollback result: %#v", result)
+	}
+	if got := backupFixtureMustRead(t, filepath.Join(root, "shortcuts.json")); got != "snapshot" {
+		t.Fatal("snapshot state did not replace local state")
+	}
+	saved, ok, err := readBackupConfig(root)
+	if err != nil || !ok || !saved.WriteAuthorized || saved.ScheduleMinutes != cfg.ScheduleMinutes || saved.Repository != cfg.Repository {
+		t.Fatalf("rollback configuration: %#v, %v", saved, err)
+	}
+	if _, err := os.Stat(backupRestoreStageDir(root)); !os.IsNotExist(err) {
+		t.Fatalf("rollback staging remained: %v", err)
+	}
+}
+
+func TestBackupRestoreSwapFailureRecoversPreviousState(t *testing.T) {
+	for _, failUndo := range []bool{false, true} {
+		t.Run(fmt.Sprintf("recovery failure=%t", failUndo), func(t *testing.T) {
+			base := t.TempDir()
+			root, next, prev := filepath.Join(base, "root"), filepath.Join(base, "next"), filepath.Join(base, "prev")
+			for dir, value := range map[string]string{root: "old", next: "new"} {
+				backupFixtureWrite(t, filepath.Join(dir, "profiles.json"), value)
+				backupFixtureWrite(t, filepath.Join(dir, "profiles", "payload"), value)
+				backupFixtureWrite(t, backupConfigPath(dir), value)
+			}
+			fail := errors.New("injected rename failure")
+			rename := func(from, to string) error {
+				if from == filepath.Join(next, "profiles") ||
+					failUndo && from == filepath.Join(prev, "profiles") {
+					return fail
+				}
+				return os.Rename(from, to)
+			}
+			keep, err := swapRestoreState(root, next, prev, backupManifest{}, false, rename)
+			if keep != failUndo || !errors.Is(err, fail) {
+				t.Fatalf("swap failure recovery: %t, %v", keep, err)
+			}
+			if backupFixtureMustRead(t, filepath.Join(root, "profiles.json")) != "old" ||
+				backupFixtureMustRead(t, backupConfigPath(root)) != "old" {
+				t.Fatal("prior state files were lost")
+			}
+			profiles := root
+			if failUndo {
+				profiles = prev
+			}
+			if backupFixtureMustRead(t, filepath.Join(profiles, "profiles", "payload")) != "old" {
+				t.Fatal("prior Profile payload was lost")
+			}
+		})
+	}
+}
+
+func TestBackupRestoreRejectsRunningAndForeignMagpie(t *testing.T) {
+	_, root, _ := backupRestoreFixture(t)
+	if err := ensureHome(root); err != nil {
+		t.Fatal(err)
+	}
+	m := backupFixtureManifest(root)
+	backupFixtureJSON(t, filepath.Join(root, "profiles.json"), profileRegistry{Version: 1, WorkspaceID: restoreFixtureWorkspace, Profiles: []profile{}})
+	backupFixtureHooks(t, m, nil)
+	running, err := openRestoreLock(filepath.Join(root, "running-unrecorded.lock"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(running.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (harborService{}).RestoreWorkspace(context.Background(), restoreOptions{Confirmed: true}); err == nil || !strings.Contains(err.Error(), "still running") {
+		t.Errorf("accepted a locked session runner: %v", err)
+	}
+	_ = running.Close()
+	layout := managedLayoutFor(filepath.Join(root, "magpie"))
+	if err := writeManagedRecord(layout, managedRecord{PID: os.Getpid(), Address: "https://foreign.invalid"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(suppressBackupHookEnv, "previous")
+	if _, err := (harborService{}).RestoreWorkspace(context.Background(), restoreOptions{Confirmed: true, StopRunning: true}); err == nil || !strings.Contains(err.Error(), "unverifiable") {
+		t.Fatalf("accepted unverified Magpie: %v", err)
+	}
+	if os.Getenv(suppressBackupHookEnv) != "previous" {
+		t.Fatal("restore left backup hooks suppressed")
+	}
+}
+
+func TestBackupRestoreReachableHerdrMustAnswer(t *testing.T) {
+	backupRestoreFixture(t)
+	// Keep the socket below Darwin's UNIX address length limit.
+	root, err := os.MkdirTemp(os.TempDir(), "hr-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", root)
+	m := backupFixtureManifest(root)
+	if err := ensureHome(root); err != nil {
+		t.Fatal(err)
+	}
+	backupFixtureJSON(t, filepath.Join(root, "profiles.json"), profileRegistry{Version: 1, WorkspaceID: restoreFixtureWorkspace, Profiles: []profile{}})
+	socket := filepath.Join(root, "herdr", "s")
+	if err := os.Mkdir(filepath.Dir(socket), 0700); err != nil {
+		t.Fatal(err)
+	}
+	server, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	t.Setenv("HERDR_SOCKET_PATH", socket)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			c, err := server.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close() // Reachable server, unusable agent.list reply.
+		}
+	}()
+	defer func() { _ = server.Close(); <-done }()
+	backupFixtureHooks(t, m, nil)
+	if _, err := (harborService{}).RestoreWorkspace(context.Background(), restoreOptions{Confirmed: true, SkipPreSnapshot: true}); err == nil || !strings.Contains(err.Error(), "verify Herdr") {
+		t.Fatalf("restore ignored an invalid agent.list reply: %v", err)
+	}
+}
+
+func TestBackupRestoreExtractionFailureRetry(t *testing.T) {
+	base, root, _ := backupRestoreFixture(t)
+	m := backupFixtureManifest(filepath.Join(base, "source"))
+	backupFixtureHooks(t, m, nil)
+	extractErr := errors.New("fixture extraction error")
+	restoreExtractSnapshotHook = func(context.Context, string, string, backupListOptions) (backupManifest, string, error) {
+		return backupManifest{}, "", extractErr
+	}
+	opts := restoreOptions{Confirmed: true, Repository: filepath.Join(base, "repo")}
+	if _, err := (harborService{}).RestoreWorkspace(context.Background(), opts); !errors.Is(err, extractErr) {
+		t.Fatalf("unexpected extraction result: %v", err)
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("failed fresh restore left state: %v %v", entries, err)
+	}
+	restoreExtractSnapshotHook = func(_ context.Context, id, extract string, _ backupListOptions) (backupManifest, string, error) {
+		backupFixtureStage(t, restoreExtractedPath(extract, m.StageHarborPath), opts.Repository, nil, nil)
+		return m, id, nil
+	}
+	if _, err := (harborService{}).RestoreWorkspace(context.Background(), opts); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBackupRebindRestoresProjectProfilesAndConnections(t *testing.T) {
+	base, root, home := backupRestoreFixture(t)
+	source := filepath.Join(base, "old-harbor")
+	oldProject, newProject := filepath.Join(base, "old-project"), filepath.Join(base, "project")
+	oldAGY, newAGY := filepath.Join(base, "old-agy"), filepath.Join(base, "new-agy")
+	oldOther := filepath.Join(base, "old-codex")
+	repo := filepath.Join(base, "repo")
+	profileID, codexID, claudeID := strings.Repeat("b", 32), strings.Repeat("c", 32), strings.Repeat("d", 32)
+	agyProfileID, agyID := strings.Repeat("e", 32), strings.Repeat("f", 32)
+	existingProfile, existingID := strings.Repeat("1", 32), strings.Repeat("2", 32)
+	relAGY := filepath.Join("shared", "existing", agyProfileID, agyID)
+	backupFixtureWrite(t, filepath.Join(newProject, "node_modules", "keep"), "unchanged")
+	backupFixtureWrite(t, filepath.Join(newProject, "README"), "before")
+	backupFixtureWrite(t, filepath.Join(home, ".agents", "skills", "local"), "keep")
+	backupFixtureWrite(t, filepath.Join(oldOther, "auth.json"), "unrelated login")
+	m := backupFixtureManifest(source)
+	m.IncludeCredentials, m.IncludeExistingClients, m.SharedSkillsIncluded = true, true, true
+	m.ManagedMagpie = &backupManagedMagpie{Address: "127.0.0.1:49123", WebAddress: "http://127.0.0.1:49124", CodexCallerOnly: true, DataIncluded: true}
+	m.Projects = []backupProjectManifest{{ID: "proj", OriginalPath: oldProject, FileCount: 2, EmptyDirs: []string{"empty/subdir"}}}
+	m.ExistingClients = []backupExistingClientManifest{{ProfileID: agyProfileID, EnvironmentID: agyID, Client: agyClient,
+		OriginalHome: oldAGY, StageRelPath: relAGY}}
+	oldProfileDir := filepath.Join(source, "profiles", profileID)
+	profiles := []profile{
+		{ID: profileID, WorkspaceID: restoreFixtureWorkspace, Kind: profileIsolated, Clients: []profileClientHome{
+			{ID: codexID, Client: "codex", Home: filepath.Join(oldProfileDir, "codex"), SQLite: filepath.Join(oldProfileDir, "sqlite")},
+			{ID: claudeID, Client: claudeClient, Home: filepath.Join(oldProfileDir, "claude")},
+		}},
+		{ID: agyProfileID, WorkspaceID: restoreFixtureWorkspace, Kind: profileExisting, Clients: []profileClientHome{
+			{ID: agyID, Client: agyClient, Home: oldAGY, HomeIdentity: "source-id"},
+		}},
+		{ID: existingProfile, WorkspaceID: restoreFixtureWorkspace, Kind: profileExisting,
+			OriginalPaths: map[string]*string{"CODEX_HOME": &oldOther}, Clients: []profileClientHome{
+				{ID: existingID, Client: "codex", Home: oldOther, SQLite: oldOther, HomeIdentity: "source-id", SQLiteIdentity: "source-id"},
+			}},
+	}
+	start := time.Now().UTC().Add(time.Hour)
+	codex := session{ID: strings.Repeat("3", 32), CLI: "codex", WorkingDirectory: oldProject, Started: true, LastStartedAt: &start,
+		Profile:   &profileBinding{WorkspaceID: restoreFixtureWorkspace, ProfileID: profileID, EnvironmentID: codexID, Client: "codex"},
+		CodexHome: filepath.Join(oldProfileDir, "codex"), RunToken: "saved-run", HerdrPane: "p3", HerdrTab: "t2", HerdrSocketIdentity: "saved-socket-id",
+		RunnerPID: 111, ProcessGroup: 222, StopRequested: true, HerdrSocket: "/old.sock", HerdrAgentName: "old",
+		CodexServerPID: 333, CodexServerSocket: "/app.sock", CodexServerSocketID: "app-id", Ended: &endedEvidence{Source: "old-shell"},
+		InstanceSnapshot: &magpieInstance{ID: managedInstanceID, Kind: "managed", ConfigDir: filepath.Join(source, "magpie", "bin", "data")},
+		Candidates:       []candidateEvidence{{ID: "old", Directory: oldProject}},
+		CodexOptions:     &codexOptions{WritableDirs: []string{oldProject, oldProject}}}
+	claude := session{ID: strings.Repeat("4", 32), CLI: claudeClient, WorkingDirectory: oldProject,
+		Profile:           &profileBinding{WorkspaceID: restoreFixtureWorkspace, ProfileID: profileID, EnvironmentID: claudeID, Client: claudeClient},
+		ClaudeEnvironment: &claudeSessionEnvironment{AuthMethod: "oauth", BaseURL: "https://fixture.invalid"}}
+	agy := session{ID: strings.Repeat("5", 32), CLI: agyClient, WorkingDirectory: oldProject,
+		Profile:        &profileBinding{WorkspaceID: restoreFixtureWorkspace, ProfileID: agyProfileID, EnvironmentID: agyID, Client: agyClient},
+		AGYEnvironment: &agySessionEnvironment{ProjectIdentity: "old", HistoryIdentity: "old"},
+		AGYOptions:     &agyOptions{AdditionalDirs: []string{oldProject, oldProject}}}
+	m.SessionsCount = 3
+	const preview = "{\"workspace\":\"w2\",\"run_token\":\"saved-run\"}\n"
+	hookLog := filepath.Join(base, "hook.log")
+	program := filepath.Join(base, "fake-herdr")
+	script := "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'herdr 0.9.5'; exit 0; fi\n" +
+		"printf '%s|%s|%s|%s\\n' \"$3\" \"$CODEX_HOME\" \"$CLAUDE_CONFIG_DIR\" \"$TMPDIR\" >> \"$BACKUP_RESTORE_HOOK_LOG\"\nexit 1\n"
+	if err := os.WriteFile(program, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENT_HARBOR_HERDR_BIN", program)
+	t.Setenv("BACKUP_RESTORE_HOOK_LOG", hookLog)
+
+	backupFixtureHooks(t, m, func(extract, payload string) {
+		backupFixtureStage(t, payload, repo, profiles, []session{codex, claude, agy})
+		path := filepath.Join(payload, "state", "sessions.json")
+		data := strings.Replace(backupFixtureMustRead(t, path), "[{", "[{\"future_field\":42,", 1)
+		backupFixtureWrite(t, path, data)
+		backupFixtureWrite(t, filepath.Join(payload, "state", "stopped-previews", codex.ID+".json"), preview)
+		backupFixtureWrite(t, filepath.Join(payload, "profiles", profileID, "codex", "config.toml"), "sqlite_home = '/old/sqlite'\nlog_dir = '/old/log'\n")
+		backupFixtureWrite(t, filepath.Join(payload, "profiles", profileID, "sqlite", "history.sqlite"), "fixture")
+		backupFixtureWrite(t, filepath.Join(payload, "profiles", profileID, "claude", "settings.json"), "{\"disableAllHooks\":true}")
+		backupFixtureWrite(t, filepath.Join(payload, relAGY, "home", ".gemini", "antigravity-cli", "history"), "fixture")
+		backupFixtureWrite(t, filepath.Join(payload, "shared", "skills", "restored"), "skill")
+		backupFixtureWrite(t, filepath.Join(payload, "magpie", "bin", "data", "settings"), "fixture")
+		backupFixtureWrite(t, filepath.Join(payload, "magpie", "home", "settings"), "fixture")
+		backupFixtureWrite(t, filepath.Join(payload, "magpie", "web.key"), "fixture")
+		backupFixtureJSON(t, filepath.Join(payload, "state", "magpie.json"), magpieRegistry{Instances: []magpieInstance{*codex.InstanceSnapshot}})
+		src := restoreExtractedPath(extract, oldProject)
+		backupFixtureWrite(t, filepath.Join(src, "README"), "snapshot")
+		if err := os.Symlink("README", filepath.Join(src, "link")); err != nil {
+			t.Fatal(err)
+		}
+	})
+	opts := restoreOptions{Confirmed: true, OverwriteProjects: true, OverwriteShared: true, SavePassword: true,
+		PasswordFromStdin: []byte("fixture-password"), Repository: repo, MapDirs: map[string]string{oldProject: newProject, oldAGY: newAGY}}
+	result, err := (harborService{}).RestoreWorkspace(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Mode != restoreCrossHost || result.TargetWorkspaceID == m.SourceWorkspaceID || !validID(result.TargetWorkspaceID) ||
+		result.WriteAuthorized || result.ReboundProfiles != 3 || result.RestoredSessions != 3 {
+		t.Fatalf("cross-host result: %#v", result)
+	}
+	for file, content := range map[string]string{
+		filepath.Join(newProject, "node_modules", "keep"): "unchanged",
+		filepath.Join(newProject, "README"):               "snapshot", filepath.Join(newProject, "link"): "snapshot",
+		filepath.Join(home, ".agents", "skills", "local"): "keep", filepath.Join(home, ".agents", "skills", "restored"): "skill",
+		filepath.Join(root, "stopped-previews", codex.ID+".json"): preview, backupRepoKeyPath(root): "fixture-password\n",
+	} {
+		if backupFixtureMustRead(t, file) != content {
+			t.Fatalf("unexpected contents at %s", file)
+		}
+	}
+	if info, err := os.Stat(filepath.Join(newProject, "empty", "subdir")); err != nil || !info.IsDir() {
+		t.Fatalf("empty directory was not restored: %v", err)
+	}
+
+	registry, err := readRestoreRegistry(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, cl := registry.Profiles[0].Clients[0], registry.Profiles[0].Clients[1]
+	for _, pair := range [][2]string{{c.Home, c.HomeIdentity}, {c.SQLite, c.SQLiteIdentity}, {c.Runtime, c.RuntimeIdentity}, {cl.Runtime, cl.RuntimeIdentity}} {
+		identity, err := profileDirectory(pair[0], true)
+		if err != nil || identity != pair[1] || !restoreContains(filepath.Join(root, "profiles", profileID), pair[0]) {
+			t.Fatalf("Profile directory mismatch: %v, %v", pair, err)
+		}
+	}
+	if c := registry.Profiles[2].Clients[0]; c.HomeIdentity != "" || c.SQLiteIdentity != "" ||
+		*registry.Profiles[2].OriginalPaths["CODEX_HOME"] != oldOther {
+		t.Fatal("an unrestored existing client was trusted or its original path changed")
+	}
+	raw := backupFixtureMustRead(t, filepath.Join(root, "sessions.json"))
+	var sessions []session
+	if err := json.Unmarshal([]byte(raw), &sessions); err != nil {
+		t.Fatal(err)
+	}
+	got, gotClaude, gotAGY := sessions[0], sessions[1], sessions[2]
+	if got.Profile.WorkspaceID != result.TargetWorkspaceID || got.WorkingDirectory != newProject ||
+		got.CodexHome != c.Home || len(got.Candidates) != 1 || got.Candidates[0].Directory != newProject ||
+		len(got.CodexOptions.WritableDirs) != 1 || got.CodexOptions.WritableDirs[0] != newProject ||
+		got.RunnerPID != 0 || got.ProcessGroup != 0 || got.CodexServerPID != 0 || got.HerdrSocket != "" ||
+		got.HerdrAgentName != "" || got.CodexServerSocket != "" || got.CodexServerSocketID != "" || got.StopRequested || got.Ended != nil ||
+		got.RunToken != codex.RunToken || got.HerdrSocketIdentity != codex.HerdrSocketIdentity || got.HerdrTab != codex.HerdrTab || got.HerdrPane != codex.HerdrPane ||
+		got.LastExitAt == nil || !got.LastExitAt.Equal(start) || len(got.Overrides) != 1 || !strings.Contains(raw, "\"future_field\": 42") {
+		t.Fatalf("incorrect rebound session: %#v", got)
+	}
+	projectID, err := observedDirectoryIdentity(newProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	historyID, err := profileDirectory(filepath.Join(newAGY, ".gemini", "antigravity-cli"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := gotAGY.AGYEnvironment; a.HistoryIdentity != historyID || a.ProjectIdentity != projectID ||
+		len(gotAGY.AGYOptions.AdditionalDirs) != 1 || gotAGY.AGYOptions.AdditionalDirs[0] != newProject {
+		t.Fatalf("incorrect rebound AGY evidence: %#v", a)
+	}
+	if clEnv := gotClaude.ClaudeEnvironment; clEnv.ConfigDir != cl.Home || clEnv.ConfigIdentity != cl.HomeIdentity ||
+		clEnv.ProjectIdentity != projectID || clEnv.AuthMethod != "oauth" || clEnv.BaseURL != "https://fixture.invalid" {
+		t.Fatalf("incorrect rebound Claude evidence: %#v", clEnv)
+	}
+	if !strings.Contains(strings.Join(result.ManualSteps, "\n"), "Restore the original project path") ||
+		!strings.Contains(strings.Join(result.Warnings, "\n"), "sqlite_home") ||
+		!strings.Contains(strings.Join(result.Warnings, "\n"), "log_dir") ||
+		!strings.Contains(strings.Join(result.Warnings, "\n"), "Could not refresh Herdr codex hooks") {
+		t.Fatalf("missing rebind warnings: %#v", result)
+	}
+	if hook := backupFixtureMustRead(t, hookLog); hook != "codex|"+c.Home+"||"+c.Runtime+"\n" {
+		t.Fatalf("hook installer used the wrong Profile environment: %q", hook)
+	}
+	layout := managedLayoutFor(filepath.Join(root, "magpie"))
+	record, err := readManagedRecord(layout)
+	if err != nil || record == nil || record.PID != 0 || record.Executable != "" || record.Digest != "" ||
+		record.ConfigDir != layout.DataDir || record.Address != m.ManagedMagpie.Address || record.WebAddress != m.ManagedMagpie.WebAddress ||
+		!record.CodexCallerOnly || got.InstanceSnapshot.ConfigDir != layout.DataDir {
+		t.Fatalf("invalid managed Magpie record: %#v, %v", record, err)
+	}
+	var magpie magpieRegistry
+	if err := readRestoreJSON(filepath.Join(root, "magpie.json"), &magpie); err != nil || magpie.Instances[0].ConfigDir != layout.DataDir {
+		t.Fatalf("invalid rebound Magpie registry: %#v, %v", magpie, err)
+	}
+	cfg, ok, err := readBackupConfig(root)
+	if err != nil || !ok || cfg.WriteAuthorized || cfg.ScheduleMinutes != 0 || cfg.WriterWorkspaceID != restoreFixtureWorkspace {
+		t.Fatalf("unexpected restored backup config: %#v, %v", cfg, err)
+	}
+}
+
+func TestBackupRebindPreparedRemoteWorkspace(t *testing.T) {
+	base, root, _ := backupRestoreFixture(t)
+	if err := ensureHome(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "herdr"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	remoteID := strings.Repeat("2", 32)
+	remote := remoteWorkspace{Version: 1, ID: remoteID, State: root, Session: herdrSession,
+		Herdr: filepath.Join(root, "herdr", "native"), Executable: filepath.Join(root, "herdr", "bin", "remote-herdr-"+remoteID),
+		Environment: []string{originalEnvKey + "=prepared", "AGENT_HARBOR_BRIDGE_HOME=" + root,
+			"XDG_STATE_HOME=" + filepath.Join(root, "herdr", "state"), "HERDR_CONFIG_PATH=" + filepath.Join(root, "herdr", "config", "herdr.toml")}}
+	backupFixtureJSON(t, remoteContextPath(root), remote)
+	for _, name := range []string{"remote-prepare.lock", "herdr-open.lock"} {
+		backupFixtureWrite(t, filepath.Join(root, name), "")
+	}
+	m := backupFixtureManifest(filepath.Join(base, "source"))
+	m.ManagedMagpie = &backupManagedMagpie{Address: "127.0.0.1:49123"}
+	repo := filepath.Join(base, "repo")
+	backupFixtureHooks(t, m, func(_, payload string) { backupFixtureStage(t, payload, repo, nil, nil) })
+	result, err := (harborService{}).RestoreWorkspace(context.Background(), restoreOptions{Confirmed: true, HarborOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Mode != restoreCrossHost || result.TargetWorkspaceID != remoteID || len(result.ManualSteps) != 1 {
+		t.Fatalf("prepared workspace restore: %#v", result)
+	}
+	registry, err := readRestoreRegistry(root)
+	if err != nil || registry.WorkspaceID != remoteID {
+		t.Fatalf("prepared workspace Profile registry: %#v, %v", registry, err)
+	}
+	workspace, err := readRemoteWorkspace(root)
+	if err != nil || workspace.ID != remoteID {
+		t.Fatalf("remote context was changed: %#v, %v", workspace, err)
+	}
+}
+
+func TestBackupRestoreExternalOverlayUndo(t *testing.T) {
+	base := t.TempDir()
+	src, target := filepath.Join(base, "src"), filepath.Join(base, "target")
+	backupFixtureWrite(t, filepath.Join(src, "file"), "new")
+	backupFixtureWrite(t, filepath.Join(target, "file"), "old")
+	backupFixtureWrite(t, filepath.Join(target, "node_modules", "keep"), "keep")
+	o, _, err := newRestoreOverlay(src, target, []string{"empty/sub"}, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	change, err := o.apply(context.Background())
+	if err != nil {
+		_ = change.finish(false)
+		t.Fatal(err)
+	}
+	if backupFixtureMustRead(t, filepath.Join(target, "file")) != "new" {
+		t.Fatal("restored file was not written")
+	}
+	if err := change.finish(false); err != nil {
+		t.Fatal(err)
+	}
+	if backupFixtureMustRead(t, filepath.Join(target, "file")) != "old" ||
+		backupFixtureMustRead(t, filepath.Join(target, "node_modules", "keep")) != "keep" {
+		t.Fatal("previous project files were lost")
+	}
+	if _, err := os.Lstat(filepath.Join(target, "empty")); !os.IsNotExist(err) {
+		t.Fatalf("failed restore left an empty directory: %v", err)
+	}
+	if _, _, err := newRestoreOverlay(src, target, []string{"../escape"}, false, true); err == nil {
+		t.Fatal("accepted an escaping empty directory")
+	}
+	if err := os.Symlink("../escape", filepath.Join(src, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := newRestoreOverlay(src, target, nil, true, true); err == nil {
+		t.Fatal("accepted an escaping symbolic link")
+	}
+}
+
+func TestBackupDaemonSchedule(t *testing.T) {
+	old := daemonScheduledBackupHook
+	t.Cleanup(func() { daemonScheduledBackupHook = old })
+	now := time.Now()
+	ticks := make(chan time.Time, 6)
+	for _, elapsed := range []int{1, 5, 6, 9, 10, 11} {
+		ticks <- now.Add(time.Duration(elapsed) * time.Minute)
+	}
+	close(ticks)
+	calls, reads := 0, 0
+	daemonScheduledBackupHook = func(ctx context.Context) (backupRunResult, error) {
+		if ctx.Err() != nil {
+			t.Fatal("scheduler ran a cancelled backup")
+		}
+		calls++
+		if calls == 1 {
+			return backupRunResult{}, errors.New("fixture repository failure")
+		}
+		return backupRunResult{Skipped: true, SkipReason: "unmounted"}, nil
+	}
+	err := backupDaemonSchedule(context.Background(), now, ticks, func() (int, error) {
+		reads++
+		if reads == 6 {
+			return 0, errBackupWriteNotAllowed
+		}
+		return 5, nil
+	})
+	if err != nil || calls != 2 || reads != 6 {
+		t.Fatalf("schedule called backup %d times over %d ticks: %v", calls, reads, err)
+	}
+}
+
+func TestBackupDaemonChild(t *testing.T) {
+	if !strings.HasPrefix(os.Getenv(processStartedAtVariable), "backup-daemon:") {
+		return
+	}
+	if err := runBackupDaemonWorker(nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBackupDaemonOwnershipAndLifecycle(t *testing.T) {
+	base, root, _ := backupRestoreFixture(t)
+	if err := ensureHome(root); err != nil {
+		t.Fatal(err)
+	}
+	backupFixtureJSON(t, filepath.Join(root, "profiles.json"), profileRegistry{Version: 1, WorkspaceID: restoreFixtureWorkspace, Profiles: []profile{}})
+	cfg := defaultBackupConfig()
+	cfg.Repository, cfg.ScheduleMinutes = filepath.Join(base, "repo"), 5
+	if err := writeBackupConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if executable, err = filepath.EvalSymlinks(executable); err != nil {
+		t.Fatal(err)
+	}
+	const testChild = "-test.run=^TestBackupDaemonChild$"
+	if err := launchBackupDaemon(root, executable, testChild); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = stopBackupDaemon(root) })
+	first := readBackupDaemonStatus(root)
+	if !first.Running || first.PID == os.Getpid() || first.WorkspaceID != restoreFixtureWorkspace || first.IntervalMinutes != 5 {
+		t.Fatalf("unverified daemon status: %#v", first)
+	}
+	if err := launchBackupDaemon(root, executable, testChild); err != nil || readBackupDaemonStatus(root).PID != first.PID {
+		t.Fatalf("starting the daemon twice changed the worker: %v", err)
+	}
+	var out bytes.Buffer
+	if err := runBackupDaemonCommand([]string{"status", "--json"}, &out); err != nil || !strings.Contains(out.String(), "\"running\":true") {
+		t.Fatalf("daemon status command: %q, %v", out.String(), err)
+	}
+	if err := stopBackupDaemon(root); err != nil || readBackupDaemonStatus(root).Running {
+		t.Fatalf("failed to stop the owned daemon: %v", err)
+	}
+	// A locked file and a PID alone cannot authorize signalling a process.
+	nonce := strings.Repeat("9", 32)
+	forged := backupDaemonRecord{backupDaemonStatus: first, Executable: executable, Token: "backup-daemon:" + restoreFixtureWorkspace + ":" + nonce}
+	forged.PID = os.Getpid()
+	backupFixtureJSON(t, backupDaemonStatePath(root), forged)
+	if status := readBackupDaemonStatus(root); status.Running {
+		t.Fatal("stale daemon.json appeared to be running without the lock")
+	}
+	lock, err := openRestoreLock(backupDaemonLockPath(root), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	if err := stopBackupDaemon(root); err == nil || !strings.Contains(err.Error(), "ownership") {
+		t.Fatalf("a foreign PID was accepted: %v", err)
+	}
+	cfg.WriteAuthorized = false
+	if err := writeBackupConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := launchBackupDaemon(root, executable, testChild); !errors.Is(err, errBackupWriteNotAllowed) {
+		t.Fatalf("daemon starts without write authorization: %v", err)
+	}
+}
+
+func TestBackupRestoreCLIHelpAndInvalidInput(t *testing.T) {
+	var out bytes.Buffer
+	if err := runRestoreCommand([]string{"--help"}, strings.NewReader(""), &out); err != nil || !strings.Contains(out.String(), "-overwrite-shared") {
+		t.Fatalf("restore help: %q, %v", out.String(), err)
+	}
+	for _, args := range [][]string{
+		{"--map-dir", "x=/a"}, {"--map-dir", "/a=/b", "--map-dir", "/a=/c"},
+		{"--password-file", "/p", "--password-stdin"}, {"--password-stdin"}, {"extra"}, {"--unknown"},
+	} {
+		if err := runRestoreCommand(args, strings.NewReader(""), &out); err == nil {
+			t.Errorf("accepted invalid flags: %v", args)
+		}
+	}
+	out.Reset()
+	if err := runBackupDaemonCommand([]string{"-h"}, &out); err != nil || !strings.Contains(out.String(), "start|stop|status") {
+		t.Fatalf("daemon help: %q, %v", out.String(), err)
+	}
+}
+
+func TestBackupRestoreWorkspaceIdentityGate(t *testing.T) {
+	base, root, _ := backupRestoreFixture(t)
+	if err := ensureHome(root); err != nil {
+		t.Fatal(err)
+	}
+	backupFixtureJSON(t, filepath.Join(root, "profiles.json"), profileRegistry{
+		Version: 1, WorkspaceID: restoreFixtureWorkspace, Profiles: []profile{},
+	})
+	m := backupFixtureManifest(root)
+	target, err := classifyRestoreTarget(root, m, nil)
+	if err != nil || target.mode != restoreRollback || target.workspaceID != restoreFixtureWorkspace {
+		t.Fatalf("initialized workspace was not recognized: %#v, %v", target, err)
+	}
+	foreignID := m
+	foreignID.SourceWorkspaceID = strings.Repeat("e", 32)
+	for _, foreign := range []backupManifest{foreignID, backupFixtureManifest(filepath.Join(base, "another-harbor"))} {
+		if _, err := classifyRestoreTarget(root, foreign, nil); err == nil || !strings.Contains(err.Error(), "unrelated state") {
+			t.Errorf("accepted foreign workspace %s at %s: %v", foreign.SourceWorkspaceID, foreign.SourceBridgeHome, err)
+		}
+	}
+}
+
+func TestBackupRestoreRejectsChangedExtraction(t *testing.T) {
+	base, root, _ := backupRestoreFixture(t)
+	m := backupFixtureManifest(filepath.Join(base, "source"))
+	backupFixtureHooks(t, m, nil)
+	restoreExtractSnapshotHook = func(_ context.Context, id, _ string, _ backupListOptions) (backupManifest, string, error) {
+		altered := m
+		altered.SessionsCount++
+		return altered, id, nil
+	}
+	_, err := (harborService{}).RestoreWorkspace(context.Background(), restoreOptions{Confirmed: true})
+	if err == nil || !strings.Contains(err.Error(), "differs from the reviewed manifest") {
+		t.Fatalf("restore accepted substituted snapshot state: %v", err)
+	}
+	if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+		t.Fatalf("substituted snapshot left workspace state: %v %v", entries, err)
+	}
+}

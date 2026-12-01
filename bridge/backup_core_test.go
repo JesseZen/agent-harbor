@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"os/exec"
@@ -96,12 +97,34 @@ func TestBackupCoreProjectAndProfileStaging(t *testing.T) {
 	}
 	isolated := filepath.Join(root, "profiles", backupTestProfile)
 	existing := "3123456789abcdef0123456789abcdef"
+	existingCodexID := "5123456789abcdef0123456789abcdef"
+	existingCodex := filepath.Join(dir, "existing-codex")
+	for _, home := range []string{filepath.Join(isolated, "codex"), existingCodex} {
+		backupTestWrite(t, filepath.Join(home, "accounts", "saved.auth.json"), "saved token", 0600)
+		backupTestWrite(t, filepath.Join(home, "accounts", "backups", "saved.auth.json.bak"), "token backup", 0600)
+	}
+	backupTestWrite(t, filepath.Join(existingCodex, "history.jsonl"), "external Codex history", 0600)
+	codexIdentity, err := profileDirectory(existingCodex, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(privateClient, 0700); err != nil {
+		t.Fatal(err)
+	}
+	claudeIdentity, err := profileDirectory(privateClient, false)
+	if err != nil {
+		t.Fatal(err)
+	}
 	backupTestRegistry(t, root, []profile{
 		{ID: backupTestProfile, Kind: profileIsolated, Clients: []profileClientHome{{
 			ID: backupTestEnvironment, Client: "codex", Home: filepath.Join(isolated, "codex"), SQLite: filepath.Join(isolated, "sqlite"),
 			Runtime: filepath.Join(isolated, "runtime"),
 		}}},
-		{ID: existing, Kind: profileExisting, Clients: []profileClientHome{{ID: "4123456789abcdef0123456789abcdef", Client: "claude", Home: privateClient}}},
+		{ID: existing, Kind: profileExisting, Clients: []profileClientHome{{ID: "4123456789abcdef0123456789abcdef", Client: "claude", Home: privateClient, HomeIdentity: claudeIdentity}}},
+		{ID: existingCodexID, Kind: profileExisting, Clients: []profileClientHome{{
+			ID: backupTestEnvironment, Client: "codex", Home: existingCodex, HomeIdentity: codexIdentity,
+			SQLite: existingCodex, SQLiteIdentity: codexIdentity,
+		}}},
 	})
 	for name, data := range map[string]string{
 		".gitignore":            "ignored/\n*.log\n!important.log\nnested/**/blocked?.txt\n",
@@ -144,13 +167,13 @@ func TestBackupCoreProjectAndProfileStaging(t *testing.T) {
 	backupTestWrite(t, filepath.Join(root, "sessions.json"), fmt.Sprintf(`[{"working_directory":%q}]`, project), 0600)
 
 	m := backupManifest{}
-	list, cleanup, err := stageBackup(context.Background(), root, cfg, false, &m)
+	cleanup, err := stageBackup(context.Background(), root, cfg, backupRunOptions{}, &m)
 	defer cleanup()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if m.SessionsCount != 1 || len(m.Projects) != 1 || len(m.SkippedProjects) != 3 ||
-		len(m.ExistingClients) != 1 || !m.SharedSkillsIncluded || m.ManagedMagpie == nil ||
+		len(m.ExistingClients) != 2 || !m.SharedSkillsIncluded || m.ManagedMagpie == nil ||
 		!m.ManagedMagpie.CodexCallerOnly || m.ManagedMagpie.DataIncluded {
 		t.Fatalf("unexpected manifest: %+v", m)
 	}
@@ -158,30 +181,167 @@ func TestBackupCoreProjectAndProfileStaging(t *testing.T) {
 	if !p.LinkedGitWorktree || !slices.Equal(p.EmptyDirs, []string{"empty"}) || !slices.Equal(p.SkippedLargeFiles, []string{"large.bin"}) {
 		t.Fatalf("unexpected project manifest: %+v", p)
 	}
-	raw := strings.TrimSuffix(string(backupTestRead(t, list)), "\x00")
+	stagedProject := filepath.Join(backupStageDir(root), "projects", p.ID)
 	var paths []string
-	for path := range strings.SplitSeq(raw, "\x00") {
-		info, err := os.Lstat(path)
-		if err != nil || !info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
-			t.Fatalf("raw file list includes a non-file: %q", path)
+	if err := filepath.WalkDir(stagedProject, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
 		}
-		paths = append(paths, strings.TrimPrefix(path, project+"/"))
+		if !entry.Type().IsRegular() && entry.Type()&os.ModeSymlink == 0 {
+			t.Fatalf("staged project includes a non-file: %q", path)
+		}
+		rel, err := filepath.Rel(stagedProject, path)
+		paths = append(paths, rel)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(project, "source.go")); err != nil {
+		t.Fatal(err)
+	}
+	backupTestWrite(t, filepath.Join(project, "source.go", "unfiltered"), "do not include", 0600)
+	if got := string(backupTestRead(t, filepath.Join(stagedProject, "source.go"))); got != "package source" {
+		t.Fatalf("staged source changed after live replacement: %q", got)
 	}
 	slices.Sort(paths)
 	want := []string{".env", ".gitignore", ".harbor-backup-ignore", ".harbor-backup-include", "ignored/allow.txt", "important.log",
 		"internal", "internal-dir", "nested/a/allow.txt", "source.go", "with\nnewline"}
 	if !slices.Equal(want, paths) || p.FileCount != len(want) {
-		t.Fatalf("raw file list: got %q, want %q", paths, want)
+		t.Fatalf("staged project: got %q, want %q", paths, want)
 	}
 	for _, path := range []string{"profiles/" + backupTestProfile + "/codex/thread.jsonl", m.ExistingClients[0].StageRelPath + "/home/thread.jsonl",
+		m.ExistingClients[1].StageRelPath + "/home/history.jsonl",
 		"state/stopped-previews/" + backupTestProfile + ".json", "shared/skills/test/SKILL.md", "state/backup/backup.json"} {
 		backupTestRead(t, filepath.Join(m.StageHarborPath, path))
 	}
 	for _, path := range []string{"profiles/" + backupTestProfile + "/codex/auth.json", "profiles/" + backupTestProfile + "/runtime",
+		"profiles/" + backupTestProfile + "/codex/accounts",
+		m.ExistingClients[1].StageRelPath + "/home/accounts", m.ExistingClients[1].StageRelPath + "/sqlite/accounts",
 		m.ExistingClients[0].StageRelPath + "/home/.credentials.json", "state/backup/repo.key", "magpie", "state/stopped-previews/ignored.txt"} {
 		if _, err := os.Lstat(filepath.Join(m.StageHarborPath, path)); !os.IsNotExist(err) {
 			t.Fatalf("unexpected staged path %q: %v", path, err)
 		}
+	}
+}
+
+func TestBackupCoreAGYHomeDoesNotProtectWorkspaceOrProject(t *testing.T) {
+	dir, _, cfg := backupTestWorkspaceSetup(t)
+	home := filepath.Join(dir, "home")
+	root, project := filepath.Join(home, ".local", "state", "harbor"), filepath.Join(home, "proj")
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", root)
+	cfg.ExtraProjectDirs = []string{project}
+	cfg.IncludeExistingClients = true
+	for name, content := range map[string]string{
+		"source": "project", ".gitignore": ".git/\n", ".harbor-backup-ignore": ".git/\n.git/private\n",
+		".git/HEAD": "ref: refs/heads/main", ".git/private": "ignored",
+	} {
+		backupTestWrite(t, filepath.Join(project, name), content, 0600)
+	}
+	isolated := filepath.Join(root, "profiles", backupTestProfile, "codex")
+	backupTestWrite(t, filepath.Join(isolated, "history.jsonl"), "isolated", 0600)
+	backupTestWrite(t, filepath.Join(home, ".gemini", "antigravity-cli", "history"), "AGY", 0600)
+	identity, err := profileDirectory(home, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backupTestRegistry(t, root, []profile{
+		{ID: backupTestProfile, Kind: profileIsolated, Clients: []profileClientHome{{ID: backupTestEnvironment, Client: "codex", Home: isolated}}},
+		{ID: strings.Repeat("a", 32), Kind: profileExisting, Clients: []profileClientHome{
+			{ID: strings.Repeat("b", 32), Client: agyClient, Home: home, HomeIdentity: identity},
+		}},
+	})
+	var m backupManifest
+	cleanup, err := stageBackup(context.Background(), root, cfg, backupRunOptions{}, &m)
+	defer cleanup()
+	if err != nil || len(m.Projects) != 1 || len(m.ExistingClients) != 1 || m.ExistingClients[0].Incomplete || len(m.Warnings) != 0 {
+		t.Fatalf("backup with an AGY home: %#v, %v", m, err)
+	}
+	staged := filepath.Join(backupStageDir(root), "projects", m.Projects[0].ID)
+	for _, path := range []string{filepath.Join(staged, "source"), filepath.Join(staged, ".git", "HEAD"),
+		filepath.Join(m.StageHarborPath, "profiles", backupTestProfile, "codex", "history.jsonl"),
+		filepath.Join(m.StageHarborPath, m.ExistingClients[0].StageRelPath, "home", ".gemini", "antigravity-cli", "history"),
+	} {
+		backupTestRead(t, path)
+	}
+	if _, err := os.Lstat(filepath.Join(staged, ".git", "private")); !os.IsNotExist(err) {
+		t.Fatalf(".git file matched by .harbor-backup-ignore was staged: %v", err)
+	}
+}
+
+func TestBackupCoreExistingClientReplacedSQLiteRoot(t *testing.T) {
+	dir, root, cfg := backupTestWorkspaceSetup(t)
+	cfg.IncludeExistingClients = true
+	home, sqlite := filepath.Join(dir, "codex"), filepath.Join(dir, "codex", "sqlite")
+	backupTestWrite(t, filepath.Join(home, "history.jsonl"), "verified", 0600)
+	backupTestWrite(t, filepath.Join(sqlite, "original"), "registered", 0600)
+	homeID, err := profileDirectory(home, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqliteID, err := profileDirectory(sqlite, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(sqlite, filepath.Join(dir, "old-sqlite")); err != nil {
+		t.Fatal(err)
+	}
+	backupTestWrite(t, filepath.Join(sqlite, "replacement"), "unverified", 0600)
+	backupTestRegistry(t, root, []profile{{ID: backupTestProfile, Kind: profileExisting, Clients: []profileClientHome{{
+		ID: backupTestEnvironment, Client: "codex", Home: home, HomeIdentity: homeID, SQLite: sqlite, SQLiteIdentity: sqliteID,
+	}}}})
+	var m backupManifest
+	cleanup, err := stageBackup(context.Background(), root, cfg, backupRunOptions{}, &m)
+	defer cleanup()
+	if err != nil || len(m.ExistingClients) != 1 || !m.ExistingClients[0].Incomplete ||
+		len(m.Warnings) != 1 || !strings.Contains(m.Warnings[0], sqlite) {
+		t.Fatalf("replaced client root: %#v, %v", m, err)
+	}
+	staged := filepath.Join(m.StageHarborPath, m.ExistingClients[0].StageRelPath)
+	backupTestRead(t, filepath.Join(staged, "home", "history.jsonl"))
+	for _, path := range []string{"sqlite", "home/sqlite"} {
+		if _, err := os.Lstat(filepath.Join(staged, path)); !os.IsNotExist(err) {
+			t.Fatalf("replaced directory was staged at %s: %v", path, err)
+		}
+	}
+}
+
+func TestBackupCoreStorageOverlapAndMaximumPassword(t *testing.T) {
+	dir, root, cfg := backupTestWorkspaceSetup(t)
+	ctx, service := context.Background(), harborService{}
+	for _, bad := range []backupConfig{
+		{Repository: dir, PasswordFile: cfg.PasswordFile},
+		{Repository: filepath.Join(root, "profiles", "repo"), PasswordFile: cfg.PasswordFile},
+		{Repository: cfg.Repository, PasswordFile: filepath.Join(root, "secret")},
+		{Repository: "rclone:fixture:repo", PasswordFile: cfg.PasswordFile, RcloneConfig: filepath.Join(root, "rclone.conf")},
+	} {
+		_, err := service.BackupInit(ctx, backupInitRequest{Repository: bad.Repository, PasswordFile: bad.PasswordFile, RcloneConfig: bad.RcloneConfig})
+		if err == nil || !strings.Contains(err.Error(), "overlaps the Harbor workspace") {
+			t.Fatalf("init accepted overlapping storage %+v: %v", bad, err)
+		}
+		bad.Version = cfg.Version
+		if err := writeBackupConfig(root, bad); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := service.BackupRun(ctx, backupRunOptions{}); err == nil || !strings.Contains(err.Error(), "overlaps the Harbor workspace") {
+			t.Fatalf("run accepted overlapping storage %+v: %v", bad, err)
+		}
+	}
+	if err := writeBackupConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.BackupUpdateConfig(func(next *backupConfig) error {
+		next.RcloneConfig = filepath.Join(root, "rclone.conf")
+		return nil
+	}); err == nil || !strings.Contains(err.Error(), "overlaps the Harbor workspace") {
+		t.Fatalf("config accepted an overlapping credential path: %v", err)
+	}
+	maxPassword := bytes.Repeat([]byte("a"), 4096)
+	cfg.PasswordFile = ""
+	if err := saveBackupInitConfig(root, cfg, backupConfig{}, maxPassword); err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := readValidatedPasswordBytes(backupRepoKeyPath(root)); err != nil || !bytes.Equal(saved, maxPassword) {
+		t.Fatalf("maximum-length managed password has %d bytes: %v", len(saved), err)
 	}
 }
 
@@ -301,6 +461,9 @@ func TestBackupCoreMountWriterAndLock(t *testing.T) {
 
 func TestBackupCorePublicationAndRead(t *testing.T) {
 	dir, root, cfg := backupTestWorkspaceSetup(t)
+	project := filepath.Join(dir, "project")
+	cfg.ExtraProjectDirs = []string{project}
+	backupTestWrite(t, filepath.Join(project, "README"), "project", 0600)
 	backupTestWrite(t, filepath.Join(cfg.Repository, "config"), "{}", 0600)
 	restic := filepath.Join(dir, "restic")
 	t.Setenv("AGENT_HARBOR_RESTIC_BIN", restic)
@@ -337,6 +500,11 @@ case "$cmd" in
     if [ "${MISSING_MANIFEST:-0}" = 0 ]; then
       printf '{"type":"file","path":"%s/manifest.json"}\n' "$FAKE_STAGE"
     fi
+    if [ "${MISSING_PROJECT:-0}" = 0 ] && [ "$2" = "$FAKE_PENDING" ]; then
+      for file in "${FAKE_STAGE%/*}"/projects/*/README; do
+        printf '{"type":"file","path":"%s"}\n' "$file"
+      done
+    fi
     ;;
   dump)
     [ "$2" = "$FAKE_STAGE/manifest.json" ]
@@ -371,15 +539,23 @@ esac
 	if res, err := service.BackupRun(ctx, backupRunOptions{}); err == nil || res.SnapshotID != "" {
 		t.Fatalf("backup without manifest: %+v, %v", res, err)
 	}
+	t.Setenv("MISSING_MANIFEST", "0")
+	t.Setenv("MISSING_PROJECT", "1")
+	if res, err := service.BackupRun(ctx, backupRunOptions{}); err == nil || res.SnapshotID != "" || !strings.Contains(err.Error(), "staged 1") {
+		t.Fatalf("backup without expected project file: %+v, %v", res, err)
+	}
 	if _, err := os.Stat(filepath.Join(dir, "child", "tagged")); !os.IsNotExist(err) {
 		t.Fatalf("incomplete backup was tagged: %v", err)
 	}
-	t.Setenv("MISSING_MANIFEST", "0")
+	t.Setenv("MISSING_PROJECT", "0")
 	res, err := service.BackupRun(ctx, backupRunOptions{ExtraTags: []string{"fixture"}})
 	if err != nil || res.SnapshotID != complete || res.BytesAdded != 9 || res.FilesTotal != 7 {
 		t.Fatalf("completed backup: %+v, %v", res, err)
 	}
 	args := string(backupTestRead(t, filepath.Join(dir, "child", "backup-args")))
+	if strings.Contains(args, "--files-from") || !strings.HasSuffix(args, "\n"+backupStageDir(root)+"\n") {
+		t.Fatalf("restic did not back up the single stage root: %q", args)
+	}
 	for _, tag := range []string{"agent-harbor", "harbor-pending", "trigger:manual", "ws:" + backupTestWorkspace, "fixture"} {
 		if !strings.Contains(args, "--tag\n"+tag+"\n") {
 			t.Fatalf("backup missing tag %q", tag)
@@ -489,7 +665,7 @@ set -eu
 exec "$BACKUP_TEST_SQLITE" "$@"
 `, 0700)
 	t.Setenv("AGENT_HARBOR_SQLITE3_BIN", sqliteWrapper)
-	_, cleanup, err := stageBackup(ctx, root, cfg, false, &m)
+	cleanup, err := stageBackup(ctx, root, cfg, backupRunOptions{}, &m)
 	defer cleanup()
 	if err != nil {
 		t.Fatal(err)
@@ -508,7 +684,7 @@ exec "$BACKUP_TEST_SQLITE" "$@"
 		}
 	}
 	t.Setenv("AGENT_HARBOR_SQLITE3_BIN", filepath.Join(dir, "unavailable"))
-	_, cleanupMissing, err := stageBackup(ctx, root, cfg, false, &backupManifest{})
+	cleanupMissing, err := stageBackup(ctx, root, cfg, backupRunOptions{}, &backupManifest{})
 	defer cleanupMissing()
 	if err == nil || !strings.Contains(err.Error(), "install sqlite3") {
 		t.Fatalf("missing SQLite binary: %v", err)
@@ -682,7 +858,7 @@ func TestBackupCoreNativeRestic(t *testing.T) {
 			if err != nil || id != second.SnapshotID || len(m.Projects) != 1 {
 				t.Fatalf("extract snapshot: %q, %+v, %v", id, m, err)
 			}
-			extracted := filepath.Join(extract, strings.TrimPrefix(project, "/"))
+			extracted := filepath.Join(restoreExtractedPath(extract, backupStageDir(root)), "projects", m.Projects[0].ID)
 			if got := string(backupTestRead(t, filepath.Join(extracted, "source"))); got != "second" {
 				t.Fatalf("restored file has %q", got)
 			}
@@ -724,11 +900,26 @@ func TestBackupCoreCLI(t *testing.T) {
 	os.Stdout = out
 	defer func() { os.Stdout = original }()
 
+	oldStart := backupDaemonStartForConfig
+	t.Cleanup(func() { backupDaemonStartForConfig = oldStart })
+	started := 0
+	backupDaemonStartForConfig = func(gotRoot string) error {
+		started++
+		held, err := restoreFileLockHeld(backupLockPath(gotRoot))
+		if gotRoot != root || held || err != nil {
+			t.Fatalf("daemon reconciliation under backup.lock: %s, %t, %v", gotRoot, held, err)
+		}
+		return nil
+	}
+
 	project := filepath.Join(dir, "example project")
 	err = backupCommand([]string{"config", "--schedule", "15", "--auto-on-stop=false",
 		"--add-project", project, "--exclude-project", filepath.Join(project, "ignored"), "--keep-last", "3", "--json"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if started != 1 {
+		t.Fatalf("scheduled backup daemon reconciled %d times, want 1", started)
 	}
 	var got backupConfig
 	if err := json.Unmarshal(backupTestRead(t, out.Name()), &got); err != nil {

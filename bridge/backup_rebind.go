@@ -51,6 +51,10 @@ func stageRestoreState(ctx context.Context, payload, next string, m backupManife
 // State collectors write regular files only. Use fresh private directories and
 // files even if the extraction tool preserved other permission bits.
 func stageRestorePath(ctx context.Context, source, target string) error {
+	return copyRestoreTree(ctx, source, target, false)
+}
+
+func copyRestoreTree(ctx context.Context, source, target string, local bool) error {
 	if _, err := os.Lstat(source); os.IsNotExist(err) {
 		return nil
 	} else if err != nil {
@@ -71,17 +75,126 @@ func stageRestorePath(ctx context.Context, source, target string) error {
 		if entry.IsDir() {
 			return os.MkdirAll(dest, 0700)
 		}
-		if !entry.Type().IsRegular() {
-			return fmt.Errorf("unexpected special file in Harbor snapshot: %s", rel)
-		}
 		if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
 			return err
+		}
+		if local && entry.Type()&os.ModeSymlink != 0 {
+			link, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			return os.Symlink(link, dest)
+		}
+		if !entry.Type().IsRegular() {
+			return fmt.Errorf("unexpected special file in restore source: %s", path)
 		}
 		out, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if err != nil {
 			return err
 		}
 		return writeRestoreFile(ctx, path, out)
+	})
+}
+
+func preserveRestoreCredentials(ctx context.Context, root, next string, restored profileRegistry) error {
+	live, err := readRestoreRegistry(root)
+	if err != nil {
+		return err
+	}
+	clients := map[string]profileClientHome{}
+	for _, p := range live.Profiles {
+		if p.Kind == profileIsolated {
+			for _, c := range p.Clients {
+				clients[restoreClientKey(p.ID, c.ID)] = c
+			}
+		}
+	}
+	for _, p := range restored.Profiles {
+		if p.Kind != profileIsolated {
+			continue
+		}
+		for _, c := range p.Clients {
+			current := clients[restoreClientKey(p.ID, c.ID)]
+			if current.Client != c.Client {
+				continue
+			}
+			var dirs []string
+			switch c.Client {
+			case "codex":
+				dirs = []string{"codex", "sqlite"}
+			case claudeClient:
+				dirs = []string{"claude"}
+			}
+			for _, dir := range dirs {
+				rel := filepath.Join("profiles", p.ID, dir)
+				if err := preserveProfileCredentials(ctx, filepath.Join(root, rel), filepath.Join(next, rel), dir == "codex"); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	layout := managedLayoutFor(filepath.Join(root, "magpie"))
+	for _, rel := range []string{"magpie/bin/data", "magpie/home", "magpie/web.key"} {
+		source := filepath.Join(root, rel)
+		if err := restoreCheckPath(filepath.Dir(source)); err != nil {
+			return err
+		}
+		if err := copyRestoreTree(ctx, source, filepath.Join(next, rel), true); err != nil {
+			return err
+		}
+	}
+	var record managedRecord
+	if err := readRestoreJSON(layout.Record, &record); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	return writeManagedRecord(managedLayoutFor(filepath.Join(next, "magpie")), managedRecord{
+		Address: record.Address, WebAddress: record.WebAddress, ConfigDir: layout.DataDir, CodexCallerOnly: record.CodexCallerOnly,
+	})
+}
+
+func preserveProfileCredentials(ctx context.Context, source, target string, codex bool) error {
+	if err := restoreCheckPath(source); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(source); os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return filepath.WalkDir(source, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || path == source {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if omitBackupTreeEntry(entry.Name(), true, true) {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, err := filepath.Rel(source, path)
+		if err != nil {
+			return err
+		}
+		if !backupCredentialName(entry.Name()) && !(codex && strings.EqualFold(rel, "accounts")) {
+			return nil
+		}
+		dest := filepath.Join(target, rel)
+		if err := os.RemoveAll(dest); err != nil {
+			return err
+		}
+		if err := copyRestoreTree(ctx, path, dest, true); err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return filepath.SkipDir
+		}
+		return nil
 	})
 }
 
@@ -185,6 +298,10 @@ func (r *restoreRebind) write(root, next string, opts restoreOptions, result *re
 	r.registry.WorkspaceID = result.TargetWorkspaceID
 	clients := map[string]profileClientHome{}
 	isolated := map[string]bool{}
+	incomplete := map[string]bool{}
+	for _, c := range r.manifest.ExistingClients {
+		incomplete[restoreClientKey(c.ProfileID, c.EnvironmentID)] = c.Incomplete
+	}
 	for i := range r.registry.Profiles {
 		p := &r.registry.Profiles[i]
 		p.WorkspaceID = result.TargetWorkspaceID
@@ -203,7 +320,7 @@ func (r *restoreRebind) write(root, next string, opts restoreOptions, result *re
 					if err := refreshExistingClient(c); err != nil {
 						return fmt.Errorf("verify restored Profile %s: %w", p.ID, err)
 					}
-				} else if result.Mode == restoreCrossHost {
+				} else if result.Mode == restoreCrossHost || incomplete[key] || !restoredClientVerified(*c, false) {
 					c.HomeIdentity, c.SQLiteIdentity, c.RuntimeIdentity = "", "", ""
 					result.ManualSteps = append(result.ManualSteps, fmt.Sprintf("Review existing %s environment for Profile %s before launch.", c.Client, p.ID))
 				}
@@ -337,6 +454,14 @@ func rebindManagedMagpie(root, next string, m backupManifest, result *restoreRes
 		return "", nil
 	}
 	if !m.IncludeCredentials {
+		if result.Mode == restoreRollback {
+			staged := managedLayoutFor(filepath.Join(next, "magpie"))
+			if _, err := os.Lstat(staged.Record); err == nil {
+				return managedLayoutFor(filepath.Join(root, "magpie")).DataDir, nil
+			} else if !os.IsNotExist(err) {
+				return "", err
+			}
+		}
 		result.ManualSteps = append(result.ManualSteps, "Configure and start managed Magpie before resuming its sessions. This snapshot excluded gateway credentials.")
 		return "", nil
 	}
@@ -495,8 +620,16 @@ func restoredClientVerified(c profileClientHome, staged bool) bool {
 	if staged {
 		return c.HomeIdentity != ""
 	}
-	id, err := profileDirectory(c.Home, false)
-	return err == nil && directoryIdentityMatches(c.HomeIdentity, id)
+	for _, pair := range [][2]string{{c.Home, c.HomeIdentity}, {c.SQLite, c.SQLiteIdentity}, {c.Runtime, c.RuntimeIdentity}} {
+		if pair[0] == "" && pair[1] == "" {
+			continue
+		}
+		current, err := profileDirectory(pair[0], false)
+		if err != nil || !directoryIdentityMatches(pair[1], current) {
+			return false
+		}
+	}
+	return c.HomeIdentity != ""
 }
 
 func (r restoreRebind) installHooks(ctx context.Context, root string, result *restoreResult) {
@@ -684,12 +817,24 @@ func (o restoreOverlay) preflight() error {
 
 func planRestoreOverlays(extract, payload, home string, opts restoreOptions, local backupConfig, result *restoreResult, r *restoreRebind) ([]restoreOverlay, error) {
 	var overlays []restoreOverlay
+	projects := filepath.Join(filepath.Dir(payload), "projects")
+	_, statErr := os.Lstat(projects)
+	if statErr != nil && !os.IsNotExist(statErr) {
+		return nil, statErr
+	}
 	for i, project := range result.Manifest.Projects {
 		plan := result.Projects[i]
 		if !plan.WillWrite {
 			continue
 		}
-		o, count, err := newRestoreOverlay(restoreExtractedPath(extract, project.OriginalPath), plan.TargetPath,
+		source := restoreExtractedPath(extract, project.OriginalPath)
+		if statErr == nil {
+			if !filepath.IsLocal(project.ID) || project.ID == "." || filepath.Base(project.ID) != project.ID {
+				return nil, errors.New("invalid staged project ID")
+			}
+			source = filepath.Join(projects, project.ID)
+		}
+		o, count, err := newRestoreOverlay(source, plan.TargetPath,
 			project.EmptyDirs, true, opts.OverwriteProjects && opts.Confirmed)
 		if err != nil {
 			return nil, err
@@ -769,6 +914,9 @@ func planRestoreOverlays(extract, payload, home string, opts restoreOptions, loc
 		}
 		if match == nil {
 			return nil, errors.New("existing client manifest does not match the Profile registry")
+		}
+		if entry.Incomplete {
+			continue
 		}
 		key := restoreClientKey(entry.ProfileID, entry.EnvironmentID)
 		dest := restoredClientPath{home: restoreMappedPath(match.Home, opts.MapDirs)}

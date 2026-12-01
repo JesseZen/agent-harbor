@@ -144,6 +144,7 @@ type backupExistingClientManifest struct {
 	OriginalHome  string `json:"original_home"`
 	OriginalSQL   string `json:"original_sqlite,omitempty"`
 	StageRelPath  string `json:"stage_rel_path"`
+	Incomplete    bool   `json:"incomplete,omitempty"`
 }
 
 type backupProfileSummary struct {
@@ -202,28 +203,30 @@ type backupInitRequest struct {
 }
 
 type backupRunOptions struct {
-	Trigger        string
-	ExtraTags      []string
-	Prune          bool
-	AllowNewWriter bool
-	NonBlocking    bool
+	Trigger         string
+	ExtraTags       []string
+	Prune           bool
+	AllowNewWriter  bool
+	NonBlocking     bool
+	forceProjects   bool
+	projectOverlays []restoreOverlay
 }
 
 type backupRunResult struct {
-	Skipped        bool            `json:"skipped,omitempty"`
-	SkipReason     string          `json:"skip_reason,omitempty"`
-	SnapshotID     string          `json:"snapshot_id,omitempty"`
-	ShortID        string          `json:"short_id,omitempty"`
-	Trigger        string          `json:"trigger"`
-	CreatedAt      time.Time       `json:"created_at"`
-	DurationMS     int64           `json:"duration_ms"`
-	BytesAdded     int64           `json:"bytes_added"`
-	FilesTotal     int             `json:"files_total"`
-	SessionsCount  int             `json:"sessions_count"`
-	ProjectsCount  int             `json:"projects_count"`
-	Warnings       []string        `json:"warnings,omitempty"`
-	PrunedCount    int             `json:"pruned_count,omitempty"`
-	Manifest       *backupManifest `json:"manifest,omitempty"`
+	Skipped       bool            `json:"skipped,omitempty"`
+	SkipReason    string          `json:"skip_reason,omitempty"`
+	SnapshotID    string          `json:"snapshot_id,omitempty"`
+	ShortID       string          `json:"short_id,omitempty"`
+	Trigger       string          `json:"trigger"`
+	CreatedAt     time.Time       `json:"created_at"`
+	DurationMS    int64           `json:"duration_ms"`
+	BytesAdded    int64           `json:"bytes_added"`
+	FilesTotal    int             `json:"files_total"`
+	SessionsCount int             `json:"sessions_count"`
+	ProjectsCount int             `json:"projects_count"`
+	Warnings      []string        `json:"warnings,omitempty"`
+	PrunedCount   int             `json:"pruned_count,omitempty"`
+	Manifest      *backupManifest `json:"manifest,omitempty"`
 }
 
 type backupListOptions struct {

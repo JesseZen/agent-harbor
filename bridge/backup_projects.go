@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +15,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+
+	"golang.org/x/sys/unix"
 )
 
 func backupWithin(path, root string) bool {
@@ -72,11 +76,30 @@ func backupSecretPaths(root string, cfg backupConfig) backupPaths {
 	return paths
 }
 
-func collectBackupProjects(ctx context.Context, cfg backupConfig, protected backupPaths, sessions []session, m *backupManifest, list io.Writer) error {
+func collectBackupProjects(ctx context.Context, cfg backupConfig, protected backupPaths, sessions []session, m *backupManifest, stage string, overwrites []restoreOverlay) error {
 	roots := slices.Clone(cfg.ExtraProjectDirs)
 	for _, session := range sessions {
 		if session.WorkingDirectory != "" {
 			roots = append(roots, session.WorkingDirectory)
+		}
+	}
+	requiredFiles, requiredDirs := map[string]bool{}, map[string]bool{}
+	for _, overlay := range overwrites {
+		roots = append(roots, overlay.target)
+		for _, entry := range overlay.entries {
+			if entry.mode.IsDir() {
+				continue
+			}
+			path := filepath.Join(overlay.target, entry.rel)
+			if _, err := os.Lstat(path); os.IsNotExist(err) {
+				continue
+			} else if err != nil {
+				return err
+			}
+			requiredFiles[path] = true
+			for dir := filepath.Dir(path); dir != filepath.Dir(dir) && !requiredDirs[dir]; dir = filepath.Dir(dir) {
+				requiredDirs[dir] = true
+			}
 		}
 	}
 	slices.Sort(roots)
@@ -126,11 +149,25 @@ func collectBackupProjects(ctx context.Context, cfg backupConfig, protected back
 			}
 			project.GitHead = backupGitHead(ctx, path)
 		}
-		walker := backupProjectWalker{ctx: ctx, cfg: cfg, protected: protected, excluded: excluded, list: list, project: &project}
-		if err := walker.walk(path, backupProjectRules{}); err != nil {
+		dest := filepath.Join(stage, project.ID)
+		if err := os.MkdirAll(dest, 0700); err != nil {
+			return err
+		}
+		walker := backupProjectWalker{ctx: ctx, cfg: cfg, protected: protected, excluded: excluded, stage: dest, project: &project,
+			requiredFiles: requiredFiles, requiredDirs: requiredDirs}
+		dir, _, _, err := openVerifiedDirectory(path, false)
+		if err != nil {
+			return err
+		}
+		err = walker.walk(dir, backupProjectRules{})
+		dir.Close()
+		if err != nil {
 			return err
 		}
 		m.Projects = append(m.Projects, project)
+	}
+	if len(requiredFiles) != 0 {
+		return fmt.Errorf("cannot back up project file before overwrite: %s", slices.Sorted(maps.Keys(requiredFiles))[0])
 	}
 	return nil
 }
@@ -158,11 +195,12 @@ var backupBuildDirs = []string{
 }
 
 type backupProjectWalker struct {
-	ctx                 context.Context
-	cfg                 backupConfig
-	protected, excluded backupPaths
-	list                io.Writer
-	project             *backupProjectManifest
+	ctx                         context.Context
+	cfg                         backupConfig
+	protected, excluded         backupPaths
+	stage                       string
+	project                     *backupProjectManifest
+	requiredFiles, requiredDirs map[string]bool
 }
 
 type backupProjectRules struct {
@@ -171,36 +209,39 @@ type backupProjectRules struct {
 	included                  bool
 }
 
-func (w backupProjectWalker) walk(dir string, rules backupProjectRules) error {
+func (w backupProjectWalker) walk(source *os.File, rules backupProjectRules) error {
 	if err := w.ctx.Err(); err != nil {
 		return err
 	}
-	entries, err := os.ReadDir(dir)
+	dir := source.Name()
+	entries, err := source.ReadDir(-1)
 	if err != nil {
 		return err
 	}
+	slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
 	if len(entries) == 0 && dir != w.project.OriginalPath && !rules.gitIgnored && !rules.harborIgnored {
 		rel, _ := filepath.Rel(w.project.OriginalPath, dir)
 		w.project.EmptyDirs = append(w.project.EmptyDirs, rel)
 	}
-	for _, source := range []struct {
+	for _, rulesFile := range []struct {
 		name  string
 		rules *[]backupIgnoreRule
 	}{
 		{".gitignore", &rules.git}, {".harbor-backup-ignore", &rules.ignore}, {".harbor-backup-include", &rules.include},
 	} {
-		path := filepath.Join(dir, source.name)
-		if source.name == ".gitignore" && !w.cfg.RespectGitignore || w.protected.contains(path) || w.excluded.contains(path) {
+		path := filepath.Join(dir, rulesFile.name)
+		if rulesFile.name == ".gitignore" && !w.cfg.RespectGitignore || w.protected.contains(path) || w.excluded.contains(path) {
 			continue
 		}
-		local, err := readBackupIgnoreRules(path)
+		local, err := readBackupIgnoreRules(source, path)
 		if err != nil {
 			return err
 		}
 		if len(local) != 0 {
-			*source.rules = append(slices.Clone(*source.rules), local...)
+			*rulesFile.rules = append(slices.Clone(*rulesFile.rules), local...)
 		}
 	}
+	gitRoot := filepath.Join(w.project.OriginalPath, ".git")
 	for _, entry := range entries {
 		if err := w.ctx.Err(); err != nil {
 			return err
@@ -210,7 +251,7 @@ func (w backupProjectWalker) walk(dir string, rules backupProjectRules) error {
 		if w.protected.contains(path) || w.excluded.contains(path) {
 			continue
 		}
-		if path == filepath.Join(w.project.OriginalPath, ".git") && w.project.LinkedGitWorktree {
+		if path == gitRoot && w.project.LinkedGitWorktree {
 			continue
 		}
 		isDir := entry.IsDir()
@@ -220,17 +261,26 @@ func (w backupProjectWalker) walk(dir string, rules backupProjectRules) error {
 		if !explicit {
 			included = rules.included
 		}
-		if backupWithin(path, filepath.Join(w.project.OriginalPath, ".git")) {
-			gitIgnored, harborIgnored = false, false
+		if backupWithin(path, gitRoot) {
+			gitIgnored = false
+		}
+		if isDir && path == gitRoot {
+			harborIgnored = false
 		}
 		if isDir {
-			if slices.Contains(backupBuildDirs, name) || (gitIgnored || harborIgnored) && len(rules.include) == 0 {
+			if !w.requiredDirs[path] && (slices.Contains(backupBuildDirs, name) || (gitIgnored || harborIgnored) && len(rules.include) == 0) {
 				continue
 			}
 			nested := rules
 			nested.gitIgnored, nested.harborIgnored = gitIgnored, harborIgnored
 			nested.included = included
-			if err := w.walk(path, nested); err != nil {
+			child, err := openBackupProjectEntry(source, path, unix.O_DIRECTORY)
+			if err != nil {
+				return err
+			}
+			err = w.walk(child, nested)
+			child.Close()
+			if err != nil {
 				return err
 			}
 			continue
@@ -240,34 +290,119 @@ func (w backupProjectWalker) walk(dir string, rules backupProjectRules) error {
 			return err
 		}
 		regular := info.Mode().IsRegular()
-		if !regular && (info.Mode()&os.ModeSymlink == 0 || !w.internalLink(path)) {
+		if !regular && info.Mode()&os.ModeSymlink == 0 {
 			continue
 		}
 		// Include rules can opt in files ignored by either policy, including
 		// dotenv files. The path guard, link checks and size limit still apply.
 		dotenv := name == ".env" || strings.HasPrefix(name, ".env.")
-		if (gitIgnored || harborIgnored || dotenv) && (!regular || !included) {
+		required := w.requiredFiles[path]
+		if !required && (gitIgnored || harborIgnored || dotenv) && (!regular || !included) {
 			continue
 		}
-		if regular && w.cfg.MaxFileSizeMB > 0 && (info.Size()-1)/(1024*1024) >= int64(w.cfg.MaxFileSizeMB) {
+		if regular && !required && w.cfg.MaxFileSizeMB > 0 && (info.Size()-1)/(1024*1024) >= int64(w.cfg.MaxFileSizeMB) {
 			rel, _ := filepath.Rel(w.project.OriginalPath, path)
 			w.project.SkippedLargeFiles = append(w.project.SkippedLargeFiles, rel)
 			continue
 		}
-		if _, err := io.WriteString(w.list, path+"\x00"); err != nil {
-			return err
+		rel, _ := filepath.Rel(w.project.OriginalPath, path)
+		target := filepath.Join(w.stage, rel)
+		if regular {
+			if err := stageBackupProjectFile(w.ctx, source, path, target, info); err != nil {
+				return err
+			}
+			w.project.TotalBytes += info.Size()
+		} else {
+			link, err := readBackupProjectLink(source, path)
+			if err != nil {
+				return err
+			}
+			if !w.internalLink(path, link) {
+				continue
+			}
+			if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
+				return err
+			}
+			if err := os.Symlink(link, target); err != nil {
+				return err
+			}
 		}
 		w.project.FileCount++
-		if regular {
-			w.project.TotalBytes += info.Size()
-		}
+		delete(w.requiredFiles, path)
 	}
 	return nil
 }
 
-func (w backupProjectWalker) internalLink(path string) bool {
-	link, err := os.Readlink(path)
-	if err != nil || filepath.IsAbs(link) {
+func openBackupProjectEntry(dir *os.File, path string, flags int) (*os.File, error) {
+	fd, err := unix.Openat(int(dir.Fd()), filepath.Base(path), flags|unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	return os.NewFile(uintptr(fd), path), nil
+}
+
+func stageBackupProjectFile(ctx context.Context, dir *os.File, source, target string, approved os.FileInfo) error {
+	f, err := openBackupProjectEntry(dir, source, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || !os.SameFile(approved, info) {
+		return fmt.Errorf("project file changed while staging: %s", source)
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
+		return err
+	}
+	if err := os.Link(source, target); err == nil {
+		linked, err := os.Lstat(target)
+		if err != nil {
+			return err
+		}
+		if linked.Mode().IsRegular() && os.SameFile(info, linked) {
+			return nil
+		}
+		if err := os.Remove(target); err != nil {
+			return err
+		}
+	}
+	// Cross-volume links and replacements of the live pathname both fall
+	// back to the descriptor opened from the verified directory.
+	out, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, info.Mode().Perm())
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, backupContextReader{ctx: ctx, Reader: f})
+	if err == nil {
+		err = out.Chmod(info.Mode().Perm())
+	}
+	if closeErr := out.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Chtimes(target, info.ModTime(), info.ModTime())
+}
+
+func readBackupProjectLink(dir *os.File, path string) (string, error) {
+	for size := 256; ; size *= 2 {
+		buf := make([]byte, size)
+		n, err := unix.Readlinkat(int(dir.Fd()), filepath.Base(path), buf)
+		if err != nil {
+			return "", &os.PathError{Op: "readlink", Path: path, Err: err}
+		}
+		if n < len(buf) {
+			return string(buf[:n]), nil
+		}
+	}
+}
+
+func (w backupProjectWalker) internalLink(path, link string) bool {
+	if filepath.IsAbs(link) {
 		return false
 	}
 	target := filepath.Clean(filepath.Join(filepath.Dir(path), link))
@@ -276,7 +411,7 @@ func (w backupProjectWalker) internalLink(path string) bool {
 	}
 	// EvalSymlinks must see the original components, including any ".."
 	// after a symlink. Join would simplify them before resolution.
-	target, err = filepath.EvalSymlinks(filepath.Dir(path) + "/" + link)
+	target, err := filepath.EvalSymlinks(filepath.Dir(path) + "/" + link)
 	return err == nil && backupWithin(target, w.project.OriginalPath) && !w.protected.contains(target) && !w.excluded.contains(target)
 }
 
@@ -288,15 +423,27 @@ type backupIgnoreRule struct {
 	negate   bool
 }
 
-func readBackupIgnoreRules(path string) ([]backupIgnoreRule, error) {
-	f, err := openBackupRegular(path)
-	if os.IsNotExist(err) || err == errBackupSpecialFile {
+func readBackupIgnoreRules(dir *os.File, path string) ([]backupIgnoreRule, error) {
+	var before unix.Stat_t
+	err := unix.Fstatat(int(dir.Fd()), filepath.Base(path), &before, unix.AT_SYMLINK_NOFOLLOW)
+	if errors.Is(err, unix.ENOENT) || err == nil && before.Mode&unix.S_IFMT != unix.S_IFREG {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, &os.PathError{Op: "stat", Path: path, Err: err}
+	}
+	f, err := openBackupProjectEntry(dir, path, 0)
+	if os.IsNotExist(err) || errors.Is(err, unix.ELOOP) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, err
+	}
 	var rules []backupIgnoreRule
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {

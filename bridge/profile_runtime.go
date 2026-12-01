@@ -73,6 +73,8 @@ func profileProcessEnvironment(env []string, b *profileBinding) []string {
 	return replaceEnvironment(env, map[string]*string{"AH_PROFILE_WORKSPACE": &b.WorkspaceID, "AH_PROFILE_ID": &b.ProfileID, "AH_PROFILE_ENVIRONMENT": &b.EnvironmentID})
 }
 
+const profileClientLockGate = "profile-locks.lock"
+
 func acquireProfileClient(ctx context.Context, b profileBinding) (func(), error) {
 	if !validID(b.ProfileID) || !validID(b.EnvironmentID) {
 		return nil, ErrProfileIdentity
@@ -81,31 +83,44 @@ func acquireProfileClient(ctx context.Context, b profileBinding) (func(), error)
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(filepath.Join(root, "profile-client-"+b.ProfileID+"-"+b.EnvironmentID+fmt.Sprintf("-%x", sha256.Sum256([]byte(b.Client)))+".lock"), os.O_CREATE|os.O_RDWR, 0600)
+	gate, err := openRestoreLock(filepath.Join(root, profileClientLockGate), true)
 	if err != nil {
 		return nil, err
 	}
+	if err := waitProfileFlock(ctx, gate, syscall.LOCK_SH); err != nil {
+		gate.Close()
+		return nil, err
+	}
+	f, err := openRestoreLock(filepath.Join(root, "profile-client-"+b.ProfileID+"-"+b.EnvironmentID+fmt.Sprintf("-%x", sha256.Sum256([]byte(b.Client)))+".lock"), true)
+	gate.Close()
+	if err != nil {
+		return nil, err
+	}
+	if err := waitProfileFlock(ctx, f, syscall.LOCK_EX); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return func() { f.Close() }, nil
+}
+
+func waitProfileFlock(ctx context.Context, f *os.File, operation int) error {
 	for {
 		if err := ctx.Err(); err != nil {
-			f.Close()
-			return nil, err
+			return err
 		}
-		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		err := syscall.Flock(int(f.Fd()), operation|syscall.LOCK_NB)
 		if err == nil {
-			break
+			return nil
 		}
 		if !errors.Is(err, syscall.EWOULDBLOCK) {
-			f.Close()
-			return nil, err
+			return err
 		}
 		select {
 		case <-ctx.Done():
-			f.Close()
-			return nil, ctx.Err()
+			return ctx.Err()
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
-	return func() { syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }, nil
 }
 
 func profilePolicyArguments(e profileClientEnvironment) []string {

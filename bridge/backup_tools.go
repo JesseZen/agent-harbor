@@ -153,6 +153,9 @@ func newBackupRestic(root string, cfg backupConfig, password []byte) (backupRest
 	if err := checkBackupRepository(cfg.Repository); err != nil {
 		return backupRestic{}, err
 	}
+	if err := checkBackupStorageLocations(root, cfg, password == nil); err != nil {
+		return backupRestic{}, err
+	}
 	restic := backupTool(root, "restic", true)
 	if !restic.Available {
 		return backupRestic{}, errors.New(restic.Error)

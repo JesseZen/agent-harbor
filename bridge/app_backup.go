@@ -266,8 +266,27 @@ type backupRollbackState struct {
 	previewGen        uint64
 	previewLoading    bool
 	preview           *restoreResult
+	reviewed          backupPreviewKey
 	previewErr        string
 	errMsg            string
+}
+
+type backupPreviewKey struct {
+	snapshotID        string
+	overwriteProjects bool
+	generation        uint64
+}
+
+func (r backupRollbackState) previewKey() backupPreviewKey {
+	id := r.snapshot.ID
+	if id == "" {
+		id = r.snapshot.ShortID
+	}
+	return backupPreviewKey{id, r.overwriteProjects, r.previewGen}
+}
+
+func (r backupRollbackState) previewReady() bool {
+	return !r.previewLoading && r.previewErr == "" && r.preview != nil && r.reviewed == r.previewKey()
 }
 
 type backupSettingsState struct {
@@ -342,7 +361,9 @@ func (b backupSettingsState) selectionChanged(other backupSettingsState) bool {
 	return b.mode != other.mode ||
 		b.cursor != other.cursor ||
 		b.initForm.focus != other.initForm.focus ||
-		b.rollback.cursor != other.rollback.cursor
+		b.rollback.cursor != other.rollback.cursor ||
+		b.rollback.preview != other.rollback.preview ||
+		b.rollback.previewErr != other.rollback.previewErr
 }
 
 func (b backupSettingsState) focusableMainRows() []int {
@@ -400,10 +421,10 @@ type backupRunDoneMsg struct {
 }
 
 type backupPreviewDoneMsg struct {
-	gen        uint64
-	previewGen uint64
-	result     restoreResult
-	err        error
+	gen    uint64
+	key    backupPreviewKey
+	result restoreResult
+	err    error
 }
 
 type backupRollbackDoneMsg struct {
@@ -610,7 +631,7 @@ func (m settingsModel) handleBackupMsg(msg tea.Msg) (settingsModel, tea.Cmd) {
 		return m.startBackupRefresh(true)
 
 	case backupPreviewDoneMsg:
-		if v.gen != m.backup.gen || m.backup.mode != backupModeRollback || v.previewGen != m.backup.rollback.previewGen {
+		if v.gen != m.backup.gen || m.backup.mode != backupModeRollback || v.key != m.backup.rollback.previewKey() {
 			return m, nil
 		}
 		m.backup.rollback.previewLoading = false
@@ -618,8 +639,13 @@ func (m settingsModel) handleBackupMsg(msg tea.Msg) (settingsModel, tea.Cmd) {
 			m.backup.rollback.previewErr = v.err.Error()
 			return m, nil
 		}
+		if v.key.snapshotID == "" || !strings.HasPrefix(v.result.SnapshotID, v.key.snapshotID) {
+			m.backup.rollback.previewErr = "Snapshot preview returned a different snapshot."
+			return m, nil
+		}
 		resCopy := v.result
 		m.backup.rollback.preview = &resCopy
+		m.backup.rollback.reviewed = v.key
 		m.backup.rollback.previewErr = ""
 		return m, nil
 
@@ -984,6 +1010,7 @@ func (m settingsModel) openBackupRollbackView(snap backupSnapshot) (settingsMode
 		cursor:            0,
 		overwriteProjects: false,
 		stopRunning:       false,
+		previewGen:        m.backup.rollback.previewGen,
 	}
 	m.scroll = 0
 	return m.startRollbackPreview()
@@ -992,21 +1019,18 @@ func (m settingsModel) openBackupRollbackView(snap backupSnapshot) (settingsMode
 func (m settingsModel) startRollbackPreview() (settingsModel, tea.Cmd) {
 	m.backup.rollback.previewGen++
 	m.backup.rollback.previewLoading = true
+	m.backup.rollback.preview = nil
+	m.backup.rollback.reviewed = backupPreviewKey{}
 	m.backup.rollback.previewErr = ""
 	m.backup.rollback.errMsg = ""
 	gen := m.backup.gen
-	pgen := m.backup.rollback.previewGen
-	snapID := m.backup.rollback.snapshot.ID
-	if snapID == "" {
-		snapID = m.backup.rollback.snapshot.ShortID
-	}
-	overwrite := m.backup.rollback.overwriteProjects
+	key := m.backup.rollback.previewKey()
 	ctrl := m.backupController()
 	return m, func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		res, err := ctrl.PreviewRestore(ctx, snapID, overwrite)
-		return backupPreviewDoneMsg{gen: gen, previewGen: pgen, result: res, err: err}
+		res, err := ctrl.PreviewRestore(ctx, key.snapshotID, key.overwriteProjects)
+		return backupPreviewDoneMsg{gen: gen, key: key, result: res, err: err}
 	}
 }
 
@@ -1052,14 +1076,6 @@ func (m settingsModel) updateBackupRollbackKey(v tea.KeyMsg) (settingsModel, tea
 			delta = -1
 		}
 		m.backup.rollback.cursor = (m.backup.rollback.cursor + delta + 3) % 3
-		if m.backup.rollback.cursor == 0 && m.backup.rollback.overwriteProjects {
-			m.backup.rollback.overwriteProjects = false
-			return m.startRollbackPreview()
-		}
-		if m.backup.rollback.cursor == 1 && !m.backup.rollback.overwriteProjects {
-			m.backup.rollback.overwriteProjects = true
-			return m.startRollbackPreview()
-		}
 		return m, nil
 	case " ":
 		switch m.backup.rollback.cursor {
@@ -1085,18 +1101,15 @@ func (m settingsModel) updateBackupRollbackKey(v tea.KeyMsg) (settingsModel, tea
 }
 
 func (m settingsModel) triggerBackupExecuteRollback() (settingsModel, tea.Cmd) {
-	if m.backup.rollback.previewLoading && m.backup.rollback.preview == nil {
-		m.backup.rollback.errMsg = "Wait for snapshot preview to finish before rolling back."
-		return m, nil
-	}
 	if m.backup.rollback.previewErr != "" {
 		m.backup.rollback.errMsg = "Snapshot preview failed; press r to retry before rolling back."
 		return m, nil
 	}
-	snapID := m.backup.rollback.snapshot.ID
-	if snapID == "" {
-		snapID = m.backup.rollback.snapshot.ShortID
+	if !m.backup.rollback.previewReady() {
+		m.backup.rollback.errMsg = "Wait for snapshot preview to finish before rolling back."
+		return m, nil
 	}
+	snapID := m.backup.rollback.preview.SnapshotID
 	overwrite := m.backup.rollback.overwriteProjects
 	stopRunning := m.backup.rollback.stopRunning
 	m.backup.rollback.errMsg = ""

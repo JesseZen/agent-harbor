@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -53,15 +52,15 @@ type backupStager struct {
 	sqlite             backupToolStatus
 }
 
-func stageBackup(ctx context.Context, root string, cfg backupConfig, allowNewWriter bool, m *backupManifest) (string, func(), error) {
+func stageBackup(ctx context.Context, root string, cfg backupConfig, opts backupRunOptions, m *backupManifest) (func(), error) {
 	base := backupStageDir(root)
 	cleanup := func() { _ = os.RemoveAll(base) }
 	if err := os.RemoveAll(base); err != nil {
-		return "", cleanup, err
+		return cleanup, err
 	}
 	s := backupStager{ctx: ctx, root: root, stage: backupStageHarborDir(root), cfg: cfg, secrets: backupSecretPaths(root, cfg)}
 	if err := os.MkdirAll(s.stage, 0700); err != nil {
-		return "", cleanup, err
+		return cleanup, err
 	}
 	m.StageHarborPath, m.SourceBridgeHome = s.stage, root
 	m.SourceHomeDir, _ = os.UserHomeDir()
@@ -71,90 +70,75 @@ func stageBackup(ctx context.Context, root string, cfg backupConfig, allowNewWri
 
 	// The session sample is the only work performed under sessions.lock.
 	if err := s.stageSessions(); err != nil {
-		return "", cleanup, err
+		return cleanup, err
 	}
 	var sessions []session
 	if err := readBackupStageJSON(filepath.Join(s.stage, "state", "sessions.json"), &sessions); err != nil && !os.IsNotExist(err) {
-		return "", cleanup, fmt.Errorf("read staged sessions: %w", err)
+		return cleanup, fmt.Errorf("read staged sessions: %w", err)
 	}
 	m.SessionsCount = len(sessions)
 
 	if s.secrets.contains(filepath.Join(root, "profiles.json")) {
-		return "", cleanup, errors.New("profiles.json overlaps a protected backup path")
+		return cleanup, errors.New("profiles.json overlaps a protected backup path")
 	}
 	registry, err := readBackupProfiles(root)
 	if err != nil {
-		return "", cleanup, err
+		return cleanup, err
 	}
-	cfg, err = authorizeBackupWriter(cfg, registry.WorkspaceID, allowNewWriter)
+	cfg, err = authorizeBackupWriter(cfg, registry.WorkspaceID, opts.AllowNewWriter)
 	if err != nil {
-		return "", cleanup, err
+		return cleanup, err
 	}
 	m.SourceWorkspaceID = registry.WorkspaceID
 	// Keep the staged registry and the protected-path inventory from the same
 	// atomic read, even when a Profile is added during the backup.
 	if err := writeBackupStageJSON(filepath.Join(s.stage, "state", "profiles.json"), registry.raw); err != nil {
-		return "", cleanup, err
+		return cleanup, err
 	}
 	s.protected = slices.Clone(s.secrets)
 	s.protected.add(root)
 	for _, p := range registry.Profiles {
 		for _, client := range p.Clients {
-			s.protected.add(client.Home)
-			s.protected.add(client.SQLite)
-			s.protected.add(client.Runtime)
+			for _, path := range backupClientRoots(client) {
+				s.protected.add(path)
+			}
 		}
 	}
 	for _, name := range []string{"magpie.json", "shortcuts.json", "workspace-hooks.json", "cli-clients.json"} {
 		if _, err := s.copyFile(filepath.Join(root, name), filepath.Join(s.stage, "state", name), false); err != nil {
-			return "", cleanup, err
+			return cleanup, err
 		}
 	}
 	if err := writeBackupStageJSON(filepath.Join(s.stage, "state", "backup", "backup.json"), cfg); err != nil {
-		return "", cleanup, err
+		return cleanup, err
 	}
 	if _, err := s.copyTree(filepath.Join(root, "model-race"), filepath.Join(s.stage, "state", "model-race"), s.controlledPaths(), false, true); err != nil {
-		return "", cleanup, err
+		return cleanup, err
 	}
 	s.sqlite = backupTool(root, "sqlite3", false)
 	if err := s.stageProfiles(registry.Profiles, m); err != nil {
-		return "", cleanup, err
+		return cleanup, err
 	}
 	if err := s.stageMagpie(m); err != nil {
-		return "", cleanup, err
+		return cleanup, err
 	}
 	if cfg.IncludeSharedSkills && m.SourceHomeDir != "" {
 		m.SharedSkillsIncluded, err = s.copyTree(filepath.Join(m.SourceHomeDir, ".agents", "skills"),
 			filepath.Join(s.stage, "shared", "skills"), s.protected, false, false)
 		if err != nil {
-			return "", cleanup, err
+			return cleanup, err
 		}
 	}
 
-	listPath := filepath.Join(base, "files.raw")
-	if cfg.IncludeProjects {
-		f, err := os.OpenFile(listPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-		if err != nil {
-			return "", cleanup, err
+	if cfg.IncludeProjects || opts.forceProjects {
+		if err := collectBackupProjects(ctx, cfg, s.protected, sessions, m, filepath.Join(base, "projects"), opts.projectOverlays); err != nil {
+			return cleanup, err
 		}
-		buf := bufio.NewWriter(f)
-		err = collectBackupProjects(ctx, cfg, s.protected, sessions, m, buf)
-		if err == nil {
-			err = buf.Flush()
-		}
-		if closeErr := f.Close(); err == nil {
-			err = closeErr
-		}
-		if err != nil {
-			return "", cleanup, err
-		}
-	} else {
-		listPath = ""
 	}
 	if err := writeBackupStageJSON(filepath.Join(s.stage, "manifest.json"), m); err != nil {
-		return "", cleanup, err
+		return cleanup, err
 	}
-	return listPath, cleanup, nil
+	return cleanup, nil
 }
 
 func writeBackupStageJSON(path string, value any) error {
@@ -279,7 +263,11 @@ func (s backupStager) stageProfiles(profiles []profile, m *backupManifest) error
 		m.Profiles = append(m.Profiles, summary)
 		if p.Kind == profileIsolated {
 			source := filepath.Join(s.root, "profiles", p.ID)
-			ok, err := s.copyTree(source, filepath.Join(s.stage, "profiles", p.ID), s.controlledPaths(allowed...), true, false)
+			paths := s.controlledPaths(allowed...)
+			if !s.cfg.IncludeCredentials {
+				paths.add(filepath.Join(source, "codex", "accounts"))
+			}
+			ok, err := s.copyTree(source, filepath.Join(s.stage, "profiles", p.ID), paths, true, false)
 			if err != nil {
 				return err
 			}
@@ -298,20 +286,81 @@ func (s backupStager) stageProfiles(profiles []profile, m *backupManifest) error
 	return nil
 }
 
+func backupClientRoots(client profileClientHome) []string {
+	if client.Client == agyClient {
+		if client.Home == "" {
+			return nil
+		}
+		return []string{filepath.Join(client.Home, ".gemini", "antigravity-cli"), agyConfigDirectory(client.Home)}
+	}
+	return []string{client.Home, client.SQLite, client.Runtime}
+}
+
 func (s backupStager) stageExistingClient(profileID string, client profileClientHome, m *backupManifest) error {
 	if !validID(client.ID) {
 		return errors.New("invalid client environment ID in backup workspace")
 	}
 	rel := filepath.Join("shared", "existing", profileID, client.ID)
 	dest := filepath.Join(s.stage, rel)
-	paths := s.controlledPaths(client.Home, client.SQLite)
+	roots := backupClientRoots(client)
+	allowed := roots
+	if client.Client != agyClient {
+		allowed = []string{client.Home, client.SQLite}
+	}
+	paths := s.controlledPaths(allowed...)
+	if client.Client == "codex" && client.Home != "" && !s.cfg.IncludeCredentials {
+		paths.add(filepath.Join(client.Home, "accounts"))
+	}
+
 	sources := map[string]string{"home": client.Home, "sqlite": client.SQLite}
-	if client.Client == agyClient && client.Home != "" {
-		sources["home"] = ""
-		for _, name := range []string{"antigravity-cli", "config"} {
-			sources[filepath.Join("home", ".gemini", name)] = filepath.Join(client.Home, ".gemini", name)
+	identities := map[string]string{"home": client.HomeIdentity, "sqlite": client.SQLiteIdentity}
+	if client.Client == agyClient {
+		sources = map[string]string{}
+		for _, source := range roots {
+			sources[filepath.Join("home", ".gemini", filepath.Base(source))] = source
 		}
 	}
+	entry := backupExistingClientManifest{
+		ProfileID: profileID, EnvironmentID: client.ID, Client: client.Client,
+		OriginalHome: client.Home, OriginalSQL: client.SQLite, StageRelPath: rel,
+	}
+	skip := func(source string) {
+		entry.Incomplete = true
+		paths.add(source)
+		m.Warnings = append(m.Warnings, "Existing client backup path changed, unavailable, or protected: "+source)
+	}
+	matches := func(path, recorded string) bool {
+		current, err := profileDirectory(path, false)
+		return err == nil && directoryIdentityMatches(recorded, current)
+	}
+
+	// Check all identities before walking either root. A rejected SQLite
+	// directory can also be nested inside an otherwise verified home.
+	if client.Client == agyClient && !matches(client.Home, client.HomeIdentity) {
+		skip(client.Home)
+		sources = nil
+	}
+	for _, name := range slices.Sorted(maps.Keys(sources)) {
+		source := sources[name]
+		if source == "" {
+			continue
+		}
+		if client.Client == agyClient {
+			// AGY records the user home's identity. Its two child roots
+			// must be real directories within that verified home.
+			_, err := profileDirectory(source, false)
+			if err != nil {
+				delete(sources, name)
+				if _, statErr := os.Lstat(source); source != agyConfigDirectory(client.Home) || !os.IsNotExist(statErr) {
+					skip(source)
+				}
+			}
+		} else if !matches(source, identities[name]) {
+			skip(source)
+			delete(sources, name)
+		}
+	}
+
 	var included bool
 	for _, name := range slices.Sorted(maps.Keys(sources)) {
 		source := sources[name]
@@ -324,14 +373,11 @@ func (s backupStager) stageExistingClient(profileID string, client profileClient
 		}
 		included = included || ok
 		if !ok {
-			m.Warnings = append(m.Warnings, "Existing client backup path unavailable or protected: "+source)
+			skip(source)
 		}
 	}
-	if included {
-		m.ExistingClients = append(m.ExistingClients, backupExistingClientManifest{
-			ProfileID: profileID, EnvironmentID: client.ID, Client: client.Client,
-			OriginalHome: client.Home, OriginalSQL: client.SQLite, StageRelPath: rel,
-		})
+	if included || entry.Incomplete {
+		m.ExistingClients = append(m.ExistingClients, entry)
 	}
 	return nil
 }
@@ -419,7 +465,12 @@ func omitBackupTreeEntry(name string, credentials, sqlite bool) bool {
 		strings.HasSuffix(lower, ".sock") || strings.HasSuffix(lower, ".pid") ||
 		strings.HasPrefix(lower, "magpie-settings-") && strings.HasSuffix(lower, ".json") ||
 		sqlite && (strings.HasSuffix(lower, "-wal") || strings.HasSuffix(lower, "-shm") || strings.HasSuffix(lower, "-journal")) ||
-		!credentials && (lower == "auth.json" || strings.HasPrefix(lower, ".credentials") || strings.Contains(lower, "oauth"))
+		!credentials && backupCredentialName(lower)
+}
+
+func backupCredentialName(name string) bool {
+	lower := strings.ToLower(name)
+	return lower == "auth.json" || strings.HasPrefix(lower, ".credentials") || strings.Contains(lower, "oauth")
 }
 
 func (s backupStager) copyTree(source, dest string, paths backupPaths, sqlite, jsonOnly bool) (bool, error) {

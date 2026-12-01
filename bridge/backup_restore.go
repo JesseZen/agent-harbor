@@ -38,7 +38,7 @@ var restoreExtractSnapshotHook = func(ctx context.Context, snapshot, extractDir 
 
 // The caller holds backup.lock. Wire this to the lock-held backup path, which
 // returns an ID only once the pre-rollback snapshot is marked complete.
-var restorePreRollbackHook = func(ctx context.Context) (backupRunResult, error) {
+var restorePreRollbackHook = func(ctx context.Context, opts restoreOptions, projects []restoreOverlay) (backupRunResult, error) {
 	return backupRunResult{}, errors.New("pre-rollback backup is unavailable")
 }
 
@@ -69,6 +69,9 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	}
 	opts.Snapshot = strings.ToLower(opts.Snapshot)
 	if err := validateRestoreOptions(opts); err != nil {
+		return result, err
+	}
+	if _, err := restoreLocalBackupConfig(root, "", opts); err != nil {
 		return result, err
 	}
 	list := backupListOptions{Repository: opts.Repository, PasswordFile: opts.PasswordFile, PasswordFromStdin: opts.PasswordFromStdin, RcloneConfig: opts.RcloneConfig}
@@ -110,6 +113,11 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		return result, err
 	}
 	if opts.DryRun {
+		for _, project := range result.Projects {
+			if project.ExistingNonEmpty && !opts.HarborOnly && !project.WillWrite {
+				result.Warnings = append(result.Warnings, restoreProjectOverwriteMessage(project.TargetPath))
+			}
+		}
 		return result, nil
 	}
 	if !opts.Confirmed {
@@ -200,17 +208,6 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	if err := checkRestoreQuiescent(ctx, root); err != nil {
 		return result, err
 	}
-	if target.mode == restoreRollback && !opts.SkipPreSnapshot {
-		pre, err := restorePreRollbackHook(ctx)
-		if err != nil {
-			return result, fmt.Errorf("pre-rollback backup failed: %w", err)
-		}
-		if pre.Skipped || !validRestoreSnapshotID(pre.SnapshotID) {
-			return result, errors.New("pre-rollback backup did not produce a complete snapshot")
-		}
-		result.PreRollbackSnapshot = pre.SnapshotID
-	}
-
 	if err := os.Mkdir(stage, 0700); err != nil {
 		if os.IsExist(err) {
 			return result, fmt.Errorf("unfinished restore staging exists at %s; inspect it before retrying", stage)
@@ -245,7 +242,7 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	if err := stageRestoreState(ctx, payload, next, manifest); err != nil {
 		return result, err
 	}
-	if err := stageRestoreBackupConfig(next, opts, local, target, result.Projects); err != nil {
+	if err := stageRestoreBackupConfig(root, next, opts, local, target, result.Projects); err != nil {
 		return result, err
 	}
 
@@ -256,7 +253,7 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	for _, p := range rebind.registry.Profiles {
 		if p.Kind == profileExisting {
 			for _, c := range p.Clients {
-				for _, path := range []string{c.Home, c.SQLite, c.Runtime} {
+				for _, path := range backupClientRoots(c) {
 					if path != "" {
 						protected = append(protected, path, restoreMappedPath(path, opts.MapDirs))
 					}
@@ -272,7 +269,24 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		return result, err
 	}
 
-	unlockCommit, err := lockRestoreCommit(root)
+	if target.mode == restoreRollback && !opts.SkipPreSnapshot {
+		projectOverlays := 0
+		for _, plan := range result.Projects {
+			if plan.WillWrite {
+				projectOverlays++
+			}
+		}
+		pre, err := restorePreRollbackHook(ctx, opts, overlays[:projectOverlays])
+		if err != nil {
+			return result, fmt.Errorf("pre-rollback backup failed: %w", err)
+		}
+		if pre.Skipped || !validRestoreSnapshotID(pre.SnapshotID) {
+			return result, errors.New("pre-rollback backup did not produce a complete snapshot")
+		}
+		result.PreRollbackSnapshot = pre.SnapshotID
+	}
+
+	unlockCommit, err := lockRestoreCommit(ctx, root)
 	if err != nil {
 		return result, err
 	}
@@ -286,6 +300,9 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
+	if _, err := restoreLocalBackupConfig(root, target.mode, opts); err != nil {
+		return result, err
+	}
 
 	currentProtected, err := restoreProtectedPaths(root, home, env, local, opts, manifest)
 	if err != nil {
@@ -293,6 +310,13 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	}
 	for _, p := range result.Projects {
 		if err := restoreCheckOverlap(p.TargetPath, currentProtected); err != nil {
+			return result, err
+		}
+	}
+
+	preserveCredentials := target.mode == restoreRollback && !manifest.IncludeCredentials
+	if preserveCredentials {
+		if err := preserveRestoreCredentials(ctx, root, next, rebind.registry); err != nil {
 			return result, err
 		}
 	}
@@ -327,7 +351,7 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
-	preserveStage, err = swapRestoreState(root, next, prev, manifest, opts.SavePassword, os.Rename)
+	preserveStage, err = swapRestoreState(root, next, prev, manifest, opts.SavePassword, preserveCredentials, os.Rename)
 	if err != nil {
 		return result, err
 	}
@@ -341,6 +365,17 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 func restoreLocalBackupConfig(root, mode string, opts restoreOptions) (backupConfig, error) {
 	cfg, configured, err := readBackupConfig(root)
 	if err != nil {
+		return cfg, err
+	}
+	if configured {
+		if err := checkBackupStorageLocations(root, cfg, true); err != nil {
+			return cfg, err
+		}
+	}
+	selected := selectBackupReadConfig(cfg, backupListOptions{
+		Repository: opts.Repository, PasswordFile: opts.PasswordFile, RcloneConfig: opts.RcloneConfig,
+	})
+	if err := checkBackupStorageLocations(root, selected, opts.PasswordFromStdin == nil); err != nil {
 		return cfg, err
 	}
 	if mode == restoreRollback && configured && opts.SavePassword && opts.Repository != "" && opts.Repository != cfg.Repository {
@@ -521,7 +556,7 @@ func verifyRestoreTarget(root string, manifest backupManifest, expected restoreT
 
 func isRestoreBootstrapEntry(root, name string, entry os.DirEntry) bool {
 	switch name {
-	case ".agent-harbor-bridge", "herdr-open.lock", "profiles-init.lock", "sessions.lock", "magpie.lock":
+	case ".agent-harbor-bridge", "herdr-open.lock", "profiles-init.lock", "sessions.lock", "magpie.lock", profileClientLockGate:
 		return entry.Type().IsRegular()
 	case "backup", "magpie":
 		if !entry.IsDir() {
@@ -560,7 +595,7 @@ func cleanupRestoreBootstrap(root string, initial map[string]bool) {
 	if _, err := os.Lstat(backupRestoreStageDir(root)); !os.IsNotExist(err) {
 		return
 	}
-	for _, rel := range []string{"backup/backup.lock", "magpie/lifecycle.lock", "backup", "magpie", "herdr-open.lock", "profiles-init.lock", "sessions.lock", "magpie.lock", ".agent-harbor-bridge"} {
+	for _, rel := range []string{"backup/backup.lock", "magpie/lifecycle.lock", "backup", "magpie", "herdr-open.lock", "profiles-init.lock", "sessions.lock", "magpie.lock", profileClientLockGate, ".agent-harbor-bridge"} {
 		top, _, _ := strings.Cut(rel, "/")
 		if !initial[top] {
 			_ = os.Remove(filepath.Join(root, rel))
@@ -588,20 +623,21 @@ func restorePrivateFileIfPresent(path string) error {
 
 func restoreProtectedPaths(root, home string, env []string, local backupConfig, opts restoreOptions, m backupManifest) ([]string, error) {
 	paths := append(restoreStoragePaths(root, local, opts),
-		filepath.Join(home, ".codex"), filepath.Join(home, ".claude"), filepath.Join(home, ".gemini"),
+		filepath.Join(home, ".codex"), filepath.Join(home, ".claude"),
 		environmentValue(env, "CODEX_HOME"), environmentValue(env, "CODEX_SQLITE_HOME"), environmentValue(env, "CLAUDE_CONFIG_DIR"),
 		environmentValue(env, "ANTIGRAVITY_CLI_CONFIG_DIR"))
+	paths = append(paths, backupClientRoots(profileClientHome{Client: agyClient, Home: home})...)
 	r, err := readRestoreRegistry(root)
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
 	for _, p := range r.Profiles {
 		for _, c := range p.Clients {
-			paths = append(paths, c.Home, c.SQLite, c.Runtime)
+			paths = append(paths, backupClientRoots(c)...)
 		}
 	}
 	for _, c := range m.ExistingClients {
-		for _, path := range []string{c.OriginalHome, c.OriginalSQL} {
+		for _, path := range backupClientRoots(profileClientHome{Client: c.Client, Home: c.OriginalHome, SQLite: c.OriginalSQL}) {
 			if path != "" {
 				paths = append(paths, path, restoreMappedPath(path, opts.MapDirs))
 			}
@@ -729,13 +765,18 @@ func planRestoreProjects(opts restoreOptions, m backupManifest, protected []stri
 		if err != nil {
 			return nil, err
 		}
-		if nonempty && !opts.HarborOnly && !(opts.OverwriteProjects && opts.Confirmed) {
-			return nil, fmt.Errorf("project %s is non-empty; pass --overwrite-projects --yes or --harbor-only", target)
+		blocked := nonempty && !opts.HarborOnly && !(opts.OverwriteProjects && (opts.Confirmed || opts.DryRun))
+		if blocked && !opts.DryRun {
+			return nil, errors.New(restoreProjectOverwriteMessage(target))
 		}
 		plans = append(plans, restoreProjectPlan{ID: p.ID, SourcePath: p.OriginalPath, TargetPath: target, FileCount: p.FileCount,
-			ExistingNonEmpty: nonempty, WillWrite: !opts.HarborOnly, LinkedGitWorktree: p.LinkedGitWorktree})
+			ExistingNonEmpty: nonempty, WillWrite: !opts.HarborOnly && !blocked, LinkedGitWorktree: p.LinkedGitWorktree})
 	}
 	return plans, nil
+}
+
+func restoreProjectOverwriteMessage(path string) string {
+	return fmt.Sprintf("project %s is non-empty; pass --overwrite-projects --yes or --harbor-only", path)
 }
 
 func restoreNonemptyDirectory(path string) (bool, error) {
@@ -782,7 +823,7 @@ func writeRestoreJSON(path string, value any) error {
 	return writeStateFile(path, append(data, '\n'))
 }
 
-func stageRestoreBackupConfig(next string, opts restoreOptions, local backupConfig, t restoreTarget, projects []restoreProjectPlan) error {
+func stageRestoreBackupConfig(root, next string, opts restoreOptions, local backupConfig, t restoreTarget, projects []restoreProjectPlan) error {
 	cfg, exists, err := readBackupConfig(next)
 	if err != nil {
 		return err
@@ -813,6 +854,9 @@ func stageRestoreBackupConfig(next string, opts restoreOptions, local backupConf
 	if err := validateBackupConfig(cfg); err != nil {
 		return err
 	}
+	if err := checkBackupStorageLocations(root, cfg, false); err != nil {
+		return err
+	}
 	mappings := restoreSessionMappings(projects, opts.MapDirs)
 	for _, paths := range [][]string{cfg.ExtraProjectDirs, cfg.ExcludedProjectDirs} {
 		for i := range paths {
@@ -831,10 +875,7 @@ func stageRestoreBackupConfig(next string, opts restoreOptions, local backupConf
 			}
 			defer clear(password)
 		}
-		key := append([]byte(nil), bytes.TrimRight(password, "\r\n")...)
-		if len(key) < 4096 {
-			key = append(key, '\n')
-		}
+		key := backupManagedPasswordBytes(bytes.TrimRight(password, "\r\n"))
 		defer clear(key)
 		if err := writeStateFile(backupRepoKeyPath(next), key); err != nil {
 			return err
@@ -862,55 +903,73 @@ func openRestoreLock(path string, create bool) (*os.File, error) {
 	return f, nil
 }
 
-func lockRestoreCommit(root string) (func(), error) {
+func lockRestoreCommit(ctx context.Context, root string) (func(), error) {
 	var unlocks []func()
 	release := func() {
 		for i := len(unlocks) - 1; i >= 0; i-- {
 			unlocks[i]()
 		}
 	}
+	locked := false
+	defer func() {
+		if !locked {
+			release()
+		}
+	}()
 	take := func(f *os.File, err error) error {
 		if err != nil {
 			return err
 		}
-		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		if err := waitProfileFlock(ctx, f, syscall.LOCK_EX); err != nil {
 			_ = f.Close()
 			return err
 		}
 		unlocks = append(unlocks, func() { _ = f.Close() })
 		return nil
 	}
-	for _, name := range []string{"herdr-open.lock", "profiles-init.lock", "sessions.lock"} {
+	for _, name := range []string{"herdr-open.lock", "profiles-init.lock", profileClientLockGate} {
 		if err := take(openRestoreLock(filepath.Join(root, name), true)); err != nil {
-			release()
 			return nil, err
 		}
 	}
+	// ReadDir sorts by filename. The creation gate keeps the inventory
+	// stable while the per-client locks drain.
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasPrefix(name, "profile-client-") && strings.HasSuffix(name, ".lock") {
+			if err := take(openRestoreLock(filepath.Join(root, name), false)); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err := take(openRestoreLock(filepath.Join(root, "sessions.lock"), true)); err != nil {
+		return nil, err
+	}
 	layout := managedLayoutFor(filepath.Join(root, "magpie"))
 	if err := restoreCheckPath(layout.Root); err != nil {
-		release()
 		return nil, err
 	}
 	if err := restorePrivateFileIfPresent(filepath.Join(layout.Root, "lifecycle.lock")); err != nil {
-		release()
 		return nil, err
 	}
 	unlock, err := lockManagedLifecycle(layout)
 	if err != nil {
-		release()
 		return nil, err
 	}
 	unlocks = append(unlocks, unlock)
 	// Direct Profile edits use the root directory flock. Magpie registry
 	// edits that don't start the process use their own registry lock.
 	if err := take(os.Open(root)); err != nil {
-		release()
 		return nil, err
 	}
 	if err := take(openRestoreLock(filepath.Join(root, "magpie.lock"), true)); err != nil {
-		release()
 		return nil, err
 	}
+	locked = true
 	return release, nil
 }
 
@@ -1072,12 +1131,12 @@ func (h harborService) stopForRestore(ctx context.Context, root string) error {
 
 // Stage every previous path before publishing any replacement. Reverse
 // completed renames on failure, keeping prev on disk if recovery itself fails.
-func swapRestoreState(root, next, prev string, m backupManifest, savePassword bool, rename func(string, string) error) (bool, error) {
+func swapRestoreState(root, next, prev string, m backupManifest, savePassword, preserveCredentials bool, rename func(string, string) error) (bool, error) {
 	paths := append(append([]string{}, restoreStatePaths...), "profiles", "backup/backup.json")
 	if savePassword {
 		paths = append(paths, "backup/repo.key")
 	}
-	if m.ManagedMagpie != nil && m.IncludeCredentials {
+	if m.ManagedMagpie != nil && m.IncludeCredentials || preserveCredentials {
 		paths = append(paths, "magpie/bin/data", "magpie/home", "magpie/web.key", "magpie/instance.json")
 	}
 	for _, rel := range paths {

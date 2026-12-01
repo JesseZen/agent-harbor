@@ -107,6 +107,9 @@ func backupCommand(args []string) error {
 				}
 			})
 			cfg, err := service.BackupInit(ctx, req)
+			if err == nil {
+				warnBackupDaemonCLI(cfg)
+			}
 			return cfg, "Backup repository ready at " + cfg.Repository + "\n", err
 		}
 	case "status":
@@ -125,6 +128,13 @@ func backupCommand(args []string) error {
 			result, err := service.BackupRun(ctx, backupRunOptions{
 				Trigger: backupTriggerManual, ExtraTags: tags, Prune: *prune, AllowNewWriter: *allow,
 			})
+			if *allow && result.SnapshotID != "" {
+				if root, rootErr := bridgeHome(); rootErr == nil {
+					if cfg, cfgErr := backupConfigRequired(root); cfgErr == nil {
+						warnBackupDaemonCLI(cfg)
+					}
+				}
+			}
 			var output strings.Builder
 			if result.Skipped {
 				fmt.Fprintf(&output, "Backup skipped (%s)\n", result.SkipReason)
@@ -265,12 +275,21 @@ func backupConfigCLI(service harborService, flags *flag.FlagSet) func() (any, st
 				cfg.ExcludedProjectDirs = updateBackupProjectPaths(cfg.ExcludedProjectDirs, exclude, unexclude)
 				return nil
 			})
+			if err == nil {
+				warnBackupDaemonCLI(cfg)
+			}
 		} else if root, rootErr := bridgeHome(); rootErr == nil {
 			cfg, err = backupConfigRequired(root)
 		} else {
 			err = rootErr
 		}
 		return cfg, formatBackupConfig(cfg), err
+	}
+}
+
+func warnBackupDaemonCLI(cfg backupConfig) {
+	if err := syncBackupDaemonForConfig(cfg); err != nil {
+		fmt.Fprintln(os.Stderr, "Warning:", err)
 	}
 }
 

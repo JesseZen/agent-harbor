@@ -1,18 +1,25 @@
 package main
 
-import "context"
+import (
+	"context"
+	"fmt"
+)
 
 func init() {
 	backupDaemonSubcommand = backupDaemonCommand
 	backupDaemonStatusProvider = readBackupDaemonStatus
 	restoreReadManifestHook = (harborService{}).BackupReadManifest
 	restoreExtractSnapshotHook = (harborService{}).BackupExtractSnapshot
-	restorePreRollbackHook = func(ctx context.Context) (backupRunResult, error) {
+	restorePreRollbackHook = func(ctx context.Context, opts restoreOptions, projects []restoreOverlay) (backupRunResult, error) {
 		root, err := bridgeHome()
 		if err != nil {
 			return backupRunResult{}, err
 		}
-		return backupRunLocked(ctx, root, backupRunOptions{Trigger: backupTriggerPreRollback})
+		run := backupRunOptions{Trigger: backupTriggerPreRollback, forceProjects: opts.OverwriteProjects && !opts.HarborOnly}
+		if run.forceProjects {
+			run.projectOverlays = projects
+		}
+		return backupRunLocked(ctx, root, run)
 	}
 	daemonScheduledBackupHook = func(ctx context.Context) (backupRunResult, error) {
 		return (harborService{}).BackupRun(ctx, backupRunOptions{
@@ -36,7 +43,7 @@ func (harborBackupUIController) Init(ctx context.Context, req backupInitRequest)
 	if err != nil {
 		return backupConfig{}, err
 	}
-	syncBackupDaemonForConfig(cfg)
+	_ = syncBackupDaemonForConfig(cfg)
 	return cfg, nil
 }
 
@@ -59,7 +66,7 @@ func (harborBackupUIController) SaveConfig(next backupConfig) (backupConfig, err
 	if err != nil {
 		return backupConfig{}, err
 	}
-	syncBackupDaemonForConfig(cfg)
+	_ = syncBackupDaemonForConfig(cfg)
 	return cfg, nil
 }
 
@@ -93,20 +100,29 @@ func (harborBackupUIController) ExecuteRollback(ctx context.Context, snapshotID 
 	}
 	if root, rootErr := bridgeHome(); rootErr == nil {
 		if cfg, ok, cfgErr := readBackupConfig(root); cfgErr == nil && ok {
-			syncBackupDaemonForConfig(cfg)
+			if err := syncBackupDaemonForConfig(cfg); err != nil {
+				res.Warnings = append(res.Warnings, err.Error())
+			}
 		}
 	}
 	return res, nil
 }
 
-func syncBackupDaemonForConfig(cfg backupConfig) {
+var backupDaemonStartForConfig = startBackupDaemon
+
+func syncBackupDaemonForConfig(cfg backupConfig) error {
 	root, err := bridgeHome()
 	if err != nil {
-		return
+		return err
 	}
 	if cfg.WriteAuthorized && cfg.ScheduleMinutes >= 5 {
-		ensureBackupDaemonRunning(root)
-		return
+		if err := backupDaemonStartForConfig(root); err != nil {
+			return fmt.Errorf("start scheduled backup daemon: %w", err)
+		}
+		return nil
 	}
-	_ = stopBackupDaemon(root)
+	if err := stopBackupDaemon(root); err != nil {
+		return fmt.Errorf("stop scheduled backup daemon: %w", err)
+	}
+	return nil
 }

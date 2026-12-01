@@ -570,11 +570,11 @@ func (m settingsModel) backupRollbackContent() uiPage {
 	p.line(paint(fg("text"), ansi.Truncate("  "+cleanUI(strings.Join(metaParts, " · ")), lineW, "…")))
 
 	switch {
-	case rb.previewLoading && rb.preview == nil:
+	case rb.previewLoading:
 		p.emptyState("Inspecting snapshot manifest (--dry-run)…")
 	case rb.previewErr != "":
 		p.line(paint(fg("bad"), ansi.Truncate("  ⚠ Preview failed: "+cleanUI(rb.previewErr), lineW, "…")))
-	case rb.preview != nil:
+	case rb.previewReady():
 		prev := rb.preview
 		modeLabel := "Same-host rollback"
 		if prev.Mode == "cross_host_restore" {
@@ -607,7 +607,7 @@ func (m settingsModel) backupRollbackContent() uiPage {
 				}
 				state := "kept untouched"
 				role := "muted"
-				if rb.overwriteProjects {
+				if proj.WillWrite {
 					if proj.ExistingNonEmpty {
 						state = "will overwrite existing files"
 						role = "warn"
@@ -689,10 +689,10 @@ func (m settingsModel) backupRollbackContent() uiPage {
 	p.Height = origH
 	if !m.backup.busy {
 		disabled := ""
-		if rb.previewLoading && rb.preview == nil {
-			disabled = "loading preview"
-		} else if rb.previewErr != "" {
+		if rb.previewErr != "" {
 			disabled = "preview failed"
+		} else if !rb.previewReady() {
+			disabled = "loading preview"
 		}
 		actions := []uiAction{
 			{ID: "backup:rb:execute", Key: "Enter", Label: "Execute rollback", Primary: true, Disabled: disabled},

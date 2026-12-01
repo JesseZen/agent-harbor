@@ -321,7 +321,7 @@ func (m settingsModel) update(msg tea.Msg) (settingsModel, tea.Cmd) {
 	case tea.MouseMsg:
 		return m.updateMouse(v)
 	case tea.KeyMsg:
-		if m.busy {
+		if m.busy || m.backup.busy {
 			return m, nil
 		}
 		key := v.String()
@@ -480,7 +480,7 @@ func (m settingsModel) updateMouse(v tea.MouseMsg) (settingsModel, tea.Cmd) {
 	if v.Button == tea.MouseButtonWheelUp {
 		m.scroll--
 	}
-	if v.Action != tea.MouseActionPress || v.Button != tea.MouseButtonLeft || m.busy {
+	if v.Action != tea.MouseActionPress || v.Button != tea.MouseButtonLeft || m.busy || m.backup.busy {
 		return m, nil
 	}
 	switch target {
@@ -716,6 +716,9 @@ func (m settingsModel) nextControl(delta int) int {
 const shortcutScope = "Shortcuts affect only this Harbor workspace. Direct keys take priority over the focused terminal. A prefix binding works with every configured Herdr prefix."
 
 func (m settingsModel) closeFromHeader() (settingsModel, tea.Cmd) {
+	if m.backup.busy {
+		return m, nil
+	}
 	if m.backupOpen && m.backup.hasUnsaved() && !m.backup.unsavedWarn {
 		m.details, m.help = false, false
 		m.backup.mode = backupModeMain

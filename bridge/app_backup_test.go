@@ -156,9 +156,8 @@ func (f *fakeBackupUIController) PreviewRestore(_ context.Context, snapshotID st
 	}
 	res := f.previewRes
 	res.DryRun = true
-	if res.SnapshotID == "" {
-		res.SnapshotID = snapshotID
-	}
+	res.SnapshotID = snapshotID
+	res.Projects = append([]restoreProjectPlan(nil), res.Projects...)
 	for i := range res.Projects {
 		res.Projects[i].WillWrite = overwriteProjects
 	}
@@ -267,8 +266,6 @@ func configuredFakeBackupController() *fakeBackupUIController {
 		},
 		previewRes: restoreResult{
 			Mode:             "rollback",
-			SnapshotID:       "a1b2c3d4e5f60001",
-			ShortID:          "a1b2c3d4",
 			ReboundProfiles:  2,
 			RestoredSessions: 5,
 			Projects: []restoreProjectPlan{
@@ -712,6 +709,57 @@ func TestBackupTUIBackupNowAndSnapshotRollbackConfirm(t *testing.T) {
 	m = next.(settingsModel)
 	if cmd != nil || len(fake.rollbackCalls) != 1 || !strings.Contains(ansi.Strip(m.View()), "Preview failed") {
 		t.Fatalf("preview error should block ExecuteRollback: cmd=%v calls=%d view:\n%s", cmd, len(fake.rollbackCalls), ansi.Strip(m.View()))
+	}
+}
+
+func TestBackupTUIPreviewGenerationAndBusyClose(t *testing.T) {
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", t.TempDir())
+	fake := configuredFakeBackupController()
+	withFakeBackupController(t, fake)
+	m := newSettingsModel()
+	m.width, m.height, m.backupOpen = 57, 16, true
+	snapshot := fake.snapshots[0]
+	m, first := m.openBackupRollbackView(snapshot)
+	stale := first()
+	update := func(msg tea.Msg) tea.Cmd {
+		next, cmd := m.Update(msg)
+		m = next.(settingsModel)
+		return cmd
+	}
+	if cmd := update(uiKey("down")); cmd != nil || m.backup.rollback.cursor != 1 || m.backup.rollback.overwriteProjects {
+		t.Fatal("arrow navigation changed the restore mode or started a preview")
+	}
+	current := update(uiKey("2"))
+	if current == nil {
+		t.Fatal("changing the restore mode did not request a preview")
+	}
+	update(stale)
+	if cmd := update(uiKey("enter")); cmd != nil || m.backup.busy {
+		t.Fatal("rollback executed using a stale preview")
+	}
+	update(current())
+	if _, visible := findPageHit(m.layout(), "backup:rb:opt:1"); !visible {
+		t.Fatal("focused row scrolled out of view when preview rows arrived")
+	}
+	retry := update(uiKey("r"))
+	if cmd := update(uiKey("enter")); cmd != nil || m.backup.busy {
+		t.Fatal("rollback executed while refreshing a successful preview")
+	}
+	update(retry())
+	execute := update(uiKey("enter"))
+	if execute == nil || !m.backup.busy {
+		t.Fatal("the matching preview did not enable rollback")
+	}
+	if cmd := update(tea.KeyMsg{Type: tea.KeyCtrlC}); cmd != nil || m.closed {
+		t.Fatal("Ctrl+C closed settings during rollback")
+	}
+	m, closeCmd := clickSettingsHit(t, m, winCloseID)
+	if closeCmd != nil || m.closed || !m.backup.busy {
+		t.Fatal("header close interrupted rollback")
+	}
+	update(execute())
+	if m.backup.busy || len(fake.rollbackCalls) != 1 || !fake.rollbackCalls[0].overwriteProjects {
+		t.Fatalf("rollback did not use the reviewed overwrite mode: %+v", fake.rollbackCalls)
 	}
 }
 

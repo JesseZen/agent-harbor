@@ -39,7 +39,7 @@
 | `backup/status.json` | 否（本地运行态） | 最近一次备份尝试时间、成功时间、已完成快照 ID、触发源、状态、耗时、新增字节与告警列表 |
 | `backup/backup.lock` | 否 | `flock(LOCK_EX)` 跨进程互斥锁，串行化 `init`、`now`、`prune` 与 `restore` |
 | `backup/daemon.lock` / `daemon.json` | 否 | 后台定时快照守护进程单实例锁与元数据（`pid`、`started_at`、`workspace_id`、`interval_minutes`） |
-| `backup/stage/` | 作为快照源根 | 固定路径 `<bridgeHome>/backup/stage/harbor` 的一致性暂存目录（运行前清空重建、结束后清理） |
+| `backup/stage/` | 作为快照源根 | 固定快照源根 `<bridgeHome>/backup/stage`，其中 `harbor/` 保存工作区状态，`projects/` 保存通过过滤的项目文件（运行前清空重建、结束后清理） |
 | `backup/restore-stage/` | 否 | 同机回滚与异机恢复的原子替换暂存与回退交换目录 |
 
 #### `backup.json` 结构（Version 1）
@@ -84,6 +84,7 @@ type backupConfig struct {
    - **拒绝含凭据的仓库字符串**：禁止 URL userinfo（如 `sftp://user:pass@...`、`rest:https://user:pass@...`）及带内联配置参数的 `rclone:` 连接串（如 `rclone::s3,access_key_id=...:` 或含空白/控制字符）；`rclone:` 仅接受规范 `<remote_name>:<path>`（`remote_name` 仅含字母、数字、`_`、`-`），所有后端密钥通过 `RcloneConfig` 或 `backup/backend.env` 提供。
    - **FD 校验派生私有口令副本**：打开口令源文件（`PasswordFile` 或 `backup/repo.key`）时使用 `O_RDONLY|O_NOFOLLOW|O_NONBLOCK` 校验已打开描述符为常规文件、`perm & 0077 == 0`、大小 `1..4096` 字节且去除首尾 `\r\n` 后非空；从该已校验 FD 读出内容写入单次运行独占的 `0600` 临时文件，传给 `restic` 的子进程环境**清除继承的 `RESTIC_PASSWORD`、`RESTIC_PASSWORD_COMMAND`、`RESTIC_PASSWORD_FILE`、`RESTIC_REPOSITORY`、`RESTIC_REPOSITORY_FILE`** 后，显式注入该临时 `RESTIC_PASSWORD_FILE` 并在命令结束后立即删除临时文件（杜绝源路径在子进程重开前被替换的 TOCTOU）。
    - 若配置了 `RcloneConfig`，校验为常规文件且权限安全，显式注入 `RCLONE_CONFIG=<path>`。
+   - 本地仓库、口令文件和 rclone 配置必须与 `<bridgeHome>` 无重叠，包括父目录和子路径。托管口令 `<bridgeHome>/backup/repo.key` 例外。恢复在停机前检查当前配置及本次选用的仓库和凭据路径。
 3. **外接 SSD / 本地路径未挂载检测（启动前核验承诺）**：
    - 本地路径仓库要求为规范绝对路径且不含符号链接组件。`ah backup init` 初始化成功后，通过 `openVerifiedDirectory` + `stableFilesystemIdentityFromFD` 记录可选的 `TargetFilesystemID`。
    - 在后续任何写入/清理启动前（不承诺防御运行中途物理拔盘导致的 `restic` 内部报错，仅承诺启动前核验不误创目录）：绝不调用 `MkdirAll`；以 `openVerifiedDirectory` 打开 `<repo>`，确认 `<repo>/config` 为常规文件，且当记录了非空 `TargetFilesystemID` 时核对当前挂载卷标识一致（防止硬盘拔出后空挂载点位于根分区被误写）：
@@ -98,7 +99,7 @@ type backupConfig struct {
      - `<bridgeHome>` 及其全部子路径；
      - 本地备份仓库路径 `<Repository>`（当为本地路径时）；
      - 当前生效的 `PasswordFile`、`RcloneConfig`、`backup/repo.key`、`backup/backend.env`；
-     - `profiles.json` 中注册的所有客户端根目录（`Home`、`SQLite`、`Runtime`，它们仅由各自受控 Profile 采集器按凭据策略处理，绝不允许被项目源码遍历器顺带扫入）。
+     - `profiles.json` 中注册的所有客户端根目录（`Home`、`SQLite`、`Runtime`，它们仅由各自受控 Profile 采集器按凭据策略处理）。AGY 只保护 `$HOME/.gemini/antigravity-cli` 与 `$HOME/.gemini/config`。
 3. **Harbor 状态、Magpie 与 Profile 采集规则**：
    - **Harbor 核心状态（`<stage>/harbor/state/`）**：`sessions.json`、`session_organization.json`、`session_responses.json`、`profiles.json`、`magpie.json`、`shortcuts.json`、`workspace-hooks.json`、`cli-clients.json`、`stopped-previews/*.json`、`model-race/` 静态结果 JSON、`backup/backup.json`。始终排除 `herdr/`、`remote-context.json`、`runtime/`、`cli-bin/`、`cli-jobs/`、`cli-update-cache.json`、`shortcuts.pending`、`*.lock`、`*.sock`、`*.pid`。
    - **托管 Magpie 元数据与数据**：
@@ -107,21 +108,21 @@ type backupConfig struct {
      - `include_credentials == true`：在 `lockManagedLifecycle` 保护下采集 `magpie/bin/data/`（其中 SQLite 文件走在线 `.backup`）、`magpie/home/`、`magpie/web.key` 至 `<stage>/harbor/magpie/`，排除可执行文件与 `instance.json` PID 记录。
    - **隔离 Profile（`<bridgeHome>/profiles/<id>/` → `<stage>/harbor/profiles/<id>/`）**：
      - 始终排除 `runtime/`、`claude-runtime/`、socket/FIFO/设备文件、`*.lock`、以及临时 `claude/magpie-settings-*.json`。
-     - `include_credentials == false` 时排除 `codex/auth.json`、`claude/.credentials.json`、`.credentials*`、`*oauth*`（大小写不敏感文件名匹配）；`include_credentials == true` 时保留。
+     - `include_credentials == false` 时排除 `codex/auth.json`、整个 Codex `accounts/` 目录（含口令备份）、`claude/.credentials.json`、`.credentials*`、`*oauth*`（大小写不敏感文件名匹配）；`include_credentials == true` 时保留。
      - **SQLite 在线一致性热备（`sqlite3 .backup`）**：对 Profile `sqlite/`（及启用时的外部客户端/Magpie 数据目录）中的所有 SQLite 数据库文件（扩展名 `.sqlite`/`.sqlite3`/`.db` 或头部匹配 `SQLite format 3\x00`），调用 `sqlite3 <src> ".timeout 5000" ".backup '<stage_dest>'"` 使用官方 Online Backup API 生成完整一致的单文件备份，跳过源 `-wal`/`-shm`/`-journal`；若系统缺失 `sqlite3` 可执行文件且存在需备份的 SQLite 数据库，直接报错失败（绝不裸拷无 WAL 合并的残缺库）。
    - **可选共享目录（`<stage>/harbor/shared/`）**：
      - `include_shared_skills == true` 时采集真实目录 `$HOME/.agents/skills`；
-     - `include_existing_clients == true` 时严格按 `profiles.json` 中 `existing-environment` **实际注册的 `Home` / `SQLite` 路径**（及 AGY 对应的 `.gemini/antigravity-cli` 与 `.gemini/config`）采集至 `<stage>/harbor/shared/existing/<profile_id>/<client_env_id>/`，同样执行凭据过滤与 `sqlite3 .backup`。
+     - `include_existing_clients == true` 时严格按 `profiles.json` 中 `existing-environment` **实际注册的 `Home` / `SQLite` 路径**（及 AGY 对应的 `.gemini/antigravity-cli` 与 `.gemini/config`）采集至 `<stage>/harbor/shared/existing/<profile_id>/<client_env_id>/`，同样执行凭据过滤与 `sqlite3 .backup`。采集前核对注册的目录身份，AGY 同时校验用户主目录身份及两个实际根目录。跳过被替换或不匹配的根，记录告警并要求恢复后人工复核。
 4. **项目源码遍历与精确文件清单契约**：
    - 收集 `sessions.json` 中受管会话的 `WorkingDirectory` 与 `ExtraProjectDirs`，剔除 `ExcludedProjectDirs`，拦截危险宽泛根（`/`、`$HOME`、`/Users`、`/home`、`/tmp`、`/private/tmp`、`/var`、`/etc`、`/usr`、`/opt`、`/Volumes`、`/mnt` 及任何包含受保护路径的祖先目录，记入 `skipped_projects`），并归并父子嵌套项目根。
    - 检测 Git 链接工作树（`.git` 为普通文件而非目录）：正常备份工作树源码文件，并在 `manifest.projects[i].linked_git_worktree = true` 及告警中明确提示外部主仓库 `.git/worktrees/...` 元数据不在该目录内。
-   - 遍历项目时排除默认构建目录（`node_modules`、`.venv`、`venv`、`__pycache__`、`target`、`dist`、`build`、`.next`、`.nuxt`、`turbo`、`.cache`、`.gradle`、`.terraform`、`.tox`、`pytest_cache`、`mypy_cache`）及 `.gitignore` / `.harbor-backup-ignore` 匹配项（`.git/` 目录本身保留；`.harbor-backup-include` 可显式放行 `.env` 等非受保护常规文件），跳过超过 `MaxFileSizeMB` 的大文件并记入 `skipped_large_files`。
-   - **防目录递归越界**：传给 `restic backup --json --files-from-raw <list>` 的项目清单**仅列出通过过滤的常规文件与目录内相对符号链接路径，绝不直接把项目目录路径放进 `--files-from-raw`**（因为 `restic` 对清单中的目录会执行无过滤递归扫描！）；项目内的空目录相对路径单独记录在 `manifest.projects[i].empty_dirs` 中由 `ah restore` 按需补建。
+   - 遍历项目时排除默认构建目录（`node_modules`、`.venv`、`venv`、`__pycache__`、`target`、`dist`、`build`、`.next`、`.nuxt`、`turbo`、`.cache`、`.gradle`、`.terraform`、`.tox`、`pytest_cache`、`mypy_cache`）及 `.gitignore` / `.harbor-backup-ignore` 匹配项（始终遍历 `.git/` 本身，其中的路径仍应用 `.harbor-backup-ignore`；`.harbor-backup-include` 可显式放行 `.env` 等非受保护常规文件），跳过超过 `MaxFileSizeMB` 的大文件并记入 `skipped_large_files`。
+   - 将通过过滤的常规文件和已验证的内部相对符号链接存入 `<stage>/projects/<project_id>/`。常规文件优先使用与已验证源文件指向相同 inode 的硬链接，其余从已打开的文件描述符复制。Restic 以 `<stage>` 为唯一源根。空目录仍由 `manifest.projects[i].empty_dirs` 记录并按需恢复。
 5. **快照两阶段完成标记与 `forget` 分组规则**：
    - 执行 `restic backup` 时初始打标签 `--tag agent-harbor --tag harbor-pending --tag trigger:<trigger> --tag ws:<workspace_id>`；
-   - **仅当 `restic backup` 退出码严格为 `0`**（退出码 `1` 或部分读取失败的退出码 `3` 均视为未完成，绝不打完成标！）且解析返回 `snapshot_id` 并核验快照内存在 `<stage_harbor_path>/manifest.json` 后，才调用 `restic tag --add harbor-complete --remove harbor-pending <snapshot_id>` 发布为有效还原点！
+   - **仅当 `restic backup` 退出码严格为 `0`**（退出码 `1` 或部分读取失败的退出码 `3` 均视为未完成，绝不打完成标！）且解析返回 `snapshot_id` 并通过 `restic ls --json` 核验 `<stage_harbor_path>/manifest.json` 与各项目暂存文件数后，才调用 `restic tag --add harbor-complete --remove harbor-pending <snapshot_id>` 发布为有效还原点！
    - `ah backup snapshots`、TUI 列表、`latest` 解析、`pre-rollback` 校验与 `ah restore` 默认仅认带有 `harbor-complete` 标签的快照（`latest` 在 Harbor 内解析为匹配 `harbor-complete` 的最新完整 64 位快照 ID，不直接把裸字符串 `"latest"` 传给 `restic` 以免命中残缺的 `exit 3` 快照）。
-   - `ah backup prune` 执行 `restic forget --tag harbor-complete --tag ws:<workspace_id> --group-by tags --prune ...`，避免因每次 `--files-from-raw` 文件集合变化导致 `restic` 默认 `host,paths` 分组把每个快照当成独立分组而失效。
+   - `ah backup prune` 执行 `restic forget --tag harbor-complete --tag ws:<workspace_id> --group-by tags --prune ...`，按工作区与标签组合应用保留策略。
 
 ---
 
@@ -134,16 +135,16 @@ type backupConfig struct {
 2. **无死锁停机与工作区维护互斥闸门**：
    - `ah restore` 全程持有 `backup/backup.lock`（新目录先通过 `ensureHome(targetRoot)` 建立 `0700` 目录与 `.agent-harbor-bridge` 所有权标记后再建锁）。
    - 若 `--stop-running` 被启用：通过内部无备份钩子的停机入口（并注入环境哨兵 `AGENT_HARBOR_SUPPRESS_BACKUP_HOOK=1`）停止活跃受管会话与托管 Magpie，绝不重入触发 `AutoOnStop` 造成自死锁。
-   - 在提交切换阶段，按固定顺序获取 `herdr-open.lock` → `profiles-init.lock` → `sessions.lock` → `magpie/lifecycle.lock`，并在锁内复验：无任何活跃受管会话（`agent.list` 无 `observed`/`run_verified` 且无任何 `running-<id>.lock` 被占用）、托管 Magpie 未运行（若 `managedStopForeign` 或 `managedStopUnverifiable` 直接阻断恢复）。
+   - 在提交切换阶段，按固定顺序获取 `herdr-open.lock` → `profiles-init.lock` → Profile 客户端锁创建闸门 → 按文件名排序的 `profile-client-*.lock` → `sessions.lock` → `magpie/lifecycle.lock` → 根目录锁 → `magpie.lock`，并在锁内复验：无任何活跃受管会话（`agent.list` 无 `observed`/`run_verified` 且无任何 `running-<id>.lock` 被占用）、托管 Magpie 未运行（若 `managedStopForeign` 或 `managedStopUnverifiable` 直接阻断恢复）。
 3. **Dry-run 契约**：
    - `ah restore --dry-run` 通过 `restic ls --json <snapshot_id>` 定位 `manifest.json` 并用 `restic dump <snapshot_id> <manifest_path>` 直接流式读取清单（不向磁盘解压文件，不修改目标项目目录或任何 Harbor 配置文件；注：`restic` 读取仓库时可能按上游机制创建短期仓库读锁，`rclone` OAuth 远端可能刷新其自身 token）。
 4. **目标项目路径全局预检与防覆盖**：
    - 在写入任何文件前，一次性校验所有项目的目标映射路径：必须为规范绝对路径、不含符号链接父组件、不与任何受保护路径（`<targetBridgeHome>`、本地仓库、口令/配置文件、客户端根）重叠、且**不同源项目不得映射到同一个或互相嵌套的目标路径**（防止 `--projects-root` 同名目录碰撞）。
-   - 若任一目标项目目录已存在且非空，未显式传 `--overwrite-projects --yes`（或 `--harbor-only`）时直接阻断，零文件修改。
+   - 若任一目标项目目录已存在且非空，未显式传 `--overwrite-projects --yes`（或 `--harbor-only`）时阻断实际恢复。`--dry-run` 仍列出该项目，标记不写入并提示执行所需的参数。
 
 ### 3.2 原子暂存替换与 Harbor 原生重绑定（Rebind）
 1. **暂存区构建与同机回滚安全交换**：
-   - 先在同机回滚下执行 `trigger:pre-rollback` 快照（必须拿到 `harbor-complete` 才继续，除非显式 `--skip-pre-snapshot`）。
+   - 同机回滚在提交切换或写入项目文件前必须取得完整的 `trigger:pre-rollback` 快照，除非显式传入 `--skip-pre-snapshot`。允许覆盖项目时，本次安全快照临时启用项目采集，并纳入即将被覆盖的目标文件。
    - 将快照提取至 `<targetBridgeHome>/backup/restore-stage/extract/`，在 `<targetBridgeHome>/backup/restore-stage/next/` 内完整生成重绑后的状态文件与 Profile 目录；校验全部通过后，同机回滚先将原状态文件与 `profiles/` 移入 `restore-stage/prev/` 备份，再将 `next/` 原子移入就位（若中途失败自动从 `prev/` 回退，成功后清理 `restore-stage/`）。
 2. **目标 `WorkspaceID` 对齐规则**：
    - 同机回滚：保留本机 `WorkspaceID`；
@@ -151,7 +152,7 @@ type backupConfig struct {
    - 全新本地工作区恢复：生成全新的 16 字节随机十六进制 `WorkspaceID`。
 3. **`profiles.json` 重绑与共享现有环境审慎门禁**：
    - `p.Kind == profileIsolated`：将 `Home`、`SQLite`、`Runtime` 重写到 `<targetBridgeHome>/profiles/<p.ID>/...`，补建 `0700` `runtime`/`claude-runtime`，用 `openVerifiedDirectory` + `directoryIdentityFromFD` 重算目标盘目录身份；同时检查隔离 Codex `config.toml` 中是否残留指向旧主机的 `sqlite_home` 或 `log_dir`（若有则在恢复报告中告警或对齐到新 Profile 根）。
-   - `p.Kind == profileExisting`：保留 `OriginalPaths`；若本次快照已包含并恢复了该 `existing-environment` 数据（`include_existing_clients == true` 且写入目标路径），核验后更新目录身份；若该外部环境**不在快照载荷内**，异机恢复时将其身份置为待复核状态（不盲目信任目标机上碰巧同名但可能属于另一账号的 `~/.codex` 或 `~/.claude`），要求用户确认环境后再启动。
+   - `p.Kind == profileExisting`：保留 `OriginalPaths`；若本次快照已包含并恢复了该 `existing-environment` 数据（`include_existing_clients == true` 且写入目标路径），核验后更新目录身份；若该外部环境**不在快照载荷内**，异机恢复时将其身份置为待复核状态（不盲目信任目标机上碰巧同名但可能属于另一账号的 `~/.codex` 或 `~/.claude`），要求用户确认环境后再启动。采集时因身份不匹配而跳过的环境在同机回滚后同样需要复核。
 4. **`sessions.json`、`ClaudeEnvironment`、`AGYEnvironment` 与停机预览重绑**：
    - 路径重映射同步覆盖 `s.WorkingDirectory`、`s.Candidates[i].Directory`、`s.CodexOptions.WritableDirs` 与 `s.AGYOptions.AdditionalDirs`（去重并校验规范绝对路径）。
    - 更新 `s.Profile.WorkspaceID = targetWorkspaceID` 及隔离 Codex 会话的 `s.CodexHome`。
@@ -164,7 +165,7 @@ type backupConfig struct {
 5. **托管 Magpie 记录与连接一致性**：
    - 若快照包含 `manifest.managed_magpie`：
      - 当 `include_credentials == true`（已恢复 `magpie/bin/data`、`home`、`web.key`）：写入停机态 `magpie/instance.json`（`PID: 0`、`Executable: ""`、`Digest: ""`、更新 `ConfigDir` 为 `<targetBridgeHome>/magpie/bin/data`，完整保留原 `Address`、`WebAddress` 与 `CodexCallerOnly`），并同步更新 `magpie.json` 中 `managed` 实例的 `ConfigDir` 与各受管会话 `InstanceSnapshot.ConfigDir`，确保后续 `ah magpie start` 继续保持原端口与 `caller-only` / 禁用账号发现模式！
-     - 当 `include_credentials == false`（未包含网关密钥数据）：保留 `magpie.json` 与会话记录不变，在 `manual_steps` 明确提示重新配置并启动托管 Magpie 后再恢复对应会话。
+     - 当 `include_credentials == false` 时，同机回滚在提交前将本机 `magpie/bin/data`、`magpie/home`、`magpie/web.key` 和停机配置同步到暂存区。同机回滚也保留匹配的隔离 Profile 客户端环境中的本机登录文件。异机恢复在 `manual_steps` 提示配置并启动托管 Magpie。
 6. **隔离 Profile Hooks 重整与写入授权挂起**：
    - 若 `<bridgeHome>` 路径改变且本机具备 `Herdr 0.9.5`，对未禁用 hooks 的隔离 Codex / Claude Profile 执行 `herdr integration install <codex|claude>` 刷新 hook 脚本绝对路径。
    - 写入 `<targetBridgeHome>/backup/backup.json`：**同机回滚**保持 `WriteAuthorized = true` 与原 `ScheduleMinutes`；**异机恢复**置 `ScheduleMinutes = 0` 且 **`WriteAuthorized = false`**（阻断新机一切自动/手动备份与 `prune`，直到用户确认恢复无误后执行 `ah backup now --allow-new-writer` 正式接管）。
@@ -185,7 +186,7 @@ type backupConfig struct {
 - `ah restore [--snapshot ID|latest] [--repo URI] [--password-file PATH | --password-stdin] [--save-password] [--rclone-config PATH] [--map-dir OLD=NEW ...] [--projects-root DIR] [--harbor-only] [--overwrite-projects] [--overwrite-shared] [--stop-running] [--skip-pre-snapshot] [--dry-run] [--yes] [--json]`
 
 ### 4.2 自动守护与钩子执行顺序
-1. **`_backup-daemon`**：当 `backup.json` 存在、`WriteAuthorized == true` 且 `ScheduleMinutes >= 5` 时，`prepareHerdr` 自动确保单实例守护进程运行；`ah stop` 安全终止自有守护进程。
+1. **`_backup-daemon`**：当 `backup.json` 存在、`WriteAuthorized == true` 且 `ScheduleMinutes >= 5` 时，`prepareHerdr` 自动确保单实例守护进程运行；`ah stop` 安全终止自有守护进程。CLI 的 `backup init`、`backup config` 与 `backup now --allow-new-writer` 在释放备份锁后同步守护进程，启动失败时输出告警。
 2. **`ah stop` / `ah stop-session`**：当 `AGENT_HARBOR_SUPPRESS_BACKUP_HOOK != "1"`、`backup.json` 存在、`WriteAuthorized == true` 且 `AutoOnStop == true` 时，以非阻塞锁与 30s 超时 best-effort 执行一次 `trigger:stop` 快照，任何跳过或失败均不阻塞停机或改变退出码。
 3. **`ah update [--version TAG] [--skip-backup]`**：
    - **严格先校验安装归属**：先在 `distributionCommand` 中解析并剥离 `--skip-backup`，**先完成 `.agent-harbor-distribution` 脚本安装校验**（Homebrew 或开发构建直接走原有提示返回，绝不误触发备份！）；
@@ -194,7 +195,7 @@ type backupConfig struct {
 ### 4.3 TUI 交互入口（`Settings → Environment & Profiles → Snapshots & backup`）
 遵循 [tui.md](agents/tui.md) 共用视觉语言，在 `Settings` 的 `Environment & Profiles` 分组新增 **`Snapshots & backup`** 项：
 - 使用 `uiPage`、固定第 0 行 `PinnedTop` + 右上角共享 `←` / `✕` 控件、`groupBand`、`controlRow`、`choiceRow`、`boxedInput` 与 `scrollRail`；宽屏（`>= 90` 列）双栏或清晰上下分区，窄屏（`100×30`、`80×24`、`60×24`）单列零裁切退化，完整支持 `NO_COLOR=1` 与 `AGENT_HARBOR_ASCII=1`。
-- 支持配置仓库（URI、口令文件或掩码口令初始化）、步进调整 `Schedule` / `Auto on stop` / `Before update` / `Include projects` / `Include credentials`、`b Backup now`、`r Refresh`、浏览 `harbor-complete` 快照列表并按 `Enter` 查看 `manifest` 预览与显式确认同机回滚（自动停止/拒绝活跃会话提醒、默认不覆盖非空项目目录、可选覆盖切换）。
+- 支持配置仓库（URI、口令文件或掩码口令初始化）、步进调整 `Schedule` / `Auto on stop` / `Before update` / `Include projects` / `Include credentials`、`b Backup now`、`r Refresh`、浏览 `harbor-complete` 快照列表并按 `Enter` 查看 `manifest` 预览与显式确认同机回滚（自动停止/拒绝活跃会话提醒、默认不覆盖非空项目目录、可选覆盖切换）。只允许执行与当前快照及覆盖选项匹配的最新成功预览。上下键移动焦点，预览完成后保持焦点行可见。备份或恢复正在写入时，忽略 `✕` 和 `Ctrl+C`。
 
 ---
 

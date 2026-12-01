@@ -26,23 +26,42 @@ func backupConfigRequired(root string) (backupConfig, error) {
 		err = checkBackupRepository(cfg.Repository)
 	}
 	if err == nil {
-		err = checkBackupRepositoryLocation(root, cfg.Repository)
+		err = checkBackupStorageLocations(root, cfg, true)
 	}
 	return cfg, err
 }
 
-func checkBackupRepositoryLocation(root, repo string) error {
+func checkBackupStorageLocations(root string, cfg backupConfig, resolvePassword bool) error {
+	canonical := restoreCanonicalPrefix(root)
+	workspace := backupPaths{root}
+	workspace.add(canonical)
+	managed, canonicalManaged := backupRepoKeyPath(root), ""
+	if canonical != "" {
+		canonicalManaged = backupRepoKeyPath(canonical)
+	}
+	password := cfg.PasswordFile
+	if resolvePassword {
+		password = backupPasswordPath(root, password)
+	}
+	repo := cfg.Repository
 	if isRemoteBackupRepository(repo) {
-		return nil
+		repo = ""
 	}
-	if path, err := filepath.EvalSymlinks(root); err == nil {
-		root = path
-	}
-	reserved := backupPaths{backupStageDir(root), backupRestoreStageDir(root), backupConfigPath(root),
-		backupRepoKeyPath(root), backupBackendEnvPath(root), backupStatusPath(root), backupLockPath(root),
-		backupDaemonLockPath(root), backupDaemonStatePath(root)}
-	if backupWithin(backupRootDir(root), repo) || reserved.overlaps(repo) {
-		return errors.New("local repository overlaps a reserved Harbor backup path")
+	for _, entry := range []struct{ label, path string }{
+		{"local repository", repo}, {"password file", password}, {"rclone config", cfg.RcloneConfig},
+	} {
+		if entry.path == "" {
+			continue
+		}
+		path := filepath.Clean(entry.path)
+		resolved := restoreCanonicalPrefix(path)
+		if entry.label == "password file" && (path == managed || path == canonicalManaged) &&
+			(resolved == "" || resolved == canonicalManaged) {
+			continue
+		}
+		if workspace.overlaps(path) || resolved != "" && workspace.overlaps(resolved) {
+			return fmt.Errorf("%s overlaps the Harbor workspace", entry.label)
+		}
 	}
 	return nil
 }
@@ -185,7 +204,7 @@ func (harborService) BackupInit(ctx context.Context, req backupInitRequest) (bac
 	if err := validateBackupConfig(cfg); err != nil {
 		return backupConfig{}, err
 	}
-	if err := checkBackupRepositoryLocation(root, cfg.Repository); err != nil {
+	if err := checkBackupStorageLocations(root, cfg, req.PasswordFromStdin == nil); err != nil {
 		return backupConfig{}, err
 	}
 	r, err := newBackupRestic(root, cfg, req.PasswordFromStdin)
@@ -249,7 +268,7 @@ func saveBackupInitConfig(root string, cfg, previous backupConfig, password []by
 			return err
 		}
 	}
-	if err := writeStateFile(keyPath, append(slices.Clone(password), '\n')); err != nil {
+	if err := writeStateFile(keyPath, backupManagedPasswordBytes(password)); err != nil {
 		return err
 	}
 	if err := writeBackupConfig(root, cfg); err != nil {
@@ -258,11 +277,19 @@ func saveBackupInitConfig(root string, cfg, previous backupConfig, password []by
 		// configuration is still visible and depends on it.
 		if persisted, ok, readErr := readBackupConfig(root); len(oldKey) > 0 && readErr == nil && ok &&
 			persisted.Repository != cfg.Repository && persisted.PasswordFile == "" {
-			err = errors.Join(err, writeStateFile(keyPath, append(oldKey, '\n')))
+			err = errors.Join(err, writeStateFile(keyPath, backupManagedPasswordBytes(oldKey)))
 		}
 		return err
 	}
 	return nil
+}
+
+func backupManagedPasswordBytes(password []byte) []byte {
+	key := slices.Clone(password)
+	if len(key) < 4096 {
+		key = append(key, '\n')
+	}
+	return key
 }
 
 func (harborService) BackupUpdateConfig(update func(*backupConfig) error) (backupConfig, error) {
@@ -286,6 +313,9 @@ func (harborService) BackupUpdateConfig(update func(*backupConfig) error) (backu
 	if cfg.Repository != original.Repository || cfg.TargetFilesystemID != original.TargetFilesystemID ||
 		cfg.WriterWorkspaceID != original.WriterWorkspaceID || cfg.WriteAuthorized != original.WriteAuthorized {
 		return backupConfig{}, errors.New("use backup init or --allow-new-writer to change the repository or its writer")
+	}
+	if err := checkBackupStorageLocations(root, cfg, true); err != nil {
+		return backupConfig{}, err
 	}
 	return cfg, writeBackupConfig(root, cfg)
 }
@@ -388,10 +418,10 @@ func backupRunLocked(ctx context.Context, root string, opts backupRunOptions) (r
 	}
 	manifest := backupManifest{
 		Version: backupManifestVersion, CreatedAt: started, Trigger: opts.Trigger,
-		IncludeCredentials: cfg.IncludeCredentials, IncludeProjects: cfg.IncludeProjects,
+		IncludeCredentials: cfg.IncludeCredentials, IncludeProjects: cfg.IncludeProjects || opts.forceProjects,
 		IncludeSharedSkills: cfg.IncludeSharedSkills, IncludeExistingClients: cfg.IncludeExistingClients,
 	}
-	list, cleanup, err := stageBackup(ctx, root, cfg, opts.AllowNewWriter, &manifest)
+	cleanup, err := stageBackup(ctx, root, cfg, opts, &manifest)
 	defer cleanup()
 	if err != nil {
 		return result, err
@@ -414,10 +444,7 @@ func backupRunLocked(ctx context.Context, root string, opts backupRunOptions) (r
 			break
 		}
 	}
-	if list != "" {
-		args = append(args, "--files-from-raw", list)
-	}
-	args = append(args, manifest.StageHarborPath)
+	args = append(args, backupStageDir(root))
 	var summary struct {
 		Type           string `json:"message_type"`
 		ID             string `json:"snapshot_id"`
@@ -443,7 +470,7 @@ func backupRunLocked(ctx context.Context, root string, opts backupRunOptions) (r
 	if summary.Type != "summary" || !validBackupSnapshotID(summary.ID) {
 		return result, errors.New("restic backup did not return a full snapshot ID")
 	}
-	manifestPath, err := r.manifestPath(ctx, summary.ID, filepath.Join(manifest.StageHarborPath, "manifest.json"))
+	manifestPath, err := r.snapshotContents(ctx, summary.ID, &manifest)
 	if err != nil {
 		return result, err
 	}
@@ -553,17 +580,10 @@ func backupReader(opts backupListOptions) (backupRestic, error) {
 	if err != nil {
 		return backupRestic{}, err
 	}
-	if opts.Repository != "" && (!configured || opts.Repository != cfg.Repository) {
-		cfg = backupConfig{Repository: opts.Repository}
-	} else if !configured {
+	if opts.Repository == "" && !configured {
 		return backupRestic{}, errBackupNotConfigured
 	}
-	if opts.PasswordFile != "" {
-		cfg.PasswordFile = opts.PasswordFile
-	}
-	if opts.RcloneConfig != "" {
-		cfg.RcloneConfig = opts.RcloneConfig
-	}
+	cfg = selectBackupReadConfig(cfg, opts)
 	if err := checkBackupRepository(cfg.Repository); err != nil {
 		return backupRestic{}, err
 	}
@@ -571,6 +591,19 @@ func backupReader(opts backupListOptions) (backupRestic, error) {
 		return backupRestic{}, err
 	}
 	return newBackupRestic(root, cfg, opts.PasswordFromStdin)
+}
+
+func selectBackupReadConfig(cfg backupConfig, opts backupListOptions) backupConfig {
+	if opts.Repository != "" && opts.Repository != cfg.Repository {
+		cfg = backupConfig{Repository: opts.Repository}
+	}
+	if opts.PasswordFile != "" {
+		cfg.PasswordFile = opts.PasswordFile
+	}
+	if opts.RcloneConfig != "" {
+		cfg.RcloneConfig = opts.RcloneConfig
+	}
+	return cfg
 }
 
 func (harborService) BackupSnapshots(ctx context.Context, opts backupListOptions) ([]backupSnapshot, error) {
@@ -641,12 +674,18 @@ func readBackupJSONLines(out io.Reader, handle func(json.RawMessage) error) erro
 
 const backupManifestSuffix = "/backup/stage/harbor/manifest.json"
 
-func (r backupRestic) manifestPath(ctx context.Context, id, expected string) (string, error) {
-	var path string
+func (r backupRestic) snapshotContents(ctx context.Context, id string, staged *backupManifest) (string, error) {
+	var path, expected, projectRoot string
 	var listedRoots []string
+	counts := map[string]int{}
 	args := []string{"--json", id}
-	if expected != "" {
+	if staged != nil {
+		expected = filepath.Join(staged.StageHarborPath, "manifest.json")
 		args = append(args, expected)
+		if len(staged.Projects) > 0 {
+			projectRoot = filepath.Join(filepath.Dir(staged.StageHarborPath), "projects")
+			args = append(args, "--recursive", projectRoot)
+		}
 	}
 	err := r.run(ctx, func(out io.Reader) error {
 		return readBackupJSONLines(out, func(data json.RawMessage) error {
@@ -664,15 +703,21 @@ func (r backupRestic) manifestPath(ctx context.Context, id, expected string) (st
 				listedRoots = node.Paths
 				return nil
 			}
+			if projectRoot != "" && (node.Type == "file" || node.Type == "symlink") {
+				if rel, ok := strings.CutPrefix(node.Path, projectRoot+"/"); ok {
+					projectID, _, _ := strings.Cut(rel, "/")
+					counts[projectID]++
+				}
+			}
 			if node.Type != "file" || !filepath.IsAbs(node.Path) || filepath.Clean(node.Path) != node.Path ||
 				!strings.HasSuffix(node.Path, backupManifestSuffix) || expected != "" && expected != node.Path {
 				return nil
 			}
-			// The backup passes the staging directory explicitly and projects
-			// as individual files. A project's own manifest.json can have the
-			// same suffix, but its parent is not a snapshot source root.
-			if expected == "" && len(listedRoots) > 0 && !slices.Contains(listedRoots, filepath.Dir(node.Path)) {
-				return nil
+			if expected == "" && len(listedRoots) > 0 {
+				harborDir := filepath.Dir(node.Path)
+				if !slices.Contains(listedRoots, harborDir) && !slices.Contains(listedRoots, filepath.Dir(harborDir)) {
+					return nil
+				}
 			}
 			if path != "" && path != node.Path {
 				return errors.New("snapshot contains multiple Harbor manifests")
@@ -681,10 +726,24 @@ func (r backupRestic) manifestPath(ctx context.Context, id, expected string) (st
 			return nil
 		})
 	}, "ls", args...)
-	if err == nil && path == "" {
-		err = errors.New("snapshot is missing its Harbor manifest")
+	if err != nil {
+		return "", err
 	}
-	return path, err
+	if path == "" {
+		return "", errors.New("snapshot is missing its Harbor manifest")
+	}
+	if staged != nil {
+		for _, project := range staged.Projects {
+			if count := counts[project.ID]; count != project.FileCount {
+				return "", fmt.Errorf("snapshot project %s has %d files; staged %d", project.OriginalPath, count, project.FileCount)
+			}
+			delete(counts, project.ID)
+		}
+		if len(counts) != 0 {
+			return "", errors.New("snapshot contains unexpected staged project files")
+		}
+	}
+	return path, nil
 }
 
 func decodeBackupManifest(out io.Reader, path, workspace string) (backupManifest, error) {
@@ -724,7 +783,7 @@ func (harborService) BackupReadManifest(ctx context.Context, snapshot string, op
 	if err != nil {
 		return backupManifest{}, "", err
 	}
-	path, err := r.manifestPath(ctx, resolved.ID, "")
+	path, err := r.snapshotContents(ctx, resolved.ID, nil)
 	if err != nil {
 		return backupManifest{}, "", err
 	}
@@ -744,7 +803,7 @@ func (harborService) BackupExtractSnapshot(ctx context.Context, snapshot, extrac
 	if err != nil {
 		return backupManifest{}, "", err
 	}
-	path, err := r.manifestPath(ctx, resolved.ID, "")
+	path, err := r.snapshotContents(ctx, resolved.ID, nil)
 	if err != nil {
 		return backupManifest{}, "", err
 	}

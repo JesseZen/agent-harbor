@@ -168,71 +168,6 @@ func (p *remoteProbeResult) cliIsInstalled(id string) bool {
 	return p.cliDetectedPath(id) != ""
 }
 
-type remoteSetupRequest struct {
-	Name                string
-	Target              string
-	Port                string
-	HarborMode          remoteInstallMode
-	CodexMode           remoteInstallMode // legacy single-CLI caller support
-	CLIs                []string          // selected CLI IDs to install (empty by default)
-	CLISource           remoteInstallMode // remote (official), cn-mirror, or local
-	Binary              string
-	StateDir            string
-	Prefix              string
-	BinDir              string
-	Version             string
-	Native              bool
-	Probe               *remoteProbeResult
-	ResumeHarborPath    string
-	ResumeWorkspace     *remoteWorkspace
-	ResumeMachineSaved  bool
-	ResumeCompletedCLIs map[string]bool
-}
-
-type remoteStepState string
-
-const (
-	remoteStepPending remoteStepState = "pending"
-	remoteStepRunning remoteStepState = "running"
-	remoteStepDone    remoteStepState = "done"
-	remoteStepFailed  remoteStepState = "failed"
-	remoteStepSkipped remoteStepState = "skipped"
-)
-
-type remoteStep struct {
-	ID           string           `json:"id"`
-	Label        string           `json:"label"`
-	State        remoteStepState  `json:"state"`
-	Detail       string           `json:"detail,omitempty"`
-	ClientID     string           `json:"client_id,omitempty"`
-	FullLog      string           `json:"full_log,omitempty"`
-	IsNetwork    bool             `json:"is_network,omitempty"`
-	HarborPath   string           `json:"harbor_path,omitempty"`
-	Workspace    *remoteWorkspace `json:"workspace,omitempty"`
-	MachineSaved bool             `json:"machine_saved,omitempty"`
-}
-
-type remoteSetupError struct {
-	StepID    string
-	ClientID  string
-	Summary   string
-	FullLog   string
-	IsNetwork bool
-	Cause     error
-}
-
-func (e *remoteSetupError) Error() string {
-	if strings.TrimSpace(e.Summary) != "" {
-		return e.Summary
-	}
-	if e.Cause != nil {
-		return e.Cause.Error()
-	}
-	return "remote setup failed"
-}
-
-func (e *remoteSetupError) Unwrap() error { return e.Cause }
-
 func classifyRemoteNetworkError(text string) bool {
 	lower := strings.ToLower(text)
 	for _, nonNet := range []string{
@@ -1485,196 +1420,131 @@ func effectiveRemoteCLIPlan(req remoteSetupRequest) []remoteCLIPlanItem {
 	return out
 }
 
-// Build the ordered setup steps shown in Step 3 of the Add wizard.
-// Machine preparation and saving always run BEFORE optional CLI installs so a
-// CLI download/network failure never blocks saving a reachable Harbor host.
-func buildRemoteSetupSteps(req remoteSetupRequest) []remoteStep {
-	steps := []remoteStep{
-		{ID: "verify-ssh", Label: "Verify SSH access", State: remoteStepPending},
-	}
-	if req.HarborMode == remoteInstallRemote {
-		steps = append(steps, remoteStep{ID: "install-harbor", Label: "Download & install Harbor on server", State: remoteStepPending})
-	} else if req.HarborMode == remoteInstallLocalUpload {
-		steps = append(steps, remoteStep{ID: "install-harbor", Label: "Download Harbor locally & upload over SSH", State: remoteStepPending})
-	}
-	steps = append(steps,
-		remoteStep{ID: "prepare-workspace", Label: "Prepare isolated remote workspace", State: remoteStepPending},
-		remoteStep{ID: "save-machine", Label: "Save machine in Herdr", State: remoteStepPending},
-	)
-	for _, item := range effectiveRemoteCLIPlan(req) {
-		steps = append(steps, remoteStep{
-			ID:       "install-cli:" + item.ID,
-			Label:    item.Label,
-			State:    remoteStepPending,
-			ClientID: item.ID,
-		})
-	}
-	return steps
+func runRemoteSetup(ctx context.Context, req remoteSetupRequest, emit func(remoteStep)) (remoteSetupResult, error) {
+	run := newRemoteSetupRun(req, emit)
+	err := executeRemoteSetup(ctx, req, run)
+	return run.finish(ctx, err)
 }
 
-// Execute end-to-end remote machine setup with live step progress reporting
-// and checkpoint reuse so retries never re-run already succeeded steps.
-func runRemoteSetup(ctx context.Context, req remoteSetupRequest, emit func(remoteStep)) (remoteWorkspace, error) {
-	if emit == nil {
-		emit = func(remoteStep) {}
+func executeRemoteSetup(ctx context.Context, req remoteSetupRequest, run *remoteSetupRun) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
+	checkpoints := run.result.Checkpoints
 	name := strings.TrimSpace(req.Name)
 	if name == "" || strings.ContainsAny(name, "\x00\r\n") || strings.HasPrefix(name, "-") {
-		return remoteWorkspace{}, errors.New("invalid machine name")
+		return errors.New("invalid machine name")
 	}
 	parsed, err := parseSSHTargetInput(req.Target, req.Port)
 	if err != nil {
-		return remoteWorkspace{}, err
+		return err
 	}
 	if req.StateDir != "" && !validRemotePath(req.StateDir) {
-		return remoteWorkspace{}, errors.New("remote state directory must be an absolute path")
+		return errors.New("remote state directory must be an absolute path")
 	}
 
 	root, err := bridgeHome()
 	if err != nil {
-		return remoteWorkspace{}, err
+		return err
 	}
 	if err := ensureHome(root); err != nil {
-		return remoteWorkspace{}, err
+		return err
 	}
 	env, _, err := managedEnvironment(root)
 	if err != nil {
-		return remoteWorkspace{}, err
+		return err
 	}
-	if !req.ResumeMachineSaved {
+	if !checkpoints.MachineSaved {
 		if err := validateHerdrRemoteSupportAndUniqueName(ctx, env, name); err != nil {
-			return remoteWorkspace{}, err
+			return err
 		}
 	}
 
-	// Step 1: Verify SSH access (reuse preflight probe or probe now).
-	emit(remoteStep{ID: "verify-ssh", Label: "Verify SSH access", State: remoteStepRunning})
+	if err := run.start(ctx, "verify-ssh"); err != nil {
+		return err
+	}
 	var probe remoteProbeResult
 	if req.Probe != nil && req.Probe.Target == parsed.Target && req.Probe.OS != "" && req.Probe.Arch != "" {
 		probe = *req.Probe
 	} else {
 		probe, err = probeRemoteHost(ctx, parsed.Target, "", req.StateDir)
 		if err != nil {
-			rErr := &remoteSetupError{
-				StepID:    "verify-ssh",
-				Summary:   err.Error(),
-				FullLog:   err.Error(),
-				IsNetwork: classifyRemoteNetworkError(err.Error()),
-				Cause:     err,
-			}
-			emit(remoteStep{ID: "verify-ssh", Label: "Verify SSH access", State: remoteStepFailed, Detail: rErr.Summary, FullLog: rErr.FullLog, IsNetwork: rErr.IsNetwork})
-			return remoteWorkspace{}, rErr
+			return err
 		}
 	}
-	emit(remoteStep{ID: "verify-ssh", Label: "Verify SSH access", State: remoteStepDone, Detail: probe.OS + "/" + probe.Arch})
+	run.update(remoteStep{ID: "verify-ssh", State: remoteStepDone, Detail: probe.OS + "/" + probe.Arch})
 
-	// Step 2: Resolve or install Harbor binary (reusing checkpoint if already completed).
-	binary := strings.TrimSpace(req.ResumeHarborPath)
-	if binary == "" {
-		binary = strings.TrimSpace(req.Binary)
+	if err := ctx.Err(); err != nil {
+		return err
 	}
+	binary := strings.TrimSpace(req.Binary)
 	if binary == "" {
 		binary = probe.HarborPath
 	}
 	harborMode := req.HarborMode
 	if harborMode == remoteInstallAuto {
-		if binary != "" {
+		harborMode = remoteInstallRemote
+		if binary != "" && checkpoints.HarborPath == "" {
 			harborMode = remoteInstallNone
-		} else {
-			harborMode = remoteInstallRemote
 		}
 	}
-	if req.ResumeHarborPath != "" && (harborMode == remoteInstallRemote || harborMode == remoteInstallLocalUpload) {
-		label := "Download & install Harbor on server"
-		if harborMode == remoteInstallLocalUpload {
-			label = "Download Harbor locally & upload over SSH"
-		}
-		emit(remoteStep{ID: "install-harbor", Label: label, State: remoteStepDone, Detail: binary, HarborPath: binary})
-	} else {
-		switch harborMode {
-		case remoteInstallRemote:
-			emit(remoteStep{ID: "install-harbor", Label: "Download & install Harbor on server", State: remoteStepRunning})
+	switch harborMode {
+	case remoteInstallRemote, remoteInstallLocalUpload:
+		if checkpoints.HarborPath != "" {
+			binary = checkpoints.HarborPath
+		} else {
+			if err := run.start(ctx, "install-harbor"); err != nil {
+				return err
+			}
 			var fullLog string
-			binary, fullLog, err = installHarborRemoteDirectDetailed(ctx, parsed.Target, req.Prefix, req.BinDir, req.Version)
+			if harborMode == remoteInstallRemote {
+				binary, fullLog, err = installHarborRemoteDirectDetailed(ctx, parsed.Target, req.Prefix, req.BinDir, req.Version)
+			} else {
+				binary, fullLog, err = installHarborLocalUploadDetailed(ctx, parsed.Target, probe.OS, probe.Arch, req.Prefix, req.BinDir, req.Version)
+			}
 			if err != nil {
-				if fullLog == "" {
-					fullLog = err.Error()
-				}
-				rErr := &remoteSetupError{
-					StepID:    "install-harbor",
-					Summary:   err.Error(),
-					FullLog:   fullLog,
-					IsNetwork: classifyRemoteNetworkError(err.Error() + "\n" + fullLog),
-					Cause:     err,
-				}
-				emit(remoteStep{ID: "install-harbor", Label: "Download & install Harbor on server", State: remoteStepFailed, Detail: rErr.Summary, FullLog: rErr.FullLog, IsNetwork: rErr.IsNetwork})
-				return remoteWorkspace{}, rErr
+				return remoteSetupFailure(err, fullLog)
 			}
-			emit(remoteStep{ID: "install-harbor", Label: "Download & install Harbor on server", State: remoteStepDone, Detail: binary, HarborPath: binary})
-		case remoteInstallLocalUpload:
-			emit(remoteStep{ID: "install-harbor", Label: "Download Harbor locally & upload over SSH", State: remoteStepRunning})
-			var fullLog string
-			binary, fullLog, err = installHarborLocalUploadDetailed(ctx, parsed.Target, probe.OS, probe.Arch, req.Prefix, req.BinDir, req.Version)
-			if err != nil {
-				if fullLog == "" {
-					fullLog = err.Error()
-				}
-				rErr := &remoteSetupError{
-					StepID:    "install-harbor",
-					Summary:   err.Error(),
-					FullLog:   fullLog,
-					IsNetwork: classifyRemoteNetworkError(err.Error() + "\n" + fullLog),
-					Cause:     err,
-				}
-				emit(remoteStep{ID: "install-harbor", Label: "Download Harbor locally & upload over SSH", State: remoteStepFailed, Detail: rErr.Summary, FullLog: rErr.FullLog, IsNetwork: rErr.IsNetwork})
-				return remoteWorkspace{}, rErr
-			}
-			emit(remoteStep{ID: "install-harbor", Label: "Download Harbor locally & upload over SSH", State: remoteStepDone, Detail: binary, HarborPath: binary})
-		case remoteInstallNone, "":
-			if !validRemotePath(binary) {
-				return remoteWorkspace{}, errors.New("remote Harbor executable path is required")
-			}
-		default:
-			return remoteWorkspace{}, fmt.Errorf("unsupported Harbor install mode %q", harborMode)
 		}
+		run.update(remoteStep{ID: "install-harbor", State: remoteStepDone, Detail: binary, HarborPath: binary})
+	case remoteInstallNone, "":
+		if !validRemotePath(binary) {
+			return errors.New("remote Harbor executable path is required")
+		}
+		if req.HarborMode == remoteInstallAuto {
+			run.update(remoteStep{ID: "install-harbor", State: remoteStepSkipped, Detail: binary})
+		}
+	default:
+		return fmt.Errorf("unsupported Harbor install mode %q", harborMode)
 	}
 
-	// Step 3: Prepare isolated remote workspace (reusing checkpoint if already completed).
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	var w remoteWorkspace
-	if req.ResumeWorkspace != nil && req.ResumeWorkspace.ID != "" {
-		w = *req.ResumeWorkspace
-		wCopy := w
-		emit(remoteStep{ID: "prepare-workspace", Label: "Prepare isolated remote workspace", State: remoteStepDone, Detail: w.State, Workspace: &wCopy})
+	if checkpoints.Workspace != nil && checkpoints.Workspace.ID != "" {
+		w = *checkpoints.Workspace
 	} else {
-		emit(remoteStep{ID: "prepare-workspace", Label: "Prepare isolated remote workspace", State: remoteStepRunning})
+		if err := run.start(ctx, "prepare-workspace"); err != nil {
+			return err
+		}
 		var fullLog string
 		w, fullLog, err = runRemotePrepareDetailed(ctx, parsed.Target, binary, req.StateDir, req.Native)
 		if err != nil {
-			if fullLog == "" {
-				fullLog = err.Error()
-			}
-			rErr := &remoteSetupError{
-				StepID:    "prepare-workspace",
-				Summary:   err.Error(),
-				FullLog:   fullLog,
-				IsNetwork: classifyRemoteNetworkError(err.Error() + "\n" + fullLog),
-				Cause:     err,
-			}
-			emit(remoteStep{ID: "prepare-workspace", Label: "Prepare isolated remote workspace", State: remoteStepFailed, Detail: rErr.Summary, FullLog: rErr.FullLog, IsNetwork: rErr.IsNetwork})
-			return remoteWorkspace{}, rErr
+			return remoteSetupFailure(err, fullLog)
 		}
-		wCopy := w
-		emit(remoteStep{ID: "prepare-workspace", Label: "Prepare isolated remote workspace", State: remoteStepDone, Detail: w.State, Workspace: &wCopy})
 	}
+	run.update(remoteStep{ID: "prepare-workspace", State: remoteStepDone, Detail: w.State, Workspace: &w})
 
-	// Step 4: Save machine in Herdr before optional CLI installs so the host is
-	// immediately usable even if a CLI download hits network issues.
-	if req.ResumeMachineSaved {
-		emit(remoteStep{ID: "save-machine", Label: "Save machine in Herdr", State: remoteStepDone, Detail: name, MachineSaved: true})
-	} else {
-		emit(remoteStep{ID: "save-machine", Label: "Save machine in Herdr", State: remoteStepRunning})
+	// Save the connection before any optional CLI installs.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !checkpoints.MachineSaved {
+		if err := run.start(ctx, "save-machine"); err != nil {
+			return err
+		}
 		saveCtx, saveCancel := context.WithTimeout(ctx, 30*time.Second)
-		defer saveCancel()
 		save := herdrCommandContext(saveCtx, env, "machine", "add", parsed.Target, "--label", name, "--remote-session", w.Session, "--remote-executable", w.Executable)
 		save.Stdin = nil
 		save.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -1685,32 +1555,34 @@ func runRemoteSetup(ctx context.Context, req remoteSetupRequest, emit func(remot
 			"SSH_ASKPASS_REQUIRE": &neverAskpass,
 		})
 		saveOut, saveErr := save.CombinedOutput()
+		saveCancel()
 		if saveErr != nil {
 			detail := firstDiagnosticLine(strings.TrimSpace(string(saveOut)))
 			if detail == "" {
 				detail = saveErr.Error()
 			}
-			rErr := &remoteSetupError{
-				StepID:    "save-machine",
+			return &remoteSetupError{
 				Summary:   fmt.Sprintf("remote workspace prepared, but machine was not saved: %s", detail),
 				FullLog:   combineRemoteLogs(string(saveOut), ""),
 				IsNetwork: classifyRemoteNetworkError(detail),
 				Cause:     saveErr,
 			}
-			emit(remoteStep{ID: "save-machine", Label: "Save machine in Herdr", State: remoteStepFailed, Detail: detail, FullLog: rErr.FullLog, IsNetwork: rErr.IsNetwork})
-			return w, rErr
 		}
-		emit(remoteStep{ID: "save-machine", Label: "Save machine in Herdr", State: remoteStepDone, Detail: name, MachineSaved: true})
 	}
+	run.update(remoteStep{ID: "save-machine", State: remoteStepDone, Detail: name, MachineSaved: true})
 
-	// Step 5: Optional selected AI CLI installs (reusing already-completed CLIs on retry).
 	for _, item := range effectiveRemoteCLIPlan(req) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		stepID := "install-cli:" + item.ID
-		if req.ResumeCompletedCLIs != nil && req.ResumeCompletedCLIs[item.ID] {
-			emit(remoteStep{ID: stepID, Label: item.Label, State: remoteStepDone, Detail: "installed", ClientID: item.ID})
+		if checkpoints.CompletedCLIs[item.ID] {
+			run.update(remoteStep{ID: stepID, State: remoteStepDone, Detail: "installed"})
 			continue
 		}
-		emit(remoteStep{ID: stepID, Label: item.Label, State: remoteStepRunning, ClientID: item.ID})
+		if err := run.start(ctx, stepID); err != nil {
+			return err
+		}
 		var st remoteCLIStatus
 		var fullLog string
 		switch item.Mode {
@@ -1721,35 +1593,21 @@ func runRemoteSetup(ctx context.Context, req remoteSetupRequest, emit func(remot
 				st, fullLog, err = installRemoteCodexLocalUploadDetailed(ctx, parsed.Target, binary, req.StateDir, probe.OS, probe.Arch)
 			} else {
 				err = fmt.Errorf("local upload is only available for Codex; use Official or China mirror for %s", item.Name)
-				fullLog = err.Error()
 			}
 		default:
 			st, fullLog, err = installRemoteCLIDirect(ctx, parsed.Target, binary, req.StateDir, item.ID, cliInstallSourceOfficial)
 		}
 		if err != nil {
-			if fullLog == "" {
-				fullLog = err.Error()
-			}
-			isNet := classifyRemoteNetworkError(err.Error() + "\n" + fullLog)
-			rErr := &remoteSetupError{
-				StepID:    stepID,
-				ClientID:  item.ID,
-				Summary:   err.Error(),
-				FullLog:   fullLog,
-				IsNetwork: isNet,
-				Cause:     err,
-			}
-			emit(remoteStep{ID: stepID, Label: item.Label, State: remoteStepFailed, Detail: rErr.Summary, ClientID: item.ID, FullLog: rErr.FullLog, IsNetwork: rErr.IsNetwork})
-			return w, rErr
+			return remoteSetupFailure(err, fullLog)
 		}
 		detail := st.Version
 		if detail == "" {
 			detail = "installed"
 		}
-		emit(remoteStep{ID: stepID, Label: item.Label, State: remoteStepDone, Detail: detail, ClientID: item.ID})
+		run.update(remoteStep{ID: stepID, State: remoteStepDone, Detail: detail})
 	}
 
-	return w, nil
+	return nil
 }
 
 func validateHerdrRemoteSupportAndUniqueName(ctx context.Context, env []string, name string) error {

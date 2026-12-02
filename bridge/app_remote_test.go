@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"sync"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
@@ -13,152 +13,7 @@ import (
 
 type fakeRemoteAppService struct {
 	*fakeApplicationService
-	mu               sync.Mutex
-	machines         []remoteMachine
-	statuses         []remoteMachine
-	sshHosts         []sshConfigHost
-	probeResult      remoteProbeResult
-	probeErr         error
-	reconnectMsg     string
-	reconnectErr     error
-	removeErr        error
-	setupErr         error
-	setupWS          remoteWorkspace
-	lastSetupReq     remoteSetupRequest
-	removedIDs       []string
-	reconnectedIDs   []string
-	setupCalls       int
-	probeCalls       int
-	remoteServerHost bool
-}
-
-func (f *fakeRemoteAppService) IsRemoteServerWorkspace() bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.remoteServerHost
-}
-
-func (f *fakeRemoteAppService) ListRemoteMachines(ctx context.Context) ([]remoteMachine, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]remoteMachine{}, f.machines...), nil
-}
-
-func (f *fakeRemoteAppService) CheckRemoteMachinesStatus(ctx context.Context, labelOrID string) ([]remoteMachine, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]remoteMachine{}, f.statuses...), nil
-}
-
-func (f *fakeRemoteAppService) ReconnectRemoteMachine(ctx context.Context, labelOrID string) (string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.reconnectedIDs = append(f.reconnectedIDs, labelOrID)
-	return f.reconnectMsg, f.reconnectErr
-}
-
-func (f *fakeRemoteAppService) RemoveRemoteMachine(ctx context.Context, profileID string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.removedIDs = append(f.removedIDs, profileID)
-	if f.removeErr != nil {
-		return f.removeErr
-	}
-	next := make([]remoteMachine, 0, len(f.machines))
-	for _, rm := range f.machines {
-		if rm.ID != profileID {
-			next = append(next, rm)
-		}
-	}
-	f.machines = next
-	return nil
-}
-
-func (f *fakeRemoteAppService) LoadSSHConfigHosts() []sshConfigHost {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]sshConfigHost{}, f.sshHosts...)
-}
-
-func (f *fakeRemoteAppService) ProbeRemoteHost(ctx context.Context, rawTarget, port, stateDir string) (remoteProbeResult, error) {
-	f.mu.Lock()
-	f.probeCalls++
-	res, err := f.probeResult, f.probeErr
-	f.mu.Unlock()
-	if res.Target == "" {
-		res.Target = rawTarget
-	}
-	return res, err
-}
-
-func (f *fakeRemoteAppService) RunRemoteSetup(ctx context.Context, req remoteSetupRequest, emit func(remoteStep)) (remoteWorkspace, error) {
-	f.mu.Lock()
-	f.setupCalls++
-	f.lastSetupReq = req
-	ws, err := f.setupWS, f.setupErr
-	f.mu.Unlock()
-	steps := buildRemoteSetupSteps(req)
-	var rErr *remoteSetupError
-	failStepID := ""
-	if err != nil {
-		if re, ok := err.(*remoteSetupError); ok {
-			rErr = re
-			failStepID = re.StepID
-		}
-	}
-	for i, st := range steps {
-		st.State = remoteStepRunning
-		emit(st)
-		shouldFail := false
-		if err != nil {
-			if failStepID != "" {
-				shouldFail = st.ID == failStepID
-			} else {
-				shouldFail = i == 1
-			}
-		}
-		if shouldFail {
-			st.State = remoteStepFailed
-			st.Detail = err.Error()
-			if rErr != nil {
-				st.FullLog = rErr.FullLog
-				st.IsNetwork = rErr.IsNetwork
-				st.ClientID = rErr.ClientID
-			} else {
-				st.IsNetwork = classifyRemoteNetworkError(err.Error())
-			}
-			emit(st)
-			if strings.HasPrefix(st.ID, "install-cli:") {
-				return ws, err
-			}
-			return remoteWorkspace{}, err
-		}
-		st.State = remoteStepDone
-		switch st.ID {
-		case "install-harbor":
-			st.HarborPath = "/home/dev/.local/bin/agent-harbor"
-		case "prepare-workspace":
-			cp := ws
-			st.Workspace = &cp
-		case "save-machine":
-			st.MachineSaved = true
-		}
-		emit(st)
-	}
-	if err != nil {
-		return remoteWorkspace{}, err
-	}
-	f.mu.Lock()
-	f.machines = append(f.machines, remoteMachine{
-		ID:      "prof-new",
-		Label:   req.Name,
-		Target:  req.Target,
-		Session: herdrSession,
-		Enabled: true,
-		Status:  "reachable",
-	})
-	f.mu.Unlock()
-	return ws, nil
+	mockRemoteMachineService
 }
 
 func newRemoteTestModel(svc *fakeRemoteAppService) harborModel {
@@ -193,13 +48,15 @@ func drainCmd(m harborModel, cmd tea.Cmd) harborModel {
 func TestConnectionsSubViewSwitchAndMainTabNavigation(t *testing.T) {
 	svc := &fakeRemoteAppService{
 		fakeApplicationService: &fakeApplicationService{},
-		machines: []remoteMachine{
-			{ID: "prof-1", Label: "Build", Target: "workbox", Session: herdrSession, Enabled: true, RemoteExecutable: "/srv/remote-herdr"},
-			{ID: "prof-2", Label: "Lab", Target: "dev@10.0.0.8", Session: herdrSession, Enabled: true},
-		},
-		statuses: []remoteMachine{
-			{ID: "prof-1", Status: "reachable"},
-			{ID: "prof-2", Status: "unreachable", Error: "Connection refused"},
+		mockRemoteMachineService: mockRemoteMachineService{
+			machines: []remoteMachine{
+				{ID: "prof-1", Label: "Build", Target: "workbox", Session: herdrSession, Enabled: true, RemoteExecutable: "/srv/remote-herdr"},
+				{ID: "prof-2", Label: "Lab", Target: "dev@10.0.0.8", Session: herdrSession, Enabled: true},
+			},
+			statuses: []remoteMachine{
+				{ID: "prof-1", Status: "reachable"},
+				{ID: "prof-2", Status: "unreachable", Error: "Connection refused"},
+			},
 		},
 	}
 	m := newRemoteTestModel(svc)
@@ -241,10 +98,12 @@ func TestConnectionsSubViewSwitchAndMainTabNavigation(t *testing.T) {
 func TestRemoteListReconnectAndRemoveConfirmation(t *testing.T) {
 	svc := &fakeRemoteAppService{
 		fakeApplicationService: &fakeApplicationService{},
-		machines: []remoteMachine{
-			{ID: "opaque-id-1", Label: "Build", Target: "workbox", Session: herdrSession, Enabled: true},
+		mockRemoteMachineService: mockRemoteMachineService{
+			machines: []remoteMachine{
+				{ID: "opaque-id-1", Label: "Build", Target: "workbox", Session: herdrSession, Enabled: true},
+			},
+			reconnectMsg: "Machine opaque-id-1 is reachable.",
 		},
-		reconnectMsg: "Machine opaque-id-1 is reachable.",
 	}
 	m := newRemoteTestModel(svc)
 	next, cmd := m.Update(uiKey("m"))
@@ -285,23 +144,27 @@ func TestRemoteListReconnectAndRemoveConfirmation(t *testing.T) {
 func TestRemoteAddThreeStepWizardProbeSwitchModeAndComplete(t *testing.T) {
 	svc := &fakeRemoteAppService{
 		fakeApplicationService: &fakeApplicationService{},
-		sshHosts: []sshConfigHost{
-			{Alias: "workbox", HostName: "10.0.0.10", User: "dev", Port: "2222", IdentityFile: "~/.ssh/id_ed25519"},
-			{Alias: "gpu-lab", HostName: "10.0.0.20", User: "ml"},
+		mockRemoteMachineService: mockRemoteMachineService{
+			sshHosts: []sshConfigHost{
+				{Alias: "workbox", HostName: "10.0.0.10", User: "dev", Port: "2222", IdentityFile: "~/.ssh/id_ed25519"},
+				{Alias: "gpu-lab", HostName: "10.0.0.20", User: "ml"},
+			},
+			probeResult: remoteProbeResult{
+				Target:          "workbox",
+				OS:              "linux",
+				Arch:            "amd64",
+				Home:            "/home/dev",
+				HarborPath:      "",
+				HasCurl:         true,
+				HasTar:          true,
+				HasSHA256:       true,
+				DefaultStateDir: "/home/dev/.local/state/agent-harbor",
+			},
+			SetupError: &remoteSetupError{
+				StepID: "install-harbor", Summary: "curl timed out fetching GitHub", IsNetwork: true,
+			},
+			SetupWorkspace: remoteWorkspace{Version: 1, ID: strings.Repeat("a", 32), State: "/home/dev/.local/state/agent-harbor"},
 		},
-		probeResult: remoteProbeResult{
-			Target:          "workbox",
-			OS:              "linux",
-			Arch:            "amd64",
-			Home:            "/home/dev",
-			HarborPath:      "",
-			HasCurl:         true,
-			HasTar:          true,
-			HasSHA256:       true,
-			DefaultStateDir: "/home/dev/.local/state/agent-harbor",
-		},
-		setupErr: errors.New("curl timed out fetching GitHub"),
-		setupWS:  remoteWorkspace{Version: 1, ID: strings.Repeat("a", 32), State: "/home/dev/.local/state/agent-harbor"},
 	}
 	m := newRemoteTestModel(svc)
 	next, cmd := m.Update(uiKey("m"))
@@ -358,11 +221,11 @@ func TestRemoteAddThreeStepWizardProbeSwitchModeAndComplete(t *testing.T) {
 	}
 
 	// Clear error and press 's' to switch to local upload & retry -> succeeds!
-	svc.setupErr = nil
+	svc.SetupError = nil
 	next, cmd = m.Update(uiKey("s"))
 	m = drainCmd(next.(harborModel), cmd)
-	if !m.remote.wizard.setupDone || svc.lastSetupReq.HarborMode != remoteInstallLocalUpload || len(svc.lastSetupReq.CLIs) != 0 {
-		t.Fatalf("expected local-upload retry to succeed: done=%v req=%+v err=%q", m.remote.wizard.setupDone, svc.lastSetupReq, m.remote.wizard.setupErr)
+	if !m.remote.wizard.setupDone || svc.LastSetupReq.HarborMode != remoteInstallLocalUpload || len(svc.LastSetupReq.CLIs) != 0 {
+		t.Fatalf("expected local-upload retry to succeed: done=%v req=%+v err=%q", m.remote.wizard.setupDone, svc.LastSetupReq, m.remote.wizard.setupErr)
 	}
 
 	// Press Enter on Done -> returns to remote-list with new machine visible.
@@ -377,25 +240,27 @@ func TestRemoteWizardMultiCLISelectionChinaMirrorAndSkipRecovery(t *testing.T) {
 	ws := remoteWorkspace{Version: 1, ID: strings.Repeat("c", 32), State: "/root/.local/state/agent-harbor"}
 	svc := &fakeRemoteAppService{
 		fakeApplicationService: &fakeApplicationService{},
-		sshHosts:               []sshConfigHost{{Alias: "cnb", HostName: "cnb.space", User: "root"}},
-		probeResult: remoteProbeResult{
-			Target:          "cnb",
-			OS:              "linux",
-			Arch:            "amd64",
-			Home:            "/root",
-			HasCurl:         true,
-			HasTar:          true,
-			HasSHA256:       true,
-			HasNPM:          true,
-			DefaultStateDir: "/root/.local/state/agent-harbor",
-		},
-		setupWS: ws,
-		setupErr: &remoteSetupError{
-			StepID:    "install-cli:codex",
-			ClientID:  "codex",
-			Summary:   "remote Codex install failed: dial tcp releases.openai.com:443: i/o timeout",
-			FullLog:   "Error: dial tcp releases.openai.com:443: i/o timeout\nCheck network connectivity.",
-			IsNetwork: true,
+		mockRemoteMachineService: mockRemoteMachineService{
+			sshHosts: []sshConfigHost{{Alias: "cnb", HostName: "cnb.space", User: "root"}},
+			probeResult: remoteProbeResult{
+				Target:          "cnb",
+				OS:              "linux",
+				Arch:            "amd64",
+				Home:            "/root",
+				HasCurl:         true,
+				HasTar:          true,
+				HasSHA256:       true,
+				HasNPM:          true,
+				DefaultStateDir: "/root/.local/state/agent-harbor",
+			},
+			SetupWorkspace: ws,
+			SetupError: &remoteSetupError{
+				StepID:    "install-cli:codex",
+				ClientID:  "codex",
+				Summary:   "remote Codex install failed: dial tcp releases.openai.com:443: i/o timeout",
+				FullLog:   "Error: dial tcp releases.openai.com:443: i/o timeout\nCheck network connectivity.",
+				IsNetwork: true,
+			},
 		},
 	}
 	m := newRemoteTestModel(svc)
@@ -425,8 +290,8 @@ func TestRemoteWizardMultiCLISelectionChinaMirrorAndSkipRecovery(t *testing.T) {
 			t.Fatalf("missing %q in CLI failure recovery view:\n%s", want, failView)
 		}
 	}
-	if !m.remote.wizard.completedMachineSaved || m.remote.wizard.completedHarborPath == "" {
-		t.Fatalf("expected checkpoints recorded before CLI failure: saved=%v harbor=%q", m.remote.wizard.completedMachineSaved, m.remote.wizard.completedHarborPath)
+	if !m.remote.wizard.checkpoints.MachineSaved || m.remote.wizard.completedHarborPath == "" {
+		t.Fatalf("expected checkpoints recorded before CLI failure: saved=%v harbor=%q", m.remote.wizard.checkpoints.MachineSaved, m.remote.wizard.completedHarborPath)
 	}
 
 	// Toggle full diagnostic log with 'i'.
@@ -437,30 +302,30 @@ func TestRemoteWizardMultiCLISelectionChinaMirrorAndSkipRecovery(t *testing.T) {
 	}
 
 	// Press 'm' -> switches ONLY CLI source to China mirror and retries reusing Harbor + Save checkpoints!
-	svc.setupErr = nil
+	svc.SetupError = nil
 	next, cmd = m.Update(uiKey("m"))
 	m = drainCmd(next.(harborModel), cmd)
 	if !m.remote.wizard.setupDone {
 		t.Fatalf("expected China mirror retry to complete: err=%q", m.remote.wizard.setupErr)
 	}
-	if svc.lastSetupReq.CLISource != remoteInstallCNMirror || svc.lastSetupReq.HarborMode != remoteInstallRemote || !svc.lastSetupReq.ResumeMachineSaved || svc.lastSetupReq.ResumeHarborPath == "" {
-		t.Fatalf("expected China mirror retry to preserve Harbor mode and reuse checkpoints: %+v", svc.lastSetupReq)
+	if svc.LastSetupReq.CLISource != remoteInstallCNMirror || svc.LastSetupReq.HarborMode != remoteInstallRemote || !svc.LastSetupReq.Checkpoints.MachineSaved || svc.LastSetupReq.Checkpoints.HarborPath == "" {
+		t.Fatalf("expected China mirror retry to preserve Harbor mode and reuse checkpoints: %+v", svc.LastSetupReq)
 	}
 
-	// Verify P0 regression: pressing Esc ("Back to setup") after CLI failure, changing CLI source,
-	// and pressing Ctrl+S preserves completedMachineSaved/completedHarborPath checkpoints.
-	svc.setupErr = &remoteSetupError{
+	// Use a fresh setup to fail Claude, then verify Back to setup preserves the checkpoints.
+	svc.SetupError = &remoteSetupError{
 		StepID:    "install-cli:claude",
 		ClientID:  "claude",
 		Summary:   "remote Claude Code install failed: ETIMEDOUT",
 		IsNetwork: true,
 	}
 	m.screen = "remote-add-check"
+	m.remote.wizard.machineName = "cnb-retry"
 	m.remote.wizard.cliSource = remoteInstallRemote
 	next, cmd = m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
 	m = drainCmd(next.(harborModel), cmd)
 	if m.remote.wizard.setupDone || !m.remote.wizard.canSkipFailedCLIs() {
-		t.Fatalf("expected skippable CLI failure state: screen=%s done=%v err=%q step=%q saved=%v", m.screen, m.remote.wizard.setupDone, m.remote.wizard.setupErr, m.remote.wizard.setupErrStepID, m.remote.wizard.completedMachineSaved)
+		t.Fatalf("expected skippable CLI failure state: screen=%s done=%v err=%q step=%q saved=%v", m.screen, m.remote.wizard.setupDone, m.remote.wizard.setupErr, m.remote.wizard.setupErrStepID, m.remote.wizard.checkpoints.MachineSaved)
 	}
 	// Back to setup via Esc -> change CLI source to China mirror -> Ctrl+S must keep checkpoints!
 	next, _ = m.Update(uiKey("esc"))
@@ -471,8 +336,8 @@ func TestRemoteWizardMultiCLISelectionChinaMirrorAndSkipRecovery(t *testing.T) {
 	m.remote.wizard.cliSource = remoteInstallCNMirror
 	next, cmd = m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
 	m = drainCmd(next.(harborModel), cmd)
-	if !svc.lastSetupReq.ResumeMachineSaved || svc.lastSetupReq.ResumeHarborPath == "" {
-		t.Fatalf("Back to setup + Ctrl+S must preserve saved machine/Harbor checkpoints: %+v", svc.lastSetupReq)
+	if !svc.LastSetupReq.Checkpoints.MachineSaved || svc.LastSetupReq.Checkpoints.HarborPath == "" {
+		t.Fatalf("Back to setup + Ctrl+S must preserve saved machine/Harbor checkpoints: %+v", svc.LastSetupReq)
 	}
 	// Verify 'd' skips failed CLI and marks done.
 	next, _ = m.Update(uiKey("d"))
@@ -485,7 +350,7 @@ func TestRemoteWizardMultiCLISelectionChinaMirrorAndSkipRecovery(t *testing.T) {
 	}
 
 	// Verify P1 regression: prepare-workspace failure after install-harbor succeeded does NOT offer Harbor local upload.
-	svc.setupErr = &remoteSetupError{
+	svc.SetupError = &remoteSetupError{
 		StepID:    "prepare-workspace",
 		Summary:   "remote preparation failed: disk full",
 		IsNetwork: false,
@@ -502,22 +367,100 @@ func TestRemoteWizardMultiCLISelectionChinaMirrorAndSkipRecovery(t *testing.T) {
 	}
 }
 
+func TestRemoteWizardCancellationUsesServiceResult(t *testing.T) {
+	for _, tc := range []struct {
+		stepID       string
+		machineSaved bool
+	}{
+		{stepID: "save-machine"},
+		{stepID: "install-cli:codex", machineSaved: true},
+	} {
+		t.Run(tc.stepID, func(t *testing.T) {
+			svc := &fakeRemoteAppService{fakeApplicationService: &fakeApplicationService{}}
+			svc.BeforeStep = func(ctx context.Context, step remoteStep) error {
+				if step.ID == tc.stepID {
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				return nil
+			}
+			m := newRemoteTestModel(svc)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			m.refreshContext = ctx
+			m.remote.wizard.targetParsed = parsedSSHTarget{Target: "workbox", DefaultName: "workbox"}
+			m.remote.wizard.harborMode = remoteInstallRemote
+			m.remote.wizard.selectedCLIs = map[string]bool{"codex": true, "claude": true}
+			cmd := m.beginWizardSetup()
+			for cmd != nil {
+				next, wait := m.Update(cmd())
+				m, cmd = next.(harborModel), wait
+				active := summarizeRemoteSetupProgress(m.remote.wizard.steps).ActiveStep
+				if active != nil && active.ID == tc.stepID {
+					break
+				}
+			}
+			if cmd == nil {
+				t.Fatalf("never saw %s running", tc.stepID)
+			}
+
+			next, _ := m.Update(uiKey("esc"))
+			m = next.(harborModel)
+			var terminal remoteSetupEvent
+			for cmd != nil {
+				msg := cmd()
+				if update, ok := msg.(appRemoteSetupEvent); ok && update.event.done {
+					terminal = update.event
+				}
+				next, cmd = m.Update(msg)
+				m = next.(harborModel)
+			}
+
+			var failure *remoteSetupError
+			if terminal.result.Outcome != remoteSetupCancelled || !errors.Is(terminal.err, context.Canceled) ||
+				!errors.As(terminal.err, &failure) || !failure.Cancelled || failure.IsNetwork || failure.StepID != tc.stepID {
+				t.Fatalf("unexpected terminal event: %+v, error: %#v", terminal.result, terminal.err)
+			}
+			w := m.remote.wizard
+			if w.running || w.setupDone || w.checkpoints.MachineSaved != tc.machineSaved || w.setupErr != "Cancelled by user." {
+				t.Fatalf("unexpected wizard after cancellation: running=%v done=%v saved=%v err=%q", w.running, w.setupDone, w.checkpoints.MachineSaved, w.setupErr)
+			}
+			cancelled := false
+			for _, step := range w.steps {
+				if step.ID == tc.stepID {
+					cancelled = step.State == remoteStepCancelled && step.Detail == "cancelled by user"
+					if !cancelled {
+						t.Fatalf("unexpected interrupted step: %+v", step)
+					}
+				} else if step.State == remoteStepRunning || (cancelled && step.State != remoteStepPending) {
+					t.Fatalf("unexpected terminal step state: %+v", step)
+				}
+			}
+			if !cancelled || svc.SetupCalls != 1 || svc.LastSetupReq.Target != "workbox" {
+				t.Fatalf("unexpected cancelled setup: steps=%+v calls=%d req=%+v", w.steps, svc.SetupCalls, svc.LastSetupReq)
+			}
+		})
+	}
+}
+
 func TestRemotePagesResponsiveSizesNoColorAndASCII(t *testing.T) {
 	svc := &fakeRemoteAppService{
 		fakeApplicationService: &fakeApplicationService{},
-		machines: []remoteMachine{
-			{ID: "p1", Label: "Build-Box", Target: "dev@10.0.0.10", Session: herdrSession, Enabled: true, Status: "reachable", RemoteExecutable: "/home/dev/.local/state/agent-harbor/herdr/bin/remote-herdr-abc"},
-		},
-		sshHosts: []sshConfigHost{
-			{Alias: "workbox", HostName: "10.0.0.10", User: "dev"},
-		},
-		probeResult: remoteProbeResult{
-			Target:        "workbox",
-			OS:            "linux",
-			Arch:          "amd64",
-			HarborPath:    "/home/dev/.local/bin/agent-harbor",
-			HarborVersion: "v0.1.0-dev.15",
-			CodexStatus:   &remoteCodexStatus{Compatibility: "compatible", Version: "0.172.0"},
+		mockRemoteMachineService: mockRemoteMachineService{
+			machines: []remoteMachine{
+				{ID: "p1", Label: "Build-Box", Target: "dev@10.0.0.10", Session: herdrSession, Enabled: true, Status: "reachable", RemoteExecutable: "/home/dev/.local/state/agent-harbor/herdr/bin/remote-herdr-abc"},
+			},
+			sshHosts: []sshConfigHost{
+				{Alias: "workbox", HostName: "10.0.0.10", User: "dev"},
+			},
+			probeResult: remoteProbeResult{
+				Target:        "workbox",
+				OS:            "linux",
+				Arch:          "amd64",
+				HarborPath:    "/home/dev/.local/bin/agent-harbor",
+				HarborVersion: "v0.1.0-dev.15",
+				CodexStatus:   &remoteCodexStatus{Compatibility: "compatible", Version: "0.172.0"},
+			},
 		},
 	}
 
@@ -565,7 +508,7 @@ func TestRemotePagesResponsiveSizesNoColorAndASCII(t *testing.T) {
 						{ID: "save-machine", Label: "Save machine in Herdr", State: remoteStepDone, Detail: "workbox", MachineSaved: true},
 						{ID: "install-cli:codex", Label: "Install Codex (official)", State: remoteStepFailed, Detail: "dial tcp releases.openai.com:443: i/o timeout", ClientID: "codex", IsNetwork: true},
 					}
-					x.remote.wizard.completedMachineSaved = true
+					x.remote.wizard.checkpoints.MachineSaved = true
 					x.remote.wizard.setupErr = "remote Codex install failed: dial tcp releases.openai.com:443: i/o timeout"
 					x.remote.wizard.setupErrStepID = "install-cli:codex"
 					x.remote.wizard.setupErrClientID = "codex"
@@ -596,7 +539,9 @@ func TestRemoteReviewRegressions(t *testing.T) {
 	// 1. Cancelled probe cannot overwrite a reopened wizard (monotonic probeGen).
 	svc := &fakeRemoteAppService{
 		fakeApplicationService: &fakeApplicationService{},
-		sshHosts:               []sshConfigHost{{Alias: "workbox"}},
+		mockRemoteMachineService: mockRemoteMachineService{
+			sshHosts: []sshConfigHost{{Alias: "workbox"}},
+		},
 	}
 	m := newRemoteTestModel(svc)
 	next, cmd := m.Update(uiKey("m"))
@@ -718,19 +663,21 @@ func TestRemoteReviewRegressions(t *testing.T) {
 func TestRemoteTUIHostKeyWarningsAndRecoveryHints(t *testing.T) {
 	svc := &fakeRemoteAppService{
 		fakeApplicationService: &fakeApplicationService{},
-		sshHosts: []sshConfigHost{
-			{Alias: "cnb", HostName: "cnb.space", StrictHostKeyChecking: "no", UserKnownHostsFile: "/dev/null"},
-			{Alias: "lab", HostName: "10.0.0.9", StrictHostKeyChecking: "no"},
-		},
-		machines: []remoteMachine{
-			{ID: "p1", Label: "cnb", Target: "cnb", Session: herdrSession, Enabled: true},
-		},
-		statuses: []remoteMachine{
-			{
-				ID:     "p1",
-				Status: "unreachable",
-				Error:  "remote platform detection failed: No RSA host key is known for cnb.space and you have requested strict checking. Host key verification failed.",
-				Hint:   "~/.ssh/config disables known_hosts (UserKnownHostsFile /dev/null); remove it and run `ssh cnb` once.",
+		mockRemoteMachineService: mockRemoteMachineService{
+			sshHosts: []sshConfigHost{
+				{Alias: "cnb", HostName: "cnb.space", StrictHostKeyChecking: "no", UserKnownHostsFile: "/dev/null"},
+				{Alias: "lab", HostName: "10.0.0.9", StrictHostKeyChecking: "no"},
+			},
+			machines: []remoteMachine{
+				{ID: "p1", Label: "cnb", Target: "cnb", Session: herdrSession, Enabled: true},
+			},
+			statuses: []remoteMachine{
+				{
+					ID:     "p1",
+					Status: "unreachable",
+					Error:  "remote platform detection failed: No RSA host key is known for cnb.space and you have requested strict checking. Host key verification failed.",
+					Hint:   "~/.ssh/config disables known_hosts (UserKnownHostsFile /dev/null); remove it and run `ssh cnb` once.",
+				},
 			},
 		},
 	}

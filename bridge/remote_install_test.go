@@ -293,7 +293,7 @@ esac
 	t.Setenv("AGENT_HARBOR_CHANNEL_URL", srv.URL+"/latest")
 	t.Setenv("AGENT_HARBOR_DOWNLOAD_BASE", srv.URL+"/releases")
 	var doneIDs []string
-	w, err := runRemoteSetup(context.Background(), remoteSetupRequest{
+	result, err := runRemoteSetup(context.Background(), remoteSetupRequest{
 		Name:       "Build",
 		Target:     "workbox",
 		HarborMode: remoteInstallLocalUpload,
@@ -308,8 +308,8 @@ esac
 	if err != nil {
 		t.Fatalf("runRemoteSetup failed: %v", err)
 	}
-	if w.ID != wid || w.Executable != execPath {
-		t.Fatalf("unexpected workspace: %+v", w)
+	if result.Outcome != remoteSetupSucceeded || result.Workspace.ID != wid || result.Workspace.Executable != execPath {
+		t.Fatalf("unexpected setup result: %+v", result)
 	}
 	want := "verify-ssh,install-harbor,prepare-workspace,save-machine,install-cli:codex"
 	if strings.Join(doneIDs, ",") != want {
@@ -403,10 +403,7 @@ esac
 		}
 	}
 
-	var savedHarbor string
-	var savedWS *remoteWorkspace
-	var machineSaved bool
-	ws, err := runRemoteSetup(context.Background(), remoteSetupRequest{
+	req := remoteSetupRequest{
 		Name:       "CNB",
 		Target:     "cnb",
 		HarborMode: remoteInstallRemote,
@@ -414,20 +411,8 @@ esac
 		CLISource:  remoteInstallRemote,
 		StateDir:   stateDir,
 		Native:     true,
-	}, func(step remoteStep) {
-		if step.State == remoteStepDone {
-			if step.HarborPath != "" {
-				savedHarbor = step.HarborPath
-			}
-			if step.Workspace != nil {
-				cp := *step.Workspace
-				savedWS = &cp
-			}
-			if step.MachineSaved {
-				machineSaved = true
-			}
-		}
-	})
+	}
+	result, err := runRemoteSetup(context.Background(), req, nil)
 	if err == nil {
 		t.Fatal("expected official CLI install to fail with timeout")
 	}
@@ -435,8 +420,9 @@ esac
 	if !strings.Contains(err.Error(), "i/o timeout") || strings.Contains(err.Error(), "Permanently added") {
 		t.Fatalf("expected clean timeout error without SSH warning, got: %v", err)
 	}
-	if !machineSaved || savedHarbor == "" || savedWS == nil || ws.ID != wid {
-		t.Fatalf("expected machine saved before CLI failure: saved=%v harbor=%q ws=%+v", machineSaved, savedHarbor, ws)
+	cp := result.Checkpoints
+	if result.Outcome != remoteSetupFailed || !cp.MachineSaved || cp.HarborPath == "" || cp.Workspace == nil || result.Workspace.ID != wid {
+		t.Fatalf("expected machine saved before CLI failure: %+v", result)
 	}
 	if ok := func() bool {
 		if re, ok := err.(*remoteSetupError); ok {
@@ -450,24 +436,14 @@ esac
 
 	// Retry with China mirror reusing checkpoints: must NOT re-install Harbor or re-run herdr machine add.
 	_ = os.WriteFile(sshLog, nil, 0600)
-	ws2, err := runRemoteSetup(context.Background(), remoteSetupRequest{
-		Name:               "CNB",
-		Target:             "cnb",
-		HarborMode:         remoteInstallRemote,
-		CLIs:               []string{"codex", "claude"},
-		CLISource:          remoteInstallCNMirror,
-		StateDir:           stateDir,
-		Native:             true,
-		Probe:              &remoteProbeResult{Target: "cnb", OS: "linux", Arch: "amd64", HasNPM: true},
-		ResumeHarborPath:   savedHarbor,
-		ResumeWorkspace:    savedWS,
-		ResumeMachineSaved: true,
-	}, nil)
+	req.CLISource = remoteInstallCNMirror
+	req.Probe = &remoteProbeResult{Target: "cnb", OS: "linux", Arch: "amd64", HasNPM: true}
+	resumed, err := runRemoteSetup(context.Background(), withRemoteSetupCheckpoints(req, cp), nil)
 	if err != nil {
 		t.Fatalf("China mirror resume retry failed: %v", err)
 	}
-	if ws2.ID != wid {
-		t.Fatalf("unexpected resumed workspace: %+v", ws2)
+	if resumed.Outcome != remoteSetupSucceeded || resumed.Workspace.ID != wid {
+		t.Fatalf("unexpected resumed result: %+v", resumed)
 	}
 	retrySSH, _ := os.ReadFile(sshLog)
 	if strings.Contains(string(retrySSH), "harbor-install") || strings.Contains(string(retrySSH), "remote' 'prepare") {

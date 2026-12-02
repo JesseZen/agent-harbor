@@ -12,42 +12,6 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-type remoteMachineService interface {
-	ListRemoteMachines(ctx context.Context) ([]remoteMachine, error)
-	CheckRemoteMachinesStatus(ctx context.Context, labelOrID string) ([]remoteMachine, error)
-	ReconnectRemoteMachine(ctx context.Context, labelOrID string) (string, error)
-	RemoveRemoteMachine(ctx context.Context, profileID string) error
-	LoadSSHConfigHosts() []sshConfigHost
-	ProbeRemoteHost(ctx context.Context, rawTarget, port, stateDir string) (remoteProbeResult, error)
-	RunRemoteSetup(ctx context.Context, req remoteSetupRequest, emit func(remoteStep)) (remoteWorkspace, error)
-	IsRemoteServerWorkspace() bool
-}
-
-func (harborService) ListRemoteMachines(ctx context.Context) ([]remoteMachine, error) {
-	return listRemoteMachines(ctx)
-}
-func (harborService) CheckRemoteMachinesStatus(ctx context.Context, labelOrID string) ([]remoteMachine, error) {
-	return checkRemoteMachinesStatus(ctx, labelOrID)
-}
-func (harborService) ReconnectRemoteMachine(ctx context.Context, labelOrID string) (string, error) {
-	return reconnectRemoteMachine(ctx, labelOrID)
-}
-func (harborService) RemoveRemoteMachine(ctx context.Context, profileID string) error {
-	return removeRemoteMachine(ctx, profileID)
-}
-func (harborService) LoadSSHConfigHosts() []sshConfigHost {
-	return loadSSHConfigHosts("")
-}
-func (harborService) ProbeRemoteHost(ctx context.Context, rawTarget, port, stateDir string) (remoteProbeResult, error) {
-	return probeRemoteHost(ctx, rawTarget, port, stateDir)
-}
-func (harborService) RunRemoteSetup(ctx context.Context, req remoteSetupRequest, emit func(remoteStep)) (remoteWorkspace, error) {
-	return runRemoteSetup(ctx, req, emit)
-}
-func (harborService) IsRemoteServerWorkspace() bool {
-	return isRemoteServerWorkspace()
-}
-
 type appRemoteMachinesLoaded struct {
 	generation uint64
 	machines   []remoteMachine
@@ -75,10 +39,10 @@ type appRemoteProbeDone struct {
 }
 
 type remoteSetupEvent struct {
-	step remoteStep
-	done bool
-	ws   remoteWorkspace
-	err  error
+	step   remoteStep
+	done   bool
+	result remoteSetupResult
+	err    error
 }
 
 type appRemoteSetupEvent struct {
@@ -108,39 +72,35 @@ type remoteWizardState struct {
 	probe       *remoteProbeResult
 	probeErr    string
 
-	harborMode     remoteInstallMode
-	harborCustom   bool
-	cliSource      remoteInstallMode
-	selectedCLIs   map[string]bool
-	moreCLIsOpen   bool
-	customBinary   string
-	stateDir       string
-	releaseTag     string
-	advancedOpen   bool
-	checkCursor    int
-	editingField   remoteWizardField
-	editInput      textinput.Model
-	nativeConfirm  bool
+	harborMode    remoteInstallMode
+	harborCustom  bool
+	cliSource     remoteInstallMode
+	selectedCLIs  map[string]bool
+	moreCLIsOpen  bool
+	customBinary  string
+	stateDir      string
+	releaseTag    string
+	advancedOpen  bool
+	checkCursor   int
+	editingField  remoteWizardField
+	editInput     textinput.Model
+	nativeConfirm bool
 
-	setupCancel           context.CancelFunc
-	setupEvents           chan remoteSetupEvent
-	running               bool
-	cancelling            bool
-	steps                 []remoteStep
-	setupDone             bool
-	setupSkippedCLIs      bool
-	setupErr              string
-	setupErrLog           string
-	setupErrStepID        string
-	setupErrClientID      string
-	setupErrIsNetwork     bool
-	setupLog              bool
-	savedWS               *remoteWorkspace
-	checkpointKey         string
-	completedHarborPath   string
-	completedWorkspace    *remoteWorkspace
-	completedMachineSaved bool
-	completedCLIs         map[string]bool
+	setupCancel         context.CancelFunc
+	setupEvents         chan remoteSetupEvent
+	running             bool
+	cancelling          bool
+	steps               []remoteStep
+	setupDone           bool
+	setupSkippedCLIs    bool
+	setupErr            string
+	setupErrLog         string
+	setupErrStepID      string
+	setupErrClientID    string
+	setupErrIsNetwork   bool
+	setupLog            bool
+	checkpoints         remoteSetupCheckpoints
+	completedHarborPath string
 }
 
 type remoteUIState struct {
@@ -783,23 +743,9 @@ func (m *harborModel) applyProbeDefaults(res remoteProbeResult) {
 	w.checkCursor = 0
 }
 
-func (w remoteWizardState) setupCheckpointKey(name, binary string) string {
-	return strings.Join([]string{
-		w.targetParsed.Target,
-		strings.TrimSpace(name),
-		strings.TrimSpace(w.stateDir),
-		string(w.harborMode),
-		strings.TrimSpace(binary),
-		strings.TrimSpace(w.releaseTag),
-	}, "\x00")
-}
-
 func (w *remoteWizardState) resetSetupCheckpoints() {
-	w.checkpointKey = ""
+	w.checkpoints = remoteSetupCheckpoints{}
 	w.completedHarborPath = ""
-	w.completedWorkspace = nil
-	w.completedMachineSaved = false
-	w.completedCLIs = map[string]bool{}
 	w.setupSkippedCLIs = false
 	w.setupErr = ""
 	w.setupErrLog = ""
@@ -807,7 +753,6 @@ func (w *remoteWizardState) resetSetupCheckpoints() {
 	w.setupErrClientID = ""
 	w.setupErrIsNetwork = false
 	w.setupLog = false
-	w.savedWS = nil
 }
 
 func (m *harborModel) startRemoteFieldEdit(field remoteWizardField) {
@@ -874,7 +819,7 @@ func (m *harborModel) commitRemoteFieldEdit() bool {
 	return true
 }
 
-func (m *harborModel) beginWizardSetup(resume bool) tea.Cmd {
+func (m *harborModel) beginWizardSetup() tea.Cmd {
 	svc := m.remoteService()
 	if svc == nil {
 		m.remote.notice = "Remote machine service is unavailable."
@@ -910,17 +855,20 @@ func (m *harborModel) beginWizardSetup(resume bool) tea.Cmd {
 		}
 	}
 
-	currentKey := w.setupCheckpointKey(name, binary)
-	canReuse := w.checkpointKey != "" && w.checkpointKey == currentKey
-	if !resume && !canReuse {
-		w.resetSetupCheckpoints()
-	} else if !canReuse {
-		// Upstream inputs (such as harborMode when switching server download <-> local upload)
-		// changed on retry; drop Harbor/workspace/save checkpoints that no longer match.
-		w.resetSetupCheckpoints()
-	}
-	w.checkpointKey = currentKey
-	effectiveResume := resume || canReuse
+	req := withRemoteSetupCheckpoints(remoteSetupRequest{
+		Name:       name,
+		Target:     w.targetParsed.Target,
+		HarborMode: w.harborMode,
+		CLIs:       w.selectedCLIList(),
+		CLISource:  w.effectiveCLISource(),
+		Binary:     binary,
+		StateDir:   strings.TrimSpace(w.stateDir),
+		Version:    strings.TrimSpace(w.releaseTag),
+		Native:     true,
+		Probe:      w.probe,
+	}, w.checkpoints)
+	w.checkpoints = req.Checkpoints
+	w.completedHarborPath = req.Checkpoints.HarborPath
 
 	m.cancelRemoteTasks()
 	m.remote.setupGen++
@@ -929,41 +877,6 @@ func (m *harborModel) beginWizardSetup(resume bool) tea.Cmd {
 	w.setupCancel = cancel
 	w.cancelling = false
 
-	var completedCopy map[string]bool
-	if effectiveResume && len(w.completedCLIs) > 0 {
-		completedCopy = map[string]bool{}
-		for k, v := range w.completedCLIs {
-			if v {
-				completedCopy[k] = true
-			}
-		}
-	}
-	var resumeWS *remoteWorkspace
-	if effectiveResume && w.completedWorkspace != nil {
-		cp := *w.completedWorkspace
-		resumeWS = &cp
-	}
-	resumeHarbor := ""
-	if effectiveResume {
-		resumeHarbor = w.completedHarborPath
-	}
-
-	req := remoteSetupRequest{
-		Name:                name,
-		Target:              w.targetParsed.Target,
-		HarborMode:          w.harborMode,
-		CLIs:                w.selectedCLIList(),
-		CLISource:           w.effectiveCLISource(),
-		Binary:              binary,
-		StateDir:            strings.TrimSpace(w.stateDir),
-		Version:             strings.TrimSpace(w.releaseTag),
-		Native:              true,
-		Probe:               w.probe,
-		ResumeHarborPath:    resumeHarbor,
-		ResumeWorkspace:     resumeWS,
-		ResumeMachineSaved:  effectiveResume && w.completedMachineSaved,
-		ResumeCompletedCLIs: completedCopy,
-	}
 	w.steps = buildRemoteSetupSteps(req)
 	w.running = true
 	w.setupDone = false
@@ -974,10 +887,9 @@ func (m *harborModel) beginWizardSetup(resume bool) tea.Cmd {
 	w.setupErrClientID = ""
 	w.setupErrIsNetwork = false
 	w.setupLog = false
-	if !effectiveResume {
-		w.savedWS = nil
-	}
-	ch := make(chan remoteSetupEvent, 32)
+	// Buffer a full attempt so the terminal event can be delivered even if the
+	// wizard is closed or stops reading when it cancels.
+	ch := make(chan remoteSetupEvent, 2*len(w.steps)+1)
 	w.setupEvents = ch
 	m.remote.notice = ""
 	m.scroll = 0
@@ -985,21 +897,11 @@ func (m *harborModel) beginWizardSetup(resume bool) tea.Cmd {
 
 	go func() {
 		defer close(ch)
-		ws, err := svc.RunRemoteSetup(ctx, req, func(step remoteStep) {
-			ev := remoteSetupEvent{step: step}
-			select {
-			case ch <- ev:
-			default:
-				select {
-				case ch <- ev:
-				case <-ctx.Done():
-				}
-			}
+		defer cancel()
+		result, err := svc.RunRemoteSetup(ctx, req, func(step remoteStep) {
+			ch <- remoteSetupEvent{step: step}
 		})
-		select {
-		case ch <- remoteSetupEvent{done: true, ws: ws, err: err}:
-		default:
-		}
+		ch <- remoteSetupEvent{done: true, result: result, err: err}
 	}()
 
 	return waitRemoteSetupEventCmd(gen, ch)
@@ -1020,32 +922,6 @@ func waitRemoteSetupEventCmd(gen uint64, ch <-chan remoteSetupEvent) tea.Cmd {
 
 func (m *harborModel) applyRemoteStepUpdate(step remoteStep) {
 	w := &m.remote.wizard
-	if step.State == remoteStepDone {
-		if step.HarborPath != "" {
-			w.completedHarborPath = step.HarborPath
-		}
-		if step.Workspace != nil && step.Workspace.ID != "" {
-			cp := *step.Workspace
-			w.completedWorkspace = &cp
-			w.savedWS = &cp
-		}
-		if step.MachineSaved {
-			w.completedMachineSaved = true
-		}
-		if step.ClientID != "" {
-			if w.completedCLIs == nil {
-				w.completedCLIs = map[string]bool{}
-			}
-			w.completedCLIs[step.ClientID] = true
-		}
-	} else if step.State == remoteStepFailed {
-		w.setupErrStepID = step.ID
-		w.setupErrClientID = step.ClientID
-		w.setupErrIsNetwork = step.IsNetwork
-		if step.FullLog != "" {
-			w.setupErrLog = step.FullLog
-		}
-	}
 	for i := range w.steps {
 		if w.steps[i].ID == step.ID {
 			w.steps[i] = step
@@ -1141,64 +1017,32 @@ func (m harborModel) remotePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			return m, nil, true
 		}
 		if v.event.done {
-			wasCancelling := m.remote.wizard.cancelling
-			m.remote.wizard.running = false
-			m.remote.wizard.cancelling = false
-			m.remote.wizard.setupCancel = nil
-			m.remote.wizard.setupEvents = nil
-			if v.event.ws.ID != "" {
-				ws := v.event.ws
-				m.remote.wizard.savedWS = &ws
-				m.remote.wizard.completedWorkspace = &ws
-			}
+			w := &m.remote.wizard
+			w.running = false
+			w.cancelling = false
+			w.setupCancel = nil
+			w.setupEvents = nil
+			result := v.event.result
+			w.steps = result.Steps
+			w.checkpoints = result.Checkpoints
+			w.completedHarborPath = result.Checkpoints.HarborPath
+			w.setupDone = result.Outcome == remoteSetupSucceeded
 			if v.event.err != nil {
-				var rErr *remoteSetupError
-				if errors.As(v.event.err, &rErr) {
-					if rErr.StepID != "" {
-						m.remote.wizard.setupErrStepID = rErr.StepID
-					}
-					if rErr.ClientID != "" {
-						m.remote.wizard.setupErrClientID = rErr.ClientID
-					}
-					if rErr.FullLog != "" {
-						m.remote.wizard.setupErrLog = rErr.FullLog
-					}
-					if !wasCancelling {
-						m.remote.wizard.setupErrIsNetwork = rErr.IsNetwork
-					}
-				} else if !wasCancelling {
-					if m.remote.wizard.setupErrLog == "" {
-						m.remote.wizard.setupErrLog = v.event.err.Error()
-					}
-					if !m.remote.wizard.setupErrIsNetwork {
-						m.remote.wizard.setupErrIsNetwork = classifyRemoteNetworkError(v.event.err.Error())
-					}
-				}
-				if wasCancelling {
-					m.remote.wizard.setupErr = "Cancelled by user."
-					m.remote.wizard.setupErrIsNetwork = false
+				w.setupErr = v.event.err.Error()
+				var failure *remoteSetupError
+				if errors.As(v.event.err, &failure) {
+					w.setupErrStepID = failure.StepID
+					w.setupErrClientID = failure.ClientID
+					w.setupErrLog = failure.FullLog
+					w.setupErrIsNetwork = failure.IsNetwork
 				} else {
-					m.remote.wizard.setupErr = v.event.err.Error()
+					w.setupErrLog = w.setupErr
+					w.setupErrIsNetwork = classifyRemoteNetworkError(w.setupErr)
 				}
-				// Reconcile any step left in remoteStepRunning if cancel raced with emit.
-				for i := range m.remote.wizard.steps {
-					if m.remote.wizard.steps[i].State == remoteStepRunning {
-						m.remote.wizard.steps[i].State = remoteStepFailed
-						if wasCancelling {
-							m.remote.wizard.steps[i].Detail = "cancelled by user"
-						} else if m.remote.wizard.steps[i].Detail == "" {
-							m.remote.wizard.steps[i].Detail = m.remote.wizard.setupErr
-						}
-						if m.remote.wizard.setupErrStepID == "" {
-							m.remote.wizard.setupErrStepID = m.remote.wizard.steps[i].ID
-							m.remote.wizard.setupErrClientID = m.remote.wizard.steps[i].ClientID
-						}
-					}
+				if result.Outcome == remoteSetupCancelled {
+					w.setupErr = "Cancelled by user."
 				}
-				return m, nil, true
 			}
-			m.remote.wizard.setupDone = true
-			m.remote.wizard.completedMachineSaved = true
 			return m, nil, true
 		}
 		m.applyRemoteStepUpdate(v.event.step)
@@ -1538,7 +1382,7 @@ func (m harborModel) updateWizardTargetKey(v tea.KeyMsg, key string) (tea.Model,
 		m.input.Blur()
 		m.screen = "remote-list"
 		m.remote.notice = ""
-		if m.remote.wizard.completedMachineSaved {
+		if m.remote.wizard.checkpoints.MachineSaved {
 			return m, m.loadRemoteMachinesCmd(), true
 		}
 		return m, nil, true
@@ -1673,7 +1517,7 @@ func (m harborModel) updateWizardCheckKey(v tea.KeyMsg, key string) (tea.Model, 
 		m.startRemoteFieldEdit(remoteFieldName)
 		return m, nil, true
 	case "ctrl+s":
-		cmd := m.beginWizardSetup(false)
+		cmd := m.beginWizardSetup()
 		return m, cmd, true
 	case " ":
 		if len(opts) > 0 {
@@ -1683,7 +1527,7 @@ func (m harborModel) updateWizardCheckKey(v tea.KeyMsg, key string) (tea.Model, 
 		return m, nil, true
 	case "enter":
 		if len(opts) == 0 {
-			cmd := m.beginWizardSetup(false)
+			cmd := m.beginWizardSetup()
 			return m, cmd, true
 		}
 		idx := min(max(0, w.checkCursor), len(opts)-1)
@@ -1692,7 +1536,7 @@ func (m harborModel) updateWizardCheckKey(v tea.KeyMsg, key string) (tea.Model, 
 		case "advanced", "harbor-binary", "cli-item", "cli-more", "harbor-mode", "cli-source":
 			return m.applyWizardCheckOption(opt, 1)
 		}
-		cmd := m.beginWizardSetup(false)
+		cmd := m.beginWizardSetup()
 		return m, cmd, true
 	}
 	return m, nil, true
@@ -1769,7 +1613,7 @@ func (w remoteWizardState) canRetryWithLocalUpload() bool {
 }
 
 func (w remoteWizardState) canSkipFailedCLIs() bool {
-	return w.failedOnCLIStep() && (w.completedMachineSaved || w.savedWS != nil)
+	return w.failedOnCLIStep() && w.checkpoints.MachineSaved
 }
 
 func (m harborModel) updateWizardProgressKey(key string) (tea.Model, tea.Cmd, bool) {
@@ -1838,12 +1682,12 @@ func (m harborModel) updateWizardProgressKey(key string) (tea.Model, tea.Cmd, bo
 		w.setupLog = !w.setupLog
 		return m, nil, true
 	case "r":
-		cmd := m.beginWizardSetup(true)
+		cmd := m.beginWizardSetup()
 		return m, cmd, true
 	case "m":
 		if w.canRetryWithCNMirror() {
 			w.cliSource = remoteInstallCNMirror
-			cmd := m.beginWizardSetup(true)
+			cmd := m.beginWizardSetup()
 			return m, cmd, true
 		}
 		return m, nil, true
@@ -1857,7 +1701,7 @@ func (m harborModel) updateWizardProgressKey(key string) (tea.Model, tea.Cmd, bo
 			} else {
 				return m, nil, true
 			}
-			cmd := m.beginWizardSetup(true)
+			cmd := m.beginWizardSetup()
 			return m, cmd, true
 		}
 		// Harbor transfer mode switch (remote <-> local-upload) only when Harbor install itself failed.
@@ -1871,7 +1715,7 @@ func (m harborModel) updateWizardProgressKey(key string) (tea.Model, tea.Cmd, bo
 		} else {
 			return m, nil, true
 		}
-		cmd := m.beginWizardSetup(true)
+		cmd := m.beginWizardSetup()
 		return m, cmd, true
 	}
 	return m, nil, true

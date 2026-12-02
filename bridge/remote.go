@@ -206,7 +206,7 @@ func addRemote(args []string) error {
 		return nil
 	}
 
-	_, err = runRemoteSetup(context.Background(), remoteSetupRequest{
+	_, err = (harborService{}).RunRemoteSetup(context.Background(), remoteSetupRequest{
 		Name:       name,
 		Target:     parsed.Target,
 		HarborMode: mode,

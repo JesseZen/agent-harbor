@@ -93,6 +93,7 @@
 **设计要点**：
 - **内置轻量 Go 子命令**：在 `ah` 二进制新增内部子命令 `ah _agy-statusline`（零 Node/Python 依赖，单次执行毫秒级，不访问网络）。
 - **按会话注入**：
+  - 打包安装的受管工作区使用已验证的 Harbor 启动入口。Harbor 升级并清理旧版本目录后，运行中的 AGY 底栏继续通过同一入口调用当前版本。
   - M2 开工前先实测 `agy 1.5.17 --settings` 传入 `statusLine` 是否当次生效且不写回 `~/.gemini/antigravity-cli/settings.json`；若不支持，先停下汇报并由用户决定是否改走显式确认写入 `settings.json`。
   - 若用户全局 `settings.json` 已配自定义 `statusLine`，桥接记录快照后链式透传 stdin 给用户脚本，不顶掉用户配置。
 - **指标口径**：

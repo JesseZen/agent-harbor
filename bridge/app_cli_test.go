@@ -563,15 +563,12 @@ func TestCLIClientsDualPaneFocusCycleViewportScrollAndMouse(t *testing.T) {
 		}
 	}
 
-	// Tab switches focus to right pane: right header shows "▸ Codex", left dims "> ", footer shows "⇥ list".
-	// (Note: app_feedback.go:85 allowlists screens for Tab; test cliPageInput directly here until L2 adds "cli-clients" there.)
-	next, _, handled := m.cliPageInput(tea.KeyMsg{Type: tea.KeyTab})
-	if !handled {
-		t.Fatal("cliPageInput did not handle Tab")
-	}
+	// Tab through real harborModel.Update (via updatePage allowlist) switches focus to right pane:
+	// right header shows "▸ Codex", left dims "> ", footer shows "⇥ list".
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyTab})
 	m = next.(harborModel)
 	if !m.cli.rightActive {
-		t.Fatal("Tab did not activate right pane")
+		t.Fatal("Tab through harborModel.Update did not activate right pane")
 	}
 	rightView := cleanUI(m.View())
 	if !strings.Contains(rightView, "▸ Codex") || strings.Contains(rightView, "> ● Codex") {
@@ -606,15 +603,19 @@ func TestCLIClientsDualPaneFocusCycleViewportScrollAndMouse(t *testing.T) {
 		t.Fatalf("Esc from right pane should return to left list: screen=%q rightActive=%v", m.screen, m.cli.rightActive)
 	}
 
-	// Shift+Tab toggles rightActive back on.
-	next, _, handled = m.cliPageInput(tea.KeyMsg{Type: tea.KeyShiftTab})
-	if !handled {
-		t.Fatal("cliPageInput did not handle Shift+Tab")
-	}
+	// Shift+Tab through harborModel.Update toggles rightActive back on, and Tab toggles back to left pane.
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
 	m = next.(harborModel)
 	if !m.cli.rightActive {
-		t.Fatal("Shift+Tab did not toggle rightActive back on")
+		t.Fatal("Shift+Tab through harborModel.Update did not toggle rightActive back on")
 	}
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m = next.(harborModel)
+	if m.cli.rightActive {
+		t.Fatal("Tab through harborModel.Update did not return focus to left pane")
+	}
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m = next.(harborModel)
 
 	// Clicking a left row while rightActive focuses left pane first without opening cli-detail.
 	page, _ = m.cliPage()

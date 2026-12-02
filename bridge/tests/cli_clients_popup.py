@@ -101,6 +101,16 @@ def click_inner_text(ws: PopupWorkspace, needle: str) -> None:
     raise AssertionError(f"text {needle!r} not found inside popup:\n{screen}")
 
 
+def focus_settings_cli_clients(ws: PopupWorkspace) -> str:
+    """Step Down in Settings until the CLI clients row is focused."""
+    for _ in range(12):
+        screen = ws.capture()
+        if "Manage CLI clients" in screen or "> CLI clients" in screen:
+            return screen
+        ws.keys("Down")
+    return ws.wait("Manage CLI clients")
+
+
 def main():
     a = parse_args()
     binary = verify_native_binary(a.binary, "--binary")
@@ -211,9 +221,7 @@ def main():
             ws.resize(cols, rows)
             ws.keys("C-b", ",")
             ws.wait(settings_title)
-            # Navigate from Harbor down 5 rows -> Magpie, New session, Settings, Profiles, CLI clients.
-            ws.keys("Down", "Down", "Down", "Down", "Down")
-            ws.wait("Manage CLI clients")
+            focus_settings_cli_clients(ws)
             if idx == 0:
                 ws.snapshot("settings-cli-row", cols)
             ws.keys("Enter")
@@ -354,7 +362,7 @@ def main():
                 # Re-enter CLI clients to exercise Set Path validation and Help.
                 ws.keys("C-b", ",")
                 ws.wait(settings_title)
-                ws.keys("Down", "Down", "Down", "Down", "Down")
+                focus_settings_cli_clients(ws)
                 ws.keys("Enter")
                 ws.wait("CLI clients")
                 ws.wait("0.999.0")

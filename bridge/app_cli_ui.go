@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -10,8 +9,6 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 )
-
-func osEnviron() []string { return os.Environ() }
 
 func (m harborModel) cliPage() (uiPage, bool) {
 	if !strings.HasPrefix(m.screen, "cli-") {

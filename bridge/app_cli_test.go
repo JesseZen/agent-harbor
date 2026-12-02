@@ -60,6 +60,13 @@ func (f *fakeCLIService) CheckCLIUpdates(_ context.Context, force bool) ([]cliSt
 	return out, nil
 }
 
+func (f *fakeCLIService) BuildCLIUpdatePlan(st cliStatus, preferManaged bool, installSource string) (cliUpdatePlan, error) {
+	if installSource == "" {
+		installSource = cliInstallSourceOfficial
+	}
+	return buildCLIUpdatePlanWithSource(st, preferManaged, installSource)
+}
+
 func (f *fakeCLIService) StartCLIUpdate(_ context.Context, plan cliUpdatePlan) (cliUpdateJob, error) {
 	mode := plan.Method
 	if mode == "command" {

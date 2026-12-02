@@ -11,56 +11,6 @@ import (
 
 const cliJobPollInterval = 350 * time.Millisecond
 
-// Optional service boundary implemented by harborService (and mockable in UI tests).
-type cliManagerService interface {
-	ProbeCLIClients(context.Context) []cliStatus
-	CheckCLIUpdates(context.Context, bool) ([]cliStatus, error)
-	StartCLIUpdate(context.Context, cliUpdatePlan) (cliUpdateJob, error)
-	ListCLIJobs() map[string]cliUpdateJob
-	FocusCLIJob(string, string) error
-	CancelCLIJob(string, string) (cliUpdateJob, error)
-	SetCLICustomPath(context.Context, string, string) (cliStatus, error)
-	ClearCLICustomPath(context.Context, string) (cliStatus, error)
-}
-
-func (harborService) ProbeCLIClients(ctx context.Context) []cliStatus {
-	return probeAllCLIClients(ctx, nilEnvFallback())
-}
-
-func (harborService) CheckCLIUpdates(ctx context.Context, force bool) ([]cliStatus, error) {
-	return checkCLIUpdates(ctx, "", nilEnvFallback(), force)
-}
-
-func (harborService) StartCLIUpdate(ctx context.Context, plan cliUpdatePlan) (cliUpdateJob, error) {
-	return startCLIUpdateJob(ctx, plan)
-}
-
-func (harborService) ListCLIJobs() map[string]cliUpdateJob {
-	root, err := bridgeHome()
-	if err != nil {
-		return map[string]cliUpdateJob{}
-	}
-	return listCLIUpdateJobs(root)
-}
-
-func (harborService) FocusCLIJob(clientID, jobID string) error {
-	return focusCLIUpdateJob(clientID, jobID)
-}
-
-func (harborService) CancelCLIJob(clientID, jobID string) (cliUpdateJob, error) {
-	return cancelCLIUpdateJob(clientID, jobID)
-}
-
-func (harborService) SetCLICustomPath(ctx context.Context, clientID, path string) (cliStatus, error) {
-	return setCLICustomPath(ctx, clientID, path)
-}
-
-func (harborService) ClearCLICustomPath(ctx context.Context, clientID string) (cliStatus, error) {
-	return clearCLICustomPath(ctx, clientID)
-}
-
-func nilEnvFallback() []string { return osEnviron() }
-
 // Async messages for CLI clients TUI.
 type appCLIProbed struct {
 	generation uint64

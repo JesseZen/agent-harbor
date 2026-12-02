@@ -27,4 +27,5 @@ env -i PATH="$PATH" HOME="$fixture/home" TMPDIR="$fixture/tmp" \
     XDG_STATE_HOME="$fixture/state" XDG_CACHE_HOME="$fixture/cache" \
     XDG_RUNTIME_DIR="$fixture/runtime" CODEX_HOME="$fixture/codex" \
     CODEX_SQLITE_HOME="$fixture/sqlite" GOCACHE="$go_cache" GOMODCACHE="$go_mod_cache" \
-    GOENV=off GOWORK=off "$go_bin" test ./... -count=1 -timeout=3m -run "$1"
+    CGO_ENABLED="${CGO_ENABLED:-}" GOENV=off GOWORK=off \
+    "$go_bin" test ./... -trimpath -count=1 -timeout=3m -run "$1"

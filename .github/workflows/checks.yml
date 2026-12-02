@@ -15,6 +15,10 @@ on:
         type: choice
         default: all
         options: [all, go, upgrade]
+      macos_intel:
+        description: Include Intel macOS in live upgrade acceptance
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -62,32 +66,16 @@ jobs:
           retention-days: 7
 
   upgrade:
-    name: Live upgrade (${{ matrix.method }})
+    name: Live upgrade (${{ matrix.runner }})
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.suite != 'go')
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-24.04
-            method: script
-            harbor_target: linux-amd64
-            harbor_sha: 7085b36ef28fcaf75cc6844e3f5590475fed1366be8c09a4843e6a9702704203
-            codex_target: x86_64-unknown-linux-musl
-            codex_sha: d054916ccd28a53820376b8d2f7c875184ca8f40fcd44bbabeb8ee240ce247f5
-          - os: macos-15
-            method: homebrew
-            harbor_target: darwin-arm64
-            harbor_sha: c4ab7b0a1ef758db80263b31b0a801c64f8cc6f17152193f2aa78e04905949f6
-            codex_target: aarch64-apple-darwin
-            codex_sha: 7c9f21d5cbae4860d14b379fdcf709ff399ce874fd714b58783e1b4199c2b9a9
-    runs-on: ${{ matrix.os }}
+        runner: ${{ fromJSON(inputs.macos_intel && '["ubuntu-24.04", "macos-15", "macos-15-intel"]' || '["ubuntu-24.04", "macos-15"]') }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     env:
-      METHOD: ${{ matrix.method }}
-      HARBOR_TARGET: ${{ matrix.harbor_target }}
-      HARBOR_SHA: ${{ matrix.harbor_sha }}
-      CODEX_TARGET: ${{ matrix.codex_target }}
-      CODEX_SHA: ${{ matrix.codex_sha }}
+      CGO_ENABLED: '0'
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
         with:
@@ -96,19 +84,42 @@ jobs:
         with:
           go-version: '1.26.8'
           cache-dependency-path: bridge/go.sum
-      - name: Install tmux
+      - name: Prepare tmux, candidate and native fixtures
         shell: bash
         run: |
-          if ! command -v tmux >/dev/null; then
-            case "$RUNNER_OS" in
-              Linux) sudo apt-get update && sudo apt-get install -y tmux ;;
-              macOS) HOMEBREW_NO_AUTO_UPDATE=1 brew install tmux ;;
-            esac
-          fi
-          tmux -V
-      - name: Build candidate and verify native fixtures
-        shell: bash
-        run: |
+          install_tmux() {
+            if ! command -v tmux >/dev/null; then
+              case "$RUNNER_OS" in
+                Linux) sudo apt-get update && sudo apt-get install -y tmux ;;
+                macOS) HOMEBREW_NO_AUTO_UPDATE=1 brew install tmux ;;
+              esac
+            fi
+            tmux -V
+          }
+          case "$RUNNER_OS/$RUNNER_ARCH" in
+            Linux/X64)
+              method=script
+              harbor_target=linux-amd64
+              harbor_sha=7085b36ef28fcaf75cc6844e3f5590475fed1366be8c09a4843e6a9702704203
+              codex_target=x86_64-unknown-linux-musl
+              codex_sha=d054916ccd28a53820376b8d2f7c875184ca8f40fcd44bbabeb8ee240ce247f5 ;;
+            macOS/ARM64)
+              method=homebrew
+              harbor_target=darwin-arm64
+              harbor_sha=c4ab7b0a1ef758db80263b31b0a801c64f8cc6f17152193f2aa78e04905949f6
+              codex_target=aarch64-apple-darwin
+              codex_sha=7c9f21d5cbae4860d14b379fdcf709ff399ce874fd714b58783e1b4199c2b9a9 ;;
+            macOS/X64)
+              method=homebrew
+              harbor_target=darwin-amd64
+              harbor_sha=1f7dc429e8ea2848d30dac9ec37d05ca75860b39fd81bac4ffb28768fedbd44c
+              codex_target=x86_64-apple-darwin
+              codex_sha=c858bb0149b003a8cf8840a1143c4d953f18bea23ba6ea861d5fdf0b5e29a5a3 ;;
+            *) printf 'Unexpected runner %s/%s\n' "$RUNNER_OS" "$RUNNER_ARCH" >&2; exit 1 ;;
+          esac
+          install_tmux &
+          tmux_setup=$!
+          trap 'kill "$tmux_setup" 2>/dev/null || true' EXIT
           fixture="$RUNNER_TEMP/upgrade-fixtures"
           mkdir -p "$fixture/previous" "$fixture/codex"
           fetch() {
@@ -117,15 +128,18 @@ jobs:
           }
           harbor_release=v0.1.0-dev.8
           codex_release=rust-v0.170.0
-          fetch "https://github.com/JesseZen/agent-harbor/releases/download/$harbor_release/agent-harbor-$harbor_release-$HARBOR_TARGET.tar.gz" \
-            "$fixture/previous.tar.gz" "$HARBOR_SHA"
-          fetch "https://github.com/openai/codex/releases/download/$codex_release/codex-$CODEX_TARGET.tar.gz" \
-            "$fixture/codex.tar.gz" "$CODEX_SHA"
+          fetch "https://github.com/JesseZen/agent-harbor/releases/download/$harbor_release/agent-harbor-$harbor_release-$harbor_target.tar.gz" \
+            "$fixture/previous.tar.gz" "$harbor_sha"
+          fetch "https://github.com/openai/codex/releases/download/$codex_release/codex-$codex_target.tar.gz" \
+            "$fixture/codex.tar.gz" "$codex_sha"
           tar -xzf "$fixture/previous.tar.gz" -C "$fixture/previous"
           tar -xzf "$fixture/codex.tar.gz" -C "$fixture/codex"
-          mv "$fixture/codex/codex-$CODEX_TARGET" "$fixture/codex/codex"
-          (cd bridge && CGO_ENABLED=0 go build -trimpath -ldflags "-X main.version=ci-${GITHUB_SHA:0:12}" -o "$fixture/agent-harbor" .)
+          mv "$fixture/codex/codex-$codex_target" "$fixture/codex/codex"
+          (cd bridge && go build -trimpath -ldflags "-X main.version=ci-${GITHUB_SHA:0:12}" -o "$fixture/agent-harbor" .)
           file "$fixture/agent-harbor" "$fixture/previous/herdr" "$fixture/codex/codex"
+          wait "$tmux_setup"
+          trap - EXIT
+          printf 'METHOD=%s\n' "$method" >> "$GITHUB_ENV"
       - name: Exercise live package upgrade
         shell: bash
         run: |
@@ -134,14 +148,14 @@ jobs:
             --old-libexec "$fixture/previous" --binary "$fixture/agent-harbor" \
             --codex "$fixture/codex/codex"; } 2>&1 | tee "$RUNNER_TEMP/live-upgrade.log"
       - name: Exercise client callbacks and remote wrapper after package cleanup
-        if: matrix.method == 'homebrew'
+        if: runner.os == 'macOS'
         shell: bash
         run: |
-          sh bridge/test-local.sh '^Test(AGYStatusLineCommandSurvivesHomebrewUpgrade|CodexStatusLineAndAGYContextHookFollowPackageUpgrade|RemoteBridgeFollowsBundledPackageUpgrade)$' \
+          { time sh bridge/test-local.sh '^Test(AGYStatusLineCommandSurvivesHomebrewUpgrade|CodexStatusLineAndAGYContextHookFollowPackageUpgrade|RemoteBridgeFollowsBundledPackageUpgrade)$'; } \
             2>&1 | tee "$RUNNER_TEMP/upgrade-callbacks.log"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always() && !cancelled()
         with:
-          name: upgrade-${{ matrix.method }}
+          name: upgrade-${{ matrix.runner }}
           path: ${{ runner.temp }}/*upgrade*.log
           retention-days: 7

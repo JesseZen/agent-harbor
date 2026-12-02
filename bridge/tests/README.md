@@ -22,6 +22,9 @@ gh run list --workflow checks.yml --branch main --limit 5
 ```
 
 Match the run's commit SHA to the change under review before using its result.
+Scheduled and manual upgrade runs default to ARM64 for macOS. To include an
+Intel macOS run, pass `-f macos_intel=true` when dispatching `suite=upgrade` or
+`suite=all`.
 
 The live upgrade jobs run in parallel. Linux exercises the production script
 installer and macOS exercises the Homebrew `Cellar` and `opt` layout with a

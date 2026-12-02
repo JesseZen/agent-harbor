@@ -90,6 +90,7 @@ type backupToolStatus struct {
 	Path      string `json:"path,omitempty"`
 	Version   string `json:"version,omitempty"`
 	Error     string `json:"error,omitempty"`
+	args      []string
 }
 
 type backupDaemonStatus struct {
@@ -200,6 +201,7 @@ type backupInitRequest struct {
 	IncludeCredentials bool
 	IncludeProjects    *bool
 	AllowNewWriter     bool
+	backendEnv         backupBackendEnvChanges
 }
 
 type backupRunOptions struct {
@@ -234,6 +236,7 @@ type backupListOptions struct {
 	PasswordFile      string
 	PasswordFromStdin []byte
 	RcloneConfig      string
+	OCITokenFile      string
 	Limit             int
 	IncludeIncomplete bool
 }
@@ -266,6 +269,8 @@ type restoreOptions struct {
 	PasswordFromStdin []byte
 	SavePassword      bool
 	RcloneConfig      string
+	OCITokenFile      string
+	SaveOCITokenFile  bool
 	MapDirs           map[string]string // clean canonical OLD -> NEW
 	ProjectsRoot      string
 	HarborOnly        bool
@@ -275,6 +280,7 @@ type restoreOptions struct {
 	SkipPreSnapshot   bool
 	DryRun            bool
 	Confirmed         bool
+	backendProtected  backupPaths
 }
 
 type restoreResult struct {
@@ -420,7 +426,7 @@ func acquireBackupLock(bridgeRoot string, nonBlocking bool) (func(), error) {
 }
 
 func isRemoteBackupRepository(repo string) bool {
-	for _, prefix := range []string{"rclone:", "s3:", "sftp:", "rest:", "gs:", "azure:", "b2:", "swift:"} {
+	for _, prefix := range []string{"rclone:", "s3:", "sftp:", "rest:", "gs:", "azure:", "b2:", "swift:", "oci://", "plugin:"} {
 		if strings.HasPrefix(repo, prefix) {
 			return true
 		}
@@ -430,7 +436,13 @@ func isRemoteBackupRepository(repo string) bool {
 
 // validateBackupRepositoryURI enforces clean, credential-free repository locators.
 func validateBackupRepositoryURI(repo string) error {
+	if _, ok, err := parseBackupPluginRepository(repo); ok {
+		return err
+	}
 	repo = strings.TrimSpace(repo)
+	if _, ok, _ := parseBackupPluginRepository(repo); ok {
+		return errors.New("plugin repository must not contain surrounding whitespace")
+	}
 	if repo == "" {
 		return errors.New("backup repository URI is required")
 	}
@@ -663,7 +675,11 @@ func stageEphemeralPasswordFile(tempDir string, password []byte) (string, func()
 		cleanup()
 		return "", nil, err
 	}
-	if _, err := f.Write(append(trimmed, '\n')); err != nil {
+	_, err = f.Write(trimmed)
+	if err == nil {
+		_, err = f.WriteString("\n")
+	}
+	if err != nil {
 		_ = f.Close()
 		cleanup()
 		return "", nil, err

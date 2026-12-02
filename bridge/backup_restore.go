@@ -74,7 +74,10 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	if _, err := restoreLocalBackupConfig(root, "", opts); err != nil {
 		return result, err
 	}
-	list := backupListOptions{Repository: opts.Repository, PasswordFile: opts.PasswordFile, PasswordFromStdin: opts.PasswordFromStdin, RcloneConfig: opts.RcloneConfig}
+	list := backupListOptions{
+		Repository: opts.Repository, PasswordFile: opts.PasswordFile, PasswordFromStdin: opts.PasswordFromStdin,
+		RcloneConfig: opts.RcloneConfig, OCITokenFile: opts.OCITokenFile,
+	}
 	manifest, id, err := restoreReadManifestHook(ctx, opts.Snapshot, list)
 	if err != nil {
 		return result, err
@@ -102,6 +105,10 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		return result, err
 	}
 	home := environmentValue(env, "HOME")
+	opts.backendProtected, err = restoreBackendProtectedPaths(root, home, local, opts, manifest, target)
+	if err != nil {
+		return result, err
+	}
 	protected, err := restoreProtectedPaths(root, home, env, local, opts, manifest)
 	if err != nil {
 		return result, err
@@ -180,6 +187,10 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		return result, err
 	}
 	local, err = restoreLocalBackupConfig(root, target.mode, opts)
+	if err != nil {
+		return result, err
+	}
+	opts.backendProtected, err = restoreBackendProtectedPaths(root, home, local, opts, manifest, target)
 	if err != nil {
 		return result, err
 	}
@@ -282,7 +293,11 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 				return result, err
 			}
 		}
-		pre, err := restorePreRollbackHook(ctx, opts, projects)
+		preCtx := ctx
+		if opts.OCITokenFile != "" {
+			preCtx = context.WithValue(ctx, backupStageTokenFileKey{}, opts.OCITokenFile)
+		}
+		pre, err := restorePreRollbackHook(preCtx, opts, projects)
 		if err != nil {
 			return result, fmt.Errorf("pre-rollback backup failed: %w", err)
 		}
@@ -412,6 +427,14 @@ func validateRestoreOptions(opts restoreOptions) error {
 	}
 	if opts.SavePassword && opts.PasswordFile == "" && len(opts.PasswordFromStdin) == 0 {
 		return errors.New("--save-password requires --password-file or --password-stdin")
+	}
+	if opts.SaveOCITokenFile && opts.OCITokenFile == "" {
+		return errors.New("--save-oci-token-file requires --oci-token-file")
+	}
+	if opts.OCITokenFile != "" {
+		if err := validateBackupOCITokenFile(opts.OCITokenFile); err != nil {
+			return err
+		}
 	}
 	for _, path := range []string{opts.PasswordFile, opts.RcloneConfig, opts.ProjectsRoot} {
 		if path != "" && !cleanRestorePath(path) {
@@ -644,6 +667,41 @@ func restorePrivateFileIfPresent(path string) error {
 	return f.Close()
 }
 
+func restoreOCITokenFileToSave(local backupConfig, opts restoreOptions, mode string) string {
+	if !opts.SaveOCITokenFile {
+		return ""
+	}
+	repository := local.Repository
+	if opts.Repository != "" {
+		repository = opts.Repository
+	}
+	if mode == restoreRollback && local.Version != 0 && repository != local.Repository {
+		return ""
+	}
+	if name, _, _ := parseBackupPluginRepository(repository); name == "oci" {
+		return opts.OCITokenFile
+	}
+	return ""
+}
+
+func restoreBackendProtectedPaths(root, home string, local backupConfig, opts restoreOptions, m backupManifest, target restoreTarget) (backupPaths, error) {
+	values, _, err := readBackupBackendEnv(root)
+	if err != nil {
+		return nil, err
+	}
+	protected := backupBackendCredentialPaths(values, home, opts.OCITokenFile)
+	saveToken := restoreOCITokenFileToSave(local, opts, target.mode) != ""
+	preserveCredentials := target.mode == restoreRollback && !m.IncludeCredentials
+	paths := restoreStateSwapPaths(m, opts.SavePassword, saveToken, preserveCredentials)
+	paths = append(paths, "backup/restore-stage", "backup/backup.lock")
+	for _, rel := range paths {
+		if err := restoreCheckOverlap(filepath.Join(root, rel), protected); err != nil {
+			return nil, err
+		}
+	}
+	return protected, nil
+}
+
 func restoreProtectedPaths(root, home string, env []string, local backupConfig, opts restoreOptions, m backupManifest) ([]string, error) {
 	paths := append(restoreStoragePaths(root, local, opts),
 		filepath.Join(home, ".codex"), filepath.Join(home, ".claude"),
@@ -671,6 +729,7 @@ func restoreProtectedPaths(root, home string, env []string, local backupConfig, 
 
 func restoreStoragePaths(root string, local backupConfig, opts restoreOptions) []string {
 	paths := []string{root, local.PasswordFile, local.RcloneConfig, opts.PasswordFile, opts.RcloneConfig}
+	paths = append(paths, opts.backendProtected...)
 	for _, repo := range []string{opts.Repository, local.Repository} {
 		if repo != "" && !isRemoteBackupRepository(repo) {
 			paths = append(paths, repo)
@@ -904,6 +963,16 @@ func stageRestoreBackupConfig(root, next string, opts restoreOptions, local back
 			return err
 		}
 		cfg.PasswordFile = ""
+	}
+	if tokenFile := restoreOCITokenFileToSave(local, opts, t.mode); tokenFile != "" {
+		changes := backupBackendEnvChanges{{key: "OCI_TOKEN_FILE", value: tokenFile}}
+		_, _, data, err := changes.prepare(root)
+		if err != nil {
+			return err
+		}
+		if err := writeStateFile(backupBackendEnvPath(next), data); err != nil {
+			return err
+		}
 	}
 	return writeRestoreJSON(backupConfigPath(next), cfg)
 }
@@ -1152,16 +1221,28 @@ func (h harborService) stopForRestore(ctx context.Context, root string) error {
 	return nil
 }
 
-// Stage every previous path before publishing any replacement. Reverse
-// completed renames on failure, keeping prev on disk if recovery itself fails.
-func swapRestoreState(root, next, prev string, m backupManifest, savePassword, preserveCredentials bool, rename func(string, string) error) (bool, error) {
+func restoreStateSwapPaths(m backupManifest, savePassword, saveBackendEnv, preserveCredentials bool) []string {
 	paths := append(append([]string{}, restoreStatePaths...), "profiles", "backup/backup.json")
 	if savePassword {
 		paths = append(paths, "backup/repo.key")
 	}
+	if saveBackendEnv {
+		paths = append(paths, "backup/backend.env")
+	}
 	if m.ManagedMagpie != nil && m.IncludeCredentials || preserveCredentials {
 		paths = append(paths, "magpie/bin/data", "magpie/home", "magpie/web.key", "magpie/instance.json")
 	}
+	return paths
+}
+
+// Stage every previous path before publishing any replacement. Reverse
+// completed renames on failure, keeping prev on disk if recovery itself fails.
+func swapRestoreState(root, next, prev string, m backupManifest, savePassword, preserveCredentials bool, rename func(string, string) error) (bool, error) {
+	_, err := os.Lstat(backupBackendEnvPath(next))
+	if err != nil && !os.IsNotExist(err) {
+		return false, err
+	}
+	paths := restoreStateSwapPaths(m, savePassword, err == nil, preserveCredentials)
 	for _, rel := range paths {
 		if err := restoreCheckPath(filepath.Dir(filepath.Join(root, rel))); err != nil {
 			return false, err

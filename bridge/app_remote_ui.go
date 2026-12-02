@@ -655,6 +655,8 @@ func (m harborModel) remoteWizardCheckPage() uiPage {
 	leftW := max(1, m.width-2)
 	if split {
 		leftW = max(44, min(56, m.width*54/100))
+	} else if m.width > 16 {
+		leftW = max(1, m.width-3)
 	}
 	left := newUIPage(leftW+2, max(available, 34))
 	left.FieldColumn = min(18, max(11, leftW*34/100))
@@ -674,6 +676,7 @@ func (m harborModel) remoteWizardCheckPage() uiPage {
 	}
 	left.line("  " + paint(fg("muted"), dotMark) + " " + paint(fg("text"), "Runtime") + "  " + paint(fg("muted"), cleanUI(remoteProbeRuntimeSummary(probe))))
 
+	cliSelect := w.resolvedCLISelect()
 	opts := m.wizardCheckOptions()
 	cursor := min(max(0, w.checkCursor), max(0, len(opts)-1))
 	focusedLine := 0
@@ -685,11 +688,7 @@ func (m harborModel) remoteWizardCheckPage() uiPage {
 			case "harbor":
 				left.groupBand("Harbor", "")
 			case "clis":
-				meta := "optional"
-				if n := len(w.selectedCLIList()); n > 0 {
-					meta = fmt.Sprintf("%d selected", n)
-				}
-				left.groupBand("AI CLIs", meta)
+				left.groupBand("AI CLIs", cliSelect.CountSummary("optional"))
 			case "advanced":
 				left.groupBand("Advanced", "")
 			}
@@ -713,49 +712,25 @@ func (m harborModel) remoteWizardCheckPage() uiPage {
 				Drill:      opt.Drill,
 			})
 		case "cli-item":
-			rs := m.rowStyle(id, isCur, opt.Checked)
-			box, boxRole := "[ ] ", "muted"
-			switch {
-			case opt.Installed:
-				box, boxRole = okMark+"   ", "ok"
-			case opt.ReadOnly:
-				box, boxRole = dotMark+"   ", "muted"
-			case opt.Checked:
-				box, boxRole = "[x] ", "brand"
-				if !asciiUI() {
-					box = "[✓] "
-				}
-			}
-			prefix := rs.marker()
-			labelMax := max(11, left.FieldColumn-ansi.StringWidth(prefix)-ansi.StringWidth(box)+4)
-			label := ansi.Truncate(cleanUI(opt.Label), labelMax, "…")
-			pad := strings.Repeat(" ", max(2, labelMax-ansi.StringWidth(label)))
-			usedW := ansi.StringWidth(prefix) + ansi.StringWidth(box) + ansi.StringWidth(label) + len(pad)
-			valW := max(4, leftW-usedW)
-			valRole := "muted"
-			if opt.Installed {
-				valRole = "ok"
-			} else if opt.Checked {
-				valRole = "value"
-			}
-			labelRole := "text"
-			if opt.ReadOnly && !isCur {
-				labelRole = "muted"
-			}
-			left.line(
-				paint(rs.style(labelRole), prefix) +
-					paint(rs.style(boxRole), box) +
-					paint(rs.style(labelRole), label+pad) +
-					paint(rs.style(valRole), ansi.Truncate(cleanUI(opt.Value), valW, "…")),
-			)
-			left.hit(id, 1, y, leftW, 1)
+			left.multiSelectRow(uiMultiSelectRow{
+				ID:        id,
+				Label:     opt.Label,
+				Hint:      opt.Value,
+				Checked:   opt.Checked,
+				Installed: opt.Installed,
+				ReadOnly:  opt.ReadOnly,
+				Cursor:    isCur,
+				Hovered:   m.rowHover == id,
+			})
 		case "cli-more":
 			rs := m.rowStyle(id, isCur, false)
 			arrow := "▸ "
 			if w.moreCLIsOpen {
 				arrow = "▾ "
 			}
+			ellipsis := "…"
 			if asciiUI() {
+				ellipsis = "."
 				arrow = "> "
 				if w.moreCLIsOpen {
 					arrow = "v "
@@ -765,9 +740,13 @@ func (m harborModel) remoteWizardCheckPage() uiPage {
 			label := cleanUI(opt.Label)
 			line := paint(rs.style("section"), prefix+label)
 			if opt.Value != "" {
+				valText := cleanUI(opt.Value)
+				if asciiUI() {
+					valText = chromeText(valText)
+				}
 				rem := leftW - ansi.StringWidth(prefix) - ansi.StringWidth(label) - 2
 				if rem > 6 {
-					line += "  " + paint(rs.style("muted"), ansi.Truncate(cleanUI(opt.Value), rem, "…"))
+					line += "  " + paint(rs.style("muted"), ansi.Truncate(valText, rem, ellipsis))
 				}
 			}
 			left.line(line)

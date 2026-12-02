@@ -80,6 +80,7 @@ type remoteWizardState struct {
 	harborMode    remoteInstallMode
 	harborCustom  bool
 	cliSource     remoteInstallMode
+	cliSelect     uiMultiSelect
 	selectedCLIs  map[string]bool
 	moreCLIsOpen  bool
 	customBinary  string
@@ -555,25 +556,88 @@ func (w *remoteWizardState) cycleCLISource(delta int) {
 	w.cliSource = order[(idx+len(order)+delta)%len(order)]
 }
 
-func (w remoteWizardState) selectedCLIList() []string {
-	if len(w.selectedCLIs) == 0 {
-		return nil
+func remoteWizardCLIOptions(p *remoteProbeResult) []uiMultiSelectOption {
+	catalog := remoteWizardCLICatalog()
+	opts := make([]uiMultiSelectOption, 0, len(catalog))
+	for _, spec := range catalog {
+		installed := p != nil && p.cliIsInstalled(spec.ID)
+		canInstall := spec.CanOfficial || spec.CanCNMirror || spec.CanLocalUpload
+		hint := ""
+		switch {
+		case installed:
+			if st := p.cliStatusFor(spec.ID); st != nil && st.Version != "" {
+				hint = "installed · " + st.Version
+			} else {
+				hint = "installed"
+			}
+		case !canInstall:
+			hint = "install manually on server"
+		default:
+			switch {
+			case spec.CanLocalUpload && spec.CanCNMirror:
+				hint = "official / npmmirror / local"
+			case spec.CanCNMirror:
+				hint = "official / npmmirror"
+			default:
+				hint = "official"
+			}
+		}
+		opts = append(opts, uiMultiSelectOption{
+			ID:        "remote-opt:cli:toggle:" + spec.ID,
+			Label:     spec.Name,
+			Hint:      hint,
+			Value:     spec.ID,
+			Installed: installed,
+			ReadOnly:  !canInstall,
+		})
 	}
-	var out []string
-	for _, spec := range remoteWizardCLICatalog() {
-		if w.selectedCLIs[spec.ID] {
-			out = append(out, spec.ID)
+	return opts
+}
+
+func (w remoteWizardState) resolvedCLISelect() uiMultiSelect {
+	ms := w.cliSelect
+	if len(ms.options) == 0 {
+		ms = newUIMultiSelect().WithOptions(remoteWizardCLIOptions(w.probe))
+	}
+	if len(w.selectedCLIs) > 0 {
+		vals := make([]string, 0, len(w.selectedCLIs))
+		for id, on := range w.selectedCLIs {
+			if on {
+				vals = append(vals, id)
+			}
+		}
+		if len(vals) > 0 {
+			ms = ms.WithChecked(vals)
 		}
 	}
-	return out
+	return ms
+}
+
+func (w *remoteWizardState) syncSelectedCLIsFromSelect() {
+	vals := w.cliSelect.SelectedValues()
+	next := make(map[string]bool, len(vals))
+	for _, id := range vals {
+		next[id] = true
+	}
+	w.selectedCLIs = next
+}
+
+func (w remoteWizardState) selectedCLIList() []string {
+	vals := w.resolvedCLISelect().SelectedValues()
+	if len(vals) == 0 {
+		return nil
+	}
+	return vals
 }
 
 func (w remoteWizardState) selectedCLINames() []string {
-	var out []string
-	for _, spec := range remoteWizardCLICatalog() {
-		if w.selectedCLIs[spec.ID] {
-			out = append(out, spec.Name)
-		}
+	opts := w.resolvedCLISelect().SelectedOptions()
+	if len(opts) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(opts))
+	for _, opt := range opts {
+		out = append(out, opt.Label)
 	}
 	return out
 }
@@ -615,14 +679,19 @@ func (m harborModel) wizardCheckOptions() []wizardCheckOption {
 		Stepper: true,
 	})
 
+	cliSelect := w.resolvedCLISelect()
 	catalog := remoteWizardCLICatalog()
 	secondaryCount := 0
+	secondarySelected := 0
 	for _, spec := range catalog {
 		if !spec.Primary {
 			secondaryCount++
+			if cliSelect.IsChecked(spec.ID) {
+				secondarySelected++
+			}
 			continue
 		}
-		opts = append(opts, remoteWizardCLIOption(spec, w, p))
+		opts = append(opts, remoteWizardCLIOption(spec, cliSelect))
 	}
 	if secondaryCount > 0 {
 		moreLabel := fmt.Sprintf("More CLIs (%d)", secondaryCount)
@@ -630,6 +699,8 @@ func (m harborModel) wizardCheckOptions() []wizardCheckOption {
 		if w.moreCLIsOpen {
 			moreLabel = "Hide more CLIs"
 			moreVal = ""
+		} else if secondarySelected > 0 {
+			moreVal = fmt.Sprintf("%d selected · %s", secondarySelected, moreVal)
 		}
 		opts = append(opts, wizardCheckOption{
 			ID:    "cli:more",
@@ -644,7 +715,7 @@ func (m harborModel) wizardCheckOptions() []wizardCheckOption {
 				if spec.Primary {
 					continue
 				}
-				opts = append(opts, remoteWizardCLIOption(spec, w, p))
+				opts = append(opts, remoteWizardCLIOption(spec, cliSelect))
 			}
 		}
 	}
@@ -683,38 +754,24 @@ func (m harborModel) wizardCheckOptions() []wizardCheckOption {
 	return opts
 }
 
-func remoteWizardCLIOption(spec remoteCLIInstallSpec, w remoteWizardState, p *remoteProbeResult) wizardCheckOption {
-	installed := p.cliIsInstalled(spec.ID)
-	canInstall := spec.CanOfficial || spec.CanCNMirror || spec.CanLocalUpload
-	val := ""
-	switch {
-	case installed:
-		if st := p.cliStatusFor(spec.ID); st != nil && st.Version != "" {
-			val = "installed · " + st.Version
-		} else {
-			val = "installed"
-		}
-	case !canInstall:
-		val = "install manually on server"
-	default:
-		switch {
-		case spec.CanLocalUpload && spec.CanCNMirror:
-			val = "official / npmmirror / local"
-		case spec.CanCNMirror:
-			val = "official / npmmirror"
-		default:
-			val = "official"
+func remoteWizardCLIOption(spec remoteCLIInstallSpec, cliSelect uiMultiSelect) wizardCheckOption {
+	opt, ok := cliSelect.OptionByValue(spec.ID)
+	if !ok {
+		opt = uiMultiSelectOption{
+			ID:    "remote-opt:cli:toggle:" + spec.ID,
+			Label: spec.Name,
+			Value: spec.ID,
 		}
 	}
 	return wizardCheckOption{
 		ID:        "cli:toggle:" + spec.ID,
 		Group:     "clis",
 		Kind:      "cli-item",
-		Label:     spec.Name,
-		Value:     val,
-		Checked:   w.selectedCLIs[spec.ID],
-		Installed: installed,
-		ReadOnly:  installed || !canInstall,
+		Label:     opt.Label,
+		Value:     opt.Hint,
+		Checked:   cliSelect.IsChecked(spec.ID),
+		Installed: opt.Installed,
+		ReadOnly:  opt.Installed || opt.ReadOnly,
 		ClientID:  spec.ID,
 	}
 }
@@ -741,6 +798,7 @@ func (m *harborModel) applyProbeDefaults(res remoteProbeResult) {
 		w.harborMode = remoteInstallRemote
 	}
 	// All AI CLIs start unchecked by default; user explicitly ticks any they want.
+	w.cliSelect = newUIMultiSelect().WithOptions(remoteWizardCLIOptions(w.probe))
 	w.selectedCLIs = map[string]bool{}
 	if w.cliSource == "" {
 		w.cliSource = remoteInstallRemote
@@ -1626,13 +1684,11 @@ func (m harborModel) applyWizardCheckOption(opt wizardCheckOption, delta int) (t
 			m.remote.notice = fmt.Sprintf("%s must be installed manually on the server.", opt.Label)
 			return m, nil, true
 		}
-		if w.selectedCLIs == nil {
-			w.selectedCLIs = map[string]bool{}
-		}
-		if w.selectedCLIs[opt.ClientID] {
-			delete(w.selectedCLIs, opt.ClientID)
-		} else {
-			w.selectedCLIs[opt.ClientID] = true
+		ms := w.resolvedCLISelect()
+		next, toggled := ms.ToggleValue(opt.ClientID)
+		if toggled {
+			w.cliSelect = next
+			w.syncSelectedCLIsFromSelect()
 		}
 		m.remote.notice = ""
 	case "cli-more":

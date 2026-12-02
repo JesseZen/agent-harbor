@@ -45,6 +45,11 @@ type remoteSetupEvent struct {
 	err    error
 }
 
+type remoteSetupStream struct {
+	steps chan remoteSetupEvent
+	done  chan remoteSetupEvent // capacity 1: terminal result never blocks or drops
+}
+
 type appRemoteSetupEvent struct {
 	generation uint64
 	event      remoteSetupEvent
@@ -87,10 +92,11 @@ type remoteWizardState struct {
 	nativeConfirm bool
 
 	setupCancel         context.CancelFunc
-	setupEvents         chan remoteSetupEvent
+	setupStream         *remoteSetupStream
 	running             bool
 	cancelling          bool
 	steps               []remoteStep
+	setupOutcome        remoteSetupOutcome
 	setupDone           bool
 	setupSkippedCLIs    bool
 	setupErr            string
@@ -746,6 +752,7 @@ func (m *harborModel) applyProbeDefaults(res remoteProbeResult) {
 func (w *remoteWizardState) resetSetupCheckpoints() {
 	w.checkpoints = remoteSetupCheckpoints{}
 	w.completedHarborPath = ""
+	w.setupOutcome = ""
 	w.setupSkippedCLIs = false
 	w.setupErr = ""
 	w.setupErrLog = ""
@@ -879,6 +886,7 @@ func (m *harborModel) beginWizardSetup() tea.Cmd {
 
 	w.steps = buildRemoteSetupSteps(req)
 	w.running = true
+	w.setupOutcome = ""
 	w.setupDone = false
 	w.setupSkippedCLIs = false
 	w.setupErr = ""
@@ -887,36 +895,59 @@ func (m *harborModel) beginWizardSetup() tea.Cmd {
 	w.setupErrClientID = ""
 	w.setupErrIsNetwork = false
 	w.setupLog = false
-	// Buffer a full attempt so the terminal event can be delivered even if the
-	// wizard is closed or stops reading when it cancels.
-	ch := make(chan remoteSetupEvent, 2*len(w.steps)+1)
-	w.setupEvents = ch
+	// Keep progress updates bounded with evict-oldest backpressure so emit never
+	// blocks on cancellation or burst updates, while a dedicated capacity-1 done
+	// channel guarantees the terminal result is never dropped or leaked.
+	stream := &remoteSetupStream{
+		steps: make(chan remoteSetupEvent, max(16, 2*len(w.steps))),
+		done:  make(chan remoteSetupEvent, 1),
+	}
+	w.setupStream = stream
 	m.remote.notice = ""
 	m.scroll = 0
 	m.screen = "remote-add-progress"
 
 	go func() {
-		defer close(ch)
 		defer cancel()
 		result, err := svc.RunRemoteSetup(ctx, req, func(step remoteStep) {
-			ch <- remoteSetupEvent{step: step}
+			ev := remoteSetupEvent{step: step}
+			select {
+			case stream.steps <- ev:
+			case <-ctx.Done():
+			default:
+				select {
+				case <-stream.steps:
+				default:
+				}
+				select {
+				case stream.steps <- ev:
+				case <-ctx.Done():
+				default:
+				}
+			}
 		})
-		ch <- remoteSetupEvent{done: true, result: result, err: err}
+		stream.done <- remoteSetupEvent{done: true, result: result, err: err}
 	}()
 
-	return waitRemoteSetupEventCmd(gen, ch)
+	return waitRemoteSetupEventCmd(gen, stream)
 }
 
-func waitRemoteSetupEventCmd(gen uint64, ch <-chan remoteSetupEvent) tea.Cmd {
-	if ch == nil {
+func waitRemoteSetupEventCmd(gen uint64, stream *remoteSetupStream) tea.Cmd {
+	if stream == nil {
 		return nil
 	}
 	return func() tea.Msg {
-		ev, ok := <-ch
-		if !ok {
-			return nil
+		select {
+		case ev := <-stream.steps:
+			return appRemoteSetupEvent{generation: gen, event: ev}
+		default:
 		}
-		return appRemoteSetupEvent{generation: gen, event: ev}
+		select {
+		case ev := <-stream.steps:
+			return appRemoteSetupEvent{generation: gen, event: ev}
+		case ev := <-stream.done:
+			return appRemoteSetupEvent{generation: gen, event: ev}
+		}
 	}
 }
 
@@ -1021,13 +1052,30 @@ func (m harborModel) remotePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			w.running = false
 			w.cancelling = false
 			w.setupCancel = nil
-			w.setupEvents = nil
+			w.setupStream = nil
 			result := v.event.result
 			w.steps = result.Steps
 			w.checkpoints = result.Checkpoints
 			w.completedHarborPath = result.Checkpoints.HarborPath
-			w.setupDone = result.Outcome == remoteSetupSucceeded
-			if v.event.err != nil {
+			outcome := result.Outcome
+			if outcome == "" {
+				switch {
+				case v.event.err == nil:
+					outcome = remoteSetupSucceeded
+				case errors.Is(v.event.err, context.Canceled):
+					outcome = remoteSetupCancelled
+				default:
+					outcome = remoteSetupFailed
+				}
+			}
+			w.setupOutcome = outcome
+			w.setupDone = outcome == remoteSetupSucceeded
+			w.setupErr = ""
+			w.setupErrLog = ""
+			w.setupErrStepID = ""
+			w.setupErrClientID = ""
+			w.setupErrIsNetwork = false
+			if outcome == remoteSetupFailed && v.event.err != nil {
 				w.setupErr = v.event.err.Error()
 				var failure *remoteSetupError
 				if errors.As(v.event.err, &failure) {
@@ -1039,14 +1087,12 @@ func (m harborModel) remotePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 					w.setupErrLog = w.setupErr
 					w.setupErrIsNetwork = classifyRemoteNetworkError(w.setupErr)
 				}
-				if result.Outcome == remoteSetupCancelled {
-					w.setupErr = "Cancelled by user."
-				}
 			}
+			m.scroll = clampScroll(m.scroll, 0, m.remoteScrollLimit())
 			return m, nil, true
 		}
 		m.applyRemoteStepUpdate(v.event.step)
-		return m, waitRemoteSetupEventCmd(v.generation, m.remote.wizard.setupEvents), true
+		return m, waitRemoteSetupEventCmd(v.generation, m.remote.wizard.setupStream), true
 	}
 
 	if !strings.HasPrefix(m.screen, "remote-") {
@@ -1062,6 +1108,14 @@ func (m harborModel) remotePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	return m, nil, false
 }
 
+func (m harborModel) remoteScrollLimit() int {
+	p, ok := m.remotePage()
+	if !ok {
+		return 0
+	}
+	return p.MaxScroll
+}
+
 func (m harborModel) remoteMouseInput(v tea.MouseMsg) (tea.Model, tea.Cmd, bool) {
 	if v.Button == tea.MouseButtonWheelDown {
 		switch m.screen {
@@ -1069,13 +1123,17 @@ func (m harborModel) remoteMouseInput(v tea.MouseMsg) (tea.Model, tea.Cmd, bool)
 			rows := m.filteredRemoteMachines()
 			m.remote.cursor = min(max(0, len(rows)-1), m.remote.cursor+1)
 		case "remote-detail", "remote-add-progress":
-			m.scroll++
+			m.scroll = clampScroll(m.scroll, 1, m.remoteScrollLimit())
 		case "remote-add-target":
 			cands := m.wizardHostCandidates()
 			if len(cands) > 0 {
 				m.remote.wizard.hostCursor = min(len(cands)-1, m.remote.wizard.hostCursor+1)
 			}
 		case "remote-add-check":
+			if !m.remote.wizard.probing && (m.remote.wizard.probeErr != "" || m.remote.wizard.probe == nil) {
+				m.scroll = clampScroll(m.scroll, 1, m.remoteScrollLimit())
+				return m, nil, true
+			}
 			opts := m.wizardCheckOptions()
 			if len(opts) > 0 && m.remote.wizard.editingField == "" {
 				m.remote.wizard.checkCursor = min(len(opts)-1, m.remote.wizard.checkCursor+1)
@@ -1088,10 +1146,14 @@ func (m harborModel) remoteMouseInput(v tea.MouseMsg) (tea.Model, tea.Cmd, bool)
 		case "remote-list":
 			m.remote.cursor = max(0, m.remote.cursor-1)
 		case "remote-detail", "remote-add-progress":
-			m.scroll = max(0, m.scroll-1)
+			m.scroll = clampScroll(m.scroll, -1, m.remoteScrollLimit())
 		case "remote-add-target":
 			m.remote.wizard.hostCursor = max(0, m.remote.wizard.hostCursor-1)
 		case "remote-add-check":
+			if !m.remote.wizard.probing && (m.remote.wizard.probeErr != "" || m.remote.wizard.probe == nil) {
+				m.scroll = clampScroll(m.scroll, -1, m.remoteScrollLimit())
+				return m, nil, true
+			}
 			if m.remote.wizard.editingField == "" {
 				m.remote.wizard.checkCursor = max(0, m.remote.wizard.checkCursor-1)
 			}
@@ -1209,19 +1271,19 @@ func (m harborModel) remoteKeyInput(v tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 			return m, nil, true
 		}
 		if key == "down" || key == "j" {
-			m.scroll++
+			m.scroll = clampScroll(m.scroll, 1, m.remoteScrollLimit())
 			return m, nil, true
 		}
 		if key == "up" || key == "k" {
-			m.scroll = max(0, m.scroll-1)
+			m.scroll = clampScroll(m.scroll, -1, m.remoteScrollLimit())
 			return m, nil, true
 		}
 		if key == "pgdown" {
-			m.scroll += max(1, m.height/2)
+			m.scroll = clampScroll(m.scroll, max(1, m.height/2), m.remoteScrollLimit())
 			return m, nil, true
 		}
 		if key == "pgup" {
-			m.scroll = max(0, m.scroll-max(1, m.height/2))
+			m.scroll = clampScroll(m.scroll, -max(1, m.height/2), m.remoteScrollLimit())
 			return m, nil, true
 		}
 		return m, nil, true
@@ -1469,13 +1531,13 @@ func (m harborModel) updateWizardCheckKey(v tea.KeyMsg, key string) (tea.Model, 
 	if w.probeErr != "" || w.probe == nil {
 		switch key {
 		case "j", "down":
-			m.scroll++
+			m.scroll = clampScroll(m.scroll, 1, m.remoteScrollLimit())
 		case "k", "up":
-			m.scroll = max(0, m.scroll-1)
+			m.scroll = clampScroll(m.scroll, -1, m.remoteScrollLimit())
 		case "pgdown":
-			m.scroll += max(1, m.height-6)
+			m.scroll = clampScroll(m.scroll, max(1, m.height-6), m.remoteScrollLimit())
 		case "pgup":
-			m.scroll = max(0, m.scroll-max(1, m.height-6))
+			m.scroll = clampScroll(m.scroll, -max(1, m.height-6), m.remoteScrollLimit())
 		}
 		return m, nil, true
 	}
@@ -1586,8 +1648,12 @@ func (m harborModel) applyWizardCheckOption(opt wizardCheckOption, delta int) (t
 	return m, nil, true
 }
 
+func (w remoteWizardState) setupFailed() bool {
+	return w.setupOutcome == remoteSetupFailed || (w.setupOutcome == "" && w.setupErr != "")
+}
+
 func (w remoteWizardState) failedOnCLIStep() bool {
-	return strings.HasPrefix(w.setupErrStepID, "install-cli:")
+	return w.setupFailed() && strings.HasPrefix(w.setupErrStepID, "install-cli:")
 }
 
 func (w remoteWizardState) canRetryWithCNMirror() bool {
@@ -1599,6 +1665,9 @@ func (w remoteWizardState) canRetryWithCNMirror() bool {
 }
 
 func (w remoteWizardState) canRetryWithLocalUpload() bool {
+	if !w.setupFailed() {
+		return false
+	}
 	if w.failedOnCLIStep() {
 		spec, ok := findRemoteCLISpec(w.setupErrClientID)
 		return ok && spec.CanLocalUpload && w.effectiveCLISource() != remoteInstallLocalUpload
@@ -1613,11 +1682,31 @@ func (w remoteWizardState) canRetryWithLocalUpload() bool {
 }
 
 func (w remoteWizardState) canSkipFailedCLIs() bool {
-	return w.failedOnCLIStep() && w.checkpoints.MachineSaved
+	if !w.checkpoints.MachineSaved {
+		return false
+	}
+	if w.setupOutcome == remoteSetupCancelled {
+		return true
+	}
+	return w.failedOnCLIStep()
 }
 
 func (m harborModel) updateWizardProgressKey(key string) (tea.Model, tea.Cmd, bool) {
 	w := &m.remote.wizard
+	switch key {
+	case "down", "j":
+		m.scroll = clampScroll(m.scroll, 1, m.remoteScrollLimit())
+		return m, nil, true
+	case "up", "k":
+		m.scroll = clampScroll(m.scroll, -1, m.remoteScrollLimit())
+		return m, nil, true
+	case "pgdown":
+		m.scroll = clampScroll(m.scroll, max(1, m.height/2), m.remoteScrollLimit())
+		return m, nil, true
+	case "pgup":
+		m.scroll = clampScroll(m.scroll, -max(1, m.height/2), m.remoteScrollLimit())
+		return m, nil, true
+	}
 	if w.running {
 		if key == "esc" && !w.cancelling {
 			// Cancel in-flight context without bumping setupGen yet so the goroutine's
@@ -1648,38 +1737,34 @@ func (m harborModel) updateWizardProgressKey(key string) (tea.Model, tea.Cmd, bo
 		return m, nil, true
 	}
 	switch key {
-	case "down", "j":
-		m.scroll++
-		return m, nil, true
-	case "up", "k":
-		m.scroll = max(0, m.scroll-1)
-		return m, nil, true
 	case "d":
 		if w.canSkipFailedCLIs() {
+			w.setupOutcome = remoteSetupSucceeded
 			w.setupErr = ""
 			w.setupErrLog = ""
 			w.setupDone = true
-			w.setupSkippedCLIs = true
+			w.setupLog = false
+			skippedAny := false
 			for i := range w.steps {
 				if strings.HasPrefix(w.steps[i].ID, "install-cli:") && w.steps[i].State != remoteStepDone {
 					w.steps[i].State = remoteStepSkipped
 					w.steps[i].Detail = "skipped"
+					skippedAny = true
 				}
 			}
+			w.setupSkippedCLIs = skippedAny
+			m.scroll = 0
 		}
-		return m, nil, true
-	case "pgdown":
-		m.scroll += max(1, m.height/2)
-		return m, nil, true
-	case "pgup":
-		m.scroll = max(0, m.scroll-max(1, m.height/2))
 		return m, nil, true
 	case "esc":
 		m.screen = "remote-add-check"
 		m.scroll = 0
 		return m, nil, true
 	case "l", "i":
-		w.setupLog = !w.setupLog
+		if strings.TrimSpace(w.setupErrLog) != "" {
+			w.setupLog = !w.setupLog
+			m.scroll = clampScroll(m.scroll, 0, m.remoteScrollLimit())
+		}
 		return m, nil, true
 	case "r":
 		cmd := m.beginWizardSetup()

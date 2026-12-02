@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -935,66 +934,194 @@ func harborModeSummary(w remoteWizardState) string {
 	}
 }
 
+func remoteStepGlyph(state remoteStepState) (glyph, role string, bold bool) {
+	switch state {
+	case remoteStepDone:
+		if asciiUI() {
+			return "+", "ok", false
+		}
+		return "✓", "ok", false
+	case remoteStepRunning:
+		if asciiUI() {
+			return "*", "brand", true
+		}
+		return "●", "brand", true
+	case remoteStepCancelled:
+		if asciiUI() {
+			return "x", "warn", false
+		}
+		return "×", "warn", false
+	case remoteStepSkipped:
+		return "-", "muted", false
+	case remoteStepFailed:
+		return "!", "bad", false
+	default:
+		if asciiUI() {
+			return "o", "muted", false
+		}
+		return "○", "muted", false
+	}
+}
+
+func renderRemoteStepLine(st remoteStep, lineW int) string {
+	glyph, role, bold := remoteStepGlyph(st.State)
+	glyphStyle := fg(role)
+	if bold {
+		glyphStyle = glyphStyle.Bold(true)
+	}
+	labelStyle := fg("text")
+	switch st.State {
+	case remoteStepRunning:
+		labelStyle = fg("text").Bold(true)
+	case remoteStepPending, remoteStepSkipped:
+		labelStyle = fg("muted")
+	}
+
+	ellipsis := "…"
+	if asciiUI() {
+		ellipsis = "."
+	}
+	const prefixW = 4 // "  " + 1-cell glyph + " "
+	avail := max(1, lineW-prefixW)
+	label := cleanUI(st.Label)
+	detail := cleanUI(strings.TrimSpace(st.Detail))
+	prefix := "  " + paint(glyphStyle, glyph) + " "
+
+	if detail == "" {
+		return prefix + paint(labelStyle, ansi.Truncate(label, avail, ellipsis))
+	}
+
+	const gap = 2
+	labelW := ansi.StringWidth(label)
+	detailW := ansi.StringWidth(detail)
+	if labelW+gap+detailW <= avail {
+		return prefix + paint(labelStyle, label) + "  " + paint(fg("muted"), detail)
+	}
+
+	labelCap := min(labelW, max(16, avail*62/100))
+	fittedLabel := ansi.Truncate(label, labelCap, ellipsis)
+	rem := avail - ansi.StringWidth(fittedLabel) - gap
+	if rem >= 6 {
+		fittedDetail := ansi.Truncate(detail, rem, ellipsis)
+		return prefix + paint(labelStyle, fittedLabel) + "  " + paint(fg("muted"), fittedDetail)
+	}
+	return prefix + paint(labelStyle, ansi.Truncate(label, avail, ellipsis))
+}
+
 func (m harborModel) remoteWizardProgressPage() uiPage {
 	w := m.remote.wizard
 	p := newUIPage(m.width, m.height)
 	p.title("Add remote machine")
-	p.PinnedTop = 1
 	p.line(m.wizardStepHeader(3))
-	p.line("")
+	p.PinnedTop = 2
 
 	name := orPlaceholder(w.machineName, w.targetParsed.DefaultName)
-	p.line(paint(fg("section"), fmt.Sprintf("Connecting %s (%s)", cleanUI(name), cleanUI(w.targetParsed.Target))))
+	targetDesc := cleanUI(name)
+	if t := cleanUI(strings.TrimSpace(w.targetParsed.Target)); t != "" && t != targetDesc {
+		targetDesc += " (" + t + ")"
+	}
+	heading := targetDesc
+	if w.running {
+		heading = "Connecting " + targetDesc
+	}
+	p.line(paint(fg("section"), heading))
+
+	prog := summarizeRemoteSetupProgress(w.steps)
+	barFrac := prog.Fraction
+	barRole := "brand"
+	switch {
+	case w.setupDone || w.setupOutcome == remoteSetupSucceeded:
+		barRole = "ok"
+		if prog.Total == 0 {
+			barFrac = 1
+		}
+	case w.cancelling || w.setupOutcome == remoteSetupCancelled:
+		barRole = "warn"
+	case w.setupFailed():
+		barRole = "bad"
+	}
+	barMeta := ""
+	if prog.Total > 0 {
+		barMeta = fmt.Sprintf("%d/%d", prog.Completed, prog.Total)
+	}
+	p.progressBar(uiProgressBar{
+		Fraction: barFrac,
+		Meta:     barMeta,
+		Role:     barRole,
+	})
 	p.line("")
 
+	lineW := max(1, m.width-2)
 	for _, st := range w.steps {
-		badge, role := "[ ]", "muted"
-		switch st.State {
-		case remoteStepRunning:
-			badge, role = "[●]", "brand"
-			if asciiUI() {
-				badge = "[*]"
-			}
-		case remoteStepDone:
-			badge, role = "[✓]", "ok"
-			if asciiUI() {
-				badge = "[x]"
-			}
-		case remoteStepFailed:
-			badge, role = "[!]", "bad"
-		case remoteStepSkipped:
-			badge, role = "[-]", "muted"
-		}
-		line := "  " + paint(fg(role).Bold(st.State == remoteStepRunning), badge) + " " + paint(fg("text"), cleanUI(st.Label))
-		if st.Detail != "" {
-			line += "  " + paint(fg("muted"), cleanUI(st.Detail))
-		}
-		p.line(line)
+		p.line(renderRemoteStepLine(st, lineW))
 	}
 
+	wrapW := max(12, m.width-4)
 	footer := newUIPage(m.width, m.height)
 	switch {
+	case w.running && w.cancelling:
+		p.line("")
+		p.line(paint(fg("warn").Bold(true), "Cancelling setup…"))
+		footer.shortcuts([]uiAction{{ID: "remote-act:esc", Label: "Cancel", Key: "esc", Disabled: "cancelling"}}, m.uiFocus)
+
 	case w.running:
 		p.line("")
-		p.line(paint(fg("muted"), "Working over SSH… Press Esc to cancel."))
+		statusText := "Working over SSH…"
+		if prog.ActiveStep != nil && strings.TrimSpace(prog.ActiveStep.Label) != "" {
+			statusText = cleanUI(prog.ActiveStep.Label) + " · Working over SSH…"
+		}
+		p.line(paint(fg("muted"), statusText))
 		footer.shortcuts([]uiAction{{ID: "remote-act:esc", Label: "Cancel", Key: "esc"}}, m.uiFocus)
+
 	case w.setupDone:
 		p.line("")
 		if w.setupSkippedCLIs {
-			p.line(paint(fg("ok").Bold(true), fmt.Sprintf("Saved %q (skipped remaining CLI installs).", cleanUI(name))))
-			for _, line := range strings.Split(ansi.Wrap(fmt.Sprintf("Select %q in Herdr's machine sidebar. You can install or configure AI CLIs anytime in CLI clients.", name), max(12, m.width-4), ""), "\n") {
+			for _, line := range strings.Split(ansi.Wrap(fmt.Sprintf("Saved %q (skipped remaining CLI installs).", cleanUI(name)), wrapW, ""), "\n") {
+				p.line(paint(fg("ok").Bold(true), line))
+			}
+			for _, line := range strings.Split(ansi.Wrap(fmt.Sprintf("Select %q in Herdr's machine sidebar. You can install or configure AI CLIs anytime in CLI clients.", name), wrapW, ""), "\n") {
 				p.line(paint(fg("muted"), line))
 			}
 		} else {
 			p.line(paint(fg("ok").Bold(true), fmt.Sprintf("Saved %q.", cleanUI(name))))
-			for _, line := range strings.Split(ansi.Wrap(fmt.Sprintf("Select %q in Herdr's machine sidebar to open its remote Harbor workspace.", name), max(12, m.width-4), ""), "\n") {
+			for _, line := range strings.Split(ansi.Wrap(fmt.Sprintf("Select %q in Herdr's machine sidebar to open its remote Harbor workspace.", name), wrapW, ""), "\n") {
 				p.line(paint(fg("muted"), line))
 			}
 		}
 		footer.shortcuts([]uiAction{{ID: "remote-act:enter", Label: "Done", Key: "enter", Primary: true}}, m.uiFocus)
-	case w.setupErr != "":
+
+	case w.setupOutcome == remoteSetupCancelled:
 		p.line("")
-		for _, line := range strings.Split(ansi.Wrap("Failed: "+cleanUI(w.setupErr), max(12, m.width-4), ""), "\n") {
+		actions := []uiAction{{ID: "remote-act:r", Label: "Retry", Key: "r", Primary: true}}
+		if w.checkpoints.MachineSaved {
+			for _, line := range strings.Split(ansi.Wrap(fmt.Sprintf("Setup cancelled during CLI install. Saved %q in Herdr.", cleanUI(name)), wrapW, ""), "\n") {
+				p.line(paint(fg("warn").Bold(true), line))
+			}
+			for _, line := range strings.Split(ansi.Wrap("Retry to finish remaining AI CLIs, or press d to skip them and finish.", wrapW, ""), "\n") {
+				p.line(paint(fg("muted"), line))
+			}
+			actions = append(actions, uiAction{ID: "remote-act:d", Label: "Skip CLI & done", Key: "d"})
+		} else {
+			for _, line := range strings.Split(ansi.Wrap("Setup cancelled. No machine was saved.", wrapW, ""), "\n") {
+				p.line(paint(fg("warn").Bold(true), line))
+			}
+			if w.checkpoints.HarborPath != "" || w.checkpoints.Workspace != nil {
+				for _, line := range strings.Split(ansi.Wrap("Completed setup steps will be reused if you retry.", wrapW, ""), "\n") {
+					p.line(paint(fg("muted"), line))
+				}
+			}
+		}
+		actions = append(actions, uiAction{ID: "remote-act:esc", Label: "Back to setup", Key: "esc"})
+		footer.shortcuts(actions, m.uiFocus)
+		footer.Hint = scrollHint
+
+	case w.setupFailed():
+		p.line("")
+		errMsg := strings.TrimSpace(cleanUI(w.setupErr))
+		if errMsg == "" {
+			errMsg = "Remote setup failed."
+		}
+		for _, line := range strings.Split(ansi.Wrap("Failed: "+errMsg, wrapW, ""), "\n") {
 			p.line(paint(fg("bad"), line))
 		}
 		if w.setupErrIsNetwork {
@@ -1022,21 +1149,28 @@ func (m harborModel) remoteWizardProgressPage() uiPage {
 			}
 			if tip != "" {
 				p.line("")
-				for _, line := range strings.Split(ansi.Wrap("Tip: "+tip, max(12, m.width-4), ""), "\n") {
+				for _, line := range strings.Split(ansi.Wrap("Tip: "+tip, wrapW, ""), "\n") {
 					p.line(paint(fg("warn"), line))
 				}
 			}
 		}
 		if w.setupLog && strings.TrimSpace(w.setupErrLog) != "" {
-			p.line("")
-			p.groupBand("Diagnostic log", "")
+			logWrapW := max(12, m.width-6)
+			var logLines []string
 			for _, rawLine := range strings.Split(strings.ReplaceAll(w.setupErrLog, "\r\n", "\n"), "\n") {
 				cleanedLine := strings.TrimSpace(cleanUI(rawLine))
 				if cleanedLine == "" {
 					continue
 				}
-				for _, wrapped := range strings.Split(ansi.Wrap(cleanedLine, max(12, m.width-4), ""), "\n") {
-					p.line(paint(fg("muted"), "  "+wrapped))
+				for _, wrapped := range strings.Split(ansi.Wrap(cleanedLine, logWrapW, ""), "\n") {
+					logLines = append(logLines, "  "+wrapped)
+				}
+			}
+			if len(logLines) > 0 {
+				p.line("")
+				p.groupBand("Diagnostic log", fmt.Sprintf("%d lines", len(logLines)))
+				for _, logLine := range logLines {
+					p.line(paint(fg("muted"), logLine))
 				}
 			}
 		}
@@ -1087,7 +1221,5 @@ func (m harborModel) remoteWizardProgressPage() uiPage {
 		footer.shortcuts(actions, m.uiFocus)
 		footer.Hint = scrollHint
 	}
-	// Ensure lipgloss import stays cleanly used for future style extensions if needed.
-	_ = lipgloss.NewStyle
-	return p.withFooter(footer, m.height, m.scroll)
+	return p.withViewportFooter(footer, m.height, m.scroll)
 }

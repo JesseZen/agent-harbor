@@ -3,12 +3,16 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/muesli/termenv"
 )
 
 type fakeRemoteAppService struct {
@@ -404,8 +408,33 @@ func TestRemoteWizardCancellationUsesServiceResult(t *testing.T) {
 				t.Fatalf("never saw %s running", tc.stepID)
 			}
 
+			// Verify in-flight running state renders progress bar, active glyph and Cancel.
+			if !m.remote.wizard.running || m.remote.wizard.cancelling || m.remote.wizard.setupOutcome != "" {
+				t.Fatalf("expected clean running state before Esc: running=%v cancelling=%v outcome=%q", m.remote.wizard.running, m.remote.wizard.cancelling, m.remote.wizard.setupOutcome)
+			}
+			runningView := cleanUI(m.View())
+			for _, want := range []string{"Working over SSH", "Cancel", "%", "/6"} {
+				if !strings.Contains(runningView, want) {
+					t.Fatalf("missing %q in running progress view:\n%s", want, runningView)
+				}
+			}
+			for _, noisy := range []string{"[●]", "[✓]", "[ ]", "[!]", "[-]"} {
+				if strings.Contains(runningView, noisy) {
+					t.Fatalf("unexpected noisy bracket badge %q in running view:\n%s", noisy, runningView)
+				}
+			}
+
+			// Esc immediately transitions to Cancelling state with disabled Cancel footer.
 			next, _ := m.Update(uiKey("esc"))
 			m = next.(harborModel)
+			if !m.remote.wizard.running || !m.remote.wizard.cancelling {
+				t.Fatalf("expected immediate cancelling state on Esc: running=%v cancelling=%v", m.remote.wizard.running, m.remote.wizard.cancelling)
+			}
+			cancellingView := cleanUI(m.View())
+			if !strings.Contains(cancellingView, "Cancelling setup") || !strings.Contains(cancellingView, "Cancel (unavailable)") {
+				t.Fatalf("expected Cancelling setup banner and disabled Cancel in footer:\n%s", cancellingView)
+			}
+
 			var terminal remoteSetupEvent
 			for cmd != nil {
 				msg := cmd()
@@ -422,8 +451,8 @@ func TestRemoteWizardCancellationUsesServiceResult(t *testing.T) {
 				t.Fatalf("unexpected terminal event: %+v, error: %#v", terminal.result, terminal.err)
 			}
 			w := m.remote.wizard
-			if w.running || w.setupDone || w.checkpoints.MachineSaved != tc.machineSaved || w.setupErr != "Cancelled by user." {
-				t.Fatalf("unexpected wizard after cancellation: running=%v done=%v saved=%v err=%q", w.running, w.setupDone, w.checkpoints.MachineSaved, w.setupErr)
+			if w.running || w.cancelling || w.setupDone || w.setupOutcome != remoteSetupCancelled || w.setupErr != "" || w.checkpoints.MachineSaved != tc.machineSaved {
+				t.Fatalf("unexpected wizard after cancellation: running=%v cancelling=%v done=%v outcome=%q saved=%v err=%q", w.running, w.cancelling, w.setupDone, w.setupOutcome, w.checkpoints.MachineSaved, w.setupErr)
 			}
 			cancelled := false
 			for _, step := range w.steps {
@@ -432,12 +461,56 @@ func TestRemoteWizardCancellationUsesServiceResult(t *testing.T) {
 					if !cancelled {
 						t.Fatalf("unexpected interrupted step: %+v", step)
 					}
-				} else if step.State == remoteStepRunning || (cancelled && step.State != remoteStepPending) {
+				} else if step.State == remoteStepRunning || step.State == remoteStepFailed || (cancelled && step.State != remoteStepPending) {
 					t.Fatalf("unexpected terminal step state: %+v", step)
 				}
 			}
 			if !cancelled || svc.SetupCalls != 1 || svc.LastSetupReq.Target != "workbox" {
 				t.Fatalf("unexpected cancelled setup: steps=%+v calls=%d req=%+v", w.steps, svc.SetupCalls, svc.LastSetupReq)
+			}
+
+			cancelledView := cleanUI(m.View())
+			if strings.Contains(cancelledView, "Failed:") {
+				t.Fatalf("cancelled view must never render red Failed banner:\n%s", cancelledView)
+			}
+			if tc.machineSaved {
+				if !strings.Contains(cancelledView, `Setup cancelled during CLI install. Saved "workbox" in Herdr.`) || !strings.Contains(cancelledView, "Skip CLI & done") {
+					t.Fatalf("cancelled-after-save view missing truthful saved notice or Skip CLI action:\n%s", cancelledView)
+				}
+				// Verify 'd' skips remaining CLIs and transitions to setupDone.
+				skipModel, _ := m.Update(uiKey("d"))
+				sm := skipModel.(harborModel)
+				if !sm.remote.wizard.setupDone || sm.remote.wizard.setupOutcome != remoteSetupSucceeded || !sm.remote.wizard.setupSkippedCLIs {
+					t.Fatalf("expected 'd' from cancelled-after-save to finish: done=%v outcome=%q skipped=%v", sm.remote.wizard.setupDone, sm.remote.wizard.setupOutcome, sm.remote.wizard.setupSkippedCLIs)
+				}
+				for _, step := range sm.remote.wizard.steps {
+					if strings.HasPrefix(step.ID, "install-cli:") && step.State != remoteStepSkipped {
+						t.Fatalf("expected remaining CLI step skipped after 'd': %+v", step)
+					}
+				}
+				if !strings.Contains(cleanUI(sm.View()), "100%") {
+					t.Fatalf("expected 100%% progress bar after skipping remaining CLIs:\n%s", cleanUI(sm.View()))
+				}
+			} else {
+				if !strings.Contains(cancelledView, "Setup cancelled. No machine was saved.") || strings.Contains(cancelledView, "Skip CLI & done") {
+					t.Fatalf("cancelled-before-save view unexpected:\n%s", cancelledView)
+				}
+				// Pressing 'd' before MachineSaved must be a no-op.
+				noopModel, _ := m.Update(uiKey("d"))
+				if noopModel.(harborModel).remote.wizard.setupDone {
+					t.Fatalf("'d' must not finish setup when machine was not saved")
+				}
+			}
+
+			// Verify 'r' Retry from cancelled state reuses checkpoints and succeeds.
+			svc.BeforeStep = nil
+			next, retryCmd := m.Update(uiKey("r"))
+			m = drainCmd(next.(harborModel), retryCmd)
+			if !m.remote.wizard.setupDone || m.remote.wizard.setupOutcome != remoteSetupSucceeded {
+				t.Fatalf("expected Retry from cancelled state to succeed: done=%v outcome=%q err=%q", m.remote.wizard.setupDone, m.remote.wizard.setupOutcome, m.remote.wizard.setupErr)
+			}
+			if svc.SetupCalls != 2 || svc.LastSetupReq.Checkpoints.HarborPath == "" || svc.LastSetupReq.Checkpoints.Workspace == nil || svc.LastSetupReq.Checkpoints.MachineSaved != tc.machineSaved {
+				t.Fatalf("expected Retry from cancelled state to reuse checkpoints: calls=%d checkpoints=%+v", svc.SetupCalls, svc.LastSetupReq.Checkpoints)
 			}
 		})
 	}
@@ -509,6 +582,7 @@ func TestRemotePagesResponsiveSizesNoColorAndASCII(t *testing.T) {
 						{ID: "install-cli:codex", Label: "Install Codex (official)", State: remoteStepFailed, Detail: "dial tcp releases.openai.com:443: i/o timeout", ClientID: "codex", IsNetwork: true},
 					}
 					x.remote.wizard.checkpoints.MachineSaved = true
+					x.remote.wizard.setupOutcome = remoteSetupFailed
 					x.remote.wizard.setupErr = "remote Codex install failed: dial tcp releases.openai.com:443: i/o timeout"
 					x.remote.wizard.setupErrStepID = "install-cli:codex"
 					x.remote.wizard.setupErrClientID = "codex"
@@ -736,5 +810,593 @@ func TestRemoteTUIHostKeyWarningsAndRecoveryHints(t *testing.T) {
 	scrolledView := cleanUI(m.View())
 	if !strings.Contains(scrolledView, "ssh cnb") {
 		t.Fatalf("expected scrolled 45x15 Step 2 error view to reveal `ssh cnb`:\n%s", scrolledView)
+	}
+}
+
+type burstRemoteAppService struct {
+	*fakeRemoteAppService
+	runSetup func(ctx context.Context, req remoteSetupRequest, emit func(remoteStep)) (remoteSetupResult, error)
+}
+
+func (b *burstRemoteAppService) RunRemoteSetup(ctx context.Context, req remoteSetupRequest, emit func(remoteStep)) (remoteSetupResult, error) {
+	if b.runSetup != nil {
+		return b.runSetup(ctx, req, emit)
+	}
+	return b.fakeRemoteAppService.RunRemoteSetup(ctx, req, emit)
+}
+
+func TestRemoteSetupProgressBackpressureAndStaleGen(t *testing.T) {
+	t.Run("burst-150-emits-and-cancel-never-deadlocks-or-drops-done", func(t *testing.T) {
+		burstDone := make(chan struct{})
+		postCancelDone := make(chan struct{})
+		svc := &burstRemoteAppService{
+			fakeRemoteAppService: &fakeRemoteAppService{fakeApplicationService: &fakeApplicationService{}},
+		}
+		svc.runSetup = func(ctx context.Context, req remoteSetupRequest, emit func(remoteStep)) (remoteSetupResult, error) {
+			run := newRemoteSetupRun(req, emit)
+			_ = run.start(ctx, "verify-ssh")
+			// Flood 150 rapid progress updates without any UI reader draining yet.
+			for i := 0; i < 150; i++ {
+				emit(remoteStep{ID: "verify-ssh", Label: "Verify SSH access", State: remoteStepRunning, Detail: fmt.Sprintf("packet %d", i)})
+			}
+			close(burstDone)
+			<-ctx.Done()
+			// Emit 50 more updates after cancel to verify emit stays non-blocking.
+			for i := 0; i < 50; i++ {
+				emit(remoteStep{ID: "verify-ssh", Label: "Verify SSH access", State: remoteStepRunning, Detail: fmt.Sprintf("post-cancel %d", i)})
+			}
+			close(postCancelDone)
+			return run.finish(ctx, ctx.Err())
+		}
+
+		m := newRemoteTestModel(svc.fakeRemoteAppService)
+		m.service = svc
+		m.refreshContext = t.Context()
+		m.remote.wizard.targetParsed = parsedSSHTarget{Target: "workbox", DefaultName: "workbox"}
+		m.remote.wizard.harborMode = remoteInstallRemote
+		cmd := m.beginWizardSetup()
+		if cmd == nil {
+			t.Fatalf("expected wait command from beginWizardSetup")
+		}
+
+		select {
+		case <-burstDone:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("150 rapid emits deadlocked under backpressure")
+		}
+
+		// Cancel while buffer is full; worker must finish and deliver final done event.
+		next, _ := m.Update(uiKey("esc"))
+		m = next.(harborModel)
+		select {
+		case <-postCancelDone:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("post-cancel emits deadlocked")
+		}
+
+		finished := make(chan harborModel, 1)
+		go func(cur harborModel, curCmd tea.Cmd) {
+			for i := 0; i < 256 && curCmd != nil; i++ {
+				msg := curCmd()
+				if msg == nil {
+					break
+				}
+				var nxt tea.Model
+				nxt, curCmd = cur.Update(msg)
+				cur = nxt.(harborModel)
+			}
+			finished <- cur
+		}(m, cmd)
+
+		select {
+		case m = <-finished:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("draining cancelled setup timed out (final done dropped or blocked)")
+		}
+		if m.remote.wizard.running || m.remote.wizard.cancelling || m.remote.wizard.setupOutcome != remoteSetupCancelled {
+			t.Fatalf("expected final cancelled outcome after backpressure: running=%v cancelling=%v outcome=%q", m.remote.wizard.running, m.remote.wizard.cancelling, m.remote.wizard.setupOutcome)
+		}
+	})
+
+	t.Run("burst-150-emits-succeeds-without-dropping-done", func(t *testing.T) {
+		workerExited := make(chan struct{})
+		svc := &burstRemoteAppService{
+			fakeRemoteAppService: &fakeRemoteAppService{fakeApplicationService: &fakeApplicationService{}},
+		}
+		svc.runSetup = func(ctx context.Context, req remoteSetupRequest, emit func(remoteStep)) (remoteSetupResult, error) {
+			defer close(workerExited)
+			run := newRemoteSetupRun(req, emit)
+			for i := 0; i < 150; i++ {
+				emit(remoteStep{ID: "verify-ssh", Label: "Verify SSH access", State: remoteStepRunning, Detail: fmt.Sprintf("tick %d", i)})
+			}
+			for _, st := range run.result.Steps {
+				st.State = remoteStepDone
+				st.Detail = "ok"
+				if st.ID == "save-machine" {
+					st.MachineSaved = true
+				}
+				run.update(st)
+			}
+			return run.finish(ctx, nil)
+		}
+
+		m := newRemoteTestModel(svc.fakeRemoteAppService)
+		m.service = svc
+		m.refreshContext = t.Context()
+		m.remote.wizard.targetParsed = parsedSSHTarget{Target: "workbox", DefaultName: "workbox"}
+		cmd := m.beginWizardSetup()
+
+		select {
+		case <-workerExited:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("worker goroutine blocked instead of exiting cleanly under backpressure")
+		}
+
+		for i := 0; i < 256 && cmd != nil; i++ {
+			msg := cmd()
+			if msg == nil {
+				break
+			}
+			var nxt tea.Model
+			nxt, cmd = m.Update(msg)
+			m = nxt.(harborModel)
+		}
+		if m.remote.wizard.running || !m.remote.wizard.setupDone || m.remote.wizard.setupOutcome != remoteSetupSucceeded {
+			t.Fatalf("expected succeeded outcome after 150-emit burst: running=%v done=%v outcome=%q", m.remote.wizard.running, m.remote.wizard.setupDone, m.remote.wizard.setupOutcome)
+		}
+	})
+
+	t.Run("stale-setupGen-events-are-ignored", func(t *testing.T) {
+		releaseRun1 := make(chan struct{})
+		svc := &fakeRemoteAppService{fakeApplicationService: &fakeApplicationService{}}
+		svc.BeforeStep = func(ctx context.Context, step remoteStep) error {
+			if step.ID == "verify-ssh" {
+				select {
+				case <-releaseRun1:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			return nil
+		}
+
+		m := newRemoteTestModel(svc)
+		m.refreshContext = t.Context()
+		m.remote.wizard.targetParsed = parsedSSHTarget{Target: "workbox", DefaultName: "workbox"}
+		_ = m.beginWizardSetup()
+		staleGen := m.remote.setupGen
+
+		// Restart setup to advance setupGen monotonically.
+		_ = m.beginWizardSetup()
+		activeGen := m.remote.setupGen
+		if activeGen <= staleGen {
+			t.Fatalf("expected monotonic setupGen: stale=%d active=%d", staleGen, activeGen)
+		}
+
+		// Deliver a stale terminal failure from staleGen; active run must remain untouched.
+		staleMsg := appRemoteSetupEvent{
+			generation: staleGen,
+			event: remoteSetupEvent{
+				done:   true,
+				result: remoteSetupResult{Outcome: remoteSetupFailed},
+				err:    errors.New("stale failure from older run"),
+			},
+		}
+		next, _ := m.Update(staleMsg)
+		m = next.(harborModel)
+		if !m.remote.wizard.running || m.remote.wizard.setupOutcome != "" || m.remote.wizard.setupErr != "" {
+			t.Fatalf("stale setupGen event corrupted active run: running=%v outcome=%q err=%q", m.remote.wizard.running, m.remote.wizard.setupOutcome, m.remote.wizard.setupErr)
+		}
+		close(releaseRun1)
+		m.cancelRemoteTasks()
+	})
+}
+
+func TestRemoteProgressDiagnosticLogScrollClamping(t *testing.T) {
+	svc := &fakeRemoteAppService{fakeApplicationService: &fakeApplicationService{}}
+	m := newRemoteTestModel(svc)
+	m.width, m.height = 41, 16
+	m.openRemoteAddWizard()
+	m.remote.wizard.targetParsed = parsedSSHTarget{Target: "workbox", DefaultName: "workbox"}
+	m.remote.wizard.machineName = "workbox"
+	m.remote.wizard.steps = []remoteStep{
+		{ID: "verify-ssh", Label: "Verify SSH access", State: remoteStepDone, Detail: "linux/amd64"},
+		{ID: "install-harbor", Label: "Download & install Harbor on server", State: remoteStepDone, Detail: "/usr/local/bin/agent-harbor"},
+		{ID: "prepare-workspace", Label: "Prepare isolated remote workspace", State: remoteStepDone, Detail: "/srv/harbor"},
+		{ID: "save-machine", Label: "Save machine in Herdr", State: remoteStepDone, Detail: "workbox", MachineSaved: true},
+		{ID: "install-cli:codex", Label: "Install Codex (official)", State: remoteStepFailed, Detail: "timeout", ClientID: "codex", IsNetwork: true},
+	}
+	var logBuilder strings.Builder
+	for i := 1; i <= 25; i++ {
+		fmt.Fprintf(&logBuilder, "log-line-%02d: diagnostic output detail\n", i)
+	}
+	m.remote.wizard.checkpoints.MachineSaved = true
+	m.remote.wizard.setupOutcome = remoteSetupFailed
+	m.remote.wizard.setupErr = "remote Codex install failed: timeout"
+	m.remote.wizard.setupErrStepID = "install-cli:codex"
+	m.remote.wizard.setupErrClientID = "codex"
+	m.remote.wizard.setupErrIsNetwork = true
+	m.remote.wizard.setupErrLog = logBuilder.String()
+	m.screen = "remote-add-progress"
+
+	if strings.Contains(cleanUI(m.View()), "Diagnostic log") {
+		t.Fatalf("diagnostic log should be collapsed initially")
+	}
+
+	// Expand diagnostic log via 'i'.
+	next, _ := m.Update(uiKey("i"))
+	m = next.(harborModel)
+	if !m.remote.wizard.setupLog {
+		t.Fatalf("expected setupLog=true after 'i'")
+	}
+	maxScroll := m.remoteScrollLimit()
+	if maxScroll <= 2 {
+		t.Fatalf("expected scrollable diagnostic log on 41x16 popup, got MaxScroll=%d", maxScroll)
+	}
+
+	// Press 'j' 40 times past bottom: scroll must clamp cleanly to maxScroll.
+	for i := 0; i < maxScroll+40; i++ {
+		next, _ = m.Update(uiKey("j"))
+		m = next.(harborModel)
+	}
+	if m.scroll != maxScroll {
+		t.Fatalf("scroll accumulated phantom offset: got %d, want clamped %d", m.scroll, maxScroll)
+	}
+	if !strings.Contains(cleanUI(m.View()), "log-line-25") {
+		t.Fatalf("expected last diagnostic log line visible at bottom:\n%s", cleanUI(m.View()))
+	}
+
+	// Pressing 'k' ONCE must immediately scroll up by 1 line.
+	next, _ = m.Update(uiKey("k"))
+	m = next.(harborModel)
+	if m.scroll != maxScroll-1 {
+		t.Fatalf("single 'k' after hitting bottom did not scroll up immediately: got %d, want %d", m.scroll, maxScroll-1)
+	}
+
+	// Verify pgdown and mouse wheel down also clamp to maxScroll and wheel up scrolls immediately.
+	for i := 0; i < 10; i++ {
+		next, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+		m = next.(harborModel)
+	}
+	for i := 0; i < 10; i++ {
+		next, _ = m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
+		m = next.(harborModel)
+	}
+	if m.scroll != maxScroll {
+		t.Fatalf("pgdown/wheel down exceeded maxScroll: got %d, want %d", m.scroll, maxScroll)
+	}
+	next, _ = m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelUp, Action: tea.MouseActionPress})
+	m = next.(harborModel)
+	if m.scroll != maxScroll-1 {
+		t.Fatalf("wheel up after bottom did not scroll up immediately: got %d, want %d", m.scroll, maxScroll-1)
+	}
+
+	// Collapse diagnostic log via 'i': scroll offset must re-clamp to the new shorter body.
+	next, _ = m.Update(uiKey("i"))
+	m = next.(harborModel)
+	if m.remote.wizard.setupLog {
+		t.Fatalf("expected setupLog=false after second 'i'")
+	}
+	if collapsedMax := m.remoteScrollLimit(); m.scroll > collapsedMax {
+		t.Fatalf("scroll not clamped after collapsing log: scroll=%d > max=%d", m.scroll, collapsedMax)
+	}
+}
+
+func clickRemoteHit(t *testing.T, m harborModel, targetID string) (harborModel, tea.Cmd) {
+	t.Helper()
+	p := m.renderedPage()
+	for _, r := range p.Hits {
+		if r.ID == targetID {
+			next, cmd := m.Update(tea.MouseMsg{X: r.X, Y: r.Y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+			return next.(harborModel), cmd
+		}
+	}
+	t.Fatalf("hit target %q not found on screen %s (hits=%+v)", targetID, m.screen, p.Hits)
+	return m, nil
+}
+
+func TestRemoteProgressFooterMouseActivation(t *testing.T) {
+	// 1. Running: clicking footer Cancel and top-right Back both cancel cleanly; disabled Cancel has no hit.
+	for _, targetID := range []string{"remote-act:esc", winBackID} {
+		t.Run("cancel-via-"+targetID, func(t *testing.T) {
+			svc := &fakeRemoteAppService{fakeApplicationService: &fakeApplicationService{}}
+			svc.BeforeStep = func(ctx context.Context, step remoteStep) error {
+				if step.ID == "verify-ssh" {
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				return nil
+			}
+			m := newRemoteTestModel(svc)
+			m.refreshContext = t.Context()
+			m.remote.wizard.targetParsed = parsedSSHTarget{Target: "workbox", DefaultName: "workbox"}
+			cmd := m.beginWizardSetup()
+			// Wait until verify-ssh is running.
+			for cmd != nil {
+				next, wait := m.Update(cmd())
+				m, cmd = next.(harborModel), wait
+				if active := summarizeRemoteSetupProgress(m.remote.wizard.steps).ActiveStep; active != nil && active.ID == "verify-ssh" {
+					break
+				}
+			}
+			m, _ = clickRemoteHit(t, m, targetID)
+			if !m.remote.wizard.cancelling {
+				t.Fatalf("clicking %q while running should enter cancelling state", targetID)
+			}
+			// Disabled Cancel button must not register a clickable footer hit.
+			for _, h := range m.renderedPage().Hits {
+				if h.ID == "remote-act:esc" {
+					t.Fatalf("disabled Cancel action should not have an active hit rect: %+v", h)
+				}
+			}
+			m = drainCmd(m, cmd)
+			if m.remote.wizard.setupOutcome != remoteSetupCancelled {
+				t.Fatalf("expected cancelled outcome after mouse cancel, got %q", m.remote.wizard.setupOutcome)
+			}
+		})
+	}
+
+	// 2. Failed CLI step: click Full log, China mirror, Local upload, Retry, Skip CLI & done, Done.
+	ws := remoteWorkspace{Version: 1, ID: strings.Repeat("d", 32), State: "/srv/harbor"}
+	svc := &fakeRemoteAppService{
+		fakeApplicationService: &fakeApplicationService{},
+		mockRemoteMachineService: mockRemoteMachineService{
+			probeResult: remoteProbeResult{
+				Target:          "cnb",
+				OS:              "linux",
+				Arch:            "amd64",
+				HasCurl:         true,
+				HasNPM:          true,
+				DefaultStateDir: "/srv/harbor",
+			},
+			SetupWorkspace: ws,
+			SetupError: &remoteSetupError{
+				StepID:    "install-cli:codex",
+				ClientID:  "codex",
+				Summary:   "dial tcp releases.openai.com:443: i/o timeout",
+				FullLog:   "detailed stderr line 1\ndetailed stderr line 2",
+				IsNetwork: true,
+			},
+		},
+	}
+	m := newRemoteTestModel(svc)
+	m.width, m.height = 105, 33
+	m.openRemoteAddWizard()
+	m.remote.wizard.targetParsed = parsedSSHTarget{Target: "cnb", DefaultName: "cnb"}
+	m.remote.wizard.machineName = "cnb"
+	m.applyProbeDefaults(svc.probeResult)
+	m.remote.wizard.selectedCLIs = map[string]bool{"codex": true}
+	cmd := m.beginWizardSetup()
+	m = drainCmd(m, cmd)
+
+	// Click Full log -> expands diagnostic log.
+	m, _ = clickRemoteHit(t, m, "remote-act:i")
+	if !m.remote.wizard.setupLog {
+		t.Fatalf("clicking Full log should expand setupLog")
+	}
+
+	// Click China mirror -> switches CLISource and retries.
+	m, cmd = clickRemoteHit(t, m, "remote-act:m")
+	m = drainCmd(m, cmd)
+	if svc.LastSetupReq.CLISource != remoteInstallCNMirror {
+		t.Fatalf("clicking China mirror should retry with cn-mirror, got %q", svc.LastSetupReq.CLISource)
+	}
+
+	// Click Local upload -> switches CLISource and retries.
+	m, cmd = clickRemoteHit(t, m, "remote-act:s")
+	m = drainCmd(m, cmd)
+	if svc.LastSetupReq.CLISource != remoteInstallLocalUpload {
+		t.Fatalf("clicking Local upload should retry with local upload, got %q", svc.LastSetupReq.CLISource)
+	}
+
+	// Click Retry -> triggers another setup attempt.
+	prevCalls := svc.SetupCalls
+	m, cmd = clickRemoteHit(t, m, "remote-act:r")
+	m = drainCmd(m, cmd)
+	if svc.SetupCalls != prevCalls+1 {
+		t.Fatalf("clicking Retry should increment SetupCalls: got %d want %d", svc.SetupCalls, prevCalls+1)
+	}
+
+	// Click Skip CLI & done -> marks setupDone.
+	m, _ = clickRemoteHit(t, m, "remote-act:d")
+	if !m.remote.wizard.setupDone || !m.remote.wizard.setupSkippedCLIs {
+		t.Fatalf("clicking Skip CLI & done should finish wizard: done=%v skipped=%v", m.remote.wizard.setupDone, m.remote.wizard.setupSkippedCLIs)
+	}
+
+	// Click Done -> returns to remote-list.
+	m, cmd = clickRemoteHit(t, m, "remote-act:enter")
+	m = drainCmd(m, cmd)
+	if m.screen != "remote-list" {
+		t.Fatalf("clicking Done should return to remote-list, got %s", m.screen)
+	}
+}
+
+func TestRemoteProgressResponsiveAllStatesAndModes(t *testing.T) {
+	prevProfile := lipgloss.ColorProfile()
+	t.Cleanup(func() { lipgloss.SetColorProfile(prevProfile) })
+
+	svc := &fakeRemoteAppService{
+		fakeApplicationService: &fakeApplicationService{},
+		mockRemoteMachineService: mockRemoteMachineService{
+			probeResult: remoteProbeResult{
+				Target:          "workbox",
+				OS:              "linux",
+				Arch:            "amd64",
+				HasCurl:         true,
+				HasNPM:          true,
+				DefaultStateDir: "/home/dev/.local/state/agent-harbor",
+			},
+		},
+	}
+
+	// Outer terminal sizes AND actual Herdr popup interior dimensions.
+	sizes := [][2]int{
+		{160, 45}, {100, 30}, {80, 24}, {60, 24},
+		{105, 33}, {57, 21}, {41, 16}, {46, 15},
+	}
+
+	modes := []struct {
+		name    string
+		noColor bool
+		ascii   bool
+	}{
+		{name: "truecolor", noColor: false, ascii: false},
+		{name: "no-color", noColor: true, ascii: false},
+		{name: "ascii", noColor: true, ascii: true},
+	}
+
+	baseSteps := func() []remoteStep {
+		return []remoteStep{
+			{ID: "verify-ssh", Label: "Verify SSH access", State: remoteStepDone, Detail: "linux/amd64"},
+			{ID: "install-harbor", Label: "Download & install Harbor on server", State: remoteStepDone, Detail: "/home/dev/.local/bin/agent-harbor"},
+			{ID: "prepare-workspace", Label: "Prepare isolated remote workspace", State: remoteStepDone, Detail: "/home/dev/.local/state/agent-harbor"},
+			{ID: "save-machine", Label: "Save machine in Herdr", State: remoteStepDone, Detail: "workbox", MachineSaved: true},
+			{ID: "install-cli:codex", Label: "Install Codex (official)", State: remoteStepPending, ClientID: "codex"},
+			{ID: "install-cli:claude", Label: "Install Claude Code (official)", State: remoteStepPending, ClientID: "claude"},
+		}
+	}
+
+	states := []struct {
+		name  string
+		setup func(*harborModel)
+	}{
+		{
+			name: "running",
+			setup: func(m *harborModel) {
+				steps := baseSteps()
+				steps[3].State = remoteStepRunning
+				steps[3].Detail = ""
+				m.remote.wizard.running = true
+				m.remote.wizard.steps = steps
+			},
+		},
+		{
+			name: "cancelling",
+			setup: func(m *harborModel) {
+				steps := baseSteps()
+				steps[3].State = remoteStepRunning
+				steps[3].Detail = ""
+				m.remote.wizard.running = true
+				m.remote.wizard.cancelling = true
+				m.remote.wizard.steps = steps
+			},
+		},
+		{
+			name: "cancelled-before-save",
+			setup: func(m *harborModel) {
+				steps := baseSteps()
+				steps[3].State = remoteStepCancelled
+				steps[3].Detail = "cancelled by user"
+				m.remote.wizard.setupOutcome = remoteSetupCancelled
+				m.remote.wizard.checkpoints.HarborPath = "/home/dev/.local/bin/agent-harbor"
+				m.remote.wizard.steps = steps
+			},
+		},
+		{
+			name: "cancelled-after-save",
+			setup: func(m *harborModel) {
+				steps := baseSteps()
+				steps[4].State = remoteStepCancelled
+				steps[4].Detail = "cancelled by user"
+				m.remote.wizard.setupOutcome = remoteSetupCancelled
+				m.remote.wizard.checkpoints.MachineSaved = true
+				m.remote.wizard.steps = steps
+			},
+		},
+		{
+			name: "failed-with-log",
+			setup: func(m *harborModel) {
+				steps := baseSteps()
+				steps[4].State = remoteStepFailed
+				steps[4].Detail = "dial tcp releases.openai.com:443: i/o timeout"
+				steps[4].IsNetwork = true
+				m.remote.wizard.checkpoints.MachineSaved = true
+				m.remote.wizard.setupOutcome = remoteSetupFailed
+				m.remote.wizard.setupErr = "remote Codex install failed: dial tcp releases.openai.com:443: i/o timeout"
+				m.remote.wizard.setupErrStepID = "install-cli:codex"
+				m.remote.wizard.setupErrClientID = "codex"
+				m.remote.wizard.setupErrIsNetwork = true
+				m.remote.wizard.setupErrLog = "npm ERR! code ETIMEDOUT\nnpm ERR! network request to https://registry.npmjs.org failed\nCheck server network or use China mirror."
+				m.remote.wizard.setupLog = true
+				m.remote.wizard.steps = steps
+			},
+		},
+		{
+			name: "succeeded",
+			setup: func(m *harborModel) {
+				steps := baseSteps()
+				steps[4].State = remoteStepDone
+				steps[4].Detail = "installed"
+				steps[5].State = remoteStepSkipped
+				steps[5].Detail = "skipped"
+				m.remote.wizard.checkpoints.MachineSaved = true
+				m.remote.wizard.setupOutcome = remoteSetupSucceeded
+				m.remote.wizard.setupDone = true
+				m.remote.wizard.setupSkippedCLIs = true
+				m.remote.wizard.steps = steps
+			},
+		},
+	}
+
+	for _, mode := range modes {
+		t.Run(mode.name, func(t *testing.T) {
+			if mode.noColor {
+				t.Setenv("NO_COLOR", "1")
+				lipgloss.SetColorProfile(termenv.Ascii)
+			} else {
+				t.Setenv("NO_COLOR", "")
+				_ = os.Unsetenv("NO_COLOR")
+				lipgloss.SetColorProfile(termenv.TrueColor)
+			}
+			if mode.ascii {
+				t.Setenv("AGENT_HARBOR_ASCII", "1")
+			} else {
+				t.Setenv("AGENT_HARBOR_ASCII", "")
+				_ = os.Unsetenv("AGENT_HARBOR_ASCII")
+			}
+
+			for _, sz := range sizes {
+				for _, st := range states {
+					m := newRemoteTestModel(svc)
+					m.width, m.height = sz[0], sz[1]
+					m.openRemoteAddWizard()
+					m.remote.wizard.targetParsed = parsedSSHTarget{Target: "workbox", Host: "workbox", DefaultName: "workbox"}
+					m.remote.wizard.machineName = "workbox"
+					m.applyProbeDefaults(svc.probeResult)
+					m.screen = "remote-add-progress"
+					st.setup(&m)
+
+					view := m.View()
+					lines := strings.Split(view, "\n")
+					if len(lines) != sz[1] {
+						t.Fatalf("mode=%s state=%s size=%dx%d: got %d lines, want %d", mode.name, st.name, sz[0], sz[1], len(lines), sz[1])
+					}
+					for i, line := range lines {
+						if w := ansi.StringWidth(line); w > sz[0] {
+							t.Fatalf("mode=%s state=%s size=%dx%d line %d overflowed: width %d > %d (%q)", mode.name, st.name, sz[0], sz[1], i, w, sz[0], ansi.Strip(line))
+						}
+					}
+					if mode.noColor && strings.Contains(view, "\x1b[") {
+						t.Fatalf("mode=%s state=%s size=%dx%d emitted ANSI escapes under NO_COLOR=1:\n%q", mode.name, st.name, sz[0], sz[1], view)
+					}
+					plain := ansi.Strip(view)
+					if !strings.Contains(plain, "%") {
+						t.Fatalf("mode=%s state=%s size=%dx%d missing progress percentage:\n%s", mode.name, st.name, sz[0], sz[1], plain)
+					}
+					for _, noisy := range []string{"[ ]", "[●]", "[✓]", "[!]", "[-]"} {
+						if strings.Contains(plain, noisy) {
+							t.Fatalf("mode=%s state=%s size=%dx%d retained noisy bracket badge %q:\n%s", mode.name, st.name, sz[0], sz[1], noisy, plain)
+						}
+					}
+					if mode.ascii {
+						for _, uni := range []string{"▆", "─", "✓", "●", "○", "×"} {
+							if strings.Contains(plain, uni) {
+								t.Fatalf("mode=%s state=%s size=%dx%d leaked Unicode glyph %q in ASCII mode:\n%s", mode.name, st.name, sz[0], sz[1], uni, plain)
+							}
+						}
+					}
+				}
+			}
+		})
 	}
 }

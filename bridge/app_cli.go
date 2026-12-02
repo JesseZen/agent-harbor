@@ -596,7 +596,9 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	}
 	if _, ok := msg.(tea.KeyMsg); !ok {
 		if _, ok := msg.(tea.MouseMsg); !ok {
-			return m, nil, false
+			if _, ok := msg.(wheelBurstMsg); !ok {
+				return m, nil, false
+			}
 		}
 	}
 
@@ -609,15 +611,11 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 				m.cli.updatingScroll = clampScroll(m.cli.updatingScroll, delta, page.MaxScroll)
 			}
 		}
+		if _, wheelSteps, isWheel := cliWheelDelta(msg); isWheel {
+			scrollUpdating(wheelSteps)
+			return m, nil, true
+		}
 		if mouse, ok := msg.(tea.MouseMsg); ok {
-			if mouse.Button == tea.MouseButtonWheelDown {
-				scrollUpdating(1)
-				return m, nil, true
-			}
-			if mouse.Button == tea.MouseButtonWheelUp {
-				scrollUpdating(-1)
-				return m, nil, true
-			}
 			if mouse.Action == tea.MouseActionPress && mouse.Button == tea.MouseButtonLeft {
 				if page, ok := m.cliPage(); ok {
 					switch page.target(mouse.X, mouse.Y) {
@@ -673,15 +671,11 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 				m.cli.detailScroll = clampScroll(m.cli.detailScroll, delta, page.MaxScroll)
 			}
 		}
+		if _, wheelSteps, isWheel := cliWheelDelta(msg); isWheel {
+			scrollDetail(wheelSteps)
+			return m, nil, true
+		}
 		if mouse, ok := msg.(tea.MouseMsg); ok {
-			if mouse.Button == tea.MouseButtonWheelDown {
-				scrollDetail(1)
-				return m, nil, true
-			}
-			if mouse.Button == tea.MouseButtonWheelUp {
-				scrollDetail(-1)
-				return m, nil, true
-			}
 			if mouse.Action == tea.MouseActionPress && mouse.Button == tea.MouseButtonLeft {
 				if page, ok := m.cliPage(); ok {
 					switch page.target(mouse.X, mouse.Y) {
@@ -775,15 +769,11 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 				m.cli.confirmScroll = clampScroll(m.cli.confirmScroll, delta, page.MaxScroll)
 			}
 		}
+		if _, wheelSteps, isWheel := cliWheelDelta(msg); isWheel {
+			scrollConfirm(wheelSteps)
+			return m, nil, true
+		}
 		if mouse, ok := msg.(tea.MouseMsg); ok {
-			if mouse.Button == tea.MouseButtonWheelDown {
-				scrollConfirm(1)
-				return m, nil, true
-			}
-			if mouse.Button == tea.MouseButtonWheelUp {
-				scrollConfirm(-1)
-				return m, nil, true
-			}
 			if mouse.Action == tea.MouseActionPress && mouse.Button == tea.MouseButtonLeft {
 				if page, ok := m.cliPage(); ok {
 					switch page.target(mouse.X, mouse.Y) {
@@ -839,31 +829,19 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			m.cli.previewScroll = clampScroll(m.cli.previewScroll, delta, page.MaxScroll)
 		}
 	}
+	if wheelMouse, wheelSteps, isWheel := cliWheelDelta(msg); isWheel {
+		if layout.ContainsRight(wheelMouse.X) {
+			scrollPreview(wheelSteps)
+		} else if len(entries) > 0 {
+			nextCur := max(0, min(len(entries)-1, m.cli.cursor+wheelSteps))
+			if nextCur != m.cli.cursor {
+				m.cli.cursor = nextCur
+				m.cli.previewScroll = 0
+			}
+		}
+		return m, nil, true
+	}
 	if mouse, ok := msg.(tea.MouseMsg); ok {
-		if mouse.Button == tea.MouseButtonWheelDown {
-			if layout.ContainsRight(mouse.X) {
-				scrollPreview(1)
-			} else if len(entries) > 0 {
-				nextCur := min(len(entries)-1, m.cli.cursor+1)
-				if nextCur != m.cli.cursor {
-					m.cli.cursor = nextCur
-					m.cli.previewScroll = 0
-				}
-			}
-			return m, nil, true
-		}
-		if mouse.Button == tea.MouseButtonWheelUp {
-			if layout.ContainsRight(mouse.X) {
-				scrollPreview(-1)
-			} else if len(entries) > 0 {
-				nextCur := max(0, m.cli.cursor-1)
-				if nextCur != m.cli.cursor {
-					m.cli.cursor = nextCur
-					m.cli.previewScroll = 0
-				}
-			}
-			return m, nil, true
-		}
 		if mouse.Action != tea.MouseActionPress || mouse.Button != tea.MouseButtonLeft {
 			return m, nil, true
 		}
@@ -1185,4 +1163,19 @@ func (m harborModel) openCLISetPath() (tea.Model, tea.Cmd, bool) {
 	m.cli.pathErr = ""
 	m.screen = "cli-set-path"
 	return m, ti.Focus(), true
+}
+
+func cliWheelDelta(msg tea.Msg) (tea.MouseMsg, int, bool) {
+	if burst, ok := msg.(wheelBurstMsg); ok && burst.steps != 0 {
+		return burst.mouse, burst.steps, true
+	}
+	if mouse, ok := msg.(tea.MouseMsg); ok {
+		if mouse.Button == tea.MouseButtonWheelDown {
+			return mouse, 1, true
+		}
+		if mouse.Button == tea.MouseButtonWheelUp {
+			return mouse, -1, true
+		}
+	}
+	return tea.MouseMsg{}, 0, false
 }

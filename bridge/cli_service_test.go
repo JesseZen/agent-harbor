@@ -270,8 +270,11 @@ func TestCLIManagerServiceContractParity(t *testing.T) {
 			if progress := summarizeCLIJobProgress(polled["codex"]); progress.Role != "warn" || progress.Fraction < 0 || progress.Fraction >= 1 {
 				t.Fatalf("%T cancelled progress = %+v", service, progress)
 			}
-			if _, err := service.CancelCLIJob("codex", job.JobID); err == nil || !strings.Contains(err.Error(), "no running update job") {
-				t.Fatalf("%T terminal cancellation = %v", service, err)
+			if repeat, err := service.CancelCLIJob("codex", job.JobID); err != nil || repeat.JobID != job.JobID || repeat.Status != cliJobStatusCancelled {
+				t.Fatalf("%T idempotent repeat cancellation = %+v, %v", service, repeat, err)
+			}
+			if err := service.FocusCLIJob("claude", ""); err == nil || !strings.Contains(err.Error(), "no background update tab") {
+				t.Fatalf("%T focus without job/tab = %v", service, err)
 			}
 		}
 	})
@@ -531,4 +534,24 @@ func TestMockCLIManagerServiceDeepCloneIsolation(t *testing.T) {
 	assertJob(cancelled)
 	mutateJob(cancelled)
 	assertJob(mock.ListCLIJobs()["codex"])
+
+	// Repeated CancelCLIJob on an already-cancelled job is idempotent (matches real cancelCLIUpdateJob).
+	cancelledAgain, err := mock.CancelCLIJob("codex", cancelled.JobID)
+	if err != nil || cancelledAgain.Status != cliJobStatusCancelled {
+		t.Fatalf("expected idempotent repeat CancelCLIJob, got %+v, %v", cancelledAgain, err)
+	}
+
+	// FocusCLIJob rejects missing TabID and superseded jobIDs (matching focusCLIUpdateJob).
+	if err := mock.FocusCLIJob("unknown-cli", ""); err == nil {
+		t.Fatal("expected FocusCLIJob error when no job/tab exists")
+	}
+	withTab := cancelled
+	withTab.TabID = "w1:t9"
+	mock.Jobs["codex"] = withTab
+	if err := mock.FocusCLIJob("codex", "stale-job-id"); err == nil {
+		t.Fatal("expected FocusCLIJob error on superseded job ID")
+	}
+	if err := mock.FocusCLIJob("codex", withTab.JobID); err != nil {
+		t.Fatalf("expected FocusCLIJob success for matching job with TabID, got %v", err)
+	}
 }

@@ -235,11 +235,9 @@ def main():
                 ws.wait_for(lambda s: active_codex_hdr not in s and "Codex" in s, "left pane refocused after Tab")
 
                 # SGR mouse click on Claude Code row focuses it in the split list.
+                claude_cursor_tok = "> * Claude Code" if a.ascii else "> ● Claude Code"
                 click_inner_text(ws, "Claude Code")
-                ws.wait_for(
-                    lambda s: "Claude Code" in s and "2.1.331" in s and "0.999.0" in s,
-                    "mouse click focused Claude Code row",
-                )
+                ws.wait(claude_cursor_tok)
                 ws.keys("Up")
                 ws.wait("0.999.0")
             else:
@@ -297,11 +295,16 @@ def main():
                 succ_tab_id = job_data.get("tab_id")
                 assert succ_tab_id, f"expected real background Herdr tab_id, got {job_data}"
                 herdr_sock = job_data.get("herdr_socket", "")
+                owned_sock = ws.recorded_herdr_socket[0]
+                assert owned_sock is not None, "PopupWorkspace must record owned herdr.sock"
+                if herdr_sock:
+                    assert pathlib.Path(herdr_sock).resolve(strict=True) == owned_sock.resolve(strict=True), (
+                        f"job herdr_socket {herdr_sock} does not match fixture owned socket {owned_sock}"
+                    )
 
                 def list_tab_ids() -> set[str]:
                     h_env = dict(ws.env)
-                    if herdr_sock:
-                        h_env["HERDR_SOCKET_PATH"] = herdr_sock
+                    h_env["HERDR_SOCKET_PATH"] = str(owned_sock)
                     res = subprocess.run(
                         [str(herdr_bin), "tab", "list"],
                         env=h_env,

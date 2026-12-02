@@ -189,11 +189,22 @@ func (m *mockCLIManagerService) ListCLIJobs() map[string]cliUpdateJob {
 	return cloneCLIJobs(m.Jobs)
 }
 
-func (m *mockCLIManagerService) FocusCLIJob(clientID, _ string) error {
+func (m *mockCLIManagerService) FocusCLIJob(clientID, jobID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.FocusCalls = append(m.FocusCalls, clientID)
-	return m.FocusErr
+	if m.FocusErr != nil {
+		return m.FocusErr
+	}
+	id := normalizeCLIID(clientID)
+	job, ok := m.Jobs[id]
+	if !ok || job.TabID == "" {
+		return errors.New("no background update tab is available for this client")
+	}
+	if jobID != "" && job.JobID != jobID {
+		return errors.New("background update job has been superseded")
+	}
+	return nil
 }
 
 func (m *mockCLIManagerService) CancelCLIJob(clientID, jobID string) (cliUpdateJob, error) {
@@ -210,6 +221,9 @@ func (m *mockCLIManagerService) CancelCLIJob(clientID, jobID string) (cliUpdateJ
 	}
 	if jobID != "" && job.JobID != jobID {
 		return cliUpdateJob{}, errors.New("update job has already been superseded")
+	}
+	if job.Status == cliJobStatusCancelled {
+		return cloneCLIJob(job), nil
 	}
 	if job.Status != cliJobStatusRunning {
 		return cliUpdateJob{}, errors.New("no running update job found")

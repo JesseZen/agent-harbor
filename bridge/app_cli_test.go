@@ -893,3 +893,48 @@ func TestCLIClientsNarrowOverflowRailBreathingGapAndDetailClamp(t *testing.T) {
 		t.Fatalf("cli-confirm-update confirmScroll exceeded MaxScroll: got %d want %d", m.cli.confirmScroll, confirmPage.MaxScroll)
 	}
 }
+
+func TestCLIClientsWheelBurstAndNoSpuriousPreviewEllipsis(t *testing.T) {
+	statuses := sampleCLIStatuses()
+	// Short path so right preview rows fit well inside 140-col split without legitimate truncation.
+	statuses[0].Path = "/bin/codex"
+	statuses[0].ResolvedPath = "/bin/codex"
+	statuses[0].SHA256 = "abcd1234"
+	svc := &fakeCLIService{
+		statuses:              statuses,
+		mockCLIManagerService: mockCLIManagerService{Statuses: statuses},
+	}
+	m := newHarborModel(svc)
+	m.width, m.height = 140, 32
+	m.screen = "cli-clients"
+	m.cli.statuses = statuses
+
+	plain := cleanUI(m.View())
+	for idx, ln := range strings.Split(plain, "\n") {
+		if idx >= 1 && idx <= 12 && strings.Contains(ln, "│") {
+			_, rightPart, _ := strings.Cut(ln, "│")
+			if strings.HasSuffix(strings.TrimRight(rightPart, " "), "…") {
+				t.Fatalf("short preview line %d has spurious trailing ellipsis: %q", idx, ln)
+			}
+		}
+	}
+
+	// Coalesced wheelBurstMsg moves left list cursor by accumulated steps.
+	next, _ := m.Update(wheelBurstMsg{mouse: tea.MouseMsg{X: 4, Y: 4}, steps: 2})
+	m = next.(harborModel)
+	if m.cli.cursor != 2 {
+		t.Fatalf("expected wheelBurstMsg(steps=2) on left pane to move cursor to 2, got %d", m.cli.cursor)
+	}
+
+	// Coalesced wheelBurstMsg over right pane scrolls previewScroll when content overflows.
+	m.cli.statuses[0].Warning = strings.Repeat("Compat note requiring vertical scroll in compact split pane. ", 4)
+	m.width, m.height = 100, 13
+	m.cli.cursor = 0
+	layout, _, _ := m.cliListLayout()
+	rightX := 1 + layout.LeftWidth + uiColumnDividerWidth + 2
+	next, _ = m.Update(wheelBurstMsg{mouse: tea.MouseMsg{X: rightX, Y: 3}, steps: 3})
+	m = next.(harborModel)
+	if m.cli.previewScroll != 3 {
+		t.Fatalf("expected wheelBurstMsg(steps=3) over right pane to set previewScroll=3, got %d", m.cli.previewScroll)
+	}
+}

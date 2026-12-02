@@ -305,4 +305,44 @@ func TestUIColumnsRightViewportScrollRailGapAndDeepHits(t *testing.T) {
 	if got := out.target(2, 10); got != "left:31" {
 		t.Fatalf("expected translated left:31 hit at (2,10), got %q", got)
 	}
+	// Neither the 1-cell breathing gap nor the scrollRail cell should register as an item hit.
+	railX := 1 + layout.LeftWidth + uiColumnDividerWidth + layout.RightWidth - 1
+	gapX := railX - 1
+	if got := out.target(gapX, 2); got == "right:30" {
+		t.Fatalf("breathing gap cell (%d,2) should not match item hit right:30", gapX)
+	}
+	if got := out.target(railX, 2); got == "right:30" {
+		t.Fatalf("scrollRail cell (%d,2) should not match item hit right:30", railX)
+	}
+}
+
+func TestUIColumnsNoSpuriousEllipsisOnShortOrBlankViewportLines(t *testing.T) {
+	for _, overflow := range []bool{false, true} {
+		page := newUIPage(100, 18)
+		bodyH := 12
+		layout := resolveUIColumnLayout(page.Width, bodyH, optionsColumnsSpec())
+		if !layout.Split {
+			t.Fatal("expected split layout at 100x18")
+		}
+		left, right := layout.newPanes()
+		left.line("> Codex")
+		right.columnHeader("Sandbox", false)
+		right.PinnedTop = 1
+		right.line("")
+		right.listRow("choice:0", "●", "Inherited", "", uiRowStyle{selected: true})
+		if overflow {
+			for i := 1; i <= 16; i++ {
+				right.listRow(fmt.Sprintf("choice:%d", i), " ", fmt.Sprintf("Choice %d", i), "", uiRowStyle{})
+			}
+		}
+		page.columns(left, right, uiColumnsOptions{
+			Height:        bodyH,
+			UseRightFocus: false,
+			RightScroll:   0,
+		})
+		plain := ansi.Strip(page.finish(0).view())
+		if strings.Contains(plain, "…") {
+			t.Fatalf("overflow=%v unexpectedly rendered spurious ellipsis on short/blank rows:\n%s", overflow, plain)
+		}
+	}
 }

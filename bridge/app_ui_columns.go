@@ -128,9 +128,14 @@ func resolveUIColumnLayout(pageWidth, height int, spec uiColumnsSpec) uiColumnLa
 func (l uiColumnLayout) newPanes() (uiPage, uiPage) {
 	scratchH := max(l.Height, uiColumnScratchHeight)
 	left := newUIPage(max(1, l.LeftWidth)+2, scratchH)
-	// Right scratch page reserves 1 cell for the optional right-edge scroll rail
-	// so right.Width - 2 == l.RightWidth - 1 (matching Options geometry).
-	right := newUIPage(max(3, l.RightWidth+1), scratchH)
+	// Size right scratch page so right.Width - 2 equals l.RightTextWidth(),
+	// reserving the scroll rail cell and (when narrow) its 1-cell breathing gap
+	// up front so listRow/fieldLine padding never gets truncated into an ellipsis.
+	rightPageW := max(3, l.RightWidth+1)
+	if uiColumnNeedsRailGap(l.PageWidth, l.RightWidth) {
+		rightPageW = max(3, l.RightWidth)
+	}
+	right := newUIPage(rightPageW, scratchH)
 	return left, right
 }
 
@@ -272,7 +277,13 @@ func windowColumnPane(pane uiPage, height, viewportW int, useScroll bool, focus,
 	var visibleBody []string
 	var start, maxScroll int
 	if useScroll {
-		visibleBody, start, maxScroll = renderViewportLines(bodyLines, max(1, max(viewportW, pane.Width)), bodyAvail, scroll)
+		vw := max(1, viewportW)
+		ellipsis := uiColumnEllipsis()
+		clipped := make([]string, len(bodyLines))
+		for i, ln := range bodyLines {
+			clipped[i] = ansi.Truncate(ln, vw, ellipsis)
+		}
+		visibleBody, start, maxScroll = renderViewportLines(clipped, vw, bodyAvail, scroll)
 	} else {
 		maxScroll = max(0, bodyTotal-bodyAvail)
 		focusBody := max(0, focus-pinned)
@@ -318,8 +329,13 @@ func (page *uiPage) columns(left, right uiPage, opts uiColumnsOptions) uiColumns
 		rightRailTextW = max(1, rightSlotW-2)
 		rightRailGap = " "
 	}
-	rightWin := windowColumnPane(right, height, rightRailTextW, !opts.UseRightFocus, opts.RightFocus, opts.RightScroll)
-	rightHasRail := rightWin.bodyTotal > rightWin.bodyAvail
+	rightPinned := min(max(0, right.PinnedTop), min(len(right.Lines), max(0, height-1)))
+	rightHasRail := len(right.Lines)-rightPinned > max(1, height-rightPinned)
+	rightViewportW := rightSlotW
+	if rightHasRail {
+		rightViewportW = rightRailTextW
+	}
+	rightWin := windowColumnPane(right, height, rightViewportW, !opts.UseRightFocus, opts.RightFocus, opts.RightScroll)
 
 	divider := uiColumnDivider()
 	ellipsis := uiColumnEllipsis()
@@ -366,7 +382,11 @@ func (page *uiPage) columns(left, right uiPage, opts uiColumnsOptions) uiColumns
 	}
 
 	rightXOffset := leftW + uiColumnDividerWidth
-	rightMaxX := 1 + rightXOffset + rightSlotW
+	rightHitSlotW := rightSlotW
+	if rightHasRail {
+		rightHitSlotW = rightRailTextW
+	}
+	rightMaxX := 1 + rightXOffset + rightHitSlotW
 	for _, hit := range right.Hits {
 		tx := hit.X + rightXOffset
 		w := min(hit.W, max(0, rightMaxX-tx))
@@ -436,8 +456,13 @@ func (page *uiPage) singleColumn(pane uiPage, opts uiSingleColumnOptions) uiSing
 		railGap = " "
 	}
 
-	win := windowColumnPane(pane, height, railTextW, opts.UseScroll, opts.Focus, opts.Scroll)
-	hasRail := win.bodyTotal > win.bodyAvail
+	pinned := min(max(0, pane.PinnedTop), min(len(pane.Lines), max(0, height-1)))
+	hasRail := len(pane.Lines)-pinned > max(1, height-pinned)
+	viewportW := slotW
+	if hasRail {
+		viewportW = railTextW
+	}
+	win := windowColumnPane(pane, height, viewportW, opts.UseScroll, opts.Focus, opts.Scroll)
 	ellipsis := uiColumnEllipsis()
 
 	for i := 0; i < height; i++ {
@@ -457,7 +482,11 @@ func (page *uiPage) singleColumn(pane uiPage, opts uiSingleColumnOptions) uiSing
 		}
 	}
 
-	maxX := 1 + slotW
+	hitSlotW := slotW
+	if hasRail {
+		hitSlotW = railTextW
+	}
+	maxX := 1 + hitSlotW
 	for _, hit := range pane.Hits {
 		w := min(hit.W, max(0, maxX-hit.X))
 		if w <= 0 {

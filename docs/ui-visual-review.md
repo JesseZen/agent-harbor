@@ -1,5 +1,11 @@
 # Harbor 视觉一致性检查
 
+## `Connections › Remote machines` 安装进度页与共享 `Bubbles` 进度条（2026-12-02）
+
+`Add remote machine` Step 3（`remote-add-progress`）接入 `bridge/app_ui_progress.go` 新增的共享 `Bubbles` 进度条 `(*uiPage).progressBar`（`bubbles/progress` `ViewAs`）与 `bubbles/viewport` 驱动的 `withViewportFooter`：第 0 行标题与右上角 ` ←   ✕`（`NO_COLOR` 退化 `[ ← ][ ✕ ]`）及第 1 行步骤路径条固定置顶（`PinnedTop = 2`），下方展示目标主机名与语义色进度条（运行 `brand`、成功 `ok`、取消中/已取消 `warn`、失败 `bad`，ASCII 退化 `#`/`-`）。步骤列表移除旧版每行套壳的 `[ ]`/`[●]`/`[✓]` 括号，收敛为单字形 + 单语义色（`✓` `ok`、`●` `brand` 粗体、`○` `muted`、`×` `warn`、`-` `muted`、`!` `bad`）并在单行内按单元格预算截断主标签与附注；取消中显示琥珀色 `Cancelling setup…` 并置灰底栏 `Cancel`，取消完成后按 `MachineSaved` 诚实区分未保存与已存入 Herdr 侧边栏两种提示，彻底消除把用户取消染红报 `Failed:` 的误导；失败态展开 `i Full log` 时以 `groupBand("Diagnostic log", "<N> lines")` 配合封顶滚动条展示日志。窄屏（`80×24 → 40×16`、`60×24 → 45×15`）自动在进度条与步骤行右侧预留 1 格安全边距，避免百分比或省略号紧贴右侧滚动条 `█`/`│`。
+
+已在 macOS arm64 通过 Go 8 尺寸（含外层与实际弹窗内层）× 彩色/`NO_COLOR`/`AGENT_HARBOR_ASCII=1` 零溢出单测，并在隔离真实 Herdr `0.9.5` / tmux 四尺寸（`160×45`、`100×30`、`80×24`、`60×24`）运行 `bridge/tests/remote_ssh_popup.py`（彩色 + `--no-color` 共 68 帧脱敏 ANSI）逐帧核对成功、失败、保存前取消、保存后取消、日志滚动与重试。Unicode 15 PNG 重渲染、Linux/真实跨机 SSH 与原生终端像素截图待补。
+
 ## `Settings › Snapshots & backup` 安全快照与回滚确认（2026-12-02）
 
 `Snapshots & backup` 作为 `Settings` 下 `Environment & Profiles` 的内嵌子页，直接复用 Harbor 深灰底色、固定第 0 行标题栏（`PinnedTop = 1` + 右上角无缝并排 ` ←   ✕` 控件）、`groupBand` 分组横条（`Configuration` 与 `Recent snapshots`）、共享 `controlRow` 内联步进器（`‹ [Manual] · 5m · 15m · 30m · 60m ›` 与 `‹ [On] · Off ›`）、比例右侧滚动条与固定两行底栏。开启 `Include credentials` 时在配置区下方以柔和 `warn` 色单行披露加密凭据范围，未保存修改项沿用琥珀色高亮。快照检查与回滚确认页复用共享 `choiceRow`（`> ● [1]` / `  ○ [2]`，ASCII 退化 `> (*)` / `  ( )`）区分仅恢复 Harbor 状态与覆盖项目源码，窄屏（`80×24 → 41×16`、`60×24 → 46×15`）按单元格宽截断路径与快照元数据，并在异步预览到达后自动重定位焦点行，保持双选项与固定底栏完整可见，完整支持 `NO_COLOR=1` 与 `AGENT_HARBOR_ASCII=1`。

@@ -1052,6 +1052,9 @@ func (m harborModel) remoteWizardProgressPage() uiPage {
 	p.line("")
 
 	lineW := max(1, m.width-2)
+	if m.width < 90 && m.width > 16 {
+		lineW = m.width - 3
+	}
 	for _, st := range w.steps {
 		p.line(renderRemoteStepLine(st, lineW))
 	}

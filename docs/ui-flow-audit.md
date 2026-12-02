@@ -1,5 +1,22 @@
 # UI 实机走查 — 2026-11-17
 
+## `Connections › Remote machines` 安装进度页与共享 `Bubbles` 进度/视口试点（2026-12-02）
+
+已实现（`bridge/remote_service.go`、`bridge/remote_service_mock.go`、`bridge/remote_install.go`、`bridge/remote_install_test.go`、`bridge/app_ui_progress.go`、`bridge/app_remote.go`、`bridge/app_remote_ui.go`、`bridge/app_remote_test.go`、`bridge/tests/remote_ssh_popup.py`）：
+- **服务契约与共享 Mock（`remoteMachineService.RunRemoteSetup`）**：抽离 `remote_service.go` 与 `remote_service_mock.go`，明确长任务进度统计（`summarizeRemoteSetupProgress`）、取消语义（`remoteStepCancelled` / `remoteSetupCancelled`，`Unwrap()` 保留 `context.Canceled` 且 `IsNetwork: false`，与子进程内部超时 `remoteSetupFailed` 严格区分）、断点复用（`remoteSetupCheckpoints` + `withRemoteSetupCheckpoints`，切换 CLI 源保留已完成的 Harbor/工作区/Herdr 保存与已装 CLI，切换上游安装方式或目标自动失效）与终态结果 `remoteSetupResult`；真实 `harborService` 与 `mockRemoteMachineService` 通过契约一致性单测。
+- **共享 `Bubbles` 进度条与视口封顶滚动（`bridge/app_ui_progress.go`）**：基于 `bubbles/progress`（`ViewAs`）提供 `uiProgressBar` / `(*uiPage).progressBar`，统一映射 `harborPalette` 语义色（运行 `brand`、成功 `ok`、取消 `warn`、失败 `bad`），支持 `NO_COLOR=1` 与 `AGENT_HARBOR_ASCII=1`（`#`/`-`）并在 `< 90` 列窄窗自动预留右侧滚动条 1 格呼吸间距；基于 `bubbles/viewport` 提供 `withViewportFooter` 与 `clampScroll`，消除越底翻滚累积幻影偏移的问题。
+- **Step 3 进度页降噪与五态交互（`remote-add-progress`）**：
+  - 双行固定顶栏（`PinnedTop = 2`：第 0 行标题 + 右上角 `← / ✕`，第 1 行 `1 Target › 2 Check & setup › 3 Connect`）；步骤行去除 `[ ]`/`[✓]` 括号噪音，改用单字形语义状态（`✓`、`●`、`○`、`×`、`-`、`!`）与单行按单元格截断；
+  - 拆分双通道进度流（有界旧帧淘汰 `steps` + 容量 1 独立 `done`），高并发回调与中途关窗绝不阻塞且永不丢终态；
+  - 区分保存机器前取消（`Setup cancelled. No machine was saved.`，`r` 断点重试 / `Esc` 返回）与保存机器后装 CLI 期间取消（`Setup cancelled during CLI install. Saved "<name>" in Herdr.`，额外提供 `d Skip CLI & done`），不再把用户取消渲染成红字 `Failed:`；保留网络失败 `Tip:`、`m China mirror`、`s Local upload` 与 `i` 可滚动 `Diagnostic log`。
+
+验证结果（macOS arm64）：
+- 隔离 `env -i` 下 `sh bridge/test-local.sh`、`GOWORK=off go vet ./...` 与 `-race` 回归组（含 `TestRemoteSetupServiceContractParity`、`TestRemoteWizardProgressWithRealHarborService` 及 8 尺寸 × 彩色/`NO_COLOR`/`ASCII` 帧矩阵）全部通过。
+- macOS arm64 隔离真实 Herdr `0.9.5` / tmux 四尺寸门禁 `bridge/tests/remote_ssh_popup.py`（外层 `160×45 → 104×33`、`100×30 → 56×21`、`80×24 → 40×16`、`60×24 → 45×15`，彩色 + `--no-color` 共 68 帧脱敏 ANSI，实跑真机 `herdr machine add` + `remote-client-bridge`、运行态、保存前后取消态、失败展开日志滚动、切中国源/跳过 CLI 重试与成功保存入侧边栏）全部通过并逐帧核对。
+
+待验证项：
+- `render_terminal.cjs` Unicode 15 PNG 批量重渲染、CNB Linux amd64 真实跨机 SSH 建连复测与原生终端像素截图；后续批次继续将 `uiProgressBar` 推广至 `CLI clients` 更新页并提取双栏容器。
+
 ## `Settings › Snapshots & backup` 安全快照、云网盘增量备份与回滚工作台（2026-12-02）
 
 已实现（`bridge/backup_*.go`、`bridge/restore_cli.go`、`bridge/app_backup.go`、`bridge/app_backup_ui.go`、`bridge/app_backup_test.go`、`bridge/app_settings.go`、`bridge/distribution.go`、`bridge/herdr.go`、`bridge/service.go`、`bridge/main.go`、`bridge/tests/backup_popup.py`、`bridge/tests/backup_e2e_linux.py`）：

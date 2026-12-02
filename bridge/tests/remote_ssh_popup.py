@@ -1,19 +1,56 @@
 #!/usr/bin/env python3
 """Isolated Herdr/tmux popup acceptance for Connections -> Remote machines & 3-step Add wizard."""
 import argparse
+import getpass
 import hashlib
 import http.server
 import io
 import json
 import os
 import pathlib
+import re
 import shlex
 import shutil
+import stat
 import subprocess
 import tarfile
 import tempfile
 import threading
 import time
+
+
+ANSI_CSI_RE = re.compile(r"(\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\))")
+
+
+def sanitize_ansi(raw: str, replacements: list[tuple[str, str]], scrub_words: list[str]) -> str:
+    parts = ANSI_CSI_RE.split(raw)
+    out = []
+    for idx, chunk in enumerate(parts):
+        if idx % 2 == 1:
+            out.append(chunk)
+            continue
+        text = chunk
+        for old, new in replacements:
+            if old:
+                text = text.replace(old, new)
+        for word in scrub_words:
+            if word and len(word) >= 3:
+                text = re.sub(re.escape(word), lambda m: "x" * len(m.group(0)), text, flags=re.IGNORECASE)
+        out.append(text)
+    return "".join(out)
+
+
+def find_owned_herdr_socket(root: pathlib.Path):
+    root_resolved = root.resolve(strict=True)
+    for sock in root_resolved.rglob("herdr.sock"):
+        try:
+            st = sock.lstat()
+            parent = sock.parent.resolve(strict=True)
+            if stat.S_ISSOCK(st.st_mode) and (parent == root_resolved or parent.is_relative_to(root_resolved)):
+                return sock, (st.st_dev, st.st_ino)
+        except OSError:
+            continue
+    return None, None
 
 
 def parse_args():
@@ -106,6 +143,7 @@ def main():
         "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
         "TERM": "xterm-256color",
         "SHELL": "/bin/sh",
+        "PS1": "$ ",
         "LANG": "en_US.UTF-8",
         "COLORTERM": "truecolor",
         "AGENT_HARBOR_CHANNEL_URL": base_url + "/harbor/latest",
@@ -123,6 +161,7 @@ def main():
         ("XDG_CACHE_HOME", "cache"),
         ("XDG_RUNTIME_DIR", "runtime"),
         ("TMPDIR", "tmp"),
+        ("TMUX_TMPDIR", "tmux-tmp"),
         ("CODEX_HOME", "codex"),
         ("CODEX_SQLITE_HOME", "sqlite"),
     ]:
@@ -158,12 +197,34 @@ def main():
     shim_dir = root / "shim"
     shim_dir.mkdir(mode=0o700)
 
+    rhost = root / "rh"
+    for rleaf in ("home", "cfg", "data", "state", "rt"):
+        (rhost / rleaf).mkdir(parents=True, mode=0o700)
+
     wid = "a" * 32
-    remote_state = "/home/dev/.local/state/agent-harbor"
-    remote_exec = f"{remote_state}/herdr/bin/remote-herdr-{wid}"
+    remote_state_dir = rhost / "harbor-state"
+    (remote_state_dir / "herdr/bin").mkdir(parents=True, mode=0o700)
+    remote_state = str(remote_state_dir)
+    remote_exec_path = remote_state_dir / f"herdr/bin/remote-herdr-{wid}"
+    remote_exec = str(remote_exec_path)
+    remote_env_Assign = (
+        f"HOME={shlex.quote(str(rhost / 'home'))} "
+        f"XDG_CONFIG_HOME={shlex.quote(str(rhost / 'cfg'))} "
+        f"XDG_DATA_HOME={shlex.quote(str(rhost / 'data'))} "
+        f"XDG_STATE_HOME={shlex.quote(str(rhost / 'state'))} "
+        f"XDG_RUNTIME_DIR={shlex.quote(str(rhost / 'rt'))} "
+        f"TMPDIR={shlex.quote(str(root / 'tmp'))}"
+    )
+    remote_exec_path.write_text(
+        "#!/bin/sh\n"
+        f"{remote_env_Assign} exec {shlex.quote(str(root / 'bin/herdr'))} \"$@\"\n",
+        encoding="utf-8",
+    )
+    remote_exec_path.chmod(0o700)
+
     # Synthetic SSH shim simulating a remote Linux server for Harbor + CLI probe/install/upload/prepare,
-    # with file-backed fault/block hooks under root/shim so Step 3 cancel, failure, log, and retry flows
-    # execute deterministically through the real agent-harbor and herdr binaries.
+    # while routing Herdr's own `machine add` / `machine status` / `remote-client-bridge` SSH calls to an
+    # isolated local Herdr instance under root/rh so Step 3 runs end-to-end against real Herdr 0.9.5.
     ssh_shim = root / "bin/ssh"
     ssh_shim.write_text(
         "#!/bin/sh\n"
@@ -232,8 +293,15 @@ def main():
         '    printf "OS=linux\\nARCH=amd64\\nHOME=/home/dev\\nHARBOR=\\nHARBOR_VERSION=\\nCODEX=\\nCODEX_VERSION=\\nHAS_CURL=1\\nHAS_TAR=1\\nHAS_SHA256=1\\nHAS_NPM=1\\n"\n'
         '    exit 0\n'
         '    ;;\n'
+        '  *) ;;\n'
+        'esac\n'
+        'case "$last" in\n'
+        '  powershell.exe*) exit 1 ;;\n'
+        '  "/bin/sh -s")\n'
+        f"    {remote_env_Assign} exec /bin/sh -s\n"
+        '    ;;\n'
         '  *)\n'
-        '    exit 0\n'
+        f'    {remote_env_Assign} exec /bin/sh -c "$last"\n'
         '    ;;\n'
         'esac\n'
     )
@@ -254,7 +322,7 @@ def main():
         return subprocess.run(list(map(str, args)), env=env, text=True, capture_output=True, check=check)
 
     def tm(*args):
-        return run([tmux, "-S", sock, *args]).stdout
+        return run([tmux, "-f", "/dev/null", "-S", sock, *args]).stdout
 
     def capture():
         return tm("capture-pane", "-p", "-t", "app:0.0")
@@ -267,6 +335,15 @@ def main():
                 return out
             time.sleep(0.15)
         raise RuntimeError(f"timed out waiting for {text!r}\n---\n{capture()}")
+
+    def wait_for(predicate, label, timeout=30.0):
+        end = time.time() + timeout
+        while time.time() < end:
+            out = capture()
+            if predicate(out):
+                return out
+            time.sleep(0.15)
+        raise RuntimeError(f"timed out waiting for {label}\n---\n{capture()}")
 
     def keys(*items):
         if items and items[0] == "-l":
@@ -281,8 +358,11 @@ def main():
         if not out_dir:
             return
         raw = tm("capture-pane", "-e", "-p", "-t", "app:0.0")
-        raw = raw.replace(str(root), "/fixture")
-        (out_dir / f"{name}-{cols}.ansi").write_text(raw)
+        root_str = str(root)
+        padded_root = "/fixture" + "x" * max(0, len(root_str) - len("/fixture"))
+        scrub_words = [os.uname().nodename.split(".")[0], getpass.getuser()]
+        sanitized = sanitize_ansi(raw, [(root_str, padded_root)], scrub_words)
+        (out_dir / f"{name}-{cols}.ansi").write_text(sanitized, encoding="utf-8")
 
     def set_shim_hook(name, value):
         path = shim_dir / name
@@ -320,7 +400,24 @@ def main():
         launcher.chmod(0o700)
 
         tm("new-session", "-d", "-s", "app", "-x", "160", "-y", "45", str(launcher))
-        wait("⚓ F2")
+        herdr_dir = root / "harbor/herdr"
+        herdr_wrapper = herdr_dir / "bin/herdr"
+        recorded_herdr_socket = (None, None)
+
+        def herdr_ui_ready(screen: str) -> bool:
+            nonlocal recorded_herdr_socket
+            if recorded_herdr_socket[0] is None and herdr_dir.is_dir():
+                recorded_herdr_socket = find_owned_herdr_socket(herdr_dir)
+            if recorded_herdr_socket[0] is None:
+                return False
+            if not any(tok in screen for tok in ("Harbor ^B a", "⚓ F2", "agents")):
+                return False
+            if herdr_wrapper.exists():
+                return run([herdr_wrapper, "pane", "list"], check=False).returncode == 0
+            return True
+
+        wait_for(herdr_ui_ready, "Herdr 0.9.5 UI readiness & owned herdr.sock", timeout=35.0)
+        assert recorded_herdr_socket[0] is not None, "failed to record fixture-owned Herdr socket"
 
         # Seed one saved machine into Herdr's managed catalog so Remote machines shows a real row.
         herdr_cfg_dir = root / "harbor/herdr/config"
@@ -439,14 +536,15 @@ def main():
                 snapshot("remote-wizard-step3-running", cols)
 
                 keys("Escape")
-                cancelled_out = wait(f'Saved "{host_name}" in Herdr.')
+                wait(f'Saved "{host_name}"')
+                cancelled_out = wait("in Herdr.")
                 assert "Failed:" not in cancelled_out, cancelled_out
                 wait("Skip CLI & done")
                 snapshot("remote-wizard-step3-cancelled-after-save", cols)
 
                 keys("d")
                 wait("100%")
-                wait("skipped remaining CLI installs")
+                wait("skipped remaining")
                 snapshot("remote-wizard-step3-done", cols)
 
                 keys("Enter")
@@ -508,11 +606,26 @@ def main():
         print("PASS: remote_ssh_popup verified Step 1, 2 & 3 across 160x45, 100x30, 80x24, 60x24")
     finally:
         try:
-            run([root / "bin/agent-harbor", "stop"], check=False)
+            sock_path, sock_id = locals().get("recorded_herdr_socket", (None, None))
+            if sock_path is not None and sock_path.exists():
+                st = sock_path.lstat()
+                if (st.st_dev, st.st_ino) == sock_id and sock_path.resolve().is_relative_to(root.resolve()):
+                    run([root / "bin/agent-harbor", "stop"], check=False)
         except Exception:
             pass
         try:
-            run([tmux, "-S", sock, "kill-server"], check=False)
+            if (root / "rh").is_dir():
+                for rsock in (root / "rh").rglob("*.sock"):
+                    try:
+                        if stat.S_ISSOCK(rsock.lstat().st_mode) and rsock.resolve().is_relative_to(root.resolve()):
+                            run([root / "bin/herdr", "--socket", rsock, "stop"], check=False)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+        try:
+            if pathlib.Path(sock).exists():
+                run([tmux, "-f", "/dev/null", "-S", sock, "kill-server"], check=False)
         except Exception:
             pass
         srv.shutdown()

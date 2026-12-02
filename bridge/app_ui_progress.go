@@ -25,7 +25,11 @@ type uiProgressBar struct {
 }
 
 func (p *uiPage) progressBar(bar uiProgressBar) {
-	p.line(renderProgressBar(bar, max(1, p.Width-2)))
+	lineW := max(1, p.Width-2)
+	if p.Width < 90 && p.Width > 16 {
+		lineW = p.Width - 3
+	}
+	p.line(renderProgressBar(bar, lineW))
 }
 
 func renderProgressBar(bar uiProgressBar, maxWidth int) string {

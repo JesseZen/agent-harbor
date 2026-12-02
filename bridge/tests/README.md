@@ -1,5 +1,37 @@
 # Product acceptance gates
 
+## Development checks
+
+Use `sh bridge/test-local.sh TEST_PATTERN` for focused local Go tests. The helper
+selects tests with `go test -run`, isolates HOME, XDG and client state, and
+reuses Go's build and module caches. An example for the AGY status line is
+`sh bridge/test-local.sh 'TestAGYStatusLine'`.
+
+The [Development checks workflow](../../.github/workflows/checks.yml) runs the
+full Go suite and `go vet` on Ubuntu for code changes in pull requests and on
+`main`. It cancels superseded runs on the same ref. For asynchronous acceptance,
+run **Development checks** in Actions on the ref to test and select `all`, `go`
+or `upgrade`. The nightly run on `main` runs the live upgrade suite at 18:37 UTC.
+The release workflow still verifies each packaged platform before publication.
+
+To queue an upgrade acceptance run for a pushed ref and return immediately:
+
+```sh
+gh workflow run checks.yml --ref main -f suite=upgrade
+gh run list --workflow checks.yml --branch main --limit 5
+```
+
+Match the run's commit SHA to the change under review before using its result.
+
+The live upgrade jobs run in parallel. Linux exercises the production script
+installer and macOS exercises the Homebrew `Cellar` and `opt` layout with a
+removed old keg. Both drive real Herdr, tmux and native Codex. The macOS job
+also runs the package cleanup regressions for AGY and Codex callbacks and the
+remote wrapper. The workflow pins the previous Harbor and native Codex fixture
+hashes. Download the run's log artifacts for elapsed times, versions and any
+upgrade failure screen. Real Homebrew lifecycle, signed-in AGY and the
+two-host SSH fixture have separate acceptance instructions below.
+
 ## Snapshots, cloud backup & cross-host restore
 
 Run the 4-size Herdr popup gate with a native Harbor build, native Herdr 0.9.5,

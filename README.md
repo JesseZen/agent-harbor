@@ -55,7 +55,12 @@ not required or published. See [release maintenance](distribution/README.md).
 
 ## Code and testing
 
-The active Go module is in `bridge/`. Go 1.26 is required. Run `GOWORK=off go test ./...` from that directory using isolated HOME, XDG, temporary directories and client homes. Product runtime and packaging require Herdr, Magpie and a supported native client.
+The active Go module is in `bridge/`. Go 1.26 is required. Run the tests relevant
+to your change locally, for example
+`sh bridge/test-local.sh 'TestAGYStatusLine'`. The helper uses isolated test homes
+and reuses Go's build and module caches. GitHub Actions runs the full Go suite
+and the scheduled live upgrade checks. See [development checks](bridge/tests/README.md#development-checks).
+Product runtime and packaging require Herdr, Magpie and a supported native client.
 
 For rapid local TUI validation on the development machine, run
 `./bridge/dev-run.sh`. It builds only the host's Harbor binary and atomically

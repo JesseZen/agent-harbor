@@ -140,7 +140,13 @@ def main():
         "  IdentityFile ~/.ssh/id_ed25519\n\n"
         "Host gpu-lab\n"
         "  HostName 10.0.0.20\n"
-        "  User ml\n"
+        "  User ml\n\n"
+        "Host edge-80\n"
+        "  HostName 10.0.0.30\n"
+        "  User ops\n\n"
+        "Host edge-60\n"
+        "  HostName 10.0.0.40\n"
+        "  User ops\n"
     )
     (ssh_dir / "config").chmod(0o600)
 
@@ -149,23 +155,67 @@ def main():
     shutil.copy2(herdr, root / "bin/herdr")
     shutil.copy2(codex, root / "bin/codex")
 
+    shim_dir = root / "shim"
+    shim_dir.mkdir(mode=0o700)
+
     wid = "a" * 32
     remote_state = "/home/dev/.local/state/agent-harbor"
     remote_exec = f"{remote_state}/herdr/bin/remote-herdr-{wid}"
-    # Synthetic SSH shim simulating a remote Linux server for Harbor + Codex probe/upload/prepare.
-    # Also responds to Herdr's `machine add` / `machine status` SSH probe cleanly.
+    # Synthetic SSH shim simulating a remote Linux server for Harbor + CLI probe/install/upload/prepare,
+    # with file-backed fault/block hooks under root/shim so Step 3 cancel, failure, log, and retry flows
+    # execute deterministically through the real agent-harbor and herdr binaries.
     ssh_shim = root / "bin/ssh"
     ssh_shim.write_text(
         "#!/bin/sh\n"
+        f"SHIM_DIR={shlex.quote(str(shim_dir))}\n"
+        "block_if_matching() {\n"
+        '  step="$1"\n'
+        '  printf "%s\\n" "$step" >> "$SHIM_DIR/calls.log"\n'
+        '  if [ -f "$SHIM_DIR/block_step" ] && [ "$(cat "$SHIM_DIR/block_step")" = "$step" ]; then\n'
+        '    touch "$SHIM_DIR/blocked.$step"\n'
+        "    exec /bin/sleep 60\n"
+        "  fi\n"
+        "}\n"
+        'for last; do :; done\n'
         'cmd="$*"\n'
         'case "$cmd" in\n'
+        '  *"harbor-install"*)\n'
+        '    block_if_matching "install-harbor"\n'
+        '    echo "/home/dev/.local/bin/agent-harbor"\n'
+        '    exit 0\n'
+        '    ;;\n'
         '  *"harbor-upload"*)\n'
+        '    block_if_matching "install-harbor"\n'
         '    cat >/dev/null\n'
         '    echo "/home/dev/.local/bin/agent-harbor"\n'
         '    exit 0\n'
         '    ;;\n'
         '  *"harbor-exec"*)\n'
-        '    echo \'{"id":"codex","name":"Codex","installed":false,"compatibility":"missing","can_manage_install":true}\'\n'
+        '    encoded=${last##* }\n'
+        '    decoded=$(printf "%s" "$encoded" | base64 -d 2>/dev/null || printf "%s" "$encoded" | base64 -D)\n'
+        '    case "$decoded" in\n'
+        '      *"\'cli\' \'status\'"*)\n'
+        '        echo \'[]\'\n'
+        '        exit 0\n'
+        '        ;;\n'
+        '      *"\'cli\' \'install\' \'codex\'"*) client=codex ;;\n'
+        '      *"\'cli\' \'install\' \'claude\'"*) client=claude ;;\n'
+        '      *)\n'
+        '        echo \'{"id":"codex","name":"Codex","installed":false,"compatibility":"missing","can_manage_install":true}\'\n'
+        '        exit 0\n'
+        '        ;;\n'
+        '    esac\n'
+        '    source=official\n'
+        '    case "$decoded" in\n'
+        '      *"\'--mirror\' \'cn\'"*) source=cn ;;\n'
+        '    esac\n'
+        '    block_if_matching "install-cli:$client"\n'
+        '    if [ -f "$SHIM_DIR/fail_official" ] && [ "$(cat "$SHIM_DIR/fail_official")" = "$client" ] && [ "$source" = "official" ]; then\n'
+        '      echo "Error: dial tcp releases.openai.com:443: i/o timeout" >&2\n'
+        '      echo "Check server network connectivity or retry via China mirror." >&2\n'
+        '      exit 1\n'
+        '    fi\n'
+        '    printf \'{"id":"%s","name":"%s","installed":true,"source":"harbor-managed","version":"1.2.3","compatibility":"compatible","can_manage_install":true}\\n\' "$client" "$client"\n'
         '    exit 0\n'
         '    ;;\n'
         '  *"codex-upload"*)\n'
@@ -174,6 +224,7 @@ def main():
         '    exit 0\n'
         '    ;;\n'
         '  *"remote\' \'prepare"*)\n'
+        '    block_if_matching "prepare-workspace"\n'
         f'    printf \'{{"version":1,"id":"{wid}","state":"{remote_state}","executable":"{remote_exec}","session":"agent-harbor","herdr":"/usr/bin/herdr"}}\\n\'\n'
         '    exit 0\n'
         '    ;;\n'
@@ -233,6 +284,26 @@ def main():
         raw = raw.replace(str(root), "/fixture")
         (out_dir / f"{name}-{cols}.ansi").write_text(raw)
 
+    def set_shim_hook(name, value):
+        path = shim_dir / name
+        if value:
+            path.write_text(value)
+        elif path.exists():
+            path.unlink()
+
+    def clear_blocked_markers():
+        for marker in shim_dir.glob("blocked.*"):
+            marker.unlink()
+
+    def wait_blocked(step, timeout=15.0):
+        marker = shim_dir / f"blocked.{step}"
+        end = time.time() + timeout
+        while time.time() < end:
+            if marker.exists():
+                return
+            time.sleep(0.05)
+        raise RuntimeError(f"timed out waiting for shim block marker {step!r}\n---\n{capture()}")
+
     try:
         # 1. Verify CLI `remote probe --json` directly against isolated fixture.
         probe_out = run([root / "bin/agent-harbor", "remote", "probe", "--ssh", "workbox", "--json"]).stdout
@@ -259,8 +330,19 @@ def main():
             # Let Herdr tell us its own catalog path or check list output; if empty, empty-state is also tested!
             pass
 
-        # 3. Exercise Connections (Magpie regression + Remote machines + 3-step Add wizard) across all 4 sizes.
-        for idx, (cols, rows) in enumerate([(160, 45), (100, 30), (80, 24), (60, 24)]):
+        # 3. Exercise Connections (Magpie regression + Remote machines + 3-step Add wizard including Step 3)
+        # across outer 160x45, 100x30, 80x24, and 60x24.
+        host_plan = [
+            (160, 45, "workbox", 0),
+            (100, 30, "gpu-lab", 1),
+            (80, 24, "edge-80", 2),
+            (60, 24, "edge-60", 3),
+        ]
+        for cols, rows, host_name, host_idx in host_plan:
+            set_shim_hook("block_step", "")
+            set_shim_hook("fail_official", "")
+            clear_blocked_markers()
+
             tm("resize-window", "-t", "app:0", "-x", str(cols), "-y", str(rows))
             time.sleep(0.35)
             keys("C-b", "a")
@@ -282,7 +364,9 @@ def main():
             wait("workbox")
             snapshot("remote-wizard-step1", cols)
 
-            # Enter on 'workbox' -> Step 2 Check & setup.
+            # Select the host for this viewport size -> Step 2 Check & setup.
+            if host_idx > 0:
+                keys(*(["Down"] * host_idx))
             keys("Enter")
             wait("2 Check & setup")
             wait("linux/amd64")
@@ -290,18 +374,16 @@ def main():
             wait("AI CLIs")
             snapshot("remote-wizard-step2", cols)
 
-            if idx == 0:
+            if cols == 160:
                 # Toggle Advanced ('a') on wide screen and capture.
                 keys("a")
                 wait("State directory")
                 snapshot("remote-wizard-step2-advanced", cols)
                 keys("a")
 
-                # Cycle Install source to China mirror and check Codex, then verify '?' Help.
-                keys("Down", "Right")
-                wait("China mirror")
-                keys("Down", "Space")
-                wait("1 selected")
+                # Tick Codex + Claude Code, verify '?' Help, then run Step 3 cancel -> fail+log -> mirror retry -> done.
+                keys("Down", "Down", "Space", "Down", "Space")
+                wait("2 selected")
                 snapshot("remote-wizard-step2-cli-selected", cols)
                 keys("?")
                 wait("Page actions")
@@ -309,17 +391,121 @@ def main():
                 keys("Escape")
                 wait("2 Check & setup")
 
-            # Back to Step 1 -> Remote list -> Sessions -> close popup cleanly with 'q'.
-            keys("Escape")
-            wait("1 Target")
-            keys("Escape")
-            wait("Remote machines")
+                # Step 3a: mid-step Escape cancel before save-machine.
+                set_shim_hook("block_step", "install-harbor")
+                keys("C-s")
+                wait("3 Connect")
+                wait_blocked("install-harbor")
+                wait("Working over SSH")
+                snapshot("remote-wizard-step3-running", cols)
+
+                keys("Escape")
+                cancelled_out = wait("Setup cancelled. No machine was saved.")
+                assert "Failed:" not in cancelled_out, cancelled_out
+                snapshot("remote-wizard-step3-cancelled", cols)
+
+                # Step 3b: retry with Claude official failure -> Diagnostic log ('i') -> China mirror ('m') -> 100% Saved.
+                set_shim_hook("block_step", "")
+                clear_blocked_markers()
+                set_shim_hook("fail_official", "claude")
+                keys("r")
+                wait("Failed:")
+                wait("China mirror")
+                snapshot("remote-wizard-step3-failed", cols)
+
+                keys("i")
+                wait("Diagnostic log")
+                wait("i/o timeout")
+                snapshot("remote-wizard-step3-failed-log", cols)
+
+                keys("m")
+                wait("100%")
+                wait(f'Saved "{host_name}".')
+                snapshot("remote-wizard-step3-done", cols)
+
+                keys("Enter")
+                wait("Remote machines")
+                wait(host_name)
+                snapshot("connections-remote-list-saved", cols)
+
+            elif cols == 100:
+                # Step 3: tick Codex, cancel mid-CLI (after save-machine), then 'd' Skip CLI & done -> Done.
+                keys("Down", "Down", "Space")
+                wait("1 selected")
+                set_shim_hook("block_step", "install-cli:codex")
+                keys("C-s")
+                wait("3 Connect")
+                wait_blocked("install-cli:codex")
+                snapshot("remote-wizard-step3-running", cols)
+
+                keys("Escape")
+                cancelled_out = wait(f'Saved "{host_name}" in Herdr.')
+                assert "Failed:" not in cancelled_out, cancelled_out
+                wait("Skip CLI & done")
+                snapshot("remote-wizard-step3-cancelled-after-save", cols)
+
+                keys("d")
+                wait("100%")
+                wait("skipped remaining CLI installs")
+                snapshot("remote-wizard-step3-done", cols)
+
+                keys("Enter")
+                wait("Remote machines")
+                wait(host_name)
+
+            elif cols == 80:
+                # Narrow 80x24 (~41x16 popup): failure + 'i' Diagnostic log scroll + 'm' China mirror -> 100% Saved.
+                keys("Down", "Down", "Space")
+                wait("1 selected")
+                set_shim_hook("fail_official", "codex")
+                keys("C-s")
+                wait("3 Connect")
+                wait("Failed:")
+                snapshot("remote-wizard-step3-failed", cols)
+
+                keys("i")
+                keys("PageDown", "PageDown")
+                wait("Diagnostic log")
+                snapshot("remote-wizard-step3-failed-log", cols)
+
+                keys("m")
+                wait("100%")
+                wait(f'Saved "{host_name}".')
+                snapshot("remote-wizard-step3-done", cols)
+
+                keys("Enter")
+                wait("Remote machines")
+
+            else:
+                # Narrow 60x24 (~46x15 popup): running -> Escape cancel -> 'r' Retry -> 100% Saved -> Done.
+                set_shim_hook("block_step", "install-harbor")
+                keys("C-s")
+                wait("3 Connect")
+                wait_blocked("install-harbor")
+                snapshot("remote-wizard-step3-running", cols)
+
+                keys("Escape")
+                cancelled_out = wait("Setup cancelled")
+                assert "Failed:" not in cancelled_out, cancelled_out
+                snapshot("remote-wizard-step3-cancelled", cols)
+
+                set_shim_hook("block_step", "")
+                clear_blocked_markers()
+                keys("r")
+                wait("100%")
+                wait(f'Saved "{host_name}".')
+                snapshot("remote-wizard-step3-done", cols)
+
+                keys("Enter")
+                wait("Remote machines")
+
+            # Return to Sessions -> close popup cleanly with 'q'.
             keys("Escape")
             wait("Sessions")
             keys("q")
             time.sleep(0.3)
 
-        print("PASS: remote_ssh_popup verified across 160x45, 100x30, 80x24, 60x24")
+        print("PASS: remote_ssh_popup verified Step 1, 2 & 3 across 160x45, 100x30, 80x24, 60x24")
     finally:
         try:
             run([root / "bin/agent-harbor", "stop"], check=False)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1212,6 +1213,7 @@ func TestRemoteProgressFooterMouseActivation(t *testing.T) {
 }
 
 func TestRemoteProgressResponsiveAllStatesAndModes(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
 	prevProfile := lipgloss.ColorProfile()
 	t.Cleanup(func() { lipgloss.SetColorProfile(prevProfile) })
 
@@ -1399,4 +1401,212 @@ func TestRemoteProgressResponsiveAllStatesAndModes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func drainSetupEventsWithTimeout(t *testing.T, m harborModel, cmd tea.Cmd, stopWhen func(harborModel) bool) (harborModel, tea.Cmd) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for cmd != nil {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out draining remote setup events: running=%v cancelling=%v outcome=%q steps=%+v", m.remote.wizard.running, m.remote.wizard.cancelling, m.remote.wizard.setupOutcome, m.remote.wizard.steps)
+		}
+		ch := make(chan tea.Msg, 1)
+		go func(c tea.Cmd) { ch <- c() }(cmd)
+		var msg tea.Msg
+		select {
+		case msg = <-ch:
+		case <-time.After(time.Until(deadline)):
+			t.Fatalf("timed out waiting for setup cmd message")
+		}
+		if msg == nil {
+			return m, nil
+		}
+		var next tea.Model
+		next, cmd = m.Update(msg)
+		m = next.(harborModel)
+		if stopWhen != nil && stopWhen(m) {
+			return m, cmd
+		}
+	}
+	return m, nil
+}
+
+func waitForStubCall(t *testing.T, fixture remoteSetupStub, start int, wantCmd string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, call := range fixture.calls(t)[start:] {
+			cmdName, _, _ := strings.Cut(call, " ")
+			if cmdName == wantCmd {
+				return
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for stub subprocess %q (calls=%v)", wantCmd, fixture.calls(t)[start:])
+}
+
+func TestRemoteWizardProgressWithRealHarborService(t *testing.T) {
+	t.Run("cancel-retry-fail-mirror-checkpoints", func(t *testing.T) {
+		fixture := newRemoteSetupStub(t)
+		m := newHarborModel(harborService{})
+		m.refreshing = false
+		m.width, m.height = 100, 30
+		m.refreshContext = t.Context()
+		m.remote.wizard.targetParsed = parsedSSHTarget{Target: fixture.req.Target, Host: fixture.req.Target, DefaultName: fixture.req.Name}
+		m.remote.wizard.machineName = fixture.req.Name
+		m.remote.wizard.stateDir = fixture.req.StateDir
+		m.remote.wizard.harborMode = remoteInstallRemote
+		m.remote.wizard.cliSource = remoteInstallRemote
+		m.remote.wizard.selectedCLIs = map[string]bool{"codex": true, "claude": true}
+		m.remote.wizard.probe = &remoteProbeResult{
+			Target:          fixture.req.Target,
+			OS:              "linux",
+			Arch:            "amd64",
+			HasCurl:         true,
+			HasNPM:          true,
+			DefaultStateDir: fixture.req.StateDir,
+		}
+
+		// (a) Esc cancel mid-install-harbor -> Cancelling setup -> Setup cancelled. No machine was saved.
+		t.Setenv("AH_SETUP_TEST_BLOCK", "install-harbor")
+		startA := len(fixture.calls(t))
+		cmd := m.beginWizardSetup()
+		m, cmd = drainSetupEventsWithTimeout(t, m, cmd, func(cur harborModel) bool {
+			active := summarizeRemoteSetupProgress(cur.remote.wizard.steps).ActiveStep
+			return active != nil && active.ID == "install-harbor"
+		})
+		waitForStubCall(t, fixture, startA, "install-harbor")
+
+		next, _ := m.Update(uiKey("esc"))
+		m = next.(harborModel)
+		if !m.remote.wizard.running || !m.remote.wizard.cancelling {
+			t.Fatalf("expected immediate cancelling state mid-install-harbor: running=%v cancelling=%v", m.remote.wizard.running, m.remote.wizard.cancelling)
+		}
+		if cancellingView := cleanUI(m.View()); !strings.Contains(cancellingView, "Cancelling setup") {
+			t.Fatalf("expected Cancelling setup banner mid-install-harbor:\n%s", cancellingView)
+		}
+		m, _ = drainSetupEventsWithTimeout(t, m, cmd, nil)
+		if m.remote.wizard.running || m.remote.wizard.cancelling || m.remote.wizard.setupDone || m.remote.wizard.setupOutcome != remoteSetupCancelled || m.remote.wizard.checkpoints.MachineSaved {
+			t.Fatalf("unexpected state after mid-install-harbor cancel: running=%v cancelling=%v done=%v outcome=%q saved=%v err=%q",
+				m.remote.wizard.running, m.remote.wizard.cancelling, m.remote.wizard.setupDone, m.remote.wizard.setupOutcome, m.remote.wizard.checkpoints.MachineSaved, m.remote.wizard.setupErr)
+		}
+		viewA := cleanUI(m.View())
+		if !strings.Contains(viewA, "Setup cancelled. No machine was saved.") || strings.Contains(viewA, "Failed:") || strings.Contains(viewA, "Skip CLI & done") {
+			t.Fatalf("unexpected cancelled-before-save view:\n%s", viewA)
+		}
+
+		// (b) 'r' Retry past save-machine, then Esc cancel mid-install-cli:codex -> MachineSaved == true.
+		t.Setenv("AH_SETUP_TEST_BLOCK", "install-cli:codex")
+		startB := len(fixture.calls(t))
+		next, cmd = m.Update(uiKey("r"))
+		m = next.(harborModel)
+		m, cmd = drainSetupEventsWithTimeout(t, m, cmd, func(cur harborModel) bool {
+			active := summarizeRemoteSetupProgress(cur.remote.wizard.steps).ActiveStep
+			return active != nil && active.ID == "install-cli:codex"
+		})
+		waitForStubCall(t, fixture, startB, "install-cli:codex")
+
+		next, _ = m.Update(uiKey("esc"))
+		m = next.(harborModel)
+		if !m.remote.wizard.running || !m.remote.wizard.cancelling {
+			t.Fatalf("expected immediate cancelling state mid-install-cli:codex")
+		}
+		m, _ = drainSetupEventsWithTimeout(t, m, cmd, nil)
+		if m.remote.wizard.running || m.remote.wizard.setupDone || m.remote.wizard.setupOutcome != remoteSetupCancelled || !m.remote.wizard.checkpoints.MachineSaved {
+			t.Fatalf("unexpected state after mid-CLI cancel: running=%v done=%v outcome=%q saved=%v",
+				m.remote.wizard.running, m.remote.wizard.setupDone, m.remote.wizard.setupOutcome, m.remote.wizard.checkpoints.MachineSaved)
+		}
+		viewB := cleanUI(m.View())
+		if !strings.Contains(viewB, `Setup cancelled during CLI install. Saved "Build" in Herdr.`) || !strings.Contains(viewB, "Skip CLI & done") || strings.Contains(viewB, "Failed:") {
+			t.Fatalf("unexpected cancelled-after-save view:\n%s", viewB)
+		}
+
+		// (c) 'r' Retry where codex succeeds and claude fails on official timeout -> Failed + Tip + 'i' Diagnostic log.
+		t.Setenv("AH_SETUP_TEST_BLOCK", "")
+		t.Setenv("AH_SETUP_TEST_FAIL_OFFICIAL", "claude")
+		startC := len(fixture.calls(t))
+		next, cmd = m.Update(uiKey("r"))
+		m = next.(harborModel)
+		m, _ = drainSetupEventsWithTimeout(t, m, cmd, nil)
+		if m.remote.wizard.running || m.remote.wizard.setupDone || m.remote.wizard.setupOutcome != remoteSetupFailed ||
+			m.remote.wizard.setupErrStepID != "install-cli:claude" || m.remote.wizard.setupErrClientID != "claude" || !m.remote.wizard.setupErrIsNetwork {
+			t.Fatalf("unexpected state after claude official timeout: running=%v done=%v outcome=%q step=%q client=%q net=%v err=%q",
+				m.remote.wizard.running, m.remote.wizard.setupDone, m.remote.wizard.setupOutcome, m.remote.wizard.setupErrStepID, m.remote.wizard.setupErrClientID, m.remote.wizard.setupErrIsNetwork, m.remote.wizard.setupErr)
+		}
+		callsC := fixture.calls(t)[startC:]
+		if !slices.Equal(callsC, []string{"install-cli:codex official", "install-cli:claude official"}) {
+			t.Fatalf("retry after save-machine should reuse probe/Harbor/workspace/save checkpoints, got calls=%v", callsC)
+		}
+		viewC := cleanUI(m.View())
+		for _, want := range []string{"Failed:", "Tip:", "China mirror", "Full log"} {
+			if !strings.Contains(viewC, want) {
+				t.Fatalf("missing %q in real-service failure view:\n%s", want, viewC)
+			}
+		}
+		next, _ = m.Update(uiKey("i"))
+		m = next.(harborModel)
+		logView := cleanUI(m.View())
+		if !m.remote.wizard.setupLog || !strings.Contains(logView, "Diagnostic log") || !strings.Contains(logView, "i/o timeout") {
+			t.Fatalf("expected expanded Diagnostic log with stderr timeout:\n%s", logView)
+		}
+
+		// (d) 'm' China mirror retry -> must NOT re-run Harbor, workspace, save-machine, or codex; claude cn succeeds.
+		startD := len(fixture.calls(t))
+		next, cmd = m.Update(uiKey("m"))
+		m = next.(harborModel)
+		m, _ = drainSetupEventsWithTimeout(t, m, cmd, nil)
+		if m.remote.wizard.running || !m.remote.wizard.setupDone || m.remote.wizard.setupOutcome != remoteSetupSucceeded {
+			t.Fatalf("expected China mirror retry to succeed: running=%v done=%v outcome=%q err=%q",
+				m.remote.wizard.running, m.remote.wizard.setupDone, m.remote.wizard.setupOutcome, m.remote.wizard.setupErr)
+		}
+		callsD := fixture.calls(t)[startD:]
+		if !slices.Equal(callsD, []string{"install-cli:claude cn"}) {
+			t.Fatalf("China mirror retry must skip Harbor, workspace, save-machine, and codex; got calls=%v", callsD)
+		}
+		viewD := cleanUI(m.View())
+		if !strings.Contains(viewD, "100%") || !strings.Contains(viewD, `Saved "Build".`) {
+			t.Fatalf("expected 100%% and Saved \"Build\". in final real-service view:\n%s", viewD)
+		}
+	})
+
+	t.Run("preflight-duplicate-name-and-auto-skip", func(t *testing.T) {
+		fixture := newRemoteSetupStub(t)
+		t.Setenv("AH_SETUP_TEST_MACHINES", `[{"label":"Build"}]`)
+
+		m := newHarborModel(harborService{})
+		m.refreshing = false
+		m.width, m.height = 100, 30
+		m.refreshContext = t.Context()
+		m.remote.wizard.targetParsed = parsedSSHTarget{Target: fixture.req.Target, Host: fixture.req.Target, DefaultName: fixture.req.Name}
+		m.remote.wizard.machineName = fixture.req.Name
+		m.remote.wizard.stateDir = fixture.req.StateDir
+		m.remote.wizard.harborMode = remoteInstallRemote
+
+		cmd := m.beginWizardSetup()
+		m, _ = drainSetupEventsWithTimeout(t, m, cmd, nil)
+		if m.remote.wizard.setupOutcome != remoteSetupFailed || m.remote.wizard.setupErrStepID != "" {
+			t.Fatalf("expected preflight failure before steps start: outcome=%q step=%q err=%q", m.remote.wizard.setupOutcome, m.remote.wizard.setupErrStepID, m.remote.wizard.setupErr)
+		}
+		if m.remote.wizard.canRetryWithLocalUpload() || strings.Contains(cleanUI(m.View()), "Switch to local upload") {
+			t.Fatalf("preflight duplicate-name failure must not offer Harbor local upload:\n%s", cleanUI(m.View()))
+		}
+
+		// Auto mode with discovered Harbor skips install-harbor cleanly and completes to 100%.
+		t.Setenv("AH_SETUP_TEST_MACHINES", "[]")
+		t.Setenv("AH_SETUP_TEST_EXISTING_HARBOR", remoteSetupStubHarborPath)
+		m.remote.wizard.harborMode = remoteInstallAuto
+		m.remote.wizard.resetSetupCheckpoints()
+		cmd = m.beginWizardSetup()
+		m, _ = drainSetupEventsWithTimeout(t, m, cmd, nil)
+		if !m.remote.wizard.setupDone || m.remote.wizard.setupOutcome != remoteSetupSucceeded || m.remote.wizard.checkpoints.HarborPath != remoteSetupStubHarborPath {
+			t.Fatalf("expected auto-skip setup to succeed: done=%v outcome=%q cp=%+v err=%q", m.remote.wizard.setupDone, m.remote.wizard.setupOutcome, m.remote.wizard.checkpoints, m.remote.wizard.setupErr)
+		}
+		if len(m.remote.wizard.steps) < 2 || m.remote.wizard.steps[1].State != remoteStepSkipped {
+			t.Fatalf("expected install-harbor skipped in auto mode: %+v", m.remote.wizard.steps)
+		}
+		if view := cleanUI(m.View()); !strings.Contains(view, "100%") || !strings.Contains(view, `Saved "Build".`) {
+			t.Fatalf("expected 100%% and Saved in auto-skip view:\n%s", view)
+		}
+	})
 }

@@ -1144,7 +1144,7 @@ func (m harborModel) remoteWizardProgressPage() uiPage {
 				default:
 					tip = fmt.Sprintf("Network issue via %s. Press d to skip CLI and finish connecting.", srcName)
 				}
-			} else if (w.setupErrStepID == "" || w.setupErrStepID == "install-harbor") && w.completedHarborPath == "" && w.harborMode == remoteInstallRemote {
+			} else if w.setupErrStepID == "install-harbor" && w.completedHarborPath == "" && w.harborMode == remoteInstallRemote {
 				tip = "Network issue reaching GitHub from server. Press s to download Harbor locally and upload over SSH."
 			}
 			if tip != "" {

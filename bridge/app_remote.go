@@ -1672,7 +1672,7 @@ func (w remoteWizardState) canRetryWithLocalUpload() bool {
 		spec, ok := findRemoteCLISpec(w.setupErrClientID)
 		return ok && spec.CanLocalUpload && w.effectiveCLISource() != remoteInstallLocalUpload
 	}
-	if w.setupErrStepID != "" && w.setupErrStepID != "install-harbor" {
+	if w.setupErrStepID != "install-harbor" {
 		return false
 	}
 	if w.completedHarborPath != "" {

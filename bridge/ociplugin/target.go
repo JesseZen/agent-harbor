@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net"
 	"net/url"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -18,10 +17,9 @@ var (
 )
 
 type target struct {
-	origin   url.URL
-	repo     string
-	tag      string
-	insecure bool
+	origin url.URL
+	repo   string
+	tag    string
 }
 
 // ParseTarget validates an OCI repository locator and resolves its transport.
@@ -51,12 +49,11 @@ func ParseTarget(raw string) (target, error) {
 			return target{}, invalid
 		}
 	}
-	insecure := os.Getenv("OCI_INSECURE_HTTP") == "1"
 	scheme := "https"
-	if insecure || isLoopback(u.Hostname()) {
+	if isLoopback(u.Hostname()) {
 		scheme = "http"
 	}
-	return target{origin: url.URL{Scheme: scheme, Host: strings.ToLower(u.Host)}, repo: repo, tag: tag, insecure: insecure}, nil
+	return target{origin: url.URL{Scheme: scheme, Host: strings.ToLower(u.Host)}, repo: repo, tag: tag}, nil
 }
 
 func validHost(u *url.URL) bool {
@@ -104,7 +101,7 @@ func (t target) allowURL(u, from *url.URL) bool {
 		return false
 	}
 	return u.Scheme == "https" || (u.Scheme == "http" && from.Scheme != "https" &&
-		(t.insecure || isLoopback(strings.ToLower(u.Hostname()))))
+		isLoopback(strings.ToLower(u.Hostname())))
 }
 
 func sameOrigin(a, b *url.URL) bool {

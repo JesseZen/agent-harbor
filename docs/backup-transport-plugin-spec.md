@@ -62,7 +62,7 @@
 ## 3. `ah-backup-oci` 插件规格（`bridge/ociplugin`）
 
 ### 3.1 源绑定的鉴权链与跨源重定向脱敏（解决 P1）
-1. **源绑定的凭据解析链**：凭据仅发送给目标 `<host>` 原点及其返回的可信 `https://` Bearer `realm`（本地测试仅对 `127.0.0.1`/`localhost` 或 `OCI_INSECURE_HTTP=1` 允许 `http://`，严禁 `https → http` 降级）：
+1. **源绑定的凭据解析链**：凭据仅发送给目标 `<host>` 原点及其返回的可信 `https://` Bearer `realm`（`http://` 仅允许用于回环地址 `localhost`、`127.0.0.1`、`::1`，严禁 `https → http` 降级）：
    - 优先级：`OCI_TOKEN_FILE` → `OCI_TOKEN` / `OCI_PASSWORD`（在 `*.cnb.cool` 下若未设 `OCI_TOKEN` 兼容 `CNB_TOKEN`；`OCI_USERNAME` 未设时对 `*.cnb.cool` 默认 `"cnb"`，其余默认 `"token"`） → `git credential fill`（带 `GIT_TERMINAL_PROMPT=0` 与 5s 超时，依次查 `<host>` 与上级主域名如 `cnb.cool`） → `$DOCKER_CONFIG/config.json` / `~/.docker/config.json` → `~/.cnb/token`（仅限 `*.cnb.cool`）。
 2. **COS / 对象存储跨源重定向与分步上传安全处理**：
    - 自定义 HTTP 客户端重定向策略：当重定向（如 `GET /blobs/...` 302/307 到腾讯云 COS 预签名地址，或 `POST /blobs/uploads/` 返回跨源 `Location`）发生**跨源（scheme/host/port 任一变化）**时，**立即剥离 `Authorization` 与 `Cookie` 头**（既防凭据外泄，又避免 COS 因携带多余 Bearer 头报 `400 Unsupported Authorization Type`）；

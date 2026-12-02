@@ -140,32 +140,34 @@ func backupPluginFixture(t *testing.T) (dir, root string, cfg backupConfig) {
 	t.Setenv("AGENT_HARBOR_BACKUP_PASSWORD", "ambient-harbor-password")
 	t.Setenv("AGENT_HARBOR_OTHER_PASSWORD_FILE", cfg.PasswordFile)
 	t.Setenv("UNRELATED_FIXTURE_SECRET", "ambient-unrelated")
+	t.Setenv("OCI_INSECURE_HTTP", "1")
 	t.Setenv("GIT_TERMINAL_PROMPT", "0")
-	t.Setenv("GIT_HARBOR_FIXTURE_DIR", dir)
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_VALUE_0", "http.extraheader=Authorization: Basic secret")
 	t.Setenv("RESTIC_TRACE_DIR", dir)
 	t.Setenv("BACKUP_FIXTURE_PW", cfg.PasswordFile)
 
 	backupTestWrite(t, backupBackendEnvPath(root), fmt.Sprintf("PLUGIN_TRACE_DIR=%s\nRESTIC_CACHE_DIR=backend-restic-setting\nAGENT_HARBOR_BACKUP_PASSWORD_FILE=%s\n", dir, cfg.PasswordFile), 0600)
-	backupTestWrite(t, plugin, `#!/bin/sh
+	backupTestWrite(t, plugin, fmt.Sprintf(`#!/bin/sh
 set -eu
 [ "$#" = 3 ] && [ "$1" = serve ] && [ "$2" = --target ]
 case "$3" in
     oci://registry.example/team/backups|oci://registry.example/team/backups:other) ;;
     *) exit 90 ;;
 esac
-if env | grep -qE '^(RESTIC_|AGENT_HARBOR_.*PASSWORD|UNRELATED_FIXTURE_SECRET)'; then
+if env | grep -qE '^(RESTIC_|AGENT_HARBOR_.*PASSWORD|UNRELATED_FIXTURE_SECRET|OCI_INSECURE_HTTP=|GIT_CONFIG_)'; then
     exit 91
 fi
 [ "$GIT_TERMINAL_PROMPT" = 0 ] && [ -n "$HOME" ] && [ -n "$PATH" ]
-trace=${PLUGIN_TRACE_DIR:-$GIT_HARBOR_FIXTURE_DIR}
-printf '%s\n' "${OCI_TOKEN_FILE:-}" "${BACKEND_FIXTURE:-}" > "$trace/plugin-$$"
-printf '%s\n' '{"version":1,"rest_url":"http://harbor:fixture-loopback-token@127.0.0.1:12345/"}'
+trace=${PLUGIN_TRACE_DIR:-%s}
+printf '%%s\n' "${OCI_TOKEN_FILE:-}" "${BACKEND_FIXTURE:-}" > "$trace/plugin-$$"
+printf '%%s\n' '{"version":1,"rest_url":"http://harbor:fixture-loopback-token@127.0.0.1:12345/"}'
 cat >/dev/null
 if [ -f "$trace/plugin-fails" ]; then
     echo 'http://harbor:fixture-loopback-token@127.0.0.1:12345/?signed=private-query' >&2
     exit 7
 fi
-`, 0700)
+`, shellSingleQuote(dir)), 0700)
 	backupTestWrite(t, restic, `#!/bin/sh
 set -eu
 operation=$1; shift

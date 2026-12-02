@@ -435,12 +435,12 @@ func (r *registry) putManifest(ctx context.Context, ref string, d descriptor, bo
 		return err
 	}
 	defer resp.Body.Close()
-	switch resp.StatusCode {
-	case http.StatusCreated:
+	switch {
+	case resp.StatusCode == http.StatusCreated:
 		if checkDigestHeader(resp, d.Digest) == nil {
 			return nil
 		}
-	case http.StatusRequestTimeout, http.StatusGatewayTimeout:
+	case resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode >= 500:
 	default:
 		return statusError("publish OCI manifest", resp)
 	}

@@ -135,10 +135,10 @@ func backupPluginEnvironment(backend map[string]string) []string {
 		case "PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "TMP", "TEMP", "LANG", "LANGUAGE", "TZ",
 			"XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "DOCKER_CONFIG", "SSH_AUTH_SOCK",
 			"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "no_proxy", "all_proxy",
-			"OCI_INSECURE_HTTP":
+			"GIT_TERMINAL_PROMPT":
 			values[key] = value
 		default:
-			if strings.HasPrefix(key, "LC_") || strings.HasPrefix(key, "SSL_CERT_") || strings.HasPrefix(key, "GIT_") {
+			if strings.HasPrefix(key, "LC_") || strings.HasPrefix(key, "SSL_CERT_") {
 				values[key] = value
 			}
 		}

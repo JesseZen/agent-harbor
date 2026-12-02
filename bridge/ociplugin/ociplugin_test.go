@@ -53,7 +53,6 @@ func newFixture(t *testing.T) (*fixtureRegistry, string) {
 	t.Setenv("OCI_TOKEN_FILE", "")
 	t.Setenv("OCI_TOKEN", "fixture-registry-secret")
 	t.Setenv("OCI_USERNAME", "fixture-registry-user")
-	t.Setenv("OCI_INSECURE_HTTP", "")
 	f := &fixtureRegistry{
 		blobs: make(map[string][]byte), manifests: make(map[string]fixtureManifest),
 		puts: make(map[string]int), pending: make(map[string][]byte),
@@ -132,12 +131,15 @@ func (f *fixtureRegistry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if ref == fixtureTag {
 				fault, f.rootFault = f.rootFault, ""
 			}
-			if fault == "reject" {
-				w.WriteHeader(http.StatusInternalServerError)
+			switch fault {
+			case "reject":
+				w.WriteHeader(http.StatusBadRequest)
 				return
-			}
-			if fault == "timeout before publish" {
+			case "timeout before publish":
 				w.WriteHeader(http.StatusGatewayTimeout)
+				return
+			case "bad gateway before publish":
+				w.WriteHeader(http.StatusBadGateway)
 				return
 			}
 			f.manifests[ref] = fixtureManifest{body, d}
@@ -288,7 +290,7 @@ func restCall(t *testing.T, s restServer, method, path, body string, code int) *
 func fileName(n int) string { return fmt.Sprintf("%064x", n) }
 
 func TestTargetAndCredentialChain(t *testing.T) {
-	t.Setenv("OCI_INSECURE_HTTP", "")
+	t.Setenv("OCI_INSECURE_HTTP", "1")
 	for _, tc := range []struct {
 		raw, scheme, host, tag string
 	}{
@@ -421,7 +423,6 @@ func TestBearerAuthRefreshAndScope(t *testing.T) {
 	t.Setenv("OCI_TOKEN_FILE", "")
 	t.Setenv("OCI_TOKEN", "registry-secret")
 	t.Setenv("OCI_USERNAME", "registry-user")
-	t.Setenv("OCI_INSECURE_HTTP", "")
 	var calls, generation atomic.Int64
 	generation.Store(1)
 	realm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -480,7 +481,7 @@ func TestBearerAuthRefreshAndScope(t *testing.T) {
 func TestPresignedRedirectAndFileReplay(t *testing.T) {
 	t.Setenv("OCI_TOKEN_FILE", "")
 	t.Setenv("OCI_TOKEN", "registry-secret")
-	t.Setenv("OCI_INSECURE_HTTP", "")
+	t.Setenv("OCI_INSECURE_HTTP", "1")
 	const signed = "sig=%2f%2B+&empty=&ordered=z"
 	data := strings.Repeat("encrypted pack\n", 1024)
 	d := describe([]byte(data), blobMedia)
@@ -585,11 +586,7 @@ func TestPresignedRedirectAndFileReplay(t *testing.T) {
 	}
 	bad, _ := url.Parse("http://example.org/upload")
 	if r.allowURL(bad, &r.origin) {
-		t.Error("public HTTP URL was permitted without explicit opt-in")
-	}
-	r.insecure = true
-	if !r.allowURL(bad, &r.origin) || r.allowURL(insecure, secure) {
-		t.Error("explicit insecure mode did not enforce the downgrade boundary")
+		t.Error("public HTTP URL was permitted")
 	}
 }
 
@@ -853,7 +850,7 @@ func TestGroupCommitRollbackLostResponseAndConflict(t *testing.T) {
 	s.store.writes <- remove
 	s.store.writes <- add
 	for _, result := range []chan error{remove.result, add.result} {
-		if err := <-result; err == nil || !strings.Contains(err.Error(), "HTTP 500") {
+		if err := <-result; err == nil || !strings.Contains(err.Error(), "HTTP 400") {
 			t.Fatalf("failed batch result = %v", err)
 		}
 	}
@@ -892,30 +889,37 @@ func TestGroupCommitRollbackLostResponseAndConflict(t *testing.T) {
 }
 
 func TestUnresolvedRootBlocksLaterWrites(t *testing.T) {
-	f, locator := newFixture(t)
-	seed, _ := f.seedSingle(t, map[string]string{"config": "config"})
-	f.mu.Lock()
-	f.rootFault = "timeout before publish"
-	f.mu.Unlock()
-	s := newStore(registryFor(t, locator))
-	t.Cleanup(func() {
-		if err := s.close(); !errors.Is(err, errUncertain) {
-			t.Errorf("shutdown error = %v, want unresolved write", err)
-		}
-	})
-	rest := restServer{store: s, secret: restSecret}
-	first, later := "/data/"+fileName(1), "/data/"+fileName(2)
-	restCall(t, rest, http.MethodPost, first, "pending pack", 500)
-	restCall(t, rest, http.MethodPost, later, "later pack", 500)
-	restCall(t, rest, http.MethodDelete, first, "", 500)
-	restCall(t, rest, http.MethodHead, first, "", 404)
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.puts[fixtureTag] != 1 || f.manifests[fixtureTag].desc.Digest != seed.root {
-		t.Fatal("a subsequent mutation reached the root tag after an ambiguous timeout")
-	}
-	if _, uploaded := f.blobs[describe([]byte("later pack"), blobMedia).Digest]; uploaded {
-		t.Fatal("a subsequent upload reached the registry after an ambiguous timeout")
+	for _, fault := range []string{"timeout before publish", "bad gateway before publish"} {
+		t.Run(fault, func(t *testing.T) {
+			f, locator := newFixture(t)
+			seed, _ := f.seedSingle(t, map[string]string{"config": "config"})
+			f.mu.Lock()
+			f.rootFault = fault
+			f.mu.Unlock()
+			s := newStore(registryFor(t, locator))
+			t.Cleanup(func() {
+				if err := s.close(); !errors.Is(err, errUncertain) {
+					t.Errorf("shutdown error = %v, want unresolved write", err)
+				}
+			})
+			rest := restServer{store: s, secret: restSecret}
+			first, later := "/data/"+fileName(1), "/data/"+fileName(2)
+			restCall(t, rest, http.MethodPost, first, "pending pack", 500)
+			if !s.unresolved.Load() {
+				t.Error("store did not mark the root write unresolved")
+			}
+			restCall(t, rest, http.MethodPost, later, "later pack", 500)
+			restCall(t, rest, http.MethodDelete, first, "", 500)
+			restCall(t, rest, http.MethodHead, first, "", 404)
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if f.puts[fixtureTag] != 1 || f.manifests[fixtureTag].desc.Digest != seed.root {
+				t.Fatal("a subsequent mutation reached the root tag after an ambiguous PUT")
+			}
+			if _, uploaded := f.blobs[describe([]byte("later pack"), blobMedia).Digest]; uploaded {
+				t.Fatal("a subsequent upload reached the registry after an ambiguous PUT")
+			}
+		})
 	}
 }
 

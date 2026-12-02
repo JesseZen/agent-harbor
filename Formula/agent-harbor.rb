@@ -1,26 +1,26 @@
 class AgentHarbor < Formula
   desc "AI CLI sessions with Profiles, conversation recovery and optional routing"
   homepage "https://github.com/JesseZen/agent-harbor"
-  version "0.1.0-dev.17"
+  version "0.1.0-dev.18"
   license "MIT"
 
   on_macos do
     if Hardware::CPU.arm?
-      url "https://github.com/JesseZen/agent-harbor/releases/download/v0.1.0-dev.17/agent-harbor-v0.1.0-dev.17-darwin-arm64.tar.gz"
-      sha256 "c5243e7cdd86d0e5034c56b01d136f496a1ba971b626ac878c50cea2c42b0ee3"
+      url "https://github.com/JesseZen/agent-harbor/releases/download/v0.1.0-dev.18/agent-harbor-v0.1.0-dev.18-darwin-arm64.tar.gz"
+      sha256 "17bfaedc94ce27fffcaad14eb4831f02c58f1b9ff8bdf7295f47722af305d884"
     else
-      url "https://github.com/JesseZen/agent-harbor/releases/download/v0.1.0-dev.17/agent-harbor-v0.1.0-dev.17-darwin-amd64.tar.gz"
-      sha256 "cd75729960eebb6d32eb17e6e39bdc8968b9cf2cdb986419102077eea9c38876"
+      url "https://github.com/JesseZen/agent-harbor/releases/download/v0.1.0-dev.18/agent-harbor-v0.1.0-dev.18-darwin-amd64.tar.gz"
+      sha256 "b8d39c5fe9371b7e40df5a5414f4f4576c537ae8e0ccdd8dac32be4f345b0565"
     end
   end
 
   on_linux do
     if Hardware::CPU.arm?
-      url "https://github.com/JesseZen/agent-harbor/releases/download/v0.1.0-dev.17/agent-harbor-v0.1.0-dev.17-linux-arm64.tar.gz"
-      sha256 "19a9913f4a6ec45b10bd8e4f78f79951919ce74ccc79b28ec09204800dbd6ff8"
+      url "https://github.com/JesseZen/agent-harbor/releases/download/v0.1.0-dev.18/agent-harbor-v0.1.0-dev.18-linux-arm64.tar.gz"
+      sha256 "4c70b766857c6ca82f6b56f86dcedb99e169ac46a3501a674a4010da1c3c4a61"
     else
-      url "https://github.com/JesseZen/agent-harbor/releases/download/v0.1.0-dev.17/agent-harbor-v0.1.0-dev.17-linux-amd64.tar.gz"
-      sha256 "8cb8322af9d6001866feeadd89f5705b64544f7edfe4cf60d902ea99e33efeec"
+      url "https://github.com/JesseZen/agent-harbor/releases/download/v0.1.0-dev.18/agent-harbor-v0.1.0-dev.18-linux-amd64.tar.gz"
+      sha256 "dcdf8e7ebf53d40c3ce03844147ae15a52807200e1558b1cd68efb9b6a304aad"
     end
   end
 
@@ -38,7 +38,7 @@ class AgentHarbor < Formula
       Accounts, configuration and conversations are retained on uninstall.
       This is a development candidate with local Herdr and Magpie patches.
 
-      Release notes: https://github.com/JesseZen/agent-harbor/releases/tag/v0.1.0-dev.17
+      Release notes: https://github.com/JesseZen/agent-harbor/releases/tag/v0.1.0-dev.18
     HARBOR_CAVEATS
   end
 

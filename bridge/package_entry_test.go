@@ -1,12 +1,135 @@
 package main
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
+
+type homebrewUpgradeFixture struct {
+	oldBin, newBin, selector string
+}
+
+func newHomebrewUpgradeFixture(t *testing.T, root string, harborScript func(string) string) homebrewUpgradeFixture {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := filepath.Join(root, "test's Homebrew")
+	versions := filepath.Join(prefix, "Cellar", "agent-harbor")
+	selector := filepath.Join(prefix, "opt", "agent-harbor")
+	for _, version := range []string{"old", "new"} {
+		dir := filepath.Join(versions, version, "libexec")
+		writeExecScript(t, filepath.Join(dir, "agent-harbor"), harborScript(version))
+		for _, companion := range []string{"herdr", "magpie", "codex-auth"} {
+			writeExecScript(t, filepath.Join(dir, companion), "#!/bin/sh\nexit 1\n")
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(selector), 0700); err != nil {
+		t.Fatal(err)
+	}
+	oldRelease := filepath.Join(versions, "old")
+	if err := os.Symlink(oldRelease, selector); err != nil {
+		t.Fatal(err)
+	}
+	return homebrewUpgradeFixture{
+		oldBin:   filepath.Join(oldRelease, "libexec", "agent-harbor"),
+		newBin:   filepath.Join(versions, "new", "libexec", "agent-harbor"),
+		selector: selector,
+	}
+}
+
+func (f homebrewUpgradeFixture) installLauncher(t *testing.T, state string) {
+	t.Helper()
+	entry, err := packageEntryFor(f.oldBin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := entry.installWorkspaceEntry(workspacePackageEntry(state)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f homebrewUpgradeFixture) upgrade(t *testing.T) {
+	t.Helper()
+	nextSelector := f.selector + ".next"
+	if err := os.Symlink(filepath.Dir(filepath.Dir(f.newBin)), nextSelector); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(nextSelector, f.selector); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Dir(filepath.Dir(f.oldBin))); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCodexStatusLineAndAGYContextHookFollowPackageUpgrade(t *testing.T) {
+	root := t.TempDir()
+	state := filepath.Join(root, "workspace")
+	pkg := newHomebrewUpgradeFixture(t, root, func(version string) string {
+		return "#!/bin/sh\nprintf '%s\\n' " + version + " \"$@\"\n"
+	})
+	pkg.installLauncher(t, state)
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", state)
+	t.Setenv("AGENT_HARBOR_DEV_IDENTITY_EXECUTABLE", pkg.oldBin)
+	oldProbe := probeCodexStatusLineCapability
+	probeCodexStatusLineCapability = func(context.Context, string, []string) bool { return true }
+	t.Cleanup(func() { probeCodexStatusLineCapability = oldProbe })
+
+	s := session{ID: "sess-1", CLI: "codex", Mode: "local", CodexOptions: &codexOptions{StatusLine: "harbor"}}
+	profile := profileClientEnvironment{Kind: profileIsolated, Home: filepath.Join(root, "codex")}
+	args, ok, note := buildCodexStatusLineInjection(context.Background(), "/fixture/codex", profile, s, "run-1")
+	if !ok {
+		t.Fatal(note)
+	}
+	if err := ensureIsolatedCodexStatusLineMCPStub(profile, args.harborBin); err != nil {
+		t.Fatal(err)
+	}
+	mcpCommand := "mcp_servers.agent_harbor_statusline.command=" + strconv.Quote(workspacePackageEntry(state))
+	if !strings.Contains(strings.Join(args.local, "\n"), mcpCommand) || !strings.Contains(strings.Join(args.server, "\n"), mcpCommand) {
+		t.Fatalf("Codex injection does not use the workspace launcher: %+v", args)
+	}
+	config, err := os.ReadFile(filepath.Join(profile.Home, "config.toml"))
+	if err != nil || !strings.Contains(string(config), "command = "+strconv.Quote(args.harborBin)) {
+		t.Fatalf("Codex stub does not use the injected command: %q, %v", config, err)
+	}
+
+	hookBin, err := resolveHarborCallbackExecutable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hook string
+	for _, template := range hookTemplatesForClient(agyClient) {
+		if template.ID == "harbor-context-notice" {
+			hook = template.Command
+		}
+	}
+	if hook == "" {
+		t.Fatal("missing agy context notice template")
+	}
+	check := func(version string) {
+		t.Helper()
+		codex := exec.Command(args.harborBin, "_codex-statusline")
+		codex.Env = []string{"PATH=/nonexistent"}
+		if out, err := codex.CombinedOutput(); err != nil || string(out) != version+"\n_codex-statusline\n" {
+			t.Fatalf("Codex status line dispatch = %q, %v", out, err)
+		}
+		agy := exec.Command("/bin/sh", "-c", hook)
+		agy.Env = []string{"PATH=/usr/bin:/bin", "AGENT_HARBOR_BIN=" + hookBin, "AGENT_HARBOR_SESSION_ID=sess-1"}
+		if out, err := agy.CombinedOutput(); err != nil || string(out) != version+"\n_context-notice\n--at\n90%\n" {
+			t.Fatalf("agy context hook dispatch = %q, %v", out, err)
+		}
+	}
+	check("old")
+	pkg.upgrade(t)
+	check("new")
+}
 
 func TestWorkspacePackageEntryFollowsVerifiedRelease(t *testing.T) {
 	for _, method := range []string{"script", "homebrew"} {

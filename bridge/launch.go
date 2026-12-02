@@ -240,7 +240,7 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 		"AGENT_HARBOR_SESSION_ID": &sessionIDEnv,
 		"AH_SESSION_RUN_TOKEN":    &runTokenEnv,
 	}
-	if ahBin, binErr := resolvedExecutable(); binErr == nil && ahBin != "" {
+	if ahBin, binErr := resolveHarborCallbackExecutable(); binErr == nil && ahBin != "" {
 		envUpdates["AGENT_HARBOR_BIN"] = &ahBin
 	}
 	cmd.Env = replaceEnvironment(cmd.Env, envUpdates)

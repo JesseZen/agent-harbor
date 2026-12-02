@@ -9,7 +9,8 @@ Herdr is licensed under Apache-2.0; its license and bundled dependency notices a
 ## Live popup upgrade
 
 Packaged workspaces use a private launcher for the Harbor, Settings and Magpie
-shortcuts, the status command and plugin pane entrypoints. The launcher verifies
+shortcuts, the status command, plugin pane entrypoints, client status lines,
+and the Harbor executable passed to client hooks. The launcher verifies
 the script installation's `current` or the formula's `opt` and uses the matching
 bundled executables. If a live server passes the former bundled Herdr executable
 path to a new plugin pane, the launcher selects the verified current companion

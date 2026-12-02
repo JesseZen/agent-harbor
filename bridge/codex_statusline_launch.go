@@ -35,22 +35,18 @@ var (
 )
 
 func defaultResolveHarborExecutable() (string, error) {
-	exe, err := os.Executable()
-	if err != nil || strings.TrimSpace(exe) == "" {
+	executable, err := resolveHarborCallbackExecutable()
+	if err != nil || executable == "" {
 		return "", errors.New("Harbor executable path is unavailable")
 	}
-	resolved, err := filepath.EvalSymlinks(exe)
-	if err != nil {
-		resolved = exe
-	}
-	if !filepath.IsAbs(resolved) {
+	if !filepath.IsAbs(executable) {
 		return "", errors.New("Harbor executable path is not absolute")
 	}
-	info, err := os.Stat(resolved)
+	info, err := os.Stat(executable)
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
 		return "", errors.New("Harbor executable is not runnable")
 	}
-	return resolved, nil
+	return executable, nil
 }
 
 func defaultCodexSupportsStatusLine(ctx context.Context, binary string, env []string) bool {

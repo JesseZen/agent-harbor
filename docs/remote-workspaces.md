@@ -109,6 +109,12 @@ probes and bridges. Process, file and socket ownership checks stay on the server
 that owns them. Terminal transport, rendering, navigation and reconnects remain
 Herdr's responsibility; Harbor does not implement a second terminal protocol.
 
+For packaged workspaces, the remote wrapper follows the workspace's verified
+package launcher for Harbor and the bundled Herdr. To migrate a workspace
+prepared by an older version, run `ah remote prepare --state /srv/harbor-state`
+once on the server with the updated Harbor. This preserves the saved workspace
+ID and remote executable path.
+
 `bridge/tests/remote_workspace.py` exercises real SSH between two isolated Linux
 environments, native Herdr UI, a remote Harbor popup and native Codex against a
 synthetic provider. It checks completion after client termination, matching

@@ -88,6 +88,29 @@ func workspacePackageEntry(root string) string {
 	return filepath.Join(root, "herdr", "bin", "agent-harbor")
 }
 
+// Callbacks can outlive the executable that registered them. Reuse the
+// verified launcher already installed by this workspace when available.
+func workspaceLaunchExecutable(root, executable string) string {
+	if entry, err := packageEntryFor(executable); err == nil && entry.selector != "" {
+		launcher := workspacePackageEntry(root)
+		if regularContent(launcher, entry.workspaceScript()) && workspaceEntryMode(launcher) == nil {
+			return launcher
+		}
+	}
+	return executable
+}
+
+func resolveHarborCallbackExecutable() (string, error) {
+	executable, err := resolvedExecutable()
+	if err != nil {
+		return "", err
+	}
+	if root, err := bridgeHome(); err == nil {
+		executable = workspaceLaunchExecutable(root, executable)
+	}
+	return executable, nil
+}
+
 func (p packageEntry) installWorkspaceEntry(path string) error {
 	contents := p.workspaceScript()
 	if regularContent(path, contents) {

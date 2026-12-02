@@ -135,7 +135,15 @@ func prepareRemoteWorkspace(root string, native bool) (remoteWorkspace, error) {
 			return w, err
 		}
 	}
+	binary, err := resolvedExecutable()
+	if err != nil {
+		return w, err
+	}
+	launcher := workspaceLaunchExecutable(root, binary)
 	w.Herdr = herdr
+	if launcher != binary && herdr == filepath.Join(filepath.Dir(binary), "herdr") {
+		w.Herdr = launcher
+	}
 	w.Executable = filepath.Join(root, "herdr", "bin", "remote-herdr-"+w.ID)
 	w.Environment = nil
 	allowed := remoteEnvironmentKeys()
@@ -152,15 +160,8 @@ func prepareRemoteWorkspace(root string, native bool) (remoteWorkspace, error) {
 	if err := writePrivate(remoteContextPath(root), encoded); err != nil {
 		return w, err
 	}
-	binary, err := resolvedExecutable()
-	if err != nil {
-		return w, err
-	}
-	script := fmt.Sprintf("#!/bin/sh\nexec %s _remote-herdr %s %s \"$@\"\n", shellQuote(binary), shellQuote(root), shellQuote(w.ID))
-	if err := writePrivate(w.Executable, []byte(script)); err != nil {
-		return w, err
-	}
-	if err := os.Chmod(w.Executable, 0700); err != nil {
+	script := fmt.Sprintf("#!/bin/sh\nexec %s _remote-herdr %s %s \"$@\"\n", shellQuote(launcher), shellQuote(root), shellQuote(w.ID))
+	if err := writeOwnedFile(w.Executable, []byte(script), 0700); err != nil {
 		return w, err
 	}
 	w.Environment = nil
@@ -220,5 +221,10 @@ func remoteHerdr(args []string) error {
 		updates[key] = &value
 	}
 	env := replaceEnvironment(os.Environ(), updates)
-	return syscall.Exec(w.Herdr, append([]string{w.Herdr, "--session", herdrSession}, forwarded...), env)
+	argv := []string{w.Herdr}
+	if w.Herdr == workspacePackageEntry(root) {
+		argv = append(argv, "_workspace-herdr")
+	}
+	argv = append(append(argv, "--session", herdrSession), forwarded...)
+	return syscall.Exec(w.Herdr, argv, env)
 }

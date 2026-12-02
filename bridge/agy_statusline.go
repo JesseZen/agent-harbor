@@ -787,15 +787,7 @@ func buildAGYStatusLineSettings(s session, runToken string, env []string) (strin
 	if err != nil {
 		return "", err
 	}
-	// AGY keeps this command for the life of the process. A packaged workspace
-	// launcher follows upgrades even after the original executable is removed.
-	if entry, err := packageEntryFor(ahBin); err == nil && entry.selector != "" {
-		launcher := workspacePackageEntry(root)
-		if regularContent(launcher, entry.workspaceScript()) && workspaceEntryMode(launcher) == nil {
-			ahBin = launcher
-		}
-	}
-	return buildAGYStatusLineSettingsFor(ahBin, root, s, runToken, env)
+	return buildAGYStatusLineSettingsFor(workspaceLaunchExecutable(root, ahBin), root, s, runToken, env)
 }
 
 func buildAGYStatusLineSettingsFor(ahBin, stateRoot string, s session, runToken string, env []string) (string, error) {

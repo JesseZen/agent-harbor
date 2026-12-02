@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,23 +12,27 @@ import (
 func remoteFixture(t *testing.T) (testBridge, remoteWorkspace) {
 	t.Helper()
 	b := newTestBridge(t)
-	stub := `#!/bin/sh
+	writeExecScript(t, filepath.Join(b.root, "bin", "herdr"), remoteFixtureHerdr)
+	return b, prepareRemoteFixture(t, b)
+}
+
+const remoteFixtureHerdr = `#!/bin/sh
 case "$*" in
  *--version*) echo 'herdr 0.9.5';;
- *'session list --json'*) echo '{"sessions":[{"name":"agent-harbor","running":true}]}';;
+ *'session list --json'*)
+    if test -f "$HOME/server-started"; then
+        echo '{"sessions":[{"name":"agent-harbor","running":true}]}'
+    else
+        echo '{"sessions":[]}'
+    fi;;
+ *' server') touch "$HOME/server-started";;
  *'plugin link'*) echo '{}';;
  *) printf '%s\n%s\n' "$XDG_CONFIG_HOME" "$AGENT_HARBOR_BRIDGE_HOME" > "$CAPTURE"; printf '%s\n' "$@" >> "$CAPTURE";;
 esac
 `
-	if err := os.WriteFile(filepath.Join(b.root, "bin", "herdr"), []byte(stub), 0700); err != nil {
-		t.Fatal(err)
-	}
-	// A running fixture must have the matching managed configuration first.
-	stub = strings.Replace(stub, `echo '{"sessions":[{"name":"agent-harbor","running":true}]}'`, `if test -f "$HOME/server-started"; then echo '{"sessions":[{"name":"agent-harbor","running":true}]}'; else echo '{"sessions":[]}'; fi`, 1)
-	stub = strings.Replace(stub, ` *'plugin link'*)`, " *' server') touch \"$HOME/server-started\";;\n *'plugin link'*)", 1)
-	if err := os.WriteFile(filepath.Join(b.root, "bin", "herdr"), []byte(stub), 0700); err != nil {
-		t.Fatal(err)
-	}
+
+func prepareRemoteFixture(t *testing.T, b testBridge) remoteWorkspace {
+	t.Helper()
 	state := filepath.Join(b.root, "bridge")
 	if out, err := b.command("remote", "prepare", "--state", state); err == nil || !strings.Contains(out, "--native") {
 		t.Fatalf("initial prepare must require an explicit native choice: %s %v", out, err)
@@ -40,7 +45,31 @@ esac
 	if err := json.Unmarshal([]byte(output), &w); err != nil {
 		t.Fatalf("descriptor: %s %v", output, err)
 	}
-	return b, w
+	return w
+}
+
+func TestRemoteBridgeFollowsBundledPackageUpgrade(t *testing.T) {
+	b := newTestBridge(t)
+	testBinary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg := newHomebrewUpgradeFixture(t, b.root, func(version string) string {
+		return "#!/bin/sh\nexport HARBOR_PACKAGE_VERSION=" + version + "\nexec " + shellQuote(testBinary) + " -test.run=^TestBridgeProcess$ -- \"$@\"\n"
+	})
+	writeExecScript(t, filepath.Join(filepath.Dir(pkg.oldBin), "herdr"), remoteFixtureHerdr)
+	writeExecScript(t, filepath.Join(filepath.Dir(pkg.newBin), "herdr"), "#!/bin/sh\nprintf '%s\\n' \"$HARBOR_PACKAGE_VERSION\" 'new-herdr' \"$@\"\n")
+	b.env = append(b.env, "AGENT_HARBOR_DEV_IDENTITY_EXECUTABLE="+pkg.oldBin)
+	w := prepareRemoteFixture(t, b)
+	if w.Herdr != workspacePackageEntry(w.State) {
+		t.Fatalf("remote context uses a versioned Herdr path: %q", w.Herdr)
+	}
+	pkg.upgrade(t)
+	cmd := exec.Command(w.Executable, "--session", herdrSession, "status", "client")
+	cmd.Env = b.env
+	if out, err := cmd.CombinedOutput(); err != nil || string(out) != "new\nnew-herdr\n--session\nagent-harbor\nstatus\nclient\n" {
+		t.Fatalf("remote wrapper after upgrade: %q, %v", out, err)
+	}
 }
 
 func TestRemotePreparationKeepsIdentityAndDoesNotExposeEnvironment(t *testing.T) {

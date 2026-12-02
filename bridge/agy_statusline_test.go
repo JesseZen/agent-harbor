@@ -1110,34 +1110,13 @@ func TestAGYStatusLineCommandSurvivesHomebrewUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prefix := filepath.Join(root, "test's Homebrew")
-	versions := filepath.Join(prefix, "Cellar", "agent-harbor")
-	selector := filepath.Join(prefix, "opt", "agent-harbor")
-	for _, version := range []string{"old", "new"} {
-		dir := filepath.Join(versions, version, "libexec")
-		writeExecScript(t, filepath.Join(dir, "agent-harbor"), "#!/bin/sh\nIFS= read -r payload\nprintf '%s\\n' "+version+" \"$@\" \"$payload\"\n")
-		for _, companion := range []string{"herdr", "magpie", "codex-auth"} {
-			writeExecScript(t, filepath.Join(dir, companion), "#!/bin/sh\nexit 1\n")
-		}
-	}
-	if err := os.MkdirAll(filepath.Dir(selector), 0700); err != nil {
-		t.Fatal(err)
-	}
-	oldRelease := filepath.Join(versions, "old")
-	if err := os.Symlink(oldRelease, selector); err != nil {
-		t.Fatal(err)
-	}
-	oldBin := filepath.Join(oldRelease, "libexec", "agent-harbor")
+	pkg := newHomebrewUpgradeFixture(t, root, func(version string) string {
+		return "#!/bin/sh\nIFS= read -r payload\nprintf '%s\\n' " + version + " \"$@\" \"$payload\"\n"
+	})
 	state := filepath.Join(root, "test's workspace")
 	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", state)
-	t.Setenv("AGENT_HARBOR_DEV_IDENTITY_EXECUTABLE", oldBin)
-	entry, err := packageEntryFor(oldBin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := entry.installWorkspaceEntry(workspacePackageEntry(state)); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv("AGENT_HARBOR_DEV_IDENTITY_EXECUTABLE", pkg.oldBin)
+	pkg.installLauncher(t, state)
 	s := session{ID: "session-1", CLI: agyClient, AGYOptions: &agyOptions{StatusLine: "harbor"}}
 	settings, err := buildAGYStatusLineSettings(s, "run-1", nil)
 	if err != nil {
@@ -1163,16 +1142,7 @@ func TestAGYStatusLineCommandSurvivesHomebrewUpgrade(t *testing.T) {
 		}
 	}
 	check("old")
-	nextSelector := selector + ".next"
-	if err := os.Symlink(filepath.Join(versions, "new"), nextSelector); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(nextSelector, selector); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.RemoveAll(oldRelease); err != nil {
-		t.Fatal(err)
-	}
+	pkg.upgrade(t)
 	check("new")
 }
 

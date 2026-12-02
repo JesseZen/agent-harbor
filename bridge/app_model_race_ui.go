@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
@@ -74,9 +73,9 @@ func (m harborModel) raceModelsPage() uiPage {
 	case m.race.catalogErr != "" && len(m.race.catalog) == 0:
 		p.line(paint(fg("bad"), "Failed to load models: "+cleanUI(m.race.catalogErr)))
 	case len(rows) == 0 && m.race.modelsFilter != "":
-		p.emptyState("No matching models.")
+		p.list(uiListSpec{Items: nil, EmptyText: "No matching models."})
 	case len(rows) == 0:
-		p.emptyState("No models returned by this Magpie gateway.")
+		p.list(uiListSpec{Items: nil, EmptyText: "No models returned by this Magpie gateway."})
 	default:
 		cursor := max(0, min(m.race.modelsCursor, len(rows)-1))
 		focused := rows[cursor]
@@ -104,80 +103,38 @@ func (m harborModel) raceModelsPage() uiPage {
 			showGroups = len(distinct) >= 2 || (hasNamed && len(rows) >= 3)
 		}
 
-		type displayItem struct {
-			isGroup bool
-			title   string
-			count   int
-			rowIdx  int
-		}
-		var items []displayItem
-		cursorItemIdx := 0
-		if showGroups {
-			for i := 0; i < len(rows); {
-				gk, gtitle := catalogModelGroup(rows[i])
-				j := i + 1
-				for j < len(rows) {
-					nk, _ := catalogModelGroup(rows[j])
-					if nk != gk {
-						break
-					}
-					j++
-				}
-				items = append(items, displayItem{isGroup: true, title: gtitle, count: j - i})
-				for k := i; k < j; k++ {
-					if k == cursor {
-						cursorItemIdx = len(items)
-					}
-					items = append(items, displayItem{rowIdx: k})
-				}
-				i = j
-			}
-		} else {
-			items = make([]displayItem, len(rows))
-			for i := range rows {
-				items[i] = displayItem{rowIdx: i}
-			}
-			cursorItemIdx = cursor
-		}
-
-		start := m.listStart(cursorItemIdx, listCap)
-		if start > 0 && start < len(items) && !items[start].isGroup && items[start-1].isGroup && cursorItemIdx-(start-1) < listCap {
-			start--
-		}
-		p.ListStart = start
-
-		maxIDW := 0
-		for _, r := range rows {
-			if w := ansi.StringWidth(r.ID); w > maxIDW {
-				maxIDW = w
-			}
-		}
-		maxCol := max(18, (m.width-2)*48/100)
-		p.FieldColumn = max(18, min(maxIDW+6, maxCol))
-
-		listTop := len(p.Lines)
-		for i := start; i < min(len(items), start+listCap); i++ {
-			it := items[i]
-			if it.isGroup {
-				p.groupBand(it.title, strconv.Itoa(it.count))
-				continue
-			}
-			cm := rows[it.rowIdx]
-			noteText := catalogModelRowNote(cm, showGroups)
+		listItems := make([]uiListItem, len(rows))
+		for i, cm := range rows {
+			gk, gtitle := catalogModelGroup(cm)
 			id := "race-model:" + cm.ID
-			p.listRow(id, "", cm.ID, noteText, m.rowStyle(id, it.rowIdx == cursor && !m.race.modelsSearching, false))
-			if m.race.modelsFilter != "" {
-				p.Lines[len(p.Lines)-1] = highlightSearch(p.Lines[len(p.Lines)-1], m.race.modelsFilter)
+			listItems[i] = uiListItem{
+				ID:         id,
+				Label:      cm.ID,
+				Value:      catalogModelRowNote(cm, showGroups),
+				GroupKey:   gk,
+				GroupTitle: gtitle,
+				Row:        m.rowStyle(id, i == cursor && !m.race.modelsSearching, false),
 			}
 		}
-		p.scrollRail(listTop, len(p.Lines)-listTop, len(items), start)
+
+		p.list(uiListSpec{
+			Items:       listItems,
+			Height:      listCap,
+			Cursor:      cursor,
+			ShowGroups:  showGroups,
+			Query:       m.race.modelsFilter,
+			ListStartFn: m.listStart,
+		})
 
 		if infoLines > 0 {
+			lineW := uiListLineWidth(m.width)
 			div := "─"
+			ellipsis := "…"
 			if asciiUI() {
 				div = "-"
+				ellipsis = "."
 			}
-			p.line(paint(fg("border"), strings.Repeat(div, max(1, m.width-2))))
+			p.line(paint(fg("border"), strings.Repeat(div, lineW)))
 			efforts := m.raceModelEfforts(focused.ID)
 			effortText := "Efforts: none advertised"
 			if len(efforts) > 0 {
@@ -191,14 +148,14 @@ func (m harborModel) raceModelsPage() uiPage {
 				headParts = append(headParts, cleanUI(focused.DisplayName))
 			}
 			headParts = append(headParts, effortText)
-			p.line(paint(fg("value"), ansi.Truncate(strings.Join(headParts, " · "), max(1, m.width-2), "…")))
+			p.line(paint(fg("value"), ansi.Truncate(strings.Join(headParts, " · "), lineW, ellipsis)))
 			if infoLines >= 3 {
 				desc := cleanMagpieModelDescription(focused.Description, focused.MagpieLabel)
 				if desc == "" {
 					desc = cleanUI(focused.Description)
 				}
 				if desc != "" {
-					p.line(paint(fg("muted"), ansi.Truncate(desc, max(1, m.width-2), "…")))
+					p.line(paint(fg("muted"), ansi.Truncate(desc, lineW, ellipsis)))
 				}
 			}
 		}

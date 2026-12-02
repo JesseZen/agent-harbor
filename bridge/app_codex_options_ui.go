@@ -8,9 +8,20 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
+func optionsColumnsSpec() uiColumnsSpec {
+	return uiColumnsSpec{
+		MinWidth:    90,
+		MinHeight:   12,
+		LeftPercent: 43,
+		MinLeft:     42,
+		MaxLeft:     50,
+		MinRight:    24,
+	}
+}
+
 func (m harborModel) codexOptionsIsSplit() bool {
 	editor := m.codexEditor
-	if editor.mode == "confirm" || editor.mode == "restart-confirm" || editor.mode == "project" || m.width < 90 {
+	if editor.mode == "confirm" || editor.mode == "restart-confirm" || editor.mode == "project" {
 		return false
 	}
 	page := newUIPage(m.width, m.height)
@@ -18,7 +29,7 @@ func (m harborModel) codexOptionsIsSplit() bool {
 	page.shortcuts(actions, "")
 	page.Hint = hint
 	capacity := max(1, page.Height-len(page.shortcutBar().Lines))
-	return capacity >= 13
+	return resolveUIColumnLayout(m.width, capacity-1, optionsColumnsSpec()).Split
 }
 
 func (m harborModel) codexOptionsPage() (uiPage, bool) {
@@ -36,12 +47,17 @@ func (m harborModel) codexOptionsPage() (uiPage, bool) {
 	capacity := max(1, page.Height-len(page.shortcutBar().Lines))
 	switch {
 	case split:
-		leftWidth := max(42, min(50, page.Width*43/100))
-		left := newUIPage(leftWidth+2, capacity)
-		right := newUIPage(page.Width-leftWidth-4, max(capacity, len(editor.directoryDraft)+len(editor.fieldChoices())+10))
-		m.codexOptionOverview(&left, true)
-		focused := m.codexOptionDetail(&right, editor.mode == "")
-		page.codexOptionColumns(left, right, capacity-1, focused)
+		bodyH := max(1, capacity-1)
+		layout := resolveUIColumnLayout(page.Width, bodyH, optionsColumnsSpec())
+		left, right := layout.newPanes()
+		leftFocused := m.codexOptionOverview(&left, true)
+		rightFocused := m.codexOptionDetail(&right, editor.mode == "")
+		page.columns(left, right, uiColumnsOptions{
+			Height:        bodyH,
+			LeftFocus:     leftFocused,
+			RightFocus:    rightFocused,
+			UseRightFocus: true,
+		})
 		return page.finish(0), true
 	case editor.mode == "restart-confirm" && editor.session != nil:
 		focused := renderOptionsRestartConfirm(&page, *editor.session, codexRestartChangeSummary(editor), m.notice)
@@ -293,15 +309,7 @@ func (m harborModel) codexOptionDetail(page *uiPage, preview bool) int {
 		if editor.mode == "project" {
 			label = "Project for effective defaults"
 		}
-		if preview {
-			page.line(paint(fg("label").Bold(true), label))
-		} else {
-			headPrefix := "▸ "
-			if asciiUI() {
-				headPrefix = "> "
-			}
-			page.line(paint(fg("brand").Bold(true), headPrefix+label))
-		}
+		page.columnHeader(label, !preview)
 		switch editor.mode {
 		case "number", "path", "project":
 			placeholder := "Percent (0–100) · empty = inherited"
@@ -456,34 +464,5 @@ func (editor codexOptionEditor) choiceDescription(choice string) string {
 			return "Automatic will use " + editor.automaticResponses.label() + "."
 		}
 		return "Automatic uses Lite when the selected route advertises it."
-	}
-}
-
-func (page *uiPage) codexOptionColumns(left, right uiPage, height, focused int) {
-	top := len(page.Lines)
-	leftWidth := left.Width - 2
-	divider := paint(fg("border"), " │ ")
-	start := max(0, focused-height+1)
-	total := len(right.Lines)
-	right.Lines = right.Lines[start:min(start+height, total)]
-	right.scrollRail(0, len(right.Lines), total, start)
-	rows := max(height, max(len(left.Lines), len(right.Lines)))
-	for index := 0; index < rows; index++ {
-		leftLine, rightLine := "", ""
-		if index < len(left.Lines) {
-			leftLine = left.Lines[index]
-		}
-		if index < len(right.Lines) {
-			rightLine = right.Lines[index]
-		}
-		page.line(leftLine + strings.Repeat(" ", max(0, leftWidth-ansi.StringWidth(leftLine))) + divider + rightLine)
-	}
-	for _, hit := range left.Hits {
-		page.hit(hit.ID, hit.X, top+hit.Y, hit.W, hit.H)
-	}
-	for _, hit := range right.Hits {
-		if hit.Y >= start && hit.Y < start+height {
-			page.hit(hit.ID, hit.X+leftWidth+3, top+hit.Y-start, hit.W, hit.H)
-		}
 	}
 }

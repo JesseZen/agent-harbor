@@ -8,7 +8,7 @@ import (
 )
 
 func (m harborModel) agyOptionsIsSplit() bool {
-	if m.agyEditor.mode == "restart-confirm" || m.width < 90 {
+	if m.agyEditor.mode == "restart-confirm" {
 		return false
 	}
 	page := newUIPage(m.width, m.height)
@@ -16,7 +16,7 @@ func (m harborModel) agyOptionsIsSplit() bool {
 	page.shortcuts(actions, "")
 	page.Hint = hint
 	capacity := max(1, page.Height-len(page.shortcutBar().Lines))
-	return capacity >= 13
+	return resolveUIColumnLayout(m.width, capacity-1, optionsColumnsSpec()).Split
 }
 
 func (m harborModel) agyOptionsPage() (uiPage, bool) {
@@ -34,12 +34,17 @@ func (m harborModel) agyOptionsPage() (uiPage, bool) {
 	capacity := max(1, page.Height-len(page.shortcutBar().Lines))
 	switch {
 	case split:
-		leftWidth := max(42, min(50, page.Width*43/100))
-		left := newUIPage(leftWidth+2, capacity)
-		right := newUIPage(page.Width-leftWidth-4, max(capacity, len(editor.directoryDraft)+len(editor.fieldChoices())+10))
-		m.agyOptionOverview(&left, true)
-		focused := m.agyOptionDetail(&right, editor.mode == "")
-		page.codexOptionColumns(left, right, capacity-1, focused)
+		bodyH := max(1, capacity-1)
+		layout := resolveUIColumnLayout(page.Width, bodyH, optionsColumnsSpec())
+		left, right := layout.newPanes()
+		leftFocused := m.agyOptionOverview(&left, true)
+		rightFocused := m.agyOptionDetail(&right, editor.mode == "")
+		page.columns(left, right, uiColumnsOptions{
+			Height:        bodyH,
+			LeftFocus:     leftFocused,
+			RightFocus:    rightFocused,
+			UseRightFocus: true,
+		})
 		return page.finish(0), true
 	case editor.mode == "restart-confirm" && editor.session != nil:
 		focused := renderOptionsRestartConfirm(&page, *editor.session, agyRestartChangeSummary(editor), m.notice)
@@ -282,15 +287,7 @@ func (m harborModel) agyOptionDetail(page *uiPage, preview bool) int {
 	label := agyOptionLabels[editor.field]
 	choice := editor.currentChoice()
 	focused := len(page.Lines)
-	if preview {
-		page.line(paint(fg("label").Bold(true), label))
-	} else {
-		headPrefix := "▸ "
-		if asciiUI() {
-			headPrefix = "> "
-		}
-		page.line(paint(fg("brand").Bold(true), headPrefix+label))
-	}
+	page.columnHeader(label, !preview)
 	switch editor.mode {
 	case "model", "compact", "path":
 		placeholder := "Model ID, e.g. gemini-4-neon-high · empty = inherited"

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Isolated Herdr 0.9.5 / tmux 4-size popup + local Race Web acceptance."""
 
+from __future__ import annotations
+
 import argparse
 import http.cookiejar
 import http.server
@@ -11,28 +13,18 @@ import re
 import shlex
 import shutil
 import stat
-import subprocess
-import tempfile
 import threading
 import time
 import urllib.parse
 import urllib.request
 
-NATIVE_MAGICS = (
-    b"\x7fELF",
-    b"\xfe\xed\xfa\xce",
-    b"\xce\xfa\xed\xfe",
-    b"\xfe\xed\xfa\xcf",
-    b"\xcf\xfa\xed\xfe",
-    b"\xca\xfe\xba\xbe",
-    b"\xbe\xba\xfe\xca",
-    b"\xca\xfe\xba\xbf",
-    b"\xbf\xba\xfe\xca",
+from popup_harness import (
+    OUTER_SIZES,
+    PopupWorkspace,
+    make_canonical_tempdir,
+     str_cells,
+    verify_native_binary,
 )
-
-
-def is_native_binary(path: pathlib.Path) -> bool:
-    return path.is_file() and path.read_bytes()[:4] in NATIVE_MAGICS
 
 
 def start_mock_modeltrace():
@@ -83,6 +75,19 @@ def start_mock_modeltrace():
     return srv
 
 
+MOCK_MODELS = [
+    {"id": "auto/coding", "owned_by": "magpie", "magpie_label": "Coding · routing group"},
+    {"id": "aihub/gpt-6.2-sol", "owned_by": "aihub", "supports_responses_lite": True},
+    {"id": "aihub/gpt-6.1-codex", "owned_by": "aihub", "magpie_label": "GPT-6.1 Codex · fast coding specialist"},
+    {"id": "aihub/o5-mini", "owned_by": "aihub", "magpie_label": "O5 Mini · compact reasoning model"},
+    {"id": "anthropic/claude-sonnet", "owned_by": "anthropic", "magpie_label": "Claude Sonnet · balanced writing and code"},
+    {"id": "anthropic/claude-opus", "owned_by": "anthropic", "magpie_label": "Claude Opus · deep synthesis"},
+    {"id": "anthropic/claude-haiku", "owned_by": "anthropic", "magpie_label": "Claude Haiku · low latency"},
+    {"id": "google/gemini-4-neon", "owned_by": "google", "magpie_label": "Gemini 4 Neon · multimodal long-context"},
+    {"id": "google/gemini-4-flash", "owned_by": "google", "magpie_label": "Gemini 4 Flash · high throughput"},
+]
+
+
 def start_mock_magpie():
     srv_holder = {}
     state = {"lock": threading.Lock(), "routes": {}}
@@ -115,13 +120,7 @@ def start_mock_magpie():
                     ]
                 }).encode()
             elif parsed.path == "/v1/models":
-                body = json.dumps({
-                    "data": [
-                        {"id": "auto/coding", "owned_by": "magpie", "magpie_label": "Coding · routing group"},
-                        {"id": "aihub/gpt-6.2-sol", "owned_by": "aihub", "supports_responses_lite": True},
-                        {"id": "anthropic/claude-sonnet", "owned_by": "anthropic", "magpie_label": "Claude Sonnet · anthropic"},
-                    ]
-                }).encode()
+                body = json.dumps({"data": MOCK_MODELS}).encode()
             elif parsed.path == "/v1/magpie/route":
                 qs = urllib.parse.parse_qs(parsed.query)
                 sess = (qs.get("session") or [""])[0]
@@ -202,18 +201,6 @@ def start_mock_magpie():
     return srv
 
 
-def find_owned_socket(root: pathlib.Path):
-    for sock in root.rglob("*.sock"):
-        if sock.name == "tmux.sock":
-            continue
-        try:
-            st = sock.stat()
-            return sock, (st.st_dev, st.st_ino)
-        except OSError:
-            continue
-    return None, None
-
-
 def verify_race_web_via_redirect(redirect_file_url: str):
     parsed = urllib.parse.urlparse(redirect_file_url)
     assert parsed.scheme == "file", f"expected file:// redirect, got {redirect_file_url}"
@@ -253,9 +240,9 @@ def verify_race_web_via_redirect(redirect_file_url: str):
     assert len(verified) == 1, instances
     inst_id = verified[0]["id"]
     cat = api_json(f"/api/instances/{urllib.parse.quote(inst_id)}/catalog")
-    assert len(cat["models"]) == 3, cat
+    assert len(cat["models"]) == len(MOCK_MODELS), cat
 
-    # Start a free-mixed run: 1 model x (Candy + Pelican SVG + Fingerprint + Custom)
+    # Start a free-mixed run: (Candy + Pelican SVG + Fingerprint + Custom)
     started = api_json(
         f"/api/instances/{urllib.parse.quote(inst_id)}/runs",
         method="POST",
@@ -289,33 +276,64 @@ def verify_race_web_via_redirect(redirect_file_url: str):
     assert final_run["results"][3]["state"] == "completed" and "custom-ok:Say hello" in final_run["results"][3]["output"], final_run["results"][3]
 
 
+def assert_narrow_popup_scroll_rail(screen: str, outer_cols: int) -> None:
+    """Verify popup renders a scroll rail and keeps a 1-cell breathing gap before it on narrow (<90 col) popups."""
+    lines = screen.splitlines()
+    top_idx = -1
+    for idx, ln in enumerate(lines):
+        if "┌popup" in ln:
+            top_idx = idx
+            break
+    assert top_idx >= 0, f"missing popup frame at {outer_cols} cols:\n{screen}"
+
+    thumb_cols: set[int] = set()
+    popup_rows: list[str] = []
+    for ln in lines[top_idx + 1 :]:
+        if "└─" in ln and "┘" in ln:
+            break
+        popup_rows.append(ln)
+        pos = ln.rfind("█")
+        if pos >= 0:
+            thumb_cols.add(str_cells(ln[:pos]))
+
+    assert thumb_cols, f"expected active scroll rail thumb '█' in narrow popup at {outer_cols} cols:\n{screen}"
+    rail_col = max(thumb_cols)
+
+    for ln in popup_rows:
+        # Locate character at rail_col in cell coordinates
+        cells = 0
+        prev_ch = ""
+        for ch in ln:
+            if cells == rail_col:
+                if ch in ("█", "│") and ("/" in ln or "Efforts:" in ln):
+                    assert prev_ch == " ", (
+                        f"outer_cols={outer_cols}: row touched scroll rail without 1-cell gap: {ln!r}"
+                    )
+                break
+            prev_ch = ch
+            cells += str_cells(ch)
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--binary", required=True, help="Candidate agent-harbor native binary")
     p.add_argument("--herdr", required=True, help="Bundled native herdr 0.9.5 binary")
     p.add_argument("--codex", required=True, help="Native codex binary")
     p.add_argument("--output", default="", help="Optional directory to save sanitized ANSI frames")
+    p.add_argument("--no-color", action="store_true", help="Run with NO_COLOR=1")
     args = p.parse_args()
 
-    binary = pathlib.Path(args.binary).resolve(strict=True)
-    herdr = pathlib.Path(args.herdr).resolve(strict=True)
-    codex = pathlib.Path(args.codex).resolve(strict=True)
-    assert is_native_binary(binary), f"binary must be native Mach-O/ELF: {binary}"
-    assert is_native_binary(herdr), f"herdr must be native Mach-O/ELF: {herdr}"
-    assert is_native_binary(codex), f"codex must be native Mach-O/ELF: {codex}"
-
-    tmux_bin = shutil.which("tmux")
-    assert tmux_bin, "tmux is required"
+    binary = verify_native_binary(args.binary, "agent-harbor")
+    herdr = verify_native_binary(args.herdr, "herdr")
+    codex = verify_native_binary(args.codex, "codex")
 
     magpie_srv = start_mock_magpie()
     trace_srv = start_mock_modeltrace()
     magpie_url = f"http://127.0.0.1:{magpie_srv.server_address[1]}"
     trace_url = f"http://127.0.0.1:{trace_srv.server_address[1]}"
 
-    root = pathlib.Path(tempfile.mkdtemp(prefix="harbor-race-popup-", dir="/private/tmp")).resolve()
+    root = make_canonical_tempdir("harbor-race-popup-", "/tmp")
     out_dir = pathlib.Path(args.output).resolve() if args.output else None
-    if out_dir:
-        out_dir.mkdir(parents=True, exist_ok=True)
 
     opened_log = root / "opened-urls.log"
     env = {
@@ -326,6 +344,10 @@ def main():
         "SHELL": "/bin/sh",
         "AGENT_HARBOR_MODELTRACE_URL": trace_url,
     }
+    if args.no_color:
+        env["NO_COLOR"] = "1"
+        env.pop("COLORTERM", None)
+
     for key, leaf in [
         ("HOME", "home"),
         ("XDG_CONFIG_HOME", "config"),
@@ -343,137 +365,147 @@ def main():
 
     project = root / "workspace-race"
     project.mkdir(mode=0o700)
-    (root / "codex/config.toml").write_text("check_for_update_on_startup = false\n")
+    (root / "codex/config.toml").write_text("check_for_update_on_startup = false\n", encoding="utf-8")
 
     bin_dir = root / "bin"
     bin_dir.mkdir(mode=0o700)
-    shutil.copy2(binary, bin_dir / "agent-harbor")
-    shutil.copy2(herdr, bin_dir / "herdr")
-    shutil.copy2(codex, bin_dir / "codex")
+    harbor_bin = bin_dir / "agent-harbor"
+    herdr_bin = bin_dir / "herdr"
+    codex_bin = bin_dir / "codex"
+    shutil.copy2(binary, harbor_bin)
+    shutil.copy2(herdr, herdr_bin)
+    shutil.copy2(codex, codex_bin)
     # Isolated browser opener stub so tests never open a real desktop browser window.
     opener_script = f"#!/bin/sh\nprintf '%s\\n' \"$1\" >> {shlex.quote(str(opened_log))}\n"
     for opener_name in ("open", "xdg-open"):
         op = bin_dir / opener_name
-        op.write_text(opener_script)
+        op.write_text(opener_script, encoding="utf-8")
         op.chmod(0o700)
-    for name in ("agent-harbor", "herdr", "codex"):
-        (bin_dir / name).chmod(0o700)
+    for exe in (harbor_bin, herdr_bin, codex_bin):
+        exe.chmod(0o700)
 
+    bridge_home = root / "harbor"
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
-    env["AGENT_HARBOR_HERDR_BIN"] = str(bin_dir / "herdr")
-    env["AGENT_HARBOR_BRIDGE_HOME"] = str(root / "harbor")
+    env["AGENT_HARBOR_HERDR_BIN"] = str(herdr_bin)
+    env["AGENT_HARBOR_BRIDGE_HOME"] = str(bridge_home)
 
-    tmux_sock = root / "tmux.sock"
-    recorded_sock = (None, None)
-
-    def run(cmd, check=True):
-        return subprocess.run(list(map(str, cmd)), env=env, cwd=project, text=True, capture_output=True, check=check)
-
-    def tm(*args):
-        return run([tmux_bin, "-f", "/dev/null", "-S", str(tmux_sock), *args]).stdout
-
-    def capture(ansi_mode=False):
-        flags = ["-ep"] if ansi_mode else ["-p"]
-        return tm("capture-pane", *flags, "-t", "race:0.0")
-
-    def wait(pred_or_str, timeout=20.0, label=""):
-        end = time.time() + timeout
-        while time.time() < end:
-            out = capture()
-            ok = pred_or_str(out) if callable(pred_or_str) else (pred_or_str in out)
-            if ok:
-                return out
-            time.sleep(0.15)
-        raise RuntimeError(f"Timed out waiting for {label or pred_or_str!r}:\n{capture()}")
-
-    def keys(*items):
-        if items and items[0] == "-l":
-            tm("send-keys", "-t", "race:0.0", *items)
-            time.sleep(0.18)
-            return
-        for k in items:
-            tm("send-keys", "-t", "race:0.0", k)
-            time.sleep(0.24 if k in ("Escape", "Enter", "Tab") else 0.14)
-
-    def snapshot(name, cols):
-        if not out_dir:
-            return
-        raw = capture(ansi_mode=True).replace(str(root), "/fixture")
-        (out_dir / f"{name}-{cols}.ansi").write_text(raw)
+    ws = PopupWorkspace(
+        root=root,
+        env=env,
+        harbor_bin=harbor_bin,
+        herdr_bin=herdr_bin,
+        bridge_home=bridge_home,
+        out_dir=out_dir,
+        cwd=project,
+    )
 
     try:
-        bind_res = run([bin_dir / "agent-harbor", "magpie", "bind", "--address", magpie_url])
+        bind_res = ws.run([harbor_bin, "magpie", "bind", "--address", magpie_url])
         assert "Magpie instance recorded" in bind_res.stdout, bind_res.stdout + bind_res.stderr
 
-        launcher = root / "launch.sh"
-        launcher.write_text(
-            "#!/bin/sh\n"
-            + "".join(f"export {k}={shlex.quote(v)}\n" for k, v in env.items())
-            + f"cd {shlex.quote(str(project))}\n"
-            + "agent-harbor\nprintf 'exit %s\\n' \"$?\"\nexec /bin/sh\n"
+        ws.launch(cols=160, rows=45)
+
+        # 1. Outer 160x45: Connections -> o Models -> Keyboard help scroll -> search -> Enter launches Race Web
+        ws.keys("C-b", "a")
+        ws.wait("Search sessions")
+        ws.keys("m")
+        ws.wait_for(
+            lambda s: "Connections" in s and "Models" in s and "Manage selected providers" in s,
+            "160x45 Connections with Models action",
         )
-        launcher.chmod(0o700)
+        ws.keys("o")
+        ws.wait_for(
+            lambda s: "Models ·" in s and "aihub/gpt-6.2-sol" in s and "Race (Web)" in s,
+            "160x45 Models catalog",
+        )
+        ws.snapshot("race-models", 160)
 
-        tm("new-session", "-d", "-s", "race", "-x", "160", "-y", "45", str(launcher))
-        wait(lambda s: "Harbor ^B a" in s or "⚓ F2" in s or ("spaces" in s and "agents" in s), label="Herdr workspace bar")
-        recorded_sock = find_owned_socket(root)
-        assert recorded_sock[0] is not None, "Expected fixture-owned Herdr socket inside root"
+        # Verify secondaryDocument Keyboard help viewport scrolling round-trip
+        ws.keys("?")
+        ws.wait_for(
+            lambda s: "Keyboard help" in s and "Models & Race Web" in s,
+            "160x45 Models Keyboard help",
+        )
+        ws.keys("PageDown", "Down")
+        ws.snapshot("race-models-help", 160)
+        ws.keys("Escape")
+        ws.wait_for(lambda s: "Models ·" in s and "Race (Web)" in s, "160x45 return from Help")
 
-        # 1. Outer 160x45: Connections -> o Models -> search -> Enter launches Race Web
-        keys("C-b", "a")
-        wait("Search sessions", label="160x45 Sessions")
-        keys("m")
-        wait(lambda s: "Connections" in s and "Models" in s and "Manage selected providers" in s, label="160x45 Connections with Models action")
-        keys("o")
-        wait(lambda s: "Models ·" in s and "aihub/gpt-6.2-sol" in s and "Race (Web)" in s, label="160x45 Models catalog")
-        snapshot("race-models", 160)
+        # Search filter + layered Enter -> launches Race Web
+        ws.keys("/")
+        ws.keys("-l", "gpt")
+        ws.wait_for(
+            lambda s: "aihub/gpt-6.2-sol" in s and "Efforts: low" in s and "anthropic/claude-sonnet" not in s,
+            "160x45 Models search filter",
+        )
+        ws.keys("Enter")  # blur search
+        ws.keys("Enter")  # open Race (Web)
+        ws.wait_for(lambda s: "Opened Model Race in browser" in s, "160x45 Race Web opened")
+        ws.snapshot("race-models-opened", 160)
 
-        keys("/")
-        keys("-l", "gpt")
-        wait(lambda s: "aihub/gpt-6.2-sol" in s and "Efforts: low" in s, label="160x45 Models search filter")
-        keys("Enter")  # blur search
-        keys("Enter")  # open Race (Web)
-        wait(lambda s: "Opened Model Race in browser" in s, label="160x45 Race Web opened")
-        snapshot("race-models-opened", 160)
+        # Layered Esc clears filter first while staying on Models, then top-right Back returns to Connections
+        ws.keys("Escape")
+        ws.wait_for(
+            lambda s: "Models ·" in s and "anthropic/claude-sonnet" in s,
+            "160x45 Esc clears filter",
+        )
+        ws.click_header_glyph("<" if args.no_color and os.environ.get("AGENT_HARBOR_ASCII") == "1" else "←")
+        ws.wait_for(lambda s: "Connections" in s and "Manage selected providers" in s, "160x45 header Back to Connections")
 
         assert opened_log.exists(), "stub browser opener was not invoked"
-        opened_urls = [line.strip() for line in opened_log.read_text().splitlines() if line.strip()]
+        opened_urls = [line.strip() for line in opened_log.read_text(encoding="utf-8").splitlines() if line.strip()]
         assert len(opened_urls) >= 1, opened_urls
 
         # Close popup and verify background Race Web daemon stays alive and serves free-mixing API!
-        keys("q")
+        ws.keys("q")
         time.sleep(0.3)
         verify_race_web_via_redirect(opened_urls[-1])
 
-        # 2. Verify Models catalog renders cleanly across 100x30, 80x24, 60x24
-        for cols, rows in [(100, 30), (80, 24), (60, 24)]:
-            tm("resize-window", "-t", "race:0", "-x", str(cols), "-y", str(rows))
-            time.sleep(0.35)
-            keys("C-b", "a")
-            wait("Sessions", label=f"{cols}x{rows} Sessions")
-            keys("m")
-            wait("Connections", label=f"{cols}x{rows} Connections")
-            keys("o")
-            wait(lambda s: "Models" in s and "aihub/gpt-6.2-sol" in s and "Race (Web)" in s, label=f"{cols}x{rows} Models")
-            snapshot("race-models", cols)
-            keys("q")
+        # 2. Verify Models catalog & narrow viewport scrolling cleanly across 100x30, 80x24, 60x24
+        for cols, rows in OUTER_SIZES[1:]:
+            ws.resize(cols, rows)
+            ws.keys("C-b", "a")
+            ws.wait("Sessions")
+            ws.keys("m")
+            ws.wait("Connections")
+            ws.keys("o")
+            top_screen = ws.wait_for(
+                lambda s: "Models" in s and "aihub/gpt-6.2-sol" in s and "Race (Web)" in s,
+                f"{cols}x{rows} Models top",
+            )
+            if not args.no_color:
+                assert_narrow_popup_scroll_rail(top_screen, cols)
+            ws.snapshot("race-models", cols)
+
+            # Scroll down through grouped items via shared list viewport to the last group
+            ws.keys(*(["Down"] * 8))
+            scrolled_screen = ws.wait_for(
+                lambda s: "google/gemini-4-flash" in s and "Race (Web)" in s,
+                f"{cols}x{rows} Models scrolled to bottom",
+            )
+            if not args.no_color:
+                assert_narrow_popup_scroll_rail(scrolled_screen, cols)
+            ws.snapshot("race-models-scrolled", cols)
+
+            # Verify secondaryDocument Keyboard help also scrolls cleanly on narrow 60x24
+            if cols == 60:
+                ws.keys("?")
+                ws.wait("Keyboard help")
+                ws.keys("PageDown", "PageDown")
+                ws.snapshot("race-models-help", cols)
+                ws.keys("Escape")
+                ws.wait("Models")
+
+            ws.keys("q")
             time.sleep(0.25)
 
-        stop_res = run([bin_dir / "agent-harbor", "race", "stop"])
+        stop_res = ws.run([harbor_bin, "race", "stop"])
         assert "Stopped Harbor Race Web" in stop_res.stdout, stop_res.stdout + stop_res.stderr
 
         print("PASS: model_race_popup verified across 160x45, 100x30, 80x24, 60x24 + Race Web API")
     finally:
-        run([bin_dir / "agent-harbor", "race", "stop"], check=False)
-        sock_path, sock_id = recorded_sock
-        if sock_path and sock_path.exists():
-            try:
-                cur_st = sock_path.stat()
-                if (cur_st.st_dev, cur_st.st_ino) == sock_id and str(sock_path).startswith(str(root)):
-                    run([bin_dir / "agent-harbor", "stop"], check=False)
-            except OSError:
-                pass
-        run([tmux_bin, "-f", "/dev/null", "-S", str(tmux_sock), "kill-server"], check=False)
+        ws.run([harbor_bin, "race", "stop"], check=False)
+        ws.close()
         magpie_srv.shutdown()
         trace_srv.shutdown()
         shutil.rmtree(root, ignore_errors=True)

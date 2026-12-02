@@ -202,6 +202,9 @@ var remoteCodexDownloader = func(ctx context.Context, targetOS, targetArch strin
 	return artifact.ArchivePath, artifact.SHA256, artifact.Version, nil
 }
 
+// Tests shorten subprocess deadlines without changing the parent context.
+var remoteSetupWithTimeout = context.WithTimeout
+
 // Execute a POSIX sh script safely regardless of the remote account's login shell
 // (sh, bash, zsh, fish, tcsh), while keeping stdin free for streaming binary archives.
 // Enforce BatchMode=yes + StrictHostKeyChecking=yes and disable ControlMaster
@@ -575,7 +578,7 @@ func probeRemoteHost(ctx context.Context, rawTarget, port, stateDir string) (rem
 		return remoteProbeResult{}, errors.New("remote state directory must be an absolute path")
 	}
 
-	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	probeCtx, cancel := remoteSetupWithTimeout(ctx, 20*time.Second)
 	defer cancel()
 
 	cmd := remoteSSHPOSIXScript(probeCtx, parsed.Target, "harbor-probe", remoteShellProbeScript)
@@ -583,6 +586,9 @@ func probeRemoteHost(ctx context.Context, rawTarget, port, stateDir string) (rem
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
+		if contextErr := probeCtx.Err(); contextErr != nil {
+			return remoteProbeResult{}, fmt.Errorf("SSH check failed for %s: %w", parsed.Target, contextErr)
+		}
 		stderrStr, stdoutStr := stderr.String(), stdout.String()
 		if isSSHHostKeyError(stderrStr + "\n" + stdoutStr) {
 			msg := sshHostKeyErrorSummary(stderrStr, stdoutStr)
@@ -662,6 +668,9 @@ func probeRemoteHost(ctx context.Context, rawTarget, port, stateDir string) (rem
 	if res.HarborPath != "" {
 		statuses, probeErr := probeRemoteCLIs(probeCtx, parsed.Target, res.HarborPath, stateDir)
 		if probeErr != nil {
+			if contextErr := probeCtx.Err(); contextErr != nil {
+				return remoteProbeResult{}, fmt.Errorf("SSH CLI status check failed for %s: %w", parsed.Target, contextErr)
+			}
 			res.CodexStatus = &remoteCodexStatus{
 				ID:            "codex",
 				Name:          "Codex",
@@ -708,6 +717,9 @@ func probeRemoteCLIs(ctx context.Context, target, harborPath, stateDir string) (
 
 	out, err := runRemoteSSHCommand(ctx, target, args...)
 	if err != nil {
+		if contextErr := ctx.Err(); contextErr != nil {
+			return nil, contextErr
+		}
 		// Compatibility fallback for older Harbor binaries that only accept `cli probe codex`.
 		st, codexErr := probeRemoteCodex(ctx, target, harborPath, stateDir)
 		if codexErr != nil {
@@ -1426,6 +1438,16 @@ func runRemoteSetup(ctx context.Context, req remoteSetupRequest, emit func(remot
 	return run.finish(ctx, err)
 }
 
+func remoteSetupBinary(req remoteSetupRequest, checkpoints remoteSetupCheckpoints, probe remoteProbeResult) string {
+	if checkpoints.HarborPath != "" {
+		return checkpoints.HarborPath
+	}
+	if binary := strings.TrimSpace(req.Binary); binary != "" {
+		return binary
+	}
+	return probe.HarborPath
+}
+
 func executeRemoteSetup(ctx context.Context, req remoteSetupRequest, run *remoteSetupRun) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1477,22 +1499,17 @@ func executeRemoteSetup(ctx context.Context, req remoteSetupRequest, run *remote
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	binary := strings.TrimSpace(req.Binary)
-	if binary == "" {
-		binary = probe.HarborPath
-	}
+	binary := remoteSetupBinary(req, checkpoints, probe)
 	harborMode := req.HarborMode
 	if harborMode == remoteInstallAuto {
 		harborMode = remoteInstallRemote
-		if binary != "" && checkpoints.HarborPath == "" {
+		if binary != "" {
 			harborMode = remoteInstallNone
 		}
 	}
 	switch harborMode {
 	case remoteInstallRemote, remoteInstallLocalUpload:
-		if checkpoints.HarborPath != "" {
-			binary = checkpoints.HarborPath
-		} else {
+		if checkpoints.HarborPath == "" {
 			if err := run.start(ctx, "install-harbor"); err != nil {
 				return err
 			}
@@ -1512,7 +1529,9 @@ func executeRemoteSetup(ctx context.Context, req remoteSetupRequest, run *remote
 			return errors.New("remote Harbor executable path is required")
 		}
 		if req.HarborMode == remoteInstallAuto {
-			run.update(remoteStep{ID: "install-harbor", State: remoteStepSkipped, Detail: binary})
+			run.update(remoteStep{ID: "install-harbor", State: remoteStepSkipped, Detail: binary, HarborPath: binary})
+		} else {
+			run.result.Checkpoints.HarborPath = binary
 		}
 	default:
 		return fmt.Errorf("unsupported Harbor install mode %q", harborMode)
@@ -1544,7 +1563,7 @@ func executeRemoteSetup(ctx context.Context, req remoteSetupRequest, run *remote
 		if err := run.start(ctx, "save-machine"); err != nil {
 			return err
 		}
-		saveCtx, saveCancel := context.WithTimeout(ctx, 30*time.Second)
+		saveCtx, saveCancel := remoteSetupWithTimeout(ctx, 30*time.Second)
 		save := herdrCommandContext(saveCtx, env, "machine", "add", parsed.Target, "--label", name, "--remote-session", w.Session, "--remote-executable", w.Executable)
 		save.Stdin = nil
 		save.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -1555,10 +1574,14 @@ func executeRemoteSetup(ctx context.Context, req remoteSetupRequest, run *remote
 			"SSH_ASKPASS_REQUIRE": &neverAskpass,
 		})
 		saveOut, saveErr := save.CombinedOutput()
+		saveContextErr := saveCtx.Err()
 		saveCancel()
 		if saveErr != nil {
 			detail := firstDiagnosticLine(strings.TrimSpace(string(saveOut)))
-			if detail == "" {
+			if saveContextErr != nil {
+				saveErr = saveContextErr
+				detail = saveErr.Error()
+			} else if detail == "" {
 				detail = saveErr.Error()
 			}
 			return &remoteSetupError{
@@ -1646,7 +1669,7 @@ func runRemotePrepareDetailed(ctx context.Context, target, binary, state string,
 	if native {
 		remoteArgs = append(remoteArgs, "--native")
 	}
-	prepCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	prepCtx, cancel := remoteSetupWithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	cmd := remoteSSH(prepCtx, target, remoteArgs...)
 	var stdout, stderr bytes.Buffer
@@ -1655,6 +1678,9 @@ func runRemotePrepareDetailed(ctx context.Context, target, binary, state string,
 	if err := cmd.Run(); err != nil {
 		stderrStr, stdoutStr := stderr.String(), stdout.String()
 		fullLog := combineRemoteLogs(stderrStr, stdoutStr)
+		if contextErr := prepCtx.Err(); contextErr != nil {
+			return remoteWorkspace{}, fullLog, fmt.Errorf("remote preparation failed: %w", contextErr)
+		}
 		if isSSHHostKeyError(stderrStr + "\n" + stdoutStr) {
 			msg := sshHostKeyErrorSummary(stderrStr, stdoutStr)
 			if msg == "" {

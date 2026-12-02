@@ -252,11 +252,11 @@ func (r *remoteSetupRun) update(step remoteStep) {
 		break
 	}
 
+	checkpoints := &r.result.Checkpoints
+	if step.HarborPath != "" && (step.State == remoteStepDone || step.State == remoteStepSkipped) {
+		checkpoints.HarborPath = step.HarborPath
+	}
 	if step.State == remoteStepDone {
-		checkpoints := &r.result.Checkpoints
-		if step.HarborPath != "" {
-			checkpoints.HarborPath = step.HarborPath
-		}
 		if step.Workspace != nil {
 			checkpoints.Workspace = cloneRemoteSetupWorkspace(step.Workspace)
 			r.result.Workspace = *cloneRemoteSetupWorkspace(step.Workspace)

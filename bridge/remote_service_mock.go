@@ -98,9 +98,12 @@ func (f *mockRemoteMachineService) RunRemoteSetup(ctx context.Context, req remot
 	f.SetupCalls++
 	f.LastSetupReq = req
 	f.LastSetupReq.CLIs = slices.Clone(req.CLIs)
-	workspace, failure, beforeStep := f.SetupWorkspace, f.SetupError, f.BeforeStep
+	workspace, failure, beforeStep, probe := f.SetupWorkspace, f.SetupError, f.BeforeStep, f.probeResult
 	f.mu.Unlock()
 
+	if req.Probe != nil {
+		probe = *req.Probe
+	}
 	if workspace.ID == "" {
 		workspace = remoteWorkspace{
 			Version:    1,
@@ -115,6 +118,7 @@ func (f *mockRemoteMachineService) RunRemoteSetup(ctx context.Context, req remot
 	}
 
 	checkpoints := run.result.Checkpoints
+	binary := remoteSetupBinary(req, checkpoints, probe)
 	for _, step := range run.result.Steps {
 		if err := ctx.Err(); err != nil {
 			return run.finish(ctx, err)
@@ -123,29 +127,27 @@ func (f *mockRemoteMachineService) RunRemoteSetup(ctx context.Context, req remot
 		switch step.ID {
 		case "verify-ssh":
 			step.Detail = "linux/amd64"
-			if req.Probe != nil && req.Probe.OS != "" && req.Probe.Arch != "" {
-				step.Detail = req.Probe.OS + "/" + req.Probe.Arch
+			if probe.OS != "" && probe.Arch != "" {
+				step.Detail = probe.OS + "/" + probe.Arch
 			}
 		case "install-harbor":
+			if req.HarborMode == remoteInstallAuto && binary != "" {
+				step.State = remoteStepSkipped
+				step.Detail = binary
+				step.HarborPath = binary
+				run.update(step)
+				continue
+			}
 			step.HarborPath = checkpoints.HarborPath
 			reuse = step.HarborPath != ""
-			if !reuse && req.HarborMode == remoteInstallAuto {
-				binary := req.Binary
-				if binary == "" && req.Probe != nil {
-					binary = req.Probe.HarborPath
-				}
-				if binary != "" {
-					step.State = remoteStepSkipped
-					step.Detail = binary
-					run.update(step)
-					continue
-				}
-			}
 			if step.HarborPath == "" {
 				step.HarborPath = "/home/dev/.local/bin/agent-harbor"
 			}
 			step.Detail = step.HarborPath
 		case "prepare-workspace":
+			if req.HarborMode == remoteInstallNone || req.HarborMode == "" {
+				run.result.Checkpoints.HarborPath = binary
+			}
 			step.Workspace = &workspace
 			if checkpoints.Workspace != nil && checkpoints.Workspace.ID != "" {
 				step.Workspace = checkpoints.Workspace

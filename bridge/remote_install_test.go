@@ -7,14 +7,20 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func buildTestTarGz(t *testing.T, files map[string]string) ([]byte, string) {
@@ -209,6 +215,18 @@ printf '%s\n' '{"id":"codex","name":"Codex","installed":true,"source":"harbor-ma
 	}
 }
 
+type remoteSetupReleaseTransport map[string][]byte
+
+func (releases remoteSetupReleaseTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	body, ok := releases[req.URL.String()]
+	if !ok || req.Method != http.MethodGet {
+		return nil, fmt.Errorf("unexpected release request: %s %s", req.Method, req.URL)
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)), Request: req,
+	}, nil
+}
+
 func TestRunRemoteSetupFullLocalUploadPipelineAndSteps(t *testing.T) {
 	b := newTestBridge(t)
 	harborTar, harborSum := buildTestTarGz(t, validHarborTestFiles())
@@ -218,22 +236,14 @@ func TestRunRemoteSetupFullLocalUploadPipelineAndSteps(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/latest":
-			_, _ = w.Write([]byte("v0.1.0-dev.16\n"))
-		case "/releases/v0.1.0-dev.16/SHA256SUMS":
-			_, _ = fmt.Fprintf(w, "%s  agent-harbor-v0.1.0-dev.16-linux-amd64.tar.gz\n", harborSum)
-		case "/releases/v0.1.0-dev.16/agent-harbor-v0.1.0-dev.16-linux-amd64.tar.gz":
-			_, _ = w.Write(harborTar)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-
-	t.Setenv("AGENT_HARBOR_CHANNEL_URL", srv.URL+"/latest")
-	t.Setenv("AGENT_HARBOR_DOWNLOAD_BASE", srv.URL+"/releases")
+	const releaseHost = "https://releases.example.invalid"
+	originalTransport := http.DefaultTransport
+	http.DefaultTransport = remoteSetupReleaseTransport{
+		releaseHost + "/latest":                            []byte("v0.1.0-dev.16\n"),
+		releaseHost + "/releases/v0.1.0-dev.16/SHA256SUMS": []byte(fmt.Sprintf("%s  agent-harbor-v0.1.0-dev.16-linux-amd64.tar.gz\n", harborSum)),
+		releaseHost + "/releases/v0.1.0-dev.16/agent-harbor-v0.1.0-dev.16-linux-amd64.tar.gz": harborTar,
+	}
+	t.Cleanup(func() { http.DefaultTransport = originalTransport })
 	origDownloader := remoteCodexDownloader
 	remoteCodexDownloader = func(ctx context.Context, targetOS, targetArch string) (string, string, string, error) {
 		if targetOS != "linux" || targetArch != "amd64" {
@@ -290,30 +300,25 @@ esac
 			t.Setenv(k, v)
 		}
 	}
-	t.Setenv("AGENT_HARBOR_CHANNEL_URL", srv.URL+"/latest")
-	t.Setenv("AGENT_HARBOR_DOWNLOAD_BASE", srv.URL+"/releases")
-	var doneIDs []string
-	result, err := runRemoteSetup(context.Background(), remoteSetupRequest{
+	t.Setenv("AGENT_HARBOR_HERDR_BIN", filepath.Join(b.root, "bin", "herdr"))
+	t.Setenv("AGENT_HARBOR_CHANNEL_URL", releaseHost+"/latest")
+	t.Setenv("AGENT_HARBOR_DOWNLOAD_BASE", releaseHost+"/releases")
+	req := remoteSetupRequest{
 		Name:       "Build",
 		Target:     "workbox",
 		HarborMode: remoteInstallLocalUpload,
 		CodexMode:  remoteInstallLocalUpload,
 		StateDir:   stateDir,
 		Native:     true,
-	}, func(step remoteStep) {
-		if step.State == remoteStepDone {
-			doneIDs = append(doneIDs, step.ID)
-		}
+	}
+	attempt := recordRemoteSetup(t.Context(), harborService{}, req, nil)
+	assertRemoteSetupAttempt(t, req, attempt, remoteSetupSucceeded, []string{
+		"verify-ssh running", "verify-ssh done", "install-harbor running", "install-harbor done",
+		"prepare-workspace running", "prepare-workspace done", "save-machine running", "save-machine done",
+		"install-cli:codex running", "install-cli:codex done",
 	})
-	if err != nil {
-		t.Fatalf("runRemoteSetup failed: %v", err)
-	}
-	if result.Outcome != remoteSetupSucceeded || result.Workspace.ID != wid || result.Workspace.Executable != execPath {
-		t.Fatalf("unexpected setup result: %+v", result)
-	}
-	want := "verify-ssh,install-harbor,prepare-workspace,save-machine,install-cli:codex"
-	if strings.Join(doneIDs, ",") != want {
-		t.Fatalf("steps = %v, want %s", doneIDs, want)
+	if attempt.result.Workspace.ID != wid || attempt.result.Workspace.Executable != execPath {
+		t.Fatalf("unexpected workspace: %+v", attempt.result.Workspace)
 	}
 }
 
@@ -338,120 +343,6 @@ func TestFirstDiagnosticLineStripsSSHNoiseAndClassifiesNetworkErrors(t *testing.
 	}
 	if classifyRemoteNetworkError("npm ERR! code EACCES permission denied https://registry.npmjs.org/@openai/codex") {
 		t.Fatalf("EACCES containing registry.npmjs.org URL must not classify as network error")
-	}
-}
-
-func TestRunRemoteSetupSavesMachineBeforeCLIsAndReusesCheckpointsOnMirrorRetry(t *testing.T) {
-	b := newTestBridge(t)
-	herdrStub := `#!/bin/sh
-case "$*" in
-  *--version*) echo 'herdr 0.9.5' ;;
-  *'machine add --help'*) echo 'Usage: herdr machine add --remote-executable PATH' ;;
-  *'machine list --json'*) echo '[]' ;;
-  *'machine add'*) echo "add" >> ` + shellQuote(filepath.Join(b.root, "herdr-add.log")) + `; echo 'saved' ;;
-  *) echo '{}' ;;
-esac
-`
-	if err := os.WriteFile(filepath.Join(b.root, "bin", "herdr"), []byte(herdrStub), 0700); err != nil {
-		t.Fatal(err)
-	}
-
-	wid := strings.Repeat("b", 32)
-	stateDir := "/srv/harbor-state"
-	execPath := filepath.Join(stateDir, "herdr", "bin", "remote-herdr-"+wid)
-	sshLog := filepath.Join(b.root, "ssh-calls.log")
-	sshStub := `#!/bin/sh
-cmd="$*"
-printf '%s\n' "$cmd" >> ` + shellQuote(sshLog) + `
-for last; do :; done
-b64=$(printf '%s\n' "$last" | awk '{print $NF}')
-decoded=$(printf '%s' "$b64" | base64 -d 2>/dev/null || printf '%s' "$b64" | base64 -D)
-case "$cmd" in
-  *"harbor-install"*)
-    echo '/home/dev/.local/bin/agent-harbor'
-    ;;
-  *"remote' 'prepare"*)
-    printf '{"version":1,"id":"%s","state":"%s","executable":"%s","session":"agent-harbor","herdr":"/usr/bin/herdr"}\n' ` + shellQuote(wid) + ` ` + shellQuote(stateDir) + ` ` + shellQuote(execPath) + `
-    ;;
-  *"harbor-exec"*)
-    case "$decoded" in
-      *"--mirror"*'cn'*)
-        if printf '%s' "$decoded" | grep -q "'claude'"; then
-          echo '{"id":"claude","name":"Claude Code","installed":true,"source":"npm","version":"2.1.0","compatibility":"compatible"}'
-        else
-          echo '{"id":"codex","name":"Codex","installed":true,"source":"npm","version":"0.175.0","compatibility":"compatible"}'
-        fi
-        ;;
-      *)
-        echo "Warning: Permanently added 'cnb.space' (RSA) to the list of known hosts." >&2
-        echo "Error: dial tcp releases.openai.com:443: i/o timeout"
-        exit 1
-        ;;
-    esac
-    ;;
-  *)
-    printf 'OS=linux\nARCH=amd64\nHOME=/home/dev\nHARBOR=\nHARBOR_VERSION=\nCODEX=\nHAS_CURL=1\nHAS_TAR=1\nHAS_SHA256=1\nHAS_NPM=1\n'
-    ;;
-esac
-`
-	if err := os.WriteFile(filepath.Join(b.root, "bin", "ssh"), []byte(sshStub), 0700); err != nil {
-		t.Fatal(err)
-	}
-	for _, pair := range b.env {
-		if k, v, ok := strings.Cut(pair, "="); ok {
-			t.Setenv(k, v)
-		}
-	}
-
-	req := remoteSetupRequest{
-		Name:       "CNB",
-		Target:     "cnb",
-		HarborMode: remoteInstallRemote,
-		CLIs:       []string{"codex", "claude"},
-		CLISource:  remoteInstallRemote,
-		StateDir:   stateDir,
-		Native:     true,
-	}
-	result, err := runRemoteSetup(context.Background(), req, nil)
-	if err == nil {
-		t.Fatal("expected official CLI install to fail with timeout")
-	}
-	var rErr *remoteSetupError
-	if !strings.Contains(err.Error(), "i/o timeout") || strings.Contains(err.Error(), "Permanently added") {
-		t.Fatalf("expected clean timeout error without SSH warning, got: %v", err)
-	}
-	cp := result.Checkpoints
-	if result.Outcome != remoteSetupFailed || !cp.MachineSaved || cp.HarborPath == "" || cp.Workspace == nil || result.Workspace.ID != wid {
-		t.Fatalf("expected machine saved before CLI failure: %+v", result)
-	}
-	if ok := func() bool {
-		if re, ok := err.(*remoteSetupError); ok {
-			rErr = re
-			return true
-		}
-		return false
-	}(); !ok || !rErr.IsNetwork || rErr.ClientID != "codex" {
-		t.Fatalf("expected network remoteSetupError for codex, got: %#v", err)
-	}
-
-	// Retry with China mirror reusing checkpoints: must NOT re-install Harbor or re-run herdr machine add.
-	_ = os.WriteFile(sshLog, nil, 0600)
-	req.CLISource = remoteInstallCNMirror
-	req.Probe = &remoteProbeResult{Target: "cnb", OS: "linux", Arch: "amd64", HasNPM: true}
-	resumed, err := runRemoteSetup(context.Background(), withRemoteSetupCheckpoints(req, cp), nil)
-	if err != nil {
-		t.Fatalf("China mirror resume retry failed: %v", err)
-	}
-	if resumed.Outcome != remoteSetupSucceeded || resumed.Workspace.ID != wid {
-		t.Fatalf("unexpected resumed result: %+v", resumed)
-	}
-	retrySSH, _ := os.ReadFile(sshLog)
-	if strings.Contains(string(retrySSH), "harbor-install") || strings.Contains(string(retrySSH), "remote' 'prepare") {
-		t.Fatalf("checkpoint resume should not re-run harbor install or remote prepare:\n%s", retrySSH)
-	}
-	addLog, _ := os.ReadFile(filepath.Join(b.root, "herdr-add.log"))
-	if strings.Count(string(addLog), "add") != 1 {
-		t.Fatalf("expected herdr machine add to run only once across retries, log=%q", addLog)
 	}
 }
 
@@ -639,5 +530,606 @@ esac
 	_, recErr := reconnectRemoteMachine(context.Background(), "cnb")
 	if recErr == nil || !strings.Contains(recErr.Error(), "UserKnownHostsFile /dev/null") {
 		t.Fatalf("expected reconnect error to include host-key hint, got: %v", recErr)
+	}
+}
+
+const remoteSetupStubHarborPath = "/home/dev/.local/bin/agent-harbor"
+
+type remoteSetupStub struct {
+	req       remoteSetupRequest
+	workspace remoteWorkspace
+	logPath   string
+}
+
+func newRemoteSetupStub(t *testing.T) remoteSetupStub {
+	t.Helper()
+	b := newTestBridge(t)
+	fixture := remoteSetupStub{
+		req: remoteSetupRequest{
+			Name: "Build", Target: "workbox", HarborMode: remoteInstallRemote,
+			StateDir: "/srv/harbor-state", Native: true,
+		},
+		logPath: filepath.Join(b.root, "setup-calls"),
+	}
+	id := strings.Repeat("b", 32)
+	fixture.workspace = remoteWorkspace{
+		Version: 1, ID: id, State: fixture.req.StateDir, Session: herdrSession, Herdr: "/usr/bin/herdr",
+		Executable: filepath.Join(fixture.req.StateDir, "herdr", "bin", "remote-herdr-"+id),
+	}
+	workspaceJSON, err := json.Marshal(fixture.workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const record = `#!/bin/sh
+set -eu
+record() {
+    printf '%s\n' "$*" >> "$AH_SETUP_TEST_LOG"
+    if [ "${AH_SETUP_TEST_BLOCK:-}" = "$1" ]; then
+        exec /bin/sleep 60
+    fi
+}
+`
+	herdrStub := record + `
+case "$*" in
+    'machine add --help') record herdr-help; echo 'Usage: herdr machine add --remote-executable PATH' ;;
+    'machine list --json') record herdr-list; printf '%s\n' "${AH_SETUP_TEST_MACHINES:-[]}" ;;
+    'machine add '*) record save-machine; echo 'saved' ;;
+    *) echo "unexpected herdr command: $*" >&2; exit 2 ;;
+esac
+`
+	sshStub := record + `
+for last; do :; done
+case "$last" in
+    *' harbor-probe '*)
+        record verify-ssh
+        printf 'OS=linux\nARCH=amd64\nHOME=/home/dev\nHARBOR=%s\nHAS_NPM=1\n' "${AH_SETUP_TEST_EXISTING_HARBOR:-}"
+        ;;
+    *' harbor-install '*)
+        record install-harbor
+        echo ` + shellQuote(remoteSetupStubHarborPath) + `
+        ;;
+    *"'remote' 'prepare'"*)
+        record prepare-workspace "$last"
+        echo ` + shellQuote(string(workspaceJSON)) + `
+        ;;
+    *' harbor-exec '*)
+        encoded=${last##* }
+        decoded=$(printf '%s' "$encoded" | base64 -d 2>/dev/null || printf '%s' "$encoded" | base64 -D)
+        case "$decoded" in
+            *"'cli' 'status'"*) record cli-status; echo '[]'; exit ;;
+            *"'cli' 'install' 'codex'"*) client=codex ;;
+            *"'cli' 'install' 'claude'"*) client=claude ;;
+            *) echo "unexpected Harbor command: $decoded" >&2; exit 2 ;;
+        esac
+        source=official
+        case "$decoded" in
+            *"'--mirror' 'cn'"*) source=cn ;;
+        esac
+        record "install-cli:$client" "$source"
+        if [ "${AH_SETUP_TEST_FAIL_OFFICIAL:-}" = "$client" ] && [ "$source" = official ]; then
+            echo "Warning: Permanently added 'workbox' (RSA) to the list of known hosts." >&2
+            echo 'Error: dial tcp: i/o timeout' >&2
+            exit 1
+        fi
+        printf '{"id":"%s","installed":true,"version":"1.2.3","compatibility":"compatible"}\n' "$client"
+        ;;
+    *) echo "unexpected ssh command: $*" >&2; exit 2 ;;
+esac
+`
+	for name, script := range map[string]string{"herdr": herdrStub, "ssh": sshStub} {
+		if err := os.WriteFile(filepath.Join(b.root, "bin", name), []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(fixture.logPath, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, pair := range b.env {
+		key, value, _ := strings.Cut(pair, "=")
+		t.Setenv(key, value)
+	}
+	t.Setenv("AGENT_HARBOR_HERDR_BIN", filepath.Join(b.root, "bin", "herdr"))
+	t.Setenv("AH_SETUP_TEST_LOG", fixture.logPath)
+	t.Setenv("AH_SETUP_TEST_BLOCK", "")
+	t.Setenv("AH_SETUP_TEST_EXISTING_HARBOR", "")
+	t.Setenv("AH_SETUP_TEST_FAIL_OFFICIAL", "")
+	t.Setenv("AH_SETUP_TEST_MACHINES", "[]")
+	return fixture
+}
+
+func (f remoteSetupStub) calls(t *testing.T) []string {
+	t.Helper()
+	log, err := os.ReadFile(f.logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(log) == 0 {
+		return nil
+	}
+	return strings.Split(strings.TrimSpace(string(log)), "\n")
+}
+
+type remoteSetupAttempt struct {
+	result  remoteSetupResult
+	err     error
+	updates []remoteStep
+}
+
+func recordRemoteSetup(ctx context.Context, service remoteMachineService, req remoteSetupRequest, onUpdate func(remoteStep)) remoteSetupAttempt {
+	var attempt remoteSetupAttempt
+	attempt.result, attempt.err = service.RunRemoteSetup(ctx, req, func(step remoteStep) {
+		attempt.updates = append(attempt.updates, step)
+		if onUpdate != nil {
+			onUpdate(step)
+		}
+	})
+	return attempt
+}
+
+func assertRemoteSetupAttempt(t *testing.T, req remoteSetupRequest, attempt remoteSetupAttempt, outcome remoteSetupOutcome, want []string) []remoteSetupProgress {
+	t.Helper()
+	result := attempt.result
+	if result.Outcome != outcome || (attempt.err == nil) != (outcome == remoteSetupSucceeded) {
+		t.Fatalf("outcome = %q, error = %v, want %q", result.Outcome, attempt.err, outcome)
+	}
+	steps := buildRemoteSetupSteps(req)
+	var transitions []string
+	var progress []remoteSetupProgress
+	completed := 0
+	for _, step := range attempt.updates {
+		transitions = append(transitions, step.ID+" "+string(step.State))
+		index := slices.IndexFunc(steps, func(planned remoteStep) bool { return planned.ID == step.ID })
+		if index < 0 {
+			t.Fatalf("unexpected step: %+v", step)
+		}
+		steps[index] = step
+		if step.State == remoteStepDone || step.State == remoteStepSkipped {
+			completed++
+		}
+		summary := summarizeRemoteSetupProgress(steps)
+		if summary.Completed != completed || summary.Total != len(steps) || summary.Fraction != float64(completed)/float64(len(steps)) {
+			t.Fatalf("progress after %s %s = %+v", step.ID, step.State, summary)
+		}
+		if step.State == remoteStepRunning {
+			if summary.ActiveStep == nil || summary.ActiveStep.ID != step.ID {
+				t.Fatalf("active step after starting %s = %+v", step.ID, summary.ActiveStep)
+			}
+		} else if summary.ActiveStep != nil {
+			t.Fatalf("active step after %s %s = %+v", step.ID, step.State, summary.ActiveStep)
+		}
+		progress = append(progress, summary)
+	}
+	if !slices.Equal(transitions, want) {
+		t.Fatalf("transitions = %v, want %v", transitions, want)
+	}
+	if !reflect.DeepEqual(steps, result.Steps) {
+		t.Fatalf("final steps = %+v, want %+v from emitted updates", result.Steps, steps)
+	}
+	final := summarizeRemoteSetupProgress(result.Steps)
+	if final.ActiveStep != nil || (outcome == remoteSetupSucceeded && final.Fraction != 1) {
+		t.Fatalf("unexpected final progress: %+v", final)
+	}
+	return append(progress, final)
+}
+
+func assertRemoteSetupCancellation(t *testing.T, attempt remoteSetupAttempt, stepID string) {
+	t.Helper()
+	var failure *remoteSetupError
+	if attempt.result.Outcome != remoteSetupCancelled || !errors.Is(attempt.err, context.Canceled) ||
+		!errors.As(attempt.err, &failure) || !failure.Cancelled || failure.IsNetwork || failure.StepID != stepID {
+		t.Fatalf("unexpected cancellation: outcome=%q error=%#v", attempt.result.Outcome, attempt.err)
+	}
+	if stepID == "" {
+		if len(attempt.updates) != 0 {
+			t.Fatalf("unexpected progress before cancellation: %+v", attempt.updates)
+		}
+		return
+	}
+	index := slices.IndexFunc(attempt.result.Steps, func(step remoteStep) bool { return step.ID == stepID })
+	if index < 0 {
+		t.Fatalf("missing interrupted step %s", stepID)
+	}
+	active := attempt.result.Steps[index]
+	if active.State != remoteStepCancelled || active.Detail != "cancelled by user" || active.IsNetwork {
+		t.Fatalf("unexpected interrupted step: %+v", active)
+	}
+	for _, step := range attempt.result.Steps[index+1:] {
+		if step.State != remoteStepPending {
+			t.Fatalf("unstarted step changed on cancel: %+v", step)
+		}
+	}
+}
+
+func TestRunRemoteSetupUsesDiscoveredHarbor(t *testing.T) {
+	fixture := newRemoteSetupStub(t)
+	t.Setenv("AH_SETUP_TEST_EXISTING_HARBOR", remoteSetupStubHarborPath)
+
+	for _, mode := range []remoteInstallMode{remoteInstallAuto, remoteInstallNone} {
+		t.Run(string(mode), func(t *testing.T) {
+			req := fixture.req
+			req.HarborMode = mode
+			start := len(fixture.calls(t))
+			attempt := recordRemoteSetup(t.Context(), harborService{}, req, nil)
+			want := []string{"verify-ssh running", "verify-ssh done"}
+			if mode == remoteInstallAuto {
+				want = append(want, "install-harbor skipped")
+			}
+			want = append(want, "prepare-workspace running", "prepare-workspace done", "save-machine running", "save-machine done")
+			assertRemoteSetupAttempt(t, req, attempt, remoteSetupSucceeded, want)
+			if mode == remoteInstallAuto {
+				step := attempt.result.Steps[1]
+				if step.Detail != remoteSetupStubHarborPath || step.HarborPath != remoteSetupStubHarborPath {
+					t.Fatalf("skip update lost the discovered executable: %+v", step)
+				}
+			}
+			if cp := attempt.result.Checkpoints; cp.HarborPath != remoteSetupStubHarborPath || !cp.MachineSaved || !reflect.DeepEqual(cp.Workspace, &fixture.workspace) {
+				t.Fatalf("unexpected checkpoints: %+v", cp)
+			}
+			calls := fixture.calls(t)[start:]
+			if len(calls) != 6 || !slices.Equal(calls[:4], []string{"herdr-help", "herdr-list", "verify-ssh", "cli-status"}) ||
+				!strings.HasPrefix(calls[4], "prepare-workspace '"+remoteSetupStubHarborPath+"' ") || calls[5] != "save-machine" {
+				t.Fatalf("unexpected subprocess calls: %v", calls)
+			}
+		})
+	}
+}
+
+func TestRunRemoteSetupPreflightFailures(t *testing.T) {
+	fixture := newRemoteSetupStub(t)
+	for _, tc := range []struct {
+		name   string
+		adjust func(*remoteSetupRequest)
+		phrase string
+		calls  []string
+	}{
+		{name: "invalid name", adjust: func(r *remoteSetupRequest) { r.Name = "-invalid" }, phrase: "invalid machine name"},
+		{name: "invalid target", adjust: func(r *remoteSetupRequest) { r.Target = "-invalid" }, phrase: "invalid SSH target"},
+		{name: "invalid state", adjust: func(r *remoteSetupRequest) { r.StateDir = "relative" }, phrase: "state directory must be an absolute path"},
+		{name: "duplicate name", adjust: func(r *remoteSetupRequest) {}, phrase: "machine name already exists", calls: []string{"herdr-help", "herdr-list"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("AH_SETUP_TEST_MACHINES", `[{"label":"Build"}]`)
+			req := fixture.req
+			tc.adjust(&req)
+			start := len(fixture.calls(t))
+			attempt := recordRemoteSetup(t.Context(), harborService{}, req, nil)
+			assertRemoteSetupAttempt(t, req, attempt, remoteSetupFailed, nil)
+			if !strings.Contains(attempt.err.Error(), tc.phrase) {
+				t.Fatalf("error = %v, want %q", attempt.err, tc.phrase)
+			}
+			if cp := attempt.result.Checkpoints; !reflect.DeepEqual(cp, remoteSetupCheckpoints{Key: remoteSetupCheckpointKey(req)}) {
+				t.Fatalf("unexpected checkpoints before setup: %+v", cp)
+			}
+			if calls := fixture.calls(t)[start:]; !slices.Equal(calls, tc.calls) {
+				t.Fatalf("preflight calls = %v, want %v", calls, tc.calls)
+			}
+		})
+	}
+
+	t.Run("pre-cancelled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		start := len(fixture.calls(t))
+		attempt := recordRemoteSetup(ctx, harborService{}, fixture.req, nil)
+		assertRemoteSetupAttempt(t, fixture.req, attempt, remoteSetupCancelled, nil)
+		assertRemoteSetupCancellation(t, attempt, "")
+		if calls := fixture.calls(t)[start:]; len(calls) != 0 {
+			t.Fatalf("pre-cancelled setup started subprocesses: %v", calls)
+		}
+	})
+}
+
+func cancelRemoteSetupSubprocess(t *testing.T, fixture remoteSetupStub, req remoteSetupRequest, blocked string) remoteSetupAttempt {
+	t.Helper()
+	t.Setenv("AH_SETUP_TEST_BLOCK", blocked)
+	start := len(fixture.calls(t))
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	done := make(chan struct{})
+	var attempt remoteSetupAttempt
+	go func() {
+		defer close(done)
+		attempt = recordRemoteSetup(ctx, harborService{}, req, nil)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-done:
+			t.Fatalf("setup returned before reaching blocked subprocess %q: %v, calls=%v", blocked, attempt.err, fixture.calls(t)[start:])
+		case <-ctx.Done():
+			t.Fatalf("waiting for subprocess %q: %v, calls=%v", blocked, ctx.Err(), fixture.calls(t)[start:])
+		case <-tick.C:
+			for _, call := range fixture.calls(t)[start:] {
+				if command, _, _ := strings.Cut(call, " "); command == blocked {
+					cancel()
+					<-done
+					return attempt
+				}
+			}
+		}
+	}
+}
+
+func TestRunRemoteSetupSubprocessCancellation(t *testing.T) {
+	fixture := newRemoteSetupStub(t)
+	for _, tc := range []struct {
+		blocked        string
+		stepID         string
+		harborRetained bool
+		workspaceReady bool
+		machineSaved   bool
+	}{
+		{blocked: "herdr-list"},
+		{blocked: "verify-ssh", stepID: "verify-ssh"},
+		{blocked: "cli-status", stepID: "verify-ssh"},
+		{blocked: "prepare-workspace", stepID: "prepare-workspace", harborRetained: true},
+		{blocked: "save-machine", stepID: "save-machine", harborRetained: true, workspaceReady: true},
+		{blocked: "install-cli:codex", stepID: "install-cli:codex", harborRetained: true, workspaceReady: true, machineSaved: true},
+	} {
+		t.Run(tc.blocked, func(t *testing.T) {
+			req := fixture.req
+			req.CLIs = []string{"claude", "codex"}
+			if tc.blocked == "cli-status" {
+				t.Setenv("AH_SETUP_TEST_EXISTING_HARBOR", remoteSetupStubHarborPath)
+			}
+			attempt := cancelRemoteSetupSubprocess(t, fixture, req, tc.blocked)
+			assertRemoteSetupCancellation(t, attempt, tc.stepID)
+			if final := summarizeRemoteSetupProgress(attempt.result.Steps); final.ActiveStep != nil {
+				t.Fatalf("step still running after cancellation: %+v", final.ActiveStep)
+			}
+			wantCheckpoints := remoteSetupCheckpoints{Key: remoteSetupCheckpointKey(req), MachineSaved: tc.machineSaved}
+			if tc.harborRetained {
+				wantCheckpoints.HarborPath = remoteSetupStubHarborPath
+			}
+			if tc.workspaceReady {
+				wantCheckpoints.Workspace = &fixture.workspace
+			}
+			if tc.machineSaved {
+				wantCheckpoints.CompletedCLIs = map[string]bool{"claude": true}
+			}
+			if cp := attempt.result.Checkpoints; !reflect.DeepEqual(cp, wantCheckpoints) {
+				t.Fatalf("cancelled checkpoints = %+v, want %+v", cp, wantCheckpoints)
+			}
+			if !tc.machineSaved {
+				return
+			}
+
+			t.Setenv("AH_SETUP_TEST_BLOCK", "")
+			start := len(fixture.calls(t))
+			req = withRemoteSetupCheckpoints(req, attempt.result.Checkpoints)
+			retry := recordRemoteSetup(t.Context(), harborService{}, req, nil)
+			assertRemoteSetupAttempt(t, req, retry, remoteSetupSucceeded, []string{
+				"verify-ssh running", "verify-ssh done", "install-harbor done",
+				"prepare-workspace done", "save-machine done", "install-cli:claude done",
+				"install-cli:codex running", "install-cli:codex done",
+			})
+			if calls := fixture.calls(t)[start:]; !slices.Equal(calls, []string{"verify-ssh", "install-cli:codex official"}) {
+				t.Fatalf("retry subprocess calls = %v", calls)
+			}
+			wantCheckpoints.CompletedCLIs["codex"] = true
+			if cp := retry.result.Checkpoints; !reflect.DeepEqual(cp, wantCheckpoints) {
+				t.Fatalf("retry checkpoints = %+v, want %+v", cp, wantCheckpoints)
+			}
+		})
+	}
+}
+
+func TestRunRemoteSetupSubprocessTimeoutIsFailure(t *testing.T) {
+	fixture := newRemoteSetupStub(t)
+	for _, tc := range []struct {
+		blocked  string
+		stepID   string
+		deadline time.Duration
+	}{
+		{blocked: "verify-ssh", stepID: "verify-ssh", deadline: 20 * time.Second},
+		{blocked: "cli-status", stepID: "verify-ssh", deadline: 20 * time.Second},
+		{blocked: "prepare-workspace", stepID: "prepare-workspace", deadline: 45 * time.Second},
+		{blocked: "save-machine", stepID: "save-machine", deadline: 30 * time.Second},
+	} {
+		t.Run(tc.blocked, func(t *testing.T) {
+			original := remoteSetupWithTimeout
+			t.Cleanup(func() { remoteSetupWithTimeout = original })
+			var usedDeadline bool
+			remoteSetupWithTimeout = func(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+				if timeout == tc.deadline {
+					usedDeadline = true
+					timeout = time.Second
+				}
+				return context.WithTimeout(parent, timeout)
+			}
+			t.Setenv("AH_SETUP_TEST_BLOCK", tc.blocked)
+			if tc.blocked == "cli-status" {
+				t.Setenv("AH_SETUP_TEST_EXISTING_HARBOR", remoteSetupStubHarborPath)
+			}
+			start := len(fixture.calls(t))
+			ctx := t.Context()
+			attempt := recordRemoteSetup(ctx, harborService{}, fixture.req, nil)
+			var failure *remoteSetupError
+			if ctx.Err() != nil || !usedDeadline || attempt.result.Outcome != remoteSetupFailed ||
+				!errors.Is(attempt.err, context.DeadlineExceeded) || errors.Is(attempt.err, context.Canceled) ||
+				!errors.As(attempt.err, &failure) || failure.Cancelled || failure.StepID != tc.stepID {
+				t.Fatalf("unexpected timeout: parent=%v outcome=%q error=%#v", ctx.Err(), attempt.result.Outcome, attempt.err)
+			}
+			calls := fixture.calls(t)[start:]
+			if len(calls) == 0 {
+				t.Fatal("timeout fixture never started a subprocess")
+			}
+			lastCommand, _, _ := strings.Cut(calls[len(calls)-1], " ")
+			if lastCommand != tc.blocked {
+				t.Fatalf("last subprocess = %q, want %q", lastCommand, tc.blocked)
+			}
+			if len(attempt.updates) == 0 {
+				t.Fatal("timeout did not emit a step")
+			}
+			last := attempt.updates[len(attempt.updates)-1]
+			if last.ID != tc.stepID || last.State != remoteStepFailed || !strings.Contains(last.Detail, context.DeadlineExceeded.Error()) {
+				t.Fatalf("unexpected timed-out step: %+v", last)
+			}
+			if final := summarizeRemoteSetupProgress(attempt.result.Steps); final.ActiveStep != nil {
+				t.Fatalf("step still running after timeout: %+v", final.ActiveStep)
+			}
+		})
+	}
+}
+
+func TestRunRemoteSetupPartialCLIFailureAndMirrorRetry(t *testing.T) {
+	fixture := newRemoteSetupStub(t)
+	t.Setenv("AH_SETUP_TEST_FAIL_OFFICIAL", "claude")
+	req := fixture.req
+	req.CLIs = []string{"codex", "claude"}
+	attempt := recordRemoteSetup(t.Context(), harborService{}, req, nil)
+	assertRemoteSetupAttempt(t, req, attempt, remoteSetupFailed, []string{
+		"verify-ssh running", "verify-ssh done", "install-harbor running", "install-harbor done",
+		"prepare-workspace running", "prepare-workspace done", "save-machine running", "save-machine done",
+		"install-cli:codex running", "install-cli:codex done", "install-cli:claude running", "install-cli:claude failed",
+	})
+	var failure *remoteSetupError
+	if !errors.As(attempt.err, &failure) || !failure.IsNetwork || failure.ClientID != "claude" ||
+		!strings.Contains(failure.Error(), "i/o timeout") || strings.Contains(failure.Error(), "Permanently added") {
+		t.Fatalf("unexpected Claude failure: %#v", attempt.err)
+	}
+	cp := attempt.result.Checkpoints
+	want := remoteSetupCheckpoints{
+		Key: remoteSetupCheckpointKey(req), HarborPath: remoteSetupStubHarborPath,
+		Workspace: &fixture.workspace, MachineSaved: true, CompletedCLIs: map[string]bool{"codex": true},
+	}
+	if !reflect.DeepEqual(cp, want) {
+		t.Fatalf("failure checkpoints = %+v, want %+v", cp, want)
+	}
+	start := len(fixture.calls(t))
+	req.CLISource = remoteInstallCNMirror
+	req = withRemoteSetupCheckpoints(req, cp)
+	if !reflect.DeepEqual(req.Checkpoints, cp) {
+		t.Fatalf("changing CLI source lost checkpoints: %+v", req.Checkpoints)
+	}
+	retry := recordRemoteSetup(t.Context(), harborService{}, req, nil)
+	assertRemoteSetupAttempt(t, req, retry, remoteSetupSucceeded, []string{
+		"verify-ssh running", "verify-ssh done", "install-harbor done", "prepare-workspace done",
+		"save-machine done", "install-cli:codex done", "install-cli:claude running", "install-cli:claude done",
+	})
+	if calls := fixture.calls(t)[start:]; !slices.Equal(calls, []string{"verify-ssh", "install-cli:claude cn"}) {
+		t.Fatalf("mirror retry subprocess calls = %v", calls)
+	}
+	if !reflect.DeepEqual(cp, want) || !reflect.DeepEqual(req.Checkpoints, want) {
+		t.Fatal("retry mutated its input checkpoints")
+	}
+	want.CompletedCLIs["claude"] = true
+	if !reflect.DeepEqual(retry.result.Checkpoints, want) {
+		t.Fatalf("retry checkpoints = %+v, want %+v", retry.result.Checkpoints, want)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		change func(*remoteSetupRequest)
+	}{
+		{"HarborMode", func(r *remoteSetupRequest) { r.HarborMode = remoteInstallLocalUpload }},
+		{"Target", func(r *remoteSetupRequest) { r.Target = "elsewhere" }},
+		{"Name", func(r *remoteSetupRequest) { r.Name = "Another machine" }},
+		{"StateDir", func(r *remoteSetupRequest) { r.StateDir = "/srv/another-state" }},
+		{"Binary", func(r *remoteSetupRequest) { r.Binary = "/srv/other-harbor" }},
+		{"Version", func(r *remoteSetupRequest) { r.Version = "v0.1.0-dev.16" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := req
+			tc.change(&changed)
+			changed = withRemoteSetupCheckpoints(changed, cp)
+			want := remoteSetupCheckpoints{Key: remoteSetupCheckpointKey(changed)}
+			if want.Key == cp.Key || !reflect.DeepEqual(changed.Checkpoints, want) {
+				t.Fatalf("%s change kept stale checkpoints: %+v", tc.name, changed.Checkpoints)
+			}
+		})
+	}
+}
+
+func TestRemoteSetupServiceContractParity(t *testing.T) {
+	fixture := newRemoteSetupStub(t)
+	verify := []string{"verify-ssh running", "verify-ssh done"}
+	download := []string{"install-harbor running", "install-harbor done"}
+	save := []string{"prepare-workspace running", "prepare-workspace done", "save-machine running", "save-machine done"}
+	codex := []string{"install-cli:codex running", "install-cli:codex done"}
+	claude := []string{"install-cli:claude running", "install-cli:claude done"}
+	throughCodex := slices.Concat(verify, download, save, codex)
+	for _, tc := range []struct {
+		name         string
+		existing     bool
+		fail         bool
+		cancelAt     string
+		outcome      remoteSetupOutcome
+		transitions  []string
+		completedCLI map[string]bool
+	}{
+		{
+			name: "success", outcome: remoteSetupSucceeded, transitions: slices.Concat(throughCodex, claude),
+			completedCLI: map[string]bool{"codex": true, "claude": true},
+		},
+		{
+			name: "auto skip", existing: true, outcome: remoteSetupSucceeded,
+			transitions:  slices.Concat(verify, []string{"install-harbor skipped"}, save, codex, claude),
+			completedCLI: map[string]bool{"codex": true, "claude": true},
+		},
+		{
+			name: "failure", fail: true, outcome: remoteSetupFailed, completedCLI: map[string]bool{"codex": true},
+			transitions: append(slices.Clone(throughCodex), "install-cli:claude running", "install-cli:claude failed"),
+		},
+		{
+			name: "cancelled", cancelAt: "install-cli:claude", outcome: remoteSetupCancelled, completedCLI: map[string]bool{"codex": true},
+			transitions: append(slices.Clone(throughCodex), "install-cli:claude running", "install-cli:claude cancelled"),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := fixture.req
+			req.CLIs = []string{"codex", "claude"}
+			mock := &mockRemoteMachineService{SetupWorkspace: fixture.workspace}
+			if tc.existing {
+				req.HarborMode = remoteInstallAuto
+				t.Setenv("AH_SETUP_TEST_EXISTING_HARBOR", remoteSetupStubHarborPath)
+				mock.probeResult.HarborPath = remoteSetupStubHarborPath
+			}
+			if tc.fail {
+				t.Setenv("AH_SETUP_TEST_FAIL_OFFICIAL", "claude")
+				mock.SetupError = &remoteSetupError{StepID: "install-cli:claude", Summary: "i/o timeout", IsNetwork: true}
+			}
+			check := func(service remoteMachineService) []remoteSetupProgress {
+				t.Helper()
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				attempt := recordRemoteSetup(ctx, service, req, func(step remoteStep) {
+					if step.ID == tc.cancelAt && step.State == remoteStepRunning {
+						cancel()
+					}
+				})
+				progress := assertRemoteSetupAttempt(t, req, attempt, tc.outcome, tc.transitions)
+				if tc.cancelAt != "" {
+					assertRemoteSetupCancellation(t, attempt, tc.cancelAt)
+				}
+				if tc.fail {
+					var failure *remoteSetupError
+					if !errors.As(attempt.err, &failure) || failure.StepID != "install-cli:claude" || failure.ClientID != "claude" || !failure.IsNetwork || failure.Cancelled {
+						t.Fatalf("unexpected failure from %T: %#v", service, attempt.err)
+					}
+				}
+				want := remoteSetupCheckpoints{
+					Key: remoteSetupCheckpointKey(req), HarborPath: remoteSetupStubHarborPath,
+					Workspace: &fixture.workspace, MachineSaved: true, CompletedCLIs: tc.completedCLI,
+				}
+				if !reflect.DeepEqual(attempt.result.Checkpoints, want) || !reflect.DeepEqual(attempt.result.Workspace, fixture.workspace) {
+					t.Fatalf("unexpected checkpoints/workspace from %T: %+v", service, attempt.result)
+				}
+				if tc.existing && attempt.result.Steps[1].HarborPath != remoteSetupStubHarborPath {
+					t.Fatalf("skip update lost Harbor path from %T: %+v", service, attempt.result.Steps[1])
+				}
+				return progress
+			}
+			realProgress := check(harborService{})
+			if mockProgress := check(mock); !reflect.DeepEqual(mockProgress, realProgress) {
+				t.Fatalf("mock progress = %+v, real progress = %+v", mockProgress, realProgress)
+			}
+		})
 	}
 }

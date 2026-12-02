@@ -1,26 +1,22 @@
 class AgentHarbor < Formula
   desc "AI CLI sessions with Profiles, conversation recovery and optional routing"
   homepage "https://github.com/JesseZen/agent-harbor"
-  version "0.1.0-dev.18"
+  version "0.1.0-dev.19"
   license "MIT"
 
   on_macos do
-    if Hardware::CPU.arm?
-      url "https://github.com/JesseZen/agent-harbor/releases/download/v0.1.0-dev.18/agent-harbor-v0.1.0-dev.18-darwin-arm64.tar.gz"
-      sha256 "17bfaedc94ce27fffcaad14eb4831f02c58f1b9ff8bdf7295f47722af305d884"
-    else
-      url "https://github.com/JesseZen/agent-harbor/releases/download/v0.1.0-dev.18/agent-harbor-v0.1.0-dev.18-darwin-amd64.tar.gz"
-      sha256 "b8d39c5fe9371b7e40df5a5414f4f4576c537ae8e0ccdd8dac32be4f345b0565"
-    end
+    depends_on arch: :arm64
+    url "https://github.com/JesseZen/agent-harbor/releases/download/v0.1.0-dev.19/agent-harbor-v0.1.0-dev.19-darwin-arm64.tar.gz"
+    sha256 "f0bb81d4dc154a207de4013fa86645d8fd9f4e749174c4d05185d65cece1d19e"
   end
 
   on_linux do
     if Hardware::CPU.arm?
-      url "https://github.com/JesseZen/agent-harbor/releases/download/v0.1.0-dev.18/agent-harbor-v0.1.0-dev.18-linux-arm64.tar.gz"
-      sha256 "4c70b766857c6ca82f6b56f86dcedb99e169ac46a3501a674a4010da1c3c4a61"
+      url "https://github.com/JesseZen/agent-harbor/releases/download/v0.1.0-dev.19/agent-harbor-v0.1.0-dev.19-linux-arm64.tar.gz"
+      sha256 "c11adf7cadc6f93a4f1cd14896957053b744b5a7c0165bad4ead34fdd96afe06"
     else
-      url "https://github.com/JesseZen/agent-harbor/releases/download/v0.1.0-dev.18/agent-harbor-v0.1.0-dev.18-linux-amd64.tar.gz"
-      sha256 "dcdf8e7ebf53d40c3ce03844147ae15a52807200e1558b1cd68efb9b6a304aad"
+      url "https://github.com/JesseZen/agent-harbor/releases/download/v0.1.0-dev.19/agent-harbor-v0.1.0-dev.19-linux-amd64.tar.gz"
+      sha256 "ad97f72f95b318840b62b5ef57eaa6a4e1c9b20335bc3cdcc309be2be3ffedeb"
     end
   end
 
@@ -32,14 +28,19 @@ class AgentHarbor < Formula
   end
 
   def caveats
-    <<~'HARBOR_CAVEATS'
+    message = <<~CAVEATS
+      #{Tty.bold}#{Tty.green}Agent Harbor is ready#{Tty.reset}
+
       Run ah or agent-harbor. Install the native Codex CLI separately.
       Update: brew upgrade agent-harbor. Uninstall: brew uninstall agent-harbor.
       Accounts, configuration and conversations are retained on uninstall.
       This is a development candidate with local Herdr and Magpie patches.
-
-      Release notes: https://github.com/JesseZen/agent-harbor/releases/tag/v0.1.0-dev.18
+    CAVEATS
+    message += "\n#{Tty.bold}#{Tty.yellow}After upgrading#{Tty.reset}\n"
+    message += <<~'HARBOR_CAVEATS'
+      Run `ah` after upgrading and reopen any open Harbor popup. On a previously prepared remote workspace, run `ah remote prepare --state <STATE_DIR>` once on the server with the existing state directory.
     HARBOR_CAVEATS
+    message + "\nRelease notes: https://github.com/JesseZen/agent-harbor/releases/tag/v0.1.0-dev.19\n"
   end
 
   test do

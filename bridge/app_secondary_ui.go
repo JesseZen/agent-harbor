@@ -50,7 +50,11 @@ func (m harborModel) secondaryContent() (string, string, []uiAction, bool) {
 			title = "Filter sessions"
 			label = "Search"
 		}
-		return title, textEntry(m.input, m.width, label) + "\n" + m.notice, []uiAction{{ID: "secondary:enter", Label: "Apply", Key: "enter", Primary: true}, {ID: "secondary:esc", Label: "Cancel", Key: "esc"}}, true
+		entryWidth := m.width
+		if m.width < 90 && m.width > 16 {
+			entryWidth = m.width - 1
+		}
+		return title, textEntry(m.input, entryWidth, label) + "\n" + m.notice, []uiAction{{ID: "secondary:enter", Label: "Apply", Key: "enter", Primary: true}, {ID: "secondary:esc", Label: "Cancel", Key: "esc"}}, true
 	case "error":
 		if m.action == stopAndRemoveAction {
 			back.Label = "Back to Sessions"
@@ -84,19 +88,111 @@ func (m harborModel) secondaryContent() (string, string, []uiAction, bool) {
 	return "", "", nil, false
 }
 
+func isPreboxedLine(s string) bool {
+	plain := ansi.Strip(s)
+	if len(plain) < 2 {
+		return false
+	}
+	return (strings.HasPrefix(plain, "╭") && strings.HasSuffix(plain, "╮")) ||
+		(strings.HasPrefix(plain, "╰") && strings.HasSuffix(plain, "╯")) ||
+		(strings.HasPrefix(plain, "┌") && strings.HasSuffix(plain, "┐")) ||
+		(strings.HasPrefix(plain, "├") && strings.HasSuffix(plain, "┤")) ||
+		(strings.HasPrefix(plain, "└") && strings.HasSuffix(plain, "┘")) ||
+		(strings.HasPrefix(plain, "│ ") && strings.HasSuffix(plain, " │"))
+}
+
+func splitBalancedANSILines(wrapped string) []string {
+	parts := strings.Split(wrapped, "\n")
+	if len(parts) <= 1 || !strings.Contains(wrapped, "\x1b[") {
+		return parts
+	}
+	active := ""
+	for i, part := range parts {
+		prefix := active
+		rest := part
+		for len(rest) > 0 {
+			idx := strings.Index(rest, "\x1b[")
+			if idx < 0 {
+				break
+			}
+			rest = rest[idx:]
+			end := strings.IndexByte(rest, 'm')
+			if end < 0 {
+				break
+			}
+			seq := rest[:end+1]
+			if seq == "\x1b[0m" || seq == "\x1b[m" {
+				active = ""
+			} else {
+				active += seq
+			}
+			rest = rest[end+1:]
+		}
+		if prefix != "" {
+			part = prefix + part
+		}
+		if active != "" {
+			part += "\x1b[0m"
+		}
+		parts[i] = part
+	}
+	return parts
+}
+
+func secondaryBodyLineWidth(w int) int {
+	lineW := max(1, w-2)
+	if w < 90 && w > 16 {
+		lineW = w - 3
+	}
+	return lineW
+}
+
+func secondaryViewportStep(w, h int, actions []uiAction, focus string) int {
+	footer := newUIPage(w, h)
+	footer.shortcuts(actions, focus)
+	footer.Hint = scrollHint
+	bar := footer.shortcutBar()
+	if len(bar.Lines) >= h-1 {
+		return 1
+	}
+	available := max(1, h-len(bar.Lines))
+	return max(1, available-1)
+}
+
 // Keep shortcuts below the scrollable document, including short windows.
 func secondaryDocument(w, h int, title, body string, actions []uiAction, focus string, scroll int) uiPage {
 	p := newUIPage(w, h)
 	p.line(paint(fg("brand"), "⚓ Harbor › "+cleanUI(title)))
 	p.PinnedTop = 1
-	for _, line := range strings.Split(ansi.Wrap(body, max(1, w-2), ""), "\n") {
-		p.line(documentLine(line))
+	lineW := secondaryBodyLineWidth(w)
+	ellipsis := "…"
+	if asciiUI() {
+		ellipsis = "."
 	}
-	p.shortcuts(actions, focus)
-	if len(p.Lines) > h-1 {
-		p.Hint = scrollHint
+	for _, rawLine := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
+		if isPreboxedLine(rawLine) && ansi.StringWidth(rawLine) <= max(1, w-2) {
+			p.line(documentLine(rawLine))
+			continue
+		}
+		for _, line := range splitBalancedANSILines(ansi.Wrap(rawLine, lineW, "")) {
+			if ansi.StringWidth(line) > lineW {
+				line = ansi.Truncate(line, lineW, ellipsis)
+			}
+			p.line(documentLine(line))
+		}
 	}
-	return p.finish(scroll)
+	footer := newUIPage(w, h)
+	footer.shortcuts(actions, focus)
+	baseBar := footer.shortcutBar()
+	if len(baseBar.Lines) < h-1 {
+		available := max(1, h-len(baseBar.Lines))
+		pinned := min(max(0, p.PinnedTop), min(len(p.Lines), max(0, available-1)))
+		bodyAvail := max(1, available-pinned)
+		if len(p.Lines)-pinned > bodyAvail {
+			footer.Hint = scrollHint
+		}
+	}
+	return p.withViewportFooter(footer, h, scroll)
 }
 func (m harborModel) secondaryPage() (uiPage, bool) {
 	title, body, actions, ok := m.secondaryContent()
@@ -183,26 +279,18 @@ func (m harborModel) secondaryPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 		return m, nil, true
 	}
 	if key == "down" || key == "j" || key == "up" || key == "k" || key == "pgdown" || key == "pgup" {
-		_, body, _, _ := m.secondaryContent()
-		controls := newUIPage(m.width, m.height)
-		controls.shortcuts(actions, m.uiFocus)
-		bodyRows := len(strings.Split(ansi.Wrap(body, max(1, m.width-2), ""), "\n"))
-		if bodyRows+1 > m.height-1 {
-			controls.Hint = scrollHint
-		}
-		budget := max(1, m.height-1-len(controls.shortcutBar().Lines))
-		limit := max(0, len(strings.Split(ansi.Wrap(body, max(1, m.width-2), ""), "\n"))-budget)
+		page, _ := m.secondaryPage()
+		step := secondaryViewportStep(m.width, m.height, actions, m.uiFocus)
 		delta := 1
-		if key == "up" || key == "k" {
+		switch key {
+		case "up", "k":
 			delta = -1
+		case "pgdown":
+			delta = step
+		case "pgup":
+			delta = -step
 		}
-		if key == "pgdown" {
-			delta = budget
-		}
-		if key == "pgup" {
-			delta = -budget
-		}
-		m.scroll = max(0, min(limit, m.scroll+delta))
+		m.scroll = clampScroll(m.scroll, delta, page.MaxScroll)
 		return m, nil, true
 	}
 	if m.screen == "rename" && key == "enter" {
@@ -302,11 +390,13 @@ func (m onboardingModel) secondaryInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 			return m, nil, true
 		}
 		if v.Button == tea.MouseButtonWheelDown {
-			m.scroll++
+			p := m.secondaryPage()
+			m.scroll = clampScroll(m.scroll, 1, p.MaxScroll)
 			return m, nil, true
 		}
 		if v.Button == tea.MouseButtonWheelUp {
-			m.scroll = max(0, m.scroll-1)
+			p := m.secondaryPage()
+			m.scroll = clampScroll(m.scroll, -1, p.MaxScroll)
 			return m, nil, true
 		}
 		if v.Action != tea.MouseActionPress || v.Button != tea.MouseButtonLeft {
@@ -318,12 +408,24 @@ func (m onboardingModel) secondaryInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 		}
 		key = strings.TrimPrefix(id, "onboard:")
 	case tea.KeyMsg:
-		if v.String() == "down" || v.String() == "up" || v.String() == "j" || v.String() == "k" {
-			if v.String() == "down" || v.String() == "j" {
-				m.scroll++
-			} else {
-				m.scroll = max(0, m.scroll-1)
+		if !m.busy {
+			switch v.String() {
+			case "down", "j", "up", "k", "pgdown", "pgup", "ctrl+d", "ctrl+u":
+				p := m.secondaryPage()
+				step := secondaryViewportStep(p.Width, p.Height, m.secondaryActions(), m.focus)
+				delta := 1
+				switch v.String() {
+				case "up", "k":
+					delta = -1
+				case "pgdown", "ctrl+d":
+					delta = step
+				case "pgup", "ctrl+u":
+					delta = -step
+				}
+				m.scroll = clampScroll(m.scroll, delta, p.MaxScroll)
+				return m, nil, true
 			}
+		} else if v.String() == "down" || v.String() == "up" || v.String() == "j" || v.String() == "k" {
 			return m, nil, true
 		}
 		if v.String() == "tab" || v.String() == "shift+tab" {

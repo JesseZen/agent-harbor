@@ -35,6 +35,7 @@ const (
 	cliStageActivating  = "activating"
 	cliStageRunning     = "running"
 	cliStageDone        = "done"
+	cliStageCancelled   = "cancelled"
 )
 
 var (
@@ -613,7 +614,6 @@ func cancelCLIUpdateJob(clientID, expectedJobID string) (cliUpdateJob, error) {
 		return cliUpdateJob{}, err
 	}
 	var job cliUpdateJob
-	var shouldSignal bool
 	err = withCLIJobLock(root, clientID, func() error {
 		cur, ok := readCLIUpdateJobRaw(root, clientID)
 		if !ok {
@@ -624,12 +624,11 @@ func cancelCLIUpdateJob(clientID, expectedJobID string) (cliUpdateJob, error) {
 			return errors.New("update job has already been superseded")
 		}
 		if cur.Status != cliJobStatusRunning {
-			job = cur
-			return nil
+			return errors.New("no running update job found")
 		}
-		shouldSignal = true
 		now := time.Now().UTC()
 		cur.Status = cliJobStatusCancelled
+		cur.Stage = cliStageCancelled
 		cur.FinishedAt = &now
 		cur.Message = "Update cancelled"
 		cur.LogTail = appendJobLog(cur.LogTail, "Cancelled by user.")
@@ -639,7 +638,7 @@ func cancelCLIUpdateJob(clientID, expectedJobID string) (cliUpdateJob, error) {
 		job = cur
 		return nil
 	})
-	if err != nil || !shouldSignal {
+	if err != nil {
 		return job, err
 	}
 

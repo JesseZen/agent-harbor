@@ -1110,22 +1110,27 @@ func verifyReviewedCLIUpdatePlan(ctx context.Context, expectedPlan cliUpdatePlan
 	if err != nil {
 		return cliStatus{}, cliUpdatePlan{}, err
 	}
+	plan, err := rebuildReviewedCLIUpdatePlan(st, expectedPlan)
+	return st, plan, err
+}
+
+func rebuildReviewedCLIUpdatePlan(st cliStatus, expectedPlan cliUpdatePlan) (cliUpdatePlan, error) {
 	installSource := expectedPlan.InstallSource
 	if installSource == "" {
 		installSource = cliInstallSourceOfficial
 	}
 	currentPlan, err := buildCLIUpdatePlanWithSource(st, expectedPlan.Method == "managed", installSource)
 	if err != nil {
-		return st, cliUpdatePlan{}, err
+		return cliUpdatePlan{}, err
 	}
 	if currentPlan.Method != expectedPlan.Method || currentPlan.Source != expectedPlan.Source || currentPlan.InstallSource != installSource || currentPlan.ExpectedCustomPath != expectedPlan.ExpectedCustomPath || !slices.Equal(currentPlan.Command, expectedPlan.Command) || !slices.Equal(currentPlan.Env, expectedPlan.Env) {
-		return st, cliUpdatePlan{}, fmt.Errorf("%s installation changed since confirmation; review update again", st.Name)
+		return cliUpdatePlan{}, fmt.Errorf("%s installation changed since confirmation; review update again", st.Name)
 	}
 	// Preserve the reviewed target version when confirmed.
 	if expectedPlan.TargetVersion != "" && expectedPlan.TargetVersion != "latest" {
 		currentPlan.TargetVersion = expectedPlan.TargetVersion
 	}
-	return st, currentPlan, nil
+	return currentPlan, nil
 }
 
 func executeReviewedCLIUpdate(ctx context.Context, expectedPlan cliUpdatePlan) (cliStatus, string, error) {
@@ -1174,7 +1179,11 @@ func executeReviewedCLIUpdate(ctx context.Context, expectedPlan cliUpdatePlan) (
 }
 
 func setCLICustomPath(ctx context.Context, clientID, rawPath string) (cliStatus, error) {
-	adapter, ok := findOrCreateCLIAdapter(clientID)
+	return setCLICustomPathWithLookup(ctx, clientID, rawPath, findOrCreateCLIAdapter)
+}
+
+func setCLICustomPathWithLookup(ctx context.Context, clientID, rawPath string, lookup func(string) (cliClientAdapter, bool)) (cliStatus, error) {
+	adapter, ok := lookup(clientID)
 	if !ok {
 		return cliStatus{}, fmt.Errorf("invalid CLI client name %q", clientID)
 	}
@@ -1182,15 +1191,10 @@ func setCLICustomPath(ctx context.Context, clientID, rawPath string) (cliStatus,
 	if trimmed == "" {
 		return clearCLICustomPath(ctx, clientID)
 	}
-	if strings.HasPrefix(trimmed, "~/") {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			trimmed = filepath.Join(home, trimmed[2:])
-		}
+	trimmed, err := resolveCLIAbsoluteCustomPath(trimmed)
+	if err != nil {
+		return cliStatus{}, err
 	}
-	if !filepath.IsAbs(trimmed) {
-		return cliStatus{}, errors.New("custom executable path must be an absolute path")
-	}
-	trimmed = filepath.Clean(trimmed)
 	resolved, _, err := adapter.validateBinary(trimmed)
 	if err != nil {
 		return cliStatus{}, fmt.Errorf("invalid %s executable: %w", adapter.name(), err)
@@ -1216,6 +1220,18 @@ func setCLICustomPath(ctx context.Context, clientID, rawPath string) (cliStatus,
 		return cliStatus{}, err
 	}
 	return probeCLIClient(ctx, adapter.id(), os.Environ())
+}
+
+func resolveCLIAbsoluteCustomPath(path string) (string, error) {
+	if strings.HasPrefix(path, "~/") {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			path = filepath.Join(home, path[2:])
+		}
+	}
+	if !filepath.IsAbs(path) {
+		return "", errors.New("custom executable path must be an absolute path")
+	}
+	return filepath.Clean(path), nil
 }
 
 func clearCLICustomPath(ctx context.Context, clientID string) (cliStatus, error) {

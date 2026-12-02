@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -21,23 +23,25 @@ type cliManagerService interface {
 	ClearCLICustomPath(ctx context.Context, clientID string) (cliStatus, error)
 }
 
+var _ cliManagerService = harborService{}
+
 func (harborService) ProbeCLIClients(ctx context.Context) []cliStatus {
-	return probeAllCLIClients(ctx, os.Environ())
+	return cloneCLIStatuses(probeAllCLIClients(ctx, os.Environ()))
 }
 
 func (harborService) CheckCLIUpdates(ctx context.Context, force bool) ([]cliStatus, error) {
-	return checkCLIUpdates(ctx, "", os.Environ(), force)
+	statuses, err := checkCLIUpdates(ctx, "", os.Environ(), force)
+	return cloneCLIStatuses(statuses), err
 }
 
 func (harborService) BuildCLIUpdatePlan(st cliStatus, preferManaged bool, installSource string) (cliUpdatePlan, error) {
-	if installSource == "" {
-		installSource = cliInstallSourceOfficial
-	}
-	return buildCLIUpdatePlanWithSource(st, preferManaged, installSource)
+	plan, err := buildCLIUpdatePlanWithSource(st, preferManaged, installSource)
+	return cloneCLIUpdatePlan(plan), err
 }
 
 func (harborService) StartCLIUpdate(ctx context.Context, plan cliUpdatePlan) (cliUpdateJob, error) {
-	return startCLIUpdateJob(ctx, plan)
+	job, err := startCLIUpdateJob(ctx, cloneCLIUpdatePlan(plan))
+	return cloneCLIJob(job), err
 }
 
 func (harborService) ListCLIJobs() map[string]cliUpdateJob {
@@ -45,7 +49,7 @@ func (harborService) ListCLIJobs() map[string]cliUpdateJob {
 	if err != nil {
 		return map[string]cliUpdateJob{}
 	}
-	return listCLIUpdateJobs(root)
+	return cloneCLIJobs(listCLIUpdateJobs(root))
 }
 
 func (harborService) FocusCLIJob(clientID, jobID string) error {
@@ -53,15 +57,66 @@ func (harborService) FocusCLIJob(clientID, jobID string) error {
 }
 
 func (harborService) CancelCLIJob(clientID, jobID string) (cliUpdateJob, error) {
-	return cancelCLIUpdateJob(clientID, jobID)
+	job, err := cancelCLIUpdateJob(clientID, jobID)
+	return cloneCLIJob(job), err
 }
 
-func (harborService) SetCLICustomPath(ctx context.Context, clientID, path string) (cliStatus, error) {
-	return setCLICustomPath(ctx, clientID, path)
+func (service harborService) SetCLICustomPath(ctx context.Context, clientID, path string) (cliStatus, error) {
+	if strings.TrimSpace(path) == "" {
+		return service.ClearCLICustomPath(ctx, clientID)
+	}
+	status, err := setCLICustomPathWithLookup(ctx, clientID, path, findCLIAdapter)
+	return cloneCLIStatus(status), err
 }
 
 func (harborService) ClearCLICustomPath(ctx context.Context, clientID string) (cliStatus, error) {
-	return clearCLICustomPath(ctx, clientID)
+	status, err := clearCLICustomPath(ctx, clientID)
+	return cloneCLIStatus(status), err
+}
+
+func cloneCLIStatus(status cliStatus) cliStatus {
+	if status.Capabilities != nil {
+		caps := *status.Capabilities
+		status.Capabilities = &caps
+	}
+	if status.CheckedAt != nil {
+		checkedAt := *status.CheckedAt
+		status.CheckedAt = &checkedAt
+	}
+	return status
+}
+
+func cloneCLIStatuses(statuses []cliStatus) []cliStatus {
+	out := slices.Clone(statuses)
+	for i, status := range out {
+		out[i] = cloneCLIStatus(status)
+	}
+	return out
+}
+
+func cloneCLIJob(job cliUpdateJob) cliUpdateJob {
+	job.Command = slices.Clone(job.Command)
+	job.Env = slices.Clone(job.Env)
+	job.LogTail = slices.Clone(job.LogTail)
+	if job.FinishedAt != nil {
+		finishedAt := *job.FinishedAt
+		job.FinishedAt = &finishedAt
+	}
+	return job
+}
+
+func cloneCLIJobs(jobs map[string]cliUpdateJob) map[string]cliUpdateJob {
+	out := make(map[string]cliUpdateJob, len(jobs))
+	for id, job := range jobs {
+		out[id] = cloneCLIJob(job)
+	}
+	return out
+}
+
+func cloneCLIUpdatePlan(plan cliUpdatePlan) cliUpdatePlan {
+	plan.Command = slices.Clone(plan.Command)
+	plan.Env = slices.Clone(plan.Env)
+	return plan
 }
 
 type cliManagedStageItem struct {
@@ -97,26 +152,34 @@ func summarizeCLIJobProgress(job cliUpdateJob) cliJobProgress {
 		role = "warn"
 	}
 
+	// Percent is an integer in persisted jobs. Zero or negative values can
+	// fall back to byte counts or a managed stage.
+	downloaded := max(0, job.Downloaded)
+	if job.TotalBytes > 0 {
+		downloaded = min(downloaded, job.TotalBytes)
+	}
+	done := min(len(cliManagedStages), max(0, stageIdx))
 	var frac float64
 	switch {
 	case job.Status == cliJobStatusSucceeded:
 		frac = 1.0
 	case job.Percent > 0:
-		frac = float64(min(100, max(0, job.Percent))) / 100.0
+		frac = float64(min(100, job.Percent)) / 100
+	case downloaded > 0 && job.TotalBytes > 0:
+		frac = float64(downloaded) / float64(job.TotalBytes)
 	case job.Method == "managed" && len(cliManagedStages) > 0:
-		frac = float64(min(len(cliManagedStages), max(0, stageIdx))) / float64(len(cliManagedStages))
+		frac = float64(done) / float64(len(cliManagedStages))
 	}
 
 	var meta string
 	if job.TotalBytes > 0 {
-		meta = fmt.Sprintf("%.1f / %.1f MB", float64(job.Downloaded)/(1024*1024), float64(job.TotalBytes)/(1024*1024))
+		meta = fmt.Sprintf("%.1f / %.1f MB", float64(downloaded)/(1024*1024), float64(job.TotalBytes)/(1024*1024))
 		if job.SpeedBPS > 0 && job.Status == cliJobStatusRunning {
 			meta += fmt.Sprintf(" · %.1f MB/s", float64(job.SpeedBPS)/(1024*1024))
 		}
 	} else if job.Method == "managed" {
-		done := min(len(cliManagedStages), max(0, stageIdx))
 		meta = fmt.Sprintf("%d/%d", done, len(cliManagedStages))
-	} else if job.Status == cliJobStatusRunning && job.Percent == 0 {
+	} else if job.Status == cliJobStatusRunning && job.Percent <= 0 {
 		meta = firstNonEmpty(job.Stage, "running")
 	}
 
@@ -130,7 +193,7 @@ func summarizeCLIJobProgress(job cliUpdateJob) cliJobProgress {
 
 func cliManagedStageOrdinal(stage, status string) int {
 	if status == cliJobStatusSucceeded || stage == cliStageDone {
-		return 4
+		return len(cliManagedStages)
 	}
 	switch stage {
 	case cliStageActivating:
@@ -156,10 +219,9 @@ func reconcileCLIJobsPoll(prev, next map[string]cliUpdateJob) cliJobsPollDiff {
 	var out cliJobsPollDiff
 	for id, job := range next {
 		old, hadOld := prev[id]
-		if !hadOld || old.Status != cliJobStatusRunning || job.Status == cliJobStatusRunning {
+		if !hadOld || old.JobID != job.JobID || old.Status != cliJobStatusRunning {
 			continue
 		}
-		out.Reprobe = true
 		switch job.Status {
 		case cliJobStatusSucceeded:
 			if job.Message != "" {
@@ -174,7 +236,10 @@ func reconcileCLIJobsPoll(prev, next map[string]cliUpdateJob) cliJobsPollDiff {
 		case cliJobStatusCancelled:
 			out.Notice = "Cancelled update for " + job.ClientName
 			out.NoticeIsErr = false
+		default:
+			continue
 		}
+		out.Reprobe = true
 	}
 	return out
 }

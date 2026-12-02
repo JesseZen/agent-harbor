@@ -1,9 +1,8 @@
-Changes in v0.1.0-dev.17:
+Changes in v0.1.0-dev.18:
 
-- Upgrade the Remote SSH 3-step setup wizard: probe remote `npm` and multi-CLI status, let users opt in to installing any supported AI CLI (Codex, Claude Code, Gemini CLI, OpenCode, Pi; all unchecked by default) with Official / China mirror (`npmmirror`) / Local upload sources, save the remote machine before optional CLI installs, filter SSH host-key noise, classify real network errors, add `i Full log`, and reuse checkpoints on retry/source-switch (`m China mirror`, `s Local upload`, `d Skip CLI & done`).
-- Simplify startup dependency checks (Plan A): open the workspace directly whenever bundled Herdr 0.9.5 is ready without blocking on missing AI CLIs, and add a `c CLI clients` shortcut on empty Sessions.
-- Extend `ah cli install` to install npm-backed AI CLIs (Claude Code, Gemini CLI, OpenCode, Pi) on both Official and China mirror sources.
-- Add `ah edit` (including `--restart` mid-task reconfiguration and same-instance Codex model switching) and Model Race Web workbench improvements.
+- Add encrypted incremental workspace snapshots, scheduled auto-backup daemon, and one-click rollback / cross-host restore (`ah backup`, `ah restore`, and `Settings › Snapshots & backup` in the TUI), preserving Harbor state, isolated Profiles, AI conversation histories, and `.gitignore`-filtered project working trees with automatic Codex SQLite `rollout_path` rebinding.
+- Add the zero-knowledge Backup Transport Plugin protocol (`plugin:<name>://...`) and built-in OCI 1.1 registry transport (`oci://...` / `_backup-plugin-oci`), supporting OCI object-storage registries (including CNB `oci.cnb.cool`) alongside local/external drives and `rclone:` remotes.
+- Add full Claude Code Native & isolated Profile management plus Magpie gateway routing, Extensions v2 (3-way Skill install targets, Hooks, MCP probes, Plugins), context & quota awareness (`ah context`, `ah accounts`, `_sidebar-observer`), and multi-session CLI orchestration (`ah show`, `ah reassociate`, `ah stop-session`).
 
 Native development candidate for macOS and Linux, arm64 and amd64.
 

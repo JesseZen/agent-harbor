@@ -125,7 +125,7 @@ func (harborService) BackupOverview(ctx context.Context) (backupOverview, error)
 		overview.HasManagedRepoKey = true
 		key.Close()
 	}
-	_, overview.BackendEnvKeys, err = readBackupBackendEnv(root)
+	_, overview.BackendEnvKeys, err = readBackupBackendEnv(root, cfg.Repository)
 	if err != nil {
 		return overview, err
 	}
@@ -212,7 +212,7 @@ func (harborService) BackupInit(ctx context.Context, req backupInitRequest) (bac
 	if err := checkBackupStorageLocations(root, cfg, req.PasswordFromStdin == nil); err != nil {
 		return backupConfig{}, err
 	}
-	values, before, after, err := req.backendEnv.prepare(root)
+	values, before, after, err := req.backendEnv.prepare(root, cfg.Repository, configured && old.Repository != cfg.Repository)
 	if err != nil {
 		return backupConfig{}, err
 	}
@@ -373,7 +373,7 @@ func (harborService) backupUpdateConfig(update func(*backupConfig) error, change
 	if err := validateBackupConfig(cfg); err != nil {
 		return backupConfig{}, err
 	}
-	_, before, after, err := changes.prepare(root)
+	_, before, after, err := changes.prepare(root, cfg.Repository, false)
 	if err != nil {
 		return backupConfig{}, err
 	}
@@ -645,6 +645,7 @@ func backupReader(opts backupListOptions) (backupRestic, error) {
 	if opts.Repository == "" && !configured {
 		return backupRestic{}, errBackupNotConfigured
 	}
+	useSavedEnv := opts.Repository == "" || opts.Repository == cfg.Repository
 	cfg = selectBackupReadConfig(cfg, opts)
 	if err := checkBackupRepository(cfg.Repository); err != nil {
 		return backupRestic{}, err
@@ -652,17 +653,14 @@ func backupReader(opts backupListOptions) (backupRestic, error) {
 	if err := verifyBackupTarget(cfg); err != nil {
 		return backupRestic{}, err
 	}
-	if opts.OCITokenFile == "" {
-		return newBackupRestic(root, cfg, opts.PasswordFromStdin)
+	values := make(map[string]string)
+	if useSavedEnv {
+		values, _, err = readBackupBackendEnv(root, cfg.Repository)
+		if err != nil {
+			return backupRestic{}, err
+		}
 	}
-	if err := validateBackupOCITokenFile(opts.OCITokenFile); err != nil {
-		return backupRestic{}, err
-	}
-	values, _, err := readBackupBackendEnv(root)
-	if err != nil {
-		return backupRestic{}, err
-	}
-	if _, ok, _ := parseBackupPluginRepository(cfg.Repository); ok {
+	if name, _, _ := parseBackupPluginRepository(cfg.Repository); name == "oci" && opts.OCITokenFile != "" {
 		values["OCI_TOKEN_FILE"] = opts.OCITokenFile
 	}
 	return newBackupResticWithBackendEnv(root, cfg, opts.PasswordFromStdin, values)
@@ -972,6 +970,9 @@ func (r backupRestic) prune(ctx context.Context, retention backupRetention, work
 	args := []string{"--json", "--tag", backupTagComplete + ",ws:" + workspace, "--group-by", "tags", "--prune"}
 	if dryRun {
 		args = append(args, "--dry-run")
+		if isRemoteBackupRepository(r.repository) {
+			args = append(args, "--no-lock")
+		}
 	}
 	haveRetention := false
 	for _, keep := range []struct {

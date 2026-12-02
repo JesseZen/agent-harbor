@@ -135,10 +135,9 @@ func activeLayers(files map[string]fileRecord) ([]descriptor, error) {
 }
 
 type committedState struct {
-	catalog      catalog
-	root         string
-	shards       map[string]struct{}
-	initializing bool
+	catalog catalog
+	root    string
+	shards  map[string]struct{}
 }
 
 type store struct {
@@ -147,10 +146,9 @@ type store struct {
 	loadErr  error
 	state    atomic.Pointer[committedState]
 
-	writes chan mutation
-	done   chan struct{}
-	// The commit worker owns fatal. Close reads it after the worker exits.
-	fatal error
+	writes     chan mutation
+	done       chan struct{}
+	unresolved atomic.Bool
 }
 
 type mutation struct {
@@ -171,7 +169,10 @@ func newStore(r *registry) *store {
 func (s *store) close() error {
 	close(s.writes)
 	<-s.done
-	return s.fatal
+	if s.unresolved.Load() {
+		return errUncertain
+	}
+	return nil
 }
 
 func (s *store) snapshot() (*committedState, error) {
@@ -225,7 +226,7 @@ func (s *store) load(ctx context.Context) (*committedState, error) {
 		if err := s.verifyConfig(ctx, f); err != nil {
 			return nil, err
 		}
-	} else if state.catalog.Revision != 1 || len(state.catalog.Files) != 0 {
+	} else {
 		return nil, errors.New("OCI backup catalog is missing restic config")
 	}
 	return state, nil
@@ -344,11 +345,11 @@ func (s *store) run() {
 		}
 		timer.Stop()
 
-		err := s.fatal
-		if err == nil {
+		err := errUncertain
+		if !s.unresolved.Load() {
 			err = s.commit(batch)
 			if errors.Is(err, errUncertain) {
-				s.fatal = err
+				s.unresolved.Store(true)
 			}
 		}
 		for _, m := range batch {
@@ -359,7 +360,7 @@ func (s *store) run() {
 
 func (s *store) commit(batch []mutation) error {
 	current := s.state.Load()
-	next := &committedState{catalog: current.catalog, initializing: current.initializing}
+	next := &committedState{catalog: current.catalog}
 	next.catalog.Files = maps.Clone(current.catalog.Files)
 	onlyCreate := true
 	for _, m := range batch {
@@ -368,21 +369,24 @@ func (s *store) commit(batch []mutation) error {
 		case m.create:
 			if next.catalog.Files == nil {
 				next.catalog.Files = make(map[string]fileRecord)
-				// Restic checks for config again after creating an empty repo.
-				next.initializing = true
 			}
 		case next.catalog.Files == nil:
 			return errUninitialized
+		case m.remove && m.key == "config":
+			return errors.New("removing restic config is unsupported")
 		case m.remove:
 			delete(next.catalog.Files, m.key)
 		default:
 			next.catalog.Files[m.key] = m.file
-			if m.key == "config" {
-				next.initializing = false
-			}
 		}
 	}
 	if current.root != "" && onlyCreate {
+		return nil
+	}
+	if _, haveConfig := next.catalog.Files["config"]; !haveConfig {
+		// Restic creates the repository and saves its keys before config.
+		// Keep those records local until the first complete root can be published.
+		s.state.Store(next)
 		return nil
 	}
 	if next.catalog.Revision == math.MaxUint64 {
@@ -402,9 +406,10 @@ func (s *store) commit(batch []mutation) error {
 	if err != nil {
 		return err
 	}
-	// The tag is mutable. Check its exact bytes as close to the write as possible.
-	remote, err := s.remoteRoot(ctx)
-	if err != nil {
+	// Standard OCI manifest PUT has no guaranteed compare-and-swap. This
+	// check narrows the race window under Harbor's single-writer policy.
+	remote, err := r.headManifestDigest(ctx, r.tag)
+	if err != nil && !errors.Is(err, errNotFound) {
 		return err
 	}
 	if remote != current.root {
@@ -416,25 +421,15 @@ func (s *store) commit(batch []mutation) error {
 		}
 		confirmCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		remote, confirmErr := s.remoteRoot(confirmCtx)
-		if confirmErr != nil {
+		_, confirmed, confirmErr := r.getManifest(confirmCtx, r.tag)
+		// Even a valid old digest or 404 cannot rule out an in-flight PUT.
+		if confirmErr != nil || confirmed.Digest != d.Digest {
 			return errUncertain
-		}
-		if remote != d.Digest {
-			return err
 		}
 	}
 	next.root = d.Digest
 	s.state.Store(next)
 	return nil
-}
-
-func (s *store) remoteRoot(ctx context.Context) (string, error) {
-	_, d, err := s.registry.getManifest(ctx, s.registry.tag)
-	if errors.Is(err, errNotFound) {
-		return "", nil
-	}
-	return d.Digest, err
 }
 
 func (s *store) prepareRoot(ctx context.Context, current, next *committedState) ([]byte, descriptor, error) {

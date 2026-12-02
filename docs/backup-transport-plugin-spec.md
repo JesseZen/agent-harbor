@@ -33,12 +33,12 @@
 3. Harbor 可执行同级目录 `<exe_dir>/ah-backup-<name>`；
 4. 系统 `PATH` 中的 `ah-backup-<name>`；
 5. 当 `<name> == "oci"` 时，回退调用 `<resolved_agent_harbor_exe> _backup-plugin-oci`。
-   - `oci` 插件实现位于零依赖 `package main` 的独立子包 `bridge/ociplugin`，并同时提供独立可编译二进制入口 `bridge/cmd/ah-backup-oci/main.go`。
+   - `oci` 插件实现位于 `bridge/ociplugin`，Harbor 与独立入口 `bridge/cmd/ah-backup-oci/main.go` 共用 OCI 仓库路径和标签校验。
    - `ah backup status [--json]` 在配置了插件仓库时报告 `plugin:<name>` 工具可用性与解析路径。
 
 ### 2.3 子进程握手、`RESTIC_REPOSITORY_FILE` 与只读 `--no-lock`
 1. **只读命令免写锁（防读者覆盖写者 Catalog — 解决 P0）**：
-   - Harbor 调用 `restic` 执行纯只读命令（`snapshots`、`ls`、`dump`、`restore`）时，对远程/插件仓库统一传入 **`--no-lock`**！
+   - Harbor 对远程/插件仓库的只读命令（`snapshots`、`ls`、`dump`、`restore`、`cat`）及 `forget --dry-run` 传入 **`--no-lock`**。
    - 这样 `ah backup snapshots`、`ah restore --dry-run` 与 `ah restore` 全程仅向插件发起只读 `HEAD`/`GET` 请求，**绝不写入或删除 `locks/*`，也绝不会触发远端 Manifest `PUT`**，彻底杜绝恢复端/查看端用旧目录覆盖最新备份。
 2. **子进程隔离环境与有界生命周期（解决 P1/P2）**：
    - 插件子进程以独立进程组（`Setsid: true`）启动 `<plugin> serve --target <repo_uri>`；
@@ -48,12 +48,14 @@
    - `restic 0.18` 禁止同时指定 `-r` 与 `RESTIC_REPOSITORY_FILE`。因此对插件仓库，Harbor **不传 `-r` 命令行参数**，而是将 `"rest:" + rest_url` 写入单次 `0600` 临时文件，仅通过 `RESTIC_REPOSITORY_FILE=<tmp_repo_file>` 传给 `restic`（同时保持 `RESTIC_PASSWORD_FILE` 私有临时文件），命令结束后立即清理。
 4. **受调用方超时约束的收尾与错误传播**：
    - `restic` 返回后关闭插件 `stdin`，在 `min(remaining_ctx, 10s)`（若 `ctx` 已取消则给 `2s` 回收预算后向插件进程组发 `SIGTERM` → `SIGKILL`）内等待插件退出；
+   - Harbor 为每次插件调用创建私有 `TMPDIR`。回收插件主进程后，Harbor 向该进程组发送 `SIGKILL` 清理遗留的凭据助手等子进程，再删除临时目录。
    - 若插件退出码非 `0`，即使 `restic` 退出码为 `0` 也判定本次操作失败并返回脱敏错误。
 
 ### 2.4 凭据配置辅助与全源受保护路径排除
-- `ah backup init` / `ah backup config` 支持 `--set-backend-env KEY=VALUE`、`--unset-backend-env KEY` 与 `--oci-token-file PATH`（校验 `PATH` 为规范绝对常规文件且 `perm & 0077 == 0`，写入 `backend.env` 的 `OCI_TOKEN_FILE`）。
-- `ah backup snapshots` 与 `ah restore` 支持临时 `--oci-token-file PATH`：仅注入当次读取的插件环境；仅当异机恢复目标仓库与 `--repo` 一致且用户显式传 `--save-oci-token-file`（或原 `backend.env` 未冲突）时才持久化，绝不在回滚其他仓库时污染现有 `backend.env`。
-- **受保护路径强排除**：将 `backend.env` 中所有 `*_FILE` 绝对路径、显式 `--oci-token-file`、`$HOME/.cnb/token` 及 `$HOME/.docker/config.json` 统一加入备份采集排除列表与恢复目标路径碰撞拦截列表。
+- `ah backup init` / `ah backup config` 支持 `--set-backend-env KEY=VALUE`、`--unset-backend-env KEY` 与 OCI 专用的 `--oci-token-file PATH`。所有 `*_FILE` 值均须指向规范绝对路径的常规文件，权限为 `0600` 或 `0400`。
+- 已保存的 `backend.env` 仅用于当前配置的仓库。`--repo` 选择其他仓库时，由显式参数或系统凭据提供鉴权。`ah backup init` 切换仓库时，只保存本次提供的变量。
+- `ah backup snapshots` 与 `ah restore` 的临时 `--oci-token-file PATH` 仅传给本次读取的 `oci` 插件。通过 `--save-oci-token-file` 可显式保存到匹配的 OCI 仓库配置。
+- **受保护路径强排除**：采集排除和恢复碰撞检查覆盖 `backend.env` 中所有 `*_FILE`、显式 `--oci-token-file`、`$HOME/.cnb/token`、`$HOME/.docker/config.json` 和 `$DOCKER_CONFIG/config.json`。相对 `DOCKER_CONFIG` 以当前工作目录解析。
 
 ---
 
@@ -73,10 +75,10 @@
    - 单片模式（去重活跃块 `<= 500`）：`PUT /v2/<repo>/manifests/<tag>`，`Content-Type: application/vnd.oci.image.manifest.v1+json`，`artifactType: "application/vnd.agent-harbor.restic.index.v1+json"`，`layers[0]` 为 Catalog Blob（`application/vnd.agent-harbor.restic.catalog.v1+json`），`layers[1..N]` 为按 Digest 排序的活跃块（`application/vnd.agent-harbor.restic.blob.v1`）。
    - 多片模式（去重活跃块 `> 500`）：每 500 个活跃块构成一个分片 `image.manifest.v1+json`（`artifactType: "application/vnd.agent-harbor.restic.shard.v1+json"`，按其精确序列化字节的 `sha256:...` 执行 `PUT /v2/<repo>/manifests/sha256:...`，`Content-Type: application/vnd.oci.image.manifest.v1+json`），Catalog 单独封装为一个 `image.manifest.v1+json`，顶层向 `manifests/<tag>` 发布 `application/vnd.oci.image.index.v1+json`（`artifactType: "application/vnd.agent-harbor.restic.root.v1+json"`，携带 `Accept` 双类型读取并严格校验所有子 Manifest 与 Catalog Blob 的 `sha256` 和 `size`）。
 2. **组提交事务隔离与防旧写覆盖（解决 P0/P1）**：
-   - **候选隔离**：内存中已确认状态 `committed` 仅在远端根 `<tag>` `PUT` 确认成功后才原子更新；每次组提交基于 `committed` 克隆候选副本应用本批写入/删除，若 `PUT` 明确失败则丢弃候选副本，**绝不污染下一批提交**，并对本批请求返回 `500`。若根 `PUT` 发生网络超时未决，先 `GET /manifests/<tag>` 核对远端根摘要是否已生效再决定提交或回滚。
-   - **远端并发冲突检测**：每次写提交前先 `HEAD`/`GET /manifests/<tag>` 校验当前远端根摘要等于本地 `lastRootDigest`（且远端 `revision` 未超前）；若发现自本进程加载以来远端已被另一写入进程推进了新版本，拒绝盲目覆盖并返回 `409 Conflict` 错误，保护已提交备份不被抹除。
+   - **候选隔离**：每批写入在候选目录上进行，根 `<tag>` `PUT` 确认成功后才更新内存中的已提交状态。明确失败时丢弃候选目录并返回 `500`。若根 `PUT` 超时或响应丢失，通过 `GET /manifests/<tag>` 确认候选摘要。若无法确认候选已生效（包括仍读取到旧摘要或 `404`），远端请求可能仍在执行，插件在本次调用剩余期间拒绝全部写入并以非零状态退出。
+   - **单写者与尽力冲突检测**：OCI 注册表（包括 `oci.cnb.cool`）可能忽略或拒绝条件 `If-Match` Manifest PUT。Harbor 对每个仓库标签应用单写者策略。提交前通过 `HEAD /manifests/<tag>` 检查当前摘要（必要时用 `GET`），摘要与上次确认的根不符时返回 `409 Conflict`，相符时执行无条件 `PUT`。检查与发布之间存在竞态窗口，摘要检查只提供尽力而为的并发保护。
 3. **严格 Restic REST v2 响应契约**：
    - **区分“未建库（404）”与“损坏/读取失败（500）”**：仅当启动或检查时远端 `GET /manifests/<tag>` 明确返回 `404`（仓库尚未初始化）时，`HEAD /config` 才返回 `404`（触发 `restic` 退出码 `10` 供 `ah backup init` 建库）；若根 `<tag>` 存在但子 Manifest / Catalog / `config` 缺失或校验失败，一律返回 `500`，防止误判为空库重初始化！
-   - `POST /?create=true` 幂等：若已初始化直接返回 `200 OK`；若未初始化则上传空配置与初始空 Catalog（`revision: 1`）发布根 `<tag>` 后返回 `200 OK`。
+   - `POST /?create=true` 幂等。初次建库时，只在插件内存中暂存建库和 `POST /keys/...` 的目录变更，密文 Blob 可先上传。收到 `POST /config` 后，首次发布包含配置和密钥记录的根 `<tag>`（`revision: 1`）。在此之前中断 `restic init`，下次调用仍可从未建库状态重试。
    - `GET /{type}/`：当 `Accept` 含 `application/vnd.x.restic.rest.v2` 时返回 `Content-Type: application/vnd.x.restic.rest.v2` 及 `[{"name":"...","size":123}]`（无匹配返回 `[]`）；`HEAD` 成功返回 `200` 与精确 `Content-Length`。
    - `Range` 兜底切片：客户端带 `Range: bytes=start-end` 读取时，若远端返回 `206` 并带匹配 `Content-Range` 则直接流式透传；若某 OCI 实现忽略 `Range` 返回 `200` 全量流，插件在流上精确丢弃前 `start` 字节并截取 `end-start+1` 字节，向 `restic` 返回标准 `206 Partial Content` 与 `Content-Range`，确保 `restic` 部分包读取在任何兼容 Registry 上 100% 正确。

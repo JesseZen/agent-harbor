@@ -10,6 +10,7 @@
 
 ### 1.1 核心目标
 1. **统一存储后端（云网盘 + 对象存储 + 外接 SSD/NAS）**：底层采用 `restic` 作为块级去重、多版本快照与客户端强加密引擎，并通过 `restic -r rclone:<remote>:<path> -o rclone.program=<bin>` 无缝接入云网盘（OneDrive、Google Drive、Dropbox、WebDAV、OpenList/Alist 挂载网盘等），同时原生支持本地目录/外接 SSD（`/mnt/ssd/...`、`/Volumes/...`）、SFTP（`sftp:...`）与 S3 兼容对象存储（`s3:...`）。
+   OCI 注册表使用 `oci://...`，其他传输插件使用 `plugin:<name>://...`。见 [Transport Plugin spec](backup-transport-plugin-spec.md)。
 2. **准实时自动保护（定时 + 关键节点打点）**：支持后台单实例守护进程按分钟间隔自动增量快照，并在 `ah stop` / `ah stop-session` 停机及脚本安装的 `ah update` 升级前自动创建带标签的安全还原点。外接硬盘未挂载时自动静默跳过并记录状态，不误建挂载点空目录、不阻塞主流程。
 3. **同机时光机回滚（Rollback）与异机一键复活（Cross-host Restore & Rebind）**：
    - **同机回滚**：同一已初始化工作区回滚前先自动打一个完整校验的 `pre-rollback` 兜底快照，在独立暂存区完成完整替换构建与校验后再原子提交切换，并重算目录身份。
@@ -35,7 +36,7 @@
 | --- | --- | --- |
 | `backup/backup.json` | 是（脱敏配置） | 无凭据仓库定位符、调度间隔、包含策略、写入授权位、文件系统标识、保留策略（不含任何密钥明文） |
 | `backup/repo.key` | **否（严禁入包）** | 托管保存的 `restic` 仓库加密口令 |
-| `backup/backend.env` | **否（严禁入包）** | 可选后端环境变量文件（`KEY=VALUE`，仅注入 `restic`/`rclone` 子进程环境，CLI/UI 仅回显键名） |
+| `backup/backend.env` | **否（严禁入包）** | 当前仓库的可选后端环境变量文件（`KEY=VALUE`，注入对应的 `restic`/`rclone` 或传输插件环境，CLI/UI 仅回显键名） |
 | `backup/status.json` | 否（本地运行态） | 最近一次备份尝试时间、成功时间、已完成快照 ID、触发源、状态、耗时、新增字节与告警列表 |
 | `backup/backup.lock` | 否 | `flock(LOCK_EX)` 跨进程互斥锁，串行化 `init`、`now`、`prune` 与 `restore` |
 | `backup/daemon.lock` / `daemon.json` | 否 | 后台定时快照守护进程单实例锁与元数据（`pid`、`started_at`、`workspace_id`、`interval_minutes`） |
@@ -137,7 +138,7 @@ type backupConfig struct {
    - 若 `--stop-running` 被启用：通过内部无备份钩子的停机入口（并注入环境哨兵 `AGENT_HARBOR_SUPPRESS_BACKUP_HOOK=1`）停止活跃受管会话与托管 Magpie，绝不重入触发 `AutoOnStop` 造成自死锁。
    - 在提交切换阶段，按固定顺序获取 `herdr-open.lock` → `profiles-init.lock` → Profile 客户端锁创建闸门 → 按文件名排序的 `profile-client-*.lock` → `sessions.lock` → `magpie/lifecycle.lock` → 根目录锁 → `magpie.lock`，并在锁内复验：无任何活跃受管会话（`agent.list` 无 `observed`/`run_verified` 且无任何 `running-<id>.lock` 被占用）、托管 Magpie 未运行（若 `managedStopForeign` 或 `managedStopUnverifiable` 直接阻断恢复）。
 3. **Dry-run 契约**：
-   - `ah restore --dry-run` 通过 `restic ls --json <snapshot_id>` 定位 `manifest.json` 并用 `restic dump <snapshot_id> <manifest_path>` 直接流式读取清单（不向磁盘解压文件，不修改目标项目目录或任何 Harbor 配置文件；注：`restic` 读取仓库时可能按上游机制创建短期仓库读锁，`rclone` OAuth 远端可能刷新其自身 token）。
+   - `ah restore --dry-run` 通过 `restic ls --json <snapshot_id>` 定位 `manifest.json` 并用 `restic dump <snapshot_id> <manifest_path>` 直接流式读取清单，不向磁盘解压文件，不修改目标项目目录或 Harbor 配置。读取远程仓库时传入 `--no-lock`，`rclone` OAuth 远端仍可能刷新其 token。
 4. **目标项目路径全局预检与防覆盖**：
    - 在写入任何文件前，一次性校验所有项目的目标映射路径：必须为规范绝对路径、不含符号链接父组件、不与任何受保护路径（`<targetBridgeHome>`、本地仓库、口令/配置文件、客户端根）重叠、且**不同源项目不得映射到同一个或互相嵌套的目标路径**（防止 `--projects-root` 同名目录碰撞）。
    - 若任一目标项目目录已存在且非空，未显式传 `--overwrite-projects --yes`（或 `--harbor-only`）时阻断实际恢复。`--dry-run` 仍列出该项目，标记不写入并提示执行所需的参数。

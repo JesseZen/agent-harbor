@@ -39,7 +39,7 @@ func RunCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
-	t, err := parseTarget(args[2])
+	t, err := ParseTarget(args[2])
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 2

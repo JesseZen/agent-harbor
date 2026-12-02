@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -106,6 +107,13 @@ func explicitCredential(user, secret string) (credential, error) {
 }
 
 func readTokenFile(path string) (string, error) {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path ||
+		!utf8.ValidString(path) || strings.ContainsAny(path, "\x00\r\n") {
+		return "", errors.New("OCI_TOKEN_FILE must be a clean absolute path")
+	}
+	if canonical, err := filepath.EvalSymlinks(path); err != nil || canonical != path {
+		return "", errors.New("OCI_TOKEN_FILE must be a canonical path to a private regular file")
+	}
 	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		return "", errors.New("cannot open OCI_TOKEN_FILE")
@@ -113,8 +121,8 @@ func readTokenFile(path string) (string, error) {
 	f := os.NewFile(uintptr(fd), "OCI_TOKEN_FILE")
 	defer f.Close()
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > tokenFileLimit {
-		return "", errors.New("OCI_TOKEN_FILE must be a private regular file of at most 16 KiB")
+	if err != nil || (info.Mode() != 0600 && info.Mode() != 0400) || info.Size() > tokenFileLimit {
+		return "", errors.New("OCI_TOKEN_FILE must be a regular file of at most 16 KiB (mode 0600 or 0400)")
 	}
 	b, err := readLimited(f, tokenFileLimit)
 	if err != nil {

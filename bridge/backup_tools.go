@@ -88,10 +88,22 @@ func backupResticReserved(key string) bool {
 	return strings.HasPrefix(key, "RESTIC_PASSWORD") || strings.HasPrefix(key, "RESTIC_REPOSITORY")
 }
 
-func readBackupBackendEnv(root string) (map[string]string, []string, error) {
+const backupBackendRepositoryPrefix = "# agent-harbor repository: "
+
+func backupBackendEnvApplies(data []byte, repository string) bool {
+	first, _, _ := bytes.Cut(data, []byte("\n"))
+	bound, ok := strings.CutPrefix(string(first), backupBackendRepositoryPrefix)
+	return repository == "" || !ok || bound == repository
+}
+
+// An empty repository reads the file for protected-path inventory.
+func readBackupBackendEnv(root, repository string) (map[string]string, []string, error) {
 	data, err := readBackupBackendEnvData(root)
 	if err != nil {
 		return nil, nil, err
+	}
+	if !backupBackendEnvApplies(data, repository) {
+		data = nil
 	}
 	return parseBackupBackendEnv(data)
 }
@@ -144,21 +156,27 @@ func parseBackupBackendEnv(data []byte) (map[string]string, []string, error) {
 }
 
 type backupBackendEnvChange struct {
-	key, value string
-	unset      bool
+	key, value   string
+	unset        bool
+	ociTokenFlag bool
 }
 
 type backupBackendEnvChanges []backupBackendEnvChange
 
-func (changes backupBackendEnvChanges) prepare(root string) (values map[string]string, before, after []byte, err error) {
+func (changes backupBackendEnvChanges) prepare(root, repository string, reset bool) (values map[string]string, before, after []byte, err error) {
 	before, err = readBackupBackendEnvData(root)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	values, _, err = parseBackupBackendEnv(before)
-	if err != nil || len(changes) == 0 {
-		return values, before, nil, err
+	if reset || !backupBackendEnvApplies(before, repository) {
+		values = make(map[string]string)
+	} else {
+		values, _, err = parseBackupBackendEnv(before)
+		if err != nil || len(changes) == 0 {
+			return values, before, nil, err
+		}
 	}
+	plugin, _, _ := parseBackupPluginRepository(repository)
 	for _, change := range changes {
 		if !backupEnvKey.MatchString(change.key) || backupResticReserved(change.key) ||
 			change.key == "RCLONE_CONFIG" || strings.ContainsAny(change.value, "\r\n\x00") {
@@ -167,20 +185,29 @@ func (changes backupBackendEnvChanges) prepare(root string) (values map[string]s
 		if change.unset {
 			delete(values, change.key)
 		} else {
+			if change.ociTokenFlag && plugin != "oci" {
+				return nil, nil, nil, errors.New("--oci-token-file requires an OCI repository")
+			}
+			if err := validateBackupBackendFile(change.key, change.value); err != nil {
+				return nil, nil, nil, err
+			}
 			values[change.key] = change.value
 		}
 	}
-	after, err = encodeBackupBackendEnv(values)
+	after, err = encodeBackupBackendEnv(repository, values)
 	return values, before, after, err
 }
 
-func encodeBackupBackendEnv(values map[string]string) ([]byte, error) {
+func encodeBackupBackendEnv(repository string, values map[string]string) ([]byte, error) {
 	keys := make([]string, 0, len(values))
 	for key := range values {
 		keys = append(keys, key)
 	}
 	slices.Sort(keys)
 	var out strings.Builder
+	// Bind the environment during atomic file replacement, independently of
+	// whether a reader has observed the matching backup.json yet.
+	fmt.Fprintln(&out, backupBackendRepositoryPrefix+repository)
 	for _, key := range keys {
 		fmt.Fprintf(&out, "%s=%s\n", key, values[key])
 	}
@@ -191,17 +218,28 @@ func encodeBackupBackendEnv(values map[string]string) ([]byte, error) {
 }
 
 func validateBackupOCITokenFile(path string) error {
+	return validateBackupBackendFile("OCI_TOKEN_FILE", path)
+}
+
+func validateBackupBackendFile(key, path string) error {
+	if !strings.HasSuffix(key, "_FILE") {
+		return nil
+	}
 	if !cleanRestorePath(path) || strings.ContainsAny(path, "\r\n") {
-		return errors.New("--oci-token-file requires a clean absolute path")
+		return fmt.Errorf("%s requires a clean absolute path", key)
+	}
+	canonical, err := filepath.EvalSymlinks(path)
+	if err != nil || canonical != path {
+		return fmt.Errorf("%s must point to a canonical private regular file (mode 0600 or 0400)", key)
 	}
 	f, err := openPrivateRegularReadOnly(path, 0)
 	if err != nil {
-		return errors.New("--oci-token-file must point to a private regular file (mode 0600 or 0400)")
+		return fmt.Errorf("%s must point to a private regular file (mode 0600 or 0400)", key)
 	}
 	defer f.Close()
 	info, err := f.Stat()
-	if err != nil || (info.Mode().Perm() != 0600 && info.Mode().Perm() != 0400) {
-		return errors.New("--oci-token-file must point to a private regular file (mode 0600 or 0400)")
+	if err != nil || (info.Mode() != 0600 && info.Mode() != 0400) {
+		return fmt.Errorf("%s must point to a private regular file (mode 0600 or 0400)", key)
 	}
 	return nil
 }
@@ -221,8 +259,10 @@ func backupBackendCredentialPaths(values map[string]string, home, tokenFile stri
 		}
 	}
 	for _, dir := range []string{os.Getenv("DOCKER_CONFIG"), values["DOCKER_CONFIG"]} {
-		if cleanRestorePath(dir) {
-			paths.add(filepath.Join(dir, "config.json"))
+		if dir != "" {
+			if absolute, err := filepath.Abs(dir); err == nil {
+				paths.add(filepath.Join(absolute, "config.json"))
+			}
 		}
 	}
 	return paths
@@ -255,7 +295,7 @@ type backupRestic struct {
 }
 
 func newBackupRestic(root string, cfg backupConfig, password []byte) (backupRestic, error) {
-	values, _, err := readBackupBackendEnv(root)
+	values, _, err := readBackupBackendEnv(root, cfg.Repository)
 	if err != nil {
 		return backupRestic{}, err
 	}
@@ -268,6 +308,11 @@ func newBackupResticWithBackendEnv(root string, cfg backupConfig, password []byt
 	}
 	if err := checkBackupStorageLocations(root, cfg, password == nil); err != nil {
 		return backupRestic{}, err
+	}
+	for key, path := range values {
+		if err := validateBackupBackendFile(key, path); err != nil {
+			return backupRestic{}, err
+		}
 	}
 	restic := backupTool(root, "restic", true)
 	if !restic.Available {

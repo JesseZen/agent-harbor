@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -22,6 +23,7 @@ func TestBackupPluginRepository(t *testing.T) {
 		backupPluginTestRepo:                         "oci",
 		"oci://localhost:5000/team/product:Tag_2.0":  "oci",
 		"oci://[::1]:5000/team/product/sub:_release": "oci",
+		"plugin:oci://host/team/product:latest":      "oci",
 		"plugin:x://bucket:custom/path":              "x",
 		"plugin:x-y_1://https://example.com/b/a@b":   "x-y_1",
 	}
@@ -45,6 +47,7 @@ func TestBackupPluginRepository(t *testing.T) {
 		"oci://host/a/b?secret", "oci://host/a/b#secret", "oci://host/a/b%3fsecret",
 		"oci://host/a:b/c", "oci://host/a/b:", "oci://host/a/b:-tag",
 		"oci://host/a/b%3atag", "oci://host/a/b:%74ag",
+		"oci://host./a/b", "oci://host/a/Upper", "oci://host/a/-b", "plugin:oci://host/a/b%2fc",
 		"oci://host/a/b:" + strings.Repeat("a", 129), " " + backupPluginTestRepo,
 	}
 	for _, repo := range invalid {
@@ -138,22 +141,27 @@ func backupPluginFixture(t *testing.T) (dir, root string, cfg backupConfig) {
 	t.Setenv("AGENT_HARBOR_OTHER_PASSWORD_FILE", cfg.PasswordFile)
 	t.Setenv("UNRELATED_FIXTURE_SECRET", "ambient-unrelated")
 	t.Setenv("GIT_TERMINAL_PROMPT", "0")
+	t.Setenv("GIT_HARBOR_FIXTURE_DIR", dir)
 	t.Setenv("RESTIC_TRACE_DIR", dir)
 	t.Setenv("BACKUP_FIXTURE_PW", cfg.PasswordFile)
 
-	backupTestWrite(t, backupBackendEnvPath(root), fmt.Sprintf("PLUGIN_TRACE_DIR=%s\nRESTIC_CACHE_DIR=backend-restic-setting\nAGENT_HARBOR_BACKUP_PASSWORD_FILE=backend-password-path\n", dir), 0600)
+	backupTestWrite(t, backupBackendEnvPath(root), fmt.Sprintf("PLUGIN_TRACE_DIR=%s\nRESTIC_CACHE_DIR=backend-restic-setting\nAGENT_HARBOR_BACKUP_PASSWORD_FILE=%s\n", dir, cfg.PasswordFile), 0600)
 	backupTestWrite(t, plugin, `#!/bin/sh
 set -eu
 [ "$#" = 3 ] && [ "$1" = serve ] && [ "$2" = --target ]
-[ "$3" = oci://registry.example/team/backups ]
+case "$3" in
+    oci://registry.example/team/backups|oci://registry.example/team/backups:other) ;;
+    *) exit 90 ;;
+esac
 if env | grep -qE '^(RESTIC_|AGENT_HARBOR_.*PASSWORD|UNRELATED_FIXTURE_SECRET)'; then
     exit 91
 fi
 [ "$GIT_TERMINAL_PROMPT" = 0 ] && [ -n "$HOME" ] && [ -n "$PATH" ]
-printf '%s\n' "${OCI_TOKEN_FILE:-}" "${BACKEND_FIXTURE:-}" > "$PLUGIN_TRACE_DIR/plugin-$$"
+trace=${PLUGIN_TRACE_DIR:-$GIT_HARBOR_FIXTURE_DIR}
+printf '%s\n' "${OCI_TOKEN_FILE:-}" "${BACKEND_FIXTURE:-}" > "$trace/plugin-$$"
 printf '%s\n' '{"version":1,"rest_url":"http://harbor:fixture-loopback-token@127.0.0.1:12345/"}'
 cat >/dev/null
-if [ -f "$PLUGIN_TRACE_DIR/plugin-fails" ]; then
+if [ -f "$trace/plugin-fails" ]; then
     echo 'http://harbor:fixture-loopback-token@127.0.0.1:12345/?signed=private-query' >&2
     exit 7
 fi
@@ -161,6 +169,10 @@ fi
 	backupTestWrite(t, restic, `#!/bin/sh
 set -eu
 operation=$1; shift
+have_lock_flag=0
+case "$operation $*" in
+    'forget '*--dry-run*) have_lock_flag=1 ;;
+esac
 case "$operation" in
     snapshots|ls|dump|restore|cat) [ "$1" = --no-lock ]; shift ;;
     init|backup|tag|forget) ;;
@@ -168,9 +180,11 @@ case "$operation" in
 esac
 for arg do
     case "$arg" in
-        -r|--repo|--no-lock|*fixture-loopback-token*|*127.0.0.1*) exit 93 ;;
+        --no-lock) [ "$have_lock_flag" = 1 ]; have_lock_flag=2 ;;
+        -r|--repo|*fixture-loopback-token*|*127.0.0.1*) exit 93 ;;
     esac
 done
+[ "$have_lock_flag" != 1 ]
 [ "$(cat "$RESTIC_REPOSITORY_FILE")" = rest:http://harbor:fixture-loopback-token@127.0.0.1:12345/ ]
 [ "$RESTIC_PASSWORD_FILE" != "$BACKUP_FIXTURE_PW" ]
 [ "$(cat "$RESTIC_PASSWORD_FILE")" = test-repo-password ]
@@ -183,7 +197,7 @@ printf '%s\n' "$operation" "$RESTIC_REPOSITORY_FILE" "$RESTIC_PASSWORD_FILE" > "
 if [ "${BACKUP_FIXTURE_RESTIC_EXIT:-0}" != 0 ]; then
     exit "$BACKUP_FIXTURE_RESTIC_EXIT"
 fi
-if [ "$operation" = snapshots ]; then printf '[]\n'; fi
+if [ "$operation" = snapshots ] || [ "$operation" = forget ]; then printf '[]\n'; fi
 `, 0700)
 	return dir, root, cfg
 }
@@ -276,27 +290,65 @@ func TestBackupPluginHandshakeAndShutdown(t *testing.T) {
 	}
 	backupTestWrite(t, tool.Path, `#!/bin/sh
 trap '' TERM
+sleep 60 &
+printf '%s\n' "$TMPDIR" "$!" > "$FIXTURE_TRACE"
+touch "$TMPDIR/staged"
 printf '{"version":1,"rest_url":"http://harbor:test-token@127.0.0.1:12345/"}\n'
-exec sleep 60
+if [ "$FIXTURE_FORCED" = 1 ]; then exec sleep 60; fi
+cat >/dev/null
 `, 0700)
-	p, url, err := startBackupPlugin(context.Background(), tool, backupPluginTestRepo, os.Environ())
-	if err != nil || url != valid {
-		t.Fatalf("start blocking plugin: %s, %v", url, err)
+	for _, forced := range []string{"0", "1"} {
+		t.Run("forced="+forced, func(t *testing.T) {
+			trace := filepath.Join(dir, "trace")
+			env := append(os.Environ(), "FIXTURE_TRACE="+trace, "FIXTURE_FORCED="+forced, "TMPDIR="+dir)
+			p, url, err := startBackupPlugin(t.Context(), tool, backupPluginTestRepo, env)
+			if err != nil || url != valid {
+				t.Fatalf("start plugin: %s, %v", url, err)
+			}
+			stopped := false
+			defer func() {
+				if !stopped {
+					_ = p.stop(context.Background())
+				}
+			}()
+			pgid, err := syscall.Getpgid(p.pid)
+			if err != nil || pgid != p.pid {
+				t.Fatalf("plugin process group = %d, want %d, error %v", pgid, p.pid, err)
+			}
+			fields := strings.Split(strings.TrimSpace(string(backupTestRead(t, trace))), "\n")
+			tmpDir, childPID := fields[0], fields[1]
+			if info, err := os.Stat(tmpDir); err != nil || tmpDir == dir || info.Mode().Perm() != 0700 {
+				t.Fatalf("plugin did not receive a private TMPDIR: %v, %v", info, err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+			defer cancel()
+			err = p.stop(ctx)
+			stopped = true
+			if (forced == "1" && !errors.Is(err, context.DeadlineExceeded)) || (forced == "0" && err != nil) {
+				t.Fatalf("plugin shutdown: %v", err)
+			}
+			if err := syscall.Kill(p.pid, 0); !errors.Is(err, syscall.ESRCH) {
+				t.Fatalf("plugin leader was not reaped: %v", err)
+			}
+			if _, err := os.Stat(tmpDir); !os.IsNotExist(err) {
+				t.Fatalf("plugin TMPDIR survived shutdown: %v", err)
+			}
+			assertBackupPluginHelperExited(t, childPID)
+		})
 	}
-	// The plugin is a session and process group leader.
-	pgid, err := syscall.Getpgid(p.pid)
-	if err != nil || pgid != p.pid {
-		p.stop(context.Background())
-		t.Fatalf("plugin process group = %d, want %d, error %v", pgid, p.pid, err)
+}
+
+func assertBackupPluginHelperExited(t *testing.T, pid string) {
+	t.Helper()
+	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); {
+		state, err := exec.Command("ps", "-o", "stat=", "-p", pid).Output()
+		// A killed orphan can briefly remain as a zombie until its adopter reaps it.
+		if err != nil && len(state) == 0 || strings.HasPrefix(strings.TrimSpace(string(state)), "Z") {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	ctx, cancel = context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	if err := p.stop(ctx); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("blocking plugin shutdown: %v", err)
-	}
-	if err := syscall.Kill(p.pid, 0); !errors.Is(err, syscall.ESRCH) {
-		t.Fatalf("plugin process was not reaped after forced shutdown: %v", err)
-	}
+	t.Fatalf("plugin helper %s survived shutdown", pid)
 }
 
 func TestBackupPluginRemoteResticWithoutPlugin(t *testing.T) {
@@ -323,6 +375,71 @@ esac
 			t.Error(err)
 		}
 	}
+}
+
+func TestBackupPluginPruneDryRunDoesNotLock(t *testing.T) {
+	_, root, cfg := backupPluginFixture(t)
+	if err := writeBackupConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	for _, dryRun := range []bool{true, false} {
+		if _, err := (harborService{}).BackupPrune(t.Context(), backupPruneOptions{DryRun: dryRun}); err != nil {
+			t.Fatalf("prune with dry-run=%t: %v", dryRun, err)
+		}
+	}
+}
+
+func TestBackupPluginCredentialsStayWithRepository(t *testing.T) {
+	dir, root, cfg := backupPluginFixture(t)
+	oldToken := filepath.Join(dir, "old-token")
+	newToken := filepath.Join(dir, "new-token")
+	backupTestWrite(t, oldToken, "old fixture credential", 0600)
+	backupTestWrite(t, newToken, "new fixture credential", 0400)
+	backupTestWrite(t, backupBackendEnvPath(root), "BACKEND_FIXTURE=old\nOCI_TOKEN_FILE="+oldToken+"\n", 0600)
+	if err := writeBackupConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	other := cfg.Repository + ":other"
+	t.Setenv("AGENT_HARBOR_BACKUP_PLUGIN_OTHER_BIN", filepath.Join(dir, "ah-backup-oci"))
+	assertReaderEnv := func(repo, token, wantBackend, wantToken string) {
+		t.Helper()
+		r, err := backupReader(backupListOptions{Repository: repo, PasswordFile: cfg.PasswordFile, OCITokenFile: token})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := environmentValue(r.pluginEnv, "BACKEND_FIXTURE"); got != wantBackend {
+			t.Errorf("%q got backend setting %q, want %q", repo, got, wantBackend)
+		}
+		if got := environmentValue(r.pluginEnv, "OCI_TOKEN_FILE"); got != wantToken {
+			t.Errorf("%q got token path %q, want %q", repo, got, wantToken)
+		}
+	}
+	assertReaderEnv("", "", "old", oldToken)
+	assertReaderEnv(cfg.Repository, newToken, "old", newToken)
+	assertReaderEnv(other, "", "", "")
+	assertReaderEnv(other, newToken, "", newToken)
+	assertReaderEnv("plugin:other://fixture", newToken, "", "")
+
+	if err := backupCommand([]string{"init", "--repo", other, "--password-file", cfg.PasswordFile,
+		"--set-backend-env", "BACKEND_FIXTURE=new"}); err != nil {
+		t.Fatal(err)
+	}
+	values, _, err := readBackupBackendEnv(root, "")
+	if err != nil || len(values) != 1 || values["BACKEND_FIXTURE"] != "new" {
+		t.Fatalf("repository switch retained previous backend settings: %v, %v", values, err)
+	}
+	assertReaderEnv("", "", "new", "")
+	// A concurrent reader can have the previous config just after env replacement.
+	if err := writeBackupConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	assertReaderEnv("", "", "", "")
+	// Switching with no environment flags clears even a legacy unbound file.
+	backupTestWrite(t, backupBackendEnvPath(root), "BACKEND_FIXTURE=old\n", 0600)
+	if err := backupCommand([]string{"init", "--repo", other, "--password-file", cfg.PasswordFile}); err != nil {
+		t.Fatal(err)
+	}
+	assertReaderEnv("", "", "", "")
 }
 
 func TestBackupPluginBackendEnvCLI(t *testing.T) {
@@ -368,7 +485,7 @@ func TestBackupPluginBackendEnvCLI(t *testing.T) {
 		"--unset-backend-env", "MISSING", "--set-backend-env", "BACKEND_FIXTURE=replaced", "--oci-token-file", token}); err != nil {
 		t.Fatal(err)
 	}
-	values, _, err := readBackupBackendEnv(root)
+	values, _, err := readBackupBackendEnv(root, "")
 	info, infoErr := os.Stat(path)
 	if err != nil || infoErr != nil || info.Mode().Perm() != 0600 ||
 		values["OCI_TOKEN_FILE"] != token || values["BACKEND_FIXTURE"] != "replaced" {
@@ -404,6 +521,9 @@ func TestBackupPluginBackendEnvCLI(t *testing.T) {
 		{"--set-backend-env", "BAD-NAME=fixture"},
 		{"--oci-token-file", ""}, {"--oci-token-file", "relative"},
 		{"--oci-token-file", nonPrivate}, {"--oci-token-file", symlink},
+		{"--set-backend-env", "OCI_TOKEN_FILE=relative"},
+		{"--set-backend-env", "CUSTOM_CA_FILE=" + nonPrivate},
+		{"--set-backend-env", "CUSTOM_CA_FILE=" + dir + "/../" + filepath.Base(dir) + "/token file"},
 	} {
 		if err := backupCommand(append([]string{"config"}, args...)); err == nil {
 			t.Errorf("backup config accepted invalid %s", args[0])
@@ -428,7 +548,7 @@ func TestBackupPluginBackendEnvCLI(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	values, _, err = readBackupBackendEnv(root)
+	values, _, err = readBackupBackendEnv(root, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -442,8 +562,10 @@ func TestBackupPluginBackendEnvCLI(t *testing.T) {
 func TestBackupPluginProtectedCredentials(t *testing.T) {
 	dir, root, cfg := backupTestWorkspaceSetup(t)
 	home := os.Getenv("HOME")
+	t.Chdir(dir)
 	docker := filepath.Join(dir, "docker")
-	t.Setenv("DOCKER_CONFIG", docker)
+	dockerBackend := filepath.Join(dir, "docker-backend")
+	t.Setenv("DOCKER_CONFIG", "docker")
 	skills := filepath.Join(home, ".agents", "skills")
 	token := filepath.Join(skills, "oci")
 	transient := filepath.Join(skills, "transient")
@@ -451,14 +573,16 @@ func TestBackupPluginProtectedCredentials(t *testing.T) {
 	cnb := filepath.Join(home, ".cnb", "token")
 	defaultDocker := filepath.Join(home, ".docker", "config.json")
 	dockerConfig := filepath.Join(docker, "config.json")
-	for _, path := range []string{token, transient, other, cnb, defaultDocker, dockerConfig} {
+	dockerBackendConfig := filepath.Join(dockerBackend, "config.json")
+	credentials := []string{token, transient, other, cnb, defaultDocker, dockerConfig, dockerBackendConfig}
+	for _, path := range credentials {
 		backupTestWrite(t, path, "fixture credential", 0600)
 	}
-	backupTestWrite(t, backupBackendEnvPath(root), fmt.Sprintf("OCI_TOKEN_FILE=%s\nCUSTOM_CA_FILE=%s\n", token, other), 0600)
+	backupTestWrite(t, backupBackendEnvPath(root), fmt.Sprintf("OCI_TOKEN_FILE=%s\nCUSTOM_CA_FILE=%s\nDOCKER_CONFIG=docker-backend\n", token, other), 0600)
 	ordinary := "visible"
 	backupTestWrite(t, filepath.Join(skills, ordinary), "fixture content", 0600)
 	cfg.IncludeCredentials = true
-	cfg.ExtraProjectDirs = []string{filepath.Dir(cnb), filepath.Dir(defaultDocker), docker}
+	cfg.ExtraProjectDirs = []string{filepath.Dir(cnb), filepath.Dir(defaultDocker), docker, dockerBackend}
 	ctx := context.WithValue(context.Background(), backupStageTokenFileKey{}, transient)
 	var manifest backupManifest
 	cleanup, err := stageBackup(ctx, root, cfg, backupRunOptions{}, &manifest)
@@ -466,7 +590,7 @@ func TestBackupPluginProtectedCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(manifest.SkippedProjects) != 3 {
+	if len(manifest.SkippedProjects) != 4 {
 		t.Fatalf("credential directories were selected for backup: %+v", manifest)
 	}
 	staged := filepath.Join(backupStageHarborDir(root), "shared", "skills")
@@ -492,7 +616,7 @@ func TestBackupPluginProtectedCredentials(t *testing.T) {
 		return restoreManifest, restoreFixtureSnapshot, nil
 	}
 	opts := restoreOptions{Repository: backupPluginTestRepo, OCITokenFile: transient, DryRun: true}
-	for _, path := range []string{token, transient, other, cnb, defaultDocker, dockerConfig} {
+	for _, path := range credentials {
 		opts.MapDirs = map[string]string{project: filepath.Dir(path)}
 		if _, err := (harborService{}).RestoreWorkspace(ctx, opts); err == nil || !strings.Contains(err.Error(), "overlaps") {
 			t.Errorf("restore accepted a destination containing %s: %v", path, err)
@@ -593,7 +717,7 @@ func TestRestorePluginTokenPersistence(t *testing.T) {
 				assertPrevious()
 				return
 			}
-			values, _, err := readBackupBackendEnv(root)
+			values, _, err := readBackupBackendEnv(root, "")
 			info, infoErr := os.Stat(backend)
 			if err != nil || infoErr != nil || info.Mode().Perm() != 0600 || values["OCI_TOKEN_FILE"] != token ||
 				scenario.rollback && values["EXISTING"] != "keep" {

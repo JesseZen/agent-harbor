@@ -136,6 +136,10 @@ func (f *fixtureRegistry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(http.StatusInternalServerError)
 				return
 			}
+			if fault == "timeout before publish" {
+				w.WriteHeader(http.StatusGatewayTimeout)
+				return
+			}
 			f.manifests[ref] = fixtureManifest{body, d}
 			switch fault {
 			case "lost":
@@ -244,7 +248,7 @@ func (f *fixtureRegistry) seedSingle(t *testing.T, files map[string]string) (*co
 
 func registryFor(t *testing.T, locator string) *registry {
 	t.Helper()
-	target, err := parseTarget(locator)
+	target, err := ParseTarget(locator)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +298,7 @@ func TestTargetAndCredentialChain(t *testing.T) {
 		{"oci://[::1]:8080/a/b/c", "http", "[::1]:8080", "latest"},
 		{"oci://127.0.0.2/a/b", "https", "127.0.0.2", "latest"},
 	} {
-		got, err := parseTarget(tc.raw)
+		got, err := ParseTarget(tc.raw)
 		if err != nil || got.origin.Scheme != tc.scheme || got.origin.Host != tc.host || got.tag != tc.tag {
 			t.Errorf("target %q = %+v, %v", tc.raw, got, err)
 		}
@@ -305,12 +309,15 @@ func TestTargetAndCredentialChain(t *testing.T) {
 		"oci://example.org/a/../b", "oci://example.org/a/b:", "oci://example.org/a/b:..",
 		"oci://example.org/a/b%2fc", "oci://example.org:99999/a/b", "oci://example.org/a/b\nc",
 	} {
-		if _, err := parseTarget(raw); err == nil {
+		if _, err := ParseTarget(raw); err == nil {
 			t.Errorf("accepted invalid target %q", raw)
 		}
 	}
 
-	dir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("HOME", dir)
 	t.Setenv("PATH", dir)
 	t.Setenv("DOCKER_CONFIG", dir)
@@ -322,8 +329,8 @@ func TestTargetAndCredentialChain(t *testing.T) {
 	file := filepath.Join(dir, "token")
 	writeFixtureFile(t, file, "file-secret\n", 0600)
 	t.Setenv("OCI_TOKEN_FILE", file)
-	cnb, _ := parseTarget("oci://oci.cnb.cool/a/b")
-	other, _ := parseTarget("oci://registry.example.test/a/b")
+	cnb, _ := ParseTarget("oci://oci.cnb.cool/a/b")
+	other, _ := ParseTarget("oci://registry.example.test/a/b")
 	assertCredential(t, cnb, credential{"cnb", "file-secret"})
 	assertCredential(t, other, credential{"token", "file-secret"})
 	t.Setenv("OCI_USERNAME", "configured")
@@ -341,7 +348,9 @@ func TestTargetAndCredentialChain(t *testing.T) {
 	writeFixtureFile(t, public, "public", 0644)
 	tooBig := filepath.Join(dir, "big")
 	writeFixtureFile(t, tooBig, strings.Repeat("x", tokenFileLimit+1), 0600)
-	for _, path := range []string{link, fifo, public, tooBig} {
+	executable := filepath.Join(dir, "executable")
+	writeFixtureFile(t, executable, "fixture", 0700)
+	for _, path := range []string{link, fifo, public, tooBig, executable, "token", dir + "/../" + filepath.Base(dir) + "/token"} {
 		t.Setenv("OCI_TOKEN_FILE", path)
 		if _, err := resolveCredentials(t.Context(), other); err == nil || strings.Contains(err.Error(), path) {
 			t.Errorf("expected safe token file error for %s, got %v", filepath.Base(path), err)
@@ -457,7 +466,7 @@ func TestBearerAuthRefreshAndScope(t *testing.T) {
 		t.Fatalf("concurrent 401 caused %d total token exchanges, want 2", got)
 	}
 
-	secure, err := parseTarget("oci://registry.example.test/test/backup")
+	secure, err := ParseTarget("oci://registry.example.test/test/backup")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -646,22 +655,34 @@ func TestRESTInitializationAndCorruption(t *testing.T) {
 		restCall(t, s, http.MethodGet, path, "", 404)
 	}
 	restCall(t, s, http.MethodPost, "/?create=true", "", 200)
-	state, err := s.store.snapshot()
-	if err != nil || state.catalog.Revision != 1 || len(state.catalog.Files) != 0 || state.root == "" {
-		t.Fatalf("empty initialization = %+v, %v", state, err)
-	}
 	restCall(t, s, http.MethodPost, "/?create=true", "", 200)
-	m, img := f.root(t)
-	if m.desc.Digest != state.root || len(img.Layers) != 1 || img.Layers[0].MediaType != catalogMedia {
-		t.Fatal("create did not publish an idempotent revision 1 catalog")
-	}
+	key := "/keys/" + fileName(1)
+	restCall(t, s, http.MethodPost, key, "abandoned key", 200)
+	restCall(t, s, http.MethodHead, key, "", 200)
 	restCall(t, s, http.MethodHead, "/config", "", 404)
-	restCall(t, restFor(t, locator), http.MethodHead, "/config", "", 500)
+	if _, _, err := s.store.registry.getManifest(t.Context(), fixtureTag); !errors.Is(err, errNotFound) {
+		t.Fatalf("provisional create published a root: %v", err)
+	}
+	// A fresh invocation can retry init and sees only the keys saved by it.
+	s = restFor(t, locator)
+	restCall(t, s, http.MethodHead, "/config", "", 404)
+	restCall(t, s, http.MethodHead, key, "", 404)
+	restCall(t, s, http.MethodPost, "/?create=true", "", 200)
+	restCall(t, s, http.MethodPost, key, "retry key", 200)
 	w = restCall(t, s, http.MethodGet, "/data/", "", 200)
 	if w.Header().Get("Content-Type") != restV2 || w.Body.String() != "[]\n" {
 		t.Fatalf("empty v2 list: %s %s", w.Header().Get("Content-Type"), w.Body.String())
 	}
 	restCall(t, s, http.MethodPost, "/config", "config blob", 200)
+	state, err := s.store.snapshot()
+	root, img := f.root(t)
+	if err != nil || state.catalog.Revision != 1 || state.root != root.desc.Digest || len(img.Layers) != 3 {
+		t.Fatalf("first published root did not include config and key: %+v, %v", state, err)
+	}
+	reopened := restFor(t, locator)
+	if got := restCall(t, reopened, http.MethodGet, key, "", 200).Body.String(); got != "retry key" {
+		t.Fatalf("committed key = %q", got)
+	}
 	w = restCall(t, s, http.MethodHead, "/config", "", 200)
 	if w.Header().Get("Content-Length") != "11" {
 		t.Fatal("config HEAD did not report its size")
@@ -674,12 +695,15 @@ func TestRESTInitializationAndCorruption(t *testing.T) {
 		t.Fatalf("oversize upload code = %d", w.Code)
 	}
 
-	for _, fault := range []string{"root bytes", "bad root digest", "catalog missing", "catalog bytes", "catalog size", "config missing", "config bytes", "config record missing"} {
+	for _, fault := range []string{"root bytes", "bad root digest", "catalog missing", "catalog bytes", "catalog size", "config missing", "config bytes", "config record missing", "empty root"} {
 		t.Run(fault, func(t *testing.T) {
 			f, locator := newFixture(t)
 			files := map[string]string{"config": "config", "data/" + fileName(1): "pack"}
 			if fault == "config record missing" {
 				delete(files, "config")
+			}
+			if fault == "empty root" {
+				clear(files)
 			}
 			state, img := f.seedSingle(t, files)
 			f.mu.Lock()
@@ -864,6 +888,34 @@ func TestGroupCommitRollbackLostResponseAndConflict(t *testing.T) {
 	after, _ := f.root(t)
 	if after.desc.Digest != advanced.desc.Digest {
 		t.Fatal("stale process overwrote the other writer's root")
+	}
+}
+
+func TestUnresolvedRootBlocksLaterWrites(t *testing.T) {
+	f, locator := newFixture(t)
+	seed, _ := f.seedSingle(t, map[string]string{"config": "config"})
+	f.mu.Lock()
+	f.rootFault = "timeout before publish"
+	f.mu.Unlock()
+	s := newStore(registryFor(t, locator))
+	t.Cleanup(func() {
+		if err := s.close(); !errors.Is(err, errUncertain) {
+			t.Errorf("shutdown error = %v, want unresolved write", err)
+		}
+	})
+	rest := restServer{store: s, secret: restSecret}
+	first, later := "/data/"+fileName(1), "/data/"+fileName(2)
+	restCall(t, rest, http.MethodPost, first, "pending pack", 500)
+	restCall(t, rest, http.MethodPost, later, "later pack", 500)
+	restCall(t, rest, http.MethodDelete, first, "", 500)
+	restCall(t, rest, http.MethodHead, first, "", 404)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.puts[fixtureTag] != 1 || f.manifests[fixtureTag].desc.Digest != seed.root {
+		t.Fatal("a subsequent mutation reached the root tag after an ambiguous timeout")
+	}
+	if _, uploaded := f.blobs[describe([]byte("later pack"), blobMedia).Digest]; uploaded {
+		t.Fatal("a subsequent upload reached the registry after an ambiguous timeout")
 	}
 }
 
@@ -1105,7 +1157,7 @@ func TestRealResticSmoke(t *testing.T) {
 	if err != nil {
 		t.Skip("restic is not on PATH")
 	}
-	_, locator := newFixture(t)
+	f, locator := newFixture(t)
 	dir := t.TempDir()
 	source := filepath.Join(dir, "source")
 	if err := os.Mkdir(source, 0700); err != nil {
@@ -1119,9 +1171,14 @@ func TestRealResticSmoke(t *testing.T) {
 	for _, args := range [][]string{
 		{"init"},
 		{"backup", source},
+		{"backup", source},
+		{"forget", "--dry-run", "--prune", "--no-lock", "--keep-last", "1"},
 		{"check", "--read-data"},
 		{"--no-lock", "restore", "latest", "--target", filepath.Join(dir, "restored")},
 	} {
+		f.mu.Lock()
+		rootWrites := f.puts[fixtureTag]
+		f.mu.Unlock()
 		c := startCLI(t, locator)
 		writeFixtureFile(t, repoFile, "rest:"+c.url.String()+"\n", 0600)
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
@@ -1141,6 +1198,14 @@ func TestRealResticSmoke(t *testing.T) {
 		if err != nil {
 			secret, _ := c.url.User.Password()
 			t.Fatalf("restic %v: %v\n%s", args, err, strings.ReplaceAll(string(out), secret, "[redacted]"))
+		}
+		if args[0] == "forget" {
+			f.mu.Lock()
+			changed := f.puts[fixtureTag] != rootWrites
+			f.mu.Unlock()
+			if changed {
+				t.Fatal("restic dry-run forget wrote to the repository")
+			}
 		}
 	}
 	restored := filepath.Join(dir, "restored", source, "message.txt")

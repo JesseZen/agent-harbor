@@ -370,21 +370,50 @@ func checkBlobHeaders(resp *http.Response, digest string, size int64) error {
 	return checkDigestHeader(resp, digest)
 }
 
-func (r *registry) getManifest(ctx context.Context, ref string) ([]byte, descriptor, error) {
+func (r *registry) manifestResponse(ctx context.Context, method, ref string) (*http.Response, error) {
 	h := http.Header{
 		"Accept":        {imageManifest + ", " + imageIndex},
 		"Cache-Control": {"no-cache"},
 	}
 	endpoint := r.endpoint("manifests/" + ref)
-	resp, err := r.request(ctx, http.MethodGet, endpoint, h, requestBody{})
+	resp, err := r.request(ctx, method, endpoint, h, requestBody{})
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusNotFound && sameOrigin(resp.Request.URL, endpoint) &&
+		resp.Request.URL.EscapedPath() == endpoint.EscapedPath() && resp.Request.URL.RawQuery == "" {
+		resp.Body.Close()
+		return nil, errNotFound
+	}
+	return resp, nil
+}
+
+func (r *registry) headManifestDigest(ctx context.Context, ref string) (string, error) {
+	resp, err := r.manifestResponse(ctx, http.MethodHead, ref)
+	if err != nil {
+		return "", err
+	}
+	resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		if digest := resp.Header.Get("Docker-Content-Digest"); validDigest(digest) {
+			return digest, nil
+		}
+	case http.StatusMethodNotAllowed, http.StatusNotImplemented:
+	default:
+		return "", statusError("check OCI manifest", resp)
+	}
+	// Registries without a usable HEAD digest can still supply exact bytes.
+	_, d, err := r.getManifest(ctx, ref)
+	return d.Digest, err
+}
+
+func (r *registry) getManifest(ctx context.Context, ref string) ([]byte, descriptor, error) {
+	resp, err := r.manifestResponse(ctx, http.MethodGet, ref)
 	if err != nil {
 		return nil, descriptor{}, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound && sameOrigin(resp.Request.URL, endpoint) &&
-		resp.Request.URL.EscapedPath() == endpoint.EscapedPath() && resp.Request.URL.RawQuery == "" {
-		return nil, descriptor{}, errNotFound
-	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, descriptor{}, statusError("read OCI manifest", resp)
 	}

@@ -162,12 +162,16 @@ func (s restServer) list(w http.ResponseWriter, r *http.Request, kind string) {
 }
 
 func (s restServer) upload(w http.ResponseWriter, r *http.Request, key string) {
+	if s.store.unresolved.Load() {
+		writeResult(w, errUncertain)
+		return
+	}
 	state, err := s.store.snapshot()
 	if err != nil {
 		writeResult(w, err)
 		return
 	}
-	if state.root == "" {
+	if state.root == "" && (state.catalog.Files == nil || (key != "config" && !strings.HasPrefix(key, "keys/"))) {
 		writeResult(w, errUninitialized)
 		return
 	}
@@ -208,7 +212,7 @@ func (s restServer) read(w http.ResponseWriter, r *http.Request, key string) {
 	}
 	f, ok := state.catalog.Files[key]
 	if !ok {
-		if key == "config" && state.root != "" && !state.initializing {
+		if key == "config" && state.root != "" {
 			writeResult(w, errors.New("OCI backup catalog is missing restic config"))
 		} else {
 			http.NotFound(w, r)

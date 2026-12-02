@@ -685,7 +685,7 @@ func restoreOCITokenFileToSave(local backupConfig, opts restoreOptions, mode str
 }
 
 func restoreBackendProtectedPaths(root, home string, local backupConfig, opts restoreOptions, m backupManifest, target restoreTarget) (backupPaths, error) {
-	values, _, err := readBackupBackendEnv(root)
+	values, _, err := readBackupBackendEnv(root, "")
 	if err != nil {
 		return nil, err
 	}
@@ -966,7 +966,7 @@ func stageRestoreBackupConfig(root, next string, opts restoreOptions, local back
 	}
 	if tokenFile := restoreOCITokenFileToSave(local, opts, t.mode); tokenFile != "" {
 		changes := backupBackendEnvChanges{{key: "OCI_TOKEN_FILE", value: tokenFile}}
-		_, _, data, err := changes.prepare(root)
+		_, _, data, err := changes.prepare(root, cfg.Repository, local.Repository != cfg.Repository)
 		if err != nil {
 			return err
 		}

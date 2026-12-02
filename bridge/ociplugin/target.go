@@ -24,7 +24,8 @@ type target struct {
 	insecure bool
 }
 
-func parseTarget(raw string) (target, error) {
+// ParseTarget validates an OCI repository locator and resolves its transport.
+func ParseTarget(raw string) (target, error) {
 	raw = strings.TrimPrefix(raw, "plugin:")
 	invalid := errors.New("expected oci://host[:port]/namespace/repository[:tag]")
 	if strings.ContainsAny(raw, "?#%") || strings.ContainsFunc(raw, func(r rune) bool {

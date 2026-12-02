@@ -58,7 +58,7 @@ type backupStageTokenFileKey struct{}
 
 func stageBackup(ctx context.Context, root string, cfg backupConfig, opts backupRunOptions, m *backupManifest) (func(), error) {
 	base := backupStageDir(root)
-	values, _, err := readBackupBackendEnv(root)
+	values, _, err := readBackupBackendEnv(root, "")
 	if err != nil {
 		return func() {}, err
 	}

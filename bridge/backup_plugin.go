@@ -8,29 +8,32 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/JesseZen/agent-harbor/bridge/ociplugin"
 )
 
-var (
-	backupPluginName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
-	backupOCITag     = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
-	backupHostLabel  = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
-)
+var backupPluginName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 
 // ok identifies the plugin repository syntax, including malformed locators.
 func parseBackupPluginRepository(repo string) (pluginName string, ok bool, err error) {
+	if strings.HasPrefix(repo, "oci:") || strings.HasPrefix(repo, "plugin:oci://") {
+		if _, err := ociplugin.ParseTarget(repo); err != nil {
+			return "", true, err
+		}
+		return "oci", true, nil
+	}
 	if target, found := strings.CutPrefix(repo, "plugin:"); found {
 		name, target, hasTarget := strings.Cut(target, "://")
 		if !hasTarget || !backupPluginName.MatchString(name) || target == "" || invalidBackupPluginLocator(target) {
@@ -46,56 +49,13 @@ func parseBackupPluginRepository(repo string) (pluginName string, ok bool, err e
 		}
 		return name, true, nil
 	}
-	if !strings.HasPrefix(repo, "oci:") {
-		return "", false, nil
-	}
-	u, parseErr := url.Parse(repo)
-	if parseErr != nil || invalidBackupPluginLocator(repo) || u.User != nil ||
-		!validBackupOCIHost(u) {
-		return "", true, errors.New("expected oci://<host>[:<port>]/<namespace>/<repository>[:<tag>] with no URL userinfo")
-	}
-	rawPath := strings.TrimPrefix(u.EscapedPath(), "/")
-	tag := "latest"
-	if colon := strings.LastIndexByte(rawPath, ':'); colon > strings.LastIndexByte(rawPath, '/') {
-		rawPath, tag = rawPath[:colon], rawPath[colon+1:]
-	}
-	repository, _ := url.PathUnescape(rawPath)
-	if !strings.ContainsRune(repository, '/') || repository != path.Clean(repository) ||
-		strings.HasPrefix(repository, "/") || strings.HasPrefix(repository, "../") ||
-		strings.ContainsAny(repository, `:\`) || invalidBackupPluginLocator(repository) ||
-		strings.Count(rawPath, "/") != strings.Count(repository, "/") {
-		return "", true, errors.New("OCI repository path must contain at least two clean path segments")
-	}
-	if !backupOCITag.MatchString(tag) {
-		return "", true, errors.New("invalid OCI repository tag")
-	}
-	return "oci", true, nil
+	return "", false, nil
 }
 
 func invalidBackupPluginLocator(value string) bool {
 	return !utf8.ValidString(value) || strings.ContainsAny(value, "?#") || strings.ContainsFunc(value, func(r rune) bool {
 		return unicode.IsSpace(r) || unicode.IsControl(r)
 	})
-}
-
-func validBackupOCIHost(u *url.URL) bool {
-	host := u.Hostname()
-	if host == "" || (u.Host != host && u.Host != "["+host+"]" && !validBackupPort(u.Port())) {
-		return false
-	}
-	if strings.HasPrefix(u.Host, "[") {
-		ip, err := netip.ParseAddr(host)
-		return err == nil && ip.Is6() && ip.Zone() == ""
-	}
-	if len(host) > 253 {
-		return false
-	}
-	for label := range strings.SplitSeq(strings.TrimSuffix(host, "."), ".") {
-		if !backupHostLabel.MatchString(label) {
-			return false
-		}
-	}
-	return true
 }
 
 func validBackupPort(port string) bool {
@@ -210,7 +170,6 @@ func startBackupPlugin(ctx context.Context, tool backupToolStatus, repository st
 	}
 	args := append(append([]string(nil), tool.args...), "serve", "--target", repository)
 	cmd := exec.Command(tool.Path, args...)
-	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -222,15 +181,31 @@ func startBackupPlugin(ctx context.Context, tool backupToolStatus, repository st
 		return nil, "", fmt.Errorf("could not open %s stdout", tool.Name)
 	}
 	cmd.Stdout = writer
+	tmpDir, err := os.MkdirTemp("", "ah-backup-plugin-*")
+	if err != nil {
+		stdin.Close()
+		stdout.Close()
+		writer.Close()
+		return nil, "", fmt.Errorf("could not create a private temporary directory for %s", tool.Name)
+	}
+	// Later assignments override both inherited and backend-provided values.
+	cmd.Env = append(slices.Clone(env), "TMPDIR="+tmpDir, "TMP="+tmpDir, "TEMP="+tmpDir)
 	err = cmd.Start()
 	writer.Close()
 	if err != nil {
 		stdin.Close()
 		stdout.Close()
+		_ = os.RemoveAll(tmpDir)
 		return nil, "", fmt.Errorf("could not start %s", tool.Name)
 	}
 	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	go func() {
+		err := cmd.Wait()
+		// Helpers can outlive a normally exiting plugin leader.
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		_ = os.RemoveAll(tmpDir)
+		done <- err
+	}()
 	hello := make(chan string, 1)
 	drained := make(chan struct{})
 	p := &backupPluginProcess{

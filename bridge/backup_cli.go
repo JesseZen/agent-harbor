@@ -59,6 +59,9 @@ func (changes *backupBackendEnvChanges) flags(flags *flag.FlagSet) {
 		if !ok {
 			return errors.New("expected KEY=VALUE")
 		}
+		if err := validateBackupBackendFile(key, value); err != nil {
+			return err
+		}
 		*changes = append(*changes, backupBackendEnvChange{key: key, value: value})
 		return nil
 	})
@@ -67,7 +70,7 @@ func (changes *backupBackendEnvChanges) flags(flags *flag.FlagSet) {
 		return nil
 	})
 	backupOCITokenFileFlag(flags, func(path string) {
-		*changes = append(*changes, backupBackendEnvChange{key: "OCI_TOKEN_FILE", value: path})
+		*changes = append(*changes, backupBackendEnvChange{key: "OCI_TOKEN_FILE", value: path, ociTokenFlag: true})
 	})
 }
 

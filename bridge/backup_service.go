@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -141,6 +143,9 @@ func (harborService) BackupOverview(ctx context.Context) (backupOverview, error)
 		overview.RepositoryNotice = errBackupNotConfigured.Error()
 		return overview, nil
 	}
+	if name, ok, _ := parseBackupPluginRepository(cfg.Repository); ok {
+		overview.Tools = append(overview.Tools, resolveBackupPlugin(root, name))
+	}
 	if err := verifyBackupTarget(cfg); err != nil {
 		overview.RepositoryNotice = err.Error()
 		return overview, nil
@@ -207,7 +212,11 @@ func (harborService) BackupInit(ctx context.Context, req backupInitRequest) (bac
 	if err := checkBackupStorageLocations(root, cfg, req.PasswordFromStdin == nil); err != nil {
 		return backupConfig{}, err
 	}
-	r, err := newBackupRestic(root, cfg, req.PasswordFromStdin)
+	values, before, after, err := req.backendEnv.prepare(root)
+	if err != nil {
+		return backupConfig{}, err
+	}
+	r, err := newBackupResticWithBackendEnv(root, cfg, req.PasswordFromStdin, values)
 	if err != nil {
 		return backupConfig{}, err
 	}
@@ -249,13 +258,50 @@ func (harborService) BackupInit(ctx context.Context, req backupInitRequest) (bac
 			return backupConfig{}, fmt.Errorf("verify initialized local repository: %w", err)
 		}
 	}
-	if req.PasswordFromStdin != nil {
-		if err := saveBackupInitConfig(root, cfg, old, r.password); err != nil {
-			return backupConfig{}, err
+	err = saveBackupConfigWithBackendEnv(root, cfg, before, after, func() error {
+		if req.PasswordFromStdin != nil {
+			return saveBackupInitConfig(root, cfg, old, r.password)
 		}
-		return cfg, nil
+		return writeBackupConfig(root, cfg)
+	})
+	if err != nil {
+		return backupConfig{}, err
 	}
-	return cfg, writeBackupConfig(root, cfg)
+	return cfg, nil
+}
+
+// The caller holds backup.lock. Readers see a complete backend.env on each
+// open. If publishing the configuration fails, restore the previous env
+// unless the new configuration is already visible.
+func saveBackupConfigWithBackendEnv(root string, cfg backupConfig, before, after []byte, saveConfig func() error) error {
+	if after == nil || bytes.Equal(before, after) {
+		return saveConfig()
+	}
+	path := backupBackendEnvPath(root)
+	restoreEnv := func() error {
+		if before != nil {
+			return writeStateFile(path, before)
+		}
+		err := os.Remove(path)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if err := writeStateFile(path, after); err != nil {
+		// A directory sync failure can be reported after the rename.
+		if current, readErr := readBackupBackendEnvData(root); readErr == nil && bytes.Equal(current, after) {
+			return errors.Join(err, restoreEnv())
+		}
+		return err
+	}
+	if err := saveConfig(); err != nil {
+		if persisted, ok, readErr := readBackupConfig(root); readErr == nil && ok && reflect.DeepEqual(persisted, cfg) {
+			return err
+		}
+		return errors.Join(err, restoreEnv())
+	}
+	return nil
 }
 
 func saveBackupInitConfig(root string, cfg, previous backupConfig, password []byte) error {
@@ -292,7 +338,11 @@ func backupManagedPasswordBytes(password []byte) []byte {
 	return key
 }
 
-func (harborService) BackupUpdateConfig(update func(*backupConfig) error) (backupConfig, error) {
+func (h harborService) BackupUpdateConfig(update func(*backupConfig) error) (backupConfig, error) {
+	return h.backupUpdateConfig(update, nil)
+}
+
+func (harborService) backupUpdateConfig(update func(*backupConfig) error, changes backupBackendEnvChanges) (backupConfig, error) {
 	root, err := bridgeHome()
 	if err != nil {
 		return backupConfig{}, err
@@ -317,7 +367,19 @@ func (harborService) BackupUpdateConfig(update func(*backupConfig) error) (backu
 	if err := checkBackupStorageLocations(root, cfg, true); err != nil {
 		return backupConfig{}, err
 	}
-	return cfg, writeBackupConfig(root, cfg)
+	if len(changes) == 0 {
+		return cfg, writeBackupConfig(root, cfg)
+	}
+	if err := validateBackupConfig(cfg); err != nil {
+		return backupConfig{}, err
+	}
+	_, before, after, err := changes.prepare(root)
+	if err != nil {
+		return backupConfig{}, err
+	}
+	return cfg, saveBackupConfigWithBackendEnv(root, cfg, before, after, func() error {
+		return writeBackupConfig(root, cfg)
+	})
 }
 
 func authorizeBackupWriter(cfg backupConfig, workspaceID string, allow bool) (backupConfig, error) {
@@ -590,7 +652,20 @@ func backupReader(opts backupListOptions) (backupRestic, error) {
 	if err := verifyBackupTarget(cfg); err != nil {
 		return backupRestic{}, err
 	}
-	return newBackupRestic(root, cfg, opts.PasswordFromStdin)
+	if opts.OCITokenFile == "" {
+		return newBackupRestic(root, cfg, opts.PasswordFromStdin)
+	}
+	if err := validateBackupOCITokenFile(opts.OCITokenFile); err != nil {
+		return backupRestic{}, err
+	}
+	values, _, err := readBackupBackendEnv(root)
+	if err != nil {
+		return backupRestic{}, err
+	}
+	if _, ok, _ := parseBackupPluginRepository(cfg.Repository); ok {
+		values["OCI_TOKEN_FILE"] = opts.OCITokenFile
+	}
+	return newBackupResticWithBackendEnv(root, cfg, opts.PasswordFromStdin, values)
 }
 
 func selectBackupReadConfig(cfg backupConfig, opts backupListOptions) backupConfig {

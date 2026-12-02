@@ -55,6 +55,9 @@ func backupTool(root, name string, required bool) backupToolStatus {
 // The shared validator checks locator shape. Enforce the additional rules for
 // locators that will be passed to a tool or displayed from persisted state.
 func checkBackupRepository(repo string) error {
+	if _, ok, err := parseBackupPluginRepository(repo); ok {
+		return err
+	}
 	if err := validateBackupRepositoryURI(repo); err != nil {
 		return err
 	}
@@ -86,27 +89,42 @@ func backupResticReserved(key string) bool {
 }
 
 func readBackupBackendEnv(root string) (map[string]string, []string, error) {
-	values := make(map[string]string)
-	f, err := openPrivateRegularReadOnly(backupBackendEnvPath(root), 65536)
+	data, err := readBackupBackendEnvData(root)
+	if err != nil {
+		return nil, nil, err
+	}
+	return parseBackupBackendEnv(data)
+}
+
+const backupBackendEnvLimit = 65536
+
+func readBackupBackendEnvData(root string) ([]byte, error) {
+	f, err := openPrivateRegularReadOnly(backupBackendEnvPath(root), backupBackendEnvLimit)
 	if os.IsNotExist(err) {
-		return values, nil, nil
+		return nil, nil
 	}
 	if err != nil {
-		return nil, nil, errors.New("backend.env must be a private regular file of at most 65536 bytes")
+		return nil, errors.New("backend.env must be a private regular file of at most 65536 bytes")
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, 65537))
-	if err != nil || len(data) > 65536 {
-		return nil, nil, errors.New("could not read backend.env within 65536 bytes")
+	data, err := io.ReadAll(io.LimitReader(f, backupBackendEnvLimit+1))
+	if err != nil || len(data) > backupBackendEnvLimit {
+		return nil, errors.New("could not read backend.env within 65536 bytes")
 	}
+	return data, nil
+}
+
+func parseBackupBackendEnv(data []byte) (map[string]string, []string, error) {
+	values := make(map[string]string)
 	scanner := bufio.NewScanner(bytes.NewReader(data))
+	scanner.Buffer(nil, backupBackendEnvLimit+1)
 	for line := 1; scanner.Scan(); line++ {
 		raw := scanner.Text()
 		if trimmed := strings.TrimSpace(raw); trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
 		key, value, ok := strings.Cut(raw, "=")
-		if !ok || !backupEnvKey.MatchString(key) || strings.ContainsRune(value, 0) {
+		if !ok || !backupEnvKey.MatchString(key) || strings.ContainsAny(value, "\r\x00") {
 			return nil, nil, fmt.Errorf("invalid backend.env assignment on line %d", line)
 		}
 		if backupResticReserved(key) || key == "RCLONE_CONFIG" {
@@ -123,6 +141,91 @@ func readBackupBackendEnv(root string) (map[string]string, []string, error) {
 	}
 	slices.Sort(keys)
 	return values, keys, nil
+}
+
+type backupBackendEnvChange struct {
+	key, value string
+	unset      bool
+}
+
+type backupBackendEnvChanges []backupBackendEnvChange
+
+func (changes backupBackendEnvChanges) prepare(root string) (values map[string]string, before, after []byte, err error) {
+	before, err = readBackupBackendEnvData(root)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	values, _, err = parseBackupBackendEnv(before)
+	if err != nil || len(changes) == 0 {
+		return values, before, nil, err
+	}
+	for _, change := range changes {
+		if !backupEnvKey.MatchString(change.key) || backupResticReserved(change.key) ||
+			change.key == "RCLONE_CONFIG" || strings.ContainsAny(change.value, "\r\n\x00") {
+			return nil, nil, nil, errors.New("invalid or reserved backend environment assignment")
+		}
+		if change.unset {
+			delete(values, change.key)
+		} else {
+			values[change.key] = change.value
+		}
+	}
+	after, err = encodeBackupBackendEnv(values)
+	return values, before, after, err
+}
+
+func encodeBackupBackendEnv(values map[string]string) ([]byte, error) {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	var out strings.Builder
+	for _, key := range keys {
+		fmt.Fprintf(&out, "%s=%s\n", key, values[key])
+	}
+	if out.Len() > backupBackendEnvLimit {
+		return nil, errors.New("backend.env exceeds 65536 bytes")
+	}
+	return []byte(out.String()), nil
+}
+
+func validateBackupOCITokenFile(path string) error {
+	if !cleanRestorePath(path) || strings.ContainsAny(path, "\r\n") {
+		return errors.New("--oci-token-file requires a clean absolute path")
+	}
+	f, err := openPrivateRegularReadOnly(path, 0)
+	if err != nil {
+		return errors.New("--oci-token-file must point to a private regular file (mode 0600 or 0400)")
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || (info.Mode().Perm() != 0600 && info.Mode().Perm() != 0400) {
+		return errors.New("--oci-token-file must point to a private regular file (mode 0600 or 0400)")
+	}
+	return nil
+}
+
+func backupBackendCredentialPaths(values map[string]string, home, tokenFile string) backupPaths {
+	var paths backupPaths
+	for key, value := range values {
+		if strings.HasSuffix(key, "_FILE") && cleanRestorePath(value) {
+			paths.add(value)
+		}
+	}
+	paths.add(tokenFile)
+	for _, dir := range []string{home, os.Getenv("HOME"), values["HOME"]} {
+		if cleanRestorePath(dir) {
+			paths.add(filepath.Join(dir, ".cnb", "token"))
+			paths.add(filepath.Join(dir, ".docker", "config.json"))
+		}
+	}
+	for _, dir := range []string{os.Getenv("DOCKER_CONFIG"), values["DOCKER_CONFIG"]} {
+		if cleanRestorePath(dir) {
+			paths.add(filepath.Join(dir, "config.json"))
+		}
+	}
+	return paths
 }
 
 func backupPasswordPath(root, configured string) string {
@@ -147,9 +250,19 @@ type backupRestic struct {
 	root, binary, repository, rclone string
 	env                              []string
 	password                         []byte
+	plugin                           backupToolStatus
+	pluginEnv                        []string
 }
 
 func newBackupRestic(root string, cfg backupConfig, password []byte) (backupRestic, error) {
+	values, _, err := readBackupBackendEnv(root)
+	if err != nil {
+		return backupRestic{}, err
+	}
+	return newBackupResticWithBackendEnv(root, cfg, password, values)
+}
+
+func newBackupResticWithBackendEnv(root string, cfg backupConfig, password []byte, values map[string]string) (backupRestic, error) {
 	if err := checkBackupRepository(cfg.Repository); err != nil {
 		return backupRestic{}, err
 	}
@@ -161,16 +274,20 @@ func newBackupRestic(root string, cfg backupConfig, password []byte) (backupRest
 		return backupRestic{}, errors.New(restic.Error)
 	}
 	r := backupRestic{root: root, binary: restic.Path, repository: cfg.Repository}
+	if name, ok, _ := parseBackupPluginRepository(cfg.Repository); ok {
+		r.plugin = resolveBackupPlugin(root, name)
+		if !r.plugin.Available {
+			return backupRestic{}, errors.New(r.plugin.Error)
+		}
+		r.pluginEnv = backupPluginEnvironment(values)
+		values = nil
+	}
 	if strings.HasPrefix(cfg.Repository, "rclone:") {
 		rclone := backupTool(root, "rclone", true)
 		if !rclone.Available {
 			return backupRestic{}, errors.New(rclone.Error)
 		}
 		r.rclone = rclone.Path
-	}
-	values, _, err := readBackupBackendEnv(root)
-	if err != nil {
-		return backupRestic{}, err
 	}
 	// Rclone retains its ordinary default lookup when no config is selected.
 	// An inherited explicit path is cleared along with restic's input settings.
@@ -180,6 +297,9 @@ func newBackupRestic(root string, cfg backupConfig, password []byte) (backupRest
 			return backupRestic{}, errors.New("rclone config must be a private regular file")
 		}
 		f.Close()
+		if values == nil {
+			values = make(map[string]string)
+		}
 		values["RCLONE_CONFIG"] = cfg.RcloneConfig
 	}
 	for _, assignment := range os.Environ() {
@@ -192,6 +312,7 @@ func newBackupRestic(root string, cfg backupConfig, password []byte) (backupRest
 		r.env = append(r.env, key+"="+value)
 	}
 	if password == nil {
+		var err error
 		password, err = readValidatedPasswordBytes(backupPasswordPath(root, cfg.PasswordFile))
 		if err != nil {
 			return backupRestic{}, err
@@ -244,7 +365,29 @@ func backupChildCommand(ctx context.Context, path string, args ...string) *exec.
 	return cmd
 }
 
-func (r backupRestic) run(ctx context.Context, read func(io.Reader) error, operation string, args ...string) error {
+func (r backupRestic) run(ctx context.Context, read func(io.Reader) error, operation string, args ...string) (runErr error) {
+	argv := []string{"-r", r.repository}
+	env := slices.Clone(r.env)
+	if r.plugin.Available {
+		process, restURL, err := startBackupPlugin(ctx, r.plugin, r.repository, r.pluginEnv)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if err := process.stop(ctx); err != nil {
+				// Initialization must not interpret a restic exit 10 as
+				// an empty repository when the transport itself failed.
+				runErr = err
+			}
+		}()
+		repositoryFile, cleanup, err := stageBackupPluginRepository(restURL)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+		env = append(env, "RESTIC_REPOSITORY_FILE="+repositoryFile)
+		argv = nil
+	}
 	// Use a credential file per command. Repository readers also work against
 	// an empty destination workspace, where backup/ may not exist yet.
 	passwordFile, cleanup, err := stageEphemeralPasswordFile(os.TempDir(), r.password)
@@ -252,7 +395,7 @@ func (r backupRestic) run(ctx context.Context, read func(io.Reader) error, opera
 		return errors.New("could not stage a private repository password file")
 	}
 	defer cleanup()
-	argv := []string{"-r", r.repository}
+	env = append(env, "RESTIC_PASSWORD_FILE="+passwordFile)
 	if r.rclone != "" {
 		program := r.rclone
 		if strings.ContainsAny(program, " \t\n'\\\"") {
@@ -272,8 +415,14 @@ func (r backupRestic) run(ctx context.Context, read func(io.Reader) error, opera
 		argv = append(argv, "-o", strings.TrimSuffix(option.String(), "\n"))
 	}
 	argv = append(argv, operation)
+	if isRemoteBackupRepository(r.repository) {
+		switch operation {
+		case "snapshots", "ls", "dump", "restore", "cat":
+			argv = append(argv, "--no-lock")
+		}
+	}
 	cmd := backupChildCommand(ctx, r.binary, append(argv, args...)...)
-	cmd.Env = append(slices.Clone(r.env), "RESTIC_PASSWORD_FILE="+passwordFile)
+	cmd.Env = env
 	// Child diagnostics can contain backend credentials. Only return the
 	// operation, documented exit codes, and errors produced by our parsers.
 	if read == nil {

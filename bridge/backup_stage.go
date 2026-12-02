@@ -52,18 +52,32 @@ type backupStager struct {
 	sqlite             backupToolStatus
 }
 
+// Restore supplies its reader-only token path to the rollback safety snapshot
+// for exclusion, without forwarding that credential to the backup writer.
+type backupStageTokenFileKey struct{}
+
 func stageBackup(ctx context.Context, root string, cfg backupConfig, opts backupRunOptions, m *backupManifest) (func(), error) {
 	base := backupStageDir(root)
+	values, _, err := readBackupBackendEnv(root)
+	if err != nil {
+		return func() {}, err
+	}
+	home, _ := os.UserHomeDir()
+	tokenFile, _ := ctx.Value(backupStageTokenFileKey{}).(string)
+	secrets := append(backupSecretPaths(root, cfg), backupBackendCredentialPaths(values, home, tokenFile)...)
+	if secrets.overlaps(base) {
+		return func() {}, errors.New("backup staging directory overlaps a protected path")
+	}
 	cleanup := func() { _ = os.RemoveAll(base) }
 	if err := os.RemoveAll(base); err != nil {
 		return cleanup, err
 	}
-	s := backupStager{ctx: ctx, root: root, stage: backupStageHarborDir(root), cfg: cfg, secrets: backupSecretPaths(root, cfg)}
+	s := backupStager{ctx: ctx, root: root, stage: backupStageHarborDir(root), cfg: cfg, secrets: secrets}
 	if err := os.MkdirAll(s.stage, 0700); err != nil {
 		return cleanup, err
 	}
 	m.StageHarborPath, m.SourceBridgeHome = s.stage, root
-	m.SourceHomeDir, _ = os.UserHomeDir()
+	m.SourceHomeDir = home
 	m.HarborVersion, m.GOOS, m.GOARCH = version, runtime.GOOS, runtime.GOARCH
 	m.Hostname, _ = os.Hostname()
 	m.Profiles = []backupProfileSummary{}

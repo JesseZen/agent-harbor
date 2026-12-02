@@ -28,6 +28,8 @@ func runRestoreCommand(args []string, stdin io.Reader, stdout io.Writer) error {
 	passwordStdin := flags.Bool("password-stdin", false, "read the repository password from stdin")
 	flags.BoolVar(&opts.SavePassword, "save-password", false, "save the supplied password in the workspace")
 	flags.StringVar(&opts.RcloneConfig, "rclone-config", "", "rclone configuration file")
+	backupOCITokenFileFlag(flags, func(path string) { opts.OCITokenFile = path })
+	flags.BoolVar(&opts.SaveOCITokenFile, "save-oci-token-file", false, "save the supplied token file path for the restored OCI repository")
 	flags.Func("map-dir", "map an old directory to a new one (OLD=NEW, repeatable)", func(value string) error {
 		old, newDir, ok := strings.Cut(value, "=")
 		if !ok || !cleanRestorePath(old) || !cleanRestorePath(newDir) || old == "/" || newDir == "/" {

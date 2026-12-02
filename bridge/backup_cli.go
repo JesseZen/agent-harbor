@@ -43,6 +43,34 @@ type backupCLIRepository struct {
 	passwordStdin                    bool
 }
 
+func backupOCITokenFileFlag(flags *flag.FlagSet, set func(string)) {
+	flags.Func("oci-token-file", "Absolute path to a private OCI token file", func(path string) error {
+		if err := validateBackupOCITokenFile(path); err != nil {
+			return err
+		}
+		set(path)
+		return nil
+	})
+}
+
+func (changes *backupBackendEnvChanges) flags(flags *flag.FlagSet) {
+	flags.Func("set-backend-env", "Set a backend environment variable (KEY=VALUE, repeatable)", func(assignment string) error {
+		key, value, ok := strings.Cut(assignment, "=")
+		if !ok {
+			return errors.New("expected KEY=VALUE")
+		}
+		*changes = append(*changes, backupBackendEnvChange{key: key, value: value})
+		return nil
+	})
+	flags.Func("unset-backend-env", "Unset a backend environment variable (KEY, repeatable)", func(key string) error {
+		*changes = append(*changes, backupBackendEnvChange{key: key, unset: true})
+		return nil
+	})
+	backupOCITokenFileFlag(flags, func(path string) {
+		*changes = append(*changes, backupBackendEnvChange{key: "OCI_TOKEN_FILE", value: path})
+	})
+}
+
 func (repo *backupCLIRepository) flags(flags *flag.FlagSet) {
 	flags.StringVar(&repo.repo, "repo", "", "Restic repository locator")
 	flags.StringVar(&repo.passwordFile, "password-file", "", "Absolute path to a private repository password file")
@@ -84,6 +112,8 @@ func backupCommand(args []string) error {
 	case "init":
 		var repository backupCLIRepository
 		repository.flags(flags)
+		var changes backupBackendEnvChanges
+		changes.flags(flags)
 		schedule := flags.Int("schedule", 0, "Backup interval in minutes (0 or 5–1440)")
 		credentials := flags.Bool("include-credentials", false, "Include file-backed credentials")
 		projects := flags.Bool("include-projects", true, "Include filtered project files")
@@ -100,6 +130,7 @@ func backupCommand(args []string) error {
 				Repository: repository.repo, PasswordFile: repository.passwordFile,
 				PasswordFromStdin: password, RcloneConfig: repository.rcloneConfig,
 				ScheduleMinutes: *schedule, IncludeCredentials: *credentials, AllowNewWriter: *allow,
+				backendEnv: changes,
 			}
 			flags.Visit(func(f *flag.Flag) {
 				if f.Name == "include-projects" {
@@ -152,6 +183,8 @@ func backupCommand(args []string) error {
 	case "snapshots":
 		var repository backupCLIRepository
 		repository.flags(flags)
+		var tokenFile string
+		backupOCITokenFileFlag(flags, func(path string) { tokenFile = path })
 		limit := flags.Int("limit", 0, "Maximum number of snapshots (0 lists all)")
 		raw := flags.Bool("all-raw", false, "Include incomplete and non-Harbor snapshots")
 		run = func() (any, string, error) {
@@ -162,6 +195,7 @@ func backupCommand(args []string) error {
 			snapshots, err := service.BackupSnapshots(ctx, backupListOptions{
 				Repository: repository.repo, PasswordFile: repository.passwordFile, PasswordFromStdin: password,
 				RcloneConfig: repository.rcloneConfig, Limit: *limit, IncludeIncomplete: *raw,
+				OCITokenFile: tokenFile,
 			})
 			var out strings.Builder
 			for _, snapshot := range snapshots {
@@ -215,6 +249,8 @@ func backupCommand(args []string) error {
 
 func backupConfigCLI(service harborService, flags *flag.FlagSet) func() (any, string, error) {
 	input := defaultBackupConfig()
+	var changes backupBackendEnvChanges
+	changes.flags(flags)
 	flags.IntVar(&input.ScheduleMinutes, "schedule", 0, "Backup interval in minutes (0 or 5–1440)")
 	flags.BoolVar(&input.AutoOnStop, "auto-on-stop", input.AutoOnStop, "Back up at session or workspace stop")
 	flags.BoolVar(&input.AutoPreUpdate, "auto-pre-update", input.AutoPreUpdate, "Back up before a script-install update")
@@ -240,7 +276,7 @@ func backupConfigCLI(service harborService, flags *flag.FlagSet) func() (any, st
 		var cfg backupConfig
 		var err error
 		if changed {
-			cfg, err = service.BackupUpdateConfig(func(cfg *backupConfig) error {
+			cfg, err = service.backupUpdateConfig(func(cfg *backupConfig) error {
 				flags.Visit(func(f *flag.Flag) {
 					switch f.Name {
 					case "schedule":
@@ -274,7 +310,7 @@ func backupConfigCLI(service harborService, flags *flag.FlagSet) func() (any, st
 				cfg.ExtraProjectDirs = updateBackupProjectPaths(cfg.ExtraProjectDirs, add, remove)
 				cfg.ExcludedProjectDirs = updateBackupProjectPaths(cfg.ExcludedProjectDirs, exclude, unexclude)
 				return nil
-			})
+			}, changes)
 			if err == nil {
 				warnBackupDaemonCLI(cfg)
 			}

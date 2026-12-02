@@ -1137,7 +1137,7 @@ func (m harborModel) accountsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			return m, nil, true
 		}
 		var pending *accountTurnPending
-		if errors.As(agyChecked.err, &pending) {
+		if errors.As(agyChecked.err, &pending) && pending.detail == "" {
 			m.agySwitchWaiting = true
 			m.accountWaitReason = pending.Error()
 			return m, retryAGYSwitchCmd(agyChecked.generation, agyChecked.launch), true
@@ -1247,7 +1247,7 @@ func (m harborModel) accountsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 				return m, tea.Batch(tea.EnableMouseAllMotion, runAccountOperation(done.operation)), true
 			}
 			var pending *accountTurnPending
-			if errors.As(done.err, &pending) {
+			if errors.As(done.err, &pending) && pending.detail == "" {
 				m.accountWaiting, m.accountWaitReason = done.operation, pending.Error()
 				return m, retryAccountOperation(done.operation), true
 			}

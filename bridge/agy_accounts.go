@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -204,7 +205,12 @@ func agyIdleSessions(ctx context.Context, sessions []session) ([]session, error)
 			agySessions = append(agySessions, s)
 		}
 	}
-	return checkManagedSessionsIdle(ctx, agySessions, "Antigravity account switch was not started")
+	live, err := checkManagedSessionsIdle(ctx, agySessions, "Antigravity account switch was not started")
+	var pending *accountTurnPending
+	if errors.As(err, &pending) && pending.detail != "" {
+		return nil, errors.New(pending.detail)
+	}
+	return live, err
 }
 
 func (h harborService) CheckAGYSwitchReadiness(ctx context.Context) (agySwitchReadiness, error) {

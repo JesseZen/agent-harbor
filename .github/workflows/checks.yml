@@ -2,10 +2,10 @@ name: Development checks
 
 on:
   pull_request:
-    paths: ['bridge/**', 'distribution/**', '.github/workflows/checks.yml']
+    paths: ['bridge/**', 'distribution/**', '.github/workflows/checks.yml', '.github/workflows/release.yml']
   push:
     branches: [main]
-    paths: ['bridge/**', 'distribution/**', '.github/workflows/checks.yml']
+    paths: ['bridge/**', 'distribution/**', '.github/workflows/checks.yml', '.github/workflows/release.yml']
   schedule:
     - cron: '37 18 * * *'
   workflow_dispatch:
@@ -44,6 +44,8 @@ jobs:
         with:
           go-version: '1.26.8'
           cache-dependency-path: bridge/go.sum
+      - name: Check release formula variants
+        run: python3 -B bridge/tests/release_formula.py
       - name: Test and vet in an isolated home
         shell: bash
         working-directory: bridge

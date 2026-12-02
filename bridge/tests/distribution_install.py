@@ -45,7 +45,13 @@ try:
     assert (bin_dir/'agent-harbor').resolve()==(bin_dir/'ah').resolve()
     state=home/'client-state';state.write_text('synthetic account and conversation')
     (server_root/'latest').write_text('v0.1.0-dev.2\n')
-    sums=server_root/'v0.1.0-dev.2/SHA256SUMS';saved=sums.read_text();sums.write_text(saved.replace(saved[:64],'0'*64))
+    sums=server_root/'v0.1.0-dev.2/SHA256SUMS';saved=sums.read_text()
+    sums.write_text(saved.replace(f'-{platform_name}-{arch}.tar.gz', '-other-target.tar.gz'))
+    unavailable=run('update',ok=False)
+    assert f'release v0.1.0-dev.2 has no package for {platform_name}-{arch}' in unavailable.stderr
+    assert '--version TAG' in unavailable.stderr
+    assert (prefix/'current').readlink()==pathlib.Path('releases/v0.1.0-dev.1')
+    sums.write_text(saved.replace(saved[:64],'0'*64))
     assert notice not in run('update',ok=False).stdout
     assert (prefix/'current').readlink()==pathlib.Path('releases/v0.1.0-dev.1')
     sums.write_text(saved)

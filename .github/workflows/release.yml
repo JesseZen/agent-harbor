@@ -1,8 +1,11 @@
 name: Release native packages
 on:
-  push:
-    tags: ['v0.*']
   workflow_dispatch:
+    inputs:
+      macos_intel:
+        description: Include a native Intel macOS package
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -12,12 +15,11 @@ jobs:
   build:
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - {os: ubuntu-24.04, target: linux-amd64}
-          - {os: ubuntu-24.04-arm, target: linux-arm64}
-          - {os: macos-15, target: darwin-arm64}
-          - {os: macos-15-intel, target: darwin-amd64}
+      matrix: &release_targets
+        include: >-
+          ${{ fromJSON(inputs.macos_intel
+          && '[{"os":"ubuntu-24.04","target":"linux-amd64"},{"os":"ubuntu-24.04-arm","target":"linux-arm64"},{"os":"macos-15","target":"darwin-arm64"},{"os":"macos-15-intel","target":"darwin-amd64"}]'
+          || '[{"os":"ubuntu-24.04","target":"linux-amd64"},{"os":"ubuntu-24.04-arm","target":"linux-arm64"},{"os":"macos-15","target":"darwin-arm64"}]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
@@ -39,7 +41,7 @@ jobs:
           (cd bridge && GOWORK=off go test ./... && GOWORK=off go vet ./...)
       - name: Download pinned dependencies and package Harbor
         env:
-          AGENT_HARBOR_BRIDGE_VERSION: ${{ github.ref_name }}
+          AGENT_HARBOR_BRIDGE_VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('ci-{0}', github.sha) }}
         run: sh distribution/download-dependencies.sh '${{ matrix.target }}'
       - name: Test in isolated homes
         shell: bash
@@ -52,9 +54,10 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: ${{ matrix.target }}
-          path: dist/*.tar.gz
+          path: dist/*-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
   publish:
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/v0.')
     needs: build
     runs-on: ubuntu-24.04
     permissions:
@@ -101,8 +104,8 @@ jobs:
     needs: publish
     runs-on: ${{ matrix.os }}
     strategy:
-      matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+      fail-fast: false
+      matrix: *release_targets
     steps:
       - name: Install and update from public release
         shell: bash

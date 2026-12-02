@@ -1,8 +1,9 @@
 # Release maintenance
 
-The tag workflow builds on native GitHub runners: macOS arm64/amd64 and Ubuntu
-24.04 arm64/amd64. It builds Harbor with Go 1.26.8, downloads and verifies pinned
-dependencies, packages all four executables and licenses, and tests the native
+The release workflow builds on native GitHub runners for macOS arm64 and Ubuntu
+24.04 arm64/amd64. Its `macos_intel` input adds macOS amd64. It builds Harbor
+with Go 1.26.8, downloads and verifies pinned dependencies, packages all four
+executables and licenses, and tests the native
 package and CLI lifecycle in isolated homes. `build-dependencies.sh` remains
 available for local source builds with Rust 1.96.1, Zig 0.16.0 and Go 1.26.8.
 
@@ -35,7 +36,7 @@ The last column records the patched inputs in source-build order. Magpie
 `harbor-v2` uses upstream `v0.1.4786` with caller-only forwarding, Profile
 isolation and Responses Lite. Record new fork assets that match all three
 patches before running the prebuilt release. On Harbor, first dispatch the release workflow on an
-untagged ref containing the lock and verify all four package/install jobs.
+untagged ref containing the lock and verify the selected package/install jobs.
 Harbor does not compile dependencies during release builds. A missing lock or
 mismatched asset fails the run; it does not trigger a source rebuild.
 
@@ -46,13 +47,23 @@ English message with any action users should take after upgrading. If no action
 is needed, leave `upgrade-notes.txt` empty. GitHub adds this message to the release
 description, Homebrew puts it in the formula caveats, and `ah update` reads it
 from the checksum-verified package README after a successful upgrade. Both
-terminal paths link to the release. These notices do not inspect or restart
+terminal paths link to the release. Homebrew highlights the setup and upgrade
+headings according to its terminal color settings. These notices do not inspect or restart
 processes. An installed updater from before this feature can still install the
 new archive; it starts showing notices on subsequent updates.
 
-To publish a development candidate, commit changes and push a new unique
-`v0.*` tag, for example `v0.1.0-dev.2`. Never move or reuse a published tag.
-The workflow requires all four builds/tests, uploads release archives,
+To publish a development candidate, commit changes, push a new unique `v0.*`
+tag on that commit, and dispatch the release workflow on that tag. For example:
+
+```sh
+gh workflow run release.yml --ref v0.1.0-dev.19
+# Or explicitly include Intel macOS in the same release.
+gh workflow run release.yml --ref v0.1.0-dev.19 -f macos_intel=true
+```
+
+Choose one dispatch per tag. Never move or reuse a published tag. A dispatch on
+a branch builds and tests packages without publishing. The workflow requires
+all selected builds/tests, uploads release archives,
 `SHA256SUMS`, `install.sh` and `agent-harbor.rb`, publishes a prerelease, then
 commits the Homebrew formula and `distribution/latest` pointer to main. The
 channel pointer intentionally supports development prereleases, independently
@@ -76,7 +87,11 @@ version. The workspace launcher follows the script installation's verified
 not stop running processes.
 
 Homebrew uses a formula in this repository's `Formula/` directory and downloads
-the same archives. Its lifecycle belongs to brew. Homebrew workspaces follow
+the same archives. The formula shows Intel macOS as available when the selected
+release includes an Intel archive. Older GitHub Releases remain available for
+explicit `--version TAG` installs. The shared `distribution/latest` advances to
+each new release. Its default installer reports when that release lacks the
+machine's archive. Homebrew's lifecycle belongs to brew. Homebrew workspaces follow
 the same formula's `opt` selector. Migration recognizes its generated
 configuration after Homebrew cleans up the old keg. An explicit workspace
 restart is still required to replace the running Herdr server. No npm wrapper

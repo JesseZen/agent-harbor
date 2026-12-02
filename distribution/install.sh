@@ -74,10 +74,13 @@ if [ -z "$release" ]; then fetch "$raw" "$stage/latest"; release=$(cat "$stage/l
 case "$release" in ''|*[!a-zA-Z0-9._-]*|.|..) fail 'invalid release tag' ;; esac
 asset=agent-harbor-$release-$platform-$arch.tar.gz
 fetch "$base/$release/SHA256SUMS" "$stage/SHA256SUMS"
-fetch "$base/$release/$asset" "$stage/$asset"
 expected=$(awk -v name="$asset" '$2 == name {print $1}' "$stage/SHA256SUMS")
-case "$expected" in ''|*[!a-f0-9]*) fail 'missing or invalid checksum' ;; esac
+case "$expected" in
+  '') fail "release $release has no package for $platform-$arch; use --version TAG with a release that includes this architecture" ;;
+  *[!a-f0-9]*) fail 'invalid checksum' ;;
+esac
 [ "${#expected}" = 64 ] || fail 'invalid checksum length'
+fetch "$base/$release/$asset" "$stage/$asset"
 if command -v sha256sum >/dev/null 2>&1; then actual=$(sha256sum "$stage/$asset" | cut -d ' ' -f 1); else actual=$(shasum -a 256 "$stage/$asset" | cut -d ' ' -f 1); fi
 [ "$actual" = "$expected" ] || fail 'archive checksum mismatch; installation unchanged'
 # Trusted release archive, with an explicit path allowlist before extraction.

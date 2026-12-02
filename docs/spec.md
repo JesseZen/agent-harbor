@@ -393,8 +393,9 @@ use requires the local discovery/write isolation candidate as well as caller-onl
 forwarding. See [the service contract](profile-contract.md) for implementation and
 acceptance boundaries; real-account and platform verification remain separate.
 
-Distribution uses versioned native GitHub release archives for macOS/Linux on
-arm64 and amd64. Script installations expose `ah` and `agent-harbor`, validate
+Distribution uses versioned native GitHub release archives for macOS arm64 and
+Linux arm64/amd64, with macOS amd64 available on explicit release requests.
+Script installations expose `ah` and `agent-harbor`, validate
 SHA-256 before switching the active package, and support explicit `update` and
 `uninstall`. A reopened popup can follow the workspace's verified package entry
 after an upgrade. Opening an existing workspace migrates recognized

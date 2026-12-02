@@ -1,0 +1,1 @@
+Run `ah` after upgrading and reopen any open Harbor popup. On a previously prepared remote workspace, run `ah remote prepare --state <STATE_DIR>` once on the server with the existing state directory.

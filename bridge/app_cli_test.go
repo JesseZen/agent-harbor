@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -16,134 +17,24 @@ import (
 
 type fakeCLIService struct {
 	fakeApplicationService
-	statuses      []cliStatus
-	checked       []cliStatus
-	checkErr      error
-	jobs          map[string]cliUpdateJob
-	startJobErr   error
-	focusErr      error
-	cancelErr     error
-	setPathResult cliStatus
-	setPathErr    error
-	probeCalls    int
-	checkCalls    int
-	forceChecks   int
-	startCalls    []string
-	focusCalls    []string
-	cancelCalls   []string
-	setPathCalls  []string
-	clearCalls    []string
+	mockCLIManagerService
+	statuses []cliStatus
 }
 
-func (f *fakeCLIService) ProbeCLIClients(context.Context) []cliStatus {
-	f.probeCalls++
-	out := make([]cliStatus, len(f.statuses))
-	copy(out, f.statuses)
-	return out
+func (f *fakeCLIService) syncStatuses() {
+	if len(f.statuses) > 0 && len(f.mockCLIManagerService.Statuses) == 0 {
+		f.mockCLIManagerService.Statuses = f.statuses
+	}
 }
 
-func (f *fakeCLIService) CheckCLIUpdates(_ context.Context, force bool) ([]cliStatus, error) {
-	f.checkCalls++
-	if force {
-		f.forceChecks++
-	}
-	if f.checkErr != nil {
-		return nil, f.checkErr
-	}
-	if len(f.checked) > 0 {
-		out := make([]cliStatus, len(f.checked))
-		copy(out, f.checked)
-		return out, nil
-	}
-	out := make([]cliStatus, len(f.statuses))
-	copy(out, f.statuses)
-	return out, nil
+func (f *fakeCLIService) ProbeCLIClients(ctx context.Context) []cliStatus {
+	f.syncStatuses()
+	return f.mockCLIManagerService.ProbeCLIClients(ctx)
 }
 
-func (f *fakeCLIService) BuildCLIUpdatePlan(st cliStatus, preferManaged bool, installSource string) (cliUpdatePlan, error) {
-	if installSource == "" {
-		installSource = cliInstallSourceOfficial
-	}
-	return buildCLIUpdatePlanWithSource(st, preferManaged, installSource)
-}
-
-func (f *fakeCLIService) StartCLIUpdate(_ context.Context, plan cliUpdatePlan) (cliUpdateJob, error) {
-	mode := plan.Method
-	if mode == "command" {
-		mode = "system"
-	}
-	f.startCalls = append(f.startCalls, plan.ClientID+":"+mode)
-	if f.startJobErr != nil {
-		return cliUpdateJob{}, f.startJobErr
-	}
-	if f.jobs == nil {
-		f.jobs = map[string]cliUpdateJob{}
-	}
-	job := cliUpdateJob{
-		JobID:          "job-1",
-		ClientID:       plan.ClientID,
-		ClientName:     plan.ClientName,
-		FromVersion:    plan.CurrentVersion,
-		TargetVersion:  plan.TargetVersion,
-		Source:         plan.Source,
-		Method:         plan.Method,
-		DisplayCommand: plan.DisplayCommand,
-		Status:         cliJobStatusRunning,
-		Stage:          "downloading",
-		Downloaded:     42 * 1024 * 1024,
-		TotalBytes:     100 * 1024 * 1024,
-		Percent:        42,
-		SpeedBPS:       12 * 1024 * 1024,
-		TabID:          "tab-bg-1",
-		LogTail:        []string{"Downloading release archive…"},
-		StartedAt:      time.Now().Add(-4 * time.Second).UTC(),
-		UpdatedAt:      time.Now().UTC(),
-	}
-	f.jobs[plan.ClientID] = job
-	return job, nil
-}
-
-func (f *fakeCLIService) ListCLIJobs() map[string]cliUpdateJob {
-	out := map[string]cliUpdateJob{}
-	for k, v := range f.jobs {
-		out[k] = v
-	}
-	return out
-}
-
-func (f *fakeCLIService) FocusCLIJob(clientID, _ string) error {
-	f.focusCalls = append(f.focusCalls, clientID)
-	return f.focusErr
-}
-
-func (f *fakeCLIService) CancelCLIJob(clientID, _ string) (cliUpdateJob, error) {
-	f.cancelCalls = append(f.cancelCalls, clientID)
-	if f.cancelErr != nil {
-		return cliUpdateJob{}, f.cancelErr
-	}
-	job := f.jobs[clientID]
-	job.Status = cliJobStatusCancelled
-	job.Stage = "cancelled"
-	now := time.Now().UTC()
-	job.FinishedAt = &now
-	f.jobs[clientID] = job
-	return job, nil
-}
-
-func (f *fakeCLIService) SetCLICustomPath(_ context.Context, clientID, path string) (cliStatus, error) {
-	f.setPathCalls = append(f.setPathCalls, clientID+"="+path)
-	if f.setPathErr != nil {
-		return cliStatus{}, f.setPathErr
-	}
-	return f.setPathResult, nil
-}
-
-func (f *fakeCLIService) ClearCLICustomPath(_ context.Context, clientID string) (cliStatus, error) {
-	f.clearCalls = append(f.clearCalls, clientID)
-	if f.setPathErr != nil {
-		return cliStatus{}, f.setPathErr
-	}
-	return f.setPathResult, nil
+func (f *fakeCLIService) CheckCLIUpdates(ctx context.Context, force bool) ([]cliStatus, error) {
+	f.syncStatuses()
+	return f.mockCLIManagerService.CheckCLIUpdates(ctx, force)
 }
 
 func sampleCLIStatuses() []cliStatus {
@@ -237,8 +128,8 @@ func TestSettingsCLIClientsNavigationAndReturn(t *testing.T) {
 	if m.screen != "cli-clients" || m.cliReturn != "settings" || len(m.cli.statuses) != 5 {
 		t.Fatalf("failed to open cli-clients: screen=%q return=%q count=%d", m.screen, m.cliReturn, len(m.cli.statuses))
 	}
-	if svc.probeCalls != 1 {
-		t.Fatalf("expected 1 probe call, got %d", svc.probeCalls)
+	if svc.ProbeCalls != 1 {
+		t.Fatalf("expected 1 probe call, got %d", svc.ProbeCalls)
 	}
 
 	// Esc returns to Settings with cursor on settingCLIClients and refreshed summary
@@ -260,8 +151,10 @@ func TestCLIClientsTUIInteractionsAndBackgroundJobs(t *testing.T) {
 	customCodex.SourceDetail = "Custom path"
 
 	svc := &fakeCLIService{
-		statuses:      statuses,
-		setPathResult: customCodex,
+		mockCLIManagerService: mockCLIManagerService{
+			Statuses:      statuses,
+			SetPathResult: &customCodex,
+		},
 	}
 
 	m := newHarborModel(svc)
@@ -355,8 +248,8 @@ func TestCLIClientsTUIInteractionsAndBackgroundJobs(t *testing.T) {
 		next, _ = m.Update(msg)
 		m = next.(harborModel)
 	}
-	if len(svc.startCalls) != 1 || svc.startCalls[0] != "codex:managed" {
-		t.Fatalf("StartCLIUpdate not called properly: %v", svc.startCalls)
+	if len(svc.StartCalls) != 1 || svc.StartCalls[0] != "codex:managed" {
+		t.Fatalf("StartCLIUpdate not called properly: %v", svc.StartCalls)
 	}
 	updatingView := cleanUI(m.View())
 	if !strings.Contains(updatingView, "42%") || !strings.Contains(updatingView, "Back (keep running)") || !strings.Contains(updatingView, "Focus tab") {
@@ -390,26 +283,26 @@ func TestCLIClientsTUIInteractionsAndBackgroundJobs(t *testing.T) {
 			t.Fatal("expected f Focus tab to return tea.Quit so popup closes cleanly")
 		}
 	}
-	if len(svc.focusCalls) != 1 || svc.focusCalls[0] != "codex" {
-		t.Fatalf("f did not focus background tab: %v", svc.focusCalls)
+	if len(svc.FocusCalls) != 1 || svc.FocusCalls[0] != "codex" {
+		t.Fatalf("f did not focus background tab: %v", svc.FocusCalls)
 	}
 
 	// When polled job transitions running -> succeeded, UI auto-triggers re-probe and sets success notice!
-	doneJob := svc.jobs["codex"]
+	doneJob := svc.Jobs["codex"]
 	doneJob.Status = cliJobStatusSucceeded
 	doneJob.Stage = "done"
 	doneJob.Percent = 100
 	doneJob.Message = "Installed Harbor-managed Codex 0.174.0"
 	now := time.Now().UTC()
 	doneJob.FinishedAt = &now
-	svc.jobs["codex"] = doneJob
-	svc.statuses[0].Version = "0.174.0"
-	svc.statuses[0].UpdateAvailable = false
-	beforeProbes := svc.probeCalls
+	svc.Jobs["codex"] = doneJob
+	svc.Statuses[0].Version = "0.174.0"
+	svc.Statuses[0].UpdateAvailable = false
+	beforeProbes := svc.ProbeCalls
 
 	next, cmd = m.Update(appCLIJobsPolled{generation: m.cli.pollGen, jobs: svc.ListCLIJobs()})
 	m = settleApp(next, cmd).(harborModel)
-	if svc.probeCalls <= beforeProbes {
+	if svc.ProbeCalls <= beforeProbes {
 		t.Fatal("job completion did not trigger automatic re-probe")
 	}
 	if m.cli.statuses[0].Version != "0.174.0" || !strings.Contains(m.cli.notice, "Installed Harbor-managed Codex 0.174.0") {
@@ -419,15 +312,15 @@ func TestCLIClientsTUIInteractionsAndBackgroundJobs(t *testing.T) {
 	// Return to list and verify Cancel (x) on a running job works cleanly.
 	next, _ = m.Update(uiKey("esc"))
 	m = next.(harborModel)
-	runningJob := svc.jobs["codex"]
+	runningJob := svc.Jobs["codex"]
 	runningJob.Status = cliJobStatusRunning
 	runningJob.FinishedAt = nil
-	svc.jobs["codex"] = runningJob
+	svc.Jobs["codex"] = runningJob
 	m.cli.jobs["codex"] = runningJob
 	next, cmd = m.Update(uiKey("x"))
 	m = settleApp(next, cmd).(harborModel)
-	if len(svc.cancelCalls) != 1 || svc.cancelCalls[0] != "codex" {
-		t.Fatalf("x on running row did not cancel job: %v", svc.cancelCalls)
+	if len(svc.CancelCalls) != 1 || svc.CancelCalls[0] != "codex" {
+		t.Fatalf("x on running row did not cancel job: %v", svc.CancelCalls)
 	}
 
 	// Custom path editor: owns h/j/k/l input, inline error stays in editor, valid saves
@@ -443,13 +336,13 @@ func TestCLIClientsTUIInteractionsAndBackgroundJobs(t *testing.T) {
 	if m.cli.pathInput.Value() != "/hjkl/codex" {
 		t.Fatalf("path editor lost hjkl input: %q", m.cli.pathInput.Value())
 	}
-	svc.setPathErr = errors.New("not a valid codex executable")
+	svc.SetPathErr = errors.New("not a valid codex executable")
 	next, cmd = m.Update(uiKey("enter"))
 	m = settleApp(next, cmd).(harborModel)
 	if m.screen != "cli-set-path" || !strings.Contains(m.cli.pathErr, "not a valid") {
 		t.Fatalf("invalid path should remain in editor with inline error: screen=%q err=%q", m.screen, m.cli.pathErr)
 	}
-	svc.setPathErr = nil
+	svc.SetPathErr = nil
 	next, cmd = m.Update(uiKey("enter"))
 	m = settleApp(next, cmd).(harborModel)
 	if m.screen != "cli-clients" || m.cli.statuses[0].CustomPath != "/opt/pinned/codex" {
@@ -459,8 +352,8 @@ func TestCLIClientsTUIInteractionsAndBackgroundJobs(t *testing.T) {
 	// Force check updates (c)
 	next, cmd = m.Update(uiKey("c"))
 	m = settleApp(next, cmd).(harborModel)
-	if svc.forceChecks != 1 {
-		t.Fatalf("expected 1 forced check, got %d", svc.forceChecks)
+	if svc.ForceChecks != 1 {
+		t.Fatalf("expected 1 forced check, got %d", svc.ForceChecks)
 	}
 
 	// Verify collapsible "Not installed (N)" section starts collapsed and toggles with Enter.
@@ -623,5 +516,380 @@ func TestCLIClientsTUILayoutsAllSizesColorASCII(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestCLIClientsDualPaneFocusCycleViewportScrollAndMouse(t *testing.T) {
+	oldProfile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	defer lipgloss.SetColorProfile(oldProfile)
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("AGENT_HARBOR_ASCII", "")
+	_ = os.Unsetenv("NO_COLOR")
+
+	statuses := sampleCLIStatuses()
+	statuses[0].Warning = "Long advisory note explaining binary verification, symlink resolution, and compatibility checks across multiple wrapped lines in the right pane."
+	svc := &fakeCLIService{
+		mockCLIManagerService: mockCLIManagerService{
+			Statuses: statuses,
+		},
+	}
+	m := newHarborModel(svc)
+	m.width, m.height = 100, 14 // Split mode with short bodyH so right details overflow and show scrollRail.
+	m.screen = "cli-clients"
+	m.cliReturn = "settings"
+	m.cli.statuses = statuses
+
+	if !m.cliIsSplit() {
+		t.Fatal("expected 100x14 cli-clients to use split mode")
+	}
+
+	// Left pane active initially: "> ● Codex" on left, inactive header (no ▸) on right, "⇥ pane" hint.
+	leftRaw := m.View()
+	leftView := cleanUI(leftRaw)
+	if !strings.Contains(leftView, "> ● Codex") || strings.Contains(leftView, "▸ Codex") {
+		t.Fatalf("initial split view should focus left pane, not right:\n%s", leftView)
+	}
+	if !strings.Contains(leftView, "⇥ pane") {
+		t.Fatalf("initial split footer missing ⇥ pane hint:\n%s", leftView)
+	}
+	if !strings.Contains(leftView, "█") {
+		t.Fatalf("overflowing right detail pane missing scrollRail thumb:\n%s", leftView)
+	}
+	for idx, rawLine := range strings.Split(leftRaw, "\n") {
+		line := ansi.Strip(rawLine)
+		if strings.Contains(line, "…█") || strings.Contains(line, "…│") {
+			t.Fatalf("split right pane line %d collided ellipsis with scrollRail: %q", idx, line)
+		}
+	}
+
+	// Tab switches focus to right pane: right header shows "▸ Codex", left dims "> ", footer shows "⇥ list".
+	// (Note: app_feedback.go:85 allowlists screens for Tab; test cliPageInput directly here until L2 adds "cli-clients" there.)
+	next, _, handled := m.cliPageInput(tea.KeyMsg{Type: tea.KeyTab})
+	if !handled {
+		t.Fatal("cliPageInput did not handle Tab")
+	}
+	m = next.(harborModel)
+	if !m.cli.rightActive {
+		t.Fatal("Tab did not activate right pane")
+	}
+	rightView := cleanUI(m.View())
+	if !strings.Contains(rightView, "▸ Codex") || strings.Contains(rightView, "> ● Codex") {
+		t.Fatalf("right-active split view should show ▸ Codex and dim left cursor:\n%s", rightView)
+	}
+	if !strings.Contains(rightView, "⇥ list") {
+		t.Fatalf("right-active split footer missing ⇥ list hint:\n%s", rightView)
+	}
+
+	// Scroll right pane with down/j/pgdown and ensure clampScroll prevents phantom offset past bottom.
+	page, _ := m.cliPage()
+	if page.MaxScroll <= 0 {
+		t.Fatalf("expected overflowing right pane MaxScroll > 0, got %d", page.MaxScroll)
+	}
+	for i := 0; i < 30; i++ {
+		next, _ = m.Update(uiKey("j"))
+		m = next.(harborModel)
+	}
+	if m.cli.previewScroll != page.MaxScroll {
+		t.Fatalf("previewScroll accumulated phantom offset: got %d want %d", m.cli.previewScroll, page.MaxScroll)
+	}
+	next, _ = m.Update(uiKey("k"))
+	m = next.(harborModel)
+	if m.cli.previewScroll != page.MaxScroll-1 {
+		t.Fatalf("single k from bottom did not step back cleanly: got %d want %d", m.cli.previewScroll, page.MaxScroll-1)
+	}
+
+	// Esc while rightActive returns focus to left pane without exiting cli-clients!
+	next, _ = m.Update(uiKey("esc"))
+	m = next.(harborModel)
+	if m.screen != "cli-clients" || m.cli.rightActive {
+		t.Fatalf("Esc from right pane should return to left list: screen=%q rightActive=%v", m.screen, m.cli.rightActive)
+	}
+
+	// Shift+Tab toggles rightActive back on.
+	next, _, handled = m.cliPageInput(tea.KeyMsg{Type: tea.KeyShiftTab})
+	if !handled {
+		t.Fatal("cliPageInput did not handle Shift+Tab")
+	}
+	m = next.(harborModel)
+	if !m.cli.rightActive {
+		t.Fatal("Shift+Tab did not toggle rightActive back on")
+	}
+
+	// Clicking a left row while rightActive focuses left pane first without opening cli-detail.
+	page, _ = m.cliPage()
+	var codexHit, rightPaneHit uiRect
+	for _, h := range page.Hits {
+		if h.ID == "cli-row:codex" {
+			codexHit = h
+		}
+		if h.ID == "cli-pane:right" {
+			rightPaneHit = h
+		}
+	}
+	if codexHit.W == 0 || rightPaneHit.W == 0 {
+		t.Fatalf("missing split hits: codex=%+v rightPane=%+v", codexHit, rightPaneHit)
+	}
+	next, _ = m.Update(tea.MouseMsg{X: codexHit.X, Y: codexHit.Y, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	m = next.(harborModel)
+	if m.screen != "cli-clients" || m.cli.rightActive {
+		t.Fatalf("clicking left row while rightActive should return to left pane: screen=%q right=%v", m.screen, m.cli.rightActive)
+	}
+
+	// Clicking right pane sets rightActive = true; wheel over right pane scrolls previewScroll; wheel over left moves cursor & resets previewScroll.
+	next, _ = m.Update(tea.MouseMsg{X: rightPaneHit.X + 1, Y: rightPaneHit.Y + 1, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	m = next.(harborModel)
+	if !m.cli.rightActive {
+		t.Fatal("left-clicking right pane did not set rightActive")
+	}
+	m.cli.previewScroll = 0
+	next, _ = m.Update(tea.MouseMsg{X: rightPaneHit.X + 1, Y: rightPaneHit.Y + 1, Button: tea.MouseButtonWheelDown})
+	m = next.(harborModel)
+	if m.cli.previewScroll != 1 || m.cli.cursor != 0 {
+		t.Fatalf("wheel over right pane should scroll preview only: scroll=%d cursor=%d", m.cli.previewScroll, m.cli.cursor)
+	}
+	next, _ = m.Update(tea.MouseMsg{X: codexHit.X, Y: codexHit.Y, Button: tea.MouseButtonWheelDown})
+	m = next.(harborModel)
+	if m.cli.cursor != 1 || m.cli.previewScroll != 0 {
+		t.Fatalf("wheel over left pane should move cursor and reset previewScroll: cursor=%d scroll=%d", m.cli.cursor, m.cli.previewScroll)
+	}
+
+	// Esc while rightActive -> leftActive -> second Esc exits cli-clients to Settings.
+	next, _ = m.Update(uiKey("esc"))
+	m = next.(harborModel)
+	if m.screen != "cli-clients" || m.cli.rightActive {
+		t.Fatalf("first Esc should return to left pane: screen=%q right=%v", m.screen, m.cli.rightActive)
+	}
+	next, _ = m.Update(uiKey("esc"))
+	m = next.(harborModel)
+	if m.settings == nil || m.screen != "sessions" {
+		t.Fatalf("second Esc should exit cli-clients to Settings: screen=%q settings=%v", m.screen, m.settings)
+	}
+}
+
+func TestCLIUpdatingSharedProgressBarViewportScrollAndClamp(t *testing.T) {
+	oldProfile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	defer lipgloss.SetColorProfile(oldProfile)
+	t.Setenv("TERM", "xterm-256color")
+
+	longLogs := make([]string, 35)
+	for i := range longLogs {
+		longLogs[i] = fmt.Sprintf("step-%02d: downloading %s 80%%", i, strings.Repeat("chunk", 12))
+	}
+	job := cliUpdateJob{
+		JobID:          "job-vp",
+		ClientID:       "codex",
+		ClientName:     "Codex",
+		FromVersion:    "0.172.0",
+		TargetVersion:  "0.174.0",
+		Method:         "managed",
+		DisplayCommand: "Harbor-managed install",
+		Status:         cliJobStatusRunning,
+		Stage:          cliStageDownloading,
+		Downloaded:     42 * 1024 * 1024,
+		TotalBytes:     100 * 1024 * 1024,
+		Percent:        42,
+		SpeedBPS:       10 * 1024 * 1024,
+		TabID:          "tab-1",
+		LogTail:        longLogs,
+		StartedAt:      time.Now().Add(-5 * time.Second).UTC(),
+	}
+
+	svc := &fakeCLIService{
+		mockCLIManagerService: mockCLIManagerService{
+			Statuses: sampleCLIStatuses(),
+			Jobs:     map[string]cliUpdateJob{"codex": job},
+		},
+	}
+	m := newHarborModel(svc)
+	m.screen = "cli-updating"
+	m.cli.statuses = sampleCLIStatuses()
+	m.cli.jobs = map[string]cliUpdateJob{"codex": job}
+	m.cli.watchingClientID = "codex"
+
+	// 1. Unicode mode: shared uiProgressBar uses ▆ and %, with viewport scroll + clampScroll.
+	t.Setenv("AGENT_HARBOR_ASCII", "")
+	_ = os.Unsetenv("NO_COLOR")
+	for _, sz := range [][2]int{{100, 20}, {80, 24}, {60, 24}} {
+		m.width, m.height = sz[0], sz[1]
+		m.cli.updatingScroll = 0
+		page, ok := m.cliPage()
+		if !ok || page.MaxScroll <= 0 {
+			t.Fatalf("%dx%d expected overflowing cli-updating MaxScroll > 0, got ok=%v max=%d", sz[0], sz[1], ok, page.MaxScroll)
+		}
+		raw := page.view()
+		plain := cleanUI(raw)
+		if !strings.Contains(plain, "▆") || !strings.Contains(plain, "42%") {
+			t.Fatalf("%dx%d missing shared uiProgressBar ▆ or 42%%:\n%s", sz[0], sz[1], plain)
+		}
+		if !strings.Contains(plain, "█") {
+			t.Fatalf("%dx%d missing viewport scrollRail:\n%s", sz[0], sz[1], plain)
+		}
+		for idx, rawLine := range strings.Split(raw, "\n") {
+			if w := ansi.StringWidth(rawLine); w > sz[0] {
+				t.Fatalf("%dx%d line %d overflowed (%d > %d): %q", sz[0], sz[1], idx, w, sz[0], rawLine)
+			}
+			line := ansi.Strip(rawLine)
+			if sz[0] < 90 && (strings.Contains(line, "…█") || strings.Contains(line, "…│") || strings.Contains(line, "%█") || strings.Contains(line, "%│")) {
+				t.Fatalf("%dx%d line %d violated 1-cell breathing gap before scrollRail: %q", sz[0], sz[1], idx, line)
+			}
+		}
+
+		// Repeated pgdown/j/wheel past bottom must clamp to MaxScroll with zero phantom offset.
+		for i := 0; i < 20; i++ {
+			next, _ := m.Update(uiKey("pgdown"))
+			m = next.(harborModel)
+		}
+		if m.cli.updatingScroll != page.MaxScroll {
+			t.Fatalf("%dx%d updatingScroll exceeded MaxScroll: got %d want %d", sz[0], sz[1], m.cli.updatingScroll, page.MaxScroll)
+		}
+		next, _ := m.Update(uiKey("k"))
+		m = next.(harborModel)
+		if m.cli.updatingScroll != page.MaxScroll-1 {
+			t.Fatalf("%dx%d k from bottom did not step back immediately: got %d want %d", sz[0], sz[1], m.cli.updatingScroll, page.MaxScroll-1)
+		}
+		next, _ = m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelUp})
+		m = next.(harborModel)
+		if m.cli.updatingScroll != page.MaxScroll-2 {
+			t.Fatalf("%dx%d wheel up did not decrement updatingScroll: got %d want %d", sz[0], sz[1], m.cli.updatingScroll, page.MaxScroll-2)
+		}
+		// Title stays pinned at row 0 even when scrolled to bottom!
+		scrolledLines := strings.Split(m.View(), "\n")
+		if !strings.Contains(ansi.Strip(scrolledLines[0]), "Updating Codex") {
+			t.Fatalf("%dx%d title was not pinned while scrolled: row 0 = %q", sz[0], sz[1], ansi.Strip(scrolledLines[0]))
+		}
+	}
+
+	// 2. Succeeded state renders 100%, ASCII mode renders # and -, NO_COLOR emits zero ANSI.
+	doneJob := job
+	doneJob.Status = cliJobStatusSucceeded
+	doneJob.Stage = cliStageDone
+	doneJob.Percent = 100
+	doneJob.Message = "Updated Codex"
+	m.cli.jobs["codex"] = doneJob
+	m.cli.updatingScroll = 0
+	m.width, m.height = 80, 24
+
+	t.Setenv("AGENT_HARBOR_ASCII", "1")
+	asciiView := cleanUI(m.View())
+	if !strings.Contains(asciiView, "#") || !strings.Contains(asciiView, "100%") || strings.Contains(asciiView, "▆") {
+		t.Fatalf("ASCII succeeded view missing # / 100%% or leaked ▆:\n%s", asciiView)
+	}
+
+	t.Setenv("AGENT_HARBOR_ASCII", "")
+	t.Setenv("NO_COLOR", "1")
+	noColorRaw := m.View()
+	if strings.Contains(noColorRaw, "\x1b[") {
+		t.Fatalf("cli-updating NO_COLOR=1 emitted ANSI escapes:\n%q", noColorRaw)
+	}
+	if !strings.Contains(noColorRaw, "100%") {
+		t.Fatalf("cli-updating NO_COLOR=1 missing 100%%:\n%s", noColorRaw)
+	}
+}
+
+func TestCLIClientsNarrowOverflowRailBreathingGapAndDetailClamp(t *testing.T) {
+	oldProfile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	defer lipgloss.SetColorProfile(oldProfile)
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("AGENT_HARBOR_ASCII", "")
+	_ = os.Unsetenv("NO_COLOR")
+
+	now := time.Now().UTC()
+	many := make([]cliStatus, 24)
+	for i := range many {
+		many[i] = cliStatus{
+			ID:              fmt.Sprintf("cli-%02d", i),
+			Name:            fmt.Sprintf("Client LongName %02d", i),
+			BinaryName:      fmt.Sprintf("cli%02d", i),
+			Installed:       true,
+			Source:          cliSourceSystem,
+			SourceDetail:    "System PATH",
+			Path:            fmt.Sprintf("/usr/local/bin/cli-%02d-very-long-executable-path", i),
+			Version:         fmt.Sprintf("1.2.%02d-beta.20261202", i),
+			LatestVersion:   "2.0.0",
+			UpdateAvailable: true,
+			Compatibility:   cliCompatCompatible,
+			CheckedAt:       &now,
+			Warning:         strings.Repeat("Detailed warning text for scroll clamping verification. ", 12),
+		}
+	}
+
+	svc := &fakeCLIService{
+		mockCLIManagerService: mockCLIManagerService{Statuses: many},
+	}
+	m := newHarborModel(svc)
+	m.screen = "cli-clients"
+	m.cli.statuses = many
+
+	for _, sz := range [][2]int{{80, 24}, {60, 24}} {
+		m.width, m.height = sz[0], sz[1]
+		if m.cliIsSplit() {
+			t.Fatalf("%dx%d should not split", sz[0], sz[1])
+		}
+		raw := m.View()
+		out := cleanUI(raw)
+		if !strings.Contains(out, "█") {
+			t.Fatalf("%dx%d narrow list with 24 items missing scrollRail thumb:\n%s", sz[0], sz[1], out)
+		}
+		for idx, rawLine := range strings.Split(raw, "\n") {
+			if w := ansi.StringWidth(rawLine); w > sz[0] {
+				t.Fatalf("%dx%d line %d overflowed (%d > %d): %q", sz[0], sz[1], idx, w, sz[0], rawLine)
+			}
+			line := ansi.Strip(rawLine)
+			if strings.Contains(line, "…█") || strings.Contains(line, "…│") || strings.Contains(line, "↑█") || strings.Contains(line, "↑│") {
+				t.Fatalf("%dx%d line %d violated 1-cell breathing gap before scrollRail: %q", sz[0], sz[1], idx, line)
+			}
+			// Check every body row ending in a rail glyph has a space immediately before it.
+			runes := []rune(line)
+			if len(runes) >= 2 && (runes[len(runes)-1] == '█' || runes[len(runes)-1] == '│') {
+				if runes[len(runes)-2] != ' ' {
+					t.Fatalf("%dx%d line %d touched scrollRail (%q): %q", sz[0], sz[1], idx, string(runes[len(runes)-2:]), line)
+				}
+			}
+		}
+	}
+
+	// Verify cli-detail and cli-confirm-update clamp scroll cleanly without phantom offset.
+	m.width, m.height = 60, 14
+	m.screen = "cli-detail"
+	m.cli.detailScroll = 0
+	detailPage, _ := m.cliPage()
+	if detailPage.MaxScroll <= 0 {
+		t.Fatalf("expected cli-detail MaxScroll > 0 at 60x14, got %d", detailPage.MaxScroll)
+	}
+	for i := 0; i < 20; i++ {
+		next, _ := m.Update(uiKey("j"))
+		m = next.(harborModel)
+	}
+	if m.cli.detailScroll != detailPage.MaxScroll {
+		t.Fatalf("cli-detail detailScroll exceeded MaxScroll: got %d want %d", m.cli.detailScroll, detailPage.MaxScroll)
+	}
+
+	m.screen = "cli-confirm-update"
+	plan := cliUpdatePlan{
+		ClientID:       "cli-00",
+		ClientName:     "Client LongName 00",
+		CurrentVersion: "1.2.00",
+		TargetVersion:  "2.0.0",
+		InstallSource:  cliInstallSourceOfficial,
+		Method:         "command",
+		DisplayCommand: "brew upgrade cli-00",
+		Warning:        strings.Repeat("Important update warning message. ", 10),
+		Note:           strings.Repeat("Additional operational guidance note. ", 10),
+	}
+	m.cli.plan = &plan
+	m.cli.confirmScroll = 0
+	confirmPage, _ := m.cliPage()
+	if confirmPage.MaxScroll <= 0 {
+		t.Fatalf("expected cli-confirm-update MaxScroll > 0 at 60x14, got %d", confirmPage.MaxScroll)
+	}
+	for i := 0; i < 20; i++ {
+		next, _ := m.Update(uiKey("pgdown"))
+		m = next.(harborModel)
+	}
+	if m.cli.confirmScroll != confirmPage.MaxScroll {
+		t.Fatalf("cli-confirm-update confirmScroll exceeded MaxScroll: got %d want %d", m.cli.confirmScroll, confirmPage.MaxScroll)
 	}
 }

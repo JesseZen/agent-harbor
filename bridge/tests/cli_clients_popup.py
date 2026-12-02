@@ -1,16 +1,25 @@
 #!/usr/bin/env python3
 """Isolated Herdr/tmux popup acceptance for Settings -> CLI clients across 4 sizes."""
+
+from __future__ import annotations
+
 import argparse
 import http.server
 import json
-import os
 import pathlib
 import shlex
 import shutil
 import subprocess
-import tempfile
 import threading
 import time
+
+from popup_harness import (
+    OUTER_SIZES,
+    PopupWorkspace,
+    make_canonical_tempdir,
+    str_cells,
+    verify_native_binary,
+)
 
 
 def parse_args():
@@ -20,12 +29,8 @@ def parse_args():
     p.add_argument("--codex", required=True, help="Native codex binary")
     p.add_argument("--output", default="", help="Optional directory to save sanitized ANSI captures")
     p.add_argument("--no-color", action="store_true")
+    p.add_argument("--ascii", action="store_true")
     return p.parse_args()
-
-
-def is_native_binary(path: pathlib.Path) -> bool:
-    head = path.read_bytes()[:4]
-    return head in (b"\x7fELF", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe")
 
 
 def start_mock_release_server():
@@ -53,27 +58,66 @@ def start_mock_release_server():
     return srv
 
 
+def popup_inner_region(screen: str) -> tuple[int, int, int, list[str]]:
+    """Return (inner_x_cells, inner_y_row, inner_cols, inner_lines) for the active Herdr popup."""
+    lines = screen.splitlines()
+    for idx, line in enumerate(lines):
+        pos = line.find("┌popup")
+        if pos < 0:
+            continue
+        end = line.find("┐", pos + 1)
+        if end <= pos:
+            continue
+        inner_lines: list[str] = []
+        for row_line in lines[idx + 1 :]:
+            if pos < len(row_line) and row_line[pos] == "└":
+                break
+            seg = row_line[pos + 1 : end] if end <= len(row_line) else row_line[pos + 1 :]
+            inner_lines.append(seg)
+        inner_cols = str_cells(line[pos + 1 : end])
+        inner_x = str_cells(line[: pos + 1])
+        return inner_x, idx + 1, inner_cols, inner_lines
+    return 0, 0, max((str_cells(ln) for ln in lines), default=0), lines
+
+
+def click_inner_text(ws: PopupWorkspace, needle: str) -> None:
+    """Send an SGR left mouse click targeting the first occurrence of needle inside the popup."""
+    screen = ws.capture()
+    inner_x, inner_y, _, inner_lines = popup_inner_region(screen)
+    for rel_y, line in enumerate(inner_lines):
+        pos = line.find(needle)
+        if pos >= 0:
+            col_1based = inner_x + str_cells(line[:pos]) + 1
+            row_1based = inner_y + rel_y + 1
+            ws.tm(
+                "send-keys",
+                "-t",
+                "app:0.0",
+                "-l",
+                f"\x1b[<0;{col_1based};{row_1based}M\x1b[<0;{col_1based};{row_1based}m",
+            )
+            time.sleep(0.3)
+            return
+    raise AssertionError(f"text {needle!r} not found inside popup:\n{screen}")
+
+
 def main():
     a = parse_args()
-    binary = pathlib.Path(a.binary).resolve()
-    herdr = pathlib.Path(a.herdr).resolve()
-    codex = pathlib.Path(a.codex).resolve()
-    assert is_native_binary(binary), f"harbor must be native binary: {binary}"
-    assert is_native_binary(herdr), f"herdr must be native binary: {herdr}"
-    assert is_native_binary(codex), f"codex must be native binary: {codex}"
+    binary = verify_native_binary(a.binary, "--binary")
+    herdr = verify_native_binary(a.herdr, "--herdr")
+    codex = verify_native_binary(a.codex, "--codex")
 
     srv = start_mock_release_server()
     base_url = f"http://127.0.0.1:{srv.server_address[1]}"
 
-    root = pathlib.Path(tempfile.mkdtemp(prefix="harbor-cli-popup-", dir="/tmp")).resolve()
+    root = make_canonical_tempdir("harbor-cli-popup-", "/tmp")
     out_dir = pathlib.Path(a.output).resolve() if a.output else None
-    if out_dir:
-        out_dir.mkdir(parents=True, exist_ok=True)
 
     env = {
         "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
         "TERM": "xterm-256color",
         "SHELL": "/bin/sh",
+        "PS1": "$ ",
         "LANG": "en_US.UTF-8",
         "COLORTERM": "truecolor",
         "AGENT_HARBOR_CODEX_RELEASE_BASE": base_url + "/codex",
@@ -83,6 +127,8 @@ def main():
     }
     if a.no_color:
         env["NO_COLOR"] = "1"
+    if a.ascii:
+        env["AGENT_HARBOR_ASCII"] = "1"
 
     for key, leaf in [
         ("HOME", "home"),
@@ -92,20 +138,26 @@ def main():
         ("XDG_CACHE_HOME", "cache"),
         ("XDG_RUNTIME_DIR", "runtime"),
         ("TMPDIR", "tmp"),
+        ("TMUX_TMPDIR", "tmux-tmp"),
         ("CODEX_HOME", "codex"),
         ("CODEX_SQLITE_HOME", "sqlite"),
     ]:
         (root / leaf).mkdir(mode=0o700)
         env[key] = str(root / leaf)
 
-    (root / "codex/config.toml").write_text("check_for_update_on_startup = false\n")
-    (root / "bin").mkdir(mode=0o700)
-    shutil.copy2(binary, root / "bin/agent-harbor")
-    shutil.copy2(herdr, root / "bin/herdr")
-    shutil.copy2(codex, root / "bin/codex")
-    # Synthetic Claude CLI supporting both --version and self-update (>2.5s quiet period to catch liveness regressions!).
+    (root / "codex/config.toml").write_text("check_for_update_on_startup = false\n", encoding="utf-8")
+    bin_dir = root / "bin"
+    bin_dir.mkdir(mode=0o700)
+    harbor_bin = bin_dir / "agent-harbor"
+    herdr_bin = bin_dir / "herdr"
+    codex_bin = bin_dir / "codex"
+    shutil.copy2(binary, harbor_bin)
+    shutil.copy2(herdr, herdr_bin)
+    shutil.copy2(codex, codex_bin)
+
+    # Synthetic Claude CLI supporting --version and self-update (>2.5s quiet period to verify liveness).
     fail_flag = root / "fail-claude-update"
-    (root / "bin/claude").write_text(
+    (bin_dir / "claude").write_text(
         "#!/bin/sh\n"
         'if [ "$1" = "update" ]; then\n'
         '  echo "Checking Claude release channel..."\n'
@@ -119,124 +171,125 @@ def main():
         '  echo "Updated Claude Code cleanly"\n'
         "  exit 0\n"
         "fi\n"
-        "echo '2.1.331 (Claude Code)'\n"
+        "echo '2.1.331 (Claude Code)'\n",
+        encoding="utf-8",
     )
     for name in ("agent-harbor", "herdr", "codex", "claude"):
-        (root / "bin" / name).chmod(0o700)
+        (bin_dir / name).chmod(0o700)
 
-    env["PATH"] = str(root / "bin") + ":" + env["PATH"]
-    env["AGENT_HARBOR_HERDR_BIN"] = str(root / "bin/herdr")
-    env["AGENT_HARBOR_BRIDGE_HOME"] = str(root / "harbor")
+    bridge_home = root / "harbor"
+    env["PATH"] = f"{bin_dir}:{env['PATH']}"
+    env["AGENT_HARBOR_HERDR_BIN"] = str(herdr_bin)
+    env["AGENT_HARBOR_BRIDGE_HOME"] = str(bridge_home)
 
-    tmux = shutil.which("tmux")
-    assert tmux, "tmux is required"
-    sock = str(root / "tmux.sock")
+    ws = PopupWorkspace(
+        root=root,
+        env=env,
+        harbor_bin=harbor_bin,
+        herdr_bin=herdr_bin,
+        bridge_home=bridge_home,
+        out_dir=out_dir,
+    )
 
-    def run(args, check=True):
-        return subprocess.run(list(map(str, args)), env=env, text=True, capture_output=True, check=check)
-
-    def tm(*args):
-        return run([tmux, "-S", sock, *args]).stdout
-
-    def capture():
-        return tm("capture-pane", "-p", "-t", "app:0.0")
-
-    def wait(text, timeout=20.0):
-        end = time.time() + timeout
-        while time.time() < end:
-            out = capture()
-            if text in out:
-                return out
-            time.sleep(0.15)
-        raise RuntimeError(f"timed out waiting for {text!r}\n---\n{capture()}")
-
-    def keys(*items):
-        if items and items[0] == "-l":
-            tm("send-keys", "-t", "app:0.0", *items)
-            time.sleep(0.15)
-            return
-        for key in items:
-            tm("send-keys", "-t", "app:0.0", key)
-            time.sleep(0.2 if key == "Escape" else 0.12)
-
-    def snapshot(name, cols):
-        if not out_dir:
-            return
-        raw = tm("capture-pane", "-e", "-p", "-t", "app:0.0")
-        raw = raw.replace(str(root), "/fixture")
-        (out_dir / f"{name}-{cols}.ansi").write_text(raw)
+    divider_tok = " | " if a.ascii else " │ "
+    active_codex_hdr = "> Codex" if a.ascii else "▸ Codex"
+    settings_title = "Harbor . Settings" if a.ascii else "Harbor · Settings"
 
     try:
         # 1. Verify CLI JSON subcommand against the isolated fixture first.
-        probe_out = run([root / "bin/agent-harbor", "cli", "probe", "codex", "--json"]).stdout
+        probe_out = ws.run([harbor_bin, "cli", "probe", "codex", "--json"]).stdout
         probe_data = json.loads(probe_out)
         assert probe_data["id"] == "codex", probe_data
         assert probe_data["installed"] is True, probe_data
         assert probe_data["compatibility"] == "compatible", probe_data
 
         # 2. Launch isolated Herdr workspace inside fixture-owned tmux server.
-        launcher = root / "launch.sh"
-        launcher.write_text(
-            "#!/bin/sh\n"
-            + "".join(f"export {k}={shlex.quote(v)}\n" for k, v in env.items())
-            + "agent-harbor\nprintf 'exit %s\\n' \"$?\"\nexec /bin/sh\n"
-        )
-        launcher.chmod(0o700)
+        ws.launch(cols=160, rows=45)
 
-        tm("new-session", "-d", "-s", "app", "-x", "160", "-y", "45", str(launcher))
-        wait("Harbor ^B a")
-
-        # 3. Open Settings -> CLI clients across all 4 required outer sizes.
-        for idx, (cols, rows) in enumerate([(160, 45), (100, 30), (80, 24), (60, 24)]):
-            tm("resize-window", "-t", "app:0", "-x", str(cols), "-y", str(rows))
-            time.sleep(0.3)
-            keys("C-b", ",")
-            wait("Harbor · Settings")
-            # Navigate from Harbor (item 1) down 5 times -> Magpie, New session, Settings, Profiles, CLI clients
-            keys("Down", "Down", "Down", "Down", "Down")
-            wait("Manage CLI clients")
+        # 3. Exercise Settings -> CLI clients across all 4 OUTER_SIZES.
+        for idx, (cols, rows) in enumerate(OUTER_SIZES):
+            ws.resize(cols, rows)
+            ws.keys("C-b", ",")
+            ws.wait(settings_title)
+            # Navigate from Harbor down 5 rows -> Magpie, New session, Settings, Profiles, CLI clients.
+            ws.keys("Down", "Down", "Down", "Down", "Down")
+            ws.wait("Manage CLI clients")
             if idx == 0:
-                snapshot("settings-cli-row", cols)
-            keys("Enter")
-            wait("CLI clients")
-            wait("0.999.0")
-            snapshot("cli-clients", cols)
+                ws.snapshot("settings-cli-row", cols)
+            ws.keys("Enter")
+            ws.wait("CLI clients")
+            screen = ws.wait("0.999.0")
+            ws.snapshot("cli-clients", cols)
+
+            _, _, inner_cols, inner_lines = popup_inner_region(screen)
+            if inner_cols >= 90:
+                div_rows = sum(1 for ln in inner_lines if divider_tok in ln)
+                assert div_rows >= 5, f"wide popup ({cols}x{rows}, inner={inner_cols}) missing split divider {divider_tok!r}:\n{screen}"
+
+                # Tab switches focus to right pane (active header ▸ / >), Tab returns to left pane.
+                ws.keys("Tab")
+                right_screen = ws.wait(active_codex_hdr)
+                ws.snapshot("cli-clients-right-pane", cols)
+                assert active_codex_hdr in right_screen, right_screen
+                ws.keys("Tab")
+                ws.wait_for(lambda s: active_codex_hdr not in s and "Codex" in s, "left pane refocused after Tab")
+
+                # SGR mouse click on Claude Code row focuses it in the split list.
+                click_inner_text(ws, "Claude Code")
+                ws.wait_for(
+                    lambda s: "Claude Code" in s and "2.1.331" in s and "0.999.0" in s,
+                    "mouse click focused Claude Code row",
+                )
+                ws.keys("Up")
+                ws.wait("0.999.0")
+            else:
+                split_rows = [ln for ln in inner_lines if divider_tok in ln]
+                assert not split_rows, f"narrow popup ({cols}x{rows}, inner={inner_cols}) unexpectedly rendered split divider:\n{screen}"
+
+                # Narrow single-column drills down into Details (SHA-256:) via Enter and returns via Esc.
+                ws.keys("Enter")
+                ws.wait("details")
+                ws.wait("SHA-256:")
+                ws.snapshot("cli-detail", cols)
+                ws.keys("Escape")
+                ws.wait("CLI clients")
 
             if idx == 0:
-                # Exercise i Details, Enter primary Update (with m toggle), Set Path validation, and Help.
-                keys("i")
-                wait("details")
-                wait("SHA-256:")
-                snapshot("cli-detail", cols)
-                keys("Escape")
-                wait("CLI clients")
+                # Exercise i Details, Enter primary Update, live updating, failure tab focus, Set Path, and Help.
+                ws.keys("i")
+                ws.wait("details")
+                ws.wait("SHA-256:")
+                ws.snapshot("cli-detail", cols)
+                ws.keys("Escape")
+                ws.wait("CLI clients")
 
-                keys("Enter")
-                wait("Update Codex")
-                wait("Start update")
-                snapshot("cli-confirm", cols)
-                keys("Escape")
-                wait("CLI clients")
+                ws.keys("Enter")
+                ws.wait("Update Codex")
+                ws.wait("Start update")
+                ws.snapshot("cli-confirm", cols)
+                ws.keys("Escape")
+                ws.wait("CLI clients")
 
                 # Verify real background Herdr tab update on Claude Code:
-                # 1) Confirm -> live progress page -> Esc keeps running -> auto-closes tab on success.
-                keys("Down")  # Select Claude Code
-                keys("u")
-                wait("Update Claude Code")
-                wait("Start update")
-                keys("Enter")
-                wait("Updating Claude Code")
-                wait("Checking Claude release channel")
-                snapshot("cli-updating-live", cols)
-                keys("Escape")
-                wait("CLI clients")
-                # Wait for background update job to complete and verify job state.
-                job_file = root / "harbor/cli-jobs/claude.json"
-                end = time.time() + 15.0
-                job_data = {}
-                while time.time() < end:
+                # 1) Confirm -> live progress bar -> Esc keeps running -> auto-closes tab on success.
+                ws.keys("Down")  # Select Claude Code
+                ws.keys("u")
+                ws.wait("Update Claude Code")
+                ws.wait("Start update")
+                ws.keys("Enter")
+                ws.wait("Updating Claude Code")
+                live_out = ws.wait("Checking Claude release channel")
+                assert "%" in live_out, f"live progress page missing shared progress bar percentage:\n{live_out}"
+                ws.snapshot("cli-updating-live", cols)
+                ws.keys("Escape")
+                ws.wait("CLI clients")
+
+                job_file = bridge_home / "cli-jobs/claude.json"
+                end = time.monotonic() + 15.0
+                job_data: dict = {}
+                while time.monotonic() < end:
                     if job_file.exists():
-                        job_data = json.loads(job_file.read_text())
+                        job_data = json.loads(job_file.read_text(encoding="utf-8"))
                         if job_data.get("status") == "succeeded":
                             break
                     time.sleep(0.2)
@@ -245,12 +298,12 @@ def main():
                 assert succ_tab_id, f"expected real background Herdr tab_id, got {job_data}"
                 herdr_sock = job_data.get("herdr_socket", "")
 
-                def list_tab_ids():
-                    h_env = dict(env)
+                def list_tab_ids() -> set[str]:
+                    h_env = dict(ws.env)
                     if herdr_sock:
                         h_env["HERDR_SOCKET_PATH"] = herdr_sock
                     res = subprocess.run(
-                        [str(root / "bin/herdr"), "tab", "list"],
+                        [str(herdr_bin), "tab", "list"],
                         env=h_env,
                         text=True,
                         capture_output=True,
@@ -260,81 +313,73 @@ def main():
                     tabs = payload.get("result", {}).get("tabs", [])
                     return {t.get("tab_id") or t.get("id") for t in tabs}
 
-                # Verify background Herdr tab ACTUALLY auto-closed on success.
-                end = time.time() + 6.0
-                while time.time() < end and succ_tab_id in list_tab_ids():
+                # Verify background Herdr tab auto-closed on success.
+                end = time.monotonic() + 6.0
+                while time.monotonic() < end and succ_tab_id in list_tab_ids():
                     time.sleep(0.25)
                 assert succ_tab_id not in list_tab_ids(), f"success tab {succ_tab_id} leaked open: {list_tab_ids()}"
 
-                # 2) Failure case: background Herdr tab MUST stay open for inspection.
-                fail_flag.write_text("1")
-                keys("u")
-                wait("Update Claude Code")
-                keys("Enter")
-                wait("Updating Claude Code")
-                end = time.time() + 15.0
-                while time.time() < end:
+                # 2) Failure case: background Herdr tab must stay open for inspection.
+                fail_flag.write_text("1", encoding="utf-8")
+                ws.keys("u")
+                ws.wait("Update Claude Code")
+                ws.keys("Enter")
+                ws.wait("Updating Claude Code")
+                end = time.monotonic() + 15.0
+                while time.monotonic() < end:
                     if job_file.exists():
-                        job_data = json.loads(job_file.read_text())
+                        job_data = json.loads(job_file.read_text(encoding="utf-8"))
                         if job_data.get("status") == "failed":
                             break
                     time.sleep(0.2)
                 assert job_data.get("status") == "failed", f"expected failed job, got {job_data}"
                 fail_tab_id = job_data.get("tab_id")
                 assert fail_tab_id, f"expected tab_id on failed job, got {job_data}"
-                wait("Background tab kept open")
+                ws.wait("Background tab kept open")
                 assert fail_tab_id in list_tab_ids(), f"failed tab {fail_tab_id} was closed prematurely: {list_tab_ids()}"
-                snapshot("cli-updating-failed", cols)
+                ws.snapshot("cli-updating-failed", cols)
 
-                # 3) Press 'f' to focus the failed background tab: popup MUST close cleanly so
-                # reopening Harbor popup (`C-b a`) works immediately without "Action rejected: popup already open"!
-                keys("f")
-                wait("Simulated network failure")
-                keys("C-b", "a")
-                wait("Sessions")
-                assert "popup already open" not in capture(), f"popup stuck open after focus:\n{capture()}"
-                keys("Escape")
+                # 3) Press 'f' to focus the failed background tab: popup closes cleanly.
+                ws.keys("f")
+                ws.wait("Simulated network failure")
+                ws.keys("C-b", "a")
+                ws.wait("Sessions")
+                assert "popup already open" not in ws.capture(), f"popup stuck open after focus:\n{ws.capture()}"
+                ws.keys("Escape")
                 time.sleep(0.2)
 
-                # Re-enter CLI clients to finish remaining checks on idx == 0.
-                keys("C-b", ",")
-                wait("Harbor · Settings")
-                keys("Down", "Down", "Down", "Down", "Down")
-                keys("Enter")
-                wait("CLI clients")
-                wait("0.999.0")
+                # Re-enter CLI clients to exercise Set Path validation and Help.
+                ws.keys("C-b", ",")
+                ws.wait(settings_title)
+                ws.keys("Down", "Down", "Down", "Down", "Down")
+                ws.keys("Enter")
+                ws.wait("CLI clients")
+                ws.wait("0.999.0")
                 fail_flag.unlink(missing_ok=True)
 
-                keys("p")
-                wait("Set Codex path")
-                keys("-l", "/nonexistent/codex")
-                keys("Enter")
-                wait("invalid Codex executable")
-                keys("Escape")
-                wait("CLI clients")
+                ws.keys("p")
+                ws.wait("Set Codex path")
+                ws.keys("-l", "/nonexistent/codex")
+                ws.keys("Enter")
+                ws.wait("invalid Codex executable")
+                ws.keys("Escape")
+                ws.wait("CLI clients")
 
-                keys("?")
-                wait("Page actions")
-                keys("Escape")
-                wait("CLI clients")
+                ws.keys("?")
+                ws.wait("Page actions")
+                ws.keys("Escape")
+                ws.wait("CLI clients")
 
             # Esc from CLI clients returns to Settings with CLI clients focused.
-            keys("Escape")
-            wait("Harbor · Settings")
-            wait("Manage CLI clients")
-            keys("Escape")
+            ws.keys("Escape")
+            ws.wait(settings_title)
+            ws.wait("Manage CLI clients")
+            ws.keys("Escape")
             time.sleep(0.2)
 
         print("PASS: cli_clients_popup verified across 160x45, 100x30, 80x24, 60x24")
     finally:
-        try:
-            run([root / "bin/agent-harbor", "stop"], check=False)
-        except Exception:
-            pass
-        try:
-            run([tmux, "-S", sock, "kill-server"], check=False)
-        except Exception:
-            pass
+        ws.close()
         srv.shutdown()
         shutil.rmtree(root, ignore_errors=True)
 

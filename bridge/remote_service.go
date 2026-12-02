@@ -43,10 +43,28 @@ func (harborService) ProbeRemoteHost(ctx context.Context, rawTarget, port, state
 	return probeRemoteHost(ctx, rawTarget, port, stateDir)
 }
 func (harborService) RunRemoteSetup(ctx context.Context, req remoteSetupRequest, emit func(remoteStep)) (remoteSetupResult, error) {
+	err := ctx.Err()
+	if err == nil {
+		err = validateRemoteSetupRequest(req)
+	}
+	if err != nil {
+		return newRemoteSetupRun(req, emit).finish(ctx, err)
+	}
 	return runRemoteSetup(ctx, req, emit)
 }
 func (harborService) IsRemoteServerWorkspace() bool {
 	return isRemoteServerWorkspace()
+}
+
+func validateRemoteProbeInput(rawTarget, port, stateDir string) (parsedSSHTarget, error) {
+	parsed, err := parseSSHTargetInput(rawTarget, port)
+	if err != nil {
+		return parsedSSHTarget{}, err
+	}
+	if stateDir != "" && !validRemotePath(stateDir) {
+		return parsedSSHTarget{}, errors.New("remote state directory must be an absolute path")
+	}
+	return parsed, nil
 }
 
 type remoteSetupRequest struct {
@@ -65,6 +83,66 @@ type remoteSetupRequest struct {
 	Native      bool
 	Probe       *remoteProbeResult
 	Checkpoints remoteSetupCheckpoints
+}
+
+func validateRemoteSetupRequest(req remoteSetupRequest) error {
+	name := strings.TrimSpace(req.Name)
+	if name == "" || strings.ContainsAny(req.Name, "\x00\r\n") || strings.HasPrefix(name, "-") {
+		return errors.New("invalid machine name")
+	}
+	if _, err := validateRemoteProbeInput(req.Target, req.Port, req.StateDir); err != nil {
+		return err
+	}
+	if req.Prefix != "" && !validRemotePath(req.Prefix) {
+		return errors.New("install prefix must be an absolute path")
+	}
+	if req.BinDir != "" && !validRemotePath(req.BinDir) {
+		return errors.New("bin directory must be an absolute path")
+	}
+	if req.Version != "" {
+		if err := validateReleaseTag(req.Version); err != nil {
+			return err
+		}
+	}
+	switch req.HarborMode {
+	case "", remoteInstallNone, remoteInstallRemote, remoteInstallLocalUpload, remoteInstallAuto:
+	default:
+		return fmt.Errorf("unsupported Harbor install mode %q", req.HarborMode)
+	}
+	for _, id := range req.CLIs {
+		if spec, ok := findRemoteCLISpec(id); ok && spec.isManualOnly() {
+			return fmt.Errorf("%s (%s) must be installed manually on the server", spec.Name, spec.ID)
+		}
+	}
+	return nil
+}
+
+func (spec remoteCLIInstallSpec) isManualOnly() bool {
+	return !spec.CanOfficial && !spec.CanCNMirror && !spec.CanLocalUpload
+}
+
+// filterInstallableRemoteCLIs keeps catalog order followed by custom IDs in input order.
+func filterInstallableRemoteCLIs(ids []string, probe *remoteProbeResult) []string {
+	selected := make(map[string]bool, len(ids))
+	var custom []string
+	for _, raw := range ids {
+		id := normalizeCLIID(raw)
+		if id == "" || selected[id] || (probe != nil && probe.cliIsInstalled(id)) {
+			continue
+		}
+		selected[id] = true
+		if _, known := findRemoteCLISpec(id); !known {
+			custom = append(custom, id)
+		}
+	}
+
+	var ordered []string
+	for _, spec := range remoteWizardCLICatalog() {
+		if selected[spec.ID] && !spec.isManualOnly() {
+			ordered = append(ordered, spec.ID)
+		}
+	}
+	return append(ordered, custom...)
 }
 
 type remoteStepState string

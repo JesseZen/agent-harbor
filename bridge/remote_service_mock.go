@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 )
@@ -84,10 +85,17 @@ func (f *mockRemoteMachineService) ProbeRemoteHost(ctx context.Context, rawTarge
 	f.probeCalls++
 	res, err := f.probeResult, f.probeErr
 	f.mu.Unlock()
-	if res.Target == "" {
-		res.Target = rawTarget
+	if err != nil {
+		return res, err
 	}
-	return res, err
+	parsed, err := validateRemoteProbeInput(rawTarget, port, stateDir)
+	if err != nil {
+		return remoteProbeResult{}, err
+	}
+	if res.Target == "" {
+		res.Target = parsed.Target
+	}
+	return res, nil
 }
 
 var _ remoteMachineService = (*mockRemoteMachineService)(nil)
@@ -101,6 +109,12 @@ func (f *mockRemoteMachineService) RunRemoteSetup(ctx context.Context, req remot
 	workspace, failure, beforeStep, probe := f.SetupWorkspace, f.SetupError, f.BeforeStep, f.probeResult
 	f.mu.Unlock()
 
+	if err := ctx.Err(); err != nil {
+		return run.finish(ctx, err)
+	}
+	if err := validateRemoteSetupRequest(req); err != nil {
+		return run.finish(ctx, err)
+	}
 	if req.Probe != nil {
 		probe = *req.Probe
 	}
@@ -145,6 +159,9 @@ func (f *mockRemoteMachineService) RunRemoteSetup(ctx context.Context, req remot
 			}
 			step.Detail = step.HarborPath
 		case "prepare-workspace":
+			if req.HarborMode == remoteInstallNone && !validRemotePath(binary) {
+				return run.finish(ctx, errors.New("remote Harbor executable path is required"))
+			}
 			if req.HarborMode == remoteInstallNone || req.HarborMode == "" {
 				run.result.Checkpoints.HarborPath = binary
 			}

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"sync"
 )
@@ -83,14 +82,14 @@ func (f *mockRemoteMachineService) LoadSSHConfigHosts() []sshConfigHost {
 func (f *mockRemoteMachineService) ProbeRemoteHost(ctx context.Context, rawTarget, port, stateDir string) (remoteProbeResult, error) {
 	f.mu.Lock()
 	f.probeCalls++
-	res, err := f.probeResult, f.probeErr
+	res, scriptedErr := f.probeResult, f.probeErr
 	f.mu.Unlock()
-	if err != nil {
-		return res, err
-	}
 	parsed, err := validateRemoteProbeInput(rawTarget, port, stateDir)
 	if err != nil {
 		return remoteProbeResult{}, err
+	}
+	if scriptedErr != nil {
+		return res, scriptedErr
 	}
 	if res.Target == "" {
 		res.Target = parsed.Target
@@ -115,8 +114,20 @@ func (f *mockRemoteMachineService) RunRemoteSetup(ctx context.Context, req remot
 	if err := validateRemoteSetupRequest(req); err != nil {
 		return run.finish(ctx, err)
 	}
-	if req.Probe != nil {
-		probe = *req.Probe
+	req = normalizeRemoteSetupRequest(req)
+	if probe.Target == "" {
+		if parsed, err := parseSSHTargetInput(req.Target, req.Port); err == nil {
+			probe.Target = parsed.Target
+		}
+	}
+	if probe.OS == "" {
+		probe.OS = "linux"
+	}
+	if probe.Arch == "" {
+		probe.Arch = "amd64"
+	}
+	if vp := verifiedRemoteSetupProbe(req); vp != nil {
+		probe = *vp
 	}
 	if workspace.ID == "" {
 		workspace = remoteWorkspace{
@@ -132,7 +143,8 @@ func (f *mockRemoteMachineService) RunRemoteSetup(ctx context.Context, req remot
 	}
 
 	checkpoints := run.result.Checkpoints
-	binary := remoteSetupBinary(req, checkpoints, probe)
+	var resolvedMode remoteInstallMode
+	var binary string
 	for _, step := range run.result.Steps {
 		if err := ctx.Err(); err != nil {
 			return run.finish(ctx, err)
@@ -140,10 +152,7 @@ func (f *mockRemoteMachineService) RunRemoteSetup(ctx context.Context, req remot
 		reuse := false
 		switch step.ID {
 		case "verify-ssh":
-			step.Detail = "linux/amd64"
-			if probe.OS != "" && probe.Arch != "" {
-				step.Detail = probe.OS + "/" + probe.Arch
-			}
+			step.Detail = probe.OS + "/" + probe.Arch
 		case "install-harbor":
 			if req.HarborMode == remoteInstallAuto && binary != "" {
 				step.State = remoteStepSkipped
@@ -159,10 +168,7 @@ func (f *mockRemoteMachineService) RunRemoteSetup(ctx context.Context, req remot
 			}
 			step.Detail = step.HarborPath
 		case "prepare-workspace":
-			if req.HarborMode == remoteInstallNone && !validRemotePath(binary) {
-				return run.finish(ctx, errors.New("remote Harbor executable path is required"))
-			}
-			if req.HarborMode == remoteInstallNone || req.HarborMode == "" {
+			if resolvedMode == remoteInstallNone || resolvedMode == "" {
 				run.result.Checkpoints.HarborPath = binary
 			}
 			step.Workspace = &workspace
@@ -207,6 +213,13 @@ func (f *mockRemoteMachineService) RunRemoteSetup(ctx context.Context, req remot
 		}
 		step.State = remoteStepDone
 		run.update(step)
+		if step.ID == "verify-ssh" {
+			var err error
+			resolvedMode, binary, err = resolveRemoteSetupHarborMode(req, checkpoints, probe)
+			if err != nil {
+				return run.finish(ctx, err)
+			}
+		}
 	}
 	return run.finish(ctx, nil)
 }

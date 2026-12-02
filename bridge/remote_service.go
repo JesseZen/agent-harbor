@@ -50,7 +50,7 @@ func (harborService) RunRemoteSetup(ctx context.Context, req remoteSetupRequest,
 	if err != nil {
 		return newRemoteSetupRun(req, emit).finish(ctx, err)
 	}
-	return runRemoteSetup(ctx, req, emit)
+	return runRemoteSetup(ctx, normalizeRemoteSetupRequest(req), emit)
 }
 func (harborService) IsRemoteServerWorkspace() bool {
 	return isRemoteServerWorkspace()
@@ -145,6 +145,64 @@ func filterInstallableRemoteCLIs(ids []string, probe *remoteProbeResult) []strin
 	return append(ordered, custom...)
 }
 
+func verifiedRemoteSetupProbe(req remoteSetupRequest) *remoteProbeResult {
+	if req.Probe == nil || req.Probe.OS == "" || req.Probe.Arch == "" {
+		return nil
+	}
+	parsed, err := parseSSHTargetInput(req.Target, req.Port)
+	if err != nil || req.Probe.Target != parsed.Target {
+		return nil
+	}
+	return req.Probe
+}
+
+func normalizeRemoteSetupRequest(req remoteSetupRequest) remoteSetupRequest {
+	if len(req.CLIs) == 0 {
+		return req
+	}
+	probe := verifiedRemoteSetupProbe(req)
+	seen := make(map[string]bool, len(req.CLIs))
+	filtered := make([]string, 0, len(req.CLIs))
+	for _, raw := range req.CLIs {
+		id := normalizeCLIID(raw)
+		if id == "" || seen[id] {
+			continue
+		}
+		if spec, ok := findRemoteCLISpec(id); ok && spec.isManualOnly() {
+			continue
+		}
+		if probe != nil && probe.cliIsInstalled(id) {
+			continue
+		}
+		seen[id] = true
+		filtered = append(filtered, id)
+	}
+	req.CLIs = filtered
+	return req
+}
+
+func resolveRemoteSetupHarborMode(req remoteSetupRequest, checkpoints remoteSetupCheckpoints, probe remoteProbeResult) (remoteInstallMode, string, error) {
+	binary := remoteSetupBinary(req, checkpoints, probe)
+	mode := req.HarborMode
+	if mode == remoteInstallAuto {
+		mode = remoteInstallRemote
+		if binary != "" {
+			mode = remoteInstallNone
+		}
+	}
+	switch mode {
+	case remoteInstallRemote, remoteInstallLocalUpload:
+		return mode, binary, nil
+	case remoteInstallNone, "":
+		if !validRemotePath(binary) {
+			return mode, binary, errors.New("remote Harbor executable path is required")
+		}
+		return mode, binary, nil
+	default:
+		return mode, binary, fmt.Errorf("unsupported Harbor install mode %q", mode)
+	}
+}
+
 type remoteStepState string
 
 const (
@@ -195,6 +253,7 @@ func (e *remoteSetupError) Unwrap() error { return e.Cause }
 // Machine preparation and saving always run BEFORE optional CLI installs so a
 // CLI download/network failure never blocks saving a reachable Harbor host.
 func buildRemoteSetupSteps(req remoteSetupRequest) []remoteStep {
+	req = normalizeRemoteSetupRequest(req)
 	steps := []remoteStep{
 		{ID: "verify-ssh", Label: "Verify SSH access", State: remoteStepPending},
 	}

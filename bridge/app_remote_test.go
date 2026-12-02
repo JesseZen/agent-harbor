@@ -1819,9 +1819,64 @@ func TestRemoteWizardStep2MultiSelectPersistenceMouseAndNarrowRail(t *testing.T)
 		if m.remote.wizard.moreCLIsOpen {
 			t.Fatalf("first click on More CLIs should focus without expanding")
 		}
+		// Verify focused More CLIs paints "> " cursor in brand (#80D8CF -> 128;216;207) and label in section (#BEB7F2 -> 190;183;242).
+		prevProf := lipgloss.ColorProfile()
+		lipgloss.SetColorProfile(termenv.TrueColor)
+		focusedMoreANSI := m.View()
+		lipgloss.SetColorProfile(prevProf)
+		if !strings.Contains(focusedMoreANSI, "38;2;128;216;207") || !strings.Contains(focusedMoreANSI, "38;2;190;183;242") {
+			t.Fatalf("expected focused More CLIs row to separate brand cursor and section label colors")
+		}
+
+		// Verify exact clickable boundary in 100x30 split layout (leftW == 54: X=54 clickable, X=55 non-clickable).
+		splitPage := m.renderedPage()
+		for _, wantID := range []string{"remote-opt:cli:toggle:codex", "remote-opt:cli:more"} {
+			var found *uiRect
+			for i := range splitPage.Hits {
+				if splitPage.Hits[i].ID == wantID {
+					found = &splitPage.Hits[i]
+					break
+				}
+			}
+			if found == nil {
+				t.Fatalf("missing hit %q in 100x30 split page", wantID)
+			}
+			if got := splitPage.target(54, found.Y); got != wantID {
+				t.Fatalf("100x30 split last cell X=54 for %q resolved %q", wantID, got)
+			}
+			if got := splitPage.target(55, found.Y); got != "" {
+				t.Fatalf("100x30 split divider cell X=55 for %q should be non-clickable, got %q", wantID, got)
+			}
+		}
+
 		m, _ = clickRemoteHit(t, m, "remote-opt:cli:more")
 		if !m.remote.wizard.moreCLIsOpen {
 			t.Fatalf("second click on More CLIs should expand secondary CLIs")
+		}
+
+		// Verify exact clickable boundary in 46x15 narrow scroll-rail layout (leftW == 43: X=43 clickable, X=44 gap & X=45 rail non-clickable).
+		narrow := newStep2Model(probe, 46, 15)
+		narrow.remote.wizard.moreCLIsOpen = true
+		narrow.remote.wizard.advancedOpen = true
+		narrow.remote.wizard.checkCursor = 5
+		narrowPage := narrow.renderedPage()
+		for _, wantID := range []string{"remote-opt:cli:toggle:codex", "remote-opt:cli:more"} {
+			var found *uiRect
+			for i := range narrowPage.Hits {
+				if narrowPage.Hits[i].ID == wantID {
+					found = &narrowPage.Hits[i]
+					break
+				}
+			}
+			if found == nil {
+				t.Fatalf("missing hit %q in 46x15 narrow page", wantID)
+			}
+			if got := narrowPage.target(43, found.Y); got != wantID {
+				t.Fatalf("46x15 narrow last cell X=43 for %q resolved %q", wantID, got)
+			}
+			if got := narrowPage.target(44, found.Y); got != "" {
+				t.Fatalf("46x15 narrow rail-gap cell X=44 for %q should be non-clickable, got %q", wantID, got)
+			}
 		}
 	})
 

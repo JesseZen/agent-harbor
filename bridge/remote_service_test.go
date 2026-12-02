@@ -41,6 +41,21 @@ func TestRemoteSetupServiceValidationParity(t *testing.T) {
 			verifySSH: true,
 		},
 		{
+			name:      "empty mode without binary path",
+			change:    func(r *remoteSetupRequest) { r.HarborMode = "" },
+			wantError: "remote Harbor executable path is required",
+			verifySSH: true,
+		},
+		{
+			name: "auto mode with relative binary path",
+			change: func(r *remoteSetupRequest) {
+				r.HarborMode = remoteInstallAuto
+				r.Binary = "bin/agent-harbor"
+			},
+			wantError: "remote Harbor executable path is required",
+			verifySSH: true,
+		},
+		{
 			name:      "manual-only CLI",
 			change:    func(r *remoteSetupRequest) { r.CLIs = []string{"codex", " AGY "} },
 			wantError: "Antigravity (agy) must be installed manually on the server",
@@ -115,9 +130,55 @@ func TestRemoteProbeMockTargetAndScriptedError(t *testing.T) {
 		t.Fatalf("scripted probe target = %q, error = %v", res.Target, err)
 	}
 	mock.probeErr = errors.New("scripted probe failure")
-	res, err = mock.ProbeRemoteHost(t.Context(), "-invalid", "", "relative")
+	if _, err := mock.ProbeRemoteHost(t.Context(), "-invalid", "", "relative"); err == nil || errors.Is(err, mock.probeErr) {
+		t.Fatalf("invalid probe input bypassed validation when probeErr was set: %v", err)
+	}
+	res, err = mock.ProbeRemoteHost(t.Context(), "workbox", "", "/srv/state")
 	if err != mock.probeErr || res.Target != mock.probeResult.Target {
 		t.Fatalf("scripted probe target = %q, error = %v", res.Target, err)
+	}
+}
+
+func TestRemoteSetupOmitsAlreadyInstalledProbeCLIsParity(t *testing.T) {
+	fixture := newRemoteSetupStub(t)
+	req := fixture.req
+	req.CLIs = []string{"codex", "claude"}
+	req.Probe = &remoteProbeResult{
+		Target:          fixture.req.Target,
+		OS:              "linux",
+		Arch:            "amd64",
+		HasCurl:         true,
+		HasNPM:          true,
+		DefaultStateDir: fixture.req.StateDir,
+		CodexStatus:     &remoteCodexStatus{ID: "codex", Installed: true, Compatibility: "compatible", Version: "0.172.0"},
+	}
+
+	wantTransitions := []string{
+		"verify-ssh running", "verify-ssh done",
+		"install-harbor running", "install-harbor done",
+		"prepare-workspace running", "prepare-workspace done",
+		"save-machine running", "save-machine done",
+		"install-cli:claude running", "install-cli:claude done",
+	}
+	start := len(fixture.calls(t))
+	real := recordRemoteSetup(t.Context(), harborService{}, req, nil)
+	realProgress := assertRemoteSetupAttempt(t, req, real, remoteSetupSucceeded, wantTransitions)
+	for _, st := range real.result.Steps {
+		if st.ID == "install-cli:codex" {
+			t.Fatalf("already-installed codex should be omitted from setup plan: %+v", real.result.Steps)
+		}
+	}
+	if gotCalls := fixture.calls(t)[start:]; slices.Contains(gotCalls, "install-cli:codex official") {
+		t.Fatalf("production ran install-cli:codex despite verified installed probe: %v", gotCalls)
+	}
+
+	mock := &mockRemoteMachineService{SetupWorkspace: fixture.workspace}
+	mockAttempt := recordRemoteSetup(t.Context(), mock, req, nil)
+	mockProgress := assertRemoteSetupAttempt(t, req, mockAttempt, remoteSetupSucceeded, wantTransitions)
+	if !reflect.DeepEqual(mockProgress, realProgress) ||
+		!reflect.DeepEqual(mockAttempt.result.Checkpoints, real.result.Checkpoints) ||
+		!reflect.DeepEqual(mockAttempt.result.Workspace, real.result.Workspace) {
+		t.Fatalf("mock parity mismatch: mock=%+v real=%+v", mockAttempt.result, real.result)
 	}
 }
 

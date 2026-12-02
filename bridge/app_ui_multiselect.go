@@ -502,15 +502,22 @@ type uiMultiSelectRow struct {
 	RowWidth     int    // optional explicit max row width; 0 fits page content width
 }
 
-func multiSelectLineWidth(pageWidth, explicitWidth int) int {
+func multiSelectPageWidth(pageWidth, maxCap int) int {
 	lineW := max(1, pageWidth-2)
 	if pageWidth < 90 && pageWidth > 16 {
 		lineW = pageWidth - 3
 	}
-	if explicitWidth > 0 && explicitWidth < lineW {
-		lineW = explicitWidth
+	if maxCap > 0 && maxCap < lineW {
+		lineW = maxCap
 	}
 	return lineW
+}
+
+func multiSelectLineWidth(pageWidth, explicitWidth int) int {
+	if explicitWidth > 0 {
+		return min(explicitWidth, max(1, pageWidth-2))
+	}
+	return multiSelectPageWidth(pageWidth, 0)
 }
 
 // multiSelectRow appends a single Harbor-styled checkbox/status row to p and
@@ -652,7 +659,7 @@ func (p *uiPage) multiSelectRow(r uiMultiSelectRow) {
 // multiSelect renders a uiMultiSelect list (plus optional inline filter line)
 // directly into p without outer popover borders or duplicate count headers.
 func (p *uiPage) multiSelect(ms uiMultiSelect, focused bool, hoverID string) {
-	lineW := multiSelectLineWidth(p.Width, ms.width)
+	lineW := multiSelectPageWidth(p.Width, ms.width)
 	ellipsis := "…"
 	if asciiUI() {
 		ellipsis = "."

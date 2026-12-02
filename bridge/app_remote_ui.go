@@ -721,6 +721,7 @@ func (m harborModel) remoteWizardCheckPage() uiPage {
 				ReadOnly:  opt.ReadOnly,
 				Cursor:    isCur,
 				Hovered:   m.rowHover == id,
+				RowWidth:  leftW,
 			})
 		case "cli-more":
 			rs := m.rowStyle(id, isCur, false)
@@ -736,15 +737,19 @@ func (m harborModel) remoteWizardCheckPage() uiPage {
 					arrow = "v "
 				}
 			}
-			prefix := rs.marker() + arrow
+			marker := rs.marker()
+			prefixW := ansi.StringWidth(marker) + ansi.StringWidth(arrow)
 			label := cleanUI(opt.Label)
-			line := paint(rs.style("section"), prefix+label)
+			if asciiUI() {
+				label = chromeText(label)
+			}
+			line := paint(rs.style("text"), marker) + paint(rs.style("section"), arrow+label)
 			if opt.Value != "" {
 				valText := cleanUI(opt.Value)
 				if asciiUI() {
 					valText = chromeText(valText)
 				}
-				rem := leftW - ansi.StringWidth(prefix) - ansi.StringWidth(label) - 2
+				rem := leftW - prefixW - ansi.StringWidth(label) - 2
 				if rem > 6 {
 					line += "  " + paint(rs.style("muted"), ansi.Truncate(valText, rem, ellipsis))
 				}

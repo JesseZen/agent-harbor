@@ -139,18 +139,18 @@ func TestInlineChoiceBarNoColorAndASCII(t *testing.T) {
 
 		for _, maxW := range []int{80, 38, 16} {
 			bar, detail := renderInlineChoiceBar(uiInlineChoiceBar{
-				Label:       "Variant",
-				Choices:     []string{"Flash Lite", "Flash", "Carbon Medium", "Carbon High"},
+				Label:       "Variant · Tier",
+				Choices:     []string{"Flash Lite", "Flash — Fast", "Carbon Medium", "Carbon High"},
 				SelectedIdx: 2,
 				Detail:      "--model gemini-4-carbon-medium · Balanced orchestrator tier.",
 			}, maxW)
 			combined := bar + "\n" + detail
-			for _, uni := range []string{"◀", "▶", "·", "…"} {
+			for _, uni := range []string{"◀", "▶", "·", "…", "—"} {
 				if strings.Contains(combined, uni) {
 					t.Fatalf("maxW=%d leaked Unicode glyph %q in ASCII mode:\n%s", maxW, uni, combined)
 				}
 			}
-			if maxW == 80 && !strings.Contains(bar, "Variant  < Flash Lite / Flash / [Carbon Medium] / Carbon High >") {
+			if maxW == 80 && !strings.Contains(bar, "Variant . Tier  < Flash Lite / Flash - Fast / [Carbon Medium] / Carbon High >") {
 				t.Fatalf("unexpected wide ASCII bar: %q", bar)
 			}
 		}
@@ -181,6 +181,21 @@ func TestInlineChoiceBarMouseHits(t *testing.T) {
 		}
 		if got := p.target(h.X, h.Y); got != want {
 			t.Fatalf("p.target(%d, %d) = %q, want %q", h.X, h.Y, got, want)
+		}
+	}
+
+	// Truncation ellipsis cells must never remain clickable hit targets.
+	for _, maxW := range []int{1, 4, 8} {
+		narrow := newUIPage(20, 6)
+		narrow.inlineChoiceBar(uiInlineChoiceBar{
+			ID:          "effort",
+			Label:       "Reasoning",
+			Choices:     []string{"Inherited", "High"},
+			SelectedIdx: 1,
+			Width:       maxW,
+		})
+		if got := narrow.target(maxW, 0); got != "" {
+			t.Fatalf("maxW=%d: truncation ellipsis cell X=%d remained clickable (%q)", maxW, maxW, got)
 		}
 	}
 }

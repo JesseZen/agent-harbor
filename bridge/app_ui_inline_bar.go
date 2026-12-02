@@ -82,6 +82,9 @@ func layoutInlineChoiceBar(bar uiInlineChoiceBar, maxWidth int) (string, string,
 	}
 
 	labelText := cleanUI(strings.TrimSpace(bar.Label))
+	if asciiUI() {
+		labelText = chromeText(labelText)
+	}
 	var prefixStyled string
 	prefixLeadW := 0
 	if labelText != "" {
@@ -94,7 +97,11 @@ func layoutInlineChoiceBar(bar uiInlineChoiceBar, maxWidth int) (string, string,
 
 	cleanedChoices := make([]string, len(bar.Choices))
 	for i, ch := range bar.Choices {
-		cleanedChoices[i] = cleanUI(ch)
+		c := cleanUI(ch)
+		if asciiUI() {
+			c = chromeText(c)
+		}
+		cleanedChoices[i] = c
 	}
 
 	renderPart := func(i int) (plain, styled string) {
@@ -180,16 +187,10 @@ func layoutInlineChoiceBar(bar uiInlineChoiceBar, maxWidth int) (string, string,
 
 	if ansi.StringWidth(barLine) > maxWidth {
 		barLine = ansi.Truncate(barLine, maxWidth, truncEllipsis)
-		limitX := 1 + maxWidth
+		safeLimitX := 1 + max(0, maxWidth-ansi.StringWidth(truncEllipsis))
 		clipped := hits[:0]
 		for _, h := range hits {
-			if h.X >= limitX {
-				continue
-			}
-			if h.X+h.W > limitX {
-				h.W = limitX - h.X
-			}
-			if h.W > 0 {
+			if h.X >= 1 && h.X+h.W <= safeLimitX {
 				clipped = append(clipped, h)
 			}
 		}

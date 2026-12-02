@@ -595,10 +595,7 @@ func remoteWizardCLIOptions(p *remoteProbeResult) []uiMultiSelectOption {
 }
 
 func (w remoteWizardState) resolvedCLISelect() uiMultiSelect {
-	ms := w.cliSelect
-	if len(ms.options) == 0 {
-		ms = newUIMultiSelect().WithOptions(remoteWizardCLIOptions(w.probe))
-	}
+	ms := w.cliSelect.WithOptions(remoteWizardCLIOptions(w.probe))
 	if len(w.selectedCLIs) > 0 {
 		vals := make([]string, 0, len(w.selectedCLIs))
 		for id, on := range w.selectedCLIs {
@@ -606,6 +603,7 @@ func (w remoteWizardState) resolvedCLISelect() uiMultiSelect {
 				vals = append(vals, id)
 			}
 		}
+		vals = filterInstallableRemoteCLIs(vals, w.probe)
 		if len(vals) > 0 {
 			ms = ms.WithChecked(vals)
 		}
@@ -924,7 +922,7 @@ func (m *harborModel) beginWizardSetup() tea.Cmd {
 		Name:       name,
 		Target:     w.targetParsed.Target,
 		HarborMode: w.harborMode,
-		CLIs:       w.selectedCLIList(),
+		CLIs:       filterInstallableRemoteCLIs(w.selectedCLIList(), w.probe),
 		CLISource:  w.effectiveCLISource(),
 		Binary:     binary,
 		StateDir:   strings.TrimSpace(w.stateDir),

@@ -1642,3 +1642,334 @@ func TestRemoteWizardProgressWithRealHarborService(t *testing.T) {
 		}
 	})
 }
+
+func TestRemoteWizardStep2MultiSelectPersistenceMouseAndNarrowRail(t *testing.T) {
+	newStep2Model := func(probe remoteProbeResult, w, h int) harborModel {
+		svc := &fakeRemoteAppService{
+			fakeApplicationService: &fakeApplicationService{},
+			mockRemoteMachineService: mockRemoteMachineService{
+				probeResult: probe,
+			},
+		}
+		m := newRemoteTestModel(svc)
+		m.width, m.height = w, h
+		m.openRemoteAddWizard()
+		m.remote.wizard.targetParsed = parsedSSHTarget{Target: "workbox", Host: "workbox", DefaultName: "workbox"}
+		m.remote.wizard.machineName = "workbox"
+		m.applyProbeDefaults(probe)
+		m.screen = "remote-add-check"
+		return m
+	}
+
+	t.Run("space-enter-toggle-more-clis-collapse-persistence-and-a-advanced", func(t *testing.T) {
+		probe := remoteProbeResult{
+			Target:          "workbox",
+			OS:              "linux",
+			Arch:            "amd64",
+			HasCurl:         true,
+			HasNPM:          true,
+			DefaultStateDir: "/home/dev/.local/state/agent-harbor",
+		}
+		m := newStep2Model(probe, 100, 30)
+
+		// Verify option indices stay intact: 0=Method, 1=Source, 2=Codex, 3=Claude Code, 4=Antigravity, 5=More CLIs (3).
+		opts := m.wizardCheckOptions()
+		wantIDs := []string{"harbor:mode", "cli:source", "cli:toggle:codex", "cli:toggle:claude", "cli:toggle:agy", "cli:more"}
+		if len(opts) != len(wantIDs) {
+			t.Fatalf("unexpected Step 2 option count: got %d, want %d (%+v)", len(opts), len(wantIDs), opts)
+		}
+		for i, want := range wantIDs {
+			if opts[i].ID != want {
+				t.Fatalf("option[%d].ID = %q, want %q", i, opts[i].ID, want)
+			}
+		}
+
+		// Move to Codex (index 2) and toggle with Space, then Claude Code (index 3) and toggle with Enter.
+		next, _ := m.Update(uiKey("j"))
+		next, _ = next.(harborModel).Update(uiKey("j"))
+		next, _ = next.(harborModel).Update(uiKey(" "))
+		next, _ = next.(harborModel).Update(uiKey("j"))
+		next, _ = next.(harborModel).Update(uiKey("enter"))
+		m = next.(harborModel)
+		if !slices.Equal(m.remote.wizard.selectedCLIList(), []string{"codex", "claude"}) {
+			t.Fatalf("expected [codex claude], got %v", m.remote.wizard.selectedCLIList())
+		}
+		if view := cleanUI(m.View()); !strings.Contains(view, "2 selected") {
+			t.Fatalf("expected '2 selected' in AI CLIs groupBand:\n%s", view)
+		}
+
+		// Toggle Claude back off with Space.
+		next, _ = m.Update(uiKey(" "))
+		m = next.(harborModel)
+		if !slices.Equal(m.remote.wizard.selectedCLIList(), []string{"codex"}) {
+			t.Fatalf("expected [codex] after unchecking claude, got %v", m.remote.wizard.selectedCLIList())
+		}
+
+		// Move past Antigravity (index 4) to More CLIs (index 5), expand, check Gemini CLI (index 6), then collapse.
+		next, _ = m.Update(uiKey("j"))                  // 4: Antigravity
+		next, _ = next.(harborModel).Update(uiKey("j")) // 5: More CLIs
+		next, _ = next.(harborModel).Update(uiKey("enter"))
+		m = next.(harborModel)
+		if !m.remote.wizard.moreCLIsOpen {
+			t.Fatalf("expected More CLIs expanded")
+		}
+		next, _ = m.Update(uiKey("j")) // 6: Gemini CLI
+		next, _ = next.(harborModel).Update(uiKey(" "))
+		m = next.(harborModel)
+		if !slices.Equal(m.remote.wizard.selectedCLIList(), []string{"codex", "gemini"}) {
+			t.Fatalf("expected [codex gemini] after checking Gemini CLI, got %v", m.remote.wizard.selectedCLIList())
+		}
+
+		// Collapse More CLIs: gemini must stay checked in uiMultiSelect, selectedCLIList, selectedCLINames, and UI summary.
+		next, _ = m.Update(uiKey("k")) // 5: Hide more CLIs
+		next, _ = next.(harborModel).Update(uiKey("enter"))
+		m = next.(harborModel)
+		if m.remote.wizard.moreCLIsOpen {
+			t.Fatalf("expected More CLIs collapsed")
+		}
+		if !slices.Equal(m.remote.wizard.selectedCLIList(), []string{"codex", "gemini"}) {
+			t.Fatalf("collapsing More CLIs dropped gemini: %v", m.remote.wizard.selectedCLIList())
+		}
+		if !slices.Equal(m.remote.wizard.selectedCLINames(), []string{"Codex", "Gemini CLI"}) {
+			t.Fatalf("selectedCLINames mismatch after collapse: %v", m.remote.wizard.selectedCLINames())
+		}
+		if m.remote.wizard.resolvedCLISelect().Count() != 2 {
+			t.Fatalf("uiMultiSelect.Count() = %d, want 2", m.remote.wizard.resolvedCLISelect().Count())
+		}
+		collapsedOpts := m.wizardCheckOptions()
+		if len(collapsedOpts) != 6 || collapsedOpts[5].Value != "1 selected · Gemini CLI, OpenCode, Pi" {
+			t.Fatalf("collapsed More CLIs option mismatch: %+v", collapsedOpts)
+		}
+		collapsedView := cleanUI(m.View())
+		for _, want := range []string{"2 selected", "More CLIs (3)", "1 selected · Gemini CLI"} {
+			if !strings.Contains(collapsedView, want) {
+				t.Fatalf("collapsed More CLIs view missing %q:\n%s", want, collapsedView)
+			}
+		}
+
+		// Pressing 'a' toggles Advanced cleanly and does NOT select all CLIs.
+		next, _ = m.Update(uiKey("a"))
+		m = next.(harborModel)
+		if !m.remote.wizard.advancedOpen {
+			t.Fatalf("'a' should open Advanced")
+		}
+		if !slices.Equal(m.remote.wizard.selectedCLIList(), []string{"codex", "gemini"}) {
+			t.Fatalf("'a' Advanced collided with multi-select selection: %v", m.remote.wizard.selectedCLIList())
+		}
+	})
+
+	t.Run("installed-and-readonly-notices-and-two-step-mouse-clicks", func(t *testing.T) {
+		probe := remoteProbeResult{
+			Target:          "workbox",
+			OS:              "linux",
+			Arch:            "amd64",
+			HasCurl:         true,
+			HasNPM:          true,
+			DefaultStateDir: "/home/dev/.local/state/agent-harbor",
+			CodexStatus:     &remoteCodexStatus{Installed: true, Compatibility: "compatible", Version: "0.172.0"},
+		}
+		m := newStep2Model(probe, 100, 30)
+
+		// First click on Codex (Installed) moves cursor without setting notice; second click shows installed notice.
+		m, _ = clickRemoteHit(t, m, "remote-opt:cli:toggle:codex")
+		if m.remote.wizard.checkCursor != 2 || m.remote.notice != "" {
+			t.Fatalf("first click on Installed row should only focus: cursor=%d notice=%q", m.remote.wizard.checkCursor, m.remote.notice)
+		}
+		m, _ = clickRemoteHit(t, m, "remote-opt:cli:toggle:codex")
+		if m.remote.notice != "Codex is already installed on this server." || len(m.remote.wizard.selectedCLIList()) != 0 {
+			t.Fatalf("second click on Installed row should show notice without selecting: notice=%q selected=%v", m.remote.notice, m.remote.wizard.selectedCLIList())
+		}
+		// Space and Enter on Installed row also preserve the notice and never check it.
+		m.remote.notice = ""
+		next, _ := m.Update(uiKey(" "))
+		m = next.(harborModel)
+		if m.remote.notice != "Codex is already installed on this server." || len(m.remote.wizard.selectedCLIList()) != 0 {
+			t.Fatalf("Space on Installed row should show notice without selecting: notice=%q selected=%v", m.remote.notice, m.remote.wizard.selectedCLIList())
+		}
+
+		// First click on Antigravity (ReadOnly) moves cursor; second click shows manual-install notice.
+		m, _ = clickRemoteHit(t, m, "remote-opt:cli:toggle:agy")
+		if m.remote.wizard.checkCursor != 4 {
+			t.Fatalf("first click on Antigravity should focus index 4, got %d", m.remote.wizard.checkCursor)
+		}
+		m, _ = clickRemoteHit(t, m, "remote-opt:cli:toggle:agy")
+		if m.remote.notice != "Antigravity must be installed manually on the server." || len(m.remote.wizard.selectedCLIList()) != 0 {
+			t.Fatalf("second click on ReadOnly row should show notice without selecting: notice=%q selected=%v", m.remote.notice, m.remote.wizard.selectedCLIList())
+		}
+		// Enter on ReadOnly row also preserves the notice without selecting.
+		m.remote.notice = ""
+		next, _ = m.Update(uiKey("enter"))
+		m = next.(harborModel)
+		if m.remote.notice != "Antigravity must be installed manually on the server." || len(m.remote.wizard.selectedCLIList()) != 0 {
+			t.Fatalf("Enter on ReadOnly row should show notice without selecting: notice=%q selected=%v", m.remote.notice, m.remote.wizard.selectedCLIList())
+		}
+
+		// Two-step click on selectable Claude Code row focuses first, toggles second.
+		m, _ = clickRemoteHit(t, m, "remote-opt:cli:toggle:claude")
+		if m.remote.wizard.checkCursor != 3 || len(m.remote.wizard.selectedCLIList()) != 0 {
+			t.Fatalf("first click on Claude should focus without toggling: cursor=%d selected=%v", m.remote.wizard.checkCursor, m.remote.wizard.selectedCLIList())
+		}
+		m, _ = clickRemoteHit(t, m, "remote-opt:cli:toggle:claude")
+		if !slices.Equal(m.remote.wizard.selectedCLIList(), []string{"claude"}) || m.remote.notice != "" {
+			t.Fatalf("second click on Claude should check it and clear notice: selected=%v notice=%q", m.remote.wizard.selectedCLIList(), m.remote.notice)
+		}
+
+		// Two-step click on More CLIs focuses first, expands second.
+		m, _ = clickRemoteHit(t, m, "remote-opt:cli:more")
+		if m.remote.wizard.moreCLIsOpen {
+			t.Fatalf("first click on More CLIs should focus without expanding")
+		}
+		// Verify focused More CLIs paints "> " cursor in brand (#80D8CF -> 128;216;207) and label in section (#BEB7F2 -> 190;183;242).
+		prevProf := lipgloss.ColorProfile()
+		lipgloss.SetColorProfile(termenv.TrueColor)
+		focusedMoreANSI := m.View()
+		lipgloss.SetColorProfile(prevProf)
+		if !strings.Contains(focusedMoreANSI, "38;2;128;216;207") || !strings.Contains(focusedMoreANSI, "38;2;190;183;242") {
+			t.Fatalf("expected focused More CLIs row to separate brand cursor and section label colors")
+		}
+
+		// Verify exact clickable boundary in 100x30 split layout (leftW == 54: X=54 clickable, X=55 non-clickable).
+		splitPage := m.renderedPage()
+		for _, wantID := range []string{"remote-opt:cli:toggle:codex", "remote-opt:cli:more"} {
+			var found *uiRect
+			for i := range splitPage.Hits {
+				if splitPage.Hits[i].ID == wantID {
+					found = &splitPage.Hits[i]
+					break
+				}
+			}
+			if found == nil {
+				t.Fatalf("missing hit %q in 100x30 split page", wantID)
+			}
+			if got := splitPage.target(54, found.Y); got != wantID {
+				t.Fatalf("100x30 split last cell X=54 for %q resolved %q", wantID, got)
+			}
+			if got := splitPage.target(55, found.Y); got != "" {
+				t.Fatalf("100x30 split divider cell X=55 for %q should be non-clickable, got %q", wantID, got)
+			}
+		}
+
+		m, _ = clickRemoteHit(t, m, "remote-opt:cli:more")
+		if !m.remote.wizard.moreCLIsOpen {
+			t.Fatalf("second click on More CLIs should expand secondary CLIs")
+		}
+
+		// Verify exact clickable boundary in 46x15 narrow scroll-rail layout (leftW == 43: X=43 clickable, X=44 gap & X=45 rail non-clickable).
+		narrow := newStep2Model(probe, 46, 15)
+		narrow.remote.wizard.moreCLIsOpen = true
+		narrow.remote.wizard.advancedOpen = true
+		narrow.remote.wizard.checkCursor = 5
+		narrowPage := narrow.renderedPage()
+		for _, wantID := range []string{"remote-opt:cli:toggle:codex", "remote-opt:cli:more"} {
+			var found *uiRect
+			for i := range narrowPage.Hits {
+				if narrowPage.Hits[i].ID == wantID {
+					found = &narrowPage.Hits[i]
+					break
+				}
+			}
+			if found == nil {
+				t.Fatalf("missing hit %q in 46x15 narrow page", wantID)
+			}
+			if got := narrowPage.target(43, found.Y); got != wantID {
+				t.Fatalf("46x15 narrow last cell X=43 for %q resolved %q", wantID, got)
+			}
+			if got := narrowPage.target(44, found.Y); got != "" {
+				t.Fatalf("46x15 narrow rail-gap cell X=44 for %q should be non-clickable, got %q", wantID, got)
+			}
+		}
+	})
+
+	t.Run("narrow-scroll-rail-gap-and-modes", func(t *testing.T) {
+		prevProfile := lipgloss.ColorProfile()
+		t.Cleanup(func() { lipgloss.SetColorProfile(prevProfile) })
+
+		probe := remoteProbeResult{
+			Target:          "workbox",
+			OS:              "linux",
+			Arch:            "amd64",
+			HarborPath:      "/home/dev/.local/bin/agent-harbor",
+			HarborVersion:   "v0.1.0-dev.15",
+			HasCurl:         true,
+			HasNPM:          true,
+			DefaultStateDir: "/home/dev/.local/state/agent-harbor",
+			CodexStatus:     &remoteCodexStatus{Installed: true, Compatibility: "compatible", Version: "0.172.0"},
+		}
+
+		modes := []struct {
+			name    string
+			noColor bool
+			ascii   bool
+		}{
+			{name: "truecolor", noColor: false, ascii: false},
+			{name: "no-color", noColor: true, ascii: false},
+			{name: "ascii", noColor: true, ascii: true},
+		}
+
+		for _, mode := range modes {
+			t.Run(mode.name, func(t *testing.T) {
+				if mode.noColor {
+					t.Setenv("NO_COLOR", "1")
+					lipgloss.SetColorProfile(termenv.Ascii)
+				} else {
+					t.Setenv("NO_COLOR", "")
+					_ = os.Unsetenv("NO_COLOR")
+					lipgloss.SetColorProfile(termenv.TrueColor)
+				}
+				if mode.ascii {
+					t.Setenv("AGENT_HARBOR_ASCII", "1")
+				} else {
+					t.Setenv("AGENT_HARBOR_ASCII", "")
+					_ = os.Unsetenv("AGENT_HARBOR_ASCII")
+				}
+
+				for _, sz := range [][2]int{{46, 15}, {60, 18}, {80, 16}} {
+					m := newStep2Model(probe, sz[0], sz[1])
+					m.remote.wizard.moreCLIsOpen = true
+					m.remote.wizard.advancedOpen = true
+					m.remote.wizard.cliSelect = m.remote.wizard.resolvedCLISelect().WithChecked([]string{"claude", "gemini"})
+					m.remote.wizard.syncSelectedCLIsFromSelect()
+					m.remote.wizard.checkCursor = 3
+
+					view := m.View()
+					if mode.noColor && strings.Contains(view, "\x1b[") {
+						t.Fatalf("mode=%s size=%dx%d emitted ANSI escapes under NO_COLOR=1", mode.name, sz[0], sz[1])
+					}
+					plain := ansi.Strip(view)
+					lines := strings.Split(plain, "\n")
+					if len(lines) != sz[1] {
+						t.Fatalf("mode=%s size=%dx%d got %d lines, want %d", mode.name, sz[0], sz[1], len(lines), sz[1])
+					}
+					sawRail := false
+					for i := 2; i < len(lines)-2; i++ {
+						ln := lines[i]
+						if w := ansi.StringWidth(ln); w > sz[0] {
+							t.Fatalf("mode=%s size=%dx%d row %d overflowed: %d > %d (%q)", mode.name, sz[0], sz[1], i, w, sz[0], ln)
+						}
+						runes := []rune(ln)
+						if len(runes) < 2 {
+							continue
+						}
+						last := runes[len(runes)-1]
+						if last == '█' || last == '│' || last == '#' || last == '|' {
+							sawRail = true
+							if runes[len(runes)-2] != ' ' {
+								t.Fatalf("mode=%s size=%dx%d row %d touched scroll rail without 1-cell gap: %q", mode.name, sz[0], sz[1], i, ln)
+							}
+						}
+					}
+					if !sawRail {
+						t.Fatalf("mode=%s size=%dx%d expected active scroll rail on overflowing Step 2:\n%s", mode.name, sz[0], sz[1], plain)
+					}
+					if mode.ascii {
+						for _, uni := range []string{"✓", "·", "…", "▸", "▾", "◀", "▶"} {
+							if strings.Contains(plain, uni) {
+								t.Fatalf("mode=%s size=%dx%d leaked Unicode glyph %q:\n%s", mode.name, sz[0], sz[1], uni, plain)
+							}
+						}
+					}
+				}
+			})
+		}
+	})
+}

@@ -43,10 +43,28 @@ func (harborService) ProbeRemoteHost(ctx context.Context, rawTarget, port, state
 	return probeRemoteHost(ctx, rawTarget, port, stateDir)
 }
 func (harborService) RunRemoteSetup(ctx context.Context, req remoteSetupRequest, emit func(remoteStep)) (remoteSetupResult, error) {
-	return runRemoteSetup(ctx, req, emit)
+	err := ctx.Err()
+	if err == nil {
+		err = validateRemoteSetupRequest(req)
+	}
+	if err != nil {
+		return newRemoteSetupRun(req, emit).finish(ctx, err)
+	}
+	return runRemoteSetup(ctx, normalizeRemoteSetupRequest(req), emit)
 }
 func (harborService) IsRemoteServerWorkspace() bool {
 	return isRemoteServerWorkspace()
+}
+
+func validateRemoteProbeInput(rawTarget, port, stateDir string) (parsedSSHTarget, error) {
+	parsed, err := parseSSHTargetInput(rawTarget, port)
+	if err != nil {
+		return parsedSSHTarget{}, err
+	}
+	if stateDir != "" && !validRemotePath(stateDir) {
+		return parsedSSHTarget{}, errors.New("remote state directory must be an absolute path")
+	}
+	return parsed, nil
 }
 
 type remoteSetupRequest struct {
@@ -65,6 +83,124 @@ type remoteSetupRequest struct {
 	Native      bool
 	Probe       *remoteProbeResult
 	Checkpoints remoteSetupCheckpoints
+}
+
+func validateRemoteSetupRequest(req remoteSetupRequest) error {
+	name := strings.TrimSpace(req.Name)
+	if name == "" || strings.ContainsAny(req.Name, "\x00\r\n") || strings.HasPrefix(name, "-") {
+		return errors.New("invalid machine name")
+	}
+	if _, err := validateRemoteProbeInput(req.Target, req.Port, req.StateDir); err != nil {
+		return err
+	}
+	if req.Prefix != "" && !validRemotePath(req.Prefix) {
+		return errors.New("install prefix must be an absolute path")
+	}
+	if req.BinDir != "" && !validRemotePath(req.BinDir) {
+		return errors.New("bin directory must be an absolute path")
+	}
+	if req.Version != "" {
+		if err := validateReleaseTag(req.Version); err != nil {
+			return err
+		}
+	}
+	switch req.HarborMode {
+	case "", remoteInstallNone, remoteInstallRemote, remoteInstallLocalUpload, remoteInstallAuto:
+	default:
+		return fmt.Errorf("unsupported Harbor install mode %q", req.HarborMode)
+	}
+	for _, id := range req.CLIs {
+		if spec, ok := findRemoteCLISpec(id); ok && spec.isManualOnly() {
+			return fmt.Errorf("%s (%s) must be installed manually on the server", spec.Name, spec.ID)
+		}
+	}
+	return nil
+}
+
+func (spec remoteCLIInstallSpec) isManualOnly() bool {
+	return !spec.CanOfficial && !spec.CanCNMirror && !spec.CanLocalUpload
+}
+
+// filterInstallableRemoteCLIs keeps catalog order followed by custom IDs in input order.
+func filterInstallableRemoteCLIs(ids []string, probe *remoteProbeResult) []string {
+	selected := make(map[string]bool, len(ids))
+	var custom []string
+	for _, raw := range ids {
+		id := normalizeCLIID(raw)
+		if id == "" || selected[id] || (probe != nil && probe.cliIsInstalled(id)) {
+			continue
+		}
+		selected[id] = true
+		if _, known := findRemoteCLISpec(id); !known {
+			custom = append(custom, id)
+		}
+	}
+
+	var ordered []string
+	for _, spec := range remoteWizardCLICatalog() {
+		if selected[spec.ID] && !spec.isManualOnly() {
+			ordered = append(ordered, spec.ID)
+		}
+	}
+	return append(ordered, custom...)
+}
+
+func verifiedRemoteSetupProbe(req remoteSetupRequest) *remoteProbeResult {
+	if req.Probe == nil || req.Probe.OS == "" || req.Probe.Arch == "" {
+		return nil
+	}
+	parsed, err := parseSSHTargetInput(req.Target, req.Port)
+	if err != nil || req.Probe.Target != parsed.Target {
+		return nil
+	}
+	return req.Probe
+}
+
+func normalizeRemoteSetupRequest(req remoteSetupRequest) remoteSetupRequest {
+	if len(req.CLIs) == 0 {
+		return req
+	}
+	probe := verifiedRemoteSetupProbe(req)
+	seen := make(map[string]bool, len(req.CLIs))
+	filtered := make([]string, 0, len(req.CLIs))
+	for _, raw := range req.CLIs {
+		id := normalizeCLIID(raw)
+		if id == "" || seen[id] {
+			continue
+		}
+		if spec, ok := findRemoteCLISpec(id); ok && spec.isManualOnly() {
+			continue
+		}
+		if probe != nil && probe.cliIsInstalled(id) {
+			continue
+		}
+		seen[id] = true
+		filtered = append(filtered, id)
+	}
+	req.CLIs = filtered
+	return req
+}
+
+func resolveRemoteSetupHarborMode(req remoteSetupRequest, checkpoints remoteSetupCheckpoints, probe remoteProbeResult) (remoteInstallMode, string, error) {
+	binary := remoteSetupBinary(req, checkpoints, probe)
+	mode := req.HarborMode
+	if mode == remoteInstallAuto {
+		mode = remoteInstallRemote
+		if binary != "" {
+			mode = remoteInstallNone
+		}
+	}
+	switch mode {
+	case remoteInstallRemote, remoteInstallLocalUpload:
+		return mode, binary, nil
+	case remoteInstallNone, "":
+		if !validRemotePath(binary) {
+			return mode, binary, errors.New("remote Harbor executable path is required")
+		}
+		return mode, binary, nil
+	default:
+		return mode, binary, fmt.Errorf("unsupported Harbor install mode %q", mode)
+	}
 }
 
 type remoteStepState string
@@ -117,6 +253,7 @@ func (e *remoteSetupError) Unwrap() error { return e.Cause }
 // Machine preparation and saving always run BEFORE optional CLI installs so a
 // CLI download/network failure never blocks saving a reachable Harbor host.
 func buildRemoteSetupSteps(req remoteSetupRequest) []remoteStep {
+	req = normalizeRemoteSetupRequest(req)
 	steps := []remoteStep{
 		{ID: "verify-ssh", Label: "Verify SSH access", State: remoteStepPending},
 	}

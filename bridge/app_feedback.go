@@ -82,7 +82,7 @@ func (m harborModel) updatePage(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.suspended = true
 			return m, tea.Suspend
 		case "tab", "shift+tab":
-			if m.screen != "new-form" && m.screen != codexOptionsScreen && m.screen != agyOptionsScreen && m.screen != "new-directory" && m.screen != "extensions" && !strings.HasPrefix(m.screen, "extensions-") {
+			if m.screen != "new-form" && m.screen != codexOptionsScreen && m.screen != agyOptionsScreen && m.screen != "new-directory" && m.screen != "extensions" && !strings.HasPrefix(m.screen, "extensions-") && m.screen != "cli-clients" {
 				return m, nil
 			}
 		}

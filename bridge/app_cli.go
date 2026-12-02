@@ -11,56 +11,6 @@ import (
 
 const cliJobPollInterval = 350 * time.Millisecond
 
-// Optional service boundary implemented by harborService (and mockable in UI tests).
-type cliManagerService interface {
-	ProbeCLIClients(context.Context) []cliStatus
-	CheckCLIUpdates(context.Context, bool) ([]cliStatus, error)
-	StartCLIUpdate(context.Context, cliUpdatePlan) (cliUpdateJob, error)
-	ListCLIJobs() map[string]cliUpdateJob
-	FocusCLIJob(string, string) error
-	CancelCLIJob(string, string) (cliUpdateJob, error)
-	SetCLICustomPath(context.Context, string, string) (cliStatus, error)
-	ClearCLICustomPath(context.Context, string) (cliStatus, error)
-}
-
-func (harborService) ProbeCLIClients(ctx context.Context) []cliStatus {
-	return probeAllCLIClients(ctx, nilEnvFallback())
-}
-
-func (harborService) CheckCLIUpdates(ctx context.Context, force bool) ([]cliStatus, error) {
-	return checkCLIUpdates(ctx, "", nilEnvFallback(), force)
-}
-
-func (harborService) StartCLIUpdate(ctx context.Context, plan cliUpdatePlan) (cliUpdateJob, error) {
-	return startCLIUpdateJob(ctx, plan)
-}
-
-func (harborService) ListCLIJobs() map[string]cliUpdateJob {
-	root, err := bridgeHome()
-	if err != nil {
-		return map[string]cliUpdateJob{}
-	}
-	return listCLIUpdateJobs(root)
-}
-
-func (harborService) FocusCLIJob(clientID, jobID string) error {
-	return focusCLIUpdateJob(clientID, jobID)
-}
-
-func (harborService) CancelCLIJob(clientID, jobID string) (cliUpdateJob, error) {
-	return cancelCLIUpdateJob(clientID, jobID)
-}
-
-func (harborService) SetCLICustomPath(ctx context.Context, clientID, path string) (cliStatus, error) {
-	return setCLICustomPath(ctx, clientID, path)
-}
-
-func (harborService) ClearCLICustomPath(ctx context.Context, clientID string) (cliStatus, error) {
-	return clearCLICustomPath(ctx, clientID)
-}
-
-func nilEnvFallback() []string { return osEnviron() }
-
 // Async messages for CLI clients TUI.
 type appCLIProbed struct {
 	generation uint64
@@ -136,6 +86,9 @@ type cliUIState struct {
 	pathInput        textinput.Model
 	pathErr          string
 	detailScroll     int
+	rightActive      bool
+	previewScroll    int
+	updatingScroll   int
 	lastLoaded       time.Time
 }
 
@@ -144,6 +97,16 @@ func (m harborModel) cliService() cliManagerService {
 		return svc
 	}
 	return nil
+}
+
+func (m harborModel) cliBuildUpdatePlan(st cliStatus, preferManaged bool, source string) (cliUpdatePlan, error) {
+	if source == "" {
+		source = cliInstallSourceOfficial
+	}
+	if svc := m.cliService(); svc != nil {
+		return svc.BuildCLIUpdatePlan(st, preferManaged, source)
+	}
+	return buildCLIUpdatePlanWithSource(st, preferManaged, source)
 }
 
 type cliListEntry struct {
@@ -217,12 +180,17 @@ func (m harborModel) selectedCLIStatus() (cliStatus, bool) {
 }
 
 func (m *harborModel) clampCLICursor() {
+	prev := m.cli.cursor
 	n := len(m.cliVisibleEntries())
 	if n == 0 {
 		m.cli.cursor = 0
+		m.cli.previewScroll = 0
 		return
 	}
 	m.cli.cursor = max(0, min(m.cli.cursor, n-1))
+	if m.cli.cursor != prev {
+		m.cli.previewScroll = 0
+	}
 }
 
 func (m harborModel) cliJobFor(clientID string) (cliUpdateJob, bool) {
@@ -403,11 +371,12 @@ func (m *harborModel) syncEnvironmentFromCLIStatuses() {
 func (m harborModel) cliActivatePrimary(st cliStatus) (tea.Model, tea.Cmd, bool) {
 	if job, ok := m.cliJobFor(st.ID); ok && job.Status == cliJobStatusRunning {
 		m.cli.watchingClientID = st.ID
+		m.cli.updatingScroll = 0
 		m.screen = "cli-updating"
 		return m, m.scheduleCLIJobPoll(), true
 	}
-	if m.width >= 90 && (st.UpdateAvailable || !st.Installed) {
-		if _, err := buildCLIUpdatePlan(st, st.Source == cliSourceManaged || !st.Installed); err == nil {
+	if m.cliIsSplit() && (st.UpdateAvailable || !st.Installed) {
+		if _, err := m.cliBuildUpdatePlan(st, st.Source == cliSourceManaged || !st.Installed, m.cli.installSource); err == nil {
 			return m.openCLIUpdateConfirm()
 		}
 	}
@@ -420,6 +389,9 @@ func (m *harborModel) returnFromCLI() {
 	m.cli.plan = nil
 	m.cli.pathErr = ""
 	m.cli.pollingJobs = false
+	m.cli.rightActive = false
+	m.cli.previewScroll = 0
+	m.cli.updatingScroll = 0
 	m.syncEnvironmentFromCLIStatuses()
 	if m.cliReturn == "settings" {
 		settings := m.openSettingsModel()
@@ -457,18 +429,9 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			cmds = append(cmds, cmd)
 		}
 		// Trigger non-blocking cached update check if any client lacks fresh check info.
-		if m.screen == "cli-clients" && !m.cli.checking {
-			needsCheck := false
-			for _, st := range m.cli.statuses {
-				if st.CheckedAt == nil || time.Since(*st.CheckedAt) >= cliUpdateCacheTTL {
-					needsCheck = true
-					break
-				}
-			}
-			if needsCheck {
-				if cmd := m.beginCLICheckUpdates(false); cmd != nil {
-					cmds = append(cmds, cmd)
-				}
+		if m.screen == "cli-clients" && !m.cli.checking && needsCachedCLIUpdateCheck(m.cli.statuses, time.Now()) {
+			if cmd := m.beginCLICheckUpdates(false); cmd != nil {
+				cmds = append(cmds, cmd)
 			}
 		}
 		return m, tea.Batch(cmds...), true
@@ -490,30 +453,7 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		if m.settings != nil {
 			m.settings.cliSummary = cliClientsSummaryText(m.cli.statuses)
 		}
-		updates := 0
-		failed := 0
-		for _, st := range m.cli.statuses {
-			if st.UpdateAvailable {
-				updates++
-			}
-			if st.CheckError != "" {
-				failed++
-			}
-		}
-		switch {
-		case updates > 0 && failed > 0:
-			m.cli.notice = "Update check complete (some clients failed to check)"
-			m.cli.noticeIsErr = false
-		case updates > 0:
-			m.cli.notice = "Update check complete"
-			m.cli.noticeIsErr = false
-		case failed > 0:
-			m.cli.notice = "Update check failed for one or more clients"
-			m.cli.noticeIsErr = true
-		default:
-			m.cli.notice = "All installed CLI clients are up to date"
-			m.cli.noticeIsErr = false
-		}
+		m.cli.notice, m.cli.noticeIsErr = summarizeCLICheckOutcome(m.cli.statuses)
 		return m, nil, true
 
 	case appCLIJobStarted:
@@ -573,29 +513,12 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			m.cli.jobs = v.jobs
 		}
 		var cmds []tea.Cmd
-		reprobe := false
-		for id, job := range m.cli.jobs {
-			old, hadOld := prev[id]
-			if hadOld && old.Status == cliJobStatusRunning && job.Status != cliJobStatusRunning {
-				reprobe = true
-				switch job.Status {
-				case cliJobStatusSucceeded:
-					if job.Message != "" {
-						m.cli.notice = job.Message
-					} else {
-						m.cli.notice = "Updated " + job.ClientName
-					}
-					m.cli.noticeIsErr = false
-				case cliJobStatusFailed:
-					m.cli.notice = job.ClientName + " update failed: " + job.Error
-					m.cli.noticeIsErr = true
-				case cliJobStatusCancelled:
-					m.cli.notice = "Cancelled update for " + job.ClientName
-					m.cli.noticeIsErr = false
-				}
-			}
+		diff := reconcileCLIJobsPoll(prev, m.cli.jobs)
+		if diff.Notice != "" {
+			m.cli.notice = diff.Notice
+			m.cli.noticeIsErr = diff.NoticeIsErr
 		}
-		if reprobe {
+		if diff.Reprobe {
 			if cmd := m.beginCLIInspect(); cmd != nil {
 				cmds = append(cmds, cmd)
 			}
@@ -673,7 +596,9 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	}
 	if _, ok := msg.(tea.KeyMsg); !ok {
 		if _, ok := msg.(tea.MouseMsg); !ok {
-			return m, nil, false
+			if _, ok := msg.(wheelBurstMsg); !ok {
+				return m, nil, false
+			}
 		}
 	}
 
@@ -681,6 +606,15 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	if m.screen == "cli-updating" {
 		watchID := m.cli.watchingClientID
 		job, hasJob := m.cliJobFor(watchID)
+		scrollUpdating := func(delta int) {
+			if page, ok := m.cliPage(); ok {
+				m.cli.updatingScroll = clampScroll(m.cli.updatingScroll, delta, page.MaxScroll)
+			}
+		}
+		if _, wheelSteps, isWheel := cliWheelDelta(msg); isWheel {
+			scrollUpdating(wheelSteps)
+			return m, nil, true
+		}
 		if mouse, ok := msg.(tea.MouseMsg); ok {
 			if mouse.Action == tea.MouseActionPress && mouse.Button == tea.MouseButtonLeft {
 				if page, ok := m.cliPage(); ok {
@@ -715,6 +649,14 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 				if hasJob && job.Status == cliJobStatusRunning {
 					return m, m.beginCLICancelJob(watchID, job.JobID), true
 				}
+			case "up", "k":
+				scrollUpdating(-1)
+			case "down", "j":
+				scrollUpdating(1)
+			case "pgup":
+				scrollUpdating(-max(1, m.height/2))
+			case "pgdown":
+				scrollUpdating(max(1, m.height/2))
 			}
 		}
 		return m, nil, true
@@ -724,15 +666,16 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	if m.screen == "cli-detail" {
 		st, hasSel := m.selectedCLIStatus()
 		job, hasJob := m.cliJobFor(st.ID)
+		scrollDetail := func(delta int) {
+			if page, ok := m.cliPage(); ok {
+				m.cli.detailScroll = clampScroll(m.cli.detailScroll, delta, page.MaxScroll)
+			}
+		}
+		if _, wheelSteps, isWheel := cliWheelDelta(msg); isWheel {
+			scrollDetail(wheelSteps)
+			return m, nil, true
+		}
 		if mouse, ok := msg.(tea.MouseMsg); ok {
-			if mouse.Button == tea.MouseButtonWheelDown {
-				m.cli.detailScroll++
-				return m, nil, true
-			}
-			if mouse.Button == tea.MouseButtonWheelUp {
-				m.cli.detailScroll = max(0, m.cli.detailScroll-1)
-				return m, nil, true
-			}
 			if mouse.Action == tea.MouseActionPress && mouse.Button == tea.MouseButtonLeft {
 				if page, ok := m.cliPage(); ok {
 					switch page.target(mouse.X, mouse.Y) {
@@ -745,6 +688,7 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 					case "cli:watch":
 						if hasSel && hasJob && job.Status == cliJobStatusRunning {
 							m.cli.watchingClientID = st.ID
+							m.cli.updatingScroll = 0
 							m.screen = "cli-updating"
 							return m, m.scheduleCLIJobPoll(), true
 						}
@@ -769,14 +713,14 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 				if hasSel && hasJob && job.TabID != "" {
 					return m, m.beginCLIFocusJob(st.ID, job.JobID), true
 				}
-			case "up":
-				m.cli.detailScroll = max(0, m.cli.detailScroll-1)
-			case "down":
-				m.cli.detailScroll++
+			case "up", "k":
+				scrollDetail(-1)
+			case "down", "j":
+				scrollDetail(1)
 			case "pgup":
-				m.cli.detailScroll = max(0, m.cli.detailScroll-max(1, m.height/2))
+				scrollDetail(-max(1, m.height/2))
 			case "pgdown":
-				m.cli.detailScroll += max(1, m.height/2)
+				scrollDetail(max(1, m.height/2))
 			}
 			return m, nil, true
 		}
@@ -820,15 +764,16 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 
 	// Sub-screen: Confirm update / install (scrollable so warnings are never hidden in short popups).
 	if m.screen == "cli-confirm-update" {
+		scrollConfirm := func(delta int) {
+			if page, ok := m.cliPage(); ok {
+				m.cli.confirmScroll = clampScroll(m.cli.confirmScroll, delta, page.MaxScroll)
+			}
+		}
+		if _, wheelSteps, isWheel := cliWheelDelta(msg); isWheel {
+			scrollConfirm(wheelSteps)
+			return m, nil, true
+		}
 		if mouse, ok := msg.(tea.MouseMsg); ok {
-			if mouse.Button == tea.MouseButtonWheelDown {
-				m.cli.confirmScroll++
-				return m, nil, true
-			}
-			if mouse.Button == tea.MouseButtonWheelUp {
-				m.cli.confirmScroll = max(0, m.cli.confirmScroll-1)
-				return m, nil, true
-			}
 			if mouse.Action == tea.MouseActionPress && mouse.Button == tea.MouseButtonLeft {
 				if page, ok := m.cliPage(); ok {
 					switch page.target(mouse.X, mouse.Y) {
@@ -861,14 +806,14 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 				return m.toggleCLIInstallSource()
 			case "enter":
 				return m.executeConfirmedCLIUpdate()
-			case "up":
-				m.cli.confirmScroll = max(0, m.cli.confirmScroll-1)
-			case "down":
-				m.cli.confirmScroll++
+			case "up", "k":
+				scrollConfirm(-1)
+			case "down", "j":
+				scrollConfirm(1)
 			case "pgup":
-				m.cli.confirmScroll = max(0, m.cli.confirmScroll-max(1, m.height/2))
+				scrollConfirm(-max(1, m.height/2))
 			case "pgdown":
-				m.cli.confirmScroll += max(1, m.height/2)
+				scrollConfirm(max(1, m.height/2))
 			}
 			return m, nil, true
 		}
@@ -877,41 +822,69 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 
 	// Main screen: cli-clients.
 	entries := m.cliVisibleEntries()
+	layout, _, _ := m.cliListLayout()
+	split := layout.Split
+	scrollPreview := func(delta int) {
+		if page, ok := m.cliPage(); ok {
+			m.cli.previewScroll = clampScroll(m.cli.previewScroll, delta, page.MaxScroll)
+		}
+	}
+	if wheelMouse, wheelSteps, isWheel := cliWheelDelta(msg); isWheel {
+		if layout.ContainsRight(wheelMouse.X) {
+			scrollPreview(wheelSteps)
+		} else if len(entries) > 0 {
+			nextCur := max(0, min(len(entries)-1, m.cli.cursor+wheelSteps))
+			if nextCur != m.cli.cursor {
+				m.cli.cursor = nextCur
+				m.cli.previewScroll = 0
+			}
+		}
+		return m, nil, true
+	}
 	if mouse, ok := msg.(tea.MouseMsg); ok {
-		if mouse.Button == tea.MouseButtonWheelDown && len(entries) > 0 {
-			m.cli.cursor = min(len(entries)-1, m.cli.cursor+1)
-			return m, nil, true
-		}
-		if mouse.Button == tea.MouseButtonWheelUp && len(entries) > 0 {
-			m.cli.cursor = max(0, m.cli.cursor-1)
-			return m, nil, true
-		}
 		if mouse.Action != tea.MouseActionPress || mouse.Button != tea.MouseButtonLeft {
 			return m, nil, true
 		}
 		page, _ := m.cliPage()
 		target := page.target(mouse.X, mouse.Y)
+		if target == "cli-pane:right" {
+			if split {
+				m.cli.rightActive = true
+			}
+			return m, nil, true
+		}
 		if target == "cli-toggle:missing" {
+			wasRight := m.cli.rightActive && split
+			m.cli.rightActive = false
 			for i, entry := range entries {
 				if entry.isToggle {
-					if m.cli.cursor == i {
+					if !wasRight && m.cli.cursor == i {
 						m.cli.showMissing = !m.cli.showMissing
 						m.clampCLICursor()
+						m.cli.previewScroll = 0
 						return m, nil, true
 					}
-					m.cli.cursor = i
+					if m.cli.cursor != i {
+						m.cli.cursor = i
+						m.cli.previewScroll = 0
+					}
 					return m, nil, true
 				}
 			}
 		}
 		if strings.HasPrefix(target, "cli-row:") {
 			id := strings.TrimPrefix(target, "cli-row:")
+			wasRight := m.cli.rightActive && split
+			m.cli.rightActive = false
 			for i, entry := range entries {
 				if !entry.isToggle && entry.status.ID == id {
-					if m.cli.cursor == i {
+					if !wasRight && m.cli.cursor == i {
 						return m.cliActivatePrimary(entry.status)
 					}
-					m.cli.cursor = i
+					if m.cli.cursor != i {
+						m.cli.cursor = i
+						m.cli.previewScroll = 0
+					}
 					return m, nil, true
 				}
 			}
@@ -920,9 +893,11 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		case "cli:toggle-missing":
 			m.cli.showMissing = !m.cli.showMissing
 			m.clampCLICursor()
+			m.cli.previewScroll = 0
 		case "cli:watch":
 			if st, ok := m.selectedCLIStatus(); ok {
 				m.cli.watchingClientID = st.ID
+				m.cli.updatingScroll = 0
 				m.screen = "cli-updating"
 				return m, m.scheduleCLIJobPoll(), true
 			}
@@ -958,6 +933,10 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			m.cli.notice = ""
 			return m, m.beginCLIInspect(), true
 		case "cli:esc":
+			if m.cli.rightActive && split {
+				m.cli.rightActive = false
+				return m, nil, true
+			}
 			m.returnFromCLI()
 		}
 		return m, nil, true
@@ -965,22 +944,63 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 
 	if key, ok := msg.(tea.KeyMsg); ok {
 		switch key.String() {
-		case "esc", "q":
+		case "tab", "shift+tab":
+			if split {
+				m.cli.rightActive = !m.cli.rightActive
+			}
+			return m, nil, true
+		case "esc":
+			if m.cli.rightActive && split {
+				m.cli.rightActive = false
+				return m, nil, true
+			}
+			m.returnFromCLI()
+			return m, nil, true
+		case "q":
 			m.returnFromCLI()
 			return m, nil, true
 		case "up", "k":
-			if len(entries) > 0 {
+			if m.cli.rightActive && split {
+				scrollPreview(-1)
+			} else if len(entries) > 0 {
 				m.cli.cursor = (m.cli.cursor - 1 + len(entries)) % len(entries)
+				m.cli.previewScroll = 0
 			}
 		case "down", "j":
-			if len(entries) > 0 {
+			if m.cli.rightActive && split {
+				scrollPreview(1)
+			} else if len(entries) > 0 {
 				m.cli.cursor = (m.cli.cursor + 1) % len(entries)
+				m.cli.previewScroll = 0
+			}
+		case "pgup":
+			step := max(1, m.height/2)
+			if m.cli.rightActive && split {
+				scrollPreview(-step)
+			} else if len(entries) > 0 {
+				nextCur := max(0, m.cli.cursor-step)
+				if nextCur != m.cli.cursor {
+					m.cli.cursor = nextCur
+					m.cli.previewScroll = 0
+				}
+			}
+		case "pgdown":
+			step := max(1, m.height/2)
+			if m.cli.rightActive && split {
+				scrollPreview(step)
+			} else if len(entries) > 0 {
+				nextCur := min(len(entries)-1, m.cli.cursor+step)
+				if nextCur != m.cli.cursor {
+					m.cli.cursor = nextCur
+					m.cli.previewScroll = 0
+				}
 			}
 		case "enter", " ":
 			if entry, ok := m.selectedCLIEntry(); ok {
 				if entry.isToggle {
 					m.cli.showMissing = !m.cli.showMissing
 					m.clampCLICursor()
+					m.cli.previewScroll = 0
 					return m, nil, true
 				}
 				if key.String() == "enter" {
@@ -1033,6 +1053,7 @@ func (m harborModel) leaveCLIUpdatingToList() (tea.Model, tea.Cmd, bool) {
 		}
 		m.cli.noticeIsErr = false
 	}
+	m.cli.updatingScroll = 0
 	m.screen = "cli-clients"
 	return m, m.scheduleCLIJobPoll(), true
 }
@@ -1045,6 +1066,7 @@ func (m harborModel) openCLIUpdateConfirm() (tea.Model, tea.Cmd, bool) {
 	// If an update is already running for this client, jump straight to live progress.
 	if job, ok := m.cliJobFor(st.ID); ok && job.Status == cliJobStatusRunning {
 		m.cli.watchingClientID = st.ID
+		m.cli.updatingScroll = 0
 		m.screen = "cli-updating"
 		return m, m.scheduleCLIJobPoll(), true
 	}
@@ -1053,7 +1075,7 @@ func (m harborModel) openCLIUpdateConfirm() (tea.Model, tea.Cmd, bool) {
 	if source == "" {
 		source = cliInstallSourceOfficial
 	}
-	plan, err := buildCLIUpdatePlanWithSource(st, preferManaged, source)
+	plan, err := m.cliBuildUpdatePlan(st, preferManaged, source)
 	if err != nil {
 		m.cli.notice = err.Error()
 		m.cli.noticeIsErr = true
@@ -1083,7 +1105,7 @@ func (m harborModel) toggleCLIUpdateMethod() (tea.Model, tea.Cmd, bool) {
 	if nextManaged && nextSource == cliInstallSourceCNMirror {
 		nextSource = cliInstallSourceOfficial
 	}
-	plan, err := buildCLIUpdatePlanWithSource(st, nextManaged, nextSource)
+	plan, err := m.cliBuildUpdatePlan(st, nextManaged, nextSource)
 	if err != nil {
 		return m, nil, true
 	}
@@ -1105,7 +1127,7 @@ func (m harborModel) toggleCLIInstallSource() (tea.Model, tea.Cmd, bool) {
 	if m.cli.installSource == cliInstallSourceCNMirror {
 		nextSource = cliInstallSourceOfficial
 	}
-	plan, err := buildCLIUpdatePlanWithSource(st, m.cli.preferManaged, nextSource)
+	plan, err := m.cliBuildUpdatePlan(st, m.cli.preferManaged, nextSource)
 	if err != nil {
 		return m, nil, true
 	}
@@ -1121,6 +1143,7 @@ func (m harborModel) executeConfirmedCLIUpdate() (tea.Model, tea.Cmd, bool) {
 		return m, nil, true
 	}
 	plan := *m.cli.plan
+	m.cli.updatingScroll = 0
 	m.screen = "cli-updating"
 	return m, m.beginCLIStartUpdate(plan), true
 }
@@ -1140,4 +1163,19 @@ func (m harborModel) openCLISetPath() (tea.Model, tea.Cmd, bool) {
 	m.cli.pathErr = ""
 	m.screen = "cli-set-path"
 	return m, ti.Focus(), true
+}
+
+func cliWheelDelta(msg tea.Msg) (tea.MouseMsg, int, bool) {
+	if burst, ok := msg.(wheelBurstMsg); ok && burst.steps != 0 {
+		return burst.mouse, burst.steps, true
+	}
+	if mouse, ok := msg.(tea.MouseMsg); ok {
+		if mouse.Button == tea.MouseButtonWheelDown {
+			return mouse, 1, true
+		}
+		if mouse.Button == tea.MouseButtonWheelUp {
+			return mouse, -1, true
+		}
+	}
+	return tea.MouseMsg{}, 0, false
 }

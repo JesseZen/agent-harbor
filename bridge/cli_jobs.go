@@ -35,6 +35,7 @@ const (
 	cliStageActivating  = "activating"
 	cliStageRunning     = "running"
 	cliStageDone        = "done"
+	cliStageCancelled   = "cancelled"
 )
 
 var (
@@ -613,7 +614,7 @@ func cancelCLIUpdateJob(clientID, expectedJobID string) (cliUpdateJob, error) {
 		return cliUpdateJob{}, err
 	}
 	var job cliUpdateJob
-	var shouldSignal bool
+	var alreadyCancelled bool
 	err = withCLIJobLock(root, clientID, func() error {
 		cur, ok := readCLIUpdateJobRaw(root, clientID)
 		if !ok {
@@ -623,13 +624,17 @@ func cancelCLIUpdateJob(clientID, expectedJobID string) (cliUpdateJob, error) {
 		if expectedJobID != "" && cur.JobID != expectedJobID {
 			return errors.New("update job has already been superseded")
 		}
-		if cur.Status != cliJobStatusRunning {
+		if cur.Status == cliJobStatusCancelled {
 			job = cur
+			alreadyCancelled = true
 			return nil
 		}
-		shouldSignal = true
+		if cur.Status != cliJobStatusRunning {
+			return errors.New("no running update job found")
+		}
 		now := time.Now().UTC()
 		cur.Status = cliJobStatusCancelled
+		cur.Stage = cliStageCancelled
 		cur.FinishedAt = &now
 		cur.Message = "Update cancelled"
 		cur.LogTail = appendJobLog(cur.LogTail, "Cancelled by user.")
@@ -639,7 +644,7 @@ func cancelCLIUpdateJob(clientID, expectedJobID string) (cliUpdateJob, error) {
 		job = cur
 		return nil
 	})
-	if err != nil || !shouldSignal {
+	if err != nil || alreadyCancelled {
 		return job, err
 	}
 
@@ -805,17 +810,7 @@ func runCLIUpdateJob(ctx context.Context, root, clientID, jobID string, termOut 
 			mu.Unlock()
 			saveJob()
 		}
-		isStillActive := func() bool {
-			active := false
-			_ = withCLIJobLock(root, clientID, func() error {
-				if cur, ok := readCLIUpdateJobRaw(root, clientID); ok && cur.JobID == jobID && cur.Status == cliJobStatusRunning {
-					active = true
-				}
-				return nil
-			})
-			return active
-		}
-		updated, err := installManagedCLIForJob(ctx, job.ClientID, job.TargetVersion, job.ExpectedCustomPath, isStillActive, onProgress)
+		updated, err := installManagedCLIForJob(ctx, job.ClientID, job.TargetVersion, job.ExpectedCustomPath, jobID, onProgress)
 		if err != nil {
 			runErr = err
 		} else {
@@ -841,24 +836,43 @@ func runCLIUpdateJob(ctx context.Context, root, clientID, jobID string, termOut 
 			} else {
 				runErr = streamCommandUpdateJob(ctx, &job, &mu, saveJob, termOut)
 				if runErr == nil {
-					clearCLIManagedAndCustomPreference(job.ClientID)
-					updated, probeErr := probeCLIClient(context.Background(), job.ClientID, os.Environ())
-					if probeErr == nil {
-						finalMsg = fmt.Sprintf("Updated %s to %s via %s", updated.Name, orUnknown(updated.Version), job.DisplayCommand)
-					} else {
-						finalMsg = fmt.Sprintf("Completed %s", job.DisplayCommand)
+					stillRunning := false
+					_ = withCLIJobLock(root, clientID, func() error {
+						if cur, ok := readCLIUpdateJobRaw(root, clientID); ok && cur.JobID == jobID && cur.Status == cliJobStatusRunning {
+							stillRunning = true
+						}
+						return nil
+					})
+					if stillRunning {
+						clearCLIManagedAndCustomPreference(job.ClientID)
+						updated, probeErr := probeCLIClient(context.Background(), job.ClientID, os.Environ())
+						if probeErr == nil {
+							finalMsg = fmt.Sprintf("Updated %s to %s via %s", updated.Name, orUnknown(updated.Version), job.DisplayCommand)
+						} else {
+							finalMsg = fmt.Sprintf("Completed %s", job.DisplayCommand)
+						}
 					}
 				}
 			}
 		}
 	}
 
-	// Atomically finalize ONLY if this exact JobID is still `running`.
+	// Atomically finalize ONLY if this exact JobID is still `running` (managed
+	// activation already finalized to `succeeded` under cliJobLock).
 	var finalSnap cliUpdateJob
 	var finalized bool
 	_ = withCLIJobLock(root, clientID, func() error {
 		cur, ok := readCLIUpdateJobRaw(root, clientID)
-		if !ok || cur.JobID != jobID || cur.Status != cliJobStatusRunning {
+		if !ok || cur.JobID != jobID {
+			finalSnap = cur
+			return nil
+		}
+		if cur.Status == cliJobStatusSucceeded && runErr == nil {
+			finalSnap = cur
+			finalized = true
+			return nil
+		}
+		if cur.Status != cliJobStatusRunning {
 			finalSnap = cur
 			return nil
 		}

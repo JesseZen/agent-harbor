@@ -740,10 +740,10 @@ func installManagedCLI(ctx context.Context, clientID string) (cliStatus, error) 
 }
 
 func installManagedCLIWithProgress(ctx context.Context, clientID string, onProgress cliProgressFunc) (cliStatus, error) {
-	return installManagedCLIForJob(ctx, clientID, "", "", nil, onProgress)
+	return installManagedCLIForJob(ctx, clientID, "", "", "", onProgress)
 }
 
-func installManagedCLIForJob(ctx context.Context, clientID, targetVersion, expectedCustomPath string, isStillActive func() bool, onProgress cliProgressFunc) (cliStatus, error) {
+func installManagedCLIForJob(ctx context.Context, clientID, targetVersion, expectedCustomPath, activeJobID string, onProgress cliProgressFunc) (cliStatus, error) {
 	adapter, ok := findCLIAdapter(clientID)
 	if !ok {
 		return cliStatus{}, fmt.Errorf("unknown CLI client %q", clientID)
@@ -761,7 +761,7 @@ func installManagedCLIForJob(ctx context.Context, clientID, targetVersion, expec
 	if err != nil {
 		return cliStatus{}, err
 	}
-	return installManagedCLIFromArtifact(ctx, adapter, artifact, expectedCustomPath, isStillActive, onProgress)
+	return installManagedCLIFromArtifact(ctx, adapter, artifact, expectedCustomPath, activeJobID, onProgress)
 }
 
 func installManagedCLIFromArchive(ctx context.Context, clientID, archivePath, expectedSHA string) (cliStatus, error) {
@@ -784,10 +784,10 @@ func installManagedCLIFromArchive(ctx context.Context, clientID, archivePath, ex
 		SHA256:      strings.ToLower(strings.TrimSpace(expectedSHA)),
 		Format:      format,
 	}
-	return installManagedCLIFromArtifact(ctx, adapter, artifact, "", nil, nil)
+	return installManagedCLIFromArtifact(ctx, adapter, artifact, "", "", nil)
 }
 
-func installManagedCLIFromArtifact(ctx context.Context, adapter cliClientAdapter, artifact cliPackageArtifact, expectedCustomPath string, isStillActive func() bool, onProgress cliProgressFunc) (cliStatus, error) {
+func installManagedCLIFromArtifact(ctx context.Context, adapter cliClientAdapter, artifact cliPackageArtifact, expectedCustomPath, activeJobID string, onProgress cliProgressFunc) (cliStatus, error) {
 	root, err := bridgeHome()
 	if err != nil {
 		return cliStatus{}, err
@@ -880,102 +880,132 @@ func installManagedCLIFromArtifact(ctx context.Context, adapter cliClientAdapter
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if isStillActive != nil && !isStillActive() {
-				return context.Canceled
-			}
-			state, err := readCLIClientsState(root)
-			if err != nil {
-				return fmt.Errorf("refusing to activate install with unreadable cli-clients.json: %w", err)
-			}
-			if expectedCustomPath != "" || state.Clients[adapter.id()].CustomPath != "" {
-				if state.Clients[adapter.id()].CustomPath != expectedCustomPath {
-					return fmt.Errorf("%s custom path changed during update; refusing to overwrite new override", adapter.name())
-				}
-			}
-
 			currentLink := filepath.Join(managedBase, "current")
 			previousLink := filepath.Join(managedBase, "previous")
-			oldCurrentTarget := ""
-			hadOldCurrent := false
-			oldPrevTarget := ""
-			hadOldPrev := false
-			legacyDirBackup := ""
-
-			if info, lstatErr := os.Lstat(previousLink); lstatErr == nil && info.Mode()&os.ModeSymlink != 0 {
-				if t, rErr := os.Readlink(previousLink); rErr == nil {
-					oldPrevTarget = t
-					hadOldPrev = true
+			activateLocked := func() error {
+				state, err := readCLIClientsState(root)
+				if err != nil {
+					return fmt.Errorf("refusing to activate install with unreadable cli-clients.json: %w", err)
 				}
-			}
-			if info, lstatErr := os.Lstat(currentLink); lstatErr == nil {
-				if info.Mode()&os.ModeSymlink != 0 {
-					if t, rErr := os.Readlink(currentLink); rErr == nil {
-						oldCurrentTarget = t
+				if expectedCustomPath != "" || state.Clients[adapter.id()].CustomPath != "" {
+					if state.Clients[adapter.id()].CustomPath != expectedCustomPath {
+						return fmt.Errorf("%s custom path changed during update; refusing to overwrite new override", adapter.name())
+					}
+				}
+
+				oldCurrentTarget := ""
+				hadOldCurrent := false
+				oldPrevTarget := ""
+				hadOldPrev := false
+				legacyDirBackup := ""
+
+				if info, lstatErr := os.Lstat(previousLink); lstatErr == nil && info.Mode()&os.ModeSymlink != 0 {
+					if t, rErr := os.Readlink(previousLink); rErr == nil {
+						oldPrevTarget = t
+						hadOldPrev = true
+					}
+				}
+				if info, lstatErr := os.Lstat(currentLink); lstatErr == nil {
+					if info.Mode()&os.ModeSymlink != 0 {
+						if t, rErr := os.Readlink(currentLink); rErr == nil {
+							oldCurrentTarget = t
+							hadOldCurrent = true
+						}
+					} else if info.IsDir() {
+						legacyDirBackup = filepath.Join(releasesDir, "legacy-"+randomHexToken(4))
+						if err := os.Rename(currentLink, legacyDirBackup); err != nil {
+							return fmt.Errorf("failed to migrate existing managed directory: %w", err)
+						}
+						oldCurrentTarget = filepath.Join("releases", filepath.Base(legacyDirBackup))
 						hadOldCurrent = true
 					}
-				} else if info.IsDir() {
-					legacyDirBackup = filepath.Join(releasesDir, "legacy-"+randomHexToken(4))
-					if err := os.Rename(currentLink, legacyDirBackup); err != nil {
-						return fmt.Errorf("failed to migrate existing managed directory: %w", err)
-					}
-					oldCurrentTarget = filepath.Join("releases", filepath.Base(legacyDirBackup))
-					hadOldCurrent = true
 				}
-			}
 
-			relTarget := filepath.Join("releases", releaseToken)
-			tmpLink := filepath.Join(managedBase, ".current-next-"+releaseToken)
-			_ = os.Remove(tmpLink)
-			if err := os.Symlink(relTarget, tmpLink); err != nil {
-				if legacyDirBackup != "" {
-					_ = os.Rename(legacyDirBackup, currentLink)
-				}
-				return fmt.Errorf("failed to stage activation symlink: %w", err)
-			}
-			if err := os.Rename(tmpLink, currentLink); err != nil {
+				relTarget := filepath.Join("releases", releaseToken)
+				tmpLink := filepath.Join(managedBase, ".current-next-"+releaseToken)
 				_ = os.Remove(tmpLink)
-				if legacyDirBackup != "" {
-					_ = os.Rename(legacyDirBackup, currentLink)
+				if err := os.Symlink(relTarget, tmpLink); err != nil {
+					if legacyDirBackup != "" {
+						_ = os.Rename(legacyDirBackup, currentLink)
+					}
+					return fmt.Errorf("failed to stage activation symlink: %w", err)
 				}
-				return fmt.Errorf("failed to activate new managed %s copy: %w", adapter.name(), err)
-			}
+				if err := os.Rename(tmpLink, currentLink); err != nil {
+					_ = os.Remove(tmpLink)
+					if legacyDirBackup != "" {
+						_ = os.Rename(legacyDirBackup, currentLink)
+					}
+					return fmt.Errorf("failed to activate new managed %s copy: %w", adapter.name(), err)
+				}
 
-			if hadOldCurrent && oldCurrentTarget != relTarget {
-				tmpPrev := filepath.Join(managedBase, ".previous-next-"+releaseToken)
-				_ = os.Remove(tmpPrev)
-				if os.Symlink(oldCurrentTarget, tmpPrev) == nil {
-					if os.Rename(tmpPrev, previousLink) != nil {
-						_ = os.Remove(tmpPrev)
+				if hadOldCurrent && oldCurrentTarget != relTarget {
+					tmpPrev := filepath.Join(managedBase, ".previous-next-"+releaseToken)
+					_ = os.Remove(tmpPrev)
+					if os.Symlink(oldCurrentTarget, tmpPrev) == nil {
+						if os.Rename(tmpPrev, previousLink) != nil {
+							_ = os.Remove(tmpPrev)
+						}
 					}
 				}
+
+				now := time.Now().UTC()
+				ver := detectedVer
+				if ver == "" {
+					ver = artifact.Version
+				}
+				sha := fileSHA256(filepath.Join(releaseDir, adapter.binaryName()))
+				state.Clients[adapter.id()] = cliClientRecord{
+					Name:             adapter.name(),
+					Binary:           adapter.binaryName(),
+					Managed:          true,
+					CustomPath:       "",
+					InstalledVersion: ver,
+					SHA256:           sha,
+					UpdatedAt:        &now,
+				}
+				if err := writeCLIClientsState(root, state); err != nil {
+					if legacyDirBackup != "" {
+						_ = os.Remove(currentLink)
+						_ = os.Rename(legacyDirBackup, currentLink)
+					} else {
+						restoreSymlinkTarget(currentLink, oldCurrentTarget, hadOldCurrent)
+					}
+					restoreSymlinkTarget(previousLink, oldPrevTarget, hadOldPrev)
+					return fmt.Errorf("failed to commit CLI state (rolled back activation): %w", err)
+				}
+				cleanupRelease = false
+				return nil
 			}
 
-			now := time.Now().UTC()
-			ver := detectedVer
-			if ver == "" {
-				ver = artifact.Version
-			}
-			sha := fileSHA256(filepath.Join(releaseDir, adapter.binaryName()))
-			state.Clients[adapter.id()] = cliClientRecord{
-				Name:             adapter.name(),
-				Binary:           adapter.binaryName(),
-				Managed:          true,
-				CustomPath:       "",
-				InstalledVersion: ver,
-				SHA256:           sha,
-				UpdatedAt:        &now,
-			}
-			if err := writeCLIClientsState(root, state); err != nil {
-				if legacyDirBackup != "" {
-					_ = os.Remove(currentLink)
-					_ = os.Rename(legacyDirBackup, currentLink)
-				} else {
-					restoreSymlinkTarget(currentLink, oldCurrentTarget, hadOldCurrent)
+			// Serialize activation and terminal job status with cancelCLIUpdateJob
+			// under cliJobLock (always nested inside cli-clients.lock) so cancel and
+			// activation can never split-brain.
+			if activeJobID != "" {
+				if err := withCLIJobLock(root, adapter.id(), func() error {
+					cur, ok := readCLIUpdateJobRaw(root, adapter.id())
+					if !ok || cur.JobID != activeJobID || cur.Status != cliJobStatusRunning {
+						return context.Canceled
+					}
+					if err := activateLocked(); err != nil {
+						return err
+					}
+					now := time.Now().UTC()
+					ver := firstNonEmpty(detectedVer, artifact.Version)
+					msg := fmt.Sprintf("Installed Harbor-managed %s %s", adapter.name(), ver)
+					cur.Status = cliJobStatusSucceeded
+					cur.Stage = cliStageDone
+					cur.Percent = 100
+					cur.FinishedAt = &now
+					cur.UpdatedAt = now
+					cur.Message = msg
+					cur.LogTail = appendJobLog(cur.LogTail, msg)
+					return writeCLIUpdateJobLocked(root, cur)
+				}); err != nil {
+					return err
 				}
-				restoreSymlinkTarget(previousLink, oldPrevTarget, hadOldPrev)
-				return fmt.Errorf("failed to commit CLI state (rolled back activation): %w", err)
+			} else if err := activateLocked(); err != nil {
+				return err
 			}
-			cleanupRelease = false
 
 			keep := map[string]bool{releaseToken: true}
 			if prevTarget, err := os.Readlink(previousLink); err == nil {
@@ -1110,22 +1140,27 @@ func verifyReviewedCLIUpdatePlan(ctx context.Context, expectedPlan cliUpdatePlan
 	if err != nil {
 		return cliStatus{}, cliUpdatePlan{}, err
 	}
+	plan, err := rebuildReviewedCLIUpdatePlan(st, expectedPlan)
+	return st, plan, err
+}
+
+func rebuildReviewedCLIUpdatePlan(st cliStatus, expectedPlan cliUpdatePlan) (cliUpdatePlan, error) {
 	installSource := expectedPlan.InstallSource
 	if installSource == "" {
 		installSource = cliInstallSourceOfficial
 	}
 	currentPlan, err := buildCLIUpdatePlanWithSource(st, expectedPlan.Method == "managed", installSource)
 	if err != nil {
-		return st, cliUpdatePlan{}, err
+		return cliUpdatePlan{}, err
 	}
 	if currentPlan.Method != expectedPlan.Method || currentPlan.Source != expectedPlan.Source || currentPlan.InstallSource != installSource || currentPlan.ExpectedCustomPath != expectedPlan.ExpectedCustomPath || !slices.Equal(currentPlan.Command, expectedPlan.Command) || !slices.Equal(currentPlan.Env, expectedPlan.Env) {
-		return st, cliUpdatePlan{}, fmt.Errorf("%s installation changed since confirmation; review update again", st.Name)
+		return cliUpdatePlan{}, fmt.Errorf("%s installation changed since confirmation; review update again", st.Name)
 	}
 	// Preserve the reviewed target version when confirmed.
 	if expectedPlan.TargetVersion != "" && expectedPlan.TargetVersion != "latest" {
 		currentPlan.TargetVersion = expectedPlan.TargetVersion
 	}
-	return st, currentPlan, nil
+	return currentPlan, nil
 }
 
 func executeReviewedCLIUpdate(ctx context.Context, expectedPlan cliUpdatePlan) (cliStatus, string, error) {
@@ -1134,7 +1169,7 @@ func executeReviewedCLIUpdate(ctx context.Context, expectedPlan cliUpdatePlan) (
 		return st, "", err
 	}
 	if currentPlan.Method == "managed" {
-		updated, err := installManagedCLIForJob(ctx, currentPlan.ClientID, currentPlan.TargetVersion, currentPlan.ExpectedCustomPath, nil, nil)
+		updated, err := installManagedCLIForJob(ctx, currentPlan.ClientID, currentPlan.TargetVersion, currentPlan.ExpectedCustomPath, "", nil)
 		if err != nil {
 			return st, "", err
 		}
@@ -1174,7 +1209,11 @@ func executeReviewedCLIUpdate(ctx context.Context, expectedPlan cliUpdatePlan) (
 }
 
 func setCLICustomPath(ctx context.Context, clientID, rawPath string) (cliStatus, error) {
-	adapter, ok := findOrCreateCLIAdapter(clientID)
+	return setCLICustomPathWithLookup(ctx, clientID, rawPath, findOrCreateCLIAdapter)
+}
+
+func setCLICustomPathWithLookup(ctx context.Context, clientID, rawPath string, lookup func(string) (cliClientAdapter, bool)) (cliStatus, error) {
+	adapter, ok := lookup(clientID)
 	if !ok {
 		return cliStatus{}, fmt.Errorf("invalid CLI client name %q", clientID)
 	}
@@ -1182,15 +1221,10 @@ func setCLICustomPath(ctx context.Context, clientID, rawPath string) (cliStatus,
 	if trimmed == "" {
 		return clearCLICustomPath(ctx, clientID)
 	}
-	if strings.HasPrefix(trimmed, "~/") {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			trimmed = filepath.Join(home, trimmed[2:])
-		}
+	trimmed, err := resolveCLIAbsoluteCustomPath(trimmed)
+	if err != nil {
+		return cliStatus{}, err
 	}
-	if !filepath.IsAbs(trimmed) {
-		return cliStatus{}, errors.New("custom executable path must be an absolute path")
-	}
-	trimmed = filepath.Clean(trimmed)
 	resolved, _, err := adapter.validateBinary(trimmed)
 	if err != nil {
 		return cliStatus{}, fmt.Errorf("invalid %s executable: %w", adapter.name(), err)
@@ -1216,6 +1250,18 @@ func setCLICustomPath(ctx context.Context, clientID, rawPath string) (cliStatus,
 		return cliStatus{}, err
 	}
 	return probeCLIClient(ctx, adapter.id(), os.Environ())
+}
+
+func resolveCLIAbsoluteCustomPath(path string) (string, error) {
+	if strings.HasPrefix(path, "~/") {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			path = filepath.Join(home, path[2:])
+		}
+	}
+	if !filepath.IsAbs(path) {
+		return "", errors.New("custom executable path must be an absolute path")
+	}
+	return filepath.Clean(path), nil
 }
 
 func clearCLICustomPath(ctx context.Context, clientID string) (cliStatus, error) {

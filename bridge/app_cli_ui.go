@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -10,8 +9,6 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 )
-
-func osEnviron() []string { return os.Environ() }
 
 func (m harborModel) cliPage() (uiPage, bool) {
 	if !strings.HasPrefix(m.screen, "cli-") {
@@ -93,59 +90,6 @@ func formatCLIJobElapsed(job cliUpdateJob) string {
 	return fmt.Sprintf("%02d:%02d", secs/60, secs%60)
 }
 
-func formatCLIProgressBar(percent, barWidth int) string {
-	if barWidth < 6 {
-		barWidth = 6
-	}
-	if percent < 0 {
-		percent = 0
-	}
-	if percent > 100 {
-		percent = 100
-	}
-	filled := barWidth * percent / 100
-	if filled > barWidth {
-		filled = barWidth
-	}
-	fillChar := "▆"
-	emptyChar := "─"
-	if asciiUI() {
-		fillChar = "#"
-		emptyChar = "-"
-	}
-	return paint(fg("title"), strings.Repeat(fillChar, filled)) +
-		paint(fg("border"), strings.Repeat(emptyChar, barWidth-filled))
-}
-
-func formatCLIIndeterminateBar(startedAt time.Time, barWidth int) string {
-	if barWidth < 8 {
-		barWidth = 8
-	}
-	segLen := max(3, barWidth/4)
-	span := max(1, barWidth-segLen)
-	ticks := 0
-	if !startedAt.IsZero() {
-		ticks = int(time.Since(startedAt) / (250 * time.Millisecond))
-		if ticks < 0 {
-			ticks = 0
-		}
-	}
-	// Bounce back and forth smoothly across the bar.
-	cycle := span * 2
-	pos := ticks % cycle
-	if pos > span {
-		pos = cycle - pos
-	}
-	fillChar, emptyChar := "▆", "─"
-	if asciiUI() {
-		fillChar, emptyChar = "#", "-"
-	}
-	left := strings.Repeat(emptyChar, pos)
-	mid := strings.Repeat(fillChar, segLen)
-	right := strings.Repeat(emptyChar, max(0, barWidth-pos-segLen))
-	return paint(fg("border"), left) + paint(fg("title"), mid) + paint(fg("border"), right)
-}
-
 func formatCLIJobProgressBadge(job cliUpdateJob) string {
 	if job.Percent > 0 {
 		return fmt.Sprintf("Updating %d%%", job.Percent)
@@ -153,7 +97,76 @@ func formatCLIJobProgressBadge(job cliUpdateJob) string {
 	return "Updating " + formatCLIJobElapsed(job)
 }
 
+func cliColumnsSpec() uiColumnsSpec {
+	return uiColumnsSpec{
+		MinWidth:    90,
+		MinHeight:   8,
+		LeftPercent: 42,
+		MinLeft:     32,
+		MaxLeft:     44,
+		MinRight:    24,
+	}
+}
+
+func (m harborModel) cliStatusLine() string {
+	if m.cli.loading && len(m.cli.statuses) > 0 {
+		return paint(fg("value"), "Probing installed CLI clients…")
+	}
+	if m.cli.checking {
+		return paint(fg("value"), "Checking upstream release channels…")
+	}
+	if m.cli.notice != "" {
+		role := "value"
+		if m.cli.noticeIsErr {
+			role = "bad"
+		}
+		return paint(fg(role), cleanUI(m.cli.notice))
+	}
+	return ""
+}
+
+func (m harborModel) cliListLayout() (uiColumnLayout, int, uiPage) {
+	statusLines := 0
+	if m.cliStatusLine() != "" {
+		statusLines = 1
+	}
+	splitFooter := m.cliListFooterFor(true)
+	splitBar := splitFooter.shortcutBar()
+	splitBodyH := max(1, m.height-1-statusLines-len(splitBar.Lines))
+	layout := resolveUIColumnLayout(m.width, splitBodyH, cliColumnsSpec())
+	if layout.Split {
+		return layout, splitBodyH, splitFooter
+	}
+	narrowFooter := m.cliListFooterFor(false)
+	narrowBar := narrowFooter.shortcutBar()
+	narrowBottom := statusLines
+	if _, ok := m.selectedCLIEntry(); ok {
+		narrowBottom++
+	}
+	narrowBodyH := max(1, m.height-1-narrowBottom-len(narrowBar.Lines))
+	return resolveUIColumnLayout(m.width, narrowBodyH, cliColumnsSpec()), narrowBodyH, narrowFooter
+}
+
+func (m harborModel) cliIsSplit() bool {
+	layout, _, _ := m.cliListLayout()
+	return layout.Split
+}
+
+func (m harborModel) cliListHint(split bool) string {
+	if !split {
+		return "↑↓/jk select · ? help"
+	}
+	if m.cli.rightActive {
+		return "↑↓/jk PgUp/PgDn scroll · ⇥ list · ? help"
+	}
+	return "↑↓/jk select · ⇥ pane · ? help"
+}
+
 func (m harborModel) cliListFooter() uiPage {
+	return m.cliListFooterFor(m.cliIsSplit())
+}
+
+func (m harborModel) cliListFooterFor(split bool) uiPage {
 	f := newUIPage(m.width, m.height)
 	entry, hasEntry := m.selectedCLIEntry()
 	if hasEntry && entry.isToggle {
@@ -178,7 +191,7 @@ func (m harborModel) cliListFooter() uiPage {
 			{ID: "cli:refresh", Key: "r", Label: "Refresh"},
 			{ID: "cli:esc", Key: "Esc", Label: "Back"},
 		}, "")
-		f.Hint = "↑↓/jk select · ? help"
+		f.Hint = m.cliListHint(split)
 		return f
 	}
 	st, hasSel := m.selectedCLIStatus()
@@ -202,7 +215,7 @@ func (m harborModel) cliListFooter() uiPage {
 			actions = append(actions, uiAction{ID: "cli:cancel-job", Key: "x", Label: "Cancel"})
 			actions = append(actions, uiAction{ID: "cli:esc", Key: "Esc", Label: "Back"})
 			f.shortcuts(actions, "")
-			f.Hint = "↑↓/jk select · ? help"
+			f.Hint = m.cliListHint(split)
 			return f
 		}
 
@@ -210,13 +223,13 @@ func (m harborModel) cliListFooter() uiPage {
 		if !st.Installed {
 			uLabel = "Install"
 		}
-		_, planErr := buildCLIUpdatePlan(st, st.Source == cliSourceManaged || !st.Installed)
+		_, planErr := m.cliBuildUpdatePlan(st, st.Source == cliSourceManaged || !st.Installed, m.cli.installSource)
 		disabled := ""
 		if planErr != nil {
 			disabled = "unavailable"
 		}
 		primaryUpdate := (st.UpdateAvailable || !st.Installed) && planErr == nil
-		if m.width >= 90 && primaryUpdate {
+		if split && primaryUpdate {
 			actions = append(actions,
 				uiAction{ID: "cli:update", Key: "Enter", Label: uLabel, Primary: true},
 				uiAction{ID: "cli:detail", Key: "i", Label: "Details"},
@@ -247,7 +260,7 @@ func (m harborModel) cliListFooter() uiPage {
 		uiAction{ID: "cli:esc", Key: "Esc", Label: "Back"},
 	)
 	f.shortcuts(actions, "")
-	f.Hint = "↑↓/jk select · ? help"
+	f.Hint = m.cliListHint(split)
 	return f
 }
 
@@ -255,23 +268,12 @@ func (m harborModel) cliListPage() uiPage {
 	p := newUIPage(m.width, m.height)
 	p.title("CLI clients")
 
-	footer := m.cliListFooter()
-	bar := footer.shortcutBar()
+	layout, bodyH, footer := m.cliListLayout()
+	split := layout.Split
+	rightActive := m.cli.rightActive && split
+	leftActive := !rightActive
+	statusLine := m.cliStatusLine()
 
-	var statusLine string
-	if m.cli.loading && len(m.cli.statuses) > 0 {
-		statusLine = paint(fg("value"), "Probing installed CLI clients…")
-	} else if m.cli.checking {
-		statusLine = paint(fg("value"), "Checking upstream release channels…")
-	} else if m.cli.notice != "" {
-		role := "value"
-		if m.cli.noticeIsErr {
-			role = "bad"
-		}
-		statusLine = paint(fg(role), cleanUI(m.cli.notice))
-	}
-
-	split := p.Width >= 90
 	bottomLines := []string{}
 	if !split {
 		if entry, ok := m.selectedCLIEntry(); ok {
@@ -307,12 +309,6 @@ func (m harborModel) cliListPage() uiPage {
 		bottomLines = append(bottomLines, ansi.Truncate(statusLine, max(1, p.Width-2), "…"))
 	}
 
-	top := len(p.Lines)
-	bodyH := max(1, m.height-top-len(bottomLines)-len(bar.Lines))
-	if bodyH < 8 {
-		split = false
-	}
-
 	innerW := max(1, p.Width-2)
 	if len(m.cli.statuses) == 0 {
 		if m.cli.loading {
@@ -335,21 +331,11 @@ func (m harborModel) cliListPage() uiPage {
 			installedCount++
 		}
 	}
+	rightMaxScroll := 0
 	if split {
-		leftW := min(44, max(32, innerW*42/100))
-		dividerW := 3
-		rightW := max(24, innerW-leftW-dividerW)
-
-		// Build left pane lines (header + selection-relative scrollable viewport).
-		type leftRow struct {
-			text  string
-			hitID string
-		}
+		left, right := layout.newPanes()
 		listCap := max(1, bodyH-1)
-		start := 0
-		if m.cli.cursor >= listCap {
-			start = m.cli.cursor - listCap + 1
-		}
+		start := max(0, min(m.cli.cursor-listCap+1, max(0, len(entries)-listCap)))
 		end := min(len(entries), start+listCap)
 		bandTitle := "Installed"
 		bandMeta := strconv.Itoa(installedCount)
@@ -359,72 +345,56 @@ func (m harborModel) cliListPage() uiPage {
 		} else if len(entries) > listCap {
 			bandMeta = fmt.Sprintf("%d–%d/%d", start+1, end, len(entries))
 		}
-		bandPage := newUIPage(leftW+2, 2)
-		bandPage.groupBand(bandTitle, bandMeta)
-		leftRows := []leftRow{{text: bandPage.Lines[0]}}
-		for i := start; i < end; i++ {
-			entry := entries[i]
+		left.groupBand(bandTitle, bandMeta)
+		left.PinnedTop = 1
+		for i, entry := range entries {
 			id := entry.hitID()
-			var rowText string
+			y := len(left.Lines)
 			if entry.isToggle {
-				rowText = m.renderCLIToggleRow(entry, leftW, i == m.cli.cursor, m.rowHover == id)
+				left.line(m.renderCLIToggleRow(entry, layout.LeftWidth, i == m.cli.cursor, leftActive, m.rowHover == id))
 			} else {
-				rowText = m.renderCLIRow(entry.status, leftW, i == m.cli.cursor, m.rowHover == id)
+				left.line(m.renderCLIRow(entry.status, layout.LeftWidth, i == m.cli.cursor, leftActive, m.rowHover == id))
 			}
-			leftRows = append(leftRows, leftRow{
-				text:  rowText,
-				hitID: id,
-			})
+			left.hit(id, 1, y, layout.LeftWidth, 1)
 		}
 
-		// Build right detail pane lines for focused client or toggle row.
-		rightRows := []string{}
 		if entry, ok := m.selectedCLIEntry(); ok {
+			textW := layout.RightTextWidth()
 			if entry.isToggle {
-				rightRows = renderCLITogglePreview(entry, rightW)
+				renderCLITogglePreview(&right, entry, textW, rightActive)
 			} else {
 				job, hasJob := m.cliJobFor(entry.status.ID)
-				rightRows = renderCLIDetailPreview(entry.status, job, hasJob, rightW)
+				m.renderCLIDetailPreview(&right, entry.status, job, hasJob, textW, rightActive)
 			}
 		}
 
-		divider := paint(fg("border"), " │ ")
-		for i := 0; i < bodyH; i++ {
-			y := len(p.Lines)
-			var leftText string
-			if i < len(leftRows) {
-				leftText = leftRows[i].text
-				if leftRows[i].hitID != "" {
-					p.hit(leftRows[i].hitID, 1, y, leftW, 1)
-				}
-			}
-			leftPad := strings.Repeat(" ", max(0, leftW-ansi.StringWidth(leftText)))
-			var rightText string
-			if i < len(rightRows) {
-				rightText = ansi.Truncate(rightRows[i], rightW, "…")
-			}
-			p.line(leftText + leftPad + divider + rightText)
-		}
+		res := p.columns(left, right, uiColumnsOptions{
+			Height:      bodyH,
+			LeftFocus:   m.cli.cursor + 1,
+			RightScroll: m.cli.previewScroll,
+			RightPaneID: "cli-pane:right",
+		})
+		rightMaxScroll = res.RightMaxScroll
 	} else {
-		start := 0
-		if m.cli.cursor >= bodyH {
-			start = m.cli.cursor - bodyH + 1
+		narrow := layout.newSinglePane()
+		rowW := innerW
+		if len(entries) > bodyH && uiColumnNeedsRailGap(p.Width, innerW) {
+			rowW = max(1, innerW-1)
 		}
-		for i := start; i < min(len(entries), start+bodyH); i++ {
-			entry := entries[i]
+		for i, entry := range entries {
 			id := entry.hitID()
-			y := len(p.Lines)
+			y := len(narrow.Lines)
 			if entry.isToggle {
-				p.line(m.renderCLIToggleRow(entry, innerW, i == m.cli.cursor, m.rowHover == id))
+				narrow.line(m.renderCLIToggleRow(entry, rowW, i == m.cli.cursor, true, m.rowHover == id))
 			} else {
-				p.line(m.renderCLIRow(entry.status, innerW, i == m.cli.cursor, m.rowHover == id))
+				narrow.line(m.renderCLIRow(entry.status, rowW, i == m.cli.cursor, true, m.rowHover == id))
 			}
-			p.hit(id, 1, y, innerW, 1)
+			narrow.hit(id, 1, y, rowW, 1)
 		}
-		for len(p.Lines)-top < bodyH {
-			p.line("")
-		}
-		p.scrollRail(top, bodyH, len(entries), start)
+		p.singleColumn(narrow, uiSingleColumnOptions{
+			Height: bodyH,
+			Focus:  m.cli.cursor,
+		})
 	}
 
 	for _, bl := range bottomLines {
@@ -432,10 +402,14 @@ func (m harborModel) cliListPage() uiPage {
 	}
 	p.Actions = footer.Actions
 	p.Hint = footer.Hint
-	return p.finish(0)
+	out := p.finish(0)
+	if split {
+		out.MaxScroll = rightMaxScroll
+	}
+	return out
 }
 
-func (m harborModel) renderCLIToggleRow(entry cliListEntry, width int, cursor, hovered bool) string {
+func (m harborModel) renderCLIToggleRow(entry cliListEntry, width int, cursor, activePane, hovered bool) string {
 	glyph := "▸"
 	if entry.expanded {
 		glyph = "▾"
@@ -446,13 +420,16 @@ func (m harborModel) renderCLIToggleRow(entry cliListEntry, width int, cursor, h
 			glyph = "v"
 		}
 	}
+	focused := cursor && activePane
 	marker := "  "
-	if cursor {
+	if focused {
 		marker = "> "
 	}
 	role := "value"
-	if cursor {
+	if focused {
 		role = "brand"
+	} else if cursor {
+		role = "section"
 	}
 	s := fg(role)
 	if hovered {
@@ -465,27 +442,25 @@ func (m harborModel) renderCLIToggleRow(entry cliListEntry, width int, cursor, h
 	return paint(s, prefix+text+trail)
 }
 
-func renderCLITogglePreview(entry cliListEntry, width int) []string {
+func renderCLITogglePreview(right *uiPage, entry cliListEntry, width int, active bool) {
 	title := fmt.Sprintf("Not installed (%d)", entry.hiddenCount)
-	lines := []string{
-		paint(fg("text").Bold(true), title),
-		"",
-	}
+	right.columnHeader(title, active)
+	right.PinnedTop = 1
+	right.line("")
 	actionHint := "Press Enter to expand and view clients that are not installed on this machine."
 	if entry.expanded {
 		actionHint = "Press Enter to collapse this section."
 	}
 	for _, ln := range strings.Split(ansi.Wrap(actionHint, max(12, width), ""), "\n") {
-		lines = append(lines, paint(fg("value"), ln))
+		right.line(paint(fg("value"), ln))
 	}
-	lines = append(lines, "")
+	right.line("")
 	for _, ln := range strings.Split(ansi.Wrap("Select any client after expanding to install it (u) or point Harbor to a custom executable path (p).", max(12, width), ""), "\n") {
-		lines = append(lines, paint(fg("muted"), ln))
+		right.line(paint(fg("muted"), ln))
 	}
-	return lines
 }
 
-func (m harborModel) renderCLIRow(st cliStatus, width int, cursor, hovered bool) string {
+func (m harborModel) renderCLIRow(st cliStatus, width int, cursor, activePane, hovered bool) string {
 	job, hasJob := m.cliJobFor(st.ID)
 	running := hasJob && job.Status == cliJobStatusRunning
 
@@ -497,16 +472,19 @@ func (m harborModel) renderCLIRow(st cliStatus, width int, cursor, hovered bool)
 		}
 		glyphRole = "title"
 	}
+	focused := cursor && activePane
 	marker := "  "
-	if cursor {
+	if focused {
 		marker = "> "
 	}
 	nameRole := "text"
 	if !st.Installed && !running {
 		nameRole = "muted"
 	}
-	if cursor {
+	if focused {
 		nameRole = "brand"
+	} else if cursor {
+		nameRole = "section"
 	}
 	styleFor := func(role string) lipgloss.Style {
 		s := fg(role)
@@ -577,15 +555,25 @@ func (m harborModel) renderCLIRow(st cliStatus, width int, cursor, hovered bool)
 	return out
 }
 
-func renderCLIDetailPreview(st cliStatus, job cliUpdateJob, hasJob bool, width int) []string {
-	addKV := func(lines *[]string, label, value, valRole string) {
+func (m harborModel) renderCLIDetailPreview(right *uiPage, st cliStatus, job cliUpdateJob, hasJob bool, width int, active bool) {
+	wrapW := max(12, width)
+	addWrappedKV := func(label, value, valRole string) {
 		if value == "" {
 			return
 		}
 		col := 14
-		pad := strings.Repeat(" ", max(2, col-ansi.StringWidth(label)))
-		avail := max(1, width-ansi.StringWidth(label)-len(pad))
-		*lines = append(*lines, paint(fg("text"), label+pad)+paint(fg(valRole), ansi.Truncate(cleanUI(value), avail, "…")))
+		labelW := ansi.StringWidth(label)
+		pad := strings.Repeat(" ", max(2, col-labelW))
+		prefixW := labelW + len(pad)
+		valW := max(8, wrapW-prefixW)
+		wrapped := strings.Split(ansi.Wrap(cleanUI(value), valW, ""), "\n")
+		for idx, part := range wrapped {
+			if idx == 0 {
+				right.line(paint(fg("text"), label+pad) + paint(fg(valRole), part))
+			} else {
+				right.line(strings.Repeat(" ", prefixW) + paint(fg(valRole), part))
+			}
+		}
 	}
 
 	if hasJob && job.Status == cliJobStatusRunning {
@@ -593,53 +581,49 @@ func renderCLIDetailPreview(st cliStatus, job cliUpdateJob, hasJob bool, width i
 		if asciiUI() {
 			spinGlyph = "~"
 		}
-		header := paint(fg("text").Bold(true), cleanUI(st.Name)) +
-			paint(fg("muted"), " · ") +
-			paint(fg("title"), spinGlyph+" Updating")
-		lines := []string{header}
-		addKV(&lines, "Action", job.DisplayCommand, "value")
-		addKV(&lines, "Stage", firstNonEmpty(job.Stage, "running"), "title")
-		addKV(&lines, "Elapsed", formatCLIJobElapsed(job), "value")
+		suffix := paint(fg("muted"), " · ") + paint(fg("title"), spinGlyph+" Updating")
+		right.line(columnHeaderLine(st.Name, suffix, active))
+		right.PinnedTop = 1
+		addWrappedKV("Action", job.DisplayCommand, "value")
+		addWrappedKV("Stage", firstNonEmpty(job.Stage, "running"), "title")
+		addWrappedKV("Elapsed", formatCLIJobElapsed(job), "value")
 		if job.TabID != "" {
-			addKV(&lines, "Tab", "Background Herdr tab (f to focus)", "muted")
+			addWrappedKV("Tab", "Background Herdr tab (f to focus)", "muted")
 		}
-		if job.TotalBytes > 0 {
-			barW := min(26, max(10, width-16))
-			bar := formatCLIProgressBar(job.Percent, barW)
-			stats := fmt.Sprintf(" %d%%  %.1f / %.1f MB", job.Percent, float64(job.Downloaded)/(1024*1024), float64(job.TotalBytes)/(1024*1024))
-			if job.SpeedBPS > 0 {
-				stats += fmt.Sprintf(" · %.1f MB/s", float64(job.SpeedBPS)/(1024*1024))
-			}
-			lines = append(lines, "", bar+paint(fg("value"), stats))
-		} else if job.Percent > 0 {
-			barW := min(26, max(10, width-12))
-			bar := formatCLIProgressBar(job.Percent, barW)
-			lines = append(lines, "", bar+paint(fg("value"), fmt.Sprintf(" %d%%", job.Percent)))
-		} else {
-			barW := min(26, max(10, width-16))
-			bar := formatCLIIndeterminateBar(job.StartedAt, barW)
-			lines = append(lines, "", bar+paint(fg("muted"), "  in progress"))
-		}
+		prog := summarizeCLIJobProgress(job)
+		right.line("")
+		right.line(renderProgressBar(uiProgressBar{
+			Fraction: prog.Fraction,
+			Meta:     prog.Meta,
+			Role:     prog.Role,
+			Width:    wrapW,
+		}, wrapW))
 		if len(job.LogTail) > 0 {
-			lines = append(lines, "", paint(fg("section"), "Recent output"))
-			start := max(0, len(job.LogTail)-5)
-			for _, ln := range job.LogTail[start:] {
-				lines = append(lines, paint(fg("muted"), ansi.Truncate("  "+cleanUI(ln), width, "…")))
+			right.line("")
+			right.line(paint(fg("section"), "Recent output"))
+			for _, ln := range job.LogTail {
+				for _, part := range strings.Split(ansi.Wrap("  "+cleanUI(ln), wrapW, ""), "\n") {
+					right.line(paint(fg("muted"), part))
+				}
 			}
 		}
-		lines = append(lines, "", paint(fg("muted"), ansi.Truncate("Press Enter to watch full progress · Esc is always safe.", width, "…")))
-		return lines
+		right.line("")
+		for _, part := range strings.Split(ansi.Wrap("Press Enter to watch full progress · Esc is always safe.", wrapW, ""), "\n") {
+			right.line(paint(fg("muted"), part))
+		}
+		return
 	}
 
 	glyph, glyphRole, compatLabel := cliCompatGlyphAndRole(st)
-	header := paint(fg("text").Bold(true), cleanUI(st.Name))
+	suffix := ""
 	if st.Installed && st.Version != "" {
-		header += paint(fg("value"), " "+cleanUI(st.Version))
+		suffix += paint(fg("value"), " "+cleanUI(st.Version))
 	}
-	header += paint(fg("muted"), "  ") + paint(fg(glyphRole), glyph+" "+compatLabel)
-	lines := []string{header}
+	suffix += paint(fg("muted"), "  ") + paint(fg(glyphRole), glyph+" "+compatLabel)
+	right.line(columnHeaderLine(st.Name, suffix, active))
+	right.PinnedTop = 1
 
-	_, planErr := buildCLIUpdatePlan(st, st.Source == cliSourceManaged || !st.Installed)
+	_, planErr := m.cliBuildUpdatePlan(st, st.Source == cliSourceManaged || !st.Installed, m.cli.installSource)
 	if st.UpdateAvailable && st.LatestVersion != "" {
 		arrow := "↑ "
 		if asciiUI() {
@@ -649,7 +633,9 @@ func renderCLIDetailPreview(st cliStatus, job cliUpdateJob, hasJob bool, width i
 		if planErr == nil {
 			hint += " · Enter or u to update"
 		}
-		lines = append(lines, paint(fg("warn"), ansi.Truncate(hint, max(1, width), "…")))
+		for _, part := range strings.Split(ansi.Wrap(hint, wrapW, ""), "\n") {
+			right.line(paint(fg("warn"), part))
+		}
 	} else if !st.Installed {
 		if planErr == nil {
 			hint := "Ready to install"
@@ -657,53 +643,73 @@ func renderCLIDetailPreview(st cliStatus, job cliUpdateJob, hasJob bool, width i
 				hint += " (" + cleanUI(st.LatestVersion) + ")"
 			}
 			hint += " · Enter or u to install"
-			lines = append(lines, paint(fg("brand"), ansi.Truncate(hint, max(1, width), "…")))
+			for _, part := range strings.Split(ansi.Wrap(hint, wrapW, ""), "\n") {
+				right.line(paint(fg("brand"), part))
+			}
 		} else {
-			lines = append(lines, paint(fg("muted"), ansi.Truncate("Install externally or press p to set executable path.", max(1, width), "…")))
+			for _, part := range strings.Split(ansi.Wrap("Install externally or press p to set executable path.", wrapW, ""), "\n") {
+				right.line(paint(fg("muted"), part))
+			}
 		}
 	}
-	lines = append(lines, "")
+	right.line("")
 
-	addKV(&lines, "Source", cliSourceDisplay(st), "value")
+	addWrappedKV("Source", cliSourceDisplay(st), "value")
 	if st.CustomPath != "" {
-		addKV(&lines, "Custom path", st.CustomPath, "section")
+		addWrappedKV("Custom path", st.CustomPath, "section")
 	}
 	if st.Path != "" {
-		addKV(&lines, "Executable", st.Path, "value")
+		addWrappedKV("Executable", st.Path, "value")
+	}
+	if st.ResolvedPath != "" && st.ResolvedPath != st.Path {
+		addWrappedKV("Resolved", st.ResolvedPath, "muted")
+	}
+	if st.SHA256 != "" {
+		addWrappedKV("SHA-256", st.SHA256, "muted")
 	}
 	if st.Capabilities != nil {
-		addKV(&lines, "Capabilities", cliCapabilitiesSummary(st.Capabilities), "value")
+		addWrappedKV("Capabilities", cliCapabilitiesSummary(st.Capabilities), "value")
 	}
 	if st.UpdateCommand != "" {
-		addKV(&lines, "Update cmd", st.UpdateCommand, "muted")
+		addWrappedKV("Update cmd", st.UpdateCommand, "muted")
 	}
 	if st.CheckError != "" {
-		addKV(&lines, "Check error", st.CheckError, "warn")
+		addWrappedKV("Check error", st.CheckError, "warn")
 	}
 	if hasJob && job.Status == cliJobStatusFailed && job.Error != "" {
-		lines = append(lines, "")
+		right.line("")
 		msg := "Last update failed: " + cleanUI(job.Error)
 		if job.TabID != "" {
 			msg += " (press f to inspect tab)"
 		}
-		for _, el := range strings.Split(ansi.Wrap("⚠ "+msg, max(12, width), ""), "\n") {
-			lines = append(lines, paint(fg("bad"), el))
+		for _, el := range strings.Split(ansi.Wrap("⚠ "+msg, wrapW, ""), "\n") {
+			right.line(paint(fg("bad"), el))
+		}
+		if len(job.LogTail) > 0 {
+			start := max(0, len(job.LogTail)-6)
+			for _, ln := range job.LogTail[start:] {
+				for _, part := range strings.Split(ansi.Wrap("  "+cleanUI(ln), wrapW, ""), "\n") {
+					right.line(paint(fg("muted"), part))
+				}
+			}
 		}
 	}
 	if st.Warning != "" {
-		lines = append(lines, "")
-		for _, wl := range strings.Split(ansi.Wrap("⚠ "+cleanUI(st.Warning), max(12, width), ""), "\n") {
-			lines = append(lines, paint(fg("warn"), wl))
+		right.line("")
+		for _, wl := range strings.Split(ansi.Wrap("⚠ "+cleanUI(st.Warning), wrapW, ""), "\n") {
+			right.line(paint(fg("warn"), wl))
 		}
 	}
 	if st.Error != "" {
-		lines = append(lines, "")
-		for _, el := range strings.Split(ansi.Wrap("⚠ "+cleanUI(st.Error), max(12, width), ""), "\n") {
-			lines = append(lines, paint(fg("bad"), el))
+		right.line("")
+		for _, el := range strings.Split(ansi.Wrap("⚠ "+cleanUI(st.Error), wrapW, ""), "\n") {
+			right.line(paint(fg("bad"), el))
 		}
 	}
-	lines = append(lines, "", paint(fg("muted"), ansi.Truncate("Running sessions keep their current binary.", width, "…")))
-	return lines
+	right.line("")
+	for _, part := range strings.Split(ansi.Wrap("Running sessions keep their current binary.", wrapW, ""), "\n") {
+		right.line(paint(fg("muted"), part))
+	}
 }
 
 func (m harborModel) cliDetailPage() uiPage {
@@ -783,7 +789,7 @@ func (m harborModel) cliDetailPage() uiPage {
 	actions := []uiAction{{ID: "cli:esc", Key: "Esc", Label: "Back"}}
 	if hasJob && job.Status == cliJobStatusRunning {
 		actions = append([]uiAction{{ID: "cli:watch", Key: "Enter", Label: "Watch progress", Primary: true}}, actions...)
-	} else if _, err := buildCLIUpdatePlan(st, st.Source == cliSourceManaged || !st.Installed); err == nil {
+	} else if _, err := m.cliBuildUpdatePlan(st, st.Source == cliSourceManaged || !st.Installed, m.cli.installSource); err == nil {
 		label := "Update"
 		if !st.Installed {
 			label = "Install"
@@ -875,7 +881,7 @@ func (m harborModel) cliSetPathPage() uiPage {
 
 func (m harborModel) cliUpdatingPage() uiPage {
 	p := newUIPage(m.width, m.height)
-	innerW := max(1, p.Width-2)
+	lineW := uiNarrowSafeWidth(p.Width)
 
 	job, hasJob := m.cliJobFor(m.cli.watchingClientID)
 	name := firstNonEmpty(job.ClientName, m.cli.jobStartingName, "CLI client")
@@ -884,8 +890,8 @@ func (m harborModel) cliUpdatingPage() uiPage {
 		verb = "Installing "
 	}
 	p.title(verb + name)
+	p.PinnedTop = 1
 
-	// Build footer actions first so we know exact height budget for live log tail.
 	actions := []uiAction{}
 	if hasJob && job.Status == cliJobStatusRunning {
 		backLabel := "Back (keep running)"
@@ -905,47 +911,40 @@ func (m harborModel) cliUpdatingPage() uiPage {
 	}
 	footer := newUIPage(m.width, m.height)
 	footer.shortcuts(actions, "")
-	bar := footer.shortcutBar()
 
 	if !hasJob {
-		p.line(paint(fg("value"), "Starting background update for "+cleanUI(name)+"…"))
-		p.line(paint(fg("muted"), "Running sessions are unaffected."))
-		p.Actions = footer.Actions
-		return p.finish(0)
+		p.line(ansi.Truncate(paint(fg("value"), "Starting background update for "+cleanUI(name)+"…"), lineW, "…"))
+		p.line(ansi.Truncate(paint(fg("muted"), "Running sessions are unaffected."), lineW, "…"))
+		return p.withViewportFooter(footer, m.height, m.cli.updatingScroll)
 	}
 
 	// Summary header lines.
 	if job.FromVersion != "" && job.TargetVersion != "" && job.TargetVersion != "latest" {
-		p.line(paint(fg("text"), cleanUI(job.FromVersion+" → "+job.TargetVersion)) +
-			paint(fg("muted"), "   Elapsed: "+formatCLIJobElapsed(job)))
+		summary := paint(fg("text"), cleanUI(job.FromVersion+" → "+job.TargetVersion)) +
+			paint(fg("muted"), "   Elapsed: "+formatCLIJobElapsed(job))
+		p.line(ansi.Truncate(summary, lineW, "…"))
 	} else {
-		p.line(paint(fg("text"), ansi.Truncate(cleanUI(job.DisplayCommand), max(1, innerW-18), "…")) +
-			paint(fg("muted"), "   Elapsed: "+formatCLIJobElapsed(job)))
+		summary := paint(fg("text"), ansi.Truncate(cleanUI(job.DisplayCommand), max(1, lineW-18), "…")) +
+			paint(fg("muted"), "   Elapsed: "+formatCLIJobElapsed(job))
+		p.line(ansi.Truncate(summary, lineW, "…"))
 	}
 	if job.TabID != "" {
-		p.line(paint(fg("muted"), "Runner: background Herdr tab ("+cleanUI(job.TabID)+") · auto-closes on success"))
+		p.line(ansi.Truncate(paint(fg("muted"), "Runner: background Herdr tab ("+cleanUI(job.TabID)+") · auto-closes on success"), lineW, "…"))
 	} else {
-		p.line(paint(fg("muted"), "Runner: Harbor background worker · running sessions are unaffected"))
+		p.line(ansi.Truncate(paint(fg("muted"), "Runner: Harbor background worker · running sessions are unaffected"), lineW, "…"))
 	}
 
-	// Managed Codex download: 4-step checklist + progress bar.
+	prog := summarizeCLIJobProgress(job)
+
+	// Managed download: 4-step checklist + shared Bubbles progress bar.
 	if job.Method == "managed" {
 		p.line("")
-		stages := []struct {
-			key   string
-			label string
-		}{
-			{cliStageDownloading, "Download release archive"},
-			{cliStageVerifying, "Verify SHA-256 checksum"},
-			{cliStageExtracting, "Extract & probe executable"},
-			{cliStageActivating, "Activate Harbor-managed binary"},
-		}
-		activeIdx := cliManagedStageIndex(job.Stage, job.Status)
+		activeIdx := prog.StageIndex
 		okG, actG, pendG := "✓", "●", "○"
 		if asciiUI() {
 			okG, actG, pendG = "+", "*", "o"
 		}
-		for i, s := range stages {
+		for i, s := range cliManagedStages {
 			g, role := pendG, "muted"
 			if job.Status == cliJobStatusSucceeded || i < activeIdx {
 				g, role = okG, "ok"
@@ -959,21 +958,18 @@ func (m harborModel) cliUpdatingPage() uiPage {
 					g, role = actG, "title"
 				}
 			}
-			line := paint(fg(role), g+" "+s.label)
+			line := paint(fg(role), g+" "+s.Label)
 			if i == 0 && job.TotalBytes > 0 {
 				line += paint(fg("muted"), fmt.Sprintf("  (%.1f / %.1f MB)", float64(job.Downloaded)/(1024*1024), float64(job.TotalBytes)/(1024*1024)))
 			}
-			p.line(ansi.Truncate(line, innerW, "…"))
+			p.line(ansi.Truncate(line, lineW, "…"))
 		}
-		if job.TotalBytes > 0 {
-			p.line("")
-			barW := min(36, max(12, innerW-28))
-			stats := fmt.Sprintf(" %3d%%  %.1f / %.1f MB", job.Percent, float64(job.Downloaded)/(1024*1024), float64(job.TotalBytes)/(1024*1024))
-			if job.SpeedBPS > 0 && job.Status == cliJobStatusRunning {
-				stats += fmt.Sprintf(" · %.1f MB/s", float64(job.SpeedBPS)/(1024*1024))
-			}
-			p.line(ansi.Truncate(formatCLIProgressBar(job.Percent, barW)+paint(fg("value"), stats), innerW, "…"))
-		}
+		p.line("")
+		p.progressBar(uiProgressBar{
+			Fraction: prog.Fraction,
+			Meta:     prog.Meta,
+			Role:     prog.Role,
+		})
 	} else {
 		p.line("")
 		stateText := "● Running command…"
@@ -989,19 +985,15 @@ func (m harborModel) cliUpdatingPage() uiPage {
 			stateText = "○ Update cancelled"
 			stateRole = "muted"
 		}
-		p.line(ansi.Truncate(paint(fg(stateRole), cleanUI(stateText)), innerW, "…"))
+		p.line(ansi.Truncate(paint(fg(stateRole), cleanUI(stateText)), lineW, "…"))
 
-		barW := min(36, max(12, innerW-20))
-		if job.Status == cliJobStatusRunning {
+		if job.Status == cliJobStatusRunning || job.Status == cliJobStatusSucceeded {
 			p.line("")
-			if job.Percent > 0 {
-				p.line(ansi.Truncate(formatCLIProgressBar(job.Percent, barW)+paint(fg("value"), fmt.Sprintf(" %3d%%", job.Percent)), innerW, "…"))
-			} else {
-				p.line(ansi.Truncate(formatCLIIndeterminateBar(job.StartedAt, barW)+paint(fg("muted"), "  running"), innerW, "…"))
-			}
-		} else if job.Status == cliJobStatusSucceeded {
-			p.line("")
-			p.line(ansi.Truncate(formatCLIProgressBar(100, barW)+paint(fg("ok"), " 100%"), innerW, "…"))
+			p.progressBar(uiProgressBar{
+				Fraction: prog.Fraction,
+				Meta:     prog.Meta,
+				Role:     prog.Role,
+			})
 		}
 	}
 
@@ -1010,33 +1002,30 @@ func (m harborModel) cliUpdatingPage() uiPage {
 		p.line("")
 		switch job.Status {
 		case cliJobStatusSucceeded:
-			p.line(ansi.Truncate(paint(fg("ok"), "✓ "+cleanUI(firstNonEmpty(job.Message, "Update completed"))), innerW, "…"))
+			p.line(ansi.Truncate(paint(fg("ok"), "✓ "+cleanUI(firstNonEmpty(job.Message, "Update completed"))), lineW, "…"))
 		case cliJobStatusFailed:
-			p.line(ansi.Truncate(paint(fg("bad"), "✗ "+cleanUI(job.Error)), innerW, "…"))
+			p.line(ansi.Truncate(paint(fg("bad"), "✗ "+cleanUI(job.Error)), lineW, "…"))
 			if job.TabID != "" {
-				p.line(ansi.Truncate(paint(fg("muted"), "Background tab kept open — press f to inspect full output."), innerW, "…"))
+				p.line(ansi.Truncate(paint(fg("muted"), "Background tab kept open — press f to inspect full output."), lineW, "…"))
 			}
 		case cliJobStatusCancelled:
-			p.line(paint(fg("muted"), "○ Update cancelled."))
+			p.line(ansi.Truncate(paint(fg("muted"), "○ Update cancelled."), lineW, "…"))
 		}
 	} else if job.Status == cliJobStatusFailed && job.TabID != "" {
-		p.line(ansi.Truncate(paint(fg("muted"), "Background tab kept open — press f to inspect full output."), innerW, "…"))
+		p.line(ansi.Truncate(paint(fg("muted"), "Background tab kept open — press f to inspect full output."), lineW, "…"))
 	}
 
-	// Live output / log tail filling remaining viewport height cleanly.
-	remH := m.height - len(p.Lines) - len(bar.Lines) - 2
-	if remH >= 2 && len(job.LogTail) > 0 {
+	// Render full live output / log tail; Bubbles viewport handles scrolling & scrollRail.
+	if len(job.LogTail) > 0 {
 		p.line("")
 		label := "Output"
 		if job.Method == "managed" {
 			label = "Log"
 		}
-		ruleW := max(2, innerW-ansi.StringWidth(label)-4)
-		p.line(paint(fg("border"), "── ") + paint(fg("section"), label) + paint(fg("border"), " "+strings.Repeat("─", ruleW)))
-		maxLog := max(1, remH-1)
-		start := max(0, len(job.LogTail)-maxLog)
-		for _, ln := range job.LogTail[start:] {
-			p.line(paint(fg("muted"), ansi.Truncate("  "+cleanUI(ln), innerW, "…")))
+		ruleW := max(2, lineW-ansi.StringWidth(label)-4)
+		p.line(ansi.Truncate(paint(fg("border"), "── ")+paint(fg("section"), label)+paint(fg("border"), " "+strings.Repeat("─", ruleW)), lineW, "…"))
+		for _, ln := range job.LogTail {
+			p.line(paint(fg("muted"), ansi.Truncate("  "+cleanUI(ln), lineW, "…")))
 		}
 	}
 
@@ -1046,25 +1035,12 @@ func (m harborModel) cliUpdatingPage() uiPage {
 		if m.cli.noticeIsErr {
 			role = "bad"
 		}
-		p.line(ansi.Truncate(paint(fg(role), cleanUI(m.cli.notice)), innerW, "…"))
+		p.line(ansi.Truncate(paint(fg(role), cleanUI(m.cli.notice)), lineW, "…"))
 	}
 
-	p.Actions = footer.Actions
-	return p.finish(0)
-}
-
-func cliManagedStageIndex(stage, status string) int {
-	if status == cliJobStatusSucceeded || stage == cliStageDone {
-		return 4
+	bar := footer.shortcutBar()
+	if len(p.Lines)-p.PinnedTop > max(1, m.height-p.PinnedTop-len(bar.Lines)) {
+		footer.Hint = scrollHint
 	}
-	switch stage {
-	case cliStageActivating:
-		return 3
-	case cliStageExtracting:
-		return 2
-	case cliStageVerifying:
-		return 1
-	default:
-		return 0
-	}
+	return p.withViewportFooter(footer, m.height, m.cli.updatingScroll)
 }

@@ -27,6 +27,8 @@ If `AGENTS.local.md` exists at the repository root, read it for machine-specific
 
 Before adding a screen or changing TUI layout, controls or interaction, read [the TUI consistency contract](docs/agents/tui.md) and the current implementation tables in [the flow audit](docs/ui-flow-audit.md) and [visual review](docs/ui-visual-review.md). Reuse the shared controls and regress existing pages when adding features; completion requires the documented scope and actual runtime evidence, not only passing tests.
 
+For component refactoring and parallel UI and service work, see the [shared component plan](docs/tui-shared-components-plan.md) and the [TUI development workflow](docs/agents/tui-development.md).
+
 ## Agent skills
 
 ### Issue tracker

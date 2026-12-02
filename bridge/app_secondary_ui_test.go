@@ -258,7 +258,7 @@ func TestSecondaryNarrowScrollRailGapNoColorAndASCII(t *testing.T) {
 		{41, 16},
 		{32, 10},
 	}
-	screens := []string{"detail", "help", "error", "delete-history", "rename"}
+	screens := []string{"detail", "help", "error", "delete-history", "rename", "profile-new"}
 
 	for _, mode := range []struct {
 		name    string

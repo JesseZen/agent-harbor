@@ -212,6 +212,39 @@ func TestUIListGroupedWindowingPullInAndViewportClamping(t *testing.T) {
 	if strings.Contains(strings.Join(flat.Lines, "\n"), "Group ") {
 		t.Fatalf("flat list should not render group headers:\n%s", strings.Join(flat.Lines, "\n"))
 	}
+
+	// 4. Pinned window via WindowStartFn must NOT pull in hidden group header on click 1
+	// (preventing a clicked row right below a hidden group band from shifting Y before click 2).
+	pinnedPage := newUIPage(100, 20)
+	pinnedPage.list(uiListSpec{
+		Items:      items,
+		Height:     5,
+		Cursor:     5, // visual 7; without pin, start=6 would pull in Group 1 header at visual 5
+		ShowGroups: true,
+		WindowStartFn: func(cursorVisualIdx, capacity int) (int, bool) {
+			return 6, true
+		},
+	})
+	if pinnedPage.ListStart != 6 {
+		t.Fatalf("expected pinned WindowStartFn to preserve ListStart=6 without group-band shift, got %d", pinnedPage.ListStart)
+	}
+	if got := pinnedPage.target(2, 1); got != "item:1:1" {
+		t.Fatalf("expected item:1:1 stable at Y=1 under pinned window, got %q", got)
+	}
+
+	// 5. Narrow 41-col popup preserves 17-char model IDs (e.g. aihub/gpt-6.2-sol) by shortening metadata first.
+	narrowModels := newUIPage(41, 14)
+	narrowModels.list(uiListSpec{
+		Items: []uiListItem{
+			{ID: "m:1", Label: "aihub/gpt-6.2-sol", Value: "Balanced reasoning model", Row: uiRowStyle{cursor: true}},
+			{ID: "m:2", Label: "aihub/gpt-6.1-codex", Value: "Fast coding specialist"},
+		},
+		Height: 4,
+		Cursor: 0,
+	})
+	if !strings.Contains(narrowModels.Lines[0], "aihub/gpt-6.2-sol") || !strings.Contains(narrowModels.Lines[1], "aihub/gpt-6.1-codex") {
+		t.Fatalf("expected full model IDs preserved at 41 cols:\n%s", strings.Join(narrowModels.Lines, "\n"))
+	}
 }
 
 func TestUIListStateNavigationLayeredEscAndTwoStepClickPinList(t *testing.T) {

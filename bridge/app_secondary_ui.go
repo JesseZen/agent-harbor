@@ -159,6 +159,14 @@ func secondaryViewportStep(w, h int, actions []uiAction, focus string) int {
 	return max(1, available-1)
 }
 
+func fitPreboxedLine(rawLine string, targetW int) string {
+	curW := ansi.StringWidth(rawLine)
+	if curW <= targetW || targetW < 4 {
+		return rawLine
+	}
+	return ansi.Cut(rawLine, 0, targetW-2) + ansi.Cut(rawLine, curW-2, curW)
+}
+
 // Keep shortcuts below the scrollable document, including short windows.
 func secondaryDocument(w, h int, title, body string, actions []uiAction, focus string, scroll int) uiPage {
 	p := newUIPage(w, h)
@@ -169,8 +177,10 @@ func secondaryDocument(w, h int, title, body string, actions []uiAction, focus s
 	if asciiUI() {
 		ellipsis = "."
 	}
+	var preboxedRows []int
 	for _, rawLine := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
 		if isPreboxedLine(rawLine) && ansi.StringWidth(rawLine) <= max(1, w-2) {
+			preboxedRows = append(preboxedRows, len(p.Lines))
 			p.line(documentLine(rawLine))
 			continue
 		}
@@ -190,6 +200,11 @@ func secondaryDocument(w, h int, title, body string, actions []uiAction, focus s
 		bodyAvail := max(1, available-pinned)
 		if len(p.Lines)-pinned > bodyAvail {
 			footer.Hint = scrollHint
+			for _, rowIdx := range preboxedRows {
+				if ansi.StringWidth(p.Lines[rowIdx]) > lineW {
+					p.Lines[rowIdx] = fitPreboxedLine(p.Lines[rowIdx], lineW)
+				}
+			}
 		}
 	}
 	return p.withViewportFooter(footer, h, scroll)

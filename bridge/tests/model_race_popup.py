@@ -423,20 +423,29 @@ def main():
         # Verify secondaryDocument Keyboard help viewport scrolling round-trip
         ws.keys("?")
         ws.wait_for(
-            lambda s: "Keyboard help" in s and "Models & Race Web" in s,
-            "160x45 Models Keyboard help",
+            lambda s: "Keyboard help" in s and "Page actions" in s,
+            "160x45 Models Keyboard help top",
         )
-        ws.keys("PageDown", "Down")
+        ws.keys("PageDown")
+        ws.wait_for(
+            lambda s: "Keyboard help" in s and "Models & Race Web" in s,
+            "160x45 Models Keyboard help scrolled to Models & Race Web",
+        )
         ws.snapshot("race-models-help", 160)
         ws.keys("Escape")
         ws.wait_for(lambda s: "Models ·" in s and "Race (Web)" in s, "160x45 return from Help")
 
-        # Search filter + layered Enter -> launches Race Web
+        # Search filter + arrow selection while search stays focused + layered Enter -> launches Race Web
         ws.keys("/")
         ws.keys("-l", "gpt")
         ws.wait_for(
-            lambda s: "aihub/gpt-6.2-sol" in s and "Efforts: low" in s and "anthropic/claude-sonnet" not in s,
+            lambda s: "aihub/gpt-6.1-codex" in s and "aihub/gpt-6.2-sol" in s and "anthropic/claude-sonnet" not in s,
             "160x45 Models search filter",
+        )
+        ws.keys("Down")  # move cursor to aihub/gpt-6.2-sol while keeping search focused
+        ws.wait_for(
+            lambda s: "aihub/gpt-6.2-sol" in s and "Efforts: low" in s and "Type search" in s,
+            "160x45 Models search-focused Down arrow",
         )
         ws.keys("Enter")  # blur search
         ws.keys("Enter")  # open Race (Web)
@@ -504,11 +513,16 @@ def main():
 
         print("PASS: model_race_popup verified across 160x45, 100x30, 80x24, 60x24 + Race Web API")
     finally:
-        ws.run([harbor_bin, "race", "stop"], check=False)
-        ws.close()
-        magpie_srv.shutdown()
-        trace_srv.shutdown()
-        shutil.rmtree(root, ignore_errors=True)
+        try:
+            ws.run([harbor_bin, "race", "stop"], check=False, timeout=10.0)
+        except Exception:
+            pass
+        try:
+            ws.close()
+        finally:
+            magpie_srv.shutdown()
+            trace_srv.shutdown()
+            shutil.rmtree(root, ignore_errors=True)
 
 
 if __name__ == "__main__":

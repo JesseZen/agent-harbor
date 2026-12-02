@@ -226,14 +226,22 @@ type uiListItem struct {
 
 // uiListSpec configures a grouped or flat viewport-windowed list on uiPage.
 type uiListSpec struct {
-	Items       []uiListItem
-	Height      int
-	Cursor      int
-	ShowGroups  bool
-	Query       string
-	EmptyText   string
-	FieldColumn int
-	ListStartFn func(cursorVisualIdx, capacity int) int
+	Items         []uiListItem
+	Height        int
+	Cursor        int
+	ShowGroups    bool
+	Query         string
+	EmptyText     string
+	FieldColumn   int
+	ListStartFn   func(cursorVisualIdx, capacity int) int
+	WindowStartFn func(cursorVisualIdx, capacity int) (start int, pinned bool)
+}
+
+func (m harborModel) listWindowStart(cursorVisualIdx, capacity int) (int, bool) {
+	if m.mouseListScreen == m.screen && cursorVisualIdx >= m.mouseListStart && cursorVisualIdx < m.mouseListStart+capacity {
+		return m.mouseListStart, true
+	}
+	return uiDefaultListStart(cursorVisualIdx, capacity), false
 }
 
 type uiListVisualRow struct {
@@ -296,13 +304,22 @@ func uiListDisplayRows(items []uiListItem, cursor int, showGroups bool) ([]uiLis
 
 func uiListAutoColumn(items []uiListItem, prefixW, lineW int) int {
 	maxLabelW := 0
+	hasValue := false
 	for _, it := range items {
 		if w := ansi.StringWidth(cleanUI(it.Label)); w > maxLabelW {
 			maxLabelW = w
 		}
+		if strings.TrimSpace(it.Value) != "" {
+			hasValue = true
+		}
 	}
 	ideal := prefixW + maxLabelW + 2
-	maxCol := max(14, lineW*48/100)
+	maxCol := max(20, lineW*50/100)
+	if lineW < 72 && hasValue && lineW > prefixW+10 {
+		// On narrow popups (e.g. 41..57 cols), keep primary IDs/labels readable
+		// first and shorten secondary metadata before truncating the identifier.
+		maxCol = min(lineW-8, max(24, lineW*68/100))
+	}
 	minCol := min(16, max(8, lineW*30/100))
 	return max(minCol, min(ideal, maxCol))
 }
@@ -378,13 +395,26 @@ func (p *uiPage) list(spec uiListSpec) {
 	cursor := max(0, min(spec.Cursor, len(spec.Items)-1))
 	visual, cursorVisualIdx := uiListDisplayRows(spec.Items, cursor, spec.ShowGroups)
 
-	listStartFn := spec.ListStartFn
-	if listStartFn == nil {
-		listStartFn = uiDefaultListStart
-	}
 	maxStart := max(0, len(visual)-capacity)
-	start := max(0, min(listStartFn(cursorVisualIdx, capacity), maxStart))
-	if start > 0 && start < len(visual) && !visual[start].isGroup && visual[start-1].isGroup && cursorVisualIdx-(start-1) < capacity {
+	var rawStart int
+	var pinned bool
+	switch {
+	case spec.WindowStartFn != nil:
+		rawStart, pinned = spec.WindowStartFn(cursorVisualIdx, capacity)
+	case spec.ListStartFn != nil:
+		rawStart = spec.ListStartFn(cursorVisualIdx, capacity)
+	default:
+		rawStart = uiDefaultListStart(cursorVisualIdx, capacity)
+	}
+	start := max(0, min(rawStart, maxStart))
+	if cursorVisualIdx < start {
+		start = cursorVisualIdx
+		pinned = false
+	} else if cursorVisualIdx >= start+capacity {
+		start = max(0, min(cursorVisualIdx-capacity+1, maxStart))
+		pinned = false
+	}
+	if !pinned && start > 0 && start < len(visual) && !visual[start].isGroup && visual[start-1].isGroup && cursorVisualIdx-(start-1) < capacity {
 		start--
 	}
 

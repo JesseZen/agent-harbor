@@ -118,12 +118,12 @@ func (m harborModel) raceModelsPage() uiPage {
 		}
 
 		p.list(uiListSpec{
-			Items:       listItems,
-			Height:      listCap,
-			Cursor:      cursor,
-			ShowGroups:  showGroups,
-			Query:       m.race.modelsFilter,
-			ListStartFn: m.listStart,
+			Items:         listItems,
+			Height:        listCap,
+			Cursor:        cursor,
+			ShowGroups:    showGroups,
+			Query:         m.race.modelsFilter,
+			WindowStartFn: m.listWindowStart,
 		})
 
 		if infoLines > 0 {

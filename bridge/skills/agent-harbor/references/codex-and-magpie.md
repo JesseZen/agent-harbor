@@ -97,7 +97,7 @@ Herdr hook need `--recovery-setup prepare|skip`.
 - `--model ID`: Magpie model or routing group ID (`--connection magpie` only).
 - `--responses-format FORMAT`: `automatic` (default, uses Responses Lite when advertised), `responses`, or `responses-lite` (`--connection magpie` only).
 - `--reasoning LEVEL` (alias `--effort`): `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, or `ultra`.
-- `--sandbox MODE`: `read-only`, `workspace-write`, or `danger-full-access`.
+- `--sandbox MODE`: `read-only`, `workspace-write`, or `danger-full-access`. Note: in a linked `git worktree`, `workspace-write` keeps `.git/worktrees/<name>` read-only (blocking `git commit`) and blocks loopback TCP `bind()` (`httptest.NewServer`); use `danger-full-access` when authorized for unattended worktree writers, or have the orchestrator commit verified edits from outside.
 - `--approval POLICY`: `on-request` or `never`.
 - `--service-tier TIER`: `fast`, `flex`, or `ultrafast`.
 - `--context-window TOKENS`: positive integer token count (e.g. `300000`, `500000`).

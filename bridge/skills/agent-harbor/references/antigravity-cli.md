@@ -15,9 +15,9 @@ ah models --client agy --dir "$PWD" --refresh --json   # Bypass 24h local cache
 
 Choose `<AGY_MODEL_ID>` from the JSON output, or omit `--model` to inherit the client default. Only pass `--effort` with base model IDs that do not already embed an effort suffix (e.g. omit `--effort` when using `gemini-4-neon-high`, or match the embedded suffix).
 
-## First-time recovery setup & launch example
+## First-time recovery setup, worktree trust & launch example
 
-On first use before Herdr's AGY hooks are installed, pass `--recovery-setup prepare` (modifies shared `~/.gemini/config` and requires `python3`) or `--recovery-setup skip`. Avoid `--dangerously-skip-permissions` unless the user explicitly asks for it, because it persists on the session and reapplies on resume:
+On first use before Herdr's AGY hooks are installed, pass `--recovery-setup prepare` (modifies shared `~/.gemini/config` and requires `python3`) or `--recovery-setup skip`. Avoid `--dangerously-skip-permissions` unless the user explicitly authorizes unattended execution, because it persists on the session and reapplies on resume (recycle finished unattended worker sessions immediately with `ah stop-session --yes --json <SESSION_ID>`):
 
 ```bash
 ah new --pane --dir "$PWD" \
@@ -28,6 +28,14 @@ ah new --pane --dir "$PWD" \
   --sandbox on \
   --placement split --direction right \
   --no-focus --wait --json
+```
+
+**New `git worktree` folder-trust handshake**: Even when `--dangerously-skip-permissions` is authorized, `agy` prompts once (`Do you trust the contents of this project?`) on any newly created worktree path and `ah new --wait` returns `agent_status: "blocked"`. Unlock an explicitly authorized worktree path before sending the first prompt:
+
+```bash
+"$HERDR" agent read "$pane_id" --source visible --lines 30   # Verify path matches authorized worktree
+"$HERDR" agent send-keys "$pane_id" enter
+"$HERDR" agent wait "$pane_id" --timeout 30000
 ```
 
 ## Antigravity CLI flags (`--client agy`, Native-only)

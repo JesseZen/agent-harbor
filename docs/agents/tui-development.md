@@ -16,11 +16,11 @@ Harbor 的 TUI 和 CLI 共用 `bridge/` 内的 Go 业务服务，继续由同一
 | Codex | 复用或定义功能接口，提交 Mock 所需的数据结构和约定。实现真实服务、校验、并发、取消和错误语义，编写业务测试。 |
 | AGY | 用 Mock 在现有 Bubble Tea 程序中搭建页面。复用布局、配色与控件，覆盖键鼠、窄屏、加载、空结果和失败状态。合入真实服务后负责把结果接进 `Update` 并做 UI 回归。 |
 
-接口和最小 Mock 先落到共同基线。并行写入的实现任务使用各自的分支和 worktree，双方从同一提交开始。接口变更由接口负责人更新类型和 Mock，再同步给另一方。两边分别交付提交和测试结果，由同一负责人按依赖顺序合入集成分支。 [现有 Mock](../../bridge/service_fake.go) · [Agent Harbor 编排技能](../../bridge/skills/agent-harbor/SKILL.md)
+接口和最小 Mock 先落到共同基线。若新增或调整的 Go 接口与最小 Mock 规模不大（两三百行以内），优先由主编排直接落盘提交公共基线，随后 Codex 与 AGY 双 worktree 同时并行起跑，省去单独拆一轮接口会话的串行等待；只有后端契约本身需要先做深入调研时，才单拆第一阶段给 Codex。并行写入的实现任务使用各自的分支和 worktree，双方从同一提交开始。接口变更由接口负责人更新类型和 Mock，再同步给另一方。两边分别交付提交和测试结果，由同一负责人按依赖顺序合入集成分支。 [现有 Mock](../../bridge/service_fake.go) · [Agent Harbor 编排技能](../../bridge/skills/agent-harbor/SKILL.md)
 
-## 主编排模型
+## 主编排与模型档位
 
-AGY 的独立 Gemini 4 Carbon High（`gemini-4-carbon-high`）适合做一次主编排试点，负责拆任务、追踪接口交接和验收。跨客户端的 Codex 工作使用 Agent Harbor 受管会话。AGY 内部的轻量子任务可以用原生子代理，涉及并行改代码时给每个写入者独立 worktree。以产出的 diff、提交和验收为准。 [模型标识](https://antigravity.google/docs/cli/headless/#select-a-model-effort-or-agent) · [Agent Harbor 编排技能](../../bridge/skills/agent-harbor/SKILL.md)
+AGY 的独立 Gemini 4 Carbon（High/Medium）适合做外层主编排，负责定接口基线、拆任务、逐行审 diff、合流与实机弹窗验收；跨客户端后端开发用受管 Codex（如 `gpt-6.2-sol` High），重度 TUI 页面重构推荐拉起受管 AGY `gemini-4-neon-high`。涉及并行改代码时给每个写入者独立 worktree：在用户授权无人值守开发时，写入 Worker 开 full access（Codex `--sandbox danger-full-access --approval never`，AGY `--permission-mode auto --dangerously-skip-permissions`）以放行 git worktree 提交与 `httptest` 本地回环端口，同时强制限定只改各自 worktree、测试一律走 `sh bridge/test-local.sh` 隔离运行，合并后立即 `ah stop-session --yes` 回收；只读审阅（`@review`）始终锁死 `--sandbox read-only`。以产出的 diff、提交和实机验收为准。 [模型标识](https://antigravity.google/docs/cli/headless/#select-a-model-effort-or-agent) · [Agent Harbor 编排技能](../../bridge/skills/agent-harbor/SKILL.md)
 
 Google 内置的 `Orchestrator (Carbon)` 在单个 AGY 对话内安排规划和执行模型。独立 Carbon High 会话可以在 Harbor 外层协调有明确职责和 worktree 的 Codex 与 AGY 工作会话。开始前通过客户端模型目录确认模型可用。 [Google Antigravity 模型说明](https://antigravity.google/docs/models#orchestrator)
 

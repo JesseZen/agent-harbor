@@ -34,9 +34,13 @@ Review the uncommitted diff in this repo and report actionable findings." --wait
 "$HERDR" agent read "$pane_id" --source visible --lines 45
 "$HERDR" agent wait "$pane_id" --timeout 600000
 
-# 4. After confirming agent_status is "idle" or "done" (NOT "working" or "blocked"):
-#    Inspect visible first. If Codex alt-screen shows the scrollback banner
-#    (`New activity · ↓ Back to bottom · esc`), snap back to bottom with `esc` first:
+# 4. After agent_status reports "idle" or "done" (NOT "working" or "blocked"):
+#    - For `--client agy`: check `tokens.bg` in the JSON from `agent wait` (or check the
+#      visible bottom bar for `N task(s)`). If `tokens.bg` is non-empty (e.g. `"⧗ 1 bg task"`),
+#      AGY is waiting for an internal background command to wake its next sub-turn — do NOT
+#      treat the turn as finished and do NOT send a new prompt yet; wait until `tokens.bg` clears.
+#    - Inspect visible first. If Codex alt-screen shows the scrollback banner
+#      (`New activity · ↓ Back to bottom · esc`), snap back to bottom with `esc` first:
 "$HERDR" agent read "$pane_id" --source visible --lines 45
 # Only if idle/done AND scrolled off bottom:
 "$HERDR" agent send-keys "$pane_id" esc

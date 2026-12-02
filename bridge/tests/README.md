@@ -441,6 +441,8 @@ replace validation with two real authorized accounts.
 
 ## Terminal visual evidence
 
+For new or refactored Python Herdr/tmux popup smoke scripts, import `bridge/tests/popup_harness.py` (`PopupWorkspace`, `OUTER_SIZES`, `verify_native_binary`, `sanitize_ansi`, `setup_simulated_remote_herdr`) instead of duplicating startup waits, `herdr.sock` ownership verification, SGR header click math, or ANSI path/hostname scrubbing.
+
 Remote workspace fixtures default to `NO_COLOR` on both hosts for text-based
 assertions. Use `remote_workspace.py --color` for visual acceptance; its server
 helper accepts `setup --color` when preparing a manual environment. Unsetting

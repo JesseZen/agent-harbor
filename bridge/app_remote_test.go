@@ -1397,9 +1397,41 @@ func TestRemoteProgressResponsiveAllStatesAndModes(t *testing.T) {
 							}
 						}
 					}
+					if sz[0] < 90 {
+						assertNarrowScrollRailGap(t, plain, sz[0], mode.name, st.name)
+					}
 				}
 			}
 		})
+	}
+}
+
+// assertNarrowScrollRailGap verifies that on narrow (<90 col) popups with an
+// active right-edge scroll rail, progress-bar and step rows keep a 1-column
+// space gap before the rail glyph instead of touching it (e.g. "80%█" or "…█").
+func assertNarrowScrollRailGap(t *testing.T, plainView string, width int, modeName, stateName string) {
+	t.Helper()
+	lines := strings.Split(plainView, "\n")
+	if len(lines) <= 4 {
+		return
+	}
+	for i := 2; i < len(lines)-2; i++ {
+		ln := lines[i]
+		if strings.Contains(ln, "Diagnostic log") || ansi.StringWidth(ln) < width {
+			continue
+		}
+		runes := []rune(ln)
+		if len(runes) < 2 {
+			continue
+		}
+		last := runes[len(runes)-1]
+		if last != '█' && last != '│' && last != '#' && last != '|' {
+			continue
+		}
+		isProgressOrStep := strings.HasPrefix(ln, "   ") || strings.Contains(ln, "%")
+		if isProgressOrStep && runes[len(runes)-2] != ' ' {
+			t.Fatalf("mode=%s state=%s width=%d row=%d touched scroll rail without 1-cell gap: %q", modeName, stateName, width, i, ln)
+		}
 	}
 }
 

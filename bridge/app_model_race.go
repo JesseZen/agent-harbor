@@ -44,6 +44,20 @@ type modelRaceUIState struct {
 	webGen     uint64
 }
 
+func (r modelRaceUIState) modelsListState() uiListState {
+	return uiListState{
+		Cursor:    r.modelsCursor,
+		Query:     r.modelsFilter,
+		Searching: r.modelsSearching,
+	}
+}
+
+func (r *modelRaceUIState) setModelsListState(st uiListState) {
+	r.modelsCursor = st.Cursor
+	r.modelsFilter = st.Query
+	r.modelsSearching = st.Searching
+}
+
 type appRaceCatalogLoaded struct {
 	gen        uint64
 	instanceID string
@@ -198,11 +212,9 @@ func (m harborModel) modelRacePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 			m.race.catalogErr = ""
 			m.race.catalog = slices.Clone(v.models)
 			rows := m.raceFilteredCatalog(m.race.modelsFilter)
-			if len(rows) == 0 {
-				m.race.modelsCursor = 0
-			} else {
-				m.race.modelsCursor = max(0, min(m.race.modelsCursor, len(rows)-1))
-			}
+			st := m.race.modelsListState()
+			st.Clamp(len(rows))
+			m.race.setModelsListState(st)
 		}
 		return m, nil, true
 
@@ -228,12 +240,9 @@ func (m harborModel) modelRacePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 	rows := m.raceFilteredCatalog(m.race.modelsFilter)
 	switch v := msg.(type) {
 	case tea.MouseMsg:
-		if v.Button == tea.MouseButtonWheelDown {
-			m.race.modelsCursor = min(max(0, len(rows)-1), m.race.modelsCursor+1)
-			return m, nil, true
-		}
-		if v.Button == tea.MouseButtonWheelUp {
-			m.race.modelsCursor = max(0, m.race.modelsCursor-1)
+		st := m.race.modelsListState()
+		if st.HandleWheel(v, len(rows)) {
+			m.race.setModelsListState(st)
 			return m, nil, true
 		}
 		if v.Action == tea.MouseActionPress && v.Button == tea.MouseButtonLeft {
@@ -241,22 +250,22 @@ func (m harborModel) modelRacePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 			id := p.target(v.X, v.Y)
 			switch {
 			case id == "search":
-				m.race.modelsSearching = true
-				m.input.SetValue(m.race.modelsFilter)
-				m.input.CursorEnd()
-				return m, m.input.Focus(), true
+				cmd := st.FocusSearch(&m.input)
+				m.race.setModelsListState(st)
+				return m, cmd, true
 			case id == "race-models:race":
 				prefill := ""
 				if len(rows) > 0 {
-					prefill = rows[max(0, min(m.race.modelsCursor, len(rows)-1))].ID
+					st.Clamp(len(rows))
+					prefill = rows[st.Cursor].ID
 				}
 				next, cmd := m.openModelRaceWeb(prefill)
 				return next, cmd, true
 			case id == "race-models:refresh":
 				return m, m.beginRaceCatalogLoad(), true
 			case id == "race-models:esc":
-				m.race.modelsSearching = false
-				m.input.Blur()
+				st.BlurSearch(&m.input)
+				m.race.setModelsListState(st)
 				m.screen = "magpie"
 				m.scroll = 0
 				return m, nil, true
@@ -264,14 +273,12 @@ func (m harborModel) modelRacePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 				targetID := strings.TrimPrefix(id, "race-model:")
 				for i, cm := range rows {
 					if cm.ID == targetID {
-						m.race.modelsSearching = false
-						m.input.Blur()
-						if m.race.modelsCursor == i {
+						activate := st.ClickRow(i, p.ListStart, &m.input, m.pinList)
+						m.race.setModelsListState(st)
+						if activate {
 							next, cmd := m.openModelRaceWeb(cm.ID)
 							return next, cmd, true
 						}
-						m.pinList(p.ListStart)
-						m.race.modelsCursor = i
 						break
 					}
 				}
@@ -280,76 +287,27 @@ func (m harborModel) modelRacePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 		return m, nil, true
 
 	case tea.KeyMsg:
-		k := v.String()
-		if m.race.modelsSearching {
-			switch k {
-			case "esc":
-				if m.input.Value() != "" {
-					m.input.SetValue("")
-					m.race.modelsFilter = ""
-					m.race.modelsCursor = 0
-					return m, nil, true
-				}
-				m.race.modelsSearching = false
-				m.input.Blur()
-				return m, nil, true
-			case "enter":
-				m.race.modelsSearching = false
-				m.input.Blur()
-				return m, nil, true
-			case "up":
-				m.race.modelsCursor = max(0, m.race.modelsCursor-1)
-				return m, nil, true
-			case "down":
-				m.race.modelsCursor = min(max(0, len(rows)-1), m.race.modelsCursor+1)
-				return m, nil, true
-			}
-			before := m.input.Value()
-			var cmd tea.Cmd
-			m.input, cmd = m.input.Update(v)
-			if m.input.Value() != before {
-				m.race.modelsFilter = m.input.Value()
-				m.race.modelsCursor = 0
+		st := m.race.modelsListState()
+		cmd, handled, exitScreen := st.HandleKey(v, len(rows), max(1, m.height/3), &m.input)
+		m.race.setModelsListState(st)
+		if handled {
+			if exitScreen {
+				m.screen = "magpie"
+				m.scroll = 0
 			}
 			return m, cmd, true
 		}
-
-		switch k {
-		case "esc":
-			if m.race.modelsFilter != "" {
-				m.race.modelsFilter = ""
-				m.race.modelsCursor = 0
-				return m, nil, true
-			}
-			m.screen = "magpie"
-			m.scroll = 0
-			return m, nil, true
+		switch v.String() {
 		case "q":
 			next, cmd := m.closePopup()
 			return next, cmd, true
-		case "/":
-			m.race.modelsSearching = true
-			m.input.SetValue(m.race.modelsFilter)
-			m.input.CursorEnd()
-			return m, m.input.Focus(), true
 		case "r":
 			return m, m.beginRaceCatalogLoad(), true
-		case "up", "k":
-			m.race.modelsCursor = max(0, m.race.modelsCursor-1)
-			return m, nil, true
-		case "down", "j":
-			m.race.modelsCursor = min(max(0, len(rows)-1), m.race.modelsCursor+1)
-			return m, nil, true
-		case "pgup":
-			m.race.modelsCursor = max(0, m.race.modelsCursor-max(1, m.height/3))
-			return m, nil, true
-		case "pgdown":
-			m.race.modelsCursor = min(max(0, len(rows)-1), m.race.modelsCursor+max(1, m.height/3))
-			return m, nil, true
 		case "enter":
 			prefill := ""
 			if len(rows) > 0 {
-				prefill = rows[max(0, min(m.race.modelsCursor, len(rows)-1))].ID
+				st.Clamp(len(rows))
+				prefill = rows[st.Cursor].ID
 			}
 			next, cmd := m.openModelRaceWeb(prefill)
 			return next, cmd, true

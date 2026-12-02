@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -305,5 +306,223 @@ func TestModelRaceModelsResponsiveNoColorASCIIAndHeaderControls(t *testing.T) {
 	_, hasClose := findPageHit(page, "win:close")
 	if !hasBack || !hasClose {
 		t.Fatalf("expected win:back and win:close on race-models, got back=%v close=%v", hasBack, hasClose)
+	}
+}
+
+func newLargeRaceCatalog() []catalogModel {
+	providers := []string{"aihub", "anthropic", "openai", "routing-group"}
+	models := make([]catalogModel, 0, 24)
+	for pIdx, prov := range providers {
+		for i := 0; i < 6; i++ {
+			cm := catalogModel{
+				ID:               fmt.Sprintf("%s/model-%02d-long-identifier", prov, pIdx*6+i),
+				DisplayName:      fmt.Sprintf("%s Model %02d 中文", strings.ToUpper(prov), pIdx*6+i),
+				Description:      fmt.Sprintf("Detailed catalog description for %s model %02d with reasoning support", prov, pIdx*6+i),
+				OwnedBy:          prov,
+				SupportedEfforts: []string{"low", "medium", "high"},
+				DefaultEffort:    "medium",
+			}
+			if prov == "routing-group" {
+				cm.MagpieLabel = "Routing group · " + cm.DisplayName
+			}
+			models = append(models, cm)
+		}
+	}
+	return models
+}
+
+func TestModelRaceDirectMatchRankedAheadOfFuzzyDescription(t *testing.T) {
+	fake := newFakeModelRaceService()
+	fake.catalog["managed"] = []catalogModel{
+		{
+			ID:               "aihub/alpha-fast",
+			DisplayName:      "Alpha Fast",
+			Description:      "Optimized with nova backend routing for rapid replies",
+			OwnedBy:          "aihub",
+			SupportedEfforts: []string{"low", "high"},
+		},
+		{
+			ID:               "aihub/beta-lite",
+			DisplayName:      "Beta Nova Pro",
+			Description:      "General purpose model",
+			OwnedBy:          "aihub",
+			SupportedEfforts: []string{"medium"},
+		},
+		{
+			ID:               "aihub/nova-5-mini",
+			DisplayName:      "Compact 5",
+			Description:      "Compact coding model",
+			OwnedBy:          "aihub",
+			SupportedEfforts: []string{"low"},
+		},
+	}
+
+	m := newRaceUITestModel(t, fake, 104, 33)
+	next, cmd := m.openModelRaceModels(m.reports[0])
+	m = drainRaceCmd(next.(harborModel), cmd)
+
+	rows := m.raceFilteredCatalog("nova")
+	if len(rows) != 3 {
+		t.Fatalf("expected 3 matches for 'nova', got %d: %+v", len(rows), rows)
+	}
+	if rows[2].ID != "aihub/alpha-fast" {
+		t.Fatalf("expected fuzzy description-only match to rank last behind direct ID/DisplayName matches, got order: %s, %s, %s", rows[0].ID, rows[1].ID, rows[2].ID)
+	}
+	for i := 0; i < 2; i++ {
+		if !strings.Contains(strings.ToLower(rows[i].ID), "nova") && !strings.Contains(strings.ToLower(rows[i].DisplayName), "nova") {
+			t.Fatalf("expected direct ID/DisplayName match at index %d, got %+v", i, rows[i])
+		}
+	}
+
+	// Verify interactive search puts the top direct match at cursor 0.
+	next, _ = m.Update(uiKey("/"))
+	m = next.(harborModel)
+	for _, r := range "nova" {
+		next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		m = next.(harborModel)
+	}
+	if m.race.modelsCursor != 0 {
+		t.Fatalf("expected cursor reset to 0 after typing query, got %d", m.race.modelsCursor)
+	}
+	next, _ = m.Update(uiKey("enter"))
+	m = next.(harborModel)
+	next, cmd = m.Update(uiKey("enter"))
+	m = drainRaceCmd(next.(harborModel), cmd)
+	if len(fake.openCalls) != 1 || fake.openCalls[0].prefillModel != rows[0].ID {
+		t.Fatalf("expected OpenWeb for top direct match %q, got %+v", rows[0].ID, fake.openCalls)
+	}
+}
+
+func TestModelRaceTwoStepMouseClickScrolledRowPinList(t *testing.T) {
+	fake := newFakeModelRaceService()
+	fake.catalog["managed"] = newLargeRaceCatalog()
+
+	m := newRaceUITestModel(t, fake, 80, 24)
+	next, cmd := m.openModelRaceModels(m.reports[0])
+	m = drainRaceCmd(next.(harborModel), cmd)
+
+	rows := m.raceFilteredCatalog("")
+	// Scroll down into the catalog so the list window is scrolled (ListStart > 0)
+	// and top of window is inside a group (not immediately under a group header).
+	for i := 0; i < 16; i++ {
+		next, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+		m = next.(harborModel)
+	}
+
+	p1, ok := m.modelRacePage()
+	if !ok {
+		t.Fatal("expected modelRacePage")
+	}
+	if p1.ListStart <= 0 {
+		t.Fatalf("expected scrolled list with ListStart > 0, got %d", p1.ListStart)
+	}
+
+	focusedID := "race-model:" + rows[m.race.modelsCursor].ID
+	var targetHit uiRect
+	foundTarget := false
+	for _, h := range p1.Hits {
+		if strings.HasPrefix(h.ID, "race-model:") && h.ID != focusedID {
+			targetHit = h
+			foundTarget = true
+			break
+		}
+	}
+	if !foundTarget {
+		t.Fatalf("expected an unfocused visible race-model hit in scrolled window: %+v", p1.Hits)
+	}
+	targetModelID := strings.TrimPrefix(targetHit.ID, "race-model:")
+	clickX, clickY := targetHit.X+2, targetHit.Y
+
+	// Click 1 on unfocused row: moves cursor, pins viewport so row Y stays identical, does NOT open Web.
+	next, cmd = m.Update(tea.MouseMsg{X: clickX, Y: clickY, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	m = drainRaceCmd(next.(harborModel), cmd)
+	if len(fake.openCalls) != 0 {
+		t.Fatalf("first click on unfocused row should not open Race Web, got %+v", fake.openCalls)
+	}
+	if rows[m.race.modelsCursor].ID != targetModelID {
+		t.Fatalf("first click should focus %q, got %q", targetModelID, rows[m.race.modelsCursor].ID)
+	}
+
+	p2, _ := m.modelRacePage()
+	hitAfter, ok := findPageHit(p2, targetHit.ID)
+	if !ok || hitAfter.Y != clickY {
+		t.Fatalf("pinList did not keep row Y stable on click 1: before Y=%d (ListStart=%d), after Y=%d (ListStart=%d)", clickY, p1.ListStart, hitAfter.Y, p2.ListStart)
+	}
+	if got := p2.target(clickX, clickY); got != targetHit.ID {
+		t.Fatalf("identical (X=%d,Y=%d) after click 1 hit %q instead of %q", clickX, clickY, got, targetHit.ID)
+	}
+
+	// Click 2 at identical (X, Y): activates OpenWeb for that exact model.
+	next, cmd = m.Update(tea.MouseMsg{X: clickX, Y: clickY, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	m = drainRaceCmd(next.(harborModel), cmd)
+	if len(fake.openCalls) != 1 || fake.openCalls[0].instanceID != "managed" || fake.openCalls[0].prefillModel != targetModelID {
+		t.Fatalf("second click at identical (X,Y) expected OpenWeb(%q), got %+v", targetModelID, fake.openCalls)
+	}
+}
+
+func TestModelRaceLargeCatalogNarrowScrollRailGapColorNoColorASCII(t *testing.T) {
+	fake := newFakeModelRaceService()
+	fake.catalog["managed"] = newLargeRaceCatalog()
+
+	sizes := [][2]int{
+		{160, 45},
+		{104, 33},
+		{80, 24},
+		{57, 21},
+		{46, 15},
+		{41, 16},
+		{36, 12},
+	}
+	forbiddenASCII := []string{"…", "─", "│", "█", "╭", "╮", "╰", "╯", "·", "⚓", "⌕", "⎋", "↵"}
+
+	for _, mode := range []struct {
+		name    string
+		noColor bool
+		ascii   bool
+	}{
+		{name: "color"},
+		{name: "no_color", noColor: true},
+		{name: "ascii", noColor: true, ascii: true},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			setTestColorProfile(t, mode.noColor, mode.ascii)
+			for _, sz := range sizes {
+				m := newRaceUITestModel(t, fake, sz[0], sz[1])
+				next, cmd := m.openModelRaceModels(m.reports[0])
+				m = drainRaceCmd(next.(harborModel), cmd)
+
+				// Test both initial top-of-catalog and scrolled mid-catalog with hover.
+				for _, cursorPos := range []int{0, 10} {
+					m.race.modelsCursor = cursorPos
+					rows := m.raceFilteredCatalog("")
+					if cursorPos+1 < len(rows) {
+						m.rowHover = "race-model:" + rows[cursorPos+1].ID
+					}
+
+					rendered := m.View()
+					if mode.noColor && strings.Contains(rendered, "\x1b") {
+						t.Fatalf("mode=%s %dx%d cursor=%d emitted ANSI escapes under NO_COLOR=1", mode.name, sz[0], sz[1], cursorPos)
+					}
+					lines := strings.Split(rendered, "\n")
+					if len(lines) > sz[1] {
+						t.Fatalf("mode=%s %dx%d cursor=%d height overflow: %d > %d", mode.name, sz[0], sz[1], cursorPos, len(lines), sz[1])
+					}
+					for i, line := range lines {
+						if w := ansi.StringWidth(line); w > sz[0] {
+							t.Fatalf("mode=%s %dx%d cursor=%d line %d width overflow: %d > %d (%q)", mode.name, sz[0], sz[1], cursorPos, i, w, sz[0], ansi.Strip(line))
+						}
+					}
+					plain := ansi.Strip(rendered)
+					if mode.ascii {
+						for _, glyph := range forbiddenASCII {
+							if strings.Contains(plain, glyph) {
+								t.Fatalf("mode=%s %dx%d cursor=%d leaked Unicode chrome glyph %q:\n%s", mode.name, sz[0], sz[1], cursorPos, glyph, plain)
+							}
+						}
+					}
+					assertListNarrowScrollRailGap(t, plain, sz[0], fmt.Sprintf("race-models/%s/cursor=%d", mode.name, cursorPos))
+				}
+			}
+		})
 	}
 }

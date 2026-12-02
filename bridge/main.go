@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"unicode/utf8"
+
+	"github.com/JesseZen/agent-harbor/bridge/ociplugin"
 )
 
 var version = "dev-development-candidate"
@@ -14,6 +16,9 @@ var version = "dev-development-candidate"
 func main() { os.Exit(main1(os.Args[1:])) }
 
 func main1(args []string) int {
+	if len(args) > 0 && args[0] == "_backup-plugin-oci" {
+		return ociplugin.RunCLI(args[1:], os.Stdin, os.Stdout, os.Stderr)
+	}
 	if len(args) == 1 && args[0] == "_stop-and-remove" {
 		var approval sessionApproval
 		if err := json.NewDecoder(os.Stdin).Decode(&approval); err != nil {

@@ -370,7 +370,7 @@ func (m harborModel) sessionListPlan(geometry sessionGeometry) ([]sessionListEnt
 	totalLines := top
 	maxScroll := max(0, totalLines-bodyH)
 	if m.mouseListScreen == m.screen && m.mouseListStart >= 0 {
-		return entries, totalLines, max(0, min(m.mouseListStart, maxScroll))
+		return entries, totalLines, clampScroll(m.mouseListStart, 0, maxScroll)
 	}
 	_, itemBottom, preferredTop, ok := m.sessionEntryBounds(entries, rowH, bodyH)
 	if !ok {
@@ -383,7 +383,7 @@ func (m harborModel) sessionListPlan(geometry sessionGeometry) ([]sessionListEnt
 	if scrollTop > preferredTop && preferredTop+bodyH >= itemBottom {
 		scrollTop = preferredTop
 	}
-	scrollTop = max(0, min(scrollTop, maxScroll))
+	scrollTop = clampScroll(scrollTop, 0, maxScroll)
 	if rowH == 2 && bodyH >= rowH {
 		for _, entry := range entries {
 			if !entry.isHeader && !entry.isToggle && entry.top+1 == scrollTop && itemBottom <= entry.top+bodyH {
@@ -405,7 +405,7 @@ func (m harborModel) sessionEntryBounds(entries []sessionListEntry, rowH, bodyH 
 	if flatCount == 0 {
 		return 0, 0, 0, false
 	}
-	cursor := max(0, min(m.cursor, flatCount-1))
+	cursor := clampScroll(m.cursor, 0, flatCount-1)
 	for _, e := range entries {
 		if !e.isHeader && e.index == cursor {
 			h := e.height(rowH)
@@ -424,7 +424,7 @@ func (m harborModel) sessionEntryBounds(entries []sessionListEntry, rowH, bodyH 
 func (m harborModel) currentSessionScroll(g sessionGeometry, entries []sessionListEntry, totalLines int) int {
 	maxScroll := max(0, totalLines-g.body)
 	if m.mouseListScreen == m.screen && m.mouseListStart >= 0 {
-		return max(0, min(m.mouseListStart, maxScroll))
+		return clampScroll(m.mouseListStart, 0, maxScroll)
 	}
 	if hits, ok := m.hitCache.lookup(m.screen, m.width, m.height); ok {
 		for _, hit := range hits {
@@ -440,13 +440,13 @@ func (m harborModel) currentSessionScroll(g sessionGeometry, entries []sessionLi
 					id = "toggle:" + e.groupID
 				}
 				if id == hit.ID {
-					return max(0, min(e.top-(hit.Y-g.top), maxScroll))
+					return clampScroll(e.top-(hit.Y-g.top), 0, maxScroll)
 				}
 			}
 		}
 	}
 	if m.mouseListStart > 0 {
-		return max(0, min(m.mouseListStart, maxScroll))
+		return clampScroll(m.mouseListStart, 0, maxScroll)
 	}
 	_, _, scrollTop := m.sessionListPlan(g)
 	return scrollTop
@@ -473,7 +473,7 @@ func (m *harborModel) moveSessionCursorWithScroll(delta int) {
 		m.mouseListScreen = ""
 		return
 	}
-	clampedCurrent := max(0, min(currentScroll, maxScroll))
+	clampedCurrent := clampScroll(currentScroll, 0, maxScroll)
 	nextScroll := clampedCurrent
 	if preferredTop < nextScroll {
 		nextScroll = preferredTop
@@ -484,7 +484,7 @@ func (m *harborModel) moveSessionCursorWithScroll(delta int) {
 			nextScroll = itemBottom - g.body
 		}
 	}
-	nextScroll = max(0, min(nextScroll, maxScroll))
+	nextScroll = clampScroll(nextScroll, 0, maxScroll)
 	if nextScroll != clampedCurrent && g.row == 2 && g.body >= g.row {
 		for _, entry := range entries {
 			if !entry.isHeader && !entry.isToggle && entry.top+1 == nextScroll && itemBottom <= entry.top+g.body {
@@ -939,7 +939,14 @@ func (m harborModel) sessionsLayout() uiPage {
 	}
 	railReserve := 0
 	if totalLines > bodyH {
-		railReserve = 1
+		if split {
+			railReserve = 1
+			if uiColumnNeedsRailGap(p.Width, leftW) {
+				railReserve = 2
+			}
+		} else {
+			railReserve = max(1, leftW-uiNarrowSafeWidth(p.Width))
+		}
 	}
 	bandPage := newUIPage(max(3, leftW+2-railReserve), 10)
 	for _, entry := range entries {
@@ -1450,7 +1457,7 @@ func (m harborModel) updateSessionsUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		if g.split && mouse.X > g.left {
 			if mouse.X >= g.left+3 {
 				if s, ok := m.selected(); ok {
-					m.preview.offset = max(0, min(m.previewScrollLimit(s, g), m.preview.offset-delta))
+					m.preview.offset = clampScroll(m.preview.offset, -delta, m.previewScrollLimit(s, g))
 				}
 			}
 			return m, nil, true
@@ -1458,7 +1465,7 @@ func (m harborModel) updateSessionsUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		_, totalLines, currentScroll := m.sessionListPlan(g)
 		maxScroll := max(0, totalLines-g.body)
 		step := delta * max(1, g.row)
-		m.mouseListStart = max(0, min(currentScroll+step, maxScroll))
+		m.mouseListStart = clampScroll(currentScroll, step, maxScroll)
 		m.mouseListScreen = m.screen
 		return m, nil, true
 	}

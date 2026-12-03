@@ -431,17 +431,16 @@ func (m harborModel) extensionsHookTemplatePage() uiPage {
 			Row:   m.extRowStyle(id, i == m.ext.hookTemplateCursor, false),
 		}
 	}
-	p.list(uiListSpec{
-		Items:         items,
-		Height:        listH,
-		Cursor:        m.ext.hookTemplateCursor,
-		EmptyText:     "No hook templates available.",
-		WindowStartFn: m.listWindowStart,
-	})
+	p.list(m.extPickerListSpec(items, m.ext.hookTemplateCursor, m.ext.hookTemplateVP, listH, "No hook templates available."))
+	listMaxScroll := p.MaxScroll
+	listStart := p.ListStart
 	for _, dl := range detailLines {
 		p.line(dl)
 	}
-	return p.dockFooter(footerBar, m.height, 0)
+	out := p.dockFooter(footerBar, m.height, 0)
+	out.MaxScroll = max(out.MaxScroll, listMaxScroll)
+	out.ListStart = listStart
+	return out
 }
 
 // --- Workspace Event Hook Add Subscreen (D4 Option B: uiMultiSelect) ---
@@ -475,7 +474,17 @@ func (m harborModel) extensionsWorkspaceHookAddPage() uiPage {
 	p.title("Extensions / Add Workspace Event Hook")
 	p.PinnedTop = 1
 	extNarrowWrap(&p, "muted", "Runs across all clients on idle / blocked / exited (sanitized payload, no credentials).")
-	p.line("")
+	noticeRow := -1
+	if m.ext.notice != "" {
+		noticeRow = len(p.Lines)
+		role := "warn"
+		if !m.ext.noticeWarn {
+			role = "value"
+		}
+		extNarrowWrap(&p, role, m.ext.notice)
+	} else {
+		p.line("")
+	}
 
 	lineW := uiListLineWidth(p.Width)
 	focusRow := p.PinnedTop
@@ -546,14 +555,6 @@ func (m harborModel) extensionsWorkspaceHookAddPage() uiPage {
 		Cursor: m.ext.wsHookCursor == 4, Hovered: m.extHoveredPrefix("ext:wsh:4"),
 		ActivePane: true, Stepper: true,
 	})
-	if m.ext.notice != "" {
-		p.line("")
-		role := "warn"
-		if !m.ext.noticeWarn {
-			role = "value"
-		}
-		extNarrowWrap(&p, role, m.ext.notice)
-	}
 
 	footer := newUIPage(m.width, m.height)
 	footer.shortcuts(m.extensionsActions(), "")
@@ -570,6 +571,12 @@ func (m harborModel) extensionsWorkspaceHookAddPage() uiPage {
 		scroll = focusBody
 	} else if focusBody >= scroll+bodyAvail {
 		scroll = focusBody - bodyAvail + 1
+	}
+	if noticeRow >= 0 {
+		noticeBody := max(0, noticeRow-p.PinnedTop)
+		if noticeBody < scroll && focusBody < noticeBody+bodyAvail {
+			scroll = noticeBody
+		}
 	}
 	scroll = clampScroll(scroll, 0, maxScroll)
 	return p.withViewportFooter(footer, m.height, scroll)
@@ -631,16 +638,22 @@ func (m harborModel) extensionsHooksKeyInput(key tea.KeyMsg) (tea.Model, tea.Cmd
 			return m.extensionsActivate("ext:back")
 		case "down", "j":
 			m.ext.hookTemplateCursor = min(max(0, len(m.ext.hookTemplates)-1), m.ext.hookTemplateCursor+1)
+			m.ext.hookTemplateVP.syncCursor(m.ext.hookTemplateCursor, len(m.ext.hookTemplates), m.extensionsHookTemplatePage().MaxScroll)
 		case "up", "k":
 			m.ext.hookTemplateCursor = max(0, m.ext.hookTemplateCursor-1)
+			m.ext.hookTemplateVP.syncCursor(m.ext.hookTemplateCursor, len(m.ext.hookTemplates), m.extensionsHookTemplatePage().MaxScroll)
 		case "pgdown":
 			m.ext.hookTemplateCursor = min(max(0, len(m.ext.hookTemplates)-1), m.ext.hookTemplateCursor+max(1, m.height/2))
+			m.ext.hookTemplateVP.syncCursor(m.ext.hookTemplateCursor, len(m.ext.hookTemplates), m.extensionsHookTemplatePage().MaxScroll)
 		case "pgup":
 			m.ext.hookTemplateCursor = max(0, m.ext.hookTemplateCursor-max(1, m.height/2))
+			m.ext.hookTemplateVP.syncCursor(m.ext.hookTemplateCursor, len(m.ext.hookTemplates), m.extensionsHookTemplatePage().MaxScroll)
 		case "home":
 			m.ext.hookTemplateCursor = 0
+			m.ext.hookTemplateVP.syncCursor(m.ext.hookTemplateCursor, len(m.ext.hookTemplates), m.extensionsHookTemplatePage().MaxScroll)
 		case "end":
 			m.ext.hookTemplateCursor = max(0, len(m.ext.hookTemplates)-1)
+			m.ext.hookTemplateVP.syncCursor(m.ext.hookTemplateCursor, len(m.ext.hookTemplates), m.extensionsHookTemplatePage().MaxScroll)
 		case "t", "tab":
 			return m.extensionsActivate("ext:hook-tpl-dest")
 		case "w":
@@ -758,7 +771,9 @@ func (m harborModel) extensionsHooksMouseClick(target string) (tea.Model, tea.Cm
 			if m.ext.hookTemplateCursor == idx {
 				return m.extensionsActivate("ext:hook-tpl-install")
 			}
-			m.pinList(m.extensionsHookTemplatePage().ListStart)
+			curStart := m.extensionsHookTemplatePage().ListStart
+			m.pinList(curStart)
+			m.ext.hookTemplateVP.pinFromListStart(curStart)
 			m.ext.hookTemplateCursor = idx
 		}
 		return m, nil, true
@@ -781,9 +796,13 @@ func (m harborModel) extensionsHooksMouseClick(target string) (tea.Model, tea.Cm
 		parts := strings.Split(rest, ":")
 		if len(parts) > 0 {
 			if idx, err := strconv.Atoi(parts[0]); err == nil && idx >= 0 && idx <= 2 {
+				wasFocused := m.ext.notifCursor == idx
 				m.ext.notifCursor = idx
 				if len(parts) == 1 {
-					return m.extensionsActivate("ext:notif-cycle")
+					if wasFocused {
+						return m.extensionsActivate("ext:notif-cycle")
+					}
+					return m, nil, true
 				}
 				switch parts[1] {
 				case "prev":
@@ -834,23 +853,24 @@ func (m harborModel) extensionsHooksMouseClick(target string) (tea.Model, tea.Cm
 		parts := strings.Split(rest, ":")
 		if len(parts) > 0 {
 			if idx, err := strconv.Atoi(parts[0]); err == nil && idx >= 0 && idx <= 4 {
+				wasFocused := m.ext.wsHookCursor == idx
 				cmd := m.focusWSHookField(idx)
 				if idx == 3 {
 					steps := []int{0, 5, 15, 30, 60}
 					curIdx := max(0, slices.Index(steps, m.ext.wsHookMinDur))
-					if len(parts) == 1 || parts[1] == "next" {
+					if (len(parts) == 1 && wasFocused) || (len(parts) > 1 && parts[1] == "next") {
 						m.ext.wsHookMinDur = steps[(curIdx+1)%len(steps)]
-					} else if parts[1] == "prev" {
+					} else if len(parts) > 1 && parts[1] == "prev" {
 						m.ext.wsHookMinDur = steps[(curIdx+len(steps)-1)%len(steps)]
-					} else if parts[1] == "seg" && len(parts) >= 3 {
+					} else if len(parts) >= 3 && parts[1] == "seg" {
 						if segIdx, err := strconv.Atoi(parts[2]); err == nil && segIdx >= 0 && segIdx < len(steps) {
 							m.ext.wsHookMinDur = steps[segIdx]
 						}
 					}
 				} else if idx == 4 {
-					if len(parts) == 1 || parts[1] == "next" || parts[1] == "prev" {
+					if (len(parts) == 1 && wasFocused) || (len(parts) > 1 && (parts[1] == "next" || parts[1] == "prev")) {
 						m.ext.wsHookOnlyUnfocused = !m.ext.wsHookOnlyUnfocused
-					} else if parts[1] == "seg" && len(parts) >= 3 {
+					} else if len(parts) >= 3 && parts[1] == "seg" {
 						if segIdx, err := strconv.Atoi(parts[2]); err == nil {
 							m.ext.wsHookOnlyUnfocused = segIdx == 1
 						}
@@ -1034,12 +1054,18 @@ func (m harborModel) extensionsHooksActivate(id string, svc extensionsV2Service,
 		if svc == nil {
 			return m, nil, true
 		}
+		m.commitWSHookTextInput()
 		m.ensureWSHookEventsMS()
 		events := m.ext.wsHookEventsMS.SelectedValues()
 		if len(events) == 0 {
 			m.ext.notice = "Select at least one workspace event (Space to toggle)."
 			m.ext.noticeWarn = true
-			return m, nil, true
+			m.scroll = 0
+			var focusCmd tea.Cmd
+			if m.ext.wsHookCursor != 2 {
+				focusCmd = m.focusWSHookField(2)
+			}
+			return m, focusCmd, true
 		}
 		hk, err := buildWorkspaceHookFromSelectedEvents(
 			m.ext.wsHookName,
@@ -1051,7 +1077,14 @@ func (m harborModel) extensionsHooksActivate(id string, svc extensionsV2Service,
 		if err != nil {
 			m.ext.notice = err.Error()
 			m.ext.noticeWarn = true
-			return m, nil, true
+			m.scroll = 0
+			var focusCmd tea.Cmd
+			if strings.TrimSpace(m.ext.wsHookName) == "" {
+				focusCmd = m.focusWSHookField(0)
+			} else if strings.TrimSpace(m.ext.wsHookCommand) == "" {
+				focusCmd = m.focusWSHookField(1)
+			}
+			return m, focusCmd, true
 		}
 		m.ext.notice = ""
 		m.ext.noticeWarn = false

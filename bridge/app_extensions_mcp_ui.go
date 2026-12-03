@@ -322,14 +322,7 @@ func (m harborModel) extensionsMCPCopyPage() uiPage {
 			Row:   m.extRowStyle(id, i == m.ext.mcpCopyTargetCursor, false),
 		}
 	}
-	p.list(uiListSpec{
-		Items:         items,
-		Height:        listH,
-		Cursor:        m.ext.mcpCopyTargetCursor,
-		EmptyText:     "No other Codex or Antigravity environment available.",
-		WindowStartFn: m.listWindowStart,
-	})
-	return p.dockFooter(footerBar, m.height, 0)
+	return m.renderExtPickerList(&p, footerBar, m.height, items, m.ext.mcpCopyTargetCursor, m.ext.mcpCopyTargetVP, listH, "No other Codex or Antigravity environment available.")
 }
 
 // --- MCP Input & Actions ---
@@ -402,16 +395,22 @@ func (m harborModel) extensionsMCPKeyInput(key tea.KeyMsg) (tea.Model, tea.Cmd, 
 			return m.extensionsActivate("ext:back")
 		case "down", "j":
 			m.ext.mcpCopyTargetCursor = min(max(0, len(m.ext.mcpCopyTargets)-1), m.ext.mcpCopyTargetCursor+1)
+			m.ext.mcpCopyTargetVP.syncCursor(m.ext.mcpCopyTargetCursor, len(m.ext.mcpCopyTargets), m.extensionsMCPCopyPage().MaxScroll)
 		case "up", "k":
 			m.ext.mcpCopyTargetCursor = max(0, m.ext.mcpCopyTargetCursor-1)
+			m.ext.mcpCopyTargetVP.syncCursor(m.ext.mcpCopyTargetCursor, len(m.ext.mcpCopyTargets), m.extensionsMCPCopyPage().MaxScroll)
 		case "pgdown":
 			m.ext.mcpCopyTargetCursor = min(max(0, len(m.ext.mcpCopyTargets)-1), m.ext.mcpCopyTargetCursor+max(1, m.height/2))
+			m.ext.mcpCopyTargetVP.syncCursor(m.ext.mcpCopyTargetCursor, len(m.ext.mcpCopyTargets), m.extensionsMCPCopyPage().MaxScroll)
 		case "pgup":
 			m.ext.mcpCopyTargetCursor = max(0, m.ext.mcpCopyTargetCursor-max(1, m.height/2))
+			m.ext.mcpCopyTargetVP.syncCursor(m.ext.mcpCopyTargetCursor, len(m.ext.mcpCopyTargets), m.extensionsMCPCopyPage().MaxScroll)
 		case "home":
 			m.ext.mcpCopyTargetCursor = 0
+			m.ext.mcpCopyTargetVP.syncCursor(m.ext.mcpCopyTargetCursor, len(m.ext.mcpCopyTargets), m.extensionsMCPCopyPage().MaxScroll)
 		case "end":
 			m.ext.mcpCopyTargetCursor = max(0, len(m.ext.mcpCopyTargets)-1)
+			m.ext.mcpCopyTargetVP.syncCursor(m.ext.mcpCopyTargetCursor, len(m.ext.mcpCopyTargets), m.extensionsMCPCopyPage().MaxScroll)
 		case "enter":
 			return m.extensionsActivate("ext:mcp-copy-plan")
 		}
@@ -427,7 +426,9 @@ func (m harborModel) extensionsMCPMouseClick(target string) (tea.Model, tea.Cmd,
 			if m.ext.mcpCopyTargetCursor == idx {
 				return m.extensionsActivate("ext:mcp-copy-plan")
 			}
-			m.pinList(m.extensionsMCPCopyPage().ListStart)
+			curStart := m.extensionsMCPCopyPage().ListStart
+			m.pinList(curStart)
+			m.ext.mcpCopyTargetVP.pinFromListStart(curStart)
 			m.ext.mcpCopyTargetCursor = idx
 		}
 		return m, nil, true
@@ -522,6 +523,7 @@ func (m harborModel) extensionsMCPActivate(id string, svc extensionsV2Service, s
 		m.ext.mcpCopySource = &cp
 		m.ext.mcpCopyTargets = targets
 		m.ext.mcpCopyTargetCursor = 0
+		m.ext.mcpCopyTargetVP = extPickerViewport{}
 		m.ext.mcpCopyPlan = nil
 		m.ext.mcpCopyTargetScope = nil
 		m.ext.mcpCopyLoading = false

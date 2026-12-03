@@ -655,3 +655,140 @@ func TestExtensionsM5UnifiedAddSubscreenShellAllModes(t *testing.T) {
 	assertExtViewBoundsAndASCII(t, out, 60, 14, false, "add-overflow-60x14")
 	assertExtNarrowScrollRailGap(t, ansi.Strip(out), 60, "add-overflow-60x14")
 }
+
+func TestExtensionsM5ReviewRegressions(t *testing.T) {
+	f, p1, b1, p2, _, _, _ := extTestFixture(t)
+	codexScope := normalizeExtensionScope(extensionScope{EnvKind: extEnvCodex, Binding: &b1})
+
+	// 1. P1 regression: wheel scroll on Marketplaces / pickers must NOT mutate cursor or action target.
+	mkts := make([]pluginMarketplaceItem, 12)
+	for i := range mkts {
+		mkts[i] = pluginMarketplaceItem{
+			Name:       fmt.Sprintf("source-%02d", i+1),
+			SourceType: "git",
+			Source:     fmt.Sprintf("https://example.com/mkt-%02d.git", i+1),
+		}
+	}
+
+	m := newHarborModel(f)
+	m.width, m.height = 80, 12
+	m.profiles = []profile{p1, p2}
+	m.activeProfile = &b1
+	m.ext.initialized = true
+	m.ext.scope = codexScope
+	m.ext.category = extCatPlugins
+	m.screen = "extensions-marketplaces"
+	m.ext.marketplaces = mkts
+	m.ext.marketplacesScopeKey = codexScope.scopeKey()
+	m.ext.marketplacesCursor = 0
+
+	wheelDown := tea.MouseMsg{X: 10, Y: 5, Action: tea.MouseActionPress, Button: tea.MouseButtonWheelDown}
+	n, cmd := m.Update(wheelDown)
+	m = settleApp(n, cmd).(harborModel)
+	if m.ext.marketplacesCursor != 0 || m.ext.marketplacesVP.scroll <= 0 {
+		t.Fatalf("wheel down mutated marketplacesCursor=%d or failed to advance scroll=%d", m.ext.marketplacesCursor, m.ext.marketplacesVP.scroll)
+	}
+	f.Calls = nil
+	n, cmd = m.Update(uiKey("u"))
+	m = settleApp(n, cmd).(harborModel)
+	if !slices.Contains(f.Calls, "ext-plugin-action:marketplace-upgrade:source-01") {
+		t.Fatalf("expected upgrade to target selected source-01 after wheel, got calls: %v", f.Calls)
+	}
+
+	// 2. P1 regression: Workspace Hook 0-event validation warning stays visible at inner 46x15 (outer 60x24).
+	m.width, m.height = 46, 15
+	m.ext.category = extCatHooks
+	m.screen = "extensions"
+	n, cmd = m.Update(uiKey("A"))
+	m = settleApp(n, cmd).(harborModel)
+	m.input.SetValue("narrow-hook")
+	n, cmd = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m = settleApp(n, cmd).(harborModel)
+	m.input.SetValue("/bin/true")
+	n, cmd = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m = settleApp(n, cmd).(harborModel)
+	for range 3 {
+		n, cmd = m.Update(tea.KeyMsg{Type: tea.KeySpace})
+		m = settleApp(n, cmd).(harborModel)
+		n, cmd = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+		m = settleApp(n, cmd).(harborModel)
+	}
+	n, cmd = m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	m = settleApp(n, cmd).(harborModel)
+	plain46x15 := ansi.Strip(m.View())
+	if !strings.Contains(plain46x15, "Select at least one workspace event") {
+		t.Fatalf("validation warning scrolled out of 46x15 inner popup viewport:\n%s", plain46x15)
+	}
+
+	// 3. P2 regression: first click on unfocused stepper row label focuses without mutating value; second click cycles.
+	m.width, m.height = 100, 30
+	m.ext.wsHookCursor = 0
+	m.ext.wsHookMinDur = 15
+	page, _ := m.extensionsPage()
+	var durRowHit uiRect
+	for _, h := range page.Hits {
+		if h.ID == "ext:wsh:3" {
+			durRowHit = h
+			break
+		}
+	}
+	if durRowHit.ID == "" {
+		t.Fatal("missing ext:wsh:3 hit rect")
+	}
+	clickDurLabel := tea.MouseMsg{X: durRowHit.X + 1, Y: durRowHit.Y, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft}
+	n, cmd = m.Update(clickDurLabel)
+	m = settleApp(n, cmd).(harborModel)
+	if m.ext.wsHookCursor != 3 || m.ext.wsHookMinDur != 15 {
+		t.Fatalf("first click on unfocused stepper label should only focus (cursor=%d minDur=%d)", m.ext.wsHookCursor, m.ext.wsHookMinDur)
+	}
+	n, cmd = m.Update(clickDurLabel)
+	m = settleApp(n, cmd).(harborModel)
+	if m.ext.wsHookMinDur != 30 {
+		t.Fatalf("second click on focused stepper label should advance minDur to 30, got %d", m.ext.wsHookMinDur)
+	}
+
+	// 4. P2 regression: overflowing Marketplace notice & Plugin Catalog error scroll cleanly.
+	m.width, m.height = 50, 10
+	m.ext.scope = extensionScope{EnvKind: extEnvAGY}
+	m.screen = "extensions-marketplaces"
+	m.ext.marketplaces = nil
+	m.ext.notice = strings.Repeat("AGY link output line detail. ", 18) + "TAIL_MARKER_MKT"
+	m.scroll = 0
+	for range 12 {
+		n, cmd = m.Update(uiKey("j"))
+		m = settleApp(n, cmd).(harborModel)
+	}
+	if !strings.Contains(ansi.Strip(m.View()), "TAIL_MARKER_MKT") {
+		t.Fatalf("overflowing AGY Marketplaces notice could not scroll to TAIL_MARKER_MKT:\n%s", ansi.Strip(m.View()))
+	}
+
+	m.screen = "extensions-plugin-discover"
+	m.ext.notice = ""
+	m.ext.pluginCatalogScroll = 0
+	m.ext.pluginCatalog = &pluginCatalogResult{
+		State: pluginCatalogError,
+		Error: strings.Repeat("Detailed plugin catalog CLI failure diagnostic. ", 16) + "TAIL_MARKER_PCAT",
+	}
+	for range 24 {
+		n, cmd = m.Update(uiKey("j"))
+		m = settleApp(n, cmd).(harborModel)
+	}
+	if !strings.Contains(ansi.Strip(m.View()), "TAIL_MARKER_PCAT") {
+		t.Fatalf("overflowing Plugin Catalog error could not scroll to TAIL_MARKER_PCAT:\n%s", ansi.Strip(m.View()))
+	}
+
+	// 5. P2 regression: AGENT_HARBOR_ASCII=1 sanitizes non-ASCII user text in rendered view while preserving draft value.
+	t.Setenv("AGENT_HARBOR_ASCII", "1")
+	t.Setenv("NO_COLOR", "1")
+	m.width, m.height = 80, 24
+	m.screen = "extensions-workspace-hook-add"
+	m.ext.wsHookCursor = 0
+	m.ext.wsHookName = "café-日本語"
+	m.input.SetValue("café-日本語")
+	m.input.Focus()
+	asciiOut := m.View()
+	assertExtViewBoundsAndASCII(t, asciiOut, 80, 24, true, "ws-hook-unicode-draft-ascii")
+	if m.ext.wsHookName != "café-日本語" || m.input.Value() != "café-日本語" {
+		t.Fatalf("ASCII display sanitizer mutated underlying draft value: %q / %q", m.ext.wsHookName, m.input.Value())
+	}
+}

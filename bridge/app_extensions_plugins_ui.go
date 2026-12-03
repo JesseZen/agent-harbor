@@ -29,6 +29,7 @@ func (m *harborModel) clearMarketplacesState() {
 	m.ext.marketplacesErr = ""
 	m.ext.marketplacesLoading = false
 	m.ext.marketplacesCursor = 0
+	m.ext.marketplacesVP = extPickerViewport{}
 	m.ext.pendingMarketplaceScope = extensionScope{}
 	if m.ext.removeKind == "marketplace" {
 		m.ext.removeKind = ""
@@ -281,7 +282,7 @@ func (m harborModel) extensionsPluginDiscoverPage() uiPage {
 		}
 		extNarrowWrap(&p, "warn", "⚠ "+errMsg+" Press r to retry.")
 		if len(cat.Available) == 0 {
-			return p.withViewportFooter(footer, m.height, 0)
+			return p.withViewportFooter(footer, m.height, m.ext.pluginCatalogScroll)
 		}
 	case pluginCatalogPartial:
 		notice := cat.Notice
@@ -295,13 +296,13 @@ func (m harborModel) extensionsPluginDiscoverPage() uiPage {
 			msg = "No installable plugins found in configured marketplaces."
 		}
 		p.emptyState(msg)
-		return p.withViewportFooter(footer, m.height, 0)
+		return p.withViewportFooter(footer, m.height, m.ext.pluginCatalogScroll)
 	}
 
 	items := m.filteredPluginCatalog()
 	if len(items) == 0 {
 		p.emptyState("No matching plugins.")
-		return p.withViewportFooter(footer, m.height, 0)
+		return p.withViewportFooter(footer, m.height, m.ext.pluginCatalogScroll)
 	}
 	if !m.ext.pluginCatalogSearching {
 		footer.Hint = "↑↓/jk select · a install · m marketplace"
@@ -434,11 +435,11 @@ func (m harborModel) extensionsMarketplacesPage() uiPage {
 	}
 	if m.ext.marketplacesLoading && len(items) == 0 {
 		p.emptyState("Loading marketplaces…")
-		return p.withViewportFooter(footer, m.height, 0)
+		return p.withViewportFooter(footer, m.height, m.scroll)
 	}
 	if m.ext.marketplacesErr != "" {
 		extNarrowWrap(&p, "warn", m.ext.marketplacesErr)
-		return p.withViewportFooter(footer, m.height, 0)
+		return p.withViewportFooter(footer, m.height, m.scroll)
 	}
 	if len(items) == 0 {
 		switch m.ext.scope.EnvKind {
@@ -453,7 +454,7 @@ func (m harborModel) extensionsMarketplacesPage() uiPage {
 			}
 			p.emptyState(emptyMsg)
 		}
-		return p.withViewportFooter(footer, m.height, 0)
+		return p.withViewportFooter(footer, m.height, m.scroll)
 	}
 
 	footer.Hint = "↑↓/jk select"
@@ -483,13 +484,7 @@ func (m harborModel) extensionsMarketplacesPage() uiPage {
 			Row:   m.extRowStyle(id, i == cursor, false),
 		}
 	}
-	p.list(uiListSpec{
-		Items:         listItems,
-		Height:        listH,
-		Cursor:        cursor,
-		WindowStartFn: m.listWindowStart,
-	})
-	return p.dockFooter(footerBar, m.height, 0)
+	return m.renderExtPickerList(&p, footerBar, m.height, listItems, cursor, m.ext.marketplacesVP, listH, "")
 }
 
 func (m *harborModel) beginMarketplacesLoad() tea.Cmd {
@@ -610,14 +605,7 @@ func (m harborModel) extensionsPluginSyncPage() uiPage {
 			Row:   m.extRowStyle(id, i == m.ext.pluginSyncSourceCursor, false),
 		}
 	}
-	p.list(uiListSpec{
-		Items:         items,
-		Height:        listH,
-		Cursor:        m.ext.pluginSyncSourceCursor,
-		EmptyText:     "No other Codex Profile available to sync from.",
-		WindowStartFn: m.listWindowStart,
-	})
-	return p.dockFooter(footerBar, m.height, 0)
+	return m.renderExtPickerList(&p, footerBar, m.height, items, m.ext.pluginSyncSourceCursor, m.ext.pluginSyncSourceVP, listH, "No other Codex Profile available to sync from.")
 }
 
 // --- Plugins Input & Actions ---
@@ -664,25 +652,43 @@ func (m harborModel) extensionsPluginsKeyInput(key tea.KeyMsg) (tea.Model, tea.C
 			if items := m.filteredPluginCatalog(); len(items) > 0 {
 				m.ext.pluginCatalogCursor = min(len(items)-1, m.ext.pluginCatalogCursor+1)
 				m.ensureExtPluginCatalogCursorVisible()
+			} else {
+				m.ext.pluginCatalogScroll = clampScroll(m.ext.pluginCatalogScroll, 1, m.extensionsPluginDiscoverPage().MaxScroll)
 			}
 		case "up", "k":
-			m.ext.pluginCatalogCursor = max(0, m.ext.pluginCatalogCursor-1)
-			m.ensureExtPluginCatalogCursorVisible()
+			if items := m.filteredPluginCatalog(); len(items) > 0 {
+				m.ext.pluginCatalogCursor = max(0, m.ext.pluginCatalogCursor-1)
+				m.ensureExtPluginCatalogCursorVisible()
+			} else {
+				m.ext.pluginCatalogScroll = clampScroll(m.ext.pluginCatalogScroll, -1, m.extensionsPluginDiscoverPage().MaxScroll)
+			}
 		case "pgdown":
 			if items := m.filteredPluginCatalog(); len(items) > 0 {
 				m.ext.pluginCatalogCursor = min(len(items)-1, m.ext.pluginCatalogCursor+max(1, m.height/2))
 				m.ensureExtPluginCatalogCursorVisible()
+			} else {
+				m.ext.pluginCatalogScroll = clampScroll(m.ext.pluginCatalogScroll, 8, m.extensionsPluginDiscoverPage().MaxScroll)
 			}
 		case "pgup":
-			m.ext.pluginCatalogCursor = max(0, m.ext.pluginCatalogCursor-max(1, m.height/2))
-			m.ensureExtPluginCatalogCursorVisible()
+			if items := m.filteredPluginCatalog(); len(items) > 0 {
+				m.ext.pluginCatalogCursor = max(0, m.ext.pluginCatalogCursor-max(1, m.height/2))
+				m.ensureExtPluginCatalogCursorVisible()
+			} else {
+				m.ext.pluginCatalogScroll = clampScroll(m.ext.pluginCatalogScroll, -8, m.extensionsPluginDiscoverPage().MaxScroll)
+			}
 		case "home":
-			m.ext.pluginCatalogCursor = 0
-			m.ensureExtPluginCatalogCursorVisible()
+			if items := m.filteredPluginCatalog(); len(items) > 0 {
+				m.ext.pluginCatalogCursor = 0
+				m.ensureExtPluginCatalogCursorVisible()
+			} else {
+				m.ext.pluginCatalogScroll = 0
+			}
 		case "end":
 			if items := m.filteredPluginCatalog(); len(items) > 0 {
 				m.ext.pluginCatalogCursor = len(items) - 1
 				m.ensureExtPluginCatalogCursorVisible()
+			} else {
+				m.ext.pluginCatalogScroll = m.extensionsPluginDiscoverPage().MaxScroll
 			}
 		case "a", "enter":
 			return m.extensionsActivate("ext:pcat-install")
@@ -698,20 +704,47 @@ func (m harborModel) extensionsPluginsKeyInput(key tea.KeyMsg) (tea.Model, tea.C
 		case "esc", "q":
 			return m.extensionsActivate("ext:back")
 		case "down", "j":
-			items := m.currentMarketplaces()
-			m.ext.marketplacesCursor = min(max(0, len(items)-1), m.ext.marketplacesCursor+1)
+			if items := m.currentMarketplaces(); len(items) > 0 {
+				m.ext.marketplacesCursor = min(len(items)-1, m.ext.marketplacesCursor+1)
+				m.ext.marketplacesVP.syncCursor(m.ext.marketplacesCursor, len(items), m.extensionsMarketplacesPage().MaxScroll)
+			} else {
+				m.scroll = clampScroll(m.scroll, 1, m.extensionsMarketplacesPage().MaxScroll)
+			}
 		case "up", "k":
-			m.ext.marketplacesCursor = max(0, m.ext.marketplacesCursor-1)
+			if items := m.currentMarketplaces(); len(items) > 0 {
+				m.ext.marketplacesCursor = max(0, m.ext.marketplacesCursor-1)
+				m.ext.marketplacesVP.syncCursor(m.ext.marketplacesCursor, len(items), m.extensionsMarketplacesPage().MaxScroll)
+			} else {
+				m.scroll = clampScroll(m.scroll, -1, m.extensionsMarketplacesPage().MaxScroll)
+			}
 		case "pgdown":
-			items := m.currentMarketplaces()
-			m.ext.marketplacesCursor = min(max(0, len(items)-1), m.ext.marketplacesCursor+max(1, m.height/2))
+			if items := m.currentMarketplaces(); len(items) > 0 {
+				m.ext.marketplacesCursor = min(len(items)-1, m.ext.marketplacesCursor+max(1, m.height/2))
+				m.ext.marketplacesVP.syncCursor(m.ext.marketplacesCursor, len(items), m.extensionsMarketplacesPage().MaxScroll)
+			} else {
+				m.scroll = clampScroll(m.scroll, 8, m.extensionsMarketplacesPage().MaxScroll)
+			}
 		case "pgup":
-			m.ext.marketplacesCursor = max(0, m.ext.marketplacesCursor-max(1, m.height/2))
+			if items := m.currentMarketplaces(); len(items) > 0 {
+				m.ext.marketplacesCursor = max(0, m.ext.marketplacesCursor-max(1, m.height/2))
+				m.ext.marketplacesVP.syncCursor(m.ext.marketplacesCursor, len(items), m.extensionsMarketplacesPage().MaxScroll)
+			} else {
+				m.scroll = clampScroll(m.scroll, -8, m.extensionsMarketplacesPage().MaxScroll)
+			}
 		case "home":
-			m.ext.marketplacesCursor = 0
+			if items := m.currentMarketplaces(); len(items) > 0 {
+				m.ext.marketplacesCursor = 0
+				m.ext.marketplacesVP.syncCursor(m.ext.marketplacesCursor, len(items), m.extensionsMarketplacesPage().MaxScroll)
+			} else {
+				m.scroll = 0
+			}
 		case "end":
-			items := m.currentMarketplaces()
-			m.ext.marketplacesCursor = max(0, len(items)-1)
+			if items := m.currentMarketplaces(); len(items) > 0 {
+				m.ext.marketplacesCursor = len(items) - 1
+				m.ext.marketplacesVP.syncCursor(m.ext.marketplacesCursor, len(items), m.extensionsMarketplacesPage().MaxScroll)
+			} else {
+				m.scroll = m.extensionsMarketplacesPage().MaxScroll
+			}
 		case "a":
 			if m.ext.scope.EnvKind == extEnvCodex {
 				return m.extensionsActivate("ext:mkt-add")
@@ -783,16 +816,22 @@ func (m harborModel) extensionsPluginsKeyInput(key tea.KeyMsg) (tea.Model, tea.C
 			return m.extensionsActivate("ext:back")
 		case "down", "j":
 			m.ext.pluginSyncSourceCursor = min(max(0, len(m.ext.pluginSyncSources)-1), m.ext.pluginSyncSourceCursor+1)
+			m.ext.pluginSyncSourceVP.syncCursor(m.ext.pluginSyncSourceCursor, len(m.ext.pluginSyncSources), m.extensionsPluginSyncPage().MaxScroll)
 		case "up", "k":
 			m.ext.pluginSyncSourceCursor = max(0, m.ext.pluginSyncSourceCursor-1)
+			m.ext.pluginSyncSourceVP.syncCursor(m.ext.pluginSyncSourceCursor, len(m.ext.pluginSyncSources), m.extensionsPluginSyncPage().MaxScroll)
 		case "pgdown":
 			m.ext.pluginSyncSourceCursor = min(max(0, len(m.ext.pluginSyncSources)-1), m.ext.pluginSyncSourceCursor+max(1, m.height/2))
+			m.ext.pluginSyncSourceVP.syncCursor(m.ext.pluginSyncSourceCursor, len(m.ext.pluginSyncSources), m.extensionsPluginSyncPage().MaxScroll)
 		case "pgup":
 			m.ext.pluginSyncSourceCursor = max(0, m.ext.pluginSyncSourceCursor-max(1, m.height/2))
+			m.ext.pluginSyncSourceVP.syncCursor(m.ext.pluginSyncSourceCursor, len(m.ext.pluginSyncSources), m.extensionsPluginSyncPage().MaxScroll)
 		case "home":
 			m.ext.pluginSyncSourceCursor = 0
+			m.ext.pluginSyncSourceVP.syncCursor(m.ext.pluginSyncSourceCursor, len(m.ext.pluginSyncSources), m.extensionsPluginSyncPage().MaxScroll)
 		case "end":
 			m.ext.pluginSyncSourceCursor = max(0, len(m.ext.pluginSyncSources)-1)
+			m.ext.pluginSyncSourceVP.syncCursor(m.ext.pluginSyncSourceCursor, len(m.ext.pluginSyncSources), m.extensionsPluginSyncPage().MaxScroll)
 		case "enter":
 			return m.extensionsActivate("ext:psync-plan")
 		}
@@ -839,7 +878,9 @@ func (m harborModel) extensionsPluginsMouseClick(target string) (tea.Model, tea.
 		var idx int
 		if items := m.currentMarketplaces(); len(items) > 0 {
 			if _, err := fmt.Sscanf(idxStr, "%d", &idx); err == nil && idx >= 0 && idx < len(items) {
-				m.pinList(m.extensionsMarketplacesPage().ListStart)
+				curStart := m.extensionsMarketplacesPage().ListStart
+				m.pinList(curStart)
+				m.ext.marketplacesVP.pinFromListStart(curStart)
 				m.ext.marketplacesCursor = idx
 			}
 		}
@@ -851,7 +892,9 @@ func (m harborModel) extensionsPluginsMouseClick(target string) (tea.Model, tea.
 			if m.ext.pluginSyncSourceCursor == idx {
 				return m.extensionsActivate("ext:psync-plan")
 			}
-			m.pinList(m.extensionsPluginSyncPage().ListStart)
+			curStart := m.extensionsPluginSyncPage().ListStart
+			m.pinList(curStart)
+			m.ext.pluginSyncSourceVP.pinFromListStart(curStart)
 			m.ext.pluginSyncSourceCursor = idx
 		}
 		return m, nil, true
@@ -1063,6 +1106,7 @@ func (m harborModel) extensionsPluginsActivate(id string, svc extensionsV2Servic
 		}
 		m.ext.pluginSyncSources = sources
 		m.ext.pluginSyncSourceCursor = 0
+		m.ext.pluginSyncSourceVP = extPickerViewport{}
 		m.ext.pluginSyncPlan = nil
 		m.ext.pluginSyncResult = nil
 		m.ext.pluginSyncLoading = false

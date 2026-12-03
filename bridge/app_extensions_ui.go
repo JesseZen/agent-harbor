@@ -271,6 +271,7 @@ type extensionState struct {
 	// Project directory picker
 	projectChoices []string
 	projectCursor  int
+	projectVP      extPickerViewport
 
 	// Skills Discover
 	discoverQuery      string
@@ -307,6 +308,7 @@ type extensionState struct {
 	// Hook template chooser
 	hookTemplates         []hookTemplate
 	hookTemplateCursor    int
+	hookTemplateVP        extPickerViewport
 	hookTemplateToProject bool
 
 	// Workspace hook add form
@@ -326,6 +328,7 @@ type extensionState struct {
 	mcpCopySource       *mcpServerItem
 	mcpCopyTargets      []extensionScope
 	mcpCopyTargetCursor int
+	mcpCopyTargetVP     extPickerViewport
 	mcpCopyTargetScope  *extensionScope
 	mcpCopyPlan         *mcpCopyPlan
 	mcpCopyLoading      bool
@@ -352,11 +355,13 @@ type extensionState struct {
 	marketplacesErr         string
 	marketplacesGen         uint64
 	marketplacesCursor      int
+	marketplacesVP          extPickerViewport
 	pendingMarketplaceScope extensionScope
 
 	// Cross-Profile Plugin Sync
 	pluginSyncSources      []profile
 	pluginSyncSourceCursor int
+	pluginSyncSourceVP     extPickerViewport
 	pluginSyncPlan         *pluginSyncPlan
 	pluginSyncResult       *pluginSyncResult
 	pluginSyncLoading      bool
@@ -1758,7 +1763,115 @@ func (m harborModel) extensionsActions() []uiAction {
 
 // --- Page Rendering ---
 
+type extPickerViewport struct {
+	scroll     int
+	freeScroll bool
+}
+
+func (vp *extPickerViewport) syncCursor(cursor, total, maxScroll int) {
+	vp.freeScroll = false
+	if total <= 0 || maxScroll <= 0 {
+		vp.scroll = 0
+		return
+	}
+	capacity := max(1, total-maxScroll)
+	cursor = max(0, min(cursor, total-1))
+	scroll := clampScroll(vp.scroll, 0, maxScroll)
+	if cursor < scroll {
+		scroll = cursor
+	} else if cursor >= scroll+capacity {
+		scroll = cursor - capacity + 1
+	}
+	vp.scroll = clampScroll(scroll, 0, maxScroll)
+}
+
+func (vp *extPickerViewport) pinFromListStart(start int) {
+	vp.scroll = max(0, start)
+	vp.freeScroll = false
+}
+
+func (vp *extPickerViewport) wheelFromPage(p uiPage, delta int) {
+	vp.scroll = clampScroll(p.ListStart, delta, p.MaxScroll)
+	vp.freeScroll = true
+}
+
+func (m harborModel) extPickerListSpec(items []uiListItem, cursor int, vp extPickerViewport, height int, emptyText string) uiListSpec {
+	winCursor := cursor
+	windowFn := m.listWindowStart
+	if len(items) > 0 {
+		s := vp.scroll
+		if vp.freeScroll {
+			winCursor = max(0, min(s, len(items)-1))
+			windowFn = func(_, _ int) (int, bool) { return s, true }
+		} else if s > 0 {
+			windowFn = func(_, _ int) (int, bool) { return s, true }
+		}
+	}
+	return uiListSpec{
+		Items:         items,
+		Height:        height,
+		Cursor:        winCursor,
+		EmptyText:     emptyText,
+		WindowStartFn: windowFn,
+	}
+}
+
+func (m harborModel) renderExtPickerList(p *uiPage, footerBar uiPage, height int, items []uiListItem, cursor int, vp extPickerViewport, listH int, emptyText string) uiPage {
+	p.list(m.extPickerListSpec(items, cursor, vp, listH, emptyText))
+	listMaxScroll := p.MaxScroll
+	out := p.dockFooter(footerBar, height, 0)
+	out.MaxScroll = max(out.MaxScroll, listMaxScroll)
+	out.ListStart = p.ListStart
+	return out
+}
+
+func sanitizeExtLineASCII(s string) string {
+	s = chromeText(s)
+	hasNonASCII := false
+	for i := 0; i < len(s); i++ {
+		if s[i] > 127 {
+			hasNonASCII = true
+			break
+		}
+	}
+	if !hasNonASCII {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r <= 127 {
+			b.WriteRune(r)
+			continue
+		}
+		w := ansi.StringWidth(string(r))
+		for range max(0, w) {
+			b.WriteByte('?')
+		}
+	}
+	return b.String()
+}
+
+func sanitizeExtPageASCII(p uiPage) uiPage {
+	if !asciiUI() {
+		return p
+	}
+	for i, ln := range p.Lines {
+		p.Lines[i] = sanitizeExtLineASCII(ln)
+	}
+	p.Hint = sanitizeExtLineASCII(p.Hint)
+	return p
+}
+
 func (m harborModel) extensionsPage() (uiPage, bool) {
+	p, ok := m.extensionsPageRaw()
+	if !ok {
+		return uiPage{}, false
+	}
+	return sanitizeExtPageASCII(p), true
+}
+
+func (m harborModel) extensionsPageRaw() (uiPage, bool) {
 	if m.screen != "extensions" && !strings.HasPrefix(m.screen, "extensions-") {
 		return uiPage{}, false
 	}
@@ -2117,14 +2230,7 @@ func (m harborModel) extensionsProjectPage() uiPage {
 			Row:   m.extRowStyle(id, i == m.ext.projectCursor, selected),
 		}
 	}
-	p.list(uiListSpec{
-		Items:         items,
-		Height:        listH,
-		Cursor:        m.ext.projectCursor,
-		EmptyText:     "No project directories available.",
-		WindowStartFn: m.listWindowStart,
-	})
-	return p.dockFooter(footerBar, m.height, 0)
+	return m.renderExtPickerList(&p, footerBar, m.height, items, m.ext.projectCursor, m.ext.projectVP, listH, "No project directories available.")
 }
 
 func (m harborModel) extensionsAddPage() uiPage {
@@ -2755,27 +2861,29 @@ func (m harborModel) extensionsMouseInput(mouse tea.MouseMsg, wheelSteps int) (t
 			m.ext.pluginCatalogFreeScroll = true
 		case "extensions-project":
 			if len(m.ext.projectChoices) > 0 {
-				m.ext.projectCursor = clampScroll(m.ext.projectCursor, delta, len(m.ext.projectChoices)-1)
+				m.ext.projectVP.wheelFromPage(m.extensionsProjectPage(), delta)
 			}
 		case "extensions-marketplaces":
 			if items := m.currentMarketplaces(); len(items) > 0 {
-				m.ext.marketplacesCursor = clampScroll(m.ext.marketplacesCursor, delta, len(items)-1)
+				m.ext.marketplacesVP.wheelFromPage(m.extensionsMarketplacesPage(), delta)
+			} else {
+				m.scroll = clampScroll(m.scroll, delta, m.extensionsMarketplacesPage().MaxScroll)
 			}
 		case "extensions-hook-template":
 			if len(m.ext.hookTemplates) > 0 {
-				m.ext.hookTemplateCursor = clampScroll(m.ext.hookTemplateCursor, delta, len(m.ext.hookTemplates)-1)
+				m.ext.hookTemplateVP.wheelFromPage(m.extensionsHookTemplatePage(), delta)
 			}
 		case "extensions-mcp-copy":
 			if m.ext.mcpCopyPlan != nil {
 				m.scroll = clampScroll(m.scroll, delta, m.extensionsMCPCopyPage().MaxScroll)
 			} else if len(m.ext.mcpCopyTargets) > 0 {
-				m.ext.mcpCopyTargetCursor = clampScroll(m.ext.mcpCopyTargetCursor, delta, len(m.ext.mcpCopyTargets)-1)
+				m.ext.mcpCopyTargetVP.wheelFromPage(m.extensionsMCPCopyPage(), delta)
 			}
 		case "extensions-plugin-sync":
 			if m.ext.pluginSyncResult != nil || m.ext.pluginSyncPlan != nil {
 				m.scroll = clampScroll(m.scroll, delta, m.extensionsPluginSyncPage().MaxScroll)
 			} else if len(m.ext.pluginSyncSources) > 0 {
-				m.ext.pluginSyncSourceCursor = clampScroll(m.ext.pluginSyncSourceCursor, delta, len(m.ext.pluginSyncSources)-1)
+				m.ext.pluginSyncSourceVP.wheelFromPage(m.extensionsPluginSyncPage(), delta)
 			}
 		default:
 			if page, ok := m.extensionsPage(); ok {
@@ -2852,7 +2960,9 @@ func (m harborModel) extensionsMouseInput(mouse tea.MouseMsg, wheelSteps int) (t
 			if m.ext.projectCursor == idx {
 				return m.extensionsActivate("ext:project-apply")
 			}
-			m.pinList(m.extensionsProjectPage().ListStart)
+			curStart := m.extensionsProjectPage().ListStart
+			m.pinList(curStart)
+			m.ext.projectVP.pinFromListStart(curStart)
 			m.ext.projectCursor = idx
 		}
 		return m, nil, true
@@ -2902,16 +3012,22 @@ func (m harborModel) extensionsKeyInput(key tea.KeyMsg) (tea.Model, tea.Cmd, boo
 			return m.extensionsActivate("ext:back")
 		case "down", "j":
 			m.ext.projectCursor = min(max(0, len(m.ext.projectChoices)-1), m.ext.projectCursor+1)
+			m.ext.projectVP.syncCursor(m.ext.projectCursor, len(m.ext.projectChoices), m.extensionsProjectPage().MaxScroll)
 		case "up", "k":
 			m.ext.projectCursor = max(0, m.ext.projectCursor-1)
+			m.ext.projectVP.syncCursor(m.ext.projectCursor, len(m.ext.projectChoices), m.extensionsProjectPage().MaxScroll)
 		case "pgdown":
 			m.ext.projectCursor = min(max(0, len(m.ext.projectChoices)-1), m.ext.projectCursor+max(1, m.height/2))
+			m.ext.projectVP.syncCursor(m.ext.projectCursor, len(m.ext.projectChoices), m.extensionsProjectPage().MaxScroll)
 		case "pgup":
 			m.ext.projectCursor = max(0, m.ext.projectCursor-max(1, m.height/2))
+			m.ext.projectVP.syncCursor(m.ext.projectCursor, len(m.ext.projectChoices), m.extensionsProjectPage().MaxScroll)
 		case "home":
 			m.ext.projectCursor = 0
+			m.ext.projectVP.syncCursor(m.ext.projectCursor, len(m.ext.projectChoices), m.extensionsProjectPage().MaxScroll)
 		case "end":
 			m.ext.projectCursor = max(0, len(m.ext.projectChoices)-1)
+			m.ext.projectVP.syncCursor(m.ext.projectCursor, len(m.ext.projectChoices), m.extensionsProjectPage().MaxScroll)
 		case "enter":
 			return m.extensionsActivate("ext:project-apply")
 		}
@@ -3204,6 +3320,7 @@ func (m harborModel) extensionsActivate(id string) (tea.Model, tea.Cmd, bool) {
 		choices := append([]string{""}, known...)
 		m.ext.projectChoices = choices
 		m.ext.projectCursor = 0
+		m.ext.projectVP = extPickerViewport{}
 		for i, dir := range choices {
 			if dir != "" && filepath.Clean(dir) == filepath.Clean(scope.ProjectDir) {
 				m.ext.projectCursor = i
@@ -3363,6 +3480,7 @@ func (m harborModel) extensionsActivate(id string) (tea.Model, tea.Cmd, bool) {
 			}
 			m.ext.hookTemplates = tpls
 			m.ext.hookTemplateCursor = 0
+			m.ext.hookTemplateVP = extPickerViewport{}
 			m.ext.hookTemplateToProject = false
 			m.screen = "extensions-hook-template"
 			return m, nil, true

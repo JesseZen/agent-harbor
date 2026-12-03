@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import http.server
 import json
 import os
@@ -88,6 +89,27 @@ def popup_inner_region(screen: str) -> tuple[int, int, int, list[str]]:
         inner_x = str_cells(line[: pos + 1])
         return inner_x, idx + 1, inner_cols, inner_lines
     return 0, 0, max((str_cells(ln) for ln in lines), default=0), lines
+
+
+def count_interior_split_dividers(inner_lines: list[str], inner_cols: int, divider_tok: str) -> int:
+    """Count body rows containing a true interior column divider (ignoring search box edges & right scrollRail)."""
+    if inner_cols < 40:
+        return 0
+    rows_with_interior_div = 0
+    min_col = 18
+    max_col = inner_cols - 18
+    for ln in inner_lines[1:-2]:
+        start = 0
+        while True:
+            pos = ln.find(divider_tok, start)
+            if pos < 0:
+                break
+            col_cells = str_cells(ln[:pos])
+            if min_col <= col_cells <= max_col:
+                rows_with_interior_div += 1
+                break
+            start = pos + 1
+    return rows_with_interior_div
 
 
 def assert_narrow_scroll_rail_gap(inner_lines: list[str], ascii_mode: bool, context: str) -> None:
@@ -185,76 +207,79 @@ def main():
     herdr = verify_native_binary(a.herdr, "--herdr")
     codex = verify_native_binary(a.codex, "--codex")
 
-    srv = start_mock_skills_server()
-    skills_api_url = f"http://127.0.0.1:{srv.server_address[1]}"
+    with contextlib.ExitStack() as stack:
+        srv = start_mock_skills_server()
+        stack.callback(srv.shutdown)
+        skills_api_url = f"http://127.0.0.1:{srv.server_address[1]}"
 
-    root = make_canonical_tempdir("harbor-ext-popup-", "/tmp")
-    out_dir = pathlib.Path(a.output).resolve() if a.output else None
+        root = make_canonical_tempdir("harbor-ext-popup-", "/tmp")
+        stack.callback(lambda: shutil.rmtree(root, ignore_errors=True))
+        out_dir = pathlib.Path(a.output).resolve() if a.output else None
 
-    env = {
-        "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
-        "TERM": "xterm-256color",
-        "SHELL": "/bin/sh",
-        "PS1": "$ ",
-        "LANG": "en_US.UTF-8",
-        "COLORTERM": "truecolor",
-        "AGENT_HARBOR_SKILLS_API_URL": skills_api_url,
-    }
-    if a.no_color:
-        env["NO_COLOR"] = "1"
-    if a.ascii:
-        env["AGENT_HARBOR_ASCII"] = "1"
+        env = {
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+            "TERM": "xterm-256color",
+            "SHELL": "/bin/sh",
+            "PS1": "$ ",
+            "LANG": "en_US.UTF-8",
+            "COLORTERM": "truecolor",
+            "AGENT_HARBOR_SKILLS_API_URL": skills_api_url,
+        }
+        if a.no_color:
+            env["NO_COLOR"] = "1"
+        if a.ascii:
+            env["AGENT_HARBOR_ASCII"] = "1"
 
-    for key, leaf in [
-        ("HOME", "home"),
-        ("XDG_CONFIG_HOME", "config"),
-        ("XDG_DATA_HOME", "data"),
-        ("XDG_STATE_HOME", "state"),
-        ("XDG_CACHE_HOME", "cache"),
-        ("XDG_RUNTIME_DIR", "runtime"),
-        ("TMPDIR", "tmp"),
-        ("TMUX_TMPDIR", "tmux-tmp"),
-        ("CODEX_HOME", "codex"),
-        ("CODEX_SQLITE_HOME", "sqlite"),
-    ]:
-        (root / leaf).mkdir(mode=0o700)
-        env[key] = str(root / leaf)
+        for key, leaf in [
+            ("HOME", "home"),
+            ("XDG_CONFIG_HOME", "config"),
+            ("XDG_DATA_HOME", "data"),
+            ("XDG_STATE_HOME", "state"),
+            ("XDG_CACHE_HOME", "cache"),
+            ("XDG_RUNTIME_DIR", "runtime"),
+            ("TMPDIR", "tmp"),
+            ("TMUX_TMPDIR", "tmux-tmp"),
+            ("CODEX_HOME", "codex"),
+            ("CODEX_SQLITE_HOME", "sqlite"),
+        ]:
+            (root / leaf).mkdir(mode=0o700)
+            env[key] = str(root / leaf)
 
-    agy_cfg_dir = root / "home" / ".gemini" / "config"
-    env["ANTIGRAVITY_CLI_CONFIG_DIR"] = str(agy_cfg_dir)
+        agy_cfg_dir = root / "home" / ".gemini" / "config"
+        env["ANTIGRAVITY_CLI_CONFIG_DIR"] = str(agy_cfg_dir)
 
-    bin_dir = root / "bin"
-    bin_dir.mkdir(mode=0o700)
-    harbor_bin = bin_dir / "agent-harbor"
-    herdr_bin = bin_dir / "herdr"
-    codex_bin = bin_dir / "codex"
-    shutil.copy2(binary, harbor_bin)
-    shutil.copy2(herdr, herdr_bin)
-    shutil.copy2(codex, codex_bin)
-    for exe in (harbor_bin, herdr_bin, codex_bin):
-        exe.chmod(0o700)
+        bin_dir = root / "bin"
+        bin_dir.mkdir(mode=0o700)
+        harbor_bin = bin_dir / "agent-harbor"
+        herdr_bin = bin_dir / "herdr"
+        codex_bin = bin_dir / "codex"
+        shutil.copy2(binary, harbor_bin)
+        shutil.copy2(herdr, herdr_bin)
+        shutil.copy2(codex, codex_bin)
+        for exe in (harbor_bin, herdr_bin, codex_bin):
+            exe.chmod(0o700)
 
-    seed_extensions_fixture(root, bin_dir)
+        seed_extensions_fixture(root, bin_dir)
 
-    bridge_home = root / "harbor"
-    env["PATH"] = f"{bin_dir}:{env['PATH']}"
-    env["AGENT_HARBOR_HERDR_BIN"] = str(herdr_bin)
-    env["AGENT_HARBOR_BRIDGE_HOME"] = str(bridge_home)
+        bridge_home = root / "harbor"
+        env["PATH"] = f"{bin_dir}:{env['PATH']}"
+        env["AGENT_HARBOR_HERDR_BIN"] = str(herdr_bin)
+        env["AGENT_HARBOR_BRIDGE_HOME"] = str(bridge_home)
 
-    ws = PopupWorkspace(
-        root=root,
-        env=env,
-        harbor_bin=harbor_bin,
-        herdr_bin=herdr_bin,
-        bridge_home=bridge_home,
-        out_dir=out_dir,
-    )
+        ws = PopupWorkspace(
+            root=root,
+            env=env,
+            harbor_bin=harbor_bin,
+            herdr_bin=herdr_bin,
+            bridge_home=bridge_home,
+            out_dir=out_dir,
+        )
+        stack.callback(ws.close)
 
-    divider_tok = " | " if a.ascii else " │ "
-    checked_idle_tok = "[x] idle" if a.ascii else "[✓] idle"
-    unchecked_idle_tok = "[ ] idle"
+        divider_tok = " | " if a.ascii else " │ "
+        checked_idle_tok = "[x] idle" if a.ascii else "[✓] idle"
+        unchecked_idle_tok = "[ ] idle"
 
-    try:
         # Register and select an isolated fixture Codex profile so Codex, AGY, and Shared scopes are all populated.
         prof_out = ws.run(
             [
@@ -281,8 +306,8 @@ def main():
             ws.snapshot("extensions-skills", cols)
 
             _, _, inner_cols, inner_lines = popup_inner_region(screen)
+            div_rows = count_interior_split_dividers(inner_lines, inner_cols, divider_tok)
             if inner_cols >= 90:
-                div_rows = sum(1 for ln in inner_lines if divider_tok in ln)
                 assert div_rows >= 5, (
                     f"wide popup ({cols}x{rows}, inner={inner_cols}) missing split divider {divider_tok!r}:\n{screen}"
                 )
@@ -290,8 +315,7 @@ def main():
                     f"wide Extensions right preview missing aligned KV fields:\n{screen}"
                 )
             else:
-                split_rows = [ln for ln in inner_lines if divider_tok in ln]
-                assert not split_rows, (
+                assert div_rows == 0, (
                     f"narrow popup ({cols}x{rows}, inner={inner_cols}) unexpectedly rendered split divider:\n{screen}"
                 )
                 assert_narrow_scroll_rail_gap(
@@ -314,9 +338,23 @@ def main():
             ws.snapshot("extensions-plugins", cols)
 
             if idx == 0:
-                # Verify D4 Option B Upgrade ②: unified Add Skill / Add Plugin form shell & AGY Marketplaces boundary.
+                # Exercise Skills Discover (`d`) against the local mock skills catalog server.
                 ws.keys("1")
                 ws.wait("alpha-skill-01")
+                ws.keys("d")
+                ws.wait("Discover")
+                ws.keys("-l", "skill")
+                ws.keys("Enter")
+                ws.wait("Catalog Skill 01")
+                ws.snapshot("extensions-discover-catalog", cols)
+                for _ in range(3):
+                    if "alpha-skill-01" in ws.capture():
+                        break
+                    ws.keys("Escape")
+                    time.sleep(0.2)
+                ws.wait("alpha-skill-01")
+
+                # Verify D4 Option B Upgrade ②: unified Add Skill form shell.
                 ws.keys("a")
                 add_skill_screen = ws.wait("Add Skill")
                 assert "Shared Global" in add_skill_screen, add_skill_screen
@@ -324,7 +362,7 @@ def main():
                 ws.keys("Escape")
                 ws.wait("alpha-skill-01")
 
-                # Cycle Env (`e`) until Antigravity is active, then verify Plugins -> Marketplaces hides Codex-only Add.
+                # Cycle Env (`e`) until Antigravity is active, then verify Plugins -> Marketplaces hides all 3 Codex-only actions.
                 for _ in range(5):
                     cur = ws.capture()
                     if "Env: ‹ Antigravity ›" in cur or "Env: < Antigravity >" in cur or "Env: AGY" in cur:
@@ -335,9 +373,10 @@ def main():
                 ws.wait("sample-agy-plugin")
                 ws.keys("m")
                 mkt_screen = ws.wait("Validate")
-                assert "Add source" not in mkt_screen, (
-                    f"AGY Marketplaces leaked Codex-only Add source action:\n{mkt_screen}"
-                )
+                for forbidden in ("Add source", "Upgrade", "Remove"):
+                    assert forbidden not in mkt_screen, (
+                        f"AGY Marketplaces leaked Codex-only {forbidden!r} action:\n{mkt_screen}"
+                    )
                 ws.snapshot("extensions-agy-marketplaces", cols)
                 ws.keys("Escape")
                 ws.wait("sample-agy-plugin")
@@ -380,12 +419,19 @@ def main():
                 assert len(hooks) == 1 and hooks[0]["events"] == ["blocked", "exited"], ws_cfg
 
             if idx == len(OUTER_SIZES) - 1:
-                # Also verify Workspace Hook uiMultiSelect renders cleanly without overflow on 60x24 narrow floor.
+                # Verify Workspace Hook uiMultiSelect AND 0-event validation message stay visible on 60x24 narrow floor.
                 ws.keys("2")
+                ws.wait("Herdr")
+                ws.keys("End")
                 ws.wait("notify-ci")
                 ws.keys("A")
-                ws.wait("Add Workspace Event Hook")
+                ws.wait(checked_idle_tok)
                 ws.snapshot("extensions-ws-hook-multiselect", cols)
+                ws.keys("Tab", "Tab")
+                ws.keys("Space", "Down", "Space", "Down", "Space")
+                ws.keys("C-s")
+                ws.wait("Select at least one")
+                ws.snapshot("extensions-ws-hook-validation", cols)
                 ws.keys("Escape")
                 ws.wait("notify-ci")
 
@@ -400,10 +446,6 @@ def main():
             mode_desc.append("ASCII=1")
         suffix = f" ({', '.join(mode_desc)})" if mode_desc else " (color)"
         print(f"PASS: extensions_popup verified across 160x45, 100x30, 80x24, 60x24{suffix}")
-    finally:
-        ws.close()
-        srv.shutdown()
-        shutil.rmtree(root, ignore_errors=True)
 
 
 if __name__ == "__main__":

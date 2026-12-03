@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1019,6 +1020,14 @@ func (m harborModel) cliUpdatingPage() uiPage {
 	logTail := job.LogTail
 	if len(logTail) > 0 && logTail[0] == "Starting: "+job.DisplayCommand {
 		logTail = logTail[1:]
+	}
+	if job.Status == cliJobStatusFailed && job.Error != "" {
+		summary := cleanUI(job.Error)
+		reasonVisible := ansi.StringWidth("✗ Update failed: "+summary) <= lineW
+		logTail = slices.DeleteFunc(slices.Clone(logTail), func(line string) bool {
+			line = strings.TrimSpace(cleanUI(line))
+			return line == summary || line == "Error: "+summary || reasonVisible && strings.HasSuffix(summary, " ("+line+")")
+		})
 	}
 	if len(logTail) > 0 {
 		p.line("")

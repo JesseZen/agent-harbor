@@ -685,6 +685,7 @@ func TestEnterRecoveryAGYDetailsHidesCommandBeforePickAndSanitizesTitleUUIDs(t *
 }
 
 func TestEnterRecoverySingleCandidateAlignedKVWithoutEmoji(t *testing.T) {
+	seen := time.Date(2026, 11, 29, 9, 55, 0, 0, time.UTC)
 	for _, asciiMode := range []bool{false, true} {
 		if asciiMode {
 			t.Setenv("NO_COLOR", "1")
@@ -695,27 +696,34 @@ func TestEnterRecoverySingleCandidateAlignedKVWithoutEmoji(t *testing.T) {
 		}
 		row := savedReviewFixture()
 		row.CodexConnection = "caller"
+		row.Name = "Saved conversation"
 
 		f := &fakeApplicationService{Sessions: []sessionView{row}}
 		m := newHarborModel(f)
-		m.width, m.height, m.sessions = 57, 21, f.Sessions
+		m.width, m.height, m.sessions = 39, 16, f.Sessions
 		m = appKey(m, "enter").(harborModel)
 		if len(m.recoveryCandidates) != 1 || m.recoveryCursor != 0 {
 			t.Fatalf("expected single auto-selected candidate, got len=%d cursor=%d blocked=%q", len(m.recoveryCandidates), m.recoveryCursor, m.recoveryBlocked)
 		}
-		p := newUIPage(46, 16)
+		m.recoveryCandidates[0].Seen = seen
+		p := newUIPage(m.width, m.height)
 		m.recoveryBody(&p)
 		rendered := strings.Join(p.Lines, "\n")
 		plain := ansi.Strip(rendered)
 		if strings.Contains(plain, "💬") || strings.Contains(plain, "› ") {
 			t.Fatalf("single-candidate recoveryBody leaked legacy field emoji or cursor:\n%s", plain)
 		}
-		if !strings.Contains(plain, "Conversation") || !strings.Contains(plain, "Saved conversation · herdr:codex") || !strings.Contains(plain, "1111") {
+		if !strings.Contains(plain, "Conversation") || !strings.Contains(plain, "1111") {
 			t.Fatalf("single-candidate recoveryBody missing Conversation KV:\n%s", plain)
 		}
+		view := ansi.Strip(m.View())
+		if strings.Count(view, "Saved conversation") != 1 ||
+			!strings.Contains(view, chromeText("herdr:codex · "+seen.Local().Format("Jan 2 15:04"))) {
+			t.Fatalf("single-candidate review repeated the name or split the source and time:\n%s", view)
+		}
 		for i, line := range strings.Split(plain, "\n") {
-			if w := ansi.StringWidth(line); w > uiNarrowSafeWidth(46) {
-				t.Fatalf("line %d exceeded narrow safe width %d > %d: %q", i, w, uiNarrowSafeWidth(46), line)
+			if w := ansi.StringWidth(line); w > uiNarrowSafeWidth(m.width) {
+				t.Fatalf("line %d exceeded narrow safe width %d > %d: %q", i, w, uiNarrowSafeWidth(m.width), line)
 			}
 		}
 	}

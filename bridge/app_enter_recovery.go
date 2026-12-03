@@ -256,7 +256,7 @@ func (m harborModel) recoveryBody(p *uiPage) {
 	} else if m.recoveryCursor >= 0 && m.recoveryCursor < len(m.recoveryCandidates) {
 		candidate := m.recoveryCandidates[m.recoveryCursor]
 		uiReadOnlyKV(p, "Conversation", shortConversationID(candidate.Reference.Value), reviewKVColumn)
-		uiWrapRoleLines(p, candidate.Label+" · "+recoveryCandidateMeta(candidate), "text")
+		uiWrapRoleLines(p, recoveryCandidateMeta(candidate), "text")
 	}
 	if m.previousPane.ShellPID > 0 {
 		uiWrapRoleLines(p, "The old shell stays open.", "text")

@@ -70,6 +70,18 @@ func TestProfilePageCreateRenameSelectAndCapturedDraft(t *testing.T) {
 	}
 }
 
+func TestProfilePageSharedEnvironmentSummaryFitsNarrowPopup(t *testing.T) {
+	p := profile{ID: "existing", Name: "Existing environment", Kind: profileExisting}
+	m := newHarborModel(&fakeApplicationService{})
+	m.width, m.height, m.screen = 46, 15, "profile-list"
+	m.profiles = []profile{p}
+	m.activeProfile = &profileBinding{ProfileID: p.ID}
+	view := ansi.Strip(m.View())
+	if strings.Count(view, p.Name) != 1 || !strings.Contains(view, "Current  Shared existing environment") {
+		t.Fatalf("narrow Profiles repeated the name or truncated the current environment type:\n%s", view)
+	}
+}
+
 func TestProfilePageMouseAndKeyboardDefault(t *testing.T) {
 	f := &fakeApplicationService{KnownInstances: []magpieInstance{{ID: "shared-api", Name: "Shared API"}}}
 	a, _ := f.CreateProfile(profileCreateRequest{Name: "A", Kind: profileIsolated})

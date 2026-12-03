@@ -797,6 +797,18 @@ func TestCLIUpdatingSharedProgressBarViewportScrollAndClamp(t *testing.T) {
 		strings.Contains(indeterminate, "0%") || strings.Contains(indeterminate, "Starting:") {
 		t.Fatalf("indeterminate job must show one current phase and its output:\n%s", indeterminate)
 	}
+	const reason = "Simulated network failure"
+	failed := m.cli.jobs["codex"]
+	failed.Status, failed.Error = cliJobStatusFailed, "update failed: exit status 1 ("+reason+")"
+	failed.LogTail = append(failed.LogTail, reason, "Error: "+failed.Error)
+	m.cli.jobs["codex"] = failed
+	for _, width := range []int{105, 39} {
+		m.width = width
+		view := ansi.Strip(m.View())
+		if strings.Count(view, reason) != 1 || strings.Contains(view, "Error: update failed") || !strings.Contains(view, "Checking release channel") {
+			t.Fatalf("failed update at width %d must show its reason once and keep other output:\n%s", width, view)
+		}
+	}
 }
 
 func TestCLIClientsNarrowOverflowRailBreathingGapAndDetailClamp(t *testing.T) {

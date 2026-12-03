@@ -132,7 +132,14 @@ func (m harborModel) profilePage() (uiPage, bool) {
 	p.line(paint(fg("brand"), "Harbor · Profiles"))
 	p.PinnedTop = 1
 	p.tabs("profiles", m.uiHover, m.uiFocus)
-	uiReadOnlyKV(&p, "Current", m.activeProfileLabel(), 9)
+	current := "Choose Profile"
+	if active, ok := m.profileForBinding(m.activeProfile); ok {
+		current = "Isolated"
+		if active.Kind == profileExisting {
+			current = "Shared existing environment"
+		}
+	}
+	uiReadOnlyKV(&p, "Current", current, 9)
 	uiNarrowGroupBand(&p, "Profiles", strconv.Itoa(len(m.profiles)))
 	actions := []uiAction{{ID: "profile:enter", Label: "Select", Key: "enter", Primary: true}, {ID: "profile:n", Label: "Create", Key: "n"}, {ID: "profile:r", Label: "Rename", Key: "r"}}
 	if m.profileCursor < len(m.profiles) {

@@ -130,7 +130,7 @@ func (m harborModel) updateMagpie(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m harborModel) magpieView() string {
 	rows := m.instanceRows()
 	if m.screen == "magpie-context-loading" {
-		return "⏳ Identifying current pane…\n\n" + note("Esc cancels.")
+		return "Identifying current pane" + uiColumnEllipsis() + "\n\n" + note("Esc cancels.")
 	}
 	if m.screen == "magpie-context" {
 		return m.notice
@@ -139,11 +139,11 @@ func (m harborModel) magpieView() string {
 		return m.instanceDetails()
 	}
 	if m.screen == "magpie-filter" {
-		return "🔎 Filter Magpie instances\n\n" + m.input.View()
+		return "Filter Magpie instances\n\n" + m.input.View()
 	}
 
 	if m.screen == "magpie-bind" {
-		return "🔌 Bind an external running Magpie\n\n" + m.input.View() + "\n\n" + note("Harbor verifies its configuration identity.") + "\n" + note("It never starts or stops this external instance.")
+		return "Bind an external running Magpie\n\n" + m.input.View() + "\n\n" + note("Harbor verifies its configuration identity.") + "\n" + note("It never starts or stops this external instance.")
 	}
 	if m.screen == "magpie-confirm" {
 		lines := []string{"Review connection · " + map[string]string{"start": "Start gateway", "stop": "Stop gateway", "web": "Open web management", "manage": "Manage providers"}[m.action], "", "Instance  " + m.instanceID, ""}
@@ -172,7 +172,7 @@ func (m harborModel) magpieView() string {
 		}
 		return strings.Join(append(lines, "", keysMark+"enter confirm  esc cancel"), "\n")
 	}
-	lines := []string{fmt.Sprintf("🐦 Magpie instances · %d", len(rows)), m.searchLine(len(rows), len(m.reports))}
+	lines := []string{fmt.Sprintf("Magpie instances · %d", len(rows)), m.searchLine(len(rows), len(m.reports))}
 	count := max(1, m.height-18)
 	start := m.listStart(m.instanceCursor, count)
 	for i := start; i < min(len(rows), start+count); i++ {
@@ -191,7 +191,7 @@ func (m harborModel) magpieView() string {
 	if len(rows) == 0 {
 		lines = append(lines, "No recorded instances.", note("Local Codex is available."))
 	}
-	lines = append(lines, "", "⚡ ACTIONS", keysMark+"s start managed  x stop managed  w managed web", keysMark+"b bind external  u use for new sessions", keysMark+"enter manage providers  r refresh")
+	lines = append(lines, "", "ACTIONS", keysMark+"s start managed  x stop managed  w managed web", keysMark+"b bind external  u use for new sessions", keysMark+"enter manage providers  r refresh")
 	return strings.Join(lines, "\n")
 }
 

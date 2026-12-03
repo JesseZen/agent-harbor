@@ -19,6 +19,7 @@ def parse_args():
     p.add_argument("--herdr", required=True, help="Bundled native herdr 0.9.5 binary")
     p.add_argument("--codex", required=True, help="Native codex binary")
     p.add_argument("--output", default="", help="Optional directory to save sanitized ANSI frames")
+    p.add_argument("--no-color", action="store_true")
     return p.parse_args()
 
 
@@ -108,6 +109,8 @@ def main():
         "LANG": "en_US.UTF-8",
         "COLORTERM": "truecolor",
     }
+    if a.no_color:
+        env["NO_COLOR"] = "1"
     for key, leaf in [
         ("HOME", "home"),
         ("XDG_CONFIG_HOME", "config"),

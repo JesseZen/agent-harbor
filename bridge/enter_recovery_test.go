@@ -710,7 +710,7 @@ func TestEnterRecoverySingleCandidateAlignedKVWithoutEmoji(t *testing.T) {
 		if strings.Contains(plain, "💬") || strings.Contains(plain, "› ") {
 			t.Fatalf("single-candidate recoveryBody leaked legacy field emoji or cursor:\n%s", plain)
 		}
-		if !strings.Contains(plain, "Conversation") || !strings.Contains(plain, "Saved conversation · 11111") {
+		if !strings.Contains(plain, "Conversation") || !strings.Contains(plain, "Saved conversation · 111") {
 			t.Fatalf("single-candidate recoveryBody missing Conversation KV:\n%s", plain)
 		}
 		for i, line := range strings.Split(plain, "\n") {

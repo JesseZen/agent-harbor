@@ -2,6 +2,8 @@
 """Connection page popup: owns state; records offline synthetic gateways."""
 import argparse, http.server, os, pathlib, shlex, shutil, subprocess, tempfile, threading, time
 
+from popup_harness import find_owned_herdr_socket, make_canonical_tempdir
+
 p=argparse.ArgumentParser();p.add_argument('--binary',required=True);p.add_argument('--herdr',required=True);p.add_argument('--codex',required=True);p.add_argument('--magpie',required=True);p.add_argument('--no-color',action='store_true');a=p.parse_args()
 # Exclusively own the discovery address; never probe an existing service.
 class DiscoveryHandler(http.server.BaseHTTPRequestHandler):
@@ -13,7 +15,7 @@ except OSError:
  print('SKIP: standard discovery port is in use; no existing service contacted')
  raise SystemExit(77)
 threading.Thread(target=discovery.serve_forever,daemon=True).start()
-root=pathlib.Path(tempfile.mkdtemp(prefix='harbor03-smoke-',dir='/tmp')).resolve()
+root=make_canonical_tempdir('harbor03-smoke-','/tmp')
 env={'PATH':'/usr/bin:/bin:/usr/sbin:/sbin','TERM':'xterm-256color','SHELL':'/bin/sh','LANG':'en_US.UTF-8','COLORTERM':'truecolor'}
 if a.no_color:env['NO_COLOR']='1'
 for key,leaf in [('HOME','home'),('XDG_CONFIG_HOME','config'),('XDG_DATA_HOME','data'),('XDG_STATE_HOME','state'),('XDG_CACHE_HOME','cache'),('XDG_RUNTIME_DIR','runtime'),('TMPDIR','tmp'),('CODEX_HOME','codex'),('CODEX_SQLITE_HOME','sqlite')]:
@@ -39,12 +41,15 @@ def wait(text):
   if text in out:return out
   time.sleep(.2)
  raise RuntimeError('missing '+text+'\n'+capture())
+recorded_herdr_socket=(None,None)
 try:
  launcher=root/'launch.sh'
  launcher.write_text('#!/bin/sh\n'+''.join('export '+key+'='+shlex.quote(value)+'\n' for key,value in env.items())+'agent-harbor\nprintf \"exit %s\\n\" \"$?\"\nexec /bin/sh\n')
  launcher.chmod(0o700)
  tm('new-session','-d','-s','app','-x','160','-y','45',str(launcher))
  out=wait('Harbor ^B a')
+ recorded_herdr_socket=find_owned_herdr_socket(root/'harbor/herdr')
+ assert recorded_herdr_socket[0] is not None, 'failed to record fixture-owned herdr.sock'
 
  def keys(*items):tm('send-keys','-t','app:0.0',*items);time.sleep(.5)
 
@@ -119,16 +124,23 @@ try:
  click('Details');wait('IDENTITY');keys('Escape');wait('Selected instance')
  with urllib.request.urlopen(address+'/v1/models',timeout=3) as response:assert 'fixture-model' in response.read().decode()
  save('connection-return-160')
- for cols,rows in [(100,30),(60,20)]:
+ for cols,rows in [(160,45),(100,30),(80,24),(60,24)]:
   tm('resize-window','-t','app:0','-x',str(cols),'-y',str(rows));time.sleep(.5)
+  frame=capture()
+  assert '🔌' not in frame, f'legacy decorative emoji remained at {cols}x{rows}:\n{frame}'
   save('connection-'+str(cols))
-  keys('s');wait('Review connection · Start gateway');save('connection-confirm-'+str(cols));keys('Escape')
- print('PASS real popup external selected real managed start/stop/cancel/offline/future default preserves saved session/sizes',root)
+  keys('s');wait('Review connection · Start gateway');save('connection-confirm-'+str(cols));keys('Escape');wait('Search gateways')
+ print('PASS real popup external selected real managed start/stop/cancel/offline/future default preserves saved session across 160x45, 100x30, 80x24, 60x24')
 
 finally:
  if external is not None:external.terminate();external.wait(timeout=10)
  if provider is not None:provider.shutdown();provider.server_close()
- run([root/'bin/agent-harbor','magpie','stop'],check=False)
- run([root/'bin/agent-harbor','stop'],check=False)
+ sock_path,sock_id=recorded_herdr_socket
+ if sock_path is not None and sock_path.exists():
+  st=sock_path.lstat()
+  if (st.st_dev,st.st_ino)==sock_id and sock_path.resolve().is_relative_to(root):
+   run([root/'bin/agent-harbor','magpie','stop'],check=False)
+   run([root/'bin/agent-harbor','stop'],check=False)
  run([tmux,'-S',sock,'kill-server'],check=False)
  discovery.shutdown();discovery.server_close()
+ shutil.rmtree(root,ignore_errors=True)

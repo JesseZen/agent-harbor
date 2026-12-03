@@ -16,7 +16,7 @@ import (
 
 type codexAccountRequest struct {
 	Profile  profileBinding
-	Action   string // inspect, usage, reset, login, switch, signed-out
+	Action   string // inspect, prepare-login, usage, refresh-usage, reset, login, switch, signed-out
 	Selected string
 	login    *stagedCodexLogin
 }
@@ -34,14 +34,19 @@ type savedCodexAccount struct {
 
 type savedAccountUsage struct {
 	Source       string             `json:"source"`
+	UpdatedAt    int64              `json:"updated_at"`
+	CheckedAt    time.Time          `json:"-"`
 	Primary      *savedUsageWindow  `json:"primary"`
 	Secondary    *savedUsageWindow  `json:"secondary"`
 	ResetCount   *int               `json:"reset_credits"`
 	ResetCredits []savedResetCredit `json:"reset_credit"`
-	Refresh      struct {
-		Status     string `json:"status"`
-		HTTPStatus int    `json:"http_status"`
-	} `json:"refresh"`
+	Refresh      savedUsageRefresh  `json:"refresh"`
+}
+
+type savedUsageRefresh struct {
+	Status     string `json:"status"`
+	HTTPStatus int    `json:"http_status"`
+	ErrorCode  string `json:"error_code"`
 }
 
 type savedResetCredit struct {
@@ -65,6 +70,18 @@ func (u *savedAccountUsage) current() bool {
 	return u != nil && u.Source == "api" && u.Refresh.Status == "ok"
 }
 
+func (u *savedAccountUsage) unauthorized() bool {
+	return u != nil && u.Refresh.HTTPStatus == 401
+}
+
+func (u *savedAccountUsage) timedOut() bool {
+	return u.lookupFailed() && u.Refresh.ErrorCode == "TimedOut"
+}
+
+func (u *savedAccountUsage) lookupFailed() bool {
+	return u != nil && u.Refresh.Status == "error"
+}
+
 func (u *savedAccountUsage) hasResetCard() bool {
 	if !u.current() || u.ResetCount == nil || *u.ResetCount <= 0 {
 		return false
@@ -85,6 +102,7 @@ type profileAccountResult struct {
 	Accounts                           []savedCodexAccount
 	Sessions                           []accountSessionOutcome
 	Detail                             string
+	RenewalWarning                     string
 	login                              *stagedCodexLogin
 }
 type accountSessionOutcome struct{ ID, Name, State, Detail string }
@@ -148,7 +166,7 @@ func profileCodexAccounts(ctx context.Context, service applicationService, req c
 	switch req.Action {
 	case "inspect", "usage":
 		operation = profileInspect
-	case "reset", "login", "switch", "signed-out":
+	case "prepare-login", "refresh-usage", "reset", "login", "switch", "signed-out":
 	default:
 		return result, errors.New("unknown account action")
 	}
@@ -189,10 +207,17 @@ func profileCodexAccounts(ctx context.Context, service applicationService, req c
 		switch req.Action {
 		case "inspect":
 			return readProfileAccounts(ctx, tool, env, &result)
+		case "prepare-login":
+			if err := readProfileAccounts(ctx, tool, env, &result); err != nil || result.State != "expired" {
+				return err
+			}
+			return renewProfileCodexLogin(ctx, tool, scope, &result, false)
 		case "usage":
 			list, err := listProfileAccounts(ctx, tool, env, "--api")
 			result.Accounts = list.Accounts
 			return err
+		case "refresh-usage":
+			return refreshProfileCodexUsage(ctx, tool, scope, &result)
 		case "reset":
 			return resetProfileAccount(ctx, tool, env, req.Selected)
 		}
@@ -282,11 +307,26 @@ func profileCodexAccounts(ctx context.Context, service applicationService, req c
 		if req.Action == "signed-out" && result.State != "signed-out" {
 			return errors.New("Codex did not confirm sign-out; repair this Profile's login")
 		}
-		if req.Action != "signed-out" && (result.State != "selected" || result.Selected != selected) {
+		if req.Action != "signed-out" && (result.Selected != selected || (result.State != "selected" && result.State != "expired")) {
 			return errors.New("Codex did not confirm the selected login")
+		}
+		if result.State == "expired" && len(live) == 0 {
+			if err := renewProfileCodexLogin(ctx, tool, scope, &result, false); err != nil {
+				return err
+			}
 		}
 		for _, s := range live {
 			result.Sessions = append(result.Sessions, applyRunningCodexLogin(ctx, s, result))
+		}
+		if result.State == "expired" {
+			// The owned servers' account reload and quota read can also renew
+			// the login. Verify what they actually left on disk.
+			if err := readProfileAccounts(context.WithoutCancel(ctx), tool, env, &result); err != nil {
+				return err
+			}
+			if result.Selected != selected || result.State != "selected" {
+				return errCodexLoginNotRenewed
+			}
 		}
 		return nil
 	})
@@ -509,11 +549,22 @@ func listProfileAccounts(ctx context.Context, tool string, env profileClientEnvi
 	cmd.Dir = env.Home
 	data, err := cmd.Output()
 	if err != nil {
+		if ctx.Err() != nil {
+			return savedAccountList{}, ctx.Err()
+		}
 		return savedAccountList{}, errors.New("codex-auth could not read saved account data")
 	}
 	var list savedAccountList
 	if json.Unmarshal(data, &list) != nil || list.Version != 1 {
 		return savedAccountList{}, errors.New("incompatible codex-auth account response; reinstall the pinned tool")
+	}
+	if flag == "--api" {
+		checked := time.Now()
+		for _, account := range list.Accounts {
+			if account.Usage.current() {
+				account.Usage.CheckedAt = checked
+			}
+		}
 	}
 	return list, nil
 }
@@ -540,6 +591,9 @@ func readProfileAccounts(ctx context.Context, tool string, env profileClientEnvi
 	cmd.Dir = env.Home
 	status, err := cmd.CombinedOutput()
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if strings.Contains(string(status), "Not logged in") {
 			result.Accounts = removeSavedAccount(list.Accounts, list.Active)
 			result.State = "signed-out"

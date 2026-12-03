@@ -39,7 +39,7 @@ func (f *walkthroughService) ProfileCodexAccounts(ctx context.Context, req codex
 	switch req.Action {
 	case "inspect":
 		return result, nil
-	case "usage":
+	case "usage", "refresh-usage":
 		select {
 		case <-ctx.Done():
 			return result, ctx.Err()

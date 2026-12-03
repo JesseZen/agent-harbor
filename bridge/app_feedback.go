@@ -40,6 +40,10 @@ func (m harborModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if tick, ok := msg.(motionTick); ok {
 		return m.motionFrame(tick)
 	}
+	if tick, ok := msg.(uiSpinnerTick); ok {
+		cmd := m.accountSpinner.update(tick)
+		return m, cmd
+	}
 	var next tea.Model = m
 	var cmd tea.Cmd
 	switch msg.(type) {
@@ -58,7 +62,9 @@ func (m harborModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	preview := model.syncPreview(msg, visible)
 	motion := model.syncMotion(visible)
 	branch := model.syncSessionBranch(msg, visible)
-	return model, tea.Batch(cmd, preview, motion, branch)
+	accountVisible := model.screen == "accounts" && model.settings == nil && !model.suspended
+	accountSpin := model.accountSpinner.sync(accountVisible && model.accountUsagePending)
+	return model, tea.Batch(cmd, preview, motion, branch, accountSpin)
 }
 
 func isMouseMotionMsg(msg tea.Msg) bool {

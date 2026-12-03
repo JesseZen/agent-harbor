@@ -33,7 +33,28 @@ class Discovery(MockResponses):
                 "workspace_backend_origin": "https://chatgpt.com", "account_routing_override": "NO_CONSTRAINT"}]}).encode(), "application/json")
         elif path.endswith("/wham/usage"):
             self.server.quota_calls.append(account)
-            self.reply(json.dumps({"account_id": "fixture-" + account, "plan_type": "plus"}).encode(), "application/json")
+            if self.server.renewal and account == "unknown":
+                if self.server.quota_timeout or self.server.quota_transport_failure:
+                    self.send_response(503)
+                    self.send_header("X-Fixture-Curl-Exit", "28" if self.server.quota_timeout else "7")
+                    self.end_headers()
+                    return
+                if pause := self.server.quota_pause:
+                    started, release = pause
+                    started.set()
+                    release.wait(4)
+                self.send_response(401)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"error":{"code":"token_expired"}}')
+                return
+            self.reply(json.dumps({"account_id": "fixture-" + account, "plan_type": "plus",
+                "rate_limit": {"primary_window": {"used_percent": 20,
+                    "limit_window_seconds": 18000, "reset_at": 4102444800},
+                    "secondary_window": {"used_percent": 10,
+                        "limit_window_seconds": 604800, "reset_at": 4102444800}}}).encode(), "application/json")
+        elif path.endswith("/backend-api/accounts") or path.endswith("/wham/rate-limit-reset-credits"):
+            self.reply(b'{}', "application/json")
         elif path.endswith("/models"):
             self.reply(b'{"models":[]}', "application/json")
         elif self.headers.get("Upgrade", "").lower() == "websocket":
@@ -50,6 +71,18 @@ class Discovery(MockResponses):
     def do_POST(self):
         raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         path = self.path.split("?")[0]
+        if path == "/oauth/token" and self.server.renewal:
+            refresh_token = json.loads(raw).get("refresh_token", "")
+            label = next((key for key, value in self.server.refresh_grants.items() if value == refresh_token), None)
+            self.server.renewals.append(label or "unknown")
+            if label is None:
+                self.send_error(401)
+                return
+            rotated = f"fixture-rotated-{label}-{len(self.server.renewals)}"
+            self.server.refresh_grants[label] = rotated
+            self.reply(json.dumps({"id_token": account_token(label), "access_token": account_token(label),
+                "refresh_token": rotated}).encode(), "application/json")
+            return
         chat = path.endswith("/chat/completions")
         if not chat and not path.endswith("/responses"):
             self.send_error(404)
@@ -76,10 +109,12 @@ class Discovery(MockResponses):
             self.respond(body)
 
 
-def account_token(label):
-    claims = {"email": f"{label}@lab.test", "exp": 4102444800, "https://api.openai.com/auth": {
+def account_token(label, expired=False, rejected=False):
+    claims = {"email": f"{label}@lab.test", "exp": 946684800 if expired else 4102444800, "https://api.openai.com/auth": {
         "chatgpt_plan_type": "plus", "chatgpt_account_id": f"fixture-{label}", "chatgpt_user_id": f"user-{label}",
     }}
+    if rejected:
+        claims["jti"] = "fixture-rejected"
 
     def encode(value):
         return base64.urlsafe_b64encode(json.dumps(value).encode()).decode().rstrip("=")
@@ -87,13 +122,49 @@ def account_token(label):
     return ".".join((encode({"alg": "none"}), encode(claims), "Zml4dHVyZQ"))
 
 
-def import_account(root, auth, label, run, env):
+def import_account(root, auth, label, run, env, expired=False):
     token = account_token(label)
     fixture = root / f"account-{label}.json"
     fixture.write_text(json.dumps({"auth_mode": "chatgpt", "tokens": {
-        "id_token": token, "access_token": token, "refresh_token": "fixture-only", "account_id": f"fixture-{label}",
+        "id_token": token, "access_token": account_token(label, expired), "refresh_token": f"fixture-renew-{label}", "account_id": f"fixture-{label}",
     }, "last_refresh": datetime.datetime.now(datetime.timezone.utc).isoformat()}))
     run(auth, "import", fixture, "--alias", f"Fixture {label.upper()}", child_env=env)
+
+
+def write_quota_curl(bin_dir, port):
+    # The released codex-auth has a fixed quota URL. Replace only curl's
+    # transport so the released tool still constructs and parses each request.
+    curl = bin_dir / "curl"
+    curl.write_text(f"#!{sys.executable}\n" + """
+import http.client
+import json
+import re
+import sys
+import urllib.parse
+
+options = re.findall(r'^(url|header)\\s*=\\s*(".*")$', sys.stdin.read(), re.MULTILINE)
+url = next(urllib.parse.urlsplit(json.loads(value)) for key, value in options if key == 'url')
+assert url.hostname == 'chatgpt.com' and url.path.startswith('/backend-api/')
+headers = dict(json.loads(value).split(': ', 1) for key, value in options if key == 'header')
+conn = http.client.HTTPConnection('127.0.0.1', PORT, timeout=5)
+conn.request('GET', url.path + ('?' + url.query if url.query else ''), headers=headers)
+response = conn.getresponse()
+if exit_code := response.getheader('X-Fixture-Curl-Exit'):
+    sys.exit(int(exit_code))
+sys.stdout.buffer.write(response.read() + ('\\n' + str(response.status)).encode())
+""".replace("PORT", str(port)))
+    curl.chmod(0o700)
+
+
+def start_fixture_magpie(run, harbor, root, port):
+    def available_port():
+        with contextlib.closing(socket.socket()) as sock:
+            sock.bind(("127.0.0.1", 0))
+            return sock.getsockname()[1]
+
+    run(harbor, "magpie", "start", "--port", available_port(), "--web-port", available_port())
+    run(root / "harbor/magpie/bin/magpie", "provider", "add", "fixture",
+        f"url=http://127.0.0.1:{port}/v1", "key=fixture-provider-key", "models=test-model")
 
 
 def main(args, discovery):
@@ -115,11 +186,12 @@ def main(args, discovery):
     bin_dir = root / "bin"
     bin_dir.mkdir()
     for name, source in (("agent-harbor", args.binary), ("herdr", args.herdr), ("codex", args.codex), ("codex-auth", args.codex_auth)):
-        shutil.copy2(source, bin_dir / name)
-        (bin_dir / name).chmod(0o700)
+        (bin_dir / name).symlink_to(pathlib.Path(source).resolve(strict=True))
+    if args.renewal:
+        write_quota_curl(bin_dir, discovery.server_port)
+        env["CODEX_REFRESH_TOKEN_URL_OVERRIDE"] = f"http://127.0.0.1:{discovery.server_port}/oauth/token"
     if args.magpie:
-        shutil.copy2(args.magpie, bin_dir / "magpie")
-        (bin_dir / "magpie").chmod(0o700)
+        (bin_dir / "magpie").symlink_to(pathlib.Path(args.magpie).resolve(strict=True))
         env["AGENT_HARBOR_MAGPIE_BIN"] = str(bin_dir / "magpie")
     with (bin_dir / "codex").open("rb") as native:
         assert native.read(4) in (b"\x7fELF", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"), "use native Codex"
@@ -177,17 +249,18 @@ def main(args, discovery):
 
     harbor = bin_dir / "agent-harbor"
     auth = bin_dir / "codex-auth"
-    profile = json.loads(run(harbor, "profiles", "new", "Fixture"))
+    profile_args = ("existing", "--home", root / "codex", "--sqlite", root / "sqlite") if args.renewal else ("new",)
+    profile = json.loads(run(harbor, "profiles", *profile_args, "Fixture"))
     run(harbor, "profiles", "select", profile["id"])
     home = pathlib.Path(profile["clients"][0]["home"])
     auth_path = home / "auth.json"
     account_env = dict(env, CODEX_HOME=str(home), CODEX_SQLITE_HOME=profile["clients"][0]["sqlite"])
     base = f"http://127.0.0.1:{discovery.server_port}"
-    if args.live_switch:
+    if args.live_switch or args.renewal:
         (home / "config.toml").write_text(
             'model = "gpt-5.5"\nopenai_base_url = ' + json.dumps(base + "/v1")
             + '\nchatgpt_base_url = ' + json.dumps(base + "/backend-api")
-            + '\ncheck_for_update_on_startup = false\n[features]\napps = false\nplugins = false\n'
+            + '\ncheck_for_update_on_startup = false\ncli_auth_credentials_store = "file"\n[features]\napps = false\nplugins = false\n'
             + '\n[projects.' + json.dumps(str(project)) + ']\ntrust_level = "trusted"\n')
 
     def login_is(label):
@@ -196,10 +269,17 @@ def main(args, discovery):
         return json.loads(auth_path.read_text())["tokens"]["account_id"] == f"fixture-{label}"
 
     launcher = shlex.join(["env", *(key+"="+value for key, value in env.items()), str(harbor)]) + "; read fixture_exit"
+    socket_before_stop = None
+    socket_identity = None
     try:
         tm("new-session", "-d", "-s", "app", "-x", 160, "-y", 45, "-c", project, launcher)
         wrapper = root / "harbor/herdr/bin/herdr"
         wait(lambda: wrapper.exists() and run(wrapper, "pane", "list", check=False), "Herdr workspace")
+        sockets = [path for path in (root / "harbor/herdr/config").glob("*/sessions/agent-harbor/herdr.sock") if path.is_socket()]
+        assert len(sockets) == 1, "verify the fixture Herdr socket before operating its workspace"
+        socket_before_stop = sockets[0]
+        socket_stat = socket_before_stop.stat()
+        socket_identity = (socket_stat.st_dev, socket_stat.st_ino)
         keys("C-b", "a")
         see("Search sessions")
         keys("a")
@@ -207,11 +287,128 @@ def main(args, discovery):
         assert "✓" in row("Not signed in") and login_is(None)
         save("accounts-empty", 160)
         for label in ("a", "b"):
-            import_account(root, auth, label, run, account_env)
+            import_account(root, auth, label, run, account_env, expired=args.renewal and label == "b")
         roster = json.loads(run(auth, "list", "--skip-api", "--json", child_env=account_env))
         first = next(account["account_key"] for account in roster["accounts"] if account["email"] == "a@lab.test")
         run(auth, "switch", first, "--no-restart-daemon", child_env=account_env)
+        if args.renewal:
+            keys("Escape")
+            see("Search sessions")
+            discovery.quota_transport_failure = True
+            try:
+                keys("a")
+                wait(lambda: "Request failed" in row("b@lab") and "80%" in row("a@lab"), "initial transport failure")
+                click("b@lab")
+                for width, height in ((160, 45), (100, 30), (80, 24), (60, 24)):
+                    resize(width, height)
+                    assert "Request failed" in row("b@lab") and "80%" in row("a@lab")
+                    see("Quota help")
+                    keys("Enter")
+                    if width == 160:
+                        see("without an HTTP status")
+                    see("r Refresh all quotas")
+                    save("accounts-quota-request-failed", width)
+                    if width != 60:
+                        keys("Escape")
+            finally:
+                discovery.quota_transport_failure = False
         keys("r")
+
+        if args.renewal:
+            resize(160, 45)
+            usage = json.loads(run(harbor, "accounts", "list", "--profile", profile["id"], "--usage", "--json"))
+            outcomes = [(a["email"], a.get("rem_5h"), a.get("usage_http_status")) for a in usage["accounts"]]
+            assert outcomes == [("a@lab.test", 80, None), ("b@lab.test", None, 401)], outcomes
+            wait(lambda: "HTTP 401" in row("b@lab"), "initial B quota rejection")
+            click("a@lab")
+            for width, height in ((160, 45), (100, 30), (80, 24), (60, 24)):
+                resize(width, height)
+                wait(lambda: "HTTP 401" in row("b@lab"), "inactive B quota rejection")
+                assert "80%" in row("a@lab") and "90%" in row("a@lab") and "✓" in row("a@lab")
+                see("Refresh all")
+                save("accounts-quota-401", width)
+                started, release = threading.Event(), threading.Event()
+                discovery.quota_pause = (started, release)
+                try:
+                    keys("r")
+                    assert started.wait(2), "the inactive account's quota request did not start"
+                    wait(lambda: re.search(r"[⠁-⣿] Refreshing all quotas", row("Refreshing all quotas")), "animated quota refresh")
+                    assert "HTTP 401" in row("b@lab") and "80%" in row("a@lab")
+                    save("accounts-quota-refreshing", width)
+                finally:
+                    discovery.quota_pause = None
+                    release.set()
+                wait(lambda: "HTTP 401" in row("b@lab") and not row("Refreshing all quotas"), "rechecked inactive B")
+            assert login_is("a") and not discovery.renewals
+            discovery.quota_timeout = True
+            try:
+                keys("r")
+                wait(lambda: "Timed out" in row("b@lab"), "single-account quota timeout")
+                assert "80%" in row("a@lab") and not row("Refreshing all quotas")
+                save("accounts-quota-timeout", 60)
+            finally:
+                discovery.quota_timeout = False
+            keys("r")
+            wait(lambda: "HTTP 401" in row("b@lab") and not row("Refreshing all quotas"), "inactive B after retry")
+            resize(160, 45)
+            click("b@lab")
+            for width, height in ((160, 45), (100, 30), (80, 24), (60, 24)):
+                resize(width, height)
+                see("Login help")
+                keys("Enter")
+                see("HTTP 401")
+                see("s Use this login")
+                assert login_is("a") and not discovery.renewals
+                save("accounts-quota-401-details", width)
+                if width != 60:
+                    keys("Escape")
+            resize(160, 45)
+            see("Use this login to make it current for the Profile")
+            keys("s")
+            see("Saved login: b@lab.test")
+            assert login_is("b") and discovery.renewals == ["b"], discovery.renewals
+            keys("Escape")
+            wait(lambda: "80%" in row("b@lab"), "B quota after official renewal")
+            keys("Enter")
+            see("Last checked")
+            save("accounts-quota-last-checked", 160)
+            keys("Escape")
+            keys("Up", "s")
+            see("Saved login: a@lab.test")
+            keys("Escape")
+            wait(lambda: "80%" in row("b@lab"), "renewed B still usable while inactive")
+            def active_a_renewed(expected):
+                return (discovery.renewals == expected and row("saved logins")
+                        and "80%" in row("a@lab") and "90%" in row("a@lab")
+                        and json.loads(auth_path.read_text())["tokens"]["access_token"] == account_token("a"))
+
+            auth_data = json.loads(auth_path.read_text())
+            auth_data["tokens"]["access_token"] = account_token("a", expired=True)
+            auth_path.write_text(json.dumps(auth_data))
+            keys("r")
+            wait(lambda: active_a_renewed(["b", "a"]), "active A renewal and quota")
+            save("accounts-renewed", 160)
+            assert login_is("a")
+            auth_data = json.loads(auth_path.read_text())
+            auth_data["tokens"]["access_token"] = account_token("a", rejected=True)
+            auth_path.write_text(json.dumps(auth_data))
+            keys("r")
+            wait(lambda: active_a_renewed(["b", "a", "a"]), "active A renewal when backend reports expiry")
+            assert login_is("a")
+            print(f"PASS isolated Herdr: 401 on inactive B, explicit B renewal, active A renewal for local and server-reported expiry: {root}")
+            if args.magpie:
+                start_fixture_magpie(run, harbor, root, discovery.server_port)
+                auth_data = json.loads(auth_path.read_text())
+                auth_data["tokens"]["access_token"] = account_token("a", expired=True)
+                auth_path.write_text(json.dumps(auth_data))
+                run(harbor, "new", "--profile", profile["id"], "--dir", project,
+                    "--connection", "magpie", "--model", "fixture/test-model", "--yes",
+                    "--recovery-setup", "skip", "--pane", "--no-focus", "--json")
+                sessions = json.loads(run(harbor, "sessions", "--json", "--full", "--all"))
+                assert len(sessions) == 1 and sessions[0]["codex_connection"] == "caller", sessions
+                assert login_is("a") and discovery.renewals == ["b", "a", "a", "a"], discovery.renewals
+                print("PASS new joined Magpie session renewed the same selected account")
+            return
 
         if args.live_switch:
             exercise_live_switch(args, discovery, root, harbor, wrapper, run, wait, see, row, keys, click, login_is, save, resize)
@@ -267,21 +464,17 @@ def main(args, discovery):
         discovery.release_turn.set()
         if args.magpie:
             run(harbor, "magpie", "stop", check=False)
-        run(harbor, "stop", check=False)
+        if socket_before_stop is not None and socket_before_stop.is_socket():
+            socket_stat = socket_before_stop.stat()
+            if (socket_stat.st_dev, socket_stat.st_ino) == socket_identity:
+                run(harbor, "stop", check=False)
         tm("kill-server", check=False)
 
 
 def exercise_live_switch(args, provider, root, harbor, wrapper, run, wait, see, row, keys, click, login_is, save, resize):
     joined = args.live_switch == "magpie"
     if joined:
-        def available_port():
-            with contextlib.closing(socket.socket()) as sock:
-                sock.bind(("127.0.0.1", 0))
-                return sock.getsockname()[1]
-
-        run(harbor, "magpie", "start", "--port", available_port(), "--web-port", available_port())
-        run(root / "harbor/magpie/bin/magpie", "provider", "add", "fixture",
-            f"url=http://127.0.0.1:{provider.server_port}/v1", "key=fixture-provider-key", "models=test-model")
+        start_fixture_magpie(run, harbor, root, provider.server_port)
     wait(lambda: "✓" in row("a@lab"), "initial login A")
     keys("Escape")
     see("Search sessions")
@@ -414,13 +607,20 @@ if __name__ == "__main__":
     for dependency in ("binary", "herdr", "codex", "codex-auth"):
         parser.add_argument(f"--{dependency}", required=True)
     parser.add_argument("--no-color", action="store_true")
-    parser.add_argument("--live-switch", choices=("native", "magpie"))
-    parser.add_argument("--magpie", help="native Magpie caller-only candidate for --live-switch magpie")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--renewal", action="store_true", help="real official Codex renewal against a loopback token endpoint")
+    mode.add_argument("--live-switch", choices=("native", "magpie"))
+    parser.add_argument("--magpie", help="native Magpie caller-only candidate for --live-switch magpie or --renewal")
     args = parser.parse_args()
     if args.live_switch == "magpie" and not args.magpie:
         parser.error("--live-switch magpie requires --magpie")
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Discovery) as server:
         server.observed, server.events, server.turns, server.quota_calls = [], [], [], []
+        server.renewal, server.renewals = args.renewal, []
+        server.quota_pause = None
+        server.quota_timeout = False
+        server.quota_transport_failure = False
+        server.refresh_grants = {label: f"fixture-renew-{label}" for label in ("a", "b")}
         server.release_turn = threading.Event()
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:

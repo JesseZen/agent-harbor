@@ -63,6 +63,10 @@ func sameCodexConfigPath(actual, expected string) bool {
 }
 
 func withCodexConfigPipe(ctx context.Context, binary string, env profileClientEnvironment, directory string, args []string, work func(*codexConfigPipe) error) error {
+	return withCodexAppServerPipe(ctx, binary, env, directory, args, 12*time.Second, work)
+}
+
+func withCodexAppServerPipe(ctx context.Context, binary string, env profileClientEnvironment, directory string, args []string, timeout time.Duration, work func(*codexConfigPipe) error) error {
 	if binary == "" {
 		var err error
 		binary, err = nativeCodexPath()
@@ -73,7 +77,7 @@ func withCodexConfigPipe(ctx context.Context, binary string, env profileClientEn
 	argv := append([]string{"app-server", "--listen", "stdio://"}, profilePolicyArguments(env)...)
 	argv = append(argv, args...)
 	argv = append(argv, "-c", "check_for_update_on_startup=false", "-c", "features.remote_control=false")
-	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, argv...)
 	cmd.Dir, cmd.Env, cmd.WaitDelay = directory, env.Environment, 2*time.Second

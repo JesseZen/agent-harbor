@@ -553,6 +553,22 @@ macOS arm64 和 Linux amd64 用 Herdr 0.9.5、Codex 0.170.0 和 Magpie 0.1.3528-
 
 合并后的 macOS 路由组复测有一次在到达输入框前报 `Interrupted system call`。用独立 PTY 直接启动 Codex 即可复现：Codex 在后台初始化终端时收到 `SIGTTOU`，切到前台并继续运行后退出；在执行前交接前台则正常。这段终端交接逻辑早于 Options。后续修复在执行客户端前完成交接，并在退出或执行失败时还原前台。真实 PTY 回归在旧逻辑上失败；修复后，回归测试、管道启动以及 Native 和 Magpie 路由组的同一对话恢复在 macOS arm64 和 Linux amd64 均通过。
 
+## Codex Accounts 401 与登录续期（2026-12-03）
+
+已实现。额度请求返回 401 时，Accounts 在对应账号行显示 HTTP 401，Details 给出处理方式。手动 `r` 会在当前登录的过期得到确认时让官方 Codex 尝试续期。未选中账号继续使用自己的已保存凭据，按 `s` 选中后可续期并重新查额度。新建已登录的 Magpie 会话也会尝试续期，核对同一账号后再继续。
+
+保留上一轮的 401 直到该账号收到新的额度结果，名单缓存不会盖掉这个错误。Go 回归覆盖有旧余量的失败账号。隔离 Herdr 在 60 列暂停未选中账号的请求，确认该行仍显示 401，同时当前账号保留上次额度。
+
+Codex 分组使用共享 Bubbles spinner。刷新文字立即出现，动画延迟 175 ms，并在查询完成或离开总览时停止。四种外层尺寸的彩色与无色场景均在隔离 Herdr 中暂停请求，确认 spinner、旧额度和 401 可以同时显示。另验证单账号超时、重试和详情的最后查询时间。
+
+Codex 总览把 `r` 标为 `Refresh all`，刷新中显示 `Refreshing all quotas…`。两处都指当前 Profile 的额度批次，选择光标仍可用于打开某行详情。
+
+光标移到 401 行时，Enter 显示为 `Login help`。详情根据该登录状态提供 `s Use this login`、`r Retry renewal` 或 `n Sign in again`，并说明切号或重登的作用。Go 回归覆盖三个入口，隔离 Herdr 在四种尺寸验证查看详情、保留当前账号，以及从详情显式选用过期登录后恢复额度。
+
+首次自动刷新遇到请求失败时，该行显示 `Request failed`，详情可以直接用 `r Refresh all quotas` 重试。隔离测试用随包 codex-auth 先模拟无 HTTP 状态的请求失败，随后为同一账号返回 401，确认另一账号的额度正常显示。
+
+macOS arm64 用真实 Codex 0.172.0、Herdr 0.9.5、tmux 和随包 codex-auth 0.4.0 对接本地合成额度与 OAuth 端点。四种外层尺寸验证 A 正常显示额度、B 返回 401，以及刷新后选中账号保持一致。验证过期 B 选中后续期，切回 A 后继续显示 B 的额度，及 A 在本地到期和服务端报到期两种情况下续期。连接随包 Magpie 新建会话时，过期的 A 续期后仍以同一账号建立 caller 连接。Native 会话切号的忙时等待、取消和同对话第二回合另有隔离验证。真实账号及 Linux、远端仍待实测。 [验收命令](../bridge/tests/README.md#accounts-popup)
+
 ## Accounts 登录被阻止（2026-11-19）
 
 已修复：同一 Profile 的会话活动无法确认时，登录仍在调用 codex-auth 前被阻止。结果页先说明哪个会话阻止了操作及原因；未检查登录时不显示 `Login: unconfirmed`。返回 Accounts 保留原账号和额度；若操作已开始并实际重查，则使用重查结果。

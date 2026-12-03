@@ -24,7 +24,10 @@ func TestAccountsV2ControlsAndResults(t *testing.T) {
 		m.accountRow = "backup"
 		m.reconcileAccountRow()
 		p, _ = m.accountsPage()
-		for _, a := range []string{"account:i", "account:s", "account:?"} {
+		if !strings.Contains(p.view(), "Refresh all") {
+			t.Fatalf("missing refresh scope at %v", size)
+		}
+		for _, a := range []string{"account:i", "account:s", "account:r", "account:?"} {
 			found := false
 			for _, r := range p.Hits {
 				if r.ID == a {

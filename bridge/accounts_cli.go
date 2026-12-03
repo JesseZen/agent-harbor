@@ -17,19 +17,20 @@ const accountsUsageText = `usage: accounts <list|switch> [flags]
   accounts switch (--profile PROFILE_ID | --session SESSION_ID) ACCOUNT_KEY --yes [--json]`
 
 type accountCLIEntry struct {
-	AccountKey     string   `json:"account_key"`
-	Alias          string   `json:"alias,omitempty"`
-	Email          string   `json:"email,omitempty"`
-	Workspace      string   `json:"workspace,omitempty"`
-	Plan           string   `json:"plan,omitempty"`
-	Active         bool     `json:"active"`
-	UsageAvailable *bool    `json:"usage_available,omitempty"`
-	RefreshStatus  string   `json:"refresh_status,omitempty"`
-	Rem5h          *float64 `json:"rem_5h,omitempty"`
-	Rem7d          *float64 `json:"rem_7d,omitempty"`
-	Resets5hAt     string   `json:"resets_5h_at,omitempty"`
-	Resets7dAt     string   `json:"resets_7d_at,omitempty"`
-	QuotaExhausted bool     `json:"quota_exhausted,omitempty"`
+	AccountKey      string   `json:"account_key"`
+	Alias           string   `json:"alias,omitempty"`
+	Email           string   `json:"email,omitempty"`
+	Workspace       string   `json:"workspace,omitempty"`
+	Plan            string   `json:"plan,omitempty"`
+	Active          bool     `json:"active"`
+	UsageAvailable  *bool    `json:"usage_available,omitempty"`
+	RefreshStatus   string   `json:"refresh_status,omitempty"`
+	UsageHTTPStatus int      `json:"usage_http_status,omitempty"`
+	Rem5h           *float64 `json:"rem_5h,omitempty"`
+	Rem7d           *float64 `json:"rem_7d,omitempty"`
+	Resets5hAt      string   `json:"resets_5h_at,omitempty"`
+	Resets7dAt      string   `json:"resets_7d_at,omitempty"`
+	QuotaExhausted  bool     `json:"quota_exhausted,omitempty"`
 }
 
 type accountListOutput struct {
@@ -201,6 +202,7 @@ func buildAccountCLIEntry(a savedCodexAccount, usageRequested bool) accountCLIEn
 		return entry
 	}
 	entry.RefreshStatus = a.Usage.Refresh.Status
+	entry.UsageHTTPStatus = a.Usage.Refresh.HTTPStatus
 	if a.Usage.current() {
 		avail := true
 		entry.UsageAvailable = &avail
@@ -237,10 +239,10 @@ func buildAccountCLIEntry(a savedCodexAccount, usageRequested bool) accountCLIEn
 
 func runAccountsListCommand(args []string, stdout io.Writer) error {
 	var (
-		profileID   string
-		sessionID   string
-		fetchUsage  bool
-		jsonOutput  bool
+		profileID  string
+		sessionID  string
+		fetchUsage bool
+		jsonOutput bool
 	)
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -366,6 +368,8 @@ func runAccountsListCommand(args []string, stdout io.Writer) error {
 				if a.QuotaExhausted {
 					fmt.Fprint(stdout, "  [EXHAUSTED]")
 				}
+			} else if a.UsageHTTPStatus != 0 {
+				fmt.Fprintf(stdout, "  usage=unavailable(HTTP %d)", a.UsageHTTPStatus)
 			} else {
 				fmt.Fprintf(stdout, "  usage=unavailable(%s)", a.RefreshStatus)
 			}
@@ -430,7 +434,7 @@ func runAccountsSwitchCommand(args []string, stdout io.Writer) error {
 		return errors.New("account service unavailable")
 	}
 	selectedKey := strings.TrimSpace(positional[0])
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), codexLoginRenewalTimeout+30*time.Second)
 	defer cancel()
 	res, err := accountSvc.ProfileCodexAccounts(ctx, codexAccountRequest{Profile: binding, Action: "switch", Selected: selectedKey}, nil, io.Discard, io.Discard)
 	if err != nil {

@@ -180,7 +180,8 @@ type harborModel struct {
 	accountSnapshot        *profileAccountResult
 	accountCache           map[profileBinding]profileAccountResult
 	accountUsagePending    bool
-	accountUsageError      string
+	accountUsageError      error
+	accountSpinner         uiSpinner
 	accountRow             string
 	accountListScroll      int
 	accountResetReview     string

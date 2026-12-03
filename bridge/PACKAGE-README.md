@@ -104,6 +104,10 @@ See [candidate setup](../docs/magpie-caller-integration.md#responses-lite-candid
 The Accounts page (`a`) automatically refreshes Codex usage and reset-card
 availability for the selected Profile. `p` chooses a Profile and `r` reruns the
 lookup. Previously loaded quota stays visible until the refreshed values arrive.
+For a confirmed expired active token, `r` lets official Codex renew the login.
+An inactive account whose saved credential is rejected shows HTTP 401 in its
+row. Highlight it and use `s` to select it so Codex can try renewal. If renewal
+fails, Accounts shows the selected login and offers reauthorization.
 Enter on a saved account opens Details. A ticket marks available
 reset cards. In Details, `u` opens a confirmation and `y` redeems one card
 through bundled codex-auth, which chooses the card.

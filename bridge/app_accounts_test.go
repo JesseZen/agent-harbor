@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -192,7 +193,7 @@ func TestAccountQuotaResetFormat(t *testing.T) {
 		{10080, 7, "32%"},
 		{10080, weeklyQuotaWidth, "32%  Nov 18 Wed 12:42 PM"},
 	} {
-		if got := strings.TrimSpace(ansi.Strip(accountQuotaCell(&usage, false, tc.minutes, tc.width))); got != tc.want {
+		if got := strings.TrimSpace(ansi.Strip((harborModel{}).accountQuotaCellStyled(&usage, tc.minutes, tc.width, fg))); got != tc.want {
 			t.Errorf("%d min at %d columns: got %q, want %q", tc.minutes, tc.width, got, tc.want)
 		}
 	}
@@ -240,12 +241,15 @@ func TestAccountsKeepQuotaThroughInspectAndUsage(t *testing.T) {
 	m.cacheAccountSnapshot(cached)
 	next, inspect := m.Update(uiKey("a"))
 	m = next.(harborModel)
+	if inspect == nil {
+		t.Fatal("entering Accounts did not start inspection")
+	}
 	for _, stage := range []string{"reentry", "after roster"} {
 		if !strings.Contains(ansi.Strip(m.View()), "68%") {
 			t.Fatalf("%s lost quota: %s", stage, m.View())
 		}
 		if stage == "reentry" {
-			result, usage := m.Update(inspect())
+			result, usage := m.Update(m.inspectAccounts(binding, false)())
 			if usage == nil {
 				t.Fatal("missing background usage refresh")
 			}
@@ -266,6 +270,139 @@ func TestAccountsKeepQuotaThroughInspectAndUsage(t *testing.T) {
 	m.beginAccountInspect()
 	if m.accountSnapshot != nil {
 		t.Fatal("usage leaked across environments")
+	}
+}
+
+func TestAccountsKeeps401WhileRefreshingSavedQuota(t *testing.T) {
+	m := newHarborModel(&walkthroughService{fakeApplicationService: &fakeApplicationService{}})
+	binding := profileBinding{ProfileID: "A", EnvironmentID: "original"}
+	m.activeProfile, m.accountProfile, m.screen = &binding, &binding, "accounts"
+	prior := walkthroughAccounts(binding)
+	prior.Accounts[0].Usage = walkthroughUsage(32, 13)
+	prior.Accounts[1].Usage = &savedAccountUsage{Refresh: savedUsageRefresh{Status: "http_error", HTTPStatus: 401}}
+	m.accountRow, m.uiFocus = prior.Selected, accountRowPrefix+prior.Selected
+	m.cacheAccountSnapshot(prior)
+
+	next, _ := m.Update(uiKey("r"))
+	m = next.(harborModel)
+	if screen := ansi.Strip(m.View()); !strings.Contains(screen, "HTTP 401") || !strings.Contains(screen, "68%") {
+		t.Fatalf("pending refresh hid the last results: %s", screen)
+	}
+	roster := walkthroughAccounts(binding)
+	roster.Accounts[1].Usage = walkthroughUsage(4, 9)
+	roster.Accounts[1].Usage.Source = "cache"
+	next, _ = m.Update(appAccountStatus{generation: m.accountGeneration, profile: binding, result: roster, renewLogin: true})
+	m = next.(harborModel)
+	if screen := ansi.Strip(m.View()); !strings.Contains(screen, "HTTP 401") || strings.Contains(screen, "96%") {
+		t.Fatalf("roster cache replaced the previous 401: %s", screen)
+	}
+	m.screen, m.accountRow = "accounts-detail", roster.Accounts[1].Key
+	if screen := ansi.Strip(m.View()); !strings.Contains(screen, "HTTP 401") || strings.Contains(screen, "96%") {
+		t.Fatalf("details lost the previous 401 while refreshing: %s", screen)
+	}
+
+	fresh := walkthroughAccounts(binding)
+	fresh.Accounts[0].Usage = walkthroughUsage(32, 13)
+	fresh.Accounts[1].Usage = walkthroughUsage(20, 10)
+	next, _ = m.Update(appAccountRead{generation: m.accountGeneration,
+		request: codexAccountRequest{Profile: binding, Action: "refresh-usage"}, result: fresh})
+	m = next.(harborModel)
+	if screen := ansi.Strip(m.View()); strings.Contains(screen, "HTTP 401") || !strings.Contains(screen, "80%") {
+		t.Fatalf("successful quota lookup did not replace the previous 401: %s", screen)
+	}
+}
+
+func TestAccounts401LoginHelpActions(t *testing.T) {
+	for _, tc := range []struct {
+		name, key, state, code, action, label, screen string
+	}{
+		{"inactive", "backup", "selected", "", "s", "Use this login", "accounts-busy"},
+		{"active token expired", "primary", "selected", "token_expired", "r", "Retry renewal", "accounts"},
+		{"active locally expired", "primary", "expired", "", "r", "Retry renewal", "accounts"},
+		{"inactive revoked", "backup", "selected", "token_revoked", "n", "Sign in again", "accounts-busy"},
+		{"active rejected", "primary", "selected", "", "n", "Sign in again", "accounts-busy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newHarborModel(&walkthroughService{fakeApplicationService: &fakeApplicationService{}})
+			binding := profileBinding{ProfileID: "A", Client: "codex"}
+			m.screen, m.activeProfile, m.accountProfile = "accounts", &binding, &binding
+			m.accountRow, m.uiFocus = tc.key, accountRowPrefix+tc.key
+			snapshot := walkthroughAccounts(binding)
+			snapshot.State = tc.state
+			for i := range snapshot.Accounts {
+				if snapshot.Accounts[i].Key == tc.key {
+					snapshot.Accounts[i].Usage = &savedAccountUsage{
+						Refresh: savedUsageRefresh{Status: "http_error", HTTPStatus: 401, ErrorCode: tc.code},
+					}
+				}
+			}
+			m.cacheAccountSnapshot(snapshot)
+			if !strings.Contains(ansi.Strip(m.View()), "Login help") {
+				t.Fatal("401 row did not offer login help")
+			}
+			next, cmd := m.Update(uiKey("enter"))
+			m = next.(harborModel)
+			if cmd != nil || m.screen != "accounts-detail" || !strings.Contains(ansi.Strip(m.View()), tc.label) {
+				t.Fatalf("opening details should offer %s without starting an operation: %s", tc.label, m.View())
+			}
+			next, cmd = m.Update(uiKey(tc.action))
+			m = next.(harborModel)
+			if cmd == nil || m.screen != tc.screen || m.accountRow != tc.key {
+				t.Fatalf("action %s did not run from details for %s: %s", tc.action, tc.key, m.View())
+			}
+		})
+	}
+}
+
+func TestAccountsRefreshSpinnerStopsAndShowsTimeout(t *testing.T) {
+	m := newHarborModel(&walkthroughService{fakeApplicationService: &fakeApplicationService{}})
+	binding := profileBinding{ProfileID: "A", Client: "codex", EnvironmentID: "original"}
+	m.activeProfile, m.accountProfile, m.screen = &binding, &binding, "accounts"
+	prior := walkthroughAccounts(binding)
+	prior.Accounts[0].Usage = walkthroughUsage(32, 13)
+	prior.Accounts[0].Usage.CheckedAt = time.Date(2026, 11, 25, 13, 26, 0, 0, time.Local)
+	m.cacheAccountSnapshot(prior)
+
+	next, _ := m.Update(uiKey("r"))
+	m = next.(harborModel)
+	id := m.accountSpinner.model.ID()
+	if id == 0 || m.codexAccountBandMeta(m.width) != "Refreshing all quotas…" {
+		t.Fatal("refresh did not show a text status before animation")
+	}
+	next, tick := m.Update(uiSpinnerTick{ID: id})
+	m = next.(harborModel)
+	if tick == nil || m.codexAccountBandMeta(m.width) == "Refreshing all quotas…" {
+		t.Fatal("the shared spinner did not start ticking")
+	}
+	if screen := ansi.Strip(m.View()); !strings.Contains(screen, "68%") || !strings.Contains(screen, "Checking…") {
+		t.Fatalf("expected prior quota and a checking row, got %s", screen)
+	}
+
+	next, _ = m.Update(appAccountRead{generation: m.accountGeneration,
+		request: codexAccountRequest{Profile: binding, Action: "refresh-usage"}, err: context.DeadlineExceeded})
+	m = next.(harborModel)
+	next, tick = m.Update(uiSpinnerTick{ID: id})
+	m = next.(harborModel)
+	if tick != nil || m.accountSpinner.model.ID() != 0 || m.codexAccountBandMeta(m.width) != "Quota refresh timed out" {
+		t.Fatal("a finished lookup kept spinning or failed to show its timeout")
+	}
+	m.screen, m.accountRow = "accounts-detail", prior.Selected
+	if details := ansi.Strip(m.View()); !strings.Contains(details, "Last checked") || !strings.Contains(details, "Quota refresh timed out.") {
+		t.Fatalf("details lost the last successful check or timeout: %s", details)
+	}
+
+	m.screen = "accounts"
+	next, _ = m.Update(uiKey("r"))
+	m = next.(harborModel)
+	result := walkthroughAccounts(binding)
+	result.Accounts[0].Usage = walkthroughUsage(20, 10)
+	result.Accounts[1].Usage = &savedAccountUsage{Refresh: savedUsageRefresh{Status: "error", ErrorCode: "TimedOut"}}
+	next, _ = m.Update(appAccountRead{generation: m.accountGeneration,
+		request: codexAccountRequest{Profile: binding, Action: "refresh-usage"}, result: result})
+	m = next.(harborModel)
+	if screen := ansi.Strip(m.View()); !strings.Contains(screen, "Timed out") || !strings.Contains(screen, "80%") ||
+		strings.Contains(screen, "Refreshing all quotas") {
+		t.Fatalf("expected a timed-out account beside the successful quota: %s", screen)
 	}
 }
 
@@ -395,7 +532,7 @@ func TestAccountsPaintsCodexAuthSnapshotsBeforeAPIRefresh(t *testing.T) {
 	}{
 		{"cold registry cache", "cache", "not_requested", "68%", false},
 		{"cold local snapshot", "local", "ok", "68%", false},
-		{"cold with no snapshot", "none", "no_data", "...", false},
+		{"cold with no snapshot", "none", "no_data", "Checking…", false},
 		{"warm keeps displayed API quota", "local", "ok", "81%", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

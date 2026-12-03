@@ -860,6 +860,38 @@ func buildWorkspaceHookFromInput(name, command, rawEvents string, minDurSec int,
 	}, nil
 }
 
+func buildWorkspaceHookFromSelectedEvents(name, command string, events []string, minDurSec int, onlyUnfocused bool) (workspaceEventHook, error) {
+	name = strings.TrimSpace(name)
+	cmdStr := strings.TrimSpace(command)
+	if name == "" || cmdStr == "" {
+		return workspaceEventHook{}, errors.New("Name and command are required.")
+	}
+	seen := make(map[string]bool, len(events))
+	normalized := make([]string, 0, len(events))
+	for _, raw := range events {
+		ev := strings.ToLower(strings.TrimSpace(raw))
+		if ev == "" || seen[ev] {
+			continue
+		}
+		seen[ev] = true
+		normalized = append(normalized, ev)
+	}
+	if len(normalized) == 0 {
+		return workspaceEventHook{}, errors.New("Select at least one workspace event (Space to toggle).")
+	}
+	hookID := strings.ToLower(strings.ReplaceAll(name, " ", "-"))
+	return workspaceEventHook{
+		ID:                 hookID,
+		Name:               name,
+		Enabled:            true,
+		Events:             normalized,
+		MinDurationSeconds: minDurSec,
+		OnlyUnfocused:      onlyUnfocused,
+		Command:            cmdStr,
+		TimeoutSeconds:     workspaceHookDefaultTimeoutSec,
+	}, nil
+}
+
 func (h harborService) InspectHooksV2(ctx context.Context, scope extensionScope) (hooksSnapshot, error) {
 	scope = normalizeExtensionScope(scope)
 	root, rootErr := bridgeHome()

@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -86,7 +89,7 @@ func (m harborModel) updateAccounts(key string) (tea.Model, tea.Cmd) {
 	}
 
 	if m.screen == "accounts" && key == "r" {
-		cmd := m.beginAccountInspect()
+		cmd := m.beginAccountRefresh(true)
 		return m, cmd
 	}
 	if m.screen == "accounts-agy-detail" && key == "r" {
@@ -111,7 +114,7 @@ func (m harborModel) updateAccounts(key string) (tea.Model, tea.Cmd) {
 		return m.runAccountAction("login", "")
 	case "s":
 		if account, ok := m.selectedAccount(); ok {
-			if m.currentAccount(account.Key) {
+			if !m.canUseAccount(account.Key) {
 				return m, nil
 			}
 			return m.runAccountAction("switch", account.Key)
@@ -147,10 +150,14 @@ func (m harborModel) runAccountAction(action, selected string) (tea.Model, tea.C
 }
 
 func (m *harborModel) beginAccountInspect() tea.Cmd {
+	return m.beginAccountRefresh(false)
+}
+
+func (m *harborModel) beginAccountRefresh(renewLogin bool) tea.Cmd {
 	m.accountGeneration++
 	m.accountSnapshot = nil
 	m.accountUsagePending = false
-	m.accountUsageError = ""
+	m.accountUsageError = nil
 	if m.activeProfile != nil && m.activeProfile.Client == claudeClient {
 		m.accountProfile = nil
 	}
@@ -164,7 +171,7 @@ func (m *harborModel) beginAccountInspect() tea.Cmd {
 		m.reconcileAccountRow()
 	}
 	m.accountUsagePending = true
-	return tea.Batch(m.inspectAccounts(*m.accountProfile), claude)
+	return tea.Batch(m.inspectAccounts(*m.accountProfile, renewLogin), claude)
 }
 
 func (m *harborModel) syncClaudeAccountBinding() tea.Cmd {
@@ -211,6 +218,29 @@ func (m *harborModel) beginAGYAccountInspect() tea.Cmd {
 		snap, err := service.InspectAGYAccount(context.Background())
 		return appAGYAccountStatus{generation: generation, snapshot: snap, err: err}
 	}
+}
+
+type appAGYImportDone struct{ result string }
+
+func launchAGYImport() tea.Cmd {
+	executable, err := os.Executable()
+	if err != nil {
+		return func() tea.Msg { return appAGYImportDone{"Could not locate Harbor to start the import."} }
+	}
+	command := exec.Command(executable, "accounts", "import-agy", "--prompt")
+	var diagnostic bytes.Buffer
+	command.Stderr = &diagnostic
+	return tea.ExecProcess(command, func(err error) tea.Msg {
+		if err == nil {
+			return appAGYImportDone{"Antigravity credentials applied. Open a new Native agy session to verify the login."}
+		}
+		if detail := strings.TrimSpace(diagnostic.String()); detail != "" {
+			// The CLI wraps errors in a generic recovery footer. Keep the import's specific result.
+			detail, _, _ = strings.Cut(strings.TrimPrefix(detail, "Error\n  "), "\n\nRecovery\n")
+			return appAGYImportDone{detail}
+		}
+		return appAGYImportDone{fmt.Sprintf("Antigravity import ended: %v", err)}
+	})
 }
 
 func (m harborModel) startAGYSwitch(launch bool) (tea.Model, tea.Cmd) {
@@ -265,8 +295,8 @@ func (m *harborModel) cacheAccountSnapshot(snapshot profileAccountResult) {
 	m.accountSnapshot = &snapshot
 }
 
-// Roster reads also carry local or cached usage. Keep already displayed API
-// values for surviving accounts until the next API refresh completes.
+// Roster reads also carry local or cached usage. Keep the last API quota or
+// reported failure for surviving accounts until the next API refresh completes.
 func (m *harborModel) setAccountRoster(snapshot profileAccountResult) {
 	cached := m.accountCache[*m.accountProfile]
 	usage := make(map[string]*savedAccountUsage, len(cached.Accounts))
@@ -279,14 +309,15 @@ func (m *harborModel) setAccountRoster(snapshot profileAccountResult) {
 	for i := range snapshot.Accounts {
 		account := &snapshot.Accounts[i]
 		previous := usage[account.Key]
-		if account.Usage == nil || (previous.current() && !account.Usage.current()) {
+		hasPreviousResult := previous.current() || previous.unauthorized() || previous.lookupFailed()
+		if account.Usage == nil || (hasPreviousResult && !account.Usage.current()) {
 			account.Usage = previous
 		}
 	}
 	m.cacheAccountSnapshot(snapshot)
 }
 
-func (m harborModel) inspectAccounts(binding profileBinding) tea.Cmd {
+func (m harborModel) inspectAccounts(binding profileBinding, renewLogin bool) tea.Cmd {
 	generation := m.accountGeneration
 	agyGeneration := m.agyAccountGeneration
 	return func() tea.Msg {
@@ -303,7 +334,7 @@ func (m harborModel) inspectAccounts(binding profileBinding) tea.Cmd {
 			return appAccountStatus{generation: generation, agyGeneration: agyGeneration, profile: binding, agy: agySnap, agyLoaded: agyLoaded, err: fmt.Errorf("account management unavailable")}
 		}
 		result, err := service.ProfileCodexAccounts(context.Background(), codexAccountRequest{Profile: binding, Action: "inspect"}, nil, nil, nil)
-		return appAccountStatus{generation: generation, agyGeneration: agyGeneration, profile: binding, result: result, agy: agySnap, agyLoaded: agyLoaded, err: err}
+		return appAccountStatus{generation: generation, agyGeneration: agyGeneration, profile: binding, result: result, agy: agySnap, agyLoaded: agyLoaded, renewLogin: renewLogin, err: err}
 	}
 }
 
@@ -314,6 +345,7 @@ type appAccountStatus struct {
 	result        profileAccountResult
 	agy           *agyAccountSnapshot
 	agyLoaded     bool
+	renewLogin    bool
 	err           error
 }
 
@@ -364,13 +396,17 @@ func (m harborModel) readAccountData(req codexAccountRequest) tea.Cmd {
 	}
 }
 
-func (m *harborModel) loadAccountUsage() tea.Cmd {
-	m.accountUsageError = ""
+func (m *harborModel) loadAccountUsage(renewLogin bool) tea.Cmd {
+	m.accountUsageError = nil
 	if m.accountProfile == nil || m.accountSnapshot == nil || len(m.accountSnapshot.Accounts) == 0 {
 		m.accountUsagePending = false
 		return nil
 	}
-	cmd := m.readAccountData(codexAccountRequest{Profile: *m.accountProfile, Action: "usage"})
+	action := "usage"
+	if renewLogin {
+		action = "refresh-usage"
+	}
+	cmd := m.readAccountData(codexAccountRequest{Profile: *m.accountProfile, Action: action})
 	m.accountUsagePending = cmd != nil
 	return cmd
 }
@@ -384,7 +420,12 @@ func (m harborModel) canLaunchAGYSwitch() bool {
 }
 
 func (m harborModel) currentAccount(key string) bool {
-	return key != "" && m.accountSnapshot != nil && m.accountSnapshot.State == "selected" && key == m.accountSnapshot.Selected
+	return key != "" && m.accountSnapshot != nil && key == m.accountSnapshot.Selected &&
+		(m.accountSnapshot.State == "selected" || m.accountSnapshot.State == "expired")
+}
+
+func (m harborModel) canUseAccount(key string) bool {
+	return !m.currentAccount(key) || m.accountSnapshot.State == "expired"
 }
 
 func (m harborModel) canSignOutAccount() bool {
@@ -404,7 +445,7 @@ func (m harborModel) selectedAccount() (savedCodexAccount, bool) {
 
 func (m harborModel) canResetAccount() bool {
 	a, ok := m.selectedAccount()
-	return ok && m.accountProfile != nil && !m.accountUsagePending && m.accountUsageError == "" && a.Usage.hasResetCard()
+	return ok && m.accountProfile != nil && !m.accountUsagePending && m.accountUsageError == nil && a.Usage.hasResetCard()
 }
 
 func (m harborModel) reviewAccountReset() (tea.Model, tea.Cmd) {

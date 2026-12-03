@@ -276,6 +276,13 @@ after server/environment loss are distinct operations. Environment recycling is
 controlled by the host platform; surviving processes and retained client history
 must not be assumed after recreation. See [remote workspaces](remote-workspaces.md).
 
+On macOS and Linux, `ah accounts import-agy` can apply one Antigravity account
+from a user-selected JSON file to the shared native login. It uses the OAuth
+client from a recognized local `agy` build and requires explicit confirmation. Harbor
+verifies the Google account before writing the system credential and native
+fallback files. The next `agy` process uses its normal login and connection.
+See the [Antigravity account specification](antigravity-cli-spec.md#手动-json-导入).
+
 Accounts selects the login for the displayed Profile's Codex home; Connections
 selects where model requests go. Accounts offers official login through bundled
 `codex-auth`, saved logins, and “Not signed in” in the same list. Sign-out
@@ -304,11 +311,21 @@ automatically or change its Conversation, model, or connection.
 Magpie keeps its providers and does not rotate the caller's official account.
 Opening Accounts loads saved Codex logins for the selected Profile and
 automatically refreshes 5-hour and weekly availability and reset cards
-through bundled codex-auth. Previously displayed API quota stays visible while
-refreshing. On a fresh popup, Harbor can display the saved quota snapshot from
-codex-auth during that wait. A window without a snapshot shows a loading
-placeholder until its result arrives. Each account has its own detail view and
-lookup result. An explicit confirmation in Details redeems one card for
+through bundled codex-auth. The Codex band shows when Harbor is checking logins
+or refreshing quotas. Previous quota stays visible in a muted style while the
+query runs. On a fresh popup, Harbor can also show a saved quota snapshot from
+codex-auth. A row without prior quota or a reported failure shows Checking
+while it waits. Details shows when Harbor last checked the quota or when its
+cached snapshot was saved. HTTP 401, timeouts, and quota request failures
+appear on the affected row and stay visible during a retry until the next
+result arrives. Details offers a quota retry for a request failure. A focused 401
+row offers Login help. Its details offer the applicable next action for the
+saved login, such as using it, retrying renewal, or signing in again with
+that account and workspace. A manual refresh asks official Codex to renew
+the current login if its access token has expired locally or the usage endpoint
+explicitly identifies it as expired. Saved inactive logins keep their own
+credentials. Selecting an expired saved login lets Codex try to renew it in
+the Profile that owns it. An explicit confirmation in Details redeems one card for
 that saved account through codex-auth, which selects the card. Harbor
 refreshes the account list after the operation.
 Profile-bound execution is implemented and received maintainer-reported macOS
@@ -317,6 +334,9 @@ retains the separate detailed real-account, remote and platform validation scope
 
 New Magpie connections record either an independent API provider when signed
 out or a caller-preserving joined connection with a confirmed usable login.
+When the selected login's access token has expired, Harbor gives official
+Codex a chance to renew it and checks the same account before allowing a
+joined connection.
 In the New session form, Model opens the Magpie catalog directly when Harbor
 has a selected instance, a verified default, or one verified instance with no
 default configured. With an ambiguous or unavailable instance, Harbor asks the
@@ -388,6 +408,11 @@ Sessions lacking a binding require explicit review of their original environment
 neither UI selection nor a matching display name supplies that evidence. Missing
 or replaced roots stop recovery instead of being recreated. Profile changes do
 not isolate project files; separate worktrees remain the way to separate code edits.
+
+In Connections, the managed gateway's Codex WebSocket toggle saves the
+transport preference for the next gateway start. The page reports a pending
+change while the active gateway is still using the previous setting.
+External instances own their own transport configuration.
 
 Magpie can be shared across Profiles. Provider keys, configuration and request logs
 belong to that instance. A Profile default applies only to future Sessions;

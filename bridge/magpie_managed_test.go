@@ -507,3 +507,31 @@ func TestConcurrentStartsLeaveOneManagedChild(t *testing.T) {
 		t.Fatal("the second lifecycle operation did not proceed after the lock was released")
 	}
 }
+
+func TestManagedCodexWebSocketPreferenceSurvivesRegistration(t *testing.T) {
+	root := tempRoot(t)
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", filepath.Join(root, "state"))
+	probe := gatewayProbe{Address: "http://127.0.0.1:47301", State: gatewayVerified, ConfigDir: root}
+	if _, err := registerManagedMagpie(probe); err != nil {
+		t.Fatal(err)
+	}
+	if err := (harborService{}).Magpie("codex-websocket-on", "external"); err == nil {
+		t.Fatal("enabled the setting for an external gateway")
+	}
+	if err := setManagedCodexCallerWebSocket(true); err != nil {
+		t.Fatal(err)
+	}
+	probe.Address = "http://127.0.0.1:47302"
+	record, err := registerManagedMagpie(probe)
+	if err != nil || !record.CodexCallerWebSocket {
+		t.Fatalf("restart discarded the setting: %+v, %v", record, err)
+	}
+	if err := setManagedCodexCallerWebSocket(false); err != nil {
+		t.Fatal(err)
+	}
+	registry, err := loadMagpieRegistry()
+	selected, _ := registry.find(managedInstanceID)
+	if err != nil || selected.CodexCallerWebSocket {
+		t.Fatalf("disable was not saved: %+v, %v", selected, err)
+	}
+}

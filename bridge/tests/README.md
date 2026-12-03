@@ -428,6 +428,20 @@ cancellation, and account details at 160×45, 100×30, 80×24 and 60×24. This
 checks stored login selection and retained saved accounts. The fixture retains
 sanitized ANSI captures.
 
+Add `--renewal` for a synthetic multi-account quota and token-renewal run.
+The released codex-auth constructs and parses usage requests with a
+fixture-local curl transport. Native Codex refreshes credentials through a
+loopback OAuth endpoint in an isolated Existing environment. The popup shows
+the inactive account's 401 and the shared spinner at all four sizes while
+the fixture holds the usage request. It also checks a single-account timeout
+and the successful quota's last-checked time in Details. Manual refresh keeps
+the active login. Explicit activation renews the expired login, and its new
+credential remains usable after switching back. The fixture also expires the
+current token and tests renewal through `r`.
+With `--renewal --magpie MAGPIE`, the fixture also expires the selected token
+before creating a joined Magpie session and verifies the recorded connection
+still uses the same caller.
+
 Add `--live-switch native` for a real Codex window and a loopback Responses
 provider, or `--live-switch magpie --magpie MAGPIE` for a signed-in Magpie
 window and a loopback Chat Completions provider. These runs require Python

@@ -2,9 +2,9 @@
 """Connection page popup: owns state; records offline synthetic gateways."""
 import argparse, http.server, os, pathlib, shlex, shutil, subprocess, tempfile, threading, time
 
-from popup_harness import find_owned_herdr_socket, make_canonical_tempdir, str_cells
+from popup_harness import find_owned_herdr_socket, make_canonical_tempdir, sanitize_ansi, str_cells
 
-p=argparse.ArgumentParser();p.add_argument('--binary',required=True);p.add_argument('--herdr',required=True);p.add_argument('--codex',required=True);p.add_argument('--magpie',required=True);p.add_argument('--no-color',action='store_true');p.add_argument('--ascii',action='store_true');a=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('--binary',required=True);p.add_argument('--herdr',required=True);p.add_argument('--codex',required=True);p.add_argument('--magpie',required=True);p.add_argument('--no-color',action='store_true');p.add_argument('--ascii',action='store_true');p.add_argument('--output',type=pathlib.Path);a=p.parse_args()
 # Exclusively own the discovery address; never probe an existing service.
 class DiscoveryHandler(http.server.BaseHTTPRequestHandler):
  def do_GET(self): self.send_error(404)
@@ -31,6 +31,7 @@ def wait(text):
 try:
  assert tmux, 'tmux is required'
  root=make_canonical_tempdir('harbor03-smoke-','/tmp')
+ if a.output: a.output.mkdir(parents=True,exist_ok=True)
  sock=str(root/'tmux.sock')
  env={'PATH':'/usr/bin:/bin:/usr/sbin:/sbin','TERM':'xterm-256color','SHELL':'/bin/sh','LANG':'en_US.UTF-8','COLORTERM':'truecolor'}
  if no_color_mode:env['NO_COLOR']='1'
@@ -49,7 +50,7 @@ try:
  launcher=root/'launch.sh'
  launcher.write_text('#!/bin/sh\n'+''.join('export '+key+'='+shlex.quote(value)+'\n' for key,value in env.items())+'agent-harbor\nprintf \"exit %s\\n\" \"$?\"\nexec /bin/sh\n')
  launcher.chmod(0o700)
- tm('new-session','-d','-s','app','-x','160','-y','45',str(launcher))
+ tm('new-session','-d','-s','app','-x','160','-y','45','-c',root,str(launcher))
  end_ready=time.time()+25
  while time.time()<end_ready:
   out=capture()
@@ -71,7 +72,9 @@ try:
   y=next(i for i,line in indexed if label in line)
   prefix=lines[y][:lines[y].index(label)];x=str_cells(prefix)+1
   tm('send-keys','-t','app:0.0','-l',f'\x1b[<0;{x};{y+1}M\x1b[<0;{x};{y+1}m');time.sleep(.4)
- def save(name):(root/(name+'.ansi')).write_text(tm('capture-pane','-e','-p','-t','app:0.0'))
+ def save(name):
+  frame=tm('capture-pane','-e','-p','-t','app:0.0')
+  (a.output or root).joinpath(name+'.ansi').write_text(sanitize_ansi(frame,[(str(root),'/fixture')]))
  # Recorded offline external + managed fixtures test truthful failed operations.
  instances=[dict(id='managed',kind='managed',name='Harbor fixture',address='http://127.0.0.1:1',config_dir=str(root/'managed')),dict(id='external-fixture',kind='external',name='External fixture',address='http://127.0.0.1:2',config_dir=str(root/'external'))]
  (root/'harbor/magpie.json').write_text(json.dumps(dict(default='managed',instances=instances)))
@@ -133,8 +136,9 @@ try:
  # Enter the actual upstream management UI and return without stopping it.
  keys('Enter');wait('Review connection'+sep+'Manage providers');time.sleep(.3);keys('Enter')
  wait('1 agents');keys('2');wait('fixture');save('connection-upstream-160')
- keys('q');wait('Selected instance');assert external.poll() is None
- click('Details',from_bottom=True);wait('IDENTITY');keys('Escape');wait('Selected instance')
+ keys('q');frame=wait('external'+sep+'verified');assert external.poll() is None
+ assert frame.count(address)==2 and 'v Codex WebSocket' not in frame
+ click('Details',from_bottom=True);wait('IDENTITY');keys('Escape');wait('Magpie instances')
  with urllib.request.urlopen(address+'/v1/models',timeout=3) as response:assert 'fixture-model' in response.read().decode()
  save('connection-return-160')
  for cols,rows in [(160,45),(100,30),(80,24),(60,24)]:
@@ -150,6 +154,43 @@ try:
   save('connection-'+str(cols))
   keys('s');wait(confirm_title);save('connection-confirm-'+str(cols));keys('Escape');wait('Magpie instances')
  print('PASS real popup external selected real managed start/stop/cancel/offline/future default preserves saved session across 160x45, 100x30, 80x24, 60x24')
+
+ # Select the managed instance and verify the row and fixed shortcut together.
+ tm('resize-window','-t','app:0','-x','160','-y','45')
+ keys('/');keys('C-u');keys('-l',managed['address']);keys('Enter')
+ def gateway_action(key,title):
+  keys(key);wait('Review connection'+sep+title);keys('Enter');wait('Magpie action completed')
+ def websocket_state(state):
+  frame=wait('v Codex WebSocket')
+  values=[line.split('Codex WebSocket',1)[1].strip(' │|')
+          for line in frame.splitlines() if 'Codex WebSocket' in line and 'v Codex WebSocket' not in line]
+  assert values==[state], frame
+ def managed_hello():
+  with urllib.request.urlopen(managed['address']+'/api/hello',timeout=3) as response:
+   return json.load(response)
+ def managed_pid():
+  with urllib.request.urlopen(managed['address']+'/',timeout=3) as response:
+   return json.load(response)['pid']
+
+ gateway_action('s','Start gateway')
+ websocket_state('Off')
+ original=managed_hello()
+ original_pid=managed_pid()
+ assert original['codex_caller_only'] is True and original['codex_caller_websocket'] is False
+ click('Codex WebSocket')
+ wait('On next start')
+ for cols,rows in [(160,45),(100,30),(80,24),(60,24)]:
+  tm('resize-window','-t','app:0','-x',str(cols),'-y',str(rows));time.sleep(.5)
+  websocket_state('On next start')
+  save('connection-websocket-'+str(cols))
+ assert managed_pid()==original_pid and managed_hello()==original, 'saving the toggle changed the running gateway'
+ gateway_action('x','Stop gateway')
+ gateway_action('s','Start gateway')
+ websocket_state('On')
+ assert managed_hello()['codex_caller_websocket'] is True
+ keys('v');wait('Off next start');websocket_state('Off next start')
+ assert managed_hello()['codex_caller_websocket'] is True
+ print('PASS Codex WebSocket row click, fixed v shortcut at four sizes, and activation after managed restart')
 
 finally:
  try:

@@ -105,6 +105,9 @@ func (m harborModel) connectionActions() []uiAction {
 		if r.Health != instanceVerified {
 			reason = managementFailure(r)
 		}
+		if r.ID == managedInstanceID && r.Kind == "managed" {
+			a = append([]uiAction{{ID: "conn:v", Label: "Codex WebSocket", Key: "v", Primary: true}}, a...)
+		}
 		a = append(a, uiAction{ID: "conn:enter", Label: "Manage selected providers", Key: "enter", Primary: true, Disabled: reason}, uiAction{ID: "conn:o", Label: "Models", Key: "o", Disabled: reason}, uiAction{ID: "conn:i", Label: "Details", Key: "i"})
 	}
 	return append(a, uiAction{ID: "conn:s", Label: "Start Harbor-managed", Key: "s"}, uiAction{ID: "conn:x", Label: "Stop Harbor-managed", Key: "x"}, uiAction{ID: "conn:w", Label: "Harbor-managed web", Key: "w"}, uiAction{ID: "conn:m", Label: "Remote machines", Key: "m"})
@@ -170,8 +173,17 @@ func (m harborModel) connectionPage() (uiPage, bool) {
 
 		sel := rows[min(m.instanceCursor, len(rows)-1)]
 		showAddress := sel.Kind != "external" || sel.Name != instanceName(sel.Kind, sel.Address)
-		if showAddress || sel.Detail != "" {
+		managed := sel.ID == managedInstanceID && sel.Kind == "managed"
+		if managed || showAddress || sel.Detail != "" {
 			uiNarrowGroupBand(&p, "Selected instance", "")
+		}
+		if managed {
+			p.FieldColumn = 19
+			p.controlRow(uiControlRow{
+				ID: "conn:v", Label: "Codex WebSocket", Value: codexWebSocketSettingLabel(sel),
+				ActivePane: true, Hovered: m.uiHover == "conn:v",
+			})
+			p.FieldColumn = 0
 		}
 		if showAddress {
 			uiReadOnlyKV(&p, "Address", orUnknown(sel.Address), 14)
@@ -274,6 +286,22 @@ func (m harborModel) connectionActivate(id string) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 		}
+	}
+	if key == "v" && m.screen == "magpie" {
+		rows := m.instanceRows()
+		if len(rows) == 0 {
+			return m, nil
+		}
+		r := rows[min(m.instanceCursor, len(rows)-1)]
+		if r.ID != managedInstanceID || r.Kind != "managed" {
+			return m, nil
+		}
+		action := "codex-websocket-on"
+		if r.CodexCallerWebSocket {
+			action = "codex-websocket-off"
+		}
+		m.screen = "magpie-busy"
+		return m, func() tea.Msg { return appMagpieDone{m.service.Magpie(action, r.ID)} }
 	}
 	if key == "o" {
 		rows := m.instanceRows()
@@ -412,6 +440,22 @@ func (m harborModel) connectionPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 		return n, c, true
 	}
 	return m, nil, false
+}
+
+func codexWebSocketSettingLabel(r instanceReport) string {
+	value := "Off"
+	if r.CodexCallerWebSocket {
+		value = "On"
+	}
+	if r.Health == instanceVerified {
+		switch running := r.Probe.CodexCallerWebSocket; {
+		case running == nil && r.CodexCallerWebSocket:
+			return value + " · old build"
+		case running != nil && *running != r.CodexCallerWebSocket:
+			return value + " next start"
+		}
+	}
+	return value
 }
 
 // Keep keyboard selection visible without making scrolling change the target.

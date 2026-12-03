@@ -53,6 +53,7 @@ type gatewayProbe struct {
 	ConfigWarning        string `json:"config_warning,omitempty"`
 	AntigravityIsolation bool   `json:"antigravity_isolation,omitempty"`
 	NoAccountDiscovery   bool   `json:"no_account_discovery,omitempty"`
+	CodexCallerWebSocket *bool  `json:"codex_caller_websocket,omitempty"`
 	variables            map[string]string
 }
 
@@ -113,6 +114,7 @@ func probeGatewayContext(ctx context.Context, address string) gatewayProbe {
 		Serves               string `json:"serves"`
 		AntigravityIsolation bool   `json:"antigravity_isolation"`
 		NoAccountDiscovery   bool   `json:"no_account_discovery"`
+		CodexCallerWebSocket *bool  `json:"codex_caller_websocket"`
 	}
 	// A body that is valid JSON but not an object, such as a bare number or an
 	// array, decodes with an error; both cases mean the service is not Magpie.
@@ -142,6 +144,7 @@ func probeGatewayContext(ctx context.Context, address string) gatewayProbe {
 		probe.State, probe.Reason = gatewayUnknown, resolution.Reason
 		return probe
 	}
+	probe.CodexCallerWebSocket = report.CodexCallerWebSocket
 	probe.State, probe.ConfigDir, probe.ConfigEvidence = gatewayVerified, resolution.Location, resolution.Evidence
 	probe.ConfigWarning = resolution.Warning
 	return probe

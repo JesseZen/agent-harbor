@@ -1,0 +1,2 @@
+# Unified diff context starts with a space, including before tabs and on blank lines.
+docs/magpie-caller-websocket.patch whitespace=-space-before-tab,-blank-at-eol

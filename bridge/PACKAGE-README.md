@@ -99,11 +99,44 @@ route is direct `aihub/gpt-6.2-sol`. The updated Magpie build handles Lite per
 request with the existing aihub provider configuration.
 See [candidate setup](../docs/magpie-caller-integration.md#responses-lite-candidate).
 
+### Importing an Antigravity account
+
+**Development candidate.** The CLI and terminal entry implement the basic
+single-account import workflow. In Accounts, focus Antigravity and press
+`I` for **Import JSON**. The terminal prompts for the account file and confirms
+the shared login change. The one-file flow has been checked with fixtures and
+in the isolated popup on macOS. Live import and renewal with a real account
+still need verification. A file picker and a fuller account UI are future work.
+
+Close clients using the shared Antigravity login, then use the popup or run
+this on the same macOS or Linux host and system user where Harbor starts native
+`agy`.
+
+```sh
+ah accounts import-agy --file /path/to/accounts.json --yes
+```
+
+The account file is a JSON array with `email` and `refresh_token` for each
+account. Select one with `--email EMAIL` if the file has multiple entries.
+Harbor reads the matching OAuth client from the installed `agy`. If that build
+is not recognized, `--oauth-client FILE` can provide a matching local client
+configuration. Linux requires `secret-tool` and an unlocked Secret Service
+on a local Unix D-Bus session. macOS may show a Keychain prompt for approval.
+
+The command replaces the shared login after verifying the selected email with
+Google. Open a new **Antigravity CLI · Native** session and check the signed-in
+account. Success reports that the credentials were written. Model access is
+verified in the client. `--json` prints the email and credential-write state.
+
 ### Codex accounts
 
 The Accounts page (`a`) automatically refreshes Codex usage and reset-card
 availability for the selected Profile. `p` chooses a Profile and `r` reruns the
 lookup. Previously loaded quota stays visible until the refreshed values arrive.
+For a confirmed expired active token, `r` lets official Codex renew the login.
+An inactive account whose saved credential is rejected shows HTTP 401 in its
+row. Highlight it and use `s` to select it so Codex can try renewal. If renewal
+fails, Accounts shows the selected login and offers reauthorization.
 Enter on a saved account opens Details. A ticket marks available
 reset cards. In Details, `u` opens a confirmation and `y` redeems one card
 through bundled codex-auth, which chooses the card.
@@ -144,8 +177,8 @@ older window does not prevent saving, but it may keep using the old login.
 For a window whose switch was not confirmed, reopen the same Conversation
 explicitly to use the stored login. Harbor never restarts a window for you.
 Selecting Not signed in changes the stored login, not a confirmed live sign-out.
-After Codex reports that it is signed out, Harbor removes that saved account
-through codex-auth while retaining other saved logins.
+After Codex reports that it is signed out, Harbor keeps all saved logins and
+marks the Profile as Not signed in.
 The refresh relies on an undocumented effect of `app/list`; Harbor checks the
 resulting identity instead of assuming all Codex versions reload it.
 

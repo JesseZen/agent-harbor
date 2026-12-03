@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -27,6 +28,15 @@ func (m harborModel) accountActions() []uiAction {
 		return []uiAction{{ID: "account:cancel-reset", Label: "Cancel", Key: "esc"}, {ID: "account:confirm-reset", Label: "Confirm use", Key: "y"}}
 	case "accounts-detail":
 		back := uiAction{ID: "account:back", Label: "Back to accounts", Key: "esc"}
+		if account, ok := m.selectedAccount(); ok {
+			if account.Usage.unauthorized() {
+				actions, _ := m.accountLoginHelp(account)
+				return append(actions, back)
+			}
+			if account.Usage.lookupFailed() {
+				return []uiAction{{ID: "account:r", Label: "Refresh all quotas", Key: "r"}, back}
+			}
+		}
 		if m.canResetAccount() {
 			return []uiAction{{ID: "account:use-reset", Label: "Use reset card", Key: "u"}, back}
 		}
@@ -34,6 +44,7 @@ func (m harborModel) accountActions() []uiAction {
 	case "accounts-agy-detail":
 		return []uiAction{
 			{ID: "account:agy-switch", Label: "Switch account", Key: "s", Primary: true},
+			{ID: "account:agy-import", Label: "Import JSON", Key: "I"},
 			{ID: "account:r", Label: "Refresh", Key: "r"},
 			{ID: "account:back", Label: "Back to accounts", Key: "esc"},
 		}
@@ -50,6 +61,7 @@ func (m harborModel) accountActions() []uiAction {
 		return []uiAction{
 			{ID: "account:agy-detail", Label: "Details", Key: "enter"},
 			{ID: "account:agy-switch", Label: "Switch account", Key: "s", Primary: true},
+			{ID: "account:agy-import", Label: "Import JSON", Key: "I"},
 			{ID: "account:r", Label: "Refresh", Key: "r"},
 			{ID: "account:?", Label: "Help", Key: "?"},
 			{ID: "account:p", Label: "Choose Profile", Key: "p"},
@@ -58,25 +70,55 @@ func (m harborModel) accountActions() []uiAction {
 		}
 	}
 	var actions []uiAction
+	account, hasAccount := m.selectedAccount()
 	if m.uiFocus != accountRowPrefix {
-		actions = append(actions, uiAction{ID: "account:i", Label: "Details", Key: "enter"})
+		label := "Details"
+		if hasAccount && account.Usage.unauthorized() {
+			label = "Login help"
+		} else if hasAccount && account.Usage.lookupFailed() {
+			label = "Quota help"
+		}
+		actions = append(actions, uiAction{ID: "account:i", Label: label, Key: "enter"})
 	} else if m.canSignOutAccount() {
 		actions = append(actions, uiAction{ID: "account:o", Label: "Sign out", Key: "enter"})
 	}
-	if account, ok := m.selectedAccount(); ok && !m.currentAccount(account.Key) {
+	if hasAccount && m.canUseAccount(account.Key) {
 		actions = append(actions, uiAction{ID: "account:s", Label: "Use selected login", Key: "s", Primary: true})
 	}
+	refreshLabel := "Refresh"
+	if m.accountProfile != nil {
+		refreshLabel = "Refresh all"
+	}
 	actions = append(actions, []uiAction{
+		{ID: "account:r", Label: refreshLabel, Key: "r"},
 		{ID: "account:" + accountLoginKey, Label: "Add login", Key: accountLoginKey},
 		{ID: "account:?", Label: "Help", Key: "?"},
 		{ID: "account:p", Label: "Choose Profile", Key: "p"},
 		{ID: "account:back", Label: "Back", Key: "esc"},
-		{ID: "account:r", Label: "Refresh", Key: "r"},
 	}...)
 	if m.uiFocus != accountRowPrefix && m.canSignOutAccount() {
 		actions = append(actions, uiAction{ID: "account:signout-shortcut", Label: "Sign out", Key: "o"})
 	}
 	return append(actions, uiAction{ID: "account:,", Label: "Settings", Key: ","})
+}
+
+func (m harborModel) accountLoginHelp(a savedCodexAccount) ([]uiAction, string) {
+	signIn := uiAction{ID: "account:" + accountLoginKey, Label: "Sign in again", Key: accountLoginKey}
+	switch {
+	case a.Usage.Refresh.ErrorCode == "token_revoked":
+		return []uiAction{signIn}, "Access token revoked. Sign in again with this account and workspace."
+	case !m.currentAccount(a.Key):
+		use := uiAction{ID: "account:s", Label: "Use this login", Key: "s", Primary: true}
+		return []uiAction{use}, "Use this login to make it current for the Profile so Codex can try renewal."
+	case m.accountSnapshot.State == "expired" || a.Usage.Refresh.ErrorCode == "token_expired":
+		retry := uiAction{ID: "account:r", Label: "Retry renewal", Key: "r", Primary: true}
+		if warning := m.accountSnapshot.RenewalWarning; warning != "" {
+			return []uiAction{retry, signIn}, warning
+		}
+		return []uiAction{retry}, "This login needs renewal. Retry so Codex can renew it while checking quotas."
+	default:
+		return []uiAction{signIn}, "The quota service rejected this login. Sign in again with this account and workspace if the error persists."
+	}
 }
 
 func (m harborModel) accountContent() uiPage {
@@ -114,6 +156,8 @@ func (m harborModel) accountContent() uiPage {
 			wrap(m.accountWaitReason)
 		} else if m.agySwitchPending {
 			wrap("Checking managed Antigravity panes…")
+		} else if m.accountResultAGY {
+			wrap("Importing Antigravity login…")
 		} else {
 			wrap("Updating Codex login…")
 		}
@@ -180,8 +224,8 @@ func (m harborModel) accountDetail(p *uiPage, wrap func(string)) {
 			dst.line("")
 		}
 		renderQuotaField := func(label string, minutes, fallbackWidth int) {
-			if m.height > 0 && valueWidth >= 36 {
-				if window, ok := accountDetailQuotaWindow(a.Usage, m.accountUsagePending, minutes); ok {
+			if valueWidth >= 36 {
+				if window := m.accountQuotaWindow(a.Usage, minutes); window != nil {
 					remaining := int(math.Round(100 - min(100, max(0, *window.UsedPercent))))
 					meta := ""
 					if window.ResetsAt > 0 {
@@ -194,29 +238,60 @@ func (m harborModel) accountDetail(p *uiPage, wrap func(string)) {
 					bar := renderProgressBar(uiProgressBar{
 						Fraction: float64(remaining) / 100.0,
 						Meta:     meta,
-						Role:     quotaRemainingRole(remaining),
+						Role:     m.accountQuotaRole(remaining),
 						Width:    min(valueWidth, 48),
 					}, valueWidth)
 					dst.line(paint(fg("text"), label+strings.Repeat(" ", max(2, valueColumn-ansi.StringWidth(label)))) + bar)
 					return
 				}
 			}
-			field(label, accountQuotaCell(a.Usage, m.accountUsagePending, minutes, min(valueWidth, fallbackWidth)))
+			field(label, m.accountQuotaCellStyled(a.Usage, minutes, min(valueWidth, fallbackWidth), fg))
 		}
-		renderQuotaField("5h left", 300, shortQuotaWidth)
-		renderQuotaField("7d left", 10080, weeklyQuotaWidth)
+		if status, role := accountUsageStatus(a.Usage, m.accountUsagePending); status != "" {
+			field("Usage", paint(fg(role), status))
+		} else {
+			renderQuotaField("5h left", 300, shortQuotaWidth)
+			renderQuotaField("7d left", 10080, weeklyQuotaWidth)
+		}
+		if a.Usage != nil {
+			switch {
+			case !a.Usage.CheckedAt.IsZero():
+				field("Last checked", a.Usage.CheckedAt.Local().Format(weeklyResetFormat))
+			case a.Usage.UpdatedAt > 0:
+				field("Last saved", time.Unix(a.Usage.UpdatedAt, 0).Local().Format(weeklyResetFormat))
+			}
+		}
 		switch {
-		case m.accountUsageError != "":
-			wrapInto(dst, m.accountUsageError)
-		case a.Usage != nil && !m.accountUsagePending:
+		case m.accountUsageError != nil:
+			if errors.Is(m.accountUsageError, context.DeadlineExceeded) {
+				wrapInto(dst, "Quota refresh timed out.")
+			} else {
+				wrapInto(dst, m.accountUsageError.Error())
+			}
+		case a.Usage != nil && (!m.accountUsagePending || a.Usage.unauthorized() || a.Usage.lookupFailed()):
 			switch a.Usage.Refresh.Status {
 			case "missing_auth":
 				wrapInto(dst, "Usage lookup needs a valid saved ChatGPT login.")
 			case "http_error":
-				wrapInto(dst, fmt.Sprintf("Usage lookup failed (HTTP %d).", a.Usage.Refresh.HTTPStatus))
+				if !a.Usage.unauthorized() {
+					wrapInto(dst, fmt.Sprintf("Usage lookup failed (HTTP %d).", a.Usage.Refresh.HTTPStatus))
+				}
 			case "error":
-				wrapInto(dst, "Usage lookup failed.")
+				switch a.Usage.Refresh.ErrorCode {
+				case "RequestFailed":
+					wrapInto(dst, "The quota request finished without an HTTP status. Refresh to try again.")
+				case "TimedOut":
+					wrapInto(dst, "The quota service took too long to respond. Refresh to try again.")
+				default:
+					wrapInto(dst, "Could not check this account’s quota. Refresh to try again.")
+				}
 			}
+		}
+		if a.Usage.unauthorized() {
+			_, hint := m.accountLoginHelp(a)
+			wrapInto(dst, hint)
+		} else if m.currentAccount(a.Key) && m.accountSnapshot.RenewalWarning != "" && !m.accountUsagePending {
+			wrapInto(dst, m.accountSnapshot.RenewalWarning)
 		}
 		if m.height > 16 {
 			dst.line("")
@@ -271,6 +346,18 @@ func wrapInto(dst *uiPage, text string) {
 func (m harborModel) codexAccountBandMeta(pageWidth int) string {
 	if m.accountProfile == nil {
 		return "Select a Profile"
+	}
+	if m.accountUsagePending {
+		if m.accountSnapshot == nil {
+			return m.accountSpinner.label("Checking logins…")
+		}
+		return m.accountSpinner.label("Refreshing all quotas…")
+	}
+	if m.accountUsageError != nil {
+		if errors.Is(m.accountUsageError, context.DeadlineExceeded) {
+			return "Quota refresh timed out"
+		}
+		return "Quota refresh failed"
 	}
 	if m.accountSnapshot == nil {
 		return "Checking…"
@@ -830,8 +917,12 @@ func (m harborModel) appendCodexAccountTable(p *uiPage) {
 		}
 		gap := paint(row.style("value"), "  ")
 		cell := func(minutes, width int) string {
-			value := ansi.Truncate(accountQuotaCellStyled(usage, m.accountUsagePending, minutes, width, row.style), width, "…")
+			value := ansi.Truncate(m.accountQuotaCellStyled(usage, minutes, width, row.style), width, "…")
 			return value + paint(row.style("value"), strings.Repeat(" ", width-ansi.StringWidth(value)))
+		}
+		quota := cell(300, shortWidth) + gap + cell(10080, weeklyWidth)
+		if status, role := accountUsageStatus(usage, m.accountUsagePending); status != "" {
+			quota = paint(row.style(role), accountTableCell(status, shortWidth+2+weeklyWidth))
 		}
 		y := len(p.Lines)
 		name, marker := accountName(account), row.marker()
@@ -843,7 +934,7 @@ func (m harborModel) appendCodexAccountTable(p *uiPage) {
 		}
 		p.line(paint(row.style("text"), marker+accountTableCell(name, nameWidth)) + icons + gap +
 			paint(row.style("value"), accountTableCell(accountPlan(account), planWidth)) + gap +
-			cell(300, shortWidth) + gap + cell(10080, weeklyWidth))
+			quota)
 		if account.Key != "" {
 			p.hit(id, 1, y, lineW, len(p.Lines)-y)
 		}
@@ -869,39 +960,53 @@ func accountTableCell(value string, width int) string {
 	return value + strings.Repeat(" ", max(0, width-ansi.StringWidth(value)))
 }
 
-func accountQuotaCell(usage *savedAccountUsage, pending bool, minutes, width int) string {
-	return accountQuotaCellStyled(usage, pending, minutes, width, fg)
+func accountUsageStatus(usage *savedAccountUsage, pending bool) (string, string) {
+	switch {
+	case usage.unauthorized():
+		return "HTTP 401", "warn"
+	case usage.timedOut():
+		return "Timed out", "warn"
+	case usage.lookupFailed():
+		if usage.Refresh.ErrorCode == "RequestFailed" {
+			return "Request failed", "warn"
+		}
+		return "Check failed", "warn"
+	case pending && (usage == nil || usage.Primary == nil && usage.Secondary == nil):
+		return "Checking…", "muted"
+	default:
+		return "", ""
+	}
 }
 
-func accountQuotaCellStyled(usage *savedAccountUsage, pending bool, minutes, width int, style func(string) lipgloss.Style) string {
-	// The roster's registry or local snapshot can supply display-only quota
-	// while the API is in flight. Reset cards still require a live result.
-	if usage.current() || (pending && usage != nil && (usage.Source == "cache" || usage.Source == "local")) {
-		for _, window := range []*savedUsageWindow{usage.Primary, usage.Secondary} {
-			if window == nil || window.UsedPercent == nil || window.Minutes != minutes {
-				continue
-			}
-			remaining := int(math.Round(100 - min(100, max(0, *window.UsedPercent))))
-			role := quotaRemainingRole(remaining)
-			value := paint(style(role), fmt.Sprintf("%-4s", fmt.Sprint(remaining)+"%"))
-			resetFormat, quotaWidth := shortResetFormat, shortQuotaWidth
-			if minutes == 10080 {
-				resetFormat, quotaWidth = weeklyResetFormat, weeklyQuotaWidth
-			}
-			if window.ResetsAt > 0 && width >= quotaWidth {
-				reset := time.Unix(window.ResetsAt, 0).Local().Format(resetFormat)
-				value += paint(style("value"), " "+reset)
-			}
-			if cells := width - quotaWidth; cells >= 5 {
-				value = accountQuotaMeter(remaining, cells-1, role, style) + paint(style("value"), " ") + value
-			}
-			return value
+func (m harborModel) accountQuotaCellStyled(usage *savedAccountUsage, minutes, width int, style func(string) lipgloss.Style) string {
+	if window := m.accountQuotaWindow(usage, minutes); window != nil {
+		remaining := int(math.Round(100 - min(100, max(0, *window.UsedPercent))))
+		role := m.accountQuotaRole(remaining)
+		value := paint(style(role), fmt.Sprintf("%-4s", fmt.Sprint(remaining)+"%"))
+		resetFormat, quotaWidth := shortResetFormat, shortQuotaWidth
+		if minutes == 10080 {
+			resetFormat, quotaWidth = weeklyResetFormat, weeklyQuotaWidth
 		}
+		if window.ResetsAt > 0 && width >= quotaWidth {
+			reset := time.Unix(window.ResetsAt, 0).Local().Format(resetFormat)
+			value += paint(style("value"), " "+reset)
+		}
+		if cells := width - quotaWidth; cells >= 5 {
+			value = accountQuotaMeter(remaining, cells-1, role, style) + paint(style("value"), " ") + value
+		}
+		return value
 	}
-	if pending {
+	if m.accountUsagePending {
 		return paint(style("value"), "...")
 	}
 	return paint(style("value"), "N/A")
+}
+
+func (m harborModel) accountQuotaRole(remaining int) string {
+	if m.accountUsagePending || m.accountUsageError != nil {
+		return "muted"
+	}
+	return quotaRemainingRole(remaining)
 }
 
 func quotaRemainingRole(remaining int) string {
@@ -915,15 +1020,16 @@ func quotaRemainingRole(remaining int) string {
 	}
 }
 
-func accountDetailQuotaWindow(usage *savedAccountUsage, pending bool, minutes int) (*savedUsageWindow, bool) {
-	if usage.current() || (pending && usage != nil && (usage.Source == "cache" || usage.Source == "local")) {
+func (m harborModel) accountQuotaWindow(usage *savedAccountUsage, minutes int) *savedUsageWindow {
+	// Registry and local snapshots provide display-only quota during refresh.
+	if usage.current() || (m.accountUsagePending && usage != nil && (usage.Source == "cache" || usage.Source == "local")) {
 		for _, window := range []*savedUsageWindow{usage.Primary, usage.Secondary} {
 			if window != nil && window.UsedPercent != nil && window.Minutes == minutes {
-				return window, true
+				return window
 			}
 		}
 	}
-	return nil, false
+	return nil
 }
 
 func accountQuotaMeter(remaining, cells int, role string, style func(string) lipgloss.Style) string {
@@ -984,6 +1090,13 @@ func (m harborModel) accountActivate(id string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	switch id {
+	case "account:agy-import":
+		if m.screen == "accounts" {
+			m.accountListScroll = m.scroll
+		}
+		m.accountResultAGY = true
+		m.screen, m.scroll = "accounts-busy", 0
+		return m, launchAGYImport()
 	case "account:agy-switch":
 		m.accountListScroll = m.scroll
 		return m.startAGYSwitch(false)
@@ -1008,7 +1121,7 @@ func (m harborModel) accountActivate(id string) (tea.Model, tea.Cmd) {
 		m.accountWaiting, m.accountWaitReason = nil, ""
 		m.screen, m.scroll = "accounts", m.accountListScroll
 		m.reconcileAccountRow()
-		return m, m.loadAccountUsage()
+		return m, m.loadAccountUsage(false)
 	case "account:o", "account:signout-shortcut":
 		return m.updateAccounts("o")
 	case "account:confirm-signout":
@@ -1054,6 +1167,11 @@ func (m harborModel) accountActivate(id string) (tea.Model, tea.Cmd) {
 	}
 	for _, a := range m.accountActions() {
 		if a.ID == id {
+			if m.screen == "accounts-detail" {
+				m.screen, m.scroll = "accounts", m.accountListScroll
+				m.uiFocus = accountRowPrefix + m.accountRow
+				m.reconcileAccountRow()
+			}
 			return m.updateAccounts(a.Key)
 		}
 	}
@@ -1151,11 +1269,20 @@ func (m *harborModel) applyAccountRead(read appAccountRead) tea.Cmd {
 	}
 	snapshot := *m.accountSnapshot
 	switch read.request.Action {
-	case "usage":
+	case "usage", "refresh-usage":
 		m.accountUsagePending = false
-		m.accountUsageError = ""
+		m.accountUsageError = nil
 		if read.err != nil {
-			m.accountUsageError = read.err.Error()
+			m.accountUsageError = read.err
+			if read.request.Action == "refresh-usage" && read.result.State != "" && read.result.Accounts != nil {
+				m.setAccountRoster(read.result)
+				m.reconcileAccountRow()
+			}
+			return nil
+		}
+		if read.request.Action == "refresh-usage" {
+			m.cacheAccountSnapshot(read.result)
+			m.reconcileAccountRow()
 			return nil
 		}
 		refreshed := make(map[string]savedCodexAccount, len(read.result.Accounts))
@@ -1186,13 +1313,18 @@ func (m *harborModel) applyAccountRead(read appAccountRead) tea.Cmd {
 		if read.err != nil {
 			m.accountResetNotice = read.err.Error() + "."
 		}
-		return m.loadAccountUsage()
+		return m.loadAccountUsage(false)
 	}
 	m.cacheAccountSnapshot(snapshot)
 	return nil
 }
 
 func (m harborModel) accountsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
+	if done, ok := msg.(appAGYImportDone); ok {
+		m.accountResult = done.result
+		m.screen, m.scroll, m.uiFocus = "accounts-result", 0, "account:back"
+		return m, tea.EnableMouseAllMotion, true
+	}
 	if claude, ok := msg.(appClaudeAccountStatus); ok {
 		if claude.generation == m.claudeAccountGeneration &&
 			claude.status.Binding == m.claudeAccountRequest && claude.status.Binding == existingClaudeBinding(m.profiles, m.activeProfile) {
@@ -1304,9 +1436,9 @@ func (m harborModel) accountsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		}
 		if status.err != nil {
 			m.accountUsagePending = false
-			m.accountUsageError = status.err.Error()
+			m.accountUsageError = status.err
 			if m.accountSnapshot == nil {
-				status.result.Detail = m.accountUsageError
+				status.result.Detail = status.err.Error()
 				m.accountSnapshot = &status.result
 			}
 			if m.screen == "accounts" {
@@ -1318,7 +1450,7 @@ func (m harborModel) accountsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		if m.screen == "accounts" {
 			m.reconcileAccountRow()
 		}
-		cmd := m.loadAccountUsage()
+		cmd := m.loadAccountUsage(status.renewLogin)
 		return m, cmd, true
 	}
 	if read, ok := msg.(appAccountRead); ok {
@@ -1351,7 +1483,7 @@ func (m harborModel) accountsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		var cmd tea.Cmd
 		if done.snapshot != nil && m.accountProfile != nil && done.snapshot.State != "" {
 			m.setAccountRoster(*done.snapshot)
-			cmd = m.loadAccountUsage()
+			cmd = m.loadAccountUsage(false)
 		} else if m.accountUsagePending {
 			cmd = m.beginAccountInspect()
 		}
@@ -1474,6 +1606,10 @@ func (m harborModel) accountsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			n, c := m.accountActivate(target)
 			return n, c, true
 		case "s", "o":
+			if key == "s" && m.screen == "accounts-detail" {
+				n, c := m.accountActivate("account:" + key)
+				return n, c, true
+			}
 			n, c := m.updateAccounts(key)
 			return n, c, true
 		default:

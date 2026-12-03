@@ -110,7 +110,7 @@ esac
 	if r, err := action(ab, "inspect"); err != nil || r.State != "selected" {
 		t.Fatal(r, err)
 	}
-	for _, operation := range []string{"signed-out", "inspect"} {
+	for _, operation := range []string{"signed-out", "inspect", "refresh-usage"} {
 		r, err := action(ab, operation)
 		if err != nil || r.State != "signed-out" || r.Selected != "" {
 			t.Fatalf("%s: state=%q selected=%q err=%v", operation, r.State, r.Selected, err)
@@ -183,6 +183,130 @@ esac
 	}
 	if _, err := action(bb, "switch"); err != nil {
 		t.Fatal("A blocked B", err)
+	}
+}
+
+func TestProfileCodexAccountRenewal(t *testing.T) {
+	h, root := profileFixture(t)
+	t.Setenv("HARBOR_FIXTURE_APP_SERVER", "1")
+	bin := filepath.Join(root, "renewal-tools")
+	if err := os.Mkdir(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	codex := filepath.Join(bin, "codex")
+	if err := writeNativeClientFixture(codex, []byte(`#!/bin/sh
+case "$*" in
+  *"login status") echo 'Logged in using ChatGPT';;
+  "app-server "*)
+    while IFS= read -r request; do
+      case "$request" in
+        *'"method":"initialize"'*) printf '{"id":1,"result":{"codexHome":"%s"}}\n' "$CODEX_HOME";;
+        *'"method":"account/read"'*)
+          printf '%s\n' "$request" >> "$CODEX_HOME/renewals"
+          case "$(cat "$CODEX_HOME/auth.json")" in
+            a-local) printf 'a-fresh' > "$CODEX_HOME/auth.json";;
+            a-server) case "$request" in *'"refreshToken":true'*) printf 'a-fresh' > "$CODEX_HOME/auth.json";; esac;;
+            b-local) printf 'b-fresh' > "$CODEX_HOME/auth.json";;
+            *) echo '{"id":2,"result":{"account":null}}'; continue;;
+          esac
+          echo '{"id":2,"result":{"account":{"type":"chatgpt"}}}';;
+      esac
+    done;;
+  *) exit 2;;
+esac
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	tool := filepath.Join(bin, "selector")
+	if err := os.WriteFile(tool, []byte(`#!/bin/sh
+credential=$(cat "$CODEX_HOME/auth.json")
+case "$1 $2" in
+  "switch user::b") printf 'b-local' > "$CODEX_HOME/auth.json"; exit;;
+  "list --skip-api"|"list --api") ;;
+  *) exit 2;;
+esac
+key="user::${credential%%-*}"
+printf '{"schema_version":1,"active_account_key":"%s","accounts":[' "$key"
+for account in a b; do
+  active=false expiry=1 status=401 reason=token_expired
+  if [ "$key" = "user::$account" ]; then
+    active=true
+    case "$credential" in
+      *-fresh) expiry=4102444800 status=200 reason="";;
+      *-server) expiry=4102444800;;
+      *-unknown) expiry=4102444800 reason="";;
+    esac
+  fi
+  if [ "$account" = b ]; then printf ','; fi
+  printf '{"account_key":"user::%s","active":%s,"access_token_expires_at":%s' "$account" "$active" "$expiry"
+  if [ "$2" = --api ]; then
+    refresh=ok
+    if [ "$status" = 401 ]; then refresh=http_error; fi
+    printf ',"usage":{"source":"api","refresh":{"status":"%s","http_status":%s,"error_code":"%s"}}' "$refresh" "$status" "$reason"
+  fi
+  printf '}'
+done
+printf ']}\n'
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENT_HARBOR_CODEX_AUTH_BIN", tool)
+	p := mustProfile(t, h, "Renewal")
+	binding := bindingFor(p)
+	home := p.Clients[0].Home
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name, credential, action, want string
+		renewals                       int
+	}{
+		{"passive usage", "a-local", "usage", "a-local", 0},
+		{"active recent", "a-fresh", "refresh-usage", "a-fresh", 0},
+		{"active JWT expired", "a-local", "refresh-usage", "a-fresh", 1},
+		{"active renewal rejected", "a-denied", "refresh-usage", "a-denied", 1},
+		{"active backend expired", "a-server", "refresh-usage", "a-fresh", 1},
+		{"active unexplained 401", "a-unknown", "refresh-usage", "a-unknown", 0},
+		{"new Magpie", "a-local", "prepare-login", "a-fresh", 1},
+		{"new Magpie renewal rejected", "a-denied", "prepare-login", "a-denied", 1},
+		{"select expired saved login", "a-fresh", "switch", "b-fresh", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			credentialFile, renewalFile := filepath.Join(home, "auth.json"), filepath.Join(home, "renewals")
+			if err := os.WriteFile(credentialFile, []byte(tc.credential), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(renewalFile, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.action == "prepare-login" {
+				form, err := h.ProfileCodexConnection(ctx, profileClientRequest{Binding: binding})
+				if tc.credential == "a-denied" {
+					if form != "" || !errors.Is(err, errCodexLoginNotRenewed) {
+						t.Fatalf("rejected login changed connection intent: %q, %v", form, err)
+					}
+				} else if err != nil || form != "caller" {
+					t.Fatalf("renewable login blocked Magpie: %q, %v", form, err)
+				}
+			} else {
+				result, err := h.ProfileCodexAccounts(ctx, codexAccountRequest{Profile: binding, Action: tc.action, Selected: "user::b"}, nil, io.Discard, io.Discard)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.action == "refresh-usage" && (result.Selected != "user::a" || !result.Accounts[1].Usage.unauthorized() ||
+					result.Accounts[0].Usage.current() != (tc.want == "a-fresh") ||
+					(result.RenewalWarning != "") != (tc.credential == "a-denied")) {
+					t.Fatalf("incorrect per-account result: %+v", result)
+				}
+			}
+			data, err := os.ReadFile(credentialFile)
+			if err != nil || string(data) != tc.want {
+				t.Fatalf("active login/renewal: got %q, %v; want %q", data, err, tc.want)
+			}
+			calls, err := os.ReadFile(renewalFile)
+			if err != nil || strings.Count(string(calls), "account/read") != tc.renewals {
+				t.Fatalf("unexpected renewal count: %q, %v", calls, err)
+			}
+		})
 	}
 }
 

@@ -1,0 +1,1097 @@
+diff --git a/internal/gateway/codex_backend.go b/internal/gateway/codex_backend.go
+index ef29b5c..62fcf7d 100644
+--- a/internal/gateway/codex_backend.go
++++ b/internal/gateway/codex_backend.go
+@@ -135,7 +135,7 @@ func (s *Server) codexBackend(w http.ResponseWriter, r *http.Request) {
+ 	// turn is served as its POST is (responses_ws.go), and Codex sends
+ 	// only a turn's new input after the reply it follows (#4058)
+ 	if wantsSocket(r) {
+-		if settings.CodexCallerOnly() {
++		if settings.CodexCallerOnly() && !callerWebSocketRequest(r) {
+ 			// Codex falls back to its own HTTP transport, keeping official turns
+ 			// out of Magpie's WebSocket conversation reconstruction.
+ 			http.Error(w, "use HTTP for caller-only Codex", http.StatusUpgradeRequired)
+diff --git a/internal/gateway/codex_caller_websocket.go b/internal/gateway/codex_caller_websocket.go
+new file mode 100644
+index 0000000..1be9f0a
+--- /dev/null
++++ b/internal/gateway/codex_caller_websocket.go
+@@ -0,0 +1,324 @@
++package gateway
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"io"
++	"net/http"
++	"slices"
++	"strconv"
++	"strings"
++	"time"
++
++	"github.com/coder/websocket"
++	"github.com/tidwall/gjson"
++	"github.com/yetone/magpie/internal/codexcat"
++	"github.com/yetone/magpie/internal/provider"
++	"github.com/yetone/magpie/internal/settings"
++)
++
++func callerWebSocketRequest(r *http.Request) bool {
++	// Remote clients keep the HTTP path, including its per-request access checks.
++	return settings.CodexCallerWebSocket() && local(r) && r.URL.Path == CodexPath+"/responses" &&
++		r.Context().Value(harborCodexLiteKey{}) != true
++}
++
++var codexCallerWebSocketClient = &http.Client{
++	Transport: codexCallerTransport,
++	CheckRedirect: func(*http.Request, []*http.Request) error {
++		return http.ErrUseLastResponse
++	},
++}
++
++type callerResponsesSocket struct {
++	conn       *websocket.Conn
++	cancel     context.CancelFunc
++	frames     chan []byte
++	done       chan struct{}
++	err        error // read after done closes
++	ids        []string
++	maxMessage int64
++	metadata   [][]byte
++}
++
++func (rs *responsesSocket) openCallerWebSocket(ctx context.Context) (*http.Response, error) {
++	header := rs.callerHeader.Clone()
++	for _, value := range header.Values("Connection") {
++		for field := range strings.SplitSeq(value, ",") {
++			header.Del(strings.TrimSpace(field))
++		}
++	}
++	for field := range header {
++		if hopHeader(field) || strings.HasPrefix(http.CanonicalHeaderKey(field), "Sec-Websocket-") {
++			header.Del(field)
++		}
++	}
++	for _, field := range []string{"Origin", "Proxy-Authenticate", "Proxy-Authorization"} {
++		header.Del(field)
++	}
++	base := provider.CodexBase
++	if apiKey(header) {
++		base = codexAPIBase
++	}
++	connect, cancel := context.WithTimeout(ctx, 15*time.Second)
++	defer cancel()
++	conn, reply, err := websocket.Dial(connect, strings.TrimRight(base, "/")+"/responses", &websocket.DialOptions{
++		HTTPClient:      codexCallerWebSocketClient,
++		HTTPHeader:      header,
++		CompressionMode: websocket.CompressionNoContextTakeover,
++	})
++	if err != nil {
++		return reply, err
++	}
++	conn.SetReadLimit(rs.s.codexLimitOf())
++	readCtx, stop := context.WithCancel(rs.live)
++	maxMessage, _ := strconv.ParseInt(reply.Header.Get("X-Codex-WebSocket-Max-Message-Bytes"), 10, 64)
++	modelsEtag(reply.Header)
++	upstream := &callerResponsesSocket{
++		conn: conn, cancel: stop, frames: make(chan []byte, 1), done: make(chan struct{}),
++		maxMessage: maxMessage,
++		metadata:   (&socketTurnWriter{h: reply.Header, codex: true}).headerFrames(),
++	}
++	rs.caller = upstream
++	go upstream.read(readCtx)
++	return reply, nil
++}
++
++func (s *callerResponsesSocket) read(ctx context.Context) {
++	defer close(s.frames)
++	defer close(s.done)
++	for {
++		typ, frame, err := s.conn.Read(ctx)
++		if err != nil {
++			s.err = err
++			return
++		}
++		if typ != websocket.MessageText {
++			s.err = errors.New("unexpected upstream WebSocket message type")
++			return
++		}
++		select {
++		case s.frames <- frame:
++		case <-ctx.Done():
++			s.err = ctx.Err()
++			return
++		}
++	}
++}
++
++// This connection belongs to one downstream handshake. The caller's
++// authorization never goes through the model/group dispatch or account pool.
++func (rs *responsesSocket) turnCaller(ctx context.Context, run *socketTurnRun, frame []byte, model, previous string) {
++	frame, _ = codexInput(frame, false)
++	if cp, foreign := foreignToSignin(frame); foreign {
++		rs.writeError(ctx, http.StatusBadRequest, "invalid_request_error", "invalid_request_error", checkpointError(model, cp), "input")
++		return
++	}
++
++	rs.turns = nil
++	if previous != "" && (rs.caller == nil || !rs.caller.hasResponse(previous)) {
++		rs.writeError(ctx, http.StatusBadRequest, "invalid_request_error", "previous_response_not_found",
++			"Previous response is unavailable on this connection.", "previous_response_id")
++		return
++	}
++	if rs.caller == nil {
++		reply, err := rs.openCallerWebSocket(ctx)
++		if err != nil {
++			rs.callerUpgradeError(ctx, reply)
++			return
++		}
++	}
++
++	upstream := rs.caller
++	if upstream.maxMessage > 0 && int64(len(frame)) > upstream.maxMessage {
++		run.upstreamClose = &websocket.CloseError{Code: websocket.StatusMessageTooBig, Reason: "official WebSocket message limit"}
++		return
++	}
++	rs.callerFrames++
++	rs.callerBytes += int64(len(frame))
++	upload, cancel := context.WithTimeout(ctx, 5*time.Minute)
++	sent := make(chan error, 1)
++	go func(result chan<- error) { result <- writeCallerRequest(upload, upstream.conn, frame) }(sent)
++	defer func() {
++		cancel()
++		if sent != nil {
++			<-sent
++		}
++	}()
++
++	var writeErr error
++	var writeFailureDeadline <-chan time.Time
++	for {
++		select {
++		case <-ctx.Done():
++			return
++		case err := <-sent:
++			sent = nil
++			if err != nil {
++				// An upstream close or error frame may explain an upload failure.
++				writeErr = err
++				deadline := time.NewTimer(time.Second)
++				defer deadline.Stop()
++				writeFailureDeadline = deadline.C
++			}
++		case <-writeFailureDeadline:
++			run.callerCut(upstream, writeErr)
++			return
++		case data, ok := <-upstream.frames:
++			if !ok {
++				run.callerCut(upstream, upstream.err)
++				return
++			}
++			// Codex distinguishes close 1009 before the first text message
++			// from a lost response stream. Wait for real upstream data.
++			for _, event := range upstream.metadata {
++				if rs.write(ctx, event) != nil {
++					return
++				}
++			}
++			upstream.metadata = nil
++			kind := gjson.GetBytes(data, "type").String()
++			if kind == "response.created" {
++				run.setCallerSocket(upstream.conn)
++			}
++			if kind == "codex.response.metadata" {
++				if tag := gjson.GetBytes(data, "headers.x-models-etag").String(); tag != "" {
++					if updated, ok := withModelsEtag(data, codexcat.WithTag(tag, codexListTag())); ok {
++						data = updated
++					}
++				}
++			}
++			if kind == "response.completed" {
++				upstream.remember(gjson.GetBytes(data, "response.id").String())
++			}
++			ended := run.callerEventEndsTurn(kind)
++			if rs.write(ctx, data) != nil {
++				run.cut = true
++				return
++			}
++			if kind == "error" {
++				// Codex handles the original error frame. A later create must
++				// start a fresh upstream conversation on a new connection.
++				rs.closeCallerWebSocket()
++				return
++			}
++			if ended {
++				return
++			}
++		}
++	}
++}
++
++// Codex fragments large uploads so the server can process control frames
++// and reject a request before the whole message arrives.
++func writeCallerRequest(ctx context.Context, conn *websocket.Conn, frame []byte) error {
++	writer, err := conn.Writer(ctx, websocket.MessageText)
++	if err != nil {
++		return err
++	}
++	for chunk := range slices.Chunk(frame, 1<<20) {
++		if _, err := writer.Write(chunk); err != nil {
++			return err
++		}
++	}
++	return writer.Close()
++}
++
++func (run *socketTurnRun) setCallerSocket(upstream *websocket.Conn) {
++	run.mu.Lock()
++	defer run.mu.Unlock()
++	run.upstream = upstream
++}
++
++func (run *socketTurnRun) callerCut(upstream *callerResponsesSocket, err error) {
++	select {
++	case <-upstream.done:
++		err = upstream.err
++	default:
++	}
++	var closed websocket.CloseError
++	if errors.As(err, &closed) && closed.Code != websocket.StatusNoStatusRcvd {
++		run.upstreamClose = &closed
++	}
++	run.cut = true
++}
++
++func (run *socketTurnRun) forwardCallerInterrupt(ctx context.Context, frame []byte) (bool, error) {
++	run.mu.Lock()
++	upstream := run.upstream
++	if upstream == nil || run.callerEnded {
++		run.mu.Unlock()
++		return false, nil
++	}
++	run.callerInterrupt = true
++	run.mu.Unlock()
++	write, cancel := context.WithTimeout(ctx, 15*time.Second)
++	defer cancel()
++	return true, upstream.Write(write, websocket.MessageText, frame)
++}
++
++func (run *socketTurnRun) callerEventEndsTurn(kind string) bool {
++	run.mu.Lock()
++	defer run.mu.Unlock()
++	switch kind {
++	case "response.completed", "response.failed", "response.incomplete", "response.cancelled":
++		run.callerEnded = true
++	case "response.interrupt.accepted", "response.interrupt.failed":
++		run.callerInterrupt = false
++	}
++	return run.callerEnded && !run.callerInterrupt
++}
++
++func (s *callerResponsesSocket) hasResponse(id string) bool {
++	for _, known := range s.ids {
++		if known == id {
++			return true
++		}
++	}
++	return false
++}
++
++func (s *callerResponsesSocket) remember(id string) {
++	if id == "" {
++		return
++	}
++	if len(s.ids) == socketKeep {
++		s.ids = s.ids[1:]
++	}
++	s.ids = append(s.ids, id)
++}
++
++func (rs *responsesSocket) closeCallerWebSocket() {
++	if rs.caller != nil {
++		rs.caller.cancel()
++		rs.caller.conn.CloseNow()
++		rs.caller = nil
++	}
++}
++
++func (rs *responsesSocket) callerUpgradeError(ctx context.Context, reply *http.Response) {
++	if reply == nil || reply.StatusCode < 400 {
++		rs.writeError(ctx, http.StatusBadGateway, "server_error", "upstream_websocket_unavailable",
++			"The official Codex WebSocket handshake failed.", "")
++		return
++	}
++	var payload struct {
++		Error json.RawMessage `json:"error"`
++	}
++	if reply.Body != nil {
++		defer reply.Body.Close()
++		_ = json.NewDecoder(io.LimitReader(reply.Body, socketErrMax)).Decode(&payload)
++	}
++	if !gjson.ParseBytes(payload.Error).IsObject() {
++		payload.Error, _ = json.Marshal(map[string]string{"message": http.StatusText(reply.StatusCode)})
++	}
++	headers := map[string]string{}
++	for _, name := range []string{"Retry-After", "X-Request-Id", "X-Oai-Request-Id", "Cf-Ray"} {
++		if value := reply.Header.Get(name); value != "" {
++			headers[name] = value
++		}
++	}
++	data, _ := json.Marshal(map[string]any{"type": "error", "status": reply.StatusCode, "error": payload.Error, "headers": headers})
++	rs.write(ctx, data)
++}
+diff --git a/internal/gateway/codex_caller_websocket_native_test.go b/internal/gateway/codex_caller_websocket_native_test.go
+new file mode 100644
+index 0000000..f865b35
+--- /dev/null
++++ b/internal/gateway/codex_caller_websocket_native_test.go
+@@ -0,0 +1,187 @@
++package gateway
++
++import (
++	"bytes"
++	"context"
++	"fmt"
++	"image"
++	"image/png"
++	"io"
++	"math/rand/v2"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"strings"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/coder/websocket"
++	"github.com/tidwall/gjson"
++	"github.com/yetone/magpie/internal/provider"
++)
++
++func TestCodexCallerWebSocketNativeClient(t *testing.T) {
++	native := os.Getenv("HARBOR_TEST_CODEX_BIN")
++	if native == "" {
++		t.Skip("set HARBOR_TEST_CODEX_BIN to test a real Codex client")
++	}
++	fresh(t)
++	t.Setenv("MAGPIE_CODEX_CALLER_ONLY", "1")
++	t.Setenv("MAGPIE_CODEX_CALLER_WEBSOCKET", "1")
++	type observed struct {
++		bytes    int
++		previous string
++	}
++	var mu sync.Mutex
++	var frames []observed
++	tool := `{"id":"fc_fixture","type":"function_call","status":"completed","name":"exec_command","call_id":"call_fixture","arguments":"{\"cmd\":\"printf HARBOR_WS_TOOL\"}"}`
++	answer := `{"id":"msg_fixture","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"HARBOR_WS_DONE","annotations":[]}]}`
++	eventsFor := func(frame []byte) []string {
++		previous := gjson.GetBytes(frame, "previous_response_id").String()
++		mu.Lock()
++		frames = append(frames, observed{len(frame), previous})
++		id := fmt.Sprintf("resp_%d", len(frames))
++		mu.Unlock()
++		var item string
++		switch {
++		case gjson.GetBytes(frame, "generate").Type == gjson.False:
++		case bytes.Contains(frame, []byte("HARBOR_WS_TOOL")) &&
++			bytes.Contains(frame, []byte("function_call_output")):
++			item = answer
++		default:
++			item = tool
++		}
++		events := []string{`{"type":"response.created","response":{"id":"` + id + `","object":"response","status":"in_progress","output":[]}}`}
++		if item != "" {
++			events = append(events, `{"type":"response.output_item.done","output_index":0,"item":`+item+`}`)
++		}
++		return append(events, `{"type":"response.completed","response":{"id":"`+id+`","object":"response","status":"completed","model":"gpt-5.5","output":[`+item+`],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}`)
++	}
++	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if r.Method == http.MethodGet && r.URL.Path == CodexPath+"/models" {
++			io.WriteString(w, `{"models":[]}`)
++			return
++		}
++		if r.URL.Path != "/v1/responses" {
++			http.NotFound(w, r)
++			return
++		}
++		if r.Header.Get("Authorization") != "Bearer sk-fixture" || r.Header.Get("Chatgpt-Account-Id") != "" {
++			http.Error(w, "caller identity changed", http.StatusUnauthorized)
++			return
++		}
++		if r.Method == http.MethodPost {
++			frame, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 128<<20))
++			if err != nil {
++				http.Error(w, "fixture POST body", http.StatusBadRequest)
++				return
++			}
++			w.Header().Set("Content-Type", "text/event-stream")
++			for _, event := range eventsFor(frame) {
++				fmt.Fprintf(w, "data: %s\n\n", event)
++			}
++			return
++		}
++		conn, err := websocket.Accept(w, r, nil)
++		if err != nil {
++			return
++		}
++		defer conn.CloseNow()
++		conn.SetReadLimit(128 << 20)
++		for {
++			_, frame, err := conn.Read(r.Context())
++			if err != nil {
++				return
++			}
++			for _, event := range eventsFor(frame) {
++				if conn.Write(r.Context(), websocket.MessageText, []byte(event)) != nil {
++					return
++				}
++			}
++		}
++	}))
++	t.Cleanup(stub.Close)
++	oldBase, oldAPIBase := provider.CodexBase, codexAPIBase
++	provider.CodexBase, codexAPIBase = stub.URL+CodexPath, stub.URL+"/v1"
++	t.Cleanup(func() { provider.CodexBase, codexAPIBase = oldBase, oldAPIBase })
++	_, gateway := sockServer(t)
++
++	root := t.TempDir()
++	home := filepath.Join(root, "codex")
++	if err := os.Mkdir(home, 0700); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(home, "auth.json"), []byte(`{"OPENAI_API_KEY":"sk-fixture"}`), 0600); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("check_for_update_on_startup = false\ncli_auth_credentials_store = \"file\"\n"), 0600); err != nil {
++		t.Fatal(err)
++	}
++	args := []string{"exec", "--ephemeral", "--skip-git-repo-check", "--disable", "apps",
++		"--sandbox", "read-only", "-m", "gpt-5.5", "-c", `openai_base_url="` + gateway.URL + CodexPath + `"`}
++	// Noise keeps the image data large after encoding, independent of
++	// screenshots, agent data, and test-machine configuration.
++	random := rand.New(rand.NewPCG(914, 192))
++	for n := range 7 {
++		path := filepath.Join(root, fmt.Sprintf("image-%d.png", n))
++		pic := image.NewNRGBA(image.Rect(0, 0, 1536, 1024))
++		for i := 0; i < len(pic.Pix); i += 4 {
++			rgb := random.Uint32()
++			pic.Pix[i], pic.Pix[i+1], pic.Pix[i+2], pic.Pix[i+3] = byte(rgb), byte(rgb>>8), byte(rgb>>16), 255
++		}
++		file, err := os.Create(path)
++		if err != nil {
++			t.Fatal(err)
++		}
++		err = (&png.Encoder{CompressionLevel: png.NoCompression}).Encode(file, pic)
++		closeErr := file.Close()
++		if err != nil || closeErr != nil {
++			t.Fatalf("encode image: %v, close: %v", err, closeErr)
++		}
++		args = append(args, "--image", path)
++	}
++
++	run := func(webSocket bool) []observed {
++		t.Helper()
++		if webSocket {
++			t.Setenv("MAGPIE_CODEX_CALLER_WEBSOCKET", "1")
++		} else {
++			t.Setenv("MAGPIE_CODEX_CALLER_WEBSOCKET", "0")
++		}
++		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
++		defer cancel()
++		cmd := exec.CommandContext(ctx, native, args...)
++		cmd.Dir = root
++		cmd.Stdin = strings.NewReader("Inspect these fixture images and run the fixture tool.")
++		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + root, "CODEX_HOME=" + home, "XDG_CONFIG_HOME=" + root,
++			"XDG_CACHE_HOME=" + root, "XDG_DATA_HOME=" + root, "XDG_STATE_HOME=" + root, "TMPDIR=" + root}
++		output, err := cmd.CombinedOutput()
++		mu.Lock()
++		defer mu.Unlock()
++		if err != nil || !strings.Contains(string(output), "HARBOR_WS_DONE") {
++			t.Fatalf("native Codex failed: %v, WebSocket=%v, observed requests=%v\n%s", err, webSocket, frames, output)
++		}
++		got := frames
++		frames = nil
++		return got
++	}
++
++	httpFrames, socketFrames := run(false), run(true)
++	if len(httpFrames) != 2 || len(socketFrames) < 2 {
++		t.Fatalf("expected two model requests in each transport, got HTTP=%v, WebSocket=%v", httpFrames, socketFrames)
++	}
++	var largeSocketRequest int
++	for _, frame := range socketFrames[:len(socketFrames)-1] {
++		largeSocketRequest = max(largeSocketRequest, frame.bytes)
++	}
++	httpFollowUp, socketFollowUp := httpFrames[1], socketFrames[len(socketFrames)-1]
++	if largeSocketRequest < 32<<20 || httpFollowUp.bytes < 32<<20 || httpFollowUp.previous != "" ||
++		socketFollowUp.bytes >= largeSocketRequest/100 || socketFollowUp.previous == "" {
++		t.Fatalf("expected only WebSocket to send a small continuation, got HTTP=%v, WebSocket=%v", httpFrames, socketFrames)
++	}
++	t.Logf("upstream HTTP follow-up: %d bytes; WebSocket image request: %d bytes; WebSocket continuation: %d bytes",
++		httpFollowUp.bytes, largeSocketRequest, socketFollowUp.bytes)
++}
+diff --git a/internal/gateway/codex_caller_websocket_test.go b/internal/gateway/codex_caller_websocket_test.go
+new file mode 100644
+index 0000000..d7d7def
+--- /dev/null
++++ b/internal/gateway/codex_caller_websocket_test.go
+@@ -0,0 +1,312 @@
++package gateway
++
++import (
++	"context"
++	"fmt"
++	"io"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/coder/websocket"
++	"github.com/tidwall/gjson"
++	"github.com/yetone/magpie/internal/codexcat"
++	"github.com/yetone/magpie/internal/provider"
++)
++
++func TestCodexCallerWebSocketKeepsOfficialContinuation(t *testing.T) {
++	fresh(t)
++	third := &respUp{reply: func(w http.ResponseWriter, _ *http.Request, _ int) {
++		w.Header().Set("Content-Type", "text/event-stream")
++		io.WriteString(w, sse(`data: {"type":"response.completed","response":{"id":"resp_third","model":"m1","output":[]}}`))
++	}}
++	sockUp(t, third)
++	t.Setenv("MAGPIE_CODEX_CALLER_ONLY", "1")
++	t.Setenv("MAGPIE_CODEX_CALLER_WEBSOCKET", "1")
++	if err := provider.SaveGroup(provider.Group{ID: "g", Name: "G", Members: []string{"fake/m1"}}); err != nil {
++		t.Fatal(err)
++	}
++
++	official := &fakeSocketBackend{keep: true, frames: func(turn socketTurn) []string {
++		id := "resp_caller"
++		if gjson.GetBytes(turn.msg, "previous_response_id").Exists() {
++			id = "resp_next"
++		}
++		return []string{
++			`{"type":"codex.response.metadata","headers":{"x-models-etag":"\"official\""}}`,
++			`{"type":"response.completed","response":{"id":"` + id + `","output":[]}}`,
++		}
++	}}
++	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		w.Header().Set("X-Models-Etag", `"official"`)
++		official.ServeHTTP(w, r)
++	}))
++	t.Cleanup(stub.Close)
++	oldBase := provider.CodexBase
++	provider.CodexBase = stub.URL + CodexPath
++	t.Cleanup(func() { provider.CodexBase = oldBase })
++	_, gateway := sockServer(t)
++	headers := http.Header{"Authorization": {"Bearer caller-a"}, "Chatgpt-Account-Id": {"account-a"}}
++	client, response, err := dialSock(t, gateway, CodexPath+"/responses", headers)
++	if err != nil {
++		t.Fatalf("gateway WebSocket upgrade: %v (response %v)", err, response)
++	}
++	t.Cleanup(func() { client.c.CloseNow() })
++
++	large := `{"type":"response.create","model":"gpt-5.5","store":false,"input":[{"type":"message","role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,` + strings.Repeat("A", 40<<20) + `"}]}]}`
++	got := client.turn(large)
++	if r := last(got); r.Get("response.id").String() != "resp_caller" {
++		t.Fatalf("first official turn: %s", r.Raw)
++	}
++	if len(got) != 3 {
++		t.Fatalf("expected handshake and upstream catalog metadata, got %v", got)
++	}
++	for _, metadata := range got[:2] {
++		if tag := metadata.Get("headers.x-models-etag").String(); tag != codexcat.WithTag(`"official"`, codexListTag()) {
++			t.Fatalf("official metadata tag did not match the joined catalog: %s", metadata.Raw)
++		}
++	}
++	delta := `{"type":"response.create","model":"gpt-5.5","store":false,"previous_response_id":"resp_caller","input":[` + userMore + `]}`
++	if r := last(client.turn(delta)); r.Get("response.id").String() != "resp_next" {
++		t.Fatalf("official continuation: %s", r.Raw)
++	}
++
++	if r := last(client.turn(strings.Replace(create("resp_next", userHi), "fake/m1", "group/g", 1))); r.Get("error.code").String() != "previous_response_not_found" {
++		t.Fatalf("official continuation must not route to a group: %s", r.Raw)
++	}
++	if r := last(client.turn(strings.Replace(create("", userHi), "fake/m1", "group/g", 1))); r.Get("response.id").String() != "resp_third" {
++		t.Fatalf("group turn: %s", r.Raw)
++	}
++	third.mu.Lock()
++	credentialsOK := len(third.head) == 1 && third.head[0].Get("Authorization") == "Bearer k" &&
++		third.head[0].Get("Chatgpt-Account-Id") == ""
++	third.mu.Unlock()
++	if !credentialsOK {
++		t.Fatal("group provider received incorrect credentials")
++	}
++	if r := last(client.turn(strings.Replace(create("resp_third", userHi), "fake/m1", "gpt-5.5", 1))); r.Get("error.code").String() != "previous_response_not_found" {
++		t.Fatalf("group continuation must not route to official: %s", r.Raw)
++	}
++	firstModel := strings.Replace(create("", userHi), "fake/m1", "gpt-5.5", 1)
++	if r := last(client.turn(firstModel)); r.Get("response.id").String() != "resp_caller" {
++		t.Fatalf("official turn after group: %s", r.Raw)
++	}
++
++	headers.Set("Authorization", "Bearer caller-b")
++	headers.Set("Chatgpt-Account-Id", "account-b")
++	other, _, err := dialSock(t, gateway, CodexPath+"/responses", headers)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if r := last(other.turn(delta)); r.Get("error.code").String() != "previous_response_not_found" {
++		t.Fatalf("reconnecting caller must supply full input: %s", r.Raw)
++	}
++	if r := last(other.turn(firstModel)); r.Get("response.id").String() != "resp_caller" {
++		t.Fatalf("second caller: %s", r.Raw)
++	}
++	official.mu.Lock()
++	defer official.mu.Unlock()
++	if len(official.sockets) != 4 || official.handshakes != 3 || official.posts != 0 {
++		t.Fatalf("official frames=%d handshakes=%d POSTs=%d", len(official.sockets), official.handshakes, official.posts)
++	}
++	first, next, returned, secondCaller := official.sockets[0], official.sockets[1], official.sockets[2], official.sockets[3]
++	if string(first.msg) != large || string(next.msg) != delta || first.socket != next.socket {
++		t.Fatalf("first frame=%d bytes, delta=%d bytes, sockets=%d/%d", len(first.msg), len(next.msg), first.socket, next.socket)
++	}
++	if first.socket == returned.socket || returned.socket == secondCaller.socket {
++		t.Fatal("reused upstream socket across a routing or caller change")
++	}
++	for i, turn := range official.sockets {
++		id := "a"
++		if i == 3 {
++			id = "b"
++		}
++		if turn.header.Get("Authorization") != "Bearer caller-"+id || turn.header.Get("Chatgpt-Account-Id") != "account-"+id {
++			t.Fatalf("official turn %d lost caller identity", i)
++		}
++	}
++}
++
++func TestCodexCallerWebSocketReportsHandshakeStatus(t *testing.T) {
++	fresh(t)
++	t.Setenv("MAGPIE_CODEX_CALLER_ONLY", "1")
++	t.Setenv("MAGPIE_CODEX_CALLER_WEBSOCKET", "1")
++	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		w.Header().Set("Retry-After", "8")
++		w.WriteHeader(http.StatusTooManyRequests)
++		fmt.Fprint(w, `{"error":{"message":"caller limit","type":"rate_limit_error","code":"rate_limit_exceeded"}}`)
++	}))
++	t.Cleanup(stub.Close)
++	oldBase := provider.CodexBase
++	provider.CodexBase = stub.URL + CodexPath
++	t.Cleanup(func() { provider.CodexBase = oldBase })
++	_, gateway := sockServer(t)
++	client, _, err := dialSock(t, gateway, CodexPath+"/responses", http.Header{
++		"Authorization": {"Bearer caller-a"}, "Chatgpt-Account-Id": {"account-a"},
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	frame := strings.Replace(create("", userHi), "fake/m1", "gpt-5.5", 1)
++	if r := last(client.turn(frame)); r.Get("status").Int() != 429 ||
++		r.Get("error.code").String() != "rate_limit_exceeded" || r.Get("headers.Retry-After").String() != "8" {
++		t.Fatalf("unexpected official error: %s", r.Raw)
++	}
++}
++
++func TestCodexCallerWebSocketRelaysInterruptAndClose(t *testing.T) {
++	fresh(t)
++	t.Setenv("MAGPIE_CODEX_CALLER_ONLY", "1")
++	t.Setenv("MAGPIE_CODEX_CALLER_WEBSOCKET", "1")
++	const interrupt = `{"type":"response.interrupt","response_id":"resp_fixture","discard_partial_items":true}`
++	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		conn, err := websocket.Accept(w, r, nil)
++		if err != nil {
++			t.Error(err)
++			return
++		}
++		defer conn.CloseNow()
++		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
++		defer cancel()
++		if _, _, err = conn.Read(ctx); err != nil {
++			t.Error(err)
++			return
++		}
++		if err = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"response.created","response":{"id":"resp_fixture"}}`)); err != nil {
++			t.Error(err)
++			return
++		}
++		_, frame, err := conn.Read(ctx)
++		if err != nil || string(frame) != interrupt {
++			t.Errorf("interruption: %s (%v)", frame, err)
++			return
++		}
++		for _, msg := range []string{
++			`{"type":"response.incomplete","response":{"id":"resp_fixture","status":"incomplete"}}`,
++			`{"type":"response.interrupt.accepted","response_id":"resp_fixture"}`,
++		} {
++			if err = conn.Write(ctx, websocket.MessageText, []byte(msg)); err != nil {
++				t.Error(err)
++				return
++			}
++		}
++		if _, _, err = conn.Read(ctx); err != nil {
++			t.Error(err)
++			return
++		}
++		conn.Close(websocket.StatusMessageTooBig, "official limit")
++	}))
++	t.Cleanup(stub.Close)
++	oldBase := provider.CodexBase
++	provider.CodexBase = stub.URL + CodexPath
++	t.Cleanup(func() { provider.CodexBase = oldBase })
++	_, gateway := sockServer(t)
++	client, _, err := dialSock(t, gateway, CodexPath+"/responses", http.Header{
++		"Authorization": {"Bearer caller-a"}, "Chatgpt-Account-Id": {"account-a"},
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	frame := strings.Replace(create("", userHi), "fake/m1", "gpt-5.5", 1)
++	client.send(frame)
++	if _, err = client.until("response.created"); err != nil {
++		t.Fatal(err)
++	}
++	client.send(interrupt)
++	got, err := client.until("response.interrupt.accepted", "response.interrupt.failed")
++	if err != nil || len(got) != 2 || last(got).Get("type").String() != "response.interrupt.accepted" {
++		t.Fatalf("official interruption result: %v, %v", got, err)
++	}
++	client.send(frame)
++	if _, err = client.until("response.completed"); websocket.CloseStatus(err) != websocket.StatusMessageTooBig {
++		t.Fatalf("expected the official WebSocket close status, got %v", err)
++	}
++}
++
++func TestCodexCallerWebSocketHonorsOfficialMessageLimitBeforeSending(t *testing.T) {
++	fresh(t)
++	t.Setenv("MAGPIE_CODEX_CALLER_ONLY", "1")
++	t.Setenv("MAGPIE_CODEX_CALLER_WEBSOCKET", "1")
++	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		w.Header().Set("X-Codex-WebSocket-Max-Message-Bytes", "16")
++		w.Header().Set("OpenAI-Model", "gpt-5.5")
++		conn, err := websocket.Accept(w, r, nil)
++		if err != nil {
++			t.Error(err)
++			return
++		}
++		defer conn.CloseNow()
++		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
++		defer cancel()
++		if _, _, err := conn.Read(ctx); err == nil {
++			t.Error("gateway transmitted a request above the official limit")
++		}
++	}))
++	t.Cleanup(stub.Close)
++	oldBase := provider.CodexBase
++	provider.CodexBase = stub.URL + CodexPath
++	t.Cleanup(func() { provider.CodexBase = oldBase })
++	_, gateway := sockServer(t)
++	client, _, err := dialSock(t, gateway, CodexPath+"/responses", nil)
++	if err != nil {
++		t.Fatal(err)
++	}
++	client.send(strings.Replace(create("", userHi), "fake/m1", "gpt-5.5", 1))
++	got, err := client.until("response.completed")
++	if len(got) != 0 || websocket.CloseStatus(err) != websocket.StatusMessageTooBig {
++		t.Fatalf("expected only the size close, got %v, %v", got, err)
++	}
++}
++
++func TestCodexCallerWebSocketRelaysEarlyErrorDuringUpload(t *testing.T) {
++	fresh(t)
++	t.Setenv("MAGPIE_CODEX_CALLER_ONLY", "1")
++	t.Setenv("MAGPIE_CODEX_CALLER_WEBSOCKET", "1")
++	release := make(chan struct{})
++	const earlyError = `{"type":"error","status":429,"error":{"code":"rate_limit_exceeded","message":"early rejection"}}`
++	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		conn, err := websocket.Accept(w, r, nil)
++		if err != nil {
++			t.Error(err)
++			return
++		}
++		defer conn.CloseNow()
++		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
++		defer cancel()
++		conn.SetReadLimit(32 << 20)
++		_, incoming, err := conn.Reader(ctx)
++		if err != nil {
++			t.Error(err)
++			return
++		}
++		if _, err = io.ReadFull(incoming, make([]byte, 1)); err != nil {
++			t.Error(err)
++			return
++		}
++		for _, msg := range []string{`{"type":"codex.response.metadata","headers":{}}`, earlyError} {
++			if err = conn.Write(ctx, websocket.MessageText, []byte(msg)); err != nil {
++				t.Error(err)
++				return
++			}
++		}
++		// Leave most of the upload unread and the official socket open.
++		<-release
++	}))
++	t.Cleanup(stub.Close)
++	t.Cleanup(func() { close(release) })
++	oldBase := provider.CodexBase
++	provider.CodexBase = stub.URL + CodexPath
++	t.Cleanup(func() { provider.CodexBase = oldBase })
++	_, gateway := sockServer(t)
++	client, _, err := dialSock(t, gateway, CodexPath+"/responses", nil)
++	if err != nil {
++		t.Fatal(err)
++	}
++	client.send(`{"type":"response.create","model":"gpt-5.5","input":"` + strings.Repeat("x", 12<<20) + `"}`)
++	got, err := client.until("error")
++	if err != nil || len(got) != 2 || last(got).Raw != earlyError {
++		t.Fatalf("expected original rejection while uploading, got %v, %v", got, err)
++	}
++}
+diff --git a/internal/gateway/gateway.go b/internal/gateway/gateway.go
+index 594c600..bfd5ae5 100644
+--- a/internal/gateway/gateway.go
++++ b/internal/gateway/gateway.go
+@@ -1136,7 +1136,7 @@ func (s *Server) routes() *routeMux {
+ 	// Claude Desktop's third-party gateway looks for one here before it
+ 	// takes the address
+ 	mux.HandleFunc("GET /api/hello", func(w http.ResponseWriter, r *http.Request) {
+-		writeJSON(w, 200, map[string]any{"name": "magpie", "version": Version, "codex_caller_only": settings.CodexCallerOnly(), "codex_profile_isolation": settings.CodexCallerOnly(), "codex_responses_lite": true, "antigravity_isolation": settings.AntigravityIsolation(), "no_account_discovery": settings.AccountDiscoveryOff()})
++		writeJSON(w, 200, map[string]any{"name": "magpie", "version": Version, "codex_caller_only": settings.CodexCallerOnly(), "codex_caller_websocket": settings.CodexCallerWebSocket(), "codex_profile_isolation": settings.CodexCallerOnly(), "codex_responses_lite": true, "antigravity_isolation": settings.AntigravityIsolation(), "no_account_discovery": settings.AccountDiscoveryOff()})
+ 	})
+ 	// the Ollama API's model routes, for a client that takes a custom
+ 	// endpoint only as an Ollama server (ollama.go)
+@@ -1328,6 +1328,7 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
+ 		out["pid"], out["serves"], out["antigravity_isolation"] = os.Getpid(), Serves, settings.AntigravityIsolation()
+ 	}
+ 	out["no_account_discovery"] = settings.AccountDiscoveryOff()
++	out["codex_caller_websocket"] = settings.CodexCallerWebSocket()
+ 	// its MCP router has a server to give, for another magpie that has
+ 	// this one as a Remote magpie to give it a server of its own
+ 	// (provider/remote_hub.go); told to whoever the router answers
+diff --git a/internal/gateway/responses_ws.go b/internal/gateway/responses_ws.go
+index 646b8c0..75c640e 100644
+--- a/internal/gateway/responses_ws.go
++++ b/internal/gateway/responses_ws.go
+@@ -4,7 +4,6 @@ import (
+ 	"bytes"
+ 	"context"
+ 	"encoding/json"
+-	"errors"
+ 	"fmt"
+ 	"io"
+ 	"log"
+@@ -171,6 +170,11 @@ type responsesSocket struct {
+ 	writeMu sync.Mutex
+ 	turns   []heldTurn // the newest last
+ 
++	callerHeader http.Header
++	caller       *callerResponsesSocket
++	callerFrames int
++	callerBytes  int64
++
+ 	// the turn state the last reply said, and the turn it is for
+ 	// (client_metadata.turn_id): Codex continues a turn on its socket by
+ 	// previous_response_id and sends no state, the socket being the
+@@ -213,13 +217,19 @@ func (s *Server) serveResponsesSocket(w http.ResponseWriter, r *http.Request) bo
+ 	}
+ 	c.SetReadLimit(most)
+ 	sock := &responsesSocket{s: s, o: o, path: r.URL.Path, c: c, ctx: o.ctx}
++	if callerWebSocketRequest(r) {
++		sock.callerHeader = r.Header.Clone()
++	}
+ 	if !s.sockets.add(sock) {
+ 		c.Close(websocket.StatusGoingAway, "magpie is restarting")
+ 		return true
+ 	}
+ 	defer s.sockets.remove(sock)
+ 	sock.serve()
+-	if sock.frames > 0 {
++	if sock.callerFrames > 0 {
++		log.Printf("official Codex WebSocket: %d requests, %d request bytes", sock.callerFrames, sock.callerBytes)
++	}
++	if sock.frames > sock.callerFrames {
+ 		log.Printf("responses socket from %s ended: %d turns, %d continued, %d bytes received, %d sent on as whole requests",
+ 			r.RemoteAddr, sock.frames, sock.continued, sock.got, sock.sent)
+ 	}
+@@ -237,37 +247,34 @@ func (rs *responsesSocket) goingAway() {
+ 	}
+ }
+ 
+-type socketMsg struct {
+-	data []byte
+-	err  error
+-}
+-
+ func (rs *responsesSocket) serve() {
+ 	ctx, cancel := context.WithCancel(rs.ctx)
+ 	defer cancel()
+ 	defer rs.c.CloseNow()
++	defer rs.closeCallerWebSocket()
+ 	rs.live = ctx
+-	in := make(chan socketMsg)
++	in := make(chan []byte)
+ 	go func() {
++		defer cancel()
+ 		for {
+ 			typ, data, err := rs.c.Read(ctx)
+-			if err == nil && typ != websocket.MessageText {
+-				err = errors.New("binary frame")
++			if err != nil {
++				return
++			}
++			if typ != websocket.MessageText {
+ 				rs.c.Close(websocket.StatusUnsupportedData, "text frames only")
++				return
+ 			}
+ 			select {
+-			case in <- socketMsg{data, err}:
++			case in <- data:
+ 			case <-ctx.Done():
+ 				return
+ 			}
+-			if err != nil {
+-				return
+-			}
+ 		}
+ 	}()
+-	var queued []socketMsg
+-	for {
+-		var m socketMsg
++	var queued [][]byte
++	for ctx.Err() == nil {
++		var m []byte
+ 		if len(queued) > 0 {
+ 			m, queued = queued[0], queued[1:]
+ 		} else {
+@@ -277,15 +284,12 @@ func (rs *responsesSocket) serve() {
+ 				return
+ 			}
+ 		}
+-		if m.err != nil {
+-			return
+-		}
+-		kind := gjson.GetBytes(m.data, "type").String()
++		kind := gjson.GetBytes(m, "type").String()
+ 		switch kind {
+ 		case "response.create":
+ 		case "response.interrupt":
+ 			// nothing in flight: it ended before the ask came
+-			rs.write(ctx, interruptReply("response.interrupt.failed", gjson.GetBytes(m.data, "response_id").String()))
++			rs.write(ctx, interruptReply("response.interrupt.failed", gjson.GetBytes(m, "response_id").String()))
+ 			continue
+ 		default:
+ 			rs.writeError(ctx, http.StatusBadRequest, "invalid_request_error", "unsupported_message",
+@@ -300,24 +304,30 @@ func (rs *responsesSocket) serve() {
+ 		done := make(chan struct{})
+ 		go func() {
+ 			defer close(done)
+-			rs.turn(turnCtx, t, m.data)
++			rs.turn(turnCtx, t, m)
+ 		}()
+ 		for waiting := true; waiting; {
+ 			select {
+ 			case <-done:
+ 				waiting = false
++			case <-ctx.Done():
++				stop()
++				<-done
++				return
+ 			case n := <-in:
+-				if n.err != nil {
+-					// the client went: what is in flight ends with it
+-					stop()
+-					<-done
+-					return
+-				}
+-				if gjson.GetBytes(n.data, "type").String() != "response.interrupt" {
++				if gjson.GetBytes(n, "type").String() != "response.interrupt" {
+ 					queued = append(queued, n)
+ 					continue
+ 				}
+-				id := gjson.GetBytes(n.data, "response_id").String()
++				if relayed, err := t.forwardCallerInterrupt(turnCtx, n); relayed {
++					if err != nil {
++						stop()
++						<-done
++						return
++					}
++					continue
++				}
++				id := gjson.GetBytes(n, "response_id").String()
+ 				if !t.interrupt(id) {
+ 					rs.write(ctx, interruptReply("response.interrupt.failed", id))
+ 					continue
+@@ -340,6 +350,10 @@ func (rs *responsesSocket) serve() {
+ 		rs.turning = false
+ 		away := rs.away
+ 		rs.mu.Unlock()
++		if t.upstreamClose != nil {
++			rs.c.Close(t.upstreamClose.Code, t.upstreamClose.Reason)
++			return
++		}
+ 		if t.cut {
+ 			// the reply ended before its end: as over HTTP, Codex asks
+ 			// again, on a new socket, with the conversation whole
+@@ -383,10 +397,14 @@ func (rs *responsesSocket) writeError(ctx context.Context, status int, typ, code
+ 
+ // socketTurnRun is what a turn in flight has said so far.
+ type socketTurnRun struct {
+-	mu        sync.Mutex
+-	ids       []string // the response ids it gave
+-	cut       bool     // its reply ended before its end
+-	cancelled bool
++	mu              sync.Mutex
++	ids             []string // the response ids it gave
++	cut             bool     // its reply ended before its end
++	cancelled       bool
++	upstream        *websocket.Conn
++	upstreamClose   *websocket.CloseError
++	callerEnded     bool
++	callerInterrupt bool
+ }
+ 
+ func (t *socketTurnRun) interrupt(id string) bool {
+@@ -451,6 +469,22 @@ func (rs *responsesSocket) turn(ctx context.Context, t *socketTurnRun, frame []b
+ 		rs.writeError(ctx, http.StatusBadRequest, "invalid_request_error", "invalid_json", "response.create is not a JSON object", "")
+ 		return
+ 	}
++	if rs.callerHeader != nil {
++		var model, previous string
++		if json.Unmarshal(q["model"], &model) != nil || model == "" {
++			rs.writeError(ctx, http.StatusBadRequest, "invalid_request_error", "invalid_value", "missing Responses model", "model")
++			return
++		}
++		if raw := q["previous_response_id"]; len(raw) > 0 && json.Unmarshal(raw, &previous) != nil {
++			rs.writeError(ctx, http.StatusBadRequest, "invalid_request_error", "invalid_value", "invalid previous response ID", "previous_response_id")
++			return
++		}
++		if !strings.Contains(model, "/") {
++			rs.turnCaller(ctx, t, frame, model, previous)
++			return
++		}
++		rs.closeCallerWebSocket()
++	}
+ 	_, fresh := prevInput(q["input"])
+ 	if fresh == nil {
+ 		rs.writeError(ctx, http.StatusBadRequest, "invalid_request_error", "invalid_value", "input is neither text nor a list of items", "input")
+diff --git a/internal/settings/accounts.go b/internal/settings/accounts.go
+index 69a999b..4dff504 100644
+--- a/internal/settings/accounts.go
++++ b/internal/settings/accounts.go
+@@ -47,6 +47,11 @@ func CodexCallerOnly() bool {
+ 	return os.Getenv("MAGPIE_CODEX_CALLER_ONLY") == "1"
+ }
+ 
++// CodexCallerWebSocket opts into official Responses WebSocket forwarding.
++func CodexCallerWebSocket() bool {
++	return CodexCallerOnly() && os.Getenv("MAGPIE_CODEX_CALLER_WEBSOCKET") == "1"
++}
++
+ // AntigravityIsolation keeps Antigravity CLI settings discovery, background
+ // warmup/refresh loops, plugins, and routes out of Magpie.
+ func AntigravityIsolation() bool {

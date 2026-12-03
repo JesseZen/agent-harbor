@@ -14,6 +14,110 @@ func codexAuthProgram() (string, error) {
 	return findCodexAuth(os.Getenv("AGENT_HARBOR_CODEX_AUTH_BIN"))
 }
 
+var errCodexLoginNotRenewed = errors.New("Codex could not renew the saved login. Retry when its windows are idle or reauthorize that account in Accounts.")
+
+// Codex permits 45 seconds for the OAuth exchange itself. Allow time to
+// initialize the App Server and persist its response before ending the probe.
+const codexLoginRenewalTimeout = 55 * time.Second
+
+// Let Codex refresh its own active credential in its bound home. Never copy an
+// inactive credential into a second home or redeem its refresh token here.
+func renewProfileCodexLogin(ctx context.Context, tool string, scope profileClientScope, result *profileAccountResult, force bool) error {
+	selected := result.Selected
+	if selected == "" || (result.State != "selected" && result.State != "expired") {
+		return ErrProfileIdentity
+	}
+	live, err := checkManagedSessionsIdle(ctx, scope.Sessions, "retry login renewal when its windows are idle")
+	if err != nil {
+		return err
+	}
+	env := scope.Environment
+	params := map[string]bool{"refreshToken": force}
+	var reply struct {
+		Account *struct{ Type string }
+	}
+	var readErr error
+	if len(live) == 0 {
+		binary, err := profileAccountCodex(env)
+		if err != nil {
+			return err
+		}
+		readErr = withCodexAppServerPipe(ctx, binary, env, env.Home, nil, codexLoginRenewalTimeout, func(rpc *codexConfigPipe) error {
+			return rpc.call("account/read", params, &reply)
+		})
+	} else {
+		renewCtx, cancel := context.WithTimeout(ctx, codexLoginRenewalTimeout)
+		defer cancel()
+		readErr = errCodexLoginNotRenewed
+		for _, s := range live {
+			if !verifyCodexServer(s) {
+				continue
+			}
+			rpc, err := connectCodexRPC(renewCtx, s.CodexServerSocket)
+			if err != nil {
+				continue
+			}
+			defer rpc.conn.CloseNow()
+			if err := confirmCodexAccount(renewCtx, rpc, selected); err != nil {
+				continue
+			}
+			if _, err := checkManagedSessionsIdle(renewCtx, scope.Sessions, "retry login renewal when its windows are idle"); err != nil {
+				return err
+			}
+			readErr = rpc.call(renewCtx, "account/read", params, &reply)
+			break
+		}
+	}
+	if err := readProfileAccounts(ctx, tool, env, result); err != nil {
+		return err
+	}
+	if result.Selected != selected || result.State != "selected" ||
+		(force && (readErr != nil || reply.Account == nil || reply.Account.Type != "chatgpt")) {
+		return errCodexLoginNotRenewed
+	}
+	return nil
+}
+
+func refreshProfileCodexUsage(ctx context.Context, tool string, scope profileClientScope, result *profileAccountResult) error {
+	env := scope.Environment
+	if err := readProfileAccounts(ctx, tool, env, result); err != nil {
+		return err
+	}
+	wasExpired := result.State == "expired"
+	if wasExpired {
+		// A failed renewal still leaves the other accounts' usage available.
+		if err := renewProfileCodexLogin(ctx, tool, scope, result, false); err != nil {
+			result.RenewalWarning = err.Error()
+		}
+	}
+	list, err := listProfileAccounts(ctx, tool, env, "--api")
+	if err != nil {
+		return err
+	}
+	if !wasExpired && result.State == "selected" && list.Active == result.Selected {
+		for _, a := range list.Accounts {
+			if a.Key == result.Selected && a.Usage.unauthorized() && a.Usage.Refresh.ErrorCode == "token_expired" {
+				if err := renewProfileCodexLogin(ctx, tool, scope, result, true); err != nil {
+					result.RenewalWarning = err.Error()
+				} else if retried, err := listProfileAccounts(ctx, tool, env, "--api"); err == nil {
+					list = retried
+				}
+				break
+			}
+		}
+	}
+	if result.Selected != "" && list.Active != result.Selected {
+		return errors.New("The selected login changed during the usage lookup. Refresh Accounts again.")
+	}
+	result.Accounts = list.Accounts
+	if result.State == "signed-out" {
+		for i := range result.Accounts {
+			result.Accounts[i].Active = false
+		}
+	}
+	return nil
+}
+
 type accountQuota struct {
 	AccountID  string `json:"accountId"`
 	RateLimits struct {
@@ -97,25 +201,8 @@ func refreshCodexAccountWithCheck(ctx context.Context, socket, directory, select
 	if err := rpc.call(ctx, "app/list", map[string]any{"forceRefetch": true, "threadId": started.Thread.ID}, nil); err != nil {
 		return "", err
 	}
-	var state struct {
-		Sessions []struct {
-			UserID      string `json:"userId"`
-			WorkspaceID string `json:"selectedWorkspaceAccountId"`
-			Active      bool   `json:"isActive"`
-		} `json:"sessions"`
-	}
-	if err := rpc.call(ctx, "accountSession/list", map[string]bool{"refreshWorkspaceMetadata": false}, &state); err != nil {
+	if err := confirmCodexAccount(ctx, rpc, selected); err != nil {
 		return "", err
-	}
-	matched := false
-	for _, account := range state.Sessions {
-		if account.Active && account.UserID+"::"+account.WorkspaceID == selected {
-			matched = true
-			break
-		}
-	}
-	if !matched {
-		return "", errors.New("Codex did not confirm the selected account")
 	}
 	var quota accountQuota
 	quotaCtx, quotaCancel := context.WithTimeout(ctx, 5*time.Second)
@@ -124,6 +211,25 @@ func refreshCodexAccountWithCheck(ctx context.Context, socket, directory, select
 		return "Official quota is currently unavailable.", nil
 	}
 	return quotaSummary(quota, selected), nil
+}
+
+func confirmCodexAccount(ctx context.Context, rpc *codexRPC, selected string) error {
+	var state struct {
+		Sessions []struct {
+			UserID      string `json:"userId"`
+			WorkspaceID string `json:"selectedWorkspaceAccountId"`
+			Active      bool   `json:"isActive"`
+		} `json:"sessions"`
+	}
+	if err := rpc.call(ctx, "accountSession/list", map[string]bool{"refreshWorkspaceMetadata": false}, &state); err != nil {
+		return err
+	}
+	for _, account := range state.Sessions {
+		if account.Active && account.UserID+"::"+account.WorkspaceID == selected {
+			return nil
+		}
+	}
+	return errors.New("Codex did not confirm the selected account")
 }
 
 // Kept for source compatibility; mutations require an explicit Profile binding.

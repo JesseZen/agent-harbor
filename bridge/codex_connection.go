@@ -8,7 +8,7 @@ import (
 )
 
 func (h harborService) ProfileCodexConnection(ctx context.Context, req profileClientRequest) (string, error) {
-	result, err := h.ProfileCodexAccounts(ctx, codexAccountRequest{Profile: req.Binding, Action: "inspect"}, nil, nil, nil)
+	result, err := h.ProfileCodexAccounts(ctx, codexAccountRequest{Profile: req.Binding, Action: "prepare-login"}, nil, nil, nil)
 	if err != nil {
 		return "", err
 	}

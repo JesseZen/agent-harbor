@@ -130,6 +130,12 @@ func startManagedMagpie(options managedStartOptions) error {
 		}
 	}
 
+	registry, err := loadMagpieRegistry()
+	if err != nil {
+		return err
+	}
+	instance, _ := registry.find(managedInstanceID)
+
 	gatewayPort, webPort, err := managedPorts(layout, record, options)
 	if err != nil {
 		return err
@@ -182,6 +188,9 @@ func startManagedMagpie(options managedStartOptions) error {
 			"MAGPIE_CODEX_CALLER_ONLY": &value,
 			"MAGPIE_NO_ACCOUNTS":       &value,
 		})
+		if instance.Kind == "managed" && instance.CodexCallerWebSocket {
+			cmd.Env = replaceEnvironment(cmd.Env, map[string]*string{"MAGPIE_CODEX_CALLER_WEBSOCKET": &value})
+		}
 	}
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -333,6 +342,38 @@ func stopManagedMagpie() error {
 		time.Sleep(100 * time.Millisecond)
 	}
 	return fmt.Errorf("the managed Magpie at %s did not stop; it is still running as PID %d", record.Address, record.PID)
+}
+
+func setManagedCodexCallerWebSocket(enabled bool) error {
+	layout, err := managedInstanceState()
+	if err != nil {
+		return err
+	}
+	unlock, err := lockManagedLifecycle(layout)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	if enabled {
+		record, err := readManagedRecord(layout)
+		if err != nil {
+			return err
+		}
+		if record != nil && !record.CodexCallerOnly {
+			return errors.New("Codex WebSocket requires a caller-only managed gateway")
+		}
+	}
+	return withMagpieRegistry(func(registry *magpieRegistry) error {
+		for i := range registry.Instances {
+			instance := &registry.Instances[i]
+			if instance.ID == managedInstanceID && instance.Kind == "managed" {
+				instance.CodexCallerWebSocket = enabled
+				return nil
+			}
+		}
+		return errors.New("No Harbor-managed Magpie gateway is registered")
+	})
 }
 
 // managedWebURL is the managed instance's own page, with the key only in the

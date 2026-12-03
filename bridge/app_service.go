@@ -332,6 +332,11 @@ func (harborService) Magpie(action, id string) error {
 		return startManagedMagpie(managedStartOptions{})
 	case "stop":
 		return stopManagedMagpie()
+	case "codex-websocket-on", "codex-websocket-off":
+		if id != managedInstanceID {
+			return errors.New("Codex WebSocket is only configurable for the managed gateway")
+		}
+		return setManagedCodexCallerWebSocket(action == "codex-websocket-on")
 	case "use":
 		_, e := useMagpieInstance(id)
 		return e

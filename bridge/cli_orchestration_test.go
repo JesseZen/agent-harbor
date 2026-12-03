@@ -559,10 +559,7 @@ func TestAccountsCLIListUsageMergeAndSwitchGuards(t *testing.T) {
 					Usage: &savedAccountUsage{
 						Source:  "api",
 						Primary: &savedUsageWindow{UsedPercent: &used100, Minutes: 300, ResetsAt: 1796170000},
-						Refresh: struct {
-							Status     string `json:"status"`
-							HTTPStatus int    `json:"http_status"`
-						}{Status: "ok", HTTPStatus: 200},
+						Refresh: savedUsageRefresh{Status: "ok", HTTPStatus: 200},
 					},
 				},
 				{
@@ -571,10 +568,7 @@ func TestAccountsCLIListUsageMergeAndSwitchGuards(t *testing.T) {
 						Source:    "api",
 						Primary:   &savedUsageWindow{UsedPercent: &used30, Minutes: 300},
 						Secondary: &savedUsageWindow{UsedPercent: &used10, Minutes: 10080},
-						Refresh: struct {
-							Status     string `json:"status"`
-							HTTPStatus int    `json:"http_status"`
-						}{Status: "ok", HTTPStatus: 200},
+						Refresh:   savedUsageRefresh{Status: "ok", HTTPStatus: 200},
 					},
 				},
 				{
@@ -582,10 +576,7 @@ func TestAccountsCLIListUsageMergeAndSwitchGuards(t *testing.T) {
 					Usage: &savedAccountUsage{
 						Source:  "cache",
 						Primary: &savedUsageWindow{UsedPercent: &used10, Minutes: 300},
-						Refresh: struct {
-							Status     string `json:"status"`
-							HTTPStatus int    `json:"http_status"`
-						}{Status: "http_401", HTTPStatus: 401},
+						Refresh: savedUsageRefresh{Status: "http_401", HTTPStatus: 401},
 					},
 				},
 			},
@@ -617,7 +608,7 @@ func TestAccountsCLIListUsageMergeAndSwitchGuards(t *testing.T) {
 	if !*listOut.Accounts[1].UsageAvailable || listOut.Accounts[1].QuotaExhausted || listOut.Accounts[1].Rem5h == nil || *listOut.Accounts[1].Rem5h != 70 {
 		t.Fatalf("acct-b should be fresh with 70%% remaining: %+v", listOut.Accounts[1])
 	}
-	if listOut.Accounts[2].UsageAvailable == nil || *listOut.Accounts[2].UsageAvailable || listOut.Accounts[2].Rem5h != nil || listOut.Accounts[2].RefreshStatus != "http_401" {
+	if listOut.Accounts[2].UsageAvailable == nil || *listOut.Accounts[2].UsageAvailable || listOut.Accounts[2].Rem5h != nil || listOut.Accounts[2].RefreshStatus != "http_401" || listOut.Accounts[2].UsageHTTPStatus != 401 {
 		t.Fatalf("acct-c failed refresh must emit explicit usage_available=false: %+v", listOut.Accounts[2])
 	}
 	// Verify raw JSON explicitly includes `"usage_available":false` on failed refresh.
@@ -631,10 +622,7 @@ func TestAccountsCLIListUsageMergeAndSwitchGuards(t *testing.T) {
 		Usage: &savedAccountUsage{
 			Source:  "api",
 			Primary: &savedUsageWindow{UsedPercent: &used9996, Minutes: 300},
-			Refresh: struct {
-				Status     string `json:"status"`
-				HTTPStatus int    `json:"http_status"`
-			}{Status: "ok", HTTPStatus: 200},
+			Refresh: savedUsageRefresh{Status: "ok", HTTPStatus: 200},
 		},
 	}, true)
 	if tinyEntry.QuotaExhausted {
@@ -1360,10 +1348,7 @@ func TestAccountsCLIWeeklyOnlyPrimaryMapsTo7d(t *testing.T) {
 		Usage: &savedAccountUsage{
 			Source:  "api",
 			Primary: &savedUsageWindow{UsedPercent: &used, Minutes: 10080, ResetsAt: 1796200000},
-			Refresh: struct {
-				Status     string `json:"status"`
-				HTTPStatus int    `json:"http_status"`
-			}{Status: "ok", HTTPStatus: 200},
+			Refresh: savedUsageRefresh{Status: "ok", HTTPStatus: 200},
 		},
 	}, true)
 	if entry.Rem5h != nil || entry.Resets5hAt != "" {

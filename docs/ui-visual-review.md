@@ -1,5 +1,13 @@
 # Harbor 视觉一致性检查
 
+## 合并 main 后的 Accounts 与 Connections（2026-12-04）
+
+账号详情在宽窗保留共享进度条，窄窗显示余量数字或单条 Usage 状态。刷新中的旧额度在列表和详情使用相同的弱化色，窄窗长邮箱可单独占一行，勾号仍与邮箱同行。Antigravity 分组和详情的导入入口沿用快捷栏。
+
+托管实例的 WebSocket 状态使用 `controlRow`，固定底栏优先显示 `v Codex WebSocket`。macOS arm64 隔离 Herdr/tmux 在外层 `160×45`、`100×30`、`80×24`、`60×24` 复测了账号和连接布局，并检查了运行中的 `On next start` 与重启后的 `On`。原生终端像素与远端显示待验收。
+
+彩色及无色 ASCII 的脱敏 ANSI 共重渲染 25 帧（Unicode 15）。目视抽查了宽窗额度条、窄窗长邮箱与旧额度、401 详情和托管实例的窄窗状态行。临时捕获与重渲染文件已清理。
+
 ## CNB 实机渲染整改（2026-12-04）
 
 回滚后果与恢复候选证据优先占用窄窗正文，移除影响贴近确认键，Hook 校验贴近 Events。Sessions 窄屏树只展开选中行的次级信息。Unicode 15 重渲中，救生圈字形只占一格，原始捕获为它留了两格。去掉字形后，`RECOVERY` 的右框由第 144 列回到第 145 列，与相邻行一致（列号从 0 起算）。Extensions 窄屏按 `/` 展开搜索，空列表使用单栏。Models 在供应商分组内显示模型变体，Remote 失败时在底栏提供处理键与日志入口，CLI clients 仅在有进度数据时显示百分比。
@@ -22,6 +30,10 @@ CNB 定向复看覆盖 Snapshots & backup、恢复与移除、Sessions、Extensi
 `Add remote machine` Step 3（`remote-add-progress`）接入 `bridge/app_ui_progress.go` 新增的共享 `Bubbles` 进度条 `(*uiPage).progressBar`（`bubbles/progress` `ViewAs`）与 `bubbles/viewport` 驱动的 `withViewportFooter`：第 0 行标题与右上角 ` ←   ✕`（`NO_COLOR` 退化 `[ ← ][ ✕ ]`）及第 1 行步骤路径条固定置顶（`PinnedTop = 2`），下方展示目标主机名与语义色进度条（运行 `brand`、成功 `ok`、取消中/已取消 `warn`、失败 `bad`，ASCII 退化 `#`/`-`）。步骤列表移除旧版每行套壳的 `[ ]`/`[●]`/`[✓]` 括号，收敛为单字形 + 单语义色（`✓` `ok`、`●` `brand` 粗体、`○` `muted`、`×` `warn`、`-` `muted`、`!` `bad`）并在单行内按单元格预算截断主标签与附注；取消中显示琥珀色 `Cancelling setup…` 并置灰底栏 `Cancel`，取消完成后按 `MachineSaved` 诚实区分未保存与已存入 Herdr 侧边栏两种提示，彻底消除把用户取消染红报 `Failed:` 的误导；失败态展开 `i Full log` 时以 `groupBand("Diagnostic log", "<N> lines")` 配合封顶滚动条展示日志。窄屏（`80×24 → 40×16`、`60×24 → 45×15`）自动在进度条与步骤行右侧预留 1 格安全边距，避免百分比或省略号紧贴右侧滚动条 `█`/`│`。
 
 已在 macOS arm64 通过 Go 8 尺寸（含外层与实际弹窗内层）× 彩色/`NO_COLOR`/`AGENT_HARBOR_ASCII=1` 零溢出单测，并在隔离真实 Herdr `0.9.5` / tmux 四尺寸（`160×45`、`100×30`、`80×24`、`60×24`）运行 `bridge/tests/remote_ssh_popup.py`（彩色 + `--no-color` 共 68 帧脱敏 ANSI）逐帧核对成功、失败、保存前取消、保存后取消、日志滚动与重试。Unicode 15 PNG 重渲染、Linux/真实跨机 SSH 与原生终端像素截图待补。
+
+## Connections › Magpie gateways › Codex WebSocket（2026-12-03）
+
+托管实例的 Selected instance 摘要复用共享 `controlRow` 与固定底栏，`v Codex WebSocket` 和可点击状态行在隔离实测的 `160×45`、`100×30`、`80×24`、`60×24` 可见。已检查 Unicode 15 终端重渲染中的 `On next start` 与重启后的 `On`。原生像素与远端显示待验收。
 
 ## `Settings › Snapshots & backup` 安全快照与回滚确认（2026-12-02）
 
@@ -149,6 +161,8 @@ Codex 会话底栏在 Codex 原生输入框（`› Ask Codex to do anything`）�
 当前已完成 Go 5 尺寸（`160×45`、`100×30`、`80×24`、`60×24`、`48×12`）零溢出渲染与搜索/编辑交互回归测试；隔离真实 Herdr/tmux 四尺寸弹窗重采（Unicode 15 PNG 复核）、本机 `./bridge/dev-run.sh` 真机实测及 Linux/远端实机待补。
 
 ## Antigravity CLI M4 第一档：`Accounts` 被动状态与串行切号引导（2026-11-27）
+
+`I Import JSON` 复用 Antigravity 分组的底部快捷栏。隔离 Herdr/tmux 在外层 160×45、100×30、80×24、60×24 核对了入口可见、输入单个 JSON 路径后直接显示确认，以及取消后恢复 Accounts。
 
 `Accounts` 页复用既有 `groupBand` 分区横条、列表光标 `>`、两步点击、语义色与固定两行底栏：保留 `Codex` 表格与 `Claude Code (Not supported)`，将 `Antigravity` 替换为 `Shared OS Keychain`（窄屏 `Shared Keychain`，陈旧时标 `Shared Keychain · stale` / `Stale`）。无 M2 快照时渲染单处暗灰空状态（宽屏单行，窄屏清晰折行保留 `/usage`）；有快照时展示邮箱、套餐与更新时间（`>=30m` 标黄 `stale`），下方逐桶列出额度——`remaining_fraction` 按 `>=70%` 绿 / `30–69%` 黄 / `<30%` 红着色并在宽屏配等宽 `▆` 进度条、`remaining_amount` 保持次级灰白原始数值与单位、重置时间低对比度紧随其后（窄屏自动换行不丢信息），底部单行暗灰注明共享 OS Keychain 与外部 `/logout` 不可拦截边界。`Antigravity account details` 对齐展示账号/来源/自适应列宽的 Quota 桶、范围说明与 Tier-2 禁用说明；`Switch Antigravity account` 展示受管窗空闲结果、当前观测登录、共享 Keychain 范围与四步官方 `/logout` + 浏览器 OAuth 引导；忙碌等待页与未知活跃态拒绝页复用 `Accounts` 等待与结果壳。
 
@@ -303,6 +317,16 @@ Options 与 Codex defaults 共用字段、当前行底色、滚动和固定底�
 共用行样式继续显示键盘 `>`、悬浮底色和已选前景色。Accounts 刷新时保留旧额度列和进度条，新结果到达后原位更新。新增的导航提示共用两行底栏，窄屏优先显示当前动作，完整键位可从 Help 查看。Connections 删除 u 提示，Accounts 使用 n 添加登录。
 
 实际弹窗在 160×45、100×30、80×24 和 60×24 检查 Sessions、Connections、Accounts、Profiles、Settings、新建表单、连接选择和 Help。保留合成数据的 ANSI 捕获，并通过 Unicode 15 渲染核对对齐和裁切。测试范围见[走查记录](ui-flow-audit.md#导航点击和刷新2026-11-18)。
+
+## Codex Accounts 401（2026-12-03）
+
+额度接口返回 401 时，两个额度列合并显示一次琥珀色 `HTTP 401`，其他行保留原列宽和余量。Details 用一个 Usage 字段展示错误和操作提示。再次刷新时，401 保持原位直到收到新结果。当前登录过期时仍保留账号行的勾选，并可用 `s` 重试。外层 160×45、100×30、80×24、60×24 实际操作与 Unicode 15 ANSI 重渲染检查了可读性，其中 60 列还检查了正在刷新时的错误行。真实账号配色与状态仍待实机验证。 [流程与验证范围](ui-flow-audit.md#codex-accounts-401-与登录续期2026-12-03)
+
+等待提示用 Codex 分组横条右侧的共享 spinner 和 `Refreshing all quotas…`。旧额度在同一列以低强调色保留，无旧结果的行显示 `Checking…`，单行超时显示 `Timed out`。四种外层尺寸的运行中彩色帧通过 Unicode 15 渲染检查，无色模式通过同样的键盘流程。
+
+401 行的详情入口标为 `Login help`。操作放在共用底栏，详情正文解释作用。隔离 Herdr 的四种尺寸通过 Unicode 15 渲染检查，窄屏下提示折行且当前操作可见。
+
+请求失败的账号显示 `Request failed`，从 `Quota help` 打开带重试快捷键的详情。收到实际 HTTP 401 后，该行改显示 `HTTP 401` 和登录帮助。
 
 ## Accounts 额度（2026-11-18）
 

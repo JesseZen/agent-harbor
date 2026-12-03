@@ -1,5 +1,10 @@
 # UI 实机走查 — 2026-11-17
 
+## Connections › Magpie gateways › Codex WebSocket（2026-12-03）
+
+- 选中 Harbor 托管网关后，点 `Codex WebSocket` 行或按 `v` 保存开关。运行中显示待生效状态，原有 `x`、`s` 流程重启时应用。外部实例由实例所有者维护。
+- macOS arm64 隔离 Herdr 0.9.5 / tmux 实测外层 `160×45`、`100×30`、`80×24`、`60×24` 的显示和保存，并通过真实候选 Magpie 验证了 TUI 停止、启动后状态变为 `On`。真实登录和远端实机待验收。
+
 ## `Settings › Snapshots & backup` 安全快照、云网盘增量备份与回滚工作台（2026-12-02）
 
 已实现（`bridge/backup_*.go`、`bridge/restore_cli.go`、`bridge/app_backup.go`、`bridge/app_backup_ui.go`、`bridge/app_backup_test.go`、`bridge/app_settings.go`、`bridge/distribution.go`、`bridge/herdr.go`、`bridge/service.go`、`bridge/main.go`、`bridge/tests/backup_popup.py`、`bridge/tests/backup_e2e_linux.py`）：

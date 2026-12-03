@@ -26,6 +26,7 @@ const (
 // (configuration location, address) read from the serving process; a display
 // name, a catalog ID or an address alone never stands in for it.
 type magpieInstance struct {
+	CodexCallerWebSocket  bool      `json:"codex_caller_websocket,omitempty"`
 	AuxiliaryAcknowledged bool      `json:"auxiliary_acknowledged,omitempty"`
 	ID                    string    `json:"id"`
 	Kind                  string    `json:"kind"`
@@ -190,6 +191,7 @@ func registerManagedMagpie(probe gatewayProbe) (magpieInstance, error) {
 						instance.Address = existing.Address
 					}
 				}
+				instance.CodexCallerWebSocket = existing.CodexCallerWebSocket
 				if existing.Address == instance.Address && existing.ConfigDir == instance.ConfigDir && existing.Executable == instance.Executable {
 					instance.AuxiliaryAcknowledged = existing.AuxiliaryAcknowledged
 				}

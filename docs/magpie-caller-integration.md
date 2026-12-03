@@ -22,11 +22,36 @@ does not cap an SSE stream after headers arrive. Requests still held before
 upstream handoff retain the pre-route guard.
 Magpie models and groups continue to use their configured providers.
 
-For joined Codex sessions the gateway declines the Responses WebSocket upgrade
-and Codex uses its built-in HTTP fallback. This avoids reconstructing official
-turns in Magpie's WebSocket adapter. It also means the joined connection uses
-HTTP where Codex would otherwise use a WebSocket. Existing Magpie behavior is
-unchanged when the flag is absent.
+Joined Codex sessions use the client's HTTP fallback by default. An opt-in
+[caller WebSocket candidate](magpie-caller-websocket.patch) is available in
+Magpie source builds. It serves standard Responses on the gateway's loopback
+listener. Codex sends an official model's `response.create` and continuation ID
+to the official WebSocket using the initiating client's authorization and
+account ID. Magpie keeps the upstream connection private to that caller's
+handshake. It applies the existing compatibility checks to official input so a
+foreign checkpoint still receives the same refusal. Namespaced models and
+groups use Magpie's existing routing and credentials. A continuation ID is
+only valid on the side that issued it and a change between official and
+Magpie routes requires a fresh request. Joined Responses Lite and proxied or
+remote callers continue to use HTTP.
+
+For a developer trial, rebuild Harbor and its Magpie companion from this
+checkout. In **Connections › Magpie gateways**, select the Harbor-managed
+gateway and press `v` or click **Codex WebSocket**. Harbor saves the choice.
+If the row shows **On next start**, use the existing Stop and Start actions to
+restart the managed gateway when its sessions can tolerate the interruption.
+The row then displays **On** when the listener reports it. An older companion
+requires a new source or fork build. External instances own their own
+configuration.
+
+Open a new Codex runtime if the current runtime has already fallen back to
+HTTP. The setting covers eligible connections to this managed gateway.
+
+An established official socket can carry incremental turns without replaying
+the image history to the upstream. Its first request and a reconnect without
+server-side continuation can still include the full history. The native
+client fixture checks that the upstream sees a large first request and a small
+continuation, alongside the existing request-identity and HTTP fallback tests.
 
 Groups with third-party members work. A Magpie stored Codex-account member
 cannot currently act as the caller's official account, and is refused in this
@@ -53,8 +78,9 @@ git apply /path/to/agent-harbor/docs/magpie-caller-only.patch
 git apply /path/to/agent-harbor/docs/magpie-profile-isolation.patch
 git apply /path/to/agent-harbor/docs/magpie-responses-lite.patch
 git apply /path/to/agent-harbor/docs/magpie-antigravity-isolation.patch
+git apply /path/to/agent-harbor/docs/magpie-caller-websocket.patch
 go test -tags nogui ./internal/appdir ./internal/plugin ./internal/provider ./internal/gateway \
-  -run '^(TestCallerOnly|TestCodexCallerOnly|TestCodexCallerTransport|TestCodexAsSent|TestHarborResponsesLite|TestAntigravityIsolation)' -count=1
+  -run '^(TestCallerOnly|TestCodexCallerOnly|TestCodexCallerWebSocket|TestCodexCallerTransport|TestCodexAsSent|TestHarborResponsesLite|TestAntigravityIsolation)' -count=1
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags nogui -trimpath \
   -ldflags '-s -w -X main.version=0.1.4786-harbor-dev' \
   -o /path/to/dependencies/magpie/magpie-caller-candidate-linux-amd64 .
@@ -64,8 +90,9 @@ The package script also expects the executable's SHA-256 in a sibling
 `.sha256` file and the exact base commit above in a sibling `.source` file.
 These files are local build attestations, not upstream signatures. Set
 `HARBOR_TEST_CODEX_BIN` to a native Codex binary when running the tests to
-also exercise the client's HTTP fallback against a synthetic API key and
-synthetic official endpoint. No real login is needed for that test.
+also exercise HTTP fallback and incremental WebSocket continuation with a
+synthetic API key and loopback official endpoints. No real login is needed
+for these tests.
 
 ## Profile discovery/write isolation candidate
 

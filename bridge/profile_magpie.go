@@ -128,7 +128,7 @@ func magpieBaseEnvironment() []string {
 	result := []string{}
 	for _, pair := range os.Environ() {
 		key, _, _ := strings.Cut(pair, "=")
-		if key == originalEnvKey || key == "AGENT_HARBOR_MAGPIE_KEY" || key == "MAGPIE_CODEX_CALLER_ONLY" || key == "MAGPIE_ANTIGRAVITY_ISOLATION" || key == "MAGPIE_NO_ACCOUNTS" ||
+		if key == originalEnvKey || key == "AGENT_HARBOR_MAGPIE_KEY" || key == "MAGPIE_CODEX_CALLER_ONLY" || key == "MAGPIE_CODEX_CALLER_WEBSOCKET" || key == "MAGPIE_ANTIGRAVITY_ISOLATION" || key == "MAGPIE_NO_ACCOUNTS" ||
 			strings.HasPrefix(key, "ANTHROPIC_") || strings.HasPrefix(key, "CLAUDE_") ||
 			strings.HasPrefix(key, "CODEX_") || strings.HasPrefix(key, "OPENAI_") || strings.HasPrefix(key, "CHATGPT_") || strings.HasPrefix(key, "AH_PROFILE_") ||
 			strings.HasPrefix(key, "GEMINI_") || strings.HasPrefix(key, "GOOGLE_") || strings.HasPrefix(key, "AGY_") || strings.HasPrefix(key, "ANTIGRAVITY_") {

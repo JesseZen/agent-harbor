@@ -1,5 +1,9 @@
 # Harbor 视觉一致性检查
 
+## Connections › Magpie gateways › Codex WebSocket（2026-12-03）
+
+托管实例详情复用共享字段与底栏，`v Codex WebSocket` 和可点击状态行在隔离实测的 `160×45`、`100×30`、`80×24`、`60×24` 可见。已检查 Unicode 15 终端重渲染中的 `On next start` 与重启后的 `On`。原生像素与远端显示待验收。
+
 ## `Settings › Snapshots & backup` 安全快照与回滚确认（2026-12-02）
 
 `Snapshots & backup` 作为 `Settings` 下 `Environment & Profiles` 的内嵌子页，直接复用 Harbor 深灰底色、固定第 0 行标题栏（`PinnedTop = 1` + 右上角无缝并排 ` ←   ✕` 控件）、`groupBand` 分组横条（`Configuration` 与 `Recent snapshots`）、共享 `controlRow` 内联步进器（`‹ [Manual] · 5m · 15m · 30m · 60m ›` 与 `‹ [On] · Off ›`）、比例右侧滚动条与固定两行底栏。开启 `Include credentials` 时在配置区下方以柔和 `warn` 色单行披露加密凭据范围，未保存修改项沿用琥珀色高亮。快照检查与回滚确认页复用共享 `choiceRow`（`> ● [1]` / `  ○ [2]`，ASCII 退化 `> (*)` / `  ( )`）区分仅恢复 Harbor 状态与覆盖项目源码，窄屏（`80×24 → 41×16`、`60×24 → 46×15`）按单元格宽截断路径与快照元数据，并在异步预览到达后自动重定位焦点行，保持双选项与固定底栏完整可见，完整支持 `NO_COLOR=1` 与 `AGENT_HARBOR_ASCII=1`。

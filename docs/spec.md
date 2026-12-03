@@ -406,6 +406,11 @@ neither UI selection nor a matching display name supplies that evidence. Missing
 or replaced roots stop recovery instead of being recreated. Profile changes do
 not isolate project files; separate worktrees remain the way to separate code edits.
 
+In Connections, the managed gateway's Codex WebSocket toggle saves the
+transport preference for the next gateway start. The page reports a pending
+change while the active gateway is still using the previous setting.
+External instances own their own transport configuration.
+
 Magpie can be shared across Profiles. Provider keys, configuration and request logs
 belong to that instance. A Profile default applies only to future Sessions;
 existing Sessions retain their recorded instance and caller identity. Isolated

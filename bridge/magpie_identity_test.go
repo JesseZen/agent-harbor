@@ -140,7 +140,15 @@ func TestProbeReportsVerifiedIdentity(t *testing.T) {
 	child := startFactsHelper(t, root, map[string]string{
 		"HOME": filepath.Join(root, "home"), "XDG_CONFIG_HOME": filepath.Join(root, "xdg"), "XDG_CACHE_HOME": filepath.Join(root, "cache"),
 	})
-	probe := probeTestServer(t, magpieSelfReport(child.pid(), "serve"))
+	probe := probeTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"name": "magpie", "version": "0.1.3528", "pid": child.pid(), "serves": "serve",
+			"codex_caller_websocket": true,
+		})
+	}))
+	if probe.CodexCallerWebSocket == nil || !*probe.CodexCallerWebSocket {
+		t.Fatal("verified listener did not expose its caller WebSocket capability")
+	}
 	if probe.State != gatewayVerified {
 		t.Fatalf("state: %+v", probe)
 	}

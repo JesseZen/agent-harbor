@@ -6,6 +6,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -381,6 +382,48 @@ func TestHarborMagpieHelpAndClose(t *testing.T) {
 	}
 	if _, ok := cmd().(tea.QuitMsg); !ok {
 		t.Fatal("q did not quit")
+	}
+}
+
+func TestHarborMagpieCodexWebSocketIsDiscoverableAndSavesOnlyManaged(t *testing.T) {
+	for _, width := range []int{105, 57, 46, 41} {
+		managed := instanceReport{
+			magpieInstance: magpieInstance{ID: managedInstanceID, Kind: "managed", Name: "Managed"},
+			Health:         instanceVerified, Probe: gatewayProbe{CodexCallerWebSocket: new(false)},
+		}
+		external := instanceReport{magpieInstance: magpieInstance{ID: "external", Kind: "external", Name: "External"}, Health: instanceVerified}
+		f := &fakeApplicationService{Reports: []instanceReport{managed, external}}
+		m := newHarborModel(f)
+		m.screen = "magpie"
+		var model tea.Model = m
+		model, _ = model.Update(tea.WindowSizeMsg{Width: width, Height: 16})
+		model, _ = model.Update(m.Init()())
+		if !strings.Contains(ansi.Strip(model.View()), "v Codex WebSocket") {
+			t.Fatalf("%d columns: WebSocket key is undiscoverable: %s", width, model.View())
+		}
+
+		model = appKey(model, "v")
+		if !slices.Contains(f.Calls, "magpie codex-websocket-on managed") {
+			t.Fatalf("toggle calls: %v", f.Calls)
+		}
+		f.Reports[0].CodexCallerWebSocket = true
+		model = appKey(model, "r")
+		if !strings.Contains(ansi.Strip(model.View()), "On next start") {
+			t.Fatalf("%d columns: no pending state: %s", width, model.View())
+		}
+		model = appKey(model, "v")
+		if !slices.Contains(f.Calls, "magpie codex-websocket-off managed") {
+			t.Fatalf("toggle calls: %v", f.Calls)
+		}
+		model = appKey(model, "down")
+		if strings.Contains(ansi.Strip(model.View()), "v Codex WebSocket") {
+			t.Fatalf("external gateway offered the managed setting: %s", model.View())
+		}
+		before := len(f.Calls)
+		appKey(model, "v")
+		if len(f.Calls) != before {
+			t.Fatalf("attempted to configure the external gateway: %v", f.Calls[before:])
+		}
 	}
 }
 

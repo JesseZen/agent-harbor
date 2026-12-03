@@ -237,6 +237,19 @@ func TestProfilePagesSharedListNarrowRailNoColorAndASCII(t *testing.T) {
 			if sz[1] <= 18 && !defRail {
 				t.Fatalf("profile-default %v expected scroll rail on 13 choices:\n%s", sz, defPlain)
 			}
+
+			// Multi-line wrapped notice on narrow overflowing Profile pages must remain fully visible
+			// and keep a single clean scroll rail without clipping the final notice line.
+			for _, scr := range []string{"profile-list", "profile-default"} {
+				m.screen = scr
+				m.notice = "Profile warning notice with tail marker ZZZ_TAIL_OK that wraps onto multiple lines on narrow screens."
+				noticePlain := ansi.Strip(m.View())
+				normalized := strings.Join(strings.Fields(noticePlain), " ")
+				if sz[1] >= 14 && !strings.Contains(normalized, "ZZZ_TAIL_OK") {
+					t.Fatalf("%s %v clipped wrapped notice tail:\n%s", scr, sz, noticePlain)
+				}
+				assertScrollRailGapInView(t, fmt.Sprintf("%s-notice/%v/ascii=%v", scr, sz, asciiMode), sz[0], noticePlain)
+			}
 		}
 	}
 }

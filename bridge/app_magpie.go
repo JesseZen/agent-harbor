@@ -60,6 +60,7 @@ func (m harborModel) updateMagpie(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if m.screen == "magpie-context" {
 		if key == "enter" {
+			m.uiFocus = ""
 			m.screen = "magpie"
 			return m, m.loadInstances()
 		}
@@ -71,6 +72,7 @@ func (m harborModel) updateMagpie(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.screen == "magpie-bind" {
 		if key == "enter" {
 			address := m.input.Value()
+			m.uiFocus = ""
 			m.screen = "magpie-busy"
 			return m, func() tea.Msg { return appMagpieDone{m.service.Magpie("bind", address)} }
 		}
@@ -83,6 +85,7 @@ func (m harborModel) updateMagpie(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		action, id := m.action, m.instanceID
+		m.uiFocus = ""
 		m.screen = "magpie-busy"
 		return m, tea.Exec(managementExec{m.service, action, id}, func(e error) tea.Msg { return appMagpieDone{e} })
 	}

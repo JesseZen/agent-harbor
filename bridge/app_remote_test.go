@@ -2036,20 +2036,47 @@ func TestRemoteListAndStep1SharedColumnsNarrowRailAndASCII(t *testing.T) {
 			_ = os.Unsetenv("AGENT_HARBOR_ASCII")
 			lipgloss.SetColorProfile(termenv.TrueColor)
 		}
-		for _, sz := range [][2]int{{100, 30}, {80, 20}, {60, 20}, {46, 15}} {
+		for _, sz := range [][2]int{{100, 30}, {100, 20}, {80, 20}, {60, 20}, {46, 15}} {
 			m := newRemoteTestModel(svc)
 			m.width, m.height = sz[0], sz[1]
 			m.screen = "remote-list"
 			m.remote.machines = machines
 			m.remote.cursor = 10
 
-			listPlain := ansi.Strip(m.View())
+			listPage, _ := m.remotePage()
+			listPlain := ansi.Strip(listPage.view())
 			div := " │ "
 			if asciiMode {
 				div = " | "
 			}
-			if sz[0] >= 90 && !strings.Contains(listPlain, div) {
-				t.Fatalf("remote-list %v ascii=%v missing shared column divider:\n%s", sz, asciiMode, listPlain)
+			if sz[0] >= 90 {
+				if !strings.Contains(listPlain, div) {
+					t.Fatalf("remote-list %v ascii=%v missing shared column divider:\n%s", sz, asciiMode, listPlain)
+				}
+				if sz[1] <= 20 {
+					sawLeftRail := false
+					for _, ln := range strings.Split(listPlain, "\n") {
+						leftPart, _, ok := strings.Cut(ln, div)
+						if !ok {
+							continue
+						}
+						r := []rune(leftPart)
+						if len(r) >= 2 && (r[len(r)-1] == '█' || r[len(r)-1] == '│' || r[len(r)-1] == '#' || r[len(r)-1] == '|') {
+							sawLeftRail = true
+							if r[len(r)-2] != ' ' {
+								t.Fatalf("remote-list %v ascii=%v left rail lacked 1-cell gap: %q", sz, asciiMode, leftPart)
+							}
+						}
+					}
+					if !sawLeftRail {
+						t.Fatalf("remote-list %v ascii=%v expected left scroll rail on overflowing split list:\n%s", sz, asciiMode, listPlain)
+					}
+					for _, hit := range listPage.Hits {
+						if strings.HasPrefix(hit.ID, "remote-row:") && hit.X+hit.W > 43 {
+							t.Fatalf("remote-list %v hit %+v overlapped left rail", sz, hit)
+						}
+					}
+				}
 			}
 			if sz[0] < 90 {
 				if !strings.Contains(listPlain, "Remote machines") {
@@ -2072,9 +2099,31 @@ func TestRemoteListAndStep1SharedColumnsNarrowRailAndASCII(t *testing.T) {
 
 			m.openRemoteAddWizard()
 			m.remote.wizard.hostCursor = 10
-			step1Plain := ansi.Strip(m.View())
-			if sz[0] >= 90 && !strings.Contains(step1Plain, div) {
-				t.Fatalf("remote-add-target %v ascii=%v missing shared column divider:\n%s", sz, asciiMode, step1Plain)
+			step1Page, _ := m.remotePage()
+			step1Plain := ansi.Strip(step1Page.view())
+			if sz[0] >= 90 {
+				if !strings.Contains(step1Plain, div) {
+					t.Fatalf("remote-add-target %v ascii=%v missing shared column divider:\n%s", sz, asciiMode, step1Plain)
+				}
+				if sz[1] <= 20 {
+					sawLeftRail := false
+					for _, ln := range strings.Split(step1Plain, "\n") {
+						leftPart, _, ok := strings.Cut(ln, div)
+						if !ok {
+							continue
+						}
+						r := []rune(leftPart)
+						if len(r) >= 2 && (r[len(r)-1] == '█' || r[len(r)-1] == '│' || r[len(r)-1] == '#' || r[len(r)-1] == '|') {
+							sawLeftRail = true
+							if r[len(r)-2] != ' ' {
+								t.Fatalf("remote-add-target %v ascii=%v left rail lacked 1-cell gap: %q", sz, asciiMode, leftPart)
+							}
+						}
+					}
+					if !sawLeftRail {
+						t.Fatalf("remote-add-target %v ascii=%v expected left scroll rail on overflowing split Step 1:\n%s", sz, asciiMode, step1Plain)
+					}
+				}
 			}
 			if sz[0] < 90 {
 				if !strings.Contains(step1Plain, "SSH hosts") {

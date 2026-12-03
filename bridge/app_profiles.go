@@ -91,11 +91,16 @@ func (m harborModel) profilePage() (uiPage, bool) {
 		}, m.uiFocus)
 		footer.Hint = "↑↓/jk choose"
 		barLines := len(footer.shortcutBar().Lines)
-		extra := 0
+		noticePage := newUIPage(m.width, m.height)
 		if m.notice != "" {
-			extra = 1
+			uiWrapRoleLines(&noticePage, m.notice, "warn")
 		}
-		count := max(1, m.height-len(p.Lines)-barLines-extra)
+		available := max(1, m.height-barLines)
+		maxNotice := max(0, available-len(p.Lines)-1)
+		if len(noticePage.Lines) > maxNotice {
+			noticePage.Lines = noticePage.Lines[:maxNotice]
+		}
+		count := max(1, available-len(p.Lines)-len(noticePage.Lines))
 		items := make([]uiListItem, len(m.profileInstances)+1)
 		for i := range items {
 			id, label := "", "Shared workspace default"
@@ -117,8 +122,8 @@ func (m harborModel) profilePage() (uiPage, bool) {
 			Cursor:        m.profileDefaultCursor,
 			WindowStartFn: m.listWindowStart,
 		})
-		if m.notice != "" {
-			uiWrapRoleLines(&p, m.notice, "warn")
+		for _, ln := range noticePage.Lines {
+			p.line(ln)
 		}
 		return p.dockFooter(footer.shortcutBar(), m.height, 0), true
 	}
@@ -142,10 +147,17 @@ func (m harborModel) profilePage() (uiPage, bool) {
 	footer := newUIPage(m.width, m.height)
 	footer.shortcuts(actions, m.uiFocus)
 	footer.Hint = "↑↓/jk choose · " + tabHint
-	count := max(1, m.height-len(p.Lines)-len(footer.shortcutBar().Lines))
+	barLines := len(footer.shortcutBar().Lines)
+	noticePage := newUIPage(m.width, m.height)
 	if m.notice != "" {
-		count = max(1, count-1)
+		uiWrapRoleLines(&noticePage, m.notice, "warn")
 	}
+	available := max(1, m.height-barLines)
+	maxNotice := max(0, available-len(p.Lines)-1)
+	if len(noticePage.Lines) > maxNotice {
+		noticePage.Lines = noticePage.Lines[:maxNotice]
+	}
+	count := max(1, available-len(p.Lines)-len(noticePage.Lines))
 	items := make([]uiListItem, len(m.profiles))
 	for i, row := range m.profiles {
 		label := row.Name + " · " + string(row.Kind)
@@ -165,8 +177,8 @@ func (m harborModel) profilePage() (uiPage, bool) {
 		EmptyText:     "No Profiles recorded.",
 		WindowStartFn: m.listWindowStart,
 	})
-	if m.notice != "" {
-		uiWrapRoleLines(&p, m.notice, "warn")
+	for _, ln := range noticePage.Lines {
+		p.line(ln)
 	}
 	return p.dockFooter(footer.shortcutBar(), m.height, 0), true
 }

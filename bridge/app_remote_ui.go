@@ -228,7 +228,16 @@ func (m harborModel) remoteListPage() uiPage {
 
 	if layout.Split {
 		left, right := layout.newPanes()
-		focusLine := m.populateRemoteListPane(&left, rows, layout.LeftWidth, false)
+		leftOverflows := len(rows) > max(1, available-1)
+		rowW := layout.LeftWidth
+		if leftOverflows {
+			rowW = max(1, layout.LeftWidth-2)
+		}
+		focusLine := m.populateRemoteListPane(&left, rows, rowW, false)
+		if leftOverflows {
+			left = windowSplitLeftWithRail(left, layout.LeftWidth, available, focusLine)
+			focusLine = 0
+		}
 		m.renderRemoteDetailPane(&right, selected, hasSel)
 		p.columns(left, right, uiColumnsOptions{
 			Height:    available,
@@ -255,6 +264,36 @@ func (m harborModel) remoteListPage() uiPage {
 		p.line(paint(fg(statusRole), cleanUI(statusLine)))
 	}
 	return p.dockFooter(footerBar, m.height, 0)
+}
+
+func windowSplitLeftWithRail(left uiPage, leftWidth, height, focus int) uiPage {
+	pinned := min(max(0, left.PinnedTop), min(len(left.Lines), max(0, height-1)))
+	bodyLines := left.Lines[pinned:]
+	bodyAvail := max(1, height-pinned)
+	start := max(0, min(max(0, focus-pinned)-bodyAvail+1, max(0, len(bodyLines)-bodyAvail)))
+
+	win := newUIPage(leftWidth+1, height)
+	win.PinnedTop = pinned
+	win.Lines = append(win.Lines, left.Lines[:pinned]...)
+	win.Lines = append(win.Lines, bodyLines[start:min(len(bodyLines), start+bodyAvail)]...)
+	for len(win.Lines) < height {
+		win.line("")
+	}
+	for _, r := range left.Hits {
+		if r.Y < pinned {
+			if r.Y >= 0 && r.Y+r.H <= pinned {
+				win.Hits = append(win.Hits, r)
+			}
+			continue
+		}
+		r.Y -= start
+		if r.Y >= pinned && r.Y+r.H <= height {
+			win.Hits = append(win.Hits, r)
+		}
+	}
+	win.scrollRail(pinned, bodyAvail, len(bodyLines), start)
+	win.Width = left.Width
+	return win
 }
 
 func renderDetailKV(p *uiPage, label, value string, col int) {
@@ -454,7 +493,16 @@ func (m harborModel) remoteWizardTargetPage() uiPage {
 
 	if layout.Split {
 		left, right := layout.newPanes()
-		focusLine := m.populateWizardTargetHostsPane(&left, cands, cursor, layout.LeftWidth, false)
+		leftOverflows := len(cands) > max(1, available-1)
+		rowW := layout.LeftWidth
+		if leftOverflows {
+			rowW = max(1, layout.LeftWidth-2)
+		}
+		focusLine := m.populateWizardTargetHostsPane(&left, cands, cursor, rowW, false)
+		if leftOverflows {
+			left = windowSplitLeftWithRail(left, layout.LeftWidth, available, focusLine)
+			focusLine = 0
+		}
 		rightTextW := max(12, layout.RightTextWidth())
 		right.line(paint(fg("section"), "Connection preview"))
 		var previewTarget string

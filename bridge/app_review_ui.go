@@ -115,7 +115,7 @@ func sessionRemoveImpact(client string) string {
 	}
 }
 
-func (m harborModel) buildReviewBody(title string, narrowChoices bool) uiPage {
+func (m harborModel) buildReviewBody(title string) uiPage {
 	p := newUIPage(m.width, m.height)
 	p.line(paint(fg("brand"), "⚓ Harbor › "+title))
 	p.PinnedTop = 1
@@ -131,7 +131,7 @@ func (m harborModel) buildReviewBody(title string, narrowChoices bool) uiPage {
 		if !m.choosingRecoveryTarget() && m.recoveryBlocked == "" && p.Height >= 16 {
 			uiNarrowGroupBand(&p, "Session", "")
 		}
-		m.recoveryBodyWithRail(&p, narrowChoices)
+		m.recoveryBody(&p)
 		if (m.choosingRecoveryTarget() || m.recoveryBlocked != "") && p.Height >= 16 {
 			uiNarrowGroupBand(&p, "Session", "")
 		}
@@ -270,7 +270,7 @@ func (m harborModel) reviewLayout() uiPage {
 	} else if m.choosingRecoveryTarget() {
 		title = "Choose recovery target"
 	}
-	p := m.buildReviewBody(title, false)
+	p := m.buildReviewBody(title)
 	actions := m.reviewActions()
 	footer := newUIPage(m.width, m.height)
 	footer.shortcuts(actions, m.uiFocus)
@@ -282,9 +282,6 @@ func (m harborModel) reviewLayout() uiPage {
 		footer.Hint = scrollHint
 		if m.choosingRecoveryTarget() {
 			footer.Hint = "↑↓/jk select · PgUp/PgDn scroll"
-			if m.width < 90 && m.width > 16 {
-				p = m.buildReviewBody(title, true)
-			}
 		}
 		return p.withViewportFooter(footer, m.height, m.scroll)
 	}
@@ -301,6 +298,7 @@ func (m harborModel) activateReview(id string) (tea.Model, tea.Cmd) {
 		m.screen = "confirm"
 		m.uiFocus = "evidence"
 		m.scroll = 0
+		m.reviewOpenedAt = time.Now()
 		return m, nil
 	}
 	if strings.HasPrefix(id, "review:") {
@@ -347,11 +345,21 @@ func (m harborModel) updateReviewUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	if m.screen == "confirm" && m.choosingRecoveryTarget() {
 		switch k {
 		case "1", "up", "k":
-			m.scroll = 0
-			return m.chooseRecoveryCandidate(0), nil, true
+			m = m.chooseRecoveryCandidate(0)
+			if m.scroll > 1 {
+				m.scroll = 0
+			} else {
+				m.scroll = clampScroll(m.scroll, 0, m.reviewLayout().MaxScroll)
+			}
+			return m, nil, true
 		case "2", "down", "j":
-			m.scroll = 0
-			return m.chooseRecoveryCandidate(1), nil, true
+			m = m.chooseRecoveryCandidate(1)
+			if m.scroll > 1 {
+				m.scroll = 0
+			} else {
+				m.scroll = clampScroll(m.scroll, 0, m.reviewLayout().MaxScroll)
+			}
+			return m, nil, true
 		}
 	}
 	if m.screen == "confirm" && (k == "tab" || k == "shift+tab") {
@@ -379,6 +387,7 @@ func (m harborModel) updateReviewUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			m.screen = "confirm"
 			m.uiFocus = "evidence"
 			m.scroll = 0
+			m.reviewOpenedAt = time.Now()
 		case "down", "j":
 			m.scroll = clampScroll(m.scroll, 1, m.reviewLayout().MaxScroll)
 		case "pgdown":

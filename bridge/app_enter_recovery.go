@@ -20,10 +20,17 @@ func (m harborModel) choosingRecoveryTarget() bool {
 	return m.isEnterRecovery() && len(m.recoveryCandidates) > 1 && m.recoveryBlocked == "" && !m.recoveryRetry
 }
 
+func (m harborModel) hasUnchosenRecoveryConflict() bool {
+	if len(m.recoveryCandidates) > 1 {
+		return m.recoveryCursor < 0 || m.recoveryCursor >= len(m.recoveryCandidates)
+	}
+	return m.recoveryBlocked != "" && recoveryConflict(m.reviewed) && m.recoveryCursor < 0
+}
+
 func (m harborModel) showRecoveryCommand() bool {
 	return (m.action == "query-resume" || m.action == "resume") &&
 		(m.recoveryBlocked == "" || claudeMagpieSession(m.reviewed)) &&
-		!(m.choosingRecoveryTarget() && m.recoveryCursor < 0)
+		!m.hasUnchosenRecoveryConflict()
 }
 
 func replaceAllCaseInsensitive(s, old, repl string) string {
@@ -228,10 +235,6 @@ func recoveryCandidateText(candidate recoveryCandidate, knownIDs ...string) stri
 }
 
 func (m harborModel) recoveryBody(p *uiPage) {
-	m.recoveryBodyWithRail(p, false)
-}
-
-func (m harborModel) recoveryBodyWithRail(p *uiPage, narrowChoices bool) {
 	if m.recoveryBlocked != "" {
 		uiWrapRoleLines(p, m.recoveryBlocked, "warn")
 		return
@@ -262,7 +265,7 @@ func (m harborModel) recoveryBodyWithRail(p *uiPage, narrowChoices bool) {
 				Meta:  recoveryCandidateMeta(candidate, knownIDs...),
 				Row:   row,
 			}
-			if narrowChoices && p.Width < 90 && p.Width > 16 {
+			if p.Width < 90 && p.Width > 16 {
 				scratch := newUIPage(lineW+2, 2)
 				scratch.choiceRow(spec)
 				y := len(p.Lines)

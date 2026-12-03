@@ -338,4 +338,98 @@ func TestReviewClampScrollAndDetailsRoundTrip(t *testing.T) {
 	if m.screen != "confirm" || m.uiFocus != "evidence" || m.scroll != 0 {
 		t.Fatalf("expected return to confirm with focus on evidence, got screen=%q focus=%q scroll=%d", m.screen, m.uiFocus, m.scroll)
 	}
+	// Returning from Details must re-arm reviewOpenedAt so an immediate repeated Enter cannot confirm.
+	if time.Since(m.reviewOpenedAt) >= 200*time.Millisecond {
+		t.Fatalf("expected reviewOpenedAt re-armed on return from Details")
+	}
+	next, cmd := m.Update(uiKey("enter"))
+	if cmd != nil || next.(harborModel).screen != "confirm" {
+		t.Fatalf("immediate Enter after returning from Details penetrated guard")
+	}
+}
+
+func TestReviewBlockedConflictHidesCommandAndCandidateHitsStayStable(t *testing.T) {
+	refA := herdrIdentity{Source: "herdr:claude", Agent: claudeClient, Kind: "id", Value: "aaaaaaaa-1111-4111-8111-111111111111"}
+	refB := herdrIdentity{Source: "herdr:claude", Agent: claudeClient, Kind: "id", Value: "bbbbbbbb-2222-4222-8222-222222222222"}
+
+	// 1. Blocked Claude Magpie recovery with 2 candidates must NOT display claude --resume before target choice.
+	bm := newHarborModel(&fakeApplicationService{})
+	bm.width, bm.height = 80, 24
+	bm.screen = "confirm"
+	bm.action = "query-resume"
+	bm.reviewed = session{
+		ID:          "cm-conflict",
+		Name:        "Claude Magpie conflict",
+		CLI:         claudeClient,
+		Mode:        "magpie",
+		InstanceID:  "gateway-a",
+		MagpieURL:   "http://127.0.0.1:3500",
+		MagpieModel: "api/alpha",
+		Started:     true,
+		Profile:     &profileBinding{ProfileID: "prof-cm", Client: claudeClient},
+		ClaudeEnvironment: &claudeSessionEnvironment{
+			ConfigDir:  "/fixture/claude",
+			AuthMethod: "magpie",
+			MagpieURL:  "http://127.0.0.1:3500",
+		},
+		Conversation: &conversationEvidence{Reference: refA, ObservedReference: &refB, Status: "conflict"},
+	}
+	bm.recoveryCandidates = []recoveryCandidate{
+		{Label: "Originally saved", Reference: refA},
+		{Label: "Last reported", Reference: refB},
+	}
+	bm.recoveryCursor = -1
+	bm.recoveryBlocked = "Magpie instance offline"
+	if bm.showRecoveryCommand() {
+		t.Fatal("showRecoveryCommand must be false for blocked conflicted session before candidate choice")
+	}
+	blockedPlain := ansi.Strip(bm.reviewLayout().view())
+	if strings.Contains(blockedPlain, "claude --resume") {
+		t.Fatalf("blocked conflicted Claude Magpie leaked recovery command:\n%s", blockedPlain)
+	}
+
+	// 2. Candidate hit rectangles (X, Y, W, H) stay identical before and after 1/2 selection,
+	// including when scrolled to offset 1 (where both candidates remain visible) and when overflow appears.
+	cm := bm
+	cm.width, cm.height = 46, 13
+	cm.recoveryBlocked = ""
+	cm.reviewOpenedAt = time.Time{}
+
+	findHit := func(p uiPage, id string) uiRect {
+		for _, h := range p.Hits {
+			if h.ID == id {
+				return h
+			}
+		}
+		t.Fatalf("missing hit %q", id)
+		return uiRect{}
+	}
+
+	before := cm.reviewLayout()
+	h0Before := findHit(before, "recovery-candidate:0")
+	h1Before := findHit(before, "recovery-candidate:1")
+
+	next, _ := cm.Update(uiKey("1"))
+	cm1 := next.(harborModel)
+	after1 := cm1.reviewLayout()
+	if got := findHit(after1, "recovery-candidate:0"); got != h0Before {
+		t.Fatalf("candidate 0 hit rect changed after key 1: before=%+v after=%+v", h0Before, got)
+	}
+	if got := findHit(after1, "recovery-candidate:1"); got != h1Before {
+		t.Fatalf("candidate 1 hit rect changed after key 1: before=%+v after=%+v", h1Before, got)
+	}
+
+	// At scroll=1 both candidates remain visible right below PinnedTop; pressing 2 keeps scroll=1 without jumping.
+	if after1.MaxScroll >= 1 {
+		cm1.scroll = 1
+		h0Scroll1 := findHit(cm1.reviewLayout(), "recovery-candidate:0")
+		next, _ = cm1.Update(uiKey("2"))
+		cm2 := next.(harborModel)
+		if cm2.scroll != 1 {
+			t.Fatalf("expected scroll=1 preserved when candidates visible, got %d", cm2.scroll)
+		}
+		if got := findHit(cm2.reviewLayout(), "recovery-candidate:0"); got != h0Scroll1 {
+			t.Fatalf("candidate 0 hit rect jumped at scroll=1: before=%+v after=%+v", h0Scroll1, got)
+		}
+	}
 }

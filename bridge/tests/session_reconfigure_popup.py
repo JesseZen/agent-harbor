@@ -20,6 +20,7 @@ def parse_args():
     p.add_argument("--codex", required=True, help="Native codex binary")
     p.add_argument("--output", default="", help="Optional directory to save sanitized ANSI frames")
     p.add_argument("--no-color", action="store_true")
+    p.add_argument("--ascii", action="store_true")
     return p.parse_args()
 
 
@@ -101,6 +102,8 @@ def main():
     if out_dir:
         out_dir.mkdir(parents=True, exist_ok=True)
 
+    ascii_mode = a.ascii or os.environ.get("AGENT_HARBOR_ASCII") == "1"
+    no_color_mode = a.no_color or ascii_mode
     env = {
         "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
         "TERM": "xterm-256color",
@@ -109,8 +112,10 @@ def main():
         "LANG": "en_US.UTF-8",
         "COLORTERM": "truecolor",
     }
-    if a.no_color:
+    if no_color_mode:
         env["NO_COLOR"] = "1"
+    if ascii_mode:
+        env["AGENT_HARBOR_ASCII"] = "1"
     for key, leaf in [
         ("HOME", "home"),
         ("XDG_CONFIG_HOME", "config"),
@@ -194,14 +199,22 @@ def main():
         launcher.chmod(0o700)
 
         tm("new-session", "-d", "-s", "app", "-x", "160", "-y", "45", str(launcher))
-        wait("⚓ F2")
-
-        for candidate in (root / "harbor/herdr/config").rglob("herdr.sock"):
-            st = candidate.stat()
-            recorded_herdr_sock = candidate
-            recorded_herdr_inode = (st.st_dev, st.st_ino)
-            break
-        assert recorded_herdr_sock is not None, "failed to locate fixture Herdr socket"
+        end_ready = time.time() + 25.0
+        while time.time() < end_ready:
+            out = capture()
+            if recorded_herdr_sock is None and (root / "harbor/herdr").is_dir():
+                for candidate in (root / "harbor/herdr").rglob("herdr.sock"):
+                    try:
+                        st = candidate.stat()
+                        recorded_herdr_sock = candidate
+                        recorded_herdr_inode = (st.st_dev, st.st_ino)
+                        break
+                    except OSError:
+                        continue
+            if recorded_herdr_sock is not None and any(tok in out for tok in ("Harbor ^B a", "⚓ F2", "agents")):
+                break
+            time.sleep(0.15)
+        assert recorded_herdr_sock is not None, f"failed to locate fixture Herdr socket:\n{capture()}"
 
         # Create an isolated Codex Profile and register mock Magpie instance.
         prof_out = run([root / "bin/agent-harbor", "profiles", "new", "Fixture"]).stdout
@@ -289,6 +302,11 @@ def main():
             keys("O")
             wait("Execution")
             wait("Model")
+            ansi_frame = tm("capture-pane", "-e", "-p", "-t", "app:0.0")
+            if no_color_mode:
+                assert "48;2;40;42;51" not in ansi_frame, f"emitted Harbor RGB SGR under NO_COLOR at {cols}x{rows}"
+            else:
+                assert "48;2;40;42;51" in ansi_frame, f"missing Harbor RGB SGR in color mode at {cols}x{rows}"
             if cols >= 100:
                 wait("Codex options")
                 wait("aihub/gpt-6.2-sol")

@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -175,6 +176,33 @@ func TestMagpieConnectionsSharedControlsNarrowRailNoColorAndASCII(t *testing.T) 
 		m = n.(harborModel)
 		if m.scroll != p.MaxScroll-1 {
 			t.Fatalf("single 'k' from bottom should step up immediately to %d, got %d", p.MaxScroll-1, m.scroll)
+		}
+
+		// Regression: confirming magpie-confirm clears conn:esc focus so subsequent Enter on magpie
+		// opens Manage providers instead of triggering Esc back to Sessions.
+		cm := newHarborModel(&fakeApplicationService{})
+		cm.screen = "magpie"
+		cm.reports = []instanceReport{{
+			magpieInstance: magpieInstance{ID: "ext-1", Kind: "external", Name: "External", Address: "http://127.0.0.1:3555"},
+			Health:         instanceVerified,
+		}}
+		next, _ := cm.Update(uiKey("s"))
+		cm = next.(harborModel)
+		if cm.screen != "magpie-confirm" || cm.uiFocus != "conn:esc" {
+			t.Fatalf("expected magpie-confirm with conn:esc focus, got screen=%q focus=%q", cm.screen, cm.uiFocus)
+		}
+		cm.reviewOpenedAt = time.Time{}
+		next, _ = cm.Update(uiKey("enter"))
+		cm = next.(harborModel)
+		if cm.uiFocus != "" {
+			t.Fatalf("expected uiFocus cleared after magpie-confirm Enter, got %q", cm.uiFocus)
+		}
+		next, _ = cm.Update(appMagpieDone{})
+		cm = next.(harborModel)
+		next, _ = cm.Update(uiKey("enter"))
+		cm = next.(harborModel)
+		if cm.screen != "magpie-confirm" || cm.action != "manage" {
+			t.Fatalf("expected Enter after completed gateway action to open manage confirmation, got screen=%q action=%q", cm.screen, cm.action)
 		}
 	})
 }

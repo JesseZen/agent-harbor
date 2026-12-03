@@ -114,7 +114,7 @@ def count_interior_split_dividers(inner_lines: list[str], inner_cols: int, divid
 
 def assert_narrow_scroll_rail_gap(inner_lines: list[str], ascii_mode: bool, context: str) -> None:
     """Assert overflowing narrow popup rows render a scrollRail with >=1 space breathing gap before it."""
-    rail_chars = ("#", "|") if ascii_mode else ("█", "│")
+    rail_chars = ("|", ":") if ascii_mode else ("█", "│")
     rail_rows = 0
     # Skip row 0 (header with ✕) and last 2 rows (docked shortcut footer).
     body_candidates = inner_lines[1:-2] if len(inner_lines) > 4 else inner_lines
@@ -311,8 +311,8 @@ def main():
                 assert div_rows >= 5, (
                     f"wide popup ({cols}x{rows}, inner={inner_cols}) missing split divider {divider_tok!r}:\n{screen}"
                 )
-                assert "Status" in screen and "Visibility" in screen, (
-                    f"wide Extensions right preview missing aligned KV fields:\n{screen}"
+                assert "Location" in screen and screen.count("Not installed") == 1, (
+                    f"wide Skills should show the built-in status once with its preview:\n{screen}"
                 )
             else:
                 assert div_rows == 0, (
@@ -405,6 +405,8 @@ def main():
 
                 # Re-check exited + blocked via Space & Up, then save with Ctrl+S.
                 ws.keys("Space", "Up", "Space")
+                selected = ws.wait("2 selected")
+                assert "Select at least one workspace event" not in selected, selected
                 ws.snapshot("extensions-ws-hook-multiselect", cols)
                 ws.keys("C-s")
                 saved_screen = ws.wait("notify-ci")
@@ -430,7 +432,8 @@ def main():
                 ws.keys("Tab", "Tab")
                 ws.keys("Space", "Down", "Space", "Down", "Space")
                 ws.keys("C-s")
-                ws.wait("Select at least one")
+                validation = ws.wait("Select at least one")
+                assert "Only unfocused" in validation, validation
                 ws.snapshot("extensions-ws-hook-validation", cols)
                 ws.keys("Escape")
                 ws.wait("notify-ci")

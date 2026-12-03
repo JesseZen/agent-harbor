@@ -491,7 +491,7 @@ func TestMouseSessionsKeyboardAfterWheelBringsCursorIntoView(t *testing.T) {
 	// Pressing down moves cursor to Row 01 and smoothly scrolls it back into view.
 	m = appKey(m, "down").(harborModel)
 	entries, _, scrollAfterDown := m.sessionListPlan(m.sessionGeometry())
-	itemTop, itemBottom, _, ok := m.sessionEntryBounds(entries, g.row, g.body)
+	itemTop, itemBottom, _, ok := m.sessionEntryBounds(entries, g.body)
 	if !ok || m.cursor != 1 {
 		t.Fatalf("down did not move cursor to 1: cursor=%d ok=%v", m.cursor, ok)
 	}

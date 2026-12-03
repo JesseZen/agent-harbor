@@ -68,6 +68,22 @@ func TestSessionsUIPracticalInnerSizes(t *testing.T) {
 		}
 	}
 }
+func TestSessionsUIRecoveryHeadingKeepsExactFrameWidth(t *testing.T) {
+	m := searchFixture()
+	m.width, m.height, m.screen = 105, 33, "detail"
+	m.sessions[0].Status = "Not started"
+	m.sessions[0].Runtime.Presence = "not_started"
+	view := m.View()
+	for _, line := range strings.Split(view, "\n") {
+		if ansi.StringWidth(line) != m.width {
+			t.Fatalf("detail row width %d, want %d: %q", ansi.StringWidth(line), m.width, line)
+		}
+	}
+	if !strings.Contains(view, "RECOVERY") || strings.Contains(view, "🛟") || strings.Contains(view, "not_started") {
+		t.Fatalf("details did not keep the plain Recovery heading and readable status:\n%s", view)
+	}
+}
+
 func TestSessionsSearchButtonDoesNotTypeShortcut(t *testing.T) {
 	m := searchFixture()
 	f := m.service.(*fakeApplicationService)

@@ -469,21 +469,18 @@ func (m *harborModel) ensureWSHookEventsMS() {
 	}
 }
 
+const workspaceHookEventsRequired = "Select at least one workspace event"
+
 func (m harborModel) extensionsWorkspaceHookAddPage() uiPage {
 	p := newUIPage(m.width, max(m.height, 256))
 	p.title("Extensions / Add Workspace Event Hook")
 	p.PinnedTop = 1
-	extNarrowWrap(&p, "muted", "Runs across all clients on idle / blocked / exited (sanitized payload, no credentials).")
+	p.FieldColumn = 18
+	extNarrowWrap(&p, "muted", "All clients · sanitized event payload")
 	noticeRow := -1
-	if m.ext.notice != "" {
+	if m.ext.notice != "" && m.ext.notice != workspaceHookEventsRequired {
 		noticeRow = len(p.Lines)
-		role := "warn"
-		if !m.ext.noticeWarn {
-			role = "value"
-		}
-		extNarrowWrap(&p, role, m.ext.notice)
-	} else {
-		p.line("")
+		extNarrowWrap(&p, "warn", m.ext.notice)
 	}
 
 	lineW := uiListLineWidth(p.Width)
@@ -518,7 +515,11 @@ func (m harborModel) extensionsWorkspaceHookAddPage() uiPage {
 	renderTextField(1, "Command", m.ext.wsHookCommand, "~/.config/harbor/notify.sh")
 
 	ms := m.wsHookEventsMultiSelect().WithSize(lineW, 3)
-	extNarrowBand(&p, "Events", ms.CountSummary("select >= 1"))
+	extNarrowBand(&p, "Events", ms.CountSummary("0 selected"))
+	if m.ext.notice == workspaceHookEventsRequired {
+		noticeRow = len(p.Lines)
+		extNarrowWrap(&p, "warn", m.ext.notice)
+	}
 	eventsStartY := len(p.Lines)
 	p.multiSelect(ms, m.ext.wsHookCursor == 2, m.extHoverTarget())
 	if m.ext.wsHookCursor == 2 {
@@ -583,6 +584,14 @@ func (m harborModel) extensionsWorkspaceHookAddPage() uiPage {
 }
 
 // --- Hooks Input & Actions ---
+
+func (m *harborModel) toggleWorkspaceHookEvent(value string) {
+	m.ext.wsHookEventsMS, _ = m.ext.wsHookEventsMS.ToggleValue(value)
+	if m.ext.notice == workspaceHookEventsRequired {
+		m.ext.notice = ""
+		m.ext.noticeWarn = false
+	}
+}
 
 func (m *harborModel) commitWSHookTextInput() {
 	switch m.ext.wsHookCursor {
@@ -695,7 +704,7 @@ func (m harborModel) extensionsHooksKeyInput(key tea.KeyMsg) (tea.Model, tea.Cmd
 		if m.ext.wsHookCursor == 2 {
 			switch k {
 			case " ", "space":
-				m.ext.wsHookEventsMS, _ = m.ext.wsHookEventsMS.ToggleCursor()
+				m.toggleWorkspaceHookEvent(m.ext.wsHookEventsMS.options[m.ext.wsHookEventsMS.Cursor()].resolved())
 			case "down", "j":
 				if m.ext.wsHookEventsMS.Cursor() < len(m.ext.wsHookEventsMS.options)-1 {
 					m.ext.wsHookEventsMS, _ = m.ext.wsHookEventsMS.Update(tea.KeyMsg{Type: tea.KeyDown})
@@ -845,7 +854,7 @@ func (m harborModel) extensionsHooksMouseClick(target string) (tea.Model, tea.Cm
 				break
 			}
 		}
-		m.ext.wsHookEventsMS, _ = m.ext.wsHookEventsMS.ToggleValue(evVal)
+		m.toggleWorkspaceHookEvent(evVal)
 		return m, nil, true
 	}
 	if strings.HasPrefix(target, "ext:wsh:") {
@@ -1058,7 +1067,7 @@ func (m harborModel) extensionsHooksActivate(id string, svc extensionsV2Service,
 		m.ensureWSHookEventsMS()
 		events := m.ext.wsHookEventsMS.SelectedValues()
 		if len(events) == 0 {
-			m.ext.notice = "Select at least one workspace event (Space to toggle)."
+			m.ext.notice = workspaceHookEventsRequired
 			m.ext.noticeWarn = true
 			m.scroll = 0
 			var focusCmd tea.Cmd

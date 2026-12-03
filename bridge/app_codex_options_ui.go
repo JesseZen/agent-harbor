@@ -205,6 +205,10 @@ func (m harborModel) codexOptionOverview(page *uiPage, split bool) int {
 		}
 		stepper := len(editor.quickChoicesFor(field)) > 1
 		hovered := m.rowHover == id || strings.HasPrefix(m.rowHover, id+":")
+		column := page.FieldColumn
+		if !split && page.Width < 60 && (field == optionModel || field == optionSandbox) {
+			page.FieldColumn = 3 + ansi.StringWidth(codexOptionLabels[field])
+		}
 		page.controlRow(uiControlRow{
 			ID:         hitID,
 			Label:      codexOptionLabels[field],
@@ -218,6 +222,7 @@ func (m harborModel) codexOptionOverview(page *uiPage, split bool) int {
 			Stepper:    stepper,
 			Drill:      !stepper,
 		})
+		page.FieldColumn = column
 	}
 	return focused
 }

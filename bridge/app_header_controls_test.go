@@ -520,6 +520,10 @@ func TestHeaderControlsPinnedScrollRailSizesHoverAndASCII(t *testing.T) {
 	t.Run("sizes_and_ascii", func(t *testing.T) {
 		t.Setenv("AGENT_HARBOR_ASCII", "1")
 		t.Setenv("NO_COLOR", "1")
+		ascii := m.renderedPage()
+		if !strings.HasSuffix(ansi.Strip(ascii.Lines[1]), ":") || ascii.target(m.width-1, 1) != "" || ascii.target(m.width-2, 1) != winCloseID {
+			t.Fatalf("ASCII track must retain the cell beside the close touch target:\n%s", ascii.view())
+		}
 		for _, size := range [][2]int{{160, 45}, {105, 33}, {57, 21}, {46, 15}, {41, 16}, {25, 3}} {
 			for _, scr := range []string{"sessions", "detail", "confirm", "cli-clients"} {
 				sm := newHarborModel(svc)

@@ -54,7 +54,7 @@ func assertExtNarrowScrollRailGap(t *testing.T, plainView string, width int, lab
 			continue
 		}
 		last := runes[len(runes)-1]
-		if last != '█' && last != '│' && last != '#' && last != '|' {
+		if last != '█' && last != '│' && last != ':' && last != '|' {
 			continue
 		}
 		sawRail = true
@@ -468,7 +468,7 @@ func TestExtensionsM5WorkspaceHookMultiSelectInteractionValidationAndRender(t *t
 		t.Fatalf("Tab to Events multi-select should blur text input: cursor=%d editing=%v", m.ext.wsHookCursor, m.extensionsEditingText())
 	}
 
-	// Uncheck all 3 events with Space / Down / Space / Down / Space -> verify "select >= 1" and validation block on Ctrl+S.
+	// Uncheck all 3 events with Space / Down / Space / Down / Space -> verify "0 selected" and validation block on Ctrl+S.
 	n, _ = m.Update(uiKey(" ")) // uncheck idle (0)
 	m = n.(harborModel)
 	n, _ = m.Update(uiKey("down")) // move to blocked (1)
@@ -483,14 +483,14 @@ func TestExtensionsM5WorkspaceHookMultiSelectInteractionValidationAndRender(t *t
 	if len(m.ext.wsHookEventsMS.SelectedValues()) != 0 {
 		t.Fatalf("expected 0 events selected after toggling all off, got %v", m.ext.wsHookEventsMS.SelectedValues())
 	}
-	if !strings.Contains(ansi.Strip(m.View()), "select >= 1") {
-		t.Fatalf("expected 'select >= 1' summary when 0 events checked:\n%s", ansi.Strip(m.View()))
+	if !strings.Contains(ansi.Strip(m.View()), "0 selected") {
+		t.Fatalf("expected '0 selected' summary when 0 events checked:\n%s", ansi.Strip(m.View()))
 	}
 
 	// Attempting Ctrl+S with 0 events must show warning notice, stay on screen, and NOT call UpsertWorkspaceHookV2.
 	n, cmd := m.Update(uiKey("ctrl+s"))
 	m = n.(harborModel)
-	if cmd != nil || m.screen != "extensions-workspace-hook-add" || !m.ext.noticeWarn || m.ext.notice != "Select at least one workspace event (Space to toggle)." {
+	if cmd != nil || m.screen != "extensions-workspace-hook-add" || !m.ext.noticeWarn || m.ext.notice != workspaceHookEventsRequired {
 		t.Fatalf("0-event save did not reject cleanly: screen=%q cmd=%v warn=%v notice=%q", m.screen, cmd != nil, m.ext.noticeWarn, m.ext.notice)
 	}
 
@@ -539,6 +539,9 @@ func TestExtensionsM5WorkspaceHookMultiSelectInteractionValidationAndRender(t *t
 	}
 	clickEvent("ext:wsh:ev:blocked")
 	clickEvent("ext:wsh:ev:exited")
+	if m.ext.notice != "" || strings.Contains(ansi.Strip(m.View()), workspaceHookEventsRequired) {
+		t.Fatalf("event clicks left stale validation: %s", m.View())
+	}
 	if m.ext.wsHookCursor != 2 || m.extensionsEditingText() {
 		t.Fatalf("clicking event did not focus Events field & blur input: field=%d editing=%v", m.ext.wsHookCursor, m.extensionsEditingText())
 	}
@@ -574,9 +577,9 @@ func TestExtensionsM5WorkspaceHookMultiSelectInteractionValidationAndRender(t *t
 				out := mm.View()
 				assertExtViewBoundsAndASCII(t, out, sz[0], sz[1], mode.ascii, fmt.Sprintf("wsh-%s-%dx%d", mode.name, sz[0], sz[1]))
 				if sz[0] == 60 && sz[1] == 12 {
-					assertExtNarrowScrollRailGap(t, ansi.Strip(out), sz[0], "wsh-short-60x12")
-					if !strings.Contains(ansi.Strip(out), "exited") {
-						t.Fatalf("wsh-short-60x12 focused-row scroll tracking hid focused event:\n%s", ansi.Strip(out))
+					plain := ansi.Strip(out)
+					if !strings.Contains(plain, "exited") || !strings.Contains(plain, "Only unfocused") {
+						t.Fatalf("wsh-short-60x12 must show both the focused event and the last field:\n%s", plain)
 					}
 				}
 			}
@@ -749,8 +752,13 @@ func TestExtensionsM5ReviewRegressions(t *testing.T) {
 	n, cmd = m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
 	m = settleApp(n, cmd).(harborModel)
 	plain46x15 := ansi.Strip(m.View())
-	if !strings.Contains(plain46x15, "Select at least one workspace event") {
-		t.Fatalf("validation warning scrolled out of 46x15 inner popup viewport:\n%s", plain46x15)
+	if !strings.Contains(plain46x15, workspaceHookEventsRequired) || !strings.Contains(plain46x15, "Only unfocused") {
+		t.Fatalf("validation and Only unfocused must fit the 46x15 popup:\n%s", plain46x15)
+	}
+	n, _ = m.Update(tea.KeyMsg{Type: tea.KeySpace})
+	m = n.(harborModel)
+	if m.ext.notice != "" || !strings.Contains(ansi.Strip(m.View()), "1 selected") {
+		t.Fatalf("event toggle left stale validation: %s", m.View())
 	}
 
 	// 3. P2 regression: first click on unfocused stepper row label focuses without mutating value; second click cycles.

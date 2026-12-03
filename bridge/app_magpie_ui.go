@@ -149,10 +149,14 @@ func (m harborModel) connectionPage() (uiPage, bool) {
 				val = r.Kind + " · " + val
 			}
 			isCur := i == m.instanceCursor && m.searchFocus != "magpie" && !strings.HasPrefix(m.uiFocus, "nav:")
+			label := r.Name
+			if r.Kind == "external" && r.Name == instanceName(r.Kind, r.Address) {
+				label = r.Address
+			}
 			items[i] = uiListItem{
 				ID:    id,
 				Icon:  magpieStatusGlyph(r.Health),
-				Label: r.Name,
+				Label: label,
 				Value: val,
 				Row:   m.rowStyle(id, isCur, false),
 			}
@@ -165,10 +169,13 @@ func (m harborModel) connectionPage() (uiPage, bool) {
 		}
 
 		sel := rows[min(m.instanceCursor, len(rows)-1)]
-		uiNarrowGroupBand(&p, "Selected instance", cleanUI(sel.Name))
-		uiReadOnlyKV(&p, "Address", orUnknown(sel.Address), 14)
-		uiReadOnlyKV(&p, "Ownership", orUnknown(sel.Kind), 14)
-		uiReadOnlyKV(&p, "Status", orUnknown(sel.Health), 14)
+		showAddress := sel.Kind != "external" || sel.Name != instanceName(sel.Kind, sel.Address)
+		if showAddress || sel.Detail != "" {
+			uiNarrowGroupBand(&p, "Selected instance", "")
+		}
+		if showAddress {
+			uiReadOnlyKV(&p, "Address", orUnknown(sel.Address), 14)
+		}
 		if sel.Detail != "" {
 			uiWrapRoleLines(&p, sel.Detail, "muted")
 		}

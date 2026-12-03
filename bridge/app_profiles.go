@@ -132,7 +132,7 @@ func (m harborModel) profilePage() (uiPage, bool) {
 	p.line(paint(fg("brand"), "Harbor · Profiles"))
 	p.PinnedTop = 1
 	p.tabs("profiles", m.uiHover, m.uiFocus)
-	uiReadOnlyKV(&p, "Current", m.activeProfileLabel(), 14)
+	uiReadOnlyKV(&p, "Current", m.activeProfileLabel(), 9)
 	uiNarrowGroupBand(&p, "Profiles", strconv.Itoa(len(m.profiles)))
 	actions := []uiAction{{ID: "profile:enter", Label: "Select", Key: "enter", Primary: true}, {ID: "profile:n", Label: "Create", Key: "n"}, {ID: "profile:r", Label: "Rename", Key: "r"}}
 	if m.profileCursor < len(m.profiles) {
@@ -160,7 +160,12 @@ func (m harborModel) profilePage() (uiPage, bool) {
 	count := max(1, available-len(p.Lines)-len(noticePage.Lines))
 	items := make([]uiListItem, len(m.profiles))
 	for i, row := range m.profiles {
-		label := row.Name + " · " + string(row.Kind)
+		label := row.Name
+		if row.Kind == profileIsolated {
+			label += " · isolated"
+		} else if row.Name != "Existing environment" {
+			label += " · existing"
+		}
 		id := "profile-row:" + row.ID
 		selected := m.activeProfile != nil && row.ID == m.activeProfile.ProfileID
 		items[i] = uiListItem{

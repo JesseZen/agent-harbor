@@ -174,6 +174,11 @@ func TestAccountsShowsProfileQuotaByAccountKey(t *testing.T) {
 			}
 		})
 	}
+	m.width, m.height, m.uiFocus = 39, 16, accountRowPrefix+"A"
+	narrow := ansi.Strip(m.View())
+	if !strings.Contains(narrow, "team@example.test ✓") || !strings.Contains(narrow, "27%") {
+		t.Fatalf("focused account and quota must both fit the narrow popup:\n%s", narrow)
+	}
 }
 
 func TestAccountQuotaResetFormat(t *testing.T) {

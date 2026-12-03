@@ -121,19 +121,19 @@ func (m harborModel) buildReviewBody(title string) uiPage {
 	p.PinnedTop = 1
 	lineW := uiNarrowSafeWidth(p.Width)
 	ellipsis := uiColumnEllipsis()
-	if !m.isEnterRecovery() || len(m.recoveryCandidates) < 2 {
+	if !m.isEnterRecovery() {
 		p.line(paint(fg("text"), ansi.Truncate(cleanUI(m.reviewed.Name), lineW, ellipsis)))
 	}
 	if m.isEnterRecovery() {
+		m.recoveryBody(&p)
 		if m.notice != "" && m.notice != m.recoveryBlocked {
 			uiWrapRoleLines(&p, m.notice, "warn")
 		}
-		if !m.choosingRecoveryTarget() && m.recoveryBlocked == "" && p.Height >= 16 {
+		if p.Height >= 16 {
 			uiNarrowGroupBand(&p, "Session", "")
 		}
-		m.recoveryBody(&p)
-		if (m.choosingRecoveryTarget() || m.recoveryBlocked != "") && p.Height >= 16 {
-			uiNarrowGroupBand(&p, "Session", "")
+		if !m.choosingRecoveryTarget() {
+			p.line(paint(fg("text"), ansi.Truncate(cleanUI(m.reviewed.Name), lineW, ellipsis)))
 		}
 		uiReadOnlyKV(&p, "Profile", m.profileDisplayLabel(m.reviewed.Profile), reviewKVColumn)
 	} else if p.Height >= 16 {
@@ -142,7 +142,16 @@ func (m harborModel) buildReviewBody(title string) uiPage {
 	if m.action == stopAndRemoveAction && m.reviewedObservation != nil {
 		uiReadOnlyKV(&p, "Status", runtimeLabel(*m.reviewedObservation), reviewKVColumn)
 	}
-	uiReadOnlyKV(&p, "Project", m.reviewed.WorkingDirectory, reviewKVColumn)
+	project := cleanUI(m.reviewed.WorkingDirectory)
+	projectWidth := lineW - min(reviewKVColumn, max(8, lineW*52/100))
+	if width := ansi.StringWidth(project); width > projectWidth {
+		tail := ansi.TruncateLeft(project, width-projectWidth+ansi.StringWidth(ellipsis), "")
+		if _, rest, ok := strings.Cut(tail, "/"); ok {
+			tail = "/" + rest
+		}
+		project = ellipsis + tail
+	}
+	uiReadOnlyKV(&p, "Project", project, reviewKVColumn)
 	claudeMagpie := claudeMagpieSession(m.reviewed)
 	client := m.reviewed.CLI
 	if claudeMagpie {
@@ -220,9 +229,8 @@ func (m harborModel) buildReviewBody(title string) uiPage {
 			uiReadOnlyKV(&p, "Last observed", observed, reviewKVColumn)
 		}
 	}
-	removeImpact := sessionRemoveImpact(m.reviewed.CLI)
-	impact := map[string]string{"start": "", "stop": "The conversation stays resumable.", "remove": removeImpact, "review-reference": "Save this review only. This does not resume the conversation.", "query-resume": "", "resume": "", "close-previous": "Close only the inspected idle shell; keep conversation and record."}[m.action]
-	impactRole := "muted"
+	impact := map[string]string{"start": "", "stop": "The conversation stays resumable.", "review-reference": "Save this review only. This does not resume the conversation.", "query-resume": "", "resume": "", "close-previous": "Close only the inspected idle shell; keep conversation and record."}[m.action]
+	impactRole := "text"
 	if m.action == stopAndRemoveAction {
 		impact = m.stopAndRemoveImpact()
 		if m.reviewedObservation != nil && m.reviewedObservation.Activity == "working" {
@@ -240,13 +248,13 @@ func (m harborModel) buildReviewBody(title string) uiPage {
 		} else if m.reviewed.CLI == agyClient {
 			uncertainty = "Shared OS Keychain login and external writers: unverified. Confirm the active Google account in agy before continuing."
 		}
-		uiWrapRoleLines(&p, uncertainty, "muted")
+		uiWrapRoleLines(&p, uncertainty, "text")
 		if !m.isEnterRecovery() && m.reviewed.Conversation != nil && m.reviewed.Conversation.Status != "observed" {
 			uiReadOnlyKV(&p, "Saved identity", m.reviewed.Conversation.Status, reviewKVColumn)
 		}
 	}
 	if (m.action == "query-resume" || m.action == "resume") && m.reviewed.Mode == "magpie" && !claudeMagpieSession(m.reviewed) {
-		uiWrapRoleLines(&p, "Routing group destinations can change.", "muted")
+		uiWrapRoleLines(&p, "Routing group destinations can change.", "text")
 	}
 	if m.action == "review-reference" && m.reviewed.Conversation != nil {
 		uiWrapRoleLines(&p, "Saved evidence: "+m.reviewed.Conversation.Status+" · choose explicitly", "warn")
@@ -276,6 +284,16 @@ func (m harborModel) reviewLayout() uiPage {
 	footer.shortcuts(actions, m.uiFocus)
 	if m.choosingRecoveryTarget() {
 		footer.Hint = "↑↓/jk select"
+	}
+	if m.action == "remove" {
+		bar := footer.shortcutBar()
+		impact := newUIPage(m.width, m.height)
+		uiWrapRoleLines(&impact, sessionRemoveImpact(m.reviewed.CLI), "text")
+		for i := range bar.Hits {
+			bar.Hits[i].Y += len(impact.Lines)
+		}
+		bar.Lines = append(impact.Lines, bar.Lines...)
+		return p.dockFooter(bar, m.height, m.scroll)
 	}
 	layout := p.withViewportFooter(footer, m.height, m.scroll)
 	if layout.MaxScroll > 0 {

@@ -656,8 +656,8 @@ func TestBackupTUIBackupNowAndSnapshotRollbackConfirm(t *testing.T) {
 	rbView := ansi.Strip(m.View())
 	for _, want := range []string{
 		"Restore Harbor state & Profiles only",
-		"Restore Harbor state & overwrite project files",
-		"Stop running sessions before rollback",
+		"Overwrite project files and restore Harbor state & Profiles",
+		"Stop running sessions",
 		"2 profiles",
 		"5 sessions",
 	} {
@@ -858,6 +858,12 @@ func TestBackupTUIAllFourViewportsNoColorAndASCII(t *testing.T) {
 
 				// 1. Main view (top and scrolled down to snapshots).
 				checkPage("main-top", m)
+				credentials := m
+				credentials.backup.cursor = backupRowCredentials
+				credentials.revealBackupSelection()
+				if !strings.Contains(ansi.Strip(credentials.View()), "Include credentials") {
+					t.Fatalf("main %dx%d truncated Include credentials: %s", w, h, credentials.View())
+				}
 				for i := 0; i < backupConfigRowCount+2; i++ {
 					n, _ := m.Update(uiKey("down"))
 					m = n.(settingsModel)
@@ -871,8 +877,18 @@ func TestBackupTUIAllFourViewportsNoColorAndASCII(t *testing.T) {
 				n, rbCmd := m.Update(uiKey("enter"))
 				rbModel := settleSettings(n.(settingsModel), rbCmd)
 				checkPage("rollback", rbModel)
-				if _, ok := findPageHit(rbModel.layout(), "backup:rb:opt:0"); !ok {
-					t.Fatalf("rollback %dx%d missing choiceRow [1] hit", w, h)
+				for id, want := range map[string]string{
+					"backup:rb:opt:0": "Restore Harbor state & Profiles only",
+					"backup:rb:opt:1": "Overwrite project files and restore Harbor state & Profiles",
+				} {
+					page := rbModel.layout()
+					hit, ok := findPageHit(page, id)
+					if !ok || !strings.Contains(strings.Join(strings.Fields(ansi.Strip(strings.Join(page.Lines[hit.Y:hit.Y+hit.H], " "))), " "), want) {
+						t.Fatalf("rollback %dx%d choice %s missing full impact %q:\n%s", w, h, id, want, page.view())
+					}
+					if page.target(hit.X, hit.Y+hit.H-1) != id {
+						t.Fatalf("rollback %dx%d choice continuation not clickable: %+v", w, h, hit)
+					}
 				}
 
 				// 3. Repo init dialog (top and scrolled to bottom toggle).
@@ -889,8 +905,8 @@ func TestBackupTUIAllFourViewportsNoColorAndASCII(t *testing.T) {
 					initModel = n.(settingsModel)
 				}
 				checkPage("init-bottom", initModel)
-				if _, ok := findPageHit(initModel.layout(), "backup:init:4"); !ok {
-					t.Fatalf("init-bottom %dx%d missing Include credentials hit", w, h)
+				if _, ok := findPageHit(initModel.layout(), "backup:init:4"); !ok || !strings.Contains(ansi.Strip(initModel.View()), "Include credentials") {
+					t.Fatalf("init-bottom %dx%d missing Include credentials: %s", w, h, initModel.View())
 				}
 			}
 		})

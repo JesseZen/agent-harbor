@@ -347,7 +347,8 @@ func TestEnterRecoveryChoiceUINoLayoutJumpMetadataAndSizes(t *testing.T) {
 
 				y0Before := hitY(beforePage, "recovery-candidate:0")
 				y1Before := hitY(beforePage, "recovery-candidate:1")
-				if y0Before < 0 || y1Before != y0Before+1 {
+				first, ok := findPageHit(beforePage, "recovery-candidate:0")
+				if !ok || y1Before != y0Before+first.H {
 					t.Fatalf("%s %v missing/misaligned candidate hits: y0=%d y1=%d", mode.name, sz, y0Before, y1Before)
 				}
 				if hitY(beforePage, "evidence") < 0 || hitY(beforePage, "review:esc") < 0 {
@@ -377,10 +378,9 @@ func TestEnterRecoveryChoiceUINoLayoutJumpMetadataAndSizes(t *testing.T) {
 					t.Fatalf("%s %v review:enter not enabled after selecting candidate 1", mode.name, sz)
 				}
 				plainAfter1 := cleanUI(after1Page.view())
-				if (!mode.ascii && sz[0] >= 57) || sz[0] >= 60 {
-					wantSavedTime := savedAt.Local().Format("Jan 2 15:04")
-					if !strings.Contains(plainAfter1, wantSavedTime) {
-						t.Fatalf("%s %v missing Originally saved ObservedAt %q:\n%s", mode.name, sz, wantSavedTime, plainAfter1)
+				for _, want := range []string{savedAt.Local().Format("Jan 2 15:04"), "herdr:"} {
+					if !strings.Contains(plainAfter1, want) {
+						t.Fatalf("%s %v missing candidate evidence %q:\n%s", mode.name, sz, want, plainAfter1)
 					}
 				}
 
@@ -710,7 +710,7 @@ func TestEnterRecoverySingleCandidateAlignedKVWithoutEmoji(t *testing.T) {
 		if strings.Contains(plain, "💬") || strings.Contains(plain, "› ") {
 			t.Fatalf("single-candidate recoveryBody leaked legacy field emoji or cursor:\n%s", plain)
 		}
-		if !strings.Contains(plain, "Conversation") || !strings.Contains(plain, "Saved conversation · 111") {
+		if !strings.Contains(plain, "Conversation") || !strings.Contains(plain, "Saved conversation · herdr:codex") || !strings.Contains(plain, "1111") {
 			t.Fatalf("single-candidate recoveryBody missing Conversation KV:\n%s", plain)
 		}
 		for i, line := range strings.Split(plain, "\n") {

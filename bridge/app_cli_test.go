@@ -787,6 +787,16 @@ func TestCLIUpdatingSharedProgressBarViewportScrollAndClamp(t *testing.T) {
 	if !strings.Contains(noColorRaw, "100%") {
 		t.Fatalf("cli-updating NO_COLOR=1 missing 100%%:\n%s", noColorRaw)
 	}
+	m.cli.jobs["codex"] = cliUpdateJob{
+		ClientID: "codex", ClientName: "Codex", Status: cliJobStatusRunning,
+		Stage: cliStageRunning, DisplayCommand: "codex update",
+		LogTail: []string{"Starting: codex update", "Checking release channel"},
+	}
+	indeterminate := m.View()
+	if !strings.Contains(indeterminate, "Running command") || !strings.Contains(indeterminate, "Checking release channel") ||
+		strings.Contains(indeterminate, "0%") || strings.Contains(indeterminate, "Starting:") {
+		t.Fatalf("indeterminate job must show one current phase and its output:\n%s", indeterminate)
+	}
 }
 
 func TestCLIClientsNarrowOverflowRailBreathingGapAndDetailClamp(t *testing.T) {

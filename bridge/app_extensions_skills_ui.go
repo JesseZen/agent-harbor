@@ -556,7 +556,7 @@ func (m harborModel) renderExtSkillFoldPreview(r *uiPage, entry extListEntry, wr
 	}
 }
 
-func (m harborModel) renderExtSkillPreview(r *uiPage, s *skillEntry, wrapW int) {
+func (m harborModel) renderExtSkillPreview(r *uiPage, s *skillEntry, wrapW int, split bool) {
 	if s == nil {
 		return
 	}
@@ -582,8 +582,11 @@ func (m harborModel) renderExtSkillPreview(r *uiPage, s *skillEntry, wrapW int) 
 	} else if m.ext.scope.EnvKind == extEnvAGY && !s.Toggleable {
 		statusStr, statusRole = "Active (auto-discovered)", "ok"
 	}
-	r.line(columnHeaderLine(s.Name, paint(fg("muted"), " · ")+paint(fg(statusRole), "● "+statusStr), false))
-	extPreviewKV(r, wrapW, "Status", statusStr, statusRole)
+	status := ""
+	if !split || s.BuiltInStatus != bundledSkillNotInstalled {
+		status = paint(fg(statusRole), " · "+statusStr)
+	}
+	r.line(columnHeaderLine(s.Name, status, false))
 	loc := s.Dir
 	if loc == "" {
 		loc = s.Path
@@ -604,7 +607,7 @@ func (m harborModel) renderExtSkillPreview(r *uiPage, s *skillEntry, wrapW int) 
 		}
 		extPreviewKV(r, wrapW, "Structure", structure, "value")
 	}
-	if vis := skillVisibilityLine(s.Visibility); vis != "" {
+	if vis := skillVisibilityLine(s.Visibility); vis != "" && vis != statusStr {
 		extPreviewKV(r, wrapW, "Visibility", vis, "value")
 	}
 	if s.Source != "" {

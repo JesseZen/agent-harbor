@@ -2061,7 +2061,7 @@ func TestRemoteListAndStep1SharedColumnsNarrowRailAndASCII(t *testing.T) {
 							continue
 						}
 						r := []rune(leftPart)
-						if len(r) >= 2 && (r[len(r)-1] == '█' || r[len(r)-1] == '│' || r[len(r)-1] == '#' || r[len(r)-1] == '|') {
+						if len(r) >= 2 && (r[len(r)-1] == '█' || r[len(r)-1] == '│' || r[len(r)-1] == ':' || r[len(r)-1] == '|') {
 							sawLeftRail = true
 							if r[len(r)-2] != ' ' {
 								t.Fatalf("remote-list %v ascii=%v left rail lacked 1-cell gap: %q", sz, asciiMode, leftPart)
@@ -2085,7 +2085,7 @@ func TestRemoteListAndStep1SharedColumnsNarrowRailAndASCII(t *testing.T) {
 				sawRail := false
 				for _, ln := range strings.Split(listPlain, "\n") {
 					r := []rune(ln)
-					if len(r) >= 2 && (r[len(r)-1] == '█' || r[len(r)-1] == '│' || r[len(r)-1] == '#' || r[len(r)-1] == '|') {
+					if len(r) >= 2 && (r[len(r)-1] == '█' || r[len(r)-1] == '│' || r[len(r)-1] == ':' || r[len(r)-1] == '|') {
 						sawRail = true
 						if r[len(r)-2] != ' ' {
 							t.Fatalf("remote-list %v ascii=%v touched rail without gap: %q", sz, asciiMode, ln)
@@ -2113,7 +2113,7 @@ func TestRemoteListAndStep1SharedColumnsNarrowRailAndASCII(t *testing.T) {
 							continue
 						}
 						r := []rune(leftPart)
-						if len(r) >= 2 && (r[len(r)-1] == '█' || r[len(r)-1] == '│' || r[len(r)-1] == '#' || r[len(r)-1] == '|') {
+						if len(r) >= 2 && (r[len(r)-1] == '█' || r[len(r)-1] == '│' || r[len(r)-1] == ':' || r[len(r)-1] == '|') {
 							sawLeftRail = true
 							if r[len(r)-2] != ' ' {
 								t.Fatalf("remote-add-target %v ascii=%v left rail lacked 1-cell gap: %q", sz, asciiMode, leftPart)
@@ -2132,7 +2132,7 @@ func TestRemoteListAndStep1SharedColumnsNarrowRailAndASCII(t *testing.T) {
 				sawRail := false
 				for _, ln := range strings.Split(step1Plain, "\n") {
 					r := []rune(ln)
-					if len(r) >= 2 && (r[len(r)-1] == '█' || r[len(r)-1] == '│' || r[len(r)-1] == '#' || r[len(r)-1] == '|') {
+					if len(r) >= 2 && (r[len(r)-1] == '█' || r[len(r)-1] == '│' || r[len(r)-1] == ':' || r[len(r)-1] == '|') {
 						sawRail = true
 						if r[len(r)-2] != ' ' {
 							t.Fatalf("remote-add-target %v ascii=%v touched rail without gap: %q", sz, asciiMode, ln)

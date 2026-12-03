@@ -252,11 +252,13 @@ def main():
                 split_rows = [ln for ln in inner_lines if divider_tok in ln]
                 assert not split_rows, f"narrow popup ({cols}x{rows}, inner={inner_cols}) unexpectedly rendered split divider:\n{screen}"
 
-                # Narrow single-column drills down into Details (SHA-256:) via Enter and returns via Esc.
+                # Compatibility stays on the opening frame; the fingerprint is in the technical details below.
                 ws.keys("Enter")
-                ws.wait("details")
-                ws.wait("SHA-256:")
+                detail = ws.wait("Status:")
                 ws.snapshot("cli-detail", cols)
+                if "SHA-256:" not in detail:
+                    ws.keys("PageDown")
+                ws.wait("SHA-256:")
                 ws.keys("Escape")
                 ws.wait("CLI clients")
 
@@ -277,7 +279,7 @@ def main():
                 ws.wait("CLI clients")
 
                 # Verify real background Herdr tab update on Claude Code:
-                # 1) Confirm -> live progress bar -> Esc keeps running -> auto-closes tab on success.
+                # 1) Confirm -> live command phase -> Esc keeps running -> auto-closes tab on success.
                 ws.keys("Down")  # Select Claude Code
                 ws.keys("u")
                 ws.wait("Update Claude Code")
@@ -285,7 +287,7 @@ def main():
                 ws.keys("Enter")
                 ws.wait("Updating Claude Code")
                 live_out = ws.wait("Checking Claude release channel")
-                assert "%" in live_out, f"live progress page missing shared progress bar percentage:\n{live_out}"
+                assert "Running command" in live_out and "0%" not in live_out and "Starting: claude update" not in live_out, live_out
                 ws.snapshot("cli-updating-live", cols)
                 ws.keys("Escape")
                 ws.wait("CLI clients")

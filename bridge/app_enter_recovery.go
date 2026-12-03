@@ -211,27 +211,16 @@ func (m harborModel) chooseRecoveryCandidate(index int) harborModel {
 	return m
 }
 
-func recoveryCandidateMeta(candidate recoveryCandidate, knownIDs ...string) string {
-	parts := make([]string, 0, 3)
-	if id := strings.TrimSpace(candidate.Reference.Value); id != "" {
-		parts = append(parts, shortConversationID(id))
-	}
-	if !candidate.Seen.IsZero() {
-		parts = append(parts, candidate.Seen.Local().Format("Jan 2 15:04"))
-	}
-	ids := append([]string{candidate.Reference.Value}, knownIDs...)
-	if title := sanitizeRecoveryTitle(candidate.Title, ids...); title != "" {
-		parts = append(parts, title)
-	}
-	return cleanUI(strings.Join(parts, " · "))
+func recoveryCandidateLabel(candidate recoveryCandidate) string {
+	return candidate.Label + " · " + shortConversationID(candidate.Reference.Value)
 }
 
-func recoveryCandidateText(candidate recoveryCandidate, knownIDs ...string) string {
-	label := cleanUI(candidate.Label)
-	if meta := recoveryCandidateMeta(candidate, knownIDs...); meta != "" {
-		return label + " · " + meta
+func recoveryCandidateMeta(candidate recoveryCandidate) string {
+	source := candidate.Reference.Source
+	if candidate.Seen.IsZero() {
+		return source
 	}
-	return label
+	return source + " · " + candidate.Seen.Local().Format("Jan 2 15:04")
 }
 
 func (m harborModel) recoveryBody(p *uiPage) {
@@ -251,36 +240,23 @@ func (m harborModel) recoveryBody(p *uiPage) {
 		} else {
 			p.line(paint(fg("section"), ansi.Truncate("Target selected (1/2 or ↑↓ to switch):", lineW, ellipsis)))
 		}
-		knownIDs := make([]string, 0, len(m.recoveryCandidates))
-		for _, c := range m.recoveryCandidates {
-			knownIDs = append(knownIDs, c.Reference.Value)
-		}
 		for index, candidate := range m.recoveryCandidates {
 			id := "recovery-candidate:" + strconv.Itoa(index)
-			row := m.rowStyle(id, index == m.recoveryCursor, false)
-			spec := uiChoiceRow{
-				ID:    id,
-				Key:   strconv.Itoa(index + 1),
-				Label: candidate.Label,
-				Meta:  recoveryCandidateMeta(candidate, knownIDs...),
-				Row:   row,
+			label, meta := recoveryCandidateLabel(candidate), recoveryCandidateMeta(candidate)
+			// Leave room for the choice marker, radio, and number in either glyph mode.
+			if titleWidth := lineW - 10 - ansi.StringWidth(label+" · "+meta+" · "); p.Width >= 90 && titleWidth >= 8 && candidate.Title != "" {
+				meta += " · " + ansi.Truncate(cleanUI(candidate.Title), titleWidth, ellipsis)
 			}
-			if p.Width < 90 && p.Width > 16 {
-				scratch := newUIPage(lineW+2, 2)
-				scratch.choiceRow(spec)
-				y := len(p.Lines)
-				if len(scratch.Lines) > 0 {
-					p.line(scratch.Lines[0])
-				}
-				if !row.disabled {
-					p.hit(id, 1, y, lineW, 1)
-				}
-			} else {
-				p.choiceRow(spec)
-			}
+			p.choiceRow(uiChoiceRow{
+				ID: id, Key: strconv.Itoa(index + 1),
+				Label: label, Meta: meta, Wrap: true,
+				Row: m.rowStyle(id, index == m.recoveryCursor, index == m.recoveryCursor),
+			})
 		}
 	} else if m.recoveryCursor >= 0 && m.recoveryCursor < len(m.recoveryCandidates) {
-		uiReadOnlyKV(p, "Conversation", recoveryCandidateText(m.recoveryCandidates[m.recoveryCursor]), reviewKVColumn)
+		candidate := m.recoveryCandidates[m.recoveryCursor]
+		uiReadOnlyKV(p, "Conversation", shortConversationID(candidate.Reference.Value), reviewKVColumn)
+		uiWrapRoleLines(p, candidate.Label+" · "+recoveryCandidateMeta(candidate), "text")
 	}
 	if m.previousPane.ShellPID > 0 {
 		uiWrapRoleLines(p, "The old shell stays open.", "text")

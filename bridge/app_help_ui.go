@@ -111,6 +111,9 @@ func documentLine(line string) string {
 	if strings.Contains(line, "\x1b[") {
 		return line
 	}
+	if strings.HasPrefix(line, "⚠ ") {
+		return paint(fg("warn"), line)
+	}
 	if label, value, ok := strings.Cut(line, ": "); ok && ansi.StringWidth(label) < 26 {
 		return paint(fg("text"), label+": ") + paint(fg("muted"), value)
 	}
@@ -119,9 +122,6 @@ func documentLine(line string) string {
 	}
 	if strings.HasPrefix(line, "Review connection · ") {
 		return paint(fg("section"), line)
-	}
-	if strings.HasPrefix(line, "⚠ ") {
-		return paint(fg("warn"), line)
 	}
 	return paint(fg("muted"), line)
 }

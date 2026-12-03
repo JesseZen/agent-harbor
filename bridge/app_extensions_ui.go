@@ -1112,11 +1112,14 @@ func extColumnsSpec() uiColumnsSpec {
 	}
 }
 
+func (m harborModel) extMainShowsSearch() bool {
+	return m.activeExtCategory() != extCatRules && (m.width >= 90 || m.ext.searching)
+}
+
 func (m harborModel) extMainGeometry() (top, bodyH, innerW, leftW, rightW int, split bool) {
-	// Title + tabs + scope bar + category bar + 3-line search box.
-	top = 7
-	if m.activeExtCategory() == extCatRules {
-		top = 4
+	top = 4
+	if m.extMainShowsSearch() {
+		top += 3
 	}
 	footer := newUIPage(m.width, m.height)
 	if !m.ext.searching {
@@ -1317,12 +1320,16 @@ func (m harborModel) renderExtCategoryBar(p *uiPage) {
 		segs := make([]catSeg, 0, len(allExtensionCategories))
 		for _, c := range allExtensionCategories {
 			label := c.Label()
-			if mode == 1 {
+			if mode > 0 {
 				label = c.ShortLabel()
-			} else if mode == 2 {
-				label = string([]rune(c.ShortLabel())[:1])
 			}
 			text := fmt.Sprintf("%d %s", c.Number(), label)
+			switch mode {
+			case 2:
+				text = label
+			case 3:
+				text = fmt.Sprintf("%d %c", c.Number(), label[0])
+			}
 			if mode == 0 && c != extCatRules {
 				if cnt, ok := m.extCategoryCount(c); ok {
 					text = fmt.Sprintf("%d %s %d", c.Number(), label, cnt)
@@ -1362,8 +1369,10 @@ func (m harborModel) renderExtCategoryBar(p *uiPage) {
 		segs, gap = buildSegs(1)
 	}
 	if totalW(segs, gap) > maxW {
-		mode = 2
 		segs, gap = buildSegs(2)
+	}
+	if totalW(segs, gap) > maxW {
+		segs, gap = buildSegs(3)
 	}
 
 	var b strings.Builder
@@ -1935,7 +1944,9 @@ func (m harborModel) extensionsPageRaw() (uiPage, bool) {
 	case extCatPlugins:
 		placeholder = "Filter installed plugins"
 	}
-	p.search(m.ext.filter, placeholder, m.ext.searching, m.input)
+	if m.extMainShowsSearch() {
+		p.search(m.ext.filter, placeholder, m.ext.searching, m.input)
+	}
 
 	footer := newUIPage(m.width, m.height)
 	if !m.ext.searching {
@@ -1955,12 +1966,12 @@ func (m harborModel) extensionsPageRaw() (uiPage, bool) {
 	entries, flatCount, vTop := m.extBuildEntries()
 	hasSnap := m.currentCategoryHasSnapshot()
 
-	if layout.Split {
+	if layout.Split && flatCount > 0 {
 		left, right := layout.newPanes()
 		leftNeedsRail := vTop > bodyH
 		lineW := layout.LeftWidth
 		if leftNeedsRail {
-			lineW = max(1, layout.LeftWidth-2)
+			lineW = max(1, layout.LeftWidth-3)
 		}
 		m.renderExtMainList(&left, entries, flatCount, lineW, hasSnap, cat)
 		if leftNeedsRail && len(left.Lines) > bodyH {
@@ -1970,10 +1981,10 @@ func (m harborModel) extensionsPageRaw() (uiPage, bool) {
 				row := ansi.Truncate(left.Lines[leftStart+i], lineW, ellipsis)
 				row += strings.Repeat(" ", max(0, lineW-ansi.StringWidth(row)))
 				glyph, role := uiColumnScrollGlyph(i, bodyH, len(left.Lines), leftStart)
-				left.Lines[leftStart+i] = row + " " + paint(fg(role), glyph)
+				left.Lines[leftStart+i] = row + " " + paint(fg(role), glyph) + " "
 			}
 		}
-		m.renderExtRightPreview(&right)
+		m.renderExtRightPreview(&right, true)
 		p.columns(left, right, uiColumnsOptions{
 			Height:        bodyH,
 			UseLeftScroll: true,
@@ -2120,6 +2131,9 @@ func (m harborModel) extStatusStrip() (string, string) {
 	if len(warns) > 0 {
 		return warns[0], "muted"
 	}
+	if m.width < 90 && !m.ext.searching && m.ext.filter != "" {
+		return "Filter: " + m.ext.filter, "value"
+	}
 	return "", "muted"
 }
 
@@ -2151,7 +2165,7 @@ func (m harborModel) renderExtListRow(e extListEntry, row uiRowStyle, lineW int)
 
 // --- Right Preview Pane Dispatcher ---
 
-func (m harborModel) renderExtRightPreview(r *uiPage) {
+func (m harborModel) renderExtRightPreview(r *uiPage, split bool) {
 	entry, ok := m.selectedExtEntry()
 	if !ok {
 		r.emptyState("Select an item to inspect its details.")
@@ -2162,7 +2176,7 @@ func (m harborModel) renderExtRightPreview(r *uiPage) {
 	case "skill-fold":
 		m.renderExtSkillFoldPreview(r, entry, wrapW)
 	case "skill":
-		m.renderExtSkillPreview(r, entry.skill, wrapW)
+		m.renderExtSkillPreview(r, entry.skill, wrapW, split)
 	case "bridge":
 		m.renderExtBridgePreview(r, entry.bridge, wrapW)
 	case "client-hook":
@@ -2183,7 +2197,7 @@ func (m harborModel) extensionsDetailPage() uiPage {
 		return secondaryDocument(m.width, m.height, "Extension details", "No item selected.", m.extensionsActions(), "", 0)
 	}
 	r := newUIPage(uiListLineWidth(m.width)+2, 4096)
-	m.renderExtRightPreview(&r)
+	m.renderExtRightPreview(&r, false)
 	lines := make([]string, 0, len(r.Lines)+4)
 	for _, l := range r.Lines {
 		lines = append(lines, ansi.Strip(l))
@@ -2843,7 +2857,7 @@ func (m harborModel) extensionsMouseInput(mouse tea.MouseMsg, wheelSteps int) (t
 			layout := resolveUIColumnLayout(m.width, bodyH, extColumnsSpec())
 			if layout.ContainsRight(mouse.X) {
 				_, right := layout.newPanes()
-				m.renderExtRightPreview(&right)
+				m.renderExtRightPreview(&right, true)
 				maxDetail := max(0, len(right.Lines)-bodyH)
 				m.ext.detailScroll = clampScroll(m.ext.detailScroll, delta*3, maxDetail)
 			} else {

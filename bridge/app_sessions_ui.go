@@ -312,14 +312,8 @@ type sessionListEntry struct {
 	view         sessionView
 	tree         sessionTreeMeta
 	top          int
+	height       int
 	firstInGroup bool
-}
-
-func (e sessionListEntry) height(rowH int) int {
-	if e.isHeader || e.isToggle {
-		return 1
-	}
-	return rowH
 }
 
 func (m harborModel) sessionListPlan(geometry sessionGeometry) ([]sessionListEntry, int, int) {
@@ -337,6 +331,7 @@ func (m harborModel) sessionListPlan(geometry sessionGeometry) ([]sessionListEnt
 			meta:     g.Meta,
 			groupID:  g.ID,
 			top:      top,
+			height:   1,
 		})
 		top++
 		for i, r := range g.Rows {
@@ -349,13 +344,19 @@ func (m harborModel) sessionListPlan(geometry sessionGeometry) ([]sessionListEnt
 					hidden:       r.Hidden,
 					index:        flatIdx,
 					top:          top,
+					height:       1,
 					firstInGroup: i == 0,
 				})
 				top++
 				flatIdx++
 				continue
 			}
+			height := rowH
+			if r.Tree.Active && flatIdx != m.cursor {
+				height = 1
+			}
 			entries = append(entries, sessionListEntry{
+				height:       height,
 				index:        flatIdx,
 				groupID:      r.GroupID,
 				view:         r.View,
@@ -363,7 +364,7 @@ func (m harborModel) sessionListPlan(geometry sessionGeometry) ([]sessionListEnt
 				top:          top,
 				firstInGroup: i == 0,
 			})
-			top += rowH
+			top += height
 			flatIdx++
 		}
 	}
@@ -372,7 +373,7 @@ func (m harborModel) sessionListPlan(geometry sessionGeometry) ([]sessionListEnt
 	if m.mouseListScreen == m.screen && m.mouseListStart >= 0 {
 		return entries, totalLines, clampScroll(m.mouseListStart, 0, maxScroll)
 	}
-	_, itemBottom, preferredTop, ok := m.sessionEntryBounds(entries, rowH, bodyH)
+	_, itemBottom, preferredTop, ok := m.sessionEntryBounds(entries, bodyH)
 	if !ok {
 		return entries, totalLines, 0
 	}
@@ -386,7 +387,7 @@ func (m harborModel) sessionListPlan(geometry sessionGeometry) ([]sessionListEnt
 	scrollTop = clampScroll(scrollTop, 0, maxScroll)
 	if rowH == 2 && bodyH >= rowH {
 		for _, entry := range entries {
-			if !entry.isHeader && !entry.isToggle && entry.top+1 == scrollTop && itemBottom <= entry.top+bodyH {
+			if entry.height == 2 && entry.top+1 == scrollTop && itemBottom <= entry.top+bodyH {
 				scrollTop = entry.top
 				break
 			}
@@ -395,7 +396,7 @@ func (m harborModel) sessionListPlan(geometry sessionGeometry) ([]sessionListEnt
 	return entries, totalLines, scrollTop
 }
 
-func (m harborModel) sessionEntryBounds(entries []sessionListEntry, rowH, bodyH int) (itemTop, itemBottom, preferredTop int, ok bool) {
+func (m harborModel) sessionEntryBounds(entries []sessionListEntry, bodyH int) (itemTop, itemBottom, preferredTop int, ok bool) {
 	flatCount := 0
 	for _, e := range entries {
 		if !e.isHeader {
@@ -408,7 +409,7 @@ func (m harborModel) sessionEntryBounds(entries []sessionListEntry, rowH, bodyH 
 	cursor := clampScroll(m.cursor, 0, flatCount-1)
 	for _, e := range entries {
 		if !e.isHeader && e.index == cursor {
-			h := e.height(rowH)
+			h := e.height
 			top := e.top
 			bottom := e.top + h
 			pref := top
@@ -467,7 +468,7 @@ func (m *harborModel) moveSessionCursorWithScroll(delta int) {
 	g = m.sessionGeometry()
 	entries, totalLines, _ = m.sessionListPlan(g)
 	maxScroll := max(0, totalLines-g.body)
-	itemTop, itemBottom, preferredTop, ok := m.sessionEntryBounds(entries, g.row, g.body)
+	itemTop, itemBottom, preferredTop, ok := m.sessionEntryBounds(entries, g.body)
 	if !ok {
 		m.mouseListStart = 0
 		m.mouseListScreen = ""
@@ -487,7 +488,7 @@ func (m *harborModel) moveSessionCursorWithScroll(delta int) {
 	nextScroll = clampScroll(nextScroll, 0, maxScroll)
 	if nextScroll != clampedCurrent && g.row == 2 && g.body >= g.row {
 		for _, entry := range entries {
-			if !entry.isHeader && !entry.isToggle && entry.top+1 == nextScroll && itemBottom <= entry.top+g.body {
+			if entry.height == 2 && entry.top+1 == nextScroll && itemBottom <= entry.top+g.body {
 				nextScroll = entry.top
 				break
 			}
@@ -950,7 +951,7 @@ func (m harborModel) sessionsLayout() uiPage {
 	}
 	bandPage := newUIPage(max(3, leftW+2-railReserve), 10)
 	for _, entry := range entries {
-		h := entry.height(g.row)
+		h := entry.height
 		if entry.top+h <= scrollTop || entry.top >= scrollTop+bodyH {
 			continue
 		}
@@ -994,7 +995,7 @@ func (m harborModel) sessionsLayout() uiPage {
 			left.line(m.renderSessionPrimaryLine(entry, row, lineW, split, suffixes[s.ID]))
 			rendered++
 		}
-		if !split && entry.top+1 >= scrollTop && len(left.Lines) < bodyH {
+		if h == 2 && entry.top+1 >= scrollTop && len(left.Lines) < bodyH {
 			left.line(m.renderSessionSecondaryLineForEntry(entry, row, lineW))
 			rendered++
 		}
@@ -1079,9 +1080,20 @@ func (m harborModel) sessionsLayout() uiPage {
 	}
 	if notice == "" && !split {
 		if s, ok := m.selected(); ok {
-			if warning := sessionAttention(s); warning != "" {
-				notice = warning
-				noticeRole = "warn"
+			if notice = sessionAttention(s); notice != "" {
+				switch notice {
+				case "Conversation identity pending; approve the client identity hook if prompted.":
+					notice = "ID pending. Approve hook if prompted."
+				case missingConversationRecovery:
+					notice = "No ID. Reassociate conversation."
+				case "Conversation identity needs review; inspect session details.":
+					notice = "ID unverified. Press i for details."
+				case "Conversation identity conflicts with the saved record.":
+					if sessionHasRecoverableConflictChoice(s) {
+						notice = "Conflicting IDs. Enter to choose."
+					}
+				}
+				noticeRole = "text"
 			}
 		}
 	}

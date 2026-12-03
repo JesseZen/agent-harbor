@@ -194,14 +194,18 @@ func uiColumnScrollGlyph(row, height, total, offset int) (string, string) {
 	size := max(1, height*height/total)
 	offset = max(0, min(offset, total-height))
 	start := (offset*(height-size) + (total-height)/2) / (total - height)
-	if row >= start && row < start+size {
+	return uiScrollGlyph(row >= start && row < start+size)
+}
+
+func uiScrollGlyph(thumb bool) (string, string) {
+	if thumb {
 		if asciiUI() {
-			return "#", "brand"
+			return "|", "brand"
 		}
 		return "█", "brand"
 	}
 	if asciiUI() {
-		return "|", "border"
+		return ":", "border"
 	}
 	return "│", "border"
 }

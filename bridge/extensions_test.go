@@ -891,8 +891,8 @@ func TestSettingsTwoColumnOmpStyleUnsavedAndNarrowMode(t *testing.T) {
 	wideView := p.view()
 	plainWide := cleanUI(wideView)
 	// Wide mode shows left column divider, both sections, and bottom description.
-	if !strings.Contains(plainWide, "│") || !strings.Contains(plainWide, "Workspace shortcuts") || !strings.Contains(plainWide, "Environment & Profiles") {
-		t.Fatalf("wide settings missing 2-column sections:\n%s", plainWide)
+	if !strings.Contains(plainWide, "│") || strings.Count(plainWide, "Workspace shortcuts") != 1 || strings.Count(plainWide, "Environment & Profiles") != 1 {
+		t.Fatalf("wide settings must show each section once:\n%s", plainWide)
 	}
 	if !strings.Contains(plainWide, "Open the Agent Harbor popup") {
 		t.Fatalf("missing bottom gray option description:\n%s", plainWide)
@@ -1466,40 +1466,40 @@ func makeFoldedSkillsFixture() []skillEntry {
 	}
 	for i := 1; i <= 25; i++ {
 		skills = append(skills, skillEntry{
-			ID: fmt.Sprintf("/codex/plugins/cache/mp/mattpocock-skills/1.0/skills/mp-skill-%02d/SKILL.md", i),
+			ID:   fmt.Sprintf("/codex/plugins/cache/mp/mattpocock-skills/1.0/skills/mp-skill-%02d/SKILL.md", i),
 			Name: fmt.Sprintf("mp-skill-%02d", i), Description: fmt.Sprintf("Matt Pocock skill %02d", i),
 			Scope: "codex-plugin", Source: "plugin (mattpocock-skills)",
-			Path: fmt.Sprintf("/codex/plugins/cache/mp/mattpocock-skills/1.0/skills/mp-skill-%02d/SKILL.md", i),
+			Path:    fmt.Sprintf("/codex/plugins/cache/mp/mattpocock-skills/1.0/skills/mp-skill-%02d/SKILL.md", i),
 			Enabled: i%5 != 0, Toggleable: true,
 			Visibility: skillVisibility{CodexVisible: true, CodexEnabled: i%5 != 0, Summary: "Codex"},
 		})
 	}
 	for i := 1; i <= 20; i++ {
 		skills = append(skills, skillEntry{
-			ID: fmt.Sprintf("/codex/plugins/cache/oai/openai-templates/1.0/skills/oai-tpl-%02d/SKILL.md", i),
+			ID:   fmt.Sprintf("/codex/plugins/cache/oai/openai-templates/1.0/skills/oai-tpl-%02d/SKILL.md", i),
 			Name: fmt.Sprintf("oai-tpl-%02d", i), Description: fmt.Sprintf("OpenAI template skill %02d", i),
 			Scope: "codex-plugin", Source: "plugin (openai-templates)",
-			Path: fmt.Sprintf("/codex/plugins/cache/oai/openai-templates/1.0/skills/oai-tpl-%02d/SKILL.md", i),
+			Path:    fmt.Sprintf("/codex/plugins/cache/oai/openai-templates/1.0/skills/oai-tpl-%02d/SKILL.md", i),
 			Enabled: true, Toggleable: true,
 			Visibility: skillVisibility{CodexVisible: true, CodexEnabled: true, Summary: "Codex (Enabled)"},
 		})
 	}
 	for i := 1; i <= 3; i++ {
 		skills = append(skills, skillEntry{
-			ID: fmt.Sprintf("/codex/skills/.system/sys-%02d/SKILL.md", i),
+			ID:   fmt.Sprintf("/codex/skills/.system/sys-%02d/SKILL.md", i),
 			Name: fmt.Sprintf("sys-helper-%02d", i), Description: "Codex built-in system skill",
 			Scope: "codex-system", Source: "codex (system)",
-			Path: fmt.Sprintf("/codex/skills/.system/sys-%02d/SKILL.md", i),
+			Path:    fmt.Sprintf("/codex/skills/.system/sys-%02d/SKILL.md", i),
 			Enabled: true, Toggleable: true,
 			Visibility: skillVisibility{CodexVisible: true, CodexEnabled: true, Summary: "Codex (Enabled)"},
 		})
 	}
 	for i := 1; i <= 2; i++ {
 		skills = append(skills, skillEntry{
-			ID: fmt.Sprintf("/agy/skills/agy-only-%02d/SKILL.md", i),
+			ID:   fmt.Sprintf("/agy/skills/agy-only-%02d/SKILL.md", i),
 			Name: fmt.Sprintf("agy-only-%02d", i), Description: "Antigravity only skill",
 			Scope: "agy-global", Source: "agy (~/.gemini/config/skills)",
-			Path: fmt.Sprintf("/agy/skills/agy-only-%02d/SKILL.md", i),
+			Path:    fmt.Sprintf("/agy/skills/agy-only-%02d/SKILL.md", i),
 			Enabled: false, Toggleable: false, Shareable: true,
 			Visibility: skillVisibility{CodexVisible: false, AGYVisible: true, Summary: "AGY"},
 		})
@@ -1754,7 +1754,7 @@ func TestExtensionsV2IndependentViewportScrollZeroJumpClickAndHoverCache(t *test
 	}
 	// Add a plugin fold row at the bottom as well.
 	skills = append(skills, skillEntry{
-		ID: "/codex/plugins/cache/x/demo-plug/1.0/skills/p1/SKILL.md",
+		ID:   "/codex/plugins/cache/x/demo-plug/1.0/skills/p1/SKILL.md",
 		Name: "plug-one", Description: "Plugin skill", Scope: "codex-plugin", Source: "plugin (demo-plug)",
 		Enabled: true, Toggleable: true, Visibility: skillVisibility{CodexVisible: true, CodexEnabled: true},
 	})

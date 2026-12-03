@@ -240,7 +240,10 @@ def main():
             ws.wait("[1]")
             ws.wait("[2]")
             ws.wait("Originally saved")
-            assert_clean_confirm(f"conflict-before-{cols}x{rows}")
+            conflict = assert_clean_confirm(f"conflict-before-{cols}x{rows}")
+            suffixes = ("11111111.1111", "22222222.2222") if ascii_mode else ("11111111…1111", "22222222…2222")
+            assert all(suffix in conflict for suffix in suffixes), conflict
+            assert "herdr:codex" in conflict and "Nov 29" in conflict, conflict
             ws.snapshot("review-conflict-before", cols)
 
             ws.keys("1")
@@ -249,7 +252,8 @@ def main():
             ws.snapshot("review-conflict-selected", cols)
 
             click("Details", from_bottom=True)
-            ws.wait("Back to decision")
+            details = ws.wait("Back to decision")
+            assert all(suffix in details for suffix in suffixes) and "herdr:codex" in details, details
             ws.snapshot("review-conflict-details", cols)
             click("Back to decision", from_bottom=True)
             ws.wait("[1]")

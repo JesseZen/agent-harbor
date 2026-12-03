@@ -1,5 +1,11 @@
 # UI 实机走查 — 2026-11-17
 
+## CNB 实机渲染整改（2026-12-04）
+
+基于 `1098a21` 的工作树已修复回滚选项和凭据标签裁切、恢复候选证据排序、移除影响提示、Hook 过期校验、Sessions 树密度与详情右框，并精简 Extensions、Connections、New session / Options、CLI clients、Settings、Accounts 和 Profiles 的显示。ASCII 滚动条使用 `|` 和 `:`。
+
+串行专项 Go 测试已通过。macOS arm64 的隔离 Herdr 0.9.5 / tmux 实机测试通过备份、恢复与移除、Sessions 树、Extensions、远端向导、Models、New session、CLI clients 和 Accounts 的外层四尺寸流程。Extensions 和 Review 另通过无色 ASCII 流程。独立顶栏脚本在等待旧启动横幅时超时，顶栏回归由 Go 测试及上述弹窗流程覆盖。CNB Linux amd64 的更新后画面待按受影响页面定向复看。
+
 ## TUI 共享组件底座（Bubbles + Glyph）与全仓旧页面合流（2026-12-03）
 
 已实现（共享组件层 `bridge/app_ui_{progress,columns,multiselect,inline_bar,list}.go` + `bridge/app_secondary_ui.go`，均附最小调用示例与单测）：

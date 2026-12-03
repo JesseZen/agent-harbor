@@ -404,6 +404,13 @@ func TestOptionsSteppersTabPaneAndCLIClientsJumpFromNewSession(t *testing.T) {
 	if !optModel.codexEditor.fieldModified(optionSandbox) {
 		t.Fatal("modified Sandbox option was not flagged as modified")
 	}
+	optModel.width, optModel.height = 39, 16
+	optModel.codexEditor.session = &sessionView{session: session{CLI: "codex", Mode: "magpie"}}
+	optModel.codexEditor.model = "aihub/gpt-6.2-sol"
+	compact := ansi.Strip(optModel.View())
+	if !strings.Contains(compact, "Workspace write") || !strings.Contains(compact, "aihub/gpt-6.2-sol") {
+		t.Fatalf("narrow Codex Options truncated the selected values:\n%s", compact)
+	}
 }
 
 func TestWorkbenchClientDrawerTieredOrderingFoldingAndFirstClassStepper(t *testing.T) {
@@ -638,7 +645,7 @@ func TestWorkbenchInlineChoiceBarMouseAndSharedColumnsScroll(t *testing.T) {
 	m.draft.Instance = "managed"
 	m.models = fake.Models
 	m.modelsInstance = "managed"
-	m.catalogCursor = 1 // aihub/gpt-6.2-sol
+	m.catalogCursor = 1                            // aihub/gpt-6.2-sol
 	m = clickTarget(m, "new-catalog-effort:seg:1") // low (0=Inherited, 1=low)
 	if got := m.catalogEfforts["aihub/gpt-6.2-sol"]; got != "low" {
 		t.Fatalf("new-catalog-effort:seg:1 got %q, want low", got)

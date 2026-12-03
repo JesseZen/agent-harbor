@@ -176,7 +176,7 @@ func TestUIColumnsFullHeightDividerHeaderStylesASCIIAndNoColor(t *testing.T) {
 		}
 	}
 
-	// 2. ASCII mode: emits " | " divider, "> " active header, "#"/"|" rail.
+	// 2. ASCII mode: emits " | " divider, "> " active header, "|"/":" rail.
 	t.Setenv("AGENT_HARBOR_ASCII", "1")
 	asciiPage := newUIPage(100, 12)
 	asciiPage.title("ASCII")
@@ -189,12 +189,12 @@ func TestUIColumnsFullHeightDividerHeaderStylesASCIIAndNoColor(t *testing.T) {
 	}
 	asciiPage.columns(l2, r2, uiColumnsOptions{Height: 8, RightScroll: 3})
 	asciiOut := asciiPage.finish(0).view()
-	asciiPlain := cleanUI(asciiOut)
+	asciiPlain := ansi.Strip(asciiOut)
 	if strings.Contains(asciiPlain, "│") || strings.Contains(asciiPlain, "▸") || strings.Contains(asciiPlain, "█") {
 		t.Fatalf("ASCII mode leaked unicode chrome:\n%s", asciiPlain)
 	}
-	if !strings.Contains(asciiPlain, " | ") || !strings.Contains(asciiPlain, "> Pane") || !strings.Contains(asciiPlain, "#") {
-		t.Fatalf("ASCII mode missing |, > Pane, or # rail:\n%s", asciiPlain)
+	if !strings.Contains(asciiPlain, " | ") || !strings.Contains(asciiPlain, "> Pane") || !strings.Contains(asciiPlain, ". | ") || !strings.Contains(asciiPlain, ". : ") {
+		t.Fatalf("ASCII mode missing divider, > Pane, or |/: rail:\n%s", asciiPlain)
 	}
 
 	// 3. NO_COLOR=1 mode: zero ANSI escape sequences.

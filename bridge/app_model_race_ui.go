@@ -106,11 +106,19 @@ func (m harborModel) raceModelsPage() uiPage {
 		listItems := make([]uiListItem, len(rows))
 		for i, cm := range rows {
 			gk, gtitle := catalogModelGroup(cm)
+			label := cm.ID
+			if provider, model, ok := strings.Cut(label, "/"); showGroups && ok && gk == "provider:"+strings.ToLower(provider) {
+				label = model
+			}
+			note := ""
+			if p.Width >= 60 {
+				note = catalogModelRowNote(cm, showGroups)
+			}
 			id := "race-model:" + cm.ID
 			listItems[i] = uiListItem{
 				ID:         id,
-				Label:      cm.ID,
-				Value:      catalogModelRowNote(cm, showGroups),
+				Label:      label,
+				Value:      note,
 				GroupKey:   gk,
 				GroupTitle: gtitle,
 				Row:        m.rowStyle(id, i == cursor && !m.race.modelsSearching, false),
@@ -139,16 +147,17 @@ func (m harborModel) raceModelsPage() uiPage {
 			effortText := "Efforts: none advertised"
 			if len(efforts) > 0 {
 				effortText = "Efforts: " + strings.Join(efforts, " · ")
+				if ansi.StringWidth(effortText) > lineW {
+					effortText = "Effort " + strings.Join(efforts, "/")
+				}
 				if focused.DefaultEffort != "" {
-					effortText += " (default: " + cleanUI(focused.DefaultEffort) + ")"
+					defaultNote := " (default: " + cleanUI(focused.DefaultEffort) + ")"
+					if ansi.StringWidth(effortText+defaultNote) <= lineW {
+						effortText += defaultNote
+					}
 				}
 			}
-			headParts := []string{cleanUI(focused.ID)}
-			if focused.DisplayName != "" && !sameModelToken(focused.DisplayName, focused.ID) {
-				headParts = append(headParts, cleanUI(focused.DisplayName))
-			}
-			headParts = append(headParts, effortText)
-			p.line(paint(fg("value"), ansi.Truncate(strings.Join(headParts, " · "), lineW, ellipsis)))
+			p.line(paint(fg("value"), ansi.Truncate(effortText, lineW, ellipsis)))
 			if infoLines >= 3 {
 				desc := cleanMagpieModelDescription(focused.Description, focused.MagpieLabel)
 				if desc == "" {

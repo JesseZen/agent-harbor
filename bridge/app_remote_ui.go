@@ -652,7 +652,7 @@ func (m harborModel) remoteWizardCheckPage() uiPage {
 			{ID: "remote-act:r", Label: "Re-check", Key: "r"},
 			{ID: "remote-act:esc", Label: "Back", Key: "esc"},
 		}, m.uiFocus)
-		footer.Hint = "↑↓/jk select · ←/→ cycle · space toggle · ctrl+s connect"
+		footer.Hint = "↑↓ select · ←→ cycle · Space toggle"
 	}
 	footerBar := footer.shortcutBar()
 
@@ -1039,8 +1039,10 @@ func (m harborModel) remoteWizardProgressPage() uiPage {
 	if m.width < 90 && m.width > 16 {
 		lineW = m.width - 3
 	}
-	for _, st := range w.steps {
-		p.line(renderRemoteStepLine(st, lineW))
+	if !w.setupFailed() {
+		for _, st := range w.steps {
+			p.line(renderRemoteStepLine(st, lineW))
+		}
 	}
 
 	wrapW := max(12, m.width-4)
@@ -1103,14 +1105,15 @@ func (m harborModel) remoteWizardProgressPage() uiPage {
 		footer.Hint = scrollHint
 
 	case w.setupFailed():
-		p.line("")
-		errMsg := strings.TrimSpace(cleanUI(w.setupErr))
-		if errMsg == "" {
-			errMsg = "Remote setup failed."
+		reason, _, _ := strings.Cut(w.setupErr, "\n")
+		reason, _, _ = strings.Cut(reason, ": exit status")
+		if w.setupErrIsNetwork {
+			reason = "Network issue during remote setup"
+			if cli, ok := findRemoteCLISpec(w.setupErrClientID); ok {
+				reason = "Network issue installing " + cli.Name
+			}
 		}
-		for _, line := range strings.Split(ansi.Wrap("Failed: "+errMsg, wrapW, ""), "\n") {
-			p.line(paint(fg("bad"), line))
-		}
+		uiWrapRoleLines(&p, "Failed: "+firstNonEmpty(reason, "Remote setup"), "bad")
 		if w.setupErrIsNetwork {
 			tip := ""
 			if w.failedOnCLIStep() {
@@ -1135,10 +1138,7 @@ func (m harborModel) remoteWizardProgressPage() uiPage {
 				tip = "Network issue reaching GitHub from server. Press s to download Harbor locally and upload over SSH."
 			}
 			if tip != "" {
-				p.line("")
-				for _, line := range strings.Split(ansi.Wrap("Tip: "+tip, wrapW, ""), "\n") {
-					p.line(paint(fg("warn"), line))
-				}
+				uiWrapRoleLines(&p, "Tip: "+tip, "text")
 			}
 		}
 		if w.setupLog && strings.TrimSpace(w.setupErrLog) != "" {
@@ -1162,6 +1162,16 @@ func (m harborModel) remoteWizardProgressPage() uiPage {
 			}
 		}
 
+		if !w.setupLog {
+			p.line("")
+			for _, step := range w.steps {
+				if step.State == remoteStepFailed {
+					step.Detail = ""
+				}
+				p.line(renderRemoteStepLine(step, lineW))
+			}
+		}
+
 		actions := []uiAction{}
 		hasPrimary := false
 		if w.failedOnCLIStep() {
@@ -1180,7 +1190,11 @@ func (m harborModel) remoteWizardProgressPage() uiPage {
 				actions = append(actions, uiAction{ID: "remote-act:s", Label: "Local upload", Key: "s", Primary: prim})
 			}
 			if w.canSkipFailedCLIs() {
-				actions = append(actions, uiAction{ID: "remote-act:d", Label: "Skip CLI & done", Key: "d"})
+				label := "Skip CLI & done"
+				if m.width < 50 {
+					label = "Skip CLI"
+				}
+				actions = append(actions, uiAction{ID: "remote-act:d", Label: label, Key: "d"})
 			}
 			actions = append(actions, uiAction{ID: "remote-act:r", Label: "Retry", Key: "r", Primary: !hasPrimary})
 		} else {
@@ -1201,6 +1215,8 @@ func (m harborModel) remoteWizardProgressPage() uiPage {
 			logLabel := "Full log"
 			if w.setupLog {
 				logLabel = "Hide log"
+			} else if m.width < 50 {
+				logLabel = "Log"
 			}
 			actions = append(actions, uiAction{ID: "remote-act:i", Label: logLabel, Key: "i"})
 		}

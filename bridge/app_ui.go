@@ -338,15 +338,18 @@ type uiChoiceRow struct {
 	Label string
 	Meta  string
 	Row   uiRowStyle
+	Wrap  bool
 }
 
 // choiceRow renders a reusable single-select radio option with an optional
 // shortcut badge ([1], [2]) and muted metadata suffix. It preserves NO_COLOR
-// and ASCII legibility, truncates cleanly to a single line without wrapping,
-// and registers the full row width as a mouse hit target.
+// and ASCII legibility and registers the option as a mouse hit target.
 func (p *uiPage) choiceRow(r uiChoiceRow) {
 	y := len(p.Lines)
 	lineW := max(1, p.Width-2)
+	if r.Wrap {
+		lineW = uiNarrowSafeWidth(p.Width)
+	}
 	active := r.Row.cursor || r.Row.selected
 
 	radio := "○ "
@@ -410,16 +413,34 @@ func (p *uiPage) choiceRow(r uiChoiceRow) {
 
 	writeSeg(prefixText, prefixStyle)
 	writeSeg(keyText, keyStyle)
-	writeSeg(labelText, labelStyle)
-	if metaText != "" && lineW-used >= 6 {
+	labelLines := []string{labelText}
+	if r.Wrap {
+		labelLines = strings.Split(ansi.Wrap(labelText, max(1, lineW-used), ""), "\n")
+	}
+	finishLine := func() {
+		b.WriteString(paint(r.Row.style("muted"), strings.Repeat(" ", lineW-used)))
+		p.line(b.String())
+		b.Reset()
+		used = 0
+	}
+	for i, line := range labelLines {
+		if i > 0 {
+			finishLine()
+			writeSeg("  ", labelStyle)
+		}
+		writeSeg(line, labelStyle)
+	}
+	if r.Wrap && metaText != "" && used+3+ansi.StringWidth(metaText) > lineW {
+		for _, line := range strings.Split(ansi.Wrap(metaText, max(1, lineW-2), ""), "\n") {
+			finishLine()
+			writeSeg("  "+line, metaStyle)
+		}
+	} else if metaText != "" && lineW-used >= 6 {
 		writeSeg(" · "+metaText, metaStyle)
 	}
-	if used < lineW {
-		b.WriteString(paint(r.Row.style("muted"), strings.Repeat(" ", lineW-used)))
-	}
-	p.line(b.String())
+	finishLine()
 	if !r.Row.disabled {
-		p.hit(r.ID, 1, y, lineW, 1)
+		p.hit(r.ID, 1, y, lineW, len(p.Lines)-y)
 	}
 }
 
@@ -859,10 +880,7 @@ func (p *uiPage) scrollRail(top, height, total, offset int) {
 	for y := 0; y < height && top+y < len(p.Lines); y++ {
 		line := ansi.Truncate(p.Lines[top+y], max(1, p.Width-2), "…")
 		line += strings.Repeat(" ", max(0, p.Width-2-ansi.StringWidth(line)))
-		glyph, role := "│", "border"
-		if y >= start && y < start+size {
-			glyph, role = "█", "brand"
-		}
+		glyph, role := uiScrollGlyph(y >= start && y < start+size)
 		p.Lines[top+y] = line + paint(fg(role), glyph)
 	}
 }

@@ -1,10 +1,16 @@
 # Harbor 视觉一致性检查
 
+## CNB 实机渲染整改（2026-12-04）
+
+回滚后果与恢复候选证据优先占用窄窗正文，移除影响贴近确认键，Hook 校验贴近 Events。Sessions 窄屏树只展开选中行的次级信息。Unicode 15 重渲中，救生圈字形只占一格，原始捕获为它留了两格。去掉字形后，`RECOVERY` 的右框由第 144 列回到第 145 列，与相邻行一致（列号从 0 起算）。Extensions 窄屏按 `/` 展开搜索，空列表使用单栏。Models 在供应商分组内显示模型变体，Remote 失败时在底栏提供处理键与日志入口，CLI clients 仅在有进度数据时显示百分比。
+
+CNB 定向复看覆盖 Snapshots & backup、恢复与移除、Sessions、Extensions、Connections、New session / Options、CLI clients、Settings、Accounts 和 Profiles。滚动区域复看 ASCII 滚动条，确认页复看无色模式下的后果文案。
+
 ## 全仓共享组件底座（Bubbles + Glyph）与旧页面视觉合流（2026-12-03）
 
 围绕 `Bubbles v1.0.0`（`textinput`、`viewport`、`progress`）、按需引入适配的 `Glyph` `multi-select`（`bdf0c6214d80`，MIT）与 Harbor 成熟页样板，沉淀出五套正交共享组件（`app_ui_progress.go`、`app_ui_columns.go`、`app_ui_multiselect.go`、`app_ui_inline_bar.go`、`app_ui_list.go`）并将 `secondaryDocument` 迁入统一视口底栏，分两波次完成全仓页面视觉收敛，彻底消灭业务页面中遗留的旧式 `p.field`（`› ` + 整行 `selBg` 底色 + 6 格装饰 emoji 槽位，现存调用 **0 处**）：
 
-- **双栏、列表与滚动条呼吸间距统一**：`New session`、Codex/AGY `Options`、`CLI clients`、`Remote`（列表及 Step 1/2）与 `Extensions` 统一使用 `app_ui_columns.go` 绘制 `>= 90` 列左右分栏、通底 `│` 竖线（ASCII `|`）、`▸ Title`（`brand` 青绿粗体）活动栏头与非活动栏降暗；`< 90` 列（外层 `100×30 → 57×21`、`80×24 → 41×16`、`60×24 → 46×15`）自动折叠为紧凑单列。所有可滚动列表、右栏预览与只读文档在 `< 90` 列溢出出现右侧比例 `scrollRail`（`█`/`│`，ASCII `#`/`|`）时均强制预留 **1 格右侧安全呼吸留白**，且鼠标点击热区严格止于空白列之前。
+- **双栏、列表与滚动条呼吸间距统一**：`New session`、Codex/AGY `Options`、`CLI clients`、`Remote`（列表及 Step 1/2）与 `Extensions` 统一使用 `app_ui_columns.go` 绘制 `>= 90` 列左右分栏、通底 `│` 竖线（ASCII `|`）、`▸ Title`（`brand` 青绿粗体）活动栏头与非活动栏降暗；`< 90` 列（外层 `100×30 → 57×21`、`80×24 → 41×16`、`60×24 → 46×15`）自动折叠为紧凑单列。所有可滚动列表、右栏预览与只读文档在 `< 90` 列溢出出现右侧比例 `scrollRail`（`█`/`│`，当时的 ASCII 为 `#`/`|`）时均强制预留 **1 格右侧安全呼吸留白**，且鼠标点击热区严格止于空白列之前。
 - **多选、档位条与只读确认壳统一**：`Remote › Step 2`（`AI CLIs` / `More CLIs`）与 `Extensions › Hooks › Add Workspace Event Hook`（`Events` 勾选框）共用 Glyph 适配的 `uiMultiSelect`，去掉嵌套外框与重复下划线头，统一呈现 `> [✓] Label`（ASCII `> [x]`、`Installed` 标 `✓`、只读标 `·`）并将已选计数合入 `groupBand`。`New session` 模型推理/变体条与 `Extensions` 插件市场筛选条共用 `uiInlineChoiceBar`（`◀ [active] · other ▶`）。会话恢复/停止移除确认页（`app_review_ui.go`）、运行中重配确认、`Magpie gateways` 摘要、`Profiles`、冲突恢复下半部及远端移除确认页统一采用无装饰 emoji 的左对齐只读键值对 `uiReadOnlyKV` + 自适应 `groupBand`（`< 16` 行矮窗自动省去横条保底栏完整可见）+ 固定两行快捷键底栏。`CLI clients` 更新页与 `Accounts` 详情 5h/7d 额度条统一复用 `uiProgressBar` / `renderProgressBar`。
 
 已在 macOS arm64 完成各共享组件与业务页面的多尺寸 × 彩色/`NO_COLOR=1`/`AGENT_HARBOR_ASCII=1` Go 帧回归测试，并通过基于 `popup_harness.py` 的 10 套隔离真实 `Herdr 0.9.5` / `tmux` 外层四尺寸（`160×45`、`100×30`、`80×24`、`60×24`）实机弹窗门禁（属真实终端 PTY 脱敏 ANSI 核验，非原生终端字体像素截图）。`render_terminal.cjs` Unicode 15 PNG 批量重渲染归档、Linux amd64 / 远端 SSH 弹窗视觉复核与原生终端像素截图待补。

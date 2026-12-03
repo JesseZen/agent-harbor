@@ -1119,6 +1119,9 @@ def main():
             )
             inspect_screen = capture()
             assert "Preview failed" not in inspect_screen, f"{cols}x{rows} rollback preview failed:\n{inspect_screen}"
+            impact = " ".join(" ".join(line.split("│")[-2].split()) for line in inspect_screen.splitlines() if line.count("│") >= 2)
+            assert "Restore Harbor state & Profiles only" in impact, inspect_screen
+            assert "Overwrite project files and restore Harbor state & Profiles" in impact, inspect_screen
             _, inspect_header = popup_header_row()
             assert "←" in inspect_header and "✕" in inspect_header, f"{cols}x{rows} inspect header missing ←/✕: {inspect_header!r}"
             save_ansi("backup-inspect", cols)

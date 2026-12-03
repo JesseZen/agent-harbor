@@ -903,14 +903,14 @@ func (m settingsModel) overviewLayout() uiPage {
 		rightW = max(16, p.Width-2-leftW-dividerW)
 	}
 
-	// Build right-column virtual lines (underlined section headings + items).
+	// Section headings replace the sidebar in single-column view.
 	type rightLine struct {
 		text     string
 		hitID    string
 		isCursor bool
 	}
 	var rLines []rightLine
-	showSectionHeaders := m.height >= 16 || split
+	showSectionHeaders := !split && m.height >= 16
 	for _, sec := range settingsSections {
 		secItems := []int{}
 		for _, item := range sec.items {

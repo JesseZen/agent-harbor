@@ -415,7 +415,7 @@ def main():
         )
         ws.keys("o")
         ws.wait_for(
-            lambda s: "Models ·" in s and "aihub/gpt-6.2-sol" in s and "Race (Web)" in s,
+            lambda s: "Models ·" in s and "gpt-6.2-sol" in s and "aihub/gpt-6.2-sol" not in s and "Race (Web)" in s,
             "160x45 Models catalog",
         )
         ws.snapshot("race-models", 160)
@@ -455,7 +455,7 @@ def main():
         # Layered Esc clears filter first while staying on Models, then top-right Back returns to Connections
         ws.keys("Escape")
         ws.wait_for(
-            lambda s: "Models ·" in s and "anthropic/claude-sonnet" in s,
+            lambda s: "Models ·" in s and "claude-sonnet" in s,
             "160x45 Esc clears filter",
         )
         ws.click_header_glyph("<" if args.no_color and os.environ.get("AGENT_HARBOR_ASCII") == "1" else "←")
@@ -479,7 +479,7 @@ def main():
             ws.wait("Connections")
             ws.keys("o")
             top_screen = ws.wait_for(
-                lambda s: "Models" in s and "aihub/gpt-6.2-sol" in s and "Race (Web)" in s,
+                lambda s: "Models" in s and "gpt-6.2-sol" in s and "Race (Web)" in s,
                 f"{cols}x{rows} Models top",
             )
             if not args.no_color:
@@ -489,7 +489,7 @@ def main():
             # Scroll down through grouped items via shared list viewport to the last group
             ws.keys(*(["Down"] * 8))
             scrolled_screen = ws.wait_for(
-                lambda s: "google/gemini-4-flash" in s and "Race (Web)" in s,
+                lambda s: "gemini-4-flash" in s and "Race (Web)" in s,
                 f"{cols}x{rows} Models scrolled to bottom",
             )
             if not args.no_color:

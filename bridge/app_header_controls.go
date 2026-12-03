@@ -72,7 +72,7 @@ func windowControlRow1Width(p uiPage, btnX, btnW int) int {
 	rowW := max(1, p.Width-1)
 	hasRightRail := false
 	if ansi.StringWidth(plain) == rowW {
-		trimmed := strings.TrimRight(plain, "│█|#")
+		trimmed := strings.TrimRight(plain, "│█|:")
 		if ansi.StringWidth(plain)-ansi.StringWidth(trimmed) == 1 {
 			hasRightRail = true
 			plain = trimmed

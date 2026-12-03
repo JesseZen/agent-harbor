@@ -149,7 +149,7 @@ func (m harborModel) visibleAGYModelRows() []agyModelPickerRow {
 				kind = "Variant"
 			}
 			note = kind + ": " + cleanUI(selected.Label)
-		} else if fam.Name == note {
+		} else {
 			note = ""
 		}
 		out = append(out, agyModelPickerRow{
@@ -385,7 +385,7 @@ func (m harborModel) attachNewCatalogEffortHits(p uiPage) uiPage {
 	for y, ln := range p.Lines {
 		plain := ansi.Strip(ln)
 		// Trim optional 1-cell right-edge scrollRail glyph when matching the bar line.
-		trimmed := strings.TrimRight(plain, "│█|# ")
+		trimmed := strings.TrimRight(plain, "│█|: ")
 		if strings.HasPrefix(plain, targetPlain) || (trimmed != "" && strings.HasPrefix(targetPlain, trimmed)) {
 			for _, h := range hits {
 				p.hit(h.ID, h.X, y+h.Y, h.W, h.H)
@@ -545,8 +545,9 @@ func (m harborModel) newSessionPage() (uiPage, bool) {
 			statusNote = cleanUI(m.agyModelsNotice)
 		}
 		extra := 0
+		showVariantDetail := p.Width >= 90 && p.Height >= 16
 		if focusedFamily != nil {
-			if p.Height >= 16 {
+			if showVariantDetail {
 				extra += 3
 			} else {
 				extra += 1
@@ -588,11 +589,11 @@ func (m harborModel) newSessionPage() (uiPage, bool) {
 			WindowStartFn: m.listWindowStart,
 		})
 		if focusedFamily != nil {
-			if p.Height >= 16 {
+			if showVariantDetail {
 				p.line("")
 			}
 			bar := buildAGYVariantInlineBar("new-agy-variant", *focusedFamily, focusedVariantIdx, max(1, p.Width-2))
-			bar.ShowDetail = uiBoolPtr(p.Height >= 16)
+			bar.ShowDetail = uiBoolPtr(showVariantDetail)
 			p.inlineChoiceBar(bar)
 		}
 		if statusNote != "" {

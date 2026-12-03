@@ -724,6 +724,12 @@ func (m harborModel) cliDetailPage() uiPage {
 		"Status: " + compatLabel,
 		"Source: " + cleanUI(cliSourceDisplay(st)),
 	}
+	if hasJob && job.Status == cliJobStatusRunning {
+		lines = append(lines, "Update: In progress")
+	}
+	if st.Capabilities != nil {
+		lines = append(lines, "", "Capabilities: "+cliCapabilitiesSummary(st.Capabilities))
+	}
 	if st.Version != "" {
 		lines = append(lines, "Version: "+cleanUI(st.Version))
 	}
@@ -744,21 +750,6 @@ func (m harborModel) cliDetailPage() uiPage {
 	}
 	if st.CheckError != "" {
 		lines = append(lines, "Update check error: "+cleanUI(st.CheckError))
-	}
-	if st.CustomPath != "" {
-		lines = append(lines, "Custom path override: "+cleanUI(st.CustomPath))
-	}
-	if st.Path != "" {
-		lines = append(lines, "Executable: "+cleanUI(st.Path))
-	}
-	if st.ResolvedPath != "" && st.ResolvedPath != st.Path {
-		lines = append(lines, "Resolved target: "+cleanUI(st.ResolvedPath))
-	}
-	if st.SHA256 != "" {
-		lines = append(lines, "SHA-256: "+cleanUI(st.SHA256))
-	}
-	if st.Capabilities != nil {
-		lines = append(lines, "", "Capabilities: "+cliCapabilitiesSummary(st.Capabilities))
 	}
 	if st.UpdateCommand != "" {
 		lines = append(lines, "System update command: "+cleanUI(st.UpdateCommand))
@@ -783,6 +774,18 @@ func (m harborModel) cliDetailPage() uiPage {
 	}
 	if st.Error != "" {
 		lines = append(lines, "", "⚠ "+cleanUI(st.Error))
+	}
+	if st.CustomPath != "" {
+		lines = append(lines, "Custom path override: "+cleanUI(st.CustomPath))
+	}
+	if st.Path != "" {
+		lines = append(lines, "Executable: "+cleanUI(st.Path))
+	}
+	if st.ResolvedPath != "" && st.ResolvedPath != st.Path {
+		lines = append(lines, "Resolved target: "+cleanUI(st.ResolvedPath))
+	}
+	if st.SHA256 != "" {
+		lines = append(lines, "SHA-256: "+cleanUI(st.SHA256))
 	}
 	lines = append(lines, "", "Updating or changing a CLI path affects future sessions only; running panes keep their current process. To pin or roll back manually, point a PATH symlink or Set custom path (p).")
 
@@ -913,8 +916,7 @@ func (m harborModel) cliUpdatingPage() uiPage {
 	footer.shortcuts(actions, "")
 
 	if !hasJob {
-		p.line(ansi.Truncate(paint(fg("value"), "Starting background update for "+cleanUI(name)+"…"), lineW, "…"))
-		p.line(ansi.Truncate(paint(fg("muted"), "Running sessions are unaffected."), lineW, "…"))
+		p.line(paint(fg("text"), "Starting…"))
 		return p.withViewportFooter(footer, m.height, m.cli.updatingScroll)
 	}
 
@@ -936,8 +938,8 @@ func (m harborModel) cliUpdatingPage() uiPage {
 
 	prog := summarizeCLIJobProgress(job)
 
-	// Managed download: 4-step checklist + shared Bubbles progress bar.
-	if job.Method == "managed" {
+	hasProgress := job.Percent > 0 || job.TotalBytes > 0 || job.Status == cliJobStatusSucceeded
+	if job.Method == "managed" && hasProgress {
 		p.line("")
 		activeIdx := prog.StageIndex
 		okG, actG, pendG := "✓", "●", "○"
@@ -964,16 +966,15 @@ func (m harborModel) cliUpdatingPage() uiPage {
 			}
 			p.line(ansi.Truncate(line, lineW, "…"))
 		}
+	} else if job.Method != "managed" || job.Status == cliJobStatusRunning {
 		p.line("")
-		p.progressBar(uiProgressBar{
-			Fraction: prog.Fraction,
-			Meta:     prog.Meta,
-			Role:     prog.Role,
-		})
-	} else {
-		p.line("")
-		stateText := "● Running command…"
+		stateText := "Running command…"
 		stateRole := "title"
+		if job.Stage == cliStageStarting {
+			stateText = "Starting…"
+		} else if job.Method == "managed" {
+			stateText = cliManagedStages[min(prog.StageIndex, len(cliManagedStages)-1)].Label
+		}
 		switch job.Status {
 		case cliJobStatusSucceeded:
 			stateText = "✓ " + firstNonEmpty(job.Message, "Update completed")
@@ -986,15 +987,14 @@ func (m harborModel) cliUpdatingPage() uiPage {
 			stateRole = "muted"
 		}
 		p.line(ansi.Truncate(paint(fg(stateRole), cleanUI(stateText)), lineW, "…"))
-
-		if job.Status == cliJobStatusRunning || job.Status == cliJobStatusSucceeded {
-			p.line("")
-			p.progressBar(uiProgressBar{
-				Fraction: prog.Fraction,
-				Meta:     prog.Meta,
-				Role:     prog.Role,
-			})
-		}
+	}
+	if hasProgress && (job.Method == "managed" || job.Status == cliJobStatusRunning || job.Status == cliJobStatusSucceeded) {
+		p.line("")
+		p.progressBar(uiProgressBar{
+			Fraction: prog.Fraction,
+			Meta:     prog.Meta,
+			Role:     prog.Role,
+		})
 	}
 
 	// Final result callout for managed jobs too.
@@ -1016,7 +1016,11 @@ func (m harborModel) cliUpdatingPage() uiPage {
 	}
 
 	// Render full live output / log tail; Bubbles viewport handles scrolling & scrollRail.
-	if len(job.LogTail) > 0 {
+	logTail := job.LogTail
+	if len(logTail) > 0 && logTail[0] == "Starting: "+job.DisplayCommand {
+		logTail = logTail[1:]
+	}
+	if len(logTail) > 0 {
 		p.line("")
 		label := "Output"
 		if job.Method == "managed" {
@@ -1024,7 +1028,7 @@ func (m harborModel) cliUpdatingPage() uiPage {
 		}
 		ruleW := max(2, lineW-ansi.StringWidth(label)-4)
 		p.line(ansi.Truncate(paint(fg("border"), "── ")+paint(fg("section"), label)+paint(fg("border"), " "+strings.Repeat("─", ruleW)), lineW, "…"))
-		for _, ln := range job.LogTail {
+		for _, ln := range logTail {
 			p.line(paint(fg("muted"), ansi.Truncate("  "+cleanUI(ln), lineW, "…")))
 		}
 	}

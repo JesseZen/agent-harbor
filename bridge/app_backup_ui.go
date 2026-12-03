@@ -163,7 +163,7 @@ func (m settingsModel) backupMainContent() uiPage {
 	case p.Width >= 52:
 		p.FieldColumn = 27
 	default:
-		p.FieldColumn = min(21, max(15, p.Width*44/100))
+		p.FieldColumn = 22
 	}
 	lineW := m.backupLineWidth(p.Width)
 
@@ -274,8 +274,7 @@ func (m settingsModel) backupMainContent() uiPage {
 	})
 
 	if m.backup.draftCfg.IncludeCredentials {
-		disclosure := "  ⚠ Encrypted in restic repo: stores Profile logins & Magpie data."
-		p.line(paint(fg("warn"), ansi.Truncate(cleanUI(disclosure), lineW, "…")))
+		uiWrapRoleLines(&p, "⚠ Encrypted in restic repo: stores Profile logins & Magpie data.", "warn")
 	}
 
 	if role, diag := m.backupStatusDiagnostic(); diag != "" {
@@ -499,7 +498,7 @@ func (m settingsModel) backupInitContent() uiPage {
 		p.hit(id, 1, startY, max(1, boxW-2), 4)
 	}
 
-	p.FieldColumn = min(24, max(16, p.Width*46/100))
+	p.FieldColumn = 22
 	credsVal, credsIdx := "Off", 0
 	if m.backup.initForm.includeCredentials {
 		credsVal, credsIdx = "On", 1
@@ -516,7 +515,7 @@ func (m settingsModel) backupInitContent() uiPage {
 		Stepper:    true,
 	})
 	if m.backup.initForm.includeCredentials {
-		p.line(paint(fg("warn"), ansi.Truncate("  ⚠ Encrypted in restic repo: stores Profile logins & Magpie data.", lineW, "…")))
+		uiWrapRoleLines(&p, "⚠ Encrypted in restic repo: stores Profile logins & Magpie data.", "warn")
 	}
 
 	if m.backup.busy {
@@ -551,10 +550,6 @@ func (m settingsModel) backupRollbackContent() uiPage {
 	p.Height = max(origH, 10000)
 	lineW := m.backupLineWidth(p.Width)
 
-	if origH >= 16 {
-		p.groupBand("Snapshot", shortID)
-	}
-
 	metaParts := []string{shortID}
 	if !rb.snapshot.Time.IsZero() {
 		metaParts = append(metaParts, rb.snapshot.Time.Local().Format("2006-01-02 15:04"))
@@ -568,6 +563,53 @@ func (m settingsModel) backupRollbackContent() uiPage {
 		metaParts = append(metaParts, host)
 	}
 	p.line(paint(fg("text"), ansi.Truncate("  "+cleanUI(strings.Join(metaParts, " · ")), lineW, "…")))
+
+	if origH >= 16 {
+		p.groupBand("Rollback target", "")
+	}
+
+	p.choiceRow(uiChoiceRow{
+		ID:    "backup:rb:opt:0",
+		Key:   "1",
+		Label: "Restore Harbor state & Profiles only",
+		Wrap:  true,
+		Row: uiRowStyle{
+			cursor:   rb.cursor == 0,
+			selected: !rb.overwriteProjects,
+			hovered:  m.hover == "backup:rb:opt:0",
+		},
+	})
+	p.choiceRow(uiChoiceRow{
+		ID:    "backup:rb:opt:1",
+		Key:   "2",
+		Label: "Overwrite project files and restore Harbor state & Profiles",
+		Wrap:  true,
+		Row: uiRowStyle{
+			cursor:   rb.cursor == 1,
+			selected: rb.overwriteProjects,
+			hovered:  m.hover == "backup:rb:opt:1",
+		},
+	})
+
+	toggleY := len(p.Lines)
+	toggleRow := uiRowStyle{
+		cursor:   rb.cursor == 2,
+		selected: rb.stopRunning,
+		hovered:  m.hover == "backup:rb:stop",
+	}
+	box := "[ ]"
+	if rb.stopRunning {
+		box = "[x]"
+	}
+	toggleText := toggleRow.marker() + box + " Stop running sessions"
+	toggleStyle := toggleRow.style("text")
+	if toggleRow.cursor {
+		toggleStyle = toggleStyle.Bold(true)
+	}
+	fitted := ansi.Truncate(toggleText, lineW, "…")
+	padded := fitted + strings.Repeat(" ", max(0, lineW-ansi.StringWidth(fitted)))
+	p.line(paint(toggleStyle, padded))
+	p.hit("backup:rb:stop", 1, toggleY, lineW, 1)
 
 	switch {
 	case rb.previewLoading:
@@ -591,9 +633,9 @@ func (m settingsModel) backupRollbackContent() uiPage {
 			}
 		}
 		summary := fmt.Sprintf("  %s · %d profiles · %d sessions · %d projects", modeLabel, profilesCount, sessionsCount, len(prev.Projects))
-		p.line(paint(fg("value"), ansi.Truncate(cleanUI(summary), lineW, "…")))
+		uiWrapRoleLines(&p, summary, "value")
 		if prev.Manifest != nil && prev.Manifest.IncludeCredentials {
-			p.line(paint(fg("warn"), ansi.Truncate("  ⚠ Includes encrypted Profile credentials & Magpie data.", lineW, "…")))
+			uiWrapRoleLines(&p, "⚠ Includes encrypted Profile credentials & Magpie data.", "warn")
 		}
 		if len(prev.Projects) > 0 {
 			maxShow := 2
@@ -627,58 +669,6 @@ func (m settingsModel) backupRollbackContent() uiPage {
 			p.line(paint(fg("warn"), ansi.Truncate("  ⚠ "+cleanUI(w), lineW, "…")))
 		}
 	}
-
-	if origH >= 16 {
-		p.groupBand("Rollback target", "")
-	}
-
-	overwriteMeta := ""
-	if rb.preview != nil && len(rb.preview.Projects) > 0 {
-		overwriteMeta = fmt.Sprintf("%d project(s)", len(rb.preview.Projects))
-	}
-	p.choiceRow(uiChoiceRow{
-		ID:    "backup:rb:opt:0",
-		Key:   "1",
-		Label: "Restore Harbor state & Profiles only",
-		Meta:  "projects untouched",
-		Row: uiRowStyle{
-			cursor:   rb.cursor == 0,
-			selected: !rb.overwriteProjects,
-			hovered:  m.hover == "backup:rb:opt:0",
-		},
-	})
-	p.choiceRow(uiChoiceRow{
-		ID:    "backup:rb:opt:1",
-		Key:   "2",
-		Label: "Restore Harbor state & overwrite project files",
-		Meta:  overwriteMeta,
-		Row: uiRowStyle{
-			cursor:   rb.cursor == 1,
-			selected: rb.overwriteProjects,
-			hovered:  m.hover == "backup:rb:opt:1",
-		},
-	})
-
-	// Checkbox toggle row: [x] Stop running sessions before rollback
-	toggleY := len(p.Lines)
-	toggleRow := uiRowStyle{
-		cursor:   rb.cursor == 2,
-		selected: rb.stopRunning,
-		hovered:  m.hover == "backup:rb:stop",
-	}
-	box := "[ ]"
-	if rb.stopRunning {
-		box = "[x]"
-	}
-	toggleText := toggleRow.marker() + box + " Stop running sessions before rollback"
-	toggleStyle := toggleRow.style("text")
-	if toggleRow.cursor {
-		toggleStyle = toggleStyle.Bold(true)
-	}
-	fitted := ansi.Truncate(toggleText, lineW, "…")
-	padded := fitted + strings.Repeat(" ", max(0, lineW-ansi.StringWidth(fitted)))
-	p.line(paint(toggleStyle, padded))
-	p.hit("backup:rb:stop", 1, toggleY, lineW, 1)
 
 	if m.backup.busy {
 		p.line(paint(fg("brand"), ansi.Truncate("⏳ "+cleanUI(m.backup.busyLabel), lineW, "…")))

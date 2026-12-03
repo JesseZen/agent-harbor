@@ -833,13 +833,20 @@ func (m harborModel) appendCodexAccountTable(p *uiPage) {
 			value := ansi.Truncate(accountQuotaCellStyled(usage, m.accountUsagePending, minutes, width, row.style), width, "…")
 			return value + paint(row.style("value"), strings.Repeat(" ", width-ansi.StringWidth(value)))
 		}
-		line := paint(row.style("text"), row.marker()+accountTableCell(accountName(account), nameWidth)) + icons + gap +
-			paint(row.style("value"), accountTableCell(accountPlan(account), planWidth)) + gap +
-			cell(300, shortWidth) + gap + cell(10080, weeklyWidth)
-		if account.Key != "" {
-			p.hit(id, 1, len(p.Lines), lineW, 1)
+		y := len(p.Lines)
+		name, marker := accountName(account), row.marker()
+		if p.Width < 50 && row.cursor && ansi.StringWidth(name) > nameWidth {
+			iconWidth := ansi.StringWidth(icons)
+			p.line(paint(row.style("text"), ansi.Truncate(marker+name, lineW-iconWidth, "…")) + icons)
+			name, marker = "", "  "
+			icons = paint(row.style("value"), strings.Repeat(" ", iconWidth))
 		}
-		p.line(line)
+		p.line(paint(row.style("text"), marker+accountTableCell(name, nameWidth)) + icons + gap +
+			paint(row.style("value"), accountTableCell(accountPlan(account), planWidth)) + gap +
+			cell(300, shortWidth) + gap + cell(10080, weeklyWidth))
+		if account.Key != "" {
+			p.hit(id, 1, y, lineW, len(p.Lines)-y)
+		}
 	}
 }
 

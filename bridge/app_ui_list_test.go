@@ -47,7 +47,7 @@ func assertListNarrowScrollRailGap(t *testing.T, plainView string, width int, la
 			continue
 		}
 		last := runes[len(runes)-1]
-		if last != '█' && last != '│' && last != '#' && last != '|' {
+		if last != '█' && last != '│' && last != ':' && last != '|' {
 			continue
 		}
 		if runes[len(runes)-2] != ' ' {

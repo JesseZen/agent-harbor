@@ -230,6 +230,11 @@ def main():
                 ws.wait("Session details")
                 det = ws.capture()
                 assert "Lineage" in det and "支付模块重构" in det and "@log" in det, f"details missing lineage:\n{det}"
+                detail_lines = det.splitlines()
+                border_col = next(str_cells(row[: row.rindex("│")]) for row in detail_lines if "Herdr agent" in row)
+                recovery_row = next(row for row in detail_lines if "RECOVERY" in row)
+                assert str_cells(recovery_row[: recovery_row.rindex("│")]) == border_col, recovery_row
+                assert "Not started" in det and "not_started" not in det, det
                 ws.snapshot("hier-details", cols)
                 ws.click_header_glyph(back_glyph)
                 ws.wait("拉取审计日志")

@@ -293,6 +293,17 @@ func TestModelRaceModelsResponsiveNoColorASCIIAndHeaderControls(t *testing.T) {
 		})
 	}
 
+	narrow := newRaceUITestModel(t, fake, 39, 16)
+	narrow.race.catalog = []catalogModel{
+		{ID: "anthropic/claude-sonnet-4-6-thinking", OwnedBy: "anthropic", SupportedEfforts: []string{"minimal", "low", "medium", "high", "xhigh"}, DefaultEffort: "high"},
+		{ID: "anthropic/claude-opus-4-6-thinking", OwnedBy: "anthropic"},
+		{ID: "anthropic/claude-haiku-4-5", OwnedBy: "anthropic"},
+	}
+	plain := ansi.Strip(narrow.raceModelsPage().view())
+	if !strings.Contains(plain, "claude-sonnet-4-6-thinking") || !strings.Contains(plain, "minimal/low/medium/high/xhigh") || strings.Contains(plain, "anthropic/claude") {
+		t.Fatalf("narrow grouped model must retain the variant suffix:\n%s", plain)
+	}
+
 	// Verify top-right window controls exist on race-models and q quits cleanly.
 	m := newRaceUITestModel(t, fake, 104, 33)
 	next, cmd := m.openModelRaceModels(m.reports[0])

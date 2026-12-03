@@ -1337,7 +1337,7 @@ func (m harborModel) renderRightClientDrawer(page *uiPage, bodyH int, active boo
 			case claudeClient:
 				wrapMuted(claudeClientProfileNote)
 			case agyClient:
-				wrapMuted("Uses official Google / Gemini Enterprise sign-in via shared OS Keychain. External account switches outside Harbor cannot be verified; Magpie routing is disabled.")
+				wrapMuted("Uses Google / Gemini Enterprise sign-in directly.")
 			default:
 				wrapMuted("Experimental native binary: identity and recovery depend on upstream Herdr hook reporting. Magpie routing is unavailable.")
 			}
@@ -1399,7 +1399,7 @@ func (m harborModel) renderRightConnectionDrawer(page *uiPage, bodyH int, active
 	if m.selectedClient() == agyClient {
 		page.columnHeader("Native sign-in", false)
 		page.line("")
-		appendBoundedNote(page, bodyH, "Antigravity CLI authenticates directly with Google / Gemini Enterprise using the shared OS Keychain.")
+		appendBoundedNote(page, bodyH, "Antigravity CLI uses Google / Gemini Enterprise sign-in directly.")
 		if len(page.Lines)+1 < bodyH {
 			page.line("")
 			appendBoundedNote(page, bodyH, "External /logout or account switches outside Harbor cannot be intercepted. Magpie gateway routing is disabled for Antigravity sessions.")
@@ -1653,8 +1653,12 @@ func (m harborModel) renderRightAGYModelDrawer(page *uiPage, bodyH int, active b
 	}
 
 	reserve := 0
+	showVariantDetail := m.width >= 90
 	if focusedFamily != nil {
-		reserve += 2
+		reserve++
+		if showVariantDetail {
+			reserve++
+		}
 	}
 	if statusNote != "" {
 		reserve++
@@ -1693,7 +1697,7 @@ func (m harborModel) renderRightAGYModelDrawer(page *uiPage, bodyH int, active b
 
 	if focusedFamily != nil && len(page.Lines) < bodyH {
 		bar := buildAGYVariantInlineBar("wb-agy-variant", *focusedFamily, focusedVariantIdx, w)
-		bar.ShowDetail = uiBoolPtr(len(page.Lines)+1 < bodyH)
+		bar.ShowDetail = uiBoolPtr(showVariantDetail && len(page.Lines)+1 < bodyH)
 		page.inlineChoiceBar(bar)
 	}
 	if statusNote != "" && len(page.Lines) < bodyH {
@@ -1923,9 +1927,6 @@ func (m harborModel) renderRightLaunchSummary(page *uiPage, bodyH int) {
 				page.line(line)
 			}
 		}
-	} else if client == agyClient && len(page.Lines)+2 <= bodyH {
-		page.line("")
-		appendBoundedNote(page, bodyH, "Shared OS Keychain login: external account switches outside Harbor cannot be verified.")
 	} else if m.newSessionUsesMagpie() && len(page.Lines)+2 <= bodyH {
 		page.line("")
 		appendBoundedNote(page, bodyH, "Opens a focused Herdr tab. Auxiliary calls may route to other providers.")

@@ -40,7 +40,7 @@ func cleanUI(s string) string {
 }
 func (m harborModel) details(s sessionView) string {
 	lines := []string{"🚢 " + cleanUI(s.Name), "Profile: " + m.profileDisplayLabel(s.Profile), statusDot(orUnknown(s.Status))}
-	lines = append(lines, kv("Presence", s.Runtime.Presence), kv("Runtime association", map[bool]string{true: "associated", false: "unassociated"}[s.Runtime.Associated]))
+	lines = append(lines, kv("Runtime association", map[bool]string{true: "associated", false: "unassociated"}[s.Runtime.Associated]))
 	if s.Runtime.RunVerified && !s.Runtime.Associated {
 		lines = append(lines, "Terminal run verified; Conversation identity unverified.")
 	}
@@ -182,7 +182,7 @@ func (m harborModel) details(s sessionView) string {
 		}
 	}
 	lines = append(lines, "", "💬 CONVERSATION", kv("Conversation", orUnknown(sessionConversationID(s.session))), kv("ID source", orUnknown(s.ConversationIDSource)), kv("Writer check", orUnknown(s.WriterLockCheck)))
-	lines = append(lines, "", "🛟 RECOVERY", kv("Herdr agent", orUnknown(s.HerdrAgentName)), kv("Recovery", orUnknown(s.Recovery)))
+	lines = append(lines, "", "RECOVERY", kv("Herdr agent", orUnknown(s.HerdrAgentName)), kv("Recovery", orUnknown(s.Recovery)))
 	if claudeMagpieSession(s.session) {
 		if cmd := exactClaudeRecoveryCommand(s.session); cmd != "" {
 			lines = append(lines, kv("Command", cmd))
@@ -264,7 +264,16 @@ func (m harborModel) confirmView() string {
 	if (m.action == "resume" || m.action == "query-resume") && m.reviewedSelection != nil {
 		model = m.reviewedSelection.Model
 	}
-	lines := []string{"🚢 " + m.reviewed.Name, "", kv("Project", m.reviewed.WorkingDirectory), kv("Client", orUnknown(m.reviewed.CLI)), kv("Connection", strings.TrimSpace(m.reviewed.Mode+" "+model))}
+	lines := []string{}
+	if m.isEnterRecovery() {
+		for _, candidate := range m.recoveryCandidates {
+			lines = append(lines, recoveryCandidateLabel(candidate), recoveryCandidateMeta(candidate))
+		}
+		if len(lines) > 0 {
+			lines = append(lines, "")
+		}
+	}
+	lines = append(lines, "🚢 "+m.reviewed.Name, "", kv("Project", m.reviewed.WorkingDirectory), kv("Client", orUnknown(m.reviewed.CLI)), kv("Connection", strings.TrimSpace(m.reviewed.Mode+" "+model)))
 	if m.showRecoveryCommand() {
 		target := m.selectedRecoveryTarget()
 		if cmd := firstNonEmpty(exactClaudeRecoveryCommand(target), exactAGYRecoveryCommand(target)); cmd != "" {
@@ -326,7 +335,10 @@ func (m harborModel) confirmView() string {
 	if m.isEnterRecovery() {
 		for _, candidate := range m.recoveryCandidates {
 			ref := candidate.Reference
-			lines = append(lines, "", recoveryCandidateText(candidate), kv("Source", ref.Source), kv("Kind", ref.Kind), kv("Reference", ref.Value))
+			lines = append(lines, "", recoveryCandidateLabel(candidate), kv("Kind", ref.Kind), kv("Reference", ref.Value))
+			if candidate.Title != "" {
+				lines = append(lines, kv("Title", candidate.Title))
+			}
 		}
 		if m.previousPane.PaneID != "" {
 			lines = append(lines, kv("Previous pane", m.previousPane.PaneID), kv("Terminal", m.previousPane.TerminalID))
@@ -356,7 +368,7 @@ func (m harborModel) confirmView() string {
 		}
 		lines = append(lines, note(m.stopAndRemoveImpact()))
 	case "remove":
-		lines = append(lines, "🗑 Remove only the Harbor record", note(sessionRemoveImpact(m.reviewed.CLI)))
+		lines = append(lines, sessionRemoveImpact(m.reviewed.CLI))
 	case "query-resume":
 		if m.reviewed.CLI != claudeClient {
 			lines = append(lines, "Development query candidate", note("Query proves syntax only. Conversation existence, login and external writers cannot be verified."), note("Resume confirms this saved conversation and connection in one step."))

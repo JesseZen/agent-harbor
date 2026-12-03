@@ -311,7 +311,7 @@ func TestAccountsOffersNoLoginAlongsideSavedAccounts(t *testing.T) {
 		}
 		next, cmd := m.Update(uiKey("enter"))
 		m = next.(harborModel)
-		if cmd != nil || m.screen != "accounts-signout-confirm" || !strings.Contains(m.View(), "Other saved logins stay available") {
+		if cmd != nil || m.screen != "accounts-signout-confirm" || !strings.Contains(m.View(), "Saved logins stay available") {
 			t.Fatal("activating sign-out skipped its review")
 		}
 		next, cmd = m.Update(uiKey("esc"))
@@ -336,7 +336,7 @@ func TestAccountsOffersNoLoginAlongsideSavedAccounts(t *testing.T) {
 	}
 }
 
-func TestAccountsRemovesSignedOutLoginFromRoster(t *testing.T) {
+func TestAccountsRetainsSignedOutLoginInRoster(t *testing.T) {
 	m, _ := formFixture()
 	binding := profileBinding{ProfileID: "signed-out"}
 	m.accountProfile = &binding
@@ -352,13 +352,8 @@ func TestAccountsRemovesSignedOutLoginFromRoster(t *testing.T) {
 	if m.accountSnapshot == nil || m.currentAccount(snapshot.Accounts[0].Key) {
 		t.Fatal("signed-out login remains selected")
 	}
-	for _, account := range m.accountSnapshot.Accounts {
-		if account.Key == snapshot.Accounts[0].Key {
-			t.Fatalf("signed-out login remains in roster: %+v", m.accountSnapshot.Accounts)
-		}
-	}
-	if len(m.accountSnapshot.Accounts) == 0 {
-		t.Fatal("other saved login was removed")
+	if len(m.accountSnapshot.Accounts) != 2 {
+		t.Fatalf("confirmed sign-out removed a saved login: %+v", m.accountSnapshot.Accounts)
 	}
 }
 

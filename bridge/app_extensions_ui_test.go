@@ -141,6 +141,39 @@ func TestExtensionsM5AlignedPreviewKVAndColumnsSplitNarrow(t *testing.T) {
 	assertExtNarrowScrollRailGap(t, ansi.Strip(narrow60), 60, "extensions-main-60x24")
 }
 
+func TestExtensionsProjectWheelKeepsApplyTargetVisible(t *testing.T) {
+	f, _, binding, _, _, _, _ := extTestFixture(t)
+	m := newHarborModel(f)
+	m.screen = "extensions-project"
+	m.width, m.height = 60, 24
+	m.ext.initialized = true
+	m.ext.scope = normalizeExtensionScope(extensionScope{EnvKind: extEnvCodex, Binding: &binding})
+	m.ext.projectChoices = []string{""}
+	for i := 1; i <= 40; i++ {
+		m.ext.projectChoices = append(m.ext.projectChoices, fmt.Sprintf("/fixtures/project-%02d", i))
+	}
+	m.ext.projectCursor = 8
+
+	for range 9 {
+		next, _ := m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress, X: 4, Y: 7})
+		m = next.(harborModel)
+	}
+	view := ansi.Strip(m.View())
+	marked := false
+	for _, line := range strings.Split(view, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "> ") && strings.Contains(line, "project-17") {
+			marked = true
+		}
+	}
+	if m.ext.projectCursor != 17 || !marked {
+		t.Fatalf("wheel left cursor at %d:\n%s", m.ext.projectCursor, view)
+	}
+	m = appKey(m, "enter").(harborModel)
+	if m.screen != "extensions" || m.ext.scope.ProjectDir != "/fixtures/project-17" {
+		t.Fatalf("Enter applied %q on %s", m.ext.scope.ProjectDir, m.screen)
+	}
+}
+
 func TestExtensionsM5SubscreenListScrollingAndClampScroll(t *testing.T) {
 	f, p1, b1, p2, _, pAGY, _ := extTestFixture(t)
 	scope1 := normalizeExtensionScope(extensionScope{EnvKind: extEnvCodex, Binding: &b1})

@@ -298,6 +298,9 @@ func (m harborModel) handleWindowControlMouse(msg tea.Msg) (tea.Model, tea.Cmd, 
 	if mouse.Action != tea.MouseActionPress || mouse.Button != tea.MouseButtonLeft {
 		return m, nil, true
 	}
+	if m.screen == "new-form" && m.formDiscardConfirm {
+		return m.newFormWorkbenchInput(uiKey("esc"))
+	}
 	if target == winCloseID {
 		if m.hasUnsavedOptionsOnClose() && !m.closeWarned {
 			m.closeWarned = true

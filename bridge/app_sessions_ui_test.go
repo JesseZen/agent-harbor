@@ -7,7 +7,9 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/muesli/termenv"
 )
 
 func sessionsClick(t *testing.T, m harborModel, id string) harborModel {
@@ -86,6 +88,46 @@ func TestSessionsSearchButtonDoesNotTypeShortcut(t *testing.T) {
 	m = sessionsClick(t, m, "nav:settings")
 	if m.settings == nil {
 		t.Fatal("settings navigation")
+	}
+}
+
+func TestSessionsSearchShowsMovingCursor(t *testing.T) {
+	oldProfile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	t.Cleanup(func() { lipgloss.SetColorProfile(oldProfile) })
+	t.Setenv("TERM", "xterm-256color")
+	for _, width := range []int{60, 80, 160} {
+		for _, mode := range []string{"color", "no-color", "ascii"} {
+			t.Run(fmt.Sprintf("%d/%s", width, mode), func(t *testing.T) {
+				t.Setenv("NO_COLOR", "")
+				t.Setenv("AGENT_HARBOR_ASCII", "")
+				switch mode {
+				case "no-color":
+					t.Setenv("NO_COLOR", "1")
+				case "ascii":
+					t.Setenv("AGENT_HARBOR_ASCII", "1")
+				}
+				m := searchFixture()
+				m.width, m.height = width, 24
+				m = keySearch(keySearch(m, "/"), "Harbor")
+
+				cursorLine := func(m harborModel) string {
+					for _, line := range m.sessionsLayout().Lines {
+						line = strings.TrimSpace(ansi.Strip(line))
+						if strings.HasPrefix(line, "> ") {
+							return line
+						}
+					}
+					return ""
+				}
+				before := cursorLine(m)
+				m = keySearch(m, "down")
+				after := cursorLine(m)
+				if m.searchFocus != "sessions" || !m.input.Focused() || !strings.Contains(before, "Harbor API") || !strings.Contains(after, "Other project") {
+					t.Fatalf("search focus=%q, cursor before=%q after=%q", m.searchFocus, before, after)
+				}
+			})
+		}
 	}
 }
 

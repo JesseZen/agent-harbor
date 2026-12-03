@@ -35,6 +35,10 @@ captured reference stop before recovery confirmation and require explicit
 association with the original Conversation. Normal identity observations do not
 produce warning banners; blocking summaries stay brief and details retain evidence.
 
+Resizing the New session popup keeps the active drawer and its search open.
+Esc steps back through the search and drawer. Leaving the form with edits
+through Esc or Back requires confirmation to discard the draft.
+
 Claude Code supports Native and Magpie connections. A Claude-only installation
 can open Harbor. In New session, choose an isolated Profile or a registered existing
 Claude environment. When several Profiles are available, use the Profile
@@ -275,9 +279,8 @@ must not be assumed after recreation. See [remote workspaces](remote-workspaces.
 Accounts selects the login for the displayed Profile's Codex home; Connections
 selects where model requests go. Accounts offers official login through bundled
 `codex-auth`, saved logins, and “Not signed in” in the same list. Sign-out
-requires confirmation and removes the logged-out active account while retaining
-other saved accounts. The check mark represents the stored login, not the login
-in an already-running window.
+requires confirmation, clears the Profile's current Codex login and retains
+all saved accounts. The check mark represents the Profile's current stored login.
 
 New Native and signed-in caller-only Magpie Codex runs use a private official
 App Server automatically, without a switch or version allowlist. If the server

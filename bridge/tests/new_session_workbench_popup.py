@@ -320,6 +320,26 @@ def main():
         ws.keys("Enter")
         ws.wait_for(lambda s: "> Model" in s and "Gemini 4 Neon (High)" in s, "Applied AGY model")
 
+        ws.keys("j", "j", "Enter")
+        ws.keys("-l", "agy-draft")
+        ws.keys("Enter", "k", "k", "Enter", "/")
+        ws.keys("-l", "neon")
+        ws.resize(80, 24)
+        ws.wait_for(lambda s: active_prefix + "Antigravity model" in s and "neon" in s, "Narrow model search")
+        ws.snapshot("wb-narrow-model-search", 80)
+        ws.keys("Escape")
+        ws.wait("Filter models")
+        ws.keys("Escape")
+        ws.wait("Apply model")
+        ws.keys("Escape")
+        ws.wait("Gemini 4 Neon (High)")
+        ws.keys("Escape")
+        ws.wait("Discard session draft?")
+        ws.snapshot("wb-narrow-discard", 80)
+        ws.keys("Escape")
+        ws.resize(160, 45)
+        ws.wait_for(lambda s: "agy-draft" in s and "Gemini 4 Neon (High)" in s, "Draft retained after resize and cancel")
+
         # Switch Client back to Codex -> Connection inline -> Magpie -> Model drawer -> SGR click Reasoning bar
         ws.keys("k")  # Back to Client (skipping readonly Connection)
         ws.keys("h")  # Back to Codex
@@ -367,8 +387,10 @@ def main():
         ws.click_header_glyph(back_glyph)
         ws.wait_for(lambda s: "New session" in s and "modern-ui" in s, "Returned from CLI clients via header Back")
 
-        # Click header Back control (← / <) from New session back to Sessions, then Close (✕ / x).
+        # Leaving the edited draft via header Back requires confirmation.
         ws.click_header_glyph(back_glyph)
+        ws.wait("Discard session draft?")
+        ws.keys("y")
         ws.wait("Search sessions")
         ws.click_header_glyph(close_glyph)
         ws.wait_for(lambda s: "┌popup" not in s, "Closed popup via header Close at 160x45")

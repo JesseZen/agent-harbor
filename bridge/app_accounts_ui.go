@@ -98,7 +98,7 @@ func (m harborModel) accountContent() uiPage {
 		if m.accountProfile != nil && m.accountSnapshot != nil {
 			p.line(kvw("Profile", cleanUI(orUnknown(m.accountSnapshot.ProfileName)), 9))
 		}
-		wrap("Other saved logins stay available.")
+		wrap("Saved logins stay available.")
 	} else if m.screen == "accounts-detail" || m.screen == "accounts-reset-confirm" || m.screen == "accounts-resetting" {
 		m.accountDetail(&p, wrap)
 	} else if m.screen == "accounts-agy-detail" {
@@ -1344,9 +1344,6 @@ func (m harborModel) accountsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		var cmd tea.Cmd
 		if done.snapshot != nil && m.accountProfile != nil && done.snapshot.State != "" {
 			m.setAccountRoster(*done.snapshot)
-			if done.err == nil && done.operation != nil && done.operation.action == "signed-out" {
-				m.removeAccountFromRoster(done.operation.selected)
-			}
 			cmd = m.loadAccountUsage()
 		} else if m.accountUsagePending {
 			cmd = m.beginAccountInspect()

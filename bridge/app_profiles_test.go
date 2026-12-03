@@ -2,10 +2,12 @@ package main
 
 import (
 	"fmt"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/x/ansi"
+	"slices"
 	"strings"
 	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestProfilePageCreateRenameSelectAndCapturedDraft(t *testing.T) {
@@ -108,6 +110,41 @@ func TestProfilePageMouseAndKeyboardDefault(t *testing.T) {
 	m = n.(harborModel)
 	if f.ProfileRecords[0].DefaultInstanceID != "shared-api" {
 		t.Fatal("keyboard default not saved")
+	}
+}
+
+func TestProfilesPageKeysMoveByVisibleRows(t *testing.T) {
+	m := newHarborModel(&fakeApplicationService{})
+	m.screen = "profile-list"
+	m.width, m.height = 60, 24
+	for i := range 20 {
+		name := fmt.Sprintf("Profile %02d", i)
+		m.profiles = append(m.profiles, profile{ID: fmt.Sprint(i), Name: name, Kind: profileIsolated})
+	}
+	visible := func(m harborModel) []string {
+		page, _ := m.profilePage()
+		var rows []string
+		for _, hit := range page.Hits {
+			if strings.HasPrefix(hit.ID, "profile-row:") {
+				rows = append(rows, hit.ID)
+			}
+		}
+		return rows
+	}
+	initial := visible(m)
+	if len(initial) < 2 || len(initial) >= len(m.profiles) {
+		t.Fatalf("expected a partially visible profile list, got %v", initial)
+	}
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+	m = next.(harborModel)
+	want := len(initial)
+	if m.profileCursor != want || !slices.Contains(visible(m), fmt.Sprintf("profile-row:%d", want)) {
+		t.Fatalf("PgDn cursor=%d want=%d, visible %v", m.profileCursor, want, visible(m))
+	}
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgUp})
+	m = next.(harborModel)
+	if m.profileCursor != 0 || !slices.Equal(visible(m), initial) {
+		t.Fatalf("PgUp cursor=%d, visible %v", m.profileCursor, visible(m))
 	}
 }
 

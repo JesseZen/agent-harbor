@@ -402,7 +402,6 @@ func (m *harborModel) returnFromCLI() {
 		return
 	}
 	if m.cliReturn == "new-form" {
-		m.formActive = true
 		m.screen = "new-form"
 		m.cliReturn = ""
 		return

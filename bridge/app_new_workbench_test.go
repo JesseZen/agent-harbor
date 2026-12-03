@@ -11,6 +11,116 @@ import (
 	"github.com/muesli/termenv"
 )
 
+func TestNewSessionResizeKeepsModelDrawerEscapeLayers(t *testing.T) {
+	m := newHarborModel(&fakeApplicationService{})
+	m.width, m.height = 160, 45
+	m.screen, m.formActive, m.formFocus = "new-form", true, formModel
+	m.draft = sessionDraft{
+		Name: "Keep this draft", Client: agyClient, Connection: "local",
+		AGYOptions: &agyOptions{Model: "gemini-4-neon-high"},
+	}
+	m.agyModels = []agyModelCandidate{{ID: "gemini-4-neon-high", DisplayName: "Gemini 4 Neon (High)"}}
+	next, _ := m.Update(uiKey("enter"))
+	next, _ = next.Update(uiKey("/"))
+	next, _ = next.Update(uiKey("neon"))
+	m = next.(harborModel)
+	if m.formPane != "right" || m.formDrawerMode != "search" || m.input.Value() != "neon" {
+		t.Fatalf("search did not open: pane=%q mode=%q query=%q", m.formPane, m.formDrawerMode, m.input.Value())
+	}
+	next, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m = next.(harborModel)
+	if view := ansi.Strip(m.View()); !strings.Contains(view, "Antigravity model") || !strings.Contains(view, "neon") {
+		t.Errorf("resize hid the active model drawer:\n%s", view)
+	}
+	for _, step := range []struct{ pane, mode string }{{"right", "search"}, {"right", ""}, {"left", ""}} {
+		next, _ = m.Update(uiKey("esc"))
+		m = next.(harborModel)
+		if m.screen != "new-form" || !m.formActive || m.formPane != step.pane || m.formDrawerMode != step.mode || m.input.Value() != "" {
+			t.Fatalf("Esc wanted pane=%q mode=%q, got screen=%q active=%v pane=%q mode=%q query=%q",
+				step.pane, step.mode, m.screen, m.formActive, m.formPane, m.formDrawerMode, m.input.Value())
+		}
+		if m.draft.Name != "Keep this draft" || m.draft.AGYOptions.Model != "gemini-4-neon-high" {
+			t.Fatalf("Esc changed the draft: %+v", m.draft)
+		}
+	}
+	m = appKey(m, "esc").(harborModel)
+	if m.screen != "new-form" || !strings.Contains(ansi.Strip(m.View()), "Discard session draft?") {
+		t.Fatalf("leaving an edited form did not request confirmation:\n%s", ansi.Strip(m.View()))
+	}
+	m = appKey(m, "esc").(harborModel)
+	if m.screen != "new-form" || strings.Contains(ansi.Strip(m.View()), "Discard session draft?") ||
+		m.draft.Name != "Keep this draft" || m.draft.AGYOptions.Model != "gemini-4-neon-high" {
+		t.Fatalf("cancelling discard did not restore the draft: screen=%q draft=%+v", m.screen, m.draft)
+	}
+	m = appKey(appKey(m, "esc"), "y").(harborModel)
+	if m.screen != "sessions" || m.formActive {
+		t.Fatalf("confirmed discard did not leave the form: screen=%q active=%v", m.screen, m.formActive)
+	}
+}
+
+func TestNewSessionStartsWithCleanDraft(t *testing.T) {
+	m := newHarborModel(&fakeApplicationService{})
+	m.screen = "new-project-loading"
+	m.draft.Name = "old draft"
+	m.formDiscardConfirm = true
+	next, _ := m.Update(appNewReady{
+		generation: m.generation,
+		environment: appEnvironment{
+			Directory: t.TempDir(), CodexOptions: codexOptions{ReasoningEffort: "high"},
+		},
+	})
+	m = next.(harborModel)
+	if m.screen != "new-form" || !m.formActive || m.formDiscardConfirm || m.draft.Name != "" {
+		t.Fatalf("new form reused an old draft or prompt: screen=%q active=%v confirm=%v draft=%+v",
+			m.screen, m.formActive, m.formDiscardConfirm, m.draft)
+	}
+	m = appKey(m, "esc").(harborModel)
+	if m.screen != "sessions" || m.formActive || m.formDiscardConfirm {
+		t.Fatal("Esc prompted to discard an untouched form with prefilled defaults")
+	}
+}
+
+func TestNewSessionDiscardConfirmationActions(t *testing.T) {
+	for _, tc := range []struct {
+		action         string
+		mouse, discard bool
+	}{
+		{action: "esc"}, {action: "n"}, {action: "enter"},
+		{action: winBackID, mouse: true}, {action: winCloseID, mouse: true},
+		{action: "new-keep-draft", mouse: true},
+		{action: "y", discard: true}, {action: "new-discard", mouse: true, discard: true},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			m := newHarborModel(&fakeApplicationService{})
+			m.screen, m.formActive, m.draft.Name = "new-form", true, "keep-draft"
+			m = appKey(m, "esc").(harborModel)
+			if !m.formDiscardConfirm {
+				t.Fatal("Esc did not open the discard confirmation")
+			}
+			var msg tea.Msg = uiKey(tc.action)
+			if tc.mouse {
+				hit, ok := findPageHit(m.renderedPage(), tc.action)
+				if !ok {
+					t.Fatalf("confirmation is missing %q", tc.action)
+				}
+				msg = tea.MouseMsg{X: hit.X, Y: hit.Y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress}
+			}
+			next, cmd := m.Update(msg)
+			m = next.(harborModel)
+			if m.formDiscardConfirm || isQuitCmd(cmd) {
+				t.Fatal("action left the confirmation open or closed the popup")
+			}
+			if tc.discard {
+				if m.screen != "sessions" || m.formActive {
+					t.Fatal("confirm did not discard the draft")
+				}
+			} else if m.screen != "new-form" || !m.formActive || m.draft.Name != "keep-draft" {
+				t.Fatal("dismissal did not return to the edited draft")
+			}
+		})
+	}
+}
+
 func TestNewSessionWorkbenchDualPaneSteppersTabDrawersAndNarrowFallback(t *testing.T) {
 	oldProfile := lipgloss.ColorProfile()
 	lipgloss.SetColorProfile(termenv.TrueColor)
@@ -226,7 +336,9 @@ func TestOptionsSteppersTabPaneAndCLIClientsJumpFromNewSession(t *testing.T) {
 	m.screen = "new-form"
 	m.formFocus = formClient
 	m.environment = appEnvironment{Directory: t.TempDir(), CodexVersion: "0.172.0"}
-	m.draft = sessionDraft{Directory: m.environment.Directory, Connection: "local", Name: "keep-draft"}
+	m.formInitialDraft = sessionDraft{Directory: m.environment.Directory, Connection: "local"}
+	m.draft = m.formInitialDraft
+	m.draft.Name = "keep-draft"
 
 	// 1. Press 'c' on Client in New session -> jumps to CLI clients; Esc returns straight back to New session preserving draft!
 	var state tea.Model = m
@@ -254,6 +366,9 @@ func TestOptionsSteppersTabPaneAndCLIClientsJumpFromNewSession(t *testing.T) {
 	returned := next.(harborModel)
 	if returned.screen != "new-form" || !returned.formActive || returned.draft.Name != "keep-draft" {
 		t.Fatalf("Esc from CLI clients did not return to new-form with draft preserved: screen=%q active=%v draft=%+v", returned.screen, returned.formActive, returned.draft)
+	}
+	if returned.formDiscardConfirm || !appKey(returned, "esc").(harborModel).formDiscardConfirm {
+		t.Fatal("CLI clients return changed the discard prompt or marked the edited draft clean")
 	}
 
 	// 2. Open Codex Options -> verify ◀ / ▶ stepper arrows, Tab pane switching, and single-click choice application!
@@ -506,7 +621,7 @@ func TestWorkbenchInlineChoiceBarMouseAndSharedColumnsScroll(t *testing.T) {
 	// 5. Narrow singleColumn fallback keeps focused Name field visible at 45x12.
 	m.screen = "new-form"
 	m.width, m.height = 45, 12
-	m.formFocus = formName
+	m.formFocus, m.formPane = formName, "left"
 	if m.newSessionIsSplit() {
 		t.Fatal("expected 45x12 to be single-column")
 	}

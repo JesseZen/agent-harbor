@@ -180,7 +180,9 @@ func (m harborModel) profilePage() (uiPage, bool) {
 	for _, ln := range noticePage.Lines {
 		p.line(ln)
 	}
-	return p.dockFooter(footer.shortcutBar(), m.height, 0), true
+	page := p.dockFooter(footer.shortcutBar(), m.height, 0)
+	page.MaxScroll = p.MaxScroll
+	return page, true
 }
 func (m harborModel) profilePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	if result, ok := msg.(appProfilesLoaded); ok {
@@ -398,6 +400,14 @@ func (m harborModel) profilePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	case "down", "j":
 		m.uiFocus = ""
 		m.profileCursor = min(max(0, len(m.profiles)-1), m.profileCursor+1)
+	case "pgup", "pgdown":
+		page, _ := m.profilePage()
+		count := len(m.profiles)
+		list := uiListState{Cursor: m.profileCursor}
+		list.HandleKey(key, count, count-page.MaxScroll, nil)
+		m.profileCursor = list.Cursor
+		m.uiFocus = ""
+		m.mouseListScreen = ""
 	case "n":
 		m.screen = "profile-new"
 		m.uiFocus = ""

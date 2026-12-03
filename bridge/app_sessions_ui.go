@@ -1484,7 +1484,7 @@ func (m harborModel) updateSessionsUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	if strings.HasPrefix(target, "session:") || strings.HasPrefix(target, "toggle:") {
 		for i, r := range m.visibleRows() {
 			if r.HitID() == target {
-				if m.sessionCursorAt(i) {
+				if m.searchFocus != "sessions" && m.sessionCursorAt(i) {
 					next, cmd := m.activateSessions("action:enter")
 					return next, cmd, true
 				}
@@ -1506,7 +1506,7 @@ func (m harborModel) updateSessionsUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 }
 
 func (m harborModel) sessionCursorAt(index int) bool {
-	return index == m.cursor && !m.selectionMissing && m.searchFocus != "sessions" && (m.uiFocus == "" || m.uiFocus == "list")
+	return index == m.cursor && !m.selectionMissing && (m.searchFocus == "sessions" || m.uiFocus == "" || m.uiFocus == "list")
 }
 
 func (m harborModel) sessionsHelp() string {

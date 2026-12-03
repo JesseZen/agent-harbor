@@ -2860,9 +2860,11 @@ func (m harborModel) extensionsMouseInput(mouse tea.MouseMsg, wheelSteps int) (t
 			m.ext.pluginCatalogScroll = clampScroll(m.ext.pluginCatalogScroll, delta*3, p.MaxScroll)
 			m.ext.pluginCatalogFreeScroll = true
 		case "extensions-project":
-			if len(m.ext.projectChoices) > 0 {
-				m.ext.projectVP.wheelFromPage(m.extensionsProjectPage(), delta)
-			}
+			count := len(m.ext.projectChoices)
+			list := uiListState{Cursor: m.ext.projectCursor}
+			list.Move(delta, count)
+			m.ext.projectCursor = list.Cursor
+			m.ext.projectVP.syncCursor(list.Cursor, count, m.extensionsProjectPage().MaxScroll)
 		case "extensions-marketplaces":
 			if items := m.currentMarketplaces(); len(items) > 0 {
 				m.ext.marketplacesVP.wheelFromPage(m.extensionsMarketplacesPage(), delta)

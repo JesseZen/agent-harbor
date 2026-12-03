@@ -20,10 +20,10 @@
 - 本地 macOS arm64 隔离 `env -i` 下各模块专项 Go 单测、`GOWORK=off go vet ./...` 全部通过。
 - 基于 `bridge/tests/popup_harness.py` 的隔离真实 `Herdr 0.9.5` / `tmux` 外层四尺寸（`160×45`、`100×30`、`80×24`、`60×24`，覆盖彩色、`--no-color` 与 `--ascii`）实机弹窗验收套件（`cli_clients_popup.py`、`remote_ssh_popup.py`、`model_race_popup.py`、`review_popup.py`、`session_reconfigure_popup.py`、`connection_popup.py`、`extensions_popup.py`、`new_session_workbench_popup.py`、`sessions_hierarchy_popup.py`、`accounts_popup.py`）全部通过。
 - GitHub Actions `checks.yml` 云端全量回归同步运行核验。
+- 本次实机问题已修复。Accounts 登出保留两条保存记录，New session 缩窄后保留抽屉和搜索并在离开已修改的表单前确认，Sessions 搜索保留行光标，Extensions 项目滚轮同步确认目标，Profiles 支持按可见行数翻页。定向 Go 回归通过。macOS arm64 隔离 Herdr 0.9.5 / tmux 3.6b 外层四尺寸实机复测通过，Accounts 使用真实 Codex 0.172.0、codex-auth 0.4.0 与合成账号。
 
 未完成实现与待跨环境验证边界：
 - **本轮计划内未完成 UI 实现项**：无（`bridge/app_ui.go` 仅保留底层定义，业务页面旧 `p.field` 调用已清零）。
-- **既有非 UI 观察项（独立跟踪）**：`accounts_popup.py` 非 `--live-switch` 旧多账号登出路径受主干既有 `ed837a5`（`profile_accounts.go` 在 `codex logout` 后调 `codex-auth remove` 自动切回剩余账号）行为影响，属账号后端策略范畴。
 - **待补平台与渲染证据**：`bridge/tests/render_terminal.cjs` Unicode 15 PNG 批量重渲染归档、Linux amd64 / 真实跨机远端 SSH 工作区弹窗实测、真实线上 OAuth / AGY 多账号实切、以及原生终端字体像素截图（当前实机证据为真实 Herdr/tmux PTY 脱敏 ANSI）。
 
 ## `Connections › Remote machines` 安装进度页与共享 `Bubbles` 进度/视口试点（2026-12-02）

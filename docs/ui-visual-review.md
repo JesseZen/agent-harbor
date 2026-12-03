@@ -9,6 +9,8 @@
 
 已在 macOS arm64 完成各共享组件与业务页面的多尺寸 × 彩色/`NO_COLOR=1`/`AGENT_HARBOR_ASCII=1` Go 帧回归测试，并通过基于 `popup_harness.py` 的 10 套隔离真实 `Herdr 0.9.5` / `tmux` 外层四尺寸（`160×45`、`100×30`、`80×24`、`60×24`）实机弹窗门禁（属真实终端 PTY 脱敏 ANSI 核验，非原生终端字体像素截图）。`render_terminal.cjs` Unicode 15 PNG 批量重渲染归档、Linux amd64 / 远端 SSH 弹窗视觉复核与原生终端像素截图待补。
 
+本次修复在同样四个外层尺寸复测，并用 Unicode 15 重渲染本次脱敏 ANSI。New session 从 `160×45` 缩到 `80×24` 时，Model 抽屉随搜索框切到单栏。Accounts 登出后仍显示两条保存记录，当前状态标记落在 `Not signed in`。Sessions 搜索中的 `>`、Extensions 滚轮后的确认行和 Profiles 翻页后的光标均覆盖彩色、无色和 ASCII 三种模式。修复后的 Linux amd64 复测待补。
+
 ## `Connections › Remote machines` 安装进度页与共享 `Bubbles` 进度条（2026-12-02）
 
 `Add remote machine` Step 3（`remote-add-progress`）接入 `bridge/app_ui_progress.go` 新增的共享 `Bubbles` 进度条 `(*uiPage).progressBar`（`bubbles/progress` `ViewAs`）与 `bubbles/viewport` 驱动的 `withViewportFooter`：第 0 行标题与右上角 ` ←   ✕`（`NO_COLOR` 退化 `[ ← ][ ✕ ]`）及第 1 行步骤路径条固定置顶（`PinnedTop = 2`），下方展示目标主机名与语义色进度条（运行 `brand`、成功 `ok`、取消中/已取消 `warn`、失败 `bad`，ASCII 退化 `#`/`-`）。步骤列表移除旧版每行套壳的 `[ ]`/`[●]`/`[✓]` 括号，收敛为单字形 + 单语义色（`✓` `ok`、`●` `brand` 粗体、`○` `muted`、`×` `warn`、`-` `muted`、`!` `bad`）并在单行内按单元格预算截断主标签与附注；取消中显示琥珀色 `Cancelling setup…` 并置灰底栏 `Cancel`，取消完成后按 `MachineSaved` 诚实区分未保存与已存入 Herdr 侧边栏两种提示，彻底消除把用户取消染红报 `Failed:` 的误导；失败态展开 `i Full log` 时以 `groupBand("Diagnostic log", "<N> lines")` 配合封顶滚动条展示日志。窄屏（`80×24 → 40×16`、`60×24 → 45×15`）自动在进度条与步骤行右侧预留 1 格安全边距，避免百分比或省略号紧贴右侧滚动条 `█`/`│`。

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -717,7 +718,7 @@ func (m harborModel) newFormWorkbenchFooter(split bool) ([]uiAction, string) {
 			{ID: "new-name-inline-cancel", Label: "Cancel edit", Key: "esc"},
 		}, "Type session name · empty = automatic"
 	}
-	if split && m.formPane == "right" {
+	if m.formPane == "right" {
 		if m.formDrawerMode == "search" {
 			return []uiAction{
 				{ID: "new-drawer-done-search", Label: "List", Key: "enter", Primary: true},
@@ -813,6 +814,12 @@ func (m harborModel) newFormWorkbenchFooter(split bool) ([]uiAction, string) {
 }
 
 func (m harborModel) newFormWorkbenchPage() uiPage {
+	if m.formDiscardConfirm {
+		return secondaryDocument(m.width, m.height, "New session", "Discard session draft?", []uiAction{
+			{ID: "new-discard", Label: "Discard", Key: "y"},
+			{ID: "new-keep-draft", Label: "Keep editing", Key: "esc", Primary: true},
+		}, "", 0)
+	}
 	p := newUIPage(m.width, m.height)
 	headerTitle := "New session"
 	if len(m.formSelectableProfiles()) <= 1 && m.draft.Profile != nil {
@@ -844,6 +851,14 @@ func (m harborModel) newFormWorkbenchPage() uiPage {
 			p.ListStart = res.RightStart
 		} else {
 			p.ListStart = right.ListStart
+		}
+	} else if m.formPane == "right" {
+		narrow := layout.newSinglePane()
+		scroll := m.renderNewFormRightColumn(&narrow, bodyH)
+		res := p.singleColumn(narrow, uiSingleColumnOptions{Height: bodyH, Scroll: scroll, UseScroll: true})
+		p.ListStart = narrow.ListStart
+		if m.formFocus == formOptions {
+			p.ListStart = res.Start
 		}
 	} else {
 		narrow := layout.newSinglePane()
@@ -2172,11 +2187,15 @@ func (m harborModel) newFormWorkbenchInput(msg tea.Msg) (tea.Model, tea.Cmd, boo
 		}
 		m.newInstances = loaded.instances
 		if loaded.instanceID != "" {
+			unchanged := reflect.DeepEqual(m.draft, m.formInitialDraft)
 			if m.selectedClient() == claudeClient && m.draft.Model != "" && !slices.ContainsFunc(loaded.models, func(model catalogModel) bool { return model.ID == m.draft.Model }) {
 				m.notice = requireClaudeMagpieModel(loaded.models, m.draft.Model).Error()
 				m.setDraftModel("")
 			}
 			m.draft.Instance = loaded.instanceID
+			if unchanged {
+				m.formInitialDraft = m.draft
+			}
 			m.models = loaded.models
 			m.modelsInstance = loaded.instanceID
 			if m.draft.Model != "" {
@@ -2197,20 +2216,25 @@ func (m harborModel) newFormWorkbenchInput(msg tea.Msg) (tea.Model, tea.Cmd, boo
 
 	layout := m.newFormColumnLayout()
 	split := layout.Split
-	if !split && m.formPane == "right" {
-		m.formPane = "left"
-		m.formDrawerMode = ""
-	}
-	page := m.newFormWorkbenchPage()
 
 	if mouse, ok := msg.(tea.MouseMsg); ok {
-		return m.newFormWorkbenchMouse(mouse, page, layout)
+		return m.newFormWorkbenchMouse(mouse, m.newFormWorkbenchPage(), layout)
 	}
 	key, ok := msg.(tea.KeyMsg)
 	if !ok {
 		return m, nil, false
 	}
 	k := key.String()
+
+	if m.formDiscardConfirm {
+		switch k {
+		case "y":
+			return m.leaveNewForm()
+		case "esc", "n", "enter":
+			m.formDiscardConfirm = false
+		}
+		return m, nil, true
+	}
 
 	if k == "ctrl+s" {
 		if m.formNameEditing {
@@ -2261,7 +2285,7 @@ func (m harborModel) newFormWorkbenchInput(msg tea.Msg) (tea.Model, tea.Cmd, boo
 	}
 
 	if k == "tab" || k == "shift+tab" {
-		if split && m.formPane == "right" {
+		if m.formPane == "right" {
 			m.formPane = "left"
 			m.formDrawerMode = ""
 			m.catalogEfforts = nil
@@ -2275,7 +2299,7 @@ func (m harborModel) newFormWorkbenchInput(msg tea.Msg) (tea.Model, tea.Cmd, boo
 		return m, nil, true
 	}
 
-	if split && m.formPane == "right" {
+	if m.formPane == "right" {
 		return m.newFormRightPaneKey(key)
 	}
 
@@ -2286,13 +2310,7 @@ func (m harborModel) newFormWorkbenchInput(msg tea.Msg) (tea.Model, tea.Cmd, boo
 
 	switch k {
 	case "esc":
-		m.generation++
-		m.formActive = false
-		m.formPane = "left"
-		m.formDrawerMode = ""
-		m.notice = ""
-		m.screen = "sessions"
-		return m, nil, true
+		return m.cancelNewForm()
 	case "c":
 		clientMissing := (m.selectedClient() == "codex" && (m.environment.CodexVersion == "" || m.environment.CodexVersion == "unknown")) ||
 			(m.selectedClient() == agyClient && m.environment.AGYVersion == "") || (m.selectedClient() == claudeClient && m.environment.ClaudeVersion == "")
@@ -2374,8 +2392,28 @@ func (m harborModel) newFormWorkbenchInput(msg tea.Msg) (tea.Model, tea.Cmd, boo
 	return m, nil, true
 }
 
+func (m harborModel) cancelNewForm() (tea.Model, tea.Cmd, bool) {
+	if !reflect.DeepEqual(m.draft, m.formInitialDraft) {
+		m.formDiscardConfirm = true
+		return m, nil, true
+	}
+	return m.leaveNewForm()
+}
+
+func (m harborModel) leaveNewForm() (tea.Model, tea.Cmd, bool) {
+	m.generation++
+	m.formActive, m.formDiscardConfirm = false, false
+	m.formPane, m.formDrawerMode = "left", ""
+	m.notice = ""
+	m.screen = "sessions"
+	return m, nil, true
+}
+
 func (m harborModel) activateNewFormField(split bool) (tea.Model, tea.Cmd, bool) {
-	if m.formFocus == formCreate || m.formFocus == formCancel {
+	if m.formFocus == formCancel {
+		return m.cancelNewForm()
+	}
+	if m.formFocus == formCreate {
 		n, c := m.updateForm(uiKey("enter"))
 		return n, c, true
 	}
@@ -2848,7 +2886,7 @@ func (m harborModel) newFormWorkbenchMouse(mouse tea.MouseMsg, page uiPage, layo
 		if mouse.Button == tea.MouseButtonWheelUp {
 			delta = -1
 		}
-		if layout.ContainsRight(mouse.X) {
+		if layout.ContainsRight(mouse.X) || (!split && m.formPane == "right") {
 			// Scroll/move inside the right drawer under pointer.
 			switch m.formFocus {
 			case formProject:
@@ -2912,12 +2950,11 @@ func (m harborModel) newFormWorkbenchMouse(mouse tea.MouseMsg, page uiPage, layo
 		n, c := m.updateForm(uiKey("enter"))
 		return n, c, true
 	case "new-cancel":
-		m.formNameEditing = false
-		m.formPane = "left"
-		m.formActive = false
-		m.notice = ""
-		m.screen = "sessions"
-		return m, nil, true
+		return m.cancelNewForm()
+	case "new-discard":
+		return m.newFormWorkbenchInput(uiKey("y"))
+	case "new-keep-draft":
+		return m.newFormWorkbenchInput(uiKey("esc"))
 	case "new-name-inline-save":
 		return m.newFormWorkbenchInput(uiKey("enter"))
 	case "new-name-inline-cancel":

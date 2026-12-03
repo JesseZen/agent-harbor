@@ -260,18 +260,6 @@ func profileCodexAccounts(ctx context.Context, service applicationService, req c
 			return err
 		}
 		actionErr := cmd.Run()
-		if actionErr == nil && req.Action == "signed-out" && result.Selected != "" {
-			account := savedCodexAccount{Key: result.Selected}
-			for _, candidate := range result.Accounts {
-				if candidate.Key == result.Selected {
-					account = candidate
-					break
-				}
-			}
-			if err := removeCodexSavedAccount(ctx, tool, env, account); err != nil {
-				return err
-			}
-		}
 		readErr := readProfileAccounts(context.WithoutCancel(ctx), tool, env, &result)
 		if actionErr != nil {
 			return errors.New("account action cancelled or failed; the displayed state was reread, running identities remain unconfirmed")
@@ -291,24 +279,6 @@ func profileCodexAccounts(ctx context.Context, service applicationService, req c
 		return nil
 	})
 	return result, err
-}
-
-func removeCodexSavedAccount(ctx context.Context, tool string, env profileClientEnvironment, account savedCodexAccount) error {
-	selector := account.Email
-	if selector == "" {
-		selector = account.Key
-	}
-	if selector == "" {
-		return errors.New("codex-auth could not identify the signed-out account")
-	}
-	removeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(removeCtx, tool, "remove", selector, "--json")
-	cmd.Env, cmd.Dir = env.Environment, env.Home
-	if err := cmd.Run(); err != nil {
-		return errors.New("codex-auth could not remove the signed-out account")
-	}
-	return nil
 }
 
 func authorizeCodexLogin(ctx context.Context, service applicationService, binding profileBinding, in io.Reader, out, diagnostic io.Writer) (*stagedCodexLogin, error) {
@@ -541,7 +511,9 @@ func readProfileAccounts(ctx context.Context, tool string, env profileClientEnvi
 	status, err := cmd.CombinedOutput()
 	if err != nil {
 		if strings.Contains(string(status), "Not logged in") {
-			result.Accounts = removeSavedAccount(list.Accounts, list.Active)
+			for i := range result.Accounts {
+				result.Accounts[i].Active = false
+			}
 			result.State = "signed-out"
 			return nil
 		}
@@ -565,19 +537,6 @@ func readProfileAccounts(ctx context.Context, tool string, env profileClientEnvi
 		}
 	}
 	return errors.New("Codex login and saved account selection are unconfirmed")
-}
-
-func removeSavedAccount(accounts []savedCodexAccount, key string) []savedCodexAccount {
-	if key == "" {
-		return accounts
-	}
-	filtered := make([]savedCodexAccount, 0, len(accounts))
-	for _, account := range accounts {
-		if account.Key != key {
-			filtered = append(filtered, account)
-		}
-	}
-	return filtered
 }
 
 func accountLoginEnvironment(env profileClientEnvironment) ([]string, func(), error) {

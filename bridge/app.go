@@ -208,6 +208,8 @@ type harborModel struct {
 	formNameEditing        bool
 	formNameSaved          string
 	formDrawerMode         string
+	formInitialDraft       sessionDraft
+	formDiscardConfirm     bool
 	formOptionsField       int
 	formClientsShowMissing bool
 	workbenchMagpieGen     uint64
@@ -1234,6 +1236,8 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.formPane = "left"
 		m.formNameEditing = false
 		m.formDrawerMode = ""
+		m.formInitialDraft = m.draft
+		m.formDiscardConfirm = false
 		m.formOptionsField = 0
 		m.formClientsShowMissing = false
 		m.creating = false

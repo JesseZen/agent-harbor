@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/x/ansi"
 )
 
 func (m harborModel) isEnterRecovery() bool {
@@ -227,9 +226,7 @@ func recoveryCandidateText(candidate recoveryCandidate, knownIDs ...string) stri
 
 func (m harborModel) recoveryBody(p *uiPage) {
 	if m.recoveryBlocked != "" {
-		for _, line := range strings.Split(ansi.Wrap(cleanUI(m.recoveryBlocked), max(1, p.Width-2), ""), "\n") {
-			p.line(paint(fg("warn"), line))
-		}
+		uiWrapRoleLines(p, m.recoveryBlocked, "warn")
 		return
 	}
 	if m.choosingRecoveryTarget() {
@@ -258,9 +255,9 @@ func (m harborModel) recoveryBody(p *uiPage) {
 			})
 		}
 	} else if m.recoveryCursor >= 0 && m.recoveryCursor < len(m.recoveryCandidates) {
-		p.field("", "💬", "Conversation", recoveryCandidateText(m.recoveryCandidates[m.recoveryCursor]), false, false)
+		uiReadOnlyKV(p, "Conversation", recoveryCandidateText(m.recoveryCandidates[m.recoveryCursor]), 16)
 	}
 	if m.previousPane.ShellPID > 0 {
-		p.line("The old shell stays open.")
+		uiWrapRoleLines(p, "The old shell stays open.", "text")
 	}
 }

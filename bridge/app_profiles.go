@@ -2,8 +2,10 @@ package main
 
 import (
 	"fmt"
-	tea "github.com/charmbracelet/bubbletea"
+	"strconv"
 	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 type profileReviewState struct {
@@ -74,11 +76,59 @@ func (m harborModel) profilePage() (uiPage, bool) {
 		}
 		return secondaryDocument(m.width, m.height, title, textEntry(m.input, m.width, "Profile name")+"\n"+m.notice, []uiAction{{ID: "profile:enter", Label: "Save", Key: "enter", Primary: true}, {ID: "profile:esc", Label: "Cancel", Key: "esc"}}, m.uiFocus, m.scroll), true
 	}
+	if m.screen == "profile-default" {
+		p := newUIPage(m.width, m.height)
+		p.title("Profile Magpie default")
+		p.PinnedTop = 1
+		uiWrapRoleLines(&p, "For future sessions only; existing sessions keep their instance.", "muted")
+		if m.height >= 12 {
+			uiNarrowGroupBand(&p, "Magpie default", strconv.Itoa(len(m.profileInstances)+1))
+		}
+		footer := newUIPage(m.width, m.height)
+		footer.shortcuts([]uiAction{
+			{ID: "profile:enter", Label: "Save default", Key: "enter", Primary: true},
+			{ID: "profile:esc", Label: "Cancel", Key: "esc"},
+		}, m.uiFocus)
+		footer.Hint = "↑↓/jk choose"
+		barLines := len(footer.shortcutBar().Lines)
+		extra := 0
+		if m.notice != "" {
+			extra = 1
+		}
+		count := max(1, m.height-len(p.Lines)-barLines-extra)
+		items := make([]uiListItem, len(m.profileInstances)+1)
+		for i := range items {
+			id, label := "", "Shared workspace default"
+			if i > 0 {
+				id, label = m.profileInstances[i-1].ID, m.profileInstances[i-1].Name+" · "+m.profileInstances[i-1].ID
+			}
+			selected := m.profileCursor < len(m.profiles) && id == m.profiles[m.profileCursor].DefaultInstanceID
+			target := "profile-instance:" + id
+			items[i] = uiListItem{
+				ID:    target,
+				Icon:  selectorMark(selected),
+				Label: cleanUI(label),
+				Row:   m.rowStyle(target, m.profileDefaultCursor == i, selected),
+			}
+		}
+		p.list(uiListSpec{
+			Items:         items,
+			Height:        count,
+			Cursor:        m.profileDefaultCursor,
+			WindowStartFn: m.listWindowStart,
+		})
+		if m.notice != "" {
+			uiWrapRoleLines(&p, m.notice, "warn")
+		}
+		return p.dockFooter(footer.shortcutBar(), m.height, 0), true
+	}
+
 	p := newUIPage(m.width, m.height)
 	p.line(paint(fg("brand"), "Harbor · Profiles"))
+	p.PinnedTop = 1
 	p.tabs("profiles", m.uiHover, m.uiFocus)
-	p.field("", "", "Current", cleanUI(m.activeProfileLabel()), false, false)
-	p.line(paint(fg("section"), "Profiles"))
+	uiReadOnlyKV(&p, "Current", m.activeProfileLabel(), 14)
+	uiNarrowGroupBand(&p, "Profiles", strconv.Itoa(len(m.profiles)))
 	actions := []uiAction{{ID: "profile:enter", Label: "Select", Key: "enter", Primary: true}, {ID: "profile:n", Label: "Create", Key: "n"}, {ID: "profile:r", Label: "Rename", Key: "r"}}
 	if m.profileCursor < len(m.profiles) {
 		if _, err := bindingOf(m.profiles[m.profileCursor], "codex"); err == nil {
@@ -89,51 +139,36 @@ func (m harborModel) profilePage() (uiPage, bool) {
 	if s, ok := m.selected(); ok && !s.External && m.canReviewProfile(s.session) {
 		actions = append(actions, uiAction{ID: "profile:b", Label: "Bind reviewed original environment", Key: "b"})
 	}
-	p.shortcuts(actions, m.uiFocus)
-	p.Hint = "↑↓/jk choose"
-	p.Hint += " · " + tabHint
-	listTop := len(p.Lines)
-	count := max(1, m.height-len(p.Lines)-len(p.shortcutBar().Lines))
+	footer := newUIPage(m.width, m.height)
+	footer.shortcuts(actions, m.uiFocus)
+	footer.Hint = "↑↓/jk choose · " + tabHint
+	count := max(1, m.height-len(p.Lines)-len(footer.shortcutBar().Lines))
 	if m.notice != "" {
 		count = max(1, count-1)
 	}
-	start := m.listStart(m.profileCursor, count)
-	p.ListStart = start
-	for i := start; i < min(len(m.profiles), start+count); i++ {
-		row := m.profiles[i]
+	items := make([]uiListItem, len(m.profiles))
+	for i, row := range m.profiles {
 		label := row.Name + " · " + string(row.Kind)
 		id := "profile-row:" + row.ID
 		selected := m.activeProfile != nil && row.ID == m.activeProfile.ProfileID
-		p.listRow(id, selectorMark(selected), cleanUI(label), "", m.rowStyle(id, i == m.profileCursor && !strings.HasPrefix(m.uiFocus, "nav:"), selected))
-	}
-	p.scrollRail(listTop, len(p.Lines)-listTop, len(m.profiles), start)
-
-	if m.screen == "profile-default" {
-		p = newUIPage(m.width, m.height)
-		p.line(paint(fg("brand"), "Harbor › Profile Magpie default"))
-		p.line("For future sessions only; existing sessions keep their instance.")
-		count := max(1, m.height-7)
-		start := m.listStart(m.profileDefaultCursor, count)
-		p.ListStart = start
-		listTop := len(p.Lines)
-		for i := start; i < min(len(m.profileInstances)+1, start+count); i++ {
-			id, label := "", "Shared workspace default"
-			if i > 0 {
-				id, label = m.profileInstances[i-1].ID, m.profileInstances[i-1].Name+" · "+m.profileInstances[i-1].ID
-			}
-			selected := m.profileCursor < len(m.profiles) && id == m.profiles[m.profileCursor].DefaultInstanceID
-			target := "profile-instance:" + id
-			p.listRow(target, selectorMark(selected), cleanUI(label), "", m.rowStyle(target, m.profileDefaultCursor == i, selected))
+		items[i] = uiListItem{
+			ID:    id,
+			Icon:  selectorMark(selected),
+			Label: cleanUI(label),
+			Row:   m.rowStyle(id, i == m.profileCursor && !strings.HasPrefix(m.uiFocus, "nav:"), selected),
 		}
-		p.scrollRail(listTop, len(p.Lines)-listTop, len(m.profileInstances)+1, start)
-		p.shortcuts([]uiAction{{ID: "profile:enter", Label: "Save default", Key: "enter"}, {ID: "profile:esc", Label: "Cancel", Key: "esc"}}, "")
 	}
+	p.list(uiListSpec{
+		Items:         items,
+		Height:        count,
+		Cursor:        m.profileCursor,
+		EmptyText:     "No Profiles recorded.",
+		WindowStartFn: m.listWindowStart,
+	})
 	if m.notice != "" {
-		p.line(cleanUI(m.notice))
+		uiWrapRoleLines(&p, m.notice, "warn")
 	}
-
-	p.Hint = "↑↓/jk choose"
-	return p.finish(0), true
+	return p.dockFooter(footer.shortcutBar(), m.height, 0), true
 }
 func (m harborModel) profilePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	if result, ok := msg.(appProfilesLoaded); ok {
@@ -171,47 +206,74 @@ func (m harborModel) profilePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	}
 	key, iskey := msg.(tea.KeyMsg)
 	k := key.String()
-	if mouse, ok := msg.(tea.MouseMsg); ok && mouse.Action == tea.MouseActionPress && mouse.Button == tea.MouseButtonLeft {
-		page, _ := m.profilePage()
-		id := page.target(mouse.X, mouse.Y)
-		if strings.HasPrefix(id, "nav:") {
-			n, c := m.activateSessions(id)
-			return n, c, true
-		}
-		if strings.HasPrefix(id, "profile-row:") {
-			m.uiFocus = ""
-			for i, p := range m.profiles {
-				if p.ID == strings.TrimPrefix(id, "profile-row:") {
-					if m.profileCursor == i {
-						return m.profilePageInput(uiKey("enter"))
-					}
-					m.pinList(page.ListStart)
-					m.profileCursor = i
-					break
-				}
+	if mouse, ok := msg.(tea.MouseMsg); ok {
+		if mouse.Button == tea.MouseButtonWheelDown || mouse.Button == tea.MouseButtonWheelUp {
+			delta := 1
+			if mouse.Button == tea.MouseButtonWheelUp {
+				delta = -1
 			}
-			return m, nil, true
-		}
-		if strings.HasPrefix(id, "profile-instance:") {
-			if m.profileCursor >= len(m.profiles) {
+			switch m.screen {
+			case "profile-list":
+				m.uiFocus = ""
+				m.profileCursor = max(0, min(max(0, len(m.profiles)-1), m.profileCursor+delta))
+				return m, nil, true
+			case "profile-default":
+				m.uiFocus = ""
+				m.profileDefaultCursor = max(0, min(len(m.profileInstances), m.profileDefaultCursor+delta))
+				return m, nil, true
+			case "profile-bind", "profile-new", "profile-rename":
+				page, _ := m.profilePage()
+				m.scroll = clampScroll(m.scroll, delta, page.MaxScroll)
 				return m, nil, true
 			}
-			index := 0
-			for i, instance := range m.profileInstances {
-				if id == "profile-instance:"+instance.ID {
-					index = i + 1
-					break
-				}
-			}
-			if m.profileDefaultCursor == index {
-				return m.profilePageInput(uiKey("enter"))
-			}
-			m.pinList(page.ListStart)
-			m.profileDefaultCursor = index
+		}
+		if mouse.Action == tea.MouseActionMotion {
+			page, _ := m.profilePage()
+			m.uiHover = strings.TrimPrefix(page.target(mouse.X, mouse.Y), "nav:")
 			return m, nil, true
 		}
-		k = strings.TrimPrefix(id, "profile:")
-		iskey = true
+		if mouse.Action == tea.MouseActionPress && mouse.Button == tea.MouseButtonLeft {
+			page, _ := m.profilePage()
+			id := page.target(mouse.X, mouse.Y)
+			if strings.HasPrefix(id, "nav:") {
+				n, c := m.activateSessions(id)
+				return n, c, true
+			}
+			if strings.HasPrefix(id, "profile-row:") {
+				m.uiFocus = ""
+				for i, p := range m.profiles {
+					if p.ID == strings.TrimPrefix(id, "profile-row:") {
+						if m.profileCursor == i {
+							return m.profilePageInput(uiKey("enter"))
+						}
+						m.pinList(page.ListStart)
+						m.profileCursor = i
+						break
+					}
+				}
+				return m, nil, true
+			}
+			if strings.HasPrefix(id, "profile-instance:") {
+				if m.profileCursor >= len(m.profiles) {
+					return m, nil, true
+				}
+				index := 0
+				for i, instance := range m.profileInstances {
+					if id == "profile-instance:"+instance.ID {
+						index = i + 1
+						break
+					}
+				}
+				if m.profileDefaultCursor == index {
+					return m.profilePageInput(uiKey("enter"))
+				}
+				m.pinList(page.ListStart)
+				m.profileDefaultCursor = index
+				return m, nil, true
+			}
+			k = strings.TrimPrefix(id, "profile:")
+			iskey = true
+		}
 	}
 	if !iskey {
 		return m, nil, false

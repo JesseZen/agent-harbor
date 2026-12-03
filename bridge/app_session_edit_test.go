@@ -425,3 +425,50 @@ func TestSessionEditClaudeMagpie(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionRestartConfirmAlignedKVScrollClampingAndNarrowGap(t *testing.T) {
+	f, _, view := claudeMagpieTUIFixture(t)
+	view.Running = true
+	view.Runtime.Presence, view.Runtime.Activity = "observed", "working"
+	f.Sessions[0] = view
+
+	for _, asciiMode := range []bool{false, true} {
+		if asciiMode {
+			t.Setenv("NO_COLOR", "1")
+			t.Setenv("AGENT_HARBOR_ASCII", "1")
+		} else {
+			t.Setenv("NO_COLOR", "")
+			t.Setenv("AGENT_HARBOR_ASCII", "")
+		}
+		m := newHarborModel(f)
+		m.width, m.height = 46, 12
+		m.sessions = f.Sessions
+		m = claudeTUIKey(m, "O")
+		m = claudeTUIKey(m, "down")
+		m = claudeTUIKey(m, "enter")
+		if m.screen != claudeRestartScreen {
+			t.Fatalf("expected %s, got %s", claudeRestartScreen, m.screen)
+		}
+		plain := ansi.Strip(m.View())
+		if hasLegacyFieldCursor(plain) {
+			t.Fatalf("claude-restart leaked legacy p.field cursor:\n%s", plain)
+		}
+		if !assertScrollRailGapInView(t, fmt.Sprintf("claude-restart/ascii=%v", asciiMode), 46, plain) {
+			t.Fatalf("expected active narrow scroll rail at 46x12:\n%s", plain)
+		}
+		// Spam down/wheel past bottom and verify clampScroll prevents phantom offset.
+		for i := 0; i < 15; i++ {
+			next, _ := m.Update(uiKey("j"))
+			m = next.(harborModel)
+		}
+		p, _ := m.claudeSessionModelPage()
+		if m.scroll != p.MaxScroll || p.MaxScroll == 0 {
+			t.Fatalf("expected scroll clamped at %d, got %d", p.MaxScroll, m.scroll)
+		}
+		next, _ := m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelUp})
+		m = next.(harborModel)
+		if m.scroll != p.MaxScroll-1 {
+			t.Fatalf("wheel up from bottom should step to %d, got %d", p.MaxScroll-1, m.scroll)
+		}
+	}
+}

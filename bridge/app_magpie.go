@@ -195,19 +195,19 @@ func (m harborModel) magpieView() string {
 	return strings.Join(lines, "\n")
 }
 
-// instanceRow renders "› Name ........ kind · ● health" within the screen width.
+// instanceRow renders "> Name ........ kind · ● health" within the screen width.
 func (m harborModel) instanceRow(r instanceReport, selected bool) string {
 	width := max(20, min(140, m.width-4))
 	mark := "  "
 	if selected {
-		mark = "› "
+		mark = "> "
 	}
 	tail := r.Kind + " · " + statusDot(orUnknown(r.Health))
 	if r.Kind == "" {
 		tail = statusDot(orUnknown(r.Health))
 	}
-	name := ansi.Truncate(cleanUI(mark+r.Name), max(8, width-ansi.StringWidth(tail)-3), "…")
-	return ansi.Truncate(cleanUI(name+strings.Repeat(" ", max(2, width-1-ansi.StringWidth(name)-ansi.StringWidth(tail)))+tail), width, "…")
+	name := ansi.Truncate(cleanUI(mark+r.Name), max(8, width-ansi.StringWidth(tail)-3), uiColumnEllipsis())
+	return ansi.Truncate(cleanUI(name+strings.Repeat(" ", max(2, width-1-ansi.StringWidth(name)-ansi.StringWidth(tail)))+tail), width, uiColumnEllipsis())
 }
 
 func (m harborModel) instanceRows() []instanceReport {
@@ -231,12 +231,12 @@ func (m harborModel) instanceDetails() string {
 		return "No matching instance. Esc returns to the list."
 	}
 	r := rows[min(m.instanceCursor, len(rows)-1)]
-	lines := []string{"🐦 " + r.Name, statusDot(orUnknown(r.Health)), "", "🧩 IDENTITY", kv("Instance", r.ID), kv("Kind", orUnknown(r.Kind)), kv("Identity/status", orUnknown(r.Health))}
+	lines := []string{r.Name, statusDot(orUnknown(r.Health)), "", "IDENTITY", kv("Instance", r.ID), kv("Kind", orUnknown(r.Kind)), kv("Identity/status", orUnknown(r.Health))}
 	if r.Detail != "" {
 		lines = append(lines, note(r.Detail))
 	}
-	lines = append(lines, "", "🔌 GATEWAY", kv("Address", orUnknown(r.Address)), kv("Recorded config", orUnknown(r.ConfigDir)), kv("Executable", orUnknown(r.Executable)), kv("Version", orUnknown(r.Version)),
-		"", "🔎 EVIDENCE", kv("Observed config", orUnknown(r.Probe.ConfigDir)), kv("Identity evidence", orUnknown(r.Probe.ConfigEvidence)))
+	lines = append(lines, "", "GATEWAY", kv("Address", orUnknown(r.Address)), kv("Recorded config", orUnknown(r.ConfigDir)), kv("Executable", orUnknown(r.Executable)), kv("Version", orUnknown(r.Version)),
+		"", "EVIDENCE", kv("Observed config", orUnknown(r.Probe.ConfigDir)), kv("Identity evidence", orUnknown(r.Probe.ConfigEvidence)))
 	if !r.VerifiedAt.IsZero() {
 		lines = append(lines, kv("Recorded verification", r.VerifiedAt.UTC().Format("2006-01-02 15:04:05 UTC")))
 	}

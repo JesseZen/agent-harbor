@@ -834,13 +834,17 @@ func (m harborModel) newFormWorkbenchPage() uiPage {
 	if layout.Split {
 		left, right := layout.newPanes()
 		leftFocused := m.renderNewFormLeftColumn(&left, bodyH, true)
-		rightFocused, useRightFocus := m.renderNewFormRightColumn(&right, bodyH)
-		p.columns(left, right, uiColumnsOptions{
-			Height:        bodyH,
-			LeftFocus:     leftFocused,
-			RightFocus:    rightFocused,
-			UseRightFocus: useRightFocus,
+		rightScroll := m.renderNewFormRightColumn(&right, bodyH)
+		res := p.columns(left, right, uiColumnsOptions{
+			Height:      bodyH,
+			LeftFocus:   leftFocused,
+			RightScroll: rightScroll,
 		})
+		if m.formFocus == formOptions {
+			p.ListStart = res.RightStart
+		} else {
+			p.ListStart = right.ListStart
+		}
 	} else {
 		narrow := layout.newSinglePane()
 		leftFocused := m.renderNewFormLeftColumn(&narrow, bodyH, false)
@@ -1093,7 +1097,7 @@ func appendBoundedNote(page *uiPage, bodyH int, text string) {
 	}
 }
 
-func (m harborModel) renderNewFormRightColumn(page *uiPage, bodyH int) (int, bool) {
+func (m harborModel) renderNewFormRightColumn(page *uiPage, bodyH int) int {
 	rightActive := m.formPane == "right"
 	switch m.formFocus {
 	case formProject:
@@ -1111,7 +1115,7 @@ func (m harborModel) renderNewFormRightColumn(page *uiPage, bodyH int) (int, boo
 	default:
 		m.renderRightLaunchSummary(page, bodyH)
 	}
-	return 0, false
+	return 0
 }
 
 func (m harborModel) renderRightProjectDrawer(page *uiPage, bodyH int, active bool) {
@@ -1156,6 +1160,7 @@ func (m harborModel) renderRightProjectDrawer(page *uiPage, bodyH int, active bo
 	availRows := max(1, bodyH-listTop-footerPreview-1)
 	cursor := min(max(0, d.cursor), max(0, len(rows)-1))
 	start := m.listStart(cursor, availRows)
+	page.ListStart = start
 	page.FieldColumn = min(22, max(14, (page.Width-2)*42/100))
 	for i := start; i < min(len(rows), start+availRows); i++ {
 		e := rows[i]
@@ -1223,6 +1228,7 @@ func (m harborModel) renderRightClientDrawer(page *uiPage, bodyH int, active boo
 	if start > 0 && start < len(allEntries) && !allEntries[start].isBand && allEntries[start-1].isBand && cursorItemIdx-(start-1) < capRows {
 		start--
 	}
+	page.ListStart = start
 
 	page.FieldColumn = min(22, max(16, (page.Width-2)*40/100))
 	curSel := 0
@@ -1360,6 +1366,7 @@ func (m harborModel) renderRightProfileDrawer(page *uiPage, bodyH int, active bo
 	listTop := len(page.Lines)
 	capRows := min(len(profs), max(2, bodyH-5))
 	start := m.listStart(cursor, capRows)
+	page.ListStart = start
 	for i := start; i < min(len(profs), start+capRows); i++ {
 		prof := profs[i]
 		id := "new-profile:" + prof.ID
@@ -1427,6 +1434,7 @@ func (m harborModel) renderRightConnectionDrawer(page *uiPage, bodyH int, active
 	listTop := len(page.Lines)
 	capRows := min(len(rows), max(2, bodyH-listTop-6))
 	start := m.listStart(cursor, capRows)
+	page.ListStart = start
 	page.FieldColumn = min(24, max(16, (page.Width-2)*45/100))
 	for i := start; i < min(len(rows), start+capRows); i++ {
 		r := rows[i]
@@ -1724,9 +1732,42 @@ func (m harborModel) buildDraftAGYEditor() agyOptionEditor {
 	return ed
 }
 
-func (m harborModel) renderRightOptionsDrawer(page *uiPage, bodyH int, active bool) (int, bool) {
+func (m harborModel) optionsDrawerScroll(page *uiPage, bodyH, rightFocused int, bandBody map[int]bool) int {
+	pinned := min(1, len(page.Lines))
+	bodyAvail := max(1, bodyH-pinned)
+	bodyTotal := max(0, len(page.Lines)-pinned)
+	maxScroll := max(0, bodyTotal-bodyAvail)
+	focusBody := max(0, rightFocused-pinned)
+
+	var start int
+	pinnedByMouse := m.mouseListScreen == m.screen
+	if pinnedByMouse {
+		start = clampScroll(m.mouseListStart, 0, maxScroll)
+		if focusBody < start {
+			start = focusBody
+			pinnedByMouse = false
+		} else if focusBody >= start+bodyAvail {
+			start = clampScroll(focusBody-bodyAvail+1, 0, maxScroll)
+			pinnedByMouse = false
+		}
+	} else {
+		start = clampScroll(focusBody-bodyAvail+1, 0, maxScroll)
+	}
+	if !pinnedByMouse && start > 0 && bandBody[start-1] && focusBody-(start-1) < bodyAvail {
+		start--
+	}
+	page.ListStart = start
+	return start
+}
+
+func (m harborModel) renderRightOptionsDrawer(page *uiPage, bodyH int, active bool) int {
 	page.PinnedTop = 1
 	rightFocused := 0
+	bandBody := map[int]bool{}
+	markBand := func(title string) {
+		bandBody[max(0, len(page.Lines)-1)] = true
+		page.groupBand(title, "")
+	}
 	if m.selectedClient() == agyClient {
 		page.columnHeader("Antigravity launch options", active)
 		ed := m.buildDraftAGYEditor()
@@ -1737,11 +1778,11 @@ func (m harborModel) renderRightOptionsDrawer(page *uiPage, bodyH int, active bo
 		}
 		for idx, f := range fields {
 			if idx == 0 {
-				page.groupBand("Execution", "")
+				markBand("Execution")
 			} else if f == agyOptionAutoCompact {
-				page.groupBand("Context", "")
+				markBand("Context")
 			} else if f == agyOptionAdditionalDirs {
-				page.groupBand("Workspace", "")
+				markBand("Workspace")
 			}
 			id := fmt.Sprintf("wb-agy-opt:%d", idx)
 			stepper := len(ed.quickChoicesFor(f)) > 1
@@ -1763,7 +1804,7 @@ func (m harborModel) renderRightOptionsDrawer(page *uiPage, bodyH int, active bo
 		}
 		page.line("")
 		addCodexOptionNote(page, ed.choiceDescription(ed.currentChoice()))
-		return rightFocused, true
+		return m.optionsDrawerScroll(page, bodyH, rightFocused, bandBody)
 	}
 
 	page.columnHeader("Codex launch options", active)
@@ -1776,11 +1817,11 @@ func (m harborModel) renderRightOptionsDrawer(page *uiPage, bodyH int, active bo
 	for idx, f := range fields {
 		switch f {
 		case optionSandbox:
-			page.groupBand("Execution", "")
+			markBand("Execution")
 		case optionWindow:
-			page.groupBand("Context", "")
+			markBand("Context")
 		case optionPostTurn:
-			page.groupBand("Advanced", "")
+			markBand("Advanced")
 		}
 		val := ed.value.displayField(f)
 		if f == optionResponsesFormat {
@@ -1810,7 +1851,7 @@ func (m harborModel) renderRightOptionsDrawer(page *uiPage, bodyH int, active bo
 	}
 	page.line("")
 	addCodexOptionNote(page, ed.choiceDescription(ed.currentChoice()))
-	return rightFocused, true
+	return m.optionsDrawerScroll(page, bodyH, rightFocused, bandBody)
 }
 
 func (m harborModel) renderRightLaunchSummary(page *uiPage, bodyH int) {
@@ -2287,6 +2328,7 @@ func (m harborModel) newFormWorkbenchInput(msg tea.Msg) (tea.Model, tea.Cmd, boo
 				m.formFocus = nav[0]
 			}
 		}
+		m.mouseListScreen = ""
 		var cmd tea.Cmd
 		if split {
 			switch m.formFocus {
@@ -2831,6 +2873,7 @@ func (m harborModel) newFormWorkbenchMouse(mouse tea.MouseMsg, page uiPage, layo
 					count = len(m.buildDraftCodexEditor().fields())
 				}
 				if count > 0 {
+					m.pinList(page.ListStart)
 					m.formOptionsField = min(count-1, max(0, m.formOptionsField+delta))
 				}
 				return m, nil, true
@@ -2953,6 +2996,9 @@ func (m harborModel) newFormWorkbenchMouse(mouse tea.MouseMsg, page uiPage, layo
 		m.formPane = "left"
 		m.formDrawerMode = ""
 		if hasAction {
+			if m.formFocus != clickedField {
+				m.mouseListScreen = ""
+			}
 			m.formFocus = clickedField
 			if actionPart == "prev" || actionPart == "next" {
 				delta := 1
@@ -2996,6 +3042,7 @@ func (m harborModel) newFormWorkbenchMouse(mouse tea.MouseMsg, page uiPage, layo
 			}
 		}
 		if m.formFocus != clickedField {
+			m.mouseListScreen = ""
 			m.formFocus = clickedField
 			if split && clickedField == formModel && m.selectedClient() == agyClient {
 				return m, m.prefetchAGYModels(false), true
@@ -3018,6 +3065,7 @@ func (m harborModel) newFormWorkbenchMouse(mouse tea.MouseMsg, page uiPage, layo
 				if m.formPane == "right" && m.formDrawerMode != "search" && m.picker.cursor == i {
 					return m.newFormRightPaneKey(uiKey("enter"))
 				}
+				m.pinList(page.ListStart)
 				m.formPane = "right"
 				m.formDrawerMode = ""
 				m.picker.list = true
@@ -3035,6 +3083,7 @@ func (m harborModel) newFormWorkbenchMouse(mouse tea.MouseMsg, page uiPage, layo
 					m.clientCursor = min(m.clientCursor, max(0, len(newRows)-1))
 					return m, nil, true
 				}
+				m.pinList(page.ListStart)
 				m.formPane = "right"
 				m.clientCursor = i
 				return m, nil, true
@@ -3047,6 +3096,7 @@ func (m harborModel) newFormWorkbenchMouse(mouse tea.MouseMsg, page uiPage, layo
 				if m.formPane == "right" && m.clientCursor == i {
 					return m.newFormRightPaneKey(uiKey("enter"))
 				}
+				m.pinList(page.ListStart)
 				m.formPane = "right"
 				m.clientCursor = i
 				return m, nil, true
@@ -3059,6 +3109,7 @@ func (m harborModel) newFormWorkbenchMouse(mouse tea.MouseMsg, page uiPage, layo
 				if m.formPane == "right" && m.profileCursor == i {
 					return m.newFormRightPaneKey(uiKey("enter"))
 				}
+				m.pinList(page.ListStart)
 				m.formPane = "right"
 				m.profileCursor = i
 				return m, nil, true
@@ -3071,6 +3122,7 @@ func (m harborModel) newFormWorkbenchMouse(mouse tea.MouseMsg, page uiPage, layo
 				if m.formPane == "right" && m.formDrawerMode != "search" && m.instanceCursor == i {
 					return m.newFormRightPaneKey(uiKey("enter"))
 				}
+				m.pinList(page.ListStart)
 				m.formPane = "right"
 				m.formDrawerMode = ""
 				m.input.Blur()
@@ -3085,6 +3137,7 @@ func (m harborModel) newFormWorkbenchMouse(mouse tea.MouseMsg, page uiPage, layo
 				if m.formPane == "right" && m.formDrawerMode != "search" && m.catalogCursor == i {
 					return m.applyRightMagpieModel()
 				}
+				m.pinList(page.ListStart)
 				m.formPane = "right"
 				m.formDrawerMode = ""
 				m.input.Blur()
@@ -3099,6 +3152,7 @@ func (m harborModel) newFormWorkbenchMouse(mouse tea.MouseMsg, page uiPage, layo
 				if m.formPane == "right" && m.formDrawerMode != "search" && m.agyModelsCursor == i {
 					return m.newFormAGYModelDrawerKey(uiKey("enter"))
 				}
+				m.pinList(page.ListStart)
 				m.formPane = "right"
 				m.formDrawerMode = ""
 				m.input.Blur()
@@ -3172,6 +3226,7 @@ func (m harborModel) newFormWorkbenchMouse(mouse tea.MouseMsg, page uiPage, layo
 		rest := strings.TrimPrefix(strings.TrimPrefix(target, "wb-codex-opt:"), "wb-agy-opt:")
 		idxStr, subAct, hasSub := strings.Cut(rest, ":")
 		idx, _ := strconv.Atoi(idxStr)
+		m.pinList(page.ListStart)
 		m.formPane = "right"
 		m.formOptionsField = idx
 		if hasSub && (subAct == "prev" || subAct == "next") {

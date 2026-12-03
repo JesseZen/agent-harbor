@@ -944,8 +944,8 @@ func (m harborModel) sessionsLayout() uiPage {
 			if uiColumnNeedsRailGap(p.Width, leftW) {
 				railReserve = 2
 			}
-		} else if safeW := uiNarrowSafeWidth(p.Width); safeW < leftW {
-			railReserve = leftW - safeW
+		} else {
+			railReserve = max(1, leftW-uiNarrowSafeWidth(p.Width))
 		}
 	}
 	bandPage := newUIPage(max(3, leftW+2-railReserve), 10)

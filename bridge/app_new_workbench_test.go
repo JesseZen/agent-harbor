@@ -514,4 +514,64 @@ func TestWorkbenchInlineChoiceBarMouseAndSharedColumnsScroll(t *testing.T) {
 	if !strings.Contains(cleanUI(narrowPage.view()), "Name") {
 		t.Fatalf("expected narrow singleColumn to scroll focused Name row into view:\n%s", cleanUI(narrowPage.view()))
 	}
+
+	// 6. Narrow standalone new-catalog attaches inline Codex reasoning choice bar click targets.
+	m.width, m.height = 60, 20
+	m.screen = "new-catalog"
+	m.draft.Client = "codex"
+	m.draft.Connection = "magpie"
+	m.draft.Instance = "managed"
+	m.models = fake.Models
+	m.modelsInstance = "managed"
+	m.catalogCursor = 1 // aihub/gpt-6.2-sol
+	m = clickTarget(m, "new-catalog-effort:seg:1") // low (0=Inherited, 1=low)
+	if got := m.catalogEfforts["aihub/gpt-6.2-sol"]; got != "low" {
+		t.Fatalf("new-catalog-effort:seg:1 got %q, want low", got)
+	}
+	m = clickTarget(m, "new-catalog-effort:next")
+	if got := m.catalogEfforts["aihub/gpt-6.2-sol"]; got != "medium" {
+		t.Fatalf("new-catalog-effort:next got %q, want medium", got)
+	}
+	m = clickTarget(m, "new-catalog-effort:prev")
+	if got := m.catalogEfforts["aihub/gpt-6.2-sol"]; got != "low" {
+		t.Fatalf("new-catalog-effort:prev got %q, want low", got)
+	}
+
+	// 7. Scrolled right Options drawer at 90x15 keeps clicked stepper row stationary at the same Y across repeated clicks.
+	m.screen = "new-form"
+	m.width, m.height = 90, 15
+	m.formFocus = formOptions
+	m.formPane = "right"
+	m.mouseListScreen = ""
+	optFields := m.buildDraftCodexEditor().fields()
+	m.formOptionsField = len(optFields) - 1 // scroll bottom option into view
+	pScrolled, _ := m.newSessionPage()
+	var firstVisibleNext uiRect
+	foundVisibleOpt := false
+	for _, h := range pScrolled.Hits {
+		if strings.HasPrefix(h.ID, "wb-codex-opt:") && strings.HasSuffix(h.ID, ":next") {
+			firstVisibleNext = h
+			foundVisibleOpt = true
+			break
+		}
+	}
+	if !foundVisibleOpt {
+		t.Fatalf("expected visible wb-codex-opt:*:next hit in scrolled 90x15 Options drawer: %+v", pScrolled.Hits)
+	}
+	nextMod, cmd, handled := m.newSessionPageInput(tea.MouseMsg{X: firstVisibleNext.X, Y: firstVisibleNext.Y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	if !handled {
+		t.Fatalf("first click on %s at (%d,%d) unhandled", firstVisibleNext.ID, firstVisibleNext.X, firstVisibleNext.Y)
+	}
+	m = settleApp(nextMod, cmd).(harborModel)
+	pAfterFirst, _ := m.newSessionPage()
+	sameY := false
+	for _, h := range pAfterFirst.Hits {
+		if h.ID == firstVisibleNext.ID && h.Y == firstVisibleNext.Y {
+			sameY = true
+			break
+		}
+	}
+	if !sameY {
+		t.Fatalf("clicked right-drawer option %s jumped vertically from Y=%d after click; hits=%+v", firstVisibleNext.ID, firstVisibleNext.Y, pAfterFirst.Hits)
+	}
 }

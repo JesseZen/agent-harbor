@@ -35,98 +35,113 @@ def main():
     herdr = verify_native_binary(a.herdr, "--herdr")
     codex = verify_native_binary(a.codex, "--codex")
 
-    root = make_canonical_tempdir("harbor-hier-popup-", "/tmp")
+    root: pathlib.Path | None = None
+    ws: PopupWorkspace | None = None
     out_dir = pathlib.Path(a.output).resolve() if a.output else None
 
-    env = {
-        "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
-        "TERM": "xterm-256color",
-        "SHELL": "/bin/sh",
-        "PS1": "$ ",
-        "LANG": "en_US.UTF-8",
-        "COLORTERM": "truecolor",
-    }
-    if a.no_color:
-        env["NO_COLOR"] = "1"
-    if a.ascii:
-        env["AGENT_HARBOR_ASCII"] = "1"
-
-    for key, leaf in [
-        ("HOME", "home"),
-        ("XDG_CONFIG_HOME", "config"),
-        ("XDG_DATA_HOME", "data"),
-        ("XDG_STATE_HOME", "state"),
-        ("XDG_CACHE_HOME", "cache"),
-        ("XDG_RUNTIME_DIR", "runtime"),
-        ("TMPDIR", "tmp"),
-        ("TMUX_TMPDIR", "tmux-tmp"),
-        ("CODEX_HOME", "codex"),
-        ("CODEX_SQLITE_HOME", "sqlite"),
-    ]:
-        (root / leaf).mkdir(mode=0o700)
-        env[key] = str(root / leaf)
-
-    (root / "codex/config.toml").write_text("check_for_update_on_startup = false\n", encoding="utf-8")
-    bin_dir = root / "bin"
-    bin_dir.mkdir(mode=0o700)
-    harbor_bin = bin_dir / "agent-harbor"
-    herdr_bin = bin_dir / "herdr"
-    shutil.copy2(binary, harbor_bin)
-    shutil.copy2(herdr, herdr_bin)
-    shutil.copy2(codex, bin_dir / "codex")
-    for name in ("agent-harbor", "herdr", "codex"):
-        (bin_dir / name).chmod(0o700)
-
-    bridge_home = root / "harbor"
-    env["PATH"] = f"{bin_dir}:{env['PATH']}"
-    env["AGENT_HARBOR_HERDR_BIN"] = str(herdr_bin)
-    env["AGENT_HARBOR_BRIDGE_HOME"] = str(bridge_home)
-
-    ws = PopupWorkspace(
-        root=root,
-        env=env,
-        harbor_bin=harbor_bin,
-        herdr_bin=herdr_bin,
-        bridge_home=bridge_home,
-        out_dir=out_dir,
-    )
-
-    collapsed_glyph = ">" if a.ascii else "▸"
-    expanded_glyph = "v" if a.ascii else "▾"
-    branch_tok = "|-" if a.ascii else "├─"
-    nested_collapsed_tok = "`>" if a.ascii else "└▸"
-    nested_expanded_tok = "`v" if a.ascii else "└▾"
-    leaf_last_tok = "`-" if a.ascii else "└─"
-    rollup_tok = "!1 +3" if a.ascii else "⚠1 +3"
-    back_glyph = "<" if a.ascii else "←"
-    close_glyph = "x" if a.ascii else "✕"
-
-    def find_row_with(needle: str):
-        for idx, line in enumerate(ws.capture().splitlines()):
-            if "Stopped" in line and needle in line and "📌" not in line and collapsed_glyph not in line and expanded_glyph not in line:
-                continue
-            if needle in line:
-                return idx, line
-        raise AssertionError(f"row containing {needle!r} not found in:\n{ws.capture()}")
-
-    def click_glyph_on_row(needle: str, glyph: str):
-        row_idx, line = find_row_with(needle)
-        # Skip the leading cursor marker '>' if in ASCII mode so we target the fold glyph.
-        search_from = line.find(glyph, 4) if a.ascii else line.find(glyph)
-        pos = search_from if search_from >= 0 else line.find(glyph)
-        assert pos >= 0, f"glyph {glyph!r} not found on row {line!r}"
-        col_1based = str_cells(line[:pos]) + 1
-        row_1based = row_idx + 1
-        ws.tm(
-            "send-keys",
-            "-t",
-            "app:0.0",
-            "-l",
-            f"\x1b[<0;{col_1based};{row_1based}M\x1b[<0;{col_1based};{row_1based}m",
-        )
-        time.sleep(0.35)
-
     try:
+        root = make_canonical_tempdir("harbor-hier-popup-", "/tmp")
+
+        env = {
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+            "TERM": "xterm-256color",
+            "SHELL": "/bin/sh",
+            "PS1": "$ ",
+            "LANG": "en_US.UTF-8",
+            "COLORTERM": "truecolor",
+        }
+        if a.no_color:
+            env["NO_COLOR"] = "1"
+        if a.ascii:
+            env["AGENT_HARBOR_ASCII"] = "1"
+
+        for key, leaf in [
+            ("HOME", "home"),
+            ("XDG_CONFIG_HOME", "config"),
+            ("XDG_DATA_HOME", "data"),
+            ("XDG_STATE_HOME", "state"),
+            ("XDG_CACHE_HOME", "cache"),
+            ("XDG_RUNTIME_DIR", "runtime"),
+            ("TMPDIR", "tmp"),
+            ("TMUX_TMPDIR", "tmux-tmp"),
+            ("CODEX_HOME", "codex"),
+            ("CODEX_SQLITE_HOME", "sqlite"),
+        ]:
+            (root / leaf).mkdir(mode=0o700)
+            env[key] = str(root / leaf)
+
+        (root / "codex/config.toml").write_text("check_for_update_on_startup = false\n", encoding="utf-8")
+        bin_dir = root / "bin"
+        bin_dir.mkdir(mode=0o700)
+        harbor_bin = bin_dir / "agent-harbor"
+        herdr_bin = bin_dir / "herdr"
+        shutil.copy2(binary, harbor_bin)
+        shutil.copy2(herdr, herdr_bin)
+        shutil.copy2(codex, bin_dir / "codex")
+        for name in ("agent-harbor", "herdr", "codex"):
+            (bin_dir / name).chmod(0o700)
+
+        bridge_home = root / "harbor"
+        env["PATH"] = f"{bin_dir}:{env['PATH']}"
+        env["AGENT_HARBOR_HERDR_BIN"] = str(herdr_bin)
+        env["AGENT_HARBOR_BRIDGE_HOME"] = str(bridge_home)
+
+        ws = PopupWorkspace(
+            root=root,
+            env=env,
+            harbor_bin=harbor_bin,
+            herdr_bin=herdr_bin,
+            bridge_home=bridge_home,
+            out_dir=out_dir,
+        )
+
+        collapsed_glyph = ">" if a.ascii else "▸"
+        expanded_glyph = "v" if a.ascii else "▾"
+        branch_tok = "|-" if a.ascii else "├─"
+        nested_collapsed_tok = "`>" if a.ascii else "└▸"
+        nested_expanded_tok = "`v" if a.ascii else "└▾"
+        leaf_last_tok = "`-" if a.ascii else "└─"
+        rollup_tok = "!1 +3" if a.ascii else "⚠1 +3"
+        back_glyph = "<" if a.ascii else "←"
+        close_glyph = "x" if a.ascii else "✕"
+
+        def find_row_with(needle: str):
+            for idx, line in enumerate(ws.capture().splitlines()):
+                if "Stopped" in line and needle in line and "📌" not in line and collapsed_glyph not in line and expanded_glyph not in line:
+                    continue
+                if needle in line:
+                    return idx, line
+            raise AssertionError(f"row containing {needle!r} not found in:\n{ws.capture()}")
+
+        def click_glyph_on_row(needle: str, glyph: str):
+            lines = ws.capture().splitlines()
+            popup_left_col = 0
+            for ln in lines:
+                bpos = ln.find("┌popup")
+                if bpos >= 0:
+                    popup_left_col = str_cells(ln[: bpos + 1])
+                    break
+            row_idx, line = find_row_with(needle)
+            inner_start = 0
+            for i in range(len(line)):
+                if str_cells(line[:i]) >= popup_left_col:
+                    inner_start = i
+                    break
+            needle_idx = line.index(needle, inner_start)
+            # rfind between popup left edge and session name selects the fold glyph rather than any leading '>' cursor.
+            pos = line.rfind(glyph, inner_start, needle_idx)
+            assert pos >= 0, f"glyph {glyph!r} not found before {needle!r} on row {line!r}"
+            col_1based = str_cells(line[:pos]) + 1
+            row_1based = row_idx + 1
+            ws.tm(
+                "send-keys",
+                "-t",
+                "app:0.0",
+                "-l",
+                f"\x1b[<0;{col_1based};{row_1based}M\x1b[<0;{col_1based};{row_1based}m",
+            )
+            time.sleep(0.35)
+
         ws.launch(cols=160, rows=45)
 
         proj_pay = root / "pay-service"
@@ -241,8 +256,13 @@ def main():
 
         print("PASS: sessions_hierarchy_popup verified across 160x45, 100x30, 80x24, 60x24")
     finally:
-        ws.close()
-        shutil.rmtree(root, ignore_errors=True)
+        if ws is not None:
+            try:
+                ws.close()
+            except Exception:
+                pass
+        if root is not None:
+            shutil.rmtree(root, ignore_errors=True)
 
 
 if __name__ == "__main__":

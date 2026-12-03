@@ -539,4 +539,51 @@ func TestAccountsProgressBarsNoColorASCIIRailGapAndScrollClamp(t *testing.T) {
 	if m.scroll != page.MaxScroll-1 {
 		t.Fatalf("single wheel up from clamped bottom should move immediately to %d, got %d", page.MaxScroll-1, m.scroll)
 	}
+
+	// 5. 80-col overflowing Codex roster with full weekly reset timestamp keeps a 1-cell breathing gap before scrollRail.
+	m.screen = "accounts"
+	m.scroll = 0
+	m.width, m.height = 80, 14
+	var many []savedCodexAccount
+	for i := 0; i < 8; i++ {
+		many = append(many, savedCodexAccount{
+			Key:   fmt.Sprintf("acct-%d", i),
+			Email: fmt.Sprintf("user%d@example.test", i),
+			Plan:  "plus",
+			Usage: walkthroughUsage(25, 59.5),
+		})
+	}
+	m.accountSnapshot = &profileAccountResult{
+		ProfileName: "Default",
+		State:       "selected",
+		Selected:    "acct-0",
+		Accounts:    many,
+	}
+	m.accountRow = "acct-0"
+	m.uiFocus = accountRowPrefix + "acct-0"
+	roster80, ok := m.accountsPage()
+	if !ok || roster80.MaxScroll <= 0 {
+		t.Fatalf("expected overflowing 80x14 accounts roster, ok=%v maxScroll=%d", ok, roster80.MaxScroll)
+	}
+	for y := roster80.PinnedTop; y < len(roster80.Lines)-2; y++ {
+		plain := ansi.Strip(roster80.Lines[y])
+		runes := []rune(plain)
+		if len(runes) >= 2 && (runes[len(runes)-1] == '█' || runes[len(runes)-1] == '│') {
+			if runes[len(runes)-2] != ' ' {
+				t.Fatalf("80-col accounts roster row %d touched scrollRail without 1-cell gap: %q", y, plain)
+			}
+		}
+	}
+
+	// 6. Fractional used_percent (59.5% used -> 40.5% remaining -> 41%) rounds identically in overview and detail.
+	overviewPlain := ansi.Strip(roster80.view())
+	if !strings.Contains(overviewPlain, "41%") {
+		t.Fatalf("expected overview table to round 59.5%% used to 41%% remaining:\n%s", overviewPlain)
+	}
+	m.screen = "accounts-detail"
+	m.width, m.height = 100, 30
+	detailPlain := ansi.Strip(m.View())
+	if !strings.Contains(detailPlain, "41%") || strings.Contains(detailPlain, "40%") {
+		t.Fatalf("expected detail progress bar to match overview 41%% remaining (not 40%%):\n%s", detailPlain)
+	}
 }

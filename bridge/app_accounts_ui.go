@@ -182,8 +182,7 @@ func (m harborModel) accountDetail(p *uiPage, wrap func(string)) {
 		renderQuotaField := func(label string, minutes, fallbackWidth int) {
 			if m.height > 0 && valueWidth >= 36 {
 				if window, ok := accountDetailQuotaWindow(a.Usage, m.accountUsagePending, minutes); ok {
-					remainingPct := 100 - min(100, max(0, *window.UsedPercent))
-					remaining := int(math.Round(remainingPct))
+					remaining := int(math.Round(100 - min(100, max(0, *window.UsedPercent))))
 					meta := ""
 					if window.ResetsAt > 0 {
 						resetFormat := shortResetFormat
@@ -193,7 +192,7 @@ func (m harborModel) accountDetail(p *uiPage, wrap func(string)) {
 						meta = time.Unix(window.ResetsAt, 0).Local().Format(resetFormat)
 					}
 					bar := renderProgressBar(uiProgressBar{
-						Fraction: remainingPct / 100.0,
+						Fraction: float64(remaining) / 100.0,
 						Meta:     meta,
 						Role:     quotaRemainingRole(remaining),
 						Width:    min(valueWidth, 48),
@@ -395,7 +394,7 @@ func (m harborModel) appendAGYAccountSection(p *uiPage, showHeader bool) {
 	}
 	appendAccountClient(p, "Antigravity", meta)
 
-	contentWidth := max(1, p.Width-2)
+	contentWidth := uiNarrowSafeWidth(p.Width)
 	hitStart := len(p.Lines)
 
 	if !observed {
@@ -665,12 +664,13 @@ func (m harborModel) agyAccountDetail(p *uiPage, wrap func(string)) {
 				reset := formatAGYQuotaResetAt(b, snap.UpdatedAt, now)
 				var val string
 				if quotaValWidth >= 38 && !b.Disabled && b.RemainingFraction != nil {
+					pct := agyQuotaFractionPercent(*b.RemainingFraction)
 					meta := reset
 					if meta == "" && agyQuotaIsFullAvailable(b, snap.UpdatedAt, now) {
 						meta = "Quota available"
 					}
 					val = renderProgressBar(uiProgressBar{
-						Fraction: *b.RemainingFraction,
+						Fraction: float64(pct) / 100.0,
 						Meta:     meta,
 						Role:     agyQuotaFractionRole(*b.RemainingFraction),
 						Width:    min(quotaValWidth, 48),
@@ -763,8 +763,12 @@ const accountRowPrefix = "account-row:"
 
 func accountTableColumns(pageWidth int) (emailWidth, planWidth, shortWidth, weeklyWidth int) {
 	// Four columns share one row. Extra space first buys reset timestamps,
-	// then a meter in each quota column.
-	const rowOverhead = 10 // page padding, selection marker, three column gaps
+	// then a meter in each quota column. On 70..89 col pages, reserve 1 extra
+	// cell so full weekly reset timestamps never abut a right-edge scroll rail.
+	rowOverhead := 10 // page padding, selection marker, three column gaps
+	if pageWidth >= 70 && pageWidth < 90 {
+		rowOverhead = 11
+	}
 	planWidth, shortWidth, weeklyWidth = 5, 7, 7
 	if pageWidth >= 55 {
 		planWidth = 8
@@ -801,8 +805,9 @@ func (m harborModel) appendCodexAccountTable(p *uiPage) {
 	if row.selected {
 		line += paint(row.style("section"), "✓")
 	}
-	p.hit(accountRowPrefix, 1, len(p.Lines), p.Width-2, 1)
-	p.line(line + row.line("", "value", max(0, p.Width-2-ansi.StringWidth(line))))
+	lineW := uiNarrowSafeWidth(p.Width)
+	p.hit(accountRowPrefix, 1, len(p.Lines), lineW, 1)
+	p.line(line + row.line("", "value", max(0, lineW-ansi.StringWidth(line))))
 	for _, account := range snapshot.Accounts {
 		id := accountRowPrefix + account.Key
 		row := m.rowStyle(id, account.Key != "" && id == m.uiFocus, m.currentAccount(account.Key))
@@ -832,7 +837,7 @@ func (m harborModel) appendCodexAccountTable(p *uiPage) {
 			paint(row.style("value"), accountTableCell(accountPlan(account), planWidth)) + gap +
 			cell(300, shortWidth) + gap + cell(10080, weeklyWidth)
 		if account.Key != "" {
-			p.hit(id, 1, len(p.Lines), p.Width-2, 1)
+			p.hit(id, 1, len(p.Lines), lineW, 1)
 		}
 		p.line(line)
 	}

@@ -16,6 +16,7 @@ import time
 from popup_harness import (
     OUTER_SIZES,
     PopupWorkspace,
+    cell_width,
     make_canonical_tempdir,
     str_cells,
     verify_native_binary,
@@ -94,6 +95,32 @@ def build_native_stub(go_bin: str, dst: pathlib.Path, version_out: str, models_o
     dst.chmod(0o700)
 
 
+def slice_cells(text: str, start_cell: int, end_cell: int) -> str:
+    col = 0
+    i = 0
+    start_idx: int | None = None
+    end_idx = len(text)
+    while i < len(text):
+        if start_idx is None and col >= start_cell:
+            start_idx = i
+        if col >= end_cell:
+            end_idx = i
+            break
+        ch = text[i]
+        if i + 1 < len(text) and ord(text[i + 1]) == 0xFE0F:
+            col += 2
+            i += 2
+            continue
+        if ord(ch) in (0x2693, 0x1F6A2, 0x1F9E9, 0x1F426, 0x1F464):
+            col += 2
+        else:
+            col += cell_width(ch)
+        i += 1
+    if start_idx is None:
+        return ""
+    return text[start_idx:end_idx]
+
+
 def popup_inner_region(screen: str) -> tuple[int, int, int, list[str]]:
     lines = screen.splitlines()
     for idx, line in enumerate(lines):
@@ -103,14 +130,15 @@ def popup_inner_region(screen: str) -> tuple[int, int, int, list[str]]:
         end = line.find("┐", pos + 1)
         if end <= pos:
             continue
+        border_left_col = str_cells(line[:pos])
+        inner_x = str_cells(line[: pos + 1])
+        inner_end_x = str_cells(line[:end])
+        inner_cols = inner_end_x - inner_x
         inner_lines: list[str] = []
         for row_line in lines[idx + 1 :]:
-            if pos < len(row_line) and row_line[pos] == "└":
+            if slice_cells(row_line, border_left_col, border_left_col + 1) == "└":
                 break
-            seg = row_line[pos + 1 : end] if end <= len(row_line) else row_line[pos + 1 :]
-            inner_lines.append(seg)
-        inner_cols = str_cells(line[pos + 1 : end])
-        inner_x = str_cells(line[: pos + 1])
+            inner_lines.append(slice_cells(row_line, inner_x, inner_end_x))
         return inner_x, idx + 1, inner_cols, inner_lines
     return 0, 0, max((str_cells(ln) for ln in lines), default=0), lines
 
@@ -157,92 +185,95 @@ def main():
     go_bin = shutil.which("go")
     assert go_bin, "go is required to compile the isolated native agy fixture stub"
 
-    srv = start_mock_magpie()
-    magpie_url = f"http://127.0.0.1:{srv.server_address[1]}"
-
-    root = make_canonical_tempdir("harbor-wb-popup-", args.work_root)
+    srv = None
+    ws: PopupWorkspace | None = None
+    root: pathlib.Path | None = None
     out_dir = pathlib.Path(args.output).resolve() if args.output else None
 
-    env = {
-        "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
-        "TERM": "xterm-256color",
-        "COLORTERM": "truecolor",
-        "LANG": "en_US.UTF-8",
-        "SHELL": "/bin/sh",
-        "AGENT_HARBOR_CODEX_RELEASE_BASE": magpie_url + "/codex",
-    }
-    if args.no_color:
-        env["NO_COLOR"] = "1"
-    if args.ascii:
-        env["AGENT_HARBOR_ASCII"] = "1"
-
-    for key, leaf in [
-        ("HOME", "home"),
-        ("XDG_CONFIG_HOME", "config"),
-        ("XDG_DATA_HOME", "data"),
-        ("XDG_STATE_HOME", "state"),
-        ("XDG_CACHE_HOME", "cache"),
-        ("XDG_RUNTIME_DIR", "runtime"),
-        ("TMPDIR", "tmp"),
-        ("TMUX_TMPDIR", "tmux-tmp"),
-        ("CLAUDE_CONFIG_DIR", "claude"),
-        ("CODEX_HOME", "codex"),
-        ("CODEX_SQLITE_HOME", "sqlite"),
-    ]:
-        d = root / leaf
-        d.mkdir(mode=0o700)
-        env[key] = str(d)
-
-    project = root / "workspace-alpha"
-    project_b = root / "workspace-beta"
-    project.mkdir(mode=0o700)
-    project_b.mkdir(mode=0o700)
-    (project / "README.md").write_text("# alpha\n", encoding="utf-8")
-    (project_b / "main.go").write_text("package main\n", encoding="utf-8")
-
-    (root / "codex/config.toml").write_text("check_for_update_on_startup = false\n", encoding="utf-8")
-    bin_dir = root / "bin"
-    bin_dir.mkdir(mode=0o700)
-    harbor_bin = bin_dir / "agent-harbor"
-    herdr_bin = bin_dir / "herdr"
-    shutil.copy2(binary, harbor_bin)
-    shutil.copy2(herdr, herdr_bin)
-    shutil.copy2(codex, bin_dir / "codex")
-    shutil.copy2(codex_auth, bin_dir / "codex-auth")
-    for name in ("agent-harbor", "herdr", "codex", "codex-auth"):
-        (bin_dir / name).chmod(0o700)
-
-    # Build isolated native Mach-O/ELF stub for agy so host Keychain/accounts are never touched.
-    build_native_stub(
-        go_bin,
-        bin_dir / "agy",
-        "1.5.18",
-        "MODEL                 NAME\ngemini-4-neon-high    Gemini 4 Neon (High)\ngemini-4-neon-xhigh   Gemini 4 Neon (XHigh)\nclaude-sonnet-4-6     Claude Sonnet 4.6 (Thinking)\n",
-    )
-
-    bridge_home = root / "harbor"
-    env["PATH"] = f"{bin_dir}:{env['PATH']}"
-    env["AGENT_HARBOR_HERDR_BIN"] = str(herdr_bin)
-    env["AGENT_HARBOR_CODEX_AUTH_BIN"] = str(bin_dir / "codex-auth")
-    env["AGENT_HARBOR_BRIDGE_HOME"] = str(bridge_home)
-
-    ws = PopupWorkspace(
-        root=root,
-        env=env,
-        harbor_bin=harbor_bin,
-        herdr_bin=herdr_bin,
-        bridge_home=bridge_home,
-        out_dir=out_dir,
-        cwd=project,
-    )
-
-    active_prefix = "> " if args.ascii else "▸ "
-    ready_tok = "Ready . ^S Create" if args.ascii else "Ready · ^S Create"
-    stepper_inherit = "< Inherit" if args.ascii else "◀ Inherit"
-    back_glyph = "<" if args.ascii else "←"
-    close_glyph = "x" if args.ascii else "✕"
-
     try:
+        srv = start_mock_magpie()
+        magpie_url = f"http://127.0.0.1:{srv.server_address[1]}"
+        root = make_canonical_tempdir("harbor-wb-popup-", args.work_root)
+
+        env = {
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+            "TERM": "xterm-256color",
+            "COLORTERM": "truecolor",
+            "LANG": "en_US.UTF-8",
+            "SHELL": "/bin/sh",
+            "AGENT_HARBOR_CODEX_RELEASE_BASE": magpie_url + "/codex",
+        }
+        if args.no_color:
+            env["NO_COLOR"] = "1"
+        if args.ascii:
+            env["AGENT_HARBOR_ASCII"] = "1"
+
+        for key, leaf in [
+            ("HOME", "home"),
+            ("XDG_CONFIG_HOME", "config"),
+            ("XDG_DATA_HOME", "data"),
+            ("XDG_STATE_HOME", "state"),
+            ("XDG_CACHE_HOME", "cache"),
+            ("XDG_RUNTIME_DIR", "runtime"),
+            ("TMPDIR", "tmp"),
+            ("TMUX_TMPDIR", "tmux-tmp"),
+            ("CLAUDE_CONFIG_DIR", "claude"),
+            ("CODEX_HOME", "codex"),
+            ("CODEX_SQLITE_HOME", "sqlite"),
+        ]:
+            d = root / leaf
+            d.mkdir(mode=0o700)
+            env[key] = str(d)
+
+        project = root / "workspace-alpha"
+        project_b = root / "workspace-beta"
+        project.mkdir(mode=0o700)
+        project_b.mkdir(mode=0o700)
+        (project / "README.md").write_text("# alpha\n", encoding="utf-8")
+        (project_b / "main.go").write_text("package main\n", encoding="utf-8")
+
+        (root / "codex/config.toml").write_text("check_for_update_on_startup = false\n", encoding="utf-8")
+        bin_dir = root / "bin"
+        bin_dir.mkdir(mode=0o700)
+        harbor_bin = bin_dir / "agent-harbor"
+        herdr_bin = bin_dir / "herdr"
+        shutil.copy2(binary, harbor_bin)
+        shutil.copy2(herdr, herdr_bin)
+        shutil.copy2(codex, bin_dir / "codex")
+        shutil.copy2(codex_auth, bin_dir / "codex-auth")
+        for name in ("agent-harbor", "herdr", "codex", "codex-auth"):
+            (bin_dir / name).chmod(0o700)
+
+        # Build isolated native Mach-O/ELF stub for agy so host Keychain/accounts are never touched.
+        build_native_stub(
+            go_bin,
+            bin_dir / "agy",
+            "1.5.18",
+            "MODEL                 NAME\ngemini-4-neon-high    Gemini 4 Neon (High)\ngemini-4-neon-xhigh   Gemini 4 Neon (XHigh)\nclaude-sonnet-4-6     Claude Sonnet 4.6 (Thinking)\n",
+        )
+
+        bridge_home = root / "harbor"
+        env["PATH"] = f"{bin_dir}:{env['PATH']}"
+        env["AGENT_HARBOR_HERDR_BIN"] = str(herdr_bin)
+        env["AGENT_HARBOR_CODEX_AUTH_BIN"] = str(bin_dir / "codex-auth")
+        env["AGENT_HARBOR_BRIDGE_HOME"] = str(bridge_home)
+
+        ws = PopupWorkspace(
+            root=root,
+            env=env,
+            harbor_bin=harbor_bin,
+            herdr_bin=herdr_bin,
+            bridge_home=bridge_home,
+            out_dir=out_dir,
+            cwd=project,
+        )
+
+        active_prefix = "> " if args.ascii else "▸ "
+        ready_tok = "Ready . ^S Create" if args.ascii else "Ready · ^S Create"
+        stepper_inherit = "< Inherit" if args.ascii else "◀ Inherit"
+        back_glyph = "<" if args.ascii else "←"
+        close_glyph = "x" if args.ascii else "✕"
+
         bind_res = ws.run([harbor_bin, "magpie", "bind", "--address", magpie_url])
         assert "Magpie instance recorded" in bind_res.stdout, bind_res.stdout + bind_res.stderr
 
@@ -278,10 +309,12 @@ def main():
         ws.wait_for(lambda s: active_prefix + "Antigravity model" in s and "Gemini 4 Neon" in s, "Right AGY Model drawer")
         ws.keys("j")  # Gemini 4 Neon
         ws.wait("[high]")
+        effort_bar_row = "Effort  <" if args.ascii else "Effort  ◀"
+        reasoning_bar_row = "Reasoning  <" if args.ascii else "Reasoning  ◀"
         # SGR mouse click on AGY inline Effort choice bar segment selects [xhigh], then click high back.
-        click_popup_text(ws, "xhigh", row_contains="Effort")
+        click_popup_text(ws, "xhigh", row_contains=effort_bar_row)
         ws.wait("[xhigh]")
-        click_popup_text(ws, "high", row_contains="Effort")
+        click_popup_text(ws, "high ", row_contains=effort_bar_row)
         ws.wait("[high]")
         ws.snapshot("wb-new-agy-model-drawer", 160)
         ws.keys("Enter")
@@ -299,7 +332,7 @@ def main():
         ws.wait_for(lambda s: active_prefix + "Model" in s and "aihub/gpt-6.2-sol" in s, "Right Magpie Model drawer")
         ws.keys("j")  # aihub/gpt-6.2-sol
         # SGR mouse click on Codex inline Reasoning choice bar selects [high] directly!
-        click_popup_text(ws, "high", row_contains="Reasoning")
+        click_popup_text(ws, "high", row_contains=reasoning_bar_row)
         ws.wait("[high]")
         ws.snapshot("wb-new-magpie-model-drawer", 160)
         ws.keys("Enter")
@@ -364,9 +397,18 @@ def main():
 
         print("PASS: new_session_workbench_popup verified across 160x45, 100x30, 80x24, 60x24")
     finally:
-        ws.close()
-        srv.shutdown()
-        shutil.rmtree(root, ignore_errors=True)
+        if ws is not None:
+            try:
+                ws.close()
+            except Exception:
+                pass
+        if srv is not None:
+            try:
+                srv.shutdown()
+            except Exception:
+                pass
+        if root is not None:
+            shutil.rmtree(root, ignore_errors=True)
 
 
 if __name__ == "__main__":

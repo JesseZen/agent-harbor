@@ -359,12 +359,49 @@ func formatCodexReasoningBar(model catalogModel, efforts []string, selectedEffor
 	return renderInlineChoiceBar(buildCodexReasoningInlineBar("", model, efforts, selectedEffort, draftEffort, unsupportedDraft, width), width)
 }
 
+func (m harborModel) attachNewCatalogEffortHits(p uiPage) uiPage {
+	if m.screen != "new-catalog" {
+		return p
+	}
+	rows := m.filteredModels()
+	if len(rows) == 0 {
+		return p
+	}
+	cursor := min(max(0, m.catalogCursor), len(rows)-1)
+	focusedModel := rows[cursor]
+	efforts := m.catalogModelEfforts(focusedModel)
+	if len(efforts) == 0 {
+		return p
+	}
+	focusedEffort, focusedUnsupported := m.catalogSelectedEffort(focusedModel)
+	draftEffort := codexOptionsValue(m.draft.CodexOptions).ReasoningEffort
+	lineW := max(1, m.width-2)
+	bar := buildCodexReasoningInlineBar("new-catalog-effort", focusedModel, efforts, focusedEffort, draftEffort, focusedUnsupported, lineW)
+	barLine, _, hits := layoutInlineChoiceBar(bar, lineW)
+	if barLine == "" || len(hits) == 0 {
+		return p
+	}
+	targetPlain := ansi.Strip(barLine)
+	for y, ln := range p.Lines {
+		plain := ansi.Strip(ln)
+		// Trim optional 1-cell right-edge scrollRail glyph when matching the bar line.
+		trimmed := strings.TrimRight(plain, "│█|# ")
+		if strings.HasPrefix(plain, targetPlain) || (trimmed != "" && strings.HasPrefix(targetPlain, trimmed)) {
+			for _, h := range hits {
+				p.hit(h.ID, h.X, y+h.Y, h.W, h.H)
+			}
+			break
+		}
+	}
+	return p
+}
+
 func (m harborModel) newSessionPage() (uiPage, bool) {
 	if !m.formActive {
 		return uiPage{}, false
 	}
 	if p, ok := m.connectionSelectorPage(); ok {
-		return p, true
+		return m.attachNewCatalogEffortHits(p), true
 	}
 	p := newUIPage(m.width, m.height)
 	switch m.screen {
@@ -389,15 +426,10 @@ func (m harborModel) newSessionPage() (uiPage, bool) {
 		query := m.input.Value()
 		p.search(query, "Filter clients", m.uiFocus == "new-client-search", m.input)
 		rows := m.visibleCreationClients()
-		if len(rows) == 0 {
-			p.emptyState("No matching clients")
-		}
-		listTop := len(p.Lines)
 		count := max(1, p.Height-12)
-		start := m.listStart(m.clientCursor, count)
-		p.ListStart = start
-		for i := start; i < min(len(rows), start+count); i++ {
-			c := rows[i]
+		cursor := min(max(0, m.clientCursor), max(0, len(rows)-1))
+		listItems := make([]uiListItem, len(rows))
+		for i, c := range rows {
 			kind := c.clientKind()
 			label := c.Label
 			if label == "" {
@@ -416,9 +448,22 @@ func (m harborModel) newSessionPage() (uiPage, bool) {
 			}
 			id := "new-client:" + c.Target
 			selected := kind == m.selectedClient()
-			p.listRow(id, selectorMark(selected), label, status, m.rowStyle(id, i == m.clientCursor && m.uiFocus != "new-client-search", selected))
+			listItems[i] = uiListItem{
+				ID:    id,
+				Icon:  selectorListIcon(selected),
+				Label: label,
+				Value: status,
+				Row:   m.rowStyle(id, i == cursor && m.uiFocus != "new-client-search", selected),
+			}
 		}
-		p.scrollRail(listTop, len(p.Lines)-listTop, len(rows), start)
+		p.list(uiListSpec{
+			Items:         listItems,
+			Height:        count,
+			Cursor:        cursor,
+			Query:         query,
+			EmptyText:     "No matching clients",
+			WindowStartFn: m.listWindowStart,
+		})
 		p.Hint = "↑↓/jk select · / search"
 		if m.uiFocus == "new-client-search" {
 			p.Hint = "Type to search · ⎋ clear / leave search"
@@ -671,6 +716,41 @@ func (m harborModel) newSessionPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 	}
 
 	if m.formActive {
+		if m.screen == "new-catalog" {
+			if mouse, ok := msg.(tea.MouseMsg); ok && mouse.Action == tea.MouseActionPress && mouse.Button == tea.MouseButtonLeft {
+				if p, ok := m.newSessionPage(); ok {
+					target := p.target(mouse.X, mouse.Y)
+					if strings.HasPrefix(target, "new-catalog-effort:") {
+						rows := m.filteredModels()
+						if len(rows) > 0 {
+							m.uiFocus = ""
+							m.input.Blur()
+							m.catalogCursor = min(max(0, m.catalogCursor), len(rows)-1)
+							action := strings.TrimPrefix(target, "new-catalog-effort:")
+							switch {
+							case action == "prev":
+								m.cycleFocusedCatalogEffort(-1)
+							case action == "next":
+								m.cycleFocusedCatalogEffort(1)
+							case strings.HasPrefix(action, "seg:"):
+								if segIdx, err := strconv.Atoi(strings.TrimPrefix(action, "seg:")); err == nil {
+									focusedModel := rows[m.catalogCursor]
+									efforts := m.catalogModelEfforts(focusedModel)
+									values := append([]string{""}, efforts...)
+									if segIdx >= 0 && segIdx < len(values) {
+										if m.catalogEfforts == nil {
+											m.catalogEfforts = map[string]string{}
+										}
+										m.catalogEfforts[focusedModel.ID] = values[segIdx]
+									}
+								}
+							}
+						}
+						return m, nil, true
+					}
+				}
+			}
+		}
 		if n, c, ok := m.connectionSelectorInput(msg); ok {
 			return n, c, true
 		}

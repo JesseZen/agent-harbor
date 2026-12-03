@@ -361,3 +361,157 @@ func TestWorkbenchClientDrawerTieredOrderingFoldingAndFirstClassStepper(t *testi
 		t.Fatalf("collapsing toggle row did not hide hook-only targets:\n%s", cleanUI(state.View()))
 	}
 }
+
+func TestWorkbenchInlineChoiceBarMouseAndSharedColumnsScroll(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("NO_COLOR", "")
+	_ = os.Unsetenv("NO_COLOR")
+
+	codexA := profileBinding{WorkspaceID: "ws", ProfileID: "prof-a", Client: "codex", EnvironmentID: "env-a"}
+	fake := &fakeApplicationService{
+		Reports: []instanceReport{
+			{magpieInstance: magpieInstance{ID: "managed", Kind: "managed", Name: "Harbor gateway", Address: "http://127.0.0.1:3425"}, Health: instanceVerified},
+		},
+		Models: []catalogModel{
+			{ID: "aihub/gpt-6.2-sol", OwnedBy: "aihub", SupportsResponsesLite: true, SupportedEfforts: []string{"low", "medium", "high", "xhigh"}},
+		},
+	}
+	agySvc := &agyOptionUIService{
+		fakeApplicationService: fake,
+		modelChoices: agyModelChoices{
+			Models: []agyModelCandidate{
+				{ID: "gemini-4-neon-low", DisplayName: "Gemini 4 Neon (Low)"},
+				{ID: "gemini-4-neon-medium", DisplayName: "Gemini 4 Neon (Medium)"},
+				{ID: "gemini-4-neon-high", DisplayName: "Gemini 4 Neon (High)"},
+			},
+		},
+	}
+
+	m := newHarborModel(agySvc)
+	m.width, m.height = 105, 30
+	m.formActive = true
+	m.screen = "new-form"
+	m.formFocus = formModel
+	m.formPane = "right"
+	m.environment = appEnvironment{
+		Profile:      &codexA,
+		Directory:    t.TempDir(),
+		CodexVersion: "0.172.0",
+		AGYVersion:   "1.5.19",
+		Clients:      []clientCapability{{Target: agyIntegrationTarget, Label: agyLabel, Command: agyClient, Available: true}},
+	}
+	m.draft = sessionDraft{
+		Profile:    &codexA,
+		Client:     "codex",
+		Connection: "magpie",
+		Instance:   "managed",
+		Directory:  m.environment.Directory,
+	}
+	m.models = fake.Models
+	m.modelsInstance = "managed"
+
+	clickTarget := func(mod harborModel, id string) harborModel {
+		t.Helper()
+		p, ok := mod.newSessionPage()
+		if !ok {
+			t.Fatalf("expected newSessionPage for screen=%q", mod.screen)
+		}
+		for _, h := range p.Hits {
+			if h.ID == id {
+				next, cmd, handled := mod.newSessionPageInput(tea.MouseMsg{X: h.X, Y: h.Y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+				if !handled {
+					t.Fatalf("click %q unhandled", id)
+				}
+				return settleApp(next, cmd).(harborModel)
+			}
+		}
+		t.Fatalf("missing hit target %q in hits=%+v", id, p.Hits)
+		return mod
+	}
+
+	// 1. Click Codex inline Reasoning bar segment + next + prev in right Magpie model drawer.
+	m = clickTarget(m, "wb-codex-effort:seg:2") // medium (0=Inherited, 1=low, 2=medium)
+	if got := m.catalogEfforts["aihub/gpt-6.2-sol"]; got != "medium" {
+		t.Fatalf("wb-codex-effort:seg:2 got %q, want medium", got)
+	}
+	m = clickTarget(m, "wb-codex-effort:next")
+	if got := m.catalogEfforts["aihub/gpt-6.2-sol"]; got != "high" {
+		t.Fatalf("wb-codex-effort:next got %q, want high", got)
+	}
+	m = clickTarget(m, "wb-codex-effort:prev")
+	if got := m.catalogEfforts["aihub/gpt-6.2-sol"]; got != "medium" {
+		t.Fatalf("wb-codex-effort:prev got %q, want medium", got)
+	}
+
+	// 2. Right Options drawer scrolls cleanly when bodyH is tight (100x16) and translates wb-codex-opt hits.
+	m.width, m.height = 100, 16
+	m.formFocus = formOptions
+	m.formPane = "right"
+	fields := m.buildDraftCodexEditor().fields()
+	m.formOptionsField = len(fields) - 1 // bottom option (Status line)
+	optPage, _ := m.newSessionPage()
+	wantHit := "wb-codex-opt:" + string(rune('0'+len(fields)-1)) + ":next"
+	if len(fields)-1 >= 10 {
+		wantHit = ""
+	}
+	foundBottom := false
+	for _, h := range optPage.Hits {
+		if strings.HasPrefix(h.ID, "wb-codex-opt:") && strings.HasSuffix(h.ID, ":next") {
+			foundBottom = true
+			if wantHit == "" || h.ID == wantHit {
+				break
+			}
+		}
+	}
+	if !foundBottom {
+		t.Fatalf("expected scrollable right Options drawer to keep focused bottom option hit visible: %+v", optPage.Hits)
+	}
+
+	// 3. Right AGY model drawer inline variant choice bar clicks (seg, next, prev).
+	m.width, m.height = 105, 30
+	m.draft.Client = agyClient
+	m.draft.Connection = "local"
+	m.agyModels = agySvc.modelChoices.Models
+	m.agyModelsLoaded = true
+	m.formFocus = formModel
+	m.formPane = "right"
+	m.agyModelsCursor = 1 // Gemini 4 Neon family (0=Inherited, 1=Gemini 4 Neon)
+	m = clickTarget(m, "wb-agy-variant:seg:2")
+	rows := m.visibleAGYModelRows()
+	if rows[1].Family == nil || m.agyModelVariants[rows[1].Family.Key] != 2 {
+		t.Fatalf("wb-agy-variant:seg:2 did not select index 2: %+v", m.agyModelVariants)
+	}
+	m = clickTarget(m, "wb-agy-variant:prev")
+	if m.agyModelVariants[rows[1].Family.Key] != 1 {
+		t.Fatalf("wb-agy-variant:prev did not select index 1: %+v", m.agyModelVariants)
+	}
+	m = clickTarget(m, "wb-agy-variant:next")
+	if m.agyModelVariants[rows[1].Family.Key] != 2 {
+		t.Fatalf("wb-agy-variant:next did not select index 2: %+v", m.agyModelVariants)
+	}
+
+	// 4. Standalone narrow new-agy-model screen inline variant choice bar clicks.
+	m.width, m.height = 60, 20
+	m.screen = "new-agy-model"
+	m.agyModelsCursor = 1
+	m = clickTarget(m, "new-agy-variant:seg:0")
+	if m.agyModelVariants[rows[1].Family.Key] != 0 {
+		t.Fatalf("new-agy-variant:seg:0 did not select index 0: %+v", m.agyModelVariants)
+	}
+	m = clickTarget(m, "new-agy-variant:next")
+	if m.agyModelVariants[rows[1].Family.Key] != 1 {
+		t.Fatalf("new-agy-variant:next did not select index 1: %+v", m.agyModelVariants)
+	}
+
+	// 5. Narrow singleColumn fallback keeps focused Name field visible at 45x12.
+	m.screen = "new-form"
+	m.width, m.height = 45, 12
+	m.formFocus = formName
+	if m.newSessionIsSplit() {
+		t.Fatal("expected 45x12 to be single-column")
+	}
+	narrowPage, _ := m.newSessionPage()
+	if !strings.Contains(cleanUI(narrowPage.view()), "Name") {
+		t.Fatalf("expected narrow singleColumn to scroll focused Name row into view:\n%s", cleanUI(narrowPage.view()))
+	}
+}

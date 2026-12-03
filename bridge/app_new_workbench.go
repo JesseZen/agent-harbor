@@ -39,8 +39,78 @@ func (m harborModel) newFormEditingText() bool {
 	return false
 }
 
+func workbenchColumnsSpec() uiColumnsSpec {
+	return uiColumnsSpec{
+		MinWidth:    90,
+		MinHeight:   10,
+		LeftPercent: 43,
+		MinLeft:     38,
+		MaxLeft:     48,
+		MinRight:    26,
+	}
+}
+
+func (m harborModel) newFormLayoutMetrics() (layout uiColumnLayout, bodyH int, actions []uiAction, hint string, bottomNotes []string) {
+	tentative := resolveUIColumnLayout(m.width, max(0, m.height-5), workbenchColumnsSpec())
+	split := tentative.Split
+
+	compute := func(wantSplit bool) (uiColumnLayout, int, []uiAction, string, []string) {
+		acts, hnt := m.newFormWorkbenchFooter(wantSplit)
+		barProbe := newUIPage(m.width, m.height)
+		focusID := ""
+		if m.formFocus == formCreate {
+			focusID = "new-create"
+		} else if m.formFocus == formCancel {
+			focusID = "new-cancel"
+		}
+		barProbe.shortcuts(acts, focusID)
+		barProbe.Hint = hnt
+		barLines := len(barProbe.shortcutBar().Lines)
+
+		var notes []string
+		if wantSplit && m.selectedClient() == agyClient && m.height >= 16 {
+			notes = append(notes, paint(fg("muted"), ansi.Truncate("Shared OS Keychain login: external account switches outside Harbor cannot be verified.", max(1, m.width-2), "…")))
+		}
+		claudeNotes := m.claudeDraftNoteLines(m.width)
+		if wantSplit && m.formFocus != formName {
+			notes = append(notes, claudeNotes...)
+		} else if !wantSplit {
+			notes = append(notes, claudeNotes...)
+		}
+
+		var noticeLines []string
+		if m.notice != "" && m.selectedClient() == claudeClient {
+			noticeLines = strings.Split(ansi.Wrap(cleanUI(m.notice), max(1, m.width-2), ""), "\n")
+		} else if m.notice != "" {
+			noticeLines = []string{ansi.Truncate(cleanUI(m.notice), max(1, m.width-2), "…")}
+		}
+
+		bh := m.height - 1 - barLines - len(noticeLines) - len(notes)
+		lay := resolveUIColumnLayout(m.width, bh, workbenchColumnsSpec())
+		if !wantSplit {
+			lay.Split = false
+		}
+		bh = max(1, bh)
+		for _, line := range noticeLines {
+			notes = append(notes, paint(fg("warn"), line))
+		}
+		return lay, bh, acts, hnt, notes
+	}
+
+	layout, bodyH, actions, hint, bottomNotes = compute(split)
+	if split && !layout.Split {
+		layout, bodyH, actions, hint, bottomNotes = compute(false)
+	}
+	return layout, bodyH, actions, hint, bottomNotes
+}
+
+func (m harborModel) newFormColumnLayout() uiColumnLayout {
+	layout, _, _, _, _ := m.newFormLayoutMetrics()
+	return layout
+}
+
 func (m harborModel) newSessionIsSplit() bool {
-	return m.width >= 90 && m.height >= 15
+	return m.newFormColumnLayout().Split
 }
 
 func (m harborModel) codexSelectableProfiles() []profile {
@@ -282,10 +352,7 @@ func (m harborModel) workbenchClientSelectableEntries() []wbClientEntry {
 	return out
 }
 
-func (m harborModel) formHasRightDrawer(field int) bool {
-	if !m.newSessionIsSplit() {
-		return false
-	}
+func (m harborModel) formFieldSupportsRightDrawer(field int) bool {
 	switch field {
 	case formProject, formClient:
 		return true
@@ -299,6 +366,10 @@ func (m harborModel) formHasRightDrawer(field int) bool {
 		return m.selectedClient() == "codex" || m.selectedClient() == agyClient
 	}
 	return false
+}
+
+func (m harborModel) formHasRightDrawer(field int) bool {
+	return m.newSessionIsSplit() && m.formFieldSupportsRightDrawer(field)
 }
 
 func shortenHomePath(p string) string {
@@ -735,7 +806,7 @@ func (m harborModel) newFormWorkbenchFooter(split bool) ([]uiAction, string) {
 		hint += " · ←→/hl switch"
 	}
 	hint += " · ↵ open"
-	if split && m.formHasRightDrawer(m.formFocus) {
+	if split && m.formFieldSupportsRightDrawer(m.formFocus) {
 		hint += " · ⇥ pane"
 	}
 	return actions, hint
@@ -750,8 +821,7 @@ func (m harborModel) newFormWorkbenchPage() uiPage {
 	p.title(headerTitle)
 	p.PinnedTop = 1
 
-	split := m.newSessionIsSplit()
-	actions, hint := m.newFormWorkbenchFooter(split)
+	layout, bodyH, actions, hint, bottomNotes := m.newFormLayoutMetrics()
 	focusID := ""
 	if m.formFocus == formCreate {
 		focusID = "new-create"
@@ -760,70 +830,24 @@ func (m harborModel) newFormWorkbenchPage() uiPage {
 	}
 	p.shortcuts(actions, focusID)
 	p.Hint = hint
-	barLines := len(p.shortcutBar().Lines)
 
-	bottomNotes := []string{}
-	if split && m.selectedClient() == agyClient && m.height >= 16 {
-		bottomNotes = append(bottomNotes, paint(fg("muted"), ansi.Truncate("Shared OS Keychain login: external account switches outside Harbor cannot be verified.", max(1, p.Width-2), "…")))
-	}
-	claudeNotes := m.claudeDraftNoteLines(p.Width)
-	if split && m.formFocus != formName {
-		bottomNotes = append(bottomNotes, claudeNotes...)
-	}
-	bodyH := m.height - len(p.Lines) - barLines
-	var noticeLines []string
-	if m.notice != "" && m.selectedClient() == claudeClient {
-		noticeLines = strings.Split(ansi.Wrap(cleanUI(m.notice), max(1, p.Width-2), ""), "\n")
-	} else if m.notice != "" {
-		noticeLines = []string{ansi.Truncate(cleanUI(m.notice), max(1, p.Width-2), "…")}
-	}
-	bodyH -= len(noticeLines)
-	if bodyH-len(bottomNotes) < 10 {
-		split = false
-	}
-	if split {
-		bodyH -= len(bottomNotes)
+	if layout.Split {
+		left, right := layout.newPanes()
+		leftFocused := m.renderNewFormLeftColumn(&left, bodyH, true)
+		rightFocused, useRightFocus := m.renderNewFormRightColumn(&right, bodyH)
+		p.columns(left, right, uiColumnsOptions{
+			Height:        bodyH,
+			LeftFocus:     leftFocused,
+			RightFocus:    rightFocused,
+			UseRightFocus: useRightFocus,
+		})
 	} else {
-		bodyH -= len(claudeNotes)
-		bottomNotes = nil
-	}
-	bodyH = max(1, bodyH)
-	for _, line := range noticeLines {
-		bottomNotes = append(bottomNotes, paint(fg("warn"), line))
-	}
-
-	if split {
-		innerW := max(1, p.Width-2)
-		leftW := min(48, max(38, innerW*43/100))
-		rightW := max(26, innerW-leftW-3)
-
-		left := newUIPage(leftW+2, bodyH)
-		m.renderNewFormLeftColumn(&left, bodyH, true)
-
-		right := newUIPage(rightW+2, bodyH)
-		m.renderNewFormRightColumn(&right, bodyH)
-
-		divider := paint(fg("border"), " │ ")
-		top := len(p.Lines)
-		for i := 0; i < bodyH; i++ {
-			lLine, rLine := "", ""
-			if i < len(left.Lines) {
-				lLine = left.Lines[i]
-			}
-			if i < len(right.Lines) {
-				rLine = right.Lines[i]
-			}
-			lPad := strings.Repeat(" ", max(0, leftW-ansi.StringWidth(lLine)))
-			p.line(lLine + lPad + divider + rLine)
-		}
-		for _, h := range left.Hits {
-			p.hit(h.ID, h.X, top+h.Y, min(h.W, leftW), h.H)
-		}
-		for _, h := range right.Hits {
-			p.hit(h.ID, leftW+3+h.X, top+h.Y, min(h.W, rightW), h.H)
-		}
-	} else {
-		m.renderNewFormLeftColumn(&p, bodyH, false)
+		narrow := layout.newSinglePane()
+		leftFocused := m.renderNewFormLeftColumn(&narrow, bodyH, false)
+		p.singleColumn(narrow, uiSingleColumnOptions{
+			Height: bodyH,
+			Focus:  leftFocused,
+		})
 	}
 
 	for _, noteLine := range bottomNotes {
@@ -832,12 +856,13 @@ func (m harborModel) newFormWorkbenchPage() uiPage {
 	return p.finish(0)
 }
 
-func (m harborModel) renderNewFormLeftColumn(page *uiPage, bodyH int, split bool) {
+func (m harborModel) renderNewFormLeftColumn(page *uiPage, bodyH int, split bool) int {
 	fields := m.workbenchFieldOrder()
 	page.FieldColumn = 14
 	leftActive := !split || m.formPane != "right"
 	showBands := bodyH >= len(fields)+4
 	showReadiness := bodyH >= len(fields)+6 || (split && bodyH >= len(fields)+3)
+	focusedLine := 0
 
 	readyClients := m.stepperCreationClients()
 	clientSegs := make([]string, len(readyClients))
@@ -886,6 +911,9 @@ func (m harborModel) renderNewFormLeftColumn(page *uiPage, bodyH int, split bool
 		hovered := m.rowHover == id || strings.HasPrefix(m.rowHover, id+":")
 
 		if field == formName && m.formNameEditing {
+			if active {
+				focusedLine = len(page.Lines)
+			}
 			page.inlineInputRow(id, label, m.input, m.newSessionNamePlaceholder(), hovered)
 			continue
 		}
@@ -1010,6 +1038,9 @@ func (m harborModel) renderNewFormLeftColumn(page *uiPage, bodyH int, split bool
 			}
 			row.Drill = true
 		}
+		if active {
+			focusedLine = len(page.Lines)
+		}
 		page.controlRow(row)
 	}
 
@@ -1049,26 +1080,20 @@ func (m harborModel) renderNewFormLeftColumn(page *uiPage, bodyH int, split bool
 			page.line(paint(fg("muted"), ansi.Truncate("  "+cleanUI(subline), w, "…")))
 		}
 	}
-	if !split {
-		for _, line := range m.claudeDraftNoteLines(page.Width) {
-			page.line(line)
+	return focusedLine
+}
+
+func appendBoundedNote(page *uiPage, bodyH int, text string) {
+	w := max(1, page.Width-2)
+	for _, ln := range strings.Split(ansi.Wrap(cleanUI(text), w, ""), "\n") {
+		if len(page.Lines) >= bodyH {
+			break
 		}
+		page.line(paint(fg("muted"), ln))
 	}
 }
 
-func renderDrawerHeader(page *uiPage, title string, active bool) {
-	if active {
-		prefix := "▸ "
-		if asciiUI() {
-			prefix = "> "
-		}
-		page.line(paint(fg("brand").Bold(true), prefix+cleanUI(title)))
-	} else {
-		page.line(paint(fg("label").Bold(true), cleanUI(title)))
-	}
-}
-
-func (m harborModel) renderNewFormRightColumn(page *uiPage, bodyH int) {
+func (m harborModel) renderNewFormRightColumn(page *uiPage, bodyH int) (int, bool) {
 	rightActive := m.formPane == "right"
 	switch m.formFocus {
 	case formProject:
@@ -1082,14 +1107,15 @@ func (m harborModel) renderNewFormRightColumn(page *uiPage, bodyH int) {
 	case formModel:
 		m.renderRightModelDrawer(page, bodyH, rightActive)
 	case formOptions:
-		m.renderRightOptionsDrawer(page, bodyH, rightActive)
+		return m.renderRightOptionsDrawer(page, bodyH, rightActive)
 	default:
 		m.renderRightLaunchSummary(page, bodyH)
 	}
+	return 0, false
 }
 
 func (m harborModel) renderRightProjectDrawer(page *uiPage, bodyH int, active bool) {
-	renderDrawerHeader(page, "Project directory", active)
+	page.columnHeader("Project directory", active)
 	d := m.picker
 	entries := d.entries
 	scope := d.scope
@@ -1164,7 +1190,7 @@ func (m harborModel) renderRightProjectDrawer(page *uiPage, bodyH int, active bo
 }
 
 func (m harborModel) renderRightClientDrawer(page *uiPage, bodyH int, active bool) {
-	renderDrawerHeader(page, "AI CLI clients", active)
+	page.columnHeader("AI CLI clients", active)
 	allEntries := m.workbenchClientDrawerEntries()
 	selectables := m.workbenchClientSelectableEntries()
 	selCursor := min(max(0, m.clientCursor), max(0, len(selectables)-1))
@@ -1317,7 +1343,7 @@ func (m harborModel) renderRightProfileDrawer(page *uiPage, bodyH int, active bo
 	if m.selectedClient() == claudeClient {
 		title = "Claude Profiles"
 	}
-	renderDrawerHeader(page, title, active)
+	page.columnHeader(title, active)
 	profs := m.formSelectableProfiles()
 	curIdx := 0
 	for i, prof := range profs {
@@ -1343,35 +1369,39 @@ func (m harborModel) renderRightProfileDrawer(page *uiPage, bodyH int, active bo
 	page.scrollRail(listTop, len(page.Lines)-listTop, len(profs), start)
 	if m.selectedClient() == "codex" && len(page.Lines)+2 <= bodyH {
 		page.line("")
-		addCodexOptionNote(page, "Each isolated Profile keeps its own CODEX_HOME, login, history, and remembered launch options.")
+		appendBoundedNote(page, bodyH, "Each isolated Profile keeps its own CODEX_HOME, login, history, and remembered launch options.")
 	}
 }
 
 func (m harborModel) renderRightConnectionDrawer(page *uiPage, bodyH int, active bool) {
 	if m.selectedClient() == agyClient {
-		renderDrawerHeader(page, "Native sign-in", false)
+		page.columnHeader("Native sign-in", false)
 		page.line("")
-		addCodexOptionNote(page, "Antigravity CLI authenticates directly with Google / Gemini Enterprise using the shared OS Keychain.")
-		page.line("")
-		addCodexOptionNote(page, "External /logout or account switches outside Harbor cannot be intercepted. Magpie gateway routing is disabled for Antigravity sessions.")
+		appendBoundedNote(page, bodyH, "Antigravity CLI authenticates directly with Google / Gemini Enterprise using the shared OS Keychain.")
+		if len(page.Lines)+1 < bodyH {
+			page.line("")
+			appendBoundedNote(page, bodyH, "External /logout or account switches outside Harbor cannot be intercepted. Magpie gateway routing is disabled for Antigravity sessions.")
+		}
 		return
 	}
 	if m.draft.Connection != "magpie" {
-		renderDrawerHeader(page, "Native connection", false)
+		page.columnHeader("Native connection", false)
 		w := max(1, page.Width-2)
 		page.line("")
-		if m.environment.LocalHome != "" {
+		if m.environment.LocalHome != "" && len(page.Lines) < bodyH {
 			page.line(kvw("Client home", ansi.Truncate(shortenHomePath(m.environment.LocalHome), max(1, w-16), "…"), 15))
 		}
-		if m.environment.NativeConfig != "" {
+		if m.environment.NativeConfig != "" && len(page.Lines) < bodyH {
 			page.line(kvw("Configuration", ansi.Truncate(cleanUI(m.environment.NativeConfig), max(1, w-16), "…"), 15))
 		}
-		page.line("")
-		addCodexOptionNote(page, "Uses this Profile's native settings and login directly. Switch Connection with ←/→ to route via Magpie.")
+		if len(page.Lines)+1 < bodyH {
+			page.line("")
+			appendBoundedNote(page, bodyH, "Uses this Profile's native settings and login directly. Switch Connection with ←/→ to route via Magpie.")
+		}
 		return
 	}
 
-	renderDrawerHeader(page, "Magpie gateways", active)
+	page.columnHeader("Magpie gateways", active)
 	if m.workbenchMagpieBusy && len(m.newInstances) == 0 {
 		page.emptyState("Loading Magpie gateways…")
 		return
@@ -1410,15 +1440,17 @@ func (m harborModel) renderRightConnectionDrawer(page *uiPage, bodyH int, active
 		page.line("")
 		focused := rows[cursor]
 		w := max(1, page.Width-2)
-		page.line(kvw("Address", ansi.Truncate(orUnknown(focused.Address), max(1, w-14), "…"), 13))
-		if focused.ConfigDir != "" {
+		if len(page.Lines) < bodyH {
+			page.line(kvw("Address", ansi.Truncate(orUnknown(focused.Address), max(1, w-14), "…"), 13))
+		}
+		if focused.ConfigDir != "" && len(page.Lines) < bodyH {
 			page.line(kvw("Config", ansi.Truncate(shortenHomePath(focused.ConfigDir), max(1, w-14), "…"), 13))
 		}
 		if m.selectedClient() == claudeClient && focused.Detail != "" && m.notice == "" {
-			addCodexOptionNote(page, focused.Detail)
+			appendBoundedNote(page, bodyH, focused.Detail)
 		}
 		for _, warning := range focused.Warnings {
-			addCodexOptionNote(page, warning)
+			appendBoundedNote(page, bodyH, warning)
 		}
 	}
 }
@@ -1429,12 +1461,12 @@ func (m harborModel) renderRightModelDrawer(page *uiPage, bodyH int, active bool
 		return
 	}
 	if !m.newSessionUsesMagpie() {
-		renderDrawerHeader(page, "Native model configuration", false)
+		page.columnHeader("Native model configuration", false)
 		page.line("")
 		if m.environment.NativeConfig != "" {
-			addCodexOptionNote(page, m.environment.NativeConfig)
+			appendBoundedNote(page, bodyH, m.environment.NativeConfig)
 		} else {
-			addCodexOptionNote(page, "Native sessions use the model configured inside the CLI.")
+			appendBoundedNote(page, bodyH, "Native sessions use the model configured inside the CLI.")
 		}
 		return
 	}
@@ -1443,7 +1475,7 @@ func (m harborModel) renderRightModelDrawer(page *uiPage, bodyH int, active bool
 		return
 	}
 
-	renderDrawerHeader(page, "Model · "+m.draft.Instance, active)
+	page.columnHeader("Model · "+m.draft.Instance, active)
 	if m.workbenchMagpieBusy && (len(m.models) == 0 || m.modelsInstance != m.draft.Instance) {
 		page.emptyState("Loading models from Magpie…")
 		return
@@ -1489,80 +1521,38 @@ func (m harborModel) renderRightModelDrawer(page *uiPage, bodyH int, active bool
 		}
 		showGroups = len(distinct) >= 2 || (hasNamed && len(rows) >= 3)
 	}
-	type displayItem struct {
-		isGroup bool
-		title   string
-		count   int
-		rowIdx  int
-	}
-	var items []displayItem
-	cursorItemIdx := 0
-	if showGroups {
-		for i := 0; i < len(rows); {
-			gk, gtitle := catalogModelGroup(rows[i])
-			j := i + 1
-			for j < len(rows) {
-				nk, _ := catalogModelGroup(rows[j])
-				if nk != gk {
-					break
-				}
-				j++
-			}
-			items = append(items, displayItem{isGroup: true, title: gtitle, count: j - i})
-			for k := i; k < j; k++ {
-				if k == cursor {
-					cursorItemIdx = len(items)
-				}
-				items = append(items, displayItem{rowIdx: k})
-			}
-			i = j
-		}
-	} else {
-		items = make([]displayItem, len(rows))
-		for i := range rows {
-			items[i] = displayItem{rowIdx: i}
-		}
-		cursorItemIdx = cursor
-	}
 
 	footerReserve := 2 // divider + disclosure
 	if len(focusedEfforts) > 0 {
 		footerReserve += 2
 	}
 	listTop := len(page.Lines)
-	capRows := max(2, bodyH-listTop-footerReserve)
-	start := m.listStart(cursorItemIdx, capRows)
-	if start > 0 && start < len(items) && !items[start].isGroup && items[start-1].isGroup && cursorItemIdx-(start-1) < capRows {
-		start--
-	}
+	capRows := max(1, bodyH-listTop-footerReserve)
 
-	maxIDW := 0
-	for _, r := range rows {
-		if w := ansi.StringWidth(r.ID); w > maxIDW {
-			maxIDW = w
-		}
-	}
-	page.FieldColumn = max(18, min(maxIDW+8, max(18, (page.Width-2)*48/100)))
-
-	if len(rows) == 0 {
-		page.emptyState(m.magpieModelEmptyState())
-	}
-	for i := start; i < min(len(items), start+capRows); i++ {
-		it := items[i]
-		if it.isGroup {
-			page.groupBand(it.title, strconv.Itoa(it.count))
-			continue
-		}
-		r := rows[it.rowIdx]
-		note := catalogModelRowNote(r, showGroups)
+	listItems := make([]uiListItem, len(rows))
+	for i, r := range rows {
+		gk, gtitle := catalogModelGroup(r)
 		id := "selector-model:" + r.ID
 		selected := m.draft.Instance != "" && m.draft.Model == r.ID
-		page.listRow(id, selectorMark(selected), r.ID, note, m.rowStyle(id, active && it.rowIdx == cursor, selected))
-		if !selected && m.catalogFilter != "" {
-			page.Lines[len(page.Lines)-1] = highlightSearch(page.Lines[len(page.Lines)-1], m.catalogFilter)
+		listItems[i] = uiListItem{
+			ID:         id,
+			Icon:       selectorListIcon(selected),
+			Label:      r.ID,
+			Value:      catalogModelRowNote(r, showGroups),
+			GroupKey:   gk,
+			GroupTitle: gtitle,
+			Row:        m.rowStyle(id, active && i == cursor, selected),
 		}
 	}
-	page.scrollRail(listTop, len(page.Lines)-listTop, len(items), start)
+	page.list(uiListSpec{
+		Items:         listItems,
+		Height:        capRows,
+		Cursor:        cursor,
+		ShowGroups:    showGroups,
+		Query:         m.catalogFilter,
+		EmptyText:     m.magpieModelEmptyState(),
+		WindowStartFn: m.listWindowStart,
+	})
 
 	w := max(1, page.Width-2)
 	if len(page.Lines) < bodyH {
@@ -1574,11 +1564,9 @@ func (m harborModel) renderRightModelDrawer(page *uiPage, bodyH int, active bool
 	}
 	if len(focusedEfforts) > 0 && len(page.Lines) < bodyH {
 		draftEffort := codexOptionsValue(m.draft.CodexOptions).ReasoningEffort
-		bar, detail := formatCodexReasoningBar(focusedModel, focusedEfforts, focusedEffort, draftEffort, focusedUnsupported, w)
-		page.line(bar)
-		if detail != "" && len(page.Lines) < bodyH-1 {
-			page.line(detail)
-		}
+		bar := buildCodexReasoningInlineBar("wb-codex-effort", focusedModel, focusedEfforts, focusedEffort, draftEffort, focusedUnsupported, w)
+		bar.ShowDetail = uiBoolPtr(len(page.Lines)+2 < bodyH)
+		page.inlineChoiceBar(bar)
 	}
 	if len(page.Lines) < bodyH {
 		disc := "Auxiliary calls may use other providers; group members can change."
@@ -1592,12 +1580,14 @@ func (m harborModel) renderRightModelDrawer(page *uiPage, bodyH int, active bool
 }
 
 func (m harborModel) renderRightAGYModelDrawer(page *uiPage, bodyH int, active bool) {
-	renderDrawerHeader(page, "Antigravity model", active)
+	page.columnHeader("Antigravity model", active)
 	w := max(1, page.Width-2)
 	if active && m.formDrawerMode == "custom-agy-model" {
 		page.line(paint(fg("muted"), "Enter a custom model ID (--model), or leave empty to inherit:"))
 		for _, ln := range strings.Split(textEntry(m.input, page.Width, "e.g. gemini-4-neon-high · empty = inherited"), "\n") {
-			page.line(ln)
+			if len(page.Lines) < bodyH {
+				page.line(ln)
+			}
 		}
 		return
 	}
@@ -1647,11 +1637,10 @@ func (m harborModel) renderRightAGYModelDrawer(page *uiPage, bodyH int, active b
 		reserve++
 	}
 	listTop := len(page.Lines)
-	capRows := max(2, bodyH-listTop-reserve)
-	start := m.listStart(cursor, capRows)
-	page.FieldColumn = min(28, max(18, w*48/100))
-	for i := start; i < min(len(rows), start+capRows); i++ {
-		row := rows[i]
+	capRows := max(1, bodyH-listTop-reserve)
+
+	listItems := make([]uiListItem, len(rows))
+	for i, row := range rows {
 		id := "new-agy-model:" + row.Key
 		applied := row.Value == appliedValue
 		if !applied && row.Family != nil && current != "" {
@@ -1662,23 +1651,30 @@ func (m harborModel) renderRightAGYModelDrawer(page *uiPage, bodyH int, active b
 				}
 			}
 		}
-		page.listRow(id, selectorMark(applied), row.Title, row.Note, m.rowStyle(id, active && !searchFocused && i == cursor, applied))
+		listItems[i] = uiListItem{
+			ID:    id,
+			Icon:  selectorListIcon(applied),
+			Label: row.Title,
+			Value: row.Note,
+			Row:   m.rowStyle(id, active && !searchFocused && i == cursor, applied),
+		}
 	}
-	page.scrollRail(listTop, len(page.Lines)-listTop, len(rows), start)
+	page.list(uiListSpec{
+		Items:         listItems,
+		Height:        capRows,
+		Cursor:        cursor,
+		Query:         m.input.Value(),
+		EmptyText:     "No matching models.",
+		WindowStartFn: m.listWindowStart,
+	})
 
 	if focusedFamily != nil && len(page.Lines) < bodyH {
-		bar, detail := formatAGYVariantBar(*focusedFamily, focusedVariantIdx, w)
-		page.line(bar)
-		if detail != "" && len(page.Lines) < bodyH {
-			page.line(detail)
-		}
+		bar := buildAGYVariantInlineBar("wb-agy-variant", *focusedFamily, focusedVariantIdx, w)
+		bar.ShowDetail = uiBoolPtr(len(page.Lines)+1 < bodyH)
+		page.inlineChoiceBar(bar)
 	}
 	if statusNote != "" && len(page.Lines) < bodyH {
-		for _, ln := range strings.Split(ansi.Wrap(statusNote, w, ""), "\n") {
-			if len(page.Lines) < bodyH {
-				page.line(paint(fg("muted"), ln))
-			}
-		}
+		appendBoundedNote(page, bodyH, statusNote)
 	}
 }
 
@@ -1728,18 +1724,18 @@ func (m harborModel) buildDraftAGYEditor() agyOptionEditor {
 	return ed
 }
 
-func (m harborModel) renderRightOptionsDrawer(page *uiPage, bodyH int, active bool) {
+func (m harborModel) renderRightOptionsDrawer(page *uiPage, bodyH int, active bool) (int, bool) {
+	page.PinnedTop = 1
+	rightFocused := 0
 	if m.selectedClient() == agyClient {
-		renderDrawerHeader(page, "Antigravity launch options", active)
+		page.columnHeader("Antigravity launch options", active)
 		ed := m.buildDraftAGYEditor()
 		fields := ed.fields()
+		cursorIdx := min(max(0, m.formOptionsField), max(0, len(fields)-1))
 		for _, f := range fields {
 			page.FieldColumn = max(page.FieldColumn, 4+ansi.StringWidth(agyOptionLabels[f]))
 		}
 		for idx, f := range fields {
-			if len(page.Lines) >= bodyH-2 {
-				break
-			}
 			if idx == 0 {
 				page.groupBand("Execution", "")
 			} else if f == agyOptionAutoCompact {
@@ -1747,17 +1743,17 @@ func (m harborModel) renderRightOptionsDrawer(page *uiPage, bodyH int, active bo
 			} else if f == agyOptionAdditionalDirs {
 				page.groupBand("Workspace", "")
 			}
-			if len(page.Lines) >= bodyH-2 {
-				break
-			}
 			id := fmt.Sprintf("wb-agy-opt:%d", idx)
 			stepper := len(ed.quickChoicesFor(f)) > 1
 			hovered := m.rowHover == id || strings.HasPrefix(m.rowHover, id+":")
+			if idx == cursorIdx {
+				rightFocused = len(page.Lines)
+			}
 			page.controlRow(uiControlRow{
 				ID:         id,
 				Label:      agyOptionLabels[f],
 				Value:      ed.displayField(f),
-				Cursor:     idx == min(max(0, m.formOptionsField), len(fields)-1),
+				Cursor:     idx == cursorIdx,
 				Hovered:    hovered,
 				Applied:    ed.fieldApplied(f),
 				ActivePane: active,
@@ -1765,23 +1761,19 @@ func (m harborModel) renderRightOptionsDrawer(page *uiPage, bodyH int, active bo
 				Drill:      !stepper,
 			})
 		}
-		if len(page.Lines)+1 <= bodyH {
-			page.line("")
-			addCodexOptionNote(page, ed.choiceDescription(ed.currentChoice()))
-		}
-		return
+		page.line("")
+		addCodexOptionNote(page, ed.choiceDescription(ed.currentChoice()))
+		return rightFocused, true
 	}
 
-	renderDrawerHeader(page, "Codex launch options", active)
+	page.columnHeader("Codex launch options", active)
 	ed := m.buildDraftCodexEditor()
 	fields := ed.fields()
+	cursorIdx := min(max(0, m.formOptionsField), max(0, len(fields)-1))
 	for _, f := range fields {
 		page.FieldColumn = max(page.FieldColumn, 4+ansi.StringWidth(codexOptionLabels[f]))
 	}
 	for idx, f := range fields {
-		if len(page.Lines) >= bodyH-2 {
-			break
-		}
 		switch f {
 		case optionSandbox:
 			page.groupBand("Execution", "")
@@ -1789,9 +1781,6 @@ func (m harborModel) renderRightOptionsDrawer(page *uiPage, bodyH int, active bo
 			page.groupBand("Context", "")
 		case optionPostTurn:
 			page.groupBand("Advanced", "")
-		}
-		if len(page.Lines) >= bodyH-2 {
-			break
 		}
 		val := ed.value.displayField(f)
 		if f == optionResponsesFormat {
@@ -1804,11 +1793,14 @@ func (m harborModel) renderRightOptionsDrawer(page *uiPage, bodyH int, active bo
 		id := fmt.Sprintf("wb-codex-opt:%d", idx)
 		stepper := len(ed.quickChoicesFor(f)) > 1
 		hovered := m.rowHover == id || strings.HasPrefix(m.rowHover, id+":")
+		if idx == cursorIdx {
+			rightFocused = len(page.Lines)
+		}
 		page.controlRow(uiControlRow{
 			ID:         id,
 			Label:      codexOptionLabels[f],
 			Value:      val,
-			Cursor:     idx == min(max(0, m.formOptionsField), len(fields)-1),
+			Cursor:     idx == cursorIdx,
 			Hovered:    hovered,
 			Applied:    ed.fieldApplied(f),
 			ActivePane: active,
@@ -1816,14 +1808,13 @@ func (m harborModel) renderRightOptionsDrawer(page *uiPage, bodyH int, active bo
 			Drill:      !stepper,
 		})
 	}
-	if len(page.Lines)+1 <= bodyH {
-		page.line("")
-		addCodexOptionNote(page, ed.choiceDescription(ed.currentChoice()))
-	}
+	page.line("")
+	addCodexOptionNote(page, ed.choiceDescription(ed.currentChoice()))
+	return rightFocused, true
 }
 
 func (m harborModel) renderRightLaunchSummary(page *uiPage, bodyH int) {
-	renderDrawerHeader(page, "Launch summary", false)
+	page.columnHeader("Launch summary", false)
 	w := max(1, page.Width-2)
 	addRow := func(label, val string) {
 		if val == "" || len(page.Lines) >= bodyH {
@@ -1878,10 +1869,10 @@ func (m harborModel) renderRightLaunchSummary(page *uiPage, bodyH int) {
 		}
 	} else if client == agyClient && len(page.Lines)+2 <= bodyH {
 		page.line("")
-		addCodexOptionNote(page, "Shared OS Keychain login: external account switches outside Harbor cannot be verified.")
+		appendBoundedNote(page, bodyH, "Shared OS Keychain login: external account switches outside Harbor cannot be verified.")
 	} else if m.newSessionUsesMagpie() && len(page.Lines)+2 <= bodyH {
 		page.line("")
-		addCodexOptionNote(page, "Opens a focused Herdr tab. Auxiliary calls may route to other providers.")
+		appendBoundedNote(page, bodyH, "Opens a focused Herdr tab. Auxiliary calls may route to other providers.")
 	}
 }
 
@@ -2163,7 +2154,8 @@ func (m harborModel) newFormWorkbenchInput(msg tea.Msg) (tea.Model, tea.Cmd, boo
 		return m, nil, false
 	}
 
-	split := m.newSessionIsSplit()
+	layout := m.newFormColumnLayout()
+	split := layout.Split
 	if !split && m.formPane == "right" {
 		m.formPane = "left"
 		m.formDrawerMode = ""
@@ -2171,7 +2163,7 @@ func (m harborModel) newFormWorkbenchInput(msg tea.Msg) (tea.Model, tea.Cmd, boo
 	page := m.newFormWorkbenchPage()
 
 	if mouse, ok := msg.(tea.MouseMsg); ok {
-		return m.newFormWorkbenchMouse(mouse, page, split)
+		return m.newFormWorkbenchMouse(mouse, page, layout)
 	}
 	key, ok := msg.(tea.KeyMsg)
 	if !ok {
@@ -2807,17 +2799,14 @@ func (m harborModel) newFormAGYModelDrawerKey(key tea.KeyMsg) (tea.Model, tea.Cm
 	return m, nil, true
 }
 
-func (m harborModel) newFormWorkbenchMouse(mouse tea.MouseMsg, page uiPage, split bool) (tea.Model, tea.Cmd, bool) {
+func (m harborModel) newFormWorkbenchMouse(mouse tea.MouseMsg, page uiPage, layout uiColumnLayout) (tea.Model, tea.Cmd, bool) {
+	split := layout.Split
 	if mouse.Button == tea.MouseButtonWheelUp || mouse.Button == tea.MouseButtonWheelDown {
 		delta := 1
 		if mouse.Button == tea.MouseButtonWheelUp {
 			delta = -1
 		}
-		leftW := page.Width
-		if split {
-			leftW = min(48, max(38, max(1, page.Width-2)*43/100))
-		}
-		if split && mouse.X > leftW+2 {
+		if layout.ContainsRight(mouse.X) {
 			// Scroll/move inside the right drawer under pointer.
 			switch m.formFocus {
 			case formProject:
@@ -3117,6 +3106,68 @@ func (m harborModel) newFormWorkbenchMouse(mouse tea.MouseMsg, page uiPage, spli
 				return m, nil, true
 			}
 		}
+	case strings.HasPrefix(target, "wb-codex-effort:"):
+		rows := m.filteredModels()
+		if len(rows) > 0 {
+			if m.formPane != "right" && m.draft.Model != "" {
+				for i, r := range rows {
+					if r.ID == m.draft.Model {
+						m.catalogCursor = i
+						break
+					}
+				}
+			}
+			m.formPane = "right"
+			m.formDrawerMode = ""
+			m.input.Blur()
+			m.catalogCursor = min(max(0, m.catalogCursor), len(rows)-1)
+			action := strings.TrimPrefix(target, "wb-codex-effort:")
+			switch {
+			case action == "prev":
+				m.cycleFocusedCatalogEffort(-1)
+			case action == "next":
+				m.cycleFocusedCatalogEffort(1)
+			case strings.HasPrefix(action, "seg:"):
+				if segIdx, err := strconv.Atoi(strings.TrimPrefix(action, "seg:")); err == nil {
+					focusedModel := rows[m.catalogCursor]
+					efforts := m.catalogModelEfforts(focusedModel)
+					values := append([]string{""}, efforts...)
+					if segIdx >= 0 && segIdx < len(values) {
+						if m.catalogEfforts == nil {
+							m.catalogEfforts = map[string]string{}
+						}
+						m.catalogEfforts[focusedModel.ID] = values[segIdx]
+					}
+				}
+			}
+		}
+		return m, nil, true
+	case strings.HasPrefix(target, "wb-agy-variant:"):
+		rows := m.visibleAGYModelRows()
+		if len(rows) > 0 {
+			m.formPane = "right"
+			m.formDrawerMode = ""
+			m.input.Blur()
+			m.agyModelsCursor = min(max(0, m.agyModelsCursor), len(rows)-1)
+			action := strings.TrimPrefix(target, "wb-agy-variant:")
+			switch {
+			case action == "prev":
+				m.cycleFocusedAGYModelVariant(-1)
+			case action == "next":
+				m.cycleFocusedAGYModelVariant(1)
+			case strings.HasPrefix(action, "seg:"):
+				if segIdx, err := strconv.Atoi(strings.TrimPrefix(action, "seg:")); err == nil {
+					row := rows[m.agyModelsCursor]
+					if row.Family != nil && segIdx >= 0 && segIdx < len(row.Family.Variants) {
+						if m.agyModelVariants == nil {
+							m.agyModelVariants = map[string]int{}
+						}
+						m.agyModelVariants[row.Family.Key] = segIdx
+					}
+				}
+			}
+		}
+		return m, nil, true
 	case strings.HasPrefix(target, "wb-codex-opt:") || strings.HasPrefix(target, "wb-agy-opt:"):
 		rest := strings.TrimPrefix(strings.TrimPrefix(target, "wb-codex-opt:"), "wb-agy-opt:")
 		idxStr, subAct, hasSub := strings.Cut(rest, ":")

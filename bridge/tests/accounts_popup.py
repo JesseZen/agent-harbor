@@ -15,13 +15,17 @@ import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 
 sys.dont_write_bytecode = True
 from e2e_local import ANSWER, MockResponses
 from e2e_package import MockResponses as MockCompletions
+from popup_harness import (
+    find_owned_herdr_socket,
+    make_canonical_tempdir,
+    verify_native_binary,
+)
 
 
 class Discovery(MockResponses):
@@ -97,7 +101,13 @@ def import_account(root, auth, label, run, env):
 
 
 def main(args, discovery):
-    root = pathlib.Path(tempfile.mkdtemp(prefix="ahacct-", dir="/tmp")).resolve()
+    binary = verify_native_binary(args.binary, "--binary")
+    herdr = verify_native_binary(args.herdr, "--herdr")
+    codex = verify_native_binary(args.codex, "--codex")
+    codex_auth = verify_native_binary(args.codex_auth, "--codex-auth")
+    magpie_src = verify_native_binary(args.magpie, "--magpie") if args.magpie else None
+
+    root = make_canonical_tempdir("ahacct-", "/tmp")
     print(f"fixture: {root}", flush=True)
     env = {
         "TERM": "xterm-256color", "SHELL": "/bin/sh", "LANG": "en_US.UTF-8",
@@ -114,15 +124,13 @@ def main(args, discovery):
     (discovery_config / "settings.json").write_text(json.dumps({"port": discovery.server_port}))
     bin_dir = root / "bin"
     bin_dir.mkdir()
-    for name, source in (("agent-harbor", args.binary), ("herdr", args.herdr), ("codex", args.codex), ("codex-auth", args.codex_auth)):
+    for name, source in (("agent-harbor", binary), ("herdr", herdr), ("codex", codex), ("codex-auth", codex_auth)):
         shutil.copy2(source, bin_dir / name)
         (bin_dir / name).chmod(0o700)
-    if args.magpie:
-        shutil.copy2(args.magpie, bin_dir / "magpie")
+    if magpie_src:
+        shutil.copy2(magpie_src, bin_dir / "magpie")
         (bin_dir / "magpie").chmod(0o700)
         env["AGENT_HARBOR_MAGPIE_BIN"] = str(bin_dir / "magpie")
-    with (bin_dir / "codex").open("rb") as native:
-        assert native.read(4) in (b"\x7fELF", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"), "use native Codex"
     env.update(PATH=f"{bin_dir}:/usr/bin:/bin:/usr/sbin:/sbin", AGENT_HARBOR_HERDR_BIN=str(bin_dir / "herdr"),
                AGENT_HARBOR_BRIDGE_HOME=str(root / "harbor"), AGENT_HARBOR_CODEX_AUTH_BIN=str(bin_dir / "codex-auth"))
     tmux = shutil.which("tmux")
@@ -195,11 +203,13 @@ def main(args, discovery):
             return label is None
         return json.loads(auth_path.read_text())["tokens"]["account_id"] == f"fixture-{label}"
 
+    recorded_herdr_socket = (None, None)
     launcher = shlex.join(["env", *(key+"="+value for key, value in env.items()), str(harbor)]) + "; read fixture_exit"
     try:
         tm("new-session", "-d", "-s", "app", "-x", 160, "-y", 45, "-c", project, launcher)
         wrapper = root / "harbor/herdr/bin/herdr"
         wait(lambda: wrapper.exists() and run(wrapper, "pane", "list", check=False), "Herdr workspace")
+        recorded_herdr_socket = find_owned_herdr_socket(root / "harbor/herdr")
         keys("C-b", "a")
         see("Search sessions")
         keys("a")
@@ -267,8 +277,16 @@ def main(args, discovery):
         discovery.release_turn.set()
         if args.magpie:
             run(harbor, "magpie", "stop", check=False)
-        run(harbor, "stop", check=False)
+        sock_path, sock_id = recorded_herdr_socket
+        if sock_path is not None and sock_path.exists():
+            try:
+                st = sock_path.lstat()
+                if (st.st_dev, st.st_ino) == sock_id and sock_path.resolve().is_relative_to(root):
+                    run(harbor, "stop", check=False)
+            except OSError:
+                pass
         tm("kill-server", check=False)
+        shutil.rmtree(root, ignore_errors=True)
 
 
 def exercise_live_switch(args, provider, root, harbor, wrapper, run, wait, see, row, keys, click, login_is, save, resize):

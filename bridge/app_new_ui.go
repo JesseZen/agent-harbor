@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strconv"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -268,69 +269,16 @@ func codexFallbackEffortDescription(level string) string {
 	}
 }
 
-func formatInlineChoiceBar(kind string, choices []string, selectedIdx int, detail string, width int) (string, string) {
-	if len(choices) <= 1 {
-		return "", ""
+func selectorListIcon(selected bool) string {
+	if selected {
+		return "✓"
 	}
-	if selectedIdx < 0 || selectedIdx >= len(choices) {
-		selectedIdx = 0
-	}
-	leftArrow, rightArrow, sep, ellipsis := "◀", "▶", " · ", "…"
-	if asciiUI() {
-		leftArrow, rightArrow, sep, ellipsis = "<", ">", " / ", "..."
-	}
-	renderPart := func(i int) string {
-		label := cleanUI(choices[i])
-		if i == selectedIdx {
-			return paint(fg("brand").Bold(true), "["+label+"]")
-		}
-		return paint(fg("muted"), label)
-	}
-	prefix := paint(fg("label").Bold(true), kind) + "  " + paint(fg("brand"), leftArrow) + " "
-	suffix := " " + paint(fg("brand"), rightArrow)
-	buildBar := func(lo, hi int) string {
-		parts := make([]string, 0, hi-lo+3)
-		if lo > 0 {
-			parts = append(parts, paint(fg("muted"), ellipsis))
-		}
-		for i := lo; i <= hi; i++ {
-			parts = append(parts, renderPart(i))
-		}
-		if hi < len(choices)-1 {
-			parts = append(parts, paint(fg("muted"), ellipsis))
-		}
-		return prefix + strings.Join(parts, paint(fg("muted"), sep)) + suffix
-	}
-
-	bar := buildBar(0, len(choices)-1)
-	if width > 0 && ansi.StringWidth(bar) > width {
-		lo, hi := selectedIdx, selectedIdx
-		for lo > 0 || hi < len(choices)-1 {
-			progressed := false
-			if lo > 0 && ansi.StringWidth(buildBar(lo-1, hi)) <= width {
-				lo--
-				progressed = true
-			}
-			if hi < len(choices)-1 && ansi.StringWidth(buildBar(lo, hi+1)) <= width {
-				hi++
-				progressed = true
-			}
-			if !progressed {
-				break
-			}
-		}
-		bar = buildBar(lo, hi)
-	}
-	bar = ansi.Truncate(bar, max(1, width), "…")
-	if detail != "" {
-		detail = paint(fg("muted"), ansi.Truncate(detail, max(1, width), "…"))
-	}
-	return bar, detail
+	return " "
 }
 
-func formatAGYVariantBar(family agyModelFamily, selectedIdx, width int) (string, string) {
+func buildAGYVariantInlineBar(id string, family agyModelFamily, selectedIdx, width int) uiInlineChoiceBar {
 	if len(family.Variants) <= 1 {
-		return "", ""
+		return uiInlineChoiceBar{}
 	}
 	if selectedIdx < 0 || selectedIdx >= len(family.Variants) {
 		selectedIdx = 0
@@ -352,12 +300,19 @@ func formatAGYVariantBar(family agyModelFamily, selectedIdx, width int) (string,
 	} else if selected.DisplayName != "" {
 		detail += " · " + cleanUI(selected.DisplayName)
 	}
-	return formatInlineChoiceBar(kind, labels, selectedIdx, detail, width)
+	return uiInlineChoiceBar{
+		ID:          id,
+		Label:       kind,
+		Choices:     labels,
+		SelectedIdx: selectedIdx,
+		Detail:      detail,
+		Width:       width,
+	}
 }
 
-func formatCodexReasoningBar(model catalogModel, efforts []string, selectedEffort, draftEffort string, unsupportedDraft bool, width int) (string, string) {
+func buildCodexReasoningInlineBar(id string, model catalogModel, efforts []string, selectedEffort, draftEffort string, unsupportedDraft bool, width int) uiInlineChoiceBar {
 	if len(efforts) == 0 {
-		return "", ""
+		return uiInlineChoiceBar{}
 	}
 	values := append([]string{""}, efforts...)
 	labels := make([]string, len(values))
@@ -390,7 +345,18 @@ func formatCodexReasoningBar(model catalogModel, efforts []string, selectedEffor
 			detail += " · " + desc
 		}
 	}
-	return formatInlineChoiceBar("Reasoning", labels, selectedIdx, detail, width)
+	return uiInlineChoiceBar{
+		ID:          id,
+		Label:       "Reasoning",
+		Choices:     labels,
+		SelectedIdx: selectedIdx,
+		Detail:      detail,
+		Width:       width,
+	}
+}
+
+func formatCodexReasoningBar(model catalogModel, efforts []string, selectedEffort, draftEffort string, unsupportedDraft bool, width int) (string, string) {
+	return renderInlineChoiceBar(buildCodexReasoningInlineBar("", model, efforts, selectedEffort, draftEffort, unsupportedDraft, width), width)
 }
 
 func (m harborModel) newSessionPage() (uiPage, bool) {
@@ -547,12 +513,9 @@ func (m harborModel) newSessionPage() (uiPage, bool) {
 		if m.notice != "" {
 			extra++
 		}
-		listTop := len(p.Lines)
 		count := max(1, p.Height-(8+extra))
-		start := m.listStart(cursor, count)
-		p.ListStart = start
-		for i := start; i < min(len(rows), start+count); i++ {
-			row := rows[i]
+		listItems := make([]uiListItem, len(rows))
+		for i, row := range rows {
 			id := "new-agy-model:" + row.Key
 			applied := row.Value == appliedValue
 			if !applied && row.Family != nil && current != "" {
@@ -563,20 +526,29 @@ func (m harborModel) newSessionPage() (uiPage, bool) {
 					}
 				}
 			}
-			p.listRow(id, selectorMark(applied), row.Title, row.Note, m.rowStyle(id, i == cursor && m.uiFocus != "new-agy-model-search", applied))
+			listItems[i] = uiListItem{
+				ID:    id,
+				Icon:  selectorListIcon(applied),
+				Label: row.Title,
+				Value: row.Note,
+				Row:   m.rowStyle(id, i == cursor && m.uiFocus != "new-agy-model-search", applied),
+			}
 		}
-		p.scrollRail(listTop, len(p.Lines)-listTop, len(rows), start)
+		p.list(uiListSpec{
+			Items:         listItems,
+			Height:        count,
+			Cursor:        cursor,
+			Query:         query,
+			EmptyText:     "No matching models.",
+			WindowStartFn: m.listWindowStart,
+		})
 		if focusedFamily != nil {
-			bar, detail := formatAGYVariantBar(*focusedFamily, focusedVariantIdx, max(1, p.Width-2))
 			if p.Height >= 16 {
 				p.line("")
-				p.line(bar)
-				if detail != "" {
-					p.line(detail)
-				}
-			} else {
-				p.line(bar)
 			}
+			bar := buildAGYVariantInlineBar("new-agy-variant", *focusedFamily, focusedVariantIdx, max(1, p.Width-2))
+			bar.ShowDetail = uiBoolPtr(p.Height >= 16)
+			p.inlineChoiceBar(bar)
 		}
 		if statusNote != "" {
 			p.line(paint(fg("muted"), ansi.Truncate(statusNote, max(1, p.Width-2), "…")))
@@ -774,6 +746,31 @@ func (m harborModel) newSessionPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 					m.uiFocus = ""
 					m.input.Blur()
 					break
+				}
+			}
+			return m, nil, true
+		case strings.HasPrefix(id, "new-agy-variant:"):
+			rows := m.visibleAGYModelRows()
+			if len(rows) > 0 {
+				m.uiFocus = ""
+				m.input.Blur()
+				m.agyModelsCursor = min(max(0, m.agyModelsCursor), len(rows)-1)
+				action := strings.TrimPrefix(id, "new-agy-variant:")
+				switch {
+				case action == "prev":
+					m.cycleFocusedAGYModelVariant(-1)
+				case action == "next":
+					m.cycleFocusedAGYModelVariant(1)
+				case strings.HasPrefix(action, "seg:"):
+					if segIdx, err := strconv.Atoi(strings.TrimPrefix(action, "seg:")); err == nil {
+						row := rows[m.agyModelsCursor]
+						if row.Family != nil && segIdx >= 0 && segIdx < len(row.Family.Variants) {
+							if m.agyModelVariants == nil {
+								m.agyModelVariants = map[string]int{}
+							}
+							m.agyModelVariants[row.Family.Key] = segIdx
+						}
+					}
 				}
 			}
 			return m, nil, true

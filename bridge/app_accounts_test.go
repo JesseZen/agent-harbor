@@ -168,7 +168,7 @@ func TestAccountsShowsProfileQuotaByAccountKey(t *testing.T) {
 				}
 				if !strings.Contains(line, "team") || !strings.Contains(line, "N/A") ||
 					strings.Contains(line, time.Unix(2000000000, 0).Local().Format("Jan 02 Mon 3:04 PM")) != (width >= 70) ||
-					strings.ContainsAny(line, "▆=") != (width >= 88) {
+					strings.ContainsAny(line, "▆#") != (width >= 88) {
 					t.Fatal(line)
 				}
 			}
@@ -434,5 +434,109 @@ func TestAccountsPaintsCodexAuthSnapshotsBeforeAPIRefresh(t *testing.T) {
 			}
 			t.Fatal("missing saved account row")
 		})
+	}
+}
+
+func TestAccountsProgressBarsNoColorASCIIRailGapAndScrollClamp(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
+
+	// 1. accountQuotaMeter NO_COLOR=1 uses '▆'+'─' and AGENT_HARBOR_ASCII=1 uses '#'+'-'.
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("AGENT_HARBOR_ASCII", "0")
+	meterNoColor := accountQuotaMeter(50, 8, "ok", fg)
+	if strings.Contains(meterNoColor, "\x1b[") || !strings.Contains(meterNoColor, "▆") || !strings.Contains(meterNoColor, "─") {
+		t.Fatalf("NO_COLOR meter must distinguish fill/track with ▆ and ─: %q", meterNoColor)
+	}
+	t.Setenv("AGENT_HARBOR_ASCII", "1")
+	meterASCII := accountQuotaMeter(50, 8, "ok", fg)
+	if strings.Contains(meterASCII, "\x1b[") || !strings.Contains(meterASCII, "#") || !strings.Contains(meterASCII, "-") {
+		t.Fatalf("ASCII meter must use # and -: %q", meterASCII)
+	}
+	_ = os.Unsetenv("AGENT_HARBOR_ASCII")
+
+	// 2. Codex detail view renders uiProgressBar for 5h/7d windows when height > 0 && valueWidth >= 36.
+	m := newHarborModel(&fakeApplicationService{})
+	binding := profileBinding{ProfileID: "A"}
+	m.screen, m.accountProfile, m.accountRow = "accounts-detail", &binding, "primary"
+	m.width, m.height = 100, 26
+	snap := walkthroughAccounts(binding)
+	snap.Accounts[0].Usage = walkthroughUsage(25, 65)
+	m.cacheAccountSnapshot(snap)
+
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("AGENT_HARBOR_ASCII", "0")
+	detailNoColor := m.View()
+	if !strings.Contains(detailNoColor, "▆") || !strings.Contains(detailNoColor, "─") || !strings.Contains(detailNoColor, "75%") || !strings.Contains(detailNoColor, "35%") {
+		t.Fatalf("Codex detail missing NO_COLOR progress bar (▆/─ + pct):\n%s", detailNoColor)
+	}
+
+	t.Setenv("AGENT_HARBOR_ASCII", "1")
+	detailASCII := m.View()
+	if strings.Contains(detailASCII, "\x1b[") || !strings.Contains(detailASCII, "#") || !strings.Contains(detailASCII, "-") || !strings.Contains(detailASCII, "75%") {
+		t.Fatalf("Codex detail missing ASCII progress bar (#/- + pct):\n%s", detailASCII)
+	}
+	_ = os.Unsetenv("AGENT_HARBOR_ASCII")
+
+	// 3. AGY detail view renders uiProgressBar when quotaValWidth >= 38.
+	frac := 0.60
+	m.screen = "accounts-agy-detail"
+	m.agyAccount = &agyAccountSnapshot{
+		Observed:  true,
+		Email:     "agy@example.test",
+		PlanTier:  "Pro",
+		UpdatedAt: time.Now().Add(-1 * time.Minute),
+		Quota: map[string]agyQuotaBucket{
+			"gemini-5h": {RemainingFraction: &frac},
+		},
+	}
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("AGENT_HARBOR_ASCII", "0")
+	agyDetailNoColor := m.View()
+	if !strings.Contains(agyDetailNoColor, "▆") || !strings.Contains(agyDetailNoColor, "─") || !strings.Contains(agyDetailNoColor, "60%") {
+		t.Fatalf("AGY detail missing NO_COLOR progress bar (▆/─ + 60%%):\n%s", agyDetailNoColor)
+	}
+	t.Setenv("AGENT_HARBOR_ASCII", "1")
+	agyDetailASCII := m.View()
+	if !strings.Contains(agyDetailASCII, "#") || !strings.Contains(agyDetailASCII, "-") || !strings.Contains(agyDetailASCII, "60%") {
+		t.Fatalf("AGY detail missing ASCII progress bar (#/- + 60%%):\n%s", agyDetailASCII)
+	}
+	_ = os.Unsetenv("AGENT_HARBOR_ASCII")
+
+	// 4. < 90 col scrollRail 1-cell breathing gap & clampScroll past bottom.
+	m.screen = "accounts-result"
+	m.width, m.height = 57, 14
+	m.accountResult = strings.Repeat("Long line of synthetic account verification output that wraps neatly.\n", 15)
+	page, ok := m.accountsPage()
+	if !ok || page.MaxScroll <= 0 {
+		t.Fatalf("expected overflowing accounts-result at 57x14, ok=%v maxScroll=%d", ok, page.MaxScroll)
+	}
+	for y := page.PinnedTop; y < len(page.Lines)-2; y++ {
+		plain := ansi.Strip(page.Lines[y])
+		runes := []rune(plain)
+		if len(runes) >= 2 && (runes[len(runes)-1] == '█' || runes[len(runes)-1] == '│') {
+			if runes[len(runes)-2] != ' ' {
+				t.Fatalf("narrow accounts row %d touched scrollRail without 1-cell gap: %q", y, plain)
+			}
+		}
+	}
+	// Repeatedly scrolling past the bottom must clamp at page.MaxScroll (no phantom offset).
+	for i := 0; i < 40; i++ {
+		next, _, _ := m.accountsPageInput(tea.MouseMsg{Button: tea.MouseButtonWheelDown})
+		m = next.(harborModel)
+	}
+	if m.scroll != page.MaxScroll {
+		t.Fatalf("wheel down past bottom accumulated phantom scroll: got %d want %d", m.scroll, page.MaxScroll)
+	}
+	for i := 0; i < 40; i++ {
+		next, _, _ := m.accountsPageInput(uiKey("pgdown"))
+		m = next.(harborModel)
+	}
+	if m.scroll != page.MaxScroll {
+		t.Fatalf("pgdown past bottom accumulated phantom scroll: got %d want %d", m.scroll, page.MaxScroll)
+	}
+	next, _, _ := m.accountsPageInput(tea.MouseMsg{Button: tea.MouseButtonWheelUp})
+	m = next.(harborModel)
+	if m.scroll != page.MaxScroll-1 {
+		t.Fatalf("single wheel up from clamped bottom should move immediately to %d, got %d", page.MaxScroll-1, m.scroll)
 	}
 }

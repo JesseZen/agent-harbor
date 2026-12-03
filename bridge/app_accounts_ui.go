@@ -83,7 +83,7 @@ func (m harborModel) accountContent() uiPage {
 	p := newUIPage(m.width, 10000)
 	wrap := func(text string) {
 		for _, paragraph := range strings.Split(text, "\n") {
-			for _, line := range strings.Split(ansi.Wrap(cleanUI(paragraph), max(1, m.width-2), ""), "\n") {
+			for _, line := range strings.Split(ansi.Wrap(cleanUI(paragraph), uiNarrowSafeWidth(m.width), ""), "\n") {
 				p.line(documentLine(line))
 			}
 		}
@@ -141,87 +141,131 @@ func (m harborModel) accountDetail(p *uiPage, wrap func(string)) {
 	}
 
 	const valueColumn = 14
-	valueWidth := max(1, p.Width-2-valueColumn)
-	field := func(label, value string) {
-		for _, line := range strings.Split(ansi.Wrap(value, valueWidth, ""), "\n") {
-			p.line(kvw(label, line, valueColumn))
-			label = ""
-		}
-	}
-	field("Profile", cleanUI(m.accountSnapshot.ProfileName))
-	field("Email", accountName(a))
-	if a.Alias != "" && a.Alias != a.Email {
-		field("Alias", cleanUI(a.Alias))
-	}
-	if a.Workspace != "" {
-		field("Workspace", cleanUI(a.Workspace))
-	}
-	plan := accountPlan(a)
-	if a.PlanExpires != nil && *a.PlanExpires > 0 {
-		plan += " · ends " + time.Unix(*a.PlanExpires, 0).Local().Format(weeklyResetFormat)
-	}
-	field("Plan", plan)
-	if m.accountSnapshot.State == "expired" && m.accountSnapshot.Selected == a.Key {
-		p.line(kvw("Login", paint(fg("warn"), "Expired"), valueColumn))
-	}
-
-	if m.screen == "accounts-resetting" {
-		p.line("")
-		p.line(paint(fg("warn"), "Using reset card…"))
-		return
-	}
-	if m.screen == "accounts-reset-confirm" {
-		p.line("")
-		wrap("Use one reset card for this account?")
-		return
-	}
-
-	if m.height > 16 {
-		p.line("")
-	}
-	field("5h left", accountQuotaCell(a.Usage, m.accountUsagePending, 300, min(valueWidth, shortQuotaWidth)))
-	field("7d left", accountQuotaCell(a.Usage, m.accountUsagePending, 10080, min(valueWidth, weeklyQuotaWidth)))
-	switch {
-	case m.accountUsageError != "":
-		wrap(m.accountUsageError)
-	case a.Usage != nil && !m.accountUsagePending:
-		switch a.Usage.Refresh.Status {
-		case "missing_auth":
-			wrap("Usage lookup needs a valid saved ChatGPT login.")
-		case "http_error":
-			wrap(fmt.Sprintf("Usage lookup failed (HTTP %d).", a.Usage.Refresh.HTTPStatus))
-		case "error":
-			wrap("Usage lookup failed.")
-		}
-	}
-	if m.height > 16 {
-		p.line("")
-	}
-	status := "Unavailable"
-	switch {
-	case m.accountUsagePending && !a.Usage.current():
-		status = "Checking…"
-	case !a.Usage.current() || a.Usage.ResetCount == nil:
-	case *a.Usage.ResetCount <= 0:
-		status = "None available"
-	default:
-		status = fmt.Sprintf("%d available", *a.Usage.ResetCount)
-	}
-	field("Reset cards", status)
-	if a.Usage.current() && a.Usage.ResetCount != nil && *a.Usage.ResetCount > 0 {
-		label := "Expires"
-		for _, card := range a.Usage.ResetCredits {
-			if expiry := card.expiration(); card.Status == "available" && !expiry.IsZero() {
-				field(label, expiry.Local().Format(weeklyResetFormat))
+	renderBody := func(dst *uiPage, valueWidth int) {
+		field := func(label, value string) {
+			for _, line := range strings.Split(ansi.Wrap(value, valueWidth, ""), "\n") {
+				dst.line(kvw(label, line, valueColumn))
 				label = ""
 			}
 		}
-		if !a.Usage.hasResetCard() {
-			field("", "Card details unavailable")
+		field("Profile", cleanUI(m.accountSnapshot.ProfileName))
+		field("Email", accountName(a))
+		if a.Alias != "" && a.Alias != a.Email {
+			field("Alias", cleanUI(a.Alias))
+		}
+		if a.Workspace != "" {
+			field("Workspace", cleanUI(a.Workspace))
+		}
+		plan := accountPlan(a)
+		if a.PlanExpires != nil && *a.PlanExpires > 0 {
+			plan += " · ends " + time.Unix(*a.PlanExpires, 0).Local().Format(weeklyResetFormat)
+		}
+		field("Plan", plan)
+		if m.accountSnapshot.State == "expired" && m.accountSnapshot.Selected == a.Key {
+			dst.line(kvw("Login", paint(fg("warn"), "Expired"), valueColumn))
+		}
+
+		if m.screen == "accounts-resetting" {
+			dst.line("")
+			dst.line(paint(fg("warn"), "Using reset card…"))
+			return
+		}
+		if m.screen == "accounts-reset-confirm" {
+			dst.line("")
+			wrapInto(dst, "Use one reset card for this account?")
+			return
+		}
+
+		if m.height > 16 {
+			dst.line("")
+		}
+		renderQuotaField := func(label string, minutes, fallbackWidth int) {
+			if m.height > 0 && valueWidth >= 36 {
+				if window, ok := accountDetailQuotaWindow(a.Usage, m.accountUsagePending, minutes); ok {
+					remainingPct := 100 - min(100, max(0, *window.UsedPercent))
+					remaining := int(math.Round(remainingPct))
+					meta := ""
+					if window.ResetsAt > 0 {
+						resetFormat := shortResetFormat
+						if minutes == 10080 {
+							resetFormat = weeklyResetFormat
+						}
+						meta = time.Unix(window.ResetsAt, 0).Local().Format(resetFormat)
+					}
+					bar := renderProgressBar(uiProgressBar{
+						Fraction: remainingPct / 100.0,
+						Meta:     meta,
+						Role:     quotaRemainingRole(remaining),
+						Width:    min(valueWidth, 48),
+					}, valueWidth)
+					dst.line(paint(fg("text"), label+strings.Repeat(" ", max(2, valueColumn-ansi.StringWidth(label)))) + bar)
+					return
+				}
+			}
+			field(label, accountQuotaCell(a.Usage, m.accountUsagePending, minutes, min(valueWidth, fallbackWidth)))
+		}
+		renderQuotaField("5h left", 300, shortQuotaWidth)
+		renderQuotaField("7d left", 10080, weeklyQuotaWidth)
+		switch {
+		case m.accountUsageError != "":
+			wrapInto(dst, m.accountUsageError)
+		case a.Usage != nil && !m.accountUsagePending:
+			switch a.Usage.Refresh.Status {
+			case "missing_auth":
+				wrapInto(dst, "Usage lookup needs a valid saved ChatGPT login.")
+			case "http_error":
+				wrapInto(dst, fmt.Sprintf("Usage lookup failed (HTTP %d).", a.Usage.Refresh.HTTPStatus))
+			case "error":
+				wrapInto(dst, "Usage lookup failed.")
+			}
+		}
+		if m.height > 16 {
+			dst.line("")
+		}
+		status := "Unavailable"
+		switch {
+		case m.accountUsagePending && !a.Usage.current():
+			status = "Checking…"
+		case !a.Usage.current() || a.Usage.ResetCount == nil:
+		case *a.Usage.ResetCount <= 0:
+			status = "None available"
+		default:
+			status = fmt.Sprintf("%d available", *a.Usage.ResetCount)
+		}
+		field("Reset cards", status)
+		if a.Usage.current() && a.Usage.ResetCount != nil && *a.Usage.ResetCount > 0 {
+			label := "Expires"
+			for _, card := range a.Usage.ResetCredits {
+				if expiry := card.expiration(); card.Status == "available" && !expiry.IsZero() {
+					field(label, expiry.Local().Format(weeklyResetFormat))
+					label = ""
+				}
+			}
+			if !a.Usage.hasResetCard() {
+				field("", "Card details unavailable")
+			}
+		}
+		if m.accountResetNotice != "" {
+			wrapInto(dst, m.accountResetNotice)
 		}
 	}
-	if m.accountResetNotice != "" {
-		wrap(m.accountResetNotice)
+
+	scratch := newUIPage(p.Width, p.Height)
+	renderBody(&scratch, max(1, p.Width-2-valueColumn))
+	// Reserve a 1-cell breathing gap before scrollRail whenever narrow detail content overflows.
+	if m.height > 0 && p.Width < 90 && p.Width > 16 && len(p.Lines)+len(scratch.Lines) > max(1, m.height-2) {
+		scratch = newUIPage(p.Width, p.Height)
+		renderBody(&scratch, max(1, p.Width-3-valueColumn))
+	}
+	p.Lines = append(p.Lines, scratch.Lines...)
+}
+
+func wrapInto(dst *uiPage, text string) {
+	w := uiNarrowSafeWidth(dst.Width)
+	for _, paragraph := range strings.Split(text, "\n") {
+		for _, line := range strings.Split(ansi.Wrap(cleanUI(paragraph), w, ""), "\n") {
+			dst.line(documentLine(line))
+		}
 	}
 }
 
@@ -308,26 +352,27 @@ func (m harborModel) appendClaudeAccountSection(p *uiPage) {
 		}
 	}
 	profName := cleanUI(m.profileShortLabel(&binding))
+	bandW := uiNarrowSafeWidth(p.Width)
 	switch {
 	case p.Width >= 60 && profName != "":
 		prefix, suffix := "Profile: ", " · "+state
-		nameWidth := p.Width - 2 - ansi.StringWidth(claudeLabel+prefix+suffix) - 7
+		nameWidth := bandW - ansi.StringWidth(claudeLabel+prefix+suffix) - 7
 		meta = prefix + ansi.Truncate(profName, max(1, nameWidth), "…") + suffix
 	case p.Width >= 44 && profName != "":
 		suffix := " · " + state
 		nameWidth := 14
 		if colorOff() {
-			nameWidth = min(nameWidth, p.Width-2-ansi.StringWidth("── "+claudeLabel+" ("+suffix+") "))
+			nameWidth = max(1, min(nameWidth, bandW-ansi.StringWidth("── "+claudeLabel+" ("+suffix+") ")))
 		}
 		meta = ansi.Truncate(profName, nameWidth, "…") + suffix
 	case profName != "":
 		suffix := " · " + state
-		nameWidth := max(1, p.Width-ansi.StringWidth("── "+claudeLabel+" ("+suffix+") "))
+		nameWidth := max(1, bandW-ansi.StringWidth("── "+claudeLabel+" ("+suffix+") "))
 		meta = ansi.Truncate(profName, nameWidth, "…") + suffix
 	}
 	appendAccountClient(p, claudeLabel, meta)
-	p.line(paint(fg("text"), ansi.Truncate(cleanUI(row), max(1, p.Width-2), "…")))
-	for _, line := range strings.Split(ansi.Wrap("Run /login or claude auth login inside a Claude session in this Profile.", max(1, p.Width-2), ""), "\n") {
+	p.line(paint(fg("text"), ansi.Truncate(cleanUI(row), uiNarrowSafeWidth(p.Width), "…")))
+	for _, line := range strings.Split(ansi.Wrap("Run /login or claude auth login inside a Claude session in this Profile.", uiNarrowSafeWidth(p.Width), ""), "\n") {
 		p.line(paint(fg("muted"), line))
 	}
 }
@@ -618,11 +663,25 @@ func (m harborModel) agyAccountDetail(p *uiPage, wrap func(string)) {
 				b := snap.Quota[key]
 				label := detailLabel(key, b)
 				reset := formatAGYQuotaResetAt(b, snap.UpdatedAt, now)
-				val := agyAccountQuotaValue(b, quotaValWidth >= 38)
-				if reset != "" {
-					val += paint(fg("muted"), " · "+reset)
-				} else if agyQuotaIsFullAvailable(b, snap.UpdatedAt, now) {
-					val += paint(fg("muted"), " · Quota available")
+				var val string
+				if quotaValWidth >= 38 && !b.Disabled && b.RemainingFraction != nil {
+					meta := reset
+					if meta == "" && agyQuotaIsFullAvailable(b, snap.UpdatedAt, now) {
+						meta = "Quota available"
+					}
+					val = renderProgressBar(uiProgressBar{
+						Fraction: *b.RemainingFraction,
+						Meta:     meta,
+						Role:     agyQuotaFractionRole(*b.RemainingFraction),
+						Width:    min(quotaValWidth, 48),
+					}, quotaValWidth)
+				} else {
+					val = agyAccountQuotaValue(b, quotaValWidth >= 38)
+					if reset != "" {
+						val += paint(fg("muted"), " · "+reset)
+					} else if agyQuotaIsFullAvailable(b, snap.UpdatedAt, now) {
+						val += paint(fg("muted"), " · Quota available")
+					}
 				}
 				fieldStyledAt(quotaCol, ansi.Truncate(label, quotaCol-2, "…"), ansi.Truncate(val, quotaValWidth, "…"))
 			}
@@ -682,6 +741,14 @@ func (m harborModel) agyAccountSwitchGuide(p *uiPage, wrap func(string)) {
 }
 
 func appendAccountClient(p *uiPage, name, status string) {
+	if p.Width < 90 && p.Width > 16 {
+		scratch := newUIPage(p.Width-1, 1)
+		scratch.groupBand(name, status)
+		if len(scratch.Lines) > 0 {
+			p.line(scratch.Lines[0])
+		}
+		return
+	}
 	p.groupBand(name, status)
 }
 
@@ -836,14 +903,29 @@ func quotaRemainingRole(remaining int) string {
 	}
 }
 
+func accountDetailQuotaWindow(usage *savedAccountUsage, pending bool, minutes int) (*savedUsageWindow, bool) {
+	if usage.current() || (pending && usage != nil && (usage.Source == "cache" || usage.Source == "local")) {
+		for _, window := range []*savedUsageWindow{usage.Primary, usage.Secondary} {
+			if window != nil && window.UsedPercent != nil && window.Minutes == minutes {
+				return window, true
+			}
+		}
+	}
+	return nil, false
+}
+
 func accountQuotaMeter(remaining, cells int, role string, style func(string) lipgloss.Style) string {
+	if cells <= 0 {
+		return ""
+	}
 	filled := (remaining*cells + 50) / 100
 	if remaining > 0 && remaining < 100 {
 		filled = min(cells-1, max(1, filled))
 	}
-	fill, track := "▆", "▆"
+	filled = max(0, min(cells, filled))
+	fill, track := "▆", "─"
 	if asciiUI() {
-		fill, track = "=", "-"
+		fill, track = "#", "-"
 	}
 	return paint(style(role), strings.Repeat(fill, filled)) + paint(style("border"), strings.Repeat(track, cells-filled))
 }
@@ -862,7 +944,7 @@ func (m harborModel) accountsPage() (uiPage, bool) {
 	if m.screen == "accounts" {
 		footer.Hint = "↑↓/jk choose · " + tabHint + " · PgUp/PgDn scroll"
 	}
-	return content.withFooter(footer, m.height, m.scroll), true
+	return content.withViewportFooter(footer, m.height, m.scroll), true
 }
 
 func (m harborModel) accountActivate(id string) (tea.Model, tea.Cmd) {
@@ -1043,7 +1125,8 @@ func (m *harborModel) moveAccountRow(delta int) bool {
 	for _, hit := range content.Hits {
 		if hit.ID == m.uiFocus {
 			bottom := hit.Y + max(1, hit.H) - 1
-			m.scroll = min(max(0, hit.Y-content.PinnedTop), max(m.scroll, bottom-visible+1))
+			target := min(max(0, hit.Y-content.PinnedTop), max(m.scroll, bottom-visible+1))
+			m.scroll = clampScroll(target, 0, page.MaxScroll)
 			break
 		}
 	}
@@ -1275,13 +1358,13 @@ func (m harborModel) accountsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		}
 		return m, tea.Batch(tea.EnableMouseAllMotion, cmd), true
 	}
-	if _, ok := m.accountsPage(); !ok {
+	page, ok := m.accountsPage()
+	if !ok {
 		return m, nil, false
 	}
 	switch v := msg.(type) {
 	case tea.MouseMsg:
 		if m.screen == "accounts-busy" && (m.accountWaiting != nil || m.agySwitchWaiting) && v.Action == tea.MouseActionPress && v.Button == tea.MouseButtonLeft {
-			page, _ := m.accountsPage()
 			if page.target(v.X, v.Y) == "account:cancel-wait" {
 				next, cmd := m.accountActivate("account:cancel-wait")
 				return next, cmd, true
@@ -1291,15 +1374,14 @@ func (m harborModel) accountsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			return m, nil, true
 		}
 		if v.Button == tea.MouseButtonWheelDown {
-			m.scroll++
+			m.scroll = clampScroll(m.scroll, 1, page.MaxScroll)
 			return m, nil, true
 		}
 		if v.Button == tea.MouseButtonWheelUp {
-			m.scroll = max(0, m.scroll-1)
+			m.scroll = clampScroll(m.scroll, -1, page.MaxScroll)
 			return m, nil, true
 		}
-		p, _ := m.accountsPage()
-		id := p.target(v.X, v.Y)
+		id := page.target(v.X, v.Y)
 		if v.Action == tea.MouseActionMotion {
 			m.uiHover = strings.TrimPrefix(id, "nav:")
 			return m, nil, true
@@ -1328,16 +1410,16 @@ func (m harborModel) accountsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		switch key {
 		case "down", "j":
 			if m.screen != "accounts" || !m.moveAccountRow(1) {
-				m.scroll++
+				m.scroll = clampScroll(m.scroll, 1, page.MaxScroll)
 			}
 		case "up", "k":
 			if m.screen != "accounts" || !m.moveAccountRow(-1) {
-				m.scroll = max(0, m.scroll-1)
+				m.scroll = clampScroll(m.scroll, -1, page.MaxScroll)
 			}
 		case "pgdown":
-			m.scroll += max(1, m.height/2)
+			m.scroll = clampScroll(m.scroll, max(1, m.height/2), page.MaxScroll)
 		case "pgup":
-			m.scroll = max(0, m.scroll-max(1, m.height/2))
+			m.scroll = clampScroll(m.scroll, -max(1, m.height/2), page.MaxScroll)
 		case "enter":
 			target := m.uiFocus
 			if m.screen == "accounts" && !strings.HasPrefix(target, "nav:") {

@@ -49,6 +49,27 @@ func assertScrollRailGapInView(t *testing.T, ctx string, width int, plain string
 	return sawRail
 }
 
+func TestMagpieConnectionsManagedFooterAt41Columns(t *testing.T) {
+	m := connectionFixture()
+	m.width, m.height, m.instanceCursor = 41, 16, 0
+	p, _ := m.connectionPage()
+	y := m.height - 2
+	line := ansi.Strip(strings.Split(p.view(), "\n")[y])
+	for _, action := range []struct{ label, id string }{
+		{"↵ Manage", "conn:enter"},
+		{"v Codex WebSocket", "conn:v"},
+	} {
+		start := strings.Index(line, action.label)
+		if start < 0 {
+			t.Fatalf("missing %q in the first footer row: %q", action.label, line)
+		}
+		x := ansi.StringWidth(line[:start])
+		if p.target(x, y) != action.id || p.target(x+ansi.StringWidth(action.label)-1, y) != action.id {
+			t.Fatalf("%q has no matching clickable area at (%d, %d)", action.label, x, y)
+		}
+	}
+}
+
 func TestMagpieConnectionsSharedControlsNarrowRailNoColorAndASCII(t *testing.T) {
 	prevProfile := lipgloss.ColorProfile()
 	t.Cleanup(func() { lipgloss.SetColorProfile(prevProfile) })

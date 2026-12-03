@@ -5,6 +5,7 @@
 - Accounts 保留登出后的全部名册，刷新额度也只清除激活标记。Codex 额度按账号更新，单行 401 和超时使用合并列。隔离 Herdr/tmux 用四种外层尺寸验证登出、重新选用保存账号、失败重试与回环 OAuth 续期。 [验收步骤](../bridge/tests/README.md#accounts-popup)
 - Antigravity 分组和详情保留 `I Import JSON`，用终端输入路径并确认。导入参数、确认和凭据应用已通过定向 Go 测试。真实账号导入仍待验证。
 - Connections 在托管实例摘要提供 WebSocket 状态行和固定底栏 `v`。macOS arm64 的隔离 Herdr/tmux 复测覆盖四种外层尺寸和实际托管 Magpie 重启。外部实例保持地址去重并沿用已有的管理入口。
+- 选中已验证的托管网关时，41 列弹窗的底栏首行同时提供 `↵ Manage` 和 `v Codex WebSocket`。Go 回归验证了两处热区，隔离 Herdr/tmux 在外层 80×24 实际点击了两个入口。
 
 ## CNB 实机渲染整改（2026-12-04）
 

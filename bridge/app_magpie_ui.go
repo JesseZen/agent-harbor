@@ -105,10 +105,16 @@ func (m harborModel) connectionActions() []uiAction {
 		if r.Health != instanceVerified {
 			reason = managementFailure(r)
 		}
+		manage := uiAction{ID: "conn:enter", Label: "Manage selected providers", Key: "enter", Primary: true, Disabled: reason}
 		if r.ID == managedInstanceID && r.Kind == "managed" {
-			a = append([]uiAction{{ID: "conn:v", Label: "Codex WebSocket", Key: "v", Primary: true}}, a...)
+			if m.width < 50 {
+				manage.Label = "Manage"
+			}
+			a = append([]uiAction{manage, {ID: "conn:v", Label: "Codex WebSocket", Key: "v", Primary: true}}, a...)
+		} else {
+			a = append(a, manage)
 		}
-		a = append(a, uiAction{ID: "conn:enter", Label: "Manage selected providers", Key: "enter", Primary: true, Disabled: reason}, uiAction{ID: "conn:o", Label: "Models", Key: "o", Disabled: reason}, uiAction{ID: "conn:i", Label: "Details", Key: "i"})
+		a = append(a, uiAction{ID: "conn:o", Label: "Models", Key: "o", Disabled: reason}, uiAction{ID: "conn:i", Label: "Details", Key: "i"})
 	}
 	return append(a, uiAction{ID: "conn:s", Label: "Start Harbor-managed", Key: "s"}, uiAction{ID: "conn:x", Label: "Stop Harbor-managed", Key: "x"}, uiAction{ID: "conn:w", Label: "Harbor-managed web", Key: "w"}, uiAction{ID: "conn:m", Label: "Remote machines", Key: "m"})
 }

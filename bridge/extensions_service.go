@@ -36,6 +36,7 @@ type extensionsV2Service interface {
 
 	// Hooks
 	InspectHooksV2(context.Context, extensionScope) (hooksSnapshot, error)
+	HookTemplatesV2(context.Context, extensionScope) ([]hookTemplate, error)
 	RepairHookBridgeV2(context.Context, extensionScope, string) error
 	UpdateHerdrNotificationsV2(context.Context, string, int, bool) error
 	ToggleClientHookV2(context.Context, extensionScope, clientHookItem, bool) error
@@ -66,6 +67,7 @@ type extensionsV2Service interface {
 	ExecutePluginSyncV2(context.Context, pluginSyncPlan) (pluginSyncResult, error)
 
 	// Editor helper
+	ResolveExtensionConfigPathV2(context.Context, extensionScope, extensionCategory, string) (string, error)
 	ExtensionEditorCommand(context.Context, string) (*exec.Cmd, error)
 }
 
@@ -804,7 +806,7 @@ func (h harborService) RemoveSkillV2(ctx context.Context, scope extensionScope, 
 
 // --- Hooks ---
 
-func workspaceHooksToEntries(hooks []workspaceEventHook) []workspaceHookEntry {
+func workspaceHooksToEntries(hooks []workspaceEventHook, configPath string) []workspaceHookEntry {
 	if len(hooks) == 0 {
 		return nil
 	}
@@ -819,10 +821,75 @@ func workspaceHooksToEntries(hooks []workspaceEventHook) []workspaceHookEntry {
 			OnlyUnfocused:      hk.OnlyUnfocused,
 			Clients:            append([]string(nil), hk.Clients...),
 			Command:            hk.Command,
+			ConfigPath:         configPath,
 			TimeoutSeconds:     hk.TimeoutSeconds,
 		})
 	}
 	return out
+}
+
+func defaultWorkspaceHookDraftValues() (events string, minDurSec int, onlyUnfocused bool) {
+	return "idle,blocked,exited", workspaceHookDefaultMinDurSec, true
+}
+
+func buildWorkspaceHookFromInput(name, command, rawEvents string, minDurSec int, onlyUnfocused bool) (workspaceEventHook, error) {
+	name = strings.TrimSpace(name)
+	cmdStr := strings.TrimSpace(command)
+	if name == "" || cmdStr == "" {
+		return workspaceEventHook{}, errors.New("Name and command are required.")
+	}
+	var events []string
+	for _, part := range strings.Split(rawEvents, ",") {
+		if ev := strings.ToLower(strings.TrimSpace(part)); ev != "" {
+			events = append(events, ev)
+		}
+	}
+	if len(events) == 0 {
+		events = []string{workspaceHookEventIdle, workspaceHookEventBlocked}
+	}
+	hookID := strings.ToLower(strings.ReplaceAll(name, " ", "-"))
+	return workspaceEventHook{
+		ID:                 hookID,
+		Name:               name,
+		Enabled:            true,
+		Events:             events,
+		MinDurationSeconds: minDurSec,
+		OnlyUnfocused:      onlyUnfocused,
+		Command:            cmdStr,
+		TimeoutSeconds:     workspaceHookDefaultTimeoutSec,
+	}, nil
+}
+
+func buildWorkspaceHookFromSelectedEvents(name, command string, events []string, minDurSec int, onlyUnfocused bool) (workspaceEventHook, error) {
+	name = strings.TrimSpace(name)
+	cmdStr := strings.TrimSpace(command)
+	if name == "" || cmdStr == "" {
+		return workspaceEventHook{}, errors.New("Name and command are required.")
+	}
+	seen := make(map[string]bool, len(events))
+	normalized := make([]string, 0, len(events))
+	for _, raw := range events {
+		ev := strings.ToLower(strings.TrimSpace(raw))
+		if ev == "" || seen[ev] {
+			continue
+		}
+		seen[ev] = true
+		normalized = append(normalized, ev)
+	}
+	if len(normalized) == 0 {
+		return workspaceEventHook{}, errors.New("Select at least one workspace event (Space to toggle).")
+	}
+	hookID := strings.ToLower(strings.ReplaceAll(name, " ", "-"))
+	return workspaceEventHook{
+		ID:                 hookID,
+		Name:               name,
+		Enabled:            true,
+		Events:             normalized,
+		MinDurationSeconds: minDurSec,
+		OnlyUnfocused:      onlyUnfocused,
+		Command:            cmdStr,
+		TimeoutSeconds:     workspaceHookDefaultTimeoutSec,
+	}, nil
 }
 
 func (h harborService) InspectHooksV2(ctx context.Context, scope extensionScope) (hooksSnapshot, error) {
@@ -876,7 +943,7 @@ func (h harborService) InspectHooksV2(ctx context.Context, scope extensionScope)
 		if wsErr != nil {
 			warnings = append(warnings, wsErr.Error())
 		} else {
-			workspaceEntries = workspaceHooksToEntries(wsCfg.Hooks)
+			workspaceEntries = workspaceHooksToEntries(wsCfg.Hooks, filepath.Join(root, workspaceHooksFileName))
 		}
 	}
 
@@ -887,6 +954,15 @@ func (h harborService) InspectHooksV2(ctx context.Context, scope extensionScope)
 		WorkspaceHooks: workspaceEntries,
 		Warnings:       warnings,
 	}, nil
+}
+
+func (h harborService) HookTemplatesV2(_ context.Context, scope extensionScope) ([]hookTemplate, error) {
+	scope = normalizeExtensionScope(scope)
+	client := agyClient
+	if scope.EnvKind == extEnvCodex {
+		client = "codex"
+	}
+	return append([]hookTemplate(nil), hookTemplatesForClient(client)...), nil
 }
 
 func (h harborService) RepairHookBridgeV2(ctx context.Context, scope extensionScope, bridgeID string) error {
@@ -1606,6 +1682,59 @@ func (h harborService) ExecutePluginSyncV2(ctx context.Context, plan pluginSyncP
 }
 
 // --- Editor Helper ---
+
+// ResolveExtensionConfigPathV2 returns the editable configuration file path for
+// the selected item or falls back to the scope's primary Hooks / MCP config file.
+func (h harborService) ResolveExtensionConfigPathV2(_ context.Context, scope extensionScope, category extensionCategory, itemConfigPath string) (string, error) {
+	if trimmed := strings.TrimSpace(itemConfigPath); trimmed != "" {
+		return trimmed, nil
+	}
+	scope = normalizeExtensionScope(scope)
+	switch category {
+	case extCatHooks:
+		root, err := bridgeHome()
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(root, workspaceHooksFileName), nil
+
+	case extCatMCP:
+		switch scope.EnvKind {
+		case extEnvCodex:
+			binding, err := requireCodexScopeBinding(scope)
+			if err != nil {
+				return "", err
+			}
+			resolved, err := h.ResolveProfileClient(profileClientRequest{Binding: binding})
+			if err != nil {
+				return "", err
+			}
+			if strings.TrimSpace(resolved.Home) == "" {
+				return "", errors.New("Codex Profile home directory is unavailable")
+			}
+			return filepath.Join(filepath.Clean(resolved.Home), "config.toml"), nil
+
+		case extEnvAGY:
+			_, _, _, agyConfigDir, err := h.resolveNonCodexScopeEnv(scope)
+			if err != nil {
+				return "", err
+			}
+			if strings.TrimSpace(agyConfigDir) == "" {
+				return "", errors.New("Antigravity configuration directory is unavailable")
+			}
+			return filepath.Join(filepath.Clean(agyConfigDir), "mcp_config.json"), nil
+
+		default:
+			if proj := scope.normalizedProjectDir(); proj != "" {
+				return filepath.Join(proj, ".codex", "config.toml"), nil
+			}
+			return "", errors.New("select a Codex Profile or Antigravity environment to edit MCP configuration")
+		}
+
+	default:
+		return "", errors.New("No editable configuration file path for the selected item.")
+	}
+}
 
 // ExtensionEditorCommand builds a safe $VISUAL / $EDITOR / vi exec.Cmd for
 // editing a configuration file (such as hooks.json, mcp_config.json,

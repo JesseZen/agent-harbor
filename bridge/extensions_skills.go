@@ -15,6 +15,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -1545,4 +1546,228 @@ func removeSkillPureGo(skillDir string) error {
 	}
 
 	return parentRoot.RemoveAll(base)
+}
+
+func skillIsCodexSystem(s skillEntry) bool {
+	sc := strings.ToLower(strings.TrimSpace(s.Scope))
+	src := strings.ToLower(strings.TrimSpace(s.Source))
+	return sc == "codex-system" || sc == "system" || src == "codex (system)"
+}
+
+func skillPluginGroupName(s skillEntry) string {
+	sc := strings.ToLower(strings.TrimSpace(s.Scope))
+	src := strings.TrimSpace(s.Source)
+	srcLower := strings.ToLower(src)
+	if strings.HasPrefix(srcLower, "plugin (") && strings.HasSuffix(src, ")") {
+		name := strings.TrimSpace(src[len("plugin (") : len(src)-1])
+		if name != "" {
+			return name
+		}
+	}
+	if strings.HasPrefix(srcLower, "plugin:") {
+		name := strings.TrimSpace(src[len("plugin:"):])
+		if name != "" {
+			return name
+		}
+	}
+	if sc == "codex-plugin" {
+		return "plugin"
+	}
+	return ""
+}
+
+func normalizedSkillFileKey(path, canonicalDir string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return ""
+	}
+	if strings.TrimSpace(canonicalDir) != "" {
+		return filepath.Join(filepath.Clean(canonicalDir), filepath.Base(path))
+	}
+	return canonicalSkillPath(path)
+}
+
+func mergeSkillEntriesV2(local, rpc []skillEntry) []skillEntry {
+	if len(rpc) == 0 {
+		return local
+	}
+	merged := append([]skillEntry(nil), local...)
+	byID := map[string]int{}
+	byPath := map[string]int{}
+	byName := map[string][]int{}
+	indexEntry := func(idx int, s skillEntry) {
+		if s.ID != "" {
+			byID[s.ID] = idx
+		}
+		if s.Path != "" {
+			byPath[s.Path] = idx
+			if canon := normalizedSkillFileKey(s.Path, s.CanonicalDir); canon != "" {
+				byPath[canon] = idx
+			}
+		}
+		if s.CanonicalDir != "" {
+			byPath[s.CanonicalDir] = idx
+		}
+		if s.Name != "" {
+			key := strings.ToLower(strings.TrimSpace(s.Name))
+			if !slices.Contains(byName[key], idx) {
+				byName[key] = append(byName[key], idx)
+			}
+		}
+	}
+	for idx, s := range merged {
+		indexEntry(idx, s)
+	}
+	hasClient := func(clients []string, want string) bool {
+		for _, c := range clients {
+			if strings.EqualFold(c, want) {
+				return true
+			}
+		}
+		return false
+	}
+	isPluginOrSystem := func(s skillEntry) bool {
+		return skillPluginGroupName(s) != "" || skillIsCodexSystem(s)
+	}
+	mergeIntoExisting := func(idx int, r skillEntry) {
+		existing := merged[idx]
+		existing.Enabled = r.Enabled
+		existing.Toggleable = existing.Toggleable || r.Toggleable
+		existing.ToggleHint = ""
+		existing.Visibility.CodexVisible = true
+		existing.Visibility.CodexEnabled = r.Enabled
+		existing.Visibility.Summary = formatSkillVisibilitySummary(existing.Visibility, true)
+		if !hasClient(existing.Clients, "codex") {
+			existing.Clients = append([]string{"codex"}, existing.Clients...)
+		}
+		if existing.Description == "" {
+			existing.Description = r.Description
+		}
+		if existing.Name == "" {
+			existing.Name = r.Name
+		}
+		if existing.Path == "" {
+			existing.Path = r.Path
+		}
+		existing.Shareable = false
+		merged[idx] = existing
+		indexEntry(idx, existing)
+		if r.ID != "" {
+			byID[r.ID] = idx
+		}
+		if r.Path != "" {
+			byPath[r.Path] = idx
+			if canon := normalizedSkillFileKey(r.Path, r.CanonicalDir); canon != "" {
+				byPath[canon] = idx
+			}
+		}
+		if r.CanonicalDir != "" {
+			byPath[r.CanonicalDir] = idx
+		}
+	}
+
+	for _, r := range rpc {
+		pathIdx := -1
+		if r.ID != "" {
+			if idx, ok := byID[r.ID]; ok {
+				pathIdx = idx
+			}
+		}
+		if pathIdx < 0 && r.Path != "" {
+			if idx, ok := byPath[r.Path]; ok {
+				pathIdx = idx
+			} else if canon := normalizedSkillFileKey(r.Path, r.CanonicalDir); canon != "" {
+				if idx, ok := byPath[canon]; ok {
+					pathIdx = idx
+				}
+			}
+		}
+		if pathIdx < 0 && r.CanonicalDir != "" {
+			if idx, ok := byPath[r.CanonicalDir]; ok {
+				pathIdx = idx
+			}
+		}
+		if pathIdx >= 0 {
+			mergeIntoExisting(pathIdx, r)
+			continue
+		}
+
+		// When an RPC skill does not match by exact ID/Path/CanonicalDir (e.g.
+		// Codex bundled/symlink path vs cached plugin path), deduplicate against an
+		// existing Codex-visible entry with the same lowercase Name and matching
+		// Description, Scope, or plugin/system classification.
+		if r.Name != "" {
+			nameKey := strings.ToLower(strings.TrimSpace(r.Name))
+			if candidates := byName[nameKey]; len(candidates) > 0 {
+				matchedCodexIdx := -1
+				matchedAGYIdx := -1
+				rDesc := strings.TrimSpace(r.Description)
+				rScope := strings.TrimSpace(r.Scope)
+				for _, idx := range candidates {
+					existing := merged[idx]
+					codexVisible := existing.Visibility.CodexVisible || hasClient(existing.Clients, "codex")
+					if codexVisible {
+						eDesc := strings.TrimSpace(existing.Description)
+						eScope := strings.TrimSpace(existing.Scope)
+						sameDesc := rDesc != "" && eDesc != "" && strings.EqualFold(eDesc, rDesc)
+						sameScope := rScope != "" && eScope != "" && strings.EqualFold(eScope, rScope)
+						bothPluginOrSys := isPluginOrSystem(existing) && isPluginOrSystem(r)
+						if sameDesc || sameScope || bothPluginOrSys {
+							matchedCodexIdx = idx
+							break
+						}
+					} else if matchedAGYIdx < 0 && !existing.IsBuiltIn && !existing.Visibility.CodexVisible && existing.Visibility.AGYVisible {
+						matchedAGYIdx = idx
+					}
+				}
+				if matchedCodexIdx >= 0 {
+					mergeIntoExisting(matchedCodexIdx, r)
+					continue
+				}
+				// If local disk scan only had an AGY-only copy with the same skill name
+				// (e.g. ~/.gemini/config/skills/code-review) while Codex actually has its own
+				// copy (e.g. from a Codex plugin or system skills), upgrade that row to Codex's
+				// authoritative RPC entry while noting AGY also has it installed.
+				if matchedAGYIdx >= 0 {
+					existing := merged[matchedAGYIdx]
+					upgraded := r
+					upgraded.Visibility.CodexVisible = true
+					upgraded.Visibility.CodexEnabled = r.Enabled
+					upgraded.Visibility.AGYVisible = true
+					upgraded.Visibility.Summary = formatSkillVisibilitySummary(upgraded.Visibility, true)
+					upgraded.Clients = []string{"codex", "agy"}
+					upgraded.Shareable = false
+					upgraded.ToggleHint = ""
+					if upgraded.Description == "" {
+						upgraded.Description = existing.Description
+					}
+					merged[matchedAGYIdx] = upgraded
+					indexEntry(matchedAGYIdx, upgraded)
+					continue
+				}
+			}
+		}
+
+		merged = append(merged, r)
+		indexEntry(len(merged)-1, r)
+	}
+
+	// Keep Built-in first and sort remaining skills alphabetically by name.
+	builtIn := make([]skillEntry, 0, 1)
+	rest := make([]skillEntry, 0, len(merged))
+	for _, s := range merged {
+		if s.IsBuiltIn {
+			builtIn = append(builtIn, s)
+		} else {
+			rest = append(rest, s)
+		}
+	}
+	sort.SliceStable(rest, func(i, j int) bool {
+		li, lj := strings.ToLower(rest[i].Name), strings.ToLower(rest[j].Name)
+		if li != lj {
+			return li < lj
+		}
+		return rest[i].CanonicalDir < rest[j].CanonicalDir
+	})
+	return append(builtIn, rest...)
 }

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -469,6 +470,10 @@ func inspectHerdrNotificationsBridge(root string) hookBridgeItem {
 	} else {
 		item.Status = "ready"
 	}
+	soundEnabled := prefs.SoundEnabled
+	item.ToastDelivery = delivery
+	item.ToastDelaySec = prefs.ToastDelaySeconds
+	item.SoundEnabled = &soundEnabled
 	item.Summary = fmt.Sprintf("Toast: %s · Delay: %ds · Sound: %s", delivery, prefs.ToastDelaySeconds, soundLabel)
 	item.Details = []string{
 		"Toast delivery: " + delivery + " (off / herdr / terminal / system)",
@@ -478,6 +483,59 @@ func inspectHerdrNotificationsBridge(root string) hookBridgeItem {
 	}
 	item.FixLabel = "Configure notifications"
 	return item
+}
+
+func parseHerdrNotifBridge(b hookBridgeItem) (delivery string, delay int, sound bool) {
+	if b.ToastDelivery != "" || b.SoundEnabled != nil {
+		delivery = strings.ToLower(strings.TrimSpace(b.ToastDelivery))
+		if delivery == "" {
+			delivery = "off"
+		}
+		delay = max(0, b.ToastDelaySec)
+		if b.SoundEnabled != nil {
+			sound = *b.SoundEnabled
+		}
+		return delivery, delay, sound
+	}
+	delivery = "off"
+	delay = 0
+	sound = false
+	for _, line := range append([]string{b.Summary}, b.Details...) {
+		lower := strings.ToLower(line)
+		if strings.Contains(lower, "toast delivery:") || strings.Contains(lower, "toast:") {
+			for _, d := range []string{"system", "terminal", "herdr", "off"} {
+				if strings.Contains(lower, "delivery: "+d) || strings.Contains(lower, "toast: "+d) {
+					delivery = d
+					break
+				}
+			}
+		}
+		if idx := strings.Index(lower, "delay:"); idx >= 0 {
+			rest := strings.TrimSpace(lower[idx+len("delay:"):])
+			fields := strings.Fields(rest)
+			if len(fields) > 0 {
+				numStr := strings.TrimSuffix(strings.TrimSuffix(fields[0], "s"), ",")
+				if v, err := strconv.Atoi(numStr); err == nil && v >= 0 {
+					delay = v
+				}
+			}
+		}
+		if strings.Contains(lower, "sound: on") {
+			sound = true
+		} else if strings.Contains(lower, "sound: off") {
+			sound = false
+		}
+	}
+	return delivery, delay, sound
+}
+
+func nextToastDelivery(cur string) string {
+	order := []string{"off", "herdr", "terminal", "system"}
+	idx := slices.Index(order, cur)
+	if idx < 0 {
+		return "herdr"
+	}
+	return order[(idx+1)%len(order)]
 }
 
 func hookInspectionWorkDir(scope extensionScope, fallback string) string {

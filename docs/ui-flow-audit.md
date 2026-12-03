@@ -282,6 +282,8 @@ macOS arm64 上使用真实 Herdr 0.9.5 / tmux 3.6b 和合成会话，在 `160×
 
 ## Antigravity CLI M4 第一档：`Accounts` 被动状态展示与串行切号协调（2026-11-27）
 
+JSON 导入入口为 `Accounts → Antigravity → I Import JSON`，详情页同样可用。它交给 `ah accounts import-agy --prompt`，单账号只需提供一个 JSON 文件路径，随后确认。隔离 Herdr/tmux 在外层 160×45、100×30、80×24、60×24 验证了单文件流程及取消后返回。真实账号导入仍待验证。
+
 已实现（仅启用第一档；第二档 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` 文件凭证多账号保持关闭/暂缓）：
 - 替换 `bridge/app_accounts_ui.go` 中的 `Antigravity: Not supported` 为被动只读状态展示与串行手动切号协调（`Claude Code` 保持 `Not supported`）；全路径**零额外 Google / CloudCode HTTP 请求、零 OS Keychain 与 OAuth token 读取**。
 - 被动快照消费（`bridge/agy_accounts.go`）：仅从 `<bridgeHome>/runtime/agy-statusline/<ws>/<sid>/<run>.json` 聚合受管 AGY 会话中经过校验的最新 M2 脱敏快照（过滤空账号/损坏/越权/非受管文件），在 `Accounts` 列表与 `Antigravity account details` 展示观测到的 `email`、`plan_tier`、全部额度桶（`remaining_fraction` 转百分比并按 `>=70%` 绿 / `30–69%` 黄 / `<30%` 红着色，宽屏带进度条；`remaining_amount` 保留原始数值与单位，绝不强转百分比；`disabled` 灰显；附带重置时间）、快照时间戳与陈旧提示（`>=30m` 标黄 `stale`），以及显式共享 OS Keychain 作用范围说明与 Tier-2 禁用说明。无快照时按 `tui.md` 展示单处暗灰空状态，提示打开 AGY 会话或运行 `/usage` 刷新。

@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -218,6 +221,29 @@ func (m *harborModel) beginAGYAccountInspect() tea.Cmd {
 		snap, err := service.InspectAGYAccount(context.Background())
 		return appAGYAccountStatus{generation: generation, snapshot: snap, err: err}
 	}
+}
+
+type appAGYImportDone struct{ result string }
+
+func launchAGYImport() tea.Cmd {
+	executable, err := os.Executable()
+	if err != nil {
+		return func() tea.Msg { return appAGYImportDone{"Could not locate Harbor to start the import."} }
+	}
+	command := exec.Command(executable, "accounts", "import-agy", "--prompt")
+	var diagnostic bytes.Buffer
+	command.Stderr = &diagnostic
+	return tea.ExecProcess(command, func(err error) tea.Msg {
+		if err == nil {
+			return appAGYImportDone{"Antigravity credentials applied. Open a new Native agy session to verify the login."}
+		}
+		if detail := strings.TrimSpace(diagnostic.String()); detail != "" {
+			// The CLI wraps errors in a generic recovery footer. Keep the import's specific result.
+			detail, _, _ = strings.Cut(strings.TrimPrefix(detail, "Error\n  "), "\n\nRecovery\n")
+			return appAGYImportDone{detail}
+		}
+		return appAGYImportDone{fmt.Sprintf("Antigravity import ended: %v", err)}
+	})
 }
 
 func (m harborModel) startAGYSwitch(launch bool) (tea.Model, tea.Cmd) {

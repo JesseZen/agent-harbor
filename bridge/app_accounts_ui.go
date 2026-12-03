@@ -44,6 +44,7 @@ func (m harborModel) accountActions() []uiAction {
 	case "accounts-agy-detail":
 		return []uiAction{
 			{ID: "account:agy-switch", Label: "Switch account", Key: "s", Primary: true},
+			{ID: "account:agy-import", Label: "Import JSON", Key: "I"},
 			{ID: "account:r", Label: "Refresh", Key: "r"},
 			{ID: "account:back", Label: "Back to accounts", Key: "esc"},
 		}
@@ -60,6 +61,7 @@ func (m harborModel) accountActions() []uiAction {
 		return []uiAction{
 			{ID: "account:agy-detail", Label: "Details", Key: "enter"},
 			{ID: "account:agy-switch", Label: "Switch account", Key: "s", Primary: true},
+			{ID: "account:agy-import", Label: "Import JSON", Key: "I"},
 			{ID: "account:r", Label: "Refresh", Key: "r"},
 			{ID: "account:?", Label: "Help", Key: "?"},
 			{ID: "account:p", Label: "Choose Profile", Key: "p"},
@@ -154,6 +156,8 @@ func (m harborModel) accountContent() uiPage {
 			wrap(m.accountWaitReason)
 		} else if m.agySwitchPending {
 			wrap("Checking managed Antigravity panes…")
+		} else if m.accountResultAGY {
+			wrap("Importing Antigravity login…")
 		} else {
 			wrap("Updating Codex login…")
 		}
@@ -994,6 +998,13 @@ func (m harborModel) accountActivate(id string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	switch id {
+	case "account:agy-import":
+		if m.screen == "accounts" {
+			m.accountListScroll = m.scroll
+		}
+		m.accountResultAGY = true
+		m.screen, m.scroll = "accounts-busy", 0
+		return m, launchAGYImport()
 	case "account:agy-switch":
 		m.accountListScroll = m.scroll
 		return m.startAGYSwitch(false)
@@ -1216,6 +1227,11 @@ func (m *harborModel) applyAccountRead(read appAccountRead) tea.Cmd {
 }
 
 func (m harborModel) accountsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
+	if done, ok := msg.(appAGYImportDone); ok {
+		m.accountResult = done.result
+		m.screen, m.scroll, m.uiFocus = "accounts-result", 0, "account:back"
+		return m, tea.EnableMouseAllMotion, true
+	}
 	if claude, ok := msg.(appClaudeAccountStatus); ok {
 		if claude.generation == m.claudeAccountGeneration &&
 			claude.status.Binding == m.claudeAccountRequest && claude.status.Binding == existingClaudeBinding(m.profiles, m.activeProfile) {

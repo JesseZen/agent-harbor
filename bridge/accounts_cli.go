@@ -10,11 +10,14 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/charmbracelet/x/term"
 )
 
-const accountsUsageText = `usage: accounts <list|switch> [flags]
+const accountsUsageText = `usage: accounts <list|switch|import-agy> [flags]
   accounts list [--profile PROFILE_ID | --session SESSION_ID] [--usage] [--json]
-  accounts switch (--profile PROFILE_ID | --session SESSION_ID) ACCOUNT_KEY --yes [--json]`
+  accounts switch (--profile PROFILE_ID | --session SESSION_ID) ACCOUNT_KEY --yes [--json]
+  accounts import-agy --file FILE [--oauth-client FILE] [--email EMAIL] --yes [--json]`
 
 type accountCLIEntry struct {
 	AccountKey      string   `json:"account_key"`
@@ -80,6 +83,19 @@ func runAccountsCommand(args []string, stdout io.Writer) error {
 		return runAccountsListCommand(args[1:], stdout)
 	case "switch":
 		return runAccountsSwitchCommand(args[1:], stdout)
+	case "import-agy":
+		flags := args[1:]
+		if len(flags) == 1 && flags[0] == "--prompt" {
+			if !term.IsTerminal(os.Stdin.Fd()) {
+				return errors.New("Antigravity import prompts require a terminal; use --file and --yes instead")
+			}
+			var err error
+			flags, err = promptAGYImport(os.Stdin, stdout)
+			if err != nil {
+				return err
+			}
+		}
+		return runAGYImportCommand(flags, stdout, activateAGYImport)
 	default:
 		return fmt.Errorf("unknown accounts subcommand %q\n%s", args[0], accountsUsageText)
 	}

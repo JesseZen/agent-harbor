@@ -38,7 +38,7 @@
      - **未登录 API-only Codex**：Harbor 对外部实例在 Harbor 目录及传给 Codex 的私有 `/v1/codex/models`（含 `responses_format=lite`）中**屏蔽并拒绝所有可识别的直达模型**（`antigravity/*`、`agy-cli/*`、`antigravity-plugin/*` 及其已知 provider 前缀），拉取过滤目录失败时直接拒绝启动（不提供回退未过滤目录的 `continue` 旁路）；同时在 Connections 与模型选择披露中明确告知无法核验外部 `group/*` 路由组成员，如需网关级强制拦截路由组内成员，请使用 Harbor 托管 Magpie 实例。
      - **已登录 Caller-only Codex**：因为该模式让 Codex 直接读取网关的 `/backend-api/codex/models` 并由 Codex 恢复上次选中的模型（且本就要求外部网关带有 Harbor 的 `codex_caller_only` 补丁），Harbor 要求该类外部网关在 `/api/hello` 同时声明 `codex_caller_only: true` 与 `antigravity_isolation: true`；缺少 `antigravity_isolation: true` 的旧版自建 caller-only 网关在目录、新建与恢复路径一律拒绝，需升级到包含本隔离补丁的 Harbor Magpie 构建，或改用 Harbor 托管 Magpie / 未登录 API-only 模式。
 4. **账号合规边界与分阶段强制范围**
-   - Harbor 绝不提供自动账号轮换、号池聚合；绝不读取本地 OAuth token 或伪造 `User-Agent` 直调 `daily-cloudcode-pa.googleapis.com` / `cloudcode-pa.googleapis.com` 查询额度（明确不采用 T3 Code `antigravityUsageLimits.ts` 的私密接口探测方案）。额度、上下文占用与缓存命中率仅通过 `agy` 官方公开的 `statusLine` 契约被动接收。
+   - Harbor 禁止自动账号轮换和号池聚合。只在显式执行手动导入时读取用户指定的凭据文件。额度观察不读取客户端 OAuth 凭据或伪造 `User-Agent` 直调 `daily-cloudcode-pa.googleapis.com` / `cloudcode-pa.googleapis.com` 查询额度（明确不采用 T3 Code `antigravityUsageLimits.ts` 的私密接口探测方案）。额度、上下文占用与缓存命中率仅通过 `agy` 官方公开的 `statusLine` 契约被动接收。
    - **同机多账号并发的阶段边界（诚实对齐可观测能力）**：
      - **M1 – M3**：Harbor 仅接入单一共享系统 Keychain 环境（`profileExisting`），不提供也不发起多账号管理。Harbor 无法识别已有 pane 实际登录的 Google 账号，也无法阻止用户在 Harbor 外部手动 `/logout` 切号；此阶段仅约束 Harbor 不主动引入多账号并发，并在创建与恢复页明确提示共享 Keychain 的外部切号不确定性。
      - **M4 第一档**：通过 `statusLine` 被动记录当前登录邮箱，对 **Harbor 发起的串行切号**强制检查所有受管 AGY pane 空闲后才允许切号（外部手动切号仍无法由 Harbor 拦截）。
@@ -146,6 +146,15 @@
     2. **防 Keychain 静默串号自检**：登录与启动前后核对 token 文件确实落在目标 Profile 目录内、未落入系统 Keychain（防重演 T3 Code `#41973`）；自检不通过立即中止并报错，绝不静默回退到系统 Keychain。
     3. **严格禁止同机并发多个个人 Google 账号**：若本机已有另一个个人 Google 账号的受管 AGY 会话在运行，或存在登录归属未确认的运行中 AGY 会话，**直接拒绝**启动第二个个人账号的 AGY 会话，必须先停止既有会话再切换。
   - 同样禁止直接调用 Google 私有额度接口；每个隔离 Profile 的额度仍只记录自身会话的 `statusLine` 快照。
+
+#### 手动 JSON 导入
+
+状态：基础流程已实现。CLI 与 Accounts 的 `I Import JSON` 共用导入命令，单账号只填写一个文件路径。macOS 隔离夹具已验证入口、单文件确认和取消返回。真实导入、原生 `agy` 续期和模型请求仍待验收。文件选择器和更完整的 Accounts 界面留作后续改进。
+
+- `ah accounts import-agy --file FILE [--email EMAIL] --yes` 接受 `email` 和 `refresh_token` 组成的对象数组。多条记录要求指定邮箱。命令从已安装的 `agy` 读取并校验已知 OAuth 客户端配置。客户端版本无法识别时，可用 `--oauth-client FILE` 明确指定匹配配置。
+- 命令仅用于 macOS 或 Linux 当前用户的共享登录。用户先关闭使用该登录的 Antigravity 客户端。Harbor 拒绝在当前工作区有运行中或启动中的受管 `agy` 时切号，并序列化同一用户目录的导入。
+- 命令直接连接 Google 的 OAuth 和用户信息接口。确认邮箱后才更新系统凭据及 `agy` 和桌面 App 的回退文件。系统凭据已更新但文件同步失败时报告局部状态，用户可使用有效凭据重新导入或在 `agy` 恢复登录。Harbor 不保存账号名单或源文件副本。文件内容和 OAuth 响应不进入日志。
+- 下一次启动原版 `agy` 时由客户端加载登录并直接请求模型。此功能使用 Cockpit v1.5.1 的凭据布局，属于版本相关的兼容入口。需要用实际客户端验证登录邮箱和一次模型请求。
 
 **M4 验收标准**：
 - 第一档：单元测试覆盖快照展示（含 `remaining_amount` 桶）、陈旧/缺失态、活跃窗拦截与串行切号；隔离环境验证 Accounts 页正确反映当前登录与额度且零额外 Google API 请求。

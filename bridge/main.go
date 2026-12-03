@@ -218,6 +218,7 @@ func run(args []string) error {
 		fmt.Println("  sessions [--running] [--health ...] [--client ...] [--dir ...] [--parent ...] [--limit N] [--all] [--json [--full]]")
 		fmt.Println("  show [--json] SESSION_ID  inspect one session's live, saved, and conflict identity")
 		fmt.Println("  accounts list|switch  inspect or switch scoped Codex Profile accounts")
+		fmt.Println("  accounts import-agy   import and activate one native Antigravity account")
 		fmt.Println("  context [--json] [SESSION_ID]  inspect context usage and compaction headroom")
 		fmt.Println("  backup init|status|config|now|snapshots|prune|daemon  encrypted workspace snapshots")
 		fmt.Println("  restore [--snapshot ID] [--dry-run] [--yes]  rollback or rebind from a snapshot")

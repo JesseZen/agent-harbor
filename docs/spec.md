@@ -272,6 +272,13 @@ after server/environment loss are distinct operations. Environment recycling is
 controlled by the host platform; surviving processes and retained client history
 must not be assumed after recreation. See [remote workspaces](remote-workspaces.md).
 
+On macOS and Linux, `ah accounts import-agy` can apply one Antigravity account
+from a user-selected JSON file to the shared native login. It uses the OAuth
+client from a recognized local `agy` build and requires explicit confirmation. Harbor
+verifies the Google account before writing the system credential and native
+fallback files. The next `agy` process uses its normal login and connection.
+See the [Antigravity account specification](antigravity-cli-spec.md#手动-json-导入).
+
 Accounts selects the login for the displayed Profile's Codex home; Connections
 selects where model requests go. Accounts offers official login through bundled
 `codex-auth`, saved logins, and “Not signed in” in the same list. Sign-out

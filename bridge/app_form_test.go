@@ -19,6 +19,7 @@ func formFixture() (harborModel, *fakeApplicationService) {
 	m.formFocus = formCreate
 	m.environment = appEnvironment{Directory: "/projects/harbor", CodexVersion: "0.167.0", LocalHome: "/fixture/codex"}
 	m.draft = sessionDraft{Directory: "/projects/harbor", Connection: "local"}
+	m.formInitialDraft = m.draft
 	return m, f
 }
 func TestFormOnlyCreateSubmitsAndGuardsCompletion(t *testing.T) {

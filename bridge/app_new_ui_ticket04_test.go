@@ -103,6 +103,10 @@ func TestTicket04CancelAndReadonly(t *testing.T) {
 		t.Fatal(f.Calls)
 	}
 	n = creationClick(t, n, "new-cancel")
+	if n.screen != "new-form" || !n.formDiscardConfirm || n.draft.Client != "pi" || n.draft.Name != "keep" {
+		t.Fatalf("expected confirmation with the edited draft: screen=%q confirm=%v draft=%+v", n.screen, n.formDiscardConfirm, n.draft)
+	}
+	n = creationClick(t, n, "new-discard")
 	if n.screen != "sessions" {
 		t.Fatal(n.screen)
 	}

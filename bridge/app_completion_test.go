@@ -256,8 +256,8 @@ func TestErrorDetailsRoundTripPreservesEvidence(t *testing.T) {
 	}
 	n, _ = m.Update(uiKey("esc"))
 	m = n.(harborModel)
-	if m.notice != "" {
-		t.Fatal("cancelled task leaked error", m.notice)
+	if m.screen != "sessions" || m.notice != "" {
+		t.Fatalf("leaving the unchanged form did not clear the error: screen=%q notice=%q", m.screen, m.notice)
 	}
 }
 

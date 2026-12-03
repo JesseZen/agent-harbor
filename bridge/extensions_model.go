@@ -202,14 +202,17 @@ type skillSnapshot struct {
 }
 
 type hookBridgeItem struct {
-	ID         string   `json:"id"`
-	Name       string   `json:"name"`
-	Status     string   `json:"status"`
-	Summary    string   `json:"summary"`
-	Details    []string `json:"details,omitempty"`
-	Fixable    bool     `json:"fixable,omitempty"`
-	FixLabel   string   `json:"fix_label,omitempty"`
-	ConfigPath string   `json:"config_path,omitempty"`
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Status        string   `json:"status"`
+	Summary       string   `json:"summary"`
+	Details       []string `json:"details,omitempty"`
+	Fixable       bool     `json:"fixable,omitempty"`
+	FixLabel      string   `json:"fix_label,omitempty"`
+	ConfigPath    string   `json:"config_path,omitempty"`
+	ToastDelivery string   `json:"toast_delivery,omitempty"`
+	ToastDelaySec int      `json:"toast_delay_seconds,omitempty"`
+	SoundEnabled  *bool    `json:"sound_enabled,omitempty"`
 }
 
 type clientHookItem struct {
@@ -239,6 +242,7 @@ type workspaceHookEntry struct {
 	OnlyUnfocused      bool     `json:"only_unfocused"`
 	Clients            []string `json:"clients,omitempty"`
 	Command            string   `json:"command"`
+	ConfigPath         string   `json:"config_path,omitempty"`
 	TimeoutSeconds     int      `json:"timeout_seconds"`
 }
 

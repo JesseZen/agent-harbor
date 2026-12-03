@@ -873,34 +873,6 @@ func (m harborModel) skillIsOtherClientOnly(s skillEntry) bool {
 	return m.skillIsAGYOnlyInCodex(s) || m.skillIsCodexOnlyInAGY(s)
 }
 
-func skillIsCodexSystem(s skillEntry) bool {
-	sc := strings.ToLower(strings.TrimSpace(s.Scope))
-	src := strings.ToLower(strings.TrimSpace(s.Source))
-	return sc == "codex-system" || sc == "system" || src == "codex (system)"
-}
-
-func skillPluginGroupName(s skillEntry) string {
-	sc := strings.ToLower(strings.TrimSpace(s.Scope))
-	src := strings.TrimSpace(s.Source)
-	srcLower := strings.ToLower(src)
-	if strings.HasPrefix(srcLower, "plugin (") && strings.HasSuffix(src, ")") {
-		name := strings.TrimSpace(src[len("plugin (") : len(src)-1])
-		if name != "" {
-			return name
-		}
-	}
-	if strings.HasPrefix(srcLower, "plugin:") {
-		name := strings.TrimSpace(src[len("plugin:"):])
-		if name != "" {
-			return name
-		}
-	}
-	if sc == "codex-plugin" {
-		return "plugin"
-	}
-	return ""
-}
-
 func (m *harborModel) openHerdrNotifEditor(b hookBridgeItem) {
 	del, delay, snd := parseHerdrNotifBridge(b)
 	m.ext.notifDelivery = del
@@ -3944,233 +3916,6 @@ func (m harborModel) extensionsPluginSyncPage() uiPage {
 
 // --- Async Message Handling & Input Dispatch ---
 
-func mergeSkillEntriesV2(local, rpc []skillEntry) []skillEntry {
-	if len(rpc) == 0 {
-		return local
-	}
-	merged := append([]skillEntry(nil), local...)
-	byID := map[string]int{}
-	byPath := map[string]int{}
-	byName := map[string][]int{}
-	indexEntry := func(idx int, s skillEntry) {
-		if s.ID != "" {
-			byID[s.ID] = idx
-		}
-		if s.Path != "" {
-			byPath[s.Path] = idx
-			if canon := canonicalSkillPath(s.Path); canon != "" {
-				byPath[canon] = idx
-			}
-		}
-		if s.CanonicalDir != "" {
-			byPath[s.CanonicalDir] = idx
-		}
-		if s.Name != "" {
-			key := strings.ToLower(strings.TrimSpace(s.Name))
-			if !slices.Contains(byName[key], idx) {
-				byName[key] = append(byName[key], idx)
-			}
-		}
-	}
-	for idx, s := range merged {
-		indexEntry(idx, s)
-	}
-	hasClient := func(clients []string, want string) bool {
-		for _, c := range clients {
-			if strings.EqualFold(c, want) {
-				return true
-			}
-		}
-		return false
-	}
-	isPluginOrSystem := func(s skillEntry) bool {
-		return skillPluginGroupName(s) != "" || skillIsCodexSystem(s)
-	}
-	mergeIntoExisting := func(idx int, r skillEntry) {
-		existing := merged[idx]
-		existing.Enabled = r.Enabled
-		existing.Toggleable = existing.Toggleable || r.Toggleable
-		existing.ToggleHint = ""
-		existing.Visibility.CodexVisible = true
-		existing.Visibility.CodexEnabled = r.Enabled
-		existing.Visibility.Summary = formatSkillVisibilitySummary(existing.Visibility, true)
-		if !hasClient(existing.Clients, "codex") {
-			existing.Clients = append([]string{"codex"}, existing.Clients...)
-		}
-		if existing.Description == "" {
-			existing.Description = r.Description
-		}
-		if existing.Name == "" {
-			existing.Name = r.Name
-		}
-		if existing.Path == "" {
-			existing.Path = r.Path
-		}
-		existing.Shareable = false
-		merged[idx] = existing
-		indexEntry(idx, existing)
-		if r.ID != "" {
-			byID[r.ID] = idx
-		}
-		if r.Path != "" {
-			byPath[r.Path] = idx
-			if canon := canonicalSkillPath(r.Path); canon != "" {
-				byPath[canon] = idx
-			}
-		}
-		if r.CanonicalDir != "" {
-			byPath[r.CanonicalDir] = idx
-		}
-	}
-
-	for _, r := range rpc {
-		pathIdx := -1
-		if r.ID != "" {
-			if idx, ok := byID[r.ID]; ok {
-				pathIdx = idx
-			}
-		}
-		if pathIdx < 0 && r.Path != "" {
-			if idx, ok := byPath[r.Path]; ok {
-				pathIdx = idx
-			} else if canon := canonicalSkillPath(r.Path); canon != "" {
-				if idx, ok := byPath[canon]; ok {
-					pathIdx = idx
-				}
-			}
-		}
-		if pathIdx < 0 && r.CanonicalDir != "" {
-			if idx, ok := byPath[r.CanonicalDir]; ok {
-				pathIdx = idx
-			}
-		}
-		if pathIdx >= 0 {
-			mergeIntoExisting(pathIdx, r)
-			continue
-		}
-
-		// When an RPC skill does not match by exact ID/Path/CanonicalDir (e.g.
-		// Codex bundled/symlink path vs cached plugin path), deduplicate against an
-		// existing Codex-visible entry with the same lowercase Name and matching
-		// Description, Scope, or plugin/system classification.
-		if r.Name != "" {
-			nameKey := strings.ToLower(strings.TrimSpace(r.Name))
-			if candidates := byName[nameKey]; len(candidates) > 0 {
-				matchedCodexIdx := -1
-				matchedAGYIdx := -1
-				rDesc := strings.TrimSpace(r.Description)
-				rScope := strings.TrimSpace(r.Scope)
-				for _, idx := range candidates {
-					existing := merged[idx]
-					codexVisible := existing.Visibility.CodexVisible || hasClient(existing.Clients, "codex")
-					if codexVisible {
-						eDesc := strings.TrimSpace(existing.Description)
-						eScope := strings.TrimSpace(existing.Scope)
-						sameDesc := rDesc != "" && eDesc != "" && strings.EqualFold(eDesc, rDesc)
-						sameScope := rScope != "" && eScope != "" && strings.EqualFold(eScope, rScope)
-						bothPluginOrSys := isPluginOrSystem(existing) && isPluginOrSystem(r)
-						if sameDesc || sameScope || bothPluginOrSys {
-							matchedCodexIdx = idx
-							break
-						}
-					} else if matchedAGYIdx < 0 && !existing.IsBuiltIn && !existing.Visibility.CodexVisible && existing.Visibility.AGYVisible {
-						matchedAGYIdx = idx
-					}
-				}
-				if matchedCodexIdx >= 0 {
-					mergeIntoExisting(matchedCodexIdx, r)
-					continue
-				}
-				// If local disk scan only had an AGY-only copy with the same skill name
-				// (e.g. ~/.gemini/config/skills/code-review) while Codex actually has its own
-				// copy (e.g. from a Codex plugin or system skills), upgrade that row to Codex's
-				// authoritative RPC entry while noting AGY also has it installed.
-				if matchedAGYIdx >= 0 {
-					existing := merged[matchedAGYIdx]
-					upgraded := r
-					upgraded.Visibility.CodexVisible = true
-					upgraded.Visibility.CodexEnabled = r.Enabled
-					upgraded.Visibility.AGYVisible = true
-					upgraded.Visibility.Summary = formatSkillVisibilitySummary(upgraded.Visibility, true)
-					upgraded.Clients = []string{"codex", "agy"}
-					upgraded.Shareable = false
-					upgraded.ToggleHint = ""
-					if upgraded.Description == "" {
-						upgraded.Description = existing.Description
-					}
-					merged[matchedAGYIdx] = upgraded
-					indexEntry(matchedAGYIdx, upgraded)
-					continue
-				}
-			}
-		}
-
-		merged = append(merged, r)
-		indexEntry(len(merged)-1, r)
-	}
-
-	// Keep Built-in first and sort remaining skills alphabetically by name.
-	builtIn := make([]skillEntry, 0, 1)
-	rest := make([]skillEntry, 0, len(merged))
-	for _, s := range merged {
-		if s.IsBuiltIn {
-			builtIn = append(builtIn, s)
-		} else {
-			rest = append(rest, s)
-		}
-	}
-	sort.SliceStable(rest, func(i, j int) bool {
-		li, lj := strings.ToLower(rest[i].Name), strings.ToLower(rest[j].Name)
-		if li != lj {
-			return li < lj
-		}
-		return rest[i].CanonicalDir < rest[j].CanonicalDir
-	})
-	return append(builtIn, rest...)
-}
-
-func parseHerdrNotifBridge(b hookBridgeItem) (delivery string, delay int, sound bool) {
-	delivery = "off"
-	delay = 0
-	sound = false
-	for _, line := range append([]string{b.Summary}, b.Details...) {
-		lower := strings.ToLower(line)
-		if strings.Contains(lower, "toast delivery:") || strings.Contains(lower, "toast:") {
-			for _, d := range []string{"system", "terminal", "herdr", "off"} {
-				if strings.Contains(lower, "delivery: "+d) || strings.Contains(lower, "toast: "+d) {
-					delivery = d
-					break
-				}
-			}
-		}
-		if idx := strings.Index(lower, "delay:"); idx >= 0 {
-			rest := strings.TrimSpace(lower[idx+len("delay:"):])
-			fields := strings.Fields(rest)
-			if len(fields) > 0 {
-				numStr := strings.TrimSuffix(strings.TrimSuffix(fields[0], "s"), ",")
-				if v, err := strconv.Atoi(numStr); err == nil && v >= 0 {
-					delay = v
-				}
-			}
-		}
-		if strings.Contains(lower, "sound: on") {
-			sound = true
-		} else if strings.Contains(lower, "sound: off") {
-			sound = false
-		}
-	}
-	return delivery, delay, sound
-}
-
-func nextToastDelivery(cur string) string {
-	order := []string{"off", "herdr", "terminal", "system"}
-	idx := slices.Index(order, cur)
-	if idx < 0 {
-		return "herdr"
-	}
-	return order[(idx+1)%len(order)]
-}
-
 func (m harborModel) extensionsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	switch msg := msg.(type) {
 	case appExtScopesLoaded:
@@ -5893,11 +5638,18 @@ func (m harborModel) extensionsActivate(id string) (tea.Model, tea.Cmd, bool) {
 			if entry, ok := m.selectedExtEntry(); ok && entry.kind == "ws-hook" {
 				return m.extensionsActivate("ext:ws-hook-open")
 			}
-			client := agyClient
-			if scope.EnvKind == extEnvCodex {
-				client = "codex"
+			if svc == nil {
+				m.ext.notice = "Extensions service is unavailable."
+				m.ext.noticeWarn = true
+				return m, nil, true
 			}
-			m.ext.hookTemplates = hookTemplatesForClient(client)
+			tpls, err := svc.HookTemplatesV2(context.Background(), scope)
+			if err != nil {
+				m.ext.notice = err.Error()
+				m.ext.noticeWarn = true
+				return m, nil, true
+			}
+			m.ext.hookTemplates = tpls
 			m.ext.hookTemplateCursor = 0
 			m.ext.hookTemplateToProject = false
 			m.screen = "extensions-hook-template"
@@ -6255,7 +6007,7 @@ func (m harborModel) extensionsActivate(id string) (tea.Model, tea.Cmd, bool) {
 		return m, nil, true
 
 	case "ext:editor":
-		path := ""
+		itemPath := ""
 		if entry, ok := m.selectedExtEntry(); ok {
 			switch entry.kind {
 			case "bridge":
@@ -6263,33 +6015,36 @@ func (m harborModel) extensionsActivate(id string) (tea.Model, tea.Cmd, bool) {
 					m.openHerdrNotifEditor(*entry.bridge)
 					return m, nil, true
 				}
-				path = entry.bridge.ConfigPath
+				itemPath = entry.bridge.ConfigPath
 			case "client-hook":
 				if entry.clientHook.ReadOnly {
 					m.ext.notice = "Plugin-managed entries are read-only; manage the parent plugin in 4 Plugins."
 					m.ext.noticeWarn = true
 					return m, nil, true
 				}
-				path = entry.clientHook.ConfigPath
+				itemPath = entry.clientHook.ConfigPath
+			case "ws-hook":
+				itemPath = entry.wsHook.ConfigPath
 			case "mcp":
 				if entry.mcp.ReadOnly {
 					m.ext.notice = "Plugin-managed entries are read-only; manage the parent plugin in 4 Plugins."
 					m.ext.noticeWarn = true
 					return m, nil, true
 				}
-				path = entry.mcp.ConfigPath
+				itemPath = entry.mcp.ConfigPath
 			}
 		}
 		if svc == nil {
 			return m, nil, true
 		}
-		if path == "" && m.activeExtCategory() == extCatHooks {
-			if root, err := bridgeHome(); err == nil {
-				path = filepath.Join(root, workspaceHooksFileName)
+		cat := m.activeExtCategory()
+		path, err := svc.ResolveExtensionConfigPathV2(context.Background(), scope, cat, itemPath)
+		if err != nil || strings.TrimSpace(path) == "" {
+			if err != nil {
+				m.ext.notice = err.Error()
+			} else {
+				m.ext.notice = "No editable configuration file path for the selected item."
 			}
-		}
-		if strings.TrimSpace(path) == "" {
-			m.ext.notice = "No editable configuration file path for the selected item."
 			m.ext.noticeWarn = true
 			return m, nil, true
 		}
@@ -6299,7 +6054,6 @@ func (m harborModel) extensionsActivate(id string) (tea.Model, tea.Cmd, bool) {
 			m.ext.noticeWarn = true
 			return m, nil, true
 		}
-		cat := m.activeExtCategory()
 		return m, tea.ExecProcess(cmd, func(err error) tea.Msg {
 			return appExtEditorDone{scopeKey: scopeKey, category: cat, path: path, err: err}
 		}), true
@@ -6360,11 +6114,12 @@ func (m harborModel) extensionsActivate(id string) (tea.Model, tea.Cmd, bool) {
 		}, true
 
 	case "ext:ws-hook-open":
+		events, minDur, onlyUnfocused := defaultWorkspaceHookDraftValues()
 		m.ext.wsHookName = ""
 		m.ext.wsHookCommand = ""
-		m.ext.wsHookEvents = "idle,blocked,exited"
-		m.ext.wsHookMinDur = workspaceHookDefaultMinDurSec
-		m.ext.wsHookOnlyUnfocused = true
+		m.ext.wsHookEvents = events
+		m.ext.wsHookMinDur = minDur
+		m.ext.wsHookOnlyUnfocused = onlyUnfocused
 		m.ext.wsHookCursor = 0
 		m.ext.notice = ""
 		m.input.SetValue("")
@@ -6375,70 +6130,36 @@ func (m harborModel) extensionsActivate(id string) (tea.Model, tea.Cmd, bool) {
 		if svc == nil {
 			return m, nil, true
 		}
-		name := strings.TrimSpace(m.ext.wsHookName)
-		cmdStr := strings.TrimSpace(m.ext.wsHookCommand)
-		if name == "" || cmdStr == "" {
-			m.ext.notice = "Name and command are required."
+		hk, err := buildWorkspaceHookFromInput(
+			m.ext.wsHookName,
+			m.ext.wsHookCommand,
+			m.ext.wsHookEvents,
+			m.ext.wsHookMinDur,
+			m.ext.wsHookOnlyUnfocused,
+		)
+		if err != nil {
+			m.ext.notice = err.Error()
 			return m, nil, true
 		}
-		var events []string
-		for _, part := range strings.Split(m.ext.wsHookEvents, ",") {
-			if ev := strings.ToLower(strings.TrimSpace(part)); ev != "" {
-				events = append(events, ev)
-			}
-		}
-		if len(events) == 0 {
-			events = []string{workspaceHookEventIdle, workspaceHookEventBlocked}
-		}
-		hookID := strings.ToLower(strings.ReplaceAll(name, " ", "-"))
-		hk := workspaceEventHook{
-			ID:                 hookID,
-			Name:               name,
-			Enabled:            true,
-			Events:             events,
-			MinDurationSeconds: m.ext.wsHookMinDur,
-			OnlyUnfocused:      m.ext.wsHookOnlyUnfocused,
-			Command:            cmdStr,
-			TimeoutSeconds:     workspaceHookDefaultTimeoutSec,
-		}
-		m.ext.busyText = fmt.Sprintf("Saving workspace hook %s…", name)
+		m.ext.busyText = fmt.Sprintf("Saving workspace hook %s…", hk.Name)
 		return m, func() tea.Msg {
 			err := svc.UpsertWorkspaceHookV2(context.Background(), hk)
-			return appExtHookActionDone{generation: gen, scopeKey: scopeKey, action: "ws-upsert", target: name, err: err}
+			return appExtHookActionDone{generation: gen, scopeKey: scopeKey, action: "ws-upsert", target: hk.Name, err: err}
 		}, true
 
 	case "ext:mcp-add-save":
 		if svc == nil {
 			return m, nil, true
 		}
-		name := strings.TrimSpace(m.ext.mcpAddName)
-		target := strings.TrimSpace(m.ext.mcpAddTarget)
-		if name == "" || target == "" {
-			m.ext.notice = "Server name and command or URL are required."
+		req, err := parseMCPAddInput(m.ext.mcpAddName, m.ext.mcpAddTarget)
+		if err != nil {
+			m.ext.notice = err.Error()
 			return m, nil, true
 		}
-		enabled := true
-		req := mcpAddRequest{Name: name, Enabled: &enabled}
-		lower := strings.ToLower(target)
-		if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
-			req.Transport = mcpTransportHTTP
-			req.URL = target
-		} else {
-			words := splitShellWords(target)
-			if len(words) == 0 {
-				m.ext.notice = "Enter a valid command or URL."
-				return m, nil, true
-			}
-			req.Transport = mcpTransportStdio
-			req.Command = words[0]
-			if len(words) > 1 {
-				req.Args = words[1:]
-			}
-		}
-		m.ext.busyText = fmt.Sprintf("Adding MCP server %s…", name)
+		m.ext.busyText = fmt.Sprintf("Adding MCP server %s…", req.Name)
 		return m, func() tea.Msg {
 			err := svc.AddMCPV2(context.Background(), scope, req)
-			return appExtMCPActionDone{generation: gen, scopeKey: scopeKey, action: "add", target: name, err: err}
+			return appExtMCPActionDone{generation: gen, scopeKey: scopeKey, action: "add", target: req.Name, err: err}
 		}, true
 
 	case "ext:mcp-copy":

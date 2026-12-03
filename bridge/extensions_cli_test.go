@@ -932,3 +932,126 @@ func TestInstallSkillV2ExplicitTargets(t *testing.T) {
 		t.Fatalf("empty target install dir = %q, want %q", res.Dir, wantDefault)
 	}
 }
+
+func TestExtensionsV2ServiceStage1Convergence(t *testing.T) {
+	_, _, agyDir, projectDir := setupIsolatedExtTestEnv(t)
+	ctx := context.Background()
+	svc := harborService{}
+
+	codexProf, err := svc.CreateProfile(profileCreateRequest{Name: "Stage1", Kind: profileIsolated})
+	if err != nil {
+		t.Fatalf("CreateProfile failed: %v", err)
+	}
+	codexBinding, err := bindingOf(codexProf, "codex")
+	if err != nil {
+		t.Fatalf("bindingOf codex failed: %v", err)
+	}
+	resolvedCodex, err := svc.ResolveProfileClient(profileClientRequest{Binding: codexBinding})
+	if err != nil {
+		t.Fatalf("ResolveProfileClient failed: %v", err)
+	}
+
+	codexScope := extensionScope{EnvKind: extEnvCodex, Binding: &codexBinding, ProjectDir: projectDir}
+	agyScope := extensionScope{EnvKind: extEnvAGY, ProjectDir: projectDir}
+	sharedProjScope := extensionScope{EnvKind: extEnvShared, ProjectDir: projectDir}
+	sharedGlobalScope := extensionScope{EnvKind: extEnvShared}
+
+	// 1. HookTemplatesV2 returns Codex vs AGY templates cleanly.
+	codexTpls, err := svc.HookTemplatesV2(ctx, codexScope)
+	if err != nil || len(codexTpls) == 0 || codexTpls[0].Client != "codex" {
+		t.Fatalf("HookTemplatesV2(codex) unexpected: %+v err=%v", codexTpls, err)
+	}
+	agyTpls, err := svc.HookTemplatesV2(ctx, agyScope)
+	if err != nil || len(agyTpls) == 0 || agyTpls[0].Client != agyClient {
+		t.Fatalf("HookTemplatesV2(agy) unexpected: %+v err=%v", agyTpls, err)
+	}
+
+	// 2. ResolveExtensionConfigPathV2 resolves explicit and scope-default config paths.
+	explicit, err := svc.ResolveExtensionConfigPathV2(ctx, codexScope, extCatHooks, "/custom/hooks.json")
+	if err != nil || explicit != "/custom/hooks.json" {
+		t.Fatalf("explicit config path failed: got %q err=%v", explicit, err)
+	}
+	root, err := bridgeHome()
+	if err != nil {
+		t.Fatalf("bridgeHome failed: %v", err)
+	}
+	hooksDefault, err := svc.ResolveExtensionConfigPathV2(ctx, codexScope, extCatHooks, "")
+	if err != nil || hooksDefault != filepath.Join(root, workspaceHooksFileName) {
+		t.Fatalf("hooks default config path = %q, want %q (err=%v)", hooksDefault, filepath.Join(root, workspaceHooksFileName), err)
+	}
+	codexMCPDefault, err := svc.ResolveExtensionConfigPathV2(ctx, codexScope, extCatMCP, "")
+	if err != nil || codexMCPDefault != filepath.Join(resolvedCodex.Home, "config.toml") {
+		t.Fatalf("codex MCP default path = %q, want %q (err=%v)", codexMCPDefault, filepath.Join(resolvedCodex.Home, "config.toml"), err)
+	}
+	agyMCPDefault, err := svc.ResolveExtensionConfigPathV2(ctx, agyScope, extCatMCP, "")
+	if err != nil || agyMCPDefault != filepath.Join(agyDir, "mcp_config.json") {
+		t.Fatalf("agy MCP default path = %q, want %q (err=%v)", agyMCPDefault, filepath.Join(agyDir, "mcp_config.json"), err)
+	}
+	sharedProjMCP, err := svc.ResolveExtensionConfigPathV2(ctx, sharedProjScope, extCatMCP, "")
+	if err != nil || sharedProjMCP != filepath.Join(projectDir, ".codex", "config.toml") {
+		t.Fatalf("shared+project MCP default path = %q, want %q (err=%v)", sharedProjMCP, filepath.Join(projectDir, ".codex", "config.toml"), err)
+	}
+	if _, err := svc.ResolveExtensionConfigPathV2(ctx, sharedGlobalScope, extCatMCP, ""); err == nil {
+		t.Fatal("expected error resolving MCP default config path for Shared global-only scope")
+	}
+
+	// 3. InspectHooksV2 populates structured Herdr notification fields and workspace hook ConfigPath.
+	prefs := defaultShortcuts()
+	prefs.ToastDelivery = "system"
+	prefs.ToastDelaySeconds = 5
+	prefs.SoundEnabled = true
+	prefsBytes, err := json.Marshal(prefs)
+	if err != nil {
+		t.Fatalf("marshal shortcuts failed: %v", err)
+	}
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatalf("mkdir root failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "shortcuts.json"), prefsBytes, 0600); err != nil {
+		t.Fatalf("write shortcuts.json failed: %v", err)
+	}
+	wsHook, err := buildWorkspaceHookFromInput("Stage1 Notify", "/bin/echo ok", "idle, exited", 15, true)
+	if err != nil {
+		t.Fatalf("buildWorkspaceHookFromInput failed: %v", err)
+	}
+	if err := svc.UpsertWorkspaceHookV2(ctx, wsHook); err != nil {
+		t.Fatalf("UpsertWorkspaceHookV2 failed: %v", err)
+	}
+	hooksSnap, err := svc.InspectHooksV2(ctx, sharedGlobalScope)
+	if err != nil {
+		t.Fatalf("InspectHooksV2 failed: %v", err)
+	}
+	var notifBridge *hookBridgeItem
+	for i := range hooksSnap.Bridges {
+		if hooksSnap.Bridges[i].ID == hookBridgeIDHerdrNotifications {
+			notifBridge = &hooksSnap.Bridges[i]
+			break
+		}
+	}
+	if notifBridge == nil || notifBridge.ToastDelivery != "system" || notifBridge.ToastDelaySec != 5 || notifBridge.SoundEnabled == nil || !*notifBridge.SoundEnabled {
+		t.Fatalf("expected structured Herdr notification fields on hookBridgeItem, got %+v", notifBridge)
+	}
+	del, delay, snd := parseHerdrNotifBridge(hookBridgeItem{
+		ID:            hookBridgeIDHerdrNotifications,
+		ToastDelivery: "terminal",
+		ToastDelaySec: 10,
+		SoundEnabled:  notifBridge.SoundEnabled,
+		Summary:       "Toast: off · Delay: 0s · Sound: off", // structured fields take precedence over summary
+	})
+	if del != "terminal" || delay != 10 || !snd {
+		t.Fatalf("structured parseHerdrNotifBridge mismatch: %q %d %v", del, delay, snd)
+	}
+	if len(hooksSnap.WorkspaceHooks) != 1 || hooksSnap.WorkspaceHooks[0].ConfigPath != filepath.Join(root, workspaceHooksFileName) {
+		t.Fatalf("expected workspace hook ConfigPath populated, got %+v", hooksSnap.WorkspaceHooks)
+	}
+
+	// 4. parseMCPAddInput handles both HTTP URL and quoted Stdio commands cleanly.
+	httpReq, err := parseMCPAddInput("remote-docs", "https://mcp.example.com/sse")
+	if err != nil || httpReq.Transport != mcpTransportHTTP || httpReq.URL != "https://mcp.example.com/sse" {
+		t.Fatalf("parseMCPAddInput(http) unexpected: %+v err=%v", httpReq, err)
+	}
+	stdioReq, err := parseMCPAddInput("local-gh", `npx -y "@modelcontextprotocol/server-github"`)
+	if err != nil || stdioReq.Transport != mcpTransportStdio || stdioReq.Command != "npx" || len(stdioReq.Args) != 2 || stdioReq.Args[1] != "@modelcontextprotocol/server-github" {
+		t.Fatalf("parseMCPAddInput(stdio) unexpected: %+v err=%v", stdioReq, err)
+	}
+}

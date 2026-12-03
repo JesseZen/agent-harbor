@@ -1989,3 +1989,31 @@ func mcpSetEnvVar(env []string, key, value string) []string {
 	}
 	return out
 }
+
+// parseMCPAddInput parses a user-entered MCP server name and target (either a
+// Streamable HTTP URL or a shell-quoted Stdio command) into an mcpAddRequest.
+func parseMCPAddInput(name, rawTarget string) (mcpAddRequest, error) {
+	name = strings.TrimSpace(name)
+	target := strings.TrimSpace(rawTarget)
+	if name == "" || target == "" {
+		return mcpAddRequest{}, errors.New("Server name and command or URL are required.")
+	}
+	enabled := true
+	req := mcpAddRequest{Name: name, Enabled: &enabled}
+	lower := strings.ToLower(target)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		req.Transport = mcpTransportHTTP
+		req.URL = target
+		return req, nil
+	}
+	words := splitShellWords(target)
+	if len(words) == 0 {
+		return mcpAddRequest{}, errors.New("Enter a valid command or URL.")
+	}
+	req.Transport = mcpTransportStdio
+	req.Command = words[0]
+	if len(words) > 1 {
+		req.Args = words[1:]
+	}
+	return req, nil
+}

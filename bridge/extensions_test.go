@@ -2248,3 +2248,56 @@ func TestExtensionsV2SkillInstallTargetSelectorAndOverflow(t *testing.T) {
 		})
 	}
 }
+
+func TestExtensionsV2Stage1ServiceBoundaryEditorAndTemplates(t *testing.T) {
+	f, p1, b1, p2, _, pAGY, bAGY := extTestFixture(t)
+	f.ExtHooksV2 = map[string]hooksSnapshot{
+		"*": {
+			WorkspaceHooks: []workspaceHookEntry{
+				{ID: "ws-1", Name: "notify", Enabled: true, Events: []string{"idle"}, Command: "/bin/true"},
+			},
+		},
+	}
+
+	m := newHarborModel(f)
+	m.width, m.height = 120, 32
+	m.profiles = []profile{p1, p2, pAGY}
+	m.activeProfile = &b1
+	m.screen = "extensions"
+	m.ext.category = extCatHooks
+	m = settleApp(m, m.beginExtensionsInspect()).(harborModel)
+
+	// 1. Pressing `E` on a workspace hook resolves default hooks config via extensionsV2Service (never host bridgeHome).
+	n, cmd := m.Update(uiKey("E"))
+	m = n.(harborModel)
+	if cmd == nil || countCall(f.Calls, "ext-resolve-config:hooks") != 1 {
+		t.Fatalf("expected E on workspace hook to resolve config via service, calls=%v cmd=%v", f.Calls, cmd != nil)
+	}
+	if len(f.ExtEditorCommands) != 1 || f.ExtEditorCommands[0] != "/tmp/harbor-fake/"+workspaceHooksFileName {
+		t.Fatalf("expected fake editor path without host bridgeHome leak, got %v", f.ExtEditorCommands)
+	}
+
+	// 2. Pressing `a` on Hooks when no ws-hook is focused (empty hooks list) fetches templates via HookTemplatesV2.
+	f.ExtHooksV2["*"] = hooksSnapshot{}
+	m = settleApp(m, m.beginCurrentCategoryLoad(true)).(harborModel)
+	n, _ = m.Update(uiKey("a"))
+	m = n.(harborModel)
+	if m.screen != "extensions-hook-template" || countCall(f.Calls, "ext-hook-templates:codex") != 1 || len(m.ext.hookTemplates) == 0 {
+		t.Fatalf("expected HookTemplatesV2(codex) via service, screen=%q calls=%v tpls=%d", m.screen, f.Calls, len(m.ext.hookTemplates))
+	}
+	n, _ = m.Update(uiKey("esc"))
+	m = n.(harborModel)
+
+	// 3. Pressing `E` on an empty MCP list under AGY resolves AGY mcp_config.json via ResolveExtensionConfigPathV2.
+	m = settleApp(m, m.switchExtensionScope(extensionScope{EnvKind: extEnvAGY, Binding: &bAGY})).(harborModel)
+	n, cmd = m.Update(uiKey("3"))
+	m = settleApp(n, cmd).(harborModel)
+	n, cmd = m.Update(uiKey("E"))
+	m = n.(harborModel)
+	if cmd == nil || countCall(f.Calls, "ext-resolve-config:mcp") != 1 {
+		t.Fatalf("expected E on empty AGY MCP list to resolve mcp_config.json via service, calls=%v", f.Calls)
+	}
+	if got := f.ExtEditorCommands[len(f.ExtEditorCommands)-1]; got != "/home/test/.gemini/config/mcp_config.json" {
+		t.Fatalf("unexpected AGY MCP editor path: %q", got)
+	}
+}

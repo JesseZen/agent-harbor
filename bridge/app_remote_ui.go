@@ -370,31 +370,27 @@ func (m harborModel) remoteDetailPage() uiPage {
 	footer := newUIPage(m.width, m.height)
 	footer.shortcuts([]uiAction{{ID: "remote-act:esc", Label: "Back", Key: "esc"}}, m.uiFocus)
 	footer.Hint = scrollHint
-	return p.withFooter(footer, m.height, m.scroll)
+	return p.withViewportFooter(footer, m.height, m.scroll)
 }
 
 func (m harborModel) remoteRemovePage() uiPage {
-	p := newUIPage(m.width, 10000)
+	p := newUIPage(m.width, m.height)
 	p.title("Connections › Remove remote machine")
 	p.PinnedTop = 1
 	if rm := m.remote.removeTarget; rm != nil {
-		p.line(paint(fg("section"), "Confirm local profile removal"))
+		uiNarrowGroupBand(&p, "Confirm local profile removal", "")
+		uiReadOnlyKV(&p, "Machine", rm.Label, 16)
+		uiReadOnlyKV(&p, "SSH target", rm.Target, 16)
+		uiReadOnlyKV(&p, "Profile ID", rm.ID, 16)
 		p.line("")
-		p.FieldColumn = 16
-		p.field("", "", "Machine", cleanUI(rm.Label), false, false)
-		p.field("", "", "SSH target", cleanUI(rm.Target), false, false)
-		p.field("", "", "Profile ID", cleanUI(rm.ID), false, false)
-		p.line("")
-		for _, w := range strings.Split(ansi.Wrap("Removing disconnects this saved machine from Herdr on your laptop. Remote server processes, sessions and files keep running untouched.", max(12, m.width-4), ""), "\n") {
-			p.line(paint(fg("muted"), w))
-		}
+		uiWrapRoleLines(&p, "Removing disconnects this saved machine from Herdr on your laptop. Remote server processes, sessions and files keep running untouched.", "muted")
 	}
 	footer := newUIPage(m.width, m.height)
 	footer.shortcuts([]uiAction{
 		{ID: "remote-act:enter", Label: "Remove machine", Key: "enter", Primary: true},
 		{ID: "remote-act:esc", Label: "Cancel", Key: "esc"},
 	}, m.uiFocus)
-	return p.withFooter(footer, m.height, 0)
+	return p.withViewportFooter(footer, m.height, 0)
 }
 
 func (m harborModel) wizardStepHeader(step int) string {

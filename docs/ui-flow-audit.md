@@ -1,5 +1,31 @@
 # UI 实机走查 — 2026-11-17
 
+## TUI 共享组件底座（Bubbles + Glyph）与全仓旧页面合流（2026-12-03）
+
+已实现（共享组件层 `bridge/app_ui_{progress,columns,multiselect,inline_bar,list}.go` + `bridge/app_secondary_ui.go`，均附最小调用示例与单测）：
+- **共享双栏容器（`bridge/app_ui_columns.go`）**：提取自 `Options` 双栏样板，统一 `resolveUIColumnLayout` 分栏断点（默认 `>= 90` 列）、列宽比例、通底 `│` 分隔线（ASCII `|`）、`bubbles/viewport` 右栏只读滚动、`< 90` 列滚动条前 1 格呼吸间距、右栏鼠标热区 X/Y 偏移换算、`▸ Title`（`brand` 粗体）激活头与非激活栏降亮、以及窄屏 `singleColumn` 回退。
+- **Glyph 多选内核适配（`bridge/app_ui_multiselect.go`）**：引入适配上游 Glyph `multi-select` 源码与单测（组件提交 `bdf0c6214d80`，保留 MIT 许可证头），复用按稳定 `Value` 存勾选、过滤隐藏不丢勾选、原始顺序输出与窗口裁剪内核，扩展 `Installed`/`ReadOnly` 行状态；外观与交互统一为 Harbor `> [✓]`（ASCII `> [x]`）、`groupBand` 计数、`Space`/`Enter` 与鼠标两步勾选，默认不抢 `a`/`Tab` 键（底层保留可选 `ToggleAllVisible()`）。
+- **共享内联档位条（`bridge/app_ui_inline_bar.go`）**：提供 `uiInlineChoiceBar` / `(*uiPage).inlineChoiceBar` / `renderInlineChoiceBar`，收拢 `:prev`/`:seg:<i>`/`:next` 鼠标热区、窄宽围绕当前选中项滑动窗口、截断省略号禁点、`< 90` 列滚动条留白及 `NO_COLOR=1`/`AGENT_HARBOR_ASCII=1` 退化，彻底消除 `app_new_ui.go` 中重复的 `formatInlineChoiceBar`。
+- **共享可搜索/分组列表与视口文档（`bridge/app_ui_list.go`、`bridge/app_secondary_ui.go`）**：基于 `bubbles/textinput` 框线搜索 + `bubbles/viewport` 连续滑动窗口提供 `uiListState` 与 `(*uiPage).list`，支持搜索框保焦 `↑/↓/PgUp/PgDn`、四层逐级 `Esc`、`groupBand` 不可选混排与首项置顶捎入、`WindowStartFn`/`pinList` 防跳屏两步鼠标点击、窄屏主标识符优先列宽预算与单行空态；`secondaryDocument` 保持跨页原签名兼容，底层迁至 `withViewportFooter` + `clampScroll`（含跨行 ANSI SGR 平衡闭合与预框线窄屏自适应）。
+
+已实现（业务页面改造与服务收敛，全仓业务页面遗留 `p.field(...)` 调用清零为 **0 处**）：
+- **M1（`Options` + `CLI clients`）**：`app_codex_options_ui.go`、`app_agy_options_ui.go` 与 `app_cli_ui.go` 接入 `app_ui_columns.go`（放行宽屏 `cli-clients` `Tab`/`Shift+Tab` 切焦右栏键盘滚动）；`cli-updating` 改用共享 `uiProgressBar` + `withViewportFooter`；抽离 `cli_service.go` + `cli_service_mock.go` 并固定 `cli-clients.lock → cliJobLock` 锁序消除取消与激活竞态，支持 `wheelBurstMsg` 多步滚轮合并。
+- **M2（`Remote` Step 2 + 服务校验同构）**：`Remote › Step 2`（`AI CLIs` 与折叠 `More CLIs`）接入 `uiMultiSelect`（保留 `a Advanced` 不冲突）；`remote_service.go` 与 `remote_service_mock.go` 统一请求/探针校验同构与已装/仅手动 CLI 过滤。
+- **M3（`Connections › Models`）**：`app_model_race*.go` 全面切入 `uiListState` + `(*uiPage).list`。
+- **M4（`Magpie` / `Review` / `Session edit` / `Profiles` / `Enter recovery` / `Remote` 双栏与移除页）**：清零网关、会话恢复/移除确认页（D3 方案 A：纯只读对齐 `uiReadOnlyKV` + 自适应 `groupBand` + `withViewportFooter`，保住 `Enter` 唯一主确认语义）、运行中重配确认、Profiles、冲突恢复页及远端机器移除页全部遗留 `p.field` 与装饰 emoji；`Remote` 列表与 Step 1/2 双栏切入 `app_ui_columns.go`；修复 `magpie-confirm` 确认后残留 `conn:esc` 焦点，补强 `hasUnchosenRecoveryConflict()` 防止被阻断冲突态提前露出恢复命令，并在 `Details` 返回确认页时重装 `200ms` 防穿透锁。
+- **M5（`Extensions` 子域拆分 + D4 方案 B）**：将宿主路径解析、钩子模板与命令解析收进 `extensionsV2Service` + `extensions_service_fake.go`（消除 UI 线程同步 `EvalSymlinks`）；将原 6727 行单文件拆分为 `app_extensions_{ui,skills_ui,hooks_ui,mcp_ui,plugins_ui}.go`，清零 35 处旧 `p.field`，主屏换 `app_ui_columns`、6 个子选择器换 `app_ui_list` + 独立滚轮视口 `extPickerViewport` + `app_ui_inline_bar`、预览换 `withViewportFooter`；将 `Add Workspace Event Hook` 的 `Events` 升级为 Glyph `uiMultiSelect` 勾选框并统一 `extensions-add` 表单外壳，完整保留 AGY Profile 隐藏不支持动作与只读插件禁 `$EDITOR` 边界。
+- **M6（`New session` / `Sessions` / `Accounts`）**：`New session` 接入 `app_ui_columns`、`app_ui_list` 与 `app_ui_inline_bar`（新增窄屏 `new-catalog` 档位条热区与右抽屉滚动 `pinList` 防跳行）；`Sessions`（保留两层父子调用树、折叠冒泡与彩色实时预览自管结构）与 `Accounts`（详情 5h/7d 进度条接入 `renderProgressBar` + `withViewportFooter`）对齐 `clampScroll` 与 `< 90` 列滚动条 1 格呼吸间距。
+
+验证结果（macOS arm64 + GitHub Actions）：
+- 本地 macOS arm64 隔离 `env -i` 下各模块专项 Go 单测、`GOWORK=off go vet ./...` 全部通过。
+- 基于 `bridge/tests/popup_harness.py` 的隔离真实 `Herdr 0.9.5` / `tmux` 外层四尺寸（`160×45`、`100×30`、`80×24`、`60×24`，覆盖彩色、`--no-color` 与 `--ascii`）实机弹窗验收套件（`cli_clients_popup.py`、`remote_ssh_popup.py`、`model_race_popup.py`、`review_popup.py`、`session_reconfigure_popup.py`、`connection_popup.py`、`extensions_popup.py`、`new_session_workbench_popup.py`、`sessions_hierarchy_popup.py`、`accounts_popup.py`）全部通过。
+- GitHub Actions `checks.yml` 云端全量回归同步运行核验。
+
+未完成实现与待跨环境验证边界：
+- **本轮计划内未完成 UI 实现项**：无（`bridge/app_ui.go` 仅保留底层定义，业务页面旧 `p.field` 调用已清零）。
+- **既有非 UI 观察项（独立跟踪）**：`accounts_popup.py` 非 `--live-switch` 旧多账号登出路径受主干既有 `ed837a5`（`profile_accounts.go` 在 `codex logout` 后调 `codex-auth remove` 自动切回剩余账号）行为影响，属账号后端策略范畴。
+- **待补平台与渲染证据**：`bridge/tests/render_terminal.cjs` Unicode 15 PNG 批量重渲染归档、Linux amd64 / 真实跨机远端 SSH 工作区弹窗实测、真实线上 OAuth / AGY 多账号实切、以及原生终端字体像素截图（当前实机证据为真实 Herdr/tmux PTY 脱敏 ANSI）。
+
 ## `Connections › Remote machines` 安装进度页与共享 `Bubbles` 进度/视口试点（2026-12-02）
 
 已实现（`bridge/remote_service.go`、`bridge/remote_service_mock.go`、`bridge/remote_install.go`、`bridge/remote_install_test.go`、`bridge/app_ui_progress.go`、`bridge/app_remote.go`、`bridge/app_remote_ui.go`、`bridge/app_remote_test.go`、`bridge/tests/remote_ssh_popup.py`）：

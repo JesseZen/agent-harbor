@@ -1,5 +1,14 @@
 # Harbor 视觉一致性检查
 
+## 全仓共享组件底座（Bubbles + Glyph）与旧页面视觉合流（2026-12-03）
+
+围绕 `Bubbles v1.0.0`（`textinput`、`viewport`、`progress`）、按需引入适配的 `Glyph` `multi-select`（`bdf0c6214d80`，MIT）与 Harbor 成熟页样板，沉淀出五套正交共享组件（`app_ui_progress.go`、`app_ui_columns.go`、`app_ui_multiselect.go`、`app_ui_inline_bar.go`、`app_ui_list.go`）并将 `secondaryDocument` 迁入统一视口底栏，分两波次完成全仓页面视觉收敛，彻底消灭业务页面中遗留的旧式 `p.field`（`› ` + 整行 `selBg` 底色 + 6 格装饰 emoji 槽位，现存调用 **0 处**）：
+
+- **双栏、列表与滚动条呼吸间距统一**：`New session`、Codex/AGY `Options`、`CLI clients`、`Remote`（列表及 Step 1/2）与 `Extensions` 统一使用 `app_ui_columns.go` 绘制 `>= 90` 列左右分栏、通底 `│` 竖线（ASCII `|`）、`▸ Title`（`brand` 青绿粗体）活动栏头与非活动栏降暗；`< 90` 列（外层 `100×30 → 57×21`、`80×24 → 41×16`、`60×24 → 46×15`）自动折叠为紧凑单列。所有可滚动列表、右栏预览与只读文档在 `< 90` 列溢出出现右侧比例 `scrollRail`（`█`/`│`，ASCII `#`/`|`）时均强制预留 **1 格右侧安全呼吸留白**，且鼠标点击热区严格止于空白列之前。
+- **多选、档位条与只读确认壳统一**：`Remote › Step 2`（`AI CLIs` / `More CLIs`）与 `Extensions › Hooks › Add Workspace Event Hook`（`Events` 勾选框）共用 Glyph 适配的 `uiMultiSelect`，去掉嵌套外框与重复下划线头，统一呈现 `> [✓] Label`（ASCII `> [x]`、`Installed` 标 `✓`、只读标 `·`）并将已选计数合入 `groupBand`。`New session` 模型推理/变体条与 `Extensions` 插件市场筛选条共用 `uiInlineChoiceBar`（`◀ [active] · other ▶`）。会话恢复/停止移除确认页（`app_review_ui.go`）、运行中重配确认、`Magpie gateways` 摘要、`Profiles`、冲突恢复下半部及远端移除确认页统一采用无装饰 emoji 的左对齐只读键值对 `uiReadOnlyKV` + 自适应 `groupBand`（`< 16` 行矮窗自动省去横条保底栏完整可见）+ 固定两行快捷键底栏。`CLI clients` 更新页与 `Accounts` 详情 5h/7d 额度条统一复用 `uiProgressBar` / `renderProgressBar`。
+
+已在 macOS arm64 完成各共享组件与业务页面的多尺寸 × 彩色/`NO_COLOR=1`/`AGENT_HARBOR_ASCII=1` Go 帧回归测试，并通过基于 `popup_harness.py` 的 10 套隔离真实 `Herdr 0.9.5` / `tmux` 外层四尺寸（`160×45`、`100×30`、`80×24`、`60×24`）实机弹窗门禁（属真实终端 PTY 脱敏 ANSI 核验，非原生终端字体像素截图）。`render_terminal.cjs` Unicode 15 PNG 批量重渲染归档、Linux amd64 / 远端 SSH 弹窗视觉复核与原生终端像素截图待补。
+
 ## `Connections › Remote machines` 安装进度页与共享 `Bubbles` 进度条（2026-12-02）
 
 `Add remote machine` Step 3（`remote-add-progress`）接入 `bridge/app_ui_progress.go` 新增的共享 `Bubbles` 进度条 `(*uiPage).progressBar`（`bubbles/progress` `ViewAs`）与 `bubbles/viewport` 驱动的 `withViewportFooter`：第 0 行标题与右上角 ` ←   ✕`（`NO_COLOR` 退化 `[ ← ][ ✕ ]`）及第 1 行步骤路径条固定置顶（`PinnedTop = 2`），下方展示目标主机名与语义色进度条（运行 `brand`、成功 `ok`、取消中/已取消 `warn`、失败 `bad`，ASCII 退化 `#`/`-`）。步骤列表移除旧版每行套壳的 `[ ]`/`[●]`/`[✓]` 括号，收敛为单字形 + 单语义色（`✓` `ok`、`●` `brand` 粗体、`○` `muted`、`×` `warn`、`-` `muted`、`!` `bad`）并在单行内按单元格预算截断主标签与附注；取消中显示琥珀色 `Cancelling setup…` 并置灰底栏 `Cancel`，取消完成后按 `MachineSaved` 诚实区分未保存与已存入 Herdr 侧边栏两种提示，彻底消除把用户取消染红报 `Failed:` 的误导；失败态展开 `i Full log` 时以 `groupBand("Diagnostic log", "<N> lines")` 配合封顶滚动条展示日志。窄屏（`80×24 → 40×16`、`60×24 → 45×15`）自动在进度条与步骤行右侧预留 1 格安全边距，避免百分比或省略号紧贴右侧滚动条 `█`/`│`。

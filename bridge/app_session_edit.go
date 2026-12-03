@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/x/ansi"
 )
 
 const (
@@ -56,49 +55,46 @@ func (m *harborModel) openSessionOptions(selected sessionView, returnScreen stri
 
 func renderOptionsRestartConfirm(page *uiPage, s sessionView, changeSummary, notice string) int {
 	page.line(paint(fg("text").Bold(true), cleanUI(s.Name)))
-	page.field("", "", "Status", runtimeLabel(s.Runtime), false, false)
+	if page.Height >= 16 {
+		uiNarrowGroupBand(page, "Session", "")
+	}
+	uiReadOnlyKV(page, "Status", runtimeLabel(s.Runtime), 16)
 	if id := sessionConversationID(s.session); id != "" {
-		page.field("", "", "Conversation", cleanUI(id), false, false)
+		uiReadOnlyKV(page, "Conversation", cleanUI(id), 16)
 	}
 	if changeSummary != "" {
 		label := "New options"
 		if claudeMagpieSession(s.session) {
 			label = "New model"
-			page.field("", "", "Instance", cleanUI(s.InstanceID), false, false)
+			uiReadOnlyKV(page, "Instance", cleanUI(s.InstanceID), 16)
 		}
-		page.field("", "", label, cleanUI(changeSummary), false, false)
+		uiReadOnlyKV(page, label, cleanUI(changeSummary), 16)
 	}
 	page.line("")
 	impact := "This will stop the running session, save the updated options, and resume the same conversation."
 	impactRole := "muted"
 	if s.Runtime.Activity == "working" {
-		impact = "⚠ This session is currently working. Restarting will interrupt the current turn, save the updated options, and resume the same conversation."
+		warnPrefix := "⚠ "
+		if asciiUI() {
+			warnPrefix = "! "
+		}
+		impact = warnPrefix + "This session is currently working. Restarting will interrupt the current turn, save the updated options, and resume the same conversation."
 		impactRole = "warn"
 	}
 	if claudeMagpieSession(s.session) {
 		impact = strings.Replace(impact, "save the updated options", "save the new model", 1)
 	}
-	for _, line := range strings.Split(ansi.Wrap(impact, max(1, page.Width-3), ""), "\n") {
-		if line != "" {
-			page.line(paint(fg(impactRole), line))
-		}
-	}
+	uiWrapRoleLines(page, impact, impactRole)
 	uncertainty := "Current login and external writers remain unverified on recovery."
 	if s.CLI == agyClient {
 		uncertainty = "Shared OS Keychain login and external writers remain unverified on recovery."
 	} else if claudeMagpieSession(s.session) {
 		uncertainty = "External Claude writers remain unverified on recovery."
 	}
-	for _, line := range strings.Split(ansi.Wrap(uncertainty, max(1, page.Width-3), ""), "\n") {
-		if line != "" {
-			page.line(paint(fg("muted"), line))
-		}
-	}
+	uiWrapRoleLines(page, uncertainty, "muted")
 	if notice != "" {
 		page.line("")
-		for _, line := range strings.Split(ansi.Wrap(cleanUI(notice), max(1, page.Width-3), ""), "\n") {
-			page.line(paint(fg("warn"), line))
-		}
+		uiWrapRoleLines(page, notice, "warn")
 	}
 	return len(page.Lines) - 1
 }
@@ -152,15 +148,25 @@ func (m harborModel) claudeSessionModelPage() (uiPage, bool) {
 	case claudeModelScreen:
 		return m.connectionSelectorPage()
 	case claudeRestartScreen:
-		page := newUIPage(m.width, m.height)
+		page := newUIPage(m.width, 10000)
+		page.Height = m.height
 		page.title("Claude Code · Restart session")
 		page.PinnedTop = 1
 		renderOptionsRestartConfirm(&page, m.claudeEditor.session, m.claudeEditor.model, m.notice)
-		page.shortcuts([]uiAction{
+		footer := newUIPage(m.width, m.height)
+		footer.shortcuts([]uiAction{
 			{ID: "claude-restart:enter", Label: "Stop, apply & resume", Key: "enter", Primary: true},
 			{ID: "claude-restart:esc", Label: "Back", Key: "esc"},
 		}, "")
-		return page.finish(m.scroll), true
+		baseBar := footer.shortcutBar()
+		if len(baseBar.Lines) < m.height-1 {
+			avail := max(1, m.height-len(baseBar.Lines))
+			pinned := min(max(0, page.PinnedTop), min(len(page.Lines), max(0, avail-1)))
+			if len(page.Lines)-pinned > max(1, avail-pinned) {
+				footer.Hint = scrollHint
+			}
+		}
+		return page.withViewportFooter(footer, m.height, m.scroll), true
 	default:
 		return uiPage{}, false
 	}
@@ -176,7 +182,11 @@ func (m harborModel) claudeSessionModelInput(msg tea.Msg) (tea.Model, tea.Cmd, b
 		case tea.KeyMsg:
 			key = v.String()
 		case tea.MouseMsg:
-			if v.Action == tea.MouseActionPress && v.Button == tea.MouseButtonLeft {
+			if v.Button == tea.MouseButtonWheelDown {
+				key = "down"
+			} else if v.Button == tea.MouseButtonWheelUp {
+				key = "up"
+			} else if v.Action == tea.MouseActionPress && v.Button == tea.MouseButtonLeft {
 				p, _ := m.claudeSessionModelPage()
 				key = strings.TrimPrefix(p.target(v.X, v.Y), "claude-restart:")
 			}
@@ -187,13 +197,17 @@ func (m harborModel) claudeSessionModelInput(msg tea.Msg) (tea.Model, tea.Cmd, b
 		case "enter":
 			return m.saveClaudeSessionModel(m.claudeEditor.model)
 		case "up", "k":
-			m.scroll = max(0, m.scroll-1)
+			p, _ := m.claudeSessionModelPage()
+			m.scroll = clampScroll(m.scroll, -1, p.MaxScroll)
 		case "down", "j":
-			m.scroll++
+			p, _ := m.claudeSessionModelPage()
+			m.scroll = clampScroll(m.scroll, 1, p.MaxScroll)
 		case "pgup":
-			m.scroll = max(0, m.scroll-m.height/2)
+			p, _ := m.claudeSessionModelPage()
+			m.scroll = clampScroll(m.scroll, -max(1, m.height/2), p.MaxScroll)
 		case "pgdown":
-			m.scroll += m.height / 2
+			p, _ := m.claudeSessionModelPage()
+			m.scroll = clampScroll(m.scroll, max(1, m.height/2), p.MaxScroll)
 		case "ctrl+c", "ctrl+g":
 			n, c := m.update(uiKey(key))
 			return n, c, true

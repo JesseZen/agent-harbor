@@ -78,12 +78,13 @@ func (m harborModel) reviewActions() []uiAction {
 	return append(out, enterAction, uiAction{ID: "evidence", Key: "i", Label: "Details"}, uiAction{ID: "review:esc", Key: "esc", Label: "Cancel"})
 }
 func (m harborModel) reviewEvidence() []string {
+	lineW := uiNarrowSafeWidth(m.width)
 	lines := []string{}
 	for _, line := range strings.Split(m.confirmView()+"\n\n"+m.notice, "\n") {
-		lines = append(lines, strings.Split(ansi.Wrap(cleanUI(line), max(1, m.width-2), ""), "\n")...)
+		lines = append(lines, strings.Split(ansi.Wrap(cleanUI(line), lineW, ""), "\n")...)
 	}
 	if m.recoveryBlocked != "" && m.recoveryBlocked != m.notice {
-		lines = append(lines, strings.Split(ansi.Wrap(cleanUI(m.recoveryBlocked), max(1, m.width-2), ""), "\n")...)
+		lines = append(lines, strings.Split(ansi.Wrap(cleanUI(m.recoveryBlocked), lineW, ""), "\n")...)
 	}
 	return lines
 }
@@ -114,44 +115,40 @@ func sessionRemoveImpact(client string) string {
 	}
 }
 
-func (m harborModel) reviewLayout() uiPage {
+func (m harborModel) buildReviewBody(title string) uiPage {
 	p := newUIPage(m.width, m.height)
-	title := reviewActionLabel(m.action)
-	if m.isEnterRecovery() && m.recoveryBlocked != "" {
-		title = "Recovery blocked"
-	} else if m.choosingRecoveryTarget() {
-		title = "Choose recovery target"
-	}
 	p.line(paint(fg("brand"), "⚓ Harbor › "+title))
 	p.PinnedTop = 1
-	if m.screen == "confirm-evidence" {
-		return secondaryDocument(m.width, m.height, reviewActionLabel(m.action)+" · Details", strings.Join(m.reviewEvidence(), "\n"), []uiAction{{ID: "review-back", Label: "Back to decision", Key: "esc"}}, "review-back", m.scroll)
-	}
+	lineW := uiNarrowSafeWidth(p.Width)
+	ellipsis := uiColumnEllipsis()
 	if !m.isEnterRecovery() || len(m.recoveryCandidates) < 2 {
-		p.line(paint(fg("text"), cleanUI(m.reviewed.Name)))
-	}
-	if m.action == stopAndRemoveAction && m.reviewedObservation != nil {
-		p.field("", "", "Status", runtimeLabel(*m.reviewedObservation), false, false)
+		p.line(paint(fg("text"), ansi.Truncate(cleanUI(m.reviewed.Name), lineW, ellipsis)))
 	}
 	if m.isEnterRecovery() {
 		if m.notice != "" && m.notice != m.recoveryBlocked {
-			for _, line := range strings.Split(ansi.Wrap(cleanUI(m.notice), max(1, m.width-2), ""), "\n") {
-				p.line(paint(fg("warn"), line))
-			}
+			uiWrapRoleLines(&p, m.notice, "warn")
+		}
+		if !m.choosingRecoveryTarget() && m.recoveryBlocked == "" && p.Height >= 16 {
+			uiNarrowGroupBand(&p, "Session", "")
 		}
 		m.recoveryBody(&p)
-		if m.choosingRecoveryTarget() && p.Height >= 16 {
-			p.groupBand("Session", "")
+		if (m.choosingRecoveryTarget() || m.recoveryBlocked != "") && p.Height >= 16 {
+			uiNarrowGroupBand(&p, "Session", "")
 		}
-		p.field("", "", "Profile", cleanUI(m.profileDisplayLabel(m.reviewed.Profile)), false, false)
+		uiReadOnlyKV(&p, "Profile", m.profileDisplayLabel(m.reviewed.Profile), reviewKVColumn)
+	} else if p.Height >= 16 {
+		uiNarrowGroupBand(&p, "Session", "")
 	}
-	p.field("", "📂", "Project", cleanUI(m.reviewed.WorkingDirectory), false, false)
+	if m.action == stopAndRemoveAction && m.reviewedObservation != nil {
+		uiReadOnlyKV(&p, "Status", runtimeLabel(*m.reviewedObservation), reviewKVColumn)
+	}
+	uiReadOnlyKV(&p, "Project", m.reviewed.WorkingDirectory, reviewKVColumn)
 	claudeMagpie := claudeMagpieSession(m.reviewed)
 	client := m.reviewed.CLI
 	if claudeMagpie {
 		client += " · Magpie"
 	}
-	p.field("", "🤖", "Client", cleanUI(client), false, false)
+	uiReadOnlyKV(&p, "Client", client, reviewKVColumn)
 	connection := m.reviewed.Mode
 	if connection == "local" {
 		connection = "Native · client settings and login"
@@ -162,9 +159,9 @@ func (m harborModel) reviewLayout() uiPage {
 		}
 	}
 	if claudeMagpie {
-		p.field("", "🔌", "Instance", cleanUI(m.reviewed.InstanceID), false, false)
+		uiReadOnlyKV(&p, "Instance", m.reviewed.InstanceID, reviewKVColumn)
 	} else {
-		p.field("", "🔌", "Connection", cleanUI(connection), false, false)
+		uiReadOnlyKV(&p, "Connection", connection, reviewKVColumn)
 	}
 	if claudeMagpie || m.reviewed.Mode == "magpie" && (m.action == "resume" || m.action == "query-resume") {
 		model := "Unavailable · inspect Details"
@@ -182,44 +179,45 @@ func (m harborModel) reviewLayout() uiPage {
 				model += " · " + m.reviewedSelection.Effort
 			}
 		}
-		p.field("", "🧠", "Model", cleanUI(model), false, false)
+		uiReadOnlyKV(&p, "Model", model, reviewKVColumn)
 	}
 	if m.reviewed.ResponsesFormat != "" {
-		p.field("", "", "Responses format", m.reviewed.responsesFormatLabel(), false, false)
+		uiReadOnlyKV(&p, "Responses format", m.reviewed.responsesFormatLabel(), reviewKVColumn)
 	}
 	conversation := m.reviewed.CodexSessionID
 	if m.reviewed.Conversation != nil {
 		conversation = m.reviewed.Conversation.Reference.Value
 	}
 	if m.action != "start" && m.action != stopAndRemoveAction && !m.isEnterRecovery() {
-		p.field("", "💬", "Conversation", orUnknown(conversation), false, false)
+		uiReadOnlyKV(&p, "Conversation", orUnknown(conversation), reviewKVColumn)
 	}
 	isResume := m.action == "query-resume" || m.action == "resume"
 	if m.showRecoveryCommand() {
 		target := m.selectedRecoveryTarget()
 		if cmd := firstNonEmpty(exactClaudeRecoveryCommand(target), exactAGYRecoveryCommand(target)); cmd != "" {
 			if claudeMagpieSession(target) {
-				addCodexOptionNote(&p, cleanUI(cmd))
+				uiWrapRoleLines(&p, cmd, "muted")
 			} else {
-				p.field("", "", "Command", cleanUI(cmd), false, false)
+				uiReadOnlyKV(&p, "Command", cmd, reviewKVColumn)
 			}
 		}
 		if target.ClaudeEnvironment != nil {
 			config := cleanUI(target.ClaudeEnvironment.ConfigDir)
 			if claudeMagpie {
-				config = middleTruncatePath(config, max(1, p.Width-2-p.fieldColumn()))
+				targetCol := min(reviewKVColumn, max(8, lineW*52/100))
+				config = middleTruncatePath(config, max(1, lineW-targetCol))
 			}
-			p.field("", "", "Config dir", config, false, false)
+			uiReadOnlyKV(&p, "Config dir", config, reviewKVColumn)
 		}
 	}
 	if m.reviewed.CLI == agyClient && (m.action == "query-resume" || m.action == "resume" || m.action == "start") {
 		hasOverrides := m.reviewed.AGYOptions != nil && !m.reviewed.AGYOptions.empty()
 		observed := formatAGYObservedModelMode(m.reviewedAGYStatus)
 		if hasOverrides || observed != "" {
-			p.field("", "", "Saved overrides", cleanUI(agyOptionsValue(m.reviewed.AGYOptions).summary()), false, false)
+			uiReadOnlyKV(&p, "Saved overrides", agyOptionsValue(m.reviewed.AGYOptions).summary(), reviewKVColumn)
 		}
 		if observed != "" {
-			p.field("", "", "Last observed", cleanUI(observed), false, false)
+			uiReadOnlyKV(&p, "Last observed", observed, reviewKVColumn)
 		}
 	}
 	removeImpact := sessionRemoveImpact(m.reviewed.CLI)
@@ -231,58 +229,61 @@ func (m harborModel) reviewLayout() uiPage {
 			impactRole = "warn"
 		}
 	}
-	for _, line := range strings.Split(ansi.Wrap(impact, max(1, m.width-2), ""), "\n") {
-		if line != "" {
-			p.line(paint(fg(impactRole), line))
-		}
-	}
+	uiWrapRoleLines(&p, impact, impactRole)
 	if m.action == "query-resume" || isResume && m.reviewed.CLI == claudeClient {
 		uncertainty := "Current login and other writers: unverified."
 		if m.reviewed.CLI == claudeClient {
 			uncertainty = m.claudeRecoveryNote()
 			if m.reviewedClaudeConnectionChanged {
-				for _, line := range strings.Split(ansi.Wrap(claudeConnectionChangedNotice, max(1, m.width-2), ""), "\n") {
-					p.line(paint(fg("warn"), line))
-				}
+				uiWrapRoleLines(&p, claudeConnectionChangedNotice, "warn")
 			}
 		} else if m.reviewed.CLI == agyClient {
 			uncertainty = "Shared OS Keychain login and external writers: unverified. Confirm the active Google account in agy before continuing."
 		}
-		for _, line := range strings.Split(ansi.Wrap(uncertainty, max(1, m.width-2), ""), "\n") {
-			p.line(paint(fg("muted"), line))
-		}
+		uiWrapRoleLines(&p, uncertainty, "muted")
 		if !m.isEnterRecovery() && m.reviewed.Conversation != nil && m.reviewed.Conversation.Status != "observed" {
-			p.field("", "", "Saved identity", m.reviewed.Conversation.Status, false, false)
+			uiReadOnlyKV(&p, "Saved identity", m.reviewed.Conversation.Status, reviewKVColumn)
 		}
 	}
 	if (m.action == "query-resume" || m.action == "resume") && m.reviewed.Mode == "magpie" && !claudeMagpieSession(m.reviewed) {
-		for _, line := range strings.Split(ansi.Wrap("Routing group destinations can change.", max(1, m.width-2), ""), "\n") {
-			p.line(paint(fg("muted"), line))
-		}
+		uiWrapRoleLines(&p, "Routing group destinations can change.", "muted")
 	}
 	if m.action == "review-reference" && m.reviewed.Conversation != nil {
-		p.line(paint(fg("warn"), "Saved evidence: "+m.reviewed.Conversation.Status+" · choose explicitly"))
+		uiWrapRoleLines(&p, "Saved evidence: "+m.reviewed.Conversation.Status+" · choose explicitly", "warn")
 	}
 	if m.selectionReviewErr != nil && m.reviewedSelection == nil {
-		p.line(paint(fg("warn"), ansi.Truncate("Model unavailable: "+cleanUI(m.selectionReviewErr.Error()), max(1, m.width-2), "…")))
+		p.line(paint(fg("warn"), ansi.Truncate("Model unavailable: "+cleanUI(m.selectionReviewErr.Error()), lineW, ellipsis)))
 	}
 	if m.notice != "" && !m.isEnterRecovery() {
-		p.line(paint(fg("warn"), ansi.Truncate(cleanUI(m.notice), max(1, m.width-2), "…")))
+		uiWrapRoleLines(&p, m.notice, "warn")
 	}
+	return p
+}
 
-	actions := m.reviewActions()
-	p.shortcuts(actions, m.uiFocus)
-	p.Hint = ""
-	if m.choosingRecoveryTarget() {
-		p.Hint = "↑↓/jk select"
+func (m harborModel) reviewLayout() uiPage {
+	if m.screen == "confirm-evidence" {
+		return secondaryDocument(m.width, m.height, reviewActionLabel(m.action)+" · Details", strings.Join(m.reviewEvidence(), "\n"), []uiAction{{ID: "review-back", Label: "Back to decision", Key: "esc"}}, "review-back", m.scroll)
 	}
-	layout := p.finish(m.scroll)
+	title := reviewActionLabel(m.action)
+	if m.isEnterRecovery() && m.recoveryBlocked != "" {
+		title = "Recovery blocked"
+	} else if m.choosingRecoveryTarget() {
+		title = "Choose recovery target"
+	}
+	p := m.buildReviewBody(title)
+	actions := m.reviewActions()
+	footer := newUIPage(m.width, m.height)
+	footer.shortcuts(actions, m.uiFocus)
+	if m.choosingRecoveryTarget() {
+		footer.Hint = "↑↓/jk select"
+	}
+	layout := p.withViewportFooter(footer, m.height, m.scroll)
 	if layout.MaxScroll > 0 {
-		p.Hint = scrollHint
+		footer.Hint = scrollHint
 		if m.choosingRecoveryTarget() {
-			p.Hint = "↑↓/jk select · PgUp/PgDn scroll"
+			footer.Hint = "↑↓/jk select · PgUp/PgDn scroll"
 		}
-		return p.finish(m.scroll)
+		return p.withViewportFooter(footer, m.height, m.scroll)
 	}
 	return layout
 }
@@ -297,6 +298,7 @@ func (m harborModel) activateReview(id string) (tea.Model, tea.Cmd) {
 		m.screen = "confirm"
 		m.uiFocus = "evidence"
 		m.scroll = 0
+		m.reviewOpenedAt = time.Now()
 		return m, nil
 	}
 	if strings.HasPrefix(id, "review:") {
@@ -323,7 +325,7 @@ func (m harborModel) updateReviewUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			if mouse.Button == tea.MouseButtonWheelUp {
 				delta = -1
 			}
-			m.scroll = max(0, min(m.reviewLayout().MaxScroll, m.scroll+delta))
+			m.scroll = clampScroll(m.scroll, delta, m.reviewLayout().MaxScroll)
 			return m, nil, true
 		}
 		if mouse.Action != tea.MouseActionPress || mouse.Button != tea.MouseButtonLeft {
@@ -343,22 +345,32 @@ func (m harborModel) updateReviewUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	if m.screen == "confirm" && m.choosingRecoveryTarget() {
 		switch k {
 		case "1", "up", "k":
-			m.scroll = 0
-			return m.chooseRecoveryCandidate(0), nil, true
+			m = m.chooseRecoveryCandidate(0)
+			if m.scroll > 1 {
+				m.scroll = 0
+			} else {
+				m.scroll = clampScroll(m.scroll, 0, m.reviewLayout().MaxScroll)
+			}
+			return m, nil, true
 		case "2", "down", "j":
-			m.scroll = 0
-			return m.chooseRecoveryCandidate(1), nil, true
+			m = m.chooseRecoveryCandidate(1)
+			if m.scroll > 1 {
+				m.scroll = 0
+			} else {
+				m.scroll = clampScroll(m.scroll, 0, m.reviewLayout().MaxScroll)
+			}
+			return m, nil, true
 		}
 	}
 	if m.screen == "confirm" && (k == "tab" || k == "shift+tab") {
 		return m, nil, true
 	}
 	if m.screen == "confirm" && (k == "up" || k == "down" || k == "j" || k == "k") {
+		delta := 1
 		if k == "up" || k == "k" {
-			m.scroll = max(0, m.scroll-1)
-		} else {
-			m.scroll = min(m.reviewLayout().MaxScroll, m.scroll+1)
+			delta = -1
 		}
+		m.scroll = clampScroll(m.scroll, delta, m.reviewLayout().MaxScroll)
 		return m, nil, true
 	}
 	if m.screen == "confirm" && (k == "pgup" || k == "pgdown") {
@@ -366,7 +378,7 @@ func (m harborModel) updateReviewUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		if k == "pgup" {
 			delta = -delta
 		}
-		m.scroll = max(0, min(m.reviewLayout().MaxScroll, m.scroll+delta))
+		m.scroll = clampScroll(m.scroll, delta, m.reviewLayout().MaxScroll)
 		return m, nil, true
 	}
 	if m.screen == "confirm-evidence" {
@@ -375,14 +387,15 @@ func (m harborModel) updateReviewUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			m.screen = "confirm"
 			m.uiFocus = "evidence"
 			m.scroll = 0
+			m.reviewOpenedAt = time.Now()
 		case "down", "j":
-			m.scroll = min(m.reviewLayout().MaxScroll, m.scroll+1)
+			m.scroll = clampScroll(m.scroll, 1, m.reviewLayout().MaxScroll)
 		case "pgdown":
-			m.scroll = min(m.reviewLayout().MaxScroll, m.scroll+max(1, m.height/2))
+			m.scroll = clampScroll(m.scroll, max(1, m.height/2), m.reviewLayout().MaxScroll)
 		case "pgup":
-			m.scroll = max(0, m.scroll-max(1, m.height/2))
+			m.scroll = clampScroll(m.scroll, -max(1, m.height/2), m.reviewLayout().MaxScroll)
 		case "up", "k":
-			m.scroll = max(0, m.scroll-1)
+			m.scroll = clampScroll(m.scroll, -1, m.reviewLayout().MaxScroll)
 		}
 		return m, nil, true
 	}

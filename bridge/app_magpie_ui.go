@@ -1,11 +1,100 @@
 package main
 
 import (
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/x/ansi"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 )
+
+// uiReadOnlyKV renders a clean aligned read-only key-value row without legacy
+// p.field cursor/background chrome or decorative icons, reserving a 1-cell
+// breathing gap before any right-edge scroll rail on narrow (< 90 col) pages.
+func uiReadOnlyKV(p *uiPage, label, value string, col int) {
+	lineW := uiNarrowSafeWidth(p.Width)
+	ellipsis := uiColumnEllipsis()
+	key := cleanUI(label)
+	if col <= 0 {
+		col = p.controlColumn()
+	}
+	targetCol := min(col, max(8, lineW*52/100))
+	gap := 2
+	if lineW < 28 {
+		gap = 1
+	}
+	maxKey := max(1, targetCol-gap)
+	key = ansi.Truncate(key, maxKey, ellipsis)
+	pad := strings.Repeat(" ", max(gap, targetCol-ansi.StringWidth(key)))
+	prefix := key + pad
+	avail := max(1, lineW-ansi.StringWidth(prefix))
+	val := ansi.Truncate(cleanUI(value), avail, ellipsis)
+	p.line(paint(fg("muted"), prefix) + paint(fg("value"), val))
+}
+
+// uiNarrowGroupBand renders a groupBand sized to uiNarrowSafeWidth so narrow
+// (< 90 col) scrollable pages keep a 1-cell breathing gap before scrollRail.
+func uiNarrowGroupBand(p *uiPage, title, meta string) {
+	lineW := uiNarrowSafeWidth(p.Width)
+	scratch := newUIPage(lineW+2, 1)
+	scratch.groupBand(title, meta)
+	if len(scratch.Lines) > 0 {
+		p.line(scratch.Lines[0])
+	}
+}
+
+// uiNarrowSearch renders a search/input box sized to uiNarrowSafeWidth so its
+// right border never touches a scrollRail on narrow (< 90 col) pages.
+func uiNarrowSearch(p *uiPage, value, placeholder string, focused bool, inputs ...textinput.Model) {
+	lineW := uiNarrowSafeWidth(p.Width)
+	scratch := newUIPage(lineW+4, 4)
+	scratch.Width = lineW + 2
+	scratch.search(value, placeholder, focused, inputs...)
+	y := len(p.Lines)
+	for _, line := range scratch.Lines {
+		p.line(line)
+	}
+	p.hit("search", 1, y, lineW, 3)
+}
+
+// uiWrapRoleLines wraps text within uiNarrowSafeWidth and paints each line with
+// the requested semantic role, preserving ASCII fallback and scrollRail gap.
+func uiWrapRoleLines(p *uiPage, text, role string) {
+	cleaned := cleanUI(text)
+	if strings.TrimSpace(cleaned) == "" {
+		return
+	}
+	lineW := uiNarrowSafeWidth(p.Width)
+	ellipsis := uiColumnEllipsis()
+	for _, line := range strings.Split(ansi.Wrap(cleaned, lineW, ""), "\n") {
+		if line == "" {
+			continue
+		}
+		if ansi.StringWidth(line) > lineW {
+			line = ansi.Truncate(line, lineW, ellipsis)
+		}
+		p.line(paint(fg(role), line))
+	}
+}
+
+func magpieStatusGlyph(health string) string {
+	switch strings.ToLower(strings.TrimSpace(health)) {
+	case instanceVerified, "online", "ready":
+		if asciiUI() {
+			return "*"
+		}
+		return "●"
+	case "offline", "unreachable", "failed", "error", "mismatch":
+		return "!"
+	default:
+		if asciiUI() {
+			return "o"
+		}
+		return "○"
+	}
+}
 
 func (m harborModel) connectionActions() []uiAction {
 	a := []uiAction{{ID: "conn:b", Label: "Bind external", Key: "b"}, {ID: "conn:r", Label: "Refresh", Key: "r"}}
@@ -20,6 +109,7 @@ func (m harborModel) connectionActions() []uiAction {
 	}
 	return append(a, uiAction{ID: "conn:s", Label: "Start Harbor-managed", Key: "s"}, uiAction{ID: "conn:x", Label: "Stop Harbor-managed", Key: "x"}, uiAction{ID: "conn:w", Label: "Harbor-managed web", Key: "w"}, uiAction{ID: "conn:m", Label: "Remote machines", Key: "m"})
 }
+
 func (m harborModel) connectionPage() (uiPage, bool) {
 	if !strings.HasPrefix(m.screen, "magpie") {
 		return uiPage{}, false
@@ -34,64 +124,85 @@ func (m harborModel) connectionPage() (uiPage, bool) {
 	p.connectionsSubBar("magpie", m.uiHover)
 
 	if m.notice != "" {
-		for _, line := range strings.Split(ansi.Wrap(m.notice, max(1, m.width-2), ""), "\n") {
+		lineW := uiNarrowSafeWidth(m.width)
+		ellipsis := uiColumnEllipsis()
+		for _, line := range strings.Split(ansi.Wrap(cleanUI(m.notice), lineW, ""), "\n") {
+			if ansi.StringWidth(line) > lineW {
+				line = ansi.Truncate(line, lineW, ellipsis)
+			}
 			p.line(documentLine(line))
 		}
 	}
-	p.search(m.instanceFilter, "Search gateways", m.searchFocus == "magpie", m.input)
-	if m.searchFocus == "magpie" {
-		p.Hint = "Type search · ↵ list · Esc clear/back"
-	}
-	a := m.connectionActions()
-	p.shortcuts(a[:2], m.uiFocus)
-	p.line(paint(fg("section"), "Magpie instances"))
+	uiNarrowSearch(&p, m.instanceFilter, "Search gateways", m.searchFocus == "magpie", m.input)
+
 	rows := m.instanceRows()
-	for i, r := range rows {
-		id := "instance:" + r.ID
-		p.listRow(id, "🐦", r.Name, r.Kind+" · "+r.Health, m.rowStyle(id, i == m.instanceCursor && m.searchFocus != "magpie" && !strings.HasPrefix(m.uiFocus, "nav:"), false))
-	}
+	uiNarrowGroupBand(&p, "Magpie instances", strconv.Itoa(len(rows)))
 	if len(rows) == 0 {
 		p.emptyState("No recorded instances.")
-	}
-	if len(rows) > 0 {
-		r := rows[min(m.instanceCursor, len(rows)-1)]
-		p.line(paint(fg("section"), "Selected instance · "+cleanUI(r.Name)))
-		p.field("", "🔌", "Address", r.Address, false, false)
-		p.field("", "🧩", "Ownership", r.Kind, false, false)
-		p.field("", "●", "Status", r.Health, false, false)
-		if r.Detail != "" {
-			p.line(r.Detail)
+	} else {
+		lineW := uiListLineWidth(p.Width)
+		items := make([]uiListItem, len(rows))
+		for i, r := range rows {
+			id := "instance:" + r.ID
+			val := orUnknown(r.Health)
+			if r.Kind != "" {
+				val = r.Kind + " · " + val
+			}
+			isCur := i == m.instanceCursor && m.searchFocus != "magpie" && !strings.HasPrefix(m.uiFocus, "nav:")
+			items[i] = uiListItem{
+				ID:    id,
+				Icon:  magpieStatusGlyph(r.Health),
+				Label: r.Name,
+				Value: val,
+				Row:   m.rowStyle(id, isCur, false),
+			}
 		}
-		p.shortcuts(a[2:len(a)-4], m.uiFocus)
+		col := uiListAutoColumn(items, 4, lineW)
+		for _, it := range items {
+			y := len(p.Lines)
+			p.line(renderUIListRow(it, 1, col, lineW, m.instanceFilter))
+			p.hit(it.ID, 1, y, lineW, 1)
+		}
 
+		sel := rows[min(m.instanceCursor, len(rows)-1)]
+		uiNarrowGroupBand(&p, "Selected instance", cleanUI(sel.Name))
+		uiReadOnlyKV(&p, "Address", orUnknown(sel.Address), 14)
+		uiReadOnlyKV(&p, "Ownership", orUnknown(sel.Kind), 14)
+		uiReadOnlyKV(&p, "Status", orUnknown(sel.Health), 14)
+		if sel.Detail != "" {
+			uiWrapRoleLines(&p, sel.Detail, "muted")
+		}
 	}
-	p.line(paint(fg("section"), "Harbor-managed gateway · "+managedInstanceID))
 
-	p.shortcuts(a[len(a)-4:], m.uiFocus)
-	p.Height = m.height
-	if p.Hint == "" {
-		p.Hint = "↑↓/jk select · " + tabHint + " · / search · PgUp/PgDn scroll"
-	}
+	footer := newUIPage(m.width, m.height)
 	if m.searchFocus == "magpie" {
-		p.Actions = nil
+		footer.Hint = "Type search · ↵ list · Esc clear/back"
+	} else {
+		footer.shortcuts(m.connectionActions(), m.uiFocus)
+		footer.Hint = "↑↓/jk select · " + tabHint + " · / search · PgUp/PgDn scroll"
 	}
-	return p.finish(m.scroll), true
+	return p.withViewportFooter(footer, m.height, m.scroll), true
 }
 
 func (m harborModel) connectionDocument() uiPage {
 	p := newUIPage(m.width, 10000)
 	p.line(paint(fg("brand"), "🐦 Harbor · Connections"))
 	p.PinnedTop = 1
+	lineW := uiNarrowSafeWidth(m.width)
+	ellipsis := uiColumnEllipsis()
 	if m.screen == "magpie-bind" {
 		p.line("Bind an external running Magpie")
-		p.search(m.input.Value(), "Gateway address", true, m.input)
-		p.line(note("Harbor verifies identity and never starts or stops external gateways."))
+		uiNarrowSearch(&p, m.input.Value(), "Gateway address", true, m.input)
+		uiWrapRoleLines(&p, note("Harbor verifies identity and never starts or stops external gateways."), "muted")
 	} else {
 		for _, line := range strings.Split(m.magpieView(), "\n") {
 			if strings.HasPrefix(line, keysMark) {
 				continue
 			}
-			for _, wrapped := range strings.Split(ansi.Wrap(line, max(1, m.width-2), ""), "\n") {
+			for _, wrapped := range strings.Split(ansi.Wrap(line, lineW, ""), "\n") {
+				if ansi.StringWidth(wrapped) > lineW {
+					wrapped = ansi.Truncate(wrapped, lineW, ellipsis)
+				}
 				p.line(documentLine(wrapped))
 			}
 		}
@@ -106,7 +217,7 @@ func (m harborModel) connectionDocument() uiPage {
 	}
 	footer.shortcuts(actions, m.uiFocus)
 	footer.Hint = scrollHint
-	return p.withFooter(footer, m.height, m.scroll)
+	return p.withViewportFooter(footer, m.height, m.scroll)
 }
 func (m harborModel) connectionActivate(id string) (tea.Model, tea.Cmd) {
 	if strings.HasPrefix(id, "nav:") {
@@ -180,11 +291,13 @@ func (m harborModel) connectionPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 			return m, nil, true
 		}
 		if v.Button == tea.MouseButtonWheelDown {
-			m.scroll++
+			p, _ := m.connectionPage()
+			m.scroll = clampScroll(m.scroll, 1, p.MaxScroll)
 			return m, nil, true
 		}
 		if v.Button == tea.MouseButtonWheelUp {
-			m.scroll = max(0, m.scroll-1)
+			p, _ := m.connectionPage()
+			m.scroll = clampScroll(m.scroll, -1, p.MaxScroll)
 			return m, nil, true
 		}
 		p, _ := m.connectionPage()
@@ -208,11 +321,12 @@ func (m harborModel) connectionPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 			return m, nil, true
 		}
 		if m.screen != "magpie" && m.screen != "magpie-bind" && (key == "down" || key == "j" || key == "up" || key == "k") {
+			p, _ := m.connectionPage()
+			delta := -1
 			if key == "down" || key == "j" {
-				m.scroll++
-			} else {
-				m.scroll = max(0, m.scroll-1)
+				delta = 1
 			}
+			m.scroll = clampScroll(m.scroll, delta, p.MaxScroll)
 			return m, nil, true
 		}
 		if m.screen == "magpie-confirm" && key == "enter" && time.Since(m.reviewOpenedAt) < 200*time.Millisecond {
@@ -253,11 +367,13 @@ func (m harborModel) connectionPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 			return n, c, true
 		}
 		if key == "pgdown" {
-			m.scroll += max(1, m.height/2)
+			p, _ := m.connectionPage()
+			m.scroll = clampScroll(m.scroll, max(1, m.height/2), p.MaxScroll)
 			return m, nil, true
 		}
 		if key == "pgup" {
-			m.scroll = max(0, m.scroll-max(1, m.height/2))
+			p, _ := m.connectionPage()
+			m.scroll = clampScroll(m.scroll, -max(1, m.height/2), p.MaxScroll)
 			return m, nil, true
 		}
 		if key == "enter" && m.screen == "magpie-bind" && m.uiFocus == "search" {

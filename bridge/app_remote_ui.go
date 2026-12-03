@@ -113,6 +113,69 @@ func (m harborModel) remoteListActions() []uiAction {
 	return actions
 }
 
+func remoteListColumnsSpec() uiColumnsSpec {
+	return uiColumnsSpec{
+		MinWidth:    90,
+		MinHeight:   10,
+		LeftPercent: 42,
+		MinLeft:     36,
+		MaxLeft:     46,
+		MinRight:    24,
+	}
+}
+
+func (m harborModel) populateRemoteListPane(pane *uiPage, rows []remoteMachine, lineW int, narrowBand bool) int {
+	meta := fmt.Sprintf("%d", len(rows))
+	if m.remote.statusBusy {
+		meta += " · checking"
+	}
+	if narrowBand {
+		uiNarrowGroupBand(pane, "Remote machines", meta)
+	} else {
+		pane.groupBand("Remote machines", meta)
+	}
+	pane.PinnedTop = 1
+
+	switch {
+	case m.remote.loading && len(m.remote.machines) == 0:
+		pane.emptyState("Loading saved remote machines…")
+		return 0
+	case len(rows) == 0 && m.remote.filter != "":
+		pane.emptyState("No remote machines match your filter.")
+		return 0
+	case len(rows) == 0:
+		pane.emptyState("No remote machines saved yet. Press a to add an SSH workspace.")
+		return 0
+	}
+
+	ellipsis := uiColumnEllipsis()
+	cursor := min(max(0, m.remote.cursor), len(rows)-1)
+	focusLine := 1
+	for i, rm := range rows {
+		id := "remote-row:" + rm.ID
+		rs := m.rowStyle(id, i == cursor && !m.remote.searching, false)
+		glyph, _, role := remoteStatusGlyph(rm.Status, rm.Enabled)
+		target := cleanUI(rm.Target)
+		targetW := min(ansi.StringWidth(target), max(8, lineW/2))
+		target = ansi.Truncate(target, targetW, ellipsis)
+		prefix := rs.marker() + glyph + " "
+		nameW := max(4, lineW-ansi.StringWidth(prefix)-ansi.StringWidth(target)-2)
+		name := ansi.Truncate(cleanUI(rm.Label), nameW, ellipsis)
+		pad := strings.Repeat(" ", max(1, lineW-ansi.StringWidth(prefix)-ansi.StringWidth(name)-ansi.StringWidth(target)))
+		rowLine := paint(rs.style("text"), rs.marker()) +
+			paint(rs.style(role), glyph+" ") +
+			paint(rs.style("text"), name) +
+			paint(rs.style("muted"), pad+target)
+		y := len(pane.Lines)
+		if i == cursor {
+			focusLine = y
+		}
+		pane.line(rowLine)
+		pane.hit(id, 1, y, lineW, 1)
+	}
+	return focusLine
+}
+
 func (m harborModel) remoteListPage() uiPage {
 	p := newUIPage(m.width, m.height)
 	p.line(paint(fg("brand"), "🐦 Harbor · Connections"))
@@ -151,107 +214,47 @@ func (m harborModel) remoteListPage() uiPage {
 		extraLines++
 	}
 	available := max(1, m.height-len(footerBar.Lines)-headerLines-extraLines)
-	split := m.width >= 90 && available >= 10
+	layout := resolveUIColumnLayout(p.Width, available, remoteListColumnsSpec())
 
-	if !split && hasSel {
+	if !layout.Split && hasSel {
 		_, label, _ := remoteStatusGlyph(selected.Status, selected.Enabled)
 		if m.remote.statusBusy && selected.Status == "" {
 			label = "Checking…"
 		}
 		narrowSummary = fmt.Sprintf("%s · %s · Select in Herdr sidebar", cleanUI(selected.Label), label)
 		available = max(1, available-1)
+		layout = resolveUIColumnLayout(p.Width, available, remoteListColumnsSpec())
 	}
 
-	leftW := max(1, m.width-2)
-	if split {
-		leftW = max(36, min(46, m.width*42/100))
-	}
-	left := newUIPage(leftW+2, available)
-	meta := fmt.Sprintf("%d", len(rows))
-	if m.remote.statusBusy {
-		meta += " · checking"
-	}
-	left.groupBand("Remote machines", meta)
-
-	switch {
-	case m.remote.loading && len(m.remote.machines) == 0:
-		left.emptyState("Loading saved remote machines…")
-	case len(rows) == 0 && m.remote.filter != "":
-		left.emptyState("No remote machines match your filter.")
-	case len(rows) == 0:
-		left.emptyState("No remote machines saved yet. Press a to add an SSH workspace.")
-	default:
-		listCap := max(1, available-1)
-		cursor := min(max(0, m.remote.cursor), len(rows)-1)
-		start := 0
-		if cursor >= listCap {
-			start = cursor - listCap + 1
+	if layout.Split {
+		left, right := layout.newPanes()
+		leftOverflows := len(rows) > max(1, available-1)
+		rowW := layout.LeftWidth
+		if leftOverflows {
+			rowW = max(1, layout.LeftWidth-2)
 		}
-		rail := 0
-		if len(rows) > listCap {
-			rail = 1
+		focusLine := m.populateRemoteListPane(&left, rows, rowW, false)
+		if leftOverflows {
+			left = windowSplitLeftWithRail(left, layout.LeftWidth, available, focusLine)
+			focusLine = 0
 		}
-		lineW := max(1, leftW-rail)
-		for i := start; i < min(len(rows), start+listCap); i++ {
-			rm := rows[i]
-			id := "remote-row:" + rm.ID
-			rs := m.rowStyle(id, i == cursor && !m.remote.searching, false)
-			glyph, _, role := remoteStatusGlyph(rm.Status, rm.Enabled)
-			target := cleanUI(rm.Target)
-			targetW := min(ansi.StringWidth(target), max(8, lineW/2))
-			target = ansi.Truncate(target, targetW, "…")
-			prefix := rs.marker() + glyph + " "
-			nameW := max(4, lineW-ansi.StringWidth(prefix)-ansi.StringWidth(target)-2)
-			name := ansi.Truncate(cleanUI(rm.Label), nameW, "…")
-			pad := strings.Repeat(" ", max(1, lineW-ansi.StringWidth(prefix)-ansi.StringWidth(name)-ansi.StringWidth(target)))
-			rowLine := paint(rs.style("text"), rs.marker()) +
-				paint(rs.style(role), glyph+" ") +
-				paint(rs.style("text"), name) +
-				paint(rs.style("muted"), pad+target)
-			y := len(left.Lines)
-			left.line(rowLine)
-			left.hit(id, 1, y, lineW, 1)
-		}
-		if len(rows) > listCap {
-			left.scrollRail(1, listCap, len(rows), start)
-		}
-	}
-
-	if split {
-		rightW := max(1, m.width-leftW-5)
-		right := newUIPage(rightW+2, available)
 		m.renderRemoteDetailPane(&right, selected, hasSel)
-		div := paint(fg("border"), " │ ")
-		if asciiUI() {
-			div = paint(fg("border"), " | ")
-		}
-		for i := 0; i < available; i++ {
-			l := ""
-			if i < len(left.Lines) {
-				l = left.Lines[i]
-			}
-			l = ansi.Truncate(l, leftW, "…")
-			l += strings.Repeat(" ", max(0, leftW-ansi.StringWidth(l)))
-			r := ""
-			if i < len(right.Lines) {
-				r = right.Lines[i]
-			}
-			p.line(l + div + r)
-		}
-		for _, h := range left.Hits {
-			p.hit(h.ID, h.X, h.Y+headerLines, h.W, h.H)
-		}
+		p.columns(left, right, uiColumnsOptions{
+			Height:    available,
+			LeftFocus: focusLine,
+		})
 	} else {
-		for i := 0; i < available; i++ {
-			if i < len(left.Lines) {
-				p.line(left.Lines[i])
-			} else {
-				p.line("")
-			}
+		narrow := layout.newSinglePane()
+		overflows := len(rows) > max(1, available-1)
+		rowW := max(1, p.Width-2)
+		if overflows {
+			rowW = uiNarrowSafeWidth(p.Width)
 		}
-		for _, h := range left.Hits {
-			p.hit(h.ID, h.X, h.Y+headerLines, h.W, h.H)
-		}
+		focusLine := m.populateRemoteListPane(&narrow, rows, rowW, overflows)
+		p.singleColumn(narrow, uiSingleColumnOptions{
+			Height: available,
+			Focus:  focusLine,
+		})
 		if narrowSummary != "" {
 			p.line(paint(fg("muted"), narrowSummary))
 		}
@@ -261,6 +264,36 @@ func (m harborModel) remoteListPage() uiPage {
 		p.line(paint(fg(statusRole), cleanUI(statusLine)))
 	}
 	return p.dockFooter(footerBar, m.height, 0)
+}
+
+func windowSplitLeftWithRail(left uiPage, leftWidth, height, focus int) uiPage {
+	pinned := min(max(0, left.PinnedTop), min(len(left.Lines), max(0, height-1)))
+	bodyLines := left.Lines[pinned:]
+	bodyAvail := max(1, height-pinned)
+	start := max(0, min(max(0, focus-pinned)-bodyAvail+1, max(0, len(bodyLines)-bodyAvail)))
+
+	win := newUIPage(leftWidth+1, height)
+	win.PinnedTop = pinned
+	win.Lines = append(win.Lines, left.Lines[:pinned]...)
+	win.Lines = append(win.Lines, bodyLines[start:min(len(bodyLines), start+bodyAvail)]...)
+	for len(win.Lines) < height {
+		win.line("")
+	}
+	for _, r := range left.Hits {
+		if r.Y < pinned {
+			if r.Y >= 0 && r.Y+r.H <= pinned {
+				win.Hits = append(win.Hits, r)
+			}
+			continue
+		}
+		r.Y -= start
+		if r.Y >= pinned && r.Y+r.H <= height {
+			win.Hits = append(win.Hits, r)
+		}
+	}
+	win.scrollRail(pinned, bodyAvail, len(bodyLines), start)
+	win.Width = left.Width
+	return win
 }
 
 func renderDetailKV(p *uiPage, label, value string, col int) {
@@ -383,6 +416,53 @@ func (m harborModel) wizardStepHeader(step int) string {
 	return strings.Join(parts, sep)
 }
 
+func remoteTargetColumnsSpec() uiColumnsSpec {
+	return uiColumnsSpec{
+		MinWidth:    90,
+		MinHeight:   8,
+		LeftPercent: 46,
+		MinLeft:     38,
+		MaxLeft:     48,
+		MinRight:    24,
+	}
+}
+
+func (m harborModel) populateWizardTargetHostsPane(pane *uiPage, cands []remoteHostCandidate, cursor, lineW int, narrowBand bool) int {
+	if narrowBand {
+		uiNarrowGroupBand(pane, "SSH hosts", fmt.Sprintf("%d", len(cands)))
+	} else {
+		pane.groupBand("SSH hosts", fmt.Sprintf("%d", len(cands)))
+	}
+	pane.PinnedTop = 1
+	if len(cands) == 0 {
+		pane.emptyState("No ~/.ssh/config hosts found. Type user@host or paste an ssh command above.")
+		return 0
+	}
+	ellipsis := uiColumnEllipsis()
+	focusLine := 1
+	for i, c := range cands {
+		id := fmt.Sprintf("remote-host:%d", i)
+		rs := m.rowStyle(id, i == cursor, false)
+		label := cleanUI(c.Target)
+		if c.IsCustom {
+			label = "Use " + label
+		}
+		prefix := rs.marker()
+		nameMax := max(6, lineW*45/100)
+		name := ansi.Truncate(label, nameMax, ellipsis)
+		briefMax := max(6, lineW-ansi.StringWidth(prefix)-ansi.StringWidth(name)-2)
+		brief := ansi.Truncate(cleanUI(c.Summary), briefMax, ellipsis)
+		pad := strings.Repeat(" ", max(1, lineW-ansi.StringWidth(prefix)-ansi.StringWidth(name)-ansi.StringWidth(brief)))
+		y := len(pane.Lines)
+		if i == cursor {
+			focusLine = y
+		}
+		pane.line(paint(rs.style("text"), prefix+name) + paint(rs.style("muted"), pad+brief))
+		pane.hit(id, 1, y, lineW, 1)
+	}
+	return focusLine
+}
+
 func (m harborModel) remoteWizardTargetPage() uiPage {
 	p := newUIPage(m.width, m.height)
 	p.title("Add remote machine")
@@ -403,7 +483,7 @@ func (m harborModel) remoteWizardTargetPage() uiPage {
 		extra++
 	}
 	available := max(1, m.height-len(footerBar.Lines)-headerLines-extra)
-	split := m.width >= 90 && available >= 8
+	layout := resolveUIColumnLayout(p.Width, available, remoteTargetColumnsSpec())
 
 	cands := m.wizardHostCandidates()
 	cursor := 0
@@ -411,52 +491,19 @@ func (m harborModel) remoteWizardTargetPage() uiPage {
 		cursor = min(max(0, m.remote.wizard.hostCursor), len(cands)-1)
 	}
 
-	leftW := max(1, m.width-2)
-	if split {
-		leftW = max(38, min(48, m.width*46/100))
-	}
-	left := newUIPage(leftW+2, available)
-	left.groupBand("SSH hosts", fmt.Sprintf("%d", len(cands)))
-
-	if len(cands) == 0 {
-		left.emptyState("No ~/.ssh/config hosts found. Type user@host or paste an ssh command above.")
-	} else {
-		listCap := max(1, available-1)
-		start := 0
-		if cursor >= listCap {
-			start = cursor - listCap + 1
+	if layout.Split {
+		left, right := layout.newPanes()
+		leftOverflows := len(cands) > max(1, available-1)
+		rowW := layout.LeftWidth
+		if leftOverflows {
+			rowW = max(1, layout.LeftWidth-2)
 		}
-		rail := 0
-		if len(cands) > listCap {
-			rail = 1
+		focusLine := m.populateWizardTargetHostsPane(&left, cands, cursor, rowW, false)
+		if leftOverflows {
+			left = windowSplitLeftWithRail(left, layout.LeftWidth, available, focusLine)
+			focusLine = 0
 		}
-		lineW := max(1, leftW-rail)
-		for i := start; i < min(len(cands), start+listCap); i++ {
-			c := cands[i]
-			id := fmt.Sprintf("remote-host:%d", i)
-			rs := m.rowStyle(id, i == cursor, false)
-			label := cleanUI(c.Target)
-			if c.IsCustom {
-				label = "Use " + label
-			}
-			prefix := rs.marker()
-			nameMax := max(6, lineW*45/100)
-			name := ansi.Truncate(label, nameMax, "…")
-			briefMax := max(6, lineW-ansi.StringWidth(prefix)-ansi.StringWidth(name)-2)
-			brief := ansi.Truncate(cleanUI(c.Summary), briefMax, "…")
-			pad := strings.Repeat(" ", max(1, lineW-ansi.StringWidth(prefix)-ansi.StringWidth(name)-ansi.StringWidth(brief)))
-			y := len(left.Lines)
-			left.line(paint(rs.style("text"), prefix+name) + paint(rs.style("muted"), pad+brief))
-			left.hit(id, 1, y, lineW, 1)
-		}
-		if len(cands) > listCap {
-			left.scrollRail(1, listCap, len(cands), start)
-		}
-	}
-
-	if split {
-		rightW := max(1, m.width-leftW-5)
-		right := newUIPage(rightW+2, available)
+		rightTextW := max(12, layout.RightTextWidth())
 		right.line(paint(fg("section"), "Connection preview"))
 		var previewTarget string
 		var matched *sshConfigHost
@@ -497,54 +544,38 @@ func (m harborModel) remoteWizardTargetPage() uiPage {
 				if sshKnownHostsDisabled(matched.UserKnownHostsFile) || sshKnownHostsFirstDisabled(matched.UserKnownHostsFile) {
 					right.line("")
 					warnMsg := fmt.Sprintf("Warning: UserKnownHostsFile %s skips user known_hosts; strict host-key verification requires a trusted host key.", cleanUI(matched.UserKnownHostsFile))
-					for _, line := range strings.Split(ansi.Wrap(warnMsg, max(12, rightW), ""), "\n") {
+					for _, line := range strings.Split(ansi.Wrap(warnMsg, rightTextW, ""), "\n") {
 						right.line(paint(fg("warn"), line))
 					}
 				} else if sshStrictHostKeyDisabled(matched.StrictHostKeyChecking) {
 					right.line("")
 					warnMsg := "Warning: StrictHostKeyChecking=no is overridden; host key must be saved in known_hosts."
-					for _, line := range strings.Split(ansi.Wrap(warnMsg, max(12, rightW), ""), "\n") {
+					for _, line := range strings.Split(ansi.Wrap(warnMsg, rightTextW, ""), "\n") {
 						right.line(paint(fg("warn"), line))
 					}
 				}
 			}
 		}
 		right.line("")
-		for _, line := range strings.Split(ansi.Wrap("OpenSSH keys / ~/.ssh/config only (no passwords).", max(12, rightW), ""), "\n") {
+		for _, line := range strings.Split(ansi.Wrap("OpenSSH keys / ~/.ssh/config only (no passwords).", rightTextW, ""), "\n") {
 			right.line(paint(fg("muted"), line))
 		}
-
-		div := paint(fg("border"), " │ ")
-		if asciiUI() {
-			div = paint(fg("border"), " | ")
-		}
-		for i := 0; i < available; i++ {
-			l := ""
-			if i < len(left.Lines) {
-				l = left.Lines[i]
-			}
-			l = ansi.Truncate(l, leftW, "…")
-			l += strings.Repeat(" ", max(0, leftW-ansi.StringWidth(l)))
-			r := ""
-			if i < len(right.Lines) {
-				r = right.Lines[i]
-			}
-			p.line(l + div + r)
-		}
-		for _, h := range left.Hits {
-			p.hit(h.ID, h.X, h.Y+headerLines, h.W, h.H)
-		}
+		p.columns(left, right, uiColumnsOptions{
+			Height:    available,
+			LeftFocus: focusLine,
+		})
 	} else {
-		for i := 0; i < available; i++ {
-			if i < len(left.Lines) {
-				p.line(left.Lines[i])
-			} else {
-				p.line("")
-			}
+		narrow := layout.newSinglePane()
+		overflows := len(cands) > max(1, available-1)
+		rowW := max(1, p.Width-2)
+		if overflows {
+			rowW = uiNarrowSafeWidth(p.Width)
 		}
-		for _, h := range left.Hits {
-			p.hit(h.ID, h.X, h.Y+headerLines, h.W, h.H)
-		}
+		focusLine := m.populateWizardTargetHostsPane(&narrow, cands, cursor, rowW, overflows)
+		p.singleColumn(narrow, uiSingleColumnOptions{
+			Height: available,
+			Focus:  focusLine,
+		})
 	}
 
 	if m.remote.notice != "" {
@@ -635,11 +666,18 @@ func (m harborModel) remoteWizardCheckPage() uiPage {
 		extra++
 	}
 	available := max(1, m.height-len(footerBar.Lines)-headerLines-extra)
-	split := m.width >= 90 && available >= 10
+	layout := resolveUIColumnLayout(p.Width, available, uiColumnsSpec{
+		MinWidth:    90,
+		MinHeight:   10,
+		LeftPercent: 54,
+		MinLeft:     44,
+		MaxLeft:     56,
+		MinRight:    20,
+	})
 
 	// On narrow/short popups (e.g. 60x24 -> 45x15), give the active inline editor
 	// its own dedicated body so it is never clipped off-screen below Advanced rows.
-	if !split && w.editingField != "" {
+	if !layout.Split && w.editingField != "" {
 		p.line("")
 		p.line(paint(fg("section"), "Edit "+cleanUI(string(w.editingField))))
 		for _, boxLine := range strings.Split(textEntry(w.editInput, m.width, "Enter "+string(w.editingField)), "\n") {
@@ -652,124 +690,131 @@ func (m harborModel) remoteWizardCheckPage() uiPage {
 		return p.dockFooter(footerBar, m.height, 0)
 	}
 
-	leftW := max(1, m.width-2)
-	if split {
-		leftW = max(44, min(56, m.width*54/100))
-	} else if m.width > 16 {
-		leftW = max(1, m.width-3)
-	}
-	left := newUIPage(leftW+2, max(available, 34))
-	left.FieldColumn = min(18, max(11, leftW*34/100))
-
-	// Compact Server Check block (all remote-origin strings sanitized via cleanUI).
 	probe := w.probe
-	okMark, warnMark, dotMark := "✓", "!", "·"
-	if asciiUI() {
-		okMark, warnMark, dotMark = "+", "!", "."
-	}
-	left.groupBand("Server check", cleanUI(probe.OS)+"/"+cleanUI(probe.Arch))
-	left.line("  " + paint(fg("ok"), okMark) + " " + paint(fg("text"), "SSH reachable") + "  " + paint(fg("muted"), cleanUI(probe.Target)))
-	if probe.HarborPath != "" {
-		left.line("  " + paint(fg("ok"), okMark) + " " + paint(fg("text"), "Harbor") + "  " + paint(fg("value"), cleanUI(orUnknown(probe.HarborVersion))))
-	} else {
-		left.line("  " + paint(fg("warn"), warnMark) + " " + paint(fg("text"), "Harbor") + "  " + paint(fg("warn"), "Not installed"))
-	}
-	left.line("  " + paint(fg("muted"), dotMark) + " " + paint(fg("text"), "Runtime") + "  " + paint(fg("muted"), cleanUI(remoteProbeRuntimeSummary(probe))))
+	populateCheckLeft := func(left *uiPage, leftW int, narrowBand bool) int {
+		band := func(title, meta string) {
+			if narrowBand {
+				uiNarrowGroupBand(left, title, meta)
+			} else {
+				left.groupBand(title, meta)
+			}
+		}
+		left.FieldColumn = min(18, max(11, leftW*34/100))
 
-	cliSelect := w.resolvedCLISelect()
-	opts := m.wizardCheckOptions()
-	cursor := min(max(0, w.checkCursor), max(0, len(opts)-1))
-	focusedLine := 0
-	lastGroup := ""
-	for i, opt := range opts {
-		if opt.Group != lastGroup {
-			lastGroup = opt.Group
-			switch opt.Group {
-			case "harbor":
-				left.groupBand("Harbor", "")
-			case "clis":
-				left.groupBand("AI CLIs", cliSelect.CountSummary("optional"))
-			case "advanced":
-				left.groupBand("Advanced", "")
-			}
+		// Compact Server Check block (all remote-origin strings sanitized via cleanUI).
+		okMark, warnMark, dotMark := "✓", "!", "·"
+		if asciiUI() {
+			okMark, warnMark, dotMark = "+", "!", "."
 		}
-		id := "remote-opt:" + opt.ID
-		isCur := i == cursor && w.editingField == ""
-		y := len(left.Lines)
-		if i == cursor {
-			focusedLine = y
+		band("Server check", cleanUI(probe.OS)+"/"+cleanUI(probe.Arch))
+		left.line("  " + paint(fg("ok"), okMark) + " " + paint(fg("text"), "SSH reachable") + "  " + paint(fg("muted"), cleanUI(probe.Target)))
+		if probe.HarborPath != "" {
+			left.line("  " + paint(fg("ok"), okMark) + " " + paint(fg("text"), "Harbor") + "  " + paint(fg("value"), cleanUI(orUnknown(probe.HarborVersion))))
+		} else {
+			left.line("  " + paint(fg("warn"), warnMark) + " " + paint(fg("text"), "Harbor") + "  " + paint(fg("warn"), "Not installed"))
 		}
-		switch opt.Kind {
-		case "harbor-mode", "harbor-binary", "cli-source", "advanced":
-			left.controlRow(uiControlRow{
-				ID:         id,
-				Label:      opt.Label,
-				Value:      opt.Value,
-				Cursor:     isCur,
-				Hovered:    m.rowHover == id || strings.HasPrefix(m.rowHover, id+":"),
-				ActivePane: true,
-				Stepper:    opt.Stepper,
-				Drill:      opt.Drill,
-			})
-		case "cli-item":
-			left.multiSelectRow(uiMultiSelectRow{
-				ID:        id,
-				Label:     opt.Label,
-				Hint:      opt.Value,
-				Checked:   opt.Checked,
-				Installed: opt.Installed,
-				ReadOnly:  opt.ReadOnly,
-				Cursor:    isCur,
-				Hovered:   m.rowHover == id,
-				RowWidth:  leftW,
-			})
-		case "cli-more":
-			rs := m.rowStyle(id, isCur, false)
-			arrow := "▸ "
-			if w.moreCLIsOpen {
-				arrow = "▾ "
+		left.line("  " + paint(fg("muted"), dotMark) + " " + paint(fg("text"), "Runtime") + "  " + paint(fg("muted"), cleanUI(remoteProbeRuntimeSummary(probe))))
+
+		cliSelect := w.resolvedCLISelect()
+		opts := m.wizardCheckOptions()
+		cursor := min(max(0, w.checkCursor), max(0, len(opts)-1))
+		focusedLine := 0
+		lastGroup := ""
+		for i, opt := range opts {
+			if opt.Group != lastGroup {
+				lastGroup = opt.Group
+				switch opt.Group {
+				case "harbor":
+					band("Harbor", "")
+				case "clis":
+					band("AI CLIs", cliSelect.CountSummary("optional"))
+				case "advanced":
+					band("Advanced", "")
+				}
 			}
-			ellipsis := "…"
-			if asciiUI() {
-				ellipsis = "."
-				arrow = "> "
+			id := "remote-opt:" + opt.ID
+			isCur := i == cursor && w.editingField == ""
+			y := len(left.Lines)
+			if i == cursor {
+				focusedLine = y
+			}
+			switch opt.Kind {
+			case "harbor-mode", "harbor-binary", "cli-source", "advanced":
+				left.controlRow(uiControlRow{
+					ID:         id,
+					Label:      opt.Label,
+					Value:      opt.Value,
+					Cursor:     isCur,
+					Hovered:    m.rowHover == id || strings.HasPrefix(m.rowHover, id+":"),
+					ActivePane: true,
+					Stepper:    opt.Stepper,
+					Drill:      opt.Drill,
+				})
+			case "cli-item":
+				left.multiSelectRow(uiMultiSelectRow{
+					ID:        id,
+					Label:     opt.Label,
+					Hint:      opt.Value,
+					Checked:   opt.Checked,
+					Installed: opt.Installed,
+					ReadOnly:  opt.ReadOnly,
+					Cursor:    isCur,
+					Hovered:   m.rowHover == id,
+					RowWidth:  leftW,
+				})
+			case "cli-more":
+				rs := m.rowStyle(id, isCur, false)
+				arrow := "▸ "
 				if w.moreCLIsOpen {
-					arrow = "v "
+					arrow = "▾ "
 				}
-			}
-			marker := rs.marker()
-			prefixW := ansi.StringWidth(marker) + ansi.StringWidth(arrow)
-			label := cleanUI(opt.Label)
-			if asciiUI() {
-				label = chromeText(label)
-			}
-			line := paint(rs.style("text"), marker) + paint(rs.style("section"), arrow+label)
-			if opt.Value != "" {
-				valText := cleanUI(opt.Value)
+				ellipsis := "…"
 				if asciiUI() {
-					valText = chromeText(valText)
+					ellipsis = "."
+					arrow = "> "
+					if w.moreCLIsOpen {
+						arrow = "v "
+					}
 				}
-				rem := leftW - prefixW - ansi.StringWidth(label) - 2
-				if rem > 6 {
-					line += "  " + paint(rs.style("muted"), ansi.Truncate(valText, rem, ellipsis))
+				marker := rs.marker()
+				prefixW := ansi.StringWidth(marker) + ansi.StringWidth(arrow)
+				label := cleanUI(opt.Label)
+				if asciiUI() {
+					label = chromeText(label)
 				}
+				line := paint(rs.style("text"), marker) + paint(rs.style("section"), arrow+label)
+				if opt.Value != "" {
+					valText := cleanUI(opt.Value)
+					if asciiUI() {
+						valText = chromeText(valText)
+					}
+					rem := leftW - prefixW - ansi.StringWidth(label) - 2
+					if rem > 6 {
+						line += "  " + paint(rs.style("muted"), ansi.Truncate(valText, rem, ellipsis))
+					}
+				}
+				left.line(line)
+				left.hit(id, 1, y, leftW, 1)
 			}
-			left.line(line)
-			left.hit(id, 1, y, leftW, 1)
 		}
+
+		if w.editingField != "" {
+			left.line("")
+			left.line(paint(fg("section"), "Edit "+string(w.editingField)))
+			for _, boxLine := range strings.Split(textEntry(w.editInput, leftW+2, "Enter "+string(w.editingField)), "\n") {
+				left.line(boxLine)
+			}
+			if len(left.Lines) > 0 {
+				return len(left.Lines) - 1
+			}
+		}
+		return focusedLine
 	}
 
-	if w.editingField != "" {
-		left.line("")
-		left.line(paint(fg("section"), "Edit "+string(w.editingField)))
-		for _, boxLine := range strings.Split(textEntry(w.editInput, leftW+2, "Enter "+string(w.editingField)), "\n") {
-			left.line(boxLine)
-		}
-	}
-
-	if split {
-		rightW := max(1, m.width-leftW-5)
-		right := newUIPage(rightW+2, available)
+	if layout.Split {
+		left, right := layout.newPanes()
+		targetLine := populateCheckLeft(&left, layout.LeftWidth, false)
+		rightTextW := max(12, layout.RightTextWidth())
 		right.line(paint(fg("section"), "Setup summary"))
 		renderDetailKV(&right, "Machine name", orPlaceholder(w.machineName, w.targetParsed.DefaultName), 14)
 		renderDetailKV(&right, "SSH target", w.targetParsed.Target, 14)
@@ -786,12 +831,12 @@ func (m harborModel) remoteWizardCheckPage() uiPage {
 			renderDetailKV(&right, "State dir", w.stateDir, 14)
 		}
 		right.line("")
-		for _, line := range strings.Split(ansi.Wrap("Harbor connects and saves the machine first; selected AI CLIs install afterward so download issues never block connecting.", max(12, rightW), ""), "\n") {
+		for _, line := range strings.Split(ansi.Wrap("Harbor connects and saves the machine first; selected AI CLIs install afterward so download issues never block connecting.", rightTextW, ""), "\n") {
 			right.line(paint(fg("muted"), line))
 		}
 		if len(selNames) > 0 && w.effectiveCLISource() == remoteInstallCNMirror && !probe.HasNPM {
 			right.line("")
-			for _, line := range strings.Split(ansi.Wrap("Warning: npm was not found on the server. China mirror requires npm; switch to Local upload (Codex) or install Node.js first.", max(12, rightW), ""), "\n") {
+			for _, line := range strings.Split(ansi.Wrap("Warning: npm was not found on the server. China mirror requires npm; switch to Local upload (Codex) or install Node.js first.", rightTextW, ""), "\n") {
 				right.line(paint(fg("warn"), line))
 			}
 		} else if len(selNames) > 0 && w.effectiveCLISource() == remoteInstallLocalUpload {
@@ -804,70 +849,29 @@ func (m harborModel) remoteWizardCheckPage() uiPage {
 			}
 			if hasNonCodex {
 				right.line("")
-				for _, line := range strings.Split(ansi.Wrap("Note: Local upload transfers Codex over SSH; other selected CLIs will install from Official source.", max(12, rightW), ""), "\n") {
+				for _, line := range strings.Split(ansi.Wrap("Note: Local upload transfers Codex over SSH; other selected CLIs will install from Official source.", rightTextW, ""), "\n") {
 					right.line(paint(fg("warn"), line))
 				}
 			}
 		}
 		if probe.CodexStatus != nil && probe.CodexStatus.Warning != "" {
 			right.line("")
-			for _, line := range strings.Split(ansi.Wrap("Note: "+cleanUI(probe.CodexStatus.Warning), max(12, rightW), ""), "\n") {
+			for _, line := range strings.Split(ansi.Wrap("Note: "+cleanUI(probe.CodexStatus.Warning), rightTextW, ""), "\n") {
 				right.line(paint(fg("warn"), line))
 			}
 		}
-
-		// Keep focused row or active editor visible when split left overflows.
-		leftStart := 0
-		targetLine := focusedLine
-		if w.editingField != "" && len(left.Lines) > 0 {
-			targetLine = len(left.Lines) - 1
-		}
-		if targetLine >= available {
-			leftStart = targetLine - available + 1
-		}
-		div := paint(fg("border"), " │ ")
-		if asciiUI() {
-			div = paint(fg("border"), " | ")
-		}
-		for i := 0; i < available; i++ {
-			l := ""
-			if leftStart+i < len(left.Lines) {
-				l = left.Lines[leftStart+i]
-			}
-			l = ansi.Truncate(l, leftW, "…")
-			l += strings.Repeat(" ", max(0, leftW-ansi.StringWidth(l)))
-			r := ""
-			if i < len(right.Lines) {
-				r = right.Lines[i]
-			}
-			p.line(l + div + r)
-		}
-		for _, h := range left.Hits {
-			y := h.Y - leftStart
-			if y >= 0 && y < available {
-				p.hit(h.ID, h.X, y+headerLines, h.W, h.H)
-			}
-		}
+		p.columns(left, right, uiColumnsOptions{
+			Height:    available,
+			LeftFocus: targetLine,
+		})
 	} else {
-		// Narrow mode: scroll left.Lines to keep focused option visible with a scroll rail.
-		start := 0
-		if focusedLine >= available {
-			start = focusedLine - available + 1
-		}
-		start = max(0, min(start, max(0, len(left.Lines)-available)))
-		end := min(len(left.Lines), start+available)
-		for i := start; i < end; i++ {
-			p.line(left.Lines[i])
-		}
-		if len(left.Lines) > available {
-			p.scrollRail(headerLines, available, len(left.Lines), start)
-		}
-		for _, h := range left.Hits {
-			y := h.Y - start
-			if y >= 0 && y < available {
-				p.hit(h.ID, h.X, y+headerLines, h.W, h.H)
-			}
-		}
+		narrow := layout.newSinglePane()
+		narrowW := uiNarrowSafeWidth(p.Width)
+		targetLine := populateCheckLeft(&narrow, narrowW, true)
+		p.singleColumn(narrow, uiSingleColumnOptions{
+			Height: available,
+			Focus:  targetLine,
+		})
 	}
 
 	if m.remote.notice != "" {

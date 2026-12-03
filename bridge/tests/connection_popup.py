@@ -2,7 +2,9 @@
 """Connection page popup: owns state; records offline synthetic gateways."""
 import argparse, http.server, os, pathlib, shlex, shutil, subprocess, tempfile, threading, time
 
-p=argparse.ArgumentParser();p.add_argument('--binary',required=True);p.add_argument('--herdr',required=True);p.add_argument('--codex',required=True);p.add_argument('--magpie',required=True);p.add_argument('--no-color',action='store_true');a=p.parse_args()
+from popup_harness import find_owned_herdr_socket, make_canonical_tempdir, str_cells
+
+p=argparse.ArgumentParser();p.add_argument('--binary',required=True);p.add_argument('--herdr',required=True);p.add_argument('--codex',required=True);p.add_argument('--magpie',required=True);p.add_argument('--no-color',action='store_true');p.add_argument('--ascii',action='store_true');a=p.parse_args()
 # Exclusively own the discovery address; never probe an existing service.
 class DiscoveryHandler(http.server.BaseHTTPRequestHandler):
  def do_GET(self): self.send_error(404)
@@ -13,22 +15,9 @@ except OSError:
  print('SKIP: standard discovery port is in use; no existing service contacted')
  raise SystemExit(77)
 threading.Thread(target=discovery.serve_forever,daemon=True).start()
-root=pathlib.Path(tempfile.mkdtemp(prefix='harbor03-smoke-',dir='/tmp')).resolve()
-env={'PATH':'/usr/bin:/bin:/usr/sbin:/sbin','TERM':'xterm-256color','SHELL':'/bin/sh','LANG':'en_US.UTF-8','COLORTERM':'truecolor'}
-if a.no_color:env['NO_COLOR']='1'
-for key,leaf in [('HOME','home'),('XDG_CONFIG_HOME','config'),('XDG_DATA_HOME','data'),('XDG_STATE_HOME','state'),('XDG_CACHE_HOME','cache'),('XDG_RUNTIME_DIR','runtime'),('TMPDIR','tmp'),('CODEX_HOME','codex'),('CODEX_SQLITE_HOME','sqlite')]:
- (root/leaf).mkdir(mode=0o700);env[key]=str(root/leaf)
-(root/'codex/config.toml').write_text('check_for_update_on_startup = false\n')
-(root/'bin').mkdir();shutil.copy2(a.binary,root/'bin/agent-harbor');shutil.copy2(a.herdr,root/'bin/herdr')
-native=pathlib.Path(a.codex)
-assert native.read_bytes()[:4] in (b'\x7fELF',b'\xcf\xfa\xed\xfe',b'\xca\xfe\xba\xbe'), 'use a native Codex binary, never the npm wrapper'
-shutil.copy2(native,root/'bin/codex');(root/'bin/codex').chmod(0o700)
-(root/'bin/herdr').chmod(0o700)
-(root/'bin/agent-harbor').chmod(0o700)
-env['PATH']=str(root/'bin')+':'+env['PATH'];env['AGENT_HARBOR_HERDR_BIN']=str(root/'bin/herdr');env['AGENT_HARBOR_BRIDGE_HOME']=str(root/'harbor')
-shutil.copy2(a.magpie,root/'bin/magpie');env['AGENT_HARBOR_MAGPIE_BIN']=str(root/'bin/magpie')
-external=None;provider=None
-tmux=shutil.which('tmux');sock=str(root/'tmux.sock')
+ascii_mode=a.ascii or os.environ.get('AGENT_HARBOR_ASCII')=='1'
+no_color_mode=a.no_color or ascii_mode
+root=None;external=None;provider=None;tmux=shutil.which('tmux');sock=None;recorded_herdr_socket=(None,None)
 def run(args,check=True):return subprocess.run(list(map(str,args)),env=env,text=True,capture_output=True,check=check)
 def tm(*args):return run([tmux,'-S',sock,*args]).stdout
 def capture():return tm('capture-pane','-p','-t','app:0.0')
@@ -40,18 +29,47 @@ def wait(text):
   time.sleep(.2)
  raise RuntimeError('missing '+text+'\n'+capture())
 try:
+ assert tmux, 'tmux is required'
+ root=make_canonical_tempdir('harbor03-smoke-','/tmp')
+ sock=str(root/'tmux.sock')
+ env={'PATH':'/usr/bin:/bin:/usr/sbin:/sbin','TERM':'xterm-256color','SHELL':'/bin/sh','LANG':'en_US.UTF-8','COLORTERM':'truecolor'}
+ if no_color_mode:env['NO_COLOR']='1'
+ if ascii_mode:env['AGENT_HARBOR_ASCII']='1'
+ for key,leaf in [('HOME','home'),('XDG_CONFIG_HOME','config'),('XDG_DATA_HOME','data'),('XDG_STATE_HOME','state'),('XDG_CACHE_HOME','cache'),('XDG_RUNTIME_DIR','runtime'),('TMPDIR','tmp'),('CODEX_HOME','codex'),('CODEX_SQLITE_HOME','sqlite')]:
+  (root/leaf).mkdir(mode=0o700);env[key]=str(root/leaf)
+ (root/'codex/config.toml').write_text('check_for_update_on_startup = false\n')
+ (root/'bin').mkdir();shutil.copy2(a.binary,root/'bin/agent-harbor');shutil.copy2(a.herdr,root/'bin/herdr')
+ native=pathlib.Path(a.codex)
+ assert native.read_bytes()[:4] in (b'\x7fELF',b'\xcf\xfa\xed\xfe',b'\xca\xfe\xba\xbe'), 'use a native Codex binary, never the npm wrapper'
+ shutil.copy2(native,root/'bin/codex');(root/'bin/codex').chmod(0o700)
+ (root/'bin/herdr').chmod(0o700)
+ (root/'bin/agent-harbor').chmod(0o700)
+ env['PATH']=str(root/'bin')+':'+env['PATH'];env['AGENT_HARBOR_HERDR_BIN']=str(root/'bin/herdr');env['AGENT_HARBOR_BRIDGE_HOME']=str(root/'harbor')
+ shutil.copy2(a.magpie,root/'bin/magpie');env['AGENT_HARBOR_MAGPIE_BIN']=str(root/'bin/magpie')
  launcher=root/'launch.sh'
  launcher.write_text('#!/bin/sh\n'+''.join('export '+key+'='+shlex.quote(value)+'\n' for key,value in env.items())+'agent-harbor\nprintf \"exit %s\\n\" \"$?\"\nexec /bin/sh\n')
  launcher.chmod(0o700)
  tm('new-session','-d','-s','app','-x','160','-y','45',str(launcher))
- out=wait('Harbor ^B a')
+ end_ready=time.time()+25
+ while time.time()<end_ready:
+  out=capture()
+  if recorded_herdr_socket[0] is None and (root/'harbor/herdr').is_dir():
+   recorded_herdr_socket=find_owned_herdr_socket(root/'harbor/herdr')
+  if recorded_herdr_socket[0] is not None and any(tok in out for tok in ('Harbor ^B a','⚓ F2','agents')):
+   break
+  time.sleep(.2)
+ assert recorded_herdr_socket[0] is not None, 'failed to record fixture-owned herdr.sock\n'+capture()
 
  def keys(*items):tm('send-keys','-t','app:0.0',*items);time.sleep(.5)
 
- import json,unicodedata,socket
- def click(label):
-  lines=capture().splitlines();y=next(i for i,line in enumerate(lines) if label in line)
-  prefix=lines[y][:lines[y].index(label)];x=sum(2 if unicodedata.east_asian_width(c) in ('W','F') else 0 if unicodedata.combining(c) else 1 for c in prefix)+1
+ import json,socket
+ sep=' . ' if ascii_mode else ' · '
+ def click(label,from_bottom=False):
+  lines=capture().splitlines()
+  indexed=list(enumerate(lines))
+  if from_bottom:indexed.reverse()
+  y=next(i for i,line in indexed if label in line)
+  prefix=lines[y][:lines[y].index(label)];x=str_cells(prefix)+1
   tm('send-keys','-t','app:0.0','-l',f'\x1b[<0;{x};{y+1}M\x1b[<0;{x};{y+1}m');time.sleep(.4)
  def save(name):(root/(name+'.ansi')).write_text(tm('capture-pane','-e','-p','-t','app:0.0'))
  # Recorded offline external + managed fixtures test truthful failed operations.
@@ -59,11 +77,11 @@ try:
  (root/'harbor/magpie.json').write_text(json.dumps(dict(default='managed',instances=instances)))
  keys('C-b');keys('m');wait('Search gateways');click('External fixture');wait('Selected instance')
  save('connection-external-160')
- click('Start Harbor-managed');wait('Review connection · Start gateway');assert 'Instance  managed' in capture()
- click('Cancel / Back');wait('Search gateways')
- keys('x');wait('Review connection · Stop gateway');assert 'Instance  managed' in capture()
+ click('Start Harbor-managed',from_bottom=True);wait('Review connection'+sep+'Start gateway');assert 'Instance  managed' in capture()
+ click('Cancel / Back',from_bottom=True);wait('Search gateways')
+ keys('x');wait('Review connection'+sep+'Stop gateway');assert 'Instance  managed' in capture()
  keys('Escape');wait('Search gateways')
- keys('w');wait('Review connection · Open web management');assert 'Instance  managed' in capture()
+ keys('w');wait('Review connection'+sep+'Open web management');assert 'Instance  managed' in capture()
  keys('Escape');wait('Search gateways')
  keys('u');assert 'Search gateways' in capture()
  assert json.loads((root/'harbor/magpie.json').read_text())['default']=='managed'
@@ -97,12 +115,12 @@ try:
  external_id=next(i['id'] for i in registry['instances'] if i['address']==address)
  keys('r');wait('Search gateways');keys('/');keys('-l',address);keys('Enter')
  # The selected verified external remains alive while the named managed target starts/stops.
- keys('s');wait('Review connection · Start gateway');keys('Enter');wait('Magpie action completed')
+ keys('s');wait('Review connection'+sep+'Start gateway');time.sleep(.3);keys('Enter');wait('Magpie action completed')
  assert external.poll() is None
  registry=json.loads((root/'harbor/magpie.json').read_text())
  managed=next(i for i in registry['instances'] if i['id']=='managed')
  assert managed['address']!=address
- keys('x');wait('Review connection · Stop gateway');keys('Enter');wait('Magpie action completed')
+ keys('x');wait('Review connection'+sep+'Stop gateway');time.sleep(.3);keys('Enter');wait('Magpie action completed')
  assert external.poll() is None
  with urllib.request.urlopen(address+'/v1/models',timeout=3) as response:catalog=json.load(response)
  assert any('fixture-model' in i['id'] for i in catalog['data'])
@@ -113,22 +131,47 @@ try:
  assert json.loads((root/'harbor/magpie.json').read_text())['default']==external_id
  assert (root/'harbor/sessions.json').read_bytes()==session_bytes
  # Enter the actual upstream management UI and return without stopping it.
- keys('Enter');wait('Review connection · Manage providers');keys('Enter')
+ keys('Enter');wait('Review connection'+sep+'Manage providers');time.sleep(.3);keys('Enter')
  wait('1 agents');keys('2');wait('fixture');save('connection-upstream-160')
  keys('q');wait('Selected instance');assert external.poll() is None
- click('Details');wait('IDENTITY');keys('Escape');wait('Selected instance')
+ click('Details',from_bottom=True);wait('IDENTITY');keys('Escape');wait('Selected instance')
  with urllib.request.urlopen(address+'/v1/models',timeout=3) as response:assert 'fixture-model' in response.read().decode()
  save('connection-return-160')
- for cols,rows in [(100,30),(60,20)]:
+ for cols,rows in [(160,45),(100,30),(80,24),(60,24)]:
   tm('resize-window','-t','app:0','-x',str(cols),'-y',str(rows));time.sleep(.5)
+  frame=capture()
+  ansi_frame=tm('capture-pane','-e','-p','-t','app:0.0')
+  assert '🔌' not in frame, f'legacy decorative emoji remained at {cols}x{rows}:\n{frame}'
+  if no_color_mode:
+   assert '48;2;40;42;51' not in ansi_frame, f'emitted Harbor RGB SGR under NO_COLOR at {cols}x{rows}'
+  else:
+   assert '48;2;40;42;51' in ansi_frame, f'missing Harbor RGB SGR in color mode at {cols}x{rows}'
+  confirm_title='Review connection . Start gateway' if ascii_mode else 'Review connection · Start gateway'
   save('connection-'+str(cols))
-  keys('s');wait('Review connection · Start gateway');save('connection-confirm-'+str(cols));keys('Escape')
- print('PASS real popup external selected real managed start/stop/cancel/offline/future default preserves saved session/sizes',root)
+  keys('s');wait(confirm_title);save('connection-confirm-'+str(cols));keys('Escape');wait('Magpie instances')
+ print('PASS real popup external selected real managed start/stop/cancel/offline/future default preserves saved session across 160x45, 100x30, 80x24, 60x24')
 
 finally:
- if external is not None:external.terminate();external.wait(timeout=10)
- if provider is not None:provider.shutdown();provider.server_close()
- run([root/'bin/agent-harbor','magpie','stop'],check=False)
- run([root/'bin/agent-harbor','stop'],check=False)
- run([tmux,'-S',sock,'kill-server'],check=False)
- discovery.shutdown();discovery.server_close()
+ try:
+  if external is not None:
+   external.terminate()
+   try:external.wait(timeout=10)
+   except subprocess.TimeoutExpired:external.kill();external.wait(timeout=5)
+ except Exception:pass
+ try:
+  if provider is not None:provider.shutdown();provider.server_close()
+ except Exception:pass
+ try:
+  sock_path,sock_id=recorded_herdr_socket
+  if root is not None and sock_path is not None and sock_path.exists():
+   st=sock_path.lstat()
+   if (st.st_dev,st.st_ino)==sock_id and sock_path.resolve().is_relative_to(root):
+    run([root/'bin/agent-harbor','magpie','stop'],check=False)
+    run([root/'bin/agent-harbor','stop'],check=False)
+ except Exception:pass
+ try:
+  if tmux and sock:run([tmux,'-S',sock,'kill-server'],check=False)
+ except Exception:pass
+ try:discovery.shutdown();discovery.server_close()
+ except Exception:pass
+ if root is not None:shutil.rmtree(root,ignore_errors=True)

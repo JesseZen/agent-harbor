@@ -60,6 +60,7 @@ func (m harborModel) updateMagpie(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if m.screen == "magpie-context" {
 		if key == "enter" {
+			m.uiFocus = ""
 			m.screen = "magpie"
 			return m, m.loadInstances()
 		}
@@ -71,6 +72,7 @@ func (m harborModel) updateMagpie(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.screen == "magpie-bind" {
 		if key == "enter" {
 			address := m.input.Value()
+			m.uiFocus = ""
 			m.screen = "magpie-busy"
 			return m, func() tea.Msg { return appMagpieDone{m.service.Magpie("bind", address)} }
 		}
@@ -83,6 +85,7 @@ func (m harborModel) updateMagpie(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		action, id := m.action, m.instanceID
+		m.uiFocus = ""
 		m.screen = "magpie-busy"
 		return m, tea.Exec(managementExec{m.service, action, id}, func(e error) tea.Msg { return appMagpieDone{e} })
 	}
@@ -130,7 +133,7 @@ func (m harborModel) updateMagpie(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m harborModel) magpieView() string {
 	rows := m.instanceRows()
 	if m.screen == "magpie-context-loading" {
-		return "⏳ Identifying current pane…\n\n" + note("Esc cancels.")
+		return "Identifying current pane" + uiColumnEllipsis() + "\n\n" + note("Esc cancels.")
 	}
 	if m.screen == "magpie-context" {
 		return m.notice
@@ -139,11 +142,11 @@ func (m harborModel) magpieView() string {
 		return m.instanceDetails()
 	}
 	if m.screen == "magpie-filter" {
-		return "🔎 Filter Magpie instances\n\n" + m.input.View()
+		return "Filter Magpie instances\n\n" + m.input.View()
 	}
 
 	if m.screen == "magpie-bind" {
-		return "🔌 Bind an external running Magpie\n\n" + m.input.View() + "\n\n" + note("Harbor verifies its configuration identity.") + "\n" + note("It never starts or stops this external instance.")
+		return "Bind an external running Magpie\n\n" + m.input.View() + "\n\n" + note("Harbor verifies its configuration identity.") + "\n" + note("It never starts or stops this external instance.")
 	}
 	if m.screen == "magpie-confirm" {
 		lines := []string{"Review connection · " + map[string]string{"start": "Start gateway", "stop": "Stop gateway", "web": "Open web management", "manage": "Manage providers"}[m.action], "", "Instance  " + m.instanceID, ""}
@@ -172,7 +175,7 @@ func (m harborModel) magpieView() string {
 		}
 		return strings.Join(append(lines, "", keysMark+"enter confirm  esc cancel"), "\n")
 	}
-	lines := []string{fmt.Sprintf("🐦 Magpie instances · %d", len(rows)), m.searchLine(len(rows), len(m.reports))}
+	lines := []string{fmt.Sprintf("Magpie instances · %d", len(rows)), m.searchLine(len(rows), len(m.reports))}
 	count := max(1, m.height-18)
 	start := m.listStart(m.instanceCursor, count)
 	for i := start; i < min(len(rows), start+count); i++ {
@@ -191,23 +194,23 @@ func (m harborModel) magpieView() string {
 	if len(rows) == 0 {
 		lines = append(lines, "No recorded instances.", note("Local Codex is available."))
 	}
-	lines = append(lines, "", "⚡ ACTIONS", keysMark+"s start managed  x stop managed  w managed web", keysMark+"b bind external  u use for new sessions", keysMark+"enter manage providers  r refresh")
+	lines = append(lines, "", "ACTIONS", keysMark+"s start managed  x stop managed  w managed web", keysMark+"b bind external  u use for new sessions", keysMark+"enter manage providers  r refresh")
 	return strings.Join(lines, "\n")
 }
 
-// instanceRow renders "› Name ........ kind · ● health" within the screen width.
+// instanceRow renders "> Name ........ kind · ● health" within the screen width.
 func (m harborModel) instanceRow(r instanceReport, selected bool) string {
 	width := max(20, min(140, m.width-4))
 	mark := "  "
 	if selected {
-		mark = "› "
+		mark = "> "
 	}
 	tail := r.Kind + " · " + statusDot(orUnknown(r.Health))
 	if r.Kind == "" {
 		tail = statusDot(orUnknown(r.Health))
 	}
-	name := ansi.Truncate(cleanUI(mark+r.Name), max(8, width-ansi.StringWidth(tail)-3), "…")
-	return ansi.Truncate(cleanUI(name+strings.Repeat(" ", max(2, width-1-ansi.StringWidth(name)-ansi.StringWidth(tail)))+tail), width, "…")
+	name := ansi.Truncate(cleanUI(mark+r.Name), max(8, width-ansi.StringWidth(tail)-3), uiColumnEllipsis())
+	return ansi.Truncate(cleanUI(name+strings.Repeat(" ", max(2, width-1-ansi.StringWidth(name)-ansi.StringWidth(tail)))+tail), width, uiColumnEllipsis())
 }
 
 func (m harborModel) instanceRows() []instanceReport {
@@ -231,12 +234,12 @@ func (m harborModel) instanceDetails() string {
 		return "No matching instance. Esc returns to the list."
 	}
 	r := rows[min(m.instanceCursor, len(rows)-1)]
-	lines := []string{"🐦 " + r.Name, statusDot(orUnknown(r.Health)), "", "🧩 IDENTITY", kv("Instance", r.ID), kv("Kind", orUnknown(r.Kind)), kv("Identity/status", orUnknown(r.Health))}
+	lines := []string{r.Name, statusDot(orUnknown(r.Health)), "", "IDENTITY", kv("Instance", r.ID), kv("Kind", orUnknown(r.Kind)), kv("Identity/status", orUnknown(r.Health))}
 	if r.Detail != "" {
 		lines = append(lines, note(r.Detail))
 	}
-	lines = append(lines, "", "🔌 GATEWAY", kv("Address", orUnknown(r.Address)), kv("Recorded config", orUnknown(r.ConfigDir)), kv("Executable", orUnknown(r.Executable)), kv("Version", orUnknown(r.Version)),
-		"", "🔎 EVIDENCE", kv("Observed config", orUnknown(r.Probe.ConfigDir)), kv("Identity evidence", orUnknown(r.Probe.ConfigEvidence)))
+	lines = append(lines, "", "GATEWAY", kv("Address", orUnknown(r.Address)), kv("Recorded config", orUnknown(r.ConfigDir)), kv("Executable", orUnknown(r.Executable)), kv("Version", orUnknown(r.Version)),
+		"", "EVIDENCE", kv("Observed config", orUnknown(r.Probe.ConfigDir)), kv("Identity evidence", orUnknown(r.Probe.ConfigEvidence)))
 	if !r.VerifiedAt.IsZero() {
 		lines = append(lines, kv("Recorded verification", r.VerifiedAt.UTC().Format("2006-01-02 15:04:05 UTC")))
 	}

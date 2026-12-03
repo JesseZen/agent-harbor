@@ -1,7 +1,9 @@
 package main
 
 import (
+	"fmt"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 	"strings"
 	"testing"
 )
@@ -167,5 +169,87 @@ func TestAccountPageUsesGlobalProfileSelection(t *testing.T) {
 	m = appKey(m, "enter").(harborModel)
 	if m.activeProfile == nil || *m.activeProfile != bb || m.accountProfile == nil || *m.accountProfile != bb {
 		t.Fatal("Profile/account selections diverged")
+	}
+}
+
+func TestProfilePagesSharedListNarrowRailNoColorAndASCII(t *testing.T) {
+	f := &fakeApplicationService{}
+	var first profileBinding
+	for i := 0; i < 16; i++ {
+		p, err := f.CreateProfile(profileCreateRequest{Name: fmt.Sprintf("Profile-%02d", i), Kind: profileIsolated})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			first = bindingFor(p)
+		}
+		f.KnownInstances = append(f.KnownInstances, magpieInstance{ID: fmt.Sprintf("mp-%02d", i), Name: fmt.Sprintf("Gateway %02d", i)})
+	}
+	f.SelectedProfile = &first
+
+	for _, asciiMode := range []bool{false, true} {
+		if asciiMode {
+			t.Setenv("NO_COLOR", "1")
+			t.Setenv("AGENT_HARBOR_ASCII", "1")
+		} else {
+			t.Setenv("NO_COLOR", "")
+			t.Setenv("AGENT_HARBOR_ASCII", "")
+		}
+		for _, sz := range [][2]int{{105, 33}, {80, 20}, {60, 18}, {46, 14}} {
+			m := newHarborModel(f)
+			m.width, m.height = sz[0], sz[1]
+			m.screen = "profile-list"
+			n, _ := m.Update(m.loadProfiles()())
+			m = n.(harborModel)
+			m.profileCursor = 8
+
+			raw := m.View()
+			if asciiMode && strings.Contains(raw, "\x1b[") {
+				t.Fatalf("profile-list %v emitted ANSI under NO_COLOR", sz)
+			}
+			plain := ansi.Strip(raw)
+			if hasLegacyFieldCursor(plain) {
+				t.Fatalf("profile-list %v leaked legacy p.field cursor:\n%s", sz, plain)
+			}
+			wantTitle := "Harbor · Profiles"
+			if asciiMode {
+				wantTitle = "Harbor . Profiles"
+			}
+			for _, want := range []string{wantTitle, "Current", "Profiles", "Profile-08"} {
+				if !strings.Contains(plain, want) {
+					t.Fatalf("profile-list %v ascii=%v missing %q:\n%s", sz, asciiMode, want, plain)
+				}
+			}
+			sawRail := assertScrollRailGapInView(t, fmt.Sprintf("profile-list/%v/ascii=%v", sz, asciiMode), sz[0], plain)
+			if sz[1] <= 20 && !sawRail {
+				t.Fatalf("profile-list %v expected scroll rail on 12 profiles:\n%s", sz, plain)
+			}
+
+			// Open profile-default via 'd' and verify shared list + narrow rail gap.
+			n, cmd := m.Update(uiKey("d"))
+			m = settleApp(n, cmd).(harborModel)
+			m.profileDefaultCursor = 9
+			defPlain := ansi.Strip(m.View())
+			if hasLegacyFieldCursor(defPlain) {
+				t.Fatalf("profile-default %v leaked legacy cursor:\n%s", sz, defPlain)
+			}
+			defRail := assertScrollRailGapInView(t, fmt.Sprintf("profile-default/%v/ascii=%v", sz, asciiMode), sz[0], defPlain)
+			if sz[1] <= 18 && !defRail {
+				t.Fatalf("profile-default %v expected scroll rail on 13 choices:\n%s", sz, defPlain)
+			}
+
+			// Multi-line wrapped notice on narrow overflowing Profile pages must remain fully visible
+			// and keep a single clean scroll rail without clipping the final notice line.
+			for _, scr := range []string{"profile-list", "profile-default"} {
+				m.screen = scr
+				m.notice = "Profile warning notice with tail marker ZZZ_TAIL_OK that wraps onto multiple lines on narrow screens."
+				noticePlain := ansi.Strip(m.View())
+				normalized := strings.Join(strings.Fields(noticePlain), " ")
+				if sz[1] >= 14 && !strings.Contains(normalized, "ZZZ_TAIL_OK") {
+					t.Fatalf("%s %v clipped wrapped notice tail:\n%s", scr, sz, noticePlain)
+				}
+				assertScrollRailGapInView(t, fmt.Sprintf("%s-notice/%v/ascii=%v", scr, sz, asciiMode), sz[0], noticePlain)
+			}
+		}
 	}
 }

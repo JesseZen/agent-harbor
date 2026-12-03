@@ -683,3 +683,40 @@ func TestEnterRecoveryAGYDetailsHidesCommandBeforePickAndSanitizesTitleUUIDs(t *
 		}
 	}
 }
+
+func TestEnterRecoverySingleCandidateAlignedKVWithoutEmoji(t *testing.T) {
+	for _, asciiMode := range []bool{false, true} {
+		if asciiMode {
+			t.Setenv("NO_COLOR", "1")
+			t.Setenv("AGENT_HARBOR_ASCII", "1")
+		} else {
+			t.Setenv("NO_COLOR", "")
+			t.Setenv("AGENT_HARBOR_ASCII", "")
+		}
+		row := savedReviewFixture()
+		row.CodexConnection = "caller"
+
+		f := &fakeApplicationService{Sessions: []sessionView{row}}
+		m := newHarborModel(f)
+		m.width, m.height, m.sessions = 57, 21, f.Sessions
+		m = appKey(m, "enter").(harborModel)
+		if len(m.recoveryCandidates) != 1 || m.recoveryCursor != 0 {
+			t.Fatalf("expected single auto-selected candidate, got len=%d cursor=%d blocked=%q", len(m.recoveryCandidates), m.recoveryCursor, m.recoveryBlocked)
+		}
+		p := newUIPage(46, 16)
+		m.recoveryBody(&p)
+		rendered := strings.Join(p.Lines, "\n")
+		plain := ansi.Strip(rendered)
+		if strings.Contains(plain, "💬") || strings.Contains(plain, "› ") {
+			t.Fatalf("single-candidate recoveryBody leaked legacy field emoji or cursor:\n%s", plain)
+		}
+		if !strings.Contains(plain, "Conversation") || !strings.Contains(plain, "Saved conversation · 111") {
+			t.Fatalf("single-candidate recoveryBody missing Conversation KV:\n%s", plain)
+		}
+		for i, line := range strings.Split(plain, "\n") {
+			if w := ansi.StringWidth(line); w > uiNarrowSafeWidth(46) {
+				t.Fatalf("line %d exceeded narrow safe width %d > %d: %q", i, w, uiNarrowSafeWidth(46), line)
+			}
+		}
+	}
+}

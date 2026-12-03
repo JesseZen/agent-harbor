@@ -10,6 +10,8 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
+const reviewKVColumn = 18
+
 func (m harborModel) isEnterRecovery() bool {
 	return m.action == "query-resume" && (len(m.recoveryCandidates) > 0 || m.recoveryBlocked != "")
 }
@@ -18,10 +20,17 @@ func (m harborModel) choosingRecoveryTarget() bool {
 	return m.isEnterRecovery() && len(m.recoveryCandidates) > 1 && m.recoveryBlocked == "" && !m.recoveryRetry
 }
 
+func (m harborModel) hasUnchosenRecoveryConflict() bool {
+	if len(m.recoveryCandidates) > 1 {
+		return m.recoveryCursor < 0 || m.recoveryCursor >= len(m.recoveryCandidates)
+	}
+	return m.recoveryBlocked != "" && recoveryConflict(m.reviewed) && m.recoveryCursor < 0
+}
+
 func (m harborModel) showRecoveryCommand() bool {
 	return (m.action == "query-resume" || m.action == "resume") &&
 		(m.recoveryBlocked == "" || claudeMagpieSession(m.reviewed)) &&
-		!(m.choosingRecoveryTarget() && m.recoveryCursor < 0)
+		!m.hasUnchosenRecoveryConflict()
 }
 
 func replaceAllCaseInsensitive(s, old, repl string) string {
@@ -227,20 +236,20 @@ func recoveryCandidateText(candidate recoveryCandidate, knownIDs ...string) stri
 
 func (m harborModel) recoveryBody(p *uiPage) {
 	if m.recoveryBlocked != "" {
-		for _, line := range strings.Split(ansi.Wrap(cleanUI(m.recoveryBlocked), max(1, p.Width-2), ""), "\n") {
-			p.line(paint(fg("warn"), line))
-		}
+		uiWrapRoleLines(p, m.recoveryBlocked, "warn")
 		return
 	}
+	lineW := uiNarrowSafeWidth(p.Width)
+	ellipsis := uiColumnEllipsis()
 	if m.choosingRecoveryTarget() {
 		if m.recoveryCursor < 0 {
 			prompt := "⚠ Choose target (1/2, ↑↓ or click):"
 			if p.Width >= 58 {
 				prompt = "⚠ Multiple conversations — pick 1 or 2 (↑↓ or click):"
 			}
-			p.line(paint(fg("warn"), prompt))
+			p.line(paint(fg("warn"), ansi.Truncate(prompt, lineW, ellipsis)))
 		} else {
-			p.line(paint(fg("section"), "Target selected (1/2 or ↑↓ to switch):"))
+			p.line(paint(fg("section"), ansi.Truncate("Target selected (1/2 or ↑↓ to switch):", lineW, ellipsis)))
 		}
 		knownIDs := make([]string, 0, len(m.recoveryCandidates))
 		for _, c := range m.recoveryCandidates {
@@ -249,18 +258,31 @@ func (m harborModel) recoveryBody(p *uiPage) {
 		for index, candidate := range m.recoveryCandidates {
 			id := "recovery-candidate:" + strconv.Itoa(index)
 			row := m.rowStyle(id, index == m.recoveryCursor, false)
-			p.choiceRow(uiChoiceRow{
+			spec := uiChoiceRow{
 				ID:    id,
 				Key:   strconv.Itoa(index + 1),
 				Label: candidate.Label,
 				Meta:  recoveryCandidateMeta(candidate, knownIDs...),
 				Row:   row,
-			})
+			}
+			if p.Width < 90 && p.Width > 16 {
+				scratch := newUIPage(lineW+2, 2)
+				scratch.choiceRow(spec)
+				y := len(p.Lines)
+				if len(scratch.Lines) > 0 {
+					p.line(scratch.Lines[0])
+				}
+				if !row.disabled {
+					p.hit(id, 1, y, lineW, 1)
+				}
+			} else {
+				p.choiceRow(spec)
+			}
 		}
 	} else if m.recoveryCursor >= 0 && m.recoveryCursor < len(m.recoveryCandidates) {
-		p.field("", "💬", "Conversation", recoveryCandidateText(m.recoveryCandidates[m.recoveryCursor]), false, false)
+		uiReadOnlyKV(p, "Conversation", recoveryCandidateText(m.recoveryCandidates[m.recoveryCursor]), reviewKVColumn)
 	}
 	if m.previousPane.ShellPID > 0 {
-		p.line("The old shell stays open.")
+		uiWrapRoleLines(p, "The old shell stays open.", "text")
 	}
 }

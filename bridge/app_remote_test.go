@@ -146,6 +146,22 @@ func TestRemoteListReconnectAndRemoveConfirmation(t *testing.T) {
 	}
 }
 
+func splitRightColumnJoined(rawView string) string {
+	var parts []string
+	for _, line := range strings.Split(ansi.Strip(rawView), "\n") {
+		if _, right, ok := strings.Cut(line, " │ "); ok {
+			if s := strings.TrimSpace(cleanUI(right)); s != "" {
+				parts = append(parts, s)
+			}
+		} else if _, right, ok := strings.Cut(line, " | "); ok {
+			if s := strings.TrimSpace(cleanUI(right)); s != "" {
+				parts = append(parts, s)
+			}
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
 func TestRemoteAddThreeStepWizardProbeSwitchModeAndComplete(t *testing.T) {
 	svc := &fakeRemoteAppService{
 		fakeApplicationService: &fakeApplicationService{},
@@ -182,10 +198,14 @@ func TestRemoteAddThreeStepWizardProbeSwitchModeAndComplete(t *testing.T) {
 		t.Fatalf("expected remote-add-target, got %s", m.screen)
 	}
 	step1View := cleanUI(m.View())
-	for _, want := range []string{"1 Target", "workbox", "10.0.0.10", "no passwords"} {
+	step1Right := splitRightColumnJoined(m.View())
+	for _, want := range []string{"1 Target", "workbox", "10.0.0.10"} {
 		if !strings.Contains(step1View, want) {
 			t.Fatalf("missing %q in Step 1:\n%s", want, step1View)
 		}
+	}
+	if !strings.Contains(step1Right, "no passwords") {
+		t.Fatalf("missing \"no passwords\" in Step 1 right preview:\n%s", step1View)
 	}
 
 	// Press Enter on first ~/.ssh/config host ("workbox") -> triggers Step 2 probe.
@@ -762,24 +782,25 @@ func TestRemoteTUIHostKeyWarningsAndRecoveryHints(t *testing.T) {
 	next, cmd := m.Update(uiKey("m"))
 	m = drainCmd(next.(harborModel), cmd)
 	detailView := cleanUI(m.View())
+	detailRight := splitRightColumnJoined(m.View())
 	for _, want := range []string{"Host key verification failed", "UserKnownHostsFile /dev/null", "ssh cnb"} {
-		if !strings.Contains(detailView, want) {
-			t.Fatalf("expected %q in remote detail view:\n%s", want, detailView)
+		if !strings.Contains(detailRight, want) {
+			t.Fatalf("expected %q in remote detail preview:\n%s", want, detailView)
 		}
 	}
 
 	// 2. Step 1 wizard preview warns about UserKnownHostsFile /dev/null and StrictHostKeyChecking=no.
 	next, _ = m.Update(uiKey("a"))
 	m = next.(harborModel)
-	previewNull := cleanUI(m.View())
+	previewNull := splitRightColumnJoined(m.View())
 	if !strings.Contains(previewNull, "UserKnownHostsFile /dev/null") {
-		t.Fatalf("expected Step 1 preview warning for /dev/null:\n%s", previewNull)
+		t.Fatalf("expected Step 1 preview warning for /dev/null:\n%s", cleanUI(m.View()))
 	}
 	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
 	m = next.(harborModel)
-	previewNo := cleanUI(m.View())
+	previewNo := splitRightColumnJoined(m.View())
 	if !strings.Contains(previewNo, "StrictHostKeyChecking=no is overridden") {
-		t.Fatalf("expected Step 1 preview warning for StrictHostKeyChecking=no:\n%s", previewNo)
+		t.Fatalf("expected Step 1 preview warning for StrictHostKeyChecking=no:\n%s", cleanUI(m.View()))
 	}
 
 	// 3. Step 2 probe error renders dedicated host-key guidance without duplicating generic Tip.
@@ -1972,4 +1993,156 @@ func TestRemoteWizardStep2MultiSelectPersistenceMouseAndNarrowRail(t *testing.T)
 			})
 		}
 	})
+}
+
+func TestRemoteListAndStep1SharedColumnsNarrowRailAndASCII(t *testing.T) {
+	prevProfile := lipgloss.ColorProfile()
+	t.Cleanup(func() { lipgloss.SetColorProfile(prevProfile) })
+
+	machines := make([]remoteMachine, 14)
+	hosts := make([]sshConfigHost, 14)
+	for i := 0; i < 14; i++ {
+		machines[i] = remoteMachine{
+			ID:      fmt.Sprintf("prof-%02d", i),
+			Label:   fmt.Sprintf("node-%02d", i),
+			Target:  fmt.Sprintf("dev@10.0.0.%d", 10+i),
+			Session: herdrSession,
+			Enabled: true,
+			Status:  "reachable",
+		}
+		hosts[i] = sshConfigHost{
+			Alias:    fmt.Sprintf("host-%02d", i),
+			HostName: fmt.Sprintf("10.0.1.%d", 10+i),
+			User:     "dev",
+		}
+	}
+	svc := &fakeRemoteAppService{
+		fakeApplicationService: &fakeApplicationService{},
+		mockRemoteMachineService: mockRemoteMachineService{
+			machines: machines,
+			sshHosts: hosts,
+		},
+	}
+
+	for _, asciiMode := range []bool{false, true} {
+		if asciiMode {
+			t.Setenv("NO_COLOR", "1")
+			t.Setenv("AGENT_HARBOR_ASCII", "1")
+			lipgloss.SetColorProfile(termenv.Ascii)
+		} else {
+			t.Setenv("NO_COLOR", "")
+			_ = os.Unsetenv("NO_COLOR")
+			t.Setenv("AGENT_HARBOR_ASCII", "")
+			_ = os.Unsetenv("AGENT_HARBOR_ASCII")
+			lipgloss.SetColorProfile(termenv.TrueColor)
+		}
+		for _, sz := range [][2]int{{100, 30}, {100, 20}, {80, 20}, {60, 20}, {46, 15}} {
+			m := newRemoteTestModel(svc)
+			m.width, m.height = sz[0], sz[1]
+			m.screen = "remote-list"
+			m.remote.machines = machines
+			m.remote.cursor = 10
+
+			listPage, _ := m.remotePage()
+			listPlain := ansi.Strip(listPage.view())
+			div := " │ "
+			if asciiMode {
+				div = " | "
+			}
+			if sz[0] >= 90 {
+				if !strings.Contains(listPlain, div) {
+					t.Fatalf("remote-list %v ascii=%v missing shared column divider:\n%s", sz, asciiMode, listPlain)
+				}
+				if sz[1] <= 20 {
+					sawLeftRail := false
+					for _, ln := range strings.Split(listPlain, "\n") {
+						leftPart, _, ok := strings.Cut(ln, div)
+						if !ok {
+							continue
+						}
+						r := []rune(leftPart)
+						if len(r) >= 2 && (r[len(r)-1] == '█' || r[len(r)-1] == '│' || r[len(r)-1] == '#' || r[len(r)-1] == '|') {
+							sawLeftRail = true
+							if r[len(r)-2] != ' ' {
+								t.Fatalf("remote-list %v ascii=%v left rail lacked 1-cell gap: %q", sz, asciiMode, leftPart)
+							}
+						}
+					}
+					if !sawLeftRail {
+						t.Fatalf("remote-list %v ascii=%v expected left scroll rail on overflowing split list:\n%s", sz, asciiMode, listPlain)
+					}
+					for _, hit := range listPage.Hits {
+						if strings.HasPrefix(hit.ID, "remote-row:") && hit.X+hit.W > 43 {
+							t.Fatalf("remote-list %v hit %+v overlapped left rail", sz, hit)
+						}
+					}
+				}
+			}
+			if sz[0] < 90 {
+				if !strings.Contains(listPlain, "Remote machines") {
+					t.Fatalf("remote-list %v missing pinned header:\n%s", sz, listPlain)
+				}
+				sawRail := false
+				for _, ln := range strings.Split(listPlain, "\n") {
+					r := []rune(ln)
+					if len(r) >= 2 && (r[len(r)-1] == '█' || r[len(r)-1] == '│' || r[len(r)-1] == '#' || r[len(r)-1] == '|') {
+						sawRail = true
+						if r[len(r)-2] != ' ' {
+							t.Fatalf("remote-list %v ascii=%v touched rail without gap: %q", sz, asciiMode, ln)
+						}
+					}
+				}
+				if !sawRail {
+					t.Fatalf("remote-list %v ascii=%v expected scroll rail on 14 machines:\n%s", sz, asciiMode, listPlain)
+				}
+			}
+
+			m.openRemoteAddWizard()
+			m.remote.wizard.hostCursor = 10
+			step1Page, _ := m.remotePage()
+			step1Plain := ansi.Strip(step1Page.view())
+			if sz[0] >= 90 {
+				if !strings.Contains(step1Plain, div) {
+					t.Fatalf("remote-add-target %v ascii=%v missing shared column divider:\n%s", sz, asciiMode, step1Plain)
+				}
+				if sz[1] <= 20 {
+					sawLeftRail := false
+					for _, ln := range strings.Split(step1Plain, "\n") {
+						leftPart, _, ok := strings.Cut(ln, div)
+						if !ok {
+							continue
+						}
+						r := []rune(leftPart)
+						if len(r) >= 2 && (r[len(r)-1] == '█' || r[len(r)-1] == '│' || r[len(r)-1] == '#' || r[len(r)-1] == '|') {
+							sawLeftRail = true
+							if r[len(r)-2] != ' ' {
+								t.Fatalf("remote-add-target %v ascii=%v left rail lacked 1-cell gap: %q", sz, asciiMode, leftPart)
+							}
+						}
+					}
+					if !sawLeftRail {
+						t.Fatalf("remote-add-target %v ascii=%v expected left scroll rail on overflowing split Step 1:\n%s", sz, asciiMode, step1Plain)
+					}
+				}
+			}
+			if sz[0] < 90 {
+				if !strings.Contains(step1Plain, "SSH hosts") {
+					t.Fatalf("remote-add-target %v missing pinned SSH hosts header:\n%s", sz, step1Plain)
+				}
+				sawRail := false
+				for _, ln := range strings.Split(step1Plain, "\n") {
+					r := []rune(ln)
+					if len(r) >= 2 && (r[len(r)-1] == '█' || r[len(r)-1] == '│' || r[len(r)-1] == '#' || r[len(r)-1] == '|') {
+						sawRail = true
+						if r[len(r)-2] != ' ' {
+							t.Fatalf("remote-add-target %v ascii=%v touched rail without gap: %q", sz, asciiMode, ln)
+						}
+					}
+				}
+				if !sawRail {
+					t.Fatalf("remote-add-target %v ascii=%v expected scroll rail on 14 hosts:\n%s", sz, asciiMode, step1Plain)
+				}
+			}
+		}
+	}
 }

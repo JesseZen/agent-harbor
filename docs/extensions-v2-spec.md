@@ -11,7 +11,7 @@
 
 | 编号 | 决策主题 | 已敲定方案 |
 |---|---|---|
-| D1 | 顶层纳管分类 | 二级导航横条固定 5 栏：**`1 Skills` · `2 Hooks` · `3 MCP` · `4 Plugins` · `5 Rules & Agents`**。本期完整落地前 4 栏；`5 Rules & Agents` 保留导航入口与干净占位视图，暂不实现读写逻辑。 |
+| D1 | 顶层纳管分类 | 二级导航横条固定 5 栏：**`1 Skills` · `2 Hooks` · `3 MCP` · `4 Plugins` · `5 Rules & Agents`**。`5 Rules & Agents` 提供浏览、创建和外部编辑。 |
 | D2 | 客户端覆盖边界 | 本期支持 **`Shared (~/.agents)`**、**`Codex`（各隔离/既有 Profile）** 与 **`Antigravity (agy)`（共享环境）**，并支持叠加**项目目录**。**暂不实现 `Claude Code` 适配**（仅在后端接口保留扩展点，避免与并行开发的 Claude worktree 产生冲突）。 |
 | D3 | 作用域与页面布局（方案 A） | 页面顶部放置紧凑「**环境切换（`Env`）+ 项目目录切换（`Project`）**」与「**二级五栏横条**（`Tab`/`Shift+Tab` 或数字 `1`–`5` 切换，保留顶栏 `←→/hl` 给主 Tab）」；下方采用 Harbor 标准**左列表 │ 右实时预览**双栏布局（`<90` 列窄屏自动收为单栏，按 `Enter` 看详情）。全局/Profile 与项目级配置均可读写，新增资产默认落全局，可选落当前项目。 |
 | D4 | `1 Skills` 与内置技能拆分 | 目录搜索走 `skills.sh` JSON 接口；安装/更新/卸载**优先由纯 Go 直接拉取 Git/压缩包并安全落盘**（零 Node 强依赖，后台异步流式反馈，告别 `tea.ExecProcess` 闪退清屏；兼容已有 `skills` CLI）；支持单边全局目录（如仅在 `~/.gemini/config/skills`）一键软链共享至 `~/.agents/skills`。Harbor 内置 `agent-harbor` 技能拆分为**精简主 `SKILL.md` + `references/` 按需子文档**，并在主文件中立死「同客户端优先内置子代理、跨客户端或切异构路由/独立窗格才调 `ah new --pane`」的分流规则。 |
@@ -53,7 +53,7 @@ const (
 	extCatHooks   extensionCategory = "hooks"
 	extCatMCP     extensionCategory = "mcp"
 	extCatPlugins extensionCategory = "plugins"
-	extCatRules   extensionCategory = "rules" // 本期仅占位入口
+	extCatRules   extensionCategory = "rules"
 )
 
 type extensionEnvKind string
@@ -292,11 +292,14 @@ bridge/skills/agent-harbor/
 
 ---
 
-### 4.5 `5 Rules & Agents`（本期占位入口）
+### 4.5 `5 Rules & Agents`
 
-- 二级分类横条第 5 项固定显示 `5 Rules & Agents`，可通过 `5`、`Tab` 或鼠标点击切入；
-- 切入后按 [agents/tui.md](agents/tui.md) 空态规范渲染单行低调说明：`Rules (AGENTS.md / GEMINI.md) and custom agents management pending.`；
-- 本期不发起磁盘扫描或编辑动作，底栏仅展示常规环境/分类切换与帮助提示。
+- **Shared** 只列项目共用的 `AGENTS.md`。未选项目时，提示用 `w` 选项目，或用 `e` 切到客户端环境管理个人规则和自定义 agents。
+- **Codex** 列所选 Profile 的 `$CODEX_HOME/AGENTS.md` 与项目各级 `AGENTS.md`。每层已有的 `AGENTS.override.md` 单独列出，并标明其对同目录基础规则的优先级。自定义 agents 来自 `$CODEX_HOME/agents/*.toml` 与项目原生 `.codex/agents/*.toml`。
+- **Antigravity** 列已有的 `~/.gemini/AGENTS.md`、`<agyConfigDir>/AGENTS.md` 和项目规则。个人规则默认在现有 AGY 配置目录中创建，通常为 `~/.gemini/config/`。个人 `<agyConfigDir>/agents/` 和项目 `.agents/agents/` 均识别 `<name>.md` 与 `<name>/agent.md`。
+- 项目发现只沿所选目录到最近 Git 根的祖先链。Git worktree 使用自身的 Git 根，非 Git 项目只查所选目录。同名 agents 按完整路径保留并显示来源。
+- 宽屏看右侧预览，窄屏按 `Enter` 看详情。可便捷创建的缺失规则显示为 `Missing`。`a` 打开创建表单，提交前显示完整目标路径，按 `Tab` 切换可用目标。Codex agents 使用 TOML 模板，AGY agents 使用带 YAML frontmatter 的 `<name>/agent.md` 模板。`E` 使用 `$VISUAL` 或 `$EDITOR`，缺失规则先创建父目录，退出后刷新。
+- 插件附带的 agents 归入 `4 Plugins`。本版动作限于查看、创建与编辑独立文件。
 
 ---
 
@@ -315,10 +318,10 @@ ah skill sync [--dir /abs/skills/root] [--project /abs/repo] [--json]
 ah ext status [--env shared|codex:<profile>|agy] [--project /abs/repo] [--json]
 
 # 新增：列出指定分栏的脱敏结构化条目
-ah ext list <skills|hooks|mcp|plugins> [--env shared|codex:<profile>|agy] [--project /abs/repo] [--json]
+ah ext list <skills|hooks|mcp|plugins|rules> [--env shared|codex:<profile>|agy] [--project /abs/repo] [--json]
 ```
 
-**输出安全契约**：`ah ext list mcp --json` 等所有 CLI 输出统一经过脱敏层，`env` 仅输出键名列表与已配置布尔状态，绝不输出明文密钥值。
+**输出安全契约**：`ah ext list mcp --json` 等所有 CLI 输出统一经过脱敏层，`env` 仅输出键名列表与已配置布尔状态，绝不输出明文密钥值。`ah ext list rules` 输出路径、来源、存在状态和优先级，`ah ext status` 计入已存在的规则与 agents。
 
 ---
 
@@ -332,7 +335,7 @@ ah ext list <skills|hooks|mcp|plugins> [--env shared|codex:<profile>|agy] [--pro
   - `bridge/skills/agent-harbor/`：编写拆分后的精简主 `SKILL.md`（含原生子代理优先分流铁律）+ 4 份 `references/*.md`，更新 `bridge/skill.go` 实现 `//go:embed` 目录树哈希比对、`ah skill` 与 `ah skill sync`。
 - **并行子代理包**：
   - **子代理 A（Skills 纯 Go 引擎，`bridge/extensions_skills.go`）**：多源扫描（`~/.agents/skills`、`$CODEX_HOME/skills`、`~/.gemini/config/skills`、项目 `.agents/skills`）、单边技能软链共享、纯 Go `git clone` / tarball 安全落盘（`os.OpenRoot`）与 `.harbor-skill.json` 更新机制。
-  - **子代理 B（方案 A 统一 UI 骨架，`bridge/app_extensions_ui.go`）**：顶部 `Env + Project` 切换器、二级五栏横条（含 `5 Rules & Agents` 占位）、左右双栏实时预览、流式进度反馈及四尺寸自适应。
+  - **子代理 B（方案 A 统一 UI 骨架，`bridge/app_extensions_ui.go`）**：顶部 `Env + Project` 切换器、二级五栏横条、左右双栏实时预览、流式进度反馈及四尺寸自适应。
 - **M1 门禁**：`go vet`、`GOWORK=off go test -race ./...` 通过；隔离环境验证 Codex 与 AGY 切换、内置技能拆分同步、纯 Go 本地 Git 仓库安装/更新/卸载及四尺寸 ANSI 渲染复核。
 
 ### Milestone 2：`2 Hooks` 全栈（系统桥接一键修复 + Herdr 原生通知对接 + `hooks.json` 试跑 + 外层脚本钩子）

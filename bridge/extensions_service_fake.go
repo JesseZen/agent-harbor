@@ -19,6 +19,25 @@ func (f *fakeApplicationService) HookTemplatesV2(_ context.Context, scope extens
 	return append([]hookTemplate(nil), hookTemplatesForClient(client)...), nil
 }
 
+func (f *fakeApplicationService) InspectRulesV2(_ context.Context, scope extensionScope) (rulesSnapshot, error) {
+	norm := normalizeExtensionScope(scope)
+	snap, _, _ := fakeScopeLookup(f.ExtRulesV2, norm)
+	snap.Scope = norm
+	if snap.Entries == nil {
+		snap.Entries = []rulesEntry{}
+	}
+	return snap, f.extCall("ext-rules-inspect:" + norm.scopeKey())
+}
+
+func (f *fakeApplicationService) CreateRulesV2(_ context.Context, scope extensionScope, target rulesCreateTarget, name string) (string, error) {
+	file, err := target.file(name)
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(target.location.root, file)
+	return path, f.extCall("ext-rules-create:" + scope.scopeKey() + ":" + path)
+}
+
 func (f *fakeApplicationService) ResolveExtensionConfigPathV2(_ context.Context, scope extensionScope, category extensionCategory, itemConfigPath string) (string, error) {
 	norm := normalizeExtensionScope(scope)
 	if err := f.extCall("ext-resolve-config:" + string(category)); err != nil {

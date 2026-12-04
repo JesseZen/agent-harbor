@@ -205,6 +205,9 @@ func TestExtensionsV2CategoryScopeNavigationAndCaching(t *testing.T) {
 			Plugins: []pluginEntry{{ID: "reviewer@team", Name: "reviewer", Client: "codex", Installed: true, Enabled: true}},
 		},
 	}
+	f.ExtRulesV2 = map[string]rulesSnapshot{
+		"codex:" + b1.ProfileID: {Entries: []rulesEntry{{Name: "AGENTS.md", Kind: rulesKindRule, Source: "Personal", Path: "/profiles/work/AGENTS.md"}}},
+	}
 
 	m := newHarborModel(f)
 	m.width, m.height = 120, 32
@@ -232,9 +235,9 @@ func TestExtensionsV2CategoryScopeNavigationAndCaching(t *testing.T) {
 		{"2", extCatHooks, "Herdr Identity Hook"},
 		{"3", extCatMCP, "github"},
 		{"4", extCatPlugins, "reviewer"},
-		{"5", extCatRules, "Rules (AGENTS.md / GEMINI.md) and custom agents management pending."},
+		{"5", extCatRules, "AGENTS.md"},
 		{"tab", extCatSkills, "code-review"},
-		{"shift+tab", extCatRules, "Rules (AGENTS.md / GEMINI.md) and custom agents management pending."},
+		{"shift+tab", extCatRules, "AGENTS.md"},
 	} {
 		n, cmd = m.Update(uiKey(step.key))
 		m = settleApp(n, cmd).(harborModel)

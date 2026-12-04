@@ -148,6 +148,14 @@ def seed_extensions_fixture(root: pathlib.Path, bin_dir: pathlib.Path) -> None:
         )
 
     codex_dir = root / "codex"
+    (codex_dir / "AGENTS.md").write_text("Rules fixture before edit\n", encoding="utf-8")
+    editor = bin_dir / "fixture-editor"
+    editor.write_text(
+        '#!/bin/sh\nprintf "%s" "$1" > "$HOME/edited-path"\n'
+        'printf "Rules fixture after edit\\n" > "$1"\n',
+        encoding="utf-8",
+    )
+    editor.chmod(0o700)
     (codex_dir / "config.toml").write_text(
         'check_for_update_on_startup = false\n\n'
         '[mcp_servers.github]\n'
@@ -260,6 +268,7 @@ def main():
             exe.chmod(0o700)
 
         seed_extensions_fixture(root, bin_dir)
+        env["VISUAL"] = str(bin_dir / "fixture-editor")
 
         bridge_home = root / "harbor"
         env["PATH"] = f"{bin_dir}:{env['PATH']}"
@@ -336,6 +345,28 @@ def main():
             ws.keys("4")
             ws.wait("Plugins")
             ws.snapshot("extensions-plugins", cols)
+
+            ws.keys("5")
+            ws.wait("AGENTS.md")
+            if inner_cols < 90:
+                ws.keys("Enter")
+            ws.wait("Rules fixture before edit" if idx == 0 else "Rules fixture after edit")
+            ws.snapshot("extensions-rules", cols)
+            if inner_cols < 90:
+                ws.keys("Escape")
+
+            if idx == 0:
+                ws.keys("E")
+                ws.wait("Rules fixture after edit")
+                assert (root / "home" / "edited-path").read_text() == str(root / "codex" / "AGENTS.md")
+                ws.keys("a")
+                ws.wait("Create Agent")
+                ws.keys("-l", "reviewer")
+                ws.wait("reviewer.toml")
+                ws.snapshot("extensions-add-agent", cols)
+                ws.keys("Enter")
+                ws.wait("Created reviewer.toml")
+                assert (root / "codex" / "agents" / "reviewer.toml").is_file()
 
             if idx == 0:
                 # Exercise Skills Discover (`d`) against the local mock skills catalog server.

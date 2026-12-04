@@ -319,7 +319,7 @@ func TestExtensionsCLIErrorHandlingAndHelp(t *testing.T) {
 		{"no args", nil, "Usage:"},
 		{"unknown subcommand", []string{"bogus"}, "unknown ext subcommand"},
 		{"list missing category", []string{"list"}, "expected category"},
-		{"list invalid category", []string{"list", "rules"}, "unsupported ext list category"},
+		{"list invalid category", []string{"list", "unknown"}, "unsupported ext list category"},
 		{"invalid env", []string{"status", "--env", "unknown-env"}, "invalid --env"},
 		{"bare codex env", []string{"status", "--env", "codex"}, "invalid --env"},
 		{"empty codex profile", []string{"status", "--env", "codex:"}, "requires a Profile ID or name"},

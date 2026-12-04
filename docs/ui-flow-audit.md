@@ -1,5 +1,11 @@
 # UI 实机走查 — 2026-11-17
 
+## `Extensions › 5 Rules & Agents`（2026-12-04）
+
+第 5 栏已接入 Shared、Codex Profile 与 Antigravity。列表显示来源和缺失状态，详情显示文件路径、Codex override 优先级和正文。`a` 打开创建表单，`E` 调用外部编辑器并在退出后刷新。
+
+macOS arm64 的隔离 Herdr 0.9.5 / tmux 3.6b 弹窗在 `160×45`、`100×30`、`80×24` 和 `60×24` 通过彩色与无色 ASCII 验证。宽屏用假编辑器核对实际路径和刷新结果，并通过创建表单写入 Codex agent。定向 Go 测试覆盖 Git worktree、Profile 隔离、AGY 两种 agent 布局、Shared 引导、缺失规则的编辑和 CLI。Linux 及客户端加载新模板待实测。 [弹窗验收脚本](../bridge/tests/extensions_popup.py)
+
 ## 合并 main 后的 Accounts 与 Connections（2026-12-04）
 
 - Accounts 保留登出后的全部名册，刷新额度也只清除激活标记。Codex 额度按账号更新，单行 401 和超时使用合并列。隔离 Herdr/tmux 用四种外层尺寸验证登出、重新选用保存账号、失败重试与回环 OAuth 续期。 [验收步骤](../bridge/tests/README.md#accounts-popup)

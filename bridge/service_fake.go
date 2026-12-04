@@ -56,6 +56,7 @@ type fakeApplicationService struct {
 	ExtHerdrNotifDelay         int
 	ExtHerdrNotifSound         bool
 	ExtMCPV2                   map[string]mcpSnapshot
+	ExtRulesV2                 map[string]rulesSnapshot
 	ExtMCPProbeResult          *mcpProbeResult
 	ExtMCPProbeResults         map[string]mcpProbeResult
 	ExtMCPCopyPlan             *mcpCopyPlan
@@ -880,6 +881,14 @@ func (f *fakeApplicationService) ExtensionStatusSummary(ctx context.Context, sco
 	if pl, _, ok := fakeScopeLookup(f.ExtPluginsV2, norm); ok {
 		summary.PluginCount = len(pl.Plugins)
 		summary.Warnings = append(summary.Warnings, pl.Warnings...)
+	}
+	if rules, _, ok := fakeScopeLookup(f.ExtRulesV2, norm); ok {
+		for _, entry := range rules.Entries {
+			if entry.Exists {
+				summary.RulesCount++
+			}
+		}
+		summary.Warnings = append(summary.Warnings, rules.Warnings...)
 	}
 	_ = ctx
 	return summary, nil

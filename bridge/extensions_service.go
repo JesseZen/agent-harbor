@@ -16,7 +16,7 @@ import (
 )
 
 // extensionsV2Service is the unified backend service interface for Extensions v2
-// (Skills, Hooks, MCP, Plugins, and Config Editor) across Shared, Codex Profile,
+// (Skills, Hooks, MCP, Plugins, Rules & Agents, and Config Editor) across Shared, Codex Profile,
 // and Antigravity scopes.
 type extensionsV2Service interface {
 	// Scope & Summary
@@ -65,6 +65,10 @@ type extensionsV2Service interface {
 	RunPluginActionV2(context.Context, extensionScope, string, string) (extensionCommandOutcome, error)
 	PlanPluginSyncV2(context.Context, profileBinding, profileBinding) (pluginSyncPlan, error)
 	ExecutePluginSyncV2(context.Context, pluginSyncPlan) (pluginSyncResult, error)
+
+	// Rules & Agents
+	InspectRulesV2(context.Context, extensionScope) (rulesSnapshot, error)
+	CreateRulesV2(context.Context, extensionScope, rulesCreateTarget, string) (string, error)
 
 	// Editor helper
 	ResolveExtensionConfigPathV2(context.Context, extensionScope, extensionCategory, string) (string, error)
@@ -219,7 +223,7 @@ func (h harborService) ExtensionScopes(_ context.Context) ([]extensionScope, err
 }
 
 // ExtensionStatusSummary aggregates system bridge health and item counts across
-// skills, hooks, MCP servers, and plugins for the selected scope.
+// skills, hooks, MCP servers, plugins, rules and custom agents for the selected scope.
 func (h harborService) ExtensionStatusSummary(ctx context.Context, scope extensionScope) (extensionStatusSummary, error) {
 	scope = normalizeExtensionScope(scope)
 	if scope.EnvKind == extEnvCodex {
@@ -297,6 +301,21 @@ func (h harborService) ExtensionStatusSummary(ctx context.Context, scope extensi
 	} else {
 		summary.PluginCount = len(pluginsSnap.Plugins)
 		addWarnings(pluginsSnap.Warnings...)
+	}
+
+	rules, err := h.inspectRules(ctx, scope, false)
+	if err != nil {
+		if ctx.Err() != nil {
+			return summary, ctx.Err()
+		}
+		addWarnings("rules: " + err.Error())
+	} else {
+		for _, entry := range rules.Entries {
+			if entry.Exists {
+				summary.RulesCount++
+			}
+		}
+		addWarnings(rules.Warnings...)
 	}
 
 	return summary, nil
@@ -1685,7 +1704,10 @@ func (h harborService) ExecutePluginSyncV2(ctx context.Context, plan pluginSyncP
 
 // ResolveExtensionConfigPathV2 returns the editable configuration file path for
 // the selected item or falls back to the scope's primary Hooks / MCP config file.
-func (h harborService) ResolveExtensionConfigPathV2(_ context.Context, scope extensionScope, category extensionCategory, itemConfigPath string) (string, error) {
+func (h harborService) ResolveExtensionConfigPathV2(ctx context.Context, scope extensionScope, category extensionCategory, itemConfigPath string) (string, error) {
+	if category == extCatRules {
+		return h.prepareRulesEditorPath(ctx, scope, itemConfigPath)
+	}
 	if trimmed := strings.TrimSpace(itemConfigPath); trimmed != "" {
 		return trimmed, nil
 	}

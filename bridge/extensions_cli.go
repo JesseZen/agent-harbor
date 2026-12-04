@@ -14,7 +14,7 @@ import (
 
 const extensionsCLIUsage = `Usage:
   ah ext status [--env shared|codex:<profile-id-or-name>|agy] [--project /abs/repo] [--json]
-  ah ext list <skills|hooks|mcp|plugins> [--env shared|codex:<profile-id-or-name>|agy] [--project /abs/repo] [--json]`
+  ah ext list <skills|hooks|mcp|plugins|rules> [--env shared|codex:<profile-id-or-name>|agy] [--project /abs/repo] [--json]`
 
 type extensionsProfileLister interface {
 	Profiles() ([]profile, error)
@@ -206,13 +206,13 @@ func runExtensionsListCommand(
 	}
 	pos = append(pos, fs.Args()...)
 	if len(pos) != 1 {
-		return fmt.Errorf("expected category <skills|hooks|mcp|plugins>\n%s", extensionsCLIUsage)
+		return fmt.Errorf("expected category <skills|hooks|mcp|plugins|rules>\n%s", extensionsCLIUsage)
 	}
 	category := extensionCategory(strings.ToLower(strings.TrimSpace(pos[0])))
 	switch category {
-	case extCatSkills, extCatHooks, extCatMCP, extCatPlugins:
+	case extCatSkills, extCatHooks, extCatMCP, extCatPlugins, extCatRules:
 	default:
-		return fmt.Errorf("unsupported ext list category %q (expected skills, hooks, mcp, or plugins)", pos[0])
+		return fmt.Errorf("unsupported ext list category %q (expected skills, hooks, mcp, plugins, or rules)", pos[0])
 	}
 
 	scope, profileName, err := resolveExtensionScopeFlag(ctx, svc, profSvc, *envFlag, *projectFlag)
@@ -266,6 +266,16 @@ func runExtensionsListCommand(
 			return writeExtensionsJSON(stdout, snap)
 		}
 		return writePluginsTable(stdout, snap, profileName)
+
+	case extCatRules:
+		snap, err := svc.InspectRulesV2(ctx, scope)
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeExtensionsJSON(stdout, snap)
+		}
+		return writeRulesTable(stdout, snap, profileName)
 	}
 	return nil
 }
@@ -328,8 +338,8 @@ func writeExtensionsStatusTable(w io.Writer, summary extensionStatusSummary, pro
 	if summary.BuiltInSkill != "" {
 		builtInNote = fmt.Sprintf(" (built-in: %s)", summary.BuiltInSkill)
 	}
-	fmt.Fprintf(w, "Counts:      Skills %d%s · Hooks %d · MCP %d · Plugins %d\n",
-		summary.SkillCount, builtInNote, summary.HookCount, summary.MCPCount, summary.PluginCount)
+	fmt.Fprintf(w, "Counts:      Skills %d%s · Hooks %d · MCP %d · Plugins %d · Rules & Agents %d\n",
+		summary.SkillCount, builtInNote, summary.HookCount, summary.MCPCount, summary.PluginCount, summary.RulesCount)
 
 	if len(summary.Bridges) > 0 {
 		fmt.Fprintln(w, "\nSystem Bridges:")
@@ -525,6 +535,34 @@ func writePluginsTable(w io.Writer, snap pluginsSnapshot, profileName string) er
 	}
 	if err := tw.Flush(); err != nil {
 		return err
+	}
+	writeWarningsFooter(w, snap.Warnings)
+	return nil
+}
+
+func writeRulesTable(w io.Writer, snap rulesSnapshot, profileName string) error {
+	writeScopeHeader(w, snap.Scope, profileName)
+	if len(snap.Entries) == 0 {
+		if snap.Scope.EnvKind == extEnvShared && snap.Scope.ProjectDir == "" {
+			fmt.Fprintln(w, "Select a project with --project, or use --env for personal rules and custom agents.")
+		} else {
+			fmt.Fprintln(w, "No rules or custom agents found.")
+		}
+	} else {
+		tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
+		fmt.Fprintln(tw, "NAME\tKIND\tSOURCE\tSTATE\tPATH")
+		for _, entry := range snap.Entries {
+			state := entry.Priority
+			if !entry.Exists {
+				state = "Missing"
+			} else if state == "" {
+				state = "Present"
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", cleanUI(entry.Name), entry.Kind, cleanUI(entry.Source), state, cleanUI(entry.Path))
+		}
+		if err := tw.Flush(); err != nil {
+			return err
+		}
 	}
 	writeWarningsFooter(w, snap.Warnings)
 	return nil

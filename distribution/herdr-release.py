@@ -100,15 +100,22 @@ def api(endpoint, *, token=None, payload=None, missing_ok=False):
     if payload is not None:
         command.extend(["--method", "POST", "--input", "-"])
     env = dict(os.environ, GH_TOKEN=token) if token else None
-    proc = subprocess.run(
-        command, input=compact(payload) if payload is not None else None,
-        env=env, text=True, capture_output=True,
-    )
-    if proc.returncode:
+    # Only retry reads. An interrupted dispatch may have already started a build.
+    attempts = 3 if payload is None else 1
+    for attempt in range(attempts):
+        proc = subprocess.run(
+            command, input=compact(payload) if payload is not None else None,
+            env=env, text=True, capture_output=True,
+        )
+        if proc.returncode == 0:
+            return json.loads(proc.stdout)
         if missing_ok and "(HTTP 404)" in proc.stderr:
             return None
-        raise ValueError(f"GitHub API failed for {endpoint}: {proc.stderr.strip()}")
-    return json.loads(proc.stdout)
+        is_http_error = "(HTTP " in proc.stderr
+        is_retryable = not is_http_error or re.search(r"\(HTTP (429|5\d\d)\)", proc.stderr)
+        if not is_retryable or attempt + 1 == attempts:
+            raise ValueError(f"GitHub API failed for {endpoint}: {proc.stderr.strip()}")
+        time.sleep(2 ** attempt)
 
 
 def published(plan):

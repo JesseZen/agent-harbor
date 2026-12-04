@@ -342,7 +342,7 @@ func testSessionsContentPresentation(t *testing.T) {
 	g := m.sessionGeometry()
 	row, _ := m.selectedRow()
 	plainHeader := m.previewHeader(open, g.right)
-	frame := m.previewPane(row, g)
+	frame, _ := m.previewPane(row, g)
 	snippetIndex := len(plainHeader)
 	highlight := "\x1b[1;38;2;" + brandRGB() + "m"
 	palettePrefix := paint(fg("value"), "First ")
@@ -368,20 +368,16 @@ func testSessionsContentPresentation(t *testing.T) {
 	if strings.Contains(narrowLine, " · content") || !strings.Contains(narrowLine, "[Offline]") {
 		t.Fatalf("content marker used the warning's space: %q", narrowLine)
 	}
-	// Arm the one-shot mouse cache to exercise the key even without Update invalidating it.
-	m.hitCache.armMotionPreview()
 	m.filter = "second"
 	if view := ansi.Strip(m.View().Content); strings.Contains(view, "First Needle") || !strings.Contains(view, "Second") {
 		t.Fatalf("query reused old preview lines:\n%s", view)
 	}
-	m.hitCache.armMotionPreview()
 	m.contentSnapshot = &sessionContentSnapshot{Entries: map[string]sessionContentEntry{
 		open.ID: {Text: "second revised", display: "Second Revised"},
 	}}
 	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "Second Revised") || strings.Contains(view, "Intermixed") {
 		t.Fatalf("snapshot reused old preview lines:\n%s", view)
 	}
-	m.hitCache.armMotionPreview()
 	m.filter = ""
 	if strings.Contains(ansi.Strip(m.View().Content), "Second Revised") {
 		t.Fatal("clearing query retained a cached snippet")

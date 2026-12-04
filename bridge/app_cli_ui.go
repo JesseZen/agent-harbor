@@ -310,7 +310,6 @@ func (m harborModel) cliListPage() uiPage {
 		bottomLines = append(bottomLines, ansi.Truncate(statusLine, max(1, p.Width-2), "…"))
 	}
 
-	innerW := max(1, p.Width-2)
 	if len(m.cli.statuses) == 0 {
 		if m.cli.loading {
 			p.emptyState("Probing installed CLI clients…")
@@ -348,13 +347,14 @@ func (m harborModel) cliListPage() uiPage {
 		}
 		left.groupBand(bandTitle, bandMeta)
 		left.PinnedTop = 1
-		for i, entry := range entries {
+		for i, entry := range entries[start:end] {
+			i += start
 			id := entry.hitID()
 			y := len(left.Lines)
 			if entry.isToggle {
-				left.line(m.renderCLIToggleRow(entry, layout.LeftWidth, i == m.cli.cursor, leftActive, m.rowHover == id))
+				left.line(m.renderCLIToggleRow(entry, layout.LeftWidth, i == m.cli.cursor, leftActive, m.viewportHovered(uiRect{ID: id, X: 1, Y: len(p.Lines) + y, W: layout.LeftWidth, H: 1})))
 			} else {
-				left.line(m.renderCLIRow(entry.status, layout.LeftWidth, i == m.cli.cursor, leftActive, m.rowHover == id))
+				left.line(m.renderCLIRow(entry.status, layout.LeftWidth, i == m.cli.cursor, leftActive, m.viewportHovered(uiRect{ID: id, X: 1, Y: len(p.Lines) + y, W: layout.LeftWidth, H: 1})))
 			}
 			left.hit(id, 1, y, layout.LeftWidth, 1)
 		}
@@ -371,24 +371,23 @@ func (m harborModel) cliListPage() uiPage {
 
 		res := p.columns(left, right, uiColumnsOptions{
 			Height:      bodyH,
-			LeftFocus:   m.cli.cursor + 1,
 			RightScroll: m.cli.previewScroll,
 			RightPaneID: "cli-pane:right",
 		})
 		rightMaxScroll = res.RightMaxScroll
+		p.pointerHover = uiRect{X: 1, Y: len(p.Lines) - bodyH + 1, W: layout.LeftWidth, H: bodyH - 1}
 	} else {
 		narrow := layout.newSinglePane()
-		rowW := innerW
-		if len(entries) > bodyH && uiColumnNeedsRailGap(p.Width, innerW) {
-			rowW = max(1, innerW-1)
-		}
+		rowW := uiSingleColumnTextWidth(p.Width, len(entries) > bodyH)
+		start := clampScroll(m.cli.cursor-bodyH+1, 0, max(0, len(entries)-bodyH))
+		p.pointerHover = uiRect{X: 1, Y: len(p.Lines), W: rowW, H: min(bodyH, len(entries))}
 		for i, entry := range entries {
 			id := entry.hitID()
 			y := len(narrow.Lines)
 			if entry.isToggle {
-				narrow.line(m.renderCLIToggleRow(entry, rowW, i == m.cli.cursor, true, m.rowHover == id))
+				narrow.line(m.renderCLIToggleRow(entry, rowW, i == m.cli.cursor, true, m.viewportHovered(uiRect{ID: id, X: 1, Y: len(p.Lines) + y - start, W: rowW, H: 1})))
 			} else {
-				narrow.line(m.renderCLIRow(entry.status, rowW, i == m.cli.cursor, true, m.rowHover == id))
+				narrow.line(m.renderCLIRow(entry.status, rowW, i == m.cli.cursor, true, m.viewportHovered(uiRect{ID: id, X: 1, Y: len(p.Lines) + y - start, W: rowW, H: 1})))
 			}
 			narrow.hit(id, 1, y, rowW, 1)
 		}
@@ -406,6 +405,7 @@ func (m harborModel) cliListPage() uiPage {
 	out := p.finish(0)
 	if split {
 		out.MaxScroll = rightMaxScroll
+		out.wheel.rightX = 1 + layout.LeftWidth + uiColumnDividerWidth
 	}
 	return out
 }

@@ -275,13 +275,12 @@ func (m harborModel) extBuildSkillEntries() ([]extListEntry, int, int) {
 
 	addSkillRows := func(skills []skillEntry, firstHasHeader bool, parentFoldKey string) {
 		for i := range skills {
-			it := skills[i]
 			entries = append(entries, extListEntry{
 				index:         flatIdx,
 				first:         firstHasHeader && i == 0,
 				top:           vTop,
 				kind:          "skill",
-				skill:         &it,
+				skill:         &skills[i],
 				parentFoldKey: parentFoldKey,
 			})
 			vTop += 2
@@ -723,9 +722,10 @@ func (m harborModel) extensionsDiscoverPage() uiPage {
 		winCursor = max(0, min(m.ext.discoverScroll, len(items)-1))
 	}
 	p.list(uiListSpec{
-		Items:  items,
-		Height: listH,
-		Cursor: winCursor,
+		Pointer: m.mousePosition,
+		Items:   items,
+		Height:  listH,
+		Cursor:  winCursor,
 		WindowStartFn: func(_, _ int) (int, bool) {
 			return m.ext.discoverScroll, true
 		},

@@ -15,15 +15,11 @@ func (m harborModel) additionalPage() (uiPage, bool) {
 	return uiPage{}, false
 }
 func (m harborModel) additionalPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
-	if p, ok := m.additionalPage(); ok {
-		if mouse, ok := msg.(tea.MouseMsg); ok {
-			event := toUIMouseEvent(mouse)
-			if event.Kind == uiMouseClick && event.Button == tea.MouseLeft {
-				if target := p.target(event.X, event.Y); strings.HasPrefix(target, "nav:") {
-					next, cmd := m.activateSessions(target)
-					return next, cmd, true
-				}
-			}
+	if click, ok := msg.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft &&
+		m.screen != "sessions" && m.screen != "sessions-more" {
+		if target := m.cachedHitTarget(click.X, click.Y); strings.HasPrefix(target, "nav:") {
+			next, cmd := m.activateSessions(target)
+			return next, cmd, true
 		}
 	}
 	for _, update := range []func(tea.Msg) (tea.Model, tea.Cmd, bool){m.codexOptionsInput, m.agyOptionsInput, m.claudeSessionModelInput, m.cliPageInput, m.profilePageInput, m.extensionsPageInput, m.newSessionPageInput, m.remotePageInput, m.modelRacePageInput, m.connectionPageInput, m.accountsPageInput, m.secondaryPageInput} {

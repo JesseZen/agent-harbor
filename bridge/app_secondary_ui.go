@@ -234,6 +234,16 @@ func (m harborModel) secondaryPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 		next, cmd := m.requestRefresh()
 		return next, cmd, true
 	}
+	if _, delta, wheel := wheelDelta(msg); wheel {
+		switch m.screen {
+		case "new-project-loading", "detail", "help", "delete-history", "rename", "filter", "error", "busy":
+			if m.screen != "busy" {
+				m.scroll = clampScroll(m.scroll, delta, m.mousePageState().MaxScroll)
+			}
+			return m, nil, true
+		}
+		return m, nil, false
+	}
 	_, _, actions, ok := m.secondaryContent()
 	if !ok {
 		return m, nil, false
@@ -242,13 +252,8 @@ func (m harborModel) secondaryPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 	switch v := msg.(type) {
 	case tea.MouseMsg:
 		event := toUIMouseEvent(v)
-		if event.Kind == uiMouseWheel && event.Button == tea.MouseWheelDown {
-			key = "down"
-		} else if event.Kind == uiMouseWheel && event.Button == tea.MouseWheelUp {
-			key = "up"
-		} else if event.Kind == uiMouseClick && event.Button == tea.MouseLeft {
-			p, _ := m.secondaryPage()
-			id := p.target(event.X, event.Y)
+		if event.Kind == uiMouseClick && event.Button == tea.MouseLeft {
+			id := m.cachedHitTarget(event.X, event.Y)
 			m.uiFocus = id
 			key = strings.TrimPrefix(id, "secondary:")
 			if id == "" {

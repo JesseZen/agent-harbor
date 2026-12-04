@@ -200,9 +200,10 @@ func TestStoppedPreviewRemainsVisibleAfterArchive(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("archived preview: ok=%v err=%v", ok, err)
 	}
-	model := harborModel{preview: previewState{stoppedTarget: target, frame: frame}}
+	model := harborModel{hitCache: newUIHitCache(), preview: previewState{stoppedTarget: target, frame: frame}}
 	geometry := sessionColumns(102, 20)
-	if rendered := strings.Join(model.previewPane(sessionRow{View: view}, geometry), "\n"); !strings.Contains(rendered, marker) || !strings.Contains(rendered, "Last screen") {
+	lines, _ := model.previewPane(sessionRow{View: view}, geometry)
+	if rendered := strings.Join(lines, "\n"); !strings.Contains(rendered, marker) || !strings.Contains(rendered, "Last screen") {
 		t.Fatalf("archived preview did not render: %q", rendered)
 	}
 }

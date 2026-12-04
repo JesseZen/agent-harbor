@@ -332,25 +332,16 @@ func (m harborModel) connectionPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 		if m.screen == "magpie-confirm" && time.Since(m.reviewOpenedAt) < 200*time.Millisecond {
 			return m, nil, true
 		}
-		if mouse.Kind == uiMouseWheel && mouse.Button == tea.MouseWheelDown {
-			p, _ := m.connectionPage()
-			m.scroll = clampScroll(m.scroll, 1, p.MaxScroll)
+		if _, delta, wheel := wheelDelta(v); wheel {
+			m.scroll = clampScroll(m.scroll, delta, m.mousePageState().MaxScroll)
 			return m, nil, true
 		}
-		if mouse.Kind == uiMouseWheel && mouse.Button == tea.MouseWheelUp {
-			p, _ := m.connectionPage()
-			m.scroll = clampScroll(m.scroll, -1, p.MaxScroll)
-			return m, nil, true
-		}
-		p, _ := m.connectionPage()
-		id := p.target(mouse.X, mouse.Y)
-		if mouse.Kind == uiMouseMotion {
-			m.uiHover = strings.TrimPrefix(id, "nav:")
-			return m, nil, true
-		}
-		if mouse.Kind == uiMouseClick && mouse.Button == tea.MouseLeft && id != "" {
-			n, c := m.connectionActivate(id)
-			return n, c, true
+		if mouse.Kind == uiMouseClick && mouse.Button == tea.MouseLeft {
+			id := m.cachedHitTarget(mouse.X, mouse.Y)
+			if id != "" {
+				n, c := m.connectionActivate(id)
+				return n, c, true
+			}
 		}
 		return m, nil, true
 	case tea.KeyPressMsg:

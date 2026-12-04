@@ -117,6 +117,7 @@ func (m harborModel) profilePage() (uiPage, bool) {
 			}
 		}
 		p.list(uiListSpec{
+			Pointer:       m.mousePosition,
 			Items:         items,
 			Height:        count,
 			Cursor:        m.profileDefaultCursor,
@@ -183,6 +184,7 @@ func (m harborModel) profilePage() (uiPage, bool) {
 		}
 	}
 	p.list(uiListSpec{
+		Pointer:       m.mousePosition,
 		Items:         items,
 		Height:        count,
 		Cursor:        m.profileCursor,
@@ -249,18 +251,12 @@ func (m harborModel) profilePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 				m.profileDefaultCursor = max(0, min(len(m.profileInstances), m.profileDefaultCursor+delta))
 				return m, nil, true
 			case "profile-bind", "profile-new", "profile-rename":
-				page, _ := m.profilePage()
-				m.scroll = clampScroll(m.scroll, delta, page.MaxScroll)
+				m.scroll = clampScroll(m.scroll, delta, m.mousePageState().MaxScroll)
 				return m, nil, true
 			}
 		}
-		if event.Kind == uiMouseMotion {
-			page, _ := m.profilePage()
-			m.uiHover = strings.TrimPrefix(page.target(event.X, event.Y), "nav:")
-			return m, nil, true
-		}
 		if event.Kind == uiMouseClick && event.Button == tea.MouseLeft {
-			page, _ := m.profilePage()
+			page := m.mousePageState()
 			id := page.target(event.X, event.Y)
 			if strings.HasPrefix(id, "nav:") {
 				n, c := m.activateSessions(id)

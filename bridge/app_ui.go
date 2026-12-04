@@ -24,16 +24,14 @@ func (r uiRect) contains(x, y int) bool { return x >= r.X && x < r.X+r.W && y >=
 
 type uiPage struct {
 	Width, Height int
-	MaxScroll     int // derived from content and the actual wrapped footer
-	ListStart     int // first row of the rendered list window
-	FieldColumn   int
-	PinnedTop     int // header rows pinned above scrollable body
-	Lines         []string
-	Hits          []uiRect
-	Actions       []uiAction
-	Hint, Focus   string
-	chromeReady   bool
-	tooSmall      bool
+	uiPageState
+	FieldColumn int
+	PinnedTop   int // header rows pinned above scrollable body
+	Lines       []string
+	Actions     []uiAction
+	Hint, Focus string
+	chromeReady bool
+	tooSmall    bool
 }
 
 func uiCycle(current string, ids []string, reverse bool) string {
@@ -65,7 +63,7 @@ func (p *uiPage) hit(id string, x, y, w, h int) {
 		p.Hits = append(p.Hits, uiRect{x, y, w, h, id})
 	}
 }
-func (p uiPage) target(x, y int) string {
+func (p uiPageState) target(x, y int) string {
 	for _, r := range p.Hits {
 		if r.contains(x, y) {
 			return r.ID
@@ -98,6 +96,11 @@ func (p uiPage) dockFooter(footer uiPage, height, scroll int) uiPage {
 	out.PinnedTop = pinned
 	out.MaxScroll = max(0, len(bodyLines)-bodyAvail)
 	out.ListStart = p.ListStart
+	out.wheel = p.wheel
+	if start == 0 {
+		out.pointerHover = p.pointerHover
+	}
+	out.document = uiDocumentHits{hits: p.Hits, top: pinned, end: available}
 	out.Actions = append(append([]uiAction{}, p.Actions...), footer.Actions...)
 	out.Lines = append(out.Lines, p.Lines[:pinned]...)
 	out.Lines = append(out.Lines, bodyLines[start:min(len(bodyLines), start+bodyAvail)]...)

@@ -92,11 +92,14 @@ type settingsModel struct {
 	profileSummary        string
 	cliSummary            string
 	backupSummary         string
+	hitCache              *uiHitCache
+	pointer               *tea.Mouse
 }
 
 func newSettingsModel() settingsModel {
 	m := settingsModel{
 		width:          80,
+		hitCache:       newUIHitCache(),
 		height:         24,
 		values:         defaultShortcuts(),
 		input:          textinput.New(),
@@ -260,14 +263,52 @@ func (m settingsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			msg = navigationKey(key)
 		}
 	}
+	if m.hitCache == nil {
+		m.hitCache = newUIHitCache()
+	}
+	if mouse, steps, wheel := wheelDelta(msg); wheel {
+		pos := mouse.Mouse()
+		if burst, ok := msg.(wheelBurstMsg); ok && burst.pointer != nil {
+			pos = *burst.pointer
+		}
+		state := m.mousePageState()
+		hover := state.target(pos.X, pos.Y)
+		scroll := clampScroll(m.scroll, steps, state.MaxScroll)
+		if m.scroll == scroll {
+			if m.hover == hover {
+				m.hitCache.reuseView()
+			}
+			m.hover = hover
+			return m, nil
+		}
+		m.scroll = scroll
+		if m.help || m.details || m.backupOpen || m.bindingsOpen {
+			m.hover = state.targetAfterScroll(pos.X, pos.Y, scroll)
+		} else {
+			m.hover, m.pointer = hover, &pos
+		}
+		page := m.layout()
+		m.pointer = nil
+		m.hover = page.target(pos.X, pos.Y)
+		m.hitCache.publish("settings", m.width, m.height, page.uiPageState, uiFrame{view: page.view(), rowHover: m.hover, ready: true})
+		return m, nil
+	}
+	if motion, ok := msg.(tea.MouseMotionMsg); ok {
+		target := m.mousePageState().target(motion.X, motion.Y)
+		if m.hover == target {
+			m.hitCache.reuseView()
+		}
+		m.hover = target
+		return m, nil
+	}
+	m.hitCache.discardReadyView()
 	n, cmd := m.update(msg)
+	n.hitCache.invalidate()
 	if !n.hasUnsaved() {
 		n.unsavedWarn = false
 	}
-	layout := n.layout()
-	n.scroll = max(0, min(n.scroll, layout.MaxScroll))
-	if burst, ok := msg.(wheelBurstMsg); ok && burst.pointer != nil {
-		n.hover = layout.target(burst.pointer.X, burst.pointer.Y)
+	if n.scroll != 0 {
+		n.scroll = clampScroll(n.scroll, 0, n.layout().MaxScroll)
 	}
 	_, resized := msg.(tea.WindowSizeMsg)
 	if !n.help && !n.details && !n.searching && !n.herdrSearching && !n.editing &&
@@ -307,10 +348,6 @@ func (m *settingsModel) revealSelection() {
 }
 
 func (m settingsModel) update(msg tea.Msg) (settingsModel, tea.Cmd) {
-	if _, steps, wheel := wheelDelta(msg); wheel {
-		m.scroll += steps
-		return m, nil
-	}
 	if isBackupAsyncMsg(msg) {
 		return m.handleBackupMsg(msg)
 	}
@@ -476,14 +513,10 @@ func (m settingsModel) update(msg tea.Msg) (settingsModel, tea.Cmd) {
 
 func (m settingsModel) updateMouse(v tea.MouseMsg) (settingsModel, tea.Cmd) {
 	event := toUIMouseEvent(v)
-	target := m.layout().target(event.X, event.Y)
-	if event.Kind == uiMouseMotion {
-		m.hover = target
-		return m, nil
-	}
 	if event.Kind != uiMouseClick || event.Button != tea.MouseLeft || m.busy || m.backup.busy {
 		return m, nil
 	}
+	target := m.mousePageState().target(event.X, event.Y)
 	switch target {
 	case winBackID:
 		return m.update(uiKey("esc"))
@@ -909,6 +942,8 @@ func (m settingsModel) overviewLayout() uiPage {
 		text     string
 		hitID    string
 		isCursor bool
+		item     int
+		active   bool
 	}
 	var rLines []rightLine
 	showSectionHeaders := !split && m.height >= 16
@@ -933,7 +968,7 @@ func (m settingsModel) overviewLayout() uiPage {
 		}
 		for _, item := range secItems {
 			rLines = append(rLines, rightLine{
-				text:     m.renderSettingsRow(item, rightW, isActive),
+				item: item, active: isActive,
 				hitID:    "control:" + strconv.Itoa(item),
 				isCursor: item == m.cursor && !m.searching,
 			})
@@ -1008,14 +1043,21 @@ func (m settingsModel) overviewLayout() uiPage {
 		}
 		rIdx := scrollTop + i
 		if rIdx < len(rLines) {
-			rText := rLines[rIdx].text
-			line += rText
-			if rLines[rIdx].hitID != "" {
-				hitX := 1
-				if split {
-					hitX = 1 + leftW + dividerW
+			row := rLines[rIdx]
+			if row.hitID == "" {
+				line += row.text
+			} else {
+				hitX := 1 + leftW + dividerW
+				hit := uiRect{ID: row.hitID, X: hitX, Y: y, W: rightW, H: 1}
+				copy := m
+				if m.pointer != nil {
+					copy.hover = ""
+					if hit.contains(m.pointer.X, m.pointer.Y) {
+						copy.hover = hit.ID
+					}
 				}
-				p.hit(rLines[rIdx].hitID, hitX, y, rightW, 1)
+				line += copy.renderSettingsRow(row.item, rightW, row.active)
+				p.hit(hit.ID, hit.X, hit.Y, hit.W, hit.H)
 			}
 		}
 		p.line(line)
@@ -1052,6 +1094,7 @@ func (m settingsModel) bindingContent() uiPage {
 		}
 		p.shortcuts([]uiAction{{ID: "accept", Key: "Enter", Label: "Apply to draft", Primary: true}, {ID: "back", Key: "Esc", Label: "Cancel edit"}}, "")
 	} else {
+
 		height := p.Height
 		p.Height = max(height, len(keys)+2)
 		for i := 0; i <= len(keys); i++ {
@@ -1082,11 +1125,26 @@ func (m settingsModel) bindingContent() uiPage {
 	return p
 }
 
+func (m settingsModel) mousePageState() uiPageState {
+	if p, ok := m.hitCache.lookupPage("settings", m.width, m.height); ok {
+		return p
+	}
+	p := m.layout()
+	m.hitCache.publish("settings", m.width, m.height, p.uiPageState, uiFrame{})
+	return p.uiPageState
+}
+
 func (m settingsModel) View() tea.View {
-	view := tea.NewView(m.layout().view())
-	view.AltScreen = true
-	view.MouseMode = tea.MouseModeAllMotion
-	return view
+	if m.hitCache == nil {
+		return mouseView(m.layout().view())
+	}
+	out, ok := m.hitCache.takeView("settings", m.width, m.height, m.hover, "")
+	if !ok {
+		page := m.layout()
+		out = page.view()
+		m.hitCache.publish("settings", m.width, m.height, page.uiPageState, uiFrame{view: out, rowHover: m.hover})
+	}
+	return mouseView(out)
 }
 
 func runSettingsApp() error {

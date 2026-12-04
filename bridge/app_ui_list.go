@@ -231,6 +231,7 @@ type uiListSpec struct {
 	Cursor        int
 	ShowGroups    bool
 	Query         string
+	Pointer       *tea.Mouse
 	EmptyText     string
 	FieldColumn   int
 	ListStartFn   func(cursorVisualIdx, capacity int) int
@@ -378,9 +379,7 @@ func renderUIListRow(it uiListItem, iconSlotW, col, lineW int, query string) str
 	return rendered
 }
 
-// list renders a searchable, optionally grouped list using Bubbles viewport
-// windowing, smart group-band pull-in, narrow right-edge scrollRail breathing
-// gap, and exact per-row mouse hit registration.
+// list windows logical rows before rendering and preserves group-band pull-in.
 func (p *uiPage) list(spec uiListSpec) {
 	if len(spec.Items) == 0 {
 		p.ListStart = 0
@@ -440,39 +439,33 @@ func (p *uiPage) list(spec uiListSpec) {
 		col = uiListAutoColumn(spec.Items, prefixW, lineW)
 	}
 
-	renderedLines := make([]string, len(visual))
-	for i, row := range visual {
+	p.ListStart, p.MaxScroll = start, maxStart
+	listTop := len(p.Lines)
+	end := min(len(visual), start+capacity)
+	if spec.Pointer != nil {
+		p.pointerHover = uiRect{X: 1, Y: listTop, W: lineW, H: end - start}
+	}
+	contentW := max(1, p.Width-2)
+	for _, row := range visual[start:end] {
+		var line string
 		if row.isGroup {
 			scratch := newUIPage(bandW, 1)
 			scratch.groupBand(row.title, strconv.Itoa(row.count))
-			if len(scratch.Lines) > 0 {
-				renderedLines[i] = scratch.Lines[0]
+			line = scratch.Lines[0]
+		} else {
+			it := spec.Items[row.itemIdx]
+			hit := uiRect{ID: it.ID, X: 1, Y: len(p.Lines), W: lineW, H: 1}
+			if spec.Pointer != nil {
+				it.Row.hovered = !it.Row.disabled && it.ID != "" && hit.contains(spec.Pointer.X, spec.Pointer.Y)
 			}
-			continue
-		}
-		renderedLines[i] = renderUIListRow(spec.Items[row.itemIdx], iconSlotW, col, lineW, spec.Query)
-	}
-
-	visibleHeight := min(capacity, len(visual))
-	contentW := max(1, p.Width-2)
-	visible, actualStart, maxScroll := renderViewportLines(renderedLines, contentW, visibleHeight, start)
-	p.ListStart = actualStart
-	p.MaxScroll = maxScroll
-
-	listTop := len(p.Lines)
-	for i, line := range visible {
-		rowY := len(p.Lines)
-		p.line(line)
-		visIdx := actualStart + i
-		if visIdx >= 0 && visIdx < len(visual) && !visual[visIdx].isGroup {
-			it := spec.Items[visual[visIdx].itemIdx]
-			if !it.Row.disabled && it.ID != "" {
-				p.hit(it.ID, 1, rowY, lineW, 1)
+			line = renderUIListRow(it, iconSlotW, col, lineW, spec.Query)
+			if !it.Row.disabled {
+				p.hit(hit.ID, hit.X, hit.Y, hit.W, hit.H)
 			}
 		}
+		p.line(line + strings.Repeat(" ", max(0, contentW-ansi.StringWidth(line))))
 	}
-
 	if overflows {
-		p.scrollRail(listTop, len(visible), len(visual), actualStart)
+		p.scrollRail(listTop, end-start, len(visual), start)
 	}
 }

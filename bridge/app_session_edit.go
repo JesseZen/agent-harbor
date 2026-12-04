@@ -177,19 +177,17 @@ func (m harborModel) claudeSessionModelInput(msg tea.Msg) (tea.Model, tea.Cmd, b
 	case claudeModelScreen:
 		return m.connectionSelectorInput(msg)
 	case claudeRestartScreen:
+		if _, delta, wheel := wheelDelta(msg); wheel {
+			m.scroll = clampScroll(m.scroll, delta, m.mousePageState().MaxScroll)
+			return m, nil, true
+		}
 		key := ""
 		switch v := msg.(type) {
 		case tea.KeyPressMsg:
 			key = v.String()
-		case tea.MouseMsg:
-			event := toUIMouseEvent(v)
-			if event.Kind == uiMouseWheel && event.Button == tea.MouseWheelDown {
-				key = "down"
-			} else if event.Kind == uiMouseWheel && event.Button == tea.MouseWheelUp {
-				key = "up"
-			} else if event.Kind == uiMouseClick && event.Button == tea.MouseLeft {
-				p, _ := m.claudeSessionModelPage()
-				key = strings.TrimPrefix(p.target(event.X, event.Y), "claude-restart:")
+		case tea.MouseClickMsg:
+			if v.Button == tea.MouseLeft {
+				key = strings.TrimPrefix(m.cachedHitTarget(v.X, v.Y), "claude-restart:")
 			}
 		}
 		switch key {

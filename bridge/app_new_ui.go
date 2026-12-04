@@ -457,6 +457,7 @@ func (m harborModel) newSessionPage() (uiPage, bool) {
 			}
 		}
 		p.list(uiListSpec{
+			Pointer:       m.mousePosition,
 			Items:         listItems,
 			Height:        count,
 			Cursor:        cursor,
@@ -581,6 +582,7 @@ func (m harborModel) newSessionPage() (uiPage, bool) {
 			}
 		}
 		p.list(uiListSpec{
+			Pointer:       m.mousePosition,
 			Items:         listItems,
 			Height:        count,
 			Cursor:        cursor,

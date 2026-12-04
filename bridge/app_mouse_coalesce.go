@@ -128,8 +128,7 @@ func (c *mouseCoalescer) Filter(model tea.Model, msg tea.Msg) tea.Msg {
 			}
 			region, batch := mouseWheelTarget(model, v)
 			if !batch {
-				c.resetFrame()
-				return msg
+				return c.before(msg)
 			}
 			pointer := event.Mouse
 			c.pointer = &pointer
@@ -221,21 +220,13 @@ func mouseWheelTarget(model tea.Model, mouse tea.MouseMsg) (mouseWheelRegion, bo
 		case m.servicePending || m.suspended:
 		case m.settings != nil:
 			return wheelList, true
-		case m.screen == "sessions":
-			return m.sessionGeometry().wheelRegion(mouse, m.width), true
-		case m.screen == "extensions":
-			_, body, _, _, _, _ := m.extMainGeometry()
-			layout := resolveUIColumnLayout(m.width, body, extColumnsSpec())
-			if layout.ContainsRight(position.X) {
-				return wheelDetail, true
+		case m.screen == "sessions", m.screen == "extensions", m.screen == "cli-clients":
+			page, ok := m.hitCache.lookupPage(m.screen, m.width, m.height)
+			if !ok {
+				// No split geometry has been published yet. Apply this packet on its own.
+				return wheelOutside, false
 			}
-			return wheelList, true
-		case m.screen == "cli-clients":
-			layout, _, _ := m.cliListLayout()
-			if layout.ContainsRight(position.X) {
-				return wheelDetail, true
-			}
-			return wheelList, true
+			return page.wheel.region(position.X, position.Y), true
 		case strings.HasPrefix(m.screen, "extensions-"), strings.HasPrefix(m.screen, "cli-"), m.screen == "sessions-more":
 			return wheelList, true
 		}

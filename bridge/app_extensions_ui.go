@@ -1128,6 +1128,10 @@ func (m harborModel) extBuildEntries() ([]extListEntry, int, int) {
 
 func (m harborModel) selectedExtEntry() (extListEntry, bool) {
 	entries, count, _ := m.extBuildEntries()
+	return m.extEntryAtCursor(entries, count)
+}
+
+func (m harborModel) extEntryAtCursor(entries []extListEntry, count int) (extListEntry, bool) {
 	if count == 0 {
 		return extListEntry{}, false
 	}
@@ -1459,6 +1463,18 @@ func (m harborModel) renderExtCategoryBar(p *uiPage) {
 
 func (m harborModel) extensionsActions() []uiAction {
 	switch m.screen {
+	case "extensions", "extensions-detail":
+		entry, ok := m.selectedExtEntry()
+		if m.screen == "extensions-detail" {
+			return extDetailActions(entry, ok)
+		}
+		return m.extMainActions(entry, ok)
+	}
+	return m.extSubpageActions()
+}
+
+func (m harborModel) extSubpageActions() []uiAction {
+	switch m.screen {
 	case "extensions-project":
 		return []uiAction{
 			{ID: "ext:project-apply", Key: "enter", Label: "Apply", Primary: true},
@@ -1600,53 +1616,6 @@ func (m harborModel) extensionsActions() []uiAction {
 			{ID: "ext:back", Key: "esc", Label: "Cancel"},
 		}
 
-	case "extensions-detail":
-		out := []uiAction{}
-		if entry, ok := m.selectedExtEntry(); ok {
-			switch entry.kind {
-			case "skill":
-				if entry.skill != nil {
-					if entry.skill.Toggleable {
-						out = append(out, uiAction{ID: "ext:toggle", Key: "space", Label: "Toggle"})
-					}
-					if entry.skill.Shareable {
-						out = append(out, uiAction{ID: "ext:share", Key: "s", Label: "Share"})
-					}
-					if entry.skill.IsBuiltIn || entry.skill.Updatable {
-						out = append(out, uiAction{ID: "ext:update", Key: "u", Label: "Update"})
-					}
-				}
-			case "bridge":
-				if entry.bridge.ID == hookBridgeIDHerdrNotifications {
-					out = append(out, uiAction{ID: "ext:toggle", Key: "space", Label: "Cycle toast"})
-				} else if entry.bridge.Fixable {
-					out = append(out, uiAction{ID: "ext:fix", Key: "f", Label: "Fix"})
-				}
-			case "client-hook":
-				if entry.clientHook.Toggleable && !entry.clientHook.ReadOnly {
-					out = append(out, uiAction{ID: "ext:toggle", Key: "space", Label: "Toggle"})
-				}
-				out = append(out, uiAction{ID: "ext:test", Key: "t", Label: "Dry-run"})
-			case "ws-hook":
-				out = append(out,
-					uiAction{ID: "ext:toggle", Key: "space", Label: "Toggle"},
-					uiAction{ID: "ext:test", Key: "t", Label: "Test"},
-				)
-			case "mcp":
-				if entry.mcp.Toggleable && !entry.mcp.ReadOnly {
-					out = append(out, uiAction{ID: "ext:toggle", Key: "space", Label: "Toggle"})
-				}
-				out = append(out, uiAction{ID: "ext:test", Key: "t", Label: "Probe"})
-			case "plugin":
-				if entry.plugin.Toggleable {
-					out = append(out, uiAction{ID: "ext:toggle", Key: "space", Label: "Toggle"})
-				}
-			case "rule":
-				out = append(out, uiAction{ID: "ext:editor", Key: "E", Label: "$EDITOR"})
-			}
-		}
-		return append(out, uiAction{ID: "ext:back", Key: "esc", Label: "Back"})
-
 	case "extensions-add":
 		confirmLabel := "Install"
 		switch m.ext.addKind {
@@ -1678,9 +1647,60 @@ func (m harborModel) extensionsActions() []uiAction {
 		}
 	}
 
-	// Main "extensions" screen actions by category.
+	return nil
+}
+
+func extDetailActions(entry extListEntry, ok bool) []uiAction {
+	out := []uiAction{}
+	if ok {
+		switch entry.kind {
+		case "skill":
+			if entry.skill != nil {
+				if entry.skill.Toggleable {
+					out = append(out, uiAction{ID: "ext:toggle", Key: "space", Label: "Toggle"})
+				}
+				if entry.skill.Shareable {
+					out = append(out, uiAction{ID: "ext:share", Key: "s", Label: "Share"})
+				}
+				if entry.skill.IsBuiltIn || entry.skill.Updatable {
+					out = append(out, uiAction{ID: "ext:update", Key: "u", Label: "Update"})
+				}
+			}
+		case "bridge":
+			if entry.bridge.ID == hookBridgeIDHerdrNotifications {
+				out = append(out, uiAction{ID: "ext:toggle", Key: "space", Label: "Cycle toast"})
+			} else if entry.bridge.Fixable {
+				out = append(out, uiAction{ID: "ext:fix", Key: "f", Label: "Fix"})
+			}
+		case "client-hook":
+			if entry.clientHook.Toggleable && !entry.clientHook.ReadOnly {
+				out = append(out, uiAction{ID: "ext:toggle", Key: "space", Label: "Toggle"})
+			}
+			out = append(out, uiAction{ID: "ext:test", Key: "t", Label: "Dry-run"})
+		case "ws-hook":
+			out = append(out,
+				uiAction{ID: "ext:toggle", Key: "space", Label: "Toggle"},
+				uiAction{ID: "ext:test", Key: "t", Label: "Test"},
+			)
+		case "mcp":
+			if entry.mcp.Toggleable && !entry.mcp.ReadOnly {
+				out = append(out, uiAction{ID: "ext:toggle", Key: "space", Label: "Toggle"})
+			}
+			out = append(out, uiAction{ID: "ext:test", Key: "t", Label: "Probe"})
+		case "plugin":
+			if entry.plugin.Toggleable {
+				out = append(out, uiAction{ID: "ext:toggle", Key: "space", Label: "Toggle"})
+			}
+		case "rule":
+			out = append(out, uiAction{ID: "ext:editor", Key: "E", Label: "$EDITOR"})
+		}
+	}
+	return append(out, uiAction{ID: "ext:back", Key: "esc", Label: "Back"})
+
+}
+
+func (m harborModel) extMainActions(entry extListEntry, hasSel bool) []uiAction {
 	cat := m.activeExtCategory()
-	entry, hasSel := m.selectedExtEntry()
 	switch cat {
 	case extCatRules:
 		var actions []uiAction
@@ -1872,9 +1892,10 @@ func (vp *extPickerViewport) pinFromListStart(start int) {
 	vp.freeScroll = false
 }
 
-func (vp *extPickerViewport) wheelFromPage(p uiPage, delta int) {
-	vp.scroll = clampScroll(p.ListStart, delta, p.MaxScroll)
-	vp.freeScroll = true
+func (vp *extPickerViewport) wheelFromPage(p uiPageState, delta int) {
+	if next := clampScroll(p.ListStart, delta, p.MaxScroll); next != p.ListStart {
+		vp.scroll, vp.freeScroll = next, true
+	}
 }
 
 func (m harborModel) extPickerListSpec(items []uiListItem, cursor int, vp extPickerViewport, height int, emptyText string) uiListSpec {
@@ -1895,6 +1916,7 @@ func (m harborModel) extPickerListSpec(items []uiListItem, cursor int, vp extPic
 		Cursor:        winCursor,
 		EmptyText:     emptyText,
 		WindowStartFn: windowFn,
+		Pointer:       m.mousePosition,
 	}
 }
 
@@ -2013,9 +2035,11 @@ func (m harborModel) extensionsPageRaw() (uiPage, bool) {
 		p.search(m.ext.filter, placeholder, m.ext.searching, m.input)
 	}
 
+	entries, flatCount, vTop := m.extBuildEntries()
+	entry, hasSelection := m.extEntryAtCursor(entries, flatCount)
 	footer := newUIPage(m.width, m.height)
 	if !m.ext.searching {
-		footer.shortcuts(m.extensionsActions(), "")
+		footer.shortcuts(m.extMainActions(entry, hasSelection), "")
 	}
 	if m.ext.searching {
 		footer.Hint = "Type filter · ↵ list · ⎋ clear/back"
@@ -2028,55 +2052,52 @@ func (m harborModel) extensionsPageRaw() (uiPage, bool) {
 	bodyH := max(1, m.height-top-len(footerBar.Lines)-1)
 
 	layout := resolveUIColumnLayout(p.Width, bodyH, extColumnsSpec())
-	entries, flatCount, vTop := m.extBuildEntries()
 	hasSnap := m.currentCategoryHasSnapshot()
 
+	listMax := max(0, vTop-bodyH)
+	listStart := clampScroll(m.ext.listScroll, 0, listMax)
 	if layout.Split && flatCount > 0 {
 		left, right := layout.newPanes()
-		leftNeedsRail := vTop > bodyH
 		lineW := layout.LeftWidth
-		if leftNeedsRail {
+		if listMax > 0 {
 			lineW = max(1, layout.LeftWidth-3)
 		}
-		m.renderExtMainList(&left, entries, flatCount, lineW, hasSnap, cat)
-		if leftNeedsRail && len(left.Lines) > bodyH {
-			leftStart := clampScroll(m.ext.listScroll, 0, max(0, len(left.Lines)-bodyH))
+		m.renderExtMainList(&left, entries, flatCount, lineW, hasSnap, cat, top, listStart, bodyH)
+		if listMax > 0 {
 			ellipsis := uiColumnEllipsis()
-			for i := 0; i < bodyH && leftStart+i < len(left.Lines); i++ {
-				row := ansi.Truncate(left.Lines[leftStart+i], lineW, ellipsis)
+			for i, line := range left.Lines {
+				row := ansi.Truncate(line, lineW, ellipsis)
 				row += strings.Repeat(" ", max(0, lineW-ansi.StringWidth(row)))
-				glyph, role := uiColumnScrollGlyph(i, bodyH, len(left.Lines), leftStart)
-				left.Lines[leftStart+i] = row + " " + paint(fg(role), glyph) + " "
+				glyph, role := uiColumnScrollGlyph(i, bodyH, vTop, listStart)
+				left.Lines[i] = row + " " + paint(fg(role), glyph) + " "
 			}
 		}
-		m.renderExtRightPreview(&right, true)
-		p.columns(left, right, uiColumnsOptions{
-			Height:        bodyH,
-			UseLeftScroll: true,
-			LeftScroll:    m.ext.listScroll,
-			RightScroll:   m.ext.detailScroll,
-		})
+		m.renderExtRightPreview(&right, true, entry)
+		res := p.columns(left, right, uiColumnsOptions{Height: bodyH, RightScroll: m.ext.detailScroll})
+		p.wheel.rightX = 1 + layout.LeftWidth + uiColumnDividerWidth
+		p.wheel.detailMax = res.RightMaxScroll
+		p.pointerHover = uiRect{X: 1, Y: top, W: lineW, H: bodyH}
 	} else {
 		narrow := layout.newSinglePane()
-		slotW := max(1, p.Width-2)
-		lineW := slotW
-		if vTop > bodyH && uiColumnNeedsRailGap(p.Width, slotW) {
-			lineW = max(1, slotW-1)
+		lineW := uiSingleColumnTextWidth(p.Width, listMax > 0)
+		m.renderExtMainList(&narrow, entries, flatCount, lineW, hasSnap, cat, top, listStart, bodyH)
+		res := p.singleColumn(narrow, uiSingleColumnOptions{Height: bodyH, UseScroll: true, Scroll: m.ext.listScroll})
+		if listMax > 0 {
+			p.scrollRail(top, bodyH, vTop, listStart)
+		} else {
+			listStart, listMax = res.Start, res.MaxScroll
 		}
-		m.renderExtMainList(&narrow, entries, flatCount, lineW, hasSnap, cat)
-		p.singleColumn(narrow, uiSingleColumnOptions{
-			Height:    bodyH,
-			UseScroll: true,
-			Scroll:    m.ext.listScroll,
-		})
+		p.pointerHover = uiRect{X: 1, Y: top, W: lineW, H: bodyH}
 	}
 
 	notice, noticeRole := m.extStatusStrip()
 	p.line(paint(fg(noticeRole), ansi.Truncate(cleanUI(notice), max(1, p.Width-2), "…")))
-	return p.dockFooter(footerBar, m.height, 0), true
+	out := p.dockFooter(footerBar, m.height, 0)
+	out.ListStart, out.MaxScroll = listStart, listMax
+	return out, true
 }
 
-func (m harborModel) renderExtMainList(pane *uiPage, entries []extListEntry, flatCount, lineW int, hasSnap bool, cat extensionCategory) {
+func (m harborModel) renderExtMainList(pane *uiPage, entries []extListEntry, flatCount, lineW int, hasSnap bool, cat extensionCategory, top, start, height int) {
 	if m.ext.loading && !hasSnap {
 		pane.emptyState(fmt.Sprintf("Loading %s…", cat.Label()))
 		return
@@ -2093,33 +2114,43 @@ func (m harborModel) renderExtMainList(pane *uiPage, entries []extListEntry, fla
 	}
 	bandPage := newUIPage(lineW+2, 4)
 	for _, e := range entries {
+		y := e.top - start
+		if y >= height {
+			break
+		}
+		rows := e.height()
+		if y+rows <= 0 {
+			continue
+		}
 		if e.isHeader {
 			bandPage.Lines = nil
 			bandPage.groupBand(e.title, e.meta)
-			if len(bandPage.Lines) > 0 {
-				pane.line(bandPage.Lines[0])
-			}
+			pane.line(bandPage.Lines[0])
 			continue
+		}
+		id := "ext-fold:" + e.foldKey
+		if !e.isFold {
+			id = fmt.Sprintf("ext-row:%d", e.index)
+		}
+		hit := uiRect{ID: id, X: 1, Y: top + max(0, y), W: lineW, H: min(height, y+rows) - max(0, y)}
+		row := m.extRowStyle(id, e.index == cursor && !m.ext.searching, false)
+		if pos := m.mousePosition; pos != nil {
+			row.hovered = hit.contains(pos.X, pos.Y)
 		}
 		if e.isFold {
-			id := "ext-fold:" + e.foldKey
-			row := m.extRowStyle(id, e.index == cursor && !m.ext.searching, false)
-			y := len(pane.Lines)
 			pane.line(m.renderExtFoldRow(e, row, lineW))
-			pane.hit(id, 1, y, lineW, 1)
-			continue
+		} else {
+			line1, line2 := m.renderExtListRow(e, row, lineW)
+			if y >= 0 {
+				pane.line(line1)
+			}
+			if y+1 < height {
+				pane.line(line2)
+			}
 		}
-		id := fmt.Sprintf("ext-row:%d", e.index)
-		row := m.extRowStyle(id, e.index == cursor && !m.ext.searching, false)
-		y := len(pane.Lines)
-		line1, line2 := m.renderExtListRow(e, row, lineW)
-		pane.line(line1)
-		pane.line(line2)
-		// Register H:1 hit rects on both lines so partially scrolled 2-line cards
-		// at viewport edges remain clickable inside windowColumnPane.
-		pane.hit(id, 1, y, lineW, 1)
-		pane.hit(id, 1, y+1, lineW, 1)
+		pane.hit(id, hit.X, hit.Y-top, hit.W, hit.H)
 	}
+
 	if flatCount == 0 {
 		if cat == extCatRules {
 			extPreviewWrapped(pane, lineW, "muted", m.extEmptyMessage())
@@ -2253,12 +2284,7 @@ func (m harborModel) renderExtListRow(e extListEntry, row uiRowStyle, lineW int)
 
 // --- Right Preview Pane Dispatcher ---
 
-func (m harborModel) renderExtRightPreview(r *uiPage, split bool) {
-	entry, ok := m.selectedExtEntry()
-	if !ok {
-		r.emptyState("Select an item to inspect its details.")
-		return
-	}
+func (m harborModel) renderExtRightPreview(r *uiPage, split bool, entry extListEntry) {
 	wrapW := max(1, r.Width-2)
 	switch entry.kind {
 	case "skill-fold":
@@ -2299,11 +2325,12 @@ func (m harborModel) renderExtRightPreview(r *uiPage, split bool) {
 // --- Shared Subscreens ---
 
 func (m harborModel) extensionsDetailPage() uiPage {
-	if _, ok := m.selectedExtEntry(); !ok {
-		return secondaryDocument(m.width, m.height, "Extension details", "No item selected.", m.extensionsActions(), "", 0)
+	entry, ok := m.selectedExtEntry()
+	if !ok {
+		return secondaryDocument(m.width, m.height, "Extension details", "No item selected.", extDetailActions(entry, ok), "", 0)
 	}
 	r := newUIPage(uiListLineWidth(m.width)+2, 4096)
-	m.renderExtRightPreview(&r, false)
+	m.renderExtRightPreview(&r, false, entry)
 	lines := make([]string, 0, len(r.Lines)+4)
 	if m.activeExtCategory() == extCatRules {
 		if notice, _ := m.extStatusStrip(); notice != "" {
@@ -2319,7 +2346,7 @@ func (m harborModel) extensionsDetailPage() uiPage {
 	} else {
 		lines = append(lines, kv("Project dir", "Global only"))
 	}
-	return secondaryDocument(m.width, m.height, "Extension details", strings.Join(lines, "\n"), m.extensionsActions(), "", m.scroll)
+	return secondaryDocument(m.width, m.height, "Extension details", strings.Join(lines, "\n"), extDetailActions(entry, ok), "", m.scroll)
 }
 
 func (m harborModel) extensionsProjectPage() uiPage {
@@ -3015,72 +3042,60 @@ func (m harborModel) extensionsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 
 func (m harborModel) extensionsMouseInput(mouse uiMouseEvent, delta int) (tea.Model, tea.Cmd, bool) {
 	if delta != 0 {
+		page := m.mousePageState()
 		switch m.screen {
 		case "extensions":
-			_, bodyH, _, _, _, _ := m.extMainGeometry()
-			layout := resolveUIColumnLayout(m.width, bodyH, extColumnsSpec())
-			if layout.ContainsRight(mouse.X) {
-				_, right := layout.newPanes()
-				m.renderExtRightPreview(&right, true)
-				maxDetail := max(0, len(right.Lines)-bodyH)
-				m.ext.detailScroll = clampScroll(m.ext.detailScroll, delta*3, maxDetail)
+			if page.wheel.region(mouse.X, mouse.Y) == wheelDetail {
+				m.ext.detailScroll = clampScroll(m.ext.detailScroll, delta*3, page.wheel.detailMax)
 			} else {
-				_, _, vTop := m.extBuildEntries()
-				maxScroll := max(0, vTop-bodyH)
-				m.ext.listScroll = clampScroll(m.ext.listScroll, delta*3, maxScroll)
+				m.ext.listScroll = clampScroll(page.ListStart, delta*3, page.MaxScroll)
 			}
 		case "extensions-discover":
-			p := m.extensionsDiscoverPage()
-			m.ext.discoverScroll = clampScroll(m.ext.discoverScroll, delta*3, p.MaxScroll)
-			m.ext.discoverFreeScroll = true
+			if next := clampScroll(page.ListStart, delta*3, page.MaxScroll); next != page.ListStart {
+				m.ext.discoverScroll, m.ext.discoverFreeScroll = next, true
+			}
 		case "extensions-plugin-discover":
-			p := m.extensionsPluginDiscoverPage()
-			m.ext.pluginCatalogScroll = clampScroll(m.ext.pluginCatalogScroll, delta*3, p.MaxScroll)
-			m.ext.pluginCatalogFreeScroll = true
+			if next := clampScroll(page.ListStart, delta*3, page.MaxScroll); next != page.ListStart {
+				m.ext.pluginCatalogScroll, m.ext.pluginCatalogFreeScroll = next, true
+			}
 		case "extensions-project":
 			count := len(m.ext.projectChoices)
 			list := uiListState{Cursor: m.ext.projectCursor}
 			list.Move(delta, count)
 			m.ext.projectCursor = list.Cursor
-			m.ext.projectVP.syncCursor(list.Cursor, count, m.extensionsProjectPage().MaxScroll)
+			m.ext.projectVP.syncCursor(list.Cursor, count, page.MaxScroll)
 		case "extensions-marketplaces":
 			if items := m.currentMarketplaces(); len(items) > 0 {
-				m.ext.marketplacesVP.wheelFromPage(m.extensionsMarketplacesPage(), delta)
+				m.ext.marketplacesVP.wheelFromPage(page, delta)
 			} else {
-				m.scroll = clampScroll(m.scroll, delta, m.extensionsMarketplacesPage().MaxScroll)
+				m.scroll = clampScroll(m.scroll, delta, page.MaxScroll)
 			}
 		case "extensions-hook-template":
 			if len(m.ext.hookTemplates) > 0 {
-				m.ext.hookTemplateVP.wheelFromPage(m.extensionsHookTemplatePage(), delta)
+				m.ext.hookTemplateVP.wheelFromPage(page, delta)
 			}
 		case "extensions-mcp-copy":
 			if m.ext.mcpCopyPlan != nil {
-				m.scroll = clampScroll(m.scroll, delta, m.extensionsMCPCopyPage().MaxScroll)
+				m.scroll = clampScroll(m.scroll, delta, page.MaxScroll)
 			} else if len(m.ext.mcpCopyTargets) > 0 {
-				m.ext.mcpCopyTargetVP.wheelFromPage(m.extensionsMCPCopyPage(), delta)
+				m.ext.mcpCopyTargetVP.wheelFromPage(page, delta)
 			}
 		case "extensions-plugin-sync":
 			if m.ext.pluginSyncResult != nil || m.ext.pluginSyncPlan != nil {
-				m.scroll = clampScroll(m.scroll, delta, m.extensionsPluginSyncPage().MaxScroll)
+				m.scroll = clampScroll(m.scroll, delta, page.MaxScroll)
 			} else if len(m.ext.pluginSyncSources) > 0 {
-				m.ext.pluginSyncSourceVP.wheelFromPage(m.extensionsPluginSyncPage(), delta)
+				m.ext.pluginSyncSourceVP.wheelFromPage(page, delta)
 			}
 		default:
-			if page, ok := m.extensionsPage(); ok {
-				m.scroll = clampScroll(m.scroll, delta, page.MaxScroll)
-			}
+			m.scroll = clampScroll(m.scroll, delta, page.MaxScroll)
 		}
 		return m, nil, true
 	}
 
-	target := m.cachedHitTarget(mouse.X, mouse.Y)
-	if mouse.Kind == uiMouseMotion {
-		m.uiHover = strings.TrimPrefix(target, "nav:")
-		return m, nil, true
-	}
 	if mouse.Kind != uiMouseClick || mouse.Button != tea.MouseLeft {
 		return m, nil, true
 	}
+	target := m.cachedHitTarget(mouse.X, mouse.Y)
 	if strings.HasPrefix(target, "nav:") {
 		m.ext.searching = false
 		m.input.Blur()

@@ -126,6 +126,7 @@ func (m harborModel) raceModelsPage() uiPage {
 		}
 
 		p.list(uiListSpec{
+			Pointer:       m.mousePosition,
 			Items:         listItems,
 			Height:        listCap,
 			Cursor:        cursor,

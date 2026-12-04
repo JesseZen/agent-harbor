@@ -647,7 +647,7 @@ func previewContextHasRoom(body, lines int) bool {
 	return body-lines-1 >= 8
 }
 
-func (m harborModel) previewPane(row sessionRow, g sessionGeometry) []string {
+func (m harborModel) previewPane(row sessionRow, g sessionGeometry) ([]string, int) {
 	lines := m.previewPaneHeader(row, g)
 	height := g.body - len(lines) - 1
 	view := row.View
@@ -669,7 +669,8 @@ func (m harborModel) previewPane(row sessionRow, g sessionGeometry) []string {
 		reason = ""
 		showingStopped = true
 	}
-	start := max(0, len(screen.lines)-height-min(m.preview.offset, max(0, len(screen.lines)-height)))
+	limit := max(0, len(screen.lines)-height)
+	start := limit - clampScroll(m.preview.offset, 0, limit)
 	label := ""
 	if reason == "" {
 		if showingStopped {
@@ -694,17 +695,31 @@ func (m harborModel) previewPane(row sessionRow, g sessionGeometry) []string {
 			label = ansi.Truncate(label, g.right, "…")
 		}
 	}
-	lines = append(lines, paint(fg("border"), strings.Repeat("─", max(0, g.right-ansi.StringWidth(label))))+paint(fg("value"), label))
+	divider := paint(fg("border"), strings.Repeat("─", max(0, g.right-ansi.StringWidth(label)))) + paint(fg("value"), label)
+	key := sessionsPreviewKey{
+		header: strings.Join(lines, "\n"), divider: divider, reason: reason,
+		width: g.right, height: height, offset: m.preview.offset, colorOff: colorOff(), asciiUI: asciiUI(),
+	}
+	var source []string
+	if reason == "" {
+		source = screen.lines[start:min(len(screen.lines), start+height)]
+	}
+	if cached, ok := m.hitCache.lookupSessionsPreview(key, source); ok {
+		return cached, limit
+	}
+	lines = append(lines, divider)
 	for index := range lines {
 		lines[index] = chromeText(lines[index])
 	}
 	if reason != "" {
-		return append(lines, paint(fg("muted"), chromeText(reason)))
+		lines = append(lines, paint(fg("muted"), chromeText(reason)))
+	} else {
+		for _, line := range source {
+			lines = append(lines, ansi.Truncate(line, min(g.right, 1024), ""))
+		}
 	}
-	for _, line := range screen.lines[start:min(len(screen.lines), start+height)] {
-		lines = append(lines, ansi.Truncate(line, min(g.right, 1024), ""))
-	}
-	return lines
+	m.hitCache.storeSessionsPreview(key, source, lines)
+	return lines, limit
 }
 
 func (m harborModel) previewScrollLimit(row sessionRow, geometry sessionGeometry) int {

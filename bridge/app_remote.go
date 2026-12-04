@@ -1179,7 +1179,7 @@ func (m harborModel) remoteMouseInput(v uiMouseEvent) (tea.Model, tea.Cmd, bool)
 			rows := m.filteredRemoteMachines()
 			m.remote.cursor = min(max(0, len(rows)-1), m.remote.cursor+1)
 		case "remote-detail", "remote-add-progress":
-			m.scroll = clampScroll(m.scroll, 1, m.remoteScrollLimit())
+			m.scroll = clampScroll(m.scroll, 1, m.mousePageState().MaxScroll)
 		case "remote-add-target":
 			cands := m.wizardHostCandidates()
 			if len(cands) > 0 {
@@ -1187,7 +1187,7 @@ func (m harborModel) remoteMouseInput(v uiMouseEvent) (tea.Model, tea.Cmd, bool)
 			}
 		case "remote-add-check":
 			if !m.remote.wizard.probing && (m.remote.wizard.probeErr != "" || m.remote.wizard.probe == nil) {
-				m.scroll = clampScroll(m.scroll, 1, m.remoteScrollLimit())
+				m.scroll = clampScroll(m.scroll, 1, m.mousePageState().MaxScroll)
 				return m, nil, true
 			}
 			opts := m.wizardCheckOptions()
@@ -1202,12 +1202,12 @@ func (m harborModel) remoteMouseInput(v uiMouseEvent) (tea.Model, tea.Cmd, bool)
 		case "remote-list":
 			m.remote.cursor = max(0, m.remote.cursor-1)
 		case "remote-detail", "remote-add-progress":
-			m.scroll = clampScroll(m.scroll, -1, m.remoteScrollLimit())
+			m.scroll = clampScroll(m.scroll, -1, m.mousePageState().MaxScroll)
 		case "remote-add-target":
 			m.remote.wizard.hostCursor = max(0, m.remote.wizard.hostCursor-1)
 		case "remote-add-check":
 			if !m.remote.wizard.probing && (m.remote.wizard.probeErr != "" || m.remote.wizard.probe == nil) {
-				m.scroll = clampScroll(m.scroll, -1, m.remoteScrollLimit())
+				m.scroll = clampScroll(m.scroll, -1, m.mousePageState().MaxScroll)
 				return m, nil, true
 			}
 			if m.remote.wizard.editingField == "" {
@@ -1216,14 +1216,10 @@ func (m harborModel) remoteMouseInput(v uiMouseEvent) (tea.Model, tea.Cmd, bool)
 		}
 		return m, nil, true
 	}
-	p, _ := m.remotePage()
-	id := p.target(v.X, v.Y)
-	if v.Kind == uiMouseMotion {
-		m.uiHover = strings.TrimPrefix(id, "nav:")
-		return m, nil, true
-	}
-	if v.Kind == uiMouseClick && v.Button == tea.MouseLeft && id != "" {
-		return m.remoteActivate(id)
+	if v.Kind == uiMouseClick && v.Button == tea.MouseLeft {
+		if id := m.cachedHitTarget(v.X, v.Y); id != "" {
+			return m.remoteActivate(id)
+		}
 	}
 	return m, nil, true
 }

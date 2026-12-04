@@ -269,30 +269,28 @@ type uiWindowedPane struct {
 	maxScroll int
 }
 
-func windowColumnPane(pane uiPage, height, viewportW int, useScroll bool, focus, scroll int) uiWindowedPane {
+func windowColumnPane(pane uiPage, height, viewportW, railW int, useScroll bool, focus, scroll int) uiWindowedPane {
 	if height <= 0 {
 		return uiWindowedPane{}
 	}
 	pinned := min(max(0, pane.PinnedTop), min(len(pane.Lines), max(0, height-1)))
-	bodyLines := pane.Lines[pinned:]
+	bodyLines := viewportLogicalLines(pane.Lines[pinned:])
 	bodyAvail := max(1, height-pinned)
 	bodyTotal := len(bodyLines)
 
-	var visibleBody []string
-	var start, maxScroll int
+	maxScroll := max(0, bodyTotal-bodyAvail)
+	start := clampScroll(scroll, 0, maxScroll)
+	if !useScroll {
+		start = clampScroll(max(0, focus-pinned)-bodyAvail+1, 0, maxScroll)
+	}
+	visibleBody := bodyLines[start:min(bodyTotal, start+bodyAvail)]
 	if useScroll {
-		vw := max(1, viewportW)
-		ellipsis := uiColumnEllipsis()
-		clipped := make([]string, len(bodyLines))
-		for i, ln := range bodyLines {
-			clipped[i] = ansi.Truncate(ln, vw, ellipsis)
+		if maxScroll > 0 {
+			viewportW = railW
 		}
-		visibleBody, start, maxScroll = renderViewportLines(clipped, vw, bodyAvail, scroll)
-	} else {
-		maxScroll = max(0, bodyTotal-bodyAvail)
-		focusBody := max(0, focus-pinned)
-		start = max(0, min(focusBody-bodyAvail+1, maxScroll))
-		visibleBody = bodyLines[start:min(bodyTotal, start+bodyAvail)]
+		if len(visibleBody) > 0 {
+			visibleBody = fitViewportLines(visibleBody, viewportW, bodyAvail, uiColumnEllipsis())
+		}
 	}
 
 	out := make([]string, 0, pinned+len(visibleBody))
@@ -324,7 +322,7 @@ func (page *uiPage) columns(left, right uiPage, opts uiColumnsOptions) uiColumns
 	leftW := min(max(1, left.Width-2), max(1, innerW-uiColumnDividerWidth-1))
 	rightSlotW := max(1, innerW-leftW-uiColumnDividerWidth)
 
-	leftWin := windowColumnPane(left, height, leftW, opts.UseLeftScroll, opts.LeftFocus, opts.LeftScroll)
+	leftWin := windowColumnPane(left, height, leftW, leftW, opts.UseLeftScroll, opts.LeftFocus, opts.LeftScroll)
 
 	rightNeedsGap := uiColumnNeedsRailGap(page.Width, rightSlotW)
 	rightRailTextW := max(1, rightSlotW-1)
@@ -333,13 +331,8 @@ func (page *uiPage) columns(left, right uiPage, opts uiColumnsOptions) uiColumns
 		rightRailTextW = max(1, rightSlotW-2)
 		rightRailGap = " "
 	}
-	rightPinned := min(max(0, right.PinnedTop), min(len(right.Lines), max(0, height-1)))
-	rightHasRail := len(right.Lines)-rightPinned > max(1, height-rightPinned)
-	rightViewportW := rightSlotW
-	if rightHasRail {
-		rightViewportW = rightRailTextW
-	}
-	rightWin := windowColumnPane(right, height, rightViewportW, !opts.UseRightFocus, opts.RightFocus, opts.RightScroll)
+	rightWin := windowColumnPane(right, height, rightSlotW, rightRailTextW, !opts.UseRightFocus, opts.RightFocus, opts.RightScroll)
+	rightHasRail := rightWin.maxScroll > 0
 
 	divider := uiColumnDivider()
 	ellipsis := uiColumnEllipsis()
@@ -442,6 +435,14 @@ type uiSingleColumnResult struct {
 	MaxScroll int
 }
 
+func uiSingleColumnTextWidth(pageWidth int, hasRail bool) int {
+	slotW := max(1, pageWidth-2)
+	if hasRail && uiColumnNeedsRailGap(pageWidth, slotW) {
+		return slotW - 1
+	}
+	return slotW
+}
+
 // singleColumn renders a scratch uiPage into page for exactly opts.Height rows,
 // preserving a 1-cell breathing gap before the right-edge scroll rail whenever
 // narrow content overflows, and translating visible mouse hits cleanly.
@@ -451,22 +452,11 @@ func (page *uiPage) singleColumn(pane uiPage, opts uiSingleColumnOptions) uiSing
 		return uiSingleColumnResult{}
 	}
 	top := len(page.Lines)
-	slotW := max(1, page.Width-2)
-	needsGap := uiColumnNeedsRailGap(page.Width, slotW)
-	railTextW := slotW
-	railGap := ""
-	if needsGap {
-		railTextW = max(1, slotW-1)
-		railGap = " "
-	}
-
-	pinned := min(max(0, pane.PinnedTop), min(len(pane.Lines), max(0, height-1)))
-	hasRail := len(pane.Lines)-pinned > max(1, height-pinned)
-	viewportW := slotW
-	if hasRail {
-		viewportW = railTextW
-	}
-	win := windowColumnPane(pane, height, viewportW, opts.UseScroll, opts.Focus, opts.Scroll)
+	slotW := uiSingleColumnTextWidth(page.Width, false)
+	railTextW := uiSingleColumnTextWidth(page.Width, true)
+	railGap := strings.Repeat(" ", slotW-railTextW)
+	win := windowColumnPane(pane, height, slotW, railTextW, opts.UseScroll, opts.Focus, opts.Scroll)
+	hasRail := win.maxScroll > 0
 	ellipsis := uiColumnEllipsis()
 
 	for i := 0; i < height; i++ {

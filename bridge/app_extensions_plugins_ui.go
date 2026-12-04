@@ -274,6 +274,11 @@ func (m harborModel) extensionsPluginDiscoverPage() uiPage {
 		return p.withViewportFooter(footer, m.height, 0)
 	}
 
+	scrollDocument := func() uiPage {
+		out := p.withViewportFooter(footer, m.height, m.ext.pluginCatalogScroll)
+		out.ListStart = clampScroll(m.ext.pluginCatalogScroll, 0, out.MaxScroll)
+		return out
+	}
 	switch cat.State {
 	case pluginCatalogError:
 		errMsg := cat.Error
@@ -282,7 +287,7 @@ func (m harborModel) extensionsPluginDiscoverPage() uiPage {
 		}
 		extNarrowWrap(&p, "warn", "⚠ "+errMsg+" Press r to retry.")
 		if len(cat.Available) == 0 {
-			return p.withViewportFooter(footer, m.height, m.ext.pluginCatalogScroll)
+			return scrollDocument()
 		}
 	case pluginCatalogPartial:
 		notice := cat.Notice
@@ -296,13 +301,13 @@ func (m harborModel) extensionsPluginDiscoverPage() uiPage {
 			msg = "No installable plugins found in configured marketplaces."
 		}
 		p.emptyState(msg)
-		return p.withViewportFooter(footer, m.height, m.ext.pluginCatalogScroll)
+		return scrollDocument()
 	}
 
 	items := m.filteredPluginCatalog()
 	if len(items) == 0 {
 		p.emptyState("No matching plugins.")
-		return p.withViewportFooter(footer, m.height, m.ext.pluginCatalogScroll)
+		return scrollDocument()
 	}
 	if !m.ext.pluginCatalogSearching {
 		footer.Hint = "↑↓/jk select · a install · m marketplace"
@@ -341,10 +346,11 @@ func (m harborModel) extensionsPluginDiscoverPage() uiPage {
 		winCursor = max(0, min(m.ext.pluginCatalogScroll, len(listItems)-1))
 	}
 	p.list(uiListSpec{
-		Items:  listItems,
-		Height: listH,
-		Cursor: winCursor,
-		Query:  m.ext.pluginCatalogFilter,
+		Pointer: m.mousePosition,
+		Items:   listItems,
+		Height:  listH,
+		Cursor:  winCursor,
+		Query:   m.ext.pluginCatalogFilter,
 		WindowStartFn: func(_, _ int) (int, bool) {
 			return m.ext.pluginCatalogScroll, true
 		},

@@ -131,6 +131,7 @@ type harborModel struct {
 	closeWarned            bool
 	stopRemoveNextID       string
 	mousePosition          *tea.Mouse
+	sessionFrameGroups     *[]sessionDisplayGroup
 	hitCache               *uiHitCache
 	settings               *settingsModel
 	mouseListScreen        string
@@ -381,6 +382,9 @@ func (m harborModel) archivedCount() int {
 	return count
 }
 func (m harborModel) sessionDisplayGroups() []sessionDisplayGroup {
+	if m.sessionFrameGroups != nil {
+		return *m.sessionFrameGroups
+	}
 	scoped := make([]sessionView, 0, len(m.sessions))
 	for _, s := range m.sessions {
 		if s.Archived == m.archivedView && (!m.archivedView || !s.External) {

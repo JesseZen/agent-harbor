@@ -580,9 +580,14 @@ func (m harborModel) connectionSelectorPage() (uiPage, bool) {
 	return p.withFooter(footer, m.height, m.scroll), true
 }
 func (m harborModel) connectionSelectorInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
-	p, ok := m.connectionSelectorPage()
-	if !ok {
+	switch m.screen {
+	case "new-instance-loading", "new-catalog-loading", "new-instance", "new-catalog", claudeModelScreen, "new-notice":
+	default:
 		return m, nil, false
+	}
+	if _, delta, wheel := wheelDelta(msg); wheel {
+		m.scroll = clampScroll(m.scroll, delta, m.mousePageState().MaxScroll)
+		return m, nil, true
 	}
 	editing := m.screen == claudeModelScreen
 	moveCatalog := func(key tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
@@ -693,15 +698,8 @@ func (m harborModel) connectionSelectorInput(msg tea.Msg) (tea.Model, tea.Cmd, b
 	}
 	if mouse, ok := msg.(tea.MouseMsg); ok {
 		event := toUIMouseEvent(mouse)
-		if event.Kind == uiMouseWheel && event.Button == tea.MouseWheelDown {
-			m.scroll++
-			return m, nil, true
-		}
-		if event.Kind == uiMouseWheel && event.Button == tea.MouseWheelUp {
-			m.scroll = max(0, m.scroll-1)
-			return m, nil, true
-		}
 		if event.Kind == uiMouseClick && event.Button == tea.MouseLeft {
+			p := m.mousePageState()
 			id := p.target(event.X, event.Y)
 			switch {
 			case strings.HasPrefix(id, "selector-instance:"):

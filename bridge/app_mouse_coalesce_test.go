@@ -69,6 +69,7 @@ func TestMouseCoalescerSplitsRegionsAndDirection(t *testing.T) {
 	c.now = func() time.Time { return time.Unix(1, 0) }
 	m := tallSessionsFixture(120, 30, 35)
 	t.Cleanup(m.cancelRefresh)
+	m.View()
 	g := m.sessionGeometry()
 	left := tea.MouseWheelMsg{X: 5, Y: g.top + 2, Button: tea.MouseWheelDown}
 	right := left
@@ -112,6 +113,7 @@ func TestMouseCoalescerOrderingBoundaries(t *testing.T) {
 			c.now = func() time.Time { return time.Unix(1, 0) }
 			m := tallSessionsFixture(120, 30, 50)
 			t.Cleanup(m.cancelRefresh)
+			m.View()
 			g := m.sessionGeometry()
 			wheel := tea.MouseWheelMsg{X: 5, Y: g.top + 2, Button: tea.MouseWheelDown}
 			motion := tea.MouseMotionMsg{X: 9, Y: g.top + 5}
@@ -150,6 +152,7 @@ func TestMouseCoalescerBoundaryClickUsesScrolledHitMap(t *testing.T) {
 	defer c.Close()
 	c.now = func() time.Time { return time.Unix(1, 0) }
 	m := sessionSearchFrame(sessionsSearchFixture(t), uiKey("needle"))
+	m.View()
 	g := m.sessionGeometry()
 	wheel := tea.MouseWheelMsg{X: 5, Y: g.top + 2, Button: tea.MouseWheelDown}
 	m = sessionSearchFrame(m, c.Filter(m, wheel))

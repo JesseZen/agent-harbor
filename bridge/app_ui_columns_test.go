@@ -346,3 +346,28 @@ func TestUIColumnsNoSpuriousEllipsisOnShortOrBlankViewportLines(t *testing.T) {
 		}
 	}
 }
+
+func TestUIColumnsViewportExpandsEmbeddedLineEndings(t *testing.T) {
+	lines := []string{"A\r\nB", "C"}
+	visible, start, maxScroll := renderViewportLines(lines, 3, 1, 1)
+	if start != 1 || maxScroll != 2 || len(visible) != 1 || visible[0] != "B  " {
+		t.Fatalf("viewport = %q, start=%d max=%d", visible, start, maxScroll)
+	}
+
+	pane := newUIPage(60, 8)
+	pane.Lines = lines
+	single := newUIPage(60, 8)
+	result := single.singleColumn(pane, uiSingleColumnOptions{Height: 2, Scroll: 1, UseScroll: true})
+	if result.Start != 1 || result.MaxScroll != 1 || len(single.Lines) != 2 ||
+		!strings.HasPrefix(ansi.Strip(single.Lines[0]), "B ") || !strings.HasPrefix(ansi.Strip(single.Lines[1]), "C ") {
+		t.Fatalf("single column = %q, result=%+v", single.Lines, result)
+	}
+
+	split := newUIPage(100, 8)
+	left := newUIPage(35, 8)
+	columns := split.columns(left, pane, uiColumnsOptions{Height: 2, RightScroll: 1})
+	if columns.RightStart != 1 || columns.RightMaxScroll != 1 ||
+		!strings.Contains(ansi.Strip(split.Lines[0]), "B ") || !strings.Contains(ansi.Strip(split.Lines[1]), "C ") {
+		t.Fatalf("right column = %q, result=%+v", split.Lines, columns)
+	}
+}

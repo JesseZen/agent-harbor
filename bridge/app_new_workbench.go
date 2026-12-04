@@ -839,6 +839,7 @@ func (m harborModel) newFormWorkbenchPage() uiPage {
 	p.Hint = hint
 
 	if layout.Split {
+		p.wheel.rightX = 1 + layout.LeftWidth + uiColumnDividerWidth
 		left, right := layout.newPanes()
 		leftFocused := m.renderNewFormLeftColumn(&left, bodyH, true)
 		rightScroll := m.renderNewFormRightColumn(&right, bodyH)
@@ -2215,12 +2216,10 @@ func (m harborModel) newFormWorkbenchInput(msg tea.Msg) (tea.Model, tea.Cmd, boo
 		return m, nil, false
 	}
 
-	layout := m.newFormColumnLayout()
-	split := layout.Split
-
 	if mouse, ok := msg.(tea.MouseMsg); ok {
-		return m.newFormWorkbenchMouse(toUIMouseEvent(mouse), m.newFormWorkbenchPage(), layout)
+		return m.newFormWorkbenchMouse(toUIMouseEvent(mouse), m.mousePageState())
 	}
+	split := m.newFormColumnLayout().Split
 	key, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		return m, nil, false
@@ -2880,14 +2879,14 @@ func (m harborModel) newFormAGYModelDrawerKey(key tea.KeyPressMsg) (tea.Model, t
 	return m, nil, true
 }
 
-func (m harborModel) newFormWorkbenchMouse(mouse uiMouseEvent, page uiPage, layout uiColumnLayout) (tea.Model, tea.Cmd, bool) {
-	split := layout.Split
+func (m harborModel) newFormWorkbenchMouse(mouse uiMouseEvent, page uiPageState) (tea.Model, tea.Cmd, bool) {
+	split := page.wheel.rightX != 0
 	if mouse.Kind == uiMouseWheel && (mouse.Button == tea.MouseWheelUp || mouse.Button == tea.MouseWheelDown) {
 		delta := 1
 		if mouse.Button == tea.MouseWheelUp {
 			delta = -1
 		}
-		if layout.ContainsRight(mouse.X) || (!split && m.formPane == "right") {
+		if page.wheel.region(mouse.X, mouse.Y) == wheelDetail || (!split && m.formPane == "right") {
 			// Scroll/move inside the right drawer under pointer.
 			switch m.formFocus {
 			case formProject:

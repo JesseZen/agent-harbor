@@ -534,16 +534,10 @@ func TestWorkbenchInlineChoiceBarMouseAndSharedColumnsScroll(t *testing.T) {
 
 	clickTarget := func(mod harborModel, id string) harborModel {
 		t.Helper()
-		p, ok := mod.newSessionPage()
-		if !ok {
-			t.Fatalf("expected newSessionPage for screen=%q", mod.screen)
-		}
+		p := mod.renderedPage()
 		for _, h := range p.Hits {
 			if h.ID == id {
-				next, cmd, handled := mod.newSessionPageInput(tea.MouseClickMsg{X: h.X, Y: h.Y, Button: tea.MouseLeft})
-				if !handled {
-					t.Fatalf("click %q unhandled", id)
-				}
+				next, cmd := mod.Update(tea.MouseClickMsg{X: h.X, Y: h.Y, Button: tea.MouseLeft})
 				return settleApp(next, cmd).(harborModel)
 			}
 		}

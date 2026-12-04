@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"charm.land/bubbles/v2/progress"
-	"charm.land/bubbles/v2/viewport"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -122,26 +121,53 @@ func clampScroll(current, delta, maxScroll int) int {
 	return max(0, min(cur+delta, maxScroll))
 }
 
-// renderViewportLines slices scrollable body lines using Bubbles viewport so
-// vertical clamping and windowing share one implementation.
+func viewportLogicalLines(lines []string) []string {
+	for i, line := range lines {
+		if !strings.Contains(line, "\n") {
+			continue
+		}
+		logical := append(make([]string, 0, len(lines)+1), lines[:i]...)
+		for _, rest := range lines[i:] {
+			for part := range strings.SplitSeq(strings.ReplaceAll(rest, "\r\n", "\n"), "\n") {
+				logical = append(logical, part)
+			}
+		}
+		return logical
+	}
+	return lines
+}
+
+func fitViewportLines(lines []string, width, height int, ellipsis string) []string {
+	visible := make([]string, height)
+	for i, line := range lines {
+		line = ansi.Truncate(line, width, ellipsis)
+		visible[i] = line + strings.Repeat(" ", max(0, width-ansi.StringWidth(line)))
+	}
+	if len(lines) < height {
+		blank := strings.Repeat(" ", width)
+		for i := len(lines); i < height; i++ {
+			visible[i] = blank
+		}
+	}
+	return visible
+}
+
+// renderViewportLines keeps viewport offsets in logical rows and paints only
+// the visible cells.
 func renderViewportLines(lines []string, width, height, offset int) ([]string, int, int) {
 	if height <= 0 || len(lines) == 0 {
 		return nil, 0, 0
 	}
-	vp := viewport.New(viewport.WithWidth(max(1, width)), viewport.WithHeight(height))
-	vp.SetContent(strings.Join(lines, "\n"))
-	vp.SetYOffset(offset)
-	maxScroll := max(0, vp.TotalLineCount()-height)
-	visible := strings.Split(vp.View(), "\n")
-	if len(visible) > height {
-		visible = visible[:height]
+	lines = viewportLogicalLines(lines)
+	if len(lines) == 1 && ansi.StringWidth(lines[0]) == 0 {
+		lines = nil
 	}
-	return visible, vp.YOffset(), maxScroll
+	maxScroll := max(0, len(lines)-height)
+	start := clampScroll(offset, 0, maxScroll)
+	window := lines[start:min(len(lines), start+height)]
+	return fitViewportLines(window, max(1, width), height, ""), start, maxScroll
 }
 
-// withViewportFooter renders a uiPage with a fixed shortcut footer, PinnedTop
-// header rows, a Bubbles viewport-backed scrollable body, and a proportional
-// right-edge scroll rail when content overflows.
 func (p uiPage) withViewportFooter(footer uiPage, height, scroll int) uiPage {
 	bar := footer.shortcutBar()
 	if len(bar.Lines) >= height-1 {
@@ -159,6 +185,8 @@ func (p uiPage) withViewportFooter(footer uiPage, height, scroll int) uiPage {
 	out.PinnedTop = pinned
 	out.MaxScroll = maxScroll
 	out.ListStart = p.ListStart
+	out.wheel = p.wheel
+	out.document = uiDocumentHits{hits: p.Hits, top: pinned, end: available}
 	out.Actions = append(append([]uiAction{}, p.Actions...), bar.Actions...)
 	out.Lines = append(out.Lines, p.Lines[:pinned]...)
 	out.Lines = append(out.Lines, visible...)
@@ -177,7 +205,7 @@ func (p uiPage) withViewportFooter(footer uiPage, height, scroll int) uiPage {
 			out.Hits = append(out.Hits, r)
 		}
 	}
-	out.scrollRail(pinned, bodyAvail, len(bodyLines), start)
+	out.scrollRail(pinned, bodyAvail, bodyAvail+maxScroll, start)
 	offset := len(out.Lines)
 	out.Lines = append(out.Lines, bar.Lines...)
 	for _, r := range bar.Hits {

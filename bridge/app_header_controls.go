@@ -195,9 +195,7 @@ func (m harborModel) withWindowControls(p uiPage) uiPage {
 
 func (m harborModel) renderedPage() uiPage {
 	p := m.renderedPageUncached()
-	if m.hitCache != nil {
-		m.hitCache.store(m.screen, m.width, m.height, p.Hits)
-	}
+	m.hitCache.publish(m.screen, m.width, m.height, p.uiPageState, uiFrame{})
 	return p
 }
 
@@ -270,34 +268,18 @@ func (m harborModel) hasUnsavedOptionsOnClose() bool {
 }
 
 func (m harborModel) handleWindowControlMouse(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
-	mouse, ok := msg.(tea.MouseMsg)
-	if !ok || m.settings != nil {
+	mouse, ok := msg.(tea.MouseClickMsg)
+	if !ok || mouse.Button != tea.MouseLeft || m.settings != nil {
 		return m, nil, false
 	}
-	event := toUIMouseEvent(mouse)
-	if event.Y > 1 {
-		if event.Kind == uiMouseClick && event.Button == tea.MouseLeft {
-			m.closeWarned = false
-		}
-		return m, nil, false
+	event := mouse.Mouse()
+	target := ""
+	if event.Y <= 1 {
+		target = m.cachedHitTarget(event.X, event.Y)
 	}
-	target := m.cachedHitTarget(event.X, event.Y)
 	if target != winBackID && target != winCloseID {
-		if event.Kind == uiMouseClick && event.Button == tea.MouseLeft {
-			m.closeWarned = false
-		}
+		m.closeWarned = false
 		return m, nil, false
-	}
-	if event.Kind == uiMouseMotion {
-		m.uiHover = ""
-		return m, nil, true
-	}
-	if event.Kind == uiMouseWheel && (event.Button == tea.MouseWheelUp || event.Button == tea.MouseWheelDown ||
-		event.Button == tea.MouseWheelLeft || event.Button == tea.MouseWheelRight) {
-		return m, nil, false
-	}
-	if event.Kind != uiMouseClick || event.Button != tea.MouseLeft {
-		return m, nil, true
 	}
 	if m.screen == "new-form" && m.formDiscardConfirm {
 		return m.newFormWorkbenchInput(uiKey("esc"))

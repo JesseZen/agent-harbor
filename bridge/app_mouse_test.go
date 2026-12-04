@@ -389,7 +389,7 @@ func TestMouseSessionsHoverUsesHitCacheWithoutShiftingState(t *testing.T) {
 	}
 
 	// Prove MouseActionMotion resolves strictly from hitCache without re-rendering sessionsLayout.
-	m.hitCache.store(m.screen, m.width, m.height, []uiRect{{ID: "nav:cached-sentinel", X: 5, Y: 5, W: 4, H: 1}})
+	m.hitCache.publish(m.screen, m.width, m.height, uiPageState{Hits: []uiRect{{ID: "nav:cached-sentinel", X: 5, Y: 5, W: 4, H: 1}}}, uiFrame{})
 	next, _ = m.Update(tea.MouseMotionMsg{X: 6, Y: 5})
 	m = next.(harborModel)
 	if m.uiHover != "cached-sentinel" || m.rowHover != "nav:cached-sentinel" {
@@ -555,7 +555,7 @@ func TestMouseSessionsMotionSkipsRedundantViewAndPreviewWork(t *testing.T) {
 		t.Fatalf("missing session hits: ok0=%v ok1=%v", ok0, ok1)
 	}
 
-	// Move vertically onto s01 -> arms motion preview reuse (right preview stays intact without recompute).
+	// Move vertically onto s01 -> reuses the rendered right preview.
 	n, cmd := m.Update(tea.MouseMotionMsg{X: hit1.X + 1, Y: hit1.Y})
 	if cmd != nil {
 		t.Fatalf("expected nil cmd on MouseActionMotion (no syncPreview/syncMotion/syncBranch), got %v", cmd)
@@ -575,7 +575,7 @@ func TestMouseSessionsMotionSkipsRedundantViewAndPreviewWork(t *testing.T) {
 
 	// Move horizontally within the same row s01 -> arms no-op motion view cache.
 	m.hitCache.mu.Lock()
-	m.hitCache.view = "NOOP-MOTION-VIEW-SENTINEL"
+	m.hitCache.frame.view = "NOOP-MOTION-VIEW-SENTINEL"
 	m.hitCache.mu.Unlock()
 	n, cmd = m.Update(tea.MouseMotionMsg{X: hit1.X + 4, Y: hit1.Y})
 	if cmd != nil {

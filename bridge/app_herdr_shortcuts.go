@@ -231,9 +231,9 @@ func (m settingsModel) herdrShortcutsLayout() uiPage {
 	listW := max(1, p.Width-2)
 
 	type rowLine struct {
-		text     string
-		hitID    string
-		isCursor bool
+		text  string
+		hitID string
+		index int
 	}
 	filtered := m.filteredHerdr()
 	var rows []rowLine
@@ -247,9 +247,8 @@ func (m settingsModel) herdrShortcutsLayout() uiPage {
 			})
 		}
 		rows = append(rows, rowLine{
-			text:     m.renderHerdrShortcutRow(idx, listW),
-			hitID:    "herdr:" + strconv.Itoa(idx),
-			isCursor: idx == m.herdrCursor && !m.herdrSearching,
+			index: idx,
+			hitID: "herdr:" + strconv.Itoa(idx),
 		})
 	}
 	if len(rows) == 0 {
@@ -262,9 +261,20 @@ func (m settingsModel) herdrShortcutsLayout() uiPage {
 		y := len(p.Lines)
 		rIdx := scrollTop + i
 		if rIdx < len(rows) {
-			p.line(rows[rIdx].text)
-			if rows[rIdx].hitID != "" {
-				p.hit(rows[rIdx].hitID, 1, y, listW, 1)
+			row := rows[rIdx]
+			if row.hitID == "" {
+				p.line(row.text)
+			} else {
+				hit := uiRect{ID: row.hitID, X: 1, Y: y, W: listW, H: 1}
+				copy := m
+				if m.pointer != nil {
+					copy.hover = ""
+					if hit.contains(m.pointer.X, m.pointer.Y) {
+						copy.hover = hit.ID
+					}
+				}
+				p.line(copy.renderHerdrShortcutRow(row.index, listW))
+				p.hit(hit.ID, hit.X, hit.Y, hit.W, hit.H)
 			}
 		} else {
 			p.line("")

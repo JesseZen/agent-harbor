@@ -163,7 +163,7 @@ func TestSessionsContentSearchWheelHover(t *testing.T) {
 		t.Fatalf("fixture failed to return to the top with hover: scroll=%d hover=%q", m.mouseListStart, m.rowHover)
 	}
 	const cached = "CLAMPED-WHEEL-VIEW"
-	m.hitCache.storeView(m.screen, m.width, m.height, m.rowHover, m.uiHover, cached)
+	m.hitCache.frame.view = cached
 	next, _ := m.Update(up)
 	if got := next.View().Content; got != cached {
 		t.Fatal("clamped wheel rebuilt the frame")

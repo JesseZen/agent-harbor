@@ -344,7 +344,7 @@ func (m harborModel) updateReviewUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			if event.Button == tea.MouseWheelUp {
 				delta = -1
 			}
-			m.scroll = clampScroll(m.scroll, delta, m.reviewLayout().MaxScroll)
+			m.scroll = clampScroll(m.scroll, delta, m.mousePageState().MaxScroll)
 			return m, nil, true
 		}
 		if event.Kind != uiMouseClick || event.Button != tea.MouseLeft {
@@ -353,7 +353,7 @@ func (m harborModel) updateReviewUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		if time.Since(m.reviewOpenedAt) < 200*time.Millisecond {
 			return m, nil, true
 		}
-		next, cmd := m.activateReview(m.reviewLayout().target(event.X, event.Y))
+		next, cmd := m.activateReview(m.cachedHitTarget(event.X, event.Y))
 		return next, cmd, true
 	}
 	key, ok := msg.(tea.KeyPressMsg)

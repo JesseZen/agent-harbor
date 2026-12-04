@@ -40,6 +40,9 @@ func (m harborModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		next, cmd := next.Update(before.next)
 		return next, tea.Batch(wheelCmd, cmd)
 	}
+	if !isMouseMotionMsg(msg) && !isMouseWheelMsg(msg) {
+		m.hitCache.discardReadyView()
+	}
 	if tick, ok := msg.(motionTick); ok {
 		return m.motionFrame(tick)
 	}
@@ -119,8 +122,13 @@ func (m harborModel) updatePage(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.uiFocus = "list"
 			m.scroll = 0
 		}
+		m.invalidateHitCache()
 		m.updateRowHover(previousScreen, msg)
 		return m, cmd
+	}
+	if m.settings == nil && isMouseMotionMsg(msg) {
+		m.updateMouseFrame(msg, false, false)
+		return m, nil
 	}
 	if m.servicePending {
 		if key, ok := msg.(tea.KeyPressMsg); ok && key.String() != "ctrl+c" {
@@ -187,36 +195,25 @@ func (m harborModel) updatePage(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmd = tea.Batch(cmd, tea.Tick(3*time.Second, func(time.Time) tea.Msg { return appNoticeExpired{id} }))
 		}
 	}
-	isMouseMotion := isMouseMotionMsg(msg)
-	isMouseWheel := isMouseWheelMsg(msg)
-	if isMouseWheel && n.screen == "sessions" && m.screen == n.screen && n.settings == nil {
-		n.finishSessionsWheel(m, msg)
+	if n.settings != nil {
+		if m.settings == nil {
+			n.invalidateHitCache()
+		}
 		return n, cmd
 	}
-	extensionsWheel := isMouseWheel && n.screen == "extensions" && m.screen == n.screen && n.settings == nil
-	extensionsMoved := extensionsWheel && (n.ext.listScroll != m.ext.listScroll || n.ext.detailScroll != m.ext.detailScroll)
-	if !isMouseMotion && (!extensionsWheel || extensionsMoved) {
-		if !extensionsWheel {
-			if page, ok := n.additionalPage(); ok && n.settings == nil {
-				n.scroll = max(0, min(n.scroll, page.MaxScroll))
-			}
-		}
-		if n.screen == "confirm" || n.screen == "confirm-evidence" {
-			n.scroll = max(0, min(n.scroll, n.reviewLayout().MaxScroll))
-		}
-		n.invalidateHitCache()
+	if isMouseWheelMsg(msg) && n.screen == m.screen && m.settings == nil {
+		n.updateMouseFrame(msg, n.wheelChanged(m), n.scroll != m.scroll)
+		return n, cmd
 	}
+	if n.scroll != 0 {
+		if page, ok := n.additionalPage(); ok {
+			n.scroll = clampScroll(n.scroll, 0, page.MaxScroll)
+		} else if n.screen == "confirm" || n.screen == "confirm-evidence" {
+			n.scroll = clampScroll(n.scroll, 0, n.reviewLayout().MaxScroll)
+		}
+	}
+	n.invalidateHitCache()
 	n.updateRowHover(m.screen, msg)
-	if extensionsWheel {
-		n.uiHover = strings.TrimPrefix(n.rowHover, "nav:")
-	}
-	if (isMouseMotion || extensionsWheel && !extensionsMoved) && n.screen == m.screen && n.settings == nil && !n.servicePending {
-		if n.rowHover == m.rowHover && n.uiHover == m.uiHover {
-			n.hitCache.armNoopMotionView()
-		} else {
-			n.hitCache.armMotionPreview()
-		}
-	}
 	return n, cmd
 }
 func (m harborModel) updateFrame(msg tea.Msg) (tea.Model, tea.Cmd) {

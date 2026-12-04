@@ -1499,36 +1499,27 @@ func (m harborModel) accountsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		}
 		return m, cmd, true
 	}
-	page, ok := m.accountsPage()
-	if !ok {
+	if m.screen != "accounts" && !strings.HasPrefix(m.screen, "accounts-") {
 		return m, nil, false
 	}
 	switch v := msg.(type) {
 	case tea.MouseMsg:
 		event := toUIMouseEvent(v)
-		if m.screen == "accounts-busy" && (m.accountWaiting != nil || m.agySwitchWaiting) && event.Kind == uiMouseClick && event.Button == tea.MouseLeft {
-			if page.target(event.X, event.Y) == "account:cancel-wait" {
+		if m.screen == "accounts-busy" || m.screen == "accounts-resetting" {
+			if m.screen == "accounts-busy" && (m.accountWaiting != nil || m.agySwitchWaiting) &&
+				event.Kind == uiMouseClick && event.Button == tea.MouseLeft &&
+				m.cachedHitTarget(event.X, event.Y) == "account:cancel-wait" {
 				next, cmd := m.accountActivate("account:cancel-wait")
 				return next, cmd, true
 			}
-		}
-		if m.screen == "accounts-busy" || m.screen == "accounts-resetting" {
 			return m, nil, true
 		}
-		if event.Kind == uiMouseWheel && event.Button == tea.MouseWheelDown {
-			m.scroll = clampScroll(m.scroll, 1, page.MaxScroll)
-			return m, nil, true
-		}
-		if event.Kind == uiMouseWheel && event.Button == tea.MouseWheelUp {
-			m.scroll = clampScroll(m.scroll, -1, page.MaxScroll)
-			return m, nil, true
-		}
-		id := page.target(event.X, event.Y)
-		if event.Kind == uiMouseMotion {
-			m.uiHover = strings.TrimPrefix(id, "nav:")
+		if _, delta, wheel := wheelDelta(v); wheel {
+			m.scroll = clampScroll(m.scroll, delta, m.mousePageState().MaxScroll)
 			return m, nil, true
 		}
 		if event.Kind == uiMouseClick && event.Button == tea.MouseLeft {
+			id := m.cachedHitTarget(event.X, event.Y)
 			if (strings.HasPrefix(id, accountRowPrefix) || id == agyAccountRowID) && m.uiFocus != id {
 				if strings.HasPrefix(id, accountRowPrefix) {
 					m.accountRow = strings.TrimPrefix(id, accountRowPrefix)
@@ -1541,6 +1532,7 @@ func (m harborModel) accountsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		}
 		return m, nil, true
 	case tea.KeyPressMsg:
+		page, _ := m.accountsPage()
 		if m.screen == "accounts-busy" && (m.accountWaiting != nil || m.agySwitchWaiting) && v.String() == "esc" {
 			next, cmd := m.accountActivate("account:cancel-wait")
 			return next, cmd, true

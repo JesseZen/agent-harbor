@@ -216,19 +216,18 @@ func (m harborModel) details(s sessionView) string {
 }
 func (m harborModel) View() tea.View {
 	if m.settings != nil && !m.servicePending {
-		view := tea.NewView(m.settings.layout().view())
-		view.AltScreen = true
-		view.MouseMode = tea.MouseModeAllMotion
-		return view
+		return m.settings.View()
 	}
-	if cached, ok := m.hitCache.consumeMotionView(m.screen, m.width, m.height, m.rowHover, m.uiHover); ok {
-		view := tea.NewView(cached)
-		view.AltScreen = true
-		view.MouseMode = tea.MouseModeAllMotion
-		return view
+	out, ok := m.hitCache.takeView(m.screen, m.width, m.height, m.rowHover, m.uiHover)
+	if !ok {
+		page := m.renderedPageUncached()
+		out = page.view()
+		m.hitCache.publish(m.screen, m.width, m.height, page.uiPageState, uiFrame{view: out, rowHover: m.rowHover, uiHover: m.uiHover})
 	}
-	out := m.renderedPage().view()
-	m.hitCache.storeView(m.screen, m.width, m.height, m.rowHover, m.uiHover, out)
+	return mouseView(out)
+}
+
+func mouseView(out string) tea.View {
 	view := tea.NewView(out)
 	view.AltScreen = true
 	view.MouseMode = tea.MouseModeAllMotion

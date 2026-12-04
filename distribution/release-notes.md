@@ -1,8 +1,10 @@
-Changes in v0.1.0-dev.19:
+Changes in v0.1.0-dev.20:
 
-- Keep managed Antigravity and Codex status lines and Antigravity context hooks working after a package upgrade removes the previous executable.
-- Keep remote workspaces reconnectable after an upgrade by resolving Harbor and Herdr through the current package launcher.
-- Highlight setup and upgrade instructions in Homebrew. Intel macOS builds are now opt-in for each release.
+- Unify Harbor TUI screens on shared dual-column, scrollable list, multi-select, inline choice bar, and progress components with improved narrow-screen wrapping, contrast, ASCII scrollbars, and mouse hit areas.
+- Improve Codex account quota refresh, login recovery, and sign-out handling so signing out clears the active login without removing saved accounts or switching to another account.
+- Add native Antigravity JSON account import (`ah accounts import-agy` and `I` in Accounts).
+- Add opt-in Codex WebSocket forwarding configuration for managed caller-only Magpie gateways in Connections (takes effect with a WebSocket-patched Magpie build).
+- Keep New session drawers open when resizing and protect modified drafts with discard confirmation.
 
 Native development candidate for Apple Silicon macOS and Linux arm64/amd64. For Intel macOS, use the [v0.1.0-dev.18 release](https://github.com/JesseZen/agent-harbor/releases/tag/v0.1.0-dev.18).
 

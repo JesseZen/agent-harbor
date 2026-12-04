@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -620,7 +620,7 @@ func (m *harborModel) focusWSHookField(nextIdx int) tea.Cmd {
 	}
 }
 
-func (m harborModel) extensionsHooksKeyInput(key tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
+func (m harborModel) extensionsHooksKeyInput(key tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
 	k := key.String()
 
 	switch m.screen {
@@ -632,7 +632,7 @@ func (m harborModel) extensionsHooksKeyInput(key tea.KeyMsg) (tea.Model, tea.Cmd
 			m.ext.notifCursor = min(2, m.ext.notifCursor+1)
 		case "up", "k":
 			m.ext.notifCursor = max(0, m.ext.notifCursor-1)
-		case " ", "space", "right", "l":
+		case "space", "right", "l":
 			return m.extensionsActivate("ext:notif-cycle")
 		case "left", "h":
 			return m.extensionsActivate("ext:notif-prev")
@@ -703,17 +703,17 @@ func (m harborModel) extensionsHooksKeyInput(key tea.KeyMsg) (tea.Model, tea.Cmd
 		// Field 2: Events uiMultiSelect
 		if m.ext.wsHookCursor == 2 {
 			switch k {
-			case " ", "space":
+			case "space":
 				m.toggleWorkspaceHookEvent(m.ext.wsHookEventsMS.options[m.ext.wsHookEventsMS.Cursor()].resolved())
 			case "down", "j":
 				if m.ext.wsHookEventsMS.Cursor() < len(m.ext.wsHookEventsMS.options)-1 {
-					m.ext.wsHookEventsMS, _ = m.ext.wsHookEventsMS.Update(tea.KeyMsg{Type: tea.KeyDown})
+					m.ext.wsHookEventsMS, _ = m.ext.wsHookEventsMS.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 				} else {
 					return m, m.focusWSHookField(3), true
 				}
 			case "up", "k":
 				if m.ext.wsHookEventsMS.Cursor() > 0 {
-					m.ext.wsHookEventsMS, _ = m.ext.wsHookEventsMS.Update(tea.KeyMsg{Type: tea.KeyUp})
+					m.ext.wsHookEventsMS, _ = m.ext.wsHookEventsMS.Update(tea.KeyPressMsg{Code: tea.KeyUp})
 				} else {
 					return m, m.focusWSHookField(1), true
 				}
@@ -726,7 +726,7 @@ func (m harborModel) extensionsHooksKeyInput(key tea.KeyMsg) (tea.Model, tea.Cmd
 		// Fields 3..4: Min duration & Only unfocused steppers
 		if m.ext.wsHookCursor >= 3 {
 			switch k {
-			case " ", "space", "right", "l":
+			case "space", "right", "l":
 				if m.ext.wsHookCursor == 3 {
 					steps := []int{0, 5, 15, 30, 60}
 					idx := max(0, slices.Index(steps, m.ext.wsHookMinDur))

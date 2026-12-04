@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/muesli/termenv"
 )
 
 func reviewClick(t *testing.T, m harborModel, id string) harborModel {
@@ -18,7 +18,7 @@ func reviewClick(t *testing.T, m harborModel, id string) harborModel {
 	m.reviewOpenedAt = time.Time{}
 	for _, r := range m.reviewLayout().Hits {
 		if r.ID == id {
-			n, cmd := m.Update(tea.MouseMsg{X: r.X, Y: r.Y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+			n, cmd := m.Update(tea.MouseClickMsg(tea.Mouse{X: r.X, Y: r.Y, Button: tea.MouseLeft}))
 			for cmd != nil {
 				n, cmd = n.Update(cmd())
 			}
@@ -55,7 +55,7 @@ func TestReviewRejectsClickAndKeyThroughNewPanel(t *testing.T) {
 	m.reviewOpenedAt = time.Now()
 	for _, r := range m.reviewLayout().Hits {
 		if r.ID == "review:enter" {
-			n, cmd := m.Update(tea.MouseMsg{X: r.X, Y: r.Y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+			n, cmd := m.Update(tea.MouseClickMsg(tea.Mouse{X: r.X, Y: r.Y, Button: tea.MouseLeft}))
 			if cmd != nil || n.(harborModel).screen != "confirm" {
 				t.Fatal("click penetrated")
 			}
@@ -124,8 +124,8 @@ func TestInspectionRejectsChangedOrDisappearedRecord(t *testing.T) {
 }
 
 func TestReviewConfirmationReadOnlyKVModesSizesScrollRailAndGates(t *testing.T) {
-	prevProfile := lipgloss.ColorProfile()
-	t.Cleanup(func() { lipgloss.SetColorProfile(prevProfile) })
+	prevProfile := lipgloss.Writer.Profile
+	t.Cleanup(func() { lipgloss.Writer.Profile = prevProfile })
 
 	modes := []struct {
 		name    string
@@ -142,10 +142,10 @@ func TestReviewConfirmationReadOnlyKVModesSizesScrollRailAndGates(t *testing.T) 
 		t.Run(mode.name, func(t *testing.T) {
 			if mode.noColor {
 				t.Setenv("NO_COLOR", "1")
-				lipgloss.SetColorProfile(termenv.Ascii)
+				lipgloss.Writer.Profile = colorprofile.Ascii
 			} else {
 				_ = os.Unsetenv("NO_COLOR")
-				lipgloss.SetColorProfile(termenv.TrueColor)
+				lipgloss.Writer.Profile = colorprofile.TrueColor
 			}
 			if mode.ascii {
 				t.Setenv("AGENT_HARBOR_ASCII", "1")
@@ -244,15 +244,15 @@ func TestReviewConfirmationReadOnlyKVModesSizesScrollRailAndGates(t *testing.T) 
 				sm.screen = "confirm"
 				sm.action = stopAndRemoveAction
 				sm.reviewed = session{
-					ID:                "work-1",
-					Name:              "Active worker",
-					CLI:               "codex",
-					Mode:              "magpie",
-					InstanceID:        "managed",
-					MagpieModel:       "gpt-6.2-sol",
-					ResponsesFormat:   responsesLite,
-					WorkingDirectory:  "/Users/example/project",
-					CodexSessionID:    "abcdef12-3456-4789-8000-111111111111",
+					ID:               "work-1",
+					Name:             "Active worker",
+					CLI:              "codex",
+					Mode:             "magpie",
+					InstanceID:       "managed",
+					MagpieModel:      "gpt-6.2-sol",
+					ResponsesFormat:  responsesLite,
+					WorkingDirectory: "/Users/example/project",
+					CodexSessionID:   "abcdef12-3456-4789-8000-111111111111",
 				}
 				obs := runtimeObservation{Presence: "observed", Activity: "working"}
 				sm.reviewedObservation = &obs
@@ -304,7 +304,7 @@ func TestReviewClampScrollAndDetailsRoundTrip(t *testing.T) {
 	if m.scroll != maxConfirm {
 		t.Fatalf("expected pgdown clamped to %d, got %d", maxConfirm, m.scroll)
 	}
-	next, _ = m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown})
+	next, _ = m.Update(tea.MouseWheelMsg(tea.Mouse{Button: tea.MouseWheelDown}))
 	m = next.(harborModel)
 	if m.scroll != maxConfirm {
 		t.Fatalf("expected wheel down clamped to %d, got %d", maxConfirm, m.scroll)

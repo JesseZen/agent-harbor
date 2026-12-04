@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 type savedReviewCall struct {
@@ -45,12 +45,12 @@ func TestSavedReferenceReviewRequiresExplicitChoice(t *testing.T) {
 		model, _ = model.Update(m.Init()())
 		model = appKey(model, "v")
 		if got := model.(harborModel); got.screen != "confirm" || got.action != "review-reference" {
-			t.Fatalf("%v did not open reference review: %s", size, model.View())
+			t.Fatalf("%v did not open reference review: %s", size, model.View().Content)
 		}
 		model = appKey(model, "i")
 		visible := ""
 		for i := 0; i < 80; i++ {
-			visible += model.View()
+			visible += model.View().Content
 			model = appKey(model, "down")
 		}
 		for _, want := range []string{"herdr:codex", "codex", "11111111-1111-4111-8111-111111111111", "relay-a/test-model", "missing"} {

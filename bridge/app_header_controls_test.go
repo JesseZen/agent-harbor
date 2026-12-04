@@ -6,8 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
 )
@@ -217,7 +218,7 @@ func TestHeaderControlsMouseBackAndCloseBehavior(t *testing.T) {
 		if !ok {
 			t.Fatalf("missing hit %q on screen %q (settings=%v)", id, m.screen, m.settings != nil)
 		}
-		next, cmd := m.Update(tea.MouseMsg{X: r.X + 1, Y: r.Y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+		next, cmd := m.Update(tea.MouseClickMsg{X: r.X + 1, Y: r.Y, Button: tea.MouseLeft})
 		return next.(harborModel), cmd
 	}
 
@@ -307,8 +308,8 @@ func TestHeaderControlsMouseBackAndCloseBehavior(t *testing.T) {
 	if cmd != nil || m.settings == nil || m.settings.bindingsOpen || !m.settings.unsavedWarn {
 		t.Fatalf("expected 1st win:close to surface unsaved warning on overview: settings=%+v cmd=%v", m.settings, cmd)
 	}
-	if !strings.Contains(ansi.Strip(m.View()), "Unsaved changes") {
-		t.Fatalf("missing Unsaved changes banner:\n%s", ansi.Strip(m.View()))
+	if !strings.Contains(ansi.Strip(m.View().Content), "Unsaved changes") {
+		t.Fatalf("missing Unsaved changes banner:\n%s", ansi.Strip(m.View().Content))
 	}
 	m, cmd = click(m, winCloseID)
 	if !isQuitCmd(cmd) || m.settings != nil {
@@ -386,17 +387,17 @@ func TestHeaderControlsPinnedScrollRailSizesHoverAndASCII(t *testing.T) {
 		t.Fatalf("blank cell (%d,1) under Close should still hit win:close, got %q", m.width-2, p.target(m.width-2, 1))
 	}
 	// Clicking the top scrollbar cell on row 1 must not close the popup.
-	_, railCmd := m.Update(tea.MouseMsg{X: m.width - 1, Y: 1, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	_, railCmd := m.Update(tea.MouseClickMsg{X: m.width - 1, Y: 1, Button: tea.MouseLeft})
 	if isQuitCmd(railCmd) {
 		t.Fatal("clicking top scrollbar cell unexpectedly closed popup")
 	}
 	// Wheel events over row-0 buttons and row-1 tolerance zone must scroll the document instead of being swallowed.
 	scrollBefore := m.scroll
-	afterWheel0, _ := m.Update(tea.MouseMsg{X: closeHit.X + 1, Y: 0, Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
+	afterWheel0, _ := m.Update(tea.MouseWheelMsg{X: closeHit.X + 1, Y: 0, Button: tea.MouseWheelDown})
 	if afterWheel0.(harborModel).scroll <= scrollBefore {
 		t.Fatalf("wheel down on row 0 button was swallowed: scroll %d -> %d", scrollBefore, afterWheel0.(harborModel).scroll)
 	}
-	afterWheel1, _ := m.Update(tea.MouseMsg{X: backHit.X + 1, Y: 1, Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
+	afterWheel1, _ := m.Update(tea.MouseWheelMsg{X: backHit.X + 1, Y: 1, Button: tea.MouseWheelDown})
 	if afterWheel1.(harborModel).scroll <= scrollBefore {
 		t.Fatalf("wheel down on row 1 extended hit was swallowed: scroll %d -> %d", scrollBefore, afterWheel1.(harborModel).scroll)
 	}
@@ -425,7 +426,7 @@ func TestHeaderControlsPinnedScrollRailSizesHoverAndASCII(t *testing.T) {
 			t.Fatalf("expected 5x2 close hit on 46x15 Sessions with blank right tab area, got %v", cHit)
 		}
 		// Clicking row 1 directly beneath ✕ closes popup cleanly.
-		_, cmd := sm.Update(tea.MouseMsg{X: cHit.X + 2, Y: 1, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+		_, cmd := sm.Update(tea.MouseClickMsg{X: cHit.X + 2, Y: 1, Button: tea.MouseLeft})
 		if !isQuitCmd(cmd) {
 			t.Fatal("clicking row-1 blank tolerance zone under ✕ did not close popup")
 		}
@@ -457,12 +458,12 @@ func TestHeaderControlsPinnedScrollRailSizesHoverAndASCII(t *testing.T) {
 			t.Cleanup(func() { _ = os.Setenv("NO_COLOR", prev) })
 		}
 		t.Setenv("TERM", "xterm-256color")
-		old := lipgloss.ColorProfile()
-		lipgloss.SetColorProfile(termenv.TrueColor)
-		t.Cleanup(func() { lipgloss.SetColorProfile(old) })
+		old := lipgloss.Writer.Profile
+		lipgloss.Writer.Profile = colorprofile.TrueColor
+		t.Cleanup(func() { lipgloss.Writer.Profile = old })
 
 		hm := m
-		row0 := strings.Split(hm.View(), "\n")[0]
+		row0 := strings.Split(hm.View().Content, "\n")[0]
 		plain0 := ansi.Strip(row0)
 		if !strings.HasSuffix(plain0, "  ←    ✕  ") {
 			t.Fatalf("expected seamless 5+5 suffix \"  ←    ✕  \", got %q", plain0)
@@ -477,17 +478,17 @@ func TestHeaderControlsPinnedScrollRailSizesHoverAndASCII(t *testing.T) {
 			t.Fatalf("expected high-contrast Back (%s) and Close (%s) backgrounds, got %q", backIdleSeq, closeIdleSeq, row0)
 		}
 		bHit, _ := findPageHit(hm.renderedPage(), winBackID)
-		next, _ := hm.Update(tea.MouseMsg{X: bHit.X + 2, Y: 0, Action: tea.MouseActionMotion})
+		next, _ := hm.Update(tea.MouseMotionMsg{X: bHit.X + 2, Y: 0})
 		hmBackHov := next.(harborModel)
 		backHoverSeq := termenv.RGBColor(harborPalette["brand"]).Sequence(true)
-		if r0 := strings.Split(hmBackHov.View(), "\n")[0]; !strings.Contains(r0, backHoverSeq) {
+		if r0 := strings.Split(hmBackHov.View().Content, "\n")[0]; !strings.Contains(r0, backHoverSeq) {
 			t.Fatalf("expected brand hover bg (%s) on Back, got %q", backHoverSeq, r0)
 		}
 		cHit, _ := findPageHit(hm.renderedPage(), winCloseID)
-		next, _ = hm.Update(tea.MouseMsg{X: cHit.X + 2, Y: 0, Action: tea.MouseActionMotion})
+		next, _ = hm.Update(tea.MouseMotionMsg{X: cHit.X + 2, Y: 0})
 		hmCloseHov := next.(harborModel)
 		closeHoverSeq := termenv.RGBColor(harborPalette["closeHoverBg"]).Sequence(true)
-		if r0 := strings.Split(hmCloseHov.View(), "\n")[0]; !strings.Contains(r0, closeHoverSeq) {
+		if r0 := strings.Split(hmCloseHov.View().Content, "\n")[0]; !strings.Contains(r0, closeHoverSeq) {
 			t.Fatalf("expected closeHoverBg (%s) on Close, got %q", closeHoverSeq, r0)
 		}
 	})
@@ -496,21 +497,21 @@ func TestHeaderControlsPinnedScrollRailSizesHoverAndASCII(t *testing.T) {
 	t.Run("no_color_hover", func(t *testing.T) {
 		t.Setenv("NO_COLOR", "1")
 		hm := m
-		row0Idle := strings.Split(hm.View(), "\n")[0]
+		row0Idle := strings.Split(hm.View().Content, "\n")[0]
 		if !strings.Contains(row0Idle, "[ ← ][ ✕ ]") {
 			t.Fatalf("expected monochrome seamless brackets [ ← ][ ✕ ], got %q", row0Idle)
 		}
 		backHit, _ := findPageHit(hm.renderedPage(), winBackID)
-		next, _ := hm.Update(tea.MouseMsg{X: backHit.X + 1, Y: 0, Action: tea.MouseActionMotion})
+		next, _ := hm.Update(tea.MouseMotionMsg{X: backHit.X + 1, Y: 0})
 		hm = next.(harborModel)
-		row0 := strings.Split(hm.View(), "\n")[0]
+		row0 := strings.Split(hm.View().Content, "\n")[0]
 		if !strings.Contains(row0, "[>←<]") {
 			t.Fatalf("expected monochrome hover bracket [>←<], got %q", row0)
 		}
 		closeHit, _ := findPageHit(hm.renderedPage(), winCloseID)
-		next, _ = hm.Update(tea.MouseMsg{X: closeHit.X + 1, Y: 0, Action: tea.MouseActionMotion})
+		next, _ = hm.Update(tea.MouseMotionMsg{X: closeHit.X + 1, Y: 0})
 		hm = next.(harborModel)
-		row0 = strings.Split(hm.View(), "\n")[0]
+		row0 = strings.Split(hm.View().Content, "\n")[0]
 		if !strings.Contains(row0, "[>✕<]") {
 			t.Fatalf("expected monochrome hover marker [>✕<], got %q", row0)
 		}
@@ -532,7 +533,7 @@ func TestHeaderControlsPinnedScrollRailSizesHoverAndASCII(t *testing.T) {
 				sm.reviewed = svc.Sessions[0].session
 				sm.action = "remove"
 				sm.screen = scr
-				out := sm.View()
+				out := sm.View().Content
 				renderedLines := strings.Split(out, "\n")
 				if len(renderedLines) != size[1] {
 					t.Fatalf("size %v screen %s height=%d", size, scr, len(renderedLines))

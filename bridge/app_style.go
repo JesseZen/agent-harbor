@@ -5,7 +5,8 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
 )
@@ -28,7 +29,28 @@ const keysMark = ""
 
 func colorOff() bool {
 	_, off := os.LookupEnv("NO_COLOR")
-	return off || os.Getenv("TERM") == "dumb" || lipgloss.ColorProfile() == termenv.Ascii
+	return off || os.Getenv("TERM") == "dumb" || terminalColorProfile() <= colorprofile.Ascii
+}
+
+func terminalColorProfile() colorprofile.Profile {
+	return lipgloss.Writer.Profile
+}
+
+func terminalTermenvProfile() termenv.Profile {
+	switch terminalColorProfile() {
+	case colorprofile.ANSI:
+		return termenv.ANSI
+	case colorprofile.ANSI256:
+		return termenv.ANSI256
+	case colorprofile.TrueColor:
+		return termenv.TrueColor
+	default:
+		return termenv.Ascii
+	}
+}
+
+func terminalColorSequence(value string, background bool) string {
+	return terminalTermenvProfile().Color(value).Sequence(background)
 }
 
 func fg(role string) lipgloss.Style {

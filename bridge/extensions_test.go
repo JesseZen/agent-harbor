@@ -11,10 +11,10 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/muesli/termenv"
 )
 
 func TestScanLocalSkillsDeduplicatesSymlinkAndReadsProfileToggle(t *testing.T) {
@@ -244,8 +244,8 @@ func TestExtensionsV2CategoryScopeNavigationAndCaching(t *testing.T) {
 		if m.activeExtCategory() != step.cat {
 			t.Fatalf("key %q -> category %q, want %q", step.key, m.activeExtCategory(), step.cat)
 		}
-		if !strings.Contains(cleanUI(m.View()), step.want) {
-			t.Fatalf("category %q missing %q:\n%s", step.cat, step.want, cleanUI(m.View()))
+		if !strings.Contains(cleanUI(m.View().Content), step.want) {
+			t.Fatalf("category %q missing %q:\n%s", step.cat, step.want, cleanUI(m.View().Content))
 		}
 	}
 
@@ -271,7 +271,7 @@ func TestExtensionsV2CategoryScopeNavigationAndCaching(t *testing.T) {
 	if !foundHit {
 		t.Fatalf("missing mouse hit ext:cat:mcp in %+v", p.Hits)
 	}
-	n, cmd = m.Update(tea.MouseMsg{X: mcpHit.X, Y: mcpHit.Y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	n, cmd = m.Update(tea.MouseClickMsg(tea.Mouse{X: mcpHit.X, Y: mcpHit.Y, Button: tea.MouseLeft}))
 	m = settleApp(n, cmd).(harborModel)
 	if m.activeExtCategory() != extCatMCP {
 		t.Fatalf("mouse click did not switch to MCP: %q", m.activeExtCategory())
@@ -548,7 +548,7 @@ func TestExtensionsV2HooksBridgesNotificationsDryRunAndWorkspaceTest(t *testing.
 	m = n.(harborModel)
 	n, cmd = m.Update(uiKey("t"))
 	m = settleApp(n, cmd).(harborModel)
-	view := cleanUI(m.View())
+	view := cleanUI(m.View().Content)
 	if !strings.Contains(view, "Dry-Run Result") || !strings.Contains(view, "valid decision: allow") {
 		t.Fatalf("client hook dry-run preview missing:\n%s", view)
 	}
@@ -558,7 +558,7 @@ func TestExtensionsV2HooksBridgesNotificationsDryRunAndWorkspaceTest(t *testing.
 	m = n.(harborModel)
 	n, cmd = m.Update(uiKey("t"))
 	m = settleApp(n, cmd).(harborModel)
-	view = cleanUI(m.View())
+	view = cleanUI(m.View().Content)
 	if !strings.Contains(view, "Test Trigger Output") || !strings.Contains(view, "webhook delivered") {
 		t.Fatalf("workspace hook test preview missing:\n%s", view)
 	}
@@ -600,7 +600,7 @@ func TestExtensionsV2MCPRedactedProbeAndCrossEnvCopy(t *testing.T) {
 	n, cmd := m.Update(uiKey("3"))
 	m = settleApp(n, cmd).(harborModel)
 
-	view := cleanUI(m.View())
+	view := cleanUI(m.View().Content)
 	if !strings.Contains(view, "GITHUB_TOKEN") || !strings.Contains(view, mcpSecretMask) || !strings.Contains(view, "ORG_NAME (env_vars: unset)") {
 		t.Fatalf("MCP redacted env preview missing:\n%s", view)
 	}
@@ -611,7 +611,7 @@ func TestExtensionsV2MCPRedactedProbeAndCrossEnvCopy(t *testing.T) {
 	// Probe via `t`.
 	n, cmd = m.Update(uiKey("t"))
 	m = settleApp(n, cmd).(harborModel)
-	view = cleanUI(m.View())
+	view = cleanUI(m.View().Content)
 	if !strings.Contains(view, "Connected (88ms)") || !strings.Contains(view, "create_issue") {
 		t.Fatalf("MCP probe result missing from preview:\n%s", view)
 	}
@@ -624,7 +624,7 @@ func TestExtensionsV2MCPRedactedProbeAndCrossEnvCopy(t *testing.T) {
 	}
 	n, cmd = m.Update(uiKey("enter"))
 	m = settleApp(n, cmd).(harborModel)
-	copyView := cleanUI(m.View())
+	copyView := cleanUI(m.View().Content)
 	if m.ext.mcpCopyPlan == nil || !strings.Contains(copyView, "Inline secrets stripped") {
 		t.Fatalf("MCP copy plan preview missing secret stripping disclosure:\n%s", copyView)
 	}
@@ -686,7 +686,7 @@ func TestExtensionsV2PluginsBundleDiscoverPartialErrorMarketplacesAndSync(t *tes
 	m = settleApp(n, cmd).(harborModel)
 
 	// 1. Bundle breakdown rendered in right preview.
-	view := cleanUI(m.View())
+	view := cleanUI(m.View().Content)
 	for _, want := range []string{"Bundle Breakdown", "code-review", "PreToolUse", "lint-mcp", "style.md"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("plugin bundle breakdown missing %q:\n%s", want, view)
@@ -696,7 +696,7 @@ func TestExtensionsV2PluginsBundleDiscoverPartialErrorMarketplacesAndSync(t *tes
 	// 2. Discover Partial (401 banner + still renders local/Git item) & async install.
 	n, cmd = m.Update(uiKey("d"))
 	m = settleApp(n, cmd).(harborModel)
-	discView := cleanUI(m.View())
+	discView := cleanUI(m.View().Content)
 	if !strings.Contains(discView, "requires Codex sign-in") || !strings.Contains(discView, "helper@team") {
 		t.Fatalf("Discover partial state did not show banner + available plugin:\n%s", discView)
 	}
@@ -710,7 +710,7 @@ func TestExtensionsV2PluginsBundleDiscoverPartialErrorMarketplacesAndSync(t *tes
 	f.ExtPluginCatalog["*"] = pluginCatalogResult{State: pluginCatalogError, Error: "codex plugin list crashed: exit 2"}
 	n, cmd = m.Update(uiKey("r"))
 	m = settleApp(n, cmd).(harborModel)
-	errView := cleanUI(m.View())
+	errView := cleanUI(m.View().Content)
 	if !strings.Contains(errView, "codex plugin list crashed") || !strings.Contains(errView, "Press r to retry") {
 		t.Fatalf("Discover error rendered empty instead of error + retry:\n%s", errView)
 	}
@@ -720,7 +720,7 @@ func TestExtensionsV2PluginsBundleDiscoverPartialErrorMarketplacesAndSync(t *tes
 	// 4. Marketplaces: bundled read-only, custom upgradeable.
 	n, cmd = m.Update(uiKey("m"))
 	m = settleApp(n, cmd).(harborModel)
-	mktView := cleanUI(m.View())
+	mktView := cleanUI(m.View().Content)
 	if !strings.Contains(mktView, "Bundled (read-only)") || !strings.Contains(mktView, "team") {
 		t.Fatalf("Marketplaces view missing items:\n%s", mktView)
 	}
@@ -747,13 +747,13 @@ func TestExtensionsV2PluginsBundleDiscoverPartialErrorMarketplacesAndSync(t *tes
 	}
 	n, cmd = m.Update(uiKey("enter"))
 	m = settleApp(n, cmd).(harborModel)
-	planView := cleanUI(m.View())
+	planView := cleanUI(m.View().Content)
 	if !strings.Contains(planView, "never copies login tokens") || !strings.Contains(planView, "helper@team") {
 		t.Fatalf("plugin sync plan view missing disclosure or diff:\n%s", planView)
 	}
 	n, cmd = m.Update(uiKey("y"))
 	m = settleApp(n, cmd).(harborModel)
-	resView := cleanUI(m.View())
+	resView := cleanUI(m.View().Content)
 	if countCall(f.Calls, "ext-plugin-sync-exec") != 1 || !strings.Contains(resView, "Sync complete") {
 		t.Fatalf("plugin sync execution failed: calls=%v view:\n%s", f.Calls, resView)
 	}
@@ -822,7 +822,7 @@ func TestExtensionsV2RenderSizesNoColorAndASCII(t *testing.T) {
 					m.screen = "extensions"
 					m.ext.category = cat
 					m = settleApp(m, m.beginExtensionsInspect()).(harborModel)
-					out := m.View()
+					out := m.View().Content
 					lines := strings.Split(out, "\n")
 					if len(lines) != sz[1] {
 						t.Fatalf("mode=%s size=%v cat=%s: line count=%d != %d", mode.name, sz, cat, len(lines), sz[1])
@@ -883,9 +883,9 @@ func countCall(calls []string, want string) int {
 }
 
 func TestSettingsTwoColumnOmpStyleUnsavedAndNarrowMode(t *testing.T) {
-	old := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	defer lipgloss.SetColorProfile(old)
+	old := lipgloss.Writer.Profile
+	lipgloss.Writer.Profile = colorprofile.TrueColor
+	defer func() { lipgloss.Writer.Profile = old }()
 
 	m := newSettingsModel()
 	m.width, m.height = 100, 30
@@ -905,7 +905,7 @@ func TestSettingsTwoColumnOmpStyleUnsavedAndNarrowMode(t *testing.T) {
 	clicked := false
 	for _, hit := range p.Hits {
 		if hit.ID == "section:environment" {
-			next, _ := m.Update(tea.MouseMsg{X: hit.X, Y: hit.Y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+			next, _ := m.Update(tea.MouseClickMsg(tea.Mouse{X: hit.X, Y: hit.Y, Button: tea.MouseLeft}))
 			m = next.(settingsModel)
 			clicked = true
 			break
@@ -914,13 +914,13 @@ func TestSettingsTwoColumnOmpStyleUnsavedAndNarrowMode(t *testing.T) {
 	if !clicked || m.cursor != settingProfiles || m.activeSectionID() != "environment" {
 		t.Fatalf("clicking left section did not jump to Environment & Profiles: clicked=%v cursor=%d sec=%q", clicked, m.cursor, m.activeSectionID())
 	}
-	if !strings.Contains(cleanUI(m.View()), "Manage isolated Profiles") {
-		t.Fatalf("bottom description did not update for Profiles option:\n%s", cleanUI(m.View()))
+	if !strings.Contains(cleanUI(m.View().Content), "Manage isolated Profiles") {
+		t.Fatalf("bottom description did not update for Profiles option:\n%s", cleanUI(m.View().Content))
 	}
 
 	// Narrow width hides the left sidebar column and vertical divider.
 	m.width, m.height = 60, 24
-	narrowView := m.View()
+	narrowView := m.View().Content
 	for _, hit := range m.layout().Hits {
 		if strings.HasPrefix(hit.ID, "section:") {
 			t.Fatalf("narrow settings should hide left section column, found hit %+v", hit)
@@ -936,7 +936,7 @@ func TestSettingsTwoColumnOmpStyleUnsavedAndNarrowMode(t *testing.T) {
 	m.width, m.height = 100, 30
 	m.cursor = shortcutHarbor
 	m.values.Harbor = "ctrl+g"
-	rawDirty := m.View()
+	rawDirty := m.View().Content
 	foundYellow := false
 	for _, line := range strings.Split(rawDirty, "\n") {
 		if strings.Contains(cleanUI(line), "Harbor") && strings.Contains(cleanUI(line), "ctrl+g") {
@@ -955,7 +955,7 @@ func TestSettingsTwoColumnOmpStyleUnsavedAndNarrowMode(t *testing.T) {
 	if m.closed || !m.unsavedWarn {
 		t.Fatalf("first Esc with unsaved changes should warn instead of closing: closed=%v warn=%v", m.closed, m.unsavedWarn)
 	}
-	rawWarn := m.View()
+	rawWarn := m.View().Content
 	lines := strings.Split(rawWarn, "\n")
 	redIdx, descIdx := -1, -1
 	for i, line := range lines {
@@ -1101,7 +1101,7 @@ func TestExtensionsV2PluginDiscoverRetainsCatalogOnRefreshError(t *testing.T) {
 	if m.ext.pluginCatalog == nil || m.ext.pluginCatalog.State != pluginCatalogError || len(m.ext.pluginCatalog.Available) != 1 {
 		t.Fatalf("failed refresh wiped valid catalog for same scope: %+v", m.ext.pluginCatalog)
 	}
-	view := cleanUI(m.View())
+	view := cleanUI(m.View().Content)
 	if !strings.Contains(view, "remote marketplace timed out") || !strings.Contains(view, "Press r to retry") || !strings.Contains(view, "helper@team") {
 		t.Fatalf("Discover view missing error/retry banner or retained item:\n%s", view)
 	}
@@ -1114,7 +1114,7 @@ func TestExtensionsV2PluginDiscoverRetainsCatalogOnRefreshError(t *testing.T) {
 		err:        errors.New("transport reset"),
 	})
 	m = n.(harborModel)
-	if m.ext.pluginCatalog == nil || len(m.ext.pluginCatalog.Available) != 1 || !strings.Contains(cleanUI(m.View()), "transport reset") {
+	if m.ext.pluginCatalog == nil || len(m.ext.pluginCatalog.Available) != 1 || !strings.Contains(cleanUI(m.View().Content), "transport reset") {
 		t.Fatalf("msg.err refresh wiped catalog or dropped error: %+v", m.ext.pluginCatalog)
 	}
 
@@ -1227,7 +1227,7 @@ func TestExtensionsV2AGYMarketplacesActionsAndService(t *testing.T) {
 	if hasID("ext:mkt-add") || hasID("ext:mkt-upgrade") || hasID("ext:mkt-remove") {
 		t.Fatalf("AGY marketplaces should not expose Codex-only actions: %+v", actions)
 	}
-	view := cleanUI(m.View())
+	view := cleanUI(m.View().Content)
 	if strings.Contains(view, "Add source") || strings.Contains(view, "Press a to add") {
 		t.Fatalf("AGY marketplaces view still shows Codex-only Add guidance:\n%s", view)
 	}
@@ -1373,7 +1373,7 @@ func TestExtensionsV2CodexEnvAGYOnlySkillBadge(t *testing.T) {
 	m = settleApp(m, m.beginExtensionsInspect()).(harborModel)
 
 	// Default view shows codex-disabled-skill under My Skills and collapses AGY-only under Other Client Only.
-	initialView := ansi.Strip(m.View())
+	initialView := ansi.Strip(m.View().Content)
 	if !strings.Contains(initialView, "codex-disabled-skill") || !strings.Contains(initialView, "▸ AGY only") {
 		t.Fatalf("expected codex-disabled-skill and collapsed AGY only fold row:\n%s", initialView)
 	}
@@ -1389,7 +1389,7 @@ func TestExtensionsV2CodexEnvAGYOnlySkillBadge(t *testing.T) {
 	n, _ = m.Update(uiKey("j"))
 	m = n.(harborModel)
 
-	rawView := ansi.Strip(m.View())
+	rawView := ansi.Strip(m.View().Content)
 	foundAGY := false
 	foundCodexDisabled := false
 	for _, line := range strings.Split(rawView, "\n") {
@@ -1438,7 +1438,7 @@ func TestExtensionsV2MarketplacesFooterNoDuplicateHints(t *testing.T) {
 	n, cmd := m.Update(uiKey("m"))
 	m = settleApp(n, cmd).(harborModel)
 
-	lines := strings.Split(ansi.Strip(m.View()), "\n")
+	lines := strings.Split(ansi.Strip(m.View().Content), "\n")
 	footer := strings.Join(lines[max(0, len(lines)-2):], "\n")
 	for _, want := range []string{"a Add source", "u Upgrade", "x Remove", "r Refresh", "↑↓/jk select"} {
 		if !strings.Contains(footer, want) {
@@ -1544,7 +1544,7 @@ func TestExtensionsV2SkillsGroupingDefaultFoldingExpandCollapseAndSearch(t *test
 	if flatCount != 6 {
 		t.Fatalf("expected 6 compact selectable rows by default, got %d", flatCount)
 	}
-	view := ansi.Strip(m.View())
+	view := ansi.Strip(m.View().Content)
 	for _, want := range []string{"Built-in", "agent-harbor", "My Skills", "tui-design", "Plugin Skills", "▸ mattpocock-skills", "25 skills", "▸ openai-templates", "20 skills", "Codex System", "▸ Codex built-in system", "3 skills", "Other Client Only", "▸ AGY only", "2 skills"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("default folded Skills view missing %q:\n%s", want, view)
@@ -1561,7 +1561,7 @@ func TestExtensionsV2SkillsGroupingDefaultFoldingExpandCollapseAndSearch(t *test
 	m = n.(harborModel)
 	n, _ = m.Update(uiKey("j"))
 	m = n.(harborModel)
-	foldPreview := ansi.Strip(m.View())
+	foldPreview := ansi.Strip(m.View().Content)
 	for _, want := range []string{"mattpocock-skills", "25 total", "20 enabled · 5 disabled", "mp-skill-01", "Press ↵ to expand/collapse"} {
 		if !strings.Contains(foldPreview, want) {
 			t.Fatalf("fold row preview missing %q:\n%s", want, foldPreview)
@@ -1574,7 +1574,7 @@ func TestExtensionsV2SkillsGroupingDefaultFoldingExpandCollapseAndSearch(t *test
 	if !m.ext.expandedSkillGroups["plugin:mattpocock-skills"] || m.screen != "extensions" {
 		t.Fatalf("Enter on fold row did not expand in place: screen=%q expanded=%+v", m.screen, m.ext.expandedSkillGroups)
 	}
-	expandedView := ansi.Strip(m.View())
+	expandedView := ansi.Strip(m.View().Content)
 	if !strings.Contains(expandedView, "▾ mattpocock-skills") || !strings.Contains(expandedView, "mp-skill-01") {
 		t.Fatalf("expanded plugin group missing glyph or child skill:\n%s", expandedView)
 	}
@@ -1590,7 +1590,7 @@ func TestExtensionsV2SkillsGroupingDefaultFoldingExpandCollapseAndSearch(t *test
 	if foldHit.ID == "" {
 		t.Fatalf("missing hit rect ext-fold:plugin:mattpocock-skills in %+v", p.Hits)
 	}
-	n, _ = m.Update(tea.MouseMsg{X: foldHit.X, Y: foldHit.Y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	n, _ = m.Update(tea.MouseClickMsg(tea.Mouse{X: foldHit.X, Y: foldHit.Y, Button: tea.MouseLeft}))
 	m = n.(harborModel)
 	if m.ext.expandedSkillGroups["plugin:mattpocock-skills"] {
 		t.Fatal("clicking already-focused fold row did not collapse it")
@@ -1625,7 +1625,7 @@ func TestExtensionsV2SkillsGroupingDefaultFoldingExpandCollapseAndSearch(t *test
 	}
 	n, _ = m.Update(uiKey("enter"))
 	m = n.(harborModel)
-	searchView := ansi.Strip(m.View())
+	searchView := ansi.Strip(m.View().Content)
 	if !strings.Contains(searchView, "Plugin: openai-templates") || !strings.Contains(searchView, "oai-tpl-17") {
 		t.Fatalf("search did not penetrate collapsed plugin group:\n%s", searchView)
 	}
@@ -1639,14 +1639,14 @@ func TestExtensionsV2SkillsGroupingDefaultFoldingExpandCollapseAndSearch(t *test
 	if m.ext.filter != "" {
 		t.Fatalf("esc did not clear filter: %q", m.ext.filter)
 	}
-	restoredView := ansi.Strip(m.View())
+	restoredView := ansi.Strip(m.View().Content)
 	if !strings.Contains(restoredView, "▸ openai-templates") || strings.Contains(restoredView, "oai-tpl-17") {
 		t.Fatalf("clearing filter did not restore collapsed state:\n%s", restoredView)
 	}
 
 	// 5. Under Env: AGY, Codex-only skills fold under "▸ Codex only".
 	m = settleApp(m, m.switchExtensionScope(extensionScope{EnvKind: extEnvAGY, Binding: &bAGY})).(harborModel)
-	agyView := ansi.Strip(m.View())
+	agyView := ansi.Strip(m.View().Content)
 	if !strings.Contains(agyView, "my-agy-skill") || !strings.Contains(agyView, "▸ Codex only") || strings.Contains(agyView, "codex-only-skill") {
 		t.Fatalf("AGY env did not fold Codex-only skill cleanly:\n%s", agyView)
 	}
@@ -1786,7 +1786,7 @@ func TestExtensionsV2IndependentViewportScrollZeroJumpClickAndHoverCache(t *test
 	if firstRowHit.ID == "" {
 		t.Fatal("expected ext-row:1 in cached hit regions")
 	}
-	n, _ := m.Update(tea.MouseMsg{X: firstRowHit.X, Y: firstRowHit.Y, Action: tea.MouseActionMotion})
+	n, _ := m.Update(tea.MouseMotionMsg(tea.Mouse{X: firstRowHit.X, Y: firstRowHit.Y}))
 	m = n.(harborModel)
 	if m.uiHover != "ext-row:1" {
 		t.Fatalf("zero-lag hover failed: got %q, want %q", m.uiHover, "ext-row:1")
@@ -1797,7 +1797,7 @@ func TestExtensionsV2IndependentViewportScrollZeroJumpClickAndHoverCache(t *test
 		t.Fatalf("expected initial cursor=0 listScroll=0, got %d %d", m.ext.cursor, m.ext.listScroll)
 	}
 	for i := 0; i < 4; i++ {
-		n, _ = m.Update(tea.MouseMsg{X: 10, Y: 12, Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
+		n, _ = m.Update(tea.MouseWheelMsg(tea.Mouse{X: 10, Y: 12, Button: tea.MouseWheelDown}))
 		m = n.(harborModel)
 	}
 	if m.ext.cursor != 0 {
@@ -1808,7 +1808,7 @@ func TestExtensionsV2IndependentViewportScrollZeroJumpClickAndHoverCache(t *test
 	}
 
 	// Wheel up once scrolls back by 3 without touching cursor.
-	n, _ = m.Update(tea.MouseMsg{X: 10, Y: 12, Button: tea.MouseButtonWheelUp, Action: tea.MouseActionPress})
+	n, _ = m.Update(tea.MouseWheelMsg(tea.Mouse{X: 10, Y: 12, Button: tea.MouseWheelUp}))
 	m = n.(harborModel)
 	if m.ext.cursor != 0 || m.ext.listScroll != 9 {
 		t.Fatalf("wheel up expected cursor=0 listScroll=9, got cursor=%d listScroll=%d", m.ext.cursor, m.ext.listScroll)
@@ -1832,7 +1832,7 @@ func TestExtensionsV2IndependentViewportScrollZeroJumpClickAndHoverCache(t *test
 		t.Fatal("no visible scrolled ext-row hit found")
 	}
 	scrollBeforeClick := m.ext.listScroll
-	n, _ = m.Update(tea.MouseMsg{X: visibleHit.X, Y: visibleHit.Y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	n, _ = m.Update(tea.MouseClickMsg(tea.Mouse{X: visibleHit.X, Y: visibleHit.Y, Button: tea.MouseLeft}))
 	m = n.(harborModel)
 	if m.ext.cursor != clickedIdx {
 		t.Fatalf("click did not focus row %d: got cursor=%d", clickedIdx, m.ext.cursor)
@@ -1847,7 +1847,7 @@ func TestExtensionsV2IndependentViewportScrollZeroJumpClickAndHoverCache(t *test
 		t.Fatal("expected split layout at 120x26")
 	}
 	rightX := leftW + 6
-	n, _ = m.Update(tea.MouseMsg{X: rightX, Y: 12, Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
+	n, _ = m.Update(tea.MouseWheelMsg(tea.Mouse{X: rightX, Y: 12, Button: tea.MouseWheelDown}))
 	m = n.(harborModel)
 	if m.ext.detailScroll <= 0 {
 		t.Fatalf("wheel down over right pane did not scroll detailScroll: %d", m.ext.detailScroll)
@@ -1858,7 +1858,7 @@ func TestExtensionsV2IndependentViewportScrollZeroJumpClickAndHoverCache(t *test
 
 	// 4. Wheel far away from cursor, then keyboard down brings cursor smoothly back into view!
 	for i := 0; i < 10; i++ {
-		n, _ = m.Update(tea.MouseMsg{X: 10, Y: 12, Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
+		n, _ = m.Update(tea.MouseWheelMsg(tea.Mouse{X: 10, Y: 12, Button: tea.MouseWheelDown}))
 		m = n.(harborModel)
 	}
 	if m.ext.listScroll <= scrollBeforeClick {
@@ -1889,7 +1889,7 @@ func TestExtensionsV2IndependentViewportScrollZeroJumpClickAndHoverCache(t *test
 	}
 	m.ext.discoverCursor = 0
 	m.ext.discoverScroll = 0
-	n, _ = m.Update(tea.MouseMsg{X: 10, Y: 10, Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
+	n, _ = m.Update(tea.MouseWheelMsg(tea.Mouse{X: 10, Y: 10, Button: tea.MouseWheelDown}))
 	m = n.(harborModel)
 	if m.ext.discoverCursor != 0 || m.ext.discoverScroll == 0 {
 		t.Fatalf("discover wheel should scroll viewport independently: cursor=%d scroll=%d", m.ext.discoverCursor, m.ext.discoverScroll)
@@ -1946,7 +1946,7 @@ func TestExtensionsV2SkillsFoldedExpandedRenderSizesNoColorAndASCII(t *testing.T
 						}
 					}
 					m.ext.cursor = st.cursor
-					out := m.View()
+					out := m.View().Content
 					lines := strings.Split(out, "\n")
 					if len(lines) != sz[1] {
 						t.Fatalf("mode=%s state=%s size=%v: line count=%d != %d", mode.name, st.name, sz, len(lines), sz[1])
@@ -2003,7 +2003,7 @@ func TestExtensionsV2SkillInstallTargetSelectorAndOverflow(t *testing.T) {
 	m.ext.discoverSearching = false
 	m.ext.discoverResults = append([]skillCatalogItem(nil), f.ExtSkillSearchV2["*"]...)
 
-	view := ansi.Strip(m.View())
+	view := ansi.Strip(m.View().Content)
 	if !strings.Contains(view, "Shared Global") || !strings.Contains(view, "~/.agents/skills") || !strings.Contains(view, "Codex + AGY") || !strings.Contains(view, "Target: Shared") {
 		t.Fatalf("Codex Discover default Shared view missing expected hints:\n%s", view)
 	}
@@ -2012,7 +2012,7 @@ func TestExtensionsV2SkillInstallTargetSelectorAndOverflow(t *testing.T) {
 	if m.ext.discoverTarget != skillInstallEnvOnly {
 		t.Fatalf("Codex Discover after 1st g: target=%q, want %q", m.ext.discoverTarget, skillInstallEnvOnly)
 	}
-	view = ansi.Strip(m.View())
+	view = ansi.Strip(m.View().Content)
 	if !strings.Contains(view, "This Profile") || !strings.Contains(view, "$CODEX_HOME/skills") || !strings.Contains(view, "Codex · "+p1.Name+" only") || !strings.Contains(view, "Target: This Profile") {
 		t.Fatalf("Codex Discover This Profile view missing expected hints:\n%s", view)
 	}
@@ -2029,7 +2029,7 @@ func TestExtensionsV2SkillInstallTargetSelectorAndOverflow(t *testing.T) {
 	if m.ext.discoverTarget != skillInstallProject {
 		t.Fatalf("Codex Discover after 2nd g: target=%q, want %q", m.ext.discoverTarget, skillInstallProject)
 	}
-	view = ansi.Strip(m.View())
+	view = ansi.Strip(m.View().Content)
 	if !strings.Contains(view, "Current Project") || !strings.Contains(view, "my-repo/.agents/skills") || !strings.Contains(view, "This project · Codex + AGY") || !strings.Contains(view, "Target: Project") {
 		t.Fatalf("Codex Discover Project view missing expected hints:\n%s", view)
 	}
@@ -2061,7 +2061,7 @@ func TestExtensionsV2SkillInstallTargetSelectorAndOverflow(t *testing.T) {
 		t.Fatalf("expected pinned ext:discover-dest hit rect in Discover page, hits=%+v", page.Hits)
 	}
 	m.View() // populate hit cache
-	n, _ = m.Update(tea.MouseMsg{X: destRect.X + 2, Y: destRect.Y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	n, _ = m.Update(tea.MouseClickMsg(tea.Mouse{X: destRect.X + 2, Y: destRect.Y, Button: tea.MouseLeft}))
 	m = n.(harborModel)
 	if m.ext.discoverTarget != skillInstallEnvOnly {
 		t.Fatalf("clicking ext:discover-dest did not cycle target: got %q", m.ext.discoverTarget)
@@ -2077,7 +2077,7 @@ func TestExtensionsV2SkillInstallTargetSelectorAndOverflow(t *testing.T) {
 	if m.ext.discoverTarget != skillInstallEnvOnly {
 		t.Fatalf("AGY Discover 1st g: got %q, want env", m.ext.discoverTarget)
 	}
-	view = ansi.Strip(m.View())
+	view = ansi.Strip(m.View().Content)
 	if !strings.Contains(view, "AGY only") || !strings.Contains(view, "~/.gemini/config/skills") || !strings.Contains(view, "Antigravity only") || !strings.Contains(view, "Target: AGY only") {
 		t.Fatalf("AGY Discover env-only view missing expected hints:\n%s", view)
 	}
@@ -2112,7 +2112,7 @@ func TestExtensionsV2SkillInstallTargetSelectorAndOverflow(t *testing.T) {
 	m.screen = "extensions-discover"
 	m.ext.discoverSearching = false
 	m.ext.discoverTarget = skillInstallEnvOnly // stale target must auto-normalize
-	view = ansi.Strip(m.View())
+	view = ansi.Strip(m.View().Content)
 	if !strings.Contains(view, "Shared Global") || strings.Contains(view, "to switch") || strings.Contains(view, "g Target: Shared") {
 		t.Fatalf("Shared global-only Discover should show Shared Global without switch action:\n%s", view)
 	}
@@ -2129,7 +2129,7 @@ func TestExtensionsV2SkillInstallTargetSelectorAndOverflow(t *testing.T) {
 	if m.screen != "extensions-add" || m.ext.addKind != "skill" || m.ext.addTarget != skillInstallSharedGlobal {
 		t.Fatalf("opening Add Skill failed: screen=%q kind=%q target=%q", m.screen, m.ext.addKind, m.ext.addTarget)
 	}
-	view = ansi.Strip(m.View())
+	view = ansi.Strip(m.View().Content)
 	if !strings.Contains(view, "Shared Global") || !strings.Contains(view, "[Tab to switch]") || !strings.Contains(view, "Target: Shared") {
 		t.Fatalf("Add Skill default view missing expected hints:\n%s", view)
 	}
@@ -2138,7 +2138,7 @@ func TestExtensionsV2SkillInstallTargetSelectorAndOverflow(t *testing.T) {
 	if m.ext.addTarget != skillInstallEnvOnly {
 		t.Fatalf("Add Skill after Tab on AGY: got %q, want env", m.ext.addTarget)
 	}
-	view = ansi.Strip(m.View())
+	view = ansi.Strip(m.View().Content)
 	if !strings.Contains(view, "AGY only") || !strings.Contains(view, "~/.gemini/config/skills") || !strings.Contains(view, "Antigravity only") || !strings.Contains(view, "Target: AGY only") {
 		t.Fatalf("Add Skill AGY env-only view missing expected hints:\n%s", view)
 	}
@@ -2155,7 +2155,7 @@ func TestExtensionsV2SkillInstallTargetSelectorAndOverflow(t *testing.T) {
 		t.Fatalf("expected ext:add-dest hit rect in Add Skill page, hits=%+v", addPage.Hits)
 	}
 	m.View()
-	n, _ = m.Update(tea.MouseMsg{X: addDestRect.X + 2, Y: addDestRect.Y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	n, _ = m.Update(tea.MouseClickMsg(tea.Mouse{X: addDestRect.X + 2, Y: addDestRect.Y, Button: tea.MouseLeft}))
 	m = n.(harborModel)
 	if m.ext.addTarget != skillInstallProject {
 		t.Fatalf("clicking ext:add-dest did not advance to project, got %q", m.ext.addTarget)
@@ -2182,7 +2182,7 @@ func TestExtensionsV2SkillInstallTargetSelectorAndOverflow(t *testing.T) {
 		n, _ = m.Update(uiKey("down"))
 		m = n.(harborModel)
 	}
-	scrolledView := ansi.Strip(m.View())
+	scrolledView := ansi.Strip(m.View().Content)
 	if !strings.Contains(scrolledView, "This Profile") || !strings.Contains(scrolledView, "Skill 25") {
 		t.Fatalf("scrolled Discover view lost pinned target or selected row:\n%s", scrolledView)
 	}
@@ -2226,7 +2226,7 @@ func TestExtensionsV2SkillInstallTargetSelectorAndOverflow(t *testing.T) {
 								mm.ext.addTarget = tgt
 								mm.input.Focus()
 							}
-							out := mm.View()
+							out := mm.View().Content
 							lines := strings.Split(out, "\n")
 							if len(lines) != sz[1] {
 								t.Fatalf("mode=%s screen=%s env=%s target=%s size=%v: lines=%d != %d", mode.name, screen, sc.EnvKind, tgt, sz, len(lines), sz[1])

@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 func testMouseWake(t *testing.T, c *mouseCoalescer) mouseFrameWake {
@@ -25,11 +25,11 @@ func TestMouseCoalescerSingleWakeTakesLatestPointerAndAllSteps(t *testing.T) {
 	now := time.Unix(1, 0)
 	c.now = func() time.Time { return now }
 	m := settingsModel{}
-	motion := tea.MouseMsg{X: 10, Y: 5, Action: tea.MouseActionMotion}
+	motion := tea.MouseMotionMsg{X: 10, Y: 5}
 	if got := c.Filter(m, motion); got != motion {
 		t.Fatalf("first motion = %#v", got)
 	}
-	wheel := tea.MouseMsg{X: 5, Y: 10, Button: tea.MouseButtonWheelDown}
+	wheel := tea.MouseWheelMsg{X: 5, Y: 10, Button: tea.MouseWheelDown}
 	if got := c.Filter(m, wheel); got != nil {
 		t.Fatalf("second event escaped frame: %#v", got)
 	}
@@ -50,7 +50,7 @@ func TestMouseCoalescerSingleWakeTakesLatestPointerAndAllSteps(t *testing.T) {
 		t.Fatalf("extra wake scheduled while one was in flight: timer=%v queued=%v mailbox=%d", timer, queued, len(c.wakes))
 	}
 	got := c.Filter(m, wake)
-	if burst, ok := got.(wheelBurstMsg); !ok || burst.steps != 41 || burst.mouse != wheel || burst.pointer == nil || *burst.pointer != motion {
+	if burst, ok := got.(wheelBurstMsg); !ok || burst.steps != 41 || burst.mouse != wheel || burst.pointer == nil || *burst.pointer != tea.Mouse(motion) {
 		t.Fatalf("frame lost steps, wheel target or latest pointer: %#v", got)
 	}
 	if got := c.Filter(m, motion); got != nil {
@@ -70,7 +70,7 @@ func TestMouseCoalescerSplitsRegionsAndDirection(t *testing.T) {
 	m := tallSessionsFixture(120, 30, 35)
 	t.Cleanup(m.cancelRefresh)
 	g := m.sessionGeometry()
-	left := tea.MouseMsg{X: 5, Y: g.top + 2, Button: tea.MouseButtonWheelDown}
+	left := tea.MouseWheelMsg{X: 5, Y: g.top + 2, Button: tea.MouseWheelDown}
 	right := left
 	right.X = g.left + 4
 	expect := func(msg tea.Msg, target tea.MouseMsg, steps int) {
@@ -88,7 +88,7 @@ func TestMouseCoalescerSplitsRegionsAndDirection(t *testing.T) {
 	}
 	expect(c.Filter(m, right), left, 12)
 	up := right
-	up.Button = tea.MouseButtonWheelUp
+	up.Button = tea.MouseWheelUp
 	expect(c.Filter(m, up), right, 1)
 	outside := up
 	outside.Y = g.top - 1
@@ -102,7 +102,7 @@ func TestMouseCoalescerOrderingBoundaries(t *testing.T) {
 		msg  tea.Msg
 	}{
 		{"key", uiKey("x")},
-		{"click", tea.MouseMsg{X: 5, Y: 7, Button: tea.MouseButtonLeft}},
+		{"click", tea.MouseClickMsg{X: 5, Y: 7, Button: tea.MouseLeft}},
 		{"resize", tea.WindowSizeMsg{Width: 80, Height: 20}},
 		{"async page transition", nil},
 	} {
@@ -113,8 +113,8 @@ func TestMouseCoalescerOrderingBoundaries(t *testing.T) {
 			m := tallSessionsFixture(120, 30, 50)
 			t.Cleanup(m.cancelRefresh)
 			g := m.sessionGeometry()
-			wheel := tea.MouseMsg{X: 5, Y: g.top + 2, Button: tea.MouseButtonWheelDown}
-			motion := tea.MouseMsg{X: 9, Y: g.top + 5, Action: tea.MouseActionMotion}
+			wheel := tea.MouseWheelMsg{X: 5, Y: g.top + 2, Button: tea.MouseWheelDown}
+			motion := tea.MouseMotionMsg{X: 9, Y: g.top + 5}
 			next, _ := m.Update(c.Filter(m, wheel))
 			m = next.(harborModel)
 			c.Filter(m, wheel)
@@ -151,11 +151,11 @@ func TestMouseCoalescerBoundaryClickUsesScrolledHitMap(t *testing.T) {
 	c.now = func() time.Time { return time.Unix(1, 0) }
 	m := sessionSearchFrame(sessionsSearchFixture(t), uiKey("needle"))
 	g := m.sessionGeometry()
-	wheel := tea.MouseMsg{X: 5, Y: g.top + 2, Button: tea.MouseButtonWheelDown}
+	wheel := tea.MouseWheelMsg{X: 5, Y: g.top + 2, Button: tea.MouseWheelDown}
 	m = sessionSearchFrame(m, c.Filter(m, wheel))
 	firstHit := m.cachedHitTarget(wheel.X, wheel.Y)
 	c.Filter(m, wheel)
-	click := tea.MouseMsg{X: wheel.X, Y: wheel.Y, Button: tea.MouseButtonLeft}
+	click := tea.MouseClickMsg{X: wheel.X, Y: wheel.Y, Button: tea.MouseLeft}
 	m = sessionSearchFrame(m, c.Filter(m, click))
 	hit := m.cachedHitTarget(wheel.X, wheel.Y)
 	if hit == firstHit || hit != "session:"+m.searchSelectedID() {
@@ -169,12 +169,12 @@ func TestSettingsCoalescedWheelPreservesSignedSteps(t *testing.T) {
 	if m.layout().MaxScroll < 4 {
 		t.Fatal("settings fixture must overflow")
 	}
-	mouse := tea.MouseMsg{X: 5, Y: 5, Button: tea.MouseButtonWheelUp}
+	mouse := tea.MouseWheelMsg{X: 5, Y: 5, Button: tea.MouseWheelUp}
 	next, _ := m.Update(wheelBurstMsg{mouse: mouse, steps: 4})
 	if got := next.(settingsModel).scroll; got != 4 {
 		t.Fatalf("Settings scroll = %d, want 4", got)
 	}
-	mouse.Button = tea.MouseButtonWheelDown
+	mouse.Button = tea.MouseWheelDown
 	next, _ = next.Update(wheelBurstMsg{mouse: mouse, steps: -3})
 	if got := next.(settingsModel).scroll; got != 1 {
 		t.Fatalf("Settings scroll after reversing = %d, want 1", got)

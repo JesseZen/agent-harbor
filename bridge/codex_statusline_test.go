@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 func slInt64(v int64) *int64       { return &v }
@@ -54,7 +54,7 @@ func TestCodexStatusLineOptionValidationUIAndDetails(t *testing.T) {
 	model.width, model.height = 104, 33
 	model.openCodexOptions(codexOptionEditor{returnScreen: "new-form", field: optionStatusLine})
 
-	if view := cleanUI(model.View()); !strings.Contains(view, "Status line") || !strings.Contains(view, "Inherit") || !strings.Contains(view, "Harbor") {
+	if view := cleanUI(model.View().Content); !strings.Contains(view, "Status line") || !strings.Contains(view, "Inherit") || !strings.Contains(view, "Harbor") {
 		t.Fatalf("Status line field missing in Codex Options:\n%s", view)
 	}
 
@@ -72,7 +72,7 @@ func TestCodexStatusLineOptionValidationUIAndDetails(t *testing.T) {
 	}
 	for _, size := range [][2]int{{160, 45}, {100, 30}, {80, 24}, {60, 24}, {48, 12}} {
 		state, _ = state.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-		frame := cleanUI(state.View())
+		frame := cleanUI(state.View().Content)
 		if !strings.Contains(frame, "Status line") || !strings.Contains(frame, "Harbor") {
 			t.Fatalf("missing Status line at %dx%d:\n%s", size[0], size[1], frame)
 		}
@@ -298,12 +298,12 @@ func TestCodexStatusLineQuotaThresholdsRoundingAndNoColor(t *testing.T) {
 		wantColor string
 	}{
 		{0.0, 100, slColorHealthy},
-		{30.0, 70, slColorHealthy},   // remaining = 70.0 -> green (>=70)
-		{30.1, 70, slColorWarning},   // remaining = 69.9 -> amber (30-<70), displays 70%
-		{70.0, 30, slColorWarning},   // remaining = 30.0 -> amber (>=30)
-		{70.1, 30, slColorCritical},  // remaining = 29.9 -> red (<30), displays 30%
-		{100.0, 0, slColorCritical},  // genuine 0% -> red, displays 0%
-		{115.0, 0, slColorCritical},  // >100% used clamps to 0% -> red
+		{30.0, 70, slColorHealthy},  // remaining = 70.0 -> green (>=70)
+		{30.1, 70, slColorWarning},  // remaining = 69.9 -> amber (30-<70), displays 70%
+		{70.0, 30, slColorWarning},  // remaining = 30.0 -> amber (>=30)
+		{70.1, 30, slColorCritical}, // remaining = 29.9 -> red (<30), displays 30%
+		{100.0, 0, slColorCritical}, // genuine 0% -> red, displays 0%
+		{115.0, 0, slColorCritical}, // >100% used clamps to 0% -> red
 	}
 	for _, tc := range cases {
 		rem := clampQuotaRemaining(100.0 - tc.used)

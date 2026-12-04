@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 	"net"
 	"os"
@@ -18,7 +17,7 @@ func TestClientPickerDoesNotPromoteIntegrationFixtureToLifecycleSupport(t *testi
 	m.screen = "new-cli"
 	m.environment.Clients = []clientCapability{{Target: "future-kind", Label: "Future client", Integration: "current"}}
 	m.clientCursor = 1
-	view := m.View()
+	view := m.View().Content
 	for _, want := range []string{"Future client", "Native start: unknown", "Identity: unknown", "Recovery: unknown", "Magpie: unavailable"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("missing %q in %s", want, view)
@@ -55,11 +54,11 @@ func TestNeutralRecoveryUsesSingleExplicitConfirmation(t *testing.T) {
 	m.screen = "sessions"
 	m.sessions = []sessionView{{session: session{ID: "neutral", Version: 3, CLI: "future-kind", Started: true, Profile: &profileBinding{Client: "future-kind"}, Conversation: &conversationEvidence{Status: "missing", Reference: herdrIdentity{Source: "official:fixture", Agent: "future-kind", Kind: "path", Value: "/opaque/conversation"}}}, Runtime: runtimeObservation{Presence: "historical_exit", Activity: "unknown"}}}
 	m = appKey(m, "enter").(harborModel)
-	if !strings.Contains(m.View(), "Resume conversation") {
-		t.Fatal(m.View())
+	if !strings.Contains(m.View().Content, "Resume conversation") {
+		t.Fatal(m.View().Content)
 	}
 	m.reviewOpenedAt = time.Time{}
-	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	next, cmd := m.Update(uiKey("enter"))
 	if cmd == nil || next.(harborModel).screen != "busy" {
 		t.Fatal("explicit resume confirmation did not proceed")
 	}
@@ -137,7 +136,7 @@ func TestClientPickerKeepsSelectedUpstreamRecordVisibleAtPracticalSizes(t *testi
 			m.environment.Clients = append(m.environment.Clients, clientCapability{Target: fmt.Sprintf("target-%d", i), Label: fmt.Sprintf("Client %d", i)})
 		}
 		m.clientCursor = 17
-		view := m.View()
+		view := m.View().Content
 		if !strings.Contains(view, "Client 16") || !strings.Contains(view, "Native start: unknown") {
 			t.Fatalf("selection hidden at %v: %s", size, view)
 		}
@@ -186,12 +185,12 @@ func TestRecoveryConfirmationShowsSavedNeutralReferenceAndApprovesSameRecord(t *
 				}
 			}
 			m.reviewOpenedAt = time.Time{}
-			next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			next, cmd := m.Update(uiKey("enter"))
 			if cmd != nil {
 				t.Fatal("returning from details launched the conversation")
 			}
 			m = appKey(next, "up").(harborModel)
-			_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			_, cmd = m.Update(uiKey("enter"))
 			if cmd == nil {
 				t.Fatal("Resume confirmation cannot proceed")
 			}
@@ -209,7 +208,7 @@ func TestRecoveryConfirmationPreservesLegacyCodexConversation(t *testing.T) {
 	m.action = "resume"
 	m.formActive = false
 	m.reviewed = session{CLI: "codex", CodexSessionID: "legacy-codex-conversation"}
-	if !strings.Contains(m.View(), "legacy-codex-conversation") {
-		t.Fatal(m.View())
+	if !strings.Contains(m.View().Content, "legacy-codex-conversation") {
+		t.Fatal(m.View().Content)
 	}
 }

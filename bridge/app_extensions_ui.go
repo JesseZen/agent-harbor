@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -2980,7 +2980,7 @@ func (m harborModel) extensionsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 	case appExtEditorDone:
 		m.invalidateCategoryCacheForScope(msg.scopeKey, msg.category)
 		if msg.scopeKey != m.ext.scope.scopeKey() || msg.category != m.activeExtCategory() {
-			return m, tea.EnableMouseAllMotion, true
+			return m, nil, true
 		}
 		if msg.err != nil {
 			m.ext.notice = fmt.Sprintf("Editor exited with error: %v", msg.err)
@@ -2989,7 +2989,7 @@ func (m harborModel) extensionsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 			m.ext.notice = fmt.Sprintf("Reloaded after editing %s.", filepath.Base(msg.path))
 			m.ext.noticeWarn = false
 		}
-		return m, tea.Batch(tea.EnableMouseAllMotion, m.beginCurrentCategoryLoad(true)), true
+		return m, m.beginCurrentCategoryLoad(true), true
 	}
 
 	if m.screen != "extensions" && !strings.HasPrefix(m.screen, "extensions-") {
@@ -3000,20 +3000,20 @@ func (m harborModel) extensionsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 	}
 
 	if mouse, steps, wheel := wheelDelta(msg); wheel {
-		return m.extensionsMouseInput(mouse, steps)
+		return m.extensionsMouseInput(toUIMouseEvent(mouse), steps)
 	}
 	if mouse, ok := msg.(tea.MouseMsg); ok {
-		return m.extensionsMouseInput(mouse, 0)
+		return m.extensionsMouseInput(toUIMouseEvent(mouse), 0)
 	}
 
-	key, ok := msg.(tea.KeyMsg)
+	key, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		return m, nil, false
 	}
 	return m.extensionsKeyInput(key)
 }
 
-func (m harborModel) extensionsMouseInput(mouse tea.MouseMsg, delta int) (tea.Model, tea.Cmd, bool) {
+func (m harborModel) extensionsMouseInput(mouse uiMouseEvent, delta int) (tea.Model, tea.Cmd, bool) {
 	if delta != 0 {
 		switch m.screen {
 		case "extensions":
@@ -3074,11 +3074,11 @@ func (m harborModel) extensionsMouseInput(mouse tea.MouseMsg, delta int) (tea.Mo
 	}
 
 	target := m.cachedHitTarget(mouse.X, mouse.Y)
-	if mouse.Action == tea.MouseActionMotion {
+	if mouse.Kind == uiMouseMotion {
 		m.uiHover = strings.TrimPrefix(target, "nav:")
 		return m, nil, true
 	}
-	if mouse.Action != tea.MouseActionPress || mouse.Button != tea.MouseButtonLeft {
+	if mouse.Kind != uiMouseClick || mouse.Button != tea.MouseLeft {
 		return m, nil, true
 	}
 	if strings.HasPrefix(target, "nav:") {
@@ -3165,7 +3165,7 @@ func (m harborModel) extensionsMouseInput(mouse tea.MouseMsg, delta int) (tea.Mo
 	return m, nil, true
 }
 
-func (m harborModel) extensionsKeyInput(key tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
+func (m harborModel) extensionsKeyInput(key tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
 	k := key.String()
 
 	switch m.screen {
@@ -3220,7 +3220,7 @@ func (m harborModel) extensionsKeyInput(key tea.KeyMsg) (tea.Model, tea.Cmd, boo
 		switch k {
 		case "esc", "q":
 			return m.extensionsActivate("ext:back")
-		case " ", "space":
+		case "space":
 			return m.extensionsActivate("ext:toggle")
 		case "s":
 			return m.extensionsActivate("ext:share")
@@ -3400,7 +3400,7 @@ func (m harborModel) extensionsKeyInput(key tea.KeyMsg) (tea.Model, tea.Cmd, boo
 		}
 	case "enter", "i":
 		return m.extensionsActivate("ext:detail")
-	case " ", "space":
+	case "space":
 		return m.extensionsActivate("ext:toggle")
 	case "r":
 		return m.extensionsActivate("ext:refresh")

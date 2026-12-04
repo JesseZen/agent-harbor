@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/term"
 	"golang.org/x/sys/unix"
 )
@@ -45,23 +45,28 @@ func (m *mouseInputTestModel) Init() tea.Cmd {
 	}
 	return nil
 }
-func (*mouseInputTestModel) View() string { return "" }
+func (*mouseInputTestModel) View() tea.View {
+	view := tea.NewView("")
+	view.MouseMode = tea.MouseModeAllMotion
+	return view
+}
 
 func (m *mouseInputTestModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var event string
 	switch v := msg.(type) {
-	case tea.KeyMsg:
-		switch v.Type {
-		case tea.KeyCtrlC:
+	case tea.KeyPressMsg:
+		switch {
+		case v.Code == 'c' && v.Mod.Contains(tea.ModCtrl):
 			return m, tea.Quit
-		case tea.KeyEsc:
-			if !v.Alt {
+		case v.Code == tea.KeyEsc:
+			if !v.Mod.Contains(tea.ModAlt) {
 				m.escapes++
 				event = "esc"
 			}
 		}
 	case tea.MouseMsg:
-		if tea.MouseEvent(v).IsWheel() && v.X == 31 && v.Y == 19 {
+		mouse := v.Mouse()
+		if _, wheel := v.(tea.MouseWheelMsg); wheel && mouse.X == 31 && mouse.Y == 19 {
 			m.wheels++
 			event = "wheel"
 		}

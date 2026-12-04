@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -127,7 +127,7 @@ func newSessionClaudeProfile(service applicationService, preferred ...*profileBi
 	return b, profiles, err
 }
 
-func (m harborModel) updateNew(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m harborModel) updateNew(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.formActive {
 		return m.updateForm(msg)
 	}
@@ -349,7 +349,7 @@ func (m harborModel) newView() string {
 	case "new-instance-detail":
 		return m.instanceDetails()
 	case "new-instance-filter":
-		return "🔎 Filter Magpie instances\n\n" + m.input.View()
+		return "🔎 Filter Magpie instances\n\n" + textInputView(m.input)
 	case "new-project-loading", "new-instance-loading", "new-catalog-loading":
 		return "⏳ Loading…\n\n" + note("Esc cancels this request.")
 	case "new-directory":
@@ -367,7 +367,7 @@ func (m harborModel) newView() string {
 		}
 		return strings.Join(lines, "\n")
 	case "new-project":
-		lines := []string{stepHeader(1, "Project directory"), "", m.input.View(), "", keysMark + "↓ choose directory"}
+		lines := []string{stepHeader(1, "Project directory"), "", textInputView(m.input), "", keysMark + "↓ choose directory"}
 		if len(m.environment.Projects) > 0 {
 			lines = append(lines, "", "📂 RECENT PROJECTS")
 			for _, p := range m.environment.Projects {
@@ -425,7 +425,7 @@ func (m harborModel) newView() string {
 		m.catalogCursor = 0
 		m.screen = "new-catalog"
 		m.height = max(10, m.height-4)
-		return "🔎 Filter Magpie catalog\n" + m.input.View() + "\n\n" + m.newView()
+		return "🔎 Filter Magpie catalog\n" + textInputView(m.input) + "\n\n" + m.newView()
 	case "new-catalog":
 		lines := []string{"🐦 Choose a model or routing group", "Instance: " + m.catalogInstanceLabel(), m.searchLine(len(m.filteredModels()), len(m.models)), ""}
 		models := m.filteredModels()
@@ -452,9 +452,9 @@ func (m harborModel) newView() string {
 		return strings.Join([]string{"🐦 Magpie auxiliary routing", "", note("Magpie may send parts of your conversation to other models or providers for titles and auxiliary requests."), note("Routing groups may switch members. An unchanged ID does not prove an unchanged destination."), "", keysMark + "enter acknowledge for this instance  esc back"}, "\n")
 	case "new-name":
 		if m.formActive {
-			return "Session name\n\n" + m.input.View() + "\n\nLeave empty to use the first available Codex conversation title. Until then, the project and connection are shown."
+			return "Session name\n\n" + textInputView(m.input) + "\n\nLeave empty to use the first available Codex conversation title. Until then, the project and connection are shown."
 		}
-		return strings.Join([]string{stepHeader(4, "Session name"), "", m.input.View(), "", note("Leave empty to use the first available Codex conversation title; the project and connection are shown until then.")}, "\n")
+		return strings.Join([]string{stepHeader(4, "Session name"), "", textInputView(m.input), "", note("Leave empty to use the first available Codex conversation title; the project and connection are shown until then.")}, "\n")
 	default:
 		lines := []string{stepHeader(5, "Review new session"), "", kv("Name", m.draft.Name), kv("Project", m.draft.Directory), kv("CLI", "Codex "+m.environment.CodexVersion)}
 		if m.draft.Connection == "magpie" {

@@ -1,11 +1,11 @@
 package main
 
 import (
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"fmt"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/muesli/termenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,21 +23,7 @@ func searchFixture() harborModel {
 	return m
 }
 func keySearch(m harborModel, k string) harborModel {
-	var msg tea.KeyMsg
-	switch k {
-	case "enter":
-		msg.Type = tea.KeyEnter
-	case "tab":
-		msg.Type = tea.KeyTab
-	case "esc":
-		msg.Type = tea.KeyEsc
-	case "left":
-		msg.Type = tea.KeyLeft
-	case "down":
-		msg.Type = tea.KeyDown
-	default:
-		msg = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}
-	}
+	msg := uiKey(k)
 	if f, ok := m.service.(*fakeApplicationService); ok && f.Sessions == nil {
 		f.Sessions = append([]sessionView{}, m.sessions...)
 	}
@@ -125,9 +111,9 @@ func TestSearchMatcherAndHighlight(t *testing.T) {
 		t.Fatal("NO_COLOR")
 	}
 	os.Unsetenv("NO_COLOR")
-	old := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	defer lipgloss.SetColorProfile(old)
+	old := lipgloss.Writer.Profile
+	lipgloss.Writer.Profile = colorprofile.TrueColor
+	defer func() { lipgloss.Writer.Profile = old }()
 	s := highlightSearch("\x1b[48;2;29;53;71m日本語\x1b[0m", "日本")
 	if ansi.Strip(s) != "日本語" || !strings.Contains(s, "38;2;"+brandRGB()) {
 		t.Fatal(s)
@@ -138,9 +124,9 @@ func TestInlineSearchHighlightCoalescesGrapheme(t *testing.T) {
 	t.Setenv("TERM", "xterm-256color")
 	t.Setenv("NO_COLOR", "")
 	_ = os.Unsetenv("NO_COLOR")
-	prior := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	t.Cleanup(func() { lipgloss.SetColorProfile(prior) })
+	prior := lipgloss.Writer.Profile
+	lipgloss.Writer.Profile = colorprofile.TrueColor
+	t.Cleanup(func() { lipgloss.Writer.Profile = prior })
 
 	const glyph = "👩‍💻"
 	styled := paint(fg("value"), "a"+glyph+"b")
@@ -158,9 +144,9 @@ func TestInlineSearchHighlightCoalescesGrapheme(t *testing.T) {
 	}
 }
 func TestInlineSearchVisual(t *testing.T) {
-	old := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	defer lipgloss.SetColorProfile(old)
+	old := lipgloss.Writer.Profile
+	lipgloss.Writer.Profile = colorprofile.TrueColor
+	defer func() { lipgloss.Writer.Profile = old }()
 	for _, size := range [][2]int{{60, 20}, {100, 30}, {160, 45}} {
 		for _, screen := range []string{"sessions", "magpie", "new-instance", "new-catalog"} {
 			m := searchFixture()
@@ -178,7 +164,7 @@ func TestInlineSearchVisual(t *testing.T) {
 				q = "model"
 			}
 			m = keySearch(m, q)
-			view := m.View()
+			view := m.View().Content
 			if len(strings.Split(view, "\n")) > size[1] {
 				t.Fatal("height")
 			}
@@ -207,7 +193,7 @@ func TestInlineSearchTerminalProbe(t *testing.T) {
 	}
 	m := searchFixture()
 	m.service = &fakeApplicationService{Sessions: m.sessions, Reports: m.reports}
-	if _, err := tea.NewProgram(m, tea.WithAltScreen()).Run(); err != nil {
+	if _, err := tea.NewProgram(m).Run(); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -235,15 +221,15 @@ func TestSearchLargeCatalogScrolledSpans(t *testing.T) {
 	m.catalogFilter = "model"
 	m.catalogCursor = 9999
 	m.formActive = true
-	plain := m.View()
+	plain := m.View().Content
 	if !strings.Contains(plain, m.filteredModels()[9999].ID) || strings.Contains(plain, m.filteredModels()[0].ID) {
 		t.Fatal("wrong scrolled candidates")
 	}
 	os.Unsetenv("NO_COLOR")
-	old := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	defer lipgloss.SetColorProfile(old)
-	lines := strings.Split(m.View(), "\n")
+	old := lipgloss.Writer.Profile
+	lipgloss.Writer.Profile = colorprofile.TrueColor
+	defer func() { lipgloss.Writer.Profile = old }()
+	lines := strings.Split(m.View().Content, "\n")
 	if len(lines) > m.height {
 		t.Fatal("render unbounded")
 	}

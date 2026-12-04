@@ -9,7 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/term"
 	"golang.org/x/sys/unix"
 )
@@ -324,7 +324,7 @@ func (r *mouseInputFramer) scan(b []byte) inputUnit {
 			return inputUnit{size: 6}
 		case '2':
 			if bytes.HasPrefix(seq, []byte(pasteStart)) {
-				// Bubble Tea decodes the entire paste as one KeyMsg. Keep its
+				// Bubble Tea decodes the entire paste as one PasteMsg. Keep its
 				// contents opaque, including mouse-shaped bytes and ESC.
 				start := max(len(pasteStart), r.pasteScan)
 				if i := bytes.Index(seq[start:], []byte(pasteEnd)); i >= 0 {

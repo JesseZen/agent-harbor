@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -809,7 +809,7 @@ func TestAGYOptionsTUIEditorNewFormStoppedSessionAndCodexSwitchIsolation(t *test
 			state = settleApp(updated, cmd)
 		}
 	}
-	pressKey := func(msg tea.KeyMsg) {
+	pressKey := func(msg tea.KeyPressMsg) {
 		updated, cmd := state.Update(msg)
 		state = settleApp(updated, cmd)
 	}
@@ -873,14 +873,14 @@ func TestAGYOptionsTUIEditorNewFormStoppedSessionAndCodexSwitchIsolation(t *test
 	// Field 5: Additional dirs -> Enter opens dirs -> n opens path input -> type /tmp/extra-dir/ -> Enter adds -> Enter Done.
 	press("down", "enter", "n")
 	for _, r := range "/tmp/extra-dir/" {
-		pressKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		pressKey(tea.KeyPressMsg{Code: r, Text: string(r)})
 	}
 	press("enter", "enter")
 
 	// Render check across all 5 sizes (including split pane at 160x45 and narrow single-column at 60x24 & 48x12).
 	for _, size := range [][2]int{{160, 45}, {100, 30}, {80, 24}, {60, 24}, {48, 12}} {
 		state, _ = state.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-		frame := state.View()
+		frame := state.View().Content
 		for _, want := range []string{"Options", "Execution", "Context", "Workspace", "Mode", "Plan", "Permissions", "Skip approvals", "Effort", "medium", "Sandbox", "On", "Auto compact", "0.5M", "Additional dirs", "/tmp/extra-dir", "Apply", "Cancel"} {
 			if !strings.Contains(frame, want) {
 				t.Fatalf("size %v missing %q:\n%s", size, want, frame)
@@ -896,7 +896,7 @@ func TestAGYOptionsTUIEditorNewFormStoppedSessionAndCodexSwitchIsolation(t *test
 	// Resize back to standard width before checking full New session Options summary.
 	state, _ = state.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	// Apply (Ctrl+S) keeps AdditionalDirs in current draft, strips it from cross-project Profile memory, and never duplicates Model in Options summary.
-	pressKey(tea.KeyMsg{Type: tea.KeyCtrlS})
+	pressKey(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
 	current := state.(harborModel)
 	wantOpts := agyOptions{
 		Model:           "gemini-3-pro",
@@ -914,7 +914,7 @@ func TestAGYOptionsTUIEditorNewFormStoppedSessionAndCodexSwitchIsolation(t *test
 	if fixture.agyBinding != agyBinding || !reflect.DeepEqual(fixture.agySaved, wantRemembered) || !reflect.DeepEqual(current.draft.AGYOptions, wantOpts.saved()) {
 		t.Fatalf("Apply mismatch: binding=%+v saved=%+v wantRemembered=%+v draft=%+v", fixture.agyBinding, fixture.agySaved, wantRemembered, current.draft.AGYOptions)
 	}
-	formView := cleanUI(current.View())
+	formView := cleanUI(current.View().Content)
 	if !strings.Contains(formView, "Gemini 3 Pro") {
 		t.Fatalf("New session Model row missing selected model display name:\n%s", formView)
 	}
@@ -950,8 +950,8 @@ func TestAGYOptionsTUIEditorNewFormStoppedSessionAndCodexSwitchIsolation(t *test
 	afterAGY.formFocus = formModel
 	state = afterAGY
 	press("enter")
-	if !strings.Contains(state.View(), "Sign in to agy to list models") {
-		t.Fatalf("unauthenticated fallback notice not displayed:\n%s", state.View())
+	if !strings.Contains(state.View().Content, "Sign in to agy to list models") {
+		t.Fatalf("unauthenticated fallback notice not displayed:\n%s", state.View().Content)
 	}
 	// Cursor is on Custom… (since gemini-3-pro is not in empty list) -> Enter opens text input -> replace with custom-model-1 -> Enter.
 	press("enter")
@@ -968,8 +968,8 @@ func TestAGYOptionsTUIEditorNewFormStoppedSessionAndCodexSwitchIsolation(t *test
 	cur.formFocus = formOptions
 	state = cur
 	press("enter")
-	pressKey(tea.KeyMsg{Type: tea.KeyCtrlR})
-	pressKey(tea.KeyMsg{Type: tea.KeyCtrlS})
+	pressKey(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+	pressKey(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
 	if got := state.(harborModel).draft.AGYOptions; got == nil || got.Model != "custom-model-1" || got.Mode != "" || got.Effort != "" || got.SkipPermissions || got.Sandbox || got.AutoCompact != "" {
 		t.Fatalf("Options Reset should preserve Model and clear other fields: %+v", got)
 	}
@@ -1002,8 +1002,8 @@ func TestAGYOptionsTUIEditorNewFormStoppedSessionAndCodexSwitchIsolation(t *test
 	detailModel.width, detailModel.height = 100, 30
 	detailModel.sessions = []sessionView{stopped}
 	detailModel.screen = "detail"
-	if !strings.Contains(detailModel.View(), "Antigravity options") {
-		t.Fatalf("stopped AGY Details missing `o Antigravity options` shortcut:\n%s", detailModel.View())
+	if !strings.Contains(detailModel.View().Content, "Antigravity options") {
+		t.Fatalf("stopped AGY Details missing `o Antigravity options` shortcut:\n%s", detailModel.View().Content)
 	}
 	state = detailModel
 	press("o")
@@ -1012,13 +1012,13 @@ func TestAGYOptionsTUIEditorNewFormStoppedSessionAndCodexSwitchIsolation(t *test
 	}
 	// Move to Effort (gemini-4-neon-high embeds "high"), cycle right -> switches Model to gemini-4-neon-xhigh without setting conflicting Effort!
 	press("down", "right")
-	pressKey(tea.KeyMsg{Type: tea.KeyCtrlS})
+	pressKey(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
 	savedState := state.(harborModel)
 	if savedState.screen != "detail" || fixture.sessionID != stopped.ID || fixture.sessionSaved.Model != "gemini-4-neon-xhigh" || fixture.sessionSaved.Effort != "" {
 		t.Fatalf("stopped session effort variant switch failed: screen=%s id=%s saved=%+v", savedState.screen, fixture.sessionID, fixture.sessionSaved)
 	}
-	if !strings.Contains(savedState.View(), agyOptionsSaved) {
-		t.Fatalf("Details missing saved confirmation banner:\n%s", savedState.View())
+	if !strings.Contains(savedState.View().Content, agyOptionsSaved) {
+		t.Fatalf("Details missing saved confirmation banner:\n%s", savedState.View().Content)
 	}
 }
 
@@ -1204,8 +1204,8 @@ func TestAGYModelsCacheAndNewSessionModelPickerSearchAndSizes(t *testing.T) {
 	}
 	// Name screen shows Antigravity-specific placeholder.
 	press("enter")
-	if !strings.Contains(cleanUI(state.View()), "Automatic Antigravity title") {
-		t.Fatalf("AGY Name screen missing Antigravity placeholder:\n%s", cleanUI(state.View()))
+	if !strings.Contains(cleanUI(state.View().Content), "Automatic Antigravity title") {
+		t.Fatalf("AGY Name screen missing Antigravity placeholder:\n%s", cleanUI(state.View().Content))
 	}
 	press("esc")
 
@@ -1216,7 +1216,7 @@ func TestAGYModelsCacheAndNewSessionModelPickerSearchAndSizes(t *testing.T) {
 	press("enter", "down")
 	for _, size := range [][2]int{{160, 45}, {100, 30}, {80, 24}, {60, 24}, {48, 12}} {
 		state, _ = state.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-		frame := state.View()
+		frame := state.View().Content
 		plain := cleanUI(frame)
 		if !strings.Contains(plain, "Gemini 4 Neon") || !strings.Contains(plain, "[high]") {
 			t.Fatalf("model picker at %v missing grouped family or variant bar:\n%s", size, plain)
@@ -1237,12 +1237,12 @@ func TestAGYModelsCacheAndNewSessionModelPickerSearchAndSizes(t *testing.T) {
 
 	// Re-open picker -> cursor should restore onto Gemini 4 Neon with [xhigh] selected, then search "claude".
 	press("enter")
-	if !strings.Contains(cleanUI(state.View()), "[xhigh]") {
-		t.Fatalf("reopening picker did not restore [xhigh] variant:\n%s", cleanUI(state.View()))
+	if !strings.Contains(cleanUI(state.View().Content), "[xhigh]") {
+		t.Fatalf("reopening picker did not restore [xhigh] variant:\n%s", cleanUI(state.View().Content))
 	}
 	press("/")
 	for _, r := range "claude" {
-		updated, cmd := state.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		updated, cmd := state.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
 		state = settleApp(updated, cmd)
 	}
 	press("enter", "enter")
@@ -1353,8 +1353,8 @@ func TestGroupAGYModelsAndStaleWhileRevalidate(t *testing.T) {
 	if len(mid.agyModels) != 4 || !mid.agyModelsLoading || bgCmd == nil {
 		t.Fatalf("stale cache should show models immediately and kick off background refresh: len=%d loading=%v bgCmd=%v", len(mid.agyModels), mid.agyModelsLoading, bgCmd != nil)
 	}
-	if !strings.Contains(cleanUI(mid.View()), "Refreshing models in background") {
-		t.Fatalf("expected subtle background refresh indicator while showing cached models:\n%s", cleanUI(mid.View()))
+	if !strings.Contains(cleanUI(mid.View().Content), "Refreshing models in background") {
+		t.Fatalf("expected subtle background refresh indicator while showing cached models:\n%s", cleanUI(mid.View().Content))
 	}
 	// Step 2: deliver failed/empty background refresh -> cached models MUST remain intact and no noisy error notice overrides UI.
 	updated, _ = updated.Update(bgCmd())
@@ -1376,7 +1376,7 @@ func TestGroupAGYModelsAndStaleWhileRevalidate(t *testing.T) {
 	}
 	// Verify rendered view with all 23 real models grouped into 9 families (Neon + Orchestrator).
 	updated, _ = afterManual.Update(uiKey("down")) // Gemini 4 Neon
-	neonRaw := ansi.Strip(updated.View())
+	neonRaw := ansi.Strip(updated.View().Content)
 	if !strings.Contains(neonRaw, "Gemini 4 Neon") || !strings.Contains(neonRaw, "[high]") || !strings.Contains(neonRaw, "--model gemini-4-neon-high") {
 		t.Fatalf("grouped Neon view missing expected elements:\n%s", neonRaw)
 	}
@@ -1384,7 +1384,7 @@ func TestGroupAGYModelsAndStaleWhileRevalidate(t *testing.T) {
 	for i := 0; i < 4; i++ {
 		updated, _ = updated.Update(uiKey("down"))
 	}
-	orchRaw := ansi.Strip(updated.View())
+	orchRaw := ansi.Strip(updated.View().Content)
 	if !strings.Contains(orchRaw, "Orchestrator") || !strings.Contains(orchRaw, "[Neon]") || !strings.Contains(orchRaw, "--model gemini-pro-orchestrator-neon") {
 		t.Fatalf("grouped Orchestrator view missing expected elements:\n%s", orchRaw)
 	}

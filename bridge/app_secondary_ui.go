@@ -1,9 +1,10 @@
 package main
 
 import (
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/x/ansi"
 	"strings"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type secondaryRenameResult struct {
@@ -240,13 +241,14 @@ func (m harborModel) secondaryPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 	var key string
 	switch v := msg.(type) {
 	case tea.MouseMsg:
-		if v.Button == tea.MouseButtonWheelDown {
+		event := toUIMouseEvent(v)
+		if event.Kind == uiMouseWheel && event.Button == tea.MouseWheelDown {
 			key = "down"
-		} else if v.Button == tea.MouseButtonWheelUp {
+		} else if event.Kind == uiMouseWheel && event.Button == tea.MouseWheelUp {
 			key = "up"
-		} else if v.Action == tea.MouseActionPress && v.Button == tea.MouseButtonLeft {
+		} else if event.Kind == uiMouseClick && event.Button == tea.MouseLeft {
 			p, _ := m.secondaryPage()
-			id := p.target(v.X, v.Y)
+			id := p.target(event.X, event.Y)
 			m.uiFocus = id
 			key = strings.TrimPrefix(id, "secondary:")
 			if id == "" {
@@ -255,7 +257,7 @@ func (m harborModel) secondaryPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 		} else {
 			return m, nil, true
 		}
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		key = v.String()
 		if m.screen == "rename" || m.screen == "filter" {
 			if key != "enter" && key != "esc" && key != "ctrl+c" && key != "ctrl+g" && key != "tab" && key != "shift+tab" {
@@ -270,7 +272,7 @@ func (m harborModel) secondaryPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 	}
 	if m.screen == "busy" {
 		if key == "ctrl+c" {
-			next, cmd := m.update(tea.KeyMsg{Type: tea.KeyCtrlC})
+			next, cmd := m.update(uiKey("ctrl+c"))
 			return next, cmd, true
 		}
 		return m, nil, true
@@ -327,17 +329,7 @@ func (m harborModel) secondaryPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 		}, true
 	}
 	// Legacy service/navigation semantics remain authoritative.
-	k := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)}
-	switch key {
-	case "esc":
-		k.Type = tea.KeyEsc
-	case "enter":
-		k.Type = tea.KeyEnter
-	case "ctrl+c":
-		k.Type = tea.KeyCtrlC
-	case "ctrl+g":
-		k.Type = tea.KeyCtrlG
-	}
+	k := uiKey(key)
 	next, cmd := m.update(k)
 	n := next.(harborModel)
 	if n.screen == "sessions" && m.screen != "sessions" {
@@ -401,28 +393,29 @@ func (m onboardingModel) secondaryInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 	key := ""
 	switch v := msg.(type) {
 	case tea.MouseMsg:
+		event := toUIMouseEvent(v)
 		if m.busy {
 			return m, nil, true
 		}
-		if v.Button == tea.MouseButtonWheelDown {
+		if event.Kind == uiMouseWheel && event.Button == tea.MouseWheelDown {
 			p := m.secondaryPage()
 			m.scroll = clampScroll(m.scroll, 1, p.MaxScroll)
 			return m, nil, true
 		}
-		if v.Button == tea.MouseButtonWheelUp {
+		if event.Kind == uiMouseWheel && event.Button == tea.MouseWheelUp {
 			p := m.secondaryPage()
 			m.scroll = clampScroll(m.scroll, -1, p.MaxScroll)
 			return m, nil, true
 		}
-		if v.Action != tea.MouseActionPress || v.Button != tea.MouseButtonLeft {
+		if event.Kind != uiMouseClick || event.Button != tea.MouseLeft {
 			return m, nil, true
 		}
-		id := m.secondaryPage().target(v.X, v.Y)
+		id := m.secondaryPage().target(event.X, event.Y)
 		if !strings.HasPrefix(id, "onboard:") {
 			return m, nil, true
 		}
 		key = strings.TrimPrefix(id, "onboard:")
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		if !m.busy {
 			switch v.String() {
 			case "down", "j", "up", "k", "pgdown", "pgup", "ctrl+d", "ctrl+u":
@@ -456,19 +449,7 @@ func (m onboardingModel) secondaryInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 	// Clear focus while dispatching the equivalent key to avoid redispatch loops.
 	focus := m.focus
 	m.focus = ""
-	k := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)}
-	if key == "enter" {
-		k.Type = tea.KeyEnter
-	}
-	if key == "esc" {
-		k.Type = tea.KeyEsc
-	}
-	if key == "up" {
-		k.Type = tea.KeyUp
-	}
-	if key == "down" {
-		k.Type = tea.KeyDown
-	}
+	k := uiKey(key)
 	next, cmd := m.Update(k)
 	n := next.(onboardingModel)
 	n.focus = focus

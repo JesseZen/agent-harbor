@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 type profileReviewState struct {
@@ -230,12 +230,13 @@ func (m harborModel) profilePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	if _, ok := msg.(tea.WindowSizeMsg); ok {
 		return m, nil, false
 	}
-	key, iskey := msg.(tea.KeyMsg)
+	key, iskey := msg.(tea.KeyPressMsg)
 	k := key.String()
 	if mouse, ok := msg.(tea.MouseMsg); ok {
-		if mouse.Button == tea.MouseButtonWheelDown || mouse.Button == tea.MouseButtonWheelUp {
+		event := toUIMouseEvent(mouse)
+		if event.Kind == uiMouseWheel && (event.Button == tea.MouseWheelDown || event.Button == tea.MouseWheelUp) {
 			delta := 1
-			if mouse.Button == tea.MouseButtonWheelUp {
+			if event.Button == tea.MouseWheelUp {
 				delta = -1
 			}
 			switch m.screen {
@@ -253,14 +254,14 @@ func (m harborModel) profilePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 				return m, nil, true
 			}
 		}
-		if mouse.Action == tea.MouseActionMotion {
+		if event.Kind == uiMouseMotion {
 			page, _ := m.profilePage()
-			m.uiHover = strings.TrimPrefix(page.target(mouse.X, mouse.Y), "nav:")
+			m.uiHover = strings.TrimPrefix(page.target(event.X, event.Y), "nav:")
 			return m, nil, true
 		}
-		if mouse.Action == tea.MouseActionPress && mouse.Button == tea.MouseButtonLeft {
+		if event.Kind == uiMouseClick && event.Button == tea.MouseLeft {
 			page, _ := m.profilePage()
-			id := page.target(mouse.X, mouse.Y)
+			id := page.target(event.X, event.Y)
 			if strings.HasPrefix(id, "nav:") {
 				n, c := m.activateSessions(id)
 				return n, c, true

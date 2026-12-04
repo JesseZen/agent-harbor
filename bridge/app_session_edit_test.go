@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -205,7 +205,7 @@ func TestTUISessionsOptionsEntryAndStoppedMagpieModelEdit(t *testing.T) {
 	}
 
 	// Apply with Ctrl+S -> calls SaveSessionCodexUpdate with ModelSet=true.
-	next, cmd = m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	next, cmd = m.Update(uiKey("ctrl+s"))
 	m = runSyncCmd(next.(harborModel), cmd)
 	if svc.SavedCodexUpdate == nil || !svc.SavedCodexUpdate.ModelSet || svc.SavedCodexUpdate.Model != "relay/alt-model" {
 		t.Fatalf("expected SaveSessionCodexUpdate with relay/alt-model, got %+v", svc.SavedCodexUpdate)
@@ -236,7 +236,7 @@ func TestTUIRunningSessionRestartConfirmCodexAndAGY(t *testing.T) {
 	if m.codexEditor.value.SandboxMode != "read-only" {
 		t.Fatalf("expected SandboxMode=read-only, got %q", m.codexEditor.value.SandboxMode)
 	}
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	next, _ = m.Update(uiKey("ctrl+s"))
 	m = next.(harborModel)
 	if m.codexEditor.mode != "restart-confirm" {
 		t.Fatalf("expected restart-confirm mode, got %q (notice=%q)", m.codexEditor.mode, m.notice)
@@ -251,7 +251,7 @@ func TestTUIRunningSessionRestartConfirmCodexAndAGY(t *testing.T) {
 		t.Fatalf("Esc should keep edits and return to editor, got mode=%q sandbox=%q", m.codexEditor.mode, m.codexEditor.value.SandboxMode)
 	}
 	// Confirm restart.
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	next, _ = m.Update(uiKey("ctrl+s"))
 	m = next.(harborModel)
 	next, cmd = m.Update(uiKey("enter"))
 	m = runSyncCmd(next.(harborModel), cmd)
@@ -270,12 +270,12 @@ func TestTUIRunningSessionRestartConfirmCodexAndAGY(t *testing.T) {
 	if m.screen != agyOptionsScreen {
 		t.Fatalf("expected agy-options, got %q", m.screen)
 	}
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	next, _ = m.Update(uiKey("ctrl+s"))
 	m = next.(harborModel)
 	if m.agyEditor.mode != "restart-confirm" {
 		t.Fatalf("expected agy restart-confirm, got %q", m.agyEditor.mode)
 	}
-	confirmView := ansi.Strip(m.View())
+	confirmView := ansi.Strip(m.View().Content)
 	if !strings.Contains(confirmView, "currently working") {
 		t.Fatalf("expected working interruption warning in AGY restart-confirm:\n%s", confirmView)
 	}
@@ -290,7 +290,7 @@ func TestTUIRunningSessionRestartConfirmCodexAndAGY(t *testing.T) {
 	m.focusSessionRowID("44444444444444444444444444444444")
 	next, cmd = m.Update(uiKey("O"))
 	m = runSyncCmd(next.(harborModel), cmd)
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	next, _ = m.Update(uiKey("ctrl+s"))
 	m = next.(harborModel)
 	if m.codexEditor.mode == "restart-confirm" || !strings.Contains(m.notice, "interactive approval") {
 		t.Fatalf("expected blocked session refusal, got mode=%q notice=%q", m.codexEditor.mode, m.notice)
@@ -337,12 +337,12 @@ func TestTUISessionEditViewportsNoOverflowAndASCII(t *testing.T) {
 				m.focusSessionRowID("11111111111111111111111111111111")
 				next, cmd := m.Update(uiKey("O"))
 				m = runSyncCmd(next.(harborModel), cmd)
-				assertNoOverflow(t, "codex-session-options", sz.w, sz.h, m.View())
+				assertNoOverflow(t, "codex-session-options", sz.w, sz.h, m.View().Content)
 
 				// Codex restart-confirm
-				next, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+				next, _ = m.Update(uiKey("ctrl+s"))
 				m = next.(harborModel)
-				assertNoOverflow(t, "codex-restart-confirm", sz.w, sz.h, m.View())
+				assertNoOverflow(t, "codex-restart-confirm", sz.w, sz.h, m.View().Content)
 
 				// AGY working restart-confirm
 				m2 := newHarborModel(svc)
@@ -351,10 +351,10 @@ func TestTUISessionEditViewportsNoOverflowAndASCII(t *testing.T) {
 				m2.focusSessionRowID("33333333333333333333333333333333")
 				next, cmd = m2.Update(uiKey("O"))
 				m2 = runSyncCmd(next.(harborModel), cmd)
-				assertNoOverflow(t, "agy-session-options", sz.w, sz.h, m2.View())
-				next, _ = m2.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+				assertNoOverflow(t, "agy-session-options", sz.w, sz.h, m2.View().Content)
+				next, _ = m2.Update(uiKey("ctrl+s"))
 				m2 = next.(harborModel)
-				assertNoOverflow(t, "agy-restart-confirm", sz.w, sz.h, m2.View())
+				assertNoOverflow(t, "agy-restart-confirm", sz.w, sz.h, m2.View().Content)
 			}
 		})
 	}
@@ -449,7 +449,7 @@ func TestSessionRestartConfirmAlignedKVScrollClampingAndNarrowGap(t *testing.T) 
 		if m.screen != claudeRestartScreen {
 			t.Fatalf("expected %s, got %s", claudeRestartScreen, m.screen)
 		}
-		plain := ansi.Strip(m.View())
+		plain := ansi.Strip(m.View().Content)
 		if hasLegacyFieldCursor(plain) {
 			t.Fatalf("claude-restart leaked legacy p.field cursor:\n%s", plain)
 		}
@@ -465,7 +465,7 @@ func TestSessionRestartConfirmAlignedKVScrollClampingAndNarrowGap(t *testing.T) 
 		if m.scroll != p.MaxScroll || p.MaxScroll == 0 {
 			t.Fatalf("expected scroll clamped at %d, got %d", p.MaxScroll, m.scroll)
 		}
-		next, _ := m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelUp})
+		next, _ := m.Update(tea.MouseWheelMsg(tea.Mouse{Button: tea.MouseWheelUp}))
 		m = next.(harborModel)
 		if m.scroll != p.MaxScroll-1 {
 			t.Fatalf("wheel up from bottom should step to %d, got %d", p.MaxScroll-1, m.scroll)

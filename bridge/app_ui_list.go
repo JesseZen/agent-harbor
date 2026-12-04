@@ -4,8 +4,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -104,12 +104,12 @@ func (s *uiListState) HandleEsc(input *textinput.Model) (exitScreen bool) {
 }
 
 // HandleWheel moves Cursor on mouse wheel up/down events.
-func (s *uiListState) HandleWheel(msg tea.MouseMsg, count int) bool {
-	switch msg.Button {
-	case tea.MouseButtonWheelDown:
+func (s *uiListState) HandleWheel(mouse tea.Mouse, count int) bool {
+	switch mouse.Button {
+	case tea.MouseWheelDown:
 		s.Move(1, count)
 		return true
-	case tea.MouseButtonWheelUp:
+	case tea.MouseWheelUp:
 		s.Move(-1, count)
 		return true
 	default:
@@ -141,7 +141,7 @@ func (s *uiListState) ClickRow(index, listStart int, input *textinput.Model, pin
 // input stays focused, Enter blurs search, and printable keys update input.
 // When Searching is false, '/' focuses search (when input != nil), ↑/↓/k/j,
 // PgUp/PgDn, and Home/End move the cursor, and Esc clears filter or requests exit.
-func (s *uiListState) HandleKey(key tea.KeyMsg, count, pageStep int, input *textinput.Model) (cmd tea.Cmd, handled bool, exitScreen bool) {
+func (s *uiListState) HandleKey(key tea.KeyPressMsg, count, pageStep int, input *textinput.Model) (cmd tea.Cmd, handled bool, exitScreen bool) {
 	step := max(1, pageStep)
 	k := key.String()
 

@@ -11,8 +11,6 @@ import (
 	"syscall"
 	"testing"
 	"time"
-
-	tea "github.com/charmbracelet/bubbletea"
 )
 
 func startSessionProcessGroupFixture(t *testing.T, root string, variables map[string]string) int {
@@ -192,7 +190,7 @@ func TestManagedRunIsOneFocusableTargetAcrossConversationReports(t *testing.T) {
 	}
 	for _, width := range []int{60, 80, 100, 160} {
 		model.width, model.height = width, 24
-		if view := cleanUI(model.View()); !strings.Contains(view, "Current conversation differs") || strings.Contains(view, "External · connection unknown") {
+		if view := cleanUI(model.View().Content); !strings.Contains(view, "Current conversation differs") || strings.Contains(view, "External · connection unknown") {
 			t.Fatalf("at width %d: live conflict has no warning or shows an external row", width)
 		}
 	}
@@ -277,11 +275,11 @@ func TestNativeCodexReviewShowsHomeDefaultsWithoutSecrets(t *testing.T) {
 	}
 	m, _ := formFixture()
 	m.environment.NativeConfig = summary
-	if !strings.Contains(m.View(), "provider magpie") {
+	if !strings.Contains(m.View().Content, "provider magpie") {
 		t.Fatal("new-session form hid native configuration")
 	}
 	m.width, m.height = 60, 20
-	if !strings.Contains(m.View(), "zcode/test-model") {
+	if !strings.Contains(m.View().Content, "zcode/test-model") {
 		t.Fatal("new-session form hid the native model at a practical terminal size")
 	}
 	m.action, m.reviewed, m.nativeReview = "query-resume", session{CLI: "codex", Mode: "local"}, summary
@@ -320,20 +318,20 @@ func TestNativeRecoveryReviewShowsRouteUncertaintyAndNavigation(t *testing.T) {
 		if model.screen != "confirm" || model.action != "query-resume" || model.scroll != 0 {
 			t.Fatalf("%v recovery review did not start at the top: %+v", size, model)
 		}
-		view := cleanUI(strings.Join(model.reviewEvidence(), "\n")) + " " + cleanUI(model.View())
+		view := cleanUI(strings.Join(model.reviewEvidence(), "\n")) + " " + cleanUI(model.View().Content)
 		for _, want := range []string{"Native route or login may have changed", "A provider name does not verify its destination", "Details", "Resume confirms this saved conversation", "Resume conversation"} {
 			if !strings.Contains(view, want) {
 				t.Fatalf("%v recovery review hid %q: %s", size, want, view)
 			}
 		}
 		model.reviewOpenedAt = time.Time{}
-		if next, cmd := model.Update(tea.KeyMsg{Type: tea.KeyEnter}); cmd == nil || next.(harborModel).screen != "busy" {
+		if next, cmd := model.Update(uiKey("enter")); cmd == nil || next.(harborModel).screen != "busy" {
 			t.Fatalf("%v explicit resume confirmation did not proceed", size)
 		}
 		model.scroll = model.scrollLimit()
 		model = appKey(model, "esc").(harborModel)
 		model = appKey(model, "enter").(harborModel)
-		if model.scroll != 0 || !strings.Contains(cleanUI(model.View()), "Resume conversation") {
+		if model.scroll != 0 || !strings.Contains(cleanUI(model.View().Content), "Resume conversation") {
 			t.Fatalf("%v reused the previous review's scroll position", size)
 		}
 		model.action = "review-reference"

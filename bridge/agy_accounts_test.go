@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/muesli/termenv"
 )
 
 type panicRoundTripper struct{}
@@ -160,9 +160,9 @@ func TestAGYAccountsUIRenderingEmptyPopulatedStaleAndBuckets(t *testing.T) {
 	t.Setenv("TERM", "xterm-256color")
 	t.Setenv("AGENT_HARBOR_ASCII", "0")
 	os.Unsetenv("NO_COLOR")
-	old := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	t.Cleanup(func() { lipgloss.SetColorProfile(old) })
+	old := lipgloss.Writer.Profile
+	lipgloss.Writer.Profile = colorprofile.TrueColor
+	t.Cleanup(func() { lipgloss.Writer.Profile = old })
 
 	// 1. Empty state across 4 popup sizes + NO_COLOR/ASCII.
 	for _, size := range [][2]int{{105, 33}, {57, 21}, {41, 16}, {46, 15}} {
@@ -172,7 +172,7 @@ func TestAGYAccountsUIRenderingEmptyPopulatedStaleAndBuckets(t *testing.T) {
 		if !m.agyAccountFocused() {
 			t.Fatalf("AGY-only accounts should focus %s, got %q", agyAccountRowID, m.uiFocus)
 		}
-		rendered := ansi.Strip(m.View())
+		rendered := ansi.Strip(m.View().Content)
 		if !strings.Contains(rendered, "Antigravity") || strings.Contains(rendered, "Antigravity (Not supported)") {
 			t.Fatalf("size %v missing Antigravity Tier-1 header:\n%s", size, rendered)
 		}
@@ -214,7 +214,7 @@ func TestAGYAccountsUIRenderingEmptyPopulatedStaleAndBuckets(t *testing.T) {
 		m.agyAccount = &freshSnap
 		m.reconcileAccountRow()
 
-		rawView := m.View()
+		rawView := m.View().Content
 		plain := ansi.Strip(rawView)
 		fullContent := ansi.Strip(strings.Join(m.accountContent().Lines, "\n"))
 		for _, want := range []string{"demo@example.com", "ent.", "84%", "45%", "15%", "320 credits", "disabled"} {
@@ -256,7 +256,7 @@ func TestAGYAccountsUIRenderingEmptyPopulatedStaleAndBuckets(t *testing.T) {
 	m.screen, m.width, m.height = "accounts", 105, 33
 	m.agyAccount = &staleSnap
 	m.reconcileAccountRow()
-	stalePlain := ansi.Strip(m.View())
+	stalePlain := ansi.Strip(m.View().Content)
 	if !strings.Contains(stalePlain, "OS Keychain · stale") {
 		t.Fatalf("expected OS Keychain · stale indication in overview:\n%s", stalePlain)
 	}
@@ -267,7 +267,7 @@ func TestAGYAccountsUIRenderingEmptyPopulatedStaleAndBuckets(t *testing.T) {
 	if m.screen != "accounts-agy-detail" {
 		t.Fatalf("expected accounts-agy-detail, got %q", m.screen)
 	}
-	detailPlain := ansi.Strip(m.View())
+	detailPlain := ansi.Strip(m.View().Content)
 	for _, want := range []string{
 		"Antigravity account details",
 		"demo@example.com",
@@ -293,7 +293,7 @@ func TestAGYAccountsUIRenderingEmptyPopulatedStaleAndBuckets(t *testing.T) {
 	// 4. NO_COLOR + ASCII mode.
 	t.Setenv("NO_COLOR", "1")
 	t.Setenv("AGENT_HARBOR_ASCII", "1")
-	asciiView := m.View()
+	asciiView := m.View().Content
 	if strings.Contains(asciiView, "\x1b[") {
 		t.Fatalf("NO_COLOR view still contained ANSI escapes: %q", asciiView)
 	}
@@ -306,9 +306,9 @@ func TestAGYAccountsRealFourBucketLayoutAndEpochZero(t *testing.T) {
 	t.Setenv("TERM", "xterm-256color")
 	t.Setenv("AGENT_HARBOR_ASCII", "0")
 	os.Unsetenv("NO_COLOR")
-	old := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	t.Cleanup(func() { lipgloss.SetColorProfile(old) })
+	old := lipgloss.Writer.Profile
+	lipgloss.Writer.Profile = colorprofile.TrueColor
+	t.Cleanup(func() { lipgloss.Writer.Profile = old })
 
 	now := time.Now().UTC()
 	snap := agyAccountSnapshot{
@@ -348,7 +348,7 @@ func TestAGYAccountsRealFourBucketLayoutAndEpochZero(t *testing.T) {
 		m.agyAccount = &snap
 		m.reconcileAccountRow()
 
-		plain := ansi.Strip(m.View())
+		plain := ansi.Strip(m.View().Content)
 		if strings.Contains(plain, "Jan 1") || strings.Contains(plain, "1970") {
 			t.Fatalf("size %v leaked epoch-zero reset timestamp:\n%s", size, plain)
 		}
@@ -395,7 +395,7 @@ func TestAGYAccountsRealFourBucketLayoutAndEpochZero(t *testing.T) {
 				}
 			}
 		}
-		for _, line := range strings.Split(ansi.Strip(dm.View()), "\n") {
+		for _, line := range strings.Split(ansi.Strip(dm.View().Content), "\n") {
 			if ansi.StringWidth(line) > size[0] {
 				t.Fatalf("size %v detail line overflow (%d > %d): %q", size, ansi.StringWidth(line), size[0], line)
 			}
@@ -440,9 +440,9 @@ func TestAGYSwitchHerdrActivityBusyUnknownAndIdle(t *testing.T) {
 		HerdrSocket: socket, HerdrSocketIdentity: socketIdentity(socket), RunToken: "agy-run-1",
 	}
 	s1.ProcessGroup = startSessionProcessGroupFixture(t, root, map[string]string{
-		"AH_SESSION_RUN_TOKEN": s1.RunToken,
-		"AH_PROFILE_WORKSPACE": agyBinding.WorkspaceID,
-		"AH_PROFILE_ID":        agyBinding.ProfileID,
+		"AH_SESSION_RUN_TOKEN":   s1.RunToken,
+		"AH_PROFILE_WORKSPACE":   agyBinding.WorkspaceID,
+		"AH_PROFILE_ID":          agyBinding.ProfileID,
 		"AH_PROFILE_ENVIRONMENT": agyBinding.EnvironmentID,
 	})
 	s2 := session{
@@ -451,9 +451,9 @@ func TestAGYSwitchHerdrActivityBusyUnknownAndIdle(t *testing.T) {
 		HerdrSocket: socket, HerdrSocketIdentity: socketIdentity(socket), RunToken: "agy-run-2",
 	}
 	s2.ProcessGroup = startSessionProcessGroupFixture(t, root, map[string]string{
-		"AH_SESSION_RUN_TOKEN": s2.RunToken,
-		"AH_PROFILE_WORKSPACE": agyBinding.WorkspaceID,
-		"AH_PROFILE_ID":        agyBinding.ProfileID,
+		"AH_SESSION_RUN_TOKEN":   s2.RunToken,
+		"AH_PROFILE_WORKSPACE":   agyBinding.WorkspaceID,
+		"AH_PROFILE_ID":          agyBinding.ProfileID,
 		"AH_PROFILE_ENVIRONMENT": agyBinding.EnvironmentID,
 	})
 	if err := withSessions(func([]session) ([]session, error) { return []session{s1, s2}, nil }); err != nil {
@@ -573,8 +573,8 @@ func TestAGYSwitchUITransitionsWaitCancelRefusalAndGuidedHandoff(t *testing.T) {
 	if m.screen != "accounts-busy" || !m.agySwitchPending || cmd == nil {
 		t.Fatalf("s did not start AGY switch check: screen=%q pending=%v", m.screen, m.agySwitchPending)
 	}
-	if !strings.Contains(ansi.Strip(m.View()), "Checking managed Antigravity panes") {
-		t.Fatalf("expected checking message:\n%s", ansi.Strip(m.View()))
+	if !strings.Contains(ansi.Strip(m.View().Content), "Checking managed Antigravity panes") {
+		t.Fatalf("expected checking message:\n%s", ansi.Strip(m.View().Content))
 	}
 
 	// Deliver busy check result -> enters waiting/cancel view.
@@ -584,7 +584,7 @@ func TestAGYSwitchUITransitionsWaitCancelRefusalAndGuidedHandoff(t *testing.T) {
 		t.Fatalf("busy check did not enter wait view: screen=%q waiting=%v", m.screen, m.agySwitchWaiting)
 	}
 	waitGen := m.agySwitchGeneration
-	waitView := ansi.Strip(m.View())
+	waitView := ansi.Strip(m.View().Content)
 	if !strings.Contains(waitView, "Waiting to switch Antigravity account") ||
 		!strings.Contains(waitView, "Waiting for Busy AGY to finish") ||
 		!strings.Contains(waitView, "Cancel switch") {
@@ -622,7 +622,7 @@ func TestAGYSwitchUITransitionsWaitCancelRefusalAndGuidedHandoff(t *testing.T) {
 	if m.screen != "accounts-agy-switch" {
 		t.Fatalf("all-idle retry did not enter accounts-agy-switch, got %q", m.screen)
 	}
-	guideView := ansi.Strip(m.View())
+	guideView := ansi.Strip(m.View().Content)
 	for _, want := range []string{
 		"Switch Antigravity account",
 		"All idle (1 running)",
@@ -654,7 +654,7 @@ func TestAGYSwitchUITransitionsWaitCancelRefusalAndGuidedHandoff(t *testing.T) {
 	if m.screen != "accounts-result" || refreshCmd == nil {
 		t.Fatalf("exec done did not show accounts-result: screen=%q", m.screen)
 	}
-	resultView := ansi.Strip(m.View())
+	resultView := ansi.Strip(m.View().Content)
 	if !strings.Contains(resultView, "Official Antigravity CLI session closed") ||
 		!strings.Contains(resultView, "does not read OS Keychain") {
 		t.Fatalf("unexpected completion result:\n%s", resultView)
@@ -676,7 +676,7 @@ func TestAGYSwitchUITransitionsWaitCancelRefusalAndGuidedHandoff(t *testing.T) {
 	if m.screen != "accounts-result" || m.agySwitchWaiting {
 		t.Fatalf("unknown activity did not refuse immediately: screen=%q waiting=%v", m.screen, m.agySwitchWaiting)
 	}
-	refusalView := ansi.Strip(m.View())
+	refusalView := ansi.Strip(m.View().Content)
 	if !strings.Contains(refusalView, "Unknown AGY") || !strings.Contains(refusalView, "Antigravity account switch was not started") {
 		t.Fatalf("refusal result missing reason:\n%s", refusalView)
 	}
@@ -747,9 +747,9 @@ func TestAccountsDualClientColumnAlignmentWithCodex(t *testing.T) {
 	t.Setenv("TERM", "xterm-256color")
 	t.Setenv("AGENT_HARBOR_ASCII", "0")
 	os.Unsetenv("NO_COLOR")
-	old := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	t.Cleanup(func() { lipgloss.SetColorProfile(old) })
+	old := lipgloss.Writer.Profile
+	lipgloss.Writer.Profile = colorprofile.TrueColor
+	t.Cleanup(func() { lipgloss.Writer.Profile = old })
 
 	now := time.Now().UTC()
 	agySnap := agyAccountSnapshot{
@@ -798,7 +798,7 @@ func TestAccountsDualClientColumnAlignmentWithCodex(t *testing.T) {
 		m.agyAccount = &agySnap
 		m.reconcileAccountRow()
 
-		raw := m.View()
+		raw := m.View().Content
 		plain := ansi.Strip(raw)
 		if dumpDir != "" {
 			_ = os.WriteFile(filepath.Join(dumpDir, fmt.Sprintf("dual-accounts-%d.ansi", spec.outer)), []byte(raw), 0600)

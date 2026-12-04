@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/muesli/termenv"
 )
 
 func TestAccountRowCursorHoverAndLogin(t *testing.T) {
@@ -21,9 +21,9 @@ func TestAccountRowCursorHoverAndLogin(t *testing.T) {
 	t.Setenv("AGENT_HARBOR_ASCII", "0")
 	t.Setenv("NO_COLOR", "")
 	os.Unsetenv("NO_COLOR")
-	old := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	t.Cleanup(func() { lipgloss.SetColorProfile(old) })
+	old := lipgloss.Writer.Profile
+	lipgloss.Writer.Profile = colorprofile.TrueColor
+	t.Cleanup(func() { lipgloss.Writer.Profile = old })
 
 	m := newHarborModel(&fakeApplicationService{})
 	m.screen, m.accountRow, m.uiFocus = "accounts", "first", accountRowPrefix+"first"
@@ -66,15 +66,15 @@ func TestAccountRowCursorHoverAndLogin(t *testing.T) {
 		t.Fatalf("no row for %s", email)
 	}
 	verify("first@example.test", "> ", "section", "bg")
-	n, _ := m.Update(tea.MouseMsg{X: target.X, Y: target.Y, Action: tea.MouseActionMotion})
+	n, _ := m.Update(tea.MouseMotionMsg{X: target.X, Y: target.Y})
 	m = n.(harborModel)
 	verify("first@example.test", "> ", "section", "bg")
 	verify("second@example.test", "  ", "text", "selBg")
-	n, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	n, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	m = n.(harborModel)
 	verify("first@example.test", "  ", "section", "bg")
 	verify("second@example.test", "> ", "brand", "selBg")
-	n, _ = m.Update(tea.MouseMsg{X: 0, Y: 0, Action: tea.MouseActionMotion})
+	n, _ = m.Update(tea.MouseMotionMsg{X: 0, Y: 0})
 	m = n.(harborModel)
 	verify("second@example.test", "> ", "brand", "bg")
 }
@@ -155,7 +155,7 @@ func TestAccountsShowsProfileQuotaByAccountKey(t *testing.T) {
 	for _, width := range []int{160, 100, 80, 70, 69, 60, 42, 36} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			m.width, m.height = width, 24
-			page := ansi.Strip(m.View())
+			page := ansi.Strip(m.View().Content)
 			if strings.Count(page, "27%") != 1 || strings.Contains(page, "73%") ||
 				!strings.Contains(page, "Email") || !strings.Contains(page, "Plan") ||
 				!strings.Contains(page, "5h left") || !strings.Contains(page, "7d left") ||
@@ -176,7 +176,7 @@ func TestAccountsShowsProfileQuotaByAccountKey(t *testing.T) {
 		})
 	}
 	m.width, m.height, m.uiFocus = 39, 16, accountRowPrefix+"A"
-	narrow := ansi.Strip(m.View())
+	narrow := ansi.Strip(m.View().Content)
 	if !strings.Contains(narrow, "team@example.test ✓") || !strings.Contains(narrow, "27%") {
 		t.Fatalf("focused account and quota must both fit the narrow popup:\n%s", narrow)
 	}
@@ -214,23 +214,23 @@ func TestQuotaRemainingRole(t *testing.T) {
 
 func TestAccountEntryAndResult(t *testing.T) {
 	m := newHarborModel(&fakeApplicationService{})
-	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
+	next, _ := m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
 	m = next.(harborModel)
 	if m.screen != "accounts" {
 		t.Fatal(m.screen)
 	}
 	detail := m
 	detail.screen = "accounts-detail"
-	if !strings.Contains(detail.View(), "between replies") {
-		t.Fatalf("account entry lacks switching guidance: %s", m.View())
+	if !strings.Contains(detail.View().Content, "between replies") {
+		t.Fatalf("account entry lacks switching guidance: %s", m.View().Content)
 	}
 	m.screen = "accounts-busy"
 	next, _ = m.Update(appAccountDone{result: "Selected account confirmed in 2 running Harbor session(s)."})
 	m = next.(harborModel)
-	if m.screen != "accounts-result" || !strings.Contains(m.View(), "2 running Harbor") {
-		t.Fatalf("account result is not visible: %s", m.View())
+	if m.screen != "accounts-result" || !strings.Contains(m.View().Content, "2 running Harbor") {
+		t.Fatalf("account result is not visible: %s", m.View().Content)
 	}
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	if next.(harborModel).screen != "accounts" {
 		t.Fatal("escape did not return to the account menu")
 	}
@@ -250,8 +250,8 @@ func TestAccountsKeepQuotaThroughInspectAndUsage(t *testing.T) {
 		t.Fatal("entering Accounts did not start inspection")
 	}
 	for _, stage := range []string{"reentry", "after roster"} {
-		if !strings.Contains(ansi.Strip(m.View()), "68%") {
-			t.Fatalf("%s lost quota: %s", stage, m.View())
+		if !strings.Contains(ansi.Strip(m.View().Content), "68%") {
+			t.Fatalf("%s lost quota: %s", stage, m.View().Content)
 		}
 		if stage == "reentry" {
 			result, usage := m.Update(m.inspectAccounts(binding, false)())
@@ -266,7 +266,7 @@ func TestAccountsKeepQuotaThroughInspectAndUsage(t *testing.T) {
 	next, _ = m.Update(appAccountRead{generation: m.accountGeneration,
 		request: codexAccountRequest{Profile: binding, Action: "usage"}, result: result})
 	m = next.(harborModel)
-	if !strings.Contains(ansi.Strip(m.View()), "50%") {
+	if !strings.Contains(ansi.Strip(m.View().Content), "50%") {
 		t.Fatal("completed refresh did not replace the old quota")
 	}
 	other := binding
@@ -290,7 +290,7 @@ func TestAccountsKeeps401WhileRefreshingSavedQuota(t *testing.T) {
 
 	next, _ := m.Update(uiKey("r"))
 	m = next.(harborModel)
-	if screen := ansi.Strip(m.View()); !strings.Contains(screen, "HTTP 401") || !strings.Contains(screen, "68%") {
+	if screen := ansi.Strip(m.View().Content); !strings.Contains(screen, "HTTP 401") || !strings.Contains(screen, "68%") {
 		t.Fatalf("pending refresh hid the last results: %s", screen)
 	}
 	roster := walkthroughAccounts(binding)
@@ -298,11 +298,11 @@ func TestAccountsKeeps401WhileRefreshingSavedQuota(t *testing.T) {
 	roster.Accounts[1].Usage.Source = "cache"
 	next, _ = m.Update(appAccountStatus{generation: m.accountGeneration, profile: binding, result: roster, renewLogin: true})
 	m = next.(harborModel)
-	if screen := ansi.Strip(m.View()); !strings.Contains(screen, "HTTP 401") || strings.Contains(screen, "96%") {
+	if screen := ansi.Strip(m.View().Content); !strings.Contains(screen, "HTTP 401") || strings.Contains(screen, "96%") {
 		t.Fatalf("roster cache replaced the previous 401: %s", screen)
 	}
 	m.screen, m.accountRow = "accounts-detail", roster.Accounts[1].Key
-	if screen := ansi.Strip(m.View()); !strings.Contains(screen, "HTTP 401") || strings.Contains(screen, "96%") {
+	if screen := ansi.Strip(m.View().Content); !strings.Contains(screen, "HTTP 401") || strings.Contains(screen, "96%") {
 		t.Fatalf("details lost the previous 401 while refreshing: %s", screen)
 	}
 
@@ -312,7 +312,7 @@ func TestAccountsKeeps401WhileRefreshingSavedQuota(t *testing.T) {
 	next, _ = m.Update(appAccountRead{generation: m.accountGeneration,
 		request: codexAccountRequest{Profile: binding, Action: "refresh-usage"}, result: fresh})
 	m = next.(harborModel)
-	if screen := ansi.Strip(m.View()); strings.Contains(screen, "HTTP 401") || !strings.Contains(screen, "80%") {
+	if screen := ansi.Strip(m.View().Content); strings.Contains(screen, "HTTP 401") || !strings.Contains(screen, "80%") {
 		t.Fatalf("successful quota lookup did not replace the previous 401: %s", screen)
 	}
 }
@@ -342,24 +342,31 @@ func TestAccounts401LoginHelpActions(t *testing.T) {
 				}
 			}
 			m.cacheAccountSnapshot(snapshot)
-			if !strings.Contains(ansi.Strip(m.View()), "Login help") {
+			if !strings.Contains(ansi.Strip(m.View().Content), "Login help") {
 				t.Fatal("401 row did not offer login help")
 			}
 			next, cmd := m.Update(uiKey("enter"))
 			m = next.(harborModel)
-			if cmd != nil || m.screen != "accounts-detail" || !strings.Contains(ansi.Strip(m.View()), tc.label) {
-				t.Fatalf("opening details should offer %s without starting an operation: %s", tc.label, m.View())
+			if cmd != nil || m.screen != "accounts-detail" || !strings.Contains(ansi.Strip(m.View().Content), tc.label) {
+				t.Fatalf("opening details should offer %s without starting an operation: %s", tc.label, m.View().Content)
 			}
 			next, cmd = m.Update(uiKey(tc.action))
 			m = next.(harborModel)
 			if cmd == nil || m.screen != tc.screen || m.accountRow != tc.key {
-				t.Fatalf("action %s did not run from details for %s: %s", tc.action, tc.key, m.View())
+				t.Fatalf("action %s did not run from details for %s: %s", tc.action, tc.key, m.View().Content)
 			}
 		})
 	}
 }
 
 func TestAccountsRefreshSpinnerStopsAndShowsTimeout(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("AGENT_HARBOR_ASCII", "0")
+	t.Setenv("NO_COLOR", "")
+	os.Unsetenv("NO_COLOR")
+	oldProfile := lipgloss.Writer.Profile
+	lipgloss.Writer.Profile = colorprofile.TrueColor
+	t.Cleanup(func() { lipgloss.Writer.Profile = oldProfile })
 	m := newHarborModel(&walkthroughService{fakeApplicationService: &fakeApplicationService{}})
 	binding := profileBinding{ProfileID: "A", Client: "codex", EnvironmentID: "original"}
 	m.activeProfile, m.accountProfile, m.screen = &binding, &binding, "accounts"
@@ -379,7 +386,7 @@ func TestAccountsRefreshSpinnerStopsAndShowsTimeout(t *testing.T) {
 	if tick == nil || m.codexAccountBandMeta(m.width) == "Refreshing all quotas…" {
 		t.Fatal("the shared spinner did not start ticking")
 	}
-	if screen := ansi.Strip(m.View()); !strings.Contains(screen, "68%") || !strings.Contains(screen, "Checking…") {
+	if screen := ansi.Strip(m.View().Content); !strings.Contains(screen, "68%") || !strings.Contains(screen, "Checking…") {
 		t.Fatalf("expected prior quota and a checking row, got %s", screen)
 	}
 
@@ -392,7 +399,7 @@ func TestAccountsRefreshSpinnerStopsAndShowsTimeout(t *testing.T) {
 		t.Fatal("a finished lookup kept spinning or failed to show its timeout")
 	}
 	m.screen, m.accountRow = "accounts-detail", prior.Selected
-	if details := ansi.Strip(m.View()); !strings.Contains(details, "Last checked") || !strings.Contains(details, "Quota refresh timed out.") {
+	if details := ansi.Strip(m.View().Content); !strings.Contains(details, "Last checked") || !strings.Contains(details, "Quota refresh timed out.") {
 		t.Fatalf("details lost the last successful check or timeout: %s", details)
 	}
 
@@ -405,7 +412,7 @@ func TestAccountsRefreshSpinnerStopsAndShowsTimeout(t *testing.T) {
 	next, _ = m.Update(appAccountRead{generation: m.accountGeneration,
 		request: codexAccountRequest{Profile: binding, Action: "refresh-usage"}, result: result})
 	m = next.(harborModel)
-	if screen := ansi.Strip(m.View()); !strings.Contains(screen, "Timed out") || !strings.Contains(screen, "80%") ||
+	if screen := ansi.Strip(m.View().Content); !strings.Contains(screen, "Timed out") || !strings.Contains(screen, "80%") ||
 		strings.Contains(screen, "Refreshing all quotas") {
 		t.Fatalf("expected a timed-out account beside the successful quota: %s", screen)
 	}
@@ -453,7 +460,7 @@ func TestAccountsOffersNoLoginAlongsideSavedAccounts(t *testing.T) {
 		}
 		next, cmd := m.Update(uiKey("enter"))
 		m = next.(harborModel)
-		if cmd != nil || m.screen != "accounts-signout-confirm" || !strings.Contains(m.View(), "Saved logins stay available") {
+		if cmd != nil || m.screen != "accounts-signout-confirm" || !strings.Contains(m.View().Content, "Saved logins stay available") {
 			t.Fatal("activating sign-out skipped its review")
 		}
 		next, cmd = m.Update(uiKey("esc"))
@@ -472,7 +479,7 @@ func TestAccountsOffersNoLoginAlongsideSavedAccounts(t *testing.T) {
 		next, _ = m.Update(appAccountDone{profile: &binding, snapshot: &signedOut})
 		next, _ = next.(harborModel).Update(uiKey("esc"))
 		m = next.(harborModel)
-		if !strings.Contains(noLoginRow(m), " ✓") || !strings.Contains(ansi.Strip(m.View()), "82%") || len(m.accountSnapshot.Accounts) != 2 {
+		if !strings.Contains(noLoginRow(m), " ✓") || !strings.Contains(ansi.Strip(m.View().Content), "82%") || len(m.accountSnapshot.Accounts) != 2 {
 			t.Fatal("confirmed sign-out lost the current marker, saved logins, or quota")
 		}
 	}
@@ -561,7 +568,7 @@ func TestAccountsPaintsCodexAuthSnapshotsBeforeAPIRefresh(t *testing.T) {
 			if usage == nil || !m.accountUsagePending {
 				t.Fatal("API refresh was not started")
 			}
-			for _, line := range strings.Split(ansi.Strip(m.View()), "\n") {
+			for _, line := range strings.Split(ansi.Strip(m.View().Content), "\n") {
 				if strings.Contains(line, "work@example.test") {
 					if !strings.Contains(line, tc.want) || strings.Contains(line, "N/A") {
 						t.Fatalf("pending quota: %q, want %q", line, tc.want)
@@ -602,13 +609,13 @@ func TestAccountsProgressBarsNoColorASCIIRailGapAndScrollClamp(t *testing.T) {
 
 	t.Setenv("NO_COLOR", "1")
 	t.Setenv("AGENT_HARBOR_ASCII", "0")
-	detailNoColor := m.View()
+	detailNoColor := m.View().Content
 	if !strings.Contains(detailNoColor, "▆") || !strings.Contains(detailNoColor, "─") || !strings.Contains(detailNoColor, "75%") || !strings.Contains(detailNoColor, "35%") {
 		t.Fatalf("Codex detail missing NO_COLOR progress bar (▆/─ + pct):\n%s", detailNoColor)
 	}
 
 	t.Setenv("AGENT_HARBOR_ASCII", "1")
-	detailASCII := m.View()
+	detailASCII := m.View().Content
 	if strings.Contains(detailASCII, "\x1b[") || !strings.Contains(detailASCII, "#") || !strings.Contains(detailASCII, "-") || !strings.Contains(detailASCII, "75%") {
 		t.Fatalf("Codex detail missing ASCII progress bar (#/- + pct):\n%s", detailASCII)
 	}
@@ -628,12 +635,12 @@ func TestAccountsProgressBarsNoColorASCIIRailGapAndScrollClamp(t *testing.T) {
 	}
 	t.Setenv("NO_COLOR", "1")
 	t.Setenv("AGENT_HARBOR_ASCII", "0")
-	agyDetailNoColor := m.View()
+	agyDetailNoColor := m.View().Content
 	if !strings.Contains(agyDetailNoColor, "▆") || !strings.Contains(agyDetailNoColor, "─") || !strings.Contains(agyDetailNoColor, "60%") {
 		t.Fatalf("AGY detail missing NO_COLOR progress bar (▆/─ + 60%%):\n%s", agyDetailNoColor)
 	}
 	t.Setenv("AGENT_HARBOR_ASCII", "1")
-	agyDetailASCII := m.View()
+	agyDetailASCII := m.View().Content
 	if !strings.Contains(agyDetailASCII, "#") || !strings.Contains(agyDetailASCII, "-") || !strings.Contains(agyDetailASCII, "60%") {
 		t.Fatalf("AGY detail missing ASCII progress bar (#/- + 60%%):\n%s", agyDetailASCII)
 	}
@@ -658,7 +665,7 @@ func TestAccountsProgressBarsNoColorASCIIRailGapAndScrollClamp(t *testing.T) {
 	}
 	// Repeatedly scrolling past the bottom must clamp at page.MaxScroll (no phantom offset).
 	for i := 0; i < 40; i++ {
-		next, _, _ := m.accountsPageInput(tea.MouseMsg{Button: tea.MouseButtonWheelDown})
+		next, _, _ := m.accountsPageInput(tea.MouseWheelMsg{Button: tea.MouseWheelDown})
 		m = next.(harborModel)
 	}
 	if m.scroll != page.MaxScroll {
@@ -671,7 +678,7 @@ func TestAccountsProgressBarsNoColorASCIIRailGapAndScrollClamp(t *testing.T) {
 	if m.scroll != page.MaxScroll {
 		t.Fatalf("pgdown past bottom accumulated phantom scroll: got %d want %d", m.scroll, page.MaxScroll)
 	}
-	next, _, _ := m.accountsPageInput(tea.MouseMsg{Button: tea.MouseButtonWheelUp})
+	next, _, _ := m.accountsPageInput(tea.MouseWheelMsg{Button: tea.MouseWheelUp})
 	m = next.(harborModel)
 	if m.scroll != page.MaxScroll-1 {
 		t.Fatalf("single wheel up from clamped bottom should move immediately to %d, got %d", page.MaxScroll-1, m.scroll)
@@ -719,7 +726,7 @@ func TestAccountsProgressBarsNoColorASCIIRailGapAndScrollClamp(t *testing.T) {
 	}
 	m.screen = "accounts-detail"
 	m.width, m.height = 100, 30
-	detailPlain := ansi.Strip(m.View())
+	detailPlain := ansi.Strip(m.View().Content)
 	if !strings.Contains(detailPlain, "41%") || strings.Contains(detailPlain, "40%") {
 		t.Fatalf("expected detail progress bar to match overview 41%% remaining (not 40%%):\n%s", detailPlain)
 	}

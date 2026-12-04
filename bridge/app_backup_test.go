@@ -11,10 +11,10 @@ import (
 	"time"
 	"unicode"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/muesli/termenv"
 )
 
 type fakeBackupUIController struct {
@@ -308,7 +308,7 @@ func clickSettingsHit(t *testing.T, m settingsModel, id string) (settingsModel, 
 	if !ok {
 		t.Fatalf("missing hit %q in view:\n%s", id, ansi.Strip(p.view()))
 	}
-	next, cmd := m.Update(tea.MouseMsg{X: r.X, Y: r.Y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	next, cmd := m.Update(tea.MouseClickMsg{X: r.X, Y: r.Y, Button: tea.MouseLeft})
 	return next.(settingsModel), cmd
 }
 
@@ -378,7 +378,7 @@ func TestBackupTUISummaryStringsAndSettingsEntry(t *testing.T) {
 
 	m := newSettingsModel()
 	m.width, m.height = 105, 33
-	view := ansi.Strip(m.View())
+	view := ansi.Strip(m.View().Content)
 	if !strings.Contains(view, "Snapshots & backup") || !strings.Contains(view, "Every 15m · Last 14:20") {
 		t.Fatalf("Settings overview missing Snapshots & backup entry or summary:\n%s", view)
 	}
@@ -397,7 +397,7 @@ func TestBackupTUISummaryStringsAndSettingsEntry(t *testing.T) {
 	if fake.overviewCalls != 1 || fake.listCalls != 1 {
 		t.Fatalf("expected 1 Overview and 1 ListSnapshots call, got %d and %d", fake.overviewCalls, fake.listCalls)
 	}
-	subView := ansi.Strip(m.View())
+	subView := ansi.Strip(m.View().Content)
 	for _, want := range []string{"Snapshots & backup", "Configuration", "Recent snapshots", "a1b2c3d4", "b2c3d4e5", "schedule", "pre-update"} {
 		if !strings.Contains(subView, want) {
 			t.Fatalf("subpage missing %q:\n%s", want, subView)
@@ -407,9 +407,9 @@ func TestBackupTUISummaryStringsAndSettingsEntry(t *testing.T) {
 
 func TestBackupTUIKeyboardNavigationSteppersAndUnsavedGuard(t *testing.T) {
 	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", t.TempDir())
-	prevProfile := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	t.Cleanup(func() { lipgloss.SetColorProfile(prevProfile) })
+	prevProfile := lipgloss.Writer.Profile
+	lipgloss.Writer.Profile = colorprofile.TrueColor
+	t.Cleanup(func() { lipgloss.Writer.Profile = prevProfile })
 
 	fake := configuredFakeBackupController()
 	withFakeBackupController(t, fake)
@@ -453,7 +453,7 @@ func TestBackupTUIKeyboardNavigationSteppersAndUnsavedGuard(t *testing.T) {
 	if !m.backup.draftCfg.IncludeCredentials {
 		t.Fatal("Space did not toggle Include credentials to On")
 	}
-	rawView := m.View()
+	rawView := m.View().Content
 	plainView := ansi.Strip(rawView)
 	if !strings.Contains(plainView, "Profile logins") || !strings.Contains(plainView, "Magpie") {
 		t.Fatalf("missing credentials disclosure line when Include credentials=On:\n%s", plainView)
@@ -482,8 +482,8 @@ func TestBackupTUIKeyboardNavigationSteppersAndUnsavedGuard(t *testing.T) {
 	if !m.backupOpen || !m.backup.unsavedWarn {
 		t.Fatalf("first win:back should warn without leaving: open=%v warn=%v", m.backupOpen, m.backup.unsavedWarn)
 	}
-	if !strings.Contains(ansi.Strip(m.View()), "Unsaved backup changes") {
-		t.Fatalf("missing unsaved backup changes warning:\n%s", ansi.Strip(m.View()))
+	if !strings.Contains(ansi.Strip(m.View().Content), "Unsaved backup changes") {
+		t.Fatalf("missing unsaved backup changes warning:\n%s", ansi.Strip(m.View().Content))
 	}
 
 	// Reset unsavedWarn by moving cursor, then test win:close (✕) warns once without quitting popup.
@@ -494,7 +494,7 @@ func TestBackupTUIKeyboardNavigationSteppersAndUnsavedGuard(t *testing.T) {
 	}
 
 	// Ctrl+S saves modified config via SaveConfig.
-	cmd = stepKey(tea.KeyMsg{Type: tea.KeyCtrlS})
+	cmd = stepKey(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
 	if cmd == nil {
 		t.Fatal("Ctrl+S did not return SaveConfig cmd")
 	}
@@ -552,30 +552,30 @@ func TestBackupTUIRepoInitDialog(t *testing.T) {
 	// Type repository URI containing navigation/shortcut letters (h, j, k, l, q, b, c, r) to prove input owns keys.
 	repoURI := "rclone:backblaze_hq:harbor-jkl"
 	for _, r := range repoURI {
-		stepKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		stepKey(tea.KeyPressMsg{Code: r, Text: string(r)})
 	}
 	if m.backup.initForm.repoInput.Value() != repoURI {
 		t.Fatalf("repo input lost characters: got %q, want %q", m.backup.initForm.repoInput.Value(), repoURI)
 	}
 
 	// Tab to Password field and type secret; verify secret is NEVER rendered in plain view.
-	stepKey(tea.KeyMsg{Type: tea.KeyTab})
+	stepKey(tea.KeyPressMsg{Code: tea.KeyTab})
 	secret := "SuperSecretPassphrase99"
 	for _, r := range secret {
-		stepKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		stepKey(tea.KeyPressMsg{Code: r, Text: string(r)})
 	}
-	if strings.Contains(ansi.Strip(m.View()), secret) {
+	if strings.Contains(ansi.Strip(m.View().Content), secret) {
 		t.Fatal("raw password leaked into rendered init dialog view")
 	}
 
 	// Tab twice to Rclone config, type clean path, Tab to Include credentials and toggle On.
-	stepKey(tea.KeyMsg{Type: tea.KeyTab}) // Password file path (leave empty)
-	stepKey(tea.KeyMsg{Type: tea.KeyTab}) // Rclone config
+	stepKey(tea.KeyPressMsg{Code: tea.KeyTab}) // Password file path (leave empty)
+	stepKey(tea.KeyPressMsg{Code: tea.KeyTab}) // Rclone config
 	rclonePath := "/etc/harbor/rclone.conf"
 	for _, r := range rclonePath {
-		stepKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		stepKey(tea.KeyPressMsg{Code: r, Text: string(r)})
 	}
-	stepKey(tea.KeyMsg{Type: tea.KeyTab}) // Include credentials
+	stepKey(tea.KeyPressMsg{Code: tea.KeyTab}) // Include credentials
 	stepKey(uiKey("space"))
 	if !m.backup.initForm.includeCredentials {
 		t.Fatal("failed to toggle Include credentials in init dialog")
@@ -605,7 +605,7 @@ func TestBackupTUIRepoInitDialog(t *testing.T) {
 	m.backup.cursor = backupRowRepo
 	stepKey(uiKey("enter"))
 	m.backup.initForm.repoInput.SetValue("rest:https://user:secret@host/repo")
-	stepKey(tea.KeyMsg{Type: tea.KeyCtrlS})
+	stepKey(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
 	if m.backup.busy || len(fake.initReqs) != 1 || !strings.Contains(m.backup.initForm.errMsg, "must not embed a password") {
 		t.Fatalf("expected inline validation rejection for URL password, got err=%q busy=%v reqs=%d", m.backup.initForm.errMsg, m.backup.busy, len(fake.initReqs))
 	}
@@ -632,7 +632,7 @@ func TestBackupTUIBackupNowAndSnapshotRollbackConfirm(t *testing.T) {
 	if fake.runCalls != 1 {
 		t.Fatalf("expected 1 RunNow call, got %d", fake.runCalls)
 	}
-	view := ansi.Strip(m.View())
+	view := ansi.Strip(m.View().Content)
 	if !strings.Contains(view, "c3d4e5f6") {
 		t.Fatalf("new snapshot c3d4e5f6 not visible after Backup now:\n%s", view)
 	}
@@ -642,8 +642,8 @@ func TestBackupTUIBackupNowAndSnapshotRollbackConfirm(t *testing.T) {
 		next, _ = m.Update(uiKey("down"))
 		m = next.(settingsModel)
 	}
-	if !strings.Contains(ansi.Strip(m.View()), "Inspect / Restore") {
-		t.Fatalf("footer should show Inspect / Restore when snapshot is focused:\n%s", ansi.Strip(m.View()))
+	if !strings.Contains(ansi.Strip(m.View().Content), "Inspect / Restore") {
+		t.Fatalf("footer should show Inspect / Restore when snapshot is focused:\n%s", ansi.Strip(m.View().Content))
 	}
 	next, cmd = m.Update(uiKey("enter"))
 	m = settleSettings(next.(settingsModel), cmd)
@@ -653,7 +653,7 @@ func TestBackupTUIBackupNowAndSnapshotRollbackConfirm(t *testing.T) {
 	if len(fake.previewCalls) != 1 || fake.previewCalls[0].snapshotID != "c3d4e5f600000003" || fake.previewCalls[0].overwriteProjects {
 		t.Fatalf("unexpected initial PreviewRestore call: %+v", fake.previewCalls)
 	}
-	rbView := ansi.Strip(m.View())
+	rbView := ansi.Strip(m.View().Content)
 	for _, want := range []string{
 		"Restore Harbor state & Profiles only",
 		"Overwrite project files and restore Harbor state & Profiles",
@@ -674,8 +674,8 @@ func TestBackupTUIBackupNowAndSnapshotRollbackConfirm(t *testing.T) {
 	}
 	next, _ = m.Update(uiKey("x"))
 	m = next.(settingsModel)
-	if !m.backup.rollback.stopRunning || !strings.Contains(ansi.Strip(m.View()), "[x] Stop running sessions") {
-		t.Fatalf("pressing x did not toggle stopRunning:\n%s", ansi.Strip(m.View()))
+	if !m.backup.rollback.stopRunning || !strings.Contains(ansi.Strip(m.View().Content), "[x] Stop running sessions") {
+		t.Fatalf("pressing x did not toggle stopRunning:\n%s", ansi.Strip(m.View().Content))
 	}
 
 	// Press Enter -> executes ExecuteRollback(ctx, snapID, true, true) and returns to main view.
@@ -688,8 +688,8 @@ func TestBackupTUIBackupNowAndSnapshotRollbackConfirm(t *testing.T) {
 	if rc.snapshotID != "c3d4e5f600000003" || !rc.overwriteProjects || !rc.stopRunning {
 		t.Fatalf("unexpected ExecuteRollback args: %+v", rc)
 	}
-	if m.backup.mode != backupModeMain || !strings.Contains(ansi.Strip(m.View()), "Restored snapshot") {
-		t.Fatalf("expected return to main view with restore notice:\n%s", ansi.Strip(m.View()))
+	if m.backup.mode != backupModeMain || !strings.Contains(ansi.Strip(m.View().Content), "Restored snapshot") {
+		t.Fatalf("expected return to main view with restore notice:\n%s", ansi.Strip(m.View().Content))
 	}
 
 	// Open rollback again, verify Esc returns cleanly without executing rollback.
@@ -707,8 +707,8 @@ func TestBackupTUIBackupNowAndSnapshotRollbackConfirm(t *testing.T) {
 	m = settleSettings(next.(settingsModel), cmd)
 	next, cmd = m.Update(uiKey("enter"))
 	m = next.(settingsModel)
-	if cmd != nil || len(fake.rollbackCalls) != 1 || !strings.Contains(ansi.Strip(m.View()), "Preview failed") {
-		t.Fatalf("preview error should block ExecuteRollback: cmd=%v calls=%d view:\n%s", cmd, len(fake.rollbackCalls), ansi.Strip(m.View()))
+	if cmd != nil || len(fake.rollbackCalls) != 1 || !strings.Contains(ansi.Strip(m.View().Content), "Preview failed") {
+		t.Fatalf("preview error should block ExecuteRollback: cmd=%v calls=%d view:\n%s", cmd, len(fake.rollbackCalls), ansi.Strip(m.View().Content))
 	}
 }
 
@@ -750,7 +750,7 @@ func TestBackupTUIPreviewGenerationAndBusyClose(t *testing.T) {
 	if execute == nil || !m.backup.busy {
 		t.Fatal("the matching preview did not enable rollback")
 	}
-	if cmd := update(tea.KeyMsg{Type: tea.KeyCtrlC}); cmd != nil || m.closed {
+	if cmd := update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}); cmd != nil || m.closed {
 		t.Fatal("Ctrl+C closed settings during rollback")
 	}
 	m, closeCmd := clickSettingsHit(t, m, winCloseID)
@@ -861,8 +861,8 @@ func TestBackupTUIAllFourViewportsNoColorAndASCII(t *testing.T) {
 				credentials := m
 				credentials.backup.cursor = backupRowCredentials
 				credentials.revealBackupSelection()
-				if !strings.Contains(ansi.Strip(credentials.View()), "Include credentials") {
-					t.Fatalf("main %dx%d truncated Include credentials: %s", w, h, credentials.View())
+				if !strings.Contains(ansi.Strip(credentials.View().Content), "Include credentials") {
+					t.Fatalf("main %dx%d truncated Include credentials: %s", w, h, credentials.View().Content)
 				}
 				for i := 0; i < backupConfigRowCount+2; i++ {
 					n, _ := m.Update(uiKey("down"))
@@ -897,16 +897,16 @@ func TestBackupTUIAllFourViewportsNoColorAndASCII(t *testing.T) {
 				initModel.backup.initForm.passwordInput.SetValue("secret123")
 				initModel.backup.initForm.includeCredentials = true
 				checkPage("init-top", initModel)
-				if strings.Contains(ansi.Strip(initModel.View()), "secret123") {
+				if strings.Contains(ansi.Strip(initModel.View().Content), "secret123") {
 					t.Fatalf("init %dx%d leaked plaintext password", w, h)
 				}
 				for i := 0; i < initFieldIncludeCreds; i++ {
-					n, _ = initModel.Update(tea.KeyMsg{Type: tea.KeyTab})
+					n, _ = initModel.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 					initModel = n.(settingsModel)
 				}
 				checkPage("init-bottom", initModel)
-				if _, ok := findPageHit(initModel.layout(), "backup:init:4"); !ok || !strings.Contains(ansi.Strip(initModel.View()), "Include credentials") {
-					t.Fatalf("init-bottom %dx%d missing Include credentials: %s", w, h, initModel.View())
+				if _, ok := findPageHit(initModel.layout(), "backup:init:4"); !ok || !strings.Contains(ansi.Strip(initModel.View().Content), "Include credentials") {
+					t.Fatalf("init-bottom %dx%d missing Include credentials: %s", w, h, initModel.View().Content)
 				}
 			}
 		})

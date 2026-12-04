@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/term"
 )
 
@@ -15,9 +15,9 @@ const mouseFrameInterval = 16 * time.Millisecond
 // Wheel routing uses mouse. Hover uses the latest pointer, which may have moved
 // into a different pane since this wheel batch started.
 type wheelBurstMsg struct {
-	mouse   tea.MouseMsg
+	mouse   tea.MouseWheelMsg
 	steps   int
-	pointer *tea.MouseMsg
+	pointer *tea.Mouse
 }
 
 type mouseBeforeMsg struct {
@@ -57,7 +57,7 @@ type mouseCoalescer struct {
 	epoch     mouseFrameWake
 	queued    mouseFrameWake
 
-	pointer *tea.MouseMsg
+	pointer *tea.Mouse
 	wheel   wheelBurstMsg
 	region  mouseWheelRegion
 }
@@ -113,22 +113,33 @@ func (c *mouseCoalescer) Filter(model tea.Model, msg tea.Msg) tea.Msg {
 		c.lastFrame = time.Time{}
 		return msg
 	case tea.MouseMsg:
-		if v.Action == tea.MouseActionMotion {
-			c.pointer = &v
-		} else if step := wheelDirection(v); step != 0 {
+		event := toUIMouseEvent(v)
+		if event.Kind == uiMouseMotion {
+			mouse := event.Mouse
+			c.pointer = &mouse
+		} else if event.Kind == uiMouseWheel {
+			wheel, ok := v.(tea.MouseWheelMsg)
+			if !ok {
+				return c.before(msg)
+			}
+			step := wheelDirection(event.Mouse)
+			if step == 0 {
+				return c.before(msg)
+			}
 			region, batch := mouseWheelTarget(model, v)
 			if !batch {
 				c.resetFrame()
 				return msg
 			}
-			c.pointer = &v
+			pointer := event.Mouse
+			c.pointer = &pointer
 			if c.wheel.steps != 0 && (region != c.region || (c.wheel.steps > 0) != (step > 0)) {
 				old := c.takeFrame()
-				c.pointer, c.wheel, c.region = &v, wheelBurstMsg{mouse: v, steps: step}, region
+				c.pointer, c.wheel, c.region = &pointer, wheelBurstMsg{mouse: wheel, steps: step}, region
 				c.armFrame()
 				return old
 			}
-			c.wheel.mouse = v
+			c.wheel.mouse = wheel
 			c.wheel.steps += step
 			c.region = region
 		} else {
@@ -164,7 +175,7 @@ func (c *mouseCoalescer) takeFrame() tea.Msg {
 		return wheel
 	}
 	if pointer != nil {
-		return *pointer
+		return tea.MouseMotionMsg(*pointer)
 	}
 	return nil
 }
@@ -201,6 +212,7 @@ const (
 )
 
 func mouseWheelTarget(model tea.Model, mouse tea.MouseMsg) (mouseWheelRegion, bool) {
+	position := mouse.Mouse()
 	switch m := model.(type) {
 	case settingsModel:
 		return wheelList, true
@@ -214,13 +226,13 @@ func mouseWheelTarget(model tea.Model, mouse tea.MouseMsg) (mouseWheelRegion, bo
 		case m.screen == "extensions":
 			_, body, _, _, _, _ := m.extMainGeometry()
 			layout := resolveUIColumnLayout(m.width, body, extColumnsSpec())
-			if layout.ContainsRight(mouse.X) {
+			if layout.ContainsRight(position.X) {
 				return wheelDetail, true
 			}
 			return wheelList, true
 		case m.screen == "cli-clients":
 			layout, _, _ := m.cliListLayout()
-			if layout.ContainsRight(mouse.X) {
+			if layout.ContainsRight(position.X) {
 				return wheelDetail, true
 			}
 			return wheelList, true
@@ -232,11 +244,11 @@ func mouseWheelTarget(model tea.Model, mouse tea.MouseMsg) (mouseWheelRegion, bo
 	return wheelOutside, false
 }
 
-func wheelDirection(mouse tea.MouseMsg) int {
+func wheelDirection(mouse tea.Mouse) int {
 	switch mouse.Button {
-	case tea.MouseButtonWheelDown:
+	case tea.MouseWheelDown:
 		return 1
-	case tea.MouseButtonWheelUp:
+	case tea.MouseWheelUp:
 		return -1
 	}
 	return 0
@@ -246,14 +258,14 @@ func wheelDelta(msg tea.Msg) (tea.MouseMsg, int, bool) {
 	switch v := msg.(type) {
 	case wheelBurstMsg:
 		return v.mouse, v.steps, v.steps != 0
-	case tea.MouseMsg:
-		step := wheelDirection(v)
-		return v, step, step != 0 && v.Action != tea.MouseActionMotion
+	case tea.MouseWheelMsg:
+		step := wheelDirection(v.Mouse())
+		return v, step, step != 0
 	}
-	return tea.MouseMsg{}, 0, false
+	return nil, 0, false
 }
 
-func newCoalescedTeaProgram(model tea.Model, opts ...tea.ProgramOption) (*tea.Program, func()) {
+func newCoalescedTeaProgram(model tea.Model) (*tea.Program, func()) {
 	c := newMouseCoalescer()
 	input := os.Stdin
 	var tty *os.File
@@ -281,7 +293,7 @@ func newCoalescedTeaProgram(model tea.Model, opts ...tea.ProgramOption) (*tea.Pr
 		framed = newTerminalMouseInput(input)
 		allOpts = append(allOpts, tea.WithInput(framed))
 	}
-	p := tea.NewProgram(model, append(allOpts, opts...)...)
+	p := tea.NewProgram(model, allOpts...)
 	done := make(chan struct{})
 	go func() {
 		for {

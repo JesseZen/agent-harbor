@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/charmbracelet/lipgloss"
-	"github.com/muesli/termenv"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 )
 
 func TestStatusGrouperPartitionsAndHidesEmptyGroups(t *testing.T) {
@@ -61,9 +61,9 @@ func TestStatusRoleAvoidsYellowForNormalLiveStates(t *testing.T) {
 func TestSessionsGroupedLayoutNoiseReductionAndNavigation(t *testing.T) {
 	t.Setenv("TERM", "xterm-256color")
 	t.Setenv("AGENT_HARBOR_ASCII", "0")
-	old := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	defer lipgloss.SetColorProfile(old)
+	old := lipgloss.Writer.Profile
+	lipgloss.Writer.Profile = colorprofile.TrueColor
+	defer func() { lipgloss.Writer.Profile = old }()
 
 	p1 := profile{ID: "p1", WorkspaceID: "ws", Name: "Existing environment", Kind: profileExisting}
 	p2 := profile{ID: "p2", WorkspaceID: "ws", Name: "Work", Kind: profileIsolated}

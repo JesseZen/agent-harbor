@@ -3,14 +3,15 @@ package main
 import (
 	"context"
 	"fmt"
+	"image/color"
 	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -82,7 +83,7 @@ func sessionWord(s sessionView) string {
 	return orUnknown(s.Status)
 }
 
-func workingOrange(intensity float64) lipgloss.Color {
+func workingOrange(intensity float64) color.Color {
 	return lipgloss.Color(fmt.Sprintf("#%02x%02x%02x", 224+int(31*intensity), 147+int(71*intensity), 80+int(92*intensity)))
 }
 

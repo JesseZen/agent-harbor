@@ -1,7 +1,7 @@
 package main
 
 import (
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"strings"
 	"testing"
 )
@@ -35,11 +35,11 @@ func TestFlowAccountsScrollAndCaller(t *testing.T) {
 	m.height = 12
 	m.accountResult = strings.Repeat("long status\n", 80)
 	for i := 0; i < 200; i++ {
-		n, _ := m.Update(tea.KeyMsg{Type: tea.KeyDown})
+		n, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 		m = n.(harborModel)
 	}
 	end := m.scroll
-	n, _ := m.Update(tea.KeyMsg{Type: tea.KeyUp})
+	n, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
 	m = n.(harborModel)
 	if m.scroll != end-1 {
 		t.Fatal("overscroll swallowed Up", end, m.scroll)
@@ -62,7 +62,7 @@ func TestFlowMoreAndNotificationBoundary(t *testing.T) {
 	if m.uiFocus != "action:i" || m.notice != "" {
 		t.Fatal(m.uiFocus, m.notice)
 	}
-	n, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	n, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	m = n.(harborModel)
 	if m.uiFocus != "action:e" {
 		t.Fatal(m.uiFocus)

@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/muesli/termenv"
 )
 
 func hasLegacyFieldCursor(plain string) bool {
@@ -71,8 +71,8 @@ func TestMagpieConnectionsManagedFooterAt41Columns(t *testing.T) {
 }
 
 func TestMagpieConnectionsSharedControlsNarrowRailNoColorAndASCII(t *testing.T) {
-	prevProfile := lipgloss.ColorProfile()
-	t.Cleanup(func() { lipgloss.SetColorProfile(prevProfile) })
+	prevProfile := lipgloss.Writer.Profile
+	t.Cleanup(func() { lipgloss.Writer.Profile = prevProfile })
 
 	makeOverflowModel := func(w, h int) harborModel {
 		m := newHarborModel(&fakeApplicationService{})
@@ -115,11 +115,11 @@ func TestMagpieConnectionsSharedControlsNarrowRailNoColorAndASCII(t *testing.T) 
 		t.Run(mode.name, func(t *testing.T) {
 			if mode.noColor {
 				t.Setenv("NO_COLOR", "1")
-				lipgloss.SetColorProfile(termenv.Ascii)
+				lipgloss.Writer.Profile = colorprofile.ASCII
 			} else {
 				t.Setenv("NO_COLOR", "")
 				_ = os.Unsetenv("NO_COLOR")
-				lipgloss.SetColorProfile(termenv.TrueColor)
+				lipgloss.Writer.Profile = colorprofile.TrueColor
 			}
 			if mode.ascii {
 				t.Setenv("AGENT_HARBOR_ASCII", "1")
@@ -139,7 +139,7 @@ func TestMagpieConnectionsSharedControlsNarrowRailNoColorAndASCII(t *testing.T) 
 						m.input.Focus()
 					}
 
-					raw := m.View()
+					raw := m.View().Content
 					if mode.noColor && strings.Contains(raw, "\x1b[") {
 						t.Fatalf("%s %s %v emitted ANSI escapes under NO_COLOR", mode.name, scr, sz)
 					}
@@ -169,15 +169,15 @@ func TestMagpieConnectionsSharedControlsNarrowRailNoColorAndASCII(t *testing.T) 
 	t.Run("cursor_hover_and_scroll_clamping", func(t *testing.T) {
 		t.Setenv("NO_COLOR", "")
 		_ = os.Unsetenv("NO_COLOR")
-		lipgloss.SetColorProfile(termenv.TrueColor)
+		lipgloss.Writer.Profile = colorprofile.TrueColor
 
 		m := makeOverflowModel(80, 20)
 		// Unhovered cursor uses brand (> ), never selBg (48;2;58;64;80).
-		if strings.Contains(m.View(), "48;2;58;64;80") {
+		if strings.Contains(m.View().Content, "48;2;58;64;80") {
 			t.Fatalf("keyboard cursor should not paint selBg without mouse hover")
 		}
 		m.rowHover = "instance:gw-01"
-		if !strings.Contains(m.View(), "48;2;58;64;80") {
+		if !strings.Contains(m.View().Content, "48;2;58;64;80") {
 			t.Fatalf("hovered instance row missing selBg highlight")
 		}
 
@@ -186,7 +186,7 @@ func TestMagpieConnectionsSharedControlsNarrowRailNoColorAndASCII(t *testing.T) 
 		m.screen = "magpie-detail"
 		m.scroll = 0
 		for i := 0; i < 20; i++ {
-			n, _, _ := m.connectionPageInput(tea.KeyMsg{Type: tea.KeyPgDown})
+			n, _, _ := m.connectionPageInput(tea.KeyPressMsg{Code: tea.KeyPgDown})
 			m = n.(harborModel)
 		}
 		p, _ := m.connectionPage()

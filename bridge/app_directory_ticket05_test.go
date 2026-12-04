@@ -1,8 +1,8 @@
 package main
 
 import (
+	tea "charm.land/bubbletea/v2"
 	"fmt"
-	tea "github.com/charmbracelet/bubbletea"
 	"strings"
 	"testing"
 )
@@ -35,7 +35,7 @@ func TestTicket05StableDirectoryHitsAndDraft(t *testing.T) {
 		for _, h := range p.Hits {
 			if strings.HasPrefix(h.ID, "dir-path:") {
 				found = true
-				n, _, _ := m.directoryPageInput(tea.MouseMsg{X: h.X + 1, Y: h.Y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+				n, _, _ := m.directoryPageInput(tea.MouseClickMsg{X: h.X + 1, Y: h.Y, Button: tea.MouseLeft})
 				selected := n.(harborModel)
 				if selected.picker.matches()[selected.picker.cursor].path != strings.TrimPrefix(h.ID, "dir-path:") {
 					t.Fatal("wrong path")
@@ -70,7 +70,7 @@ func TestTicket05QueryEditInvalidatesOldScan(t *testing.T) {
 	m.openDirectoryPicker()
 	cmd := m.browseDirectory(m.draft.Directory, true)
 	old := m.picker.generation
-	n, _ := m.updateDirectory(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("plain")})
+	n, _ := m.updateDirectory(tea.KeyPressMsg{Code: tea.KeyExtended, Text: "plain"})
 	m = n.(harborModel)
 	if m.picker.generation <= old || m.picker.searching || m.picker.scope != "known sources" {
 		t.Fatal("query did not invalidate browse")

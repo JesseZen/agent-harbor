@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/muesli/termenv"
 )
 
 func settleCmd(t *testing.T, m harborModel, cmd tea.Cmd) harborModel {
@@ -175,8 +175,8 @@ func TestSessionsPinPersistenceOrderingAndTransition(t *testing.T) {
 	m := newHarborModel(&fakeApplicationService{Sessions: []sessionView{activeOther, activePinned, ext}})
 	m.sessions = []sessionView{activeOther, activePinned, ext}
 	m.width, m.height = 100, 30
-	if !strings.Contains(cleanUI(m.View()), "📌") {
-		t.Fatalf("expected pin icon in rendered view:\n%s", cleanUI(m.View()))
+	if !strings.Contains(cleanUI(m.View().Content), "📌") {
+		t.Fatalf("expected pin icon in rendered view:\n%s", cleanUI(m.View().Content))
 	}
 	m.filter = "Alpha"
 	vis := m.visible()
@@ -391,8 +391,8 @@ func TestSessionsArchiveViewUIAndExecutionReverification(t *testing.T) {
 	if !fake.Sessions[1].Archived {
 		t.Fatal("s1 was not archived")
 	}
-	if !strings.Contains(cleanUI(m.View()), "Archived (1)") {
-		t.Fatalf("footer missing Archived (1):\n%s", cleanUI(m.View()))
+	if !strings.Contains(cleanUI(m.View().Content), "Archived (1)") {
+		t.Fatalf("footer missing Archived (1):\n%s", cleanUI(m.View().Content))
 	}
 
 	// Simulate s3 becoming observed Idle on the service side right before Archive executes -> re-verification blocks it!
@@ -410,7 +410,7 @@ func TestSessionsArchiveViewUIAndExecutionReverification(t *testing.T) {
 	if !m.archivedView {
 		t.Fatal("g did not open Archived view")
 	}
-	archivedRender := cleanUI(m.View())
+	archivedRender := cleanUI(m.View().Content)
 	if !strings.Contains(archivedRender, "Archived") || !strings.Contains(archivedRender, "Done work") || !strings.Contains(archivedRender, "📌") {
 		t.Fatalf("Archived view missing archived pinned record:\n%s", archivedRender)
 	}
@@ -420,8 +420,8 @@ func TestSessionsArchiveViewUIAndExecutionReverification(t *testing.T) {
 	if m.screen != "detail" {
 		t.Fatalf("Enter in Archived view opened %q instead of detail", m.screen)
 	}
-	if !strings.Contains(cleanUI(m.View()), "Unarchive this session before starting or resuming") {
-		t.Fatalf("Archived Details missing unarchive guidance:\n%s", cleanUI(m.View()))
+	if !strings.Contains(cleanUI(m.View().Content), "Unarchive this session before starting or resuming") {
+		t.Fatalf("Archived Details missing unarchive guidance:\n%s", cleanUI(m.View().Content))
 	}
 	m = sendSessionsKey(t, m, "esc")
 	if m.screen != "sessions" || !m.archivedView {
@@ -650,8 +650,8 @@ func TestSessionsHundredRecordsKeyboardExpandDeepCollapseSearchAndRefresh(t *tes
 	if !ok || deepSel.ID != "stp-exit-055" {
 		t.Fatalf("expected stp-exit-055 deep in expanded Stopped, got %+v", deepSel)
 	}
-	if !strings.Contains(cleanUI(m.View()), "Collapse group") {
-		t.Fatalf("footer missing Collapse group while deep in expanded group:\n%s", cleanUI(m.View()))
+	if !strings.Contains(cleanUI(m.View().Content), "Collapse group") {
+		t.Fatalf("footer missing Collapse group while deep in expanded group:\n%s", cleanUI(m.View().Content))
 	}
 
 	// Background refresh must NOT reset expanded state or move focus away from stp-exit-055!
@@ -708,9 +708,9 @@ func TestSessionsHundredRecordsKeyboardExpandDeepCollapseSearchAndRefresh(t *tes
 func TestSessionsColumnAlignmentBeforeAndAfterExpandWideAndNarrow(t *testing.T) {
 	t.Setenv("TERM", "xterm-256color")
 	t.Setenv("AGENT_HARBOR_ASCII", "0")
-	old := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	defer lipgloss.SetColorProfile(old)
+	old := lipgloss.Writer.Profile
+	lipgloss.Writer.Profile = colorprofile.TrueColor
+	defer func() { lipgloss.Writer.Profile = old }()
 
 	views := []sessionView{
 		makeOrganizeSession("s-pin", "Pinned One", "historical_exit", "unknown", func(v *sessionView) { v.Pinned = true }),
@@ -725,7 +725,7 @@ func TestSessionsColumnAlignmentBeforeAndAfterExpandWideAndNarrow(t *testing.T) 
 		m.width, m.height = sz[0], sz[1]
 
 		checkFrame := func(stage string, expanded bool) {
-			raw := m.View()
+			raw := m.View().Content
 			lines := strings.Split(raw, "\n")
 			if len(lines) > m.height {
 				t.Fatalf("%v %s: height overflow %d > %d", sz, stage, len(lines), m.height)

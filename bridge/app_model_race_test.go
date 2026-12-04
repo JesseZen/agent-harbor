@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -183,7 +183,7 @@ func TestModelRaceEntryFromConnectionsSearchAndOpenWeb(t *testing.T) {
 	next, _ = m.Update(uiKey("/"))
 	m = next.(harborModel)
 	for _, r := range "claude" {
-		next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		next, _ = m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
 		m = next.(harborModel)
 	}
 	if m.race.modelsFilter != "claude" {
@@ -275,7 +275,7 @@ func TestModelRaceModelsResponsiveNoColorASCIIAndHeaderControls(t *testing.T) {
 				next, cmd := m.openModelRaceModels(m.reports[0])
 				m = drainRaceCmd(next.(harborModel), cmd)
 
-				rendered := m.View()
+				rendered := m.View().Content
 				lines := strings.Split(rendered, "\n")
 				if len(lines) > sz[1] {
 					t.Fatalf("%dx%d: height overflow: %d > %d", sz[0], sz[1], len(lines), sz[1])
@@ -389,7 +389,7 @@ func TestModelRaceDirectMatchRankedAheadOfFuzzyDescription(t *testing.T) {
 	next, _ = m.Update(uiKey("/"))
 	m = next.(harborModel)
 	for _, r := range "nova" {
-		next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		next, _ = m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
 		m = next.(harborModel)
 	}
 	if m.race.modelsCursor != 0 {
@@ -416,7 +416,7 @@ func TestModelRaceTwoStepMouseClickScrolledRowPinList(t *testing.T) {
 	// Scroll down into the catalog so the list window is scrolled (ListStart > 0)
 	// and top of window is inside a group (not immediately under a group header).
 	for i := 0; i < 16; i++ {
-		next, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+		next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 		m = next.(harborModel)
 	}
 
@@ -445,7 +445,7 @@ func TestModelRaceTwoStepMouseClickScrolledRowPinList(t *testing.T) {
 	clickX, clickY := targetHit.X+2, targetHit.Y
 
 	// Click 1 on unfocused row: moves cursor, pins viewport so row Y stays identical, does NOT open Web.
-	next, cmd = m.Update(tea.MouseMsg{X: clickX, Y: clickY, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	next, cmd = m.Update(tea.MouseClickMsg{X: clickX, Y: clickY, Button: tea.MouseLeft})
 	m = drainRaceCmd(next.(harborModel), cmd)
 	if len(fake.openCalls) != 0 {
 		t.Fatalf("first click on unfocused row should not open Race Web, got %+v", fake.openCalls)
@@ -464,7 +464,7 @@ func TestModelRaceTwoStepMouseClickScrolledRowPinList(t *testing.T) {
 	}
 
 	// Click 2 at identical (X, Y): activates OpenWeb for that exact model.
-	next, cmd = m.Update(tea.MouseMsg{X: clickX, Y: clickY, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	next, cmd = m.Update(tea.MouseClickMsg{X: clickX, Y: clickY, Button: tea.MouseLeft})
 	m = drainRaceCmd(next.(harborModel), cmd)
 	if len(fake.openCalls) != 1 || fake.openCalls[0].instanceID != "managed" || fake.openCalls[0].prefillModel != targetModelID {
 		t.Fatalf("second click at identical (X,Y) expected OpenWeb(%q), got %+v", targetModelID, fake.openCalls)
@@ -510,7 +510,7 @@ func TestModelRaceLargeCatalogNarrowScrollRailGapColorNoColorASCII(t *testing.T)
 						m.rowHover = "race-model:" + rows[cursorPos+1].ID
 					}
 
-					rendered := m.View()
+					rendered := m.View().Content
 					if mode.noColor && strings.Contains(rendered, "\x1b") {
 						t.Fatalf("mode=%s %dx%d cursor=%d emitted ANSI escapes under NO_COLOR=1", mode.name, sz[0], sz[1], cursorPos)
 					}

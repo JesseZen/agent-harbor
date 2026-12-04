@@ -4,7 +4,7 @@ import (
 	"slices"
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 const raceModelsScreen = "race-models"
@@ -240,14 +240,15 @@ func (m harborModel) modelRacePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 	rows := m.raceFilteredCatalog(m.race.modelsFilter)
 	switch v := msg.(type) {
 	case tea.MouseMsg:
+		event := toUIMouseEvent(v)
 		st := m.race.modelsListState()
-		if st.HandleWheel(v, len(rows)) {
+		if event.Kind == uiMouseWheel && st.HandleWheel(v.Mouse(), len(rows)) {
 			m.race.setModelsListState(st)
 			return m, nil, true
 		}
-		if v.Action == tea.MouseActionPress && v.Button == tea.MouseButtonLeft {
+		if event.Kind == uiMouseClick && event.Button == tea.MouseLeft {
 			p, _ := m.modelRacePage()
-			id := p.target(v.X, v.Y)
+			id := p.target(event.X, event.Y)
 			switch {
 			case id == "search":
 				cmd := st.FocusSearch(&m.input)
@@ -286,7 +287,7 @@ func (m harborModel) modelRacePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 		}
 		return m, nil, true
 
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		st := m.race.modelsListState()
 		cmd, handled, exitScreen := st.HandleKey(v, len(rows), max(1, m.height/3), &m.input)
 		m.race.setModelsListState(st)

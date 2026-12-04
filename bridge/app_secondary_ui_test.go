@@ -1,9 +1,9 @@
 package main
 
 import (
+	tea "charm.land/bubbletea/v2"
 	"errors"
 	"fmt"
-	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 	"os"
 	"path/filepath"
@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-func secondaryKey(m harborModel, key tea.KeyMsg) harborModel {
+func secondaryKey(m harborModel, key tea.KeyPressMsg) harborModel {
 	next, _ := m.Update(key)
 	return next.(harborModel)
 }
@@ -29,7 +29,7 @@ func TestSecondaryActionsStayReachableAndScroll(t *testing.T) {
 		for _, hit := range p.Hits {
 			if hit.ID == "secondary:esc" {
 				found = true
-				next, _ := m.Update(tea.MouseMsg{X: hit.X, Y: hit.Y, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+				next, _ := m.Update(tea.MouseClickMsg(tea.Mouse{X: hit.X, Y: hit.Y, Button: tea.MouseLeft}))
 				if next.(harborModel).screen != "sessions" {
 					t.Fatal("back failed")
 				}
@@ -39,12 +39,12 @@ func TestSecondaryActionsStayReachableAndScroll(t *testing.T) {
 			t.Fatal("back clipped", size)
 		}
 		for i := 0; i < 500; i++ {
-			m = secondaryKey(m, tea.KeyMsg{Type: tea.KeyDown})
+			m = secondaryKey(m, uiKey("down"))
 		}
-		if !strings.Contains(m.View(), "END") {
+		if !strings.Contains(m.View().Content, "END") {
 			t.Fatal("end inaccessible", size)
 		}
-		for _, line := range strings.Split(m.View(), "\n") {
+		for _, line := range strings.Split(m.View().Content, "\n") {
 			if ansi.StringWidth(line) > size[0] {
 				t.Fatal("width overflow")
 			}
@@ -57,24 +57,24 @@ func TestSecondaryRenameOwnsTextAndLateResult(t *testing.T) {
 	m.input.Focus()
 	m.reviewed = session{ID: "one", Name: "Before"}
 	for _, c := range "q?!nxs/中文🚢" {
-		m = secondaryKey(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{c}})
+		m = secondaryKey(m, uiKey(string(c)))
 	}
 	if m.screen != "rename" || m.input.Value() != "q?!nxs/中文🚢" {
 		t.Fatal("shortcut leaked", m.screen, m.input.Value())
 	}
-	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	next, cmd := m.Update(uiKey("enter"))
 	m = next.(harborModel)
 	if m.screen != "busy" || cmd == nil {
 		t.Fatal("rename not busy")
 	}
-	_, duplicate := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	_, duplicate := m.Update(uiKey("enter"))
 	if duplicate != nil {
 		t.Fatal("duplicate submitted")
 	}
 	response := secondaryRenameResult{m.generation, m.reviewed.ID, errors.New("fixture rename failure")}
 	next, _ = m.Update(response)
 	failed := next.(harborModel)
-	if failed.screen != "rename" || failed.input.Value() != m.input.Value() || !strings.Contains(failed.View(), "fixture rename failure") {
+	if failed.screen != "rename" || failed.input.Value() != m.input.Value() || !strings.Contains(failed.View().Content, "fixture rename failure") {
 		t.Fatal("failed edit lost")
 	}
 	m.screen = "sessions"
@@ -98,7 +98,7 @@ func TestSecondaryDependencyMouseRefresh(t *testing.T) {
 	t.Fatal("missing refresh action")
 }
 func appKeyMouseRefresh(m onboardingModel, x, y int) onboardingModel {
-	next, cmd := m.Update(tea.MouseMsg{X: x, Y: y, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	next, cmd := m.Update(tea.MouseClickMsg(tea.Mouse{X: x, Y: y, Button: tea.MouseLeft}))
 	if cmd != nil {
 		next, _ = next.Update(cmd())
 	}
@@ -122,7 +122,7 @@ func TestSecondaryVisualEvidence(t *testing.T) {
 			m.input.Focus()
 			m.input.SetValue("Rename 中文 🚢")
 			m.sessions = []sessionView{{session: m.reviewed}}
-			if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("secondary-%s-%d.ansi", screen, size[0])), []byte(m.View()), 0600); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("secondary-%s-%d.ansi", screen, size[0])), []byte(m.View().Content), 0600); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -187,11 +187,11 @@ func TestSecondaryViewportClampPreventsPhantomScrollOffset(t *testing.T) {
 
 	// Scroll far past bottom via Down, PgDn, and MouseWheelDown; offset must clamp to maxScroll.
 	for i := 0; i < maxScroll+40; i++ {
-		m = secondaryKey(m, tea.KeyMsg{Type: tea.KeyDown})
+		m = secondaryKey(m, uiKey("down"))
 	}
 	for i := 0; i < 5; i++ {
-		m = secondaryKey(m, tea.KeyMsg{Type: tea.KeyPgDown})
-		next, _ := m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown})
+		m = secondaryKey(m, uiKey("pgdown"))
+		next, _ := m.Update(tea.MouseWheelMsg(tea.Mouse{Button: tea.MouseWheelDown}))
 		m = next.(harborModel)
 	}
 	if m.scroll != maxScroll {
@@ -199,7 +199,7 @@ func TestSecondaryViewportClampPreventsPhantomScrollOffset(t *testing.T) {
 	}
 
 	// Single upward step must immediately move off the bottom (zero phantom offset).
-	m = secondaryKey(m, tea.KeyMsg{Type: tea.KeyUp})
+	m = secondaryKey(m, uiKey("up"))
 	if m.scroll != maxScroll-1 {
 		t.Fatalf("expected single KeyUp to step to %d, got %d", maxScroll-1, m.scroll)
 	}
@@ -212,7 +212,7 @@ func TestSecondaryViewportClampPreventsPhantomScrollOffset(t *testing.T) {
 	if widePage.MaxScroll >= maxScroll {
 		t.Fatalf("expected smaller MaxScroll at 160x35 (%d < %d)", widePage.MaxScroll, maxScroll)
 	}
-	m = secondaryKey(m, tea.KeyMsg{Type: tea.KeyUp})
+	m = secondaryKey(m, uiKey("up"))
 	wantAfterResizeUp := max(0, widePage.MaxScroll-1)
 	if m.scroll != wantAfterResizeUp {
 		t.Fatalf("after resize to 160x35, expected KeyUp to clamp-then-step to %d, got %d", wantAfterResizeUp, m.scroll)
@@ -231,15 +231,15 @@ func TestSecondaryViewportClampPreventsPhantomScrollOffset(t *testing.T) {
 		t.Fatalf("expected overflowing onboarding help page, got maxScroll=%d", op.MaxScroll)
 	}
 	for i := 0; i < op.MaxScroll+30; i++ {
-		next, _ := om.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown})
+		next, _ := om.Update(tea.MouseWheelMsg(tea.Mouse{Button: tea.MouseWheelDown}))
 		om = next.(onboardingModel)
-		next, _ = om.Update(tea.KeyMsg{Type: tea.KeyDown})
+		next, _ = om.Update(uiKey("down"))
 		om = next.(onboardingModel)
 	}
 	if om.scroll != op.MaxScroll {
 		t.Fatalf("expected onboarding scroll clamped to %d, got %d", op.MaxScroll, om.scroll)
 	}
-	next, _ := om.Update(tea.MouseMsg{Button: tea.MouseButtonWheelUp})
+	next, _ := om.Update(tea.MouseWheelMsg(tea.Mouse{Button: tea.MouseWheelUp}))
 	om = next.(onboardingModel)
 	if om.scroll != op.MaxScroll-1 {
 		t.Fatalf("expected single wheel-up to step onboarding scroll to %d, got %d", op.MaxScroll-1, om.scroll)
@@ -311,7 +311,7 @@ func TestSecondaryNarrowScrollRailGapNoColorAndASCII(t *testing.T) {
 
 					for _, scrollPos := range []int{0, 3, 999} {
 						m.scroll = scrollPos
-						view := m.View()
+						view := m.View().Content
 						lines := strings.Split(view, "\n")
 						if len(lines) > sz[1] {
 							t.Fatalf("mode=%s screen=%s %dx%d scroll=%d height overflow: %d > %d", mode.name, scr, sz[0], sz[1], scrollPos, len(lines), sz[1])

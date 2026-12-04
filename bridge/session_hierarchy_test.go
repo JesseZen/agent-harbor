@@ -10,10 +10,9 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/muesli/termenv"
 )
 
 func TestSessionHierarchyRoleValidationAndParentResolution(t *testing.T) {
@@ -350,9 +349,9 @@ func TestSessionHierarchyKeyboardMouseAndRendering(t *testing.T) {
 	t.Setenv("TERM", "xterm-256color")
 	t.Setenv("AGENT_HARBOR_ASCII", "0")
 	t.Setenv("AGENT_HARBOR_REDUCED_MOTION", "1")
-	old := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	defer lipgloss.SetColorProfile(old)
+	old := lipgloss.Writer.Profile
+	lipgloss.Writer.Profile = colorprofile.TrueColor
+	defer func() { lipgloss.Writer.Profile = old }()
 
 	solo := makeTreeSession("s0", "线上报警排查", "observed", "idle", "", "", "", func(v *sessionView) { v.Pinned = true })
 	rootA := makeTreeSession("a", "支付模块重构", "observed", "working", "", "", "")
@@ -531,7 +530,7 @@ func TestSessionHierarchyRefreshPreservesSelectedDescendant(t *testing.T) {
 	m.nodeCollapsed = nil // reset to default collapsed
 	m.filter = "样式"
 	m.focusSessionRowID("old1")
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	next, _ = m.Update(uiKey("esc"))
 	m = next.(harborModel)
 	if m.filter != "" || m.searchSelectedID() != "old1" {
 		t.Fatalf("clearing search lost selected descendant: filter=%q sel=%s", m.filter, m.searchSelectedID())

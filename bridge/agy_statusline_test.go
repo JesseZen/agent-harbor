@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/muesli/termenv"
 )
 
 func f64ptr(v float64) *float64 { return &v }
@@ -511,9 +511,9 @@ func TestAGYStatusLineUserChainingAndNonMutation(t *testing.T) {
 }
 
 func TestAGYSessionsPreviewDetailsAndMismatchWarning(t *testing.T) {
-	prevProfile := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	t.Cleanup(func() { lipgloss.SetColorProfile(prevProfile) })
+	prevProfile := lipgloss.Writer.Profile
+	lipgloss.Writer.Profile = colorprofile.TrueColor
+	t.Cleanup(func() { lipgloss.Writer.Profile = prevProfile })
 	t.Setenv("AGENT_HARBOR_ASCII", "")
 	// Ensure NO_COLOR is unset for color tier check.
 	origNoColor, hadNoColor := os.LookupEnv("NO_COLOR")

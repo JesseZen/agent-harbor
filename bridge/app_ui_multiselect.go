@@ -31,8 +31,8 @@ import (
 	"fmt"
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -352,52 +352,49 @@ func (m uiMultiSelect) Init() tea.Cmd { return nil }
 // and cancel. Tab is intentionally unbound so Harbor focus traversal never
 // collides; 'a' is bound to ToggleAllVisible only when AllowSelectAllKey is true.
 func (m uiMultiSelect) Update(msg tea.Msg) (uiMultiSelect, tea.Cmd) {
-	key, ok := msg.(tea.KeyMsg)
+	key, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		return m, nil
 	}
-	switch key.Type {
-	case tea.KeyEsc:
+	switch key.String() {
+	case "esc":
 		return m, func() tea.Msg { return uiMultiSelectCancelMsg{} }
-	case tea.KeyEnter:
+	case "enter":
 		return m.commit()
-	case tea.KeySpace:
+	case "space":
 		m, _ = m.ToggleCursor()
 		return m, nil
-	case tea.KeyUp:
+	case "up":
 		return m.moveCursor(-1), nil
-	case tea.KeyDown:
+	case "down":
 		return m.moveCursor(+1), nil
-	case tea.KeyPgUp:
+	case "pgup":
 		return m.moveCursor(-max(1, m.height)), nil
-	case tea.KeyPgDown:
+	case "pgdown":
 		return m.moveCursor(+max(1, m.height)), nil
-	case tea.KeyHome:
+	case "home":
 		return m.jumpCursor(0), nil
-	case tea.KeyEnd:
+	case "end":
 		return m.jumpCursor(len(m.visible()) - 1), nil
-	case tea.KeyBackspace:
+	case "backspace":
 		if m.filterOn && len(m.filter) > 0 {
 			r := []rune(m.filter)
 			m.filter = string(r[:len(r)-1])
 			m.cursor, m.offset = 0, 0
 		}
 		return m, nil
-	case tea.KeyCtrlU:
+	case "ctrl+u":
 		if m.filterOn {
 			m.filter, m.cursor, m.offset = "", 0, 0
 		}
 		return m, nil
-	case tea.KeyRunes:
+	default:
 		if m.filterOn {
-			m.filter += string(key.Runes)
+			m.filter += key.Text
 			m.cursor, m.offset = 0, 0
 			return m, nil
 		}
-		switch string(key.Runes) {
-		case " ":
-			m, _ = m.ToggleCursor()
-			return m, nil
+		switch key.Text {
 		case "k":
 			return m.moveCursor(-1), nil
 		case "j":

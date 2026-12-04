@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/muesli/termenv"
 )
 
 func TestDirectoryFilesystem(t *testing.T) {
@@ -93,7 +93,7 @@ func TestDirectoryPickerIntegration(t *testing.T) {
 	if !m.picker.list {
 		t.Fatal("focus")
 	}
-	n, cmd = m.updateDirectory(tea.KeyMsg{Type: tea.KeyRight})
+	n, cmd = m.updateDirectory(tea.KeyPressMsg{Code: tea.KeyRight})
 	m = n.(harborModel)
 	n, _ = m.Update(cmd())
 	m = n.(harborModel)
@@ -117,11 +117,11 @@ func TestDirectoryPickerIntegration(t *testing.T) {
 	}
 }
 func TestDirectoryVisual(t *testing.T) {
-	old := lipgloss.ColorProfile()
-	defer lipgloss.SetColorProfile(old)
+	old := lipgloss.Writer.Profile
+	defer func() { lipgloss.Writer.Profile = old }()
 	output := os.Getenv("HARBOR_DIRECTORY_VISUAL")
 	if os.Getenv("NO_COLOR") == "" {
-		lipgloss.SetColorProfile(termenv.TrueColor)
+		lipgloss.Writer.Profile = colorprofile.TrueColor
 	}
 	for _, w := range []int{60, 100, 160} {
 		for _, state := range []string{"known", "empty", "searching", "error", "truncated"} {
@@ -143,7 +143,7 @@ func TestDirectoryVisual(t *testing.T) {
 			case "truncated":
 				m.picker.truncated = true
 			}
-			view := m.View()
+			view := m.View().Content
 			for _, line := range strings.Split(view, "\n") {
 				if ansi.StringWidth(line) > w {
 					t.Fatalf("overflow %d %q", w, line)
@@ -166,20 +166,20 @@ func TestDirectoryAsyncInputAndCancellation(t *testing.T) {
 	m := searchFixture()
 	m.environment.Directory = root
 	m.openDirectoryPicker()
-	next, cmd := m.updateDirectory(tea.KeyMsg{Type: tea.KeyCtrlR})
+	next, cmd := m.updateDirectory(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
 	m = next.(harborModel)
 	if cmd == nil || !m.picker.searching || m.picker.scope != "recursive" {
 		t.Fatal("recursive request not visible")
 	}
 	stale := m.picker.generation
-	next, _ = m.updateDirectory(tea.KeyMsg{Type: tea.KeyCtrlX})
+	next, _ = m.updateDirectory(tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl})
 	m = next.(harborModel)
 	next, _ = m.Update(cmd())
 	m = next.(harborModel)
 	if m.picker.searching || m.picker.err == nil || m.picker.generation <= stale {
 		t.Fatal("cancel/stale response")
 	}
-	next, cmd = m.updateDirectory(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(root + "/")})
+	next, cmd = m.updateDirectory(tea.KeyPressMsg{Code: tea.KeyExtended, Text: root + "/"})
 	m = next.(harborModel)
 	if cmd == nil || m.picker.root != root || m.picker.scope != "children" {
 		t.Fatal("absolute query did not browse parent")
@@ -190,12 +190,12 @@ func TestDirectoryAsyncInputAndCancellation(t *testing.T) {
 	next, _ = m.Update(result)
 	m = next.(harborModel)
 	g := m.picker.generation
-	next, cmd = m.updateDirectory(tea.KeyMsg{Type: tea.KeyLeft})
+	next, cmd = m.updateDirectory(tea.KeyPressMsg{Code: tea.KeyLeft})
 	m = next.(harborModel)
 	if m.picker.generation != g || m.picker.root != root {
 		t.Fatal("editor left navigated directories")
 	}
-	next, _ = m.updateDirectory(tea.KeyMsg{Type: tea.KeyEsc})
+	next, _ = m.updateDirectory(tea.KeyPressMsg{Code: tea.KeyEsc})
 	m = next.(harborModel)
 	next, _ = m.Update(result)
 	if next.(harborModel).screen != "new-project" {
@@ -238,7 +238,7 @@ func TestDirectoryOrderingAndPreviewEffects(t *testing.T) {
 	if m.directoryPage().view() != before {
 		t.Fatal("View performed a filesystem read")
 	}
-	n, cmd = m.updateDirectory(tea.KeyMsg{Type: tea.KeyDown})
+	n, cmd = m.updateDirectory(tea.KeyPressMsg{Code: tea.KeyDown})
 	m = n.(harborModel)
 	if cmd == nil {
 		t.Fatal("selection did not schedule preview")
@@ -260,7 +260,7 @@ func TestDirectoryOrderingAndPreviewEffects(t *testing.T) {
 	if m.picker.preview == "WRONG" {
 		t.Fatal("path guard")
 	}
-	n, _ = m.updateDirectory(tea.KeyMsg{Type: tea.KeyEsc})
+	n, _ = m.updateDirectory(tea.KeyPressMsg{Code: tea.KeyEsc})
 	m = n.(harborModel)
 	n, _ = m.Update(newer)
 	m = n.(harborModel)
@@ -285,7 +285,7 @@ func TestDirectoryFeedbackShortcutOwnership(t *testing.T) {
 	m.input.SetValue("draft")
 	m.notice = "A directory needs attention"
 	m.openDirectoryPicker()
-	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("!")})
+	next, _ := m.Update(tea.KeyPressMsg{Code: '!', Text: "!"})
 	m = next.(harborModel)
 	if m.screen != "new-directory" || m.picker.query.Value() != "!" {
 		t.Fatal("feedback shortcut intercepted directory query", m.screen)
@@ -293,7 +293,7 @@ func TestDirectoryFeedbackShortcutOwnership(t *testing.T) {
 	if strings.Contains(m.feedbackLine(), "! details") {
 		t.Fatal("query advertises unavailable action")
 	}
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlG})
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'g', Mod: tea.ModCtrl})
 	m = next.(harborModel)
 	if m.notice != "" || m.picker.query.Value() != "!" || m.screen != "new-directory" {
 		t.Fatal("dismiss altered directory query")

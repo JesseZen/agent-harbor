@@ -4,10 +4,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/charmbracelet/bubbles/textinput"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/textinput"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/muesli/termenv"
 )
 
 // uiAction is the single source for a control's label, key, availability and
@@ -145,9 +144,8 @@ func (p uiPage) view() string {
 		if !colorOff() {
 			// Nested controls reset SGR backgrounds. Restore the page surface after
 			// those resets so trailing cells never expose the host terminal theme.
-			profile := lipgloss.ColorProfile()
-			bg := "\x1b[" + profile.Convert(termenv.RGBColor(harborPalette["bg"])).Sequence(true) + "m"
-			foreground := "\x1b[" + profile.Convert(termenv.RGBColor(harborPalette["text"])).Sequence(false) + "m"
+			bg := "\x1b[" + terminalColorSequence(harborPalette["bg"], true) + "m"
+			foreground := "\x1b[" + terminalColorSequence(harborPalette["text"], false) + "m"
 			base := bg + foreground
 			s = base + strings.NewReplacer("\x1b[0m", "\x1b[0m"+base, "\x1b[m", "\x1b[m"+base, "\x1b[49m", bg, "\x1b[39m", foreground).Replace(s) + "\x1b[0m"
 		}
@@ -690,12 +688,16 @@ func (p *uiPage) inlineInputRow(id, label string, input textinput.Model, placeho
 
 	innerW := max(1, avail-2)
 	input.Prompt = ""
-	input.Width = max(1, innerW-1)
+	input.SetWidth(max(1, innerW-1))
 	input.Placeholder = placeholder
-	input.PlaceholderStyle = fg("muted")
-	input.TextStyle = fg("text")
+	styles := input.Styles()
+	styles.Focused.Placeholder = fg("muted")
+	styles.Blurred.Placeholder = fg("muted")
+	styles.Focused.Text = fg("text")
+	styles.Blurred.Text = fg("text")
+	input.SetStyles(styles)
 	input.Focus()
-	rendered := ansi.Truncate(input.View(), innerW, "")
+	rendered := ansi.Truncate(textInputView(input), innerW, "")
 	rendered += strings.Repeat(" ", max(0, innerW-ansi.StringWidth(rendered)))
 
 	labelSt := fg("brand").Bold(true)
@@ -813,21 +815,38 @@ func (p *uiPage) shortcuts(actions []uiAction, focused string) {
 func textEntry(input textinput.Model, width int, placeholder string) string {
 	return boxedInput(input, width, placeholder, "", input.Focused())
 }
+
+func textInputView(input textinput.Model) string {
+	if colorOff() {
+		styles := input.Styles()
+		styles.Focused = textinput.StyleState{}
+		styles.Blurred = textinput.StyleState{}
+		styles.Cursor.Color = nil
+		input.SetStyles(styles)
+	}
+	return input.View()
+}
+
 func boxedInput(input textinput.Model, width int, placeholder, prompt string, focused bool) string {
 	fieldWidth := max(4, width-2)
 	contentWidth := max(1, fieldWidth-4)
 	input.Prompt = prompt
-	input.Width = max(1, contentWidth-ansi.StringWidth(prompt)-1)
+	input.SetWidth(max(1, contentWidth-ansi.StringWidth(prompt)-1))
 	input.Placeholder = placeholder
-	input.PlaceholderStyle = fg("muted")
-	input.TextStyle = fg("text")
-	input.PromptStyle = fg("muted")
+	styles := input.Styles()
+	styles.Focused.Placeholder = fg("muted")
+	styles.Blurred.Placeholder = fg("muted")
+	styles.Focused.Text = fg("text")
+	styles.Blurred.Text = fg("text")
+	styles.Focused.Prompt = fg("muted")
+	styles.Blurred.Prompt = fg("muted")
+	input.SetStyles(styles)
 	if focused {
 		input.Focus()
 	} else {
 		input.Blur()
 	}
-	value := ansi.Truncate(input.View(), contentWidth, "")
+	value := ansi.Truncate(textInputView(input), contentWidth, "")
 	value += strings.Repeat(" ", max(0, contentWidth-ansi.StringWidth(value)))
 	role := "muted"
 	if focused {

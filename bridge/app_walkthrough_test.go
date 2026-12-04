@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/term"
 )
 
@@ -109,7 +109,7 @@ func TestTUIWalkthrough(t *testing.T) {
 	cached.Accounts[0].Usage = walkthroughUsage(32, 13)
 	cached.Accounts[1].Usage = walkthroughUsage(77, 52)
 	m.cacheAccountSnapshot(cached)
-	if _, err := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseAllMotion()).Run(); err != nil {
+	if _, err := tea.NewProgram(m).Run(); err != nil {
 		t.Fatal(err)
 	}
 }

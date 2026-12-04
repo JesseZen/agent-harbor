@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/muesli/termenv"
 )
 
 func recoveryConflictFixture(s session) session {
@@ -40,7 +40,7 @@ func TestEnterRecoveryConflictKeyboardAndRetry(t *testing.T) {
 			m := newHarborModel(f)
 			m.width, m.height, m.sessions = 44, 12, f.Sessions
 			m = appKey(m, "enter").(harborModel)
-			view := m.View()
+			view := m.View().Content
 			for _, text := range []string{"Originally saved", "Last reported", "↑↓/jk select"} {
 				if !strings.Contains(view, text) {
 					t.Fatalf("missing %q at narrow width: %s", text, view)
@@ -63,8 +63,8 @@ func TestEnterRecoveryConflictKeyboardAndRetry(t *testing.T) {
 			if key == "down" {
 				want = row.ReportedCodexID
 			}
-			if f.LastApproval == nil || f.LastApproval.Recovery.Target.Value != want || !m.recoveryRetry || !strings.Contains(m.View(), "Retry recovery") {
-				t.Fatal("retry lost explicit choice", m.View(), f.LastApproval)
+			if f.LastApproval == nil || f.LastApproval.Recovery.Target.Value != want || !m.recoveryRetry || !strings.Contains(m.View().Content, "Retry recovery") {
+				t.Fatal("retry lost explicit choice", m.View().Content, f.LastApproval)
 			}
 			m = appKey(m, "up").(harborModel)
 			m = appKey(m, "down").(harborModel)
@@ -245,9 +245,9 @@ func TestChoiceRowControlStatesColorNoColorAndASCII(t *testing.T) {
 	})
 
 	t.Run("truecolor_hover_selBg", func(t *testing.T) {
-		prev := lipgloss.ColorProfile()
-		lipgloss.SetColorProfile(termenv.TrueColor)
-		defer lipgloss.SetColorProfile(prev)
+		prev := lipgloss.Writer.Profile
+		lipgloss.Writer.Profile = colorprofile.TrueColor
+		defer func() { lipgloss.Writer.Profile = prev }()
 		t.Setenv("NO_COLOR", "")
 		_ = os.Unsetenv("NO_COLOR")
 		t.Setenv("TERM", "xterm-256color")
@@ -393,7 +393,7 @@ func TestEnterRecoveryChoiceUINoLayoutJumpMetadataAndSizes(t *testing.T) {
 					t.Fatalf("%s %v layout jumped after key 2", mode.name, sz)
 				}
 				// Hovering row 0 moves rowHover without changing recoveryCursor.
-				next, _ := m2.Update(tea.MouseMsg{X: 2, Y: y0Before, Action: tea.MouseActionMotion})
+				next, _ := m2.Update(tea.MouseMotionMsg(tea.Mouse{X: 2, Y: y0Before}))
 				hovered := next.(harborModel)
 				if hovered.rowHover != "recovery-candidate:0" || hovered.recoveryCursor != 1 {
 					t.Fatalf("%s %v hover failed: rowHover=%q cursor=%d", mode.name, sz, hovered.rowHover, hovered.recoveryCursor)
@@ -479,7 +479,7 @@ func TestEnterRecoveryEnrichesAGYAnnotationTitlesAndConflictObservedAt(t *testin
 	if m.recoveryCandidates[1].Title != "Refactor billing" || !m.recoveryCandidates[1].Seen.Equal(reportedAt) {
 		t.Fatalf("candidate 1 missing AGY annotation title or AGYStatus UpdatedAt: %+v", m.recoveryCandidates[1])
 	}
-	view := cleanUI(m.View())
+	view := cleanUI(m.View().Content)
 	for _, want := range []string{"[1] Originally saved", "aaaaaaaa…1111", "Fix login flow", "[2] Last reported", "bbbbbbbb…2222", "Refactor billing"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("AGY choice view missing %q:\n%s", want, view)
@@ -571,7 +571,7 @@ func TestSessionsPreviewStoppedConflictActionableHint(t *testing.T) {
 			sm := newHarborModel(&fakeApplicationService{Sessions: []sessionView{tc.row}})
 			sm.sessions = []sessionView{tc.row}
 			sm.width, sm.height = 105, 33
-			wideView := cleanUI(sm.View())
+			wideView := cleanUI(sm.View().Content)
 			if strings.Contains(wideView, wantHint) != tc.wantPick {
 				t.Fatalf("split preview hint mismatch (want %v):\n%s", tc.wantPick, wideView)
 			}
@@ -582,7 +582,7 @@ func TestSessionsPreviewStoppedConflictActionableHint(t *testing.T) {
 				t.Fatalf("details hint mismatch (want %v)", tc.wantPick)
 			}
 			sm.width, sm.height = 44, 15
-			narrowView := cleanUI(sm.View())
+			narrowView := cleanUI(sm.View().Content)
 			if !strings.Contains(narrowView, tc.thinLabel) {
 				t.Fatalf("narrow footer missing %q:\n%s", tc.thinLabel, narrowView)
 			}
@@ -662,15 +662,15 @@ func TestEnterRecoveryAGYDetailsHidesCommandBeforePickAndSanitizesTitleUUIDs(t *
 	if !strings.Contains(m.recoveryCandidates[1].Title, "bbbbbbbb…2222") || strings.Contains(m.recoveryCandidates[1].Title, reportedID) || strings.Contains(m.recoveryCandidates[1].Title, savedID) {
 		t.Fatalf("candidate 1 title did not abbreviate UUIDs cleanly: %q", m.recoveryCandidates[1].Title)
 	}
-	summary := cleanUI(m.View())
+	summary := cleanUI(m.View().Content)
 	if strings.Contains(summary, savedID) || strings.Contains(summary, reportedID) || strings.Contains(summary, "agy --conversation") {
 		t.Fatalf("summary leaked full UUID or command before pick:\n%s", summary)
 	}
 
 	// Pressing i (Details) before choosing MUST NOT render `agy --conversation`.
 	detailsBefore := appKey(m, "i").(harborModel)
-	if strings.Contains(cleanUI(detailsBefore.View()), "agy --conversation") {
-		t.Fatalf("Details showed agy --conversation before candidate selection:\n%s", cleanUI(detailsBefore.View()))
+	if strings.Contains(cleanUI(detailsBefore.View().Content), "agy --conversation") {
+		t.Fatalf("Details showed agy --conversation before candidate selection:\n%s", cleanUI(detailsBefore.View().Content))
 	}
 
 	// After picking candidate 1 or 2, Details renders that candidate's exact command.
@@ -678,8 +678,8 @@ func TestEnterRecoveryAGYDetailsHidesCommandBeforePickAndSanitizesTitleUUIDs(t *
 		picked := appKey(m, string(rune('1'+idx))).(harborModel)
 		detailsAfter := appKey(picked, "i").(harborModel)
 		wantCmd := "agy --conversation " + wantID
-		if !strings.Contains(strings.Join(strings.Fields(cleanUI(detailsAfter.View())), " "), wantCmd) {
-			t.Fatalf("Details after picking %d missing %q:\n%s", idx+1, wantCmd, cleanUI(detailsAfter.View()))
+		if !strings.Contains(strings.Join(strings.Fields(cleanUI(detailsAfter.View().Content)), " "), wantCmd) {
+			t.Fatalf("Details after picking %d missing %q:\n%s", idx+1, wantCmd, cleanUI(detailsAfter.View().Content))
 		}
 	}
 }
@@ -716,7 +716,7 @@ func TestEnterRecoverySingleCandidateAlignedKVWithoutEmoji(t *testing.T) {
 		if !strings.Contains(plain, "Conversation") || !strings.Contains(plain, "1111") {
 			t.Fatalf("single-candidate recoveryBody missing Conversation KV:\n%s", plain)
 		}
-		view := ansi.Strip(m.View())
+		view := ansi.Strip(m.View().Content)
 		if strings.Count(view, "Saved conversation") != 1 ||
 			!strings.Contains(view, chromeText("herdr:codex · "+seen.Local().Format("Jan 2 15:04"))) {
 			t.Fatalf("single-candidate review repeated the name or split the source and time:\n%s", view)

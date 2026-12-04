@@ -4,10 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/muesli/termenv"
 	"github.com/sahilm/fuzzy"
 )
 
@@ -207,7 +205,7 @@ func (m *harborModel) clearSearchQuery(id string) {
 }
 
 func (m harborModel) updateSearch(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
-	key, ok := msg.(tea.KeyMsg)
+	key, ok := msg.(tea.KeyPressMsg)
 	if !ok || !m.searchList() {
 		return m, nil, false
 	}
@@ -242,7 +240,7 @@ func (m harborModel) updateSearch(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	case "ctrl+c", "ctrl+g", "up", "down":
 		return m, nil, false
 	}
-	if key.Alt && !key.Paste && len(key.Runes) == 1 && key.Runes[0] == '[' {
+	if key.Mod.Contains(tea.ModAlt) && key.Text == "[" {
 		return m, nil, true
 	}
 	before := m.searchQuery()
@@ -329,7 +327,7 @@ func highlightPositions(line string, positions map[int]bool) string {
 	}
 	var out strings.Builder
 	index, active := 0, ""
-	brand := "\x1b[1;" + lipgloss.ColorProfile().Convert(termenv.RGBColor(harborPalette["brand"])).Sequence(false) + "m"
+	brand := "\x1b[1;" + terminalColorSequence(harborPalette["brand"], false) + "m"
 	highlighted := false
 	stopHighlight := func() {
 		if highlighted {

@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
 )
 
 type appRefreshTick struct{}
@@ -130,7 +130,7 @@ type harborModel struct {
 	rowHover               string
 	closeWarned            bool
 	stopRemoveNextID       string
-	mousePosition          *tea.MouseMsg
+	mousePosition          *tea.Mouse
 	hitCache               *uiHitCache
 	settings               *settingsModel
 	mouseListScreen        string
@@ -795,7 +795,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	// Help overlays the underlying model; async responses still advance it.
 	if m.screen == "help" {
-		_, key := msg.(tea.KeyMsg)
+		_, key := msg.(tea.KeyPressMsg)
 		_, resize := msg.(tea.WindowSizeMsg)
 		if !key && !resize {
 			overlayScroll := m.scroll
@@ -1171,7 +1171,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.notice = "Magpie action completed"
 		}
-		return m, tea.Batch(m.loadInstances(), tea.EnableMouseAllMotion)
+		return m, m.loadInstances()
 	case appAccountDone:
 		m.screen = "accounts-result"
 		m.accountResult = msg.result
@@ -1333,7 +1333,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		return m, nil
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		key := msg.String()
 		if key == "ctrl+c" {
 			if m.accountWaiting != nil {
@@ -1400,7 +1400,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			if m.screen == "error" && key == "s" && m.errorReturn == "magpie" && m.noticeCanStart {
 				m.screen = "magpie"
-				return m.updateMagpie(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s")})
+				return m.updateMagpie(uiKey("s"))
 			}
 			if key == "j" || key == "down" {
 				m.scroll = min(m.scroll+1, m.scrollLimit())
@@ -1866,7 +1866,7 @@ func runHarborApp(newSession bool) error {
 		m.popupOrigin = sessionPopupOrigin{pane: pane, socket: socket, identity: socketIdentity(socket)}
 	}
 	defer m.cancelRefresh()
-	prog, closeCoalescer := newCoalescedTeaProgram(m, tea.WithAltScreen(), tea.WithMouseAllMotion())
+	prog, closeCoalescer := newCoalescedTeaProgram(m)
 	defer closeCoalescer()
 	_, err := prog.Run()
 	return err
@@ -1875,7 +1875,7 @@ func runHarborApp(newSession bool) error {
 func runMagpieApp() error {
 	m := newMagpieModel(appService)
 	defer m.cancelRefresh()
-	prog, closeCoalescer := newCoalescedTeaProgram(m, tea.WithAltScreen(), tea.WithMouseAllMotion())
+	prog, closeCoalescer := newCoalescedTeaProgram(m)
 	defer closeCoalescer()
 	_, err := prog.Run()
 	return err

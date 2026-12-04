@@ -5,8 +5,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
 )
 
 const cliJobPollInterval = 350 * time.Millisecond
@@ -593,7 +593,7 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	if !strings.HasPrefix(m.screen, "cli-") {
 		return m, nil, false
 	}
-	if _, ok := msg.(tea.KeyMsg); !ok {
+	if _, ok := msg.(tea.KeyPressMsg); !ok {
 		if _, ok := msg.(tea.MouseMsg); !ok {
 			if _, ok := msg.(wheelBurstMsg); !ok {
 				return m, nil, false
@@ -615,9 +615,10 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			return m, nil, true
 		}
 		if mouse, ok := msg.(tea.MouseMsg); ok {
-			if mouse.Action == tea.MouseActionPress && mouse.Button == tea.MouseButtonLeft {
+			event := toUIMouseEvent(mouse)
+			if event.Kind == uiMouseClick && event.Button == tea.MouseLeft {
 				if page, ok := m.cliPage(); ok {
-					switch page.target(mouse.X, mouse.Y) {
+					switch page.target(event.X, event.Y) {
 					case "cli:esc":
 						return m.leaveCLIUpdatingToList()
 					case "cli:focus-tab":
@@ -633,8 +634,8 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			}
 			return m, nil, true
 		}
-		if key, ok := msg.(tea.KeyMsg); ok {
-			if key.Type == tea.KeyCtrlC {
+		if key, ok := msg.(tea.KeyPressMsg); ok {
+			if key.String() == "ctrl+c" {
 				return m, tea.Quit, true
 			}
 			switch key.String() {
@@ -675,9 +676,10 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			return m, nil, true
 		}
 		if mouse, ok := msg.(tea.MouseMsg); ok {
-			if mouse.Action == tea.MouseActionPress && mouse.Button == tea.MouseButtonLeft {
+			event := toUIMouseEvent(mouse)
+			if event.Kind == uiMouseClick && event.Button == tea.MouseLeft {
 				if page, ok := m.cliPage(); ok {
-					switch page.target(mouse.X, mouse.Y) {
+					switch page.target(event.X, event.Y) {
 					case "cli:esc":
 						m.screen = "cli-clients"
 						m.cli.detailScroll = 0
@@ -700,7 +702,7 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			}
 			return m, nil, true
 		}
-		if key, ok := msg.(tea.KeyMsg); ok {
+		if key, ok := msg.(tea.KeyPressMsg); ok {
 			switch key.String() {
 			case "esc", "i", "q":
 				m.screen = "cli-clients"
@@ -729,9 +731,10 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	// Sub-screen: Set custom path editor.
 	if m.screen == "cli-set-path" {
 		if mouse, ok := msg.(tea.MouseMsg); ok {
-			if mouse.Action == tea.MouseActionPress && mouse.Button == tea.MouseButtonLeft {
+			event := toUIMouseEvent(mouse)
+			if event.Kind == uiMouseClick && event.Button == tea.MouseLeft {
 				if page, ok := m.cliPage(); ok {
-					switch page.target(mouse.X, mouse.Y) {
+					switch page.target(event.X, event.Y) {
 					case "cli:save-path":
 						return m, m.beginCLISetPath(m.cli.pathClientID, m.cli.pathInput.Value()), true
 					case "cli:esc":
@@ -743,7 +746,7 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			}
 			return m, nil, true
 		}
-		if key, ok := msg.(tea.KeyMsg); ok {
+		if key, ok := msg.(tea.KeyPressMsg); ok {
 			switch key.String() {
 			case "esc":
 				m.cli.pathErr = ""
@@ -773,9 +776,10 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			return m, nil, true
 		}
 		if mouse, ok := msg.(tea.MouseMsg); ok {
-			if mouse.Action == tea.MouseActionPress && mouse.Button == tea.MouseButtonLeft {
+			event := toUIMouseEvent(mouse)
+			if event.Kind == uiMouseClick && event.Button == tea.MouseLeft {
 				if page, ok := m.cliPage(); ok {
-					switch page.target(mouse.X, mouse.Y) {
+					switch page.target(event.X, event.Y) {
 					case "cli:confirm-update":
 						return m.executeConfirmedCLIUpdate()
 					case "cli:toggle-method":
@@ -792,7 +796,7 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			}
 			return m, nil, true
 		}
-		if key, ok := msg.(tea.KeyMsg); ok {
+		if key, ok := msg.(tea.KeyPressMsg); ok {
 			switch key.String() {
 			case "esc":
 				m.cli.plan = nil
@@ -829,7 +833,7 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		}
 	}
 	if wheelMouse, wheelSteps, isWheel := wheelDelta(msg); isWheel {
-		if layout.ContainsRight(wheelMouse.X) {
+		if layout.ContainsRight(wheelMouse.Mouse().X) {
 			scrollPreview(wheelSteps)
 		} else if len(entries) > 0 {
 			nextCur := max(0, min(len(entries)-1, m.cli.cursor+wheelSteps))
@@ -841,11 +845,12 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		return m, nil, true
 	}
 	if mouse, ok := msg.(tea.MouseMsg); ok {
-		if mouse.Action != tea.MouseActionPress || mouse.Button != tea.MouseButtonLeft {
+		event := toUIMouseEvent(mouse)
+		if event.Kind != uiMouseClick || event.Button != tea.MouseLeft {
 			return m, nil, true
 		}
 		page, _ := m.cliPage()
-		target := page.target(mouse.X, mouse.Y)
+		target := page.target(event.X, event.Y)
 		if target == "cli-pane:right" {
 			if split {
 				m.cli.rightActive = true
@@ -941,7 +946,7 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		return m, nil, true
 	}
 
-	if key, ok := msg.(tea.KeyMsg); ok {
+	if key, ok := msg.(tea.KeyPressMsg); ok {
 		switch key.String() {
 		case "tab", "shift+tab":
 			if split {

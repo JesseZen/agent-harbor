@@ -4,7 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -18,7 +17,7 @@ func TestShortcutFooterStaysAtBottom(t *testing.T) {
 			m.formActive = strings.HasPrefix(screen, "new-")
 			m.action = "stop"
 			m.notice = "A message must not replace the shortcuts."
-			view := m.View()
+			view := m.View().Content
 			lines := strings.Split(view, "\n")
 			if len(lines) != m.height || strings.TrimSpace(lines[len(lines)-1]) == "" {
 				t.Fatalf("%s %v: footer is not on the last row", screen, size)
@@ -44,12 +43,12 @@ func TestShortcutsKeepTextInputAndDirectActionsSeparate(t *testing.T) {
 	if m.screen != "new-form" || !m.formNameEditing || m.input.Value() != m.draft.Name+"rq?!" {
 		t.Fatalf("ordinary shortcut characters escaped inline name field: screen=%s editing=%v val=%q", m.screen, m.formNameEditing, m.input.Value())
 	}
-	n, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	n, _ = m.Update(uiKey("esc"))
 	m = n.(harborModel)
 	if m.formNameEditing || m.draft.Name != "" {
 		t.Fatalf("Esc did not restore inline name draft: editing=%v name=%q", m.formNameEditing, m.draft.Name)
 	}
-	n, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	n, cmd := m.Update(uiKey("ctrl+s"))
 	if n.(harborModel).screen != "busy" || cmd == nil || len(f.Sessions) != 0 {
 		t.Fatal("Ctrl+S did not submit the draft through the existing create flow")
 	}
@@ -74,10 +73,10 @@ func TestLongDocumentScrollReachesEndAboveShortcuts(t *testing.T) {
 	m.width, m.height, m.screen = 45, 12, "error"
 	m.notice = strings.Repeat("long diagnostic line\n", 100)
 	for i := 0; i < 30; i++ {
-		next, _, _ := m.secondaryPageInput(tea.KeyMsg{Type: tea.KeyPgDown})
+		next, _, _ := m.secondaryPageInput(uiKey("pgdown"))
 		m = next.(harborModel)
 	}
-	if !strings.Contains(cleanUI(m.View()), "trying again.") {
+	if !strings.Contains(cleanUI(m.View().Content), "trying again.") {
 		t.Fatal("fixed shortcut bar hid the final document line")
 	}
 }

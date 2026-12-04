@@ -3,7 +3,7 @@ package main
 import (
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 func (m *harborModel) updateRowHover(previousScreen string, msg tea.Msg) {
@@ -22,9 +22,11 @@ func (m *harborModel) recordMousePosition(msg tea.Msg) {
 	if burst, ok := msg.(wheelBurstMsg); ok && burst.pointer != nil {
 		m.mousePosition = burst.pointer
 	} else if mouse, _, wheel := wheelDelta(msg); wheel {
-		m.mousePosition = &mouse
-	} else if mouse, ok := msg.(tea.MouseMsg); ok && mouse.Action == tea.MouseActionMotion {
-		m.mousePosition = &mouse
+		position := mouse.Mouse()
+		m.mousePosition = &position
+	} else if mouse, ok := msg.(tea.MouseMotionMsg); ok {
+		position := mouse.Mouse()
+		m.mousePosition = &position
 	}
 }
 

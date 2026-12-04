@@ -1,8 +1,8 @@
 package main
 
 import (
+	tea "charm.land/bubbletea/v2"
 	"fmt"
-	tea "github.com/charmbracelet/bubbletea"
 	"strings"
 	"testing"
 )
@@ -15,7 +15,7 @@ func creationClick(t *testing.T, m harborModel, id string) harborModel {
 	}
 	for _, r := range p.Hits {
 		if r.ID == id {
-			next, cmd, handled := m.newSessionPageInput(tea.MouseMsg{X: r.X, Y: r.Y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+			next, cmd, handled := m.newSessionPageInput(tea.MouseClickMsg{X: r.X, Y: r.Y, Button: tea.MouseLeft})
 			if !handled {
 				t.Fatal("unhandled")
 			}

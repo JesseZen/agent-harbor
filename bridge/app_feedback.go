@@ -4,7 +4,7 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 type appNoticeExpired struct{ id uint64 }
@@ -72,8 +72,8 @@ func (m harborModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func isMouseMotionMsg(msg tea.Msg) bool {
-	mm, ok := msg.(tea.MouseMsg)
-	return ok && mm.Action == tea.MouseActionMotion
+	_, ok := msg.(tea.MouseMotionMsg)
+	return ok
 }
 
 func isMouseWheelMsg(msg tea.Msg) bool {
@@ -82,7 +82,7 @@ func isMouseWheelMsg(msg tea.Msg) bool {
 }
 
 func (m harborModel) updatePage(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if key, ok := msg.(tea.KeyMsg); ok {
+	if key, ok := msg.(tea.KeyPressMsg); ok {
 		m.closeWarned = false
 		switch key.String() {
 		case "ctrl+z":
@@ -123,7 +123,7 @@ func (m harborModel) updatePage(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 	if m.servicePending {
-		if key, ok := msg.(tea.KeyMsg); ok && key.Type != tea.KeyCtrlC {
+		if key, ok := msg.(tea.KeyPressMsg); ok && key.String() != "ctrl+c" {
 			return m, nil
 		}
 		if _, ok := msg.(tea.MouseMsg); ok {
@@ -136,7 +136,7 @@ func (m harborModel) updatePage(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	if key, ok := msg.(tea.KeyMsg); ok && key.String() == "?" && m.settings == nil && !m.editingText() && m.screen != "help" && m.screen != "busy" && m.screen != "magpie-busy" && m.screen != "accounts-busy" && m.screen != "accounts-resetting" && m.screen != "cli-updating" {
+	if key, ok := msg.(tea.KeyPressMsg); ok && key.String() == "?" && m.settings == nil && !m.editingText() && m.screen != "help" && m.screen != "busy" && m.screen != "magpie-busy" && m.screen != "accounts-busy" && m.screen != "accounts-resetting" && m.screen != "cli-updating" {
 		m.secondaryHelpScroll = m.scroll
 		m.secondaryHelpFocus = m.uiFocus
 		m.previous = m.screen
@@ -146,8 +146,8 @@ func (m harborModel) updatePage(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	switch msg := msg.(type) {
-	case tea.KeyMsg:
-		if msg.Type == tea.KeyUp || msg.Type == tea.KeyDown {
+	case tea.KeyPressMsg:
+		if msg.Code == tea.KeyUp || msg.Code == tea.KeyDown {
 			m.mouseListScreen = ""
 		}
 	case tea.WindowSizeMsg:
@@ -246,10 +246,10 @@ func (m harborModel) updateFrame(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if next, cmd, handled := m.handleWindowControlMouse(msg); handled {
 		return next, cmd
 	}
-	if key, ok := msg.(tea.KeyMsg); ok && (key.Type == tea.KeyCtrlC || key.Type == tea.KeyCtrlG) {
+	if key, ok := msg.(tea.KeyPressMsg); ok && (key.String() == "ctrl+c" || key.String() == "ctrl+g") {
 		return m.update(msg)
 	}
-	if key, ok := msg.(tea.KeyMsg); ok && !m.editingText() && !m.archivedView {
+	if key, ok := msg.(tea.KeyPressMsg); ok && !m.editingText() && !m.archivedView {
 		tab := m.screen
 		if tab == "remote-list" {
 			tab = "magpie"
@@ -298,7 +298,7 @@ func (m harborModel) updateFrame(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if next, cmd, handled := m.updateSearch(msg); handled {
 		return deferReset(next, cmd)
 	}
-	if key, ok := msg.(tea.KeyMsg); ok && (key.String() == "up" || key.String() == "down" || key.String() == "j" || key.String() == "k" || key.String() == "/") {
+	if key, ok := msg.(tea.KeyPressMsg); ok && (key.String() == "up" || key.String() == "down" || key.String() == "j" || key.String() == "k" || key.String() == "/") {
 		m.selectionMissing = false
 	}
 	oldID := m.searchSelectedID()

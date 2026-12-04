@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -235,13 +235,13 @@ func TestCodexOptionsPageApplyCancelResetAndReasoningChoices(t *testing.T) {
 		t.Fatalf("cancel applied a draft: %+v", current.draft)
 	}
 	press("enter", "enter", "down", "down", "enter", "down", "enter", "down", "enter", "down", "enter")
-	if rendered := cleanUI(state.View()); !strings.Contains(rendered, "fixture") || !strings.Contains(rendered, "high") || strings.Contains(rendered, "medium") {
+	if rendered := cleanUI(state.View().Content); !strings.Contains(rendered, "fixture") || !strings.Contains(rendered, "high") || strings.Contains(rendered, "medium") {
 		t.Fatalf("reasoning did not use advertised choices: %s", rendered)
 	}
 	press("down", "down", "enter", "down", "right", "down", "right", "down", "right", "down", "enter", "down", "enter")
 	for _, size := range [][2]int{{160, 45}, {100, 30}, {80, 24}, {60, 24}, {48, 12}} {
 		state, _ = state.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-		frame := state.View()
+		frame := state.View().Content
 		expected := []string{"Service tier", "Fast", "Post-turn compact", "Off (0%)", "Apply", "Cancel"}
 		if size[1] > 12 {
 			expected = append(expected, "Options")

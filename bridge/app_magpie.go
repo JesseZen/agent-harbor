@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -34,7 +34,7 @@ func (e managementExec) Run() error         { return e.service.Magpie(e.action, 
 func (managementExec) SetStdin(r io.Reader) { terminalCommandInput(r) }
 func (managementExec) SetStdout(io.Writer)  {}
 func (managementExec) SetStderr(io.Writer)  {}
-func (m harborModel) updateMagpie(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m harborModel) updateMagpie(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 	rows := m.instanceRows()
 	if m.screen == "magpie-context-loading" {
@@ -142,11 +142,11 @@ func (m harborModel) magpieView() string {
 		return m.instanceDetails()
 	}
 	if m.screen == "magpie-filter" {
-		return "Filter Magpie instances\n\n" + m.input.View()
+		return "Filter Magpie instances\n\n" + textInputView(m.input)
 	}
 
 	if m.screen == "magpie-bind" {
-		return "Bind an external running Magpie\n\n" + m.input.View() + "\n\n" + note("Harbor verifies its configuration identity.") + "\n" + note("It never starts or stops this external instance.")
+		return "Bind an external running Magpie\n\n" + textInputView(m.input) + "\n\n" + note("Harbor verifies its configuration identity.") + "\n" + note("It never starts or stops this external instance.")
 	}
 	if m.screen == "magpie-confirm" {
 		lines := []string{"Review connection · " + map[string]string{"start": "Start gateway", "stop": "Stop gateway", "web": "Open web management", "manage": "Manage providers"}[m.action], "", "Instance  " + m.instanceID, ""}

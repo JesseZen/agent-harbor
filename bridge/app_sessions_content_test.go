@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/muesli/termenv"
 )
 
 type sessionsContentTestService struct {
@@ -33,6 +33,9 @@ func (sessionsContentTestGrouper) Group(views []sessionView) []sessionGroup {
 }
 
 func TestSessionsContentSearch(t *testing.T) {
+	oldProfile := lipgloss.Writer.Profile
+	lipgloss.Writer.Profile = colorprofile.TrueColor
+	t.Cleanup(func() { lipgloss.Writer.Profile = oldProfile })
 	t.Setenv("TERM", "xterm-256color")
 	t.Setenv("AGENT_HARBOR_ASCII", "0")
 	t.Setenv("AGENT_HARBOR_REDUCED_MOTION", "1")
@@ -166,7 +169,7 @@ func testSessionsContentBackground(t *testing.T) {
 	}
 	firstLoad := step(m.Init()())
 	if firstLoad == nil || !m.contentLoading || m.contentSnapshot != nil ||
-		!strings.Contains(m.View(), "Worker") || strings.Contains(m.View(), "Searching conversation content") {
+		!strings.Contains(m.View().Content, "Worker") || strings.Contains(m.View().Content, "Searching conversation content") {
 		t.Fatal("expected usable first list and silent background dispatch")
 	}
 	done := make(chan tea.Msg, 1)
@@ -177,13 +180,13 @@ func testSessionsContentBackground(t *testing.T) {
 		t.Fatal("background command did not start")
 	}
 	step(uiKey("/"))
-	if cmd := step(uiKey("Archived Memory")); cmd == nil || !strings.Contains(m.View(), "Searching conversation content…") ||
+	if cmd := step(uiKey("Archived Memory")); cmd == nil || !strings.Contains(m.View().Content, "Searching conversation content…") ||
 		m.contentSpinner.started || m.contentSpinner.model.ID() == 0 {
 		t.Fatal("zero hits did not schedule a delayed spinner")
 	}
 	id := m.contentSpinner.model.ID()
 	step(uiSpinnerTick{ID: id})
-	if !m.contentSpinner.started || !strings.Contains(m.View(), m.contentSpinner.label("Searching conversation content…")) {
+	if !m.contentSpinner.started || !strings.Contains(m.View().Content, m.contentSpinner.label("Searching conversation content…")) {
 		t.Fatal("spinner tick was not routed to the search empty state")
 	}
 	step(uiKey("esc"))
@@ -272,7 +275,7 @@ func testSessionsContentGrouping(t *testing.T) {
 		groups[2].Rows[0].Search.Kind != sessionSearchMetadata {
 		t.Fatalf("unexpected tree hit order or kind: %+v", tree)
 	}
-	if frame := ansi.Strip(m.View()); strings.Count(frame, " · content") != 1 {
+	if frame := ansi.Strip(m.View().Content); strings.Count(frame, " · content") != 1 {
 		t.Fatalf("content marker must belong only to the direct history hit:\n%s", frame)
 	}
 	m.focusSessionRowID(body.ID)
@@ -294,7 +297,7 @@ func testSessionsContentGrouping(t *testing.T) {
 	}
 	step("enter")
 	step("g")
-	if !m.archivedView || !strings.Contains(ansi.Strip(m.View()), "Search archived sessions or content") {
+	if !m.archivedView || !strings.Contains(ansi.Strip(m.View().Content), "Search archived sessions or content") {
 		t.Fatal("missing archived search placeholder")
 	}
 	step("/")
@@ -307,9 +310,9 @@ func testSessionsContentGrouping(t *testing.T) {
 }
 
 func testSessionsContentPresentation(t *testing.T) {
-	oldColor := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	t.Cleanup(func() { lipgloss.SetColorProfile(oldColor) })
+	oldColor := lipgloss.Writer.Profile
+	lipgloss.Writer.Profile = colorprofile.TrueColor
+	t.Cleanup(func() { lipgloss.Writer.Profile = oldColor })
 	if val, ok := os.LookupEnv("NO_COLOR"); ok {
 		t.Setenv("NO_COLOR", val)
 		os.Unsetenv("NO_COLOR")
@@ -327,7 +330,7 @@ func testSessionsContentPresentation(t *testing.T) {
 		open.ID:  {Text: "first needle " + strings.Repeat("context intermixed ", 10) + "second", display: "First Needle " + strings.Repeat("Context Intermixed ", 10) + "Second"},
 		other.ID: {Text: "another needle", display: "Another Needle"},
 	}}
-	if !strings.Contains(ansi.Strip(m.View()), "Search sessions, projects or content") {
+	if !strings.Contains(ansi.Strip(m.View().Content), "Search sessions, projects or content") {
 		t.Fatal("missing main search placeholder")
 	}
 	m.filter = "needle"
@@ -342,17 +345,19 @@ func testSessionsContentPresentation(t *testing.T) {
 	frame := m.previewPane(row, g)
 	snippetIndex := len(plainHeader)
 	highlight := "\x1b[1;38;2;" + brandRGB() + "m"
-	palettePrefix := strings.TrimSuffix(paint(fg("value"), "First "), "\x1b[0m")
+	palettePrefix := paint(fg("value"), "First ")
+	palettePrefix = strings.TrimSuffix(palettePrefix, "\x1b[0m")
+	palettePrefix = strings.TrimSuffix(palettePrefix, "\x1b[m")
 	if len(frame) != g.body || !strings.HasPrefix(ansi.Strip(frame[snippetIndex]), "⌕ First Needle ") ||
 		!strings.Contains(frame[snippetIndex], palettePrefix+highlight+"Needle") ||
 		!strings.HasPrefix(ansi.Strip(frame[snippetIndex+1]), "───") ||
 		!strings.Contains(frame[len(frame)-1], "terminal-row-39") {
-		t.Fatalf("unexpected preview dimensions, snippet, divider or terminal rows: %q", frame)
+		t.Fatalf("unexpected preview dimensions or styles: lines=%d/%d header=%q style=%v divider=%q last=%q", len(frame), g.body, ansi.Strip(frame[snippetIndex]), strings.Contains(frame[snippetIndex], palettePrefix+highlight+"Needle"), ansi.Strip(frame[snippetIndex+1]), ansi.Strip(frame[len(frame)-1]))
 	}
 	if limit := m.previewScrollLimit(row, g); limit != 40-(g.body-len(plainHeader)-2) {
 		t.Fatalf("preview scrolling reserves the wrong number of rows: %d", limit)
 	}
-	wide := ansi.Strip(m.View())
+	wide := ansi.Strip(m.View().Content)
 	if !strings.Contains(wide, "Work · project · content") || strings.Count(wide, "First Needle") != 1 {
 		t.Fatalf("content marker or preview missing in wide layout:\n%s", wide)
 	}
@@ -366,19 +371,19 @@ func testSessionsContentPresentation(t *testing.T) {
 	// Arm the one-shot mouse cache to exercise the key even without Update invalidating it.
 	m.hitCache.armMotionPreview()
 	m.filter = "second"
-	if view := ansi.Strip(m.View()); strings.Contains(view, "First Needle") || !strings.Contains(view, "Second") {
+	if view := ansi.Strip(m.View().Content); strings.Contains(view, "First Needle") || !strings.Contains(view, "Second") {
 		t.Fatalf("query reused old preview lines:\n%s", view)
 	}
 	m.hitCache.armMotionPreview()
 	m.contentSnapshot = &sessionContentSnapshot{Entries: map[string]sessionContentEntry{
 		open.ID: {Text: "second revised", display: "Second Revised"},
 	}}
-	if view := ansi.Strip(m.View()); !strings.Contains(view, "Second Revised") || strings.Contains(view, "Intermixed") {
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "Second Revised") || strings.Contains(view, "Intermixed") {
 		t.Fatalf("snapshot reused old preview lines:\n%s", view)
 	}
 	m.hitCache.armMotionPreview()
 	m.filter = ""
-	if strings.Contains(ansi.Strip(m.View()), "Second Revised") {
+	if strings.Contains(ansi.Strip(m.View().Content), "Second Revised") {
 		t.Fatal("clearing query retained a cached snippet")
 	}
 
@@ -389,7 +394,7 @@ func testSessionsContentPresentation(t *testing.T) {
 		return m.sessionsLayout().Lines[geometry.top+geometry.body]
 	}
 	if line := notice(); !strings.Contains(ansi.Strip(line), "⌕ Second Revised") || !strings.Contains(line, highlight+"S") ||
-		!strings.Contains(ansi.Strip(m.View()), "Work · content") {
+		!strings.Contains(ansi.Strip(m.View().Content), "Work · content") {
 		t.Fatal("narrow view should show the notice and a marker when the name fits")
 	}
 	entries, _, _ = m.sessionListPlan(g)
@@ -435,8 +440,9 @@ func testSessionsContentPresentation(t *testing.T) {
 	if line := m.sessionContentLine(row, 60); line != "/ Second Revised" {
 		t.Fatalf("snippet emitted styling under NO_COLOR: %q", line)
 	}
-	lipgloss.SetColorProfile(termenv.Ascii)
-	if view := m.View(); strings.Contains(view, "\x1b") || !strings.Contains(view, "/ Second Revised") || strings.Contains(view, "⌕") {
+	lipgloss.Writer.Profile = colorprofile.Ascii
+	m.invalidateHitCache()
+	if view := m.View().Content; strings.Contains(view, "\x1b") || !strings.Contains(view, "/ Second Revised") || strings.Contains(view, "⌕") {
 		t.Fatalf("narrow ASCII/no-color rendering:\n%s", view)
 	}
 	m.width = 90
@@ -444,7 +450,7 @@ func testSessionsContentPresentation(t *testing.T) {
 		t.Fatal("single-column fallback lost the snippet at the original boundary")
 	}
 	m.width = 92
-	if view := m.View(); strings.Contains(view, "\x1b") || !strings.Contains(view, "/ Second Revised") ||
+	if view := m.View().Content; strings.Contains(view, "\x1b") || !strings.Contains(view, "/ Second Revised") ||
 		!strings.Contains(view, "Work . content") || !strings.Contains(view, "---") {
 		t.Fatalf("wide ASCII/no-color rendering at the split boundary:\n%s", view)
 	}

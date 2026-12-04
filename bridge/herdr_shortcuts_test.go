@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -113,17 +113,17 @@ func TestSettingsHerdrShortcutsSubpageFlowSearchUnbindAndRestore(t *testing.T) {
 	}
 
 	// Overview displays the Herdr shortcuts drill entry under Workspace shortcuts.
-	if view := cleanUI(m.View()); !strings.Contains(view, "Herdr shortcuts") || !strings.Contains(view, "common bindings") {
+	if view := cleanUI(m.View().Content); !strings.Contains(view, "Herdr shortcuts") || !strings.Contains(view, "common bindings") {
 		t.Fatalf("overview missing Herdr shortcuts row:\n%s", view)
 	}
 
 	// Select Herdr shortcuts and press Enter to open the subpage.
 	m.cursor = settingHerdrShortcuts
-	step(tea.KeyMsg{Type: tea.KeyEnter})
+	step(uiKey("enter"))
 	if !m.herdrOpen || m.bindingsOpen {
 		t.Fatalf("Enter did not open Herdr shortcuts subpage: herdrOpen=%v bindingsOpen=%v", m.herdrOpen, m.bindingsOpen)
 	}
-	subView := cleanUI(m.View())
+	subView := cleanUI(m.View().Content)
 	for _, want := range []string{"Herdr shortcuts", "Navigation", "Toggle sidebar", "Tabs & Panes"} {
 		if !strings.Contains(subView, want) {
 			t.Fatalf("subpage missing %q:\n%s", want, subView)
@@ -133,56 +133,56 @@ func TestSettingsHerdrShortcutsSubpageFlowSearchUnbindAndRestore(t *testing.T) {
 	// Filter with '/' using real tea.KeySpace for "next agent" and open its binding list.
 	step(uiKey("/"))
 	for _, r := range "next" {
-		step(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		step(uiKey(string(r)))
 	}
-	step(tea.KeyMsg{Type: tea.KeySpace})
+	step(uiKey("space"))
 	for _, r := range "agent" {
-		step(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		step(uiKey(string(r)))
 	}
 	if m.herdrQuery != "next agent" {
 		t.Fatalf("real KeySpace was not appended to search query: %q", m.herdrQuery)
 	}
-	step(tea.KeyMsg{Type: tea.KeyEnter})
+	step(uiKey("enter"))
 	if m.herdrSearching || m.herdrCursor < 0 || herdrKeySpecs[m.herdrCursor].Key != "next_agent" {
 		t.Fatalf("search did not focus next_agent: searching=%v cursor=%d", m.herdrSearching, m.herdrCursor)
 	}
 
 	// Open binding list for next_agent (default Unbound), add alt+j.
-	step(tea.KeyMsg{Type: tea.KeyEnter})
+	step(uiKey("enter"))
 	if !m.bindingsOpen || m.editing {
 		t.Fatalf("Enter did not open binding list for next_agent")
 	}
-	step(tea.KeyMsg{Type: tea.KeyEnter})
+	step(uiKey("enter"))
 	if !m.editing {
 		t.Fatal("Enter on Add shortcut did not enter edit mode")
 	}
 	m.input.SetValue("ALT+J")
-	step(tea.KeyMsg{Type: tea.KeyEnter})
+	step(uiKey("enter"))
 	if m.editing || m.values.HerdrKeys.NextAgent != "alt+j" {
 		t.Fatalf("adding alt+j failed: editing=%v val=%q notice=%q", m.editing, m.values.HerdrKeys.NextAgent, m.bindingNotice)
 	}
 
 	// Return to Herdr shortcuts subpage, clear search, and unbind Toggle sidebar (index 0).
-	step(tea.KeyMsg{Type: tea.KeyEsc})
+	step(uiKey("esc"))
 	if m.bindingsOpen || !m.herdrOpen {
 		t.Fatal("Esc from binding list did not return to Herdr shortcuts subpage")
 	}
 	m.herdrQuery = ""
 	m.herdrCursor = 0 // toggle_sidebar (default prefix+b)
-	step(tea.KeyMsg{Type: tea.KeyEnter})
-	step(tea.KeyMsg{Type: tea.KeyDelete})
+	step(uiKey("enter"))
+	step(uiKey("delete"))
 	if m.values.HerdrKeys.ToggleSidebar != herdrKeyUnbound {
 		t.Fatalf("expected ToggleSidebar to be unbound (%q), got %q", herdrKeyUnbound, m.values.HerdrKeys.ToggleSidebar)
 	}
 	// Ctrl+R inside Herdr binding list restores just that shortcut's default.
-	step(tea.KeyMsg{Type: tea.KeyCtrlR})
+	step(uiKey("ctrl+r"))
 	if m.values.HerdrKeys.ToggleSidebar != "" {
 		t.Fatalf("Ctrl+R did not restore ToggleSidebar default: %q", m.values.HerdrKeys.ToggleSidebar)
 	}
 
 	// Esc back to subpage, Esc back to overview; overview shows 1 modified ›.
-	step(tea.KeyMsg{Type: tea.KeyEsc})
-	step(tea.KeyMsg{Type: tea.KeyEsc})
+	step(uiKey("esc"))
+	step(uiKey("esc"))
 	if m.herdrOpen {
 		t.Fatal("Esc did not return to Settings overview")
 	}
@@ -194,22 +194,22 @@ func TestSettingsHerdrShortcutsSubpageFlowSearchUnbindAndRestore(t *testing.T) {
 	m.herdrOpen = true
 	m.herdrQuery = "prefix+b"
 	m.herdrCursor = 0
-	step(tea.KeyMsg{Type: tea.KeyEnter}) // open bindings for toggle_sidebar
-	step(tea.KeyMsg{Type: tea.KeyEnter}) // edit prefix+b
+	step(uiKey("enter")) // open bindings for toggle_sidebar
+	step(uiKey("enter")) // edit prefix+b
 	m.input.SetValue("alt+b")
-	step(tea.KeyMsg{Type: tea.KeyEnter}) // apply alt+b (no longer matches "prefix+b")
-	step(tea.KeyMsg{Type: tea.KeyEsc})   // return to filtered subpage
+	step(uiKey("enter")) // apply alt+b (no longer matches "prefix+b")
+	step(uiKey("esc"))   // return to filtered subpage
 	if m.herdrCursor != -1 {
 		t.Fatalf("expected cursor=-1 when filter has no remaining matches, got %d", m.herdrCursor)
 	}
-	if strings.Contains(cleanUI(m.View()), "Edit bindings") {
-		t.Fatalf("footer should hide Edit bindings when no filtered shortcut is focused:\n%s", cleanUI(m.View()))
+	if strings.Contains(cleanUI(m.View().Content), "Edit bindings") {
+		t.Fatalf("footer should hide Edit bindings when no filtered shortcut is focused:\n%s", cleanUI(m.View().Content))
 	}
 
 	// Bulk Ctrl+R refuses restore when Harbor already uses a freed Herdr default.
 	m.herdrQuery = ""
 	m.values.Harbor = "prefix+b f2"
-	step(tea.KeyMsg{Type: tea.KeyCtrlR})
+	step(uiKey("ctrl+r"))
 	if m.values.HerdrKeys.ToggleSidebar != "alt+b" || !strings.Contains(m.notice, "already uses prefix+b") {
 		t.Fatalf("bulk Ctrl+R should reject conflicting restore: val=%q notice=%q", m.values.HerdrKeys.ToggleSidebar, m.notice)
 	}
@@ -219,11 +219,11 @@ func TestSettingsHerdrShortcutsSubpageFlowSearchUnbindAndRestore(t *testing.T) {
 	// Mouse wheel scrolling advances the viewport in narrow windows without snapping back to cursor.
 	m.width, m.height = 60, 20
 	m.scroll = 0
-	before := cleanUI(m.View())
+	before := cleanUI(m.View().Content)
 	for range 12 {
-		step(tea.MouseMsg{Button: tea.MouseButtonWheelDown})
+		step(tea.MouseWheelMsg(tea.Mouse{Button: tea.MouseWheelDown}))
 	}
-	after := cleanUI(m.View())
+	after := cleanUI(m.View().Content)
 	if m.scroll == 0 || before == after || !strings.Contains(after, "Detach client") {
 		t.Fatalf("wheel scroll did not reveal lower Herdr shortcuts (scroll=%d):\n%s", m.scroll, after)
 	}
@@ -233,7 +233,7 @@ func TestSettingsHerdrShortcutsSubpageFlowSearchUnbindAndRestore(t *testing.T) {
 	m.scroll = 0
 	for _, sz := range [][2]int{{160, 45}, {100, 30}, {80, 24}, {60, 20}} {
 		m.width, m.height = sz[0], sz[1]
-		view := m.View()
+		view := m.View().Content
 		lines := strings.Split(view, "\n")
 		if len(lines) > sz[1] {
 			t.Fatalf("height overflow at %dx%d: %d lines", sz[0], sz[1], len(lines))

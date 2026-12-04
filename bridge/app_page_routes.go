@@ -1,7 +1,7 @@
 package main
 
 import (
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"strings"
 )
 
@@ -16,10 +16,13 @@ func (m harborModel) additionalPage() (uiPage, bool) {
 }
 func (m harborModel) additionalPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	if p, ok := m.additionalPage(); ok {
-		if mouse, ok := msg.(tea.MouseMsg); ok && mouse.Action == tea.MouseActionPress && mouse.Button == tea.MouseButtonLeft {
-			if target := p.target(mouse.X, mouse.Y); strings.HasPrefix(target, "nav:") {
-				next, cmd := m.activateSessions(target)
-				return next, cmd, true
+		if mouse, ok := msg.(tea.MouseMsg); ok {
+			event := toUIMouseEvent(mouse)
+			if event.Kind == uiMouseClick && event.Button == tea.MouseLeft {
+				if target := p.target(event.X, event.Y); strings.HasPrefix(target, "nav:") {
+					next, cmd := m.activateSessions(target)
+					return next, cmd, true
+				}
 			}
 		}
 	}

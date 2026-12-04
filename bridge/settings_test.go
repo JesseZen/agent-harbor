@@ -1,12 +1,12 @@
 package main
 
 import (
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
-	"github.com/muesli/termenv"
+	"github.com/charmbracelet/colorprofile"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -61,11 +61,11 @@ func TestSettingsLocalEditingAndMouse(t *testing.T) {
 		t.Helper()
 		for _, hit := range m.layout().Hits {
 			if hit.ID == id {
-				step(tea.MouseMsg{X: hit.X, Y: hit.Y, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+				step(tea.MouseClickMsg{X: hit.X, Y: hit.Y, Button: tea.MouseLeft})
 				return
 			}
 		}
-		t.Fatalf("missing %s in %s", id, m.View())
+		t.Fatalf("missing %s in %s", id, m.View().Content)
 	}
 	click("control:1")
 	if m.bindingsOpen || m.cursor != shortcutSettings {
@@ -77,29 +77,29 @@ func TestSettingsLocalEditingAndMouse(t *testing.T) {
 	}
 	click("binding:0")
 	m.input.SetValue("ctrl+g")
-	step(tea.KeyMsg{Type: tea.KeyEsc})
+	step(uiKey("esc"))
 	if m.values != defaultShortcuts() || !m.bindingsOpen || m.editing {
 		t.Fatal("cancel changed draft")
 	}
 	click("binding:1")
 	click("binding:1")
 	m.input.SetValue("CTRL+G")
-	step(tea.KeyMsg{Type: tea.KeyEnter})
+	step(uiKey("enter"))
 	if got := m.values.Settings; got != "prefix+, ctrl+g" {
 		t.Fatal(got)
 	}
-	step(tea.KeyMsg{Type: tea.KeyEnter})
+	step(uiKey("enter"))
 	m.input.SetValue("prefix+a")
-	step(tea.KeyMsg{Type: tea.KeyEnter})
+	step(uiKey("enter"))
 	if !m.editing || !strings.Contains(m.bindingNotice, "Harbor already uses") || m.values.Settings != "prefix+, ctrl+g" {
-		t.Fatal("duplicate was accepted", m.View())
+		t.Fatal("duplicate was accepted", m.View().Content)
 	}
-	step(tea.KeyMsg{Type: tea.KeyEsc})
-	step(tea.KeyMsg{Type: tea.KeyDelete})
+	step(uiKey("esc"))
+	step(uiKey("delete"))
 	if m.values.Settings != "prefix+," {
 		t.Fatal("removing the alias changed the primary binding")
 	}
-	step(tea.KeyMsg{Type: tea.KeyEsc})
+	step(uiKey("esc"))
 	if m.bindingsOpen || m.closed {
 		t.Fatal("Esc did not return to Settings")
 	}
@@ -138,22 +138,22 @@ func TestSettingsBindingListScrollAndMouse(t *testing.T) {
 	m.width, m.height = 46, 12
 	m.bindingsOpen = true
 	m.values.Harbor = "prefix+a ctrl+g ctrl+h ctrl+n ctrl+t f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12"
-	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
-	next, _ = next.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+	next, _ := m.Update(uiKey("pgdown"))
+	next, _ = next.Update(uiKey("pgdown"))
 	m = next.(settingsModel)
 	for _, hit := range m.layout().Hits {
 		if hit.ID == "binding:"+strconv.Itoa(m.bindingCursor) {
 			if m.scroll == 0 {
 				t.Fatal("selection did not scroll")
 			}
-			next, _ = m.Update(tea.MouseMsg{X: hit.X, Y: hit.Y, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+			next, _ = m.Update(tea.MouseClickMsg{X: hit.X, Y: hit.Y, Button: tea.MouseLeft})
 			if !next.(settingsModel).editing {
 				t.Fatal("selected scrolled row did not open for editing")
 			}
 			return
 		}
 	}
-	t.Fatal("selection is outside the viewport", m.View())
+	t.Fatal("selection is outside the viewport", m.View().Content)
 }
 
 func TestSettingsVisual(t *testing.T) {
@@ -169,9 +169,9 @@ func TestSettingsVisual(t *testing.T) {
 			os.Unsetenv("NO_COLOR")
 		}
 	}()
-	oldProfile := lipgloss.ColorProfile()
-	defer lipgloss.SetColorProfile(oldProfile)
-	lipgloss.SetColorProfile(termenv.TrueColor)
+	oldProfile := lipgloss.Writer.Profile
+	defer func() { lipgloss.Writer.Profile = oldProfile }()
+	lipgloss.Writer.Profile = colorprofile.TrueColor
 	for _, sz := range [][2]int{{60, 20}, {100, 30}, {160, 45}} {
 		m := newSettingsModel()
 		m.width = sz[0]
@@ -181,7 +181,7 @@ func TestSettingsVisual(t *testing.T) {
 			if mode == "plain" {
 				os.Setenv("NO_COLOR", "1")
 			}
-			os.WriteFile(fmt.Sprintf("%s/settings-%s-%d.ansi", out, mode, sz[0]), []byte(m.View()), 0600)
+			os.WriteFile(fmt.Sprintf("%s/settings-%s-%d.ansi", out, mode, sz[0]), []byte(m.View().Content), 0600)
 		}
 	}
 }
@@ -296,12 +296,12 @@ func TestSettingsDetailsOwnMouse(t *testing.T) {
 	m.details = true
 	m.notice = strings.Repeat("Long detail evidence. ", 100)
 	m.cursor = 4
-	next, cmd := m.Update(tea.MouseMsg{X: 0, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	next, cmd := m.Update(tea.MouseClickMsg{X: 0, Y: 0, Button: tea.MouseLeft})
 	n := next.(settingsModel)
 	if n.busy || cmd != nil || !n.details {
 		t.Fatal("hidden save activated")
 	}
-	next, _ = n.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown})
+	next, _ = n.Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown})
 	if next.(settingsModel).scroll != 1 {
 		t.Fatal("details wheel")
 	}
@@ -313,7 +313,7 @@ func TestSettingsEditorCaretAfterShorterValue(t *testing.T) {
 	m.input.CursorEnd()
 	m.cursor = shortcutMagpie
 	m.bindingsOpen = true
-	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	next, _ := m.Update(uiKey("enter"))
 	n := next.(settingsModel)
 	if n.input.Position() != len(n.values.Magpie) {
 		t.Fatal("reused caret not at field end")

@@ -5,8 +5,8 @@ import (
 	"slices"
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -274,28 +274,29 @@ func (m harborModel) handleWindowControlMouse(msg tea.Msg) (tea.Model, tea.Cmd, 
 	if !ok || m.settings != nil {
 		return m, nil, false
 	}
-	if mouse.Y > 1 {
-		if mouse.Action == tea.MouseActionPress && mouse.Button == tea.MouseButtonLeft {
+	event := toUIMouseEvent(mouse)
+	if event.Y > 1 {
+		if event.Kind == uiMouseClick && event.Button == tea.MouseLeft {
 			m.closeWarned = false
 		}
 		return m, nil, false
 	}
-	target := m.cachedHitTarget(mouse.X, mouse.Y)
+	target := m.cachedHitTarget(event.X, event.Y)
 	if target != winBackID && target != winCloseID {
-		if mouse.Action == tea.MouseActionPress && mouse.Button == tea.MouseButtonLeft {
+		if event.Kind == uiMouseClick && event.Button == tea.MouseLeft {
 			m.closeWarned = false
 		}
 		return m, nil, false
 	}
-	if mouse.Action == tea.MouseActionMotion {
+	if event.Kind == uiMouseMotion {
 		m.uiHover = ""
 		return m, nil, true
 	}
-	if mouse.Button == tea.MouseButtonWheelUp || mouse.Button == tea.MouseButtonWheelDown ||
-		mouse.Button == tea.MouseButtonWheelLeft || mouse.Button == tea.MouseButtonWheelRight {
+	if event.Kind == uiMouseWheel && (event.Button == tea.MouseWheelUp || event.Button == tea.MouseWheelDown ||
+		event.Button == tea.MouseWheelLeft || event.Button == tea.MouseWheelRight) {
 		return m, nil, false
 	}
-	if mouse.Action != tea.MouseActionPress || mouse.Button != tea.MouseButtonLeft {
+	if event.Kind != uiMouseClick || event.Button != tea.MouseLeft {
 		return m, nil, true
 	}
 	if m.screen == "new-form" && m.formDiscardConfirm {

@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 func TestAGYIntegrationAndExactRecoveryPlan(t *testing.T) {
@@ -663,7 +663,7 @@ fi
 		WorkingDirectory: "/projects/agy-demo",
 		Conversation:     &conversationEvidence{Status: "observed", Reference: savedRef},
 	}
-	view := strings.Join(strings.Fields(cleanUI(m.View())), " ")
+	view := strings.Join(strings.Fields(cleanUI(m.View().Content)), " ")
 	if !strings.Contains(view, "Shared OS Keychain login and external writers: unverified.") || !strings.Contains(view, "Confirm the active Google account in agy") {
 		t.Fatalf("AGY recovery confirmation missing expected login/client disclosure:\n%s", view)
 	}
@@ -676,12 +676,12 @@ fi
 		{Label: "Last reported", Reference: otherRef},
 	}
 	m.recoveryCursor = -1
-	if strings.Contains(cleanUI(m.View()), "agy --conversation") {
-		t.Fatalf("conflict review showed a command before any candidate was chosen:\n%s", cleanUI(m.View()))
+	if strings.Contains(cleanUI(m.View().Content), "agy --conversation") {
+		t.Fatalf("conflict review showed a command before any candidate was chosen:\n%s", cleanUI(m.View().Content))
 	}
 	m = m.chooseRecoveryCandidate(1)
-	if !strings.Contains(strings.Join(strings.Fields(cleanUI(m.View())), " "), "Command agy --conversation conv-other-2") {
-		t.Fatalf("conflict review did not show chosen candidate command:\n%s", cleanUI(m.View()))
+	if !strings.Contains(strings.Join(strings.Fields(cleanUI(m.View().Content)), " "), "Command agy --conversation conv-other-2") {
+		t.Fatalf("conflict review did not show chosen candidate command:\n%s", cleanUI(m.View().Content))
 	}
 
 	// Case 5: CLI resume path (no recovery handshake env) must still reject non-exact AGY plans.
@@ -848,7 +848,7 @@ func TestAGYRejectsHerdrAliasAndPreservesCodexExtensionsAndDefaultNew(t *testing
 	}
 	m.screen = "extensions"
 	m.width, m.height = 100, 30
-	extView := cleanUI(m.View())
+	extView := cleanUI(m.View().Content)
 	for _, want := range []string{"Antigravity", "1 Skills", "2 Hooks", "3 MCP", "4 Plugins", "5 Rules & Agents"} {
 		if !strings.Contains(extView, want) {
 			t.Fatalf("Extensions v2 view for AGY profile missing %q:\n%s", want, extView)
@@ -858,11 +858,11 @@ func TestAGYRejectsHerdrAliasAndPreservesCodexExtensionsAndDefaultNew(t *testing
 		t.Fatalf("Extensions v2 view still showed legacy Codex-only block:\n%s", extView)
 	}
 	// Verify `/` opens search and `d` opens Discover for AGY scope.
-	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	next, _ := m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
 	if !next.(harborModel).ext.searching {
 		t.Fatal("Extensions `/` search did not activate for AGY profile")
 	}
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("d")})
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'd', Text: "d"})
 	if next.(harborModel).screen != "extensions-discover" {
 		t.Fatalf("Extensions `d` did not open Discover for AGY profile: screen=%q", next.(harborModel).screen)
 	}
@@ -881,7 +881,7 @@ func TestAGYRejectsHerdrAliasAndPreservesCodexExtensionsAndDefaultNew(t *testing
 	m.screen = "new-form"
 	m.formActive = true
 	m.draft = sessionDraft{Client: agyClient, Directory: project, Connection: "local", Profile: &agyBind}
-	formText := strings.Join(strings.Fields(cleanUI(m.View())), " ")
+	formText := strings.Join(strings.Fields(cleanUI(m.View().Content)), " ")
 	if !strings.Contains(formText, "external account switches outside Harbor cannot be verified") {
 		t.Fatalf("AGY new form missing external-switch disclosure:\n%s", formText)
 	}
@@ -1121,7 +1121,7 @@ func TestAGYRejectsNonObjectJSONSettingsAndPreservesExistingCodexHomeWhenAGYInit
 			break
 		}
 	}
-	nextPM, cmdPM, _ := pm.profilePageInput(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("d")})
+	nextPM, cmdPM, _ := pm.profilePageInput(tea.KeyPressMsg{Code: 'd', Text: "d"})
 	if cmdPM != nil || nextPM.(harborModel).screen != "profile-list" {
 		t.Fatalf("pressing d on AGY Profile opened Magpie default: screen=%q cmd=%v", nextPM.(harborModel).screen, cmdPM != nil)
 	}

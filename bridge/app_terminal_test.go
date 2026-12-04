@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 // Only the isolated PTY gate enables this probe. The model and program options
@@ -16,7 +16,7 @@ type terminalProbe struct {
 }
 
 func (m terminalProbe) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if key, ok := msg.(tea.KeyMsg); ok && m.panicOnKey && key.String() == "!" {
+	if key, ok := msg.(tea.KeyPressMsg); ok && m.panicOnKey && key.String() == "!" {
 		panic("isolated terminal cleanup probe")
 	}
 	next, cmd := m.harborModel.Update(msg)
@@ -30,7 +30,7 @@ func TestHarborTerminalLifecycleProbe(t *testing.T) {
 	}
 	m := newHarborModel(&fakeApplicationService{})
 	defer m.cancelRefresh()
-	_, err := tea.NewProgram(terminalProbe{m, mode == "panic"}, tea.WithAltScreen(), tea.WithMouseAllMotion()).Run()
+	_, err := tea.NewProgram(terminalProbe{m, mode == "panic"}).Run()
 	if mode == "panic" {
 		if !errors.Is(err, tea.ErrProgramPanic) {
 			t.Fatalf("expected framework panic recovery, got %v", err)

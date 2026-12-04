@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 // --- MCP Filtering & List Building ---
@@ -327,7 +327,7 @@ func (m harborModel) extensionsMCPCopyPage() uiPage {
 
 // --- MCP Input & Actions ---
 
-func (m harborModel) extensionsMCPKeyInput(key tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
+func (m harborModel) extensionsMCPKeyInput(key tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
 	k := key.String()
 
 	switch m.screen {

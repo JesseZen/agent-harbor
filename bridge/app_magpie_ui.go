@@ -5,8 +5,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -328,31 +328,32 @@ func (m harborModel) connectionPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 	}
 	switch v := msg.(type) {
 	case tea.MouseMsg:
+		mouse := toUIMouseEvent(v)
 		if m.screen == "magpie-confirm" && time.Since(m.reviewOpenedAt) < 200*time.Millisecond {
 			return m, nil, true
 		}
-		if v.Button == tea.MouseButtonWheelDown {
+		if mouse.Kind == uiMouseWheel && mouse.Button == tea.MouseWheelDown {
 			p, _ := m.connectionPage()
 			m.scroll = clampScroll(m.scroll, 1, p.MaxScroll)
 			return m, nil, true
 		}
-		if v.Button == tea.MouseButtonWheelUp {
+		if mouse.Kind == uiMouseWheel && mouse.Button == tea.MouseWheelUp {
 			p, _ := m.connectionPage()
 			m.scroll = clampScroll(m.scroll, -1, p.MaxScroll)
 			return m, nil, true
 		}
 		p, _ := m.connectionPage()
-		id := p.target(v.X, v.Y)
-		if v.Action == tea.MouseActionMotion {
+		id := p.target(mouse.X, mouse.Y)
+		if mouse.Kind == uiMouseMotion {
 			m.uiHover = strings.TrimPrefix(id, "nav:")
 			return m, nil, true
 		}
-		if v.Action == tea.MouseActionPress && v.Button == tea.MouseButtonLeft && id != "" {
+		if mouse.Kind == uiMouseClick && mouse.Button == tea.MouseLeft && id != "" {
 			n, c := m.connectionActivate(id)
 			return n, c, true
 		}
 		return m, nil, true
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		key := v.String()
 		if m.screen == "magpie-busy" {
 			return m, nil, true

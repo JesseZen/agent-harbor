@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -2219,9 +2219,9 @@ func (m harborModel) newFormWorkbenchInput(msg tea.Msg) (tea.Model, tea.Cmd, boo
 	split := layout.Split
 
 	if mouse, ok := msg.(tea.MouseMsg); ok {
-		return m.newFormWorkbenchMouse(mouse, m.newFormWorkbenchPage(), layout)
+		return m.newFormWorkbenchMouse(toUIMouseEvent(mouse), m.newFormWorkbenchPage(), layout)
 	}
-	key, ok := msg.(tea.KeyMsg)
+	key, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		return m, nil, false
 	}
@@ -2446,7 +2446,7 @@ func (m harborModel) activateNewFormField(split bool) (tea.Model, tea.Cmd, bool)
 	return n, c, true
 }
 
-func (m harborModel) newFormRightPaneKey(key tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
+func (m harborModel) newFormRightPaneKey(key tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
 	k := key.String()
 
 	switch m.formFocus {
@@ -2653,7 +2653,7 @@ func (m harborModel) newFormRightPaneKey(key tea.KeyMsg) (tea.Model, tea.Cmd, bo
 	return m, nil, true
 }
 
-func (m harborModel) newFormGatewayDrawerKey(key tea.KeyMsg, stayInModel bool) (tea.Model, tea.Cmd, bool) {
+func (m harborModel) newFormGatewayDrawerKey(key tea.KeyPressMsg, stayInModel bool) (tea.Model, tea.Cmd, bool) {
 	k := key.String()
 	if m.formDrawerMode == "search" {
 		switch k {
@@ -2717,7 +2717,7 @@ func (m harborModel) newFormGatewayDrawerKey(key tea.KeyMsg, stayInModel bool) (
 	return m, nil, true
 }
 
-func (m harborModel) newFormMagpieModelDrawerKey(key tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
+func (m harborModel) newFormMagpieModelDrawerKey(key tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
 	k := key.String()
 	rows := m.filteredModels()
 	switch k {
@@ -2788,7 +2788,7 @@ func (m harborModel) newFormMagpieModelDrawerKey(key tea.KeyMsg) (tea.Model, tea
 	return m, nil, true
 }
 
-func (m harborModel) newFormAGYModelDrawerKey(key tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
+func (m harborModel) newFormAGYModelDrawerKey(key tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
 	k := key.String()
 	if m.formDrawerMode == "custom-agy-model" {
 		switch k {
@@ -2880,11 +2880,11 @@ func (m harborModel) newFormAGYModelDrawerKey(key tea.KeyMsg) (tea.Model, tea.Cm
 	return m, nil, true
 }
 
-func (m harborModel) newFormWorkbenchMouse(mouse tea.MouseMsg, page uiPage, layout uiColumnLayout) (tea.Model, tea.Cmd, bool) {
+func (m harborModel) newFormWorkbenchMouse(mouse uiMouseEvent, page uiPage, layout uiColumnLayout) (tea.Model, tea.Cmd, bool) {
 	split := layout.Split
-	if mouse.Button == tea.MouseButtonWheelUp || mouse.Button == tea.MouseButtonWheelDown {
+	if mouse.Kind == uiMouseWheel && (mouse.Button == tea.MouseWheelUp || mouse.Button == tea.MouseWheelDown) {
 		delta := 1
-		if mouse.Button == tea.MouseButtonWheelUp {
+		if mouse.Button == tea.MouseWheelUp {
 			delta = -1
 		}
 		if layout.ContainsRight(mouse.X) || (!split && m.formPane == "right") {
@@ -2926,7 +2926,7 @@ func (m harborModel) newFormWorkbenchMouse(mouse tea.MouseMsg, page uiPage, layo
 		return m.newFormWorkbenchInput(uiKey(k))
 	}
 
-	if mouse.Action != tea.MouseActionPress || mouse.Button != tea.MouseButtonLeft {
+	if mouse.Kind != uiMouseClick || mouse.Button != tea.MouseLeft {
 		return m, nil, true
 	}
 	target := page.target(mouse.X, mouse.Y)
@@ -2981,7 +2981,7 @@ func (m harborModel) newFormWorkbenchMouse(mouse tea.MouseMsg, page uiPage, layo
 		return m.newFormRightPaneKey(uiKey("b"))
 	case "selector-instances":
 		m.formPane = "right"
-		return m.newFormRightPaneKey(tea.KeyMsg{Type: tea.KeyCtrlO})
+		return m.newFormRightPaneKey(tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl})
 	case "new-agy-model-refresh":
 		return m, m.prefetchAGYModels(true), true
 	case "new-agy-model-custom-save":

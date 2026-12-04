@@ -1,10 +1,10 @@
 package main
 
 import (
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"fmt"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
-	"github.com/muesli/termenv"
+	"github.com/charmbracelet/colorprofile"
 	"os"
 	"strings"
 	"testing"
@@ -14,7 +14,7 @@ func mouseAt(m harborModel, x, y int) harborModel {
 	if f, ok := m.service.(*fakeApplicationService); ok && f.Sessions == nil {
 		f.Sessions = append([]sessionView{}, m.sessions...)
 	}
-	n, cmd := m.Update(tea.MouseMsg{X: x, Y: y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	n, cmd := m.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
 	for cmd != nil {
 		n, cmd = n.Update(cmd())
 	}
@@ -34,7 +34,7 @@ func TestMouseCurrentRowActivatesAndConfirmationBlocksClickThrough(t *testing.T)
 	}
 	for _, hit := range m.reviewLayout().Hits {
 		if hit.ID == "review:enter" {
-			next, cmd := m.Update(tea.MouseMsg{X: hit.X, Y: hit.Y, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+			next, cmd := m.Update(tea.MouseClickMsg{X: hit.X, Y: hit.Y, Button: tea.MouseLeft})
 			if next.(harborModel).screen != "confirm" || cmd != nil {
 				t.Fatal("confirmation accepted click-through")
 			}
@@ -73,7 +73,7 @@ func TestMouseFormAndBounds(t *testing.T) {
 	m.width = 160
 	m.sessions = []sessionView{{session: session{ID: "a", Name: "one"}, Runtime: runtimeObservation{Presence: "not_started", Activity: "unknown"}}}
 	m.preview.frame.lines = make([]string, 60)
-	n, _ := m.Update(tea.MouseMsg{X: 80, Y: 8, Button: tea.MouseButtonWheelUp})
+	n, _ := m.Update(tea.MouseWheelMsg{X: 80, Y: 8, Button: tea.MouseWheelUp})
 	if n.(harborModel).preview.offset != 1 || n.(harborModel).detailScroll != 0 || n.(harborModel).cursor != 0 {
 		t.Fatal("preview wheel scope")
 	}
@@ -85,9 +85,9 @@ func TestMouseFormAndBounds(t *testing.T) {
 	}
 }
 func TestMouseVisual(t *testing.T) {
-	old := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	defer lipgloss.SetColorProfile(old)
+	old := lipgloss.Writer.Profile
+	lipgloss.Writer.Profile = colorprofile.TrueColor
+	defer func() { lipgloss.Writer.Profile = old }()
 	out := os.Getenv("HARBOR_MOUSE_VISUAL_OUT")
 	if out == "" {
 		t.Skip("opt in")
@@ -116,7 +116,7 @@ func TestMouseVisual(t *testing.T) {
 				os.Setenv("NO_COLOR", "1")
 			}
 			for name, m := range map[string]harborModel{"form": form, "sessions": list} {
-				os.WriteFile(fmt.Sprintf("%s/%s-%v-%d.ansi", out, name, plain, size[0]), []byte(strings.ReplaceAll(m.View(), "\n", "\r\n")), 0600)
+				os.WriteFile(fmt.Sprintf("%s/%s-%v-%d.ansi", out, name, plain, size[0]), []byte(strings.ReplaceAll(m.View().Content, "\n", "\r\n")), 0600)
 			}
 		}
 	}
@@ -125,7 +125,7 @@ func TestMouseVisual(t *testing.T) {
 func TestMouseUnselectedThenCurrentRow(t *testing.T) {
 	m := newHarborModel(&fakeApplicationService{})
 	m.sessions = []sessionView{{session: session{ID: "first", Name: "First"}, Runtime: runtimeObservation{Presence: "not_started", Activity: "unknown"}}, {session: session{ID: "second", Name: "Second 🚢"}, Runtime: runtimeObservation{Presence: "not_started", Activity: "unknown"}}}
-	lines := strings.Split(m.View(), "\n")
+	lines := strings.Split(m.View().Content, "\n")
 	y := -1
 	for i, l := range lines {
 		if strings.Contains(l, "Second 🚢") {
@@ -157,7 +157,7 @@ func TestMouseShortPopupVisibleCells(t *testing.T) {
 	m.width, m.height = 45, 12
 	m.sessions = []sessionView{{session: session{ID: "a", Name: "Visible"}, Runtime: runtimeObservation{Presence: "not_started", Activity: "unknown"}}}
 	rowY := -1
-	for i, line := range strings.Split(m.View(), "\n") {
+	for i, line := range strings.Split(m.View().Content, "\n") {
 		if strings.Contains(line, "Visible") {
 			rowY = i
 			break
@@ -186,7 +186,7 @@ func TestMousePickerRenderedGeometry(t *testing.T) {
 			m.reports, m.newInstances = reports, reports
 			m.models = []catalogModel{{ID: "first"}, {ID: "second"}}
 			m.picker.entries = []directoryEntry{{path: "/first", source: "fixture"}, {path: "/second", source: "fixture"}}
-			lines := strings.Split(m.View(), "\n")
+			lines := strings.Split(m.View().Content, "\n")
 			y := -1
 			for i, line := range lines {
 				if strings.Contains(strings.ToLower(line), "second") {
@@ -195,7 +195,7 @@ func TestMousePickerRenderedGeometry(t *testing.T) {
 				}
 			}
 			if y < 0 {
-				t.Fatal(m.View())
+				t.Fatal(m.View().Content)
 			}
 			m = mouseAt(m, 3, y)
 			cursor := m.instanceCursor
@@ -280,7 +280,7 @@ func TestMouseScrolledSelectionStaysUnderPointer(t *testing.T) {
 	}
 	m.expandedGroups = map[string]bool{"stopped": true}
 	m.cursor = 11
-	lines := strings.Split(m.View(), "\n")
+	lines := strings.Split(m.View().Content, "\n")
 	y := -1
 	for i, line := range lines {
 		if strings.Contains(line, "Row 08") {
@@ -292,7 +292,7 @@ func TestMouseScrolledSelectionStaysUnderPointer(t *testing.T) {
 		t.Fatal("fixture")
 	}
 	m = mouseAt(m, 3, y)
-	if !strings.Contains(strings.Split(m.View(), "\n")[y], "Row 08") {
+	if !strings.Contains(strings.Split(m.View().Content, "\n")[y], "Row 08") {
 		t.Fatal("clicked row shifted")
 	}
 	m = mouseAt(m, 3, y)
@@ -371,7 +371,7 @@ func TestMouseSessionsHoverUsesHitCacheWithoutShiftingState(t *testing.T) {
 		t.Fatalf("missing expected cached hits: nav=%+v row=%+v", navHit, rowHit)
 	}
 	_, _, scrollBefore := m.sessionListPlan(m.sessionGeometry())
-	next, _ := m.Update(tea.MouseMsg{X: navHit.X, Y: navHit.Y, Action: tea.MouseActionMotion})
+	next, _ := m.Update(tea.MouseMotionMsg{X: navHit.X, Y: navHit.Y})
 	m = next.(harborModel)
 	if m.uiHover != "extensions" || m.rowHover != "nav:extensions" || m.cursor != 0 {
 		t.Fatalf("nav motion hover mismatch: uiHover=%q rowHover=%q cursor=%d", m.uiHover, m.rowHover, m.cursor)
@@ -382,7 +382,7 @@ func TestMouseSessionsHoverUsesHitCacheWithoutShiftingState(t *testing.T) {
 	if _, valid := m.hitCache.lookup(m.screen, m.width, m.height); !valid {
 		t.Fatal("MouseActionMotion unexpectedly invalidated hitCache")
 	}
-	next, _ = m.Update(tea.MouseMsg{X: rowHit.X, Y: rowHit.Y, Action: tea.MouseActionMotion})
+	next, _ = m.Update(tea.MouseMotionMsg{X: rowHit.X, Y: rowHit.Y})
 	m = next.(harborModel)
 	if m.rowHover != "session:s02" || m.cursor != 0 {
 		t.Fatalf("row motion hover mismatch: rowHover=%q cursor=%d", m.rowHover, m.cursor)
@@ -390,7 +390,7 @@ func TestMouseSessionsHoverUsesHitCacheWithoutShiftingState(t *testing.T) {
 
 	// Prove MouseActionMotion resolves strictly from hitCache without re-rendering sessionsLayout.
 	m.hitCache.store(m.screen, m.width, m.height, []uiRect{{ID: "nav:cached-sentinel", X: 5, Y: 5, W: 4, H: 1}})
-	next, _ = m.Update(tea.MouseMsg{X: 6, Y: 5, Action: tea.MouseActionMotion})
+	next, _ = m.Update(tea.MouseMotionMsg{X: 6, Y: 5})
 	m = next.(harborModel)
 	if m.uiHover != "cached-sentinel" || m.rowHover != "nav:cached-sentinel" {
 		t.Fatalf("motion bypassed hitCache: uiHover=%q rowHover=%q", m.uiHover, m.rowHover)
@@ -399,10 +399,10 @@ func TestMouseSessionsHoverUsesHitCacheWithoutShiftingState(t *testing.T) {
 
 func TestMouseSessionsWheelScrollsViewportIndependently(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		width     int
-		height    int
-		wantStep  int
+		name     string
+		width    int
+		height   int
+		wantStep int
 	}{
 		{name: "wide-split", width: 120, height: 20, wantStep: 1},
 		{name: "narrow-two-line", width: 60, height: 20, wantStep: 2},
@@ -416,7 +416,7 @@ func TestMouseSessionsWheelScrollsViewportIndependently(t *testing.T) {
 				t.Fatalf("fixture did not overflow: total=%d body=%d scroll=%d", totalLines, g.body, scroll0)
 			}
 			for step := 1; step <= 4; step++ {
-				next, _ := m.Update(tea.MouseMsg{X: 2, Y: g.top, Button: tea.MouseButtonWheelDown})
+				next, _ := m.Update(tea.MouseWheelMsg{X: 2, Y: g.top, Button: tea.MouseWheelDown})
 				m = next.(harborModel)
 				_, _, gotScroll := m.sessionListPlan(g)
 				wantScroll := min(step*tc.wantStep, totalLines-g.body)
@@ -425,7 +425,7 @@ func TestMouseSessionsWheelScrollsViewportIndependently(t *testing.T) {
 				}
 			}
 			for step := 3; step >= 0; step-- {
-				next, _ := m.Update(tea.MouseMsg{X: 2, Y: g.top, Button: tea.MouseButtonWheelUp})
+				next, _ := m.Update(tea.MouseWheelMsg{X: 2, Y: g.top, Button: tea.MouseWheelUp})
 				m = next.(harborModel)
 				_, _, gotScroll := m.sessionListPlan(g)
 				wantScroll := min(step*tc.wantStep, totalLines-g.body)
@@ -442,14 +442,14 @@ func TestMouseSessionsClickAfterWheelKeepsViewportStationary(t *testing.T) {
 	t.Cleanup(m.cancelRefresh)
 	g := m.sessionGeometry()
 	for i := 0; i < 6; i++ {
-		next, _ := m.Update(tea.MouseMsg{X: 2, Y: g.top, Button: tea.MouseButtonWheelDown})
+		next, _ := m.Update(tea.MouseWheelMsg{X: 2, Y: g.top, Button: tea.MouseWheelDown})
 		m = next.(harborModel)
 	}
 	_, _, scrollBefore := m.sessionListPlan(g)
 	if scrollBefore != 6 || m.cursor != 0 {
 		t.Fatalf("wheel setup failed: scroll=%d cursor=%d", scrollBefore, m.cursor)
 	}
-	linesBefore := strings.Split(m.View(), "\n")
+	linesBefore := strings.Split(m.View().Content, "\n")
 	targetY := -1
 	for i, line := range linesBefore {
 		if strings.Contains(line, "Row 10") {
@@ -468,7 +468,7 @@ func TestMouseSessionsClickAfterWheelKeepsViewportStationary(t *testing.T) {
 	if scrollAfter != scrollBefore {
 		t.Fatalf("clicking visible Row 10 jumped viewport: before=%d after=%d", scrollBefore, scrollAfter)
 	}
-	linesAfter := strings.Split(m.View(), "\n")
+	linesAfter := strings.Split(m.View().Content, "\n")
 	if !strings.Contains(linesAfter[targetY], "Row 10") {
 		t.Fatalf("clicked row moved away from y=%d: got %q", targetY, linesAfter[targetY])
 	}
@@ -480,7 +480,7 @@ func TestMouseSessionsKeyboardAfterWheelBringsCursorIntoView(t *testing.T) {
 	g := m.sessionGeometry()
 	// Scroll far enough down that cursor=0 (Row 00) and Row 01 are off the top.
 	for i := 0; i < 8; i++ {
-		next, _ := m.Update(tea.MouseMsg{X: 2, Y: g.top, Button: tea.MouseButtonWheelDown})
+		next, _ := m.Update(tea.MouseWheelMsg{X: 2, Y: g.top, Button: tea.MouseWheelDown})
 		m = next.(harborModel)
 	}
 	_ = m.View()
@@ -507,10 +507,10 @@ func TestMouseSessionsKeyboardAfterWheelBringsCursorIntoView(t *testing.T) {
 
 	// Wheel down, click a visible middle row, then navigate inside the viewport without jumping.
 	for i := 0; i < 6; i++ {
-		next, _ := m.Update(tea.MouseMsg{X: 2, Y: g.top, Button: tea.MouseButtonWheelDown})
+		next, _ := m.Update(tea.MouseWheelMsg{X: 2, Y: g.top, Button: tea.MouseWheelDown})
 		m = next.(harborModel)
 	}
-	lines := strings.Split(m.View(), "\n")
+	lines := strings.Split(m.View().Content, "\n")
 	row08Y := -1
 	for i, line := range lines {
 		if strings.Contains(line, "Row 08") {
@@ -545,7 +545,7 @@ func TestMouseSessionsMotionSkipsRedundantViewAndPreviewWork(t *testing.T) {
 	m.preview.target, _ = targetForPreview(m.sessions[0])
 	m.preview.frame.lines = []string{"LIVE-PREVIEW-LINE"}
 
-	firstView := m.View()
+	firstView := m.View().Content
 	if !strings.Contains(firstView, "LIVE-PREVIEW-LINE") {
 		t.Fatalf("initial view missing live preview:\n%s", firstView)
 	}
@@ -556,7 +556,7 @@ func TestMouseSessionsMotionSkipsRedundantViewAndPreviewWork(t *testing.T) {
 	}
 
 	// Move vertically onto s01 -> arms motion preview reuse (right preview stays intact without recompute).
-	n, cmd := m.Update(tea.MouseMsg{X: hit1.X + 1, Y: hit1.Y, Action: tea.MouseActionMotion})
+	n, cmd := m.Update(tea.MouseMotionMsg{X: hit1.X + 1, Y: hit1.Y})
 	if cmd != nil {
 		t.Fatalf("expected nil cmd on MouseActionMotion (no syncPreview/syncMotion/syncBranch), got %v", cmd)
 	}
@@ -568,7 +568,7 @@ func TestMouseSessionsMotionSkipsRedundantViewAndPreviewWork(t *testing.T) {
 	m.hitCache.mu.Lock()
 	m.hitCache.previewRight = []string{"CACHED-RIGHT-SENTINEL"}
 	m.hitCache.mu.Unlock()
-	hoverView := m.View()
+	hoverView := m.View().Content
 	if !strings.Contains(hoverView, "CACHED-RIGHT-SENTINEL") {
 		t.Fatalf("expected vertical hover View() to reuse cached right preview pane:\n%s", hoverView)
 	}
@@ -577,19 +577,19 @@ func TestMouseSessionsMotionSkipsRedundantViewAndPreviewWork(t *testing.T) {
 	m.hitCache.mu.Lock()
 	m.hitCache.view = "NOOP-MOTION-VIEW-SENTINEL"
 	m.hitCache.mu.Unlock()
-	n, cmd = m.Update(tea.MouseMsg{X: hit1.X + 4, Y: hit1.Y, Action: tea.MouseActionMotion})
+	n, cmd = m.Update(tea.MouseMotionMsg{X: hit1.X + 4, Y: hit1.Y})
 	if cmd != nil {
 		t.Fatalf("expected nil cmd on horizontal MouseActionMotion, got %v", cmd)
 	}
 	m = n.(harborModel)
-	if got := m.View(); got != "NOOP-MOTION-VIEW-SENTINEL" {
+	if got := m.View().Content; got != "NOOP-MOTION-VIEW-SENTINEL" {
 		t.Fatalf("expected horizontal no-op MouseActionMotion to reuse cached View(), got %q", got[:min(len(got), 80)])
 	}
 
 	// Moving back to s00 invalidates view cache and renders fresh.
-	n, _ = m.Update(tea.MouseMsg{X: hit0.X + 1, Y: hit0.Y, Action: tea.MouseActionMotion})
+	n, _ = m.Update(tea.MouseMotionMsg{X: hit0.X + 1, Y: hit0.Y})
 	m = n.(harborModel)
-	if got := m.View(); got == "NOOP-MOTION-VIEW-SENTINEL" || m.rowHover != "session:s00" {
+	if got := m.View().Content; got == "NOOP-MOTION-VIEW-SENTINEL" || m.rowHover != "session:s00" {
 		t.Fatalf("expected hover transition to s00 to render fresh: rowHover=%q", m.rowHover)
 	}
 }

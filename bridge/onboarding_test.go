@@ -1,8 +1,8 @@
 package main
 
 import (
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,7 +18,7 @@ func (f *fakeOnboardingService) Onboarding() (onboardingReport, error) { return 
 func TestDependencyChecksShowOnlyTheActualFailure(t *testing.T) {
 	m := onboardingModel{service: &fakeOnboardingService{}, width: 80, height: 24, report: onboardingReport{Herdr: "herdr 0.9.5", Codex: "missing or unsupported executable; install native Codex", Magpie: "magpie fixture"}}
 	next := appKey(m, "enter")
-	view := next.View()
+	view := next.View().Content
 	for _, unwanted := range []string{"Choose how", "Local Codex only", "Create Harbor-managed", "Install the required Herdr"} {
 		if strings.Contains(view, unwanted) {
 			t.Fatal(view)
@@ -42,7 +42,7 @@ func TestOnboardingFitsPracticalSizes(t *testing.T) {
 	for _, size := range [][2]int{{60, 20}, {100, 30}, {160, 45}} {
 		var model tea.Model = onboardingModel{service: &fakeOnboardingService{}, report: onboardingReport{Ready: true, Herdr: "herdr 0.9.5", Codex: "codex-cli 0.167.0"}}
 		model, _ = model.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-		view := model.View()
+		view := model.View().Content
 		if len(strings.Split(view, "\n")) > size[1] {
 			t.Fatal("height overflow", size)
 		}
@@ -162,7 +162,7 @@ func TestOnboardingBlocksOnlyWhenHerdrIsMissingOrIncompatible(t *testing.T) {
 	if om.done {
 		t.Fatal("should not proceed when Herdr is missing")
 	}
-	view := om.View()
+	view := om.View().Content
 	if !strings.Contains(view, "Herdr: missing") || !strings.Contains(view, "CLI clients") {
 		t.Fatalf("unexpected onboarding view:\n%s", view)
 	}

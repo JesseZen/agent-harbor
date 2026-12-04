@@ -95,11 +95,11 @@ func TestMagpieResponsesFormatPickerAtNarrowAndWideSizes(t *testing.T) {
 				m = settleApp(next, cmd).(harborModel)
 			}
 		}
-		if !strings.Contains(m.View(), "Responses Lite") || width > 45 && !strings.Contains(m.View(), "Inherited") {
-			t.Fatalf("format summary missing at width %d: %s", width, m.View())
+		if !strings.Contains(m.View().Content, "Responses Lite") || width > 45 && !strings.Contains(m.View().Content, "Inherited") {
+			t.Fatalf("format summary missing at width %d: %s", width, m.View().Content)
 		}
 		press("enter", "down", "down", "down", "down", "enter")
-		if !strings.Contains(m.View(), "Responses Lite") {
+		if !strings.Contains(m.View().Content, "Responses Lite") {
 			t.Fatalf("picker is missing Lite at width %d", width)
 		}
 		press("down", "enter", "esc")
@@ -116,13 +116,13 @@ func TestMagpieResponsesFormatPickerAtNarrowAndWideSizes(t *testing.T) {
 			t.Fatal("format choice leaked to a different route")
 		}
 		press("enter", "down", "down", "down", "down", "enter", "down", "down", "enter")
-		if m.codexEditor.mode != "choose" || m.codexEditor.responsesFormat != responsesAutomatic || !strings.Contains(m.View(), "Unavailable") {
-			t.Fatalf("unsupported route did not expose a disabled Lite choice: %s", m.View())
+		if m.codexEditor.mode != "choose" || m.codexEditor.responsesFormat != responsesAutomatic || !strings.Contains(m.View().Content, "Unavailable") {
+			t.Fatalf("unsupported route did not expose a disabled Lite choice: %s", m.View().Content)
 		}
 		press("esc", "esc")
 		m.modelsInstance = "different-instance"
-		if !strings.Contains(m.View(), "Format unverified") {
-			t.Fatalf("stale catalog reported an effective format: %s", m.View())
+		if !strings.Contains(m.View().Content, "Format unverified") {
+			t.Fatalf("stale catalog reported an effective format: %s", m.View().Content)
 		}
 	}
 }

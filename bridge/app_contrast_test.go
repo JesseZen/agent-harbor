@@ -1,9 +1,9 @@
 package main
 
 import (
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/muesli/termenv"
 	"os"
 	"strings"
 	"testing"
@@ -64,9 +64,9 @@ func TestFooterColourSeparatesKeyFromDescription(t *testing.T) {
 	t.Setenv("NO_COLOR", "")
 	os.Unsetenv("NO_COLOR")
 	t.Setenv("TERM", "xterm-256color")
-	old := lipgloss.ColorProfile()
-	t.Cleanup(func() { lipgloss.SetColorProfile(old) })
-	lipgloss.SetColorProfile(termenv.TrueColor)
+	old := lipgloss.Writer.Profile
+	t.Cleanup(func() { lipgloss.Writer.Profile = old })
+	lipgloss.Writer.Profile = colorprofile.TrueColor
 	p := newUIPage(100, 24)
 	p.shortcut(uiAction{ID: "save", Key: "Ctrl+S", Label: "Save"}, false)
 	p.Hint = "? help"

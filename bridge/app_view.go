@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -213,16 +214,25 @@ func (m harborModel) details(s sessionView) string {
 	}
 	return strings.Join(lines, "\n")
 }
-func (m harborModel) View() string {
+func (m harborModel) View() tea.View {
 	if m.settings != nil && !m.servicePending {
-		return m.settings.View()
+		view := tea.NewView(m.settings.layout().view())
+		view.AltScreen = true
+		view.MouseMode = tea.MouseModeAllMotion
+		return view
 	}
 	if cached, ok := m.hitCache.consumeMotionView(m.screen, m.width, m.height, m.rowHover, m.uiHover); ok {
-		return cached
+		view := tea.NewView(cached)
+		view.AltScreen = true
+		view.MouseMode = tea.MouseModeAllMotion
+		return view
 	}
 	out := m.renderedPage().view()
 	m.hitCache.storeView(m.screen, m.width, m.height, m.rowHover, m.uiHover, out)
-	return out
+	view := tea.NewView(out)
+	view.AltScreen = true
+	view.MouseMode = tea.MouseModeAllMotion
+	return view
 }
 
 func fitBlock(s string, width, height int) string {

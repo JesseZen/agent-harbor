@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
 )
 
 type appRemoteMachinesLoaded struct {
@@ -1157,8 +1157,8 @@ func (m harborModel) remotePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 
 	switch v := msg.(type) {
 	case tea.MouseMsg:
-		return m.remoteMouseInput(v)
-	case tea.KeyMsg:
+		return m.remoteMouseInput(toUIMouseEvent(v))
+	case tea.KeyPressMsg:
 		return m.remoteKeyInput(v)
 	}
 	return m, nil, false
@@ -1172,8 +1172,8 @@ func (m harborModel) remoteScrollLimit() int {
 	return p.MaxScroll
 }
 
-func (m harborModel) remoteMouseInput(v tea.MouseMsg) (tea.Model, tea.Cmd, bool) {
-	if v.Button == tea.MouseButtonWheelDown {
+func (m harborModel) remoteMouseInput(v uiMouseEvent) (tea.Model, tea.Cmd, bool) {
+	if v.Kind == uiMouseWheel && v.Button == tea.MouseWheelDown {
 		switch m.screen {
 		case "remote-list":
 			rows := m.filteredRemoteMachines()
@@ -1197,7 +1197,7 @@ func (m harborModel) remoteMouseInput(v tea.MouseMsg) (tea.Model, tea.Cmd, bool)
 		}
 		return m, nil, true
 	}
-	if v.Button == tea.MouseButtonWheelUp {
+	if v.Kind == uiMouseWheel && v.Button == tea.MouseWheelUp {
 		switch m.screen {
 		case "remote-list":
 			m.remote.cursor = max(0, m.remote.cursor-1)
@@ -1218,11 +1218,11 @@ func (m harborModel) remoteMouseInput(v tea.MouseMsg) (tea.Model, tea.Cmd, bool)
 	}
 	p, _ := m.remotePage()
 	id := p.target(v.X, v.Y)
-	if v.Action == tea.MouseActionMotion {
+	if v.Kind == uiMouseMotion {
 		m.uiHover = strings.TrimPrefix(id, "nav:")
 		return m, nil, true
 	}
-	if v.Action == tea.MouseActionPress && v.Button == tea.MouseButtonLeft && id != "" {
+	if v.Kind == uiMouseClick && v.Button == tea.MouseLeft && id != "" {
 		return m.remoteActivate(id)
 	}
 	return m, nil, true
@@ -1315,7 +1315,7 @@ func (m harborModel) remoteActivate(id string) (tea.Model, tea.Cmd, bool) {
 	return m, nil, true
 }
 
-func (m harborModel) remoteKeyInput(v tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
+func (m harborModel) remoteKeyInput(v tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
 	key := v.String()
 	switch m.screen {
 	case "remote-list":
@@ -1384,7 +1384,7 @@ func (m harborModel) remoteKeyInput(v tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 	return m, nil, false
 }
 
-func (m harborModel) updateRemoteListKey(v tea.KeyMsg, key string) (tea.Model, tea.Cmd, bool) {
+func (m harborModel) updateRemoteListKey(v tea.KeyPressMsg, key string) (tea.Model, tea.Cmd, bool) {
 	if m.remote.searching {
 		switch key {
 		case "esc":
@@ -1493,7 +1493,7 @@ func (m harborModel) updateRemoteListKey(v tea.KeyMsg, key string) (tea.Model, t
 	return m, nil, true
 }
 
-func (m harborModel) updateWizardTargetKey(v tea.KeyMsg, key string) (tea.Model, tea.Cmd, bool) {
+func (m harborModel) updateWizardTargetKey(v tea.KeyPressMsg, key string) (tea.Model, tea.Cmd, bool) {
 	cands := m.wizardHostCandidates()
 	switch key {
 	case "esc":
@@ -1541,7 +1541,7 @@ func (m harborModel) updateWizardTargetKey(v tea.KeyMsg, key string) (tea.Model,
 	}
 }
 
-func (m harborModel) updateWizardCheckKey(v tea.KeyMsg, key string) (tea.Model, tea.Cmd, bool) {
+func (m harborModel) updateWizardCheckKey(v tea.KeyPressMsg, key string) (tea.Model, tea.Cmd, bool) {
 	w := &m.remote.wizard
 	if w.editingField != "" {
 		switch key {
@@ -1637,7 +1637,7 @@ func (m harborModel) updateWizardCheckKey(v tea.KeyMsg, key string) (tea.Model, 
 	case "ctrl+s":
 		cmd := m.beginWizardSetup()
 		return m, cmd, true
-	case " ":
+	case "space":
 		if len(opts) > 0 {
 			idx := min(max(0, w.checkCursor), len(opts)-1)
 			return m.applyWizardCheckOption(opts[idx], 1)

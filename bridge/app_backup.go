@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
 )
 
 // defaultBackupUIControllerFactory lets integration stages wire the live backup/restore
@@ -673,7 +673,7 @@ func (m settingsModel) handleBackupMsg(msg tea.Msg) (settingsModel, tea.Cmd) {
 	return m, nil
 }
 
-func (m settingsModel) updateBackupSubpage(v tea.KeyMsg) (settingsModel, tea.Cmd) {
+func (m settingsModel) updateBackupSubpage(v tea.KeyPressMsg) (settingsModel, tea.Cmd) {
 	if m.backup.busy {
 		return m, nil
 	}
@@ -687,7 +687,7 @@ func (m settingsModel) updateBackupSubpage(v tea.KeyMsg) (settingsModel, tea.Cmd
 	}
 }
 
-func (m settingsModel) updateBackupMainKey(v tea.KeyMsg) (settingsModel, tea.Cmd) {
+func (m settingsModel) updateBackupMainKey(v tea.KeyPressMsg) (settingsModel, tea.Cmd) {
 	key := v.String()
 	switch key {
 	case "?":
@@ -752,7 +752,7 @@ func (m settingsModel) updateBackupMainKey(v tea.KeyMsg) (settingsModel, tea.Cmd
 			m.backup.unsavedWarn = false
 		}
 		return m, nil
-	case " ":
+	case "space":
 		if m.backup.hasConfig && m.backup.cursor >= backupRowSchedule && m.backup.cursor < backupConfigRowCount {
 			m.stepBackupConfigRow(m.backup.cursor, 1)
 			m.backup.unsavedWarn = false
@@ -898,7 +898,7 @@ func (m settingsModel) openBackupInitDialog() (settingsModel, tea.Cmd) {
 	return m, cmd
 }
 
-func (m settingsModel) updateBackupInitKey(v tea.KeyMsg) (settingsModel, tea.Cmd) {
+func (m settingsModel) updateBackupInitKey(v tea.KeyPressMsg) (settingsModel, tea.Cmd) {
 	key := v.String()
 	switch key {
 	case "esc":
@@ -1034,7 +1034,7 @@ func (m settingsModel) startRollbackPreview() (settingsModel, tea.Cmd) {
 	}
 }
 
-func (m settingsModel) updateBackupRollbackKey(v tea.KeyMsg) (settingsModel, tea.Cmd) {
+func (m settingsModel) updateBackupRollbackKey(v tea.KeyPressMsg) (settingsModel, tea.Cmd) {
 	key := v.String()
 	switch key {
 	case "?":
@@ -1077,7 +1077,7 @@ func (m settingsModel) updateBackupRollbackKey(v tea.KeyMsg) (settingsModel, tea
 		}
 		m.backup.rollback.cursor = (m.backup.rollback.cursor + delta + 3) % 3
 		return m, nil
-	case " ":
+	case "space":
 		switch m.backup.rollback.cursor {
 		case 0:
 			if m.backup.rollback.overwriteProjects {
@@ -1133,7 +1133,7 @@ func (m settingsModel) updateBackupMouse(target string) (settingsModel, tea.Cmd)
 	case "backup:back":
 		return m.updateBackupSubpage(uiKey("esc"))
 	case "backup:save":
-		return m.updateBackupSubpage(tea.KeyMsg{Type: tea.KeyCtrlS})
+		return m.updateBackupSubpage(uiKey("ctrl+s"))
 	case "backup:now":
 		return m.updateBackupSubpage(uiKey("b"))
 	case "backup:config":

@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/muesli/termenv"
 )
 
 func testSessionID(ch byte) string {
@@ -45,9 +45,9 @@ func testManagedHome(t *testing.T) string {
 func TestStoppedPreviewSaveLoadAttributionAndSanitization(t *testing.T) {
 	t.Setenv("TERM", "xterm-256color")
 	root := testManagedHome(t)
-	oldProfile := lipgloss.ColorProfile()
-	t.Cleanup(func() { lipgloss.SetColorProfile(oldProfile) })
-	lipgloss.SetColorProfile(termenv.TrueColor)
+	oldProfile := lipgloss.Writer.Profile
+	t.Cleanup(func() { lipgloss.Writer.Profile = oldProfile })
+	lipgloss.Writer.Profile = colorprofile.TrueColor
 
 	id := testSessionID('a')
 	target := previewTarget{
@@ -872,21 +872,21 @@ func TestStoppedPreviewUIDisplayDividerFastSwitchAndNarrow(t *testing.T) {
 	if len(runCmds(followUp)) != 0 {
 		t.Fatal("stopped preview scheduled background polling")
 	}
-	view := model.View()
+	view := model.View().Content
 	if !strings.Contains(view, "ALPHA-BOTTOM") || !strings.Contains(view, "Last screen · 14:32") {
 		t.Fatalf("expected Alpha stopped preview and divider label:\n%s", view)
 	}
 
 	// Mouse wheel up on right pane scrolls the stopped snapshot and shows ↑ N above.
 	g := model.sessionGeometry()
-	step(tea.MouseMsg{X: g.left + 4, Y: g.top + 1, Button: tea.MouseButtonWheelUp})
-	if model.preview.offset != 1 || !strings.Contains(model.View(), "Last screen · 14:32 · ↑ ") {
-		t.Fatalf("scroll on stopped preview failed:\n%s", model.View())
+	step(tea.MouseWheelMsg{X: g.left + 4, Y: g.top + 1, Button: tea.MouseWheelUp})
+	if model.preview.offset != 1 || !strings.Contains(model.View().Content, "Last screen · 14:32 · ↑ ") {
+		t.Fatalf("scroll on stopped preview failed:\n%s", model.View().Content)
 	}
 
 	// Move to Beta -> immediately clears Alpha; cross-day timestamp + truncated shown.
 	cmdB := step(uiKey("down"))
-	if strings.Contains(model.View(), "ALPHA-BOTTOM") || model.preview.offset != 0 {
+	if strings.Contains(model.View().Content, "ALPHA-BOTTOM") || model.preview.offset != 0 {
 		t.Fatal("switching to Beta retained Alpha's screen or offset")
 	}
 	var msgB tea.Msg
@@ -899,7 +899,7 @@ func TestStoppedPreviewUIDisplayDividerFastSwitchAndNarrow(t *testing.T) {
 	// Fast switch Beta -> Alpha before Beta's result arrives; late Beta result must be dropped!
 	cmdA2 := step(uiKey("up"))
 	step(msgB)
-	if strings.Contains(model.View(), "BETA-LAST-SCREEN") {
+	if strings.Contains(model.View().Content, "BETA-LAST-SCREEN") {
 		t.Fatal("late Beta stopped preview leaked into Alpha")
 	}
 	for _, m := range runCmds(cmdA2) {
@@ -907,7 +907,7 @@ func TestStoppedPreviewUIDisplayDividerFastSwitchAndNarrow(t *testing.T) {
 			step(m)
 		}
 	}
-	if !strings.Contains(model.View(), "ALPHA-BOTTOM") {
+	if !strings.Contains(model.View().Content, "ALPHA-BOTTOM") {
 		t.Fatal("Alpha did not render after fast switch back")
 	}
 
@@ -918,7 +918,7 @@ func TestStoppedPreviewUIDisplayDividerFastSwitchAndNarrow(t *testing.T) {
 			step(m)
 		}
 	}
-	if v := model.View(); !strings.Contains(v, "BETA-LAST-SCREEN") || !strings.Contains(v, "Last screen · Nov 25 09:05 · truncated") {
+	if v := model.View().Content; !strings.Contains(v, "BETA-LAST-SCREEN") || !strings.Contains(v, "Last screen · Nov 25 09:05 · truncated") {
 		t.Fatalf("expected Beta cross-day truncated label:\n%s", v)
 	}
 
@@ -929,7 +929,7 @@ func TestStoppedPreviewUIDisplayDividerFastSwitchAndNarrow(t *testing.T) {
 			step(m)
 		}
 	}
-	if v := model.View(); !strings.Contains(v, "Terminal stopped") || strings.Contains(v, "Last screen") {
+	if v := model.View().Content; !strings.Contains(v, "Terminal stopped") || strings.Contains(v, "Last screen") {
 		t.Fatalf("expected Terminal stopped placeholder:\n%s", v)
 	}
 
@@ -943,7 +943,7 @@ func TestStoppedPreviewUIDisplayDividerFastSwitchAndNarrow(t *testing.T) {
 			step(m)
 		}
 	}
-	if v := model.View(); strings.Contains(v, "ALPHA-BOTTOM") || !strings.Contains(v, "Terminal stopped") {
+	if v := model.View().Content; strings.Contains(v, "ALPHA-BOTTOM") || !strings.Contains(v, "Terminal stopped") {
 		t.Fatalf("new run reused previous run's screen:\n%s", v)
 	}
 
@@ -966,7 +966,7 @@ func TestStoppedPreviewUIDisplayDividerFastSwitchAndNarrow(t *testing.T) {
 			step(m)
 		}
 	}
-	asciiView := model.View()
+	asciiView := model.View().Content
 	if !strings.Contains(asciiView, "Last screen . 14:32") {
 		t.Fatalf("expected ASCII divider label:\n%s", asciiView)
 	}

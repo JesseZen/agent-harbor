@@ -1,10 +1,10 @@
 package main
 
 import (
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"fmt"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
-	"github.com/muesli/termenv"
+	"github.com/charmbracelet/colorprofile"
 	"os"
 	"path/filepath"
 	"strings"
@@ -60,11 +60,11 @@ func TestFeedbackTextAndRecovery(t *testing.T) {
 		if strings.Contains(m.feedbackLine(), "! details") {
 			t.Fatal("unavailable shortcut advertised")
 		}
-		dismissed, _ := m.Update(tea.KeyMsg{Type: tea.KeyCtrlG})
+		dismissed, _ := m.Update(tea.KeyPressMsg{Code: 'g', Mod: tea.ModCtrl})
 		if dismissed.(harborModel).notice != "" || dismissed.(harborModel).screen != screen {
 			t.Fatal("text field dismissal")
 		}
-		n, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("!")})
+		n, _ := m.Update(tea.KeyPressMsg{Code: '!', Text: "!"})
 		if n.(harborModel).input.Value() != "!" || n.(harborModel).screen != screen {
 			t.Fatal(screen)
 		}
@@ -74,22 +74,22 @@ func TestFeedbackTextAndRecovery(t *testing.T) {
 	m.screen = "magpie"
 	m.notice = "failure"
 	m.noticeCanStart = true
-	n, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("!")})
-	n, cmd := n.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s")})
+	n, _ := m.Update(tea.KeyPressMsg{Code: '!', Text: "!"})
+	n, cmd := n.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
 	if cmd != nil || n.(harborModel).screen != "magpie-confirm" {
 		t.Fatal("start must require confirmation")
 	}
 	m.reports = []instanceReport{{Health: "offline", Detail: "object failure"}}
-	n, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlG})
+	n, _ = m.Update(tea.KeyPressMsg{Code: 'g', Mod: tea.ModCtrl})
 	if n.(harborModel).notice != "" || n.(harborModel).reports[0].Health != "offline" {
 		t.Fatal("dismiss altered fault")
 	}
 }
 
 func TestFeedbackVisual(t *testing.T) {
-	old := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	defer lipgloss.SetColorProfile(old)
+	old := lipgloss.Writer.Profile
+	lipgloss.Writer.Profile = colorprofile.TrueColor
+	defer func() { lipgloss.Writer.Profile = old }()
 	for _, size := range [][2]int{{60, 20}, {100, 30}, {160, 45}} {
 		m := newHarborModel(&fakeApplicationService{})
 		m.width = size[0]
@@ -100,7 +100,7 @@ func TestFeedbackVisual(t *testing.T) {
 			if screen == "error" {
 				m.scroll = m.scrollLimit()
 			}
-			view := m.View()
+			view := m.View().Content
 			if len(strings.Split(view, "\n")) > size[1] {
 				t.Fatal("height overflow")
 			}
@@ -136,7 +136,7 @@ func TestFeedbackTerminalProbe(t *testing.T) {
 	m.screen = "magpie"
 	m.reports = []instanceReport{{magpieInstance: magpieInstance{ID: "external-fixture", Kind: "external", Name: "Fixture gateway"}, Health: "offline", Detail: strings.Repeat("Synthetic gateway unavailable. ", 80) + "END_ERROR"}}
 	m.notice = managementFailure(m.reports[0])
-	if _, err := tea.NewProgram(m, tea.WithAltScreen()).Run(); err != nil {
+	if _, err := tea.NewProgram(m).Run(); err != nil {
 		t.Fatal(err)
 	}
 }

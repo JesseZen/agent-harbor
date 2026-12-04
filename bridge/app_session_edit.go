@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 const (
@@ -179,16 +179,17 @@ func (m harborModel) claudeSessionModelInput(msg tea.Msg) (tea.Model, tea.Cmd, b
 	case claudeRestartScreen:
 		key := ""
 		switch v := msg.(type) {
-		case tea.KeyMsg:
+		case tea.KeyPressMsg:
 			key = v.String()
 		case tea.MouseMsg:
-			if v.Button == tea.MouseButtonWheelDown {
+			event := toUIMouseEvent(v)
+			if event.Kind == uiMouseWheel && event.Button == tea.MouseWheelDown {
 				key = "down"
-			} else if v.Button == tea.MouseButtonWheelUp {
+			} else if event.Kind == uiMouseWheel && event.Button == tea.MouseWheelUp {
 				key = "up"
-			} else if v.Action == tea.MouseActionPress && v.Button == tea.MouseButtonLeft {
+			} else if event.Kind == uiMouseClick && event.Button == tea.MouseLeft {
 				p, _ := m.claudeSessionModelPage()
-				key = strings.TrimPrefix(p.target(v.X, v.Y), "claude-restart:")
+				key = strings.TrimPrefix(p.target(event.X, event.Y), "claude-restart:")
 			}
 		}
 		switch key {

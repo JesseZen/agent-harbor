@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/muesli/termenv"
 )
 
 func previewFixture(id string) sessionView {
@@ -65,18 +65,18 @@ func TestPreviewGenerationAndNarrowLayout(t *testing.T) {
 		t.Fatal("late alpha response was applied, or current alpha never scheduled")
 	}
 	step(readLatest())
-	if !strings.Contains(model.View(), "frame-alpha") || len(service.reads) != 2 {
+	if !strings.Contains(model.View().Content, "frame-alpha") || len(service.reads) != 2 {
 		t.Fatal("current alpha did not render")
 	}
 	step(tea.WindowSizeMsg{Width: 88, Height: 30})
-	if cmd := step(previewDue(latest)); cmd != nil || model.preview.target.id != "" || strings.Contains(model.View(), "frame-alpha") || model.cursor != 0 {
+	if cmd := step(previewDue(latest)); cmd != nil || model.preview.target.id != "" || strings.Contains(model.View().Content, "frame-alpha") || model.cursor != 0 {
 		t.Fatal("narrow view leaked or polled preview")
 	}
 	step(tea.WindowSizeMsg{Width: 102, Height: 30})
 	model.preview.frame.lines = []string{"DISCARDED-TERMINAL"}
 	model.sessions[0].Runtime.Terminal = "replacement"
 	step(nil)
-	if model.preview.target.terminal != "replacement" || strings.Contains(model.View(), "DISCARDED-TERMINAL") {
+	if model.preview.target.terminal != "replacement" || strings.Contains(model.View().Content, "DISCARDED-TERMINAL") {
 		t.Fatal("terminal replacement retained the previous screen")
 	}
 	step(uiKey("?"))
@@ -197,9 +197,9 @@ func TestPreviewReadsOnlyVerifiedPane(t *testing.T) {
 
 func TestPreviewSanitizesAndCropsVisibleScreen(t *testing.T) {
 	t.Setenv("TERM", "xterm-256color")
-	old := lipgloss.ColorProfile()
-	t.Cleanup(func() { lipgloss.SetColorProfile(old) })
-	lipgloss.SetColorProfile(termenv.TrueColor)
+	old := lipgloss.Writer.Profile
+	t.Cleanup(func() { lipgloss.Writer.Profile = old })
+	lipgloss.Writer.Profile = colorprofile.TrueColor
 	text := "\x1b[31m  中e\u0301👩‍💻\r\n\n\x1b]52;fixture-payload\a\u009dhidden\u009c\x1bPdiscard\aignore\x1b\\\u009fsecret\x1b\\\x1b[H\x1bc\x1b[48;2;30;40;50;38;5;202mTAIL\x1b[0m\n   \n"
 	frame := parsePreview(text, false)
 	plain := ansi.Strip(strings.Join(frame.lines, "\n"))
@@ -225,9 +225,9 @@ func TestSessionColumnsAndMotion(t *testing.T) {
 			t.Fatal(g)
 		}
 	}
-	old := lipgloss.ColorProfile()
-	t.Cleanup(func() { lipgloss.SetColorProfile(old) })
-	lipgloss.SetColorProfile(termenv.TrueColor)
+	old := lipgloss.Writer.Profile
+	t.Cleanup(func() { lipgloss.Writer.Profile = old })
+	lipgloss.Writer.Profile = colorprofile.TrueColor
 	service := &previewServiceFixture{}
 	model := newHarborModel(service)
 	t.Cleanup(model.cancelRefresh)
@@ -283,14 +283,14 @@ func TestPreviewResponsiveMetadataAndMouse(t *testing.T) {
 		next, _ := model.Update(msg)
 		model = next.(harborModel)
 	}
-	step(tea.MouseMsg{X: geometry.left + 3, Y: geometry.top, Button: tea.MouseButtonWheelUp})
-	if model.cursor != 0 || model.preview.offset != 1 || strings.Contains(model.View(), "BOTTOM-FIXTURE") {
+	step(tea.MouseWheelMsg{X: geometry.left + 3, Y: geometry.top, Button: tea.MouseWheelUp})
+	if model.cursor != 0 || model.preview.offset != 1 || strings.Contains(model.View().Content, "BOTTOM-FIXTURE") {
 		t.Fatal("preview scroll changed the selection or did not crop the screen")
 	}
 	for i := 0; i < 35; i++ {
 		model.sessions = append(model.sessions, previewFixture(fmt.Sprintf("extra-%02d", i)))
 	}
-	step(tea.MouseMsg{X: 2, Y: geometry.top, Button: tea.MouseButtonWheelDown})
+	step(tea.MouseWheelMsg{X: 2, Y: geometry.top, Button: tea.MouseWheelDown})
 	_, _, scrollTop := model.sessionListPlan(geometry)
 	if scrollTop == 0 || model.cursor != 0 || model.preview.offset != 1 || model.preview.target.id != "alpha" {
 		t.Fatalf("left list wheel did not scroll viewport independently: scrollTop=%d cursor=%d offset=%d target=%q", scrollTop, model.cursor, model.preview.offset, model.preview.target.id)

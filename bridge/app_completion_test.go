@@ -1,10 +1,10 @@
 package main
 
 import (
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/muesli/termenv"
 	"reflect"
 	"runtime"
 	"strings"
@@ -62,8 +62,8 @@ func TestSettingsHelpPreservesDraftAndError(t *testing.T) {
 	m.values.Harbor = "prefix+t"
 	n, _ := m.Update(uiKey("?"))
 	got := n.(settingsModel)
-	if !got.help || !strings.Contains(got.View(), "Navigation") {
-		t.Fatal(got.View())
+	if !got.help || !strings.Contains(got.View().Content, "Navigation") {
+		t.Fatal(got.View().Content)
 	}
 	n, _ = got.Update(uiKey("esc"))
 	got = n.(settingsModel)
@@ -76,7 +76,7 @@ func TestMagpieConfirmationUsesDirectKeysWithoutFooterSelection(t *testing.T) {
 	m.screen = "magpie-confirm"
 	m.uiFocus = "conn:esc"
 	m.action = "stop"
-	n, _ := m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	n, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	m = n.(harborModel)
 	if m.screen != "magpie-confirm" || m.uiFocus != "conn:esc" {
 		t.Fatal("Tab changed confirmation state")
@@ -118,17 +118,17 @@ func TestSessionCompactRowsKeepWarningAndMouseTarget(t *testing.T) {
 }
 
 func TestTerminalColorCapabilityAndASCIIGeometry(t *testing.T) {
-	old := lipgloss.ColorProfile()
-	defer lipgloss.SetColorProfile(old)
-	for _, profile := range []termenv.Profile{termenv.ANSI, termenv.ANSI256, termenv.Ascii} {
-		lipgloss.SetColorProfile(profile)
+	old := lipgloss.Writer.Profile
+	defer func() { lipgloss.Writer.Profile = old }()
+	for _, profile := range []colorprofile.Profile{colorprofile.ANSI, colorprofile.ANSI256, colorprofile.ASCII} {
+		lipgloss.Writer.Profile = profile
 		p := newUIPage(60, 5)
 		p.line(highlightSearch("Harbor", "Har"))
 		view := p.view()
 		if strings.Contains(view, ";2;") {
 			t.Fatal("forced truecolor", profile, view)
 		}
-		if profile == termenv.Ascii && strings.Contains(view, "\x1b[") {
+		if profile == colorprofile.ASCII && strings.Contains(view, "\x1b[") {
 			t.Fatal("monochrome emitted color")
 		}
 	}
@@ -149,9 +149,11 @@ func settleApp(m tea.Model, cmd tea.Cmd) tea.Model {
 	if cmd == nil {
 		return m
 	}
-	name := runtime.FuncForPC(reflect.ValueOf(cmd).Pointer()).Name()
-	if strings.Contains(name, "bubbletea.Tick.") || strings.Contains(name, "bubbletea.Every.") || strings.Contains(name, ".waitView.") {
-		return m
+	if cmd != nil {
+		name := runtime.FuncForPC(reflect.ValueOf(cmd).Pointer()).Name()
+		if strings.Contains(name, "bubbletea/v2.Tick.") || strings.Contains(name, "bubbletea/v2.Every.") || strings.Contains(name, ".waitView.") {
+			return m
+		}
 	}
 	msg := cmd()
 	if batch, ok := msg.(tea.BatchMsg); ok {
@@ -200,14 +202,14 @@ func TestSettingsHelpClampsScroll(t *testing.T) {
 		t.Fatal("navigation swallowed help")
 	}
 	for range 100 {
-		n, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+		n, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 		m = n.(settingsModel)
 	}
 	end := m.scroll
 	if end == 0 {
 		t.Fatal("fixture did not overflow")
 	}
-	n, _ = m.Update(tea.KeyMsg{Type: tea.KeyUp})
+	n, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
 	m = n.(settingsModel)
 	if m.scroll != end-1 {
 		t.Fatal("overscroll swallowed Up", end, m.scroll)
@@ -269,7 +271,7 @@ func TestASCIIFallbackCoversSharedPages(t *testing.T) {
 	m.height = 24
 	for _, screen := range []string{"new-form", "new-cli", "new-name", "new-connection", "new-recovery", "new-instance", "new-catalog"} {
 		m.screen = screen
-		for _, r := range m.View() {
+		for _, r := range m.View().Content {
 			if r > 127 {
 				t.Fatalf("%s has unsupported chrome %q", screen, r)
 			}
@@ -318,7 +320,7 @@ func TestProfileRowMouseSelectsTheClickedProfile(t *testing.T) {
 				if p.target(hit.X, hit.Y) != hit.ID {
 					t.Fatal("row hidden by another hit")
 				}
-				n, c := m.Update(tea.MouseMsg{X: hit.X, Y: hit.Y, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+				n, c := m.Update(tea.MouseClickMsg{X: hit.X, Y: hit.Y, Button: tea.MouseLeft})
 				m = settleApp(n, c).(harborModel)
 				found = true
 				break
@@ -339,7 +341,7 @@ func TestSuspendUsesFrameworkWithoutDiscardingDraft(t *testing.T) {
 	m.draft.Name = "unsaved"
 	m.servicePending = true
 	m.refreshing = false
-	n, c := m.Update(tea.KeyMsg{Type: tea.KeyCtrlZ})
+	n, c := m.Update(tea.KeyPressMsg{Code: 'z', Mod: tea.ModCtrl})
 	got := n.(harborModel)
 	if c == nil || got.draft.Name != "unsaved" || !got.servicePending {
 		t.Fatal("suspend lost pending task or draft")
@@ -352,11 +354,11 @@ func TestSuspendUsesFrameworkWithoutDiscardingDraft(t *testing.T) {
 		t.Fatal("resume did not refresh runtime")
 	}
 	settings := settingsModel{editing: true}
-	_, c = settings.Update(tea.KeyMsg{Type: tea.KeyCtrlZ})
+	_, c = settings.Update(tea.KeyPressMsg{Code: 'z', Mod: tea.ModCtrl})
 	if c == nil {
 		t.Fatal("editing intercepted suspend")
 	}
-	_, c = (onboardingModel{busy: true}).Update(tea.KeyMsg{Type: tea.KeyCtrlZ})
+	_, c = (onboardingModel{busy: true}).Update(tea.KeyPressMsg{Code: 'z', Mod: tea.ModCtrl})
 	if c == nil {
 		t.Fatal("onboarding intercepted suspend")
 	}
@@ -370,7 +372,7 @@ func TestRecoveryReviewShowsReviewedModelInsteadOfInitialChoice(t *testing.T) {
 	m.action = "query-resume"
 	m.reviewed = session{Mode: "magpie", CLI: "codex", InstanceID: "managed", MagpieModel: "group/original"}
 	m.reviewedSelection = &codexSelection{Model: "provider/current", Effort: "high"}
-	view := cleanUI(m.View())
+	view := cleanUI(m.View().Content)
 	if !strings.Contains(view, "provider/current · high") || strings.Contains(view, "group/original") {
 		t.Fatal(view)
 	}

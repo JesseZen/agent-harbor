@@ -10,8 +10,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -175,7 +175,7 @@ func (p directoryPicker) matches() []directoryEntry {
 	}
 	return out
 }
-func (m harborModel) updateDirectory(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m harborModel) updateDirectory(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	p := &m.picker
 	key := msg.String()
 	rows := p.matches()
@@ -549,15 +549,15 @@ func (m harborModel) directoryPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 		return m, nil, true
 	}
 	if mouse, ok := msg.(tea.MouseMsg); ok {
-		if mouse.Action == tea.MouseActionPress {
-			if mouse.Button == tea.MouseButtonLeft {
-				return activate(page.target(mouse.X, mouse.Y))
-			}
+		event := toUIMouseEvent(mouse)
+		if event.Kind == uiMouseClick && event.Button == tea.MouseLeft {
+			return activate(page.target(event.X, event.Y))
+		}
+		if event.Kind == uiMouseWheel {
 			key := ""
-			if mouse.Button == tea.MouseButtonWheelDown {
+			if event.Button == tea.MouseWheelDown {
 				key = "down"
-			}
-			if mouse.Button == tea.MouseButtonWheelUp {
+			} else if event.Button == tea.MouseWheelUp {
 				key = "up"
 			}
 			if key != "" {
@@ -567,7 +567,7 @@ func (m harborModel) directoryPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 		}
 		return m, nil, true
 	}
-	key, ok := msg.(tea.KeyMsg)
+	key, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		return m, nil, false
 	}

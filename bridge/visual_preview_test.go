@@ -1,9 +1,9 @@
 package main
 
 import (
+	"charm.land/lipgloss/v2"
 	"fmt"
-	"github.com/charmbracelet/lipgloss"
-	"github.com/muesli/termenv"
+	"github.com/charmbracelet/colorprofile"
 	"os"
 	"strings"
 	"testing"
@@ -15,10 +15,10 @@ func TestVisualPreview(t *testing.T) {
 	if out == "" {
 		t.Skip("opt-in visual fixture")
 	}
-	lipgloss.SetColorProfile(termenv.TrueColor)
+	lipgloss.Writer.Profile = colorprofile.TrueColor
 	for _, size := range [][2]int{{60, 20}, {100, 30}, {160, 45}} {
 		intro := onboardingModel{width: size[0], height: size[1], report: onboardingReport{Ready: true, Herdr: "herdr 0.9.5 · Ready", Codex: "codex-cli 0.167.0 · Ready", Magpie: "magpie 0.1.3528 · Ready"}}
-		os.WriteFile(fmt.Sprintf("%s/onboarding-%d.ansi", out, size[0]), []byte(intro.View()), 0600)
+		os.WriteFile(fmt.Sprintf("%s/onboarding-%d.ansi", out, size[0]), []byte(intro.View().Content), 0600)
 		for _, screen := range []string{"sessions", "detail", "new-review", "magpie", "confirm", "error"} {
 			m := newHarborModel(&fakeApplicationService{})
 			m.width = size[0]
@@ -33,7 +33,7 @@ func TestVisualPreview(t *testing.T) {
 			if screen == "error" {
 				m.notice = "Gateway offline. Start the managed instance from Magpie (m → s), then retry. The conversation and selected connection have been kept."
 			}
-			os.WriteFile(fmt.Sprintf("%s/%s-%d.ansi", out, screen, size[0]), []byte(strings.ReplaceAll(m.View(), "\n", "\r\n")), 0600)
+			os.WriteFile(fmt.Sprintf("%s/%s-%d.ansi", out, screen, size[0]), []byte(strings.ReplaceAll(m.View().Content, "\n", "\r\n")), 0600)
 		}
 	}
 }

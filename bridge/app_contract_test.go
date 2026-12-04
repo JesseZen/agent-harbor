@@ -1,7 +1,7 @@
 package main
 
 import (
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"testing"
 	"time"
 )
@@ -24,7 +24,7 @@ func TestContextHelpRestoresParentControlAfterMouseBack(t *testing.T) {
 	p, _ := m.secondaryPage()
 	for _, r := range p.Hits {
 		if r.ID == "secondary:esc" {
-			n, _ = m.Update(tea.MouseMsg{X: r.X, Y: r.Y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+			n, _ = m.Update(tea.MouseClickMsg{X: r.X, Y: r.Y, Button: tea.MouseLeft})
 			m = n.(harborModel)
 			break
 		}
@@ -41,7 +41,7 @@ func TestSecondaryBackReturnsFocusToSessionList(t *testing.T) {
 	p, _ := m.secondaryPage()
 	for _, r := range p.Hits {
 		if r.ID == "secondary:esc" {
-			n, _ := m.Update(tea.MouseMsg{X: r.X, Y: r.Y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+			n, _ := m.Update(tea.MouseClickMsg{X: r.X, Y: r.Y, Button: tea.MouseLeft})
 			m = n.(harborModel)
 			break
 		}
@@ -56,8 +56,8 @@ func TestTabLeavesSelectorFocusUnchanged(t *testing.T) {
 	m.screen = "new-catalog"
 	m.draft.Instance = "fixture"
 	m.models = []catalogModel{{ID: "test"}}
-	for _, key := range []tea.KeyType{tea.KeyTab, tea.KeyShiftTab} {
-		next, cmd := m.Update(tea.KeyMsg{Type: key})
+	for _, key := range []tea.KeyPressMsg{{Code: tea.KeyTab}, {Code: tea.KeyTab, Mod: tea.ModShift}} {
+		next, cmd := m.Update(key)
 		if cmd != nil || next.(harborModel).uiFocus != m.uiFocus {
 			t.Fatal("Tab changed selector focus")
 		}

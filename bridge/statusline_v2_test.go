@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -224,7 +224,7 @@ func TestAGYStatusLineInheritDefaultVsHarborAndNarrowWrapping(t *testing.T) {
 	}
 	for _, size := range [][2]int{{160, 45}, {100, 30}, {80, 24}, {60, 24}} {
 		state, _ = state.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-		if frame := cleanUI(state.View()); !strings.Contains(frame, "Status line") || !strings.Contains(frame, "Harbor") {
+		if frame := cleanUI(state.View().Content); !strings.Contains(frame, "Status line") || !strings.Contains(frame, "Harbor") {
 			t.Fatalf("AGY Options missing Status line at %dx%d:\n%s", size[0], size[1], frame)
 		}
 	}

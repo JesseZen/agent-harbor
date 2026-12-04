@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -39,7 +39,7 @@ func (m settingsModel) nextHerdrControl(delta int) int {
 	return rows[(at+delta+len(rows))%len(rows)]
 }
 
-func (m settingsModel) updateHerdrSubpage(v tea.KeyMsg) (settingsModel, tea.Cmd) {
+func (m settingsModel) updateHerdrSubpage(v tea.KeyPressMsg) (settingsModel, tea.Cmd) {
 	key := v.String()
 	if m.herdrSearching {
 		switch key {
@@ -60,12 +60,10 @@ func (m settingsModel) updateHerdrSubpage(v tea.KeyMsg) (settingsModel, tea.Cmd)
 			if r := []rune(m.herdrQuery); len(r) > 0 {
 				m.herdrQuery = string(r[:len(r)-1])
 			}
-		case " ":
+		case "space":
 			m.herdrQuery += " "
 		default:
-			if v.Type == tea.KeyRunes {
-				m.herdrQuery += string(v.Runes)
-			}
+			m.herdrQuery += v.Text
 		}
 		m.scroll = 0
 		return m, nil

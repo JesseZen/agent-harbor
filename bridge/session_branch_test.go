@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -116,11 +116,11 @@ func TestSessionsContextToggleAndSearch(t *testing.T) {
 		model = next.(harborModel)
 	}
 	step("o")
-	if !model.previewExpanded || model.screen != "sessions" || !strings.Contains(model.View(), "/fixture/nested/project") || !strings.Contains(model.View(), "codex · Magpie · fixture-instance/provider/model-name · Unbound") || strings.Count(model.View(), "fixture-topic") != 1 {
-		t.Fatal(model.View())
+	if !model.previewExpanded || model.screen != "sessions" || !strings.Contains(model.View().Content, "/fixture/nested/project") || !strings.Contains(model.View().Content, "codex · Magpie · fixture-instance/provider/model-name · Unbound") || strings.Count(model.View().Content, "fixture-topic") != 1 {
+		t.Fatal(model.View().Content)
 	}
 	step("o")
-	if model.previewExpanded || strings.Contains(model.View(), "fixture-instance/provider/") || !strings.Contains(model.View(), "codex · Magpie · model-name") {
+	if model.previewExpanded || strings.Contains(model.View().Content, "fixture-instance/provider/") || !strings.Contains(model.View().Content, "codex · Magpie · model-name") {
 		t.Fatal("did not collapse")
 	}
 	step("/")

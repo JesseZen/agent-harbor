@@ -369,7 +369,7 @@ fi
 	result := next.(harborModel)
 	next, _ = result.Update(uiKey("esc"))
 	m = next.(harborModel)
-	if m.screen != "accounts" || !m.currentAccount("primary") || len(m.accountSnapshot.Accounts) != 2 || !strings.Contains(m.View(), "82%") {
+	if m.screen != "accounts" || !m.currentAccount("primary") || len(m.accountSnapshot.Accounts) != 2 || !strings.Contains(m.View().Content, "82%") {
 		t.Fatal("blocked login cleared the existing account or quota")
 	}
 	if !strings.Contains(result.accountResult, running.Name+": Herdr") || strings.Contains(result.accountResult, "Login: unconfirmed") {

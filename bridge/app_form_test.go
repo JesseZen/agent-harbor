@@ -1,11 +1,11 @@
 package main
 
 import (
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"errors"
 	"fmt"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
-	"github.com/muesli/termenv"
+	"github.com/charmbracelet/colorprofile"
 	"os"
 	"strings"
 	"testing"
@@ -57,7 +57,7 @@ func TestFormFailurePreservesDraftAndStaleResult(t *testing.T) {
 	m, f := formFixture()
 	m.draft.Name = "keep"
 	m.generation = 8
-	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	f.Err = errors.New("create unavailable")
 	next, _ = next.Update(cmd())
 	n := next.(harborModel)
@@ -94,9 +94,9 @@ func TestFormConnectionCancelRestoresTupleAndAckNeverCreates(t *testing.T) {
 	}
 }
 func TestFormPracticalSizesAndVisual(t *testing.T) {
-	old := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	defer lipgloss.SetColorProfile(old)
+	old := lipgloss.Writer.Profile
+	lipgloss.Writer.Profile = colorprofile.TrueColor
+	defer func() { lipgloss.Writer.Profile = old }()
 	for _, size := range [][2]int{{60, 20}, {100, 30}, {160, 45}} {
 		for _, mode := range []string{"local", "magpie"} {
 			m, _ := formFixture()
@@ -106,7 +106,7 @@ func TestFormPracticalSizesAndVisual(t *testing.T) {
 			m.draft.Model = "relay-a/test-model"
 			m.draft.Directory = "/projects/日本語/" + strings.Repeat("long-project/", 12)
 			m.draft.Name = "作業 " + strings.Repeat("name", 24)
-			view := m.View()
+			view := m.View().Content
 			for _, v := range []string{"Project", "Client", "Connection", "Name", "Create", "Cancel", "↵ open"} {
 				if !strings.Contains(cleanUI(view), v) {
 					t.Fatalf("%v missing %s: %s", size, v, view)
@@ -123,12 +123,12 @@ func TestFormPracticalSizesAndVisual(t *testing.T) {
 			if out := os.Getenv("HARBOR_VISUAL_OUT"); out != "" {
 				for _, focus := range []int{formProject, formName} {
 					m.formFocus = focus
-					os.WriteFile(fmt.Sprintf("%s/form-focus%d-%s-%d.ansi", out, focus, mode, size[0]), []byte(m.View()), 0600)
+					os.WriteFile(fmt.Sprintf("%s/form-focus%d-%s-%d.ansi", out, focus, mode, size[0]), []byte(m.View().Content), 0600)
 				}
 				m.screen = "new-name"
 				m.input.SetValue("draft ! q 日本語")
 				m.input.Focus()
-				os.WriteFile(fmt.Sprintf("%s/form-edit-%s-%d.ansi", out, mode, size[0]), []byte(m.View()), 0600)
+				os.WriteFile(fmt.Sprintf("%s/form-edit-%s-%d.ansi", out, mode, size[0]), []byte(m.View().Content), 0600)
 				if e := os.WriteFile(fmt.Sprintf("%s/form-%s-%d.ansi", out, mode, size[0]), []byte(view), 0600); e != nil {
 					t.Fatal(e)
 				}
@@ -143,7 +143,7 @@ func TestFormDirectoryPickerSelectAndCancelStayLocal(t *testing.T) {
 	m.draft.Name = "keep"
 	m.environment.Directory = t.TempDir()
 	m.draft.Directory = m.environment.Directory
-	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	n := next.(harborModel)
 	if n.screen != "new-directory" {
 		t.Fatal(n.screen)
@@ -165,7 +165,7 @@ func TestFormCompactPopupFitsEveryControl(t *testing.T) {
 	m.height = 12
 	for _, focus := range []int{formProject, formOptions, formName, formCreate, formCancel} {
 		m.formFocus = focus
-		view := m.View()
+		view := m.View().Content
 		for _, text := range []string{"Project", "Client", "Connection", "Model", "Name", "Create", "Cancel"} {
 			if !strings.Contains(view, text) {
 				t.Fatal(text, view)
@@ -176,8 +176,8 @@ func TestFormCompactPopupFitsEveryControl(t *testing.T) {
 		}
 	}
 	m.notice = "Gateway unavailable"
-	if !strings.Contains(m.View(), "Details") {
-		t.Fatal(m.View())
+	if !strings.Contains(m.View().Content, "Details") {
+		t.Fatal(m.View().Content)
 	}
 }
 func TestFormNavigationAndCatalogFailurePreserveIntent(t *testing.T) {
@@ -185,11 +185,11 @@ func TestFormNavigationAndCatalogFailurePreserveIntent(t *testing.T) {
 	m.draft = sessionDraft{Directory: "/projects/harbor", Name: "custom", Connection: "magpie", Instance: "original", Model: "vanished"}
 	f.Reports = []instanceReport{{magpieInstance: magpieInstance{ID: "replacement"}}}
 	var model tea.Model = m
-	model, _ = model.Update(tea.KeyMsg{Type: tea.KeyUp})
+	model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyUp})
 	if model.(harborModel).formFocus != formName {
 		t.Fatal("up")
 	}
-	model, _ = model.Update(tea.KeyMsg{Type: tea.KeyDown})
+	model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	if model.(harborModel).formFocus != 0 {
 		t.Fatal("down")
 	}
@@ -203,7 +203,7 @@ func TestFormNavigationAndCatalogFailurePreserveIntent(t *testing.T) {
 		model = appKey(model, k)
 	}
 	// A failed catalog keeps the applied tuple and returns to the instance choices.
-	model, cmd := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	model, cmd := model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if cmd == nil {
 		t.Fatal("no catalog request", model.(harborModel).screen)
 	}
@@ -225,7 +225,7 @@ func TestFormNavigationAndCatalogFailurePreserveIntent(t *testing.T) {
 func TestFormNoColorFocusAndHelp(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	m, _ := formFixture()
-	view := m.View()
+	view := m.View().Content
 	if strings.Contains(view, "\x1b[") || !strings.Contains(view, "^S Create") {
 		t.Fatal(view)
 	}

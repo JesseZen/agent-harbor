@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 // --- Plugins Helpers, Filtering & List Building ---
@@ -610,7 +610,7 @@ func (m harborModel) extensionsPluginSyncPage() uiPage {
 
 // --- Plugins Input & Actions ---
 
-func (m harborModel) extensionsPluginsKeyInput(key tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
+func (m harborModel) extensionsPluginsKeyInput(key tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
 	k := key.String()
 
 	switch m.screen {

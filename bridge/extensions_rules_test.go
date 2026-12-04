@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/BurntSushi/toml"
-	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -251,7 +251,7 @@ func TestExtensionsRulesCreateAndPreview(t *testing.T) {
 	m := rulesTestModel(t, extensionScope{EnvKind: extEnvShared})
 	for _, width := range []int{41, 105} {
 		m.width, m.height = width, 24
-		view := ansi.Strip(m.View())
+		view := ansi.Strip(m.View().Content)
 		if !strings.Contains(view, "Press w to choose a project, or e") || !strings.Contains(view, "custom agents") {
 			t.Fatalf("missing Shared guidance at width %d:\n%s", width, view)
 		}
@@ -263,7 +263,7 @@ func TestExtensionsRulesCreateAndPreview(t *testing.T) {
 	m = settleApp(m, nextScope).(harborModel)
 	m = rulesTestKey(m, "a")
 	rulePath := filepath.Join(project, rulesFileName)
-	if view := ansi.Strip(m.View()); m.screen != "extensions-add" || !strings.Contains(strings.Join(strings.Fields(view), ""), rulePath) {
+	if view := ansi.Strip(m.View().Content); m.screen != "extensions-add" || !strings.Contains(strings.Join(strings.Fields(view), ""), rulePath) {
 		t.Fatalf("create form did not show Shared project destination:\n%s", view)
 	}
 	m = rulesTestKey(m, "esc")
@@ -287,11 +287,11 @@ func TestExtensionsRulesCreateAndPreview(t *testing.T) {
 		m = rulesTestKey(rulesTestKey(m, "a"), "tab")
 		m = rulesTestKey(m, "../escape")
 		m = rulesTestKey(m, "enter")
-		if view := ansi.Strip(m.View()); m.screen != "extensions-add" || !strings.Contains(view, "enter an agent name") {
+		if view := ansi.Strip(m.View().Content); m.screen != "extensions-add" || !strings.Contains(view, "enter an agent name") {
 			t.Fatalf("unsafe name accepted:\n%s", view)
 		}
 		m.input.SetValue("reviewer")
-		if view := ansi.Strip(m.View()); !strings.Contains(strings.Join(strings.Fields(view), ""), tc.path) {
+		if view := ansi.Strip(m.View().Content); !strings.Contains(strings.Join(strings.Fields(view), ""), tc.path) {
 			t.Fatalf("create form did not show full destination:\n%s", view)
 		}
 		m = rulesTestKey(m, "enter")
@@ -314,12 +314,12 @@ func TestExtensionsRulesCreateAndPreview(t *testing.T) {
 			t.Fatalf("AGY creation notice lost the agent name: %q", m.ext.notice)
 		}
 		m.ext.cursor = slices.IndexFunc(m.ext.rules.Entries, func(e rulesEntry) bool { return e.Path == tc.path })
-		if view := ansi.Strip(m.View()); !strings.Contains(view, "Describe this agent.") {
+		if view := ansi.Strip(m.View().Content); !strings.Contains(view, "Describe this agent.") {
 			t.Fatalf("wide preview missing file contents:\n%s", view)
 		}
 		m.width, m.height = 41, 20
 		m = rulesTestKey(m, "enter")
-		if view := ansi.Strip(m.View()); m.screen != "extensions-detail" || !strings.Contains(view, "Describe this agent.") {
+		if view := ansi.Strip(m.View().Content); m.screen != "extensions-detail" || !strings.Contains(view, "Describe this agent.") {
 			t.Fatalf("narrow details missing file contents:\n%s", view)
 		}
 	}
@@ -411,8 +411,8 @@ func TestExtensionsRulesEditorExitRefresh(t *testing.T) {
 	if entry := rulesTestEntry(t, *m.ext.rules, path); !entry.Exists || entry.Preview != "refreshed by editor\n" {
 		t.Fatalf("editor exit did not refresh cached preview: %+v", entry)
 	}
-	if m.screen != "extensions-detail" || !strings.Contains(ansi.Strip(m.View()), "refreshed by editor") {
-		t.Fatalf("editor exit did not refresh the open detail:\n%s", m.View())
+	if m.screen != "extensions-detail" || !strings.Contains(ansi.Strip(m.View().Content), "refreshed by editor") {
+		t.Fatalf("editor exit did not refresh the open detail:\n%s", m.View().Content)
 	}
 }
 
@@ -491,7 +491,7 @@ func TestExtensionsRulesDeclaredAgentNames(t *testing.T) {
 		m := rulesTestModel(t, scope)
 		m.ext.filter = "declared-review"
 		entries, count, _ := m.extBuildEntries()
-		if count != 2 || entries[0].rule.Path == entries[1].rule.Path || !strings.Contains(ansi.Strip(m.View()), "declared-review") {
+		if count != 2 || entries[0].rule.Path == entries[1].rule.Path || !strings.Contains(ansi.Strip(m.View().Content), "declared-review") {
 			t.Fatalf("declared names did not render or retain both search matches: %+v", entries)
 		}
 	}

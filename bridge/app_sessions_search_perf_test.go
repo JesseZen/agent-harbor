@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -46,7 +46,7 @@ func sessionSearchFrame(m harborModel, msg tea.Msg) harborModel {
 
 func sessionSearchTraffic(m harborModel) harborModel {
 	m = sessionSearchFrame(m, uiKey("needle"))
-	wheel := tea.MouseMsg{X: 30, Y: 14, Button: tea.MouseButtonWheelDown}
+	wheel := tea.MouseWheelMsg(tea.Mouse{X: 30, Y: 14, Button: tea.MouseWheelDown})
 	for i := range 200 {
 		switch i % 4 {
 		case 0:
@@ -54,7 +54,7 @@ func sessionSearchTraffic(m harborModel) harborModel {
 		case 1:
 			m = sessionSearchFrame(m, wheelBurstMsg{mouse: wheel, steps: 8})
 		case 2:
-			m = sessionSearchFrame(m, tea.KeyMsg{Type: tea.KeyBackspace})
+			m = sessionSearchFrame(m, uiKey("backspace"))
 		case 3:
 			m = sessionSearchFrame(m, wheel)
 		}
@@ -64,7 +64,7 @@ func sessionSearchTraffic(m harborModel) harborModel {
 
 func sessionSearchResultTraffic(m harborModel) harborModel {
 	m = sessionSearchFrame(m, uiKey("needl"))
-	wheel := tea.MouseMsg{X: 10, Y: 14, Button: tea.MouseButtonWheelDown}
+	wheel := tea.MouseWheelMsg(tea.Mouse{X: 10, Y: 14, Button: tea.MouseWheelDown})
 	for i := range 200 {
 		switch i % 4 {
 		case 0:
@@ -72,7 +72,7 @@ func sessionSearchResultTraffic(m harborModel) harborModel {
 		case 1:
 			m = sessionSearchFrame(m, wheelBurstMsg{mouse: wheel, steps: 8})
 		case 2:
-			m = sessionSearchFrame(m, tea.KeyMsg{Type: tea.KeyBackspace})
+			m = sessionSearchFrame(m, uiKey("backspace"))
 		case 3:
 			m = sessionSearchFrame(m, wheel)
 		}
@@ -126,7 +126,7 @@ func TestSessionsContentSearchNarrowWheel(t *testing.T) {
 	if !ok || !strings.Contains(ansi.Strip(cached), "late-match") {
 		t.Fatal("render did not cache the selected content notice")
 	}
-	wheel := tea.MouseMsg{X: 10, Y: g.top + 1, Button: tea.MouseButtonWheelDown}
+	wheel := tea.MouseWheelMsg(tea.Mouse{X: 10, Y: g.top + 1, Button: tea.MouseWheelDown})
 	start := time.Now()
 	for i := range 200 {
 		var msg tea.Msg = wheel
@@ -150,14 +150,14 @@ func TestSessionsContentSearchWheelHover(t *testing.T) {
 	m := sessionSearchFrame(sessionsSearchFixture(t), uiKey("needle"))
 	g := m.sessionGeometry()
 	x, y := 10, g.top+2
-	m = sessionSearchFrame(m, tea.MouseMsg{X: x, Y: y, Action: tea.MouseActionMotion})
+	m = sessionSearchFrame(m, tea.MouseMotionMsg(tea.Mouse{X: x, Y: y}))
 	before := m.rowHover
-	m = sessionSearchFrame(m, tea.MouseMsg{X: x, Y: y, Button: tea.MouseButtonWheelDown})
+	m = sessionSearchFrame(m, tea.MouseWheelMsg(tea.Mouse{X: x, Y: y, Button: tea.MouseWheelDown}))
 	want := m.cachedHitTarget(x, y)
 	if before == "" || want == "" || want == before || m.rowHover != want {
 		t.Fatalf("hover before=%q after=%q hit=%q", before, m.rowHover, want)
 	}
-	up := tea.MouseMsg{X: x, Y: y, Button: tea.MouseButtonWheelUp}
+	up := tea.MouseWheelMsg(tea.Mouse{X: x, Y: y, Button: tea.MouseWheelUp})
 	m = sessionSearchFrame(m, wheelBurstMsg{mouse: up, steps: -1000})
 	if m.mouseListStart != 0 || m.rowHover == "" {
 		t.Fatalf("fixture failed to return to the top with hover: scroll=%d hover=%q", m.mouseListStart, m.rowHover)
@@ -165,7 +165,7 @@ func TestSessionsContentSearchWheelHover(t *testing.T) {
 	const cached = "CLAMPED-WHEEL-VIEW"
 	m.hitCache.storeView(m.screen, m.width, m.height, m.rowHover, m.uiHover, cached)
 	next, _ := m.Update(up)
-	if got := next.View(); got != cached {
+	if got := next.View().Content; got != cached {
 		t.Fatal("clamped wheel rebuilt the frame")
 	}
 
@@ -211,6 +211,12 @@ func TestSessionsContentSearchMixedMouseFrames(t *testing.T) {
 	capture.after = func(msg tea.Msg, updated harborModel) {
 		wheel, ok := msg.(wheelBurstMsg)
 		if !ok {
+			if _, motion := msg.(tea.MouseMotionMsg); motion {
+				return
+			}
+			if _, mouse := msg.(tea.MouseMsg); !mouse {
+				return
+			}
 			t.Errorf("non-wheel message escaped mouse traffic: %#v", msg)
 			return
 		}
@@ -224,7 +230,7 @@ func TestSessionsContentSearchMixedMouseFrames(t *testing.T) {
 		_ = updated.View()
 		id := updated.cachedHitTarget(15, latestY)
 		if wheel.steps != steps || updated.mouseListStart != scroll || wheel.pointer == nil || wheel.pointer.X != 15 || wheel.pointer.Y != latestY {
-			t.Errorf("frame %d: steps=%d/%d scroll=%d/%d pointer=%+v", frame, wheel.steps, steps, updated.mouseListStart, scroll, wheel.pointer)
+			t.Errorf("frame %d: steps=%d/%d scroll=%d/%d pointer=%#v", frame, wheel.steps, steps, updated.mouseListStart, scroll, wheel.pointer)
 		}
 		if id == "" || updated.rowHover != id || updated.filter != "needle" || updated.input.Value() != "needle" || updated.searchFocus != "sessions" {
 			t.Errorf("frame %d: hover=%q hit=%q query=%q value=%q focus=%q", frame, updated.rowHover, id, updated.filter, updated.input.Value(), updated.searchFocus)
@@ -245,7 +251,7 @@ func TestSessionsContentSearchMixedMouseFrames(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	program := tea.NewProgram(capture, tea.WithContext(ctx), tea.WithInput(input), tea.WithFilter(filter),
-		tea.WithOutput(io.Discard), tea.WithoutRenderer(), tea.WithoutSignalHandler())
+		tea.WithOutput(io.Discard), tea.WithWindowSize(m.width, m.height), tea.WithoutRenderer(), tea.WithoutSignalHandler())
 	start := time.Now()
 	if _, err := program.Run(); err != nil {
 		t.Fatal(err)

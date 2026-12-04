@@ -4,7 +4,7 @@ import (
 	"strconv"
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -661,12 +661,13 @@ func (m harborModel) newSessionPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 	if m.formActive && m.screen == "new-recovery" {
 		key := ""
 		switch v := msg.(type) {
-		case tea.KeyMsg:
+		case tea.KeyPressMsg:
 			key = v.String()
 		case tea.MouseMsg:
-			if v.Action == tea.MouseActionPress && v.Button == tea.MouseButtonLeft {
+			event := toUIMouseEvent(v)
+			if event.Kind == uiMouseClick && event.Button == tea.MouseLeft {
 				p, _ := m.newSessionPage()
-				key = strings.TrimPrefix(p.target(v.X, v.Y), "recovery:")
+				key = strings.TrimPrefix(p.target(event.X, event.Y), "recovery:")
 			}
 		default:
 			return m, nil, false
@@ -718,31 +719,34 @@ func (m harborModel) newSessionPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 
 	if m.formActive {
 		if m.screen == "new-catalog" {
-			if mouse, ok := msg.(tea.MouseMsg); ok && mouse.Action == tea.MouseActionPress && mouse.Button == tea.MouseButtonLeft {
-				if p, ok := m.newSessionPage(); ok {
-					target := p.target(mouse.X, mouse.Y)
-					if strings.HasPrefix(target, "new-catalog-effort:") {
-						rows := m.filteredModels()
-						if len(rows) > 0 {
-							m.uiFocus = ""
-							m.input.Blur()
-							m.catalogCursor = min(max(0, m.catalogCursor), len(rows)-1)
-							action := strings.TrimPrefix(target, "new-catalog-effort:")
-							switch {
-							case action == "prev":
-								m.cycleFocusedCatalogEffort(-1)
-							case action == "next":
-								m.cycleFocusedCatalogEffort(1)
-							case strings.HasPrefix(action, "seg:"):
-								if segIdx, err := strconv.Atoi(strings.TrimPrefix(action, "seg:")); err == nil {
-									focusedModel := rows[m.catalogCursor]
-									efforts := m.catalogModelEfforts(focusedModel)
-									values := append([]string{""}, efforts...)
-									if segIdx >= 0 && segIdx < len(values) {
-										if m.catalogEfforts == nil {
-											m.catalogEfforts = map[string]string{}
+			if mouse, ok := msg.(tea.MouseMsg); ok {
+				event := toUIMouseEvent(mouse)
+				if event.Kind == uiMouseClick && event.Button == tea.MouseLeft {
+					if p, ok := m.newSessionPage(); ok {
+						target := p.target(event.X, event.Y)
+						if strings.HasPrefix(target, "new-catalog-effort:") {
+							rows := m.filteredModels()
+							if len(rows) > 0 {
+								m.uiFocus = ""
+								m.input.Blur()
+								m.catalogCursor = min(max(0, m.catalogCursor), len(rows)-1)
+								action := strings.TrimPrefix(target, "new-catalog-effort:")
+								switch {
+								case action == "prev":
+									m.cycleFocusedCatalogEffort(-1)
+								case action == "next":
+									m.cycleFocusedCatalogEffort(1)
+								case strings.HasPrefix(action, "seg:"):
+									if segIdx, err := strconv.Atoi(strings.TrimPrefix(action, "seg:")); err == nil {
+										focusedModel := rows[m.catalogCursor]
+										efforts := m.catalogModelEfforts(focusedModel)
+										values := append([]string{""}, efforts...)
+										if segIdx >= 0 && segIdx < len(values) {
+											if m.catalogEfforts == nil {
+												m.catalogEfforts = map[string]string{}
+											}
+											m.catalogEfforts[focusedModel.ID] = values[segIdx]
 										}
-										m.catalogEfforts[focusedModel.ID] = values[segIdx]
 									}
 								}
 							}
@@ -917,12 +921,13 @@ func (m harborModel) newSessionPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 		return n, c, true
 	}
 	if mouse, ok := msg.(tea.MouseMsg); ok {
-		if mouse.Action == tea.MouseActionPress && mouse.Button == tea.MouseButtonLeft {
-			return activate(p.target(mouse.X, mouse.Y))
+		event := toUIMouseEvent(mouse)
+		if event.Kind == uiMouseClick && event.Button == tea.MouseLeft {
+			return activate(p.target(event.X, event.Y))
 		}
 		return m, nil, true
 	}
-	key, ok := msg.(tea.KeyMsg)
+	key, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		return m, nil, false
 	}

@@ -1,7 +1,7 @@
 package main
 
 import (
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"strings"
 	"testing"
@@ -10,17 +10,17 @@ import (
 func TestSettingsSearchOwnsInputAndPreservesDraft(t *testing.T) {
 	m := newSettingsModel()
 	m.values.Harbor = "prefix+t"
-	step := func(k tea.KeyMsg) { n, _ := m.Update(k); m = n.(settingsModel) }
-	step(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
-	step(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("Magpie")})
+	step := func(k tea.KeyPressMsg) { n, _ := m.Update(k); m = n.(settingsModel) }
+	step(uiKey("/"))
+	step(uiKey("Magpie"))
 	if m.closed || !m.searching || len(m.filtered()) != 1 || m.filtered()[0] != 2 {
 		t.Fatal(m)
 	}
-	step(tea.KeyMsg{Type: tea.KeyEsc})
+	step(uiKey("esc"))
 	if m.query != "" || !m.searching || m.values.Harbor != "prefix+t" {
 		t.Fatal("search lost draft")
 	}
-	step(tea.KeyMsg{Type: tea.KeyEsc})
+	step(uiKey("esc"))
 	if m.searching || m.closed {
 		t.Fatal("Esc did not leave only search")
 	}

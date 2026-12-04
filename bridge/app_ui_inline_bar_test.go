@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/muesli/termenv"
 )
 
 func TestInlineChoiceBarRenderAndEdgeCases(t *testing.T) {
@@ -107,14 +107,14 @@ func TestInlineChoiceBarWindowingAndNarrowRailGap(t *testing.T) {
 }
 
 func TestInlineChoiceBarNoColorAndASCII(t *testing.T) {
-	prevProfile := lipgloss.ColorProfile()
-	t.Cleanup(func() { lipgloss.SetColorProfile(prevProfile) })
+	prevProfile := lipgloss.Writer.Profile
+	t.Cleanup(func() { lipgloss.Writer.Profile = prevProfile })
 
 	t.Run("no-color", func(t *testing.T) {
 		t.Setenv("NO_COLOR", "1")
 		t.Setenv("AGENT_HARBOR_ASCII", "")
 		_ = os.Unsetenv("AGENT_HARBOR_ASCII")
-		lipgloss.SetColorProfile(termenv.Ascii)
+		lipgloss.Writer.Profile = colorprofile.Ascii
 
 		p := newUIPage(72, 8)
 		p.inlineChoiceBar(uiInlineChoiceBar{
@@ -135,7 +135,7 @@ func TestInlineChoiceBarNoColorAndASCII(t *testing.T) {
 	t.Run("ascii", func(t *testing.T) {
 		t.Setenv("NO_COLOR", "1")
 		t.Setenv("AGENT_HARBOR_ASCII", "1")
-		lipgloss.SetColorProfile(termenv.Ascii)
+		lipgloss.Writer.Profile = colorprofile.Ascii
 
 		for _, maxW := range []int{80, 38, 16} {
 			bar, detail := renderInlineChoiceBar(uiInlineChoiceBar{

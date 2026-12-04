@@ -1,8 +1,8 @@
 package main
 
 import (
+	tea "charm.land/bubbletea/v2"
 	"errors"
-	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 	"strings"
 	"testing"
@@ -74,7 +74,7 @@ func TestAccountsV2ControlsAndResults(t *testing.T) {
 		for _, r := range p.Hits {
 			if r.ID == "account:back" {
 				found = true
-				n, _, _ = m.accountsPageInput(tea.MouseMsg{X: r.X, Y: r.Y, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+				n, _, _ = m.accountsPageInput(tea.MouseClickMsg{X: r.X, Y: r.Y, Button: tea.MouseLeft})
 				m = n.(harborModel)
 				break
 			}
@@ -87,7 +87,7 @@ func TestAccountsV2ControlsAndResults(t *testing.T) {
 func TestAccountsV2HiddenAndStale(t *testing.T) {
 	m := newHarborModel(&fakeApplicationService{})
 	m.screen = "sessions"
-	if !strings.Contains(m.View(), "Accounts") {
+	if !strings.Contains(m.View().Content, "Accounts") {
 		t.Fatal("default account entry missing")
 	}
 	if _, ok := m.accountsPage(); ok {

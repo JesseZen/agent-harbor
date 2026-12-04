@@ -6,17 +6,17 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/muesli/termenv"
 )
 
 func sessionsClick(t *testing.T, m harborModel, id string) harborModel {
 	t.Helper()
 	for _, r := range m.sessionsLayout().Hits {
 		if r.ID == id {
-			next, cmd := m.Update(tea.MouseMsg{X: r.X, Y: r.Y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+			next, cmd := m.Update(tea.MouseClickMsg(tea.Mouse{X: r.X, Y: r.Y, Button: tea.MouseLeft}))
 			for cmd != nil {
 				next, cmd = next.Update(cmd())
 			}
@@ -73,7 +73,7 @@ func TestSessionsUIRecoveryHeadingKeepsExactFrameWidth(t *testing.T) {
 	m.width, m.height, m.screen = 105, 33, "detail"
 	m.sessions[0].Status = "Not started"
 	m.sessions[0].Runtime.Presence = "not_started"
-	view := m.View()
+	view := m.View().Content
 	for _, line := range strings.Split(view, "\n") {
 		if ansi.StringWidth(line) != m.width {
 			t.Fatalf("detail row width %d, want %d: %q", ansi.StringWidth(line), m.width, line)
@@ -108,9 +108,9 @@ func TestSessionsSearchButtonDoesNotTypeShortcut(t *testing.T) {
 }
 
 func TestSessionsSearchShowsMovingCursor(t *testing.T) {
-	oldProfile := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	t.Cleanup(func() { lipgloss.SetColorProfile(oldProfile) })
+	oldProfile := lipgloss.Writer.Profile
+	lipgloss.Writer.Profile = colorprofile.TrueColor
+	t.Cleanup(func() { lipgloss.Writer.Profile = oldProfile })
 	t.Setenv("TERM", "xterm-256color")
 	for _, width := range []int{60, 80, 160} {
 		for _, mode := range []string{"color", "no-color", "ascii"} {
@@ -230,14 +230,14 @@ func TestSessionsScrollRailBreathingGapAndWheelClamp(t *testing.T) {
 	_, totalLines, _ := wide.sessionListPlan(wg)
 	maxScroll := max(0, totalLines-wg.body)
 	for i := 0; i < 60; i++ {
-		next, _ := wide.Update(tea.MouseMsg{X: 5, Y: wg.top + 1, Button: tea.MouseButtonWheelDown})
+		next, _ := wide.Update(tea.MouseWheelMsg(tea.Mouse{X: 5, Y: wg.top + 1, Button: tea.MouseWheelDown}))
 		wide = next.(harborModel)
 	}
 	if wide.mouseListStart != maxScroll {
 		t.Fatalf("wheel down past bottom accumulated phantom offset: got %d want %d", wide.mouseListStart, maxScroll)
 	}
 	for i := 0; i < 60; i++ {
-		next, _ := wide.Update(tea.MouseMsg{X: 5, Y: wg.top + 1, Button: tea.MouseButtonWheelUp})
+		next, _ := wide.Update(tea.MouseWheelMsg(tea.Mouse{X: 5, Y: wg.top + 1, Button: tea.MouseWheelUp}))
 		wide = next.(harborModel)
 	}
 	if wide.mouseListStart != 0 {
@@ -275,7 +275,7 @@ func TestSessionsFoldClickASCIIAndHeaderControls(t *testing.T) {
 	if foldHit.W == 0 {
 		t.Fatalf("missing fold:parent-1 hit rect in %+v", p.Hits)
 	}
-	next, _ := m.Update(tea.MouseMsg{X: foldHit.X, Y: foldHit.Y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	next, _ := m.Update(tea.MouseClickMsg(tea.Mouse{X: foldHit.X, Y: foldHit.Y, Button: tea.MouseLeft}))
 	m = next.(harborModel)
 	if m.screen != "sessions" || !m.nodeCollapsed["parent-1"] {
 		t.Fatalf("fold click did not collapse parent-1 cleanly: screen=%q collapsed=%v", m.screen, m.nodeCollapsed)
@@ -287,7 +287,7 @@ func TestSessionsFoldClickASCIIAndHeaderControls(t *testing.T) {
 	// NO_COLOR=1 + AGENT_HARBOR_ASCII=1 renders pure ASCII with zero ANSI escapes and zero overflow.
 	t.Setenv("NO_COLOR", "1")
 	t.Setenv("AGENT_HARBOR_ASCII", "1")
-	asciiFrame := m.View()
+	asciiFrame := m.View().Content
 	if strings.Contains(asciiFrame, "\x1b[") {
 		t.Fatalf("NO_COLOR+ASCII frame contained ANSI escapes: %q", asciiFrame)
 	}
@@ -330,7 +330,7 @@ func TestSessionsFoldClickASCIIAndHeaderControls(t *testing.T) {
 	if !hasBack || !hasMoreClose {
 		t.Fatalf("sessions-more missing header controls: back=%v close=%v", hasBack, hasMoreClose)
 	}
-	next, _ = m.Update(tea.MouseMsg{X: backHit.X, Y: backHit.Y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	next, _ = m.Update(tea.MouseClickMsg(tea.Mouse{X: backHit.X, Y: backHit.Y, Button: tea.MouseLeft}))
 	if next.(harborModel).screen != "sessions" {
 		t.Fatalf("clicking win:back on sessions-more did not return to sessions: got %q", next.(harborModel).screen)
 	}

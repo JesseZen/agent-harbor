@@ -5,11 +5,10 @@ import (
 	"math"
 	"strings"
 
-	"github.com/charmbracelet/bubbles/progress"
-	"github.com/charmbracelet/bubbles/viewport"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/progress"
+	"charm.land/bubbles/v2/viewport"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/muesli/termenv"
 )
 
 // uiProgressBar configures Harbor's shared Bubbles-backed progress bar.
@@ -93,22 +92,17 @@ func renderProgressBar(bar uiProgressBar, maxWidth int) string {
 	if asciiUI() {
 		fullChar, emptyChar = '#', '-'
 	}
-	profile := lipgloss.ColorProfile()
-	if colorOff() {
-		profile = termenv.Ascii
-	}
 	opts := []progress.Option{
 		progress.WithWidth(barW),
 		progress.WithFillCharacters(fullChar, emptyChar),
-		progress.WithColorProfile(profile),
+		progress.WithColors(lipgloss.Color(harborPalette[role])),
 		progress.WithoutPercentage(),
 	}
-	if !colorOff() {
-		opts = append(opts, progress.WithSolidFill(harborPalette[role]))
-	}
 	pm := progress.New(opts...)
-	if !colorOff() {
-		pm.EmptyColor = harborPalette["border"]
+	if colorOff() {
+		pm.FullColor, pm.EmptyColor = nil, nil
+	} else {
+		pm.EmptyColor = lipgloss.Color(harborPalette["border"])
 	}
 
 	rendered := prefixStyled + pm.ViewAs(frac) + strings.Repeat(" ", barGap) + suffixStyled
@@ -134,7 +128,7 @@ func renderViewportLines(lines []string, width, height, offset int) ([]string, i
 	if height <= 0 || len(lines) == 0 {
 		return nil, 0, 0
 	}
-	vp := viewport.New(max(1, width), height)
+	vp := viewport.New(viewport.WithWidth(max(1, width)), viewport.WithHeight(height))
 	vp.SetContent(strings.Join(lines, "\n"))
 	vp.SetYOffset(offset)
 	maxScroll := max(0, vp.TotalLineCount()-height)
@@ -142,7 +136,7 @@ func renderViewportLines(lines []string, width, height, offset int) ([]string, i
 	if len(visible) > height {
 		visible = visible[:height]
 	}
-	return visible, vp.YOffset, maxScroll
+	return visible, vp.YOffset(), maxScroll
 }
 
 // withViewportFooter renders a uiPage with a fixed shortcut footer, PinnedTop

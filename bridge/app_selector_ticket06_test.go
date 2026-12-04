@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -35,7 +35,7 @@ func TestNewMagpieModelStartsWithSearchOnDefaultInstance(t *testing.T) {
 	if m.screen != "new-catalog" || m.uiFocus != "selector-search" || m.draft.Instance != "second" {
 		t.Fatalf("expected focused model search for the default instance, got %s %s %q", m.screen, m.uiFocus, m.draft.Instance)
 	}
-	next, cmd = m.Update(tea.KeyMsg{Type: tea.KeyCtrlO})
+	next, cmd = m.Update(uiKey("ctrl+o"))
 	m = settleApp(next, cmd).(harborModel)
 	if m.screen != "new-instance" || m.instanceRows()[m.instanceCursor].ID != "second" {
 		t.Fatal("could not change instance from the focused model search")
@@ -76,7 +76,7 @@ func TestFullAccessOptionsExplainFocusedField(t *testing.T) {
 	m, _ := formFixture()
 	m.width, m.height = 60, 24
 	m.openCodexOptions(codexOptionEditor{returnScreen: "new-form", field: optionCompact, value: codexOptions{SandboxMode: "danger-full-access"}})
-	if frame := strings.Join(strings.Fields(cleanUI(m.View())), " "); !strings.Contains(frame, "Token threshold") {
+	if frame := strings.Join(strings.Fields(cleanUI(m.View().Content)), " "); !strings.Contains(frame, "Token threshold") {
 		t.Fatalf("auto compact help missing with Full access selected: %s", frame)
 	}
 }
@@ -104,7 +104,7 @@ func TestCodexContextOptionsAreIndependent(t *testing.T) {
 	check("300K", "Inherited")
 	press("j")
 	press("enter")
-	frame := cleanUI(model.View())
+	frame := cleanUI(model.View().Content)
 	for _, text := range []string{"Auto compact", "272K", "Recommended", "450K", "Above", "Custom"} {
 		if !strings.Contains(frame, text) {
 			t.Fatalf("picker missing %q: %s", text, frame)
@@ -143,7 +143,7 @@ func TestCodexOptionsSplitFocusAndQuickChoices(t *testing.T) {
 	}
 	frame := func(parts ...string) {
 		t.Helper()
-		view := cleanUI(model.View())
+		view := cleanUI(model.View().Content)
 		for _, part := range parts {
 			if !strings.Contains(view, part) {
 				t.Fatalf("missing %q: %s", part, view)
@@ -173,7 +173,7 @@ func TestCodexOptionsSplitFocusAndQuickChoices(t *testing.T) {
 	press("down", "right", "enter", "down")
 	next, _ := model.Update(tea.WindowSizeMsg{Width: 60, Height: 24})
 	model = next.(harborModel)
-	view := cleanUI(model.View())
+	view := cleanUI(model.View().Content)
 	if strings.Contains(view, "Execution") || !strings.Contains(view, "500K") {
 		t.Fatalf("narrow editor did not replace the summary: %s", view)
 	}
@@ -284,7 +284,7 @@ func TestTicket06ExplicitApplyAndCreate(t *testing.T) {
 		t.Fatal("selector launched")
 	}
 	m.formFocus = formCreate
-	n, c := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	n, c := m.Update(uiKey("enter"))
 	if n.(harborModel).screen != "busy" || c == nil {
 		t.Fatal("Create not immediate", n.(harborModel).notice)
 	}
@@ -423,7 +423,7 @@ func TestCodexCatalogInlineReasoningBarSearchSyncAndSizes(t *testing.T) {
 
 	// Focused on aihub/gpt-6.2-sol: inherits current compatible effort "xhigh";
 	// list shows clean groups, model descriptions, NO "Reasoning:" row spam, and NO duplicate provider names.
-	view := cleanUI(m.View())
+	view := cleanUI(m.View().Content)
 	for _, want := range []string{"Codex", "Routing groups", "aihub", "shuaiapi", "Fast, go-to model for coding and everyday work.", "text only: Accepts images", "Lite", "Reasoning", "[xhigh]", "←→ reasoning"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("expected catalog view containing %q:\n%s", want, view)
@@ -440,17 +440,17 @@ func TestCodexCatalogInlineReasoningBarSearchSyncAndSizes(t *testing.T) {
 	if eff, _ := m.catalogSelectedEffort(m.filteredModels()[3]); eff != "max" {
 		t.Fatalf("expected right arrow to cycle to max, got %q", eff)
 	}
-	if !strings.Contains(cleanUI(m.View()), "Maximum reasoning depth for the hardest problems") {
-		t.Fatalf("expected real Codex max description:\n%s", cleanUI(m.View()))
+	if !strings.Contains(cleanUI(m.View().Content), "Maximum reasoning depth for the hardest problems") {
+		t.Fatalf("expected real Codex max description:\n%s", cleanUI(m.View().Content))
 	}
 	m = selectorKey(m, "right")
-	if !strings.Contains(cleanUI(m.View()), "Maximum reasoning with automatic task delegation") {
-		t.Fatalf("expected real Codex ultra description:\n%s", cleanUI(m.View()))
+	if !strings.Contains(cleanUI(m.View().Content), "Maximum reasoning with automatic task delegation") {
+		t.Fatalf("expected real Codex ultra description:\n%s", cleanUI(m.View().Content))
 	}
 	// Cycle back to high (ultra -> Inherited -> low -> medium -> high).
 	m = selectorKey(m, "right") // Inherited
-	if !strings.Contains(cleanUI(m.View()), "model default: low") {
-		t.Fatalf("expected Inherited to mention model default low:\n%s", cleanUI(m.View()))
+	if !strings.Contains(cleanUI(m.View().Content), "model default: low") {
+		t.Fatalf("expected Inherited to mention model default low:\n%s", cleanUI(m.View().Content))
 	}
 	m = selectorKey(m, "left") // ultra
 	m = selectorKey(m, "left") // max
@@ -459,8 +459,8 @@ func TestCodexCatalogInlineReasoningBarSearchSyncAndSizes(t *testing.T) {
 	if eff, _ := m.catalogSelectedEffort(m.filteredModels()[3]); eff != "high" {
 		t.Fatalf("expected effort high, got %q", eff)
 	}
-	if !strings.Contains(cleanUI(m.View()), "Greater reasoning depth for complex problems") {
-		t.Fatalf("expected real Codex high description:\n%s", cleanUI(m.View()))
+	if !strings.Contains(cleanUI(m.View().Content), "Greater reasoning depth for complex problems") {
+		t.Fatalf("expected real Codex high description:\n%s", cleanUI(m.View().Content))
 	}
 
 	// Typing "h" while in search focus must filter models, NOT cycle reasoning.
@@ -479,7 +479,7 @@ func TestCodexCatalogInlineReasoningBarSearchSyncAndSizes(t *testing.T) {
 	if eff, unsupported := m.catalogSelectedEffort(m.filteredModels()[4]); eff != "" || !unsupported {
 		t.Fatalf("expected unsupported draft effort fallback to Inherited, got eff=%q unsupported=%v", eff, unsupported)
 	}
-	if v := cleanUI(m.View()); !strings.Contains(v, "[Inherited]") || !strings.Contains(v, "current xhigh is not supported") {
+	if v := cleanUI(m.View().Content); !strings.Contains(v, "[Inherited]") || !strings.Contains(v, "current xhigh is not supported") {
 		t.Fatalf("expected unsupported effort hint on model:\n%s", v)
 	}
 
@@ -493,7 +493,7 @@ func TestCodexCatalogInlineReasoningBarSearchSyncAndSizes(t *testing.T) {
 		}
 		for _, size := range [][2]int{{160, 45}, {100, 30}, {80, 24}, {60, 24}, {46, 12}} {
 			m.width, m.height = size[0], size[1]
-			frame := m.View()
+			frame := m.View().Content
 			if !strings.Contains(cleanUI(frame), "Reasoning") || !strings.Contains(cleanUI(frame), "[high]") {
 				t.Fatalf("size %v ascii=%v missing inline reasoning bar:\n%s", size, ascii, cleanUI(frame))
 			}
@@ -532,7 +532,7 @@ func TestCodexCatalogInlineReasoningBarSearchSyncAndSizes(t *testing.T) {
 	}
 
 	// Main form shows "aihub/gpt-6.2-sol · high" on Model row and does NOT duplicate "high" in Options summary.
-	formView := cleanUI(m.View())
+	formView := cleanUI(m.View().Content)
 	if !strings.Contains(formView, "aihub/gpt-6.2-sol · high") {
 		t.Fatalf("Model row missing reasoning suffix:\n%s", formView)
 	}

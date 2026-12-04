@@ -1,8 +1,8 @@
 package main
 
 import (
+	tea "charm.land/bubbletea/v2"
 	"fmt"
-	tea "github.com/charmbracelet/bubbletea"
 	"strings"
 	"testing"
 )
@@ -95,7 +95,7 @@ func TestConnectionTicket07FailureAndConfirmationGuard(t *testing.T) {
 	p, _ := m.connectionPage()
 	for _, r := range p.Hits {
 		if r.ID == "conn:enter" {
-			n, c, _ := m.connectionPageInput(tea.MouseMsg{X: r.X, Y: r.Y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+			n, c, _ := m.connectionPageInput(tea.MouseClickMsg{X: r.X, Y: r.Y, Button: tea.MouseLeft})
 			if c != nil || n.(harborModel).screen != "magpie-confirm" {
 				t.Fatal("click leaked into confirmation")
 			}

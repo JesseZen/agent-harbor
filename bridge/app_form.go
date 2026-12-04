@@ -1,9 +1,9 @@
 package main
 
 import (
+	tea "charm.land/bubbletea/v2"
 	"errors"
 	"fmt"
-	tea "github.com/charmbracelet/bubbletea"
 	"strings"
 )
 
@@ -25,7 +25,7 @@ type appFormCreated struct {
 	result     appCreated
 }
 
-func (m harborModel) updateForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m harborModel) updateForm(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	k := msg.String()
 	back := func() (tea.Model, tea.Cmd) {
 		m.screen = "new-form"

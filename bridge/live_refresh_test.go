@@ -1,10 +1,10 @@
 package main
 
 import (
+	tea "charm.land/bubbletea/v2"
 	"context"
 	"encoding/json"
 	"errors"
-	tea "github.com/charmbracelet/bubbletea"
 	"net"
 	"os"
 	"path/filepath"
@@ -40,8 +40,8 @@ func TestRefreshFailureInvalidatesCachedActivity(t *testing.T) {
 	m.sessions = []sessionView{{session: session{ID: "a", Name: "A"}, Running: true, Status: "Working", Runtime: runtimeObservation{Activity: "working", Presence: "observed"}}}
 	next, _ := m.Update(appLoaded{generation: m.listGeneration, err: errors.New("offline")})
 	m = next.(harborModel)
-	if m.sessions[0].Running || m.sessions[0].Runtime.Activity != "unknown" || !strings.Contains(m.View(), "offline") {
-		t.Fatal("cached activity remained live", m.View())
+	if m.sessions[0].Running || m.sessions[0].Runtime.Activity != "unknown" || !strings.Contains(m.View().Content, "offline") {
+		t.Fatal("cached activity remained live", m.View().Content)
 	}
 }
 
@@ -81,7 +81,7 @@ func TestRefreshSingleFlightAndExitCancellation(t *testing.T) {
 	done := make(chan tea.Msg, 1)
 	go func() { done <- m.Init()() }()
 	<-f.entered
-	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+	next, cmd := m.Update(uiKey("r"))
 	if cmd != nil {
 		t.Fatal("manual refresh stacked a request")
 	}
@@ -91,7 +91,7 @@ func TestRefreshSingleFlightAndExitCancellation(t *testing.T) {
 		t.Fatal("timer stacked a request")
 	}
 	m = next.(harborModel)
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("q")})
+	m.Update(uiKey("q"))
 	select {
 	case <-f.exited:
 	case <-time.After(time.Second):
@@ -171,7 +171,7 @@ func TestVanishedSelectionCanBeExplicitlySelectedAgain(t *testing.T) {
 	if _, ok := m.selected(); ok {
 		t.Fatal("vanished target inherited another row")
 	}
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	next, _ = m.Update(uiKey("down"))
 	m = next.(harborModel)
 	if s, ok := m.selected(); !ok || s.ID != "next" {
 		t.Fatal("explicit selection could not recover", s, ok)
@@ -183,7 +183,7 @@ func TestVanishedSelectionCanBeReplacedByExplicitClick(t *testing.T) {
 	m.sessions = []sessionView{{session: session{ID: "old"}}, {session: session{ID: "next"}}}
 	next, _ := m.Update(appLoaded{sessions: []sessionView{m.sessions[1]}})
 	m = next.(harborModel)
-	next, _ = m.Update(tea.MouseMsg{X: 2, Y: 6, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	next, _ = m.Update(tea.MouseClickMsg{X: 2, Y: 6, Button: tea.MouseLeft})
 	m = next.(harborModel)
 	if s, ok := m.selected(); !ok || s.ID != "next" {
 		t.Fatal("explicit click could not choose current row", s, ok)
@@ -205,7 +205,7 @@ func TestEnterInspectionCanBeCancelled(t *testing.T) {
 	f := &cancelInspectionService{entered: make(chan struct{}), exited: make(chan struct{})}
 	m := newHarborModel(f)
 	m.sessions = []sessionView{{session: session{ID: "a"}, Runtime: runtimeObservation{Presence: "observed"}}}
-	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	next, cmd := m.Update(uiKey("enter"))
 	m = next.(harborModel)
 	done := make(chan tea.Msg, 1)
 	go func() { done <- cmd() }()
@@ -214,7 +214,7 @@ func TestEnterInspectionCanBeCancelled(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("inspection did not use cancellable service")
 	}
-	next, cmd = m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	next, cmd = m.Update(uiKey("ctrl+c"))
 	m = next.(harborModel)
 	if cmd == nil {
 		t.Fatal("busy inspection ignored exit")
@@ -236,7 +236,7 @@ func TestMagpiePopupReturnStartsSessionObservation(t *testing.T) {
 			f := &fakeApplicationService{Sessions: []sessionView{{session: session{ID: "a"}}}}
 			m := newMagpieModel(f)
 			m.screen = screen
-			next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+			next, cmd := m.Update(uiKey("esc"))
 			m = next.(harborModel)
 			if cmd == nil {
 				t.Fatalf("return did not start observation: refreshing=%v", m.refreshing)

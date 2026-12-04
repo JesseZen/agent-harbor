@@ -6,15 +6,15 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/muesli/termenv"
 )
 
 func TestUIColumnsMinimalExample(t *testing.T) {
-	oldProfile := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	defer lipgloss.SetColorProfile(oldProfile)
+	oldProfile := lipgloss.Writer.Profile
+	lipgloss.Writer.Profile = colorprofile.TrueColor
+	defer func() { lipgloss.Writer.Profile = oldProfile }()
 	t.Setenv("TERM", "xterm-256color")
 	t.Setenv("AGENT_HARBOR_ASCII", "")
 	_ = os.Unsetenv("NO_COLOR")
@@ -134,9 +134,9 @@ func TestUIColumnsBreakpointsProportionsAndNarrowFallback(t *testing.T) {
 }
 
 func TestUIColumnsFullHeightDividerHeaderStylesASCIIAndNoColor(t *testing.T) {
-	oldProfile := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	defer lipgloss.SetColorProfile(oldProfile)
+	oldProfile := lipgloss.Writer.Profile
+	lipgloss.Writer.Profile = colorprofile.TrueColor
+	defer func() { lipgloss.Writer.Profile = oldProfile }()
 	t.Setenv("TERM", "xterm-256color")
 
 	// 1. Color mode: full-height divider (exact height rows), active vs inactive headers.
@@ -217,9 +217,9 @@ func TestUIColumnsFullHeightDividerHeaderStylesASCIIAndNoColor(t *testing.T) {
 }
 
 func TestUIColumnsRightViewportScrollRailGapAndDeepHits(t *testing.T) {
-	oldProfile := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	defer lipgloss.SetColorProfile(oldProfile)
+	oldProfile := lipgloss.Writer.Profile
+	lipgloss.Writer.Profile = colorprofile.TrueColor
+	defer func() { lipgloss.Writer.Profile = oldProfile }()
 	t.Setenv("TERM", "xterm-256color")
 	t.Setenv("AGENT_HARBOR_ASCII", "")
 	_ = os.Unsetenv("NO_COLOR")

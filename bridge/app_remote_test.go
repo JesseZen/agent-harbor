@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/muesli/termenv"
 )
 
 type fakeRemoteAppService struct {
@@ -76,7 +76,7 @@ func TestConnectionsSubViewSwitchAndMainTabNavigation(t *testing.T) {
 		t.Fatalf("unexpected loaded machines/status: %+v", m.remote.machines)
 	}
 
-	view := cleanUI(m.View())
+	view := cleanUI(m.View().Content)
 	for _, want := range []string{"Magpie gateways", "Remote machines", "Build", "workbox", "Online", "Herdr's machine sidebar"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("missing %q in wide remote-list view:\n%s", want, view)
@@ -84,11 +84,11 @@ func TestConnectionsSubViewSwitchAndMainTabNavigation(t *testing.T) {
 	}
 
 	// Main tab navigation from remote-list: left -> extensions, right -> accounts.
-	leftModel, _ := m.Update(tea.KeyMsg{Type: tea.KeyLeft})
+	leftModel, _ := m.Update(uiKey("left"))
 	if leftModel.(harborModel).screen != "extensions" {
 		t.Fatalf("left from remote-list should go to extensions, got %s", leftModel.(harborModel).screen)
 	}
-	rightModel, _ := m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	rightModel, _ := m.Update(uiKey("right"))
 	if rightModel.(harborModel).screen != "accounts" {
 		t.Fatalf("right from remote-list should go to accounts, got %s", rightModel.(harborModel).screen)
 	}
@@ -127,7 +127,7 @@ func TestRemoteListReconnectAndRemoveConfirmation(t *testing.T) {
 	if m.screen != "remote-remove" {
 		t.Fatalf("expected remote-remove, got %s", m.screen)
 	}
-	confirmView := cleanUI(m.View())
+	confirmView := cleanUI(m.View().Content)
 	if !strings.Contains(confirmView, "opaque-id-1") || !strings.Contains(confirmView, "keep running untouched") {
 		t.Fatalf("remove confirmation missing identity or safety explanation:\n%s", confirmView)
 	}
@@ -197,8 +197,8 @@ func TestRemoteAddThreeStepWizardProbeSwitchModeAndComplete(t *testing.T) {
 	if m.screen != "remote-add-target" {
 		t.Fatalf("expected remote-add-target, got %s", m.screen)
 	}
-	step1View := cleanUI(m.View())
-	step1Right := splitRightColumnJoined(m.View())
+	step1View := cleanUI(m.View().Content)
+	step1Right := splitRightColumnJoined(m.View().Content)
 	for _, want := range []string{"1 Target", "workbox", "10.0.0.10"} {
 		if !strings.Contains(step1View, want) {
 			t.Fatalf("missing %q in Step 1:\n%s", want, step1View)
@@ -220,7 +220,7 @@ func TestRemoteAddThreeStepWizardProbeSwitchModeAndComplete(t *testing.T) {
 	if len(m.remote.wizard.selectedCLIList()) != 0 {
 		t.Fatalf("expected all AI CLIs unchecked by default, got %v", m.remote.wizard.selectedCLIList())
 	}
-	step2View := cleanUI(m.View())
+	step2View := cleanUI(m.View().Content)
 	for _, want := range []string{"2 Check & setup", "linux/amd64", "Method", "Server download", "AI CLIs", "Source", "Codex", "Claude Code", "Antigravity", "Server native (--native)"} {
 		if !strings.Contains(step2View, want) {
 			t.Fatalf("missing %q in Step 2:\n%s", want, step2View)
@@ -230,17 +230,17 @@ func TestRemoteAddThreeStepWizardProbeSwitchModeAndComplete(t *testing.T) {
 	// Toggle Advanced ('a') and ensure advanced fields appear.
 	next, _ = m.Update(uiKey("a"))
 	m = next.(harborModel)
-	if !m.remote.wizard.advancedOpen || !strings.Contains(cleanUI(m.View()), "State directory") {
+	if !m.remote.wizard.advancedOpen || !strings.Contains(cleanUI(m.View().Content), "State directory") {
 		t.Fatalf("expected Advanced fields when toggled open")
 	}
 
 	// Start Step 3 -> fails on simulated remote Harbor download error.
-	next, cmd = m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	next, cmd = m.Update(uiKey("ctrl+s"))
 	m = drainCmd(next.(harborModel), cmd)
 	if m.screen != "remote-add-progress" || !strings.Contains(m.remote.wizard.setupErr, "curl timed out") {
 		t.Fatalf("expected Step 3 failure, got screen=%s err=%q", m.screen, m.remote.wizard.setupErr)
 	}
-	failView := cleanUI(m.View())
+	failView := cleanUI(m.View().Content)
 	if !strings.Contains(failView, "Switch to local upload") || !strings.Contains(failView, "Network issue") {
 		t.Fatalf("expected network tip and 1-key switch to local upload on remote download failure:\n%s", failView)
 	}
@@ -307,9 +307,9 @@ func TestRemoteWizardMultiCLISelectionChinaMirrorAndSkipRecovery(t *testing.T) {
 	}
 
 	// Start Step 3 -> Harbor + Prepare + Save succeed, then Codex official install hits network timeout.
-	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	next, cmd := m.Update(uiKey("ctrl+s"))
 	m = drainCmd(next.(harborModel), cmd)
-	failView := cleanUI(m.View())
+	failView := cleanUI(m.View().Content)
 	for _, want := range []string{"China mirror", "Local upload", "Skip CLI & done", "Full log", "npmmirror"} {
 		if !strings.Contains(failView, want) {
 			t.Fatalf("missing %q in CLI failure recovery view:\n%s", want, failView)
@@ -322,8 +322,8 @@ func TestRemoteWizardMultiCLISelectionChinaMirrorAndSkipRecovery(t *testing.T) {
 	// Toggle full diagnostic log with 'i'.
 	next, _ = m.Update(uiKey("i"))
 	m = next.(harborModel)
-	if !strings.Contains(cleanUI(m.View()), "Diagnostic log") || !strings.Contains(cleanUI(m.View()), "Check network connectivity") {
-		t.Fatalf("expected diagnostic log expanded after 'i':\n%s", cleanUI(m.View()))
+	if !strings.Contains(cleanUI(m.View().Content), "Diagnostic log") || !strings.Contains(cleanUI(m.View().Content), "Check network connectivity") {
+		t.Fatalf("expected diagnostic log expanded after 'i':\n%s", cleanUI(m.View().Content))
 	}
 
 	// Press 'm' -> switches ONLY CLI source to China mirror and retries reusing Harbor + Save checkpoints!
@@ -347,7 +347,7 @@ func TestRemoteWizardMultiCLISelectionChinaMirrorAndSkipRecovery(t *testing.T) {
 	m.screen = "remote-add-check"
 	m.remote.wizard.machineName = "cnb-retry"
 	m.remote.wizard.cliSource = remoteInstallRemote
-	next, cmd = m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	next, cmd = m.Update(uiKey("ctrl+s"))
 	m = drainCmd(next.(harborModel), cmd)
 	if m.remote.wizard.setupDone || !m.remote.wizard.canSkipFailedCLIs() {
 		t.Fatalf("expected skippable CLI failure state: screen=%s done=%v err=%q step=%q saved=%v", m.screen, m.remote.wizard.setupDone, m.remote.wizard.setupErr, m.remote.wizard.setupErrStepID, m.remote.wizard.checkpoints.MachineSaved)
@@ -359,7 +359,7 @@ func TestRemoteWizardMultiCLISelectionChinaMirrorAndSkipRecovery(t *testing.T) {
 		t.Fatalf("expected esc from failed progress to return to remote-add-check, got %s", m.screen)
 	}
 	m.remote.wizard.cliSource = remoteInstallCNMirror
-	next, cmd = m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	next, cmd = m.Update(uiKey("ctrl+s"))
 	m = drainCmd(next.(harborModel), cmd)
 	if !svc.LastSetupReq.Checkpoints.MachineSaved || svc.LastSetupReq.Checkpoints.HarborPath == "" {
 		t.Fatalf("Back to setup + Ctrl+S must preserve saved machine/Harbor checkpoints: %+v", svc.LastSetupReq)
@@ -370,8 +370,8 @@ func TestRemoteWizardMultiCLISelectionChinaMirrorAndSkipRecovery(t *testing.T) {
 	if !m.remote.wizard.setupDone || !m.remote.wizard.setupSkippedCLIs {
 		t.Fatalf("expected 'd' to skip failed CLI and finish saving machine")
 	}
-	if !strings.Contains(cleanUI(m.View()), "skipped remaining CLI installs") {
-		t.Fatalf("expected skipped CLI completion message:\n%s", cleanUI(m.View()))
+	if !strings.Contains(cleanUI(m.View().Content), "skipped remaining CLI installs") {
+		t.Fatalf("expected skipped CLI completion message:\n%s", cleanUI(m.View().Content))
 	}
 
 	// Verify P1 regression: prepare-workspace failure after install-harbor succeeded does NOT offer Harbor local upload.
@@ -385,10 +385,10 @@ func TestRemoteWizardMultiCLISelectionChinaMirrorAndSkipRecovery(t *testing.T) {
 	m.remote.wizard.machineName = "cnb"
 	m.applyProbeDefaults(svc.probeResult)
 	m.screen = "remote-add-check"
-	next, cmd = m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	next, cmd = m.Update(uiKey("ctrl+s"))
 	m = drainCmd(next.(harborModel), cmd)
-	if m.remote.wizard.canRetryWithLocalUpload() || strings.Contains(cleanUI(m.View()), "Switch to local upload") {
-		t.Fatalf("prepare-workspace failure after Harbor install must not offer Harbor local upload:\n%s", cleanUI(m.View()))
+	if m.remote.wizard.canRetryWithLocalUpload() || strings.Contains(cleanUI(m.View().Content), "Switch to local upload") {
+		t.Fatalf("prepare-workspace failure after Harbor install must not offer Harbor local upload:\n%s", cleanUI(m.View().Content))
 	}
 }
 
@@ -433,7 +433,7 @@ func TestRemoteWizardCancellationUsesServiceResult(t *testing.T) {
 			if !m.remote.wizard.running || m.remote.wizard.cancelling || m.remote.wizard.setupOutcome != "" {
 				t.Fatalf("expected clean running state before Esc: running=%v cancelling=%v outcome=%q", m.remote.wizard.running, m.remote.wizard.cancelling, m.remote.wizard.setupOutcome)
 			}
-			runningView := cleanUI(m.View())
+			runningView := cleanUI(m.View().Content)
 			for _, want := range []string{"Working over SSH", "Cancel", "%", "/6"} {
 				if !strings.Contains(runningView, want) {
 					t.Fatalf("missing %q in running progress view:\n%s", want, runningView)
@@ -451,7 +451,7 @@ func TestRemoteWizardCancellationUsesServiceResult(t *testing.T) {
 			if !m.remote.wizard.running || !m.remote.wizard.cancelling {
 				t.Fatalf("expected immediate cancelling state on Esc: running=%v cancelling=%v", m.remote.wizard.running, m.remote.wizard.cancelling)
 			}
-			cancellingView := cleanUI(m.View())
+			cancellingView := cleanUI(m.View().Content)
 			if !strings.Contains(cancellingView, "Cancelling setup") || !strings.Contains(cancellingView, "Cancel (unavailable)") {
 				t.Fatalf("expected Cancelling setup banner and disabled Cancel in footer:\n%s", cancellingView)
 			}
@@ -490,7 +490,7 @@ func TestRemoteWizardCancellationUsesServiceResult(t *testing.T) {
 				t.Fatalf("unexpected cancelled setup: steps=%+v calls=%d req=%+v", w.steps, svc.SetupCalls, svc.LastSetupReq)
 			}
 
-			cancelledView := cleanUI(m.View())
+			cancelledView := cleanUI(m.View().Content)
 			if strings.Contains(cancelledView, "Failed:") {
 				t.Fatalf("cancelled view must never render red Failed banner:\n%s", cancelledView)
 			}
@@ -509,8 +509,8 @@ func TestRemoteWizardCancellationUsesServiceResult(t *testing.T) {
 						t.Fatalf("expected remaining CLI step skipped after 'd': %+v", step)
 					}
 				}
-				if !strings.Contains(cleanUI(sm.View()), "100%") {
-					t.Fatalf("expected 100%% progress bar after skipping remaining CLIs:\n%s", cleanUI(sm.View()))
+				if !strings.Contains(cleanUI(sm.View().Content), "100%") {
+					t.Fatalf("expected 100%% progress bar after skipping remaining CLIs:\n%s", cleanUI(sm.View().Content))
 				}
 			} else {
 				if !strings.Contains(cancelledView, "Setup cancelled. No machine was saved.") || strings.Contains(cancelledView, "Skip CLI & done") {
@@ -615,7 +615,7 @@ func TestRemotePagesResponsiveSizesNoColorAndASCII(t *testing.T) {
 			}
 			for _, sc := range screens {
 				cur := sc.setup(m)
-				view := cur.View()
+				view := cur.View().Content
 				lines := strings.Split(view, "\n")
 				if len(lines) != sz[1] {
 					t.Fatalf("screen=%s size=%dx%d ascii=%v: got %d lines, want %d", sc.name, sz[0], sz[1], asciiMode, len(lines), sz[1])
@@ -694,13 +694,13 @@ func TestRemoteReviewRegressions(t *testing.T) {
 		CodexStatus:   &remoteCodexStatus{Compatibility: "compatible", Version: "0.175.0\x1b[2J"},
 	})
 	m.screen = "remote-add-check"
-	sanitizedView := m.View()
+	sanitizedView := m.View().Content
 	if strings.Contains(sanitizedView, "\x1b]0;pwn") || strings.Contains(sanitizedView, "\x1b[2J") {
 		t.Fatalf("remote control sequences leaked into rendered view")
 	}
 	next, _ = m.Update(uiKey("n")) // edit Machine name in 45x15 popup
 	m = next.(harborModel)
-	editorView := cleanUI(m.View())
+	editorView := cleanUI(m.View().Content)
 	if !strings.Contains(editorView, "Edit name") || !strings.Contains(editorView, "workbox") {
 		t.Fatalf("inline editor was clipped in 45x15 popup:\n%s", editorView)
 	}
@@ -716,8 +716,8 @@ func TestRemoteReviewRegressions(t *testing.T) {
 	if m.screen != "remote-list" || !strings.Contains(m.remote.notice, "local Harbor workspace") {
 		t.Fatalf("remote server workspace should gate Add: screen=%s notice=%q", m.screen, m.remote.notice)
 	}
-	if !strings.Contains(cleanUI(m.View()), "Auth required") {
-		t.Fatalf("expected Auth required status label in view:\n%s", cleanUI(m.View()))
+	if !strings.Contains(cleanUI(m.View().Content), "Auth required") {
+		t.Fatalf("expected Auth required status label in view:\n%s", cleanUI(m.View().Content))
 	}
 
 	// 5. Invalid relative state path stays in editor and preserves existing probe.
@@ -781,8 +781,8 @@ func TestRemoteTUIHostKeyWarningsAndRecoveryHints(t *testing.T) {
 	m := newRemoteTestModel(svc)
 	next, cmd := m.Update(uiKey("m"))
 	m = drainCmd(next.(harborModel), cmd)
-	detailView := cleanUI(m.View())
-	detailRight := splitRightColumnJoined(m.View())
+	detailView := cleanUI(m.View().Content)
+	detailRight := splitRightColumnJoined(m.View().Content)
 	for _, want := range []string{"Host key verification failed", "UserKnownHostsFile /dev/null", "ssh cnb"} {
 		if !strings.Contains(detailRight, want) {
 			t.Fatalf("expected %q in remote detail preview:\n%s", want, detailView)
@@ -792,22 +792,22 @@ func TestRemoteTUIHostKeyWarningsAndRecoveryHints(t *testing.T) {
 	// 2. Step 1 wizard preview warns about UserKnownHostsFile /dev/null and StrictHostKeyChecking=no.
 	next, _ = m.Update(uiKey("a"))
 	m = next.(harborModel)
-	previewNull := splitRightColumnJoined(m.View())
+	previewNull := splitRightColumnJoined(m.View().Content)
 	if !strings.Contains(previewNull, "UserKnownHostsFile /dev/null") {
-		t.Fatalf("expected Step 1 preview warning for /dev/null:\n%s", cleanUI(m.View()))
+		t.Fatalf("expected Step 1 preview warning for /dev/null:\n%s", cleanUI(m.View().Content))
 	}
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	next, _ = m.Update(uiKey("down"))
 	m = next.(harborModel)
-	previewNo := splitRightColumnJoined(m.View())
+	previewNo := splitRightColumnJoined(m.View().Content)
 	if !strings.Contains(previewNo, "StrictHostKeyChecking=no is overridden") {
-		t.Fatalf("expected Step 1 preview warning for StrictHostKeyChecking=no:\n%s", cleanUI(m.View()))
+		t.Fatalf("expected Step 1 preview warning for StrictHostKeyChecking=no:\n%s", cleanUI(m.View().Content))
 	}
 
 	// 3. Step 2 probe error renders dedicated host-key guidance without duplicating generic Tip.
 	m.remote.wizard.targetParsed = parsedSSHTarget{Target: "cnb", Host: "cnb", DefaultName: "cnb"}
 	m.remote.wizard.probeErr = "SSH host key check failed for cnb: Host key verification failed.\nRemove UserKnownHostsFile /dev/null and run `ssh cnb` once."
 	m.screen = "remote-add-check"
-	checkView := cleanUI(m.View())
+	checkView := cleanUI(m.View().Content)
 	if !strings.Contains(checkView, "Remove UserKnownHostsFile /dev/null") {
 		t.Fatalf("expected dedicated host-key guidance in Step 2 error view:\n%s", checkView)
 	}
@@ -829,7 +829,7 @@ func TestRemoteTUIHostKeyWarningsAndRecoveryHints(t *testing.T) {
 		next, _ = m.Update(uiKey("j"))
 		m = next.(harborModel)
 	}
-	scrolledView := cleanUI(m.View())
+	scrolledView := cleanUI(m.View().Content)
 	if !strings.Contains(scrolledView, "ssh cnb") {
 		t.Fatalf("expected scrolled 45x15 Step 2 error view to reveal `ssh cnb`:\n%s", scrolledView)
 	}
@@ -1041,7 +1041,7 @@ func TestRemoteProgressDiagnosticLogScrollClamping(t *testing.T) {
 	m.remote.wizard.setupErrLog = logBuilder.String()
 	m.screen = "remote-add-progress"
 
-	if strings.Contains(cleanUI(m.View()), "Diagnostic log") {
+	if strings.Contains(cleanUI(m.View().Content), "Diagnostic log") {
 		t.Fatalf("diagnostic log should be collapsed initially")
 	}
 
@@ -1064,8 +1064,8 @@ func TestRemoteProgressDiagnosticLogScrollClamping(t *testing.T) {
 	if m.scroll != maxScroll {
 		t.Fatalf("scroll accumulated phantom offset: got %d, want clamped %d", m.scroll, maxScroll)
 	}
-	if !strings.Contains(cleanUI(m.View()), "log-line-25") {
-		t.Fatalf("expected last diagnostic log line visible at bottom:\n%s", cleanUI(m.View()))
+	if !strings.Contains(cleanUI(m.View().Content), "log-line-25") {
+		t.Fatalf("expected last diagnostic log line visible at bottom:\n%s", cleanUI(m.View().Content))
 	}
 
 	// Pressing 'k' ONCE must immediately scroll up by 1 line.
@@ -1077,17 +1077,17 @@ func TestRemoteProgressDiagnosticLogScrollClamping(t *testing.T) {
 
 	// Verify pgdown and mouse wheel down also clamp to maxScroll and wheel up scrolls immediately.
 	for i := 0; i < 10; i++ {
-		next, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+		next, _ = m.Update(uiKey("pgdown"))
 		m = next.(harborModel)
 	}
 	for i := 0; i < 10; i++ {
-		next, _ = m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
+		next, _ = m.Update(tea.MouseWheelMsg(tea.Mouse{Button: tea.MouseWheelDown}))
 		m = next.(harborModel)
 	}
 	if m.scroll != maxScroll {
 		t.Fatalf("pgdown/wheel down exceeded maxScroll: got %d, want %d", m.scroll, maxScroll)
 	}
-	next, _ = m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelUp, Action: tea.MouseActionPress})
+	next, _ = m.Update(tea.MouseWheelMsg(tea.Mouse{Button: tea.MouseWheelUp}))
 	m = next.(harborModel)
 	if m.scroll != maxScroll-1 {
 		t.Fatalf("wheel up after bottom did not scroll up immediately: got %d, want %d", m.scroll, maxScroll-1)
@@ -1109,7 +1109,7 @@ func clickRemoteHit(t *testing.T, m harborModel, targetID string) (harborModel, 
 	p := m.renderedPage()
 	for _, r := range p.Hits {
 		if r.ID == targetID {
-			next, cmd := m.Update(tea.MouseMsg{X: r.X, Y: r.Y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+			next, cmd := m.Update(tea.MouseClickMsg(tea.Mouse{X: r.X, Y: r.Y, Button: tea.MouseLeft}))
 			return next.(harborModel), cmd
 		}
 	}
@@ -1235,8 +1235,8 @@ func TestRemoteProgressFooterMouseActivation(t *testing.T) {
 
 func TestRemoteProgressResponsiveAllStatesAndModes(t *testing.T) {
 	t.Setenv("TERM", "xterm-256color")
-	prevProfile := lipgloss.ColorProfile()
-	t.Cleanup(func() { lipgloss.SetColorProfile(prevProfile) })
+	prevProfile := lipgloss.Writer.Profile
+	t.Cleanup(func() { lipgloss.Writer.Profile = prevProfile })
 
 	svc := &fakeRemoteAppService{
 		fakeApplicationService: &fakeApplicationService{},
@@ -1365,11 +1365,11 @@ func TestRemoteProgressResponsiveAllStatesAndModes(t *testing.T) {
 		t.Run(mode.name, func(t *testing.T) {
 			if mode.noColor {
 				t.Setenv("NO_COLOR", "1")
-				lipgloss.SetColorProfile(termenv.Ascii)
+				lipgloss.Writer.Profile = colorprofile.Ascii
 			} else {
 				t.Setenv("NO_COLOR", "")
 				_ = os.Unsetenv("NO_COLOR")
-				lipgloss.SetColorProfile(termenv.TrueColor)
+				lipgloss.Writer.Profile = colorprofile.TrueColor
 			}
 			if mode.ascii {
 				t.Setenv("AGENT_HARBOR_ASCII", "1")
@@ -1389,7 +1389,7 @@ func TestRemoteProgressResponsiveAllStatesAndModes(t *testing.T) {
 					m.screen = "remote-add-progress"
 					st.setup(&m)
 
-					view := m.View()
+					view := m.View().Content
 					lines := strings.Split(view, "\n")
 					if len(lines) != sz[1] {
 						t.Fatalf("mode=%s state=%s size=%dx%d: got %d lines, want %d", mode.name, st.name, sz[0], sz[1], len(lines), sz[1])
@@ -1536,7 +1536,7 @@ func TestRemoteWizardProgressWithRealHarborService(t *testing.T) {
 		if !m.remote.wizard.running || !m.remote.wizard.cancelling {
 			t.Fatalf("expected immediate cancelling state mid-install-harbor: running=%v cancelling=%v", m.remote.wizard.running, m.remote.wizard.cancelling)
 		}
-		if cancellingView := cleanUI(m.View()); !strings.Contains(cancellingView, "Cancelling setup") {
+		if cancellingView := cleanUI(m.View().Content); !strings.Contains(cancellingView, "Cancelling setup") {
 			t.Fatalf("expected Cancelling setup banner mid-install-harbor:\n%s", cancellingView)
 		}
 		m, _ = drainSetupEventsWithTimeout(t, m, cmd, nil)
@@ -1544,7 +1544,7 @@ func TestRemoteWizardProgressWithRealHarborService(t *testing.T) {
 			t.Fatalf("unexpected state after mid-install-harbor cancel: running=%v cancelling=%v done=%v outcome=%q saved=%v err=%q",
 				m.remote.wizard.running, m.remote.wizard.cancelling, m.remote.wizard.setupDone, m.remote.wizard.setupOutcome, m.remote.wizard.checkpoints.MachineSaved, m.remote.wizard.setupErr)
 		}
-		viewA := cleanUI(m.View())
+		viewA := cleanUI(m.View().Content)
 		if !strings.Contains(viewA, "Setup cancelled. No machine was saved.") || strings.Contains(viewA, "Failed:") || strings.Contains(viewA, "Skip CLI & done") {
 			t.Fatalf("unexpected cancelled-before-save view:\n%s", viewA)
 		}
@@ -1570,7 +1570,7 @@ func TestRemoteWizardProgressWithRealHarborService(t *testing.T) {
 			t.Fatalf("unexpected state after mid-CLI cancel: running=%v done=%v outcome=%q saved=%v",
 				m.remote.wizard.running, m.remote.wizard.setupDone, m.remote.wizard.setupOutcome, m.remote.wizard.checkpoints.MachineSaved)
 		}
-		viewB := cleanUI(m.View())
+		viewB := cleanUI(m.View().Content)
 		if !strings.Contains(viewB, `Setup cancelled during CLI install. Saved "Build" in Herdr.`) || !strings.Contains(viewB, "Skip CLI & done") || strings.Contains(viewB, "Failed:") {
 			t.Fatalf("unexpected cancelled-after-save view:\n%s", viewB)
 		}
@@ -1591,7 +1591,7 @@ func TestRemoteWizardProgressWithRealHarborService(t *testing.T) {
 		if !slices.Equal(callsC, []string{"install-cli:codex official", "install-cli:claude official"}) {
 			t.Fatalf("retry after save-machine should reuse probe/Harbor/workspace/save checkpoints, got calls=%v", callsC)
 		}
-		viewC := cleanUI(m.View())
+		viewC := cleanUI(m.View().Content)
 		for _, want := range []string{"Failed:", "Tip:", "China mirror", "Full log"} {
 			if !strings.Contains(viewC, want) {
 				t.Fatalf("missing %q in real-service failure view:\n%s", want, viewC)
@@ -1599,7 +1599,7 @@ func TestRemoteWizardProgressWithRealHarborService(t *testing.T) {
 		}
 		next, _ = m.Update(uiKey("i"))
 		m = next.(harborModel)
-		logView := cleanUI(m.View())
+		logView := cleanUI(m.View().Content)
 		if !m.remote.wizard.setupLog || !strings.Contains(logView, "Diagnostic log") || !strings.Contains(logView, "i/o timeout") {
 			t.Fatalf("expected expanded Diagnostic log with stderr timeout:\n%s", logView)
 		}
@@ -1617,7 +1617,7 @@ func TestRemoteWizardProgressWithRealHarborService(t *testing.T) {
 		if !slices.Equal(callsD, []string{"install-cli:claude cn"}) {
 			t.Fatalf("China mirror retry must skip Harbor, workspace, save-machine, and codex; got calls=%v", callsD)
 		}
-		viewD := cleanUI(m.View())
+		viewD := cleanUI(m.View().Content)
 		if !strings.Contains(viewD, "100%") || !strings.Contains(viewD, `Saved "Build".`) {
 			t.Fatalf("expected 100%% and Saved \"Build\". in final real-service view:\n%s", viewD)
 		}
@@ -1641,8 +1641,8 @@ func TestRemoteWizardProgressWithRealHarborService(t *testing.T) {
 		if m.remote.wizard.setupOutcome != remoteSetupFailed || m.remote.wizard.setupErrStepID != "" {
 			t.Fatalf("expected preflight failure before steps start: outcome=%q step=%q err=%q", m.remote.wizard.setupOutcome, m.remote.wizard.setupErrStepID, m.remote.wizard.setupErr)
 		}
-		if m.remote.wizard.canRetryWithLocalUpload() || strings.Contains(cleanUI(m.View()), "Switch to local upload") {
-			t.Fatalf("preflight duplicate-name failure must not offer Harbor local upload:\n%s", cleanUI(m.View()))
+		if m.remote.wizard.canRetryWithLocalUpload() || strings.Contains(cleanUI(m.View().Content), "Switch to local upload") {
+			t.Fatalf("preflight duplicate-name failure must not offer Harbor local upload:\n%s", cleanUI(m.View().Content))
 		}
 
 		// Auto mode with discovered Harbor skips install-harbor cleanly and completes to 100%.
@@ -1658,7 +1658,7 @@ func TestRemoteWizardProgressWithRealHarborService(t *testing.T) {
 		if len(m.remote.wizard.steps) < 2 || m.remote.wizard.steps[1].State != remoteStepSkipped {
 			t.Fatalf("expected install-harbor skipped in auto mode: %+v", m.remote.wizard.steps)
 		}
-		if view := cleanUI(m.View()); !strings.Contains(view, "100%") || !strings.Contains(view, `Saved "Build".`) {
+		if view := cleanUI(m.View().Content); !strings.Contains(view, "100%") || !strings.Contains(view, `Saved "Build".`) {
 			t.Fatalf("expected 100%% and Saved in auto-skip view:\n%s", view)
 		}
 	})
@@ -1715,7 +1715,7 @@ func TestRemoteWizardStep2MultiSelectPersistenceMouseAndNarrowRail(t *testing.T)
 		if !slices.Equal(m.remote.wizard.selectedCLIList(), []string{"codex", "claude"}) {
 			t.Fatalf("expected [codex claude], got %v", m.remote.wizard.selectedCLIList())
 		}
-		if view := cleanUI(m.View()); !strings.Contains(view, "2 selected") {
+		if view := cleanUI(m.View().Content); !strings.Contains(view, "2 selected") {
 			t.Fatalf("expected '2 selected' in AI CLIs groupBand:\n%s", view)
 		}
 
@@ -1761,7 +1761,7 @@ func TestRemoteWizardStep2MultiSelectPersistenceMouseAndNarrowRail(t *testing.T)
 		if len(collapsedOpts) != 6 || collapsedOpts[5].Value != "1 selected · Gemini CLI, OpenCode, Pi" {
 			t.Fatalf("collapsed More CLIs option mismatch: %+v", collapsedOpts)
 		}
-		collapsedView := cleanUI(m.View())
+		collapsedView := cleanUI(m.View().Content)
 		for _, want := range []string{"2 selected", "More CLIs (3)", "1 selected · Gemini CLI"} {
 			if !strings.Contains(collapsedView, want) {
 				t.Fatalf("collapsed More CLIs view missing %q:\n%s", want, collapsedView)
@@ -1841,10 +1841,10 @@ func TestRemoteWizardStep2MultiSelectPersistenceMouseAndNarrowRail(t *testing.T)
 			t.Fatalf("first click on More CLIs should focus without expanding")
 		}
 		// Verify focused More CLIs paints "> " cursor in brand (#80D8CF -> 128;216;207) and label in section (#BEB7F2 -> 190;183;242).
-		prevProf := lipgloss.ColorProfile()
-		lipgloss.SetColorProfile(termenv.TrueColor)
-		focusedMoreANSI := m.View()
-		lipgloss.SetColorProfile(prevProf)
+		prevProf := lipgloss.Writer.Profile
+		lipgloss.Writer.Profile = colorprofile.TrueColor
+		focusedMoreANSI := m.View().Content
+		lipgloss.Writer.Profile = prevProf
 		if !strings.Contains(focusedMoreANSI, "38;2;128;216;207") || !strings.Contains(focusedMoreANSI, "38;2;190;183;242") {
 			t.Fatalf("expected focused More CLIs row to separate brand cursor and section label colors")
 		}
@@ -1902,8 +1902,8 @@ func TestRemoteWizardStep2MultiSelectPersistenceMouseAndNarrowRail(t *testing.T)
 	})
 
 	t.Run("narrow-scroll-rail-gap-and-modes", func(t *testing.T) {
-		prevProfile := lipgloss.ColorProfile()
-		t.Cleanup(func() { lipgloss.SetColorProfile(prevProfile) })
+		prevProfile := lipgloss.Writer.Profile
+		t.Cleanup(func() { lipgloss.Writer.Profile = prevProfile })
 
 		probe := remoteProbeResult{
 			Target:          "workbox",
@@ -1931,11 +1931,11 @@ func TestRemoteWizardStep2MultiSelectPersistenceMouseAndNarrowRail(t *testing.T)
 			t.Run(mode.name, func(t *testing.T) {
 				if mode.noColor {
 					t.Setenv("NO_COLOR", "1")
-					lipgloss.SetColorProfile(termenv.Ascii)
+					lipgloss.Writer.Profile = colorprofile.Ascii
 				} else {
 					t.Setenv("NO_COLOR", "")
 					_ = os.Unsetenv("NO_COLOR")
-					lipgloss.SetColorProfile(termenv.TrueColor)
+					lipgloss.Writer.Profile = colorprofile.TrueColor
 				}
 				if mode.ascii {
 					t.Setenv("AGENT_HARBOR_ASCII", "1")
@@ -1952,7 +1952,7 @@ func TestRemoteWizardStep2MultiSelectPersistenceMouseAndNarrowRail(t *testing.T)
 					m.remote.wizard.syncSelectedCLIsFromSelect()
 					m.remote.wizard.checkCursor = 3
 
-					view := m.View()
+					view := m.View().Content
 					if mode.noColor && strings.Contains(view, "\x1b[") {
 						t.Fatalf("mode=%s size=%dx%d emitted ANSI escapes under NO_COLOR=1", mode.name, sz[0], sz[1])
 					}
@@ -1996,8 +1996,8 @@ func TestRemoteWizardStep2MultiSelectPersistenceMouseAndNarrowRail(t *testing.T)
 }
 
 func TestRemoteListAndStep1SharedColumnsNarrowRailAndASCII(t *testing.T) {
-	prevProfile := lipgloss.ColorProfile()
-	t.Cleanup(func() { lipgloss.SetColorProfile(prevProfile) })
+	prevProfile := lipgloss.Writer.Profile
+	t.Cleanup(func() { lipgloss.Writer.Profile = prevProfile })
 
 	machines := make([]remoteMachine, 14)
 	hosts := make([]sshConfigHost, 14)
@@ -2028,13 +2028,13 @@ func TestRemoteListAndStep1SharedColumnsNarrowRailAndASCII(t *testing.T) {
 		if asciiMode {
 			t.Setenv("NO_COLOR", "1")
 			t.Setenv("AGENT_HARBOR_ASCII", "1")
-			lipgloss.SetColorProfile(termenv.Ascii)
+			lipgloss.Writer.Profile = colorprofile.Ascii
 		} else {
 			t.Setenv("NO_COLOR", "")
 			_ = os.Unsetenv("NO_COLOR")
 			t.Setenv("AGENT_HARBOR_ASCII", "")
 			_ = os.Unsetenv("AGENT_HARBOR_ASCII")
-			lipgloss.SetColorProfile(termenv.TrueColor)
+			lipgloss.Writer.Profile = colorprofile.TrueColor
 		}
 		for _, sz := range [][2]int{{100, 30}, {100, 20}, {80, 20}, {60, 20}, {46, 15}} {
 			m := newRemoteTestModel(svc)

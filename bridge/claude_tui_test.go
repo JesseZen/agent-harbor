@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -184,7 +184,7 @@ func TestClaudeTUIFormReviewAndDetailsFit(t *testing.T) {
 				assertFits := func(name string) {
 					t.Helper()
 					rendered, _ := m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-					rows := strings.Split(rendered.View(), "\n")
+					rows := strings.Split(rendered.View().Content, "\n")
 					if len(rows) > size[1] {
 						t.Fatalf("%s height exceeded %v", name, size)
 					}
@@ -255,8 +255,8 @@ func TestClaudeTUIProfileClaimAndCrossTabGuards(t *testing.T) {
 		}
 		next, cmd := m.Update(uiKey("b"))
 		m = settleApp(next, cmd).(harborModel)
-		if m.screen != "profile-bind" || !strings.Contains(ansi.Strip(m.View()), "Selected Claude config") || strings.Contains(m.View(), "SQLite:") {
-			t.Fatalf("claim screen missing Claude config evidence:\n%s", m.View())
+		if m.screen != "profile-bind" || !strings.Contains(ansi.Strip(m.View().Content), "Selected Claude config") || strings.Contains(m.View().Content, "SQLite:") {
+			t.Fatalf("claim screen missing Claude config evidence:\n%s", m.View().Content)
 		}
 		next, cmd = m.Update(uiKey("ctrl+y"))
 		m = settleApp(next, cmd).(harborModel)
@@ -270,7 +270,7 @@ func TestClaudeTUIProfileClaimAndCrossTabGuards(t *testing.T) {
 		if next.(harborModel).accountProfile != nil {
 			t.Fatal("Claude triggered Codex Accounts")
 		}
-		accountView := ansi.Strip(next.View())
+		accountView := ansi.Strip(next.View().Content)
 		if !strings.Contains(accountView, "Profile: Claude environment") || !strings.Contains(accountView, "Run /login") {
 			t.Fatalf("Claude account status and guidance missing:\n%s", accountView)
 		}
@@ -357,14 +357,14 @@ func TestClaudeTUIMultiProfileWorkbench(t *testing.T) {
 					if m.draft.Profile == nil || m.draft.Profile.ProfileID != id || m.draft.Profile.Client != claudeClient || m.draft.Connection != "local" {
 						t.Fatalf("%v expected Claude draft for %s, got %+v", size, id, m.draft)
 					}
-					checkPage("workbench", disclosure, strings.Split(m.View(), "\n"))
+					checkPage("workbench", disclosure, strings.Split(m.View().Content, "\n"))
 				}
 				if len(m.claudeSelectableProfiles()) != 3 || m.formHasRightDrawer(formProfile) != m.newSessionIsSplit() {
 					t.Fatalf("%v wrong Claude Profile choices or drawer", size)
 				}
 				checkDraft(shared.ProfileID, claudeSharedConfigNote)
 				m.screen = "new-recovery"
-				checkPage("shared setup", claudeSharedConfigNote, strings.Split(m.View(), "\n"))
+				checkPage("shared setup", claudeSharedConfigNote, strings.Split(m.View().Content, "\n"))
 				m.screen = "new-form"
 				key("down")
 				key("down")
@@ -401,7 +401,7 @@ func TestClaudeTUIMultiProfileWorkbench(t *testing.T) {
 					key("tab")
 					for _, hit := range m.newFormWorkbenchPage().Hits {
 						if hit.ID == "new-profile:"+shared.ProfileID {
-							click := tea.MouseMsg{X: hit.X, Y: hit.Y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress}
+							click := tea.MouseClickMsg(tea.Mouse{X: hit.X, Y: hit.Y, Button: tea.MouseLeft})
 							for i := 0; i < 2; i++ {
 								next, cmd := m.Update(click)
 								m = settleApp(next, cmd).(harborModel)
@@ -416,14 +416,14 @@ func TestClaudeTUIMultiProfileWorkbench(t *testing.T) {
 					key("right")
 				}
 				m.formFocus = formName
-				checkPage("summary", claudeIsolatedConfigNote, strings.Split(m.View(), "\n"))
+				checkPage("summary", claudeIsolatedConfigNote, strings.Split(m.View().Content, "\n"))
 				m.screen = "new-recovery"
-				checkPage("setup", claudeIsolatedConfigNote, strings.Split(m.View(), "\n"))
+				checkPage("setup", claudeIsolatedConfigNote, strings.Split(m.View().Content, "\n"))
 				m.formActive, m.screen, m.action = false, "confirm", "query-resume"
 				m.reviewed = view.session
 				m.reviewed.Profile = m.draft.Profile
 				m.activeProfile = &shared
-				checkPage("recovery", claudeIsolatedRecoveryUncertainty, strings.Split(m.View(), "\n"))
+				checkPage("recovery", claudeIsolatedRecoveryUncertainty, strings.Split(m.View().Content, "\n"))
 				if body := m.confirmView(); !strings.Contains(body, claudeIsolatedRecoveryUncertainty) || strings.Contains(body, claudeRecoveryUncertainty) {
 					t.Fatalf("%v recovery used the wrong Profile disclosure:\n%s", size, body)
 				}
@@ -604,7 +604,7 @@ func TestClaudeTUIAccountsRefreshAndRejectsStaleProfiles(t *testing.T) {
 			}
 			for _, size := range [][2]int{{160, 45}, {100, 30}, {80, 24}, {60, 24}, {58, 21}, {46, 15}, {44, 15}, {43, 15}} {
 				resized, _ := m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-				view := ansi.Strip(resized.View())
+				view := ansi.Strip(resized.View().Content)
 				assertClaudeTUIFits(t, size, "accounts", view)
 				meta := " · signed in"
 				method := "Signed in · claude.ai"
@@ -652,7 +652,7 @@ func TestClaudeTUIAccountsRefreshAndRejectsStaleProfiles(t *testing.T) {
 		t.Fatal("applied another Profile’s result with the current generation")
 	}
 	m = settleApp(m, cmd).(harborModel)
-	view := ansi.Strip(m.View())
+	view := ansi.Strip(m.View().Content)
 	for _, want := range []string{"Profile: Profile B · signed out", "Not signed in", "Run /login or claude auth login"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("Accounts missing %q:\n%s", want, view)
@@ -660,13 +660,13 @@ func TestClaudeTUIAccountsRefreshAndRejectsStaleProfiles(t *testing.T) {
 	}
 	narrow := m
 	narrow.width, narrow.height = 58, 21
-	if view := ansi.Strip(narrow.View()); !strings.Contains(view, "Profile B · signed out") {
+	if view := ansi.Strip(narrow.View().Content); !strings.Contains(view, "Profile B · signed out") {
 		t.Fatalf("narrow Accounts lost the second Profile:\n%s", view)
 	}
 	status := *narrow.claudeAccount
 	status.Checked = false
 	narrow.claudeAccount = &status
-	if view := ansi.Strip(narrow.View()); !strings.Contains(view, "Profile B · unverified") {
+	if view := ansi.Strip(narrow.View().Content); !strings.Contains(view, "Profile B · unverified") {
 		t.Fatalf("narrow Accounts lost the unverified status:\n%s", view)
 	}
 	stale := m.beginClaudeAccountInspect()()
@@ -785,7 +785,7 @@ func claudeTUIKey(m harborModel, key string) harborModel {
 
 func requireClaudeTUIView(t *testing.T, m harborModel, wants ...string) {
 	t.Helper()
-	view := ansi.Strip(m.View())
+	view := ansi.Strip(m.View().Content)
 	for _, want := range wants {
 		if !strings.Contains(view, want) {
 			t.Fatalf("%s missing %q:\n%s", m.screen, want, view)
@@ -821,7 +821,7 @@ func TestClaudeTUIMagpieCreation(t *testing.T) {
 			m = claudeTUIKey(m, "enter")
 			requireClaudeTUIView(t, m, "api/alpha", "api/beta", "Auxiliary", "Acknowledge")
 			for _, forbidden := range []string{"gpt-official", "antigravity/blocked", "auto/coding", "Reasoning", "Responses", "Options"} {
-				if strings.Contains(ansi.Strip(m.View()), forbidden) {
+				if strings.Contains(ansi.Strip(m.View().Content), forbidden) {
 					t.Fatalf("picker shows %q", forbidden)
 				}
 			}

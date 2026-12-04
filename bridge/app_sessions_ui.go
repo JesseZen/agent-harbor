@@ -5,30 +5,46 @@ import (
 	"path/filepath"
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
-func uiKey(key string) tea.KeyMsg {
+func uiKey(key string) tea.KeyPressMsg {
 	switch key {
 	case "enter":
-		return tea.KeyMsg{Type: tea.KeyEnter}
+		return tea.KeyPressMsg{Code: tea.KeyEnter}
 	case "esc":
-		return tea.KeyMsg{Type: tea.KeyEsc}
+		return tea.KeyPressMsg{Code: tea.KeyEsc}
 	case "up":
-		return tea.KeyMsg{Type: tea.KeyUp}
+		return tea.KeyPressMsg{Code: tea.KeyUp}
 	case "down":
-		return tea.KeyMsg{Type: tea.KeyDown}
+		return tea.KeyPressMsg{Code: tea.KeyDown}
 	case "left":
-		return tea.KeyMsg{Type: tea.KeyLeft}
+		return tea.KeyPressMsg{Code: tea.KeyLeft}
 	case "right":
-		return tea.KeyMsg{Type: tea.KeyRight}
+		return tea.KeyPressMsg{Code: tea.KeyRight}
 	case "space":
-		return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(" ")}
+		return tea.KeyPressMsg{Code: tea.KeySpace, Text: " "}
+	case "ctrl+s":
+		return tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl}
+	case "ctrl+r":
+		return tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl}
+	case "ctrl+z":
+		return tea.KeyPressMsg{Code: 'z', Mod: tea.ModCtrl}
+	case "ctrl+c":
+		return tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}
+	case "ctrl+g":
+		return tea.KeyPressMsg{Code: 'g', Mod: tea.ModCtrl}
+	case "ctrl+u":
+		return tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl}
+	case "ctrl+o":
+		return tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl}
+	case "delete":
+		return tea.KeyPressMsg{Code: tea.KeyDelete}
 	}
-	return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)}
+	return tea.KeyPressMsg{Text: key}
 }
-func navigationKey(key tea.KeyMsg) tea.KeyMsg {
+func navigationKey(key tea.KeyPressMsg) tea.KeyPressMsg {
 	switch key.String() {
 	case "h":
 		return uiKey("left")
@@ -276,13 +292,14 @@ type sessionGeometry struct {
 }
 
 func (g sessionGeometry) wheelRegion(mouse tea.MouseMsg, width int) mouseWheelRegion {
-	if mouse.Y < g.top || mouse.Y >= g.top+g.body || mouse.X < 1 || mouse.X > width-2 {
+	event := toUIMouseEvent(mouse)
+	if event.Kind != uiMouseWheel || event.Y < g.top || event.Y >= g.top+g.body || event.X < 1 || event.X > width-2 {
 		return wheelOutside
 	}
-	if !g.split || mouse.X <= g.left {
+	if !g.split || event.X <= g.left {
 		return wheelList
 	}
-	if mouse.X >= g.left+3 {
+	if event.X >= g.left+3 {
 		return wheelDetail
 	}
 	return wheelOutside
@@ -1237,7 +1254,7 @@ func (m harborModel) updateSessionsUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	if m.screen != "sessions" && m.screen != "sessions-more" {
 		return m, nil, false
 	}
-	if key, ok := msg.(tea.KeyMsg); ok {
+	if key, ok := msg.(tea.KeyPressMsg); ok {
 		k := key.String()
 		if m.screen == "sessions-more" && (k == "down" || k == "j" || k == "up" || k == "k") {
 			ids := []string{}
@@ -1289,7 +1306,7 @@ func (m harborModel) updateSessionsUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		}
 		if m.searchFocus != "sessions" {
 			switch k {
-			case " ":
+			case "space":
 				if !m.archivedView {
 					if row, ok := m.selectedRow(); ok {
 						if row.Kind == sessionRowToggle {
@@ -1525,15 +1542,16 @@ func (m harborModel) updateSessionsUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	if !ok {
 		return m, nil, false
 	}
-	if mouse.Action == tea.MouseActionMotion {
-		target := m.cachedHitTarget(mouse.X, mouse.Y)
+	event := toUIMouseEvent(mouse)
+	if event.Kind == uiMouseMotion {
+		target := m.cachedHitTarget(event.X, event.Y)
 		m.uiHover = strings.TrimPrefix(target, "nav:")
 		return m, nil, true
 	}
-	if mouse.Action != tea.MouseActionPress || mouse.Button != tea.MouseButtonLeft {
+	if event.Kind != uiMouseClick || event.Button != tea.MouseLeft {
 		return m, nil, true
 	}
-	target := m.cachedHitTarget(mouse.X, mouse.Y)
+	target := m.cachedHitTarget(event.X, event.Y)
 	if strings.HasPrefix(target, "fold:") {
 		m.toggleNodeFold(strings.TrimPrefix(target, "fold:"))
 		m.searchFocus = ""

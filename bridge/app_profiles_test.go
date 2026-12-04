@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -23,8 +23,8 @@ func TestProfilePageCreateRenameSelectAndCapturedDraft(t *testing.T) {
 	result := m.loadProfiles()()
 	n, _ := m.Update(result)
 	m = n.(harborModel)
-	if !strings.Contains(m.View(), "A") || m.activeProfile == nil {
-		t.Fatal(m.View())
+	if !strings.Contains(m.View().Content, "A") || m.activeProfile == nil {
+		t.Fatal(m.View().Content)
 	}
 	m = appKey(m, "n").(harborModel)
 	m.input.SetValue("B")
@@ -76,7 +76,7 @@ func TestProfilePageSharedEnvironmentSummaryFitsNarrowPopup(t *testing.T) {
 	m.width, m.height, m.screen = 46, 15, "profile-list"
 	m.profiles = []profile{p}
 	m.activeProfile = &profileBinding{ProfileID: p.ID}
-	view := ansi.Strip(m.View())
+	view := ansi.Strip(m.View().Content)
 	if strings.Count(view, p.Name) != 1 || !strings.Contains(view, "Current  Shared existing environment") {
 		t.Fatalf("narrow Profiles repeated the name or truncated the current environment type:\n%s", view)
 	}
@@ -95,7 +95,7 @@ func TestProfilePageMouseAndKeyboardDefault(t *testing.T) {
 	clicked := false
 	for _, hit := range page.Hits {
 		if hit.ID == "profile:n" {
-			n, cmd := m.Update(tea.MouseMsg{X: hit.X, Y: hit.Y, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+			n, cmd := m.Update(tea.MouseClickMsg(tea.Mouse{X: hit.X, Y: hit.Y, Button: tea.MouseLeft}))
 			if cmd != nil {
 				t.Fatal("unexpected process")
 			}
@@ -147,13 +147,13 @@ func TestProfilesPageKeysMoveByVisibleRows(t *testing.T) {
 	if len(initial) < 2 || len(initial) >= len(m.profiles) {
 		t.Fatalf("expected a partially visible profile list, got %v", initial)
 	}
-	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+	next, _ := m.Update(uiKey("pgdown"))
 	m = next.(harborModel)
 	want := len(initial)
 	if m.profileCursor != want || !slices.Contains(visible(m), fmt.Sprintf("profile-row:%d", want)) {
 		t.Fatalf("PgDn cursor=%d want=%d, visible %v", m.profileCursor, want, visible(m))
 	}
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgUp})
+	next, _ = m.Update(uiKey("pgup"))
 	m = next.(harborModel)
 	if m.profileCursor != 0 || !slices.Equal(visible(m), initial) {
 		t.Fatalf("PgUp cursor=%d, visible %v", m.profileCursor, visible(m))
@@ -170,8 +170,8 @@ func TestProfileLegacyBindingRequiresReviewAndExplicitChoice(t *testing.T) {
 	n, _ := m.Update(m.loadProfiles()())
 	m = n.(harborModel)
 	m = appKey(m, "b").(harborModel)
-	if m.screen != "profile-bind" || !strings.Contains(m.View(), "independently verify") || !strings.Contains(m.View(), p.Clients[0].Home) {
-		t.Fatal(m.View())
+	if m.screen != "profile-bind" || !strings.Contains(m.View().Content, "independently verify") || !strings.Contains(m.View().Content, p.Clients[0].Home) {
+		t.Fatal(m.View().Content)
 	}
 	if f.Sessions[0].Profile != nil {
 		t.Fatal("opening review bound the session")
@@ -252,7 +252,7 @@ func TestProfilePagesSharedListNarrowRailNoColorAndASCII(t *testing.T) {
 			m = n.(harborModel)
 			m.profileCursor = 8
 
-			raw := m.View()
+			raw := m.View().Content
 			if asciiMode && strings.Contains(raw, "\x1b[") {
 				t.Fatalf("profile-list %v emitted ANSI under NO_COLOR", sz)
 			}
@@ -278,7 +278,7 @@ func TestProfilePagesSharedListNarrowRailNoColorAndASCII(t *testing.T) {
 			n, cmd := m.Update(uiKey("d"))
 			m = settleApp(n, cmd).(harborModel)
 			m.profileDefaultCursor = 9
-			defPlain := ansi.Strip(m.View())
+			defPlain := ansi.Strip(m.View().Content)
 			if hasLegacyFieldCursor(defPlain) {
 				t.Fatalf("profile-default %v leaked legacy cursor:\n%s", sz, defPlain)
 			}
@@ -292,7 +292,7 @@ func TestProfilePagesSharedListNarrowRailNoColorAndASCII(t *testing.T) {
 			for _, scr := range []string{"profile-list", "profile-default"} {
 				m.screen = scr
 				m.notice = "Profile warning notice with tail marker ZZZ_TAIL_OK that wraps onto multiple lines on narrow screens."
-				noticePlain := ansi.Strip(m.View())
+				noticePlain := ansi.Strip(m.View().Content)
 				normalized := strings.Join(strings.Fields(noticePlain), " ")
 				if sz[1] >= 14 && !strings.Contains(normalized, "ZZZ_TAIL_OK") {
 					t.Fatalf("%s %v clipped wrapped notice tail:\n%s", scr, sz, noticePlain)

@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 const agyOptionsScreen = "agy-options"
@@ -655,17 +655,18 @@ func (m harborModel) agyOptionsInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	}
 	var key string
 	switch event := msg.(type) {
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		key = event.String()
 	case tea.MouseMsg:
-		if event.Button == tea.MouseButtonWheelUp || event.Button == tea.MouseButtonWheelDown {
+		mouse := toUIMouseEvent(event)
+		if mouse.Kind == uiMouseWheel && (mouse.Button == tea.MouseWheelUp || mouse.Button == tea.MouseWheelDown) {
 			key = "up"
-			if event.Button == tea.MouseButtonWheelDown {
+			if mouse.Button == tea.MouseWheelDown {
 				key = "down"
 			}
-		} else if event.Action == tea.MouseActionPress && event.Button == tea.MouseButtonLeft {
+		} else if mouse.Kind == uiMouseClick && mouse.Button == tea.MouseLeft {
 			page, _ := m.agyOptionsPage()
-			target := page.target(event.X, event.Y)
+			target := page.target(mouse.X, mouse.Y)
 			kind, value, _ := strings.Cut(target, ":")
 			fieldPart, subAction, hasSub := strings.Cut(value, ":")
 			index, _ := strconv.Atoi(fieldPart)
@@ -739,7 +740,7 @@ func (m harborModel) agyOptionsInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		return m, nil, true
 	}
 	if m.agyEditorText() && key != "enter" {
-		if event, ok := msg.(tea.KeyMsg); ok {
+		if event, ok := msg.(tea.KeyPressMsg); ok {
 			var cmd tea.Cmd
 			m.input, cmd = m.input.Update(event)
 			return m, cmd, true

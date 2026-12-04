@@ -1,6 +1,6 @@
 package main
 
-import tea "github.com/charmbracelet/bubbletea"
+import tea "charm.land/bubbletea/v2"
 
 // A mutation owns its page until completion. Runtime polling and resize remain
 // responsive; only its completion message may apply the result to UI state.

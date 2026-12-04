@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/term"
 )
 
@@ -109,7 +109,7 @@ type onboardingModel struct {
 
 func (m onboardingModel) Init() tea.Cmd { return nil }
 func (m onboardingModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if key, ok := msg.(tea.KeyMsg); ok && key.Type == tea.KeyCtrlZ {
+	if key, ok := msg.(tea.KeyPressMsg); ok && key.String() == "ctrl+z" {
 		return m, tea.Suspend
 	}
 
@@ -133,7 +133,7 @@ func (m onboardingModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.notice = "Checks refreshed"
 			m.scroll = 0
 		}
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		if m.busy {
 			return m, nil
 		}
@@ -178,7 +178,12 @@ func (m onboardingModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	return m, nil
 }
-func (m onboardingModel) View() string { return m.secondaryPage().view() }
+func (m onboardingModel) View() tea.View {
+	view := tea.NewView(m.secondaryPage().view())
+	view.AltScreen = true
+	view.MouseMode = tea.MouseModeCellMotion
+	return view
+}
 
 func ensureOnboarding(s onboardingService) error {
 	r, err := s.Onboarding()
@@ -191,7 +196,7 @@ func ensureOnboarding(s onboardingService) error {
 	if !term.IsTerminal(os.Stdin.Fd()) || !term.IsTerminal(os.Stdout.Fd()) {
 		return fmt.Errorf("dependency checks require an interactive terminal\nHerdr: %s\nCodex: %s\nAntigravity: %s\nClaude Code: %s\nMagpie: %s", r.Herdr, r.Codex, r.Antigravity, r.Claude, r.Magpie)
 	}
-	model, err := tea.NewProgram(onboardingModel{service: s, report: r}, tea.WithAltScreen(), tea.WithMouseCellMotion()).Run()
+	model, err := tea.NewProgram(onboardingModel{service: s, report: r}).Run()
 	if err != nil {
 		return fmt.Errorf("dependency checks need an interactive terminal: %w", err)
 	}

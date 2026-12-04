@@ -6,8 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
 )
@@ -32,8 +33,8 @@ func sampleCLIMultiSelectOptions() []uiMultiSelectOption {
 	}
 }
 
-func msKeySpace() tea.KeyMsg { return tea.KeyMsg{Type: tea.KeySpace} }
-func msKeyDown() tea.KeyMsg  { return tea.KeyMsg{Type: tea.KeyDown} }
+func msKeySpace() tea.KeyPressMsg { return uiKey("space") }
+func msKeyDown() tea.KeyPressMsg  { return uiKey("down") }
 
 func msVisAt(m uiMultiSelect) (uiMultiSelectOption, bool) {
 	vis := m.visible()
@@ -91,10 +92,10 @@ func TestMultiSelectConfirmEmitsCheckedInOriginalOrder(t *testing.T) {
 	m, _ = m.Update(msKeyDown())
 	m, _ = m.Update(msKeyDown())
 	m, _ = m.Update(msKeySpace()) // go.mod
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyHome})
+	m, _ = m.Update(uiKey("home"))
 	m, _ = m.Update(msKeySpace()) // main
 
-	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	_, cmd := m.Update(uiKey("enter"))
 	if cmd == nil {
 		t.Fatal("Enter should emit a uiMultiSelectConfirmMsg")
 	}
@@ -112,7 +113,7 @@ func TestMultiSelectConfirmEmitsCheckedInOriginalOrder(t *testing.T) {
 
 	// Empty selection is also allowed on Enter.
 	empty := newUIMultiSelect().WithOptions(sampleMultiSelectOptions())
-	_, emptyCmd := empty.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	_, emptyCmd := empty.Update(uiKey("enter"))
 	if emptyCmd == nil {
 		t.Fatal("Enter should emit ConfirmMsg even when nothing is checked")
 	}
@@ -123,7 +124,7 @@ func TestMultiSelectConfirmEmitsCheckedInOriginalOrder(t *testing.T) {
 
 func TestMultiSelectEscEmitsCancelMsg(t *testing.T) {
 	m := newUIMultiSelect().WithOptions(sampleMultiSelectOptions())
-	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	_, cmd := m.Update(uiKey("esc"))
 	if cmd == nil {
 		t.Fatal("Esc should produce a cmd")
 	}
@@ -186,17 +187,17 @@ func TestMultiSelectWithOptionsAndWithCheckedSanitizeStaleAndNonSelectable(t *te
 func TestMultiSelectFilterSurvivalAndKeyIsolation(t *testing.T) {
 	m := newUIMultiSelect().WithOptions(sampleMultiSelectOptions()).WithFilter(true).WithPlaceholder("Filter files")
 	// Typing 'a' feeds filter rather than toggling all.
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
+	m, _ = m.Update(uiKey("a"))
 	if m.Count() != 0 || m.Filter() != "a" {
 		t.Fatalf("with filter on, 'a' should type into filter, got count=%d filter=%q", m.Count(), m.Filter())
 	}
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+	m, _ = m.Update(uiKey("backspace"))
 	if m.Filter() != "" {
 		t.Fatalf("Backspace should remove rune from filter, got %q", m.Filter())
 	}
 
 	// Filter to "go.", walk to go.mod, check it, hide it via narrower filter, clear with Ctrl+U.
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("go.")})
+	m, _ = m.Update(uiKey("go."))
 	for {
 		o, ok := msVisAt(m)
 		if !ok {
@@ -211,11 +212,11 @@ func TestMultiSelectFilterSurvivalAndKeyIsolation(t *testing.T) {
 	if m.Count() != 1 {
 		t.Fatalf("expected go.mod checked, got count %d", m.Count())
 	}
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("sum")})
+	m, _ = m.Update(uiKey("sum"))
 	if m.Count() != 1 {
 		t.Fatalf("hiding checked row must not drop its check, got %d", m.Count())
 	}
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlU})
+	m, _ = m.Update(uiKey("ctrl+u"))
 	if m.Filter() != "" || !slices.Equal(m.SelectedValues(), []string{"mod"}) {
 		t.Fatalf("check should survive filter cycling, got filter=%q vals=%v", m.Filter(), m.SelectedValues())
 	}
@@ -225,11 +226,11 @@ func TestMultiSelectTabAndAIgnoredByDefaultAndToggleAllVisible(t *testing.T) {
 	// Default: neither Tab nor 'a' mutates selection so Harbor Tab focus and 'a Advanced' never collide.
 	m := newUIMultiSelect().WithOptions(sampleCLIMultiSelectOptions())
 	m, _ = m.Update(msKeyDown()) // cursor on claude (selectable)
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m, _ = m.Update(uiKey("tab"))
 	if m.Count() != 0 {
 		t.Fatalf("Tab must be ignored by default, got count=%d", m.Count())
 	}
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
+	m, _ = m.Update(uiKey("a"))
 	if m.Count() != 0 {
 		t.Fatalf("'a' must be ignored when AllowSelectAllKey is false, got count=%d", m.Count())
 	}
@@ -248,18 +249,18 @@ func TestMultiSelectTabAndAIgnoredByDefaultAndToggleAllVisible(t *testing.T) {
 
 	// Opt-in AllowSelectAllKey enables 'a' in Update (while Tab stays unbound).
 	mOpt := newUIMultiSelect().WithOptions(sampleCLIMultiSelectOptions()).WithAllowSelectAllKey(true)
-	mOpt, _ = mOpt.Update(tea.KeyMsg{Type: tea.KeyTab})
+	mOpt, _ = mOpt.Update(uiKey("tab"))
 	if mOpt.Count() != 0 {
 		t.Fatalf("Tab must remain ignored even when AllowSelectAllKey is true")
 	}
-	mOpt, _ = mOpt.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
+	mOpt, _ = mOpt.Update(uiKey("a"))
 	if !slices.Equal(mOpt.SelectedValues(), wantSelectable) {
 		t.Fatalf("opt-in 'a' should toggle all selectable rows %v, got %v", wantSelectable, mOpt.SelectedValues())
 	}
 
 	// ToggleAllVisible only touches visible rows when filtered, keeping hidden checks intact.
 	mFilt := newUIMultiSelect().WithOptions(sampleMultiSelectOptions()).WithChecked([]string{"main"}).WithFilter(true)
-	mFilt, _ = mFilt.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("readme")})
+	mFilt, _ = mFilt.Update(uiKey("readme"))
 	mFilt = mFilt.ToggleAllVisible()
 	if !slices.Equal(mFilt.SelectedValues(), []string{"main", "readme"}) {
 		t.Fatalf("ToggleAllVisible should add readme and keep hidden main, got %v", mFilt.SelectedValues())
@@ -273,8 +274,8 @@ func TestMultiSelectTabAndAIgnoredByDefaultAndToggleAllVisible(t *testing.T) {
 }
 
 func TestMultiSelectRenderHarborContractNoColorASCIIAndNarrowRail(t *testing.T) {
-	prevProfile := lipgloss.ColorProfile()
-	t.Cleanup(func() { lipgloss.SetColorProfile(prevProfile) })
+	prevProfile := lipgloss.Writer.Profile
+	t.Cleanup(func() { lipgloss.Writer.Profile = prevProfile })
 
 	// 1. Minimal call example + TrueColor selBg hover contract + no RoundedBorder popover box.
 	t.Run("truecolor-hover-vs-cursor-and-minimal-example", func(t *testing.T) {
@@ -282,7 +283,7 @@ func TestMultiSelectRenderHarborContractNoColorASCIIAndNarrowRail(t *testing.T) 
 		_ = os.Unsetenv("NO_COLOR")
 		t.Setenv("AGENT_HARBOR_ASCII", "")
 		_ = os.Unsetenv("AGENT_HARBOR_ASCII")
-		lipgloss.SetColorProfile(termenv.TrueColor)
+		lipgloss.Writer.Profile = colorprofile.TrueColor
 
 		ms := newUIMultiSelect().WithOptions(sampleCLIMultiSelectOptions()).WithChecked([]string{"claude"})
 		p := newUIPage(72, 12)
@@ -322,7 +323,7 @@ func TestMultiSelectRenderHarborContractNoColorASCIIAndNarrowRail(t *testing.T) 
 		t.Setenv("NO_COLOR", "1")
 		t.Setenv("AGENT_HARBOR_ASCII", "")
 		_ = os.Unsetenv("AGENT_HARBOR_ASCII")
-		lipgloss.SetColorProfile(termenv.Ascii)
+		lipgloss.Writer.Profile = colorprofile.Ascii
 
 		ms := newUIMultiSelect().WithOptions(sampleCLIMultiSelectOptions()).WithChecked([]string{"claude"})
 		p := newUIPage(68, 10)
@@ -361,7 +362,7 @@ func TestMultiSelectRenderHarborContractNoColorASCIIAndNarrowRail(t *testing.T) 
 		t.Setenv("NO_COLOR", "1")
 		t.Setenv("AGENT_HARBOR_ASCII", "")
 		_ = os.Unsetenv("AGENT_HARBOR_ASCII")
-		lipgloss.SetColorProfile(termenv.Ascii)
+		lipgloss.Writer.Profile = colorprofile.Ascii
 
 		dirty := []uiMultiSelectOption{
 			{ID: "cli:codex", Label: "Codex\x1b]0;pwn\x07", Hint: "installed · 0.172.0\x1b[2J", Value: "codex", Installed: true},

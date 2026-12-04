@@ -5,10 +5,10 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/muesli/termenv"
 )
 
 func TestNewSessionResizeKeepsModelDrawerEscapeLayers(t *testing.T) {
@@ -29,7 +29,7 @@ func TestNewSessionResizeKeepsModelDrawerEscapeLayers(t *testing.T) {
 	}
 	next, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m = next.(harborModel)
-	if view := ansi.Strip(m.View()); !strings.Contains(view, "Antigravity model") || !strings.Contains(view, "neon") {
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "Antigravity model") || !strings.Contains(view, "neon") {
 		t.Errorf("resize hid the active model drawer:\n%s", view)
 	}
 	for _, step := range []struct{ pane, mode string }{{"right", "search"}, {"right", ""}, {"left", ""}} {
@@ -44,11 +44,11 @@ func TestNewSessionResizeKeepsModelDrawerEscapeLayers(t *testing.T) {
 		}
 	}
 	m = appKey(m, "esc").(harborModel)
-	if m.screen != "new-form" || !strings.Contains(ansi.Strip(m.View()), "Discard session draft?") {
-		t.Fatalf("leaving an edited form did not request confirmation:\n%s", ansi.Strip(m.View()))
+	if m.screen != "new-form" || !strings.Contains(ansi.Strip(m.View().Content), "Discard session draft?") {
+		t.Fatalf("leaving an edited form did not request confirmation:\n%s", ansi.Strip(m.View().Content))
 	}
 	m = appKey(m, "esc").(harborModel)
-	if m.screen != "new-form" || strings.Contains(ansi.Strip(m.View()), "Discard session draft?") ||
+	if m.screen != "new-form" || strings.Contains(ansi.Strip(m.View().Content), "Discard session draft?") ||
 		m.draft.Name != "Keep this draft" || m.draft.AGYOptions.Model != "gemini-4-neon-high" {
 		t.Fatalf("cancelling discard did not restore the draft: screen=%q draft=%+v", m.screen, m.draft)
 	}
@@ -103,7 +103,7 @@ func TestNewSessionDiscardConfirmationActions(t *testing.T) {
 				if !ok {
 					t.Fatalf("confirmation is missing %q", tc.action)
 				}
-				msg = tea.MouseMsg{X: hit.X, Y: hit.Y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress}
+				msg = tea.MouseClickMsg{X: hit.X, Y: hit.Y, Button: tea.MouseLeft}
 			}
 			next, cmd := m.Update(msg)
 			m = next.(harborModel)
@@ -122,9 +122,9 @@ func TestNewSessionDiscardConfirmationActions(t *testing.T) {
 }
 
 func TestNewSessionWorkbenchDualPaneSteppersTabDrawersAndNarrowFallback(t *testing.T) {
-	oldProfile := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	defer lipgloss.SetColorProfile(oldProfile)
+	oldProfile := lipgloss.Writer.Profile
+	lipgloss.Writer.Profile = colorprofile.TrueColor
+	defer func() { lipgloss.Writer.Profile = oldProfile }()
 	t.Setenv("TERM", "xterm-256color")
 	t.Setenv("HERDR_ACTIVE_PANE_CWD", "")
 	t.Setenv("AGENT_HARBOR_BRIDGE_LAUNCH_CWD", "")
@@ -189,13 +189,13 @@ func TestNewSessionWorkbenchDualPaneSteppersTabDrawersAndNarrowFallback(t *testi
 			state = settleApp(next, cmd)
 		}
 	}
-	pressKey := func(msg tea.KeyMsg) {
+	pressKey := func(msg tea.KeyPressMsg) {
 		next, cmd := state.Update(msg)
 		state = settleApp(next, cmd)
 	}
 
 	// 1. Wide workbench renders split divider, Workspace/Runtime bands, no decorative field emojis, and Project drawer on right.
-	view := cleanUI(state.View())
+	view := cleanUI(state.View().Content)
 	for _, want := range []string{"Workspace", "Runtime", "Project", "Client", "Profile", "Connection", "Model", "Options", "Name", "Project directory", "Ready · ^S Create", "│"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("wide workbench missing %q:\n%s", want, view)
@@ -208,7 +208,7 @@ func TestNewSessionWorkbenchDualPaneSteppersTabDrawersAndNarrowFallback(t *testi
 	}
 
 	// 2. Tab enters Right Project Drawer -> select projB -> Enter applies and returns to Left!
-	pressKey(tea.KeyMsg{Type: tea.KeyTab})
+	pressKey(tea.KeyPressMsg{Code: tea.KeyTab})
 	if cur := state.(harborModel); cur.formPane != "right" {
 		t.Fatalf("Tab did not focus right pane: %q", cur.formPane)
 	}
@@ -230,8 +230,8 @@ func TestNewSessionWorkbenchDualPaneSteppersTabDrawersAndNarrowFallback(t *testi
 		t.Fatalf("inline Connection stepper did not switch to Magpie and prefetch catalog: conn=%q inst=%q models=%d", cur.draft.Connection, cur.draft.Instance, len(cur.models))
 	}
 	// Readiness warns that a model still needs to be chosen!
-	if !strings.Contains(cleanUI(state.View()), "Select a Magpie model") {
-		t.Fatalf("expected readiness hint to select a Magpie model:\n%s", cleanUI(state.View()))
+	if !strings.Contains(cleanUI(state.View().Content), "Select a Magpie model") {
+		t.Fatalf("expected readiness hint to select a Magpie model:\n%s", cleanUI(state.View().Content))
 	}
 
 	// 5. Move down to Model -> Enter focuses Right Magpie Model Drawer -> ↓ to aihub/gpt-6.2-sol -> → sets effort low -> → medium -> → high -> Enter applies!
@@ -244,19 +244,19 @@ func TestNewSessionWorkbenchDualPaneSteppersTabDrawersAndNarrowFallback(t *testi
 	if cur.formPane != "left" || cur.draft.Model != "aihub/gpt-6.2-sol" || codexOptionsValue(cur.draft.CodexOptions).ReasoningEffort != "high" || !fake.Acknowledged["managed"] {
 		t.Fatalf("right Magpie Model drawer apply failed: pane=%q model=%q opts=%+v", cur.formPane, cur.draft.Model, cur.draft.CodexOptions)
 	}
-	if !strings.Contains(cleanUI(state.View()), "Ready · ^S Create") || !strings.Contains(cleanUI(state.View()), "Lite") {
-		t.Fatalf("expected Ready + Lite summary after picking Lite model:\n%s", cleanUI(state.View()))
+	if !strings.Contains(cleanUI(state.View().Content), "Ready · ^S Create") || !strings.Contains(cleanUI(state.View().Content), "Lite") {
+		t.Fatalf("expected Ready + Lite summary after picking Lite model:\n%s", cleanUI(state.View().Content))
 	}
 
 	// 6. Move down to Options -> Tab enters Right Quick Options Drawer -> adjust Status line to Harbor inline -> Tab returns left!
 	press("down")
-	pressKey(tea.KeyMsg{Type: tea.KeyTab})
+	pressKey(tea.KeyPressMsg{Code: tea.KeyTab})
 	if state.(harborModel).formPane != "right" {
 		t.Fatal("Tab on Options did not focus right Options drawer")
 	}
 	// Navigate to last option (Status line) via up (wraps to last) and cycle right -> Harbor!
 	press("up", "right")
-	pressKey(tea.KeyMsg{Type: tea.KeyTab})
+	pressKey(tea.KeyPressMsg{Code: tea.KeyTab})
 	cur = state.(harborModel)
 	if cur.formPane != "left" || codexOptionsValue(cur.draft.CodexOptions).StatusLine != "harbor" {
 		t.Fatalf("inline right Options drawer did not toggle Status line=harbor: pane=%q opts=%+v", cur.formPane, cur.draft.CodexOptions)
@@ -265,7 +265,7 @@ func TestNewSessionWorkbenchDualPaneSteppersTabDrawersAndNarrowFallback(t *testi
 	// 7. Move down to Name -> Enter edits inline -> type name -> Enter saves!
 	press("down", "enter")
 	for _, r := range "workbench-run" {
-		pressKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		pressKey(tea.KeyPressMsg{Code: r, Text: string(r)})
 	}
 	press("enter")
 	if cur := state.(harborModel); cur.formNameEditing || cur.draft.Name != "workbench-run" {
@@ -306,7 +306,7 @@ func TestNewSessionWorkbenchDualPaneSteppersTabDrawersAndNarrowFallback(t *testi
 		}
 		for _, sz := range [][2]int{{160, 45}, {105, 33}, {100, 30}, {80, 24}, {60, 24}, {48, 12}, {45, 12}} {
 			resized, _ := state.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
-			frame := resized.View()
+			frame := resized.View().Content
 			lines := strings.Split(frame, "\n")
 			if len(lines) != sz[1] {
 				t.Fatalf("mode=%s size=%v height=%d want %d", mode, sz, len(lines), sz[1])
@@ -348,7 +348,7 @@ func TestOptionsSteppersTabPaneAndCLIClientsJumpFromNewSession(t *testing.T) {
 		t.Fatalf("pressing c on Client did not jump to cli-clients: screen=%q return=%q", cur.screen, cur.cliReturn)
 	}
 	// On wide CLI clients, Codex (row 0) has UpdateAvailable=true -> Enter opens cli-confirm-update directly, while 'i' opens Details!
-	cliView := cleanUI(state.View())
+	cliView := cleanUI(state.View().Content)
 	if !strings.Contains(cliView, "Installed") || strings.Count(cliView, "Compatible") != 1 {
 		t.Fatalf("CLI clients view missing Installed band or duplicated Compatible:\n%s", cliView)
 	}
@@ -373,16 +373,16 @@ func TestOptionsSteppersTabPaneAndCLIClientsJumpFromNewSession(t *testing.T) {
 
 	// 2. Open Codex Options -> verify ◀ / ▶ stepper arrows, Tab pane switching, and single-click choice application!
 	returned.openCodexOptions(codexOptionEditor{returnScreen: "new-form"})
-	optView := cleanUI(returned.View())
+	optView := cleanUI(returned.View().Content)
 	if !strings.Contains(optView, "◀ Inherited ▶") {
 		t.Fatalf("Codex Options missing focused ◀ Inherited ▶ stepper:\n%s", optView)
 	}
 	// Tab switches focus to right pane ("choose"), Tab again returns to left pane ("")!
-	s1, _ := returned.Update(tea.KeyMsg{Type: tea.KeyTab})
+	s1, _ := returned.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	if s1.(harborModel).codexEditor.mode != "choose" {
 		t.Fatalf("Tab did not focus right Options pane: mode=%q", s1.(harborModel).codexEditor.mode)
 	}
-	s2, _ := s1.Update(tea.KeyMsg{Type: tea.KeyTab})
+	s2, _ := s1.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	if s2.(harborModel).codexEditor.mode != "" {
 		t.Fatalf("second Tab did not return to left Options pane: mode=%q", s2.(harborModel).codexEditor.mode)
 	}
@@ -392,7 +392,7 @@ func TestOptionsSteppersTabPaneAndCLIClientsJumpFromNewSession(t *testing.T) {
 	clicked := false
 	for _, h := range optPage.Hits {
 		if h.ID == "option-choice:2" { // Workspace write
-			res, _, _ := optModel.codexOptionsInput(tea.MouseMsg{X: h.X, Y: h.Y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+			res, _, _ := optModel.codexOptionsInput(tea.MouseClickMsg{X: h.X, Y: h.Y, Button: tea.MouseLeft})
 			optModel = res.(harborModel)
 			clicked = true
 			break
@@ -407,7 +407,7 @@ func TestOptionsSteppersTabPaneAndCLIClientsJumpFromNewSession(t *testing.T) {
 	optModel.width, optModel.height = 39, 16
 	optModel.codexEditor.session = &sessionView{session: session{CLI: "codex", Mode: "magpie"}}
 	optModel.codexEditor.model = "aihub/gpt-6.2-sol"
-	compact := ansi.Strip(optModel.View())
+	compact := ansi.Strip(optModel.View().Content)
 	if !strings.Contains(compact, "Workspace write") || !strings.Contains(compact, "aihub/gpt-6.2-sol") {
 		t.Fatalf("narrow Codex Options truncated the selected values:\n%s", compact)
 	}
@@ -446,7 +446,7 @@ func TestWorkbenchClientDrawerTieredOrderingFoldingAndFirstClassStepper(t *testi
 	}
 	m.draft = sessionDraft{Directory: m.environment.Directory, Connection: "local"}
 
-	view := cleanUI(m.View())
+	view := cleanUI(m.View().Content)
 	// 1. Even with 8 installed executables, left-column stepper exposes the current client and its selector!
 	if !strings.Contains(view, "◀ Codex ▶") {
 		t.Fatalf("left Client stepper does not expose client switching:\n%s", view)
@@ -469,18 +469,18 @@ func TestWorkbenchClientDrawerTieredOrderingFoldingAndFirstClassStepper(t *testi
 
 	// 3. Expanding the folded row in the right drawer reveals mastracode; Enter again collapses it.
 	var state tea.Model = m
-	state, _ = state.Update(tea.KeyMsg{Type: tea.KeyTab}) // focus right drawer
+	state, _ = state.Update(tea.KeyPressMsg{Code: tea.KeyTab}) // focus right drawer
 	// Move down to toggle row (0=Codex, 1=AGY, 2..7=6 experimental -> 8=toggle)
 	for range 8 {
 		state, _ = state.Update(uiKey("down"))
 	}
 	state, _ = state.Update(uiKey("enter"))
-	if !strings.Contains(cleanUI(state.View()), "mastracode") {
-		t.Fatalf("expanding toggle row did not reveal hook-only targets:\n%s", cleanUI(state.View()))
+	if !strings.Contains(cleanUI(state.View().Content), "mastracode") {
+		t.Fatalf("expanding toggle row did not reveal hook-only targets:\n%s", cleanUI(state.View().Content))
 	}
 	state, _ = state.Update(uiKey("enter"))
-	if strings.Contains(cleanUI(state.View()), "mastracode") {
-		t.Fatalf("collapsing toggle row did not hide hook-only targets:\n%s", cleanUI(state.View()))
+	if strings.Contains(cleanUI(state.View().Content), "mastracode") {
+		t.Fatalf("collapsing toggle row did not hide hook-only targets:\n%s", cleanUI(state.View().Content))
 	}
 }
 
@@ -540,7 +540,7 @@ func TestWorkbenchInlineChoiceBarMouseAndSharedColumnsScroll(t *testing.T) {
 		}
 		for _, h := range p.Hits {
 			if h.ID == id {
-				next, cmd, handled := mod.newSessionPageInput(tea.MouseMsg{X: h.X, Y: h.Y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+				next, cmd, handled := mod.newSessionPageInput(tea.MouseClickMsg{X: h.X, Y: h.Y, Button: tea.MouseLeft})
 				if !handled {
 					t.Fatalf("click %q unhandled", id)
 				}
@@ -680,7 +680,7 @@ func TestWorkbenchInlineChoiceBarMouseAndSharedColumnsScroll(t *testing.T) {
 	if !foundVisibleOpt {
 		t.Fatalf("expected visible wb-codex-opt:*:next hit in scrolled 90x15 Options drawer: %+v", pScrolled.Hits)
 	}
-	nextMod, cmd, handled := m.newSessionPageInput(tea.MouseMsg{X: firstVisibleNext.X, Y: firstVisibleNext.Y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	nextMod, cmd, handled := m.newSessionPageInput(tea.MouseClickMsg{X: firstVisibleNext.X, Y: firstVisibleNext.Y, Button: tea.MouseLeft})
 	if !handled {
 		t.Fatalf("first click on %s at (%d,%d) unhandled", firstVisibleNext.ID, firstVisibleNext.X, firstVisibleNext.Y)
 	}

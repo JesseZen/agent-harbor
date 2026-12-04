@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -95,7 +95,7 @@ func TestExtensionsM5AlignedPreviewKVAndColumnsSplitNarrow(t *testing.T) {
 	m.ext.category = extCatSkills
 	m = settleApp(m, m.beginExtensionsInspect()).(harborModel)
 
-	wideView := m.View()
+	wideView := m.View().Content
 	assertExtViewBoundsAndASCII(t, wideView, 110, 24, false, "wide-split")
 	plainWide := ansi.Strip(wideView)
 	if !strings.Contains(plainWide, "│") {
@@ -131,12 +131,12 @@ func TestExtensionsM5AlignedPreviewKVAndColumnsSplitNarrow(t *testing.T) {
 	// Narrow fallback (<90 cols) collapses to single column with 1-cell breathing gap before scrollRail.
 	m.width, m.height = 80, 24
 	m.ext.listScroll = 0
-	narrowView := m.View()
+	narrowView := m.View().Content
 	assertExtViewBoundsAndASCII(t, narrowView, 80, 24, false, "narrow-80x24")
 	assertExtNarrowScrollRailGap(t, ansi.Strip(narrowView), 80, "extensions-main-80x24")
 
 	m.width, m.height = 60, 24
-	narrow60 := m.View()
+	narrow60 := m.View().Content
 	assertExtViewBoundsAndASCII(t, narrow60, 60, 24, false, "narrow-60x24")
 	assertExtNarrowScrollRailGap(t, ansi.Strip(narrow60), 60, "extensions-main-60x24")
 }
@@ -155,10 +155,10 @@ func TestExtensionsProjectWheelKeepsApplyTargetVisible(t *testing.T) {
 	m.ext.projectCursor = 8
 
 	for range 9 {
-		next, _ := m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress, X: 4, Y: 7})
+		next, _ := m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown, X: 4, Y: 7})
 		m = next.(harborModel)
 	}
-	view := ansi.Strip(m.View())
+	view := ansi.Strip(m.View().Content)
 	marked := false
 	for _, line := range strings.Split(view, "\n") {
 		if strings.HasPrefix(strings.TrimSpace(line), "> ") && strings.Contains(line, "project-17") {
@@ -202,7 +202,7 @@ func TestExtensionsM5SubscreenListScrollingAndClampScroll(t *testing.T) {
 		n, _ := m.Update(uiKey("down"))
 		m = n.(harborModel)
 	}
-	mktView := m.View()
+	mktView := m.View().Content
 	assertExtViewBoundsAndASCII(t, mktView, 80, 22, false, "marketplaces-scroll")
 	if !strings.Contains(ansi.Strip(mktView), "market-30") {
 		t.Fatalf("marketplaces list did not scroll to cursor item market-30:\n%s", ansi.Strip(mktView))
@@ -222,7 +222,7 @@ func TestExtensionsM5SubscreenListScrollingAndClampScroll(t *testing.T) {
 		n, _ := m.Update(uiKey("down"))
 		m = n.(harborModel)
 	}
-	projView := m.View()
+	projView := m.View().Content
 	assertExtViewBoundsAndASCII(t, projView, 80, 22, false, "project-scroll")
 	if !strings.Contains(ansi.Strip(projView), "project-32") {
 		t.Fatalf("project list did not scroll to project-32:\n%s", ansi.Strip(projView))
@@ -249,7 +249,7 @@ func TestExtensionsM5SubscreenListScrollingAndClampScroll(t *testing.T) {
 		n, _ := m.Update(uiKey("down"))
 		m = n.(harborModel)
 	}
-	tplView := m.View()
+	tplView := m.View().Content
 	assertExtViewBoundsAndASCII(t, tplView, 80, 22, false, "hook-template-scroll")
 	if !strings.Contains(ansi.Strip(tplView), "Template 28") {
 		t.Fatalf("hook template list did not scroll to Template 28:\n%s", ansi.Strip(tplView))
@@ -280,7 +280,7 @@ func TestExtensionsM5SubscreenListScrollingAndClampScroll(t *testing.T) {
 		n, _ := m.Update(uiKey("down"))
 		m = n.(harborModel)
 	}
-	copyListView := m.View()
+	copyListView := m.View().Content
 	assertExtViewBoundsAndASCII(t, copyListView, 80, 22, false, "mcp-copy-list")
 	if !strings.Contains(ansi.Strip(copyListView), "Profile 31") {
 		t.Fatalf("MCP copy target list did not scroll to Profile 31:\n%s", ansi.Strip(copyListView))
@@ -316,7 +316,7 @@ func TestExtensionsM5SubscreenListScrollingAndClampScroll(t *testing.T) {
 	if m.scroll != maxCopyScroll-1 {
 		t.Fatalf("up from clamped bottom did not immediately decrement scroll: got %d, want %d", m.scroll, maxCopyScroll-1)
 	}
-	assertExtNarrowScrollRailGap(t, ansi.Strip(m.View()), 80, "mcp-copy-plan-80x22")
+	assertExtNarrowScrollRailGap(t, ansi.Strip(m.View().Content), 80, "mcp-copy-plan-80x22")
 
 	// 5. Plugin Sync step 1 (>30 profiles) + step 2 diff preview clampScroll.
 	sources := make([]profile, 35)
@@ -332,7 +332,7 @@ func TestExtensionsM5SubscreenListScrollingAndClampScroll(t *testing.T) {
 		n, _ := m.Update(uiKey("down"))
 		m = n.(harborModel)
 	}
-	syncListView := m.View()
+	syncListView := m.View().Content
 	assertExtViewBoundsAndASCII(t, syncListView, 80, 22, false, "plugin-sync-list")
 	if !strings.Contains(ansi.Strip(syncListView), "SyncProf 30") {
 		t.Fatalf("plugin sync source list did not scroll to SyncProf 30:\n%s", ansi.Strip(syncListView))
@@ -357,7 +357,7 @@ func TestExtensionsM5SubscreenListScrollingAndClampScroll(t *testing.T) {
 	if m.scroll != maxSyncScroll {
 		t.Fatalf("plugin sync plan accumulated phantom scroll: got %d, want %d", m.scroll, maxSyncScroll)
 	}
-	assertExtNarrowScrollRailGap(t, ansi.Strip(m.View()), 80, "plugin-sync-plan-80x22")
+	assertExtNarrowScrollRailGap(t, ansi.Strip(m.View().Content), 80, "plugin-sync-plan-80x22")
 
 	// 6. Plugin Discover >30 items + uiInlineChoiceBar marketplace filter.
 	avail := make([]pluginEntry, 35)
@@ -385,7 +385,7 @@ func TestExtensionsM5SubscreenListScrollingAndClampScroll(t *testing.T) {
 		n, _ := m.Update(uiKey("down"))
 		m = n.(harborModel)
 	}
-	pcatView := m.View()
+	pcatView := m.View().Content
 	assertExtViewBoundsAndASCII(t, pcatView, 80, 22, false, "plugin-discover-scroll")
 	if !strings.Contains(ansi.Strip(pcatView), "cat-plug-30@team") {
 		t.Fatalf("plugin discover did not scroll to cat-plug-30@team:\n%s", ansi.Strip(pcatView))
@@ -405,7 +405,7 @@ func TestExtensionsM5SubscreenListScrollingAndClampScroll(t *testing.T) {
 		t.Fatalf("expected uiInlineChoiceBar segment hit ext:pcat-mktbar:seg:2, hits=%+v", pcatPage.Hits)
 	}
 	m.View()
-	n, _ = m.Update(tea.MouseMsg{X: segHit.X, Y: segHit.Y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	n, _ = m.Update(tea.MouseClickMsg{X: segHit.X, Y: segHit.Y, Button: tea.MouseLeft})
 	m = n.(harborModel)
 	if m.ext.pluginCatalogMarket != "community" {
 		t.Fatalf("clicking marketplace segment did not select community: got %q", m.ext.pluginCatalogMarket)
@@ -444,8 +444,8 @@ func TestExtensionsM5WorkspaceHookMultiSelectInteractionValidationAndRender(t *t
 	if got := m.ext.wsHookEventsMS.SelectedValues(); !slices.Equal(got, []string{"idle", "blocked", "exited"}) {
 		t.Fatalf("expected all 3 events pre-checked, got %v", got)
 	}
-	if !strings.Contains(ansi.Strip(m.View()), "3 selected") {
-		t.Fatalf("expected '3 selected' in Events groupBand:\n%s", ansi.Strip(m.View()))
+	if !strings.Contains(ansi.Strip(m.View().Content), "3 selected") {
+		t.Fatalf("expected '3 selected' in Events groupBand:\n%s", ansi.Strip(m.View().Content))
 	}
 
 	// Type Name ("Slack Alert"), Tab -> Command ("/usr/local/bin/notify.sh"), Tab -> Events (2).
@@ -483,8 +483,8 @@ func TestExtensionsM5WorkspaceHookMultiSelectInteractionValidationAndRender(t *t
 	if len(m.ext.wsHookEventsMS.SelectedValues()) != 0 {
 		t.Fatalf("expected 0 events selected after toggling all off, got %v", m.ext.wsHookEventsMS.SelectedValues())
 	}
-	if !strings.Contains(ansi.Strip(m.View()), "0 selected") {
-		t.Fatalf("expected '0 selected' summary when 0 events checked:\n%s", ansi.Strip(m.View()))
+	if !strings.Contains(ansi.Strip(m.View().Content), "0 selected") {
+		t.Fatalf("expected '0 selected' summary when 0 events checked:\n%s", ansi.Strip(m.View().Content))
 	}
 
 	// Attempting Ctrl+S with 0 events must show warning notice, stay on screen, and NOT call UpsertWorkspaceHookV2.
@@ -533,14 +533,14 @@ func TestExtensionsM5WorkspaceHookMultiSelectInteractionValidationAndRender(t *t
 		if rect.ID == "" {
 			t.Fatalf("missing hit rect %q in %+v", hitID, m.cachedMouseRegions())
 		}
-		n, _ := m.Update(tea.MouseMsg{X: rect.X + 1, Y: rect.Y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+		n, _ := m.Update(tea.MouseClickMsg{X: rect.X + 1, Y: rect.Y, Button: tea.MouseLeft})
 		m = n.(harborModel)
 		_ = m.View()
 	}
 	clickEvent("ext:wsh:ev:blocked")
 	clickEvent("ext:wsh:ev:exited")
-	if m.ext.notice != "" || strings.Contains(ansi.Strip(m.View()), workspaceHookEventsRequired) {
-		t.Fatalf("event clicks left stale validation: %s", m.View())
+	if m.ext.notice != "" || strings.Contains(ansi.Strip(m.View().Content), workspaceHookEventsRequired) {
+		t.Fatalf("event clicks left stale validation: %s", m.View().Content)
 	}
 	if m.ext.wsHookCursor != 2 || m.extensionsEditingText() {
 		t.Fatalf("clicking event did not focus Events field & blur input: field=%d editing=%v", m.ext.wsHookCursor, m.extensionsEditingText())
@@ -574,7 +574,7 @@ func TestExtensionsM5WorkspaceHookMultiSelectInteractionValidationAndRender(t *t
 			for _, sz := range sizes {
 				mm := m
 				mm.width, mm.height = sz[0], sz[1]
-				out := mm.View()
+				out := mm.View().Content
 				assertExtViewBoundsAndASCII(t, out, sz[0], sz[1], mode.ascii, fmt.Sprintf("wsh-%s-%dx%d", mode.name, sz[0], sz[1]))
 				if sz[0] == 60 && sz[1] == 12 {
 					plain := ansi.Strip(out)
@@ -655,7 +655,7 @@ func TestExtensionsM5UnifiedAddSubscreenShellAllModes(t *testing.T) {
 					if page.PinnedTop != 1 {
 						t.Fatalf("kind=%s size=%v: expected PinnedTop=1, got %d", tc.kind, sz, page.PinnedTop)
 					}
-					out := m.View()
+					out := m.View().Content
 					assertExtViewBoundsAndASCII(t, out, sz[0], sz[1], mode.ascii, fmt.Sprintf("add-%s-%s-%dx%d", tc.kind, mode.name, sz[0], sz[1]))
 					plain := ansi.Strip(out)
 					if !strings.Contains(plain, "Environment:") {
@@ -687,7 +687,7 @@ func TestExtensionsM5UnifiedAddSubscreenShellAllModes(t *testing.T) {
 	m.ext.notice = strings.Repeat("Long validation detail explaining marketplace error. ", 10)
 	m.ext.noticeWarn = true
 	m.input.Focus()
-	out := m.View()
+	out := m.View().Content
 	assertExtViewBoundsAndASCII(t, out, 60, 14, false, "add-overflow-60x14")
 	assertExtNarrowScrollRailGap(t, ansi.Strip(out), 60, "add-overflow-60x14")
 }
@@ -718,7 +718,7 @@ func TestExtensionsM5ReviewRegressions(t *testing.T) {
 	m.ext.marketplacesScopeKey = codexScope.scopeKey()
 	m.ext.marketplacesCursor = 0
 
-	wheelDown := tea.MouseMsg{X: 10, Y: 5, Action: tea.MouseActionPress, Button: tea.MouseButtonWheelDown}
+	wheelDown := tea.MouseWheelMsg{X: 10, Y: 5, Button: tea.MouseWheelDown}
 	n, cmd := m.Update(wheelDown)
 	m = settleApp(n, cmd).(harborModel)
 	if m.ext.marketplacesCursor != 0 || m.ext.marketplacesVP.scroll <= 0 {
@@ -738,27 +738,27 @@ func TestExtensionsM5ReviewRegressions(t *testing.T) {
 	n, cmd = m.Update(uiKey("A"))
 	m = settleApp(n, cmd).(harborModel)
 	m.input.SetValue("narrow-hook")
-	n, cmd = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	n, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	m = settleApp(n, cmd).(harborModel)
 	m.input.SetValue("/bin/true")
-	n, cmd = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	n, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	m = settleApp(n, cmd).(harborModel)
 	for range 3 {
-		n, cmd = m.Update(tea.KeyMsg{Type: tea.KeySpace})
+		n, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
 		m = settleApp(n, cmd).(harborModel)
-		n, cmd = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+		n, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 		m = settleApp(n, cmd).(harborModel)
 	}
-	n, cmd = m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	n, cmd = m.Update(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
 	m = settleApp(n, cmd).(harborModel)
-	plain46x15 := ansi.Strip(m.View())
+	plain46x15 := ansi.Strip(m.View().Content)
 	if !strings.Contains(plain46x15, workspaceHookEventsRequired) || !strings.Contains(plain46x15, "Only unfocused") {
 		t.Fatalf("validation and Only unfocused must fit the 46x15 popup:\n%s", plain46x15)
 	}
-	n, _ = m.Update(tea.KeyMsg{Type: tea.KeySpace})
+	n, _ = m.Update(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
 	m = n.(harborModel)
-	if m.ext.notice != "" || !strings.Contains(ansi.Strip(m.View()), "1 selected") {
-		t.Fatalf("event toggle left stale validation: %s", m.View())
+	if m.ext.notice != "" || !strings.Contains(ansi.Strip(m.View().Content), "1 selected") {
+		t.Fatalf("event toggle left stale validation: %s", m.View().Content)
 	}
 
 	// 3. P2 regression: first click on unfocused stepper row label focuses without mutating value; second click cycles.
@@ -776,7 +776,7 @@ func TestExtensionsM5ReviewRegressions(t *testing.T) {
 	if durRowHit.ID == "" {
 		t.Fatal("missing ext:wsh:3 hit rect")
 	}
-	clickDurLabel := tea.MouseMsg{X: durRowHit.X + 1, Y: durRowHit.Y, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft}
+	clickDurLabel := tea.MouseClickMsg{X: durRowHit.X + 1, Y: durRowHit.Y, Button: tea.MouseLeft}
 	n, cmd = m.Update(clickDurLabel)
 	m = settleApp(n, cmd).(harborModel)
 	if m.ext.wsHookCursor != 3 || m.ext.wsHookMinDur != 15 {
@@ -799,8 +799,8 @@ func TestExtensionsM5ReviewRegressions(t *testing.T) {
 		n, cmd = m.Update(uiKey("j"))
 		m = settleApp(n, cmd).(harborModel)
 	}
-	if !strings.Contains(ansi.Strip(m.View()), "TAIL_MARKER_MKT") {
-		t.Fatalf("overflowing AGY Marketplaces notice could not scroll to TAIL_MARKER_MKT:\n%s", ansi.Strip(m.View()))
+	if !strings.Contains(ansi.Strip(m.View().Content), "TAIL_MARKER_MKT") {
+		t.Fatalf("overflowing AGY Marketplaces notice could not scroll to TAIL_MARKER_MKT:\n%s", ansi.Strip(m.View().Content))
 	}
 
 	m.screen = "extensions-plugin-discover"
@@ -814,8 +814,8 @@ func TestExtensionsM5ReviewRegressions(t *testing.T) {
 		n, cmd = m.Update(uiKey("j"))
 		m = settleApp(n, cmd).(harborModel)
 	}
-	if !strings.Contains(ansi.Strip(m.View()), "TAIL_MARKER_PCAT") {
-		t.Fatalf("overflowing Plugin Catalog error could not scroll to TAIL_MARKER_PCAT:\n%s", ansi.Strip(m.View()))
+	if !strings.Contains(ansi.Strip(m.View().Content), "TAIL_MARKER_PCAT") {
+		t.Fatalf("overflowing Plugin Catalog error could not scroll to TAIL_MARKER_PCAT:\n%s", ansi.Strip(m.View().Content))
 	}
 
 	// 5. P2 regression: AGENT_HARBOR_ASCII=1 sanitizes non-ASCII user text in rendered view while preserving draft value.
@@ -827,7 +827,7 @@ func TestExtensionsM5ReviewRegressions(t *testing.T) {
 	m.ext.wsHookName = "café-日本語"
 	m.input.SetValue("café-日本語")
 	m.input.Focus()
-	asciiOut := m.View()
+	asciiOut := m.View().Content
 	assertExtViewBoundsAndASCII(t, asciiOut, 80, 24, true, "ws-hook-unicode-draft-ascii")
 	if m.ext.wsHookName != "café-日本語" || m.input.Value() != "café-日本語" {
 		t.Fatalf("ASCII display sanitizer mutated underlying draft value: %q / %q", m.ext.wsHookName, m.input.Value())

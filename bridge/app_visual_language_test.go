@@ -1,8 +1,7 @@
 package main
 
 import (
-	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
+	"charm.land/bubbles/v2/textinput"
 	"github.com/charmbracelet/x/ansi"
 	"strings"
 	"testing"
@@ -63,7 +62,7 @@ func TestAccountsOverviewHasOneEmptyStateAndNoDecorativeProfileIcon(t *testing.T
 			t.Fatal(content)
 		}
 	}
-	n, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("i")})
+	n, _ := m.Update(uiKey("i"))
 	if n.(harborModel).screen != "accounts-detail" {
 		t.Fatal("details no longer reachable")
 	}

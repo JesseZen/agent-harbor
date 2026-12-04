@@ -6,24 +6,24 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/muesli/termenv"
 )
 
 func setTestColorProfile(t *testing.T, noColor, ascii bool) {
 	t.Helper()
-	prev := lipgloss.ColorProfile()
-	t.Cleanup(func() { lipgloss.SetColorProfile(prev) })
+	prev := lipgloss.Writer.Profile
+	t.Cleanup(func() { lipgloss.Writer.Profile = prev })
 	if noColor {
 		t.Setenv("NO_COLOR", "1")
-		lipgloss.SetColorProfile(termenv.Ascii)
+		lipgloss.Writer.Profile = colorprofile.Ascii
 	} else {
 		t.Setenv("NO_COLOR", "")
 		_ = os.Unsetenv("NO_COLOR")
-		lipgloss.SetColorProfile(termenv.TrueColor)
+		lipgloss.Writer.Profile = colorprofile.TrueColor
 	}
 	if ascii {
 		t.Setenv("AGENT_HARBOR_ASCII", "1")
@@ -252,87 +252,87 @@ func TestUIListStateNavigationLayeredEscAndTwoStepClickPinList(t *testing.T) {
 	input := textinput.New()
 
 	// Navigation when not searching: down/j, up/k, pgdown/pgup, end/home, wheel.
-	_, handled, exit := st.HandleKey(tea.KeyMsg{Type: tea.KeyDown}, 20, 5, &input)
+	_, handled, exit := st.HandleKey(uiKey("down"), 20, 5, &input)
 	if !handled || exit || st.Cursor != 1 {
 		t.Fatalf("down failed: handled=%v exit=%v cursor=%d", handled, exit, st.Cursor)
 	}
-	st.HandleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("j")}, 20, 5, &input)
+	st.HandleKey(uiKey("j"), 20, 5, &input)
 	if st.Cursor != 2 {
 		t.Fatalf("j expected cursor 2, got %d", st.Cursor)
 	}
-	st.HandleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("k")}, 20, 5, &input)
+	st.HandleKey(uiKey("k"), 20, 5, &input)
 	if st.Cursor != 1 {
 		t.Fatalf("k expected cursor 1, got %d", st.Cursor)
 	}
-	st.HandleKey(tea.KeyMsg{Type: tea.KeyPgDown}, 20, 5, &input)
+	st.HandleKey(uiKey("pgdown"), 20, 5, &input)
 	if st.Cursor != 6 {
 		t.Fatalf("pgdown expected cursor 6, got %d", st.Cursor)
 	}
-	st.HandleKey(tea.KeyMsg{Type: tea.KeyPgUp}, 20, 5, &input)
+	st.HandleKey(uiKey("pgup"), 20, 5, &input)
 	if st.Cursor != 1 {
 		t.Fatalf("pgup expected cursor 1, got %d", st.Cursor)
 	}
-	st.HandleKey(tea.KeyMsg{Type: tea.KeyEnd}, 20, 5, &input)
+	st.HandleKey(uiKey("end"), 20, 5, &input)
 	if st.Cursor != 19 {
 		t.Fatalf("end expected cursor 19, got %d", st.Cursor)
 	}
-	st.HandleKey(tea.KeyMsg{Type: tea.KeyHome}, 20, 5, &input)
+	st.HandleKey(uiKey("home"), 20, 5, &input)
 	if st.Cursor != 0 {
 		t.Fatalf("home expected cursor 0, got %d", st.Cursor)
 	}
-	if !st.HandleWheel(tea.MouseMsg{Button: tea.MouseButtonWheelDown}, 20) || st.Cursor != 1 {
+	if !st.HandleWheel(tea.Mouse{Button: tea.MouseWheelDown}, 20) || st.Cursor != 1 {
 		t.Fatalf("wheel down expected cursor 1, got %d", st.Cursor)
 	}
-	if !st.HandleWheel(tea.MouseMsg{Button: tea.MouseButtonWheelUp}, 20) || st.Cursor != 0 {
+	if !st.HandleWheel(tea.Mouse{Button: tea.MouseWheelUp}, 20) || st.Cursor != 0 {
 		t.Fatalf("wheel up expected cursor 0, got %d", st.Cursor)
 	}
 
 	// '/' focuses search; typing updates query & resets cursor; ↑/↓ moves cursor while search stays focused!
 	st.Cursor = 4
-	st.HandleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")}, 20, 5, &input)
+	st.HandleKey(uiKey("/"), 20, 5, &input)
 	if !st.Searching {
 		t.Fatal("expected '/' to focus search")
 	}
 	for _, r := range "gpt" {
-		st.HandleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}}, 20, 5, &input)
+		st.HandleKey(uiKey(string(r)), 20, 5, &input)
 	}
 	if st.Query != "gpt" || st.Cursor != 0 || !st.Searching {
 		t.Fatalf("expected query=gpt cursor=0 searching=true, got %+v", st)
 	}
-	st.HandleKey(tea.KeyMsg{Type: tea.KeyDown}, 20, 5, &input)
-	st.HandleKey(tea.KeyMsg{Type: tea.KeyDown}, 20, 5, &input)
+	st.HandleKey(uiKey("down"), 20, 5, &input)
+	st.HandleKey(uiKey("down"), 20, 5, &input)
 	if st.Cursor != 2 || !st.Searching {
 		t.Fatalf("expected down while searching to move cursor=2 and keep focus, got %+v", st)
 	}
-	st.HandleKey(tea.KeyMsg{Type: tea.KeyUp}, 20, 5, &input)
+	st.HandleKey(uiKey("up"), 20, 5, &input)
 	if st.Cursor != 1 || !st.Searching {
 		t.Fatalf("expected up while searching to move cursor=1 and keep focus, got %+v", st)
 	}
 
 	// Layered Esc while searching:
 	// 1) Non-empty query -> clears query & input, resets cursor=0, stays searching.
-	_, handled, exit = st.HandleKey(tea.KeyMsg{Type: tea.KeyEsc}, 20, 5, &input)
+	_, handled, exit = st.HandleKey(uiKey("esc"), 20, 5, &input)
 	if !handled || exit || st.Query != "" || input.Value() != "" || st.Cursor != 0 || !st.Searching {
 		t.Fatalf("Esc layer 1 failed: handled=%v exit=%v state=%+v input=%q", handled, exit, st, input.Value())
 	}
 	// 2) Empty query while searching -> blurs search, stays on screen.
-	_, handled, exit = st.HandleKey(tea.KeyMsg{Type: tea.KeyEsc}, 20, 5, &input)
+	_, handled, exit = st.HandleKey(uiKey("esc"), 20, 5, &input)
 	if !handled || exit || st.Searching {
 		t.Fatalf("Esc layer 2 failed: handled=%v exit=%v state=%+v", handled, exit, st)
 	}
 	// 3) Browsing with active filter (after Enter blurred search) -> clears filter, stays on screen.
 	st.FocusSearch(&input)
-	st.HandleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")}, 20, 5, &input)
-	st.HandleKey(tea.KeyMsg{Type: tea.KeyEnter}, 20, 5, &input)
+	st.HandleKey(uiKey("x"), 20, 5, &input)
+	st.HandleKey(uiKey("enter"), 20, 5, &input)
 	if st.Searching || st.Query != "x" {
 		t.Fatalf("Enter should blur search while preserving query: %+v", st)
 	}
-	_, handled, exit = st.HandleKey(tea.KeyMsg{Type: tea.KeyEsc}, 20, 5, &input)
+	_, handled, exit = st.HandleKey(uiKey("esc"), 20, 5, &input)
 	if !handled || exit || st.Query != "" {
 		t.Fatalf("Esc layer 3 failed: handled=%v exit=%v state=%+v", handled, exit, st)
 	}
 	// 4) Browsing with empty filter -> exitScreen=true.
-	_, handled, exit = st.HandleKey(tea.KeyMsg{Type: tea.KeyEsc}, 20, 5, &input)
+	_, handled, exit = st.HandleKey(uiKey("esc"), 20, 5, &input)
 	if !handled || !exit {
 		t.Fatalf("Esc layer 4 expected exitScreen=true: handled=%v exit=%v", handled, exit)
 	}

@@ -6,18 +6,16 @@ import (
 	"unicode/utf8"
 
 	"github.com/charmbracelet/colorprofile"
-	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/cellbuf"
-	"github.com/muesli/termenv"
 )
 
 func parsePreview(text string, truncated bool) previewSnapshot {
 	profile := colorprofile.TrueColor
-	switch lipgloss.ColorProfile() {
-	case termenv.ANSI:
+	switch terminalColorProfile() {
+	case colorprofile.ANSI:
 		profile = colorprofile.ANSI
-	case termenv.ANSI256:
+	case colorprofile.ANSI256:
 		profile = colorprofile.ANSI256
 	}
 	return parsePreviewOptions(text, truncated, profile, !colorOff())

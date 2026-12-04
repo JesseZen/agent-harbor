@@ -3,13 +3,14 @@ package main
 import (
 	"errors"
 	"fmt"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
-	"github.com/charmbracelet/x/ansi"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func appKey(m tea.Model, key string) tea.Model {
@@ -23,19 +24,7 @@ func appKey(m tea.Model, key string) tea.Model {
 			f.Sessions = append([]sessionView{}, h.sessions...)
 		}
 	}
-	msg := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)}
-	switch key {
-	case "enter":
-		msg.Type = tea.KeyEnter
-	case "esc":
-		msg.Type = tea.KeyEsc
-	case "up":
-		msg.Type = tea.KeyUp
-	case "tab":
-		msg.Type = tea.KeyTab
-	case "down":
-		msg.Type = tea.KeyDown
-	}
+	msg := uiKey(key)
 	next, cmd := m.Update(msg)
 	return settleApp(next, cmd)
 }
@@ -46,7 +35,7 @@ func TestHarborSessionsAtPracticalSizes(t *testing.T) {
 		var model tea.Model = m
 		model, _ = model.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 		model, _ = model.Update(m.Init()())
-		text := model.View()
+		text := model.View().Content
 		t.Logf("RENDER %dx%d\n%s\nEND RENDER", size[0], size[1], text)
 		for _, want := range []string{"Harbor API", "Not started", "gateway offline", "n New session", "? help"} {
 			if !strings.Contains(text, want) {
@@ -64,8 +53,8 @@ func TestHarborSessionsAtPracticalSizes(t *testing.T) {
 		model = appKey(model, "/")
 		model = appKey(model, "unmatched")
 		model = appKey(model, "enter")
-		if !strings.Contains(model.View(), "No matching sessions") {
-			t.Fatal(model.View())
+		if !strings.Contains(model.View().Content, "No matching sessions") {
+			t.Fatal(model.View().Content)
 		}
 	}
 }
@@ -77,8 +66,8 @@ func TestHarborStopAndRemoveRequireReview(t *testing.T) {
 		var model tea.Model = m
 		model, _ = model.Update(m.Init()())
 		model = appKey(model, action.key)
-		if !strings.Contains(model.View(), action.note) {
-			t.Fatal(model.View())
+		if !strings.Contains(model.View().Content, action.note) {
+			t.Fatal(model.View().Content)
 		}
 		if strings.Contains(strings.Join(f.Calls, "|"), "stop one") || strings.Contains(strings.Join(f.Calls, "|"), "remove one") {
 			t.Fatal("acted before confirmation")
@@ -116,11 +105,9 @@ func TestHarborStopAndRemoveFooterClickAndProgress(t *testing.T) {
 		if hit.ID != "review:enter" {
 			continue
 		}
-		progress, complete := review.Update(tea.MouseMsg{
-			X: hit.X, Y: hit.Y, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft,
-		})
-		if complete == nil || !strings.Contains(progress.View(), "Waiting for the process to exit.") {
-			t.Fatal(progress.View())
+		progress, complete := review.Update(tea.MouseClickMsg(tea.Mouse{X: hit.X, Y: hit.Y, Button: tea.MouseLeft}))
+		if complete == nil || !strings.Contains(progress.View().Content, "Waiting for the process to exit.") {
+			t.Fatal(progress.View().Content)
 		}
 		if next, again := progress.Update(uiKey("enter")); again != nil || next.(harborModel).screen != "busy" {
 			t.Fatal("repeated Enter while stopping")
@@ -138,7 +125,7 @@ func TestHarborStopAndRemoveFooterClickAndProgress(t *testing.T) {
 		if sel, ok := doneModel.selected(); !ok || sel.ID != "two" {
 			t.Fatalf("expected neighbor session focused after removal, got %+v ok=%v", sel, ok)
 		}
-		if done := doneModel.View(); !strings.Contains(done, "Stopped and removed API.") {
+		if done := doneModel.View().Content; !strings.Contains(done, "Stopped and removed API.") {
 			t.Fatal(done)
 		}
 		return
@@ -205,8 +192,8 @@ func TestHarborStopAndRemoveFailureSurvivesHelpAndRefresh(t *testing.T) {
 	model, _ = help.Update(appLoaded{generation: help.listGeneration, err: errors.New("workspace unavailable")})
 	model = appKey(model, "esc")
 	for _, want := range []string{"cannot verify process ownership", "The Harbor record was kept."} {
-		if !strings.Contains(model.View(), want) {
-			t.Fatal(model.View())
+		if !strings.Contains(model.View().Content, want) {
+			t.Fatal(model.View().Content)
 		}
 	}
 	if strings.Contains(strings.Join(f.Calls, "|"), "remove one") {
@@ -228,8 +215,8 @@ func TestHarborCreatesLocalOnlyAfterReview(t *testing.T) {
 		if strings.Contains(strings.Join(f.Calls, "|"), "create") {
 			t.Fatal("created before review")
 		}
-		if !strings.Contains(model.View(), "New session") {
-			t.Fatal(model.View())
+		if !strings.Contains(model.View().Content, "New session") {
+			t.Fatal(model.View().Content)
 		}
 		model = appKey(model, "ctrl+s")
 		if !strings.Contains(strings.Join(f.Calls, "|"), "open ") {
@@ -245,11 +232,11 @@ func TestHarborMagpieManagementExplainsRefusal(t *testing.T) {
 	var model tea.Model = m
 	model, _ = model.Update(m.Init()())
 	model = appKey(model, "m")
-	if !strings.Contains(model.View(), "Magpie instances") {
-		t.Fatal(model.View())
+	if !strings.Contains(model.View().Content, "Magpie instances") {
+		t.Fatal(model.View().Content)
 	}
-	if !strings.Contains(cleanUI(model.View()), "Bind external") {
-		t.Fatal("no recovery action", model.View())
+	if !strings.Contains(cleanUI(model.View().Content), "Bind external") {
+		t.Fatal("no recovery action", model.View().Content)
 	}
 }
 
@@ -264,8 +251,8 @@ func TestHarborMagpieCatalogFiltersBeforeReview(t *testing.T) {
 		for _, k := range []string{"n", "down", "down", "enter", "down", "enter", "enter", "relay-b"} {
 			model = appKey(model, k)
 		}
-		if view := cleanUI(model.View()); !strings.Contains(view, "relay-b/test") || strings.Contains(view, "relay-a/test") {
-			t.Fatal(model.View())
+		if view := cleanUI(model.View().Content); !strings.Contains(view, "relay-b/test") || strings.Contains(view, "relay-a/test") {
+			t.Fatal(model.View().Content)
 		}
 
 	}
@@ -286,8 +273,8 @@ func TestHarborResumeShowsServiceRefusals(t *testing.T) {
 			model = appKey(model, "a")
 			f.Err = fmt.Errorf("%s", reason)
 			model = appKey(model, "enter")
-			if !strings.Contains(model.View(), reason) {
-				t.Fatal(model.View())
+			if !strings.Contains(model.View().Content, reason) {
+				t.Fatal(model.View().Content)
 			}
 			if !strings.Contains(strings.Join(f.Calls, "|"), "open one") {
 				t.Fatal(f.Calls)
@@ -313,8 +300,8 @@ func TestHarborLongRefusalIsReadable(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		model = appKey(model, "down")
 	}
-	if !strings.Contains(cleanUI(model.View()), "retrying.") {
-		t.Fatal(model.View())
+	if !strings.Contains(cleanUI(model.View().Content), "retrying.") {
+		t.Fatal(model.View().Content)
 	}
 }
 
@@ -345,7 +332,7 @@ func TestHarborInstanceSelectionStaysVisible(t *testing.T) {
 			for i := 0; i < 29; i++ {
 				model = appKey(model, "down")
 			}
-			view := model.View()
+			view := model.View().Content
 			if !strings.Contains(cleanUI(view), "Gateway-29") {
 				t.Fatalf("%v selection invisible:\n%s", size, view)
 			}
@@ -372,13 +359,13 @@ func TestHarborMagpieHelpAndClose(t *testing.T) {
 	var model tea.Model = m
 	model = appKey(model, "m")
 	model = appKey(model, "?")
-	if !strings.Contains(model.View(), "Start Harbor-managed") || strings.Contains(model.View(), "Rename") {
-		t.Fatal(model.View())
+	if !strings.Contains(model.View().Content, "Start Harbor-managed") || strings.Contains(model.View().Content, "Rename") {
+		t.Fatal(model.View().Content)
 	}
 	model = appKey(model, "esc")
-	next, cmd := model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("q")})
+	next, cmd := model.Update(uiKey("q"))
 	if cmd == nil {
-		t.Fatalf("q did not close Magpie: %s", next.View())
+		t.Fatalf("q did not close Magpie: %s", next.View().Content)
 	}
 	if _, ok := cmd().(tea.QuitMsg); !ok {
 		t.Fatal("q did not quit")
@@ -398,8 +385,8 @@ func TestHarborMagpieCodexWebSocketIsDiscoverableAndSavesOnlyManaged(t *testing.
 		var model tea.Model = m
 		model, _ = model.Update(tea.WindowSizeMsg{Width: width, Height: 16})
 		model, _ = model.Update(m.Init()())
-		if !strings.Contains(ansi.Strip(model.View()), "v Codex WebSocket") {
-			t.Fatalf("%d columns: WebSocket key is undiscoverable: %s", width, model.View())
+		if !strings.Contains(ansi.Strip(model.View().Content), "v Codex WebSocket") {
+			t.Fatalf("%d columns: WebSocket key is undiscoverable: %s", width, model.View().Content)
 		}
 
 		model = appKey(model, "v")
@@ -408,16 +395,16 @@ func TestHarborMagpieCodexWebSocketIsDiscoverableAndSavesOnlyManaged(t *testing.
 		}
 		f.Reports[0].CodexCallerWebSocket = true
 		model = appKey(model, "r")
-		if !strings.Contains(ansi.Strip(model.View()), "On next start") {
-			t.Fatalf("%d columns: no pending state: %s", width, model.View())
+		if !strings.Contains(ansi.Strip(model.View().Content), "On next start") {
+			t.Fatalf("%d columns: no pending state: %s", width, model.View().Content)
 		}
 		model = appKey(model, "v")
 		if !slices.Contains(f.Calls, "magpie codex-websocket-off managed") {
 			t.Fatalf("toggle calls: %v", f.Calls)
 		}
 		model = appKey(model, "down")
-		if strings.Contains(ansi.Strip(model.View()), "v Codex WebSocket") {
-			t.Fatalf("external gateway offered the managed setting: %s", model.View())
+		if strings.Contains(ansi.Strip(model.View().Content), "v Codex WebSocket") {
+			t.Fatalf("external gateway offered the managed setting: %s", model.View().Content)
 		}
 		before := len(f.Calls)
 		appKey(model, "v")
@@ -440,12 +427,12 @@ func TestHarborMagpieWarningCanBeReadAndCancelReturns(t *testing.T) {
 		for i := 0; i < 50; i++ {
 			model = appKey(model, "pgdown")
 		}
-		if !strings.Contains(model.View(), "END WARNING") {
-			t.Fatal(model.View())
+		if !strings.Contains(model.View().Content, "END WARNING") {
+			t.Fatal(model.View().Content)
 		}
 		model = appKey(model, "esc")
-		if !strings.Contains(model.View(), "Magpie instances") {
-			t.Fatal(model.View())
+		if !strings.Contains(model.View().Content, "Magpie instances") {
+			t.Fatal(model.View().Content)
 		}
 
 	}
@@ -462,8 +449,8 @@ func TestHarborRouteBelongsToSelectedSession(t *testing.T) {
 	model = appKey(model, "B")
 	model = appKey(model, "enter")
 	model, _ = model.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
-	if strings.Contains(model.View(), "PROVIDER_A") {
-		t.Fatal(model.View())
+	if strings.Contains(model.View().Content, "PROVIDER_A") {
+		t.Fatal(model.View().Content)
 	}
 }
 
@@ -477,12 +464,12 @@ func TestHarborBusyIgnoresEscapeAndNewActions(t *testing.T) {
 	h := model.(harborModel)
 	h.reviewOpenedAt = time.Time{}
 	model = h
-	model, cmd := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	model, cmd := model.Update(uiKey("enter"))
 	for _, k := range []string{"esc", "n", "?", "m"} {
 		model = appKey(model, k)
 	}
-	if !strings.Contains(model.View(), "Working") {
-		t.Fatal(model.View())
+	if !strings.Contains(model.View().Content, "Working") {
+		t.Fatal(model.View().Content)
 	}
 	model, _ = model.Update(cmd())
 	if strings.Join(f.Calls, "|") != "list|stop a" {
@@ -497,7 +484,7 @@ func TestHarborCancelledCatalogResponseCannotReplaceNewInstance(t *testing.T) {
 		for _, k := range []string{"n", "down", "down", "enter", "down", "enter"} {
 			model = appKey(model, k)
 		}
-		model, cmdA := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		model, cmdA := model.Update(uiKey("enter"))
 		lateA := cmdA()
 		model = appKey(model, "esc")
 		for _, k := range []string{"enter", "down", "enter"} {
@@ -509,20 +496,20 @@ func TestHarborCancelledCatalogResponseCannotReplaceNewInstance(t *testing.T) {
 		f.Models = []catalogModel{{ID: "shared-id", DisplayName: "CURRENT_CATALOG"}}
 		// Deliver A while the newer request is still pending, including when both
 		// requests target the same instance and have the same model ID.
-		model, cmdCurrent := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		model, cmdCurrent := model.Update(uiKey("enter"))
 		model, _ = model.Update(lateA)
-		if strings.Contains(model.View(), "OLD_CATALOG") {
-			t.Fatal(model.View())
+		if strings.Contains(model.View().Content, "OLD_CATALOG") {
+			t.Fatal(model.View().Content)
 		}
 		model, _ = model.Update(cmdCurrent())
-		view := ansi.Strip(model.View())
+		view := ansi.Strip(model.View().Content)
 		if !strings.Contains(view, "CURRENT_CATALOG") || strings.Contains(view, "OLD_CATALOG") {
 			t.Fatal(view)
 		}
 		model = appKey(model, "esc")
 		model = appKey(model, "esc")
 		model, _ = model.Update(lateA)
-		if strings.Contains(model.View(), "Choose a model") {
+		if strings.Contains(model.View().Content, "Choose a model") {
 			t.Fatal("cancelled catalog reopened wizard")
 		}
 	}
@@ -534,8 +521,8 @@ func TestHarborFocusesLiveSessionDespiteConnectionWarning(t *testing.T) {
 	var model tea.Model = m
 	model, _ = model.Update(m.Init()())
 	model = appKey(model, "enter")
-	if !strings.Contains(strings.Join(f.Calls, "|"), "focus a") || strings.Contains(model.View(), "Review resume") {
-		t.Fatal(f.Calls, model.View())
+	if !strings.Contains(strings.Join(f.Calls, "|"), "focus a") || strings.Contains(model.View().Content, "Review resume") {
+		t.Fatal(f.Calls, model.View().Content)
 	}
 }
 
@@ -557,15 +544,15 @@ func TestHarborFiltersInstancesAndShowsCurrentIdentity(t *testing.T) {
 			model = appKey(model, k)
 		}
 		model, _ = model.Update(uiKey("enter"))
-		view := ansi.Strip(model.View())
+		view := ansi.Strip(model.View().Content)
 		if strings.Contains(view, "Alpha") || !strings.Contains(view, "Beta") || !strings.Contains(view, "unknown") {
 			t.Fatal(view)
 		}
 		if !wizard {
 			model = appKey(model, "i")
 		}
-		if !strings.Contains(ansi.Strip(model.View()), "/fixture/beta") || !strings.Contains(ansi.Strip(model.View()), "configuration unknown") {
-			t.Fatal(model.View())
+		if !strings.Contains(ansi.Strip(model.View().Content), "/fixture/beta") || !strings.Contains(ansi.Strip(model.View().Content), "configuration unknown") {
+			t.Fatal(model.View().Content)
 		}
 	}
 }
@@ -573,12 +560,12 @@ func TestHarborFiltersInstancesAndShowsCurrentIdentity(t *testing.T) {
 func TestHarborInstanceRefreshCannotReopenCancelledScreen(t *testing.T) {
 	f := &fakeApplicationService{Reports: []instanceReport{{magpieInstance: magpieInstance{ID: "a", Name: "Alpha"}, Health: instanceVerified}}}
 	var model tea.Model = newHarborModel(f)
-	model, cmd := model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("m")})
+	model, cmd := model.Update(uiKey("m"))
 	late := cmd()
 	model = appKey(model, "esc")
 	model, _ = model.Update(late)
-	if strings.Contains(model.View(), "Magpie instances") {
-		t.Fatal(model.View())
+	if strings.Contains(model.View().Content, "Magpie instances") {
+		t.Fatal(model.View().Content)
 	}
 	model = appKey(model, "m")
 	for _, k := range []string{"/", "Alpha", "enter"} {
@@ -586,12 +573,12 @@ func TestHarborInstanceRefreshCannotReopenCancelledScreen(t *testing.T) {
 	}
 	f.Reports = []instanceReport{{magpieInstance: magpieInstance{ID: "b", Name: "Beta"}, Health: instanceVerified}}
 	model = appKey(model, "r")
-	if strings.Contains(model.View(), "› Beta") {
-		t.Fatal("refresh lost filter", model.View())
+	if strings.Contains(model.View().Content, "› Beta") {
+		t.Fatal("refresh lost filter", model.View().Content)
 	}
 	model = appKey(model, "enter")
-	if strings.Contains(model.View(), "Review Magpie action") {
-		t.Fatal("acted without selection", model.View())
+	if strings.Contains(model.View().Content, "Review Magpie action") {
+		t.Fatal("acted without selection", model.View().Content)
 	}
 }
 
@@ -602,7 +589,7 @@ func TestHarborFilteredWizardSelectsMatchingInstance(t *testing.T) {
 		model = appKey(model, k)
 	}
 	if !strings.Contains(strings.Join(f.Calls, "|"), "catalog b") || model.(harborModel).draft.Instance != "b" {
-		t.Fatal(f.Calls, model.View())
+		t.Fatal(f.Calls, model.View().Content)
 	}
 }
 
@@ -616,7 +603,7 @@ func TestHarborInstanceDetailsFitAndScroll(t *testing.T) {
 		for i := 0; i < 400; i++ {
 			model = appKey(model, "down")
 		}
-		view := model.View()
+		view := model.View().Content
 		if !strings.Contains(view, "END_WARNING") {
 			t.Fatal(size, view)
 		}
@@ -629,8 +616,8 @@ func TestHarborInstanceDetailsFitAndScroll(t *testing.T) {
 			}
 		}
 		model = appKey(model, "esc")
-		if !strings.Contains(model.View(), "Magpie instances") {
-			t.Fatal(model.View())
+		if !strings.Contains(model.View().Content, "Magpie instances") {
+			t.Fatal(model.View().Content)
 		}
 	}
 }
@@ -642,8 +629,8 @@ func TestHarborMagpieStartsAtSelectedSessionsInstance(t *testing.T) {
 	model, _ = model.Update(m.Init()())
 	model = appKey(model, "m")
 	model = appKey(model, "enter")
-	if !strings.Contains(model.View(), "Instance  b") {
-		t.Fatal(model.View())
+	if !strings.Contains(model.View().Content, "Instance  b") {
+		t.Fatal(model.View().Content)
 	}
 	// A missing recorded instance must not silently select a different gateway.
 	f.Sessions[0].InstanceID = "missing"
@@ -652,11 +639,11 @@ func TestHarborMagpieStartsAtSelectedSessionsInstance(t *testing.T) {
 	model, _ = model.Update(m.Init()())
 	model = appKey(model, "m")
 	model = appKey(model, "enter")
-	if strings.Contains(model.View(), "Review Magpie action") {
-		t.Fatal(model.View())
+	if strings.Contains(model.View().Content, "Review Magpie action") {
+		t.Fatal(model.View().Content)
 	}
-	if !strings.Contains(model.View(), "missing") {
-		t.Fatal(model.View())
+	if !strings.Contains(model.View().Content, "missing") {
+		t.Fatal(model.View().Content)
 	}
 }
 
@@ -668,22 +655,22 @@ func TestHarborRemembersAuxiliaryNoticePerInstance(t *testing.T) {
 	m.models = f.Models
 	var model tea.Model = m
 	model = appKey(model, "enter")
-	if model.(harborModel).screen != "new-notice" || !strings.Contains(model.View(), "Acknowledge & apply") {
-		t.Fatal(model.View())
+	if model.(harborModel).screen != "new-notice" || !strings.Contains(model.View().Content, "Acknowledge & apply") {
+		t.Fatal(model.View().Content)
 	}
 	model = appKey(model, "enter")
 	m = model.(harborModel)
 	m.screen = "new-catalog"
 	model = appKey(m, "enter")
-	if !strings.Contains(model.View(), "Session name") {
-		t.Fatal("acknowledgement was not remembered:", model.View())
+	if !strings.Contains(model.View().Content, "Session name") {
+		t.Fatal("acknowledgement was not remembered:", model.View().Content)
 	}
 	m = model.(harborModel)
 	m.screen = "new-catalog"
 	m.draft.Instance = "b"
 	model = appKey(m, "enter")
-	if model.(harborModel).screen != "new-notice" || !strings.Contains(model.View(), "Acknowledge & apply") {
-		t.Fatal("another instance bypassed notice:", model.View())
+	if model.(harborModel).screen != "new-notice" || !strings.Contains(model.View().Content, "Acknowledge & apply") {
+		t.Fatal("another instance bypassed notice:", model.View().Content)
 	}
 }
 
@@ -700,7 +687,7 @@ func TestHarborSelectsRecentProjectWithoutTyping(t *testing.T) {
 	}
 	model = appKey(model, "enter")
 	if model.(harborModel).draft.Directory != "/projects/second" {
-		t.Fatal(model.View())
+		t.Fatal(model.View().Content)
 	}
 }
 
@@ -712,8 +699,8 @@ func TestHarborDetailsSeparateMainAuxiliaryAndIdentityEvidence(t *testing.T) {
 	model, _ = model.Update(m.Init()())
 	model = appKey(model, "i")
 	for _, want := range []string{"Selected ID  selected-group", "Main request", "provider-a/model-a", "HTTP 200", "Auxiliary request", "provider-b/title", "candidate-one", "/projects/api", "harbor-api", "ID source  captured"} {
-		if !strings.Contains(strings.Join(strings.Fields(model.View()), " "), strings.Join(strings.Fields(want), " ")) {
-			t.Fatalf("missing %q: %s", want, model.View())
+		if !strings.Contains(strings.Join(strings.Fields(model.View().Content), " "), strings.Join(strings.Fields(want), " ")) {
+			t.Fatalf("missing %q: %s", want, model.View().Content)
 		}
 	}
 }
@@ -730,7 +717,7 @@ func TestHarborDirectoryCompletionChoicesAtPracticalSizes(t *testing.T) {
 		m.width = size[0]
 		m.height = size[1]
 		m.input.SetValue("/projects/")
-		model, cmd := m.Update(tea.KeyMsg{Type: tea.KeyDown})
+		model, cmd := m.Update(uiKey("down"))
 		if cmd == nil {
 			t.Fatal("preview effect missing")
 		}
@@ -738,21 +725,21 @@ func TestHarborDirectoryCompletionChoicesAtPracticalSizes(t *testing.T) {
 		for i := 0; i < 29; i++ {
 			model = appKey(model, "down")
 		}
-		if !strings.Contains(model.View(), "project-29") {
-			t.Fatal(model.View())
+		if !strings.Contains(model.View().Content, "project-29") {
+			t.Fatal(model.View().Content)
 		}
-		if len(strings.Split(model.View(), "\n")) > size[1] {
+		if len(strings.Split(model.View().Content, "\n")) > size[1] {
 			t.Fatal("height overflow")
 		}
 		model = appKey(model, "esc")
 		if model.(harborModel).input.Value() != "/projects/" {
 			t.Fatal("cancel changed input")
 		}
-		model, _ = model.Update(tea.KeyMsg{Type: tea.KeyDown})
+		model, _ = model.Update(uiKey("down"))
 		model = appKey(model, "down")
 		model = appKey(model, "enter")
 		if model.(harborModel).input.Value() != "/projects/project-01" {
-			t.Fatal(model.View())
+			t.Fatal(model.View().Content)
 		}
 	}
 }
@@ -762,8 +749,8 @@ func TestMagpieCatalogShowsGatewayLabelsWithoutInferringFromIDs(t *testing.T) {
 	m := newHarborModel(f)
 	m.screen = "new-catalog"
 	m.models = f.Models
-	if !strings.Contains(m.View(), "Fast · routing group") {
-		t.Fatal(m.View())
+	if !strings.Contains(m.View().Content, "Fast · routing group") {
+		t.Fatal(m.View().Content)
 	}
 }
 
@@ -776,8 +763,8 @@ func TestMagpiePopupUsesVerifiedCurrentPaneContext(t *testing.T) {
 		model, cmd = model.Update(cmd())
 	}
 	model = appKey(model, "enter")
-	if !strings.Contains(model.View(), "Instance  b") {
-		t.Fatal(model.View())
+	if !strings.Contains(model.View().Content, "Instance  b") {
+		t.Fatal(model.View().Content)
 	}
 }
 
@@ -787,8 +774,8 @@ func TestPreviousShellCloseRequiresReviewAndCancelDoesNotClose(t *testing.T) {
 	var model tea.Model = m
 	model, _ = model.Update(m.Init()())
 	model = appKey(model, "c")
-	if !strings.Contains(model.View(), "Close inspected shell") {
-		t.Fatal(model.View())
+	if !strings.Contains(model.View().Content, "Close inspected shell") {
+		t.Fatal(model.View().Content)
 	}
 	if strings.Contains(strings.Join(f.Calls, "|"), "close-previous-pane") {
 		t.Fatal(f.Calls)
@@ -810,8 +797,8 @@ func TestRetiredHistoryShortcutExplainsNativeTools(t *testing.T) {
 	var model tea.Model = m
 	model, _ = model.Update(m.Init()())
 	model = appKey(model, "d")
-	if !strings.Contains(strings.Join(strings.Fields(ansi.Strip(model.View())), " "), "client’s own tools") {
-		t.Fatal(model.View())
+	if !strings.Contains(strings.Join(strings.Fields(ansi.Strip(model.View().Content)), " "), "client’s own tools") {
+		t.Fatal(model.View().Content)
 	}
 	model = appKey(model, "API")
 	model = appKey(model, "enter")
@@ -829,14 +816,14 @@ func TestDeletionReviewAndManagementRefusalAtPracticalSizes(t *testing.T) {
 		model, _ = model.Update(m.Init()())
 		model = appKey(model, "d")
 		model = appKey(model, "TYPE_ME")
-		if !strings.Contains(strings.Join(strings.Fields(model.View()), " "), "client’s own tools") {
-			t.Fatal("history explanation hidden:", model.View())
+		if !strings.Contains(strings.Join(strings.Fields(model.View().Content), " "), "client’s own tools") {
+			t.Fatal("history explanation hidden:", model.View().Content)
 		}
 		model = appKey(model, "esc")
 		model = appKey(model, "m")
 		model = appKey(model, "enter")
-		if !strings.Contains(model.View(), "Cannot open management") {
-			t.Fatal(model.View())
+		if !strings.Contains(model.View().Content, "Cannot open management") {
+			t.Fatal(model.View().Content)
 		}
 		if strings.Contains(strings.Join(f.Calls, "|"), "magpie manage") {
 			t.Fatal(f.Calls)
@@ -848,7 +835,7 @@ func TestWizardChoicesCanCloseWithQ(t *testing.T) {
 	for _, screen := range []string{"new-cli", "new-connection", "new-instance", "new-catalog", "new-notice", "new-review", "new-project-choices"} {
 		m := newHarborModel(&fakeApplicationService{})
 		m.screen = screen
-		_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'q'}})
+		_, cmd := m.Update(uiKey("q"))
 		if cmd == nil {
 			t.Fatalf("%s did not close", screen)
 		}
@@ -863,7 +850,7 @@ func TestProjectTypingValidatesBeforeEnter(t *testing.T) {
 	m := newHarborModel(f)
 	m.screen = "new-project"
 	m.input.Focus()
-	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/missing")})
+	next, cmd := m.Update(uiKey("/missing"))
 	// Run asynchronous effects, excluding cursor timer messages.
 	var run func(tea.Cmd)
 	run = func(c tea.Cmd) {
@@ -877,14 +864,14 @@ func TestProjectTypingValidatesBeforeEnter(t *testing.T) {
 			}
 			return
 		}
-		if _, ok := msg.(tea.KeyMsg); ok {
+		if _, ok := msg.(tea.KeyPressMsg); ok {
 			return
 		}
 		next, _ = next.Update(msg)
 	}
 	run(cmd)
-	if !strings.Contains(next.View(), "directory unavailable") {
-		t.Fatal(next.View())
+	if !strings.Contains(next.View().Content, "directory unavailable") {
+		t.Fatal(next.View().Content)
 	}
 	if !strings.Contains(strings.Join(f.Calls, "|"), "validate /missing") {
 		t.Fatal(f.Calls)
@@ -894,8 +881,8 @@ func TestLaterMagpieReviewRetainsGroupSwitchingReminder(t *testing.T) {
 	m := newHarborModel(&fakeApplicationService{})
 	m.screen = "new-review"
 	m.draft = sessionDraft{Connection: "magpie", Model: "group-id"}
-	if !strings.Contains(m.View(), "Routing groups may switch members") {
-		t.Fatal(m.View())
+	if !strings.Contains(m.View().Content, "Routing groups may switch members") {
+		t.Fatal(m.View().Content)
 	}
 }
 
@@ -906,14 +893,14 @@ func TestDirectoryValidationCannotReplaceEditedOrCancelledWizard(t *testing.T) {
 	m.input.SetValue("/current")
 	for _, msg := range []appDirectoryValidated{{generation: 1, path: "/old", err: fmt.Errorf("stale error")}, {generation: 2, path: "/old", err: fmt.Errorf("stale error")}} {
 		next, _ := m.Update(msg)
-		if strings.Contains(next.View(), "stale error") {
-			t.Fatal(next.View())
+		if strings.Contains(next.View().Content, "stale error") {
+			t.Fatal(next.View().Content)
 		}
 	}
 	m.screen = "sessions"
 	next, _ := m.Update(appDirectoryValidated{generation: 2, path: "/current", err: fmt.Errorf("stale error")})
-	if strings.Contains(next.View(), "stale error") {
-		t.Fatal(next.View())
+	if strings.Contains(next.View().Content, "stale error") {
+		t.Fatal(next.View().Content)
 	}
 }
 
@@ -923,9 +910,9 @@ func TestCatalogFilteringShowsMatchesWhileTyping(t *testing.T) {
 	m.screen = "new-catalog-filter"
 	m.input.Focus()
 	m.models = []catalogModel{{ID: "alpha"}, {ID: "beta"}}
-	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("beta")})
-	if !strings.Contains(next.View(), "beta") || strings.Contains(next.View(), "alpha") || !strings.Contains(next.View(), "› beta") {
-		t.Fatal(next.View())
+	next, _ := m.Update(uiKey("beta"))
+	if !strings.Contains(next.View().Content, "beta") || strings.Contains(next.View().Content, "alpha") || !strings.Contains(next.View().Content, "› beta") {
+		t.Fatal(next.View().Content)
 	}
 }
 
@@ -947,7 +934,7 @@ func TestEveryHarborScreenFitsPracticalSizes(t *testing.T) {
 				m.input.SetValue("group")
 				m.directoryChoices = []string{"/project"}
 				m.notice = strings.Repeat("Long recovery explanation. ", 40)
-				view := m.View()
+				view := m.View().Content
 				lines := strings.Split(view, "\n")
 				if len(lines) > size[1] {
 					t.Fatal("height", len(lines), view)
@@ -977,8 +964,8 @@ func TestSessionConfirmationsAtThreeSizes(t *testing.T) {
 			model, _ = model.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 			model, _ = model.Update(m.Init()())
 			model = appKey(model, action.key)
-			if !strings.Contains(model.View(), action.note) {
-				t.Fatal(size, action.key, model.View())
+			if !strings.Contains(model.View().Content, action.note) {
+				t.Fatal(size, action.key, model.View().Content)
 			}
 			model = appKey(model, "esc")
 			if strings.Contains(strings.Join(f.Calls, "|"), action.call) {
@@ -1043,8 +1030,8 @@ func TestHelpLoadingErrorReturnsToRecoveryScreen(t *testing.T) {
 	model := appKey(m, "?")
 	model, _ = model.Update(appCatalog{generation: 3, instance: "a", err: fmt.Errorf("gateway offline")})
 	model = appKey(model, "esc")
-	if model.(harborModel).screen != "new-instance" || !strings.Contains(model.View(), "gateway offline") {
-		t.Fatal(model.View())
+	if model.(harborModel).screen != "new-instance" || !strings.Contains(model.View().Content, "gateway offline") {
+		t.Fatal(model.View().Content)
 	}
 	// A truly cancelled request remains ignored after help closes.
 	model = appKey(model, "esc")

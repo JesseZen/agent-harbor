@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -585,7 +585,7 @@ func (m harborModel) connectionSelectorInput(msg tea.Msg) (tea.Model, tea.Cmd, b
 		return m, nil, false
 	}
 	editing := m.screen == claudeModelScreen
-	moveCatalog := func(key tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
+	moveCatalog := func(key tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
 		if editing {
 			switch key.String() {
 			case "up", "k":
@@ -692,16 +692,17 @@ func (m harborModel) connectionSelectorInput(msg tea.Msg) (tea.Model, tea.Cmd, b
 		return m, nil, true
 	}
 	if mouse, ok := msg.(tea.MouseMsg); ok {
-		if mouse.Button == tea.MouseButtonWheelDown {
+		event := toUIMouseEvent(mouse)
+		if event.Kind == uiMouseWheel && event.Button == tea.MouseWheelDown {
 			m.scroll++
 			return m, nil, true
 		}
-		if mouse.Button == tea.MouseButtonWheelUp {
+		if event.Kind == uiMouseWheel && event.Button == tea.MouseWheelUp {
 			m.scroll = max(0, m.scroll-1)
 			return m, nil, true
 		}
-		if mouse.Action == tea.MouseActionPress && mouse.Button == tea.MouseButtonLeft {
-			id := p.target(mouse.X, mouse.Y)
+		if event.Kind == uiMouseClick && event.Button == tea.MouseLeft {
+			id := p.target(event.X, event.Y)
 			switch {
 			case strings.HasPrefix(id, "selector-instance:"):
 				for i, r := range m.instanceRows() {
@@ -733,7 +734,7 @@ func (m harborModel) connectionSelectorInput(msg tea.Msg) (tea.Model, tea.Cmd, b
 		}
 		return m, nil, true
 	}
-	key, ok := msg.(tea.KeyMsg)
+	key, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		return m, nil, false
 	}

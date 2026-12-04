@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -785,7 +785,7 @@ func (m *harborModel) beginSkillsSearch() tea.Cmd {
 
 // --- Skills Input & Actions ---
 
-func (m harborModel) extensionsDiscoverKeyInput(key tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
+func (m harborModel) extensionsDiscoverKeyInput(key tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
 	k := key.String()
 	if m.ext.discoverSearching {
 		switch k {

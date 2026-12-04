@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -338,24 +338,25 @@ func (m harborModel) updateReviewUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		return m, nil, false
 	}
 	if mouse, ok := msg.(tea.MouseMsg); ok {
-		if mouse.Button == tea.MouseButtonWheelDown || mouse.Button == tea.MouseButtonWheelUp {
+		event := toUIMouseEvent(mouse)
+		if event.Kind == uiMouseWheel && (event.Button == tea.MouseWheelDown || event.Button == tea.MouseWheelUp) {
 			delta := 1
-			if mouse.Button == tea.MouseButtonWheelUp {
+			if event.Button == tea.MouseWheelUp {
 				delta = -1
 			}
 			m.scroll = clampScroll(m.scroll, delta, m.reviewLayout().MaxScroll)
 			return m, nil, true
 		}
-		if mouse.Action != tea.MouseActionPress || mouse.Button != tea.MouseButtonLeft {
+		if event.Kind != uiMouseClick || event.Button != tea.MouseLeft {
 			return m, nil, true
 		}
 		if time.Since(m.reviewOpenedAt) < 200*time.Millisecond {
 			return m, nil, true
 		}
-		next, cmd := m.activateReview(m.reviewLayout().target(mouse.X, mouse.Y))
+		next, cmd := m.activateReview(m.reviewLayout().target(event.X, event.Y))
 		return next, cmd, true
 	}
-	key, ok := msg.(tea.KeyMsg)
+	key, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		return m, nil, false
 	}

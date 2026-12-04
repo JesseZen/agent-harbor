@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/muesli/termenv"
 )
 
 type fakeCLIService struct {
@@ -117,7 +117,7 @@ func TestSettingsCLIClientsNavigationAndReturn(t *testing.T) {
 	m.settings.cursor = settingCLIClients
 
 	// Verify Settings row label & description
-	view := cleanUI(m.View())
+	view := cleanUI(m.View().Content)
 	if !strings.Contains(view, "CLI clients") || !strings.Contains(view, "Manage CLI clients") {
 		t.Fatalf("Settings missing CLI clients row/action:\n%s", view)
 	}
@@ -163,7 +163,7 @@ func TestCLIClientsTUIInteractionsAndBackgroundJobs(t *testing.T) {
 	m.cliReturn = "settings"
 	cmd := m.beginCLIInspect()
 	// Regression check: initial loading view must NOT render duplicate "Probing installed CLI clients…" lines!
-	initialLoadingView := cleanUI(m.View())
+	initialLoadingView := cleanUI(m.View().Content)
 	if got := strings.Count(initialLoadingView, "Probing installed CLI clients"); got != 1 {
 		t.Fatalf("expected exactly 1 loading line, got %d:\n%s", got, initialLoadingView)
 	}
@@ -208,12 +208,12 @@ func TestCLIClientsTUIInteractionsAndBackgroundJobs(t *testing.T) {
 	if claudeHit.W == 0 {
 		t.Fatal("missing mouse hit for claude row")
 	}
-	next, _ = m.Update(tea.MouseMsg{X: claudeHit.X, Y: claudeHit.Y, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	next, _ = m.Update(tea.MouseClickMsg{X: claudeHit.X, Y: claudeHit.Y, Button: tea.MouseLeft})
 	m = next.(harborModel)
 	if m.cli.cursor != 1 || m.screen != "cli-clients" {
 		t.Fatalf("first click should focus claude row: cursor=%d screen=%q", m.cli.cursor, m.screen)
 	}
-	next, _ = m.Update(tea.MouseMsg{X: claudeHit.X, Y: claudeHit.Y, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	next, _ = m.Update(tea.MouseClickMsg{X: claudeHit.X, Y: claudeHit.Y, Button: tea.MouseLeft})
 	m = next.(harborModel)
 	if m.screen != "cli-detail" {
 		t.Fatalf("second click should open details, got %q", m.screen)
@@ -251,7 +251,7 @@ func TestCLIClientsTUIInteractionsAndBackgroundJobs(t *testing.T) {
 	if len(svc.StartCalls) != 1 || svc.StartCalls[0] != "codex:managed" {
 		t.Fatalf("StartCLIUpdate not called properly: %v", svc.StartCalls)
 	}
-	updatingView := cleanUI(m.View())
+	updatingView := cleanUI(m.View().Content)
 	if !strings.Contains(updatingView, "42%") || !strings.Contains(updatingView, "Back (keep running)") || !strings.Contains(updatingView, "Focus tab") {
 		t.Fatalf("live progress view missing expected controls/progress:\n%s", updatingView)
 	}
@@ -262,7 +262,7 @@ func TestCLIClientsTUIInteractionsAndBackgroundJobs(t *testing.T) {
 	if m.screen != "cli-clients" || !m.hasRunningCLIJob() {
 		t.Fatalf("Esc should return to cli-clients keeping job running: screen=%q running=%v", m.screen, m.hasRunningCLIJob())
 	}
-	listWhileUpdating := cleanUI(m.View())
+	listWhileUpdating := cleanUI(m.View().Content)
 	if !strings.Contains(listWhileUpdating, "Updating 42%") || !strings.Contains(listWhileUpdating, "Watch progress") {
 		t.Fatalf("list view missing running job badge/footer:\n%s", listWhileUpdating)
 	}
@@ -362,7 +362,7 @@ func TestCLIClientsTUIInteractionsAndBackgroundJobs(t *testing.T) {
 	if len(entries) != 4 || !entries[3].isToggle || entries[3].hiddenCount != 2 {
 		t.Fatalf("expected 3 active + 1 collapsed toggle (2 missing), got %+v", entries)
 	}
-	collapsedView := cleanUI(m.View())
+	collapsedView := cleanUI(m.View().Content)
 	if !strings.Contains(collapsedView, "Not installed (2)") || strings.Contains(collapsedView, "Gemini CLI") {
 		t.Fatalf("collapsed view should show toggle and hide missing clients:\n%s", collapsedView)
 	}
@@ -372,7 +372,7 @@ func TestCLIClientsTUIInteractionsAndBackgroundJobs(t *testing.T) {
 	if !m.cli.showMissing || len(m.cliVisibleEntries()) != 6 {
 		t.Fatalf("Enter on toggle did not expand missing clients: show=%v count=%d", m.cli.showMissing, len(m.cliVisibleEntries()))
 	}
-	expandedView := cleanUI(m.View())
+	expandedView := cleanUI(m.View().Content)
 	if !strings.Contains(expandedView, "Gemini CLI") {
 		t.Fatalf("expanded view missing unfolded client:\n%s", expandedView)
 	}
@@ -386,8 +386,8 @@ func TestCLIClientsTUIInteractionsAndBackgroundJobs(t *testing.T) {
 	// Contextual help (?) opens and Esc returns
 	next, _ = m.Update(uiKey("?"))
 	m = next.(harborModel)
-	if m.screen != "help" || !strings.Contains(cleanUI(m.View()), "Update") {
-		t.Fatalf("help missing CLI page actions: screen=%q\n%s", m.screen, cleanUI(m.View()))
+	if m.screen != "help" || !strings.Contains(cleanUI(m.View().Content), "Update") {
+		t.Fatalf("help missing CLI page actions: screen=%q\n%s", m.screen, cleanUI(m.View().Content))
 	}
 	next, _ = m.Update(uiKey("esc"))
 	m = next.(harborModel)
@@ -397,9 +397,9 @@ func TestCLIClientsTUIInteractionsAndBackgroundJobs(t *testing.T) {
 }
 
 func TestCLIClientsTUILayoutsAllSizesColorASCII(t *testing.T) {
-	oldProfile := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	defer lipgloss.SetColorProfile(oldProfile)
+	oldProfile := lipgloss.Writer.Profile
+	lipgloss.Writer.Profile = colorprofile.TrueColor
+	defer func() { lipgloss.Writer.Profile = oldProfile }()
 
 	svc := &fakeCLIService{statuses: sampleCLIStatuses()}
 	m := newHarborModel(svc)
@@ -488,7 +488,7 @@ func TestCLIClientsTUILayoutsAllSizesColorASCII(t *testing.T) {
 					if m.screen == "cli-set-path" {
 						m.cli.pathClientID = "codex"
 					}
-					out := m.View()
+					out := m.View().Content
 					lines := strings.Split(out, "\n")
 					if len(lines) != sz[1] {
 						t.Fatalf("%s %dx%d %s: got %d lines, want %d", screen, sz[0], sz[1], mode, len(lines), sz[1])
@@ -520,9 +520,9 @@ func TestCLIClientsTUILayoutsAllSizesColorASCII(t *testing.T) {
 }
 
 func TestCLIClientsDualPaneFocusCycleViewportScrollAndMouse(t *testing.T) {
-	oldProfile := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	defer lipgloss.SetColorProfile(oldProfile)
+	oldProfile := lipgloss.Writer.Profile
+	lipgloss.Writer.Profile = colorprofile.TrueColor
+	defer func() { lipgloss.Writer.Profile = oldProfile }()
 	t.Setenv("TERM", "xterm-256color")
 	t.Setenv("AGENT_HARBOR_ASCII", "")
 	_ = os.Unsetenv("NO_COLOR")
@@ -545,7 +545,7 @@ func TestCLIClientsDualPaneFocusCycleViewportScrollAndMouse(t *testing.T) {
 	}
 
 	// Left pane active initially: "> ● Codex" on left, inactive header (no ▸) on right, "⇥ pane" hint.
-	leftRaw := m.View()
+	leftRaw := m.View().Content
 	leftView := cleanUI(leftRaw)
 	if !strings.Contains(leftView, "> ● Codex") || strings.Contains(leftView, "▸ Codex") {
 		t.Fatalf("initial split view should focus left pane, not right:\n%s", leftView)
@@ -565,12 +565,12 @@ func TestCLIClientsDualPaneFocusCycleViewportScrollAndMouse(t *testing.T) {
 
 	// Tab through real harborModel.Update (via updatePage allowlist) switches focus to right pane:
 	// right header shows "▸ Codex", left dims "> ", footer shows "⇥ list".
-	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	m = next.(harborModel)
 	if !m.cli.rightActive {
 		t.Fatal("Tab through harborModel.Update did not activate right pane")
 	}
-	rightView := cleanUI(m.View())
+	rightView := cleanUI(m.View().Content)
 	if !strings.Contains(rightView, "▸ Codex") || strings.Contains(rightView, "> ● Codex") {
 		t.Fatalf("right-active split view should show ▸ Codex and dim left cursor:\n%s", rightView)
 	}
@@ -604,17 +604,17 @@ func TestCLIClientsDualPaneFocusCycleViewportScrollAndMouse(t *testing.T) {
 	}
 
 	// Shift+Tab through harborModel.Update toggles rightActive back on, and Tab toggles back to left pane.
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
 	m = next.(harborModel)
 	if !m.cli.rightActive {
 		t.Fatal("Shift+Tab through harborModel.Update did not toggle rightActive back on")
 	}
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	m = next.(harborModel)
 	if m.cli.rightActive {
 		t.Fatal("Tab through harborModel.Update did not return focus to left pane")
 	}
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	m = next.(harborModel)
 
 	// Clicking a left row while rightActive focuses left pane first without opening cli-detail.
@@ -631,25 +631,25 @@ func TestCLIClientsDualPaneFocusCycleViewportScrollAndMouse(t *testing.T) {
 	if codexHit.W == 0 || rightPaneHit.W == 0 {
 		t.Fatalf("missing split hits: codex=%+v rightPane=%+v", codexHit, rightPaneHit)
 	}
-	next, _ = m.Update(tea.MouseMsg{X: codexHit.X, Y: codexHit.Y, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	next, _ = m.Update(tea.MouseClickMsg{X: codexHit.X, Y: codexHit.Y, Button: tea.MouseLeft})
 	m = next.(harborModel)
 	if m.screen != "cli-clients" || m.cli.rightActive {
 		t.Fatalf("clicking left row while rightActive should return to left pane: screen=%q right=%v", m.screen, m.cli.rightActive)
 	}
 
 	// Clicking right pane sets rightActive = true; wheel over right pane scrolls previewScroll; wheel over left moves cursor & resets previewScroll.
-	next, _ = m.Update(tea.MouseMsg{X: rightPaneHit.X + 1, Y: rightPaneHit.Y + 1, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	next, _ = m.Update(tea.MouseClickMsg{X: rightPaneHit.X + 1, Y: rightPaneHit.Y + 1, Button: tea.MouseLeft})
 	m = next.(harborModel)
 	if !m.cli.rightActive {
 		t.Fatal("left-clicking right pane did not set rightActive")
 	}
 	m.cli.previewScroll = 0
-	next, _ = m.Update(tea.MouseMsg{X: rightPaneHit.X + 1, Y: rightPaneHit.Y + 1, Button: tea.MouseButtonWheelDown})
+	next, _ = m.Update(tea.MouseWheelMsg{X: rightPaneHit.X + 1, Y: rightPaneHit.Y + 1, Button: tea.MouseWheelDown})
 	m = next.(harborModel)
 	if m.cli.previewScroll != 1 || m.cli.cursor != 0 {
 		t.Fatalf("wheel over right pane should scroll preview only: scroll=%d cursor=%d", m.cli.previewScroll, m.cli.cursor)
 	}
-	next, _ = m.Update(tea.MouseMsg{X: codexHit.X, Y: codexHit.Y, Button: tea.MouseButtonWheelDown})
+	next, _ = m.Update(tea.MouseWheelMsg{X: codexHit.X, Y: codexHit.Y, Button: tea.MouseWheelDown})
 	m = next.(harborModel)
 	if m.cli.cursor != 1 || m.cli.previewScroll != 0 {
 		t.Fatalf("wheel over left pane should move cursor and reset previewScroll: cursor=%d scroll=%d", m.cli.cursor, m.cli.previewScroll)
@@ -669,9 +669,9 @@ func TestCLIClientsDualPaneFocusCycleViewportScrollAndMouse(t *testing.T) {
 }
 
 func TestCLIUpdatingSharedProgressBarViewportScrollAndClamp(t *testing.T) {
-	oldProfile := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	defer lipgloss.SetColorProfile(oldProfile)
+	oldProfile := lipgloss.Writer.Profile
+	lipgloss.Writer.Profile = colorprofile.TrueColor
+	defer func() { lipgloss.Writer.Profile = oldProfile }()
 	t.Setenv("TERM", "xterm-256color")
 
 	longLogs := make([]string, 35)
@@ -750,13 +750,13 @@ func TestCLIUpdatingSharedProgressBarViewportScrollAndClamp(t *testing.T) {
 		if m.cli.updatingScroll != page.MaxScroll-1 {
 			t.Fatalf("%dx%d k from bottom did not step back immediately: got %d want %d", sz[0], sz[1], m.cli.updatingScroll, page.MaxScroll-1)
 		}
-		next, _ = m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelUp})
+		next, _ = m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelUp})
 		m = next.(harborModel)
 		if m.cli.updatingScroll != page.MaxScroll-2 {
 			t.Fatalf("%dx%d wheel up did not decrement updatingScroll: got %d want %d", sz[0], sz[1], m.cli.updatingScroll, page.MaxScroll-2)
 		}
 		// Title stays pinned at row 0 even when scrolled to bottom!
-		scrolledLines := strings.Split(m.View(), "\n")
+		scrolledLines := strings.Split(m.View().Content, "\n")
 		if !strings.Contains(ansi.Strip(scrolledLines[0]), "Updating Codex") {
 			t.Fatalf("%dx%d title was not pinned while scrolled: row 0 = %q", sz[0], sz[1], ansi.Strip(scrolledLines[0]))
 		}
@@ -773,14 +773,14 @@ func TestCLIUpdatingSharedProgressBarViewportScrollAndClamp(t *testing.T) {
 	m.width, m.height = 80, 24
 
 	t.Setenv("AGENT_HARBOR_ASCII", "1")
-	asciiView := cleanUI(m.View())
+	asciiView := cleanUI(m.View().Content)
 	if !strings.Contains(asciiView, "#") || !strings.Contains(asciiView, "100%") || strings.Contains(asciiView, "▆") {
 		t.Fatalf("ASCII succeeded view missing # / 100%% or leaked ▆:\n%s", asciiView)
 	}
 
 	t.Setenv("AGENT_HARBOR_ASCII", "")
 	t.Setenv("NO_COLOR", "1")
-	noColorRaw := m.View()
+	noColorRaw := m.View().Content
 	if strings.Contains(noColorRaw, "\x1b[") {
 		t.Fatalf("cli-updating NO_COLOR=1 emitted ANSI escapes:\n%q", noColorRaw)
 	}
@@ -792,7 +792,7 @@ func TestCLIUpdatingSharedProgressBarViewportScrollAndClamp(t *testing.T) {
 		Stage: cliStageRunning, DisplayCommand: "codex update",
 		LogTail: []string{"Starting: codex update", "Checking release channel"},
 	}
-	indeterminate := m.View()
+	indeterminate := m.View().Content
 	if !strings.Contains(indeterminate, "Running command") || !strings.Contains(indeterminate, "Checking release channel") ||
 		strings.Contains(indeterminate, "0%") || strings.Contains(indeterminate, "Starting:") {
 		t.Fatalf("indeterminate job must show one current phase and its output:\n%s", indeterminate)
@@ -804,7 +804,7 @@ func TestCLIUpdatingSharedProgressBarViewportScrollAndClamp(t *testing.T) {
 	m.cli.jobs["codex"] = failed
 	for _, width := range []int{105, 39} {
 		m.width = width
-		view := ansi.Strip(m.View())
+		view := ansi.Strip(m.View().Content)
 		if strings.Count(view, reason) != 1 || strings.Contains(view, "Error: update failed") || !strings.Contains(view, "Checking release channel") {
 			t.Fatalf("failed update at width %d must show its reason once and keep other output:\n%s", width, view)
 		}
@@ -812,9 +812,9 @@ func TestCLIUpdatingSharedProgressBarViewportScrollAndClamp(t *testing.T) {
 }
 
 func TestCLIClientsNarrowOverflowRailBreathingGapAndDetailClamp(t *testing.T) {
-	oldProfile := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	defer lipgloss.SetColorProfile(oldProfile)
+	oldProfile := lipgloss.Writer.Profile
+	lipgloss.Writer.Profile = colorprofile.TrueColor
+	defer func() { lipgloss.Writer.Profile = oldProfile }()
 	t.Setenv("TERM", "xterm-256color")
 	t.Setenv("AGENT_HARBOR_ASCII", "")
 	_ = os.Unsetenv("NO_COLOR")
@@ -851,7 +851,7 @@ func TestCLIClientsNarrowOverflowRailBreathingGapAndDetailClamp(t *testing.T) {
 		if m.cliIsSplit() {
 			t.Fatalf("%dx%d should not split", sz[0], sz[1])
 		}
-		raw := m.View()
+		raw := m.View().Content
 		out := cleanUI(raw)
 		if !strings.Contains(out, "█") {
 			t.Fatalf("%dx%d narrow list with 24 items missing scrollRail thumb:\n%s", sz[0], sz[1], out)
@@ -932,7 +932,7 @@ func TestCLIClientsWheelBurstAndNoSpuriousPreviewEllipsis(t *testing.T) {
 	m.screen = "cli-clients"
 	m.cli.statuses = statuses
 
-	plain := cleanUI(m.View())
+	plain := cleanUI(m.View().Content)
 	for idx, ln := range strings.Split(plain, "\n") {
 		if idx >= 1 && idx <= 12 && strings.Contains(ln, "│") {
 			_, rightPart, _ := strings.Cut(ln, "│")
@@ -943,7 +943,7 @@ func TestCLIClientsWheelBurstAndNoSpuriousPreviewEllipsis(t *testing.T) {
 	}
 
 	// Coalesced wheelBurstMsg moves left list cursor by accumulated steps.
-	next, _ := m.Update(wheelBurstMsg{mouse: tea.MouseMsg{X: 4, Y: 4}, steps: 2})
+	next, _ := m.Update(wheelBurstMsg{mouse: tea.MouseWheelMsg{X: 4, Y: 4}, steps: 2})
 	m = next.(harborModel)
 	if m.cli.cursor != 2 {
 		t.Fatalf("expected wheelBurstMsg(steps=2) on left pane to move cursor to 2, got %d", m.cli.cursor)
@@ -955,7 +955,7 @@ func TestCLIClientsWheelBurstAndNoSpuriousPreviewEllipsis(t *testing.T) {
 	m.cli.cursor = 0
 	layout, _, _ := m.cliListLayout()
 	rightX := 1 + layout.LeftWidth + uiColumnDividerWidth + 2
-	next, _ = m.Update(wheelBurstMsg{mouse: tea.MouseMsg{X: rightX, Y: 3}, steps: 3})
+	next, _ = m.Update(wheelBurstMsg{mouse: tea.MouseWheelMsg{X: rightX, Y: 3}, steps: 3})
 	m = next.(harborModel)
 	if m.cli.previewScroll != 3 {
 		t.Fatalf("expected wheelBurstMsg(steps=3) over right pane to set previewScroll=3, got %d", m.cli.previewScroll)

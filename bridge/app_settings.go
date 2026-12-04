@@ -6,9 +6,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -247,7 +247,7 @@ func (m settingsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		next, cmd := next.Update(before.next)
 		return next, tea.Batch(wheelCmd, cmd)
 	}
-	if key, ok := msg.(tea.KeyMsg); ok {
+	if key, ok := msg.(tea.KeyPressMsg); ok {
 		switch key.String() {
 		case "ctrl+z":
 			return m, tea.Suspend
@@ -328,7 +328,7 @@ func (m settingsModel) update(msg tea.Msg) (settingsModel, tea.Cmd) {
 		}
 	case tea.MouseMsg:
 		return m.updateMouse(v)
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		if m.busy || m.backup.busy {
 			return m, nil
 		}
@@ -382,9 +382,7 @@ func (m settingsModel) update(msg tea.Msg) (settingsModel, tea.Cmd) {
 					m.query = string(r[:len(r)-1])
 				}
 			default:
-				if v.Type == tea.KeyRunes {
-					m.query += string(v.Runes)
-				}
+				m.query += v.Text
 			}
 			m.scroll = 0
 			return m, nil
@@ -477,12 +475,13 @@ func (m settingsModel) update(msg tea.Msg) (settingsModel, tea.Cmd) {
 }
 
 func (m settingsModel) updateMouse(v tea.MouseMsg) (settingsModel, tea.Cmd) {
-	target := m.layout().target(v.X, v.Y)
-	if v.Action == tea.MouseActionMotion {
+	event := toUIMouseEvent(v)
+	target := m.layout().target(event.X, event.Y)
+	if event.Kind == uiMouseMotion {
 		m.hover = target
 		return m, nil
 	}
-	if v.Action != tea.MouseActionPress || v.Button != tea.MouseButtonLeft || m.busy || m.backup.busy {
+	if event.Kind != uiMouseClick || event.Button != tea.MouseLeft || m.busy || m.backup.busy {
 		return m, nil
 	}
 	switch target {
@@ -511,11 +510,11 @@ func (m settingsModel) updateMouse(v tea.MouseMsg) (settingsModel, tea.Cmd) {
 	case "accept":
 		return m.update(uiKey("enter"))
 	case "save":
-		return m.update(tea.KeyMsg{Type: tea.KeyCtrlS})
+		return m.update(uiKey("ctrl+s"))
 	case "restore":
-		return m.update(tea.KeyMsg{Type: tea.KeyCtrlR})
+		return m.update(uiKey("ctrl+r"))
 	case "remove":
-		return m.update(tea.KeyMsg{Type: tea.KeyDelete})
+		return m.update(uiKey("delete"))
 	}
 	kind, suffix, _ := strings.Cut(target, ":")
 	switch kind {
@@ -562,7 +561,7 @@ func (m settingsModel) updateMouse(v tea.MouseMsg) (settingsModel, tea.Cmd) {
 	return m, nil
 }
 
-func (m settingsModel) updateBindings(msg tea.KeyMsg) (settingsModel, tea.Cmd) {
+func (m settingsModel) updateBindings(msg tea.KeyPressMsg) (settingsModel, tea.Cmd) {
 	keys := m.activeBindings()
 	if m.editing {
 		switch msg.String() {
@@ -1083,10 +1082,15 @@ func (m settingsModel) bindingContent() uiPage {
 	return p
 }
 
-func (m settingsModel) View() string { return m.layout().view() }
+func (m settingsModel) View() tea.View {
+	view := tea.NewView(m.layout().view())
+	view.AltScreen = true
+	view.MouseMode = tea.MouseModeAllMotion
+	return view
+}
 
 func runSettingsApp() error {
-	prog, closeCoalescer := newCoalescedTeaProgram(newSettingsModel(), tea.WithAltScreen(), tea.WithMouseAllMotion())
+	prog, closeCoalescer := newCoalescedTeaProgram(newSettingsModel())
 	result, err := prog.Run()
 	closeCoalescer()
 	if err != nil {
@@ -1104,7 +1108,7 @@ func runSettingsApp() error {
 		if m.screen == "cli-clients" {
 			m.cliReturn = "settings"
 		}
-		prog2, closeCoalescer2 := newCoalescedTeaProgram(m, tea.WithAltScreen(), tea.WithMouseAllMotion())
+		prog2, closeCoalescer2 := newCoalescedTeaProgram(m)
 		defer closeCoalescer2()
 		_, err = prog2.Run()
 	}

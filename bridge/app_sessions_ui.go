@@ -194,13 +194,13 @@ func (m harborModel) sessionsHeader() uiPage {
 	if m.archivedView {
 		p.title("Archived")
 		p.shortcuts([]uiAction{{ID: "action:r", Label: "Refresh", Key: "r"}}, m.uiFocus)
-		p.search(m.searchQuery(), "Search archived sessions", m.searchFocus == "sessions", m.input)
+		p.search(m.searchQuery(), "Search archived sessions or content", m.searchFocus == "sessions", m.input)
 		return p
 	}
 	p.line(paint(fg("brand"), m.sessionsTitle()))
 	p.tabs("sessions", m.uiHover, m.uiFocus)
 	p.shortcuts([]uiAction{{ID: "action:n", Label: "New session", Key: "n", Primary: true}, {ID: "action:r", Label: "Refresh", Key: "r"}}, m.uiFocus)
-	p.search(m.searchQuery(), "Search sessions, projects or connections", m.searchFocus == "sessions", m.input)
+	p.search(m.searchQuery(), "Search sessions, projects or content", m.searchFocus == "sessions", m.input)
 	return p
 }
 func (m harborModel) sessionsFooter(p *uiPage) {
@@ -275,6 +275,19 @@ type sessionGeometry struct {
 	split                       bool
 }
 
+func (g sessionGeometry) wheelRegion(mouse tea.MouseMsg, width int) mouseWheelRegion {
+	if mouse.Y < g.top || mouse.Y >= g.top+g.body || mouse.X < 1 || mouse.X > width-2 {
+		return wheelOutside
+	}
+	if !g.split || mouse.X <= g.left {
+		return wheelList
+	}
+	if mouse.X >= g.left+3 {
+		return wheelDetail
+	}
+	return wheelOutside
+}
+
 const sessionsSplitWidth = 90
 
 func sessionColumns(width, body int) sessionGeometry {
@@ -311,6 +324,7 @@ type sessionListEntry struct {
 	index        int
 	view         sessionView
 	tree         sessionTreeMeta
+	match        sessionSearchMatchKind
 	top          int
 	height       int
 	firstInGroup bool
@@ -322,7 +336,11 @@ func (m harborModel) sessionListPlan(geometry sessionGeometry) ([]sessionListEnt
 	if len(groups) == 0 {
 		return nil, 0, 0
 	}
-	entries := make([]sessionListEntry, 0, len(groups)*4)
+	count := len(groups)
+	for _, g := range groups {
+		count += len(g.Rows)
+	}
+	entries := make([]sessionListEntry, 0, count)
 	top, flatIdx := 0, 0
 	for _, g := range groups {
 		entries = append(entries, sessionListEntry{
@@ -361,6 +379,7 @@ func (m harborModel) sessionListPlan(geometry sessionGeometry) ([]sessionListEnt
 				groupID:      r.GroupID,
 				view:         r.View,
 				tree:         r.Tree,
+				match:        r.Search.Kind,
 				top:          top,
 				firstInGroup: i == 0,
 			})
@@ -752,25 +771,39 @@ func (m harborModel) renderSessionPrimaryLine(entry sessionListEntry, row uiRowS
 	roleW := ansi.StringWidth(rolePrefix)
 	nameSpace := max(1, space-pinW-roleW)
 	suffix = ansi.Truncate(suffix, max(0, nameSpace-2), "…")
-	name := ansi.Truncate(cleanUI(s.Name), max(1, nameSpace-ansi.StringWidth(suffix)), "…") + suffix
+	name := cleanUI(s.Name)
+	label := ""
+	const contentLabel = " · content"
+	if entry.match == sessionSearchContent && ansi.StringWidth(name+suffix+contentLabel) <= nameSpace {
+		label = contentLabel
+		nameSpace -= ansi.StringWidth(label)
+	}
+	name = ansi.Truncate(name, max(1, nameSpace-ansi.StringWidth(suffix)), "…") + suffix
 	lead := prefix + icon + paint(row.style("text"), " ")
 	if pinPrefix != "" {
 		lead += paint(row.style("text"), pinPrefix)
+	}
+	query := ""
+	if entry.match == sessionSearchMetadata {
+		query = m.searchQuery()
 	}
 	if rolePrefix != "" {
 		roleStyle := row.style("section")
 		if row.cursor {
 			roleStyle = row.style("text")
 		}
-		lead += highlightSearch(paint(roleStyle, rolePrefix), m.searchQuery())
+		lead += highlightSearch(paint(roleStyle, rolePrefix), query)
 	}
 	nameStyle := row.style("text")
 	if meta.Active && meta.HasChildren {
 		nameStyle = nameStyle.Bold(true)
 	}
 	nameText := ansi.Truncate(name, nameSpace, "…")
-	paddedName := paint(nameStyle, nameText+strings.Repeat(" ", max(0, nameSpace-ansi.StringWidth(nameText))))
-	return lead + highlightSearch(paddedName, m.searchQuery()) + right
+	padding := strings.Repeat(" ", max(0, nameSpace-ansi.StringWidth(nameText)))
+	if label == "" {
+		return lead + highlightSearch(paint(nameStyle, nameText+padding), query) + right
+	}
+	return lead + paint(nameStyle, nameText) + paint(row.style("muted"), label) + paint(nameStyle, padding) + right
 }
 
 func (m harborModel) renderSessionToggleLine(entry sessionListEntry, row uiRowStyle, width int) string {
@@ -928,6 +961,8 @@ func (m harborModel) sessionsLayout() uiPage {
 	suffixes := m.sessionSuffixes(entries)
 	if len(entries) == 0 {
 		switch {
+		case m.contentSearchPending():
+			left.emptyState(m.contentSpinner.label("Searching conversation content…"))
 		case m.archivedView && m.archivedFilter != "":
 			left.emptyState("No matching archived sessions")
 		case m.archivedView:
@@ -969,11 +1004,12 @@ func (m harborModel) sessionsLayout() uiPage {
 		if entry.isToggle {
 			if entry.top >= scrollTop && len(left.Lines) < bodyH {
 				id := "toggle:" + entry.groupID
-				row := m.rowStyle(id, m.sessionCursorAt(entry.index), false)
 				y := len(left.Lines)
 				lineW := max(1, leftW-railReserve)
-				left.line(m.renderSessionToggleLine(entry, row, lineW))
+				firstHit := len(left.Hits)
 				left.hit(id, 1, y, lineW, 1)
+				row := m.sessionViewportRowStyle(left.Hits[firstHit:], top, id, "", entry.index)
+				left.line(m.renderSessionToggleLine(entry, row, lineW))
 			}
 			continue
 		}
@@ -984,23 +1020,20 @@ func (m harborModel) sessionsLayout() uiPage {
 		s := entry.view
 		id := "session:" + s.ID
 		foldID := "fold:" + s.ID
-		row := m.rowStyle(id, m.sessionCursorAt(entry.index), false)
-		if m.rowHover == foldID {
-			row.hovered = true
-		}
 		y := len(left.Lines)
 		lineW := max(1, leftW-railReserve)
+		primary := entry.top >= scrollTop && y < bodyH
 		rendered := 0
-		if entry.top >= scrollTop && len(left.Lines) < bodyH {
-			left.line(m.renderSessionPrimaryLine(entry, row, lineW, split, suffixes[s.ID]))
+		if primary {
 			rendered++
 		}
-		if h == 2 && entry.top+1 >= scrollTop && len(left.Lines) < bodyH {
-			left.line(m.renderSessionSecondaryLineForEntry(entry, row, lineW))
+		secondary := h == 2 && entry.top+1 >= scrollTop && y+rendered < bodyH
+		if secondary {
 			rendered++
 		}
+		firstHit := len(left.Hits)
 		if rendered > 0 {
-			if entry.tree.Active && entry.tree.HasChildren {
+			if primary && entry.tree.Active && entry.tree.HasChildren {
 				foldOffset, foldW := treeFoldHitSpan(entry.tree)
 				if foldOffset < lineW {
 					if foldOffset > 0 {
@@ -1022,6 +1055,13 @@ func (m harborModel) sessionsLayout() uiPage {
 				left.hit(id, 1, y, lineW, rendered)
 			}
 		}
+		row := m.sessionViewportRowStyle(left.Hits[firstHit:], top, id, foldID, entry.index)
+		if primary {
+			left.line(m.renderSessionPrimaryLine(entry, row, lineW, split, suffixes[s.ID]))
+		}
+		if secondary {
+			left.line(m.renderSessionSecondaryLineForEntry(entry, row, lineW))
+		}
 	}
 	for len(left.Lines) < bodyH {
 		left.line("")
@@ -1036,14 +1076,14 @@ func (m harborModel) sessionsLayout() uiPage {
 	var right []string
 	if split {
 		if row, ok := m.selectedRow(); ok {
-			previewKey := row.RowID()
+			previewKey := sessionsPreviewKey{id: row.RowID(), query: m.searchQuery(), snapshot: m.contentSnapshot, kind: row.Search.Kind}
 			if cachedRight, hit := m.hitCache.consumeSessionsPreview(previewKey, g.right, bodyH); hit {
 				right = cachedRight
 			} else {
 				if row.Kind == sessionRowToggle {
 					right = m.renderTogglePreview(row, g.right)
 				} else {
-					right = m.previewPane(row.View, g)
+					right = m.previewPane(row, g)
 				}
 				m.hitCache.storeSessionsPreview(previewKey, g.right, bodyH, right)
 			}
@@ -1078,8 +1118,10 @@ func (m harborModel) sessionsLayout() uiPage {
 		notice = "Selected target changed. Select a session."
 		noticeRole = "warn"
 	}
+	var snippet string
 	if notice == "" && !split {
-		if s, ok := m.selected(); ok {
+		if row, ok := m.selectedRow(); ok && row.Kind == sessionRowItem {
+			s := row.View
 			if notice = sessionAttention(s); notice != "" {
 				switch notice {
 				case "Conversation identity pending; approve the client identity hook if prompted.":
@@ -1094,10 +1136,16 @@ func (m harborModel) sessionsLayout() uiPage {
 					}
 				}
 				noticeRole = "text"
+			} else {
+				snippet = m.sessionContentNotice(row, max(1, p.Width-2))
 			}
 		}
 	}
-	p.line(paint(fg(noticeRole), ansi.Truncate(cleanUI(notice), max(1, p.Width-2), "…")))
+	if snippet != "" {
+		p.line(snippet)
+	} else {
+		p.line(paint(fg(noticeRole), ansi.Truncate(cleanUI(notice), max(1, p.Width-2), "…")))
+	}
 	page := p.finish(0)
 	if split {
 		for index := range page.Lines {
@@ -1109,6 +1157,22 @@ func (m harborModel) sessionsLayout() uiPage {
 	}
 	return page
 }
+func (m harborModel) sessionViewportRowStyle(hits []uiRect, top int, id, foldID string, index int) uiRowStyle {
+	row := m.rowStyle(id, m.sessionCursorAt(index), false)
+	if m.mousePosition == nil {
+		row.hovered = row.hovered || foldID != "" && m.rowHover == foldID
+		return row
+	}
+	row.hovered = false
+	for _, hit := range hits {
+		if hit.contains(m.mousePosition.X, m.mousePosition.Y-top) {
+			row.hovered = true
+			break
+		}
+	}
+	return row
+}
+
 func (m harborModel) activateSessions(id string) (tea.Model, tea.Cmd) {
 	m.uiFocus = ""
 	if id != "search" {
@@ -1305,6 +1369,7 @@ func (m harborModel) updateSessionsUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 					}
 					for i := range n.sessions {
 						if n.sessions[i].ID == s.ID {
+							n.sessionSearchCache = &sessionSearchCache{}
 							if updated != nil {
 								n.sessions[i] = *updated
 							} else {
@@ -1355,6 +1420,7 @@ func (m harborModel) updateSessionsUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 					}
 					for i := range n.sessions {
 						if n.sessions[i].ID == s.ID {
+							n.sessionSearchCache = &sessionSearchCache{}
 							if updated != nil {
 								n.sessions[i] = *updated
 							} else {
@@ -1397,6 +1463,7 @@ func (m harborModel) updateSessionsUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 					}
 					for i := range n.sessions {
 						if n.sessions[i].ID == s.ID {
+							n.sessionSearchCache = &sessionSearchCache{}
 							if updated != nil {
 								n.sessions[i] = *updated
 							} else {
@@ -1414,13 +1481,13 @@ func (m harborModel) updateSessionsUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 					return cmd
 				})
 			case "o":
-				if view, ok := m.selected(); ok {
+				if row, ok := m.selectedRow(); ok && row.Kind == sessionRowItem {
 					geometry := m.sessionGeometry()
 					if m.previewExpanded {
 						m.previewExpanded = false
 						return m, nil, true
 					}
-					if geometry.split && m.previewContextFits(view, geometry) {
+					if geometry.split && m.previewContextFits(row, geometry) {
 						m.previewExpanded = !m.previewExpanded
 						return m, nil, true
 					}
@@ -1435,50 +1502,32 @@ func (m harborModel) updateSessionsUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		}
 		return m, nil, false
 	}
-	wheelSteps := 0
-	var mouse tea.MouseMsg
-	switch v := msg.(type) {
-	case wheelBurstMsg:
-		mouse = v.mouse
-		wheelSteps = v.steps
-	case tea.MouseMsg:
-		mouse = v
-	default:
-		return m, nil, false
-	}
-	if mouse.Action == tea.MouseActionMotion && wheelSteps == 0 {
-		target := m.cachedHitTarget(mouse.X, mouse.Y)
-		m.uiHover = strings.TrimPrefix(target, "nav:")
-		return m, nil, true
-	}
-	if wheelSteps != 0 || mouse.Button == tea.MouseButtonWheelUp || mouse.Button == tea.MouseButtonWheelDown {
+	if mouse, delta, wheel := wheelDelta(msg); wheel {
 		if m.screen != "sessions" {
 			return m, nil, true
 		}
-		delta := wheelSteps
-		if delta == 0 {
-			delta = 1
-			if mouse.Button == tea.MouseButtonWheelUp {
-				delta = -1
-			}
-		}
 		g := m.sessionGeometry()
-		if mouse.Y < g.top || mouse.Y >= g.top+g.body || mouse.X < 1 || mouse.X > m.width-2 {
-			return m, nil, true
-		}
-		if g.split && mouse.X > g.left {
-			if mouse.X >= g.left+3 {
-				if s, ok := m.selected(); ok {
-					m.preview.offset = clampScroll(m.preview.offset, -delta, m.previewScrollLimit(s, g))
-				}
+		switch g.wheelRegion(mouse, m.width) {
+		case wheelDetail:
+			if row, ok := m.selectedRow(); ok && row.Kind == sessionRowItem {
+				m.preview.offset = clampScroll(m.preview.offset, -delta, m.previewScrollLimit(row, g))
 			}
-			return m, nil, true
+		case wheelList:
+			_, totalLines, currentScroll := m.sessionListPlan(g)
+			next := clampScroll(currentScroll, delta*max(1, g.row), max(0, totalLines-g.body))
+			if next != currentScroll {
+				m.pinList(next)
+			}
 		}
-		_, totalLines, currentScroll := m.sessionListPlan(g)
-		maxScroll := max(0, totalLines-g.body)
-		step := delta * max(1, g.row)
-		m.mouseListStart = clampScroll(currentScroll, step, maxScroll)
-		m.mouseListScreen = m.screen
+		return m, nil, true
+	}
+	mouse, ok := msg.(tea.MouseMsg)
+	if !ok {
+		return m, nil, false
+	}
+	if mouse.Action == tea.MouseActionMotion {
+		target := m.cachedHitTarget(mouse.X, mouse.Y)
+		m.uiHover = strings.TrimPrefix(target, "nav:")
 		return m, nil, true
 	}
 	if mouse.Action != tea.MouseActionPress || mouse.Button != tea.MouseButtonLeft {

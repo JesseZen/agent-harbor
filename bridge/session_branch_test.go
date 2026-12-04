@@ -167,11 +167,11 @@ func TestSessionsContextWrapsOnlyWhenNeeded(t *testing.T) {
 	}
 	geometry := sessionGeometry{body: len(longHeader) + 9, right: width}
 	view.MagpieModel = strings.Repeat("路由/", 40) + "model-name"
-	if !model.previewContextFits(view, geometry) {
+	if !model.previewContextFits(sessionRow{View: view}, geometry) {
 		t.Fatal("long header fits when eight preview lines remain")
 	}
 	geometry.body--
-	if model.previewContextFits(view, geometry) {
+	if model.previewContextFits(sessionRow{View: view}, geometry) {
 		t.Fatal("expanded context would take space reserved for the preview")
 	}
 }

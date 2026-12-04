@@ -21,6 +21,7 @@ const sessionsUsageText = `usage: sessions [flags]
   --client KIND        filter by client kind (codex, agy, claude, ...)
   --dir PATH           filter by working directory
   --parent SESSION_ID  filter by direct parent session ID
+  --query TEXT         search session metadata and conversation content
   --limit N            return at most N sessions (N > 0)
   -h, --help           show this help`
 
@@ -220,6 +221,14 @@ func runSessionsCommand(args []string, stdout io.Writer) error {
 			filter.ParentID = args[i]
 		case strings.HasPrefix(arg, "--parent="):
 			filter.ParentID = strings.TrimPrefix(arg, "--parent=")
+		case arg == "--query":
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "--") || args[i+1] == "-h" {
+				return errors.New("--query requires a value")
+			}
+			i++
+			filter.Query = args[i]
+		case strings.HasPrefix(arg, "--query="):
+			filter.Query = strings.TrimPrefix(arg, "--query=")
 		case arg == "--limit":
 			if i+1 >= len(args) {
 				return errors.New("--limit requires a positive integer")
@@ -331,46 +340,7 @@ func listFilteredFallback(filter sessionListFilter) ([]sessionView, error) {
 	if err != nil {
 		return nil, err
 	}
-	wantDir := normalizeFilterDirectory(filter.Directory)
-	wantClient := strings.ToLower(strings.TrimSpace(filter.Client))
-	wantHealth := strings.ToLower(strings.TrimSpace(filter.Health))
-	out := make([]sessionView, 0, len(all))
-	for _, v := range all {
-		if !filter.IncludeArchived && v.Archived {
-			continue
-		}
-		if filter.RunningOnly && !v.Running {
-			continue
-		}
-		if wantClient != "" && strings.ToLower(v.CLI) != wantClient {
-			continue
-		}
-		if wantDir != "" && normalizeFilterDirectory(v.WorkingDirectory) != wantDir {
-			continue
-		}
-		if filter.ParentID != "" && v.ParentID != filter.ParentID {
-			continue
-		}
-		if v.External {
-			if v.Reason != "" {
-				v.Health = "needs_review"
-			} else {
-				v.Health = "not_checked"
-			}
-		} else if v.Reason != "" {
-			v.Health = "needs_review"
-		} else {
-			v.Health = "ready"
-		}
-		if wantHealth != "" && strings.ToLower(v.Health) != wantHealth {
-			continue
-		}
-		out = append(out, v)
-		if filter.Limit > 0 && len(out) >= filter.Limit {
-			break
-		}
-	}
-	return out, nil
+	return filterSessionViews(context.Background(), all, filter, classifyCLIViewHealth), nil
 }
 
 func showCommand(args []string) error {

@@ -30,10 +30,10 @@ type managementExec struct {
 	action, id string
 }
 
-func (e managementExec) Run() error        { return e.service.Magpie(e.action, e.id) }
-func (managementExec) SetStdin(io.Reader)  {}
-func (managementExec) SetStdout(io.Writer) {}
-func (managementExec) SetStderr(io.Writer) {}
+func (e managementExec) Run() error         { return e.service.Magpie(e.action, e.id) }
+func (managementExec) SetStdin(r io.Reader) { terminalCommandInput(r) }
+func (managementExec) SetStdout(io.Writer)  {}
+func (managementExec) SetStderr(io.Writer)  {}
 func (m harborModel) updateMagpie(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 	rows := m.instanceRows()

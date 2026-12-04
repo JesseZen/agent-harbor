@@ -133,6 +133,30 @@ func TestSearchMatcherAndHighlight(t *testing.T) {
 		t.Fatal(s)
 	}
 }
+
+func TestInlineSearchHighlightCoalescesGrapheme(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("NO_COLOR", "")
+	_ = os.Unsetenv("NO_COLOR")
+	prior := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	t.Cleanup(func() { lipgloss.SetColorProfile(prior) })
+
+	const glyph = "👩‍💻"
+	styled := paint(fg("value"), "a"+glyph+"b")
+	palette, _, _ := strings.Cut(styled, "a"+glyph+"b")
+	brand := "\x1b[1;38;2;" + brandRGB() + "m"
+	for _, positions := range []map[int]bool{{1: true, 2: true, 3: true}, {1: true}} {
+		got := highlightPositions(styled, positions)
+		if want := palette + "a" + brand + glyph + "\x1b[0m" + palette + "b\x1b[0m"; got != want {
+			t.Fatalf("expected one contiguous brand span with the palette restored: got %q, want %q", got, want)
+		}
+		if width := ansi.StringWidth(got); width != ansi.StringWidth("a"+glyph+"b") ||
+			ansi.Strip(ansi.Truncate(got, 3, "")) != "a"+glyph {
+			t.Fatalf("highlight changed grapheme width or clipping: %q is %d cells", got, width)
+		}
+	}
+}
 func TestInlineSearchVisual(t *testing.T) {
 	old := lipgloss.ColorProfile()
 	lipgloss.SetColorProfile(termenv.TrueColor)

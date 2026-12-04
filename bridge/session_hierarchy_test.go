@@ -266,7 +266,7 @@ func TestSessionHierarchyGroupingRollupFoldingAndSearch(t *testing.T) {
 
 	views := []sessionView{rootA, childStopped, childBlocked, grandChild, greatGrand, stoppedRoot, liveWorker, oldRoot, oldChild1, oldChild2}
 
-	groups := buildSessionTreeDisplayGroups(views, "", false, nil, nil, "")
+	groups := buildSessionTreeDisplayGroups(views, nil, false, nil, nil, "")
 	if len(groups) != 2 || groups[0].ID != "active" || groups[1].ID != "stopped" {
 		t.Fatalf("unexpected groups: %+v", groups)
 	}
@@ -300,7 +300,7 @@ func TestSessionHierarchyGroupingRollupFoldingAndSearch(t *testing.T) {
 	}
 
 	// Search matching a stopped child inside an Active cluster keeps it in Active and expands ancestors!
-	filtered := buildSessionTreeDisplayGroups(views, "docs", false, nil, map[string]bool{"a": true}, "")
+	filtered := buildSessionTreeDisplayGroups(views, rankSessionSearchByID(views, "docs", nil), false, nil, map[string]bool{"a": true}, "")
 	if len(filtered) != 1 || filtered[0].ID != "active" {
 		t.Fatalf("searching stopped child inside active cluster moved group: %+v", filtered)
 	}
@@ -311,7 +311,7 @@ func TestSessionHierarchyGroupingRollupFoldingAndSearch(t *testing.T) {
 	// Pin on a child lifts the entire cluster to the top of Active without detaching the child.
 	pinnedViews := append([]sessionView(nil), views...)
 	pinnedViews[6].Pinned = true // liveWorker under stoppedRoot
-	pinGroups := buildSessionTreeDisplayGroups(pinnedViews, "", false, nil, nil, "")
+	pinGroups := buildSessionTreeDisplayGroups(pinnedViews, nil, false, nil, nil, "")
 	if pinGroups[0].Rows[0].View.ID != "p" || pinGroups[0].Rows[1].View.ID != "p1" {
 		t.Fatalf("pinned child should lift whole cluster cleanly: got %s then %s", pinGroups[0].Rows[0].View.ID, pinGroups[0].Rows[1].View.ID)
 	}
@@ -320,7 +320,7 @@ func TestSessionHierarchyGroupingRollupFoldingAndSearch(t *testing.T) {
 	cyc1 := makeTreeSession("x1", "Cycle 1", "observed", "idle", "x2", "x2", "")
 	cyc2 := makeTreeSession("x2", "Cycle 2", "observed", "idle", "x1", "x2", "")
 	orphan := makeTreeSession("or1", "Orphan", "observed", "idle", "missing", "missing", "sub")
-	safeGroups := buildSessionTreeDisplayGroups([]sessionView{cyc1, cyc2, orphan}, "", false, nil, nil, "")
+	safeGroups := buildSessionTreeDisplayGroups([]sessionView{cyc1, cyc2, orphan}, nil, false, nil, nil, "")
 	if len(safeGroups) != 1 || safeGroups[0].Meta != "3" {
 		t.Fatalf("cycle/orphan handling failed: %+v", safeGroups)
 	}
@@ -336,7 +336,7 @@ func TestSessionHierarchyGroupingRollupFoldingAndSearch(t *testing.T) {
 			makeTreeSession(cid, "Child "+cid, "historical_exit", "unknown", pid, pid, ""),
 		)
 	}
-	folded := buildSessionTreeDisplayGroups(many, "", false, nil, nil, "")
+	folded := buildSessionTreeDisplayGroups(many, nil, false, nil, nil, "")
 	if len(folded) != 1 || !folded[0].HasToggle {
 		t.Fatalf("expected 6 collapsible mixed clusters to produce Show N more toggle: %+v", folded)
 	}
@@ -579,7 +579,7 @@ func TestSessionHierarchyRound1ReviewRegressions(t *testing.T) {
 	stoppedMid := makeTreeSession("m1", "已停中间节点", "historical_exit", "unknown", "a", "a", "")
 	activeGrand := makeTreeSession("g1", "活跃孙节点", "observed", "working", "m1", "a", "")
 	activeSib := makeTreeSession("s1", "活跃兄弟节点", "observed", "working", "a", "a", "")
-	ordGroups := buildSessionTreeDisplayGroups([]sessionView{rootA, stoppedMid, activeGrand, activeSib}, "", false, nil, nil, "")
+	ordGroups := buildSessionTreeDisplayGroups([]sessionView{rootA, stoppedMid, activeGrand, activeSib}, nil, false, nil, nil, "")
 	var orderIDs []string
 	for _, r := range ordGroups[0].Rows {
 		orderIDs = append(orderIDs, r.View.ID)
@@ -591,14 +591,16 @@ func TestSessionHierarchyRound1ReviewRegressions(t *testing.T) {
 	// 3. P2: Search preserves Pin partitioning, ranks unpinned clusters by match quality, and picks best-ranked match within a cluster.
 	weak := makeTreeSession("w1", "alpha beta gamma", "observed", "idle", "", "", "")
 	exact := makeTreeSession("e1", "gamma", "observed", "idle", "", "", "")
-	noTree := buildSessionTreeDisplayGroups([]sessionView{weak, exact}, "gamma", false, nil, nil, "")
+	noTreeViews := []sessionView{weak, exact}
+	noTree := buildSessionTreeDisplayGroups(noTreeViews, rankSessionSearchByID(noTreeViews, "gamma", nil), false, nil, nil, "")
 	if len(noTree) != 1 || noTree[0].Rows[0].View.ID != "e1" {
 		t.Fatalf("non-tree search did not preserve fuzzy rank: %+v", noTree)
 	}
 	pinnedWeakParent := makeTreeSession("pw", "alpha beta gamma", "observed", "idle", "", "", "", func(v *sessionView) { v.Pinned = true })
 	pinnedWeakChild := makeTreeSession("pwc", "helper", "observed", "idle", "pw", "pw", "")
 	unpinnedExactParent := makeTreeSession("ue", "gamma", "observed", "idle", "", "", "")
-	pinSearch := buildSessionTreeDisplayGroups([]sessionView{unpinnedExactParent, pinnedWeakParent, pinnedWeakChild}, "gamma", false, nil, nil, "")
+	pinSearchViews := []sessionView{unpinnedExactParent, pinnedWeakParent, pinnedWeakChild}
+	pinSearch := buildSessionTreeDisplayGroups(pinSearchViews, rankSessionSearchByID(pinSearchViews, "gamma", nil), false, nil, nil, "")
 	if len(pinSearch) != 1 || pinSearch[0].Rows[0].View.ID != "pw" {
 		t.Fatalf("search broke Pin partitioning: %+v", pinSearch)
 	}

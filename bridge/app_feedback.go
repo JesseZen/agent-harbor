@@ -1,9 +1,10 @@
 package main
 
 import (
-	tea "github.com/charmbracelet/bubbletea"
 	"strings"
 	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 type appNoticeExpired struct{ id uint64 }
@@ -34,14 +35,16 @@ func (m harborModel) editingText() bool {
 
 // Normalize page boundaries even when a specialized input handler returns early.
 func (m harborModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if tm, ok := msg.(throttledMouseMsg); ok {
-		msg = tm.mouse
+	if before, ok := msg.(mouseBeforeMsg); ok {
+		next, wheelCmd := m.Update(before.wheel)
+		next, cmd := next.Update(before.next)
+		return next, tea.Batch(wheelCmd, cmd)
 	}
 	if tick, ok := msg.(motionTick); ok {
 		return m.motionFrame(tick)
 	}
 	if tick, ok := msg.(uiSpinnerTick); ok {
-		cmd := m.accountSpinner.update(tick)
+		cmd := tea.Batch(m.accountSpinner.update(tick), m.contentSpinner.update(tick))
 		return m, cmd
 	}
 	var next tea.Model = m
@@ -64,7 +67,8 @@ func (m harborModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	branch := model.syncSessionBranch(msg, visible)
 	accountVisible := model.screen == "accounts" && model.settings == nil && !model.suspended
 	accountSpin := model.accountSpinner.sync(accountVisible && model.accountUsagePending)
-	return model, tea.Batch(cmd, preview, motion, branch, accountSpin)
+	contentSpin := model.contentSpinner.sync(visible && model.contentSearchPending() && len(model.visibleRows()) == 0)
+	return model, tea.Batch(cmd, preview, motion, branch, accountSpin, contentSpin)
 }
 
 func isMouseMotionMsg(msg tea.Msg) bool {
@@ -73,11 +77,8 @@ func isMouseMotionMsg(msg tea.Msg) bool {
 }
 
 func isMouseWheelMsg(msg tea.Msg) bool {
-	if _, ok := msg.(wheelBurstMsg); ok {
-		return true
-	}
-	mm, ok := msg.(tea.MouseMsg)
-	return ok && (mm.Button == tea.MouseButtonWheelUp || mm.Button == tea.MouseButtonWheelDown)
+	_, _, ok := wheelDelta(msg)
+	return ok
 }
 
 func (m harborModel) updatePage(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -188,8 +189,14 @@ func (m harborModel) updatePage(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	isMouseMotion := isMouseMotionMsg(msg)
 	isMouseWheel := isMouseWheelMsg(msg)
-	if !isMouseMotion {
-		if !(isMouseWheel && n.screen == "extensions") {
+	if isMouseWheel && n.screen == "sessions" && m.screen == n.screen && n.settings == nil {
+		n.finishSessionsWheel(m, msg)
+		return n, cmd
+	}
+	extensionsWheel := isMouseWheel && n.screen == "extensions" && m.screen == n.screen && n.settings == nil
+	extensionsMoved := extensionsWheel && (n.ext.listScroll != m.ext.listScroll || n.ext.detailScroll != m.ext.detailScroll)
+	if !isMouseMotion && (!extensionsWheel || extensionsMoved) {
+		if !extensionsWheel {
 			if page, ok := n.additionalPage(); ok && n.settings == nil {
 				n.scroll = max(0, min(n.scroll, page.MaxScroll))
 			}
@@ -197,21 +204,13 @@ func (m harborModel) updatePage(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if n.screen == "confirm" || n.screen == "confirm-evidence" {
 			n.scroll = max(0, min(n.scroll, n.reviewLayout().MaxScroll))
 		}
-		if isMouseWheel && n.screen == "sessions" && n.preview.offset == m.preview.offset {
-			// Left-list wheel scroll does not change the right preview pane.
-			n.hitCache.invalidateHitsKeepPreview()
-		} else {
-			n.invalidateHitCache()
-		}
+		n.invalidateHitCache()
 	}
-	if isMouseWheel && (n.screen == "sessions" || n.screen == "extensions") {
-		// Avoid an extra full-page render just to recompute rowHover during a
-		// wheel scroll; View() immediately renders the new frame and refreshes hitCache.
-		n.rowHover = ""
-	} else {
-		n.updateRowHover(m.screen, msg)
+	n.updateRowHover(m.screen, msg)
+	if extensionsWheel {
+		n.uiHover = strings.TrimPrefix(n.rowHover, "nav:")
 	}
-	if isMouseMotion && n.screen == m.screen && n.settings == nil && !n.servicePending {
+	if (isMouseMotion || extensionsWheel && !extensionsMoved) && n.screen == m.screen && n.settings == nil && !n.servicePending {
 		if n.rowHover == m.rowHover && n.uiHover == m.uiHover {
 			n.hitCache.armNoopMotionView()
 		} else {
@@ -306,6 +305,15 @@ func (m harborModel) updateFrame(msg tea.Msg) (tea.Model, tea.Cmd) {
 	next, cmd := m.update(msg)
 	n := next.(harborModel)
 	switch msg := msg.(type) {
+	case appContentLoaded:
+		if m.screen != "magpie" && m.screen != "new-instance" && m.screen != "new-catalog" &&
+			strings.TrimSpace(m.searchQuery()) != "" {
+			if oldID == "" && !m.selectionMissing {
+				n.selectBestSessionSearch()
+			} else if !m.selectionMissing && !n.guardMissingSessionSelection(oldID, n.hasVisibleRowID(oldID)) {
+				n.restoreSearchSelection(oldID)
+			}
+		}
 	case appLoaded:
 		if msg.generation != m.listGeneration {
 			break
@@ -326,12 +334,10 @@ func (m harborModel) updateFrame(msg tea.Msg) (tea.Model, tea.Cmd) {
 					break
 				}
 			}
-			if !found {
-				n.selectionMissing = true
-				if !m.showingStopAndRemoveError() {
-					n.notice = "Selected session disappeared or changed; refresh and select a target."
-				}
+			if found && strings.TrimSpace(m.searchQuery()) != "" {
+				found = n.hasVisibleRowID(oldID)
 			}
+			n.guardMissingSessionSelection(oldID, found)
 		}
 		n.restoreSearchSelection(oldID)
 	case appInstances:
@@ -372,6 +378,20 @@ func (m harborModel) updateFrame(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 	return deferReset(n, cmd)
+}
+
+func (m *harborModel) guardMissingSessionSelection(id string, present bool) bool {
+	if present || id == "" || strings.HasPrefix(id, "toggle:") {
+		return false
+	}
+	m.selectionMissing = true
+	if m.screen == "sessions-more" {
+		m.screen = "sessions"
+	}
+	if !m.showingStopAndRemoveError() {
+		m.notice = "Selected session disappeared or changed; refresh and select a target."
+	}
+	return true
 }
 
 func (m harborModel) feedbackLine() string {

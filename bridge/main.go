@@ -215,7 +215,7 @@ func run(args []string) error {
 	case "help", "--help", "-h":
 		fmt.Println("  update [--version TAG] [--skip-backup] | uninstall  manage a script installation (ah is an alias)")
 		fmt.Println("agent-harbor-bridge: open, stop, settings, settings-recover, create, start, sessions, show, context, edit, bind, verify, reassociate, resume, stop-session, rename, remove, focus, route, new, models, race, magpie, profiles, accounts, cli, backup, restore, ext, skill")
-		fmt.Println("  sessions [--running] [--health ...] [--client ...] [--dir ...] [--parent ...] [--limit N] [--all] [--json [--full]]")
+		fmt.Println("  sessions [--running] [--health ...] [--client ...] [--dir ...] [--parent ...] [--query TEXT] [--limit N] [--all] [--json [--full]]")
 		fmt.Println("  show [--json] SESSION_ID  inspect one session's live, saved, and conflict identity")
 		fmt.Println("  accounts list|switch  inspect or switch scoped Codex Profile accounts")
 		fmt.Println("  accounts import-agy   import and activate one native Antigravity account")

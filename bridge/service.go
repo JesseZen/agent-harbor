@@ -216,6 +216,7 @@ func (harborService) list(ctx context.Context, backgroundHealth bool) ([]session
 	}
 	return views, nil
 }
+
 type sessionListFilter struct {
 	IncludeArchived bool
 	RunningOnly     bool
@@ -223,6 +224,7 @@ type sessionListFilter struct {
 	Client          string
 	Directory       string
 	ParentID        string
+	Query           string
 	Limit           int
 }
 
@@ -270,11 +272,20 @@ func (harborService) listFiltered(ctx context.Context, filter sessionListFilter)
 			merged[i].DiscoveryWarning = discoveryErr.Error()
 		}
 	}
+	return filterSessionViews(ctx, merged, filter, hydrateCLIViewHealthAndStatus), nil
+}
+
+func filterSessionViews(ctx context.Context, views []sessionView, filter sessionListFilter, hydrate func(sessionView) sessionView) []sessionView {
 	wantDir := normalizeFilterDirectory(filter.Directory)
 	wantClient := strings.ToLower(strings.TrimSpace(filter.Client))
 	wantHealth := strings.ToLower(strings.TrimSpace(filter.Health))
-	candidates := make([]sessionView, 0, len(merged))
-	for _, v := range merged {
+	query := strings.TrimSpace(filter.Query)
+	capacity := len(views)
+	if query == "" && filter.Limit > 0 {
+		capacity = min(capacity, filter.Limit)
+	}
+	out := make([]sessionView, 0, capacity)
+	for _, v := range views {
 		if !filter.IncludeArchived && v.Archived {
 			continue
 		}
@@ -290,33 +301,52 @@ func (harborService) listFiltered(ctx context.Context, filter sessionListFilter)
 		if filter.ParentID != "" && v.ParentID != filter.ParentID {
 			continue
 		}
-		candidates = append(candidates, v)
-	}
-	if wantHealth == "" && filter.Limit > 0 && len(candidates) > filter.Limit {
-		candidates = candidates[:filter.Limit]
-	}
-	out := make([]sessionView, 0, len(candidates))
-	for _, v := range candidates {
-		v = hydrateCLIViewHealthAndStatus(v)
-		if wantHealth != "" && strings.ToLower(v.Health) != wantHealth {
-			continue
+		if wantHealth != "" {
+			v = hydrate(v)
+			if strings.ToLower(v.Health) != wantHealth {
+				continue
+			}
 		}
 		out = append(out, v)
-		if filter.Limit > 0 && len(out) >= filter.Limit {
+		if query == "" && filter.Limit > 0 && len(out) == filter.Limit {
 			break
 		}
 	}
-	return out, nil
+	if query != "" && len(out) > 0 {
+		snapshot := loadSessionContent(ctx, out, nil)
+		hits := rankSessionSearch(out, query, snapshot.Entries)
+		if filter.Limit > 0 && len(hits) > filter.Limit {
+			hits = hits[:filter.Limit]
+		}
+		matched := make([]sessionView, 0, len(hits))
+		for _, hit := range hits {
+			matched = append(matched, out[hit.Index])
+		}
+		out = matched
+	}
+	if wantHealth == "" {
+		for i := range out {
+			out[i] = hydrate(out[i])
+		}
+	}
+	return out
+}
+
+func classifyCLIViewHealth(v sessionView) sessionView {
+	switch {
+	case v.Reason != "":
+		v.Health = "needs_review"
+	case v.External:
+		v.Health = "not_checked"
+	default:
+		v.Health = "ready"
+	}
+	return v
 }
 
 func hydrateCLIViewHealthAndStatus(v sessionView) sessionView {
 	if v.External {
-		if v.Reason != "" {
-			v.Health = "needs_review"
-		} else {
-			v.Health = "not_checked"
-		}
-		return v
+		return classifyCLIViewHealth(v)
 	}
 	liveReason := v.Reason
 	derived := deriveSession(v.session)
@@ -326,17 +356,12 @@ func hydrateCLIViewHealthAndStatus(v sessionView) sessionView {
 	} else {
 		v.Reason = derived.Reason
 	}
-	if v.Reason != "" {
-		v.Health = "needs_review"
-	} else {
-		v.Health = "ready"
-	}
 	if v.CLI == agyClient && v.RunToken != "" {
 		v.AGYStatus = loadSessionAGYStatus(v.session)
 	} else if v.CLI == "codex" && v.RunToken != "" {
 		v.CodexStatus = loadSessionCodexStatus(v.session)
 	}
-	return v
+	return classifyCLIViewHealth(v)
 }
 
 func (h harborService) Get(id string) (sessionView, error) {

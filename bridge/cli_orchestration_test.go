@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -348,6 +349,202 @@ func TestSessionsCLIFilteringSummaryFullAndTextOutput(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Fatalf("text output missing %q:\n%s", want, text)
 		}
+	}
+}
+
+func TestSessionsCLIQueryServiceAndFallback(t *testing.T) {
+	root := visibilityTestRoot(t)
+	t.Setenv(originalEnvKey, "")
+	if err := os.Unsetenv(originalEnvKey); err != nil {
+		t.Fatal(err)
+	}
+	h := harborService{}
+	body, home := contentTestCodex(t, h, strings.Repeat("b", 32))
+	body.Name, body.WorkingDirectory = "session with notes", root
+	body.ParentID, body.RootID = strings.Repeat("a", 32), strings.Repeat("a", 32)
+	body.CreatedAt = time.Now().Add(-time.Hour)
+	body.Version = 3
+	body.Conversation = &conversationEvidence{Status: "observed", Reference: herdrIdentity{
+		Source: "herdr:codex", Agent: "codex", Kind: "id", Value: contentTestConversation,
+	}}
+	miss := body.session
+	miss.ID, miss.Name, miss.CreatedAt = body.ParentID, "newest", time.Now()
+	miss.ParentID, miss.RootID, miss.CodexSessionID, miss.Conversation = "", "", "", nil
+	archived := miss
+	archived.ID, archived.Name, archived.Archived = strings.Repeat("c", 32), "Needle in title", true
+	archived.CreatedAt = body.CreatedAt.Add(-time.Hour)
+	contentTestWrite(t, filepath.Join(home.Home, "history.jsonl"),
+		`{"session_id":"`+contentTestConversation+`","text":"needle within PRIVATE_FIXTURE_BODY"}`+"\n")
+
+	if err := os.Mkdir(filepath.Join(root, "herdr"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(root, "herdr", "h.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	t.Setenv("HERDR_SOCKET_PATH", socket)
+	body.HerdrSocket, body.HerdrSocketIdentity = socket, socketIdentity(socket)
+	body.HerdrPane, body.HerdrTab = "w1:p1", "w1:t1"
+	body.RunToken, body.ProcessGroup = "query-fixture", syscall.Getpgrp()
+	body.Conversation.RunToken, body.Conversation.Pane, body.Conversation.SocketIdentity = body.RunToken, body.HerdrPane, body.HerdrSocketIdentity
+	agent := herdrAgent{Pane: body.HerdrPane, Tab: body.HerdrTab, Reference: &body.Conversation.Reference,
+		Activity: "idle", Workspace: "w1", Terminal: "term1", Client: "codex"}
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			var request json.RawMessage
+			if json.NewDecoder(conn).Decode(&request) == nil {
+				_ = json.NewEncoder(conn).Encode(map[string]any{"result": map[string]any{"agents": []herdrAgent{agent}}})
+			}
+			conn.Close()
+		}
+	}()
+	if err := withSessions(func([]session) ([]session, error) {
+		return []session{miss, body.session, archived}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rollouts := filepath.Join(home.Home, "sessions")
+	if err := os.Mkdir(rollouts, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const rolloutModel = "rollout-fixture-model"
+	contentTestWrite(t, filepath.Join(rollouts, "rollout-"+contentTestConversation+".jsonl"),
+		`{"type":"turn_context","payload":{"model":"`+rolloutModel+`"}}`+"\n")
+	views, err := h.List()
+	if err != nil || len(views) != 3 || !views[1].Running {
+		t.Fatalf("query service fixture has no observed running session: %d views, %v", len(views), err)
+	}
+	original := appService
+	t.Cleanup(func() { appService = original })
+	for _, path := range []struct {
+		name    string
+		service applicationService
+	}{{"service", h}, {"fallback", &fakeAccountsAppService{sessions: views}}} {
+		t.Run(path.name, func(t *testing.T) {
+			appService = path.service
+			for _, tc := range []struct {
+				name string
+				args []string
+				ids  []string
+			}{
+				{"limit after content query", []string{"--query", "ＮＥＥＤＬＥ", "--limit", "1"}, []string{body.ID}},
+				{"metadata first", []string{"--query=needle", "--all", "--full"}, []string{archived.ID, body.ID}},
+				{"combined filters", []string{"--query=needle", "--all", "--running", "--client=codex", "--dir", root, "--parent=" + body.ParentID, "--health=ready", "--limit=1"}, []string{body.ID}},
+				{"running excludes archived", []string{"--query=needle", "--all", "--running"}, []string{body.ID}},
+				{"wrong client", []string{"--query=needle", "--all", "--client=claude"}, nil},
+				{"wrong directory", []string{"--query=needle", "--dir", home.Home}, nil},
+				{"wrong parent", []string{"--query=needle", "--parent=" + archived.ID}, nil},
+				{"wrong health", []string{"--query=needle", "--health=needs_review", "--full"}, nil},
+				{"blank", []string{"--query", " \t\u3000", "--limit=1"}, []string{miss.ID}},
+				{"empty equals", []string{"--query=", "--limit=1"}, []string{miss.ID}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					var out bytes.Buffer
+					if err := runSessionsCommand(append([]string{"--json"}, tc.args...), &out); err != nil {
+						t.Fatal(err)
+					}
+					var rows []map[string]json.RawMessage
+					if err := json.Unmarshal(out.Bytes(), &rows); err != nil || rows == nil {
+						t.Fatalf("expected JSON array: %q (%v)", out.String(), err)
+					}
+					var ids []string
+					for _, row := range rows {
+						var id string
+						if err := json.Unmarshal(row["id"], &id); err != nil {
+							t.Fatal(err)
+						}
+						ids = append(ids, id)
+						if id == body.ID {
+							key := "model"
+							if slices.Contains(tc.args, "--full") {
+								key = "codex_status"
+							}
+							if !bytes.Contains(row[key], []byte(rolloutModel)) {
+								t.Errorf("query omitted model from %s: %s", key, row[key])
+							}
+						}
+						for _, key := range []string{"text", "content", "score", "rank", "match_kind", "sources"} {
+							if _, ok := row[key]; ok {
+								t.Errorf("search added private output field %q", key)
+							}
+						}
+					}
+					if !slices.Equal(ids, tc.ids) || strings.Contains(strings.ToLower(out.String()), "private_fixture_body") {
+						t.Errorf("got IDs %v, want %v, private text present = %v", ids, tc.ids,
+							strings.Contains(strings.ToLower(out.String()), "private_fixture_body"))
+					}
+				})
+			}
+		})
+	}
+	appService = h
+	var status bytes.Buffer
+	if err := runSessionsCommand([]string{"--json", "--running", "--query=  "}, &status); err != nil || !strings.Contains(status.String(), rolloutModel) {
+		t.Fatalf("blank query lost existing rollout status: %v", err)
+	}
+	const snapshotModel = "saved-fixture-model"
+	if err := writeCodexStatusSnapshot(root, codexStatusSnapshot{
+		SchemaVersion: codexStatusSnapshotSchemaVersion, WorkspaceID: sessionWorkspaceID(body.session),
+		SessionID: body.ID, RunToken: body.RunToken, ThreadID: contentTestConversation,
+		Model: &codexStatusModelSnapshot{ID: snapshotModel},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	status.Reset()
+	if err := runSessionsCommand([]string{"--json", "--running", "--query=needle"}, &status); err != nil || !strings.Contains(status.String(), snapshotModel) {
+		t.Fatalf("query omitted existing status snapshot: %v", err)
+	}
+	for _, args := range [][]string{{"--query"}, {"--query", "--json"}, {"--query", "-h"}} {
+		if err := runSessionsCommand(args, io.Discard); err == nil || err.Error() != "--query requires a value" {
+			t.Errorf("expected missing query error for %v, got %v", args, err)
+		}
+	}
+	var help bytes.Buffer
+	if err := runSessionsCommand([]string{"--help"}, &help); err != nil || !strings.Contains(help.String(), "--query TEXT") {
+		t.Fatalf("query help missing: %v", err)
+	}
+}
+
+func TestSessionsCLIQueryHydrationOrder(t *testing.T) {
+	views := []sessionView{
+		{session: session{ID: "miss", Name: "unrelated", CLI: "codex"}},
+		{session: session{ID: "lower-score", Name: "zz needle with extra text", CLI: "codex"}},
+		{session: session{ID: "top-score", Name: "needle", CLI: "codex"}},
+		{session: session{ID: "other-client", Name: "needle", CLI: "agy"}},
+	}
+	for _, tc := range []struct {
+		name, health, want string
+		hydrated           []string
+	}{
+		{"rank and limit before hydration", "", "top-score", []string{"top-score"}},
+		{"health before rank and limit", "ready", "lower-score", []string{"miss", "lower-score", "top-score"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var hydrated []string
+			got := filterSessionViews(context.Background(), views, sessionListFilter{Query: "needle", Client: "codex", Health: tc.health, Limit: 1},
+				func(v sessionView) sessionView {
+					hydrated = append(hydrated, v.ID)
+					v.Health = "ready"
+					if v.ID == "top-score" {
+						v.Health = "needs_review"
+					}
+					v.CodexStatus = &codexStatusSnapshot{Model: &codexStatusModelSnapshot{ID: "hydrated-model"}}
+					return v
+				})
+			if !slices.Equal(hydrated, tc.hydrated) {
+				t.Errorf("hydrated %v, want %v", hydrated, tc.hydrated)
+			}
+			if len(got) != 1 || got[0].ID != tc.want || sessionDisplayModel(got[0]) != "hydrated-model" {
+				t.Fatalf("expected hydrated result %q, got %v", tc.want, got)
+			}
+		})
 	}
 }
 

@@ -242,10 +242,10 @@ func (m settingsModel) activeSectionID() string {
 func (m settingsModel) Init() tea.Cmd { return nil }
 
 func (m settingsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if tm, ok := msg.(throttledMouseMsg); ok {
-		msg = tm.mouse
-	} else if wb, ok := msg.(wheelBurstMsg); ok {
-		msg = wb.mouse
+	if before, ok := msg.(mouseBeforeMsg); ok {
+		next, wheelCmd := m.Update(before.wheel)
+		next, cmd := next.Update(before.next)
+		return next, tea.Batch(wheelCmd, cmd)
 	}
 	if key, ok := msg.(tea.KeyMsg); ok {
 		switch key.String() {
@@ -264,7 +264,11 @@ func (m settingsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if !n.hasUnsaved() {
 		n.unsavedWarn = false
 	}
-	n.scroll = max(0, min(n.scroll, n.layout().MaxScroll))
+	layout := n.layout()
+	n.scroll = max(0, min(n.scroll, layout.MaxScroll))
+	if burst, ok := msg.(wheelBurstMsg); ok && burst.pointer != nil {
+		n.hover = layout.target(burst.pointer.X, burst.pointer.Y)
+	}
 	_, resized := msg.(tea.WindowSizeMsg)
 	if !n.help && !n.details && !n.searching && !n.herdrSearching && !n.editing &&
 		(resized || m.cursor != n.cursor || m.herdrCursor != n.herdrCursor || m.bindingCursor != n.bindingCursor ||
@@ -303,6 +307,10 @@ func (m *settingsModel) revealSelection() {
 }
 
 func (m settingsModel) update(msg tea.Msg) (settingsModel, tea.Cmd) {
+	if _, steps, wheel := wheelDelta(msg); wheel {
+		m.scroll += steps
+		return m, nil
+	}
 	if isBackupAsyncMsg(msg) {
 		return m.handleBackupMsg(msg)
 	}
@@ -473,12 +481,6 @@ func (m settingsModel) updateMouse(v tea.MouseMsg) (settingsModel, tea.Cmd) {
 	if v.Action == tea.MouseActionMotion {
 		m.hover = target
 		return m, nil
-	}
-	if v.Button == tea.MouseButtonWheelDown {
-		m.scroll++
-	}
-	if v.Button == tea.MouseButtonWheelUp {
-		m.scroll--
 	}
 	if v.Action != tea.MouseActionPress || v.Button != tea.MouseButtonLeft || m.busy || m.backup.busy {
 		return m, nil

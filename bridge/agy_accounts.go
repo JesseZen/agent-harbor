@@ -295,6 +295,6 @@ func (e *agySwitchExec) Run() error {
 	return cmd.Run()
 }
 
-func (e *agySwitchExec) SetStdin(r io.Reader)  { e.input = r }
+func (e *agySwitchExec) SetStdin(r io.Reader)  { e.input = terminalCommandInput(r) }
 func (e *agySwitchExec) SetStdout(w io.Writer) { e.output = w }
 func (e *agySwitchExec) SetStderr(w io.Writer) { e.errors = w }

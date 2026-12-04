@@ -610,7 +610,7 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 				m.cli.updatingScroll = clampScroll(m.cli.updatingScroll, delta, page.MaxScroll)
 			}
 		}
-		if _, wheelSteps, isWheel := cliWheelDelta(msg); isWheel {
+		if _, wheelSteps, isWheel := wheelDelta(msg); isWheel {
 			scrollUpdating(wheelSteps)
 			return m, nil, true
 		}
@@ -670,7 +670,7 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 				m.cli.detailScroll = clampScroll(m.cli.detailScroll, delta, page.MaxScroll)
 			}
 		}
-		if _, wheelSteps, isWheel := cliWheelDelta(msg); isWheel {
+		if _, wheelSteps, isWheel := wheelDelta(msg); isWheel {
 			scrollDetail(wheelSteps)
 			return m, nil, true
 		}
@@ -768,7 +768,7 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 				m.cli.confirmScroll = clampScroll(m.cli.confirmScroll, delta, page.MaxScroll)
 			}
 		}
-		if _, wheelSteps, isWheel := cliWheelDelta(msg); isWheel {
+		if _, wheelSteps, isWheel := wheelDelta(msg); isWheel {
 			scrollConfirm(wheelSteps)
 			return m, nil, true
 		}
@@ -828,7 +828,7 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			m.cli.previewScroll = clampScroll(m.cli.previewScroll, delta, page.MaxScroll)
 		}
 	}
-	if wheelMouse, wheelSteps, isWheel := cliWheelDelta(msg); isWheel {
+	if wheelMouse, wheelSteps, isWheel := wheelDelta(msg); isWheel {
 		if layout.ContainsRight(wheelMouse.X) {
 			scrollPreview(wheelSteps)
 		} else if len(entries) > 0 {
@@ -1162,19 +1162,4 @@ func (m harborModel) openCLISetPath() (tea.Model, tea.Cmd, bool) {
 	m.cli.pathErr = ""
 	m.screen = "cli-set-path"
 	return m, ti.Focus(), true
-}
-
-func cliWheelDelta(msg tea.Msg) (tea.MouseMsg, int, bool) {
-	if burst, ok := msg.(wheelBurstMsg); ok && burst.steps != 0 {
-		return burst.mouse, burst.steps, true
-	}
-	if mouse, ok := msg.(tea.MouseMsg); ok {
-		if mouse.Button == tea.MouseButtonWheelDown {
-			return mouse, 1, true
-		}
-		if mouse.Button == tea.MouseButtonWheelUp {
-			return mouse, -1, true
-		}
-	}
-	return tea.MouseMsg{}, 0, false
 }

@@ -548,14 +548,61 @@ func wrapPreviewMetadata(parts []string, separator string, width int) []string {
 	return append(lines, line)
 }
 
-func (m harborModel) previewPaneHeader(view sessionView, geometry sessionGeometry) []string {
+func (m harborModel) sessionContentLine(row sessionRow, width int) string {
+	if row.Search.Kind != sessionSearchContent || m.contentSnapshot == nil {
+		return ""
+	}
+	const prefix = "⌕ "
+	query := m.searchQuery()
+	preferred := sessionMetadataMissingTerms(strings.Fields(normalizeSessionSearchText(query)), sessionSearchText(row.View))
+	text, positions := sessionContentSnippet(m.contentSnapshot.Entries[row.View.ID], query, width-ansi.StringWidth(prefix), preferred...)
+	if text == "" {
+		return ""
+	}
+	text = highlightPositions(paint(fg("value"), text), positions)
+	return paint(fg("muted"), chromeText(prefix)) + text
+}
+
+func (m harborModel) sessionContentNotice(row sessionRow, width int) string {
+	if row.Search.Kind != sessionSearchContent || m.contentSnapshot == nil {
+		return ""
+	}
+	key := sessionsContentNoticeKey{
+		id: row.View.ID, query: m.searchQuery(), snapshot: m.contentSnapshot,
+		width: width, colorOff: colorOff(), asciiUI: asciiUI(),
+	}
+	if line, ok := m.hitCache.lookupSessionsContentNotice(key); ok {
+		return line
+	}
+	line := m.sessionContentLine(row, width)
+	m.hitCache.storeSessionsContentNotice(key, line)
+	return line
+}
+
+func (m harborModel) previewPaneHeader(row sessionRow, geometry sessionGeometry) []string {
+	snippet := m.sessionContentLine(row, geometry.right)
+	var lines []string
 	if m.previewExpanded {
-		expanded := m.previewHeaderContext(view, geometry.right, true)
-		if previewContextHasRoom(geometry.body, len(expanded)) {
-			return expanded
+		expanded := m.previewHeaderContext(row.View, geometry.right, true)
+		if previewContextHasRoom(geometry.body, len(expanded)+snippetLineCount(snippet)) {
+			lines = expanded
 		}
 	}
-	return m.previewHeader(view, geometry.right)
+	if lines == nil {
+		lines = m.previewHeader(row.View, geometry.right)
+	}
+	lines = lines[:min(len(lines), max(0, geometry.body-2-snippetLineCount(snippet)))]
+	if snippet != "" {
+		lines = append(lines, snippet)
+	}
+	return lines
+}
+
+func snippetLineCount(snippet string) int {
+	if snippet != "" {
+		return 1
+	}
+	return 0
 }
 
 func previewPathDisplay(value string) string {
@@ -591,17 +638,18 @@ func middleTruncate(value string, width int) string {
 	return ansi.Cut(value, 0, left) + "…" + ansi.Cut(value, ansi.StringWidth(value)-right, ansi.StringWidth(value))
 }
 
-func (m harborModel) previewContextFits(view sessionView, geometry sessionGeometry) bool {
-	return previewContextHasRoom(geometry.body, len(m.previewHeaderContext(view, geometry.right, true)))
+func (m harborModel) previewContextFits(row sessionRow, geometry sessionGeometry) bool {
+	return previewContextHasRoom(geometry.body, len(m.previewHeaderContext(row.View, geometry.right, true))+snippetLineCount(m.sessionContentLine(row, geometry.right)))
 }
 
 func previewContextHasRoom(body, lines int) bool {
 	return body-lines-1 >= 8
 }
 
-func (m harborModel) previewPane(view sessionView, g sessionGeometry) []string {
-	lines := m.previewPaneHeader(view, g)
+func (m harborModel) previewPane(row sessionRow, g sessionGeometry) []string {
+	lines := m.previewPaneHeader(row, g)
 	height := g.body - len(lines) - 1
+	view := row.View
 	target, reason := targetForPreview(view)
 	screen := m.preview.frame
 	showingStopped := false
@@ -658,7 +706,7 @@ func (m harborModel) previewPane(view sessionView, g sessionGeometry) []string {
 	return lines
 }
 
-func (m harborModel) previewScrollLimit(view sessionView, geometry sessionGeometry) int {
-	capacity := geometry.body - len(m.previewPaneHeader(view, geometry)) - 1
+func (m harborModel) previewScrollLimit(row sessionRow, geometry sessionGeometry) int {
+	capacity := geometry.body - len(m.previewPaneHeader(row, geometry)) - 1
 	return max(0, len(m.preview.frame.lines)-capacity)
 }

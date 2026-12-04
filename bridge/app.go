@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
@@ -42,6 +41,8 @@ type appLoaded struct {
 	sessions       []sessionView
 	err            error
 }
+
+type appContentLoaded struct{ snapshot *sessionContentSnapshot }
 
 type sessionPopupOrigin struct {
 	pane, socket, identity string
@@ -111,13 +112,18 @@ type harborModel struct {
 	secondaryHelpFocus   string
 	reviewOpenedAt       time.Time
 
-	refreshContext   context.Context
-	cancelRefresh    context.CancelFunc
-	refreshing       bool
-	pollScheduled    bool
-	selectionMissing bool
-	discoveryNotice  string
-	popupOrigin      sessionPopupOrigin
+	refreshContext     context.Context
+	cancelRefresh      context.CancelFunc
+	refreshing         bool
+	pollScheduled      bool
+	selectionMissing   bool
+	discoveryNotice    string
+	popupOrigin        sessionPopupOrigin
+	contentSnapshot    *sessionContentSnapshot
+	sessionSearchCache *sessionSearchCache
+	contentLoading     bool
+	contentQueued      bool
+	contentSpinner     uiSpinner
 
 	uiFocus                string
 	uiHover                string
@@ -258,7 +264,7 @@ func newHarborModel(s applicationService) harborModel {
 	input := textinput.New()
 	input.CharLimit = 1024
 	ctx, cancel := context.WithCancel(context.Background())
-	return harborModel{refreshContext: ctx, cancelRefresh: cancel, refreshing: true, service: s, raceSvc: newModelRace(), width: 80, height: 24, input: input, screen: "sessions", hitCache: newUIHitCache()}
+	return harborModel{refreshContext: ctx, cancelRefresh: cancel, refreshing: true, service: s, raceSvc: newModelRace(), width: 80, height: 24, input: input, screen: "sessions", hitCache: newUIHitCache(), sessionSearchCache: &sessionSearchCache{}}
 }
 func newMagpieModel(s applicationService) harborModel {
 	m := newHarborModel(s)
@@ -339,12 +345,32 @@ func (m harborModel) refreshTimer() tea.Cmd {
 		return tea.BatchMsg{tea.Tick(2*time.Second, func(time.Time) tea.Msg { return appRefreshTick{} })}
 	}
 }
-func (m harborModel) sessionGrouper() sessionGrouper {
-	if m.grouper != nil {
-		return m.grouper
+func (m *harborModel) beginSessionContentLoad() tea.Cmd {
+	reader, ok := m.service.(sessionContentReader)
+	ctx := m.refreshContext
+	if !ok || ctx == nil || ctx.Err() != nil {
+		return nil
 	}
-	return statusGrouper{}
+	if m.contentLoading {
+		m.contentQueued = true
+		return nil
+	}
+	m.contentLoading, m.contentQueued = true, false
+	views := append([]sessionView(nil), m.sessions...)
+	previous := m.contentSnapshot
+	return func() tea.Msg {
+		snapshot := reader.ReadSessionContent(ctx, views, previous)
+		if ctx.Err() != nil {
+			return nil
+		}
+		return appContentLoaded{snapshot: &snapshot}
+	}
 }
+
+func (m harborModel) contentSearchPending() bool {
+	return m.contentLoading && m.contentSnapshot == nil && strings.TrimSpace(m.searchQuery()) != ""
+}
+
 func (m harborModel) archivedCount() int {
 	count := 0
 	for _, s := range m.sessions {
@@ -354,70 +380,33 @@ func (m harborModel) archivedCount() int {
 	}
 	return count
 }
-func (m harborModel) sessionGroups() []sessionGroup {
+func (m harborModel) sessionDisplayGroups() []sessionDisplayGroup {
 	scoped := make([]sessionView, 0, len(m.sessions))
 	for _, s := range m.sessions {
-		if m.archivedView {
-			if !s.External && s.Archived {
-				scoped = append(scoped, s)
-			}
-		} else if !s.Archived {
+		if s.Archived == m.archivedView && (!m.archivedView || !s.External) {
 			scoped = append(scoped, s)
 		}
-	}
-	filtered := make([]sessionView, 0, len(scoped))
-	texts := make([]string, len(scoped))
-	for i, s := range scoped {
-		texts[i] = s.Name + " " + s.WorkingDirectory + " " + s.MagpieModel
 	}
 	query := m.filter
 	if m.archivedView {
 		query = m.archivedFilter
 	}
-	for _, hit := range searchMatches(query, texts) {
-		filtered = append(filtered, scoped[hit.Index])
-	}
-	if m.archivedView {
-		if len(filtered) == 0 {
-			return nil
-		}
-		return []sessionGroup{{
-			ID:       "archived",
-			Title:    "Archived",
-			Meta:     strconv.Itoa(len(filtered)),
-			Sessions: pinFirst(filtered),
-		}}
-	}
-	return m.sessionGrouper().Group(filtered)
-}
-func (m harborModel) sessionDisplayGroups() []sessionDisplayGroup {
+	matches := m.sessionSearchMatches(scoped, query)
 	if !m.archivedView && m.grouper == nil {
-		scoped := make([]sessionView, 0, len(m.sessions))
-		for _, s := range m.sessions {
-			if !s.Archived {
-				scoped = append(scoped, s)
-			}
-		}
-		return buildSessionTreeDisplayGroups(scoped, m.filter, m.flatSessions, m.expandedGroups, m.nodeCollapsed, m.keepSelectedID)
+		return buildSessionTreeDisplayGroups(scoped, matches, m.flatSessions, m.expandedGroups, m.nodeCollapsed, m.keepSelectedID)
 	}
-	groups := m.sessionGroups()
-	if len(groups) == 0 {
-		return nil
-	}
-	filtering := m.filter != ""
-	if m.archivedView {
-		filtering = m.archivedFilter != ""
-	}
-	out := make([]sessionDisplayGroup, 0, len(groups))
-	for _, g := range groups {
-		expanded := !m.archivedView && m.expandedGroups[g.ID]
-		out = append(out, foldSessionGroup(g, expanded, filtering, m.keepSelectedID))
-	}
-	return out
+	return buildSessionDisplayGroups(m.grouper, scoped, matches, m.archivedView, m.expandedGroups, m.keepSelectedID)
 }
 func (m harborModel) visibleRows() []sessionRow {
 	groups := m.sessionDisplayGroups()
-	out := make([]sessionRow, 0, len(m.sessions))
+	if len(groups) == 1 {
+		return groups[0].Rows
+	}
+	count := 0
+	for _, g := range groups {
+		count += len(g.Rows)
+	}
+	out := make([]sessionRow, 0, count)
 	for _, g := range groups {
 		out = append(out, g.Rows...)
 	}
@@ -878,6 +867,14 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		n := next.(harborModel)
 		n.pollScheduled = true
 		return n, tea.Batch(cmd, n.refreshTimer())
+	case appContentLoaded:
+		m.contentLoading = false
+		m.contentSnapshot = msg.snapshot.forViews(m.sessions)
+		if m.contentQueued {
+			cmd := m.beginSessionContentLoad()
+			return m, cmd
+		}
+		return m, nil
 	case appLoaded:
 		if msg.generation != m.listGeneration {
 			return m, nil
@@ -906,6 +903,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			extensions = m.beginExtensionsInspect()
 		}
 		m.refreshing = false
+		var content tea.Cmd
 		previousDiscovery := m.discoveryNotice
 		m.discoveryNotice = ""
 		if msg.err != nil {
@@ -920,6 +918,9 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		} else {
 			m.sessions = msg.sessions
+			m.sessionSearchCache = &sessionSearchCache{}
+			m.contentSnapshot = m.contentSnapshot.forViews(m.sessions)
+			content = m.beginSessionContentLoad()
 			for _, s := range msg.sessions {
 				if s.DiscoveryWarning != "" {
 					m.discoveryNotice = s.DiscoveryWarning
@@ -944,9 +945,9 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if !m.pollScheduled {
 			m.pollScheduled = true
-			return m, tea.Batch(m.refreshTimer(), accounts, extensions, newSession)
+			return m, tea.Batch(m.refreshTimer(), accounts, extensions, newSession, content)
 		}
-		return m, tea.Batch(accounts, extensions, newSession)
+		return m, tea.Batch(accounts, extensions, newSession, content)
 	case appSessionInspected:
 		if m.refreshContext.Err() != nil || m.screen != "busy" || m.reviewed.ID != msg.expected.ID {
 			return m, nil

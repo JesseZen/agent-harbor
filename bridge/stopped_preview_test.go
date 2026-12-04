@@ -202,7 +202,7 @@ func TestStoppedPreviewRemainsVisibleAfterArchive(t *testing.T) {
 	}
 	model := harborModel{preview: previewState{stoppedTarget: target, frame: frame}}
 	geometry := sessionColumns(102, 20)
-	if rendered := strings.Join(model.previewPane(view, geometry), "\n"); !strings.Contains(rendered, marker) || !strings.Contains(rendered, "Last screen") {
+	if rendered := strings.Join(model.previewPane(sessionRow{View: view}, geometry), "\n"); !strings.Contains(rendered, marker) || !strings.Contains(rendered, "Last screen") {
 		t.Fatalf("archived preview did not render: %q", rendered)
 	}
 }

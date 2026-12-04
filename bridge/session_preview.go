@@ -236,8 +236,10 @@ func (m *harborModel) syncPreview(msg tea.Msg, visible bool) tea.Cmd {
 			}
 		}
 	}
-	if selected, ok := m.selected(); state.offset != 0 && ok {
-		state.offset = min(state.offset, m.previewScrollLimit(selected, geometry))
+	if state.offset != 0 {
+		if row, ok := m.selectedRow(); ok && row.Kind == sessionRowItem {
+			state.offset = min(state.offset, m.previewScrollLimit(row, geometry))
+		}
 	}
 	if target.id != "" && state.due && state.busy == 0 {
 		state.due = false

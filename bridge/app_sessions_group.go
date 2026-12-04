@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 )
 
@@ -106,8 +107,58 @@ type sessionRow struct {
 	GroupTitle string
 	View       sessionView
 	Tree       sessionTreeMeta
+	Search     sessionSearchHit
 	Expanded   bool
 	Hidden     int
+}
+
+func buildSessionDisplayGroups(grouper sessionGrouper, scoped []sessionView, matches map[string]sessionSearchHit, archived bool, expanded map[string]bool, keepID string) []sessionDisplayGroup {
+	if matches != nil {
+		filtered := make([]sessionView, 0, len(matches))
+		for _, view := range scoped {
+			if _, ok := matches[view.ID]; ok {
+				filtered = append(filtered, view)
+			}
+		}
+		sort.SliceStable(filtered, func(i, j int) bool {
+			return matches[filtered[i].ID].Rank < matches[filtered[j].ID].Rank
+		})
+		scoped = filtered
+	}
+	if len(scoped) == 0 {
+		return nil
+	}
+	var groups []sessionGroup
+	if archived {
+		groups = []sessionGroup{{ID: "archived", Title: "Archived", Meta: strconv.Itoa(len(scoped)), Sessions: pinFirst(scoped)}}
+	} else {
+		groups = grouper.Group(scoped)
+	}
+	out := make([]sessionDisplayGroup, 0, len(groups))
+	for _, g := range groups {
+		group := foldSessionGroup(g, !archived && expanded[g.ID], matches != nil, keepID)
+		if matches != nil {
+			for i := range group.Rows {
+				group.Rows[i].Search = matches[group.Rows[i].View.ID]
+			}
+			sort.SliceStable(group.Rows, func(i, j int) bool {
+				a, b := group.Rows[i], group.Rows[j]
+				return sessionSearchOrder(a.Search, b.Search, a.View.Pinned && !a.View.External, b.View.Pinned && !b.View.External)
+			})
+		}
+		out = append(out, group)
+	}
+	return out
+}
+
+func sessionSearchOrder(a, b sessionSearchHit, pinnedA, pinnedB bool) bool {
+	if a.Kind != b.Kind {
+		return a.Kind == sessionSearchMetadata
+	}
+	if pinnedA != pinnedB {
+		return pinnedA
+	}
+	return a.Rank < b.Rank
 }
 
 func (r sessionRow) RowID() string {

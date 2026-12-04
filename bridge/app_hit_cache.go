@@ -3,7 +3,7 @@ package main
 import "sync"
 
 // uiHitCache caches the most recently rendered hit rectangles, rendered view,
-// and Sessions right-pane preview lines for the active screen and viewport so
+// and Sessions preview and content notice for the active screen and viewport so
 // high-frequency MouseActionMotion events avoid redundant full-page layout and
 // ANSI terminal preview truncation.
 type uiHitCache struct {
@@ -18,11 +18,27 @@ type uiHitCache struct {
 	viewUIHover     string
 	viewMotionArmed bool
 
-	previewArmed   bool
-	previewKey     string
-	previewRight   []string
-	previewRightW  int
-	previewBodyH   int
+	previewArmed  bool
+	previewKey    sessionsPreviewKey
+	previewRight  []string
+	previewRightW int
+	previewBodyH  int
+
+	contentNoticeKey sessionsContentNoticeKey
+	contentNotice    string
+}
+
+type sessionsPreviewKey struct {
+	id, query string
+	snapshot  *sessionContentSnapshot
+	kind      sessionSearchMatchKind
+}
+
+type sessionsContentNoticeKey struct {
+	id, query         string
+	snapshot          *sessionContentSnapshot
+	width             int
+	colorOff, asciiUI bool
 }
 
 func newUIHitCache() *uiHitCache {
@@ -97,7 +113,7 @@ func (c *uiHitCache) consumeMotionView(screen string, width, height int, rowHove
 	return c.view, true
 }
 
-func (c *uiHitCache) storeSessionsPreview(key string, rightW, bodyH int, lines []string) {
+func (c *uiHitCache) storeSessionsPreview(key sessionsPreviewKey, rightW, bodyH int, lines []string) {
 	if c == nil {
 		return
 	}
@@ -112,7 +128,7 @@ func (c *uiHitCache) storeSessionsPreview(key string, rightW, bodyH int, lines [
 	c.mu.Unlock()
 }
 
-func (c *uiHitCache) consumeSessionsPreview(key string, rightW, bodyH int) ([]string, bool) {
+func (c *uiHitCache) consumeSessionsPreview(key sessionsPreviewKey, rightW, bodyH int) ([]string, bool) {
 	if c == nil {
 		return nil, false
 	}
@@ -126,6 +142,24 @@ func (c *uiHitCache) consumeSessionsPreview(key string, rightW, bodyH int) ([]st
 		return nil, false
 	}
 	return c.previewRight, true
+}
+
+func (c *uiHitCache) lookupSessionsContentNotice(key sessionsContentNoticeKey) (string, bool) {
+	if c == nil {
+		return "", false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.contentNotice, c.contentNoticeKey == key
+}
+
+func (c *uiHitCache) storeSessionsContentNotice(key sessionsContentNoticeKey, line string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.contentNoticeKey, c.contentNotice = key, line
+	c.mu.Unlock()
 }
 
 func (c *uiHitCache) invalidateHitsKeepPreview() {
@@ -153,8 +187,10 @@ func (c *uiHitCache) invalidate() {
 	c.view = ""
 	c.viewMotionArmed = false
 	c.previewArmed = false
-	c.previewKey = ""
+	c.previewKey = sessionsPreviewKey{}
 	c.previewRight = nil
+	c.contentNoticeKey = sessionsContentNoticeKey{}
+	c.contentNotice = ""
 	c.mu.Unlock()
 }
 

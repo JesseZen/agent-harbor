@@ -38,7 +38,7 @@ func (e *accountExec) Run() error {
 	e.result = accountResultText(result)
 	return err
 }
-func (e *accountExec) SetStdin(r io.Reader)  { e.input = r }
+func (e *accountExec) SetStdin(r io.Reader)  { e.input = terminalCommandInput(r) }
 func (e *accountExec) SetStdout(w io.Writer) { e.output = w }
 func (e *accountExec) SetStderr(w io.Writer) { e.errors = w }
 
@@ -230,7 +230,7 @@ func launchAGYImport() tea.Cmd {
 	command := exec.Command(executable, "accounts", "import-agy", "--prompt")
 	var diagnostic bytes.Buffer
 	command.Stderr = &diagnostic
-	return tea.ExecProcess(command, func(err error) tea.Msg {
+	return execTerminalProcess(command, func(err error) tea.Msg {
 		if err == nil {
 			return appAGYImportDone{"Antigravity credentials applied. Open a new Native agy session to verify the login."}
 		}

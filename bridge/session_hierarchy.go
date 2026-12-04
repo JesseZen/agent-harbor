@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,8 +26,6 @@ type sessionTreeMeta struct {
 	Collapsed       bool
 	IsLastChild     bool
 	Depth1HasMore   bool
-	SearchMatched   bool
-	SearchRank      int
 	Rollup          sessionRollup
 	VisibleParentID string
 }
@@ -35,6 +34,7 @@ type sessionTreeNode struct {
 	View          sessionView
 	VisibleParent *sessionTreeNode
 	Children      []*sessionTreeNode
+	bestSearch    sessionSearchHit
 }
 
 func normalizeSessionRole(role string) (string, error) {
@@ -248,23 +248,28 @@ func pinFirstTrees(roots []*sessionTreeNode) []*sessionTreeNode {
 	return out
 }
 
-func pruneTreeByMatches(n *sessionTreeNode, matched map[string]bool, forceExpand map[string]bool) *sessionTreeNode {
+func pruneTreeByMatches(n *sessionTreeNode, matches map[string]sessionSearchHit, forceExpand map[string]bool) *sessionTreeNode {
+	best, direct := matches[n.View.ID]
 	keptChildren := make([]*sessionTreeNode, 0, len(n.Children))
 	for _, c := range n.Children {
-		if kept := pruneTreeByMatches(c, matched, forceExpand); kept != nil {
+		if kept := pruneTreeByMatches(c, matches, forceExpand); kept != nil {
 			keptChildren = append(keptChildren, kept)
+			if best.Kind == "" || sessionSearchOrder(kept.bestSearch, best, false, false) {
+				best = kept.bestSearch
+			}
 		}
 	}
-	if !matched[n.View.ID] && len(keptChildren) == 0 {
+	if !direct && len(keptChildren) == 0 {
 		return nil
 	}
 	if len(keptChildren) > 0 {
 		forceExpand[n.View.ID] = true
 	}
-	cloned := &sessionTreeNode{
-		View:     n.View,
-		Children: keptChildren,
-	}
+	sort.SliceStable(keptChildren, func(i, j int) bool {
+		a, b := keptChildren[i], keptChildren[j]
+		return sessionSearchOrder(a.bestSearch, b.bestSearch, a.View.Pinned, b.View.Pinned)
+	})
+	cloned := &sessionTreeNode{View: n.View, Children: keptChildren, bestSearch: best}
 	for _, c := range cloned.Children {
 		c.VisibleParent = cloned
 	}
@@ -332,22 +337,14 @@ func buildManagedForest(managed []sessionView) []*sessionTreeNode {
 	return roots
 }
 
-func buildSessionTreeDisplayGroups(scoped []sessionView, filter string, flatMode bool, expandedGroups map[string]bool, nodeCollapsed map[string]bool, keepSelectedID string) []sessionDisplayGroup {
-	if flatMode {
-		texts := make([]string, len(scoped))
-		for i, s := range scoped {
-			texts[i] = sessionSearchText(s)
-		}
-		filtered := make([]sessionView, 0, len(scoped))
-		for _, hit := range searchMatches(filter, texts) {
-			filtered = append(filtered, scoped[hit.Index])
-		}
-		groups := (statusGrouper{}).Group(filtered)
-		out := make([]sessionDisplayGroup, 0, len(groups))
-		for _, g := range groups {
-			out = append(out, foldSessionGroup(g, expandedGroups[g.ID], filter != "", keepSelectedID))
-		}
-		return out
+func buildSessionTreeDisplayGroups(scoped []sessionView, matches map[string]sessionSearchHit, flatMode bool, expandedGroups map[string]bool, nodeCollapsed map[string]bool, keepSelectedID string) []sessionDisplayGroup {
+	if matches != nil && len(matches) == 0 {
+		return nil
+	}
+	if flatMode || (matches != nil && !slices.ContainsFunc(scoped, func(s sessionView) bool {
+		return !s.External && s.ParentID != ""
+	})) {
+		return buildSessionDisplayGroups(statusGrouper{}, scoped, matches, false, expandedGroups, keepSelectedID)
 	}
 
 	var managed, external []sessionView
@@ -369,26 +366,8 @@ func buildSessionTreeDisplayGroups(scoped []sessionView, filter string, flatMode
 			break
 		}
 	}
-	if filter != "" && !hasForestHierarchy {
-		// No hierarchy exists: preserve exact fuzzy-search ranking order.
-		texts := make([]string, len(scoped))
-		for i, s := range scoped {
-			texts[i] = sessionSearchText(s)
-		}
-		filtered := make([]sessionView, 0, len(scoped))
-		for _, hit := range searchMatches(filter, texts) {
-			filtered = append(filtered, scoped[hit.Index])
-		}
-		groups := (statusGrouper{}).Group(filtered)
-		out := make([]sessionDisplayGroup, 0, len(groups))
-		for _, g := range groups {
-			dg := foldSessionGroup(g, expandedGroups[g.ID], true, keepSelectedID)
-			for i := range dg.Rows {
-				dg.Rows[i].Tree.SearchMatched = true
-			}
-			out = append(out, dg)
-		}
-		return out
+	if matches != nil && !hasForestHierarchy {
+		return buildSessionDisplayGroups(statusGrouper{}, scoped, matches, false, expandedGroups, keepSelectedID)
 	}
 
 	var activeRoots, stoppedRoots []*sessionTreeNode
@@ -404,66 +383,39 @@ func buildSessionTreeDisplayGroups(scoped []sessionView, filter string, flatMode
 	stoppedRoots = pinFirstTrees(stoppedRoots)
 
 	forceExpand := map[string]bool{}
-	matched := map[string]bool{}
-	matchRank := map[string]int{}
-	filtering := filter != ""
+	filtering := matches != nil
 	if filtering {
-		texts := make([]string, len(managed))
-		for i, s := range managed {
-			texts[i] = sessionSearchText(s)
-		}
-		for rank, hit := range searchMatches(filter, texts) {
-			id := managed[hit.Index].ID
-			matched[id] = true
-			matchRank[id] = rank
-		}
-		bestRank := func(n *sessionTreeNode) int {
-			best := len(managed) + 1
-			var walk func(*sessionTreeNode)
-			walk = func(node *sessionTreeNode) {
-				if r, ok := matchRank[node.View.ID]; ok && r < best {
-					best = r
-				}
-				for _, c := range node.Children {
-					walk(c)
-				}
-			}
-			walk(n)
-			return best
-		}
 		filterRoots := func(in []*sessionTreeNode) []*sessionTreeNode {
 			origPinned := make(map[string]bool, len(in))
 			out := make([]*sessionTreeNode, 0, len(in))
 			for _, r := range in {
 				origPinned[r.View.ID] = treeHasPinned(r)
-				if kept := pruneTreeByMatches(r, matched, forceExpand); kept != nil {
+				if kept := pruneTreeByMatches(r, matches, forceExpand); kept != nil {
 					out = append(out, kept)
 				}
 			}
 			sort.SliceStable(out, func(i, j int) bool {
-				pi, pj := origPinned[out[i].View.ID], origPinned[out[j].View.ID]
-				if pi != pj {
-					return pi
-				}
-				return bestRank(out[i]) < bestRank(out[j])
+				a, b := out[i], out[j]
+				return sessionSearchOrder(a.bestSearch, b.bestSearch, origPinned[a.View.ID], origPinned[b.View.ID])
 			})
 			return out
 		}
 		activeRoots = filterRoots(activeRoots)
 		stoppedRoots = filterRoots(stoppedRoots)
 
-		extTexts := make([]string, len(external))
-		for i, s := range external {
-			extTexts[i] = sessionSearchText(s)
-		}
 		keptExt := make([]sessionView, 0, len(external))
-		for _, hit := range searchMatches(filter, extTexts) {
-			keptExt = append(keptExt, external[hit.Index])
+		for _, view := range external {
+			if _, ok := matches[view.ID]; ok {
+				keptExt = append(keptExt, view)
+			}
 		}
+		sort.SliceStable(keptExt, func(i, j int) bool {
+			return sessionSearchOrder(matches[keptExt[i].ID], matches[keptExt[j].ID], false, false)
+		})
 		external = keptExt
 	}
 
-	// Keep ancestors of the selected descendant expanded across refresh / clear-search / tree switch.
+	// Keep ancestors of the selected descendant expanded across refresh and tree switches.
 	if keepSelectedID != "" {
 		for _, r := range activeRoots {
 			if collectAncestorsOfID(r, keepSelectedID, forceExpand) {
@@ -509,17 +461,16 @@ func buildSessionTreeDisplayGroups(scoped []sessionView, filter string, flatMode
 					collapsed = groupID == "stopped"
 				}
 			}
-			searchRank := -1
-			if filtering {
-				if r, ok := matchRank[n.View.ID]; ok {
-					searchRank = r
-				}
+			search := matches[n.View.ID]
+			if filtering && search.Kind == "" {
+				search.Kind = sessionSearchAncestor
 			}
 			*rows = append(*rows, sessionRow{
 				Kind:       sessionRowItem,
 				GroupID:    groupID,
 				GroupTitle: groupTitle,
 				View:       n.View,
+				Search:     search,
 				Tree: sessionTreeMeta{
 					Active:          treeActive,
 					Depth:           depth,
@@ -527,8 +478,6 @@ func buildSessionTreeDisplayGroups(scoped []sessionView, filter string, flatMode
 					Collapsed:       collapsed,
 					IsLastChild:     isLast,
 					Depth1HasMore:   depth1HasMore,
-					SearchMatched:   !filtering || matched[n.View.ID],
-					SearchRank:      searchRank,
 					Rollup:          rollup,
 					VisibleParentID: visibleParentID,
 				},
@@ -634,6 +583,7 @@ func buildSessionTreeDisplayGroups(scoped []sessionView, filter string, flatMode
 				GroupID:    "external",
 				GroupTitle: "External",
 				View:       s,
+				Search:     matches[s.ID],
 				Tree:       sessionTreeMeta{Active: treeActive},
 			}
 		}

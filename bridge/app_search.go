@@ -2,13 +2,65 @@ package main
 
 import (
 	"fmt"
+	"strings"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
 	"github.com/sahilm/fuzzy"
-	"strings"
 )
+
+const sessionSearchCharLimit = 256
+
+type sessionSearchCacheEntry struct {
+	query    string
+	snapshot *sessionContentSnapshot
+	matches  map[string]sessionSearchHit
+}
+
+type sessionSearchCache struct {
+	first      *sessionView
+	count      int
+	archived   bool
+	candidates sessionSearchCandidates
+	// Update compares the old and new selections. Keep both queries warm.
+	recent [2]sessionSearchCacheEntry
+}
+
+func (m harborModel) sessionSearchMatches(scoped []sessionView, query string) map[string]sessionSearchHit {
+	if strings.TrimSpace(query) == "" {
+		return nil
+	}
+	var entries map[string]sessionContentEntry
+	if m.contentSnapshot != nil {
+		entries = m.contentSnapshot.Entries
+	}
+	c := m.sessionSearchCache
+	if c == nil {
+		return rankSessionSearchByID(scoped, query, entries)
+	}
+	var first *sessionView
+	if len(m.sessions) != 0 {
+		first = &m.sessions[0]
+	}
+	if c.first != first || c.count != len(m.sessions) || c.archived != m.archivedView {
+		*c = sessionSearchCache{
+			first: first, count: len(m.sessions), archived: m.archivedView,
+			candidates: prepareSessionSearch(scoped),
+		}
+	}
+	for i, hit := range c.recent {
+		if hit.query == query && hit.snapshot == m.contentSnapshot {
+			c.recent[0], c.recent[i] = hit, c.recent[0]
+			return hit.matches
+		}
+	}
+	matches := c.candidates.byID(query, entries)
+	c.recent[1] = c.recent[0]
+	c.recent[0] = sessionSearchCacheEntry{query, m.contentSnapshot, matches}
+	return matches
+}
 
 // searchMatches shares sanitized candidates and rune offsets with future pickers.
 // Ranking and syntax are sahilm/fuzzy's, not fzf's.
@@ -124,6 +176,36 @@ func (m *harborModel) restoreSearchSelection(id string) {
 		m.cursor = c
 	}
 }
+
+func (m *harborModel) selectBestSessionSearch() {
+	m.cursor, m.keepSelectedID = 0, ""
+	var best sessionSearchHit
+	for i, row := range m.visibleRows() {
+		switch row.Search.Kind {
+		case sessionSearchMetadata, sessionSearchContent:
+			if best.Kind == "" || sessionSearchOrder(row.Search, best, false, false) {
+				m.cursor, best = i, row.Search
+			}
+		}
+	}
+}
+
+func (m *harborModel) clearSearchQuery(id string) {
+	rootID := id
+	if m.screen == "sessions" && !m.archivedView && !m.flatSessions && m.grouper == nil && id != "" {
+		rows := m.visibleRows()
+		if m.cursor >= 0 && m.cursor < len(rows) && rows[m.cursor].Search.Kind != sessionSearchMetadata {
+			rootID = visibleRowRootID(rows, id)
+		}
+	}
+	m.setSearchQuery("")
+	m.keepSelectedID = ""
+	if rootID != id && !m.hasVisibleRowID(id) {
+		id = rootID
+	}
+	m.restoreSearchSelection(id)
+}
+
 func (m harborModel) updateSearch(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	key, ok := msg.(tea.KeyMsg)
 	if !ok || !m.searchList() {
@@ -140,9 +222,8 @@ func (m harborModel) updateSearch(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	if k == "esc" && (m.searchFocus == m.screen || m.searchQuery() != "") {
 		id := m.searchSelectedID()
 		if m.searchQuery() != "" {
-			m.setSearchQuery("")
+			m.clearSearchQuery(id)
 			m.input.SetValue("")
-			m.restoreSearchSelection(id)
 			return m, nil, true
 		}
 		m.searchFocus = ""
@@ -161,10 +242,23 @@ func (m harborModel) updateSearch(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	case "ctrl+c", "ctrl+g", "up", "down":
 		return m, nil, false
 	}
+	if key.Alt && !key.Paste && len(key.Runes) == 1 && key.Runes[0] == '[' {
+		return m, nil, true
+	}
 	before := m.searchQuery()
 	var cmd tea.Cmd
+	limit := m.input.CharLimit
+	if m.screen == "sessions" {
+		m.input.CharLimit = sessionSearchCharLimit
+	}
 	m.input, cmd = m.input.Update(key)
+	m.input.CharLimit = limit
 	if m.input.Value() != before {
+		if m.screen == "sessions" && strings.TrimSpace(m.input.Value()) == "" {
+			m.clearSearchQuery(m.searchSelectedID())
+			m.setSearchQuery(m.input.Value())
+			return m, cmd, true
+		}
 		m.setSearchQuery(m.input.Value())
 		// New queries start at the best-ranked result, like fzf change:top.
 		// Refresh and return paths separately preserve the selected stable ID.
@@ -174,22 +268,7 @@ func (m harborModel) updateSearch(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		case "new-catalog":
 			m.catalogCursor = 0
 		default:
-			m.cursor = 0
-			m.keepSelectedID = ""
-			if m.searchQuery() != "" && !m.archivedView && !m.flatSessions {
-				bestIdx, bestRank := -1, -1
-				for i, r := range m.visibleRows() {
-					if r.Kind == sessionRowItem && r.Tree.SearchMatched {
-						if bestIdx < 0 || (r.Tree.SearchRank >= 0 && (bestRank < 0 || r.Tree.SearchRank < bestRank)) {
-							bestIdx = i
-							bestRank = r.Tree.SearchRank
-						}
-					}
-				}
-				if bestIdx >= 0 {
-					m.cursor = bestIdx
-				}
-			}
+			m.selectBestSessionSearch()
 		}
 	}
 	return m, cmd, true
@@ -245,34 +324,52 @@ func highlightSearch(line, q string) string {
 	return highlightPositions(line, positions)
 }
 func highlightPositions(line string, positions map[int]bool) string {
+	if colorOff() || len(positions) == 0 {
+		return line
+	}
 	var out strings.Builder
 	index, active := 0, ""
+	brand := "\x1b[1;" + lipgloss.ColorProfile().Convert(termenv.RGBColor(harborPalette["brand"])).Sequence(false) + "m"
+	highlighted := false
+	stopHighlight := func() {
+		if highlighted {
+			out.WriteString("\x1b[0m" + active)
+			highlighted = false
+		}
+	}
 	for len(line) > 0 {
-		if line[0] == 27 {
+		if strings.HasPrefix(line, "\x1b[") {
 			end := strings.IndexByte(line, 'm')
 			if end >= 0 {
 				seq := line[:end+1]
-				out.WriteString(seq)
-				if seq == "\x1b[0m" {
+				if seq == "\x1b[0m" || seq == "\x1b[m" {
 					active = ""
+					highlighted = false
 				} else {
+					stopHighlight()
 					active += seq
 				}
+				out.WriteString(seq)
 				line = line[end+1:]
 				continue
 			}
 		}
-		r := []rune(line)[0]
-		if positions[index] {
-			out.WriteString("\x1b[1;" + lipgloss.ColorProfile().Convert(termenv.RGBColor(harborPalette["brand"])).Sequence(false) + "m")
-			out.WriteRune(r)
-			out.WriteString("\x1b[0m" + active)
-		} else {
-			out.WriteRune(r)
+		cluster, _ := ansi.FirstGraphemeCluster(line, ansi.GraphemeWidth)
+		matched := false
+		for range cluster {
+			matched = matched || positions[index]
+			index++
 		}
-		line = line[len(string(r)):]
-		index++
+		if matched && !highlighted {
+			out.WriteString(brand)
+			highlighted = true
+		} else if !matched {
+			stopHighlight()
+		}
+		out.WriteString(cluster)
+		line = line[len(cluster):]
 	}
+	stopHighlight()
 	return out.String()
 }
 func brandRGB() string {

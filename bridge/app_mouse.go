@@ -1,6 +1,8 @@
 package main
 
 import (
+	"strings"
+
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -10,18 +12,51 @@ func (m *harborModel) updateRowHover(previousScreen string, msg tea.Msg) {
 		m.mousePosition = nil
 		return
 	}
-	if mouse, ok := msg.(tea.MouseMsg); ok && mouse.Action == tea.MouseActionMotion {
+	m.recordMousePosition(msg)
+	if m.mousePosition != nil {
+		m.rowHover = m.cachedHitTarget(m.mousePosition.X, m.mousePosition.Y)
+	}
+}
+
+func (m *harborModel) recordMousePosition(msg tea.Msg) {
+	if burst, ok := msg.(wheelBurstMsg); ok && burst.pointer != nil {
+		m.mousePosition = burst.pointer
+	} else if mouse, _, wheel := wheelDelta(msg); wheel {
+		m.mousePosition = &mouse
+	} else if mouse, ok := msg.(tea.MouseMsg); ok && mouse.Action == tea.MouseActionMotion {
 		m.mousePosition = &mouse
 	}
-	if m.mousePosition == nil {
+}
+
+func (m *harborModel) finishSessionsWheel(previous harborModel, msg tea.Msg) {
+	m.recordMousePosition(msg)
+	pos := m.mousePosition
+	target := uiPage{}
+	target.Hits, _ = m.hitCache.lookup(m.screen, m.width, m.height)
+	m.rowHover = target.target(pos.X, pos.Y)
+	m.uiHover = strings.TrimPrefix(m.rowHover, "nav:")
+	listMoved := m.mouseListStart != previous.mouseListStart || m.mouseListScreen != previous.mouseListScreen
+	previewMoved := m.preview.offset != previous.preview.offset
+	if !listMoved && !previewMoved {
+		if m.rowHover == previous.rowHover && m.uiHover == previous.uiHover {
+			m.hitCache.armNoopMotionView()
+		} else {
+			m.hitCache.armMotionPreview()
+		}
 		return
 	}
-	for _, hit := range m.cachedMouseRegions() {
-		if hit.contains(m.mousePosition.X, m.mousePosition.Y) {
-			m.rowHover = hit.ID
-			return
-		}
+	if previewMoved {
+		m.invalidateHitCache()
+	} else {
+		m.hitCache.invalidateHitsKeepPreview()
 	}
+	// Paint the list using its new row rectangles and publish that same page
+	// before handling another event, including a click bundled after the wheel.
+	page := m.renderedPage()
+	m.rowHover = page.target(pos.X, pos.Y)
+	m.uiHover = strings.TrimPrefix(m.rowHover, "nav:")
+	m.hitCache.storeView(m.screen, m.width, m.height, m.rowHover, m.uiHover, page.view())
+	m.hitCache.armNoopMotionView()
 }
 
 // Geometry comes exclusively from the final rendered page.

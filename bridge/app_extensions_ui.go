@@ -2999,8 +2999,8 @@ func (m harborModel) extensionsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 		return m, nil, false
 	}
 
-	if burst, ok := msg.(wheelBurstMsg); ok {
-		return m.extensionsMouseInput(burst.mouse, burst.steps)
+	if mouse, steps, wheel := wheelDelta(msg); wheel {
+		return m.extensionsMouseInput(mouse, steps)
 	}
 	if mouse, ok := msg.(tea.MouseMsg); ok {
 		return m.extensionsMouseInput(mouse, 0)
@@ -3013,15 +3013,8 @@ func (m harborModel) extensionsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 	return m.extensionsKeyInput(key)
 }
 
-func (m harborModel) extensionsMouseInput(mouse tea.MouseMsg, wheelSteps int) (tea.Model, tea.Cmd, bool) {
-	if wheelSteps != 0 || mouse.Button == tea.MouseButtonWheelDown || mouse.Button == tea.MouseButtonWheelUp {
-		delta := wheelSteps
-		if delta == 0 {
-			delta = 1
-			if mouse.Button == tea.MouseButtonWheelUp {
-				delta = -1
-			}
-		}
+func (m harborModel) extensionsMouseInput(mouse tea.MouseMsg, delta int) (tea.Model, tea.Cmd, bool) {
+	if delta != 0 {
 		switch m.screen {
 		case "extensions":
 			_, bodyH, _, _, _, _ := m.extMainGeometry()
@@ -3849,7 +3842,7 @@ func (m harborModel) extensionsActivate(id string) (tea.Model, tea.Cmd, bool) {
 				n.ext.noticeWarn = true
 				return nil
 			}
-			return tea.ExecProcess(editor, func(err error) tea.Msg {
+			return execTerminalProcess(editor, func(err error) tea.Msg {
 				return appExtEditorDone{scopeKey: scopeKey, category: cat, path: path, err: err}
 			})
 		}

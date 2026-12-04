@@ -115,6 +115,73 @@ func backupFixtureMustRead(t *testing.T, path string) string {
 	return string(data)
 }
 
+func backupReplaceFixture(t *testing.T, base, root string) (backupManifest, string, string, []profile, session) {
+	t.Helper()
+	const currentWorkspace = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	profileID, clientID := strings.Repeat("c", 32), strings.Repeat("d", 32)
+	if err := ensureHome(root); err != nil {
+		t.Fatal(err)
+	}
+	profileRoot := filepath.Join(root, "profiles", profileID)
+	for _, path := range []string{filepath.Join(profileRoot, "codex"), filepath.Join(profileRoot, "sqlite"), filepath.Join(profileRoot, "runtime")} {
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	homeID, err := profileDirectory(filepath.Join(profileRoot, "codex"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqliteID, err := profileDirectory(filepath.Join(profileRoot, "sqlite"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtimeID, err := profileDirectory(filepath.Join(profileRoot, "runtime"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	currentProfile := profile{ID: profileID, WorkspaceID: currentWorkspace, Kind: profileIsolated, Clients: []profileClientHome{{
+		ID: clientID, Client: "codex", Home: filepath.Join(profileRoot, "codex"), SQLite: filepath.Join(profileRoot, "sqlite"),
+		Runtime: filepath.Join(profileRoot, "runtime"), HomeIdentity: homeID, SQLiteIdentity: sqliteID, RuntimeIdentity: runtimeID,
+	}}}
+	backupFixtureJSON(t, filepath.Join(root, "profiles.json"), profileRegistry{Version: 1, WorkspaceID: currentWorkspace, Profiles: []profile{currentProfile}})
+	backupFixtureWrite(t, filepath.Join(root, "sessions.json"), "[]\n")
+	backupFixtureWrite(t, filepath.Join(root, "shortcuts.json"), "current shortcuts")
+	repo := filepath.Join(base, "repository")
+	cfg := defaultBackupConfig()
+	cfg.Repository, cfg.WriterWorkspaceID, cfg.ScheduleMinutes = repo, currentWorkspace, 45
+	if err := writeBackupConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	remoteID := currentWorkspace
+	remote := remoteWorkspace{
+		Version: 1, ID: remoteID, State: root, Session: herdrSession,
+		Executable: filepath.Join(root, "herdr", "bin", "remote-herdr-"+remoteID), Herdr: "/usr/bin/herdr",
+		Environment: []string{"AGENT_HARBOR_BRIDGE_HOME=" + root, originalEnvKey + "=/old/bridge",
+			"XDG_STATE_HOME=" + filepath.Join(root, "herdr", "state"), "HERDR_CONFIG_PATH=" + filepath.Join(root, "herdr", "config", "herdr.toml")},
+	}
+	backupFixtureJSON(t, remoteContextPath(root), remote)
+	if err := os.MkdirAll(filepath.Dir(remote.Executable), 0700); err != nil {
+		t.Fatal(err)
+	}
+	backupFixtureWrite(t, filepath.Join(root, "herdr", "startup"), "keep startup")
+	project := filepath.Join(base, "project")
+	if err := os.MkdirAll(project, 0700); err != nil {
+		t.Fatal(err)
+	}
+	conversation := strings.Repeat("e", 36)
+	saved := session{ID: strings.Repeat("f", 32), CLI: "codex", Mode: "magpie", WorkingDirectory: project,
+		CodexSessionID: conversation, MagpieURL: "http://127.0.0.1:49123", MagpieModel: "fixture/model",
+		Started: true, RunnerPID: 99, ProcessGroup: 88,
+		Profile: &profileBinding{WorkspaceID: restoreFixtureWorkspace, ProfileID: profileID, EnvironmentID: clientID, Client: "codex"}}
+	manifest := backupFixtureManifest(root)
+	manifest.SourceWorkspaceID, manifest.SessionsCount = restoreFixtureWorkspace, 1
+	profiles := []profile{{ID: profileID, WorkspaceID: restoreFixtureWorkspace, Kind: profileIsolated, Clients: []profileClientHome{{
+		ID: clientID, Client: "codex", Home: filepath.Join(profileRoot, "codex"), SQLite: filepath.Join(profileRoot, "sqlite"), Runtime: filepath.Join(profileRoot, "runtime"),
+	}}}}
+	return manifest, repo, currentWorkspace, profiles, saved
+}
+
 func TestBackupRestoreDryRunCLIAndForeignTargets(t *testing.T) {
 	base, root, _ := backupRestoreFixture(t)
 	source := filepath.Join(base, "source")
@@ -332,6 +399,330 @@ func TestBackupRestoreRollbackSafetySnapshot(t *testing.T) {
 	}
 	if _, err := os.Stat(backupRestoreStageDir(root)); !os.IsNotExist(err) {
 		t.Fatalf("rollback staging remained: %v", err)
+	}
+}
+
+func TestBackupRestoreReplaceCurrentWorkspacePreservesIdentityAndArchive(t *testing.T) {
+	base, root, _ := backupRestoreFixture(t)
+	manifest, repo, targetWorkspace, snapshotProfiles, saved := backupReplaceFixture(t, base, root)
+	manifest.Projects = []backupProjectManifest{{ID: "project", OriginalPath: saved.WorkingDirectory, FileCount: 1}}
+	backupFixtureWrite(t, filepath.Join(saved.WorkingDirectory, "README"), "current project")
+	backupFixtureHooks(t, manifest, func(_, payload string) {
+		backupFixtureStage(t, payload, repo, snapshotProfiles, []session{saved})
+		backupFixtureWrite(t, filepath.Join(payload, "state", "shortcuts.json"), "snapshot shortcuts")
+		backupFixtureWrite(t, filepath.Join(payload, "profiles", snapshotProfiles[0].ID, "codex", "history"), "conversation history")
+		backupFixtureWrite(t, filepath.Join(payload, "profiles", snapshotProfiles[0].ID, "sqlite", "threads.db"), "sqlite fixture")
+		backupFixtureWrite(t, filepath.Join(filepath.Dir(payload), "projects", "project", "README"), "snapshot project")
+	})
+	var stopSawReboundStage bool
+	oldStop := restoreStopReviewedHook
+	oldSessions := restoreStopSessionsHook
+	restoreStopSessionsHook = func(h harborService, ctx context.Context, _ string) ([]restoreStopSession, error) {
+		return []restoreStopSession{{ID: strings.Repeat("1", 32), Name: "old current run", Client: "codex", State: "Working"}}, nil
+	}
+	restoreStopReviewedHook = func(_ harborService, _ context.Context, _ string, ids []string) error {
+		if len(ids) != 1 || ids[0] != strings.Repeat("1", 32) {
+			t.Errorf("unexpected sessions to stop: %v", ids)
+		}
+		stage := filepath.Join(backupRestoreStageDir(root), "next")
+		registry, err := readRestoreRegistry(stage)
+		if err != nil || registry.WorkspaceID != targetWorkspace {
+			t.Errorf("replacement stop ran before Profile rebind was staged: %+v, %v", registry, err)
+		}
+		var sessions []session
+		if err := readRestoreJSON(filepath.Join(stage, "sessions.json"), &sessions); err != nil || len(sessions) != 1 {
+			t.Errorf("replacement stop ran before session rebind was staged: %v, %v", sessions, err)
+		} else if sessions[0].CodexSessionID != saved.CodexSessionID || sessions[0].Mode != saved.Mode ||
+			sessions[0].MagpieURL != saved.MagpieURL || sessions[0].MagpieModel != saved.MagpieModel ||
+			sessions[0].WorkingDirectory != saved.WorkingDirectory+".restored-"+shortBackupID("", restoreFixtureSnapshot) ||
+			sessions[0].Profile.WorkspaceID != targetWorkspace || sessions[0].RunnerPID != 0 || sessions[0].ProcessGroup != 0 {
+			t.Errorf("rebound session did not preserve connection and conversation identity: %+v", sessions[0])
+		}
+		stopSawReboundStage = true
+		return nil
+	}
+	t.Cleanup(func() { restoreStopReviewedHook, restoreStopSessionsHook = oldStop, oldSessions })
+	preview, err := (harborService{}).RestoreWorkspace(context.Background(), restoreOptions{
+		Snapshot: restoreFixtureSnapshot, ReplaceCurrentWorkspace: true, ExpectedTargetWorkspaceID: targetWorkspace,
+		RestoreProjectsToNewDirs: true, DryRun: true,
+	})
+	if err != nil || len(preview.StopSessions) != 1 || preview.StopSessions[0].ID != strings.Repeat("1", 32) {
+		t.Fatalf("replace preview did not report its reviewed sessions: %+v, %v", preview, err)
+	}
+	result, err := (harborService{}).RestoreWorkspace(context.Background(), restoreOptions{
+		Snapshot: restoreFixtureSnapshot, ReplaceCurrentWorkspace: true, ExpectedTargetWorkspaceID: targetWorkspace,
+		ExpectedStopSessionIDs: []string{strings.Repeat("1", 32)}, RestoreProjectsToNewDirs: true, StopRunning: true, Confirmed: true, SkipPreSnapshot: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stopSawReboundStage || result.Mode != restoreReplace || result.TargetWorkspaceID != targetWorkspace || result.WriteAuthorized || result.OldStateArchive == "" {
+		t.Fatalf("replacement result or stop ordering: %+v, stopped=%t", result, stopSawReboundStage)
+	}
+	registry, err := readRestoreRegistry(root)
+	if err != nil || registry.WorkspaceID != targetWorkspace || registry.Profiles[0].WorkspaceID != targetWorkspace {
+		t.Fatalf("replacement did not retain the current WorkspaceID: %+v, %v", registry, err)
+	}
+	var sessions []session
+	if err := readRestoreJSON(filepath.Join(root, "sessions.json"), &sessions); err != nil || len(sessions) != 1 ||
+		sessions[0].CodexSessionID != saved.CodexSessionID || sessions[0].MagpieURL != saved.MagpieURL || sessions[0].MagpieModel != saved.MagpieModel ||
+		sessions[0].Profile.WorkspaceID != targetWorkspace || sessions[0].RunnerPID != 0 {
+		t.Fatalf("replacement lost recovery identity or connection: %+v, %v", sessions, err)
+	}
+	if got := backupFixtureMustRead(t, filepath.Join(root, "shortcuts.json")); got != "snapshot shortcuts" {
+		t.Fatalf("snapshot state was not installed: %q", got)
+	}
+	projectTarget := saved.WorkingDirectory + ".restored-" + shortBackupID("", restoreFixtureSnapshot)
+	if got := backupFixtureMustRead(t, filepath.Join(projectTarget, "README")); got != "snapshot project" {
+		t.Fatalf("project snapshot was not restored into a new directory: %q", got)
+	}
+	if got := backupFixtureMustRead(t, filepath.Join(saved.WorkingDirectory, "README")); got != "current project" {
+		t.Fatalf("replacement overwrote the existing project: %q", got)
+	}
+	if got := backupFixtureMustRead(t, filepath.Join(root, "herdr", "startup")); got != "keep startup" {
+		t.Fatalf("remote Herdr startup entry changed: %q", got)
+	}
+	if remote, err := readRemoteWorkspace(root); err != nil || remote.ID != targetWorkspace {
+		t.Fatalf("remote workspace identity changed: %+v, %v", remote, err)
+	}
+	cfg, ok, err := readBackupConfig(root)
+	if err != nil || !ok || cfg.WriteAuthorized || cfg.ScheduleMinutes != 0 || cfg.WriterWorkspaceID != targetWorkspace || cfg.Repository != repo {
+		t.Fatalf("replacement backup handover was not paused on the current repository: %+v, %v", cfg, err)
+	}
+	archive := result.OldStateArchive
+	var oldProfiles profileRegistry
+	if err := readRestoreJSON(filepath.Join(archive, "state", "profiles.json"), &oldProfiles); err != nil || oldProfiles.WorkspaceID != targetWorkspace {
+		t.Fatalf("previous state was not retained for rollback: %+v, %v", oldProfiles, err)
+	}
+	jobID := strings.Repeat("9", 32)
+	if err := os.MkdirAll(backupReplaceJobsDir(root), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeBackupReplaceJob(root, backupReplaceJob{Request: backupReplaceRequest{JobID: jobID, SnapshotID: restoreFixtureSnapshot, TargetWorkspaceID: targetWorkspace},
+		Status: backupReplaceJobSucceeded, Result: &result}); err != nil {
+		t.Fatal(err)
+	}
+	oldSessionsHook, oldStopHook := restoreStopSessionsHook, restoreStopReviewedHook
+	restoreStopSessionsHook = func(h harborService, ctx context.Context, _ string) ([]restoreStopSession, error) {
+		return []restoreStopSession{}, nil
+	}
+	restoreStopReviewedHook = func(_ harborService, _ context.Context, _ string, _ []string) error { return nil }
+	t.Cleanup(func() { restoreStopSessionsHook, restoreStopReviewedHook = oldSessionsHook, oldStopHook })
+	var archivedRecord restoreReplaceArchive
+	if err := readRestoreJSON(filepath.Join(archive, "archive.json"), &archivedRecord); err != nil {
+		t.Fatal(err)
+	}
+	archivedRecord.JobID = jobID
+	if err := writeRestoreJSON(filepath.Join(archive, "archive.json"), archivedRecord); err != nil {
+		t.Fatal(err)
+	}
+	rolledBack, err := (harborService{}).RestoreReplacementArchive(context.Background(), jobID, strings.Repeat("8", 32), targetWorkspace, []string{}, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err = readRestoreRegistry(root)
+	if err != nil || registry.WorkspaceID != targetWorkspace || registry.Profiles[0].ID != snapshotProfiles[0].ID {
+		t.Fatalf("replacement archive rollback did not restore the previous Profile state: %+v, %v", registry, err)
+	}
+	if got := backupFixtureMustRead(t, filepath.Join(root, "shortcuts.json")); got != "current shortcuts" {
+		t.Fatalf("replacement archive rollback did not restore previous state: %q", got)
+	}
+	if got := backupFixtureMustRead(t, filepath.Join(saved.WorkingDirectory, "README")); got != "current project" {
+		t.Fatalf("replacement archive rollback changed the original project: %q", got)
+	}
+	if _, err := os.Stat(projectTarget); !os.IsNotExist(err) {
+		t.Fatalf("replacement archive rollback left new project files behind: %v", err)
+	}
+	if rolledBack.OldStateArchive == "" {
+		t.Fatal("rollback did not retain the replaced workspace state for another rollback")
+	}
+	if _, err := os.Stat(backupRestoreStageDir(root)); !os.IsNotExist(err) {
+		t.Fatalf("successful replacement left temporary staging: %v", err)
+	}
+}
+
+func TestBackupRestoreReplaceRejectsChangedTargetAndRecoversInterruptedSwitch(t *testing.T) {
+	base, root, _ := backupRestoreFixture(t)
+	manifest, repo, targetWorkspace, snapshotProfiles, saved := backupReplaceFixture(t, base, root)
+	manifest.Projects = []backupProjectManifest{{ID: "project", OriginalPath: saved.WorkingDirectory, FileCount: 1}}
+	backupFixtureWrite(t, filepath.Join(saved.WorkingDirectory, "README"), "current project")
+	currentRegistry, err := readRestoreRegistry(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backupFixtureHooks(t, manifest, func(_, payload string) {
+		backupFixtureStage(t, payload, repo, snapshotProfiles, []session{saved})
+		backupFixtureWrite(t, filepath.Join(payload, "state", "shortcuts.json"), "snapshot shortcuts")
+		backupFixtureWrite(t, filepath.Join(payload, "profiles", snapshotProfiles[0].ID, "codex", "history"), "conversation history")
+		backupFixtureWrite(t, filepath.Join(payload, "profiles", snapshotProfiles[0].ID, "sqlite", "threads.db"), "sqlite fixture")
+		backupFixtureWrite(t, filepath.Join(filepath.Dir(payload), "projects", "project", "README"), "snapshot project")
+	})
+	preview, err := (harborService{}).RestoreWorkspace(context.Background(), restoreOptions{
+		Snapshot: restoreFixtureSnapshot, ReplaceCurrentWorkspace: true, ExpectedTargetWorkspaceID: targetWorkspace, DryRun: true,
+	})
+	if err != nil || preview.TargetWorkspaceID != targetWorkspace {
+		t.Fatalf("replacement preview failed: %+v, %v", preview, err)
+	}
+	oldSessionsHook, oldStopHook := restoreStopSessionsHook, restoreStopReviewedHook
+	t.Cleanup(func() { restoreStopSessionsHook, restoreStopReviewedHook = oldSessionsHook, oldStopHook })
+	restoreStopSessionsHook = func(h harborService, ctx context.Context, _ string) ([]restoreStopSession, error) {
+		return []restoreStopSession{{ID: strings.Repeat("1", 32)}}, nil
+	}
+	checked, err := (harborService{}).RestoreWorkspace(context.Background(), restoreOptions{
+		Snapshot: restoreFixtureSnapshot, ReplaceCurrentWorkspace: true, ExpectedTargetWorkspaceID: targetWorkspace, DryRun: true,
+	})
+	if err != nil || len(checked.StopSessions) != 1 {
+		t.Fatalf("stop-list preview failed: %+v, %v", checked, err)
+	}
+	restoreStopSessionsHook = func(h harborService, ctx context.Context, _ string) ([]restoreStopSession, error) {
+		return []restoreStopSession{{ID: strings.Repeat("2", 32)}}, nil
+	}
+	restoreStopReviewedHook = func(h harborService, ctx context.Context, root string, ids []string) error {
+		t.Fatal("replacement stopped a session after its reviewed stop list changed")
+		return nil
+	}
+	if _, err := (harborService{}).RestoreWorkspace(context.Background(), restoreOptions{
+		Snapshot: restoreFixtureSnapshot, ReplaceCurrentWorkspace: true, ExpectedTargetWorkspaceID: targetWorkspace,
+		ExpectedStopSessionIDs: []string{strings.Repeat("1", 32)}, StopRunning: true, Confirmed: true,
+	}); err == nil || !strings.Contains(err.Error(), "sessions to stop changed") {
+		t.Fatalf("replacement accepted a changed stop list: %v", err)
+	}
+	restoreStopSessionsHook, restoreStopReviewedHook = oldSessionsHook, oldStopHook
+	changed := profileRegistry{Version: 1, WorkspaceID: "cccccccccccccccccccccccccccccccc", Profiles: []profile{}}
+	backupFixtureJSON(t, filepath.Join(root, "profiles.json"), changed)
+	if _, err := (harborService{}).RestoreWorkspace(context.Background(), restoreOptions{
+		Snapshot: restoreFixtureSnapshot, ReplaceCurrentWorkspace: true, ExpectedTargetWorkspaceID: targetWorkspace,
+		ExpectedStopSessionIDs: []string{}, StopRunning: true, Confirmed: true,
+	}); err == nil || !strings.Contains(err.Error(), "workspace") {
+		t.Fatalf("replacement accepted a target changed after preview: %v", err)
+	}
+	backupFixtureJSON(t, filepath.Join(root, "profiles.json"), currentRegistry)
+	backupFixtureWrite(t, filepath.Join(root, "shortcuts.json"), "current shortcuts")
+	oldStop := restoreStopReviewedHook
+	restoreStopReviewedHook = func(_ harborService, _ context.Context, _ string, _ []string) error { return nil }
+	t.Cleanup(func() { restoreStopReviewedHook = oldStop })
+	oldRename := restoreReplaceRename
+	defer func() { restoreReplaceRename = oldRename }()
+	calls := 0
+	restoreReplaceRename = func(from, to string) error {
+		calls++
+		if calls == 5 {
+			return errors.New("injected workspace switch interruption")
+		}
+		return os.Rename(from, to)
+	}
+	if _, err := (harborService{}).RestoreWorkspace(context.Background(), restoreOptions{
+		Snapshot: restoreFixtureSnapshot, ReplaceCurrentWorkspace: true, ExpectedTargetWorkspaceID: targetWorkspace,
+		ExpectedStopSessionIDs: []string{}, RestoreProjectsToNewDirs: true, StopRunning: true, Confirmed: true,
+	}); err == nil || !strings.Contains(err.Error(), "injected workspace switch interruption") {
+		t.Fatalf("expected injected switch failure, got %v", err)
+	}
+	if got := backupFixtureMustRead(t, filepath.Join(root, "shortcuts.json")); got != "current shortcuts" {
+		t.Fatalf("interrupted replacement did not roll back existing state: %q", got)
+	}
+	projectTarget := saved.WorkingDirectory + ".restored-" + shortBackupID("", restoreFixtureSnapshot)
+	if _, err := os.Stat(projectTarget); !os.IsNotExist(err) {
+		t.Fatalf("interrupted replacement left restored project files behind: %v", err)
+	}
+	registry, err := readRestoreRegistry(root)
+	if err != nil || registry.WorkspaceID != targetWorkspace || len(registry.Profiles) != len(currentRegistry.Profiles) {
+		t.Fatalf("interrupted replacement left the new state installed: %+v, %v", registry, err)
+	}
+	if _, err := os.Stat(backupRestoreStageDir(root)); !os.IsNotExist(err) {
+		t.Fatalf("successful interrupted-switch recovery left staging: %v", err)
+	}
+}
+
+func TestBackupRestoreReplaceRequiresProjectOverwriteAndArchivesPreviousFiles(t *testing.T) {
+	base, root, home := backupRestoreFixture(t)
+	manifest, repo, targetWorkspace, snapshotProfiles, saved := backupReplaceFixture(t, base, root)
+	manifest.Projects = []backupProjectManifest{{ID: "project", OriginalPath: saved.WorkingDirectory, FileCount: 1}}
+	backupFixtureWrite(t, filepath.Join(saved.WorkingDirectory, "README"), "before overwrite")
+	backupFixtureWrite(t, filepath.Join(home, ".agents", "skills", "keep"), "shared config")
+	manifest.SharedSkillsIncluded = true
+	backupFixtureHooks(t, manifest, func(_, payload string) {
+		backupFixtureStage(t, payload, repo, snapshotProfiles, []session{saved})
+		backupFixtureWrite(t, filepath.Join(payload, "profiles", snapshotProfiles[0].ID, "codex", "history"), "conversation history")
+		backupFixtureWrite(t, filepath.Join(payload, "profiles", snapshotProfiles[0].ID, "sqlite", "threads.db"), "sqlite fixture")
+		backupFixtureWrite(t, filepath.Join(filepath.Dir(payload), "projects", "project", "README"), "snapshot project")
+		backupFixtureWrite(t, filepath.Join(payload, "shared", "skills", "restored"), "must not overwrite shared config")
+	})
+	oldStopSessions, oldStop := restoreStopSessionsHook, restoreStopReviewedHook
+	restoreStopSessionsHook = func(h harborService, ctx context.Context, _ string) ([]restoreStopSession, error) {
+		return []restoreStopSession{}, nil
+	}
+	restoreStopReviewedHook = func(_ harborService, _ context.Context, _ string, _ []string) error {
+		backupFixtureWrite(t, filepath.Join(saved.WorkingDirectory, "README"), "written while stopping")
+		return nil
+	}
+	t.Cleanup(func() { restoreStopSessionsHook, restoreStopReviewedHook = oldStopSessions, oldStop })
+	result, err := (harborService{}).RestoreWorkspace(context.Background(), restoreOptions{
+		Snapshot: restoreFixtureSnapshot, ReplaceCurrentWorkspace: true, ExpectedTargetWorkspaceID: targetWorkspace,
+		ExpectedStopSessionIDs: []string{}, OverwriteProjects: true, StopRunning: true, Confirmed: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := backupFixtureMustRead(t, filepath.Join(saved.WorkingDirectory, "README")); got != "snapshot project" {
+		t.Fatalf("explicit project overwrite did not apply the snapshot: %q", got)
+	}
+	var sessions []session
+	if err := readRestoreJSON(filepath.Join(root, "sessions.json"), &sessions); err != nil || len(sessions) != 1 ||
+		sessions[0].WorkingDirectory != saved.WorkingDirectory || sessions[0].Profile.WorkspaceID != targetWorkspace ||
+		sessions[0].CodexSessionID != saved.CodexSessionID || sessions[0].RunnerPID != 0 {
+		t.Fatalf("same-path replacement did not rebind by WorkspaceID while preserving the conversation: %+v, %v", sessions, err)
+	}
+	if got := backupFixtureMustRead(t, filepath.Join(home, ".agents", "skills", "keep")); got != "shared config" {
+		t.Fatalf("replacement changed shared configuration: %q", got)
+	}
+	var archive restoreReplaceArchive
+	if err := readRestoreJSON(filepath.Join(result.OldStateArchive, "archive.json"), &archive); err != nil || len(archive.ProjectFiles) != 1 || !archive.ProjectFiles[0].HadOld {
+		t.Fatalf("old project file is not recorded in replacement archive: %+v, %v", archive, err)
+	}
+	oldFile := filepath.Join(result.OldStateArchive, archive.ProjectFiles[0].ArchivePath)
+	if got := backupFixtureMustRead(t, oldFile); got != "written while stopping" {
+		t.Fatalf("replacement archive did not preserve the prior project file: %q", got)
+	}
+}
+
+func TestBackupRestoreReplaceRejectsProjectTargetChangedAfterPreview(t *testing.T) {
+	base, root, _ := backupRestoreFixture(t)
+	manifest, repo, targetWorkspace, profiles, saved := backupReplaceFixture(t, base, root)
+	manifest.Projects = []backupProjectManifest{{ID: "project", OriginalPath: saved.WorkingDirectory, FileCount: 1}}
+	backupFixtureHooks(t, manifest, func(extract, payload string) {
+		backupFixtureStage(t, payload, repo, profiles, []session{saved})
+		backupFixtureWrite(t, filepath.Join(payload, "profiles", profiles[0].ID, "codex", "history"), "conversation history")
+		backupFixtureWrite(t, filepath.Join(payload, "profiles", profiles[0].ID, "sqlite", "threads.db"), "sqlite fixture")
+		backupFixtureWrite(t, filepath.Join(filepath.Dir(payload), "projects", "project", "README"), "snapshot project")
+	})
+	preview, err := (harborService{}).RestoreWorkspace(context.Background(), restoreOptions{
+		Snapshot: restoreFixtureSnapshot, ReplaceCurrentWorkspace: true, ExpectedTargetWorkspaceID: targetWorkspace,
+		RestoreProjectsToNewDirs: true, DryRun: true,
+	})
+	if err != nil || len(preview.Projects) != 1 || !preview.Projects[0].WillWrite {
+		t.Fatalf("project replacement preview failed: %+v, %v", preview, err)
+	}
+	projectTarget := preview.Projects[0].TargetPath
+	backupFixtureWrite(t, filepath.Join(projectTarget, "raced"), "user data")
+	oldStopSessions, oldStop := restoreStopSessionsHook, restoreStopReviewedHook
+	restoreStopSessionsHook = func(h harborService, ctx context.Context, _ string) ([]restoreStopSession, error) {
+		return []restoreStopSession{}, nil
+	}
+	restoreStopReviewedHook = func(_ harborService, _ context.Context, _ string, _ []string) error {
+		t.Fatal("replacement stopped sessions after its reviewed project target changed")
+		return nil
+	}
+	t.Cleanup(func() { restoreStopSessionsHook, restoreStopReviewedHook = oldStopSessions, oldStop })
+	_, err = (harborService{}).RestoreWorkspace(context.Background(), restoreOptions{
+		Snapshot: restoreFixtureSnapshot, ReplaceCurrentWorkspace: true, ExpectedTargetWorkspaceID: targetWorkspace,
+		ExpectedStopSessionIDs: []string{}, RestoreProjectsToNewDirs: true,
+		ExpectedProjectTargets: map[string]string{saved.WorkingDirectory: projectTarget}, StopRunning: true, Confirmed: true,
+	})
+	if err == nil || !strings.Contains(err.Error(), "non-empty") {
+		t.Fatalf("replacement accepted a new non-empty project target after preview: %v", err)
+	}
+	if got := backupFixtureMustRead(t, filepath.Join(projectTarget, "raced")); got != "user data" {
+		t.Fatalf("replacement modified the raced project target: %q", got)
 	}
 }
 
@@ -1170,8 +1561,14 @@ func TestBackupRestoreWorkspaceIdentityGate(t *testing.T) {
 	if err != nil || target.mode != restoreRollback || target.workspaceID != restoreFixtureWorkspace {
 		t.Fatalf("initialized workspace was not recognized: %#v, %v", target, err)
 	}
+	if _, err := classifyRestoreTargetMode(root, m, nil, true); err == nil || !strings.Contains(err.Error(), "use the existing rollback flow") {
+		t.Fatalf("same-workspace snapshot was accepted for replacement: %v", err)
+	}
 	foreignID := m
 	foreignID.SourceWorkspaceID = strings.Repeat("e", 32)
+	if replace, err := classifyRestoreTargetMode(root, foreignID, nil, true); err != nil || replace.mode != restoreReplace || replace.workspaceID != restoreFixtureWorkspace {
+		t.Fatalf("foreign snapshot did not target the current workspace by ID: %+v, %v", replace, err)
+	}
 	for _, foreign := range []backupManifest{foreignID, backupFixtureManifest(filepath.Join(base, "another-harbor"))} {
 		if _, err := classifyRestoreTarget(root, foreign, nil); err == nil || !strings.Contains(err.Error(), "unrelated state") {
 			t.Errorf("accepted foreign workspace %s at %s: %v", foreign.SourceWorkspaceID, foreign.SourceBridgeHome, err)

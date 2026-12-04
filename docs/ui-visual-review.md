@@ -59,6 +59,12 @@ CNB 定向复看覆盖 Snapshots & backup、恢复与移除、Sessions、Extensi
 
 已在 macOS arm64 完成 Go 四尺寸 × 彩色/`NO_COLOR`/`ASCII` 零溢出与鼠标热区单测，并通过隔离真实 Herdr `0.9.5` / tmux 四尺寸门禁 `bridge/tests/backup_popup.py` 捕获 9 帧脱敏 ANSI 逐帧核对排版与截断边界。Unicode 15 PNG 重渲染、Linux 弹窗视觉捕获与原生终端像素截图待补。
 
+### Replace current workspace（2026-12-05）
+
+新增确认页复用固定标题、滚动主体、`choiceRow` 项目处理选项和固定底栏。宽屏显示来源/目标 WorkspaceID、将替换的状态、完整待停会话清单与项目处理；窄屏通过 `PgUp/PgDn` 查看长列表和完整说明，底栏始终可见。项目默认恢复到新同级目录；原目录覆盖另有明确选项和第二次确认。
+
+Go 渲染回归覆盖外层及 Herdr 内层八种尺寸（`160×45`、`105×33`、`100×30`、`57×21`、`80×24`、`41×16`、`60×24`、`46×15`）及彩色、`NO_COLOR`、ASCII。尚无本页真实 Herdr/tmux 捕获或 Unicode 15 PNG 目视证据；mock 画面不作为实机验收。
+
 ## 冲突恢复目标选择与 `Sessions` 停机冲突提示（2026-12-01）
 
 `Choose recovery target` 接入 `bridge/app_ui.go` 新增的共享单选控件 `choiceRow`，延续 Harbor 深灰底色、`> ` + `brand` 光标、`selBg` 鼠标悬停与固定两行底栏：未选态以 `  ○ [1]` / `  ○ [2]` 与 `warn` 顶部提示明确区分于静态说明，选定后切换为同高度 `section` 提示与 `> ● [1]` / `> ● [2]`（ASCII 退化 `  ( )` / `> (*)`，禁用态退化 `  ×` / `  (x)` + `unavailable` 且隐藏角标），切换选项时行位置零跳动。候选项以 `shortConversationID`、时间戳和（Codex/AGY）标题横向串联并按单元格宽度无折行截断，右侧热区止于滚动条列之前。高度 `>= 16` 时使用 `groupBand("Session", "")` 将交互选择区与只读 `Profile`/`Project`/`Client`/`Connection` 字段清晰区隔，`44×12` 与 `60×24`（内层 `46×15`）紧凑高度省略横条确保双候选与底栏完整可见。`Sessions` 宽屏右栏对可二选一的停机冲突在告警行下以单行 `value` 色展示 `Press Enter to choose which conversation to resume.`（最小分栏右宽 54 列内不截断，搜索焦态自动隐藏）。

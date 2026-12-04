@@ -980,6 +980,12 @@ func TestBackupCoreCLI(t *testing.T) {
 	if !bytes.Contains(backupTestRead(t, out.Name()), []byte("Usage: ah backup snapshots")) {
 		t.Fatal("missing snapshots help")
 	}
+	if err := backupCommand([]string{"replace-rollback", "--help"}); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(backupTestRead(t, out.Name()), []byte("Usage: ah backup replace-rollback")) {
+		t.Fatal("missing replacement rollback help")
+	}
 	oldDaemon := backupDaemonSubcommand
 	defer func() { backupDaemonSubcommand = oldDaemon }()
 	called := false

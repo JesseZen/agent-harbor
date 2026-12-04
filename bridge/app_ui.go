@@ -825,7 +825,23 @@ func textInputView(input textinput.Model) string {
 		styles.Focused = textinput.StyleState{}
 		styles.Blurred = textinput.StyleState{}
 		styles.Cursor.Color = nil
+		styles.Cursor.Blink = false
 		input.SetStyles(styles)
+		view := input.View()
+		start := strings.Index(view, "\x1b[7m")
+		if start >= 0 {
+			end := strings.Index(view[start:], "\x1b[m")
+			if end >= 0 {
+				end += start
+				cursorText := ""
+				value := input.Value()
+				if input.Position() < len([]rune(value)) || value == "" && input.Placeholder != "" {
+					cursorText = view[start+len("\x1b[7m") : end]
+				}
+				return view[:start] + "|" + cursorText + view[end+len("\x1b[m"):]
+			}
+		}
+		return strings.ReplaceAll(view, "\x1b[m", "")
 	}
 	return input.View()
 }

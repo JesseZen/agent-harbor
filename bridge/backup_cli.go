@@ -25,6 +25,7 @@ const backupUsage = `Usage: ah backup <command> [options]
   now, run    Create a snapshot
   snapshots   List completed snapshots
   prune       Apply this workspace's retention policy
+  replace-rollback Restore a saved pre-replacement workspace archive
   daemon      Manage scheduled backups
 
 Run ah backup <command> --help for its options.
@@ -223,6 +224,38 @@ func backupCommand(args []string) error {
 				action = "Would remove"
 			}
 			return result, fmt.Sprintf("%s %d snapshots\n", action, result.RemovedCount), err
+		}
+	case "replace-rollback":
+		jobID := flags.String("job-id", "", "Completed replacement job ID whose prior-state archive should be restored")
+		yes := flags.Bool("yes", false, "Confirm stopping reviewed sessions and restoring the archive")
+		run = func() (any, string, error) {
+			if *jobID == "" {
+				return nil, "", errors.New("--job-id is required")
+			}
+			root, err := bridgeHome()
+			if err != nil {
+				return nil, "", err
+			}
+			job, archive, _, err := replacementArchiveForJob(root, *jobID)
+			if err != nil {
+				return nil, "", err
+			}
+			plan, err := service.RestoreReplacementArchive(ctx, *jobID, "", job.Request.TargetWorkspaceID, nil, false, false)
+			if err != nil {
+				return nil, "", err
+			}
+			plan.Projects = summarizeArchivedProjects(archive.ProjectFiles)
+			if !*yes {
+				return plan, formatReplacementRollbackPreview(plan) + "Pass --yes to start this server-side rollback.\n", nil
+			}
+			request := backupReplaceRequest{RollbackArchiveJobID: *jobID, SnapshotID: plan.SnapshotID,
+				TargetWorkspaceID: plan.TargetWorkspaceID, ExpectedStopSessionIDs: restoreSessionIDs(plan.StopSessions),
+				StopManagedMagpie: plan.StopManagedMagpie}
+			rollbackJob, err := startBackupReplaceJob(request)
+			if err != nil {
+				return rollbackJob, "", err
+			}
+			return rollbackJob, fmt.Sprintf("Workspace rollback job %s started on the server. Reopen Snapshots & backup to check its result.\n", rollbackJob.Request.JobID), nil
 		}
 	default:
 		return errors.New("unknown backup command; see 'ah backup --help'")

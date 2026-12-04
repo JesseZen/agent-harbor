@@ -35,7 +35,17 @@ func init() {
 type harborBackupUIController struct{}
 
 func (harborBackupUIController) Overview(ctx context.Context) (backupOverview, error) {
-	return (harborService{}).BackupOverview(ctx)
+	ov, err := (harborService{}).BackupOverview(ctx)
+	if err != nil {
+		return ov, err
+	}
+	job, jobErr := latestBackupReplaceJob(ov.BridgeHome)
+	if jobErr != nil {
+		ov.RepositoryNotice = jobErr.Error()
+	} else {
+		ov.LatestReplacement = job
+	}
+	return ov, nil
 }
 
 func (harborBackupUIController) Init(ctx context.Context, req backupInitRequest) (backupConfig, error) {
@@ -106,6 +116,33 @@ func (harborBackupUIController) ExecuteRollback(ctx context.Context, snapshotID 
 		}
 	}
 	return res, nil
+}
+
+func (harborBackupUIController) PreviewReplace(ctx context.Context, snapshotID, targetWorkspaceID string, restoreProjects, overwriteProjects bool) (restoreResult, error) {
+	return (harborService{}).RestoreWorkspace(ctx, restoreOptions{
+		Snapshot: snapshotID, ReplaceCurrentWorkspace: true, ExpectedTargetWorkspaceID: targetWorkspaceID,
+		RestoreProjectsToNewDirs: restoreProjects, OverwriteProjects: overwriteProjects, DryRun: true,
+	})
+}
+
+func (harborBackupUIController) StartReplace(_ context.Context, request backupReplaceRequest) (backupReplaceJob, error) {
+	return startBackupReplaceJob(request)
+}
+
+func (harborBackupUIController) ReplaceJob(_ context.Context, jobID string) (backupReplaceJob, error) {
+	root, err := bridgeHome()
+	if err != nil {
+		return backupReplaceJob{}, err
+	}
+	job, err := readBackupReplaceJob(root, jobID)
+	if err != nil || job.Status != backupReplaceJobRunning {
+		return job, err
+	}
+	held, err := restoreFileLockHeld(backupReplaceJobLockPath(root))
+	if err != nil || held {
+		return job, err
+	}
+	return reconcileInterruptedBackupReplace(root, job)
 }
 
 var backupDaemonStartForConfig = startBackupDaemon

@@ -362,6 +362,9 @@ func (r *restoreRebind) write(root, next string, opts restoreOptions, result *re
 				if err := rebindIsolatedClient(root, next, p.ID, c, result); err != nil {
 					return err
 				}
+				if result.Mode != restoreRollback && !restoredProfileCredentialsPresent(next, p.ID, *c) {
+					result.ManualSteps = append(result.ManualSteps, fmt.Sprintf("No file-backed credentials were restored for %s Profile %s; review the environment or sign in before resuming.", c.Client, p.ID))
+				}
 			} else {
 				path, restored := r.existing[key]
 				if restored {
@@ -373,7 +376,7 @@ func (r *restoreRebind) write(root, next string, opts restoreOptions, result *re
 					if c.Client == "codex" && c.SQLite != "" && oldHome != "" && oldHome != c.Home {
 						rebindCodexSQLiteRolloutPaths(root, c.SQLite, oldHome, c.Home, result)
 					}
-				} else if result.Mode == restoreCrossHost || incomplete[key] || !restoredClientVerified(*c, false) {
+				} else if result.Mode == restoreCrossHost || result.Mode == restoreReplace || incomplete[key] || !restoredClientVerified(*c, false) {
 					c.HomeIdentity, c.SQLiteIdentity, c.RuntimeIdentity = "", "", ""
 					result.ManualSteps = append(result.ManualSteps, fmt.Sprintf("Review existing %s environment for Profile %s before launch.", c.Client, p.ID))
 				}
@@ -416,6 +419,35 @@ func (r *restoreRebind) write(root, next string, opts restoreOptions, result *re
 		return err
 	}
 	return writeStateFile(filepath.Join(next, "sessions.json"), append(data, '\n'))
+}
+
+func restoredProfileCredentialsPresent(next, profileID string, client profileClientHome) bool {
+	root := filepath.Join(next, "profiles", profileID, clientNameSubdir(client.Client))
+	switch client.Client {
+	case "codex":
+		for _, path := range []string{filepath.Join(root, "auth.json"), filepath.Join(root, "accounts")} {
+			if _, err := os.Lstat(path); err == nil {
+				return true
+			}
+		}
+	case claudeClient:
+		entries, err := os.ReadDir(root)
+		if err == nil {
+			for _, entry := range entries {
+				if strings.HasPrefix(strings.ToLower(entry.Name()), ".credentials") {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func clientNameSubdir(client string) string {
+	if client == "codex" || client == claudeClient {
+		return client
+	}
+	return ""
 }
 
 func rebindIsolatedClient(root, next, profileID string, c *profileClientHome, result *restoreResult) error {
@@ -578,7 +610,7 @@ func rebindManagedMagpie(root, next string, m backupManifest, result *restoreRes
 		return "", nil
 	}
 	if !m.IncludeCredentials {
-		if result.Mode == restoreRollback {
+		if result.Mode == restoreRollback || result.Mode == restoreReplace {
 			staged := managedLayoutFor(filepath.Join(next, "magpie"))
 			if _, err := os.Lstat(staged.Record); err == nil {
 				return managedLayoutFor(filepath.Join(root, "magpie")).DataDir, nil
@@ -754,6 +786,59 @@ func restoredClientVerified(c profileClientHome, staged bool) bool {
 		}
 	}
 	return c.HomeIdentity != ""
+}
+
+func refreshReboundProjectIdentities(next string) error {
+	path := filepath.Join(next, "sessions.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var sessions []session
+	if err := json.Unmarshal(data, &sessions); err != nil {
+		return err
+	}
+	extras := extractUnknownSessionFields(data, sessions)
+	registry, err := readRestoreRegistry(next)
+	if err != nil {
+		return err
+	}
+	clients := map[string]profileClientHome{}
+	isolated := map[string]bool{}
+	for _, profile := range registry.Profiles {
+		isolated[profile.ID] = profile.Kind == profileIsolated
+		for _, client := range profile.Clients {
+			clients[restoreClientKey(profile.ID, client.ID)] = client
+		}
+	}
+	for i := range sessions {
+		session := &sessions[i]
+		if session.Profile == nil || !isolated[session.Profile.ProfileID] {
+			continue
+		}
+		client := clients[restoreClientKey(session.Profile.ProfileID, session.Profile.EnvironmentID)]
+		projectID, err := observedDirectoryIdentity(session.WorkingDirectory)
+		if err != nil {
+			continue
+		}
+		switch {
+		case session.ClaudeEnvironment != nil && client.Client == claudeClient:
+			session.ClaudeEnvironment.ConfigDir = client.Home
+			session.ClaudeEnvironment.ConfigIdentity = client.HomeIdentity
+			session.ClaudeEnvironment.ProjectIdentity = projectID
+		case session.AGYEnvironment != nil && client.Client == agyClient:
+			historyID, err := profileDirectory(filepath.Join(client.Home, ".gemini", "antigravity-cli"), false)
+			if err == nil {
+				session.AGYEnvironment.ProjectIdentity = projectID
+				session.AGYEnvironment.HistoryIdentity = historyID
+			}
+		}
+	}
+	data, err = marshalSessionsPreservingUnknown(sessions, extras)
+	if err != nil {
+		return err
+	}
+	return writeStateFile(path, append(data, '\n'))
 }
 
 func (r restoreRebind) installHooks(ctx context.Context, root string, result *restoreResult) {
@@ -1001,7 +1086,7 @@ func planRestoreOverlays(extract, payload, home string, opts restoreOptions, loc
 			result.ManualSteps = append(result.ManualSteps, fmt.Sprintf("Reconnect the linked Git worktree at %s to its original repository.", plan.TargetPath))
 		}
 	}
-	if opts.HarborOnly {
+	if opts.HarborOnly || opts.ReplaceCurrentWorkspace {
 		return overlays, nil
 	}
 	protected := restoreStoragePaths(result.TargetBridgeHome, local, opts)

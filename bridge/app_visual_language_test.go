@@ -10,18 +10,26 @@ import (
 func TestSearchBoxSharesPlaceholderAndKeyboardCursor(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	field := textinput.New()
+	field.Prompt = ""
 	field.SetValue("abc")
 	field.CursorStart()
 	field.Focus()
+	if got := textInputView(field); got != "|abc" {
+		t.Fatalf("NO_COLOR text input cursor = %q, want a plain insertion caret", got)
+	}
 	p := newUIPage(40, 12)
 	p.search(field.Value(), "Search clients…", true, field)
-	if !strings.Contains(ansi.Strip(strings.Join(p.Lines, "\n")), "⌕ abc") {
+	if !strings.Contains(ansi.Strip(strings.Join(p.Lines, "\n")), "⌕ |abc") {
 		t.Fatal(p.Lines)
 	}
 	if p.target(3, 1) != "search" {
 		t.Fatal("search is not clickable")
 	}
 	field.SetValue("")
+	field.Placeholder = "Search clients…"
+	if got := textInputView(field); got != "|Search clients…" {
+		t.Fatalf("NO_COLOR placeholder cursor = %q, want a plain insertion caret", got)
+	}
 	p = newUIPage(40, 12)
 	p.search("", "Search clients…", true, field)
 	if !strings.Contains(ansi.Strip(strings.Join(p.Lines, "\n")), "Search clients…") {

@@ -113,6 +113,7 @@ type backupOverview struct {
 	Status            backupStatus       `json:"status"`
 	Daemon            backupDaemonStatus `json:"daemon"`
 	Tools             []backupToolStatus `json:"tools"`
+	LatestReplacement *backupReplaceJob  `json:"latest_replacement,omitempty"`
 }
 
 type backupManagedMagpie struct {
@@ -263,28 +264,35 @@ type restoreProjectPlan struct {
 }
 
 type restoreOptions struct {
-	Snapshot          string
-	Repository        string
-	PasswordFile      string
-	PasswordFromStdin []byte
-	SavePassword      bool
-	RcloneConfig      string
-	OCITokenFile      string
-	SaveOCITokenFile  bool
-	MapDirs           map[string]string // clean canonical OLD -> NEW
-	ProjectsRoot      string
-	HarborOnly        bool
-	OverwriteProjects bool
-	OverwriteShared   bool
-	StopRunning       bool
-	SkipPreSnapshot   bool
-	DryRun            bool
-	Confirmed         bool
-	backendProtected  backupPaths
+	Snapshot                  string
+	Repository                string
+	PasswordFile              string
+	PasswordFromStdin         []byte
+	SavePassword              bool
+	RcloneConfig              string
+	OCITokenFile              string
+	SaveOCITokenFile          bool
+	MapDirs                   map[string]string // clean canonical OLD -> NEW
+	ProjectsRoot              string
+	HarborOnly                bool
+	OverwriteProjects         bool
+	OverwriteShared           bool
+	StopRunning               bool
+	ReplaceCurrentWorkspace   bool
+	ExpectedTargetWorkspaceID string
+	ExpectedStopSessionIDs    []string
+	ExpectedStopManagedMagpie bool
+	RestoreProjectsToNewDirs  bool
+	ExpectedProjectTargets    map[string]string
+	ReplacementJobID          string
+	SkipPreSnapshot           bool
+	DryRun                    bool
+	Confirmed                 bool
+	backendProtected          backupPaths
 }
 
 type restoreResult struct {
-	Mode                string               `json:"mode"` // "rollback" | "cross_host_restore"
+	Mode                string               `json:"mode"` // "rollback" | "cross_host_restore" | "replace_current_workspace"
 	DryRun              bool                 `json:"dry_run"`
 	SnapshotID          string               `json:"snapshot_id"`
 	ShortID             string               `json:"short_id"`
@@ -294,12 +302,50 @@ type restoreResult struct {
 	TargetBridgeHome    string               `json:"target_bridge_home"`
 	ReboundProfiles     int                  `json:"rebound_profiles"`
 	RestoredSessions    int                  `json:"restored_sessions"`
+	StopSessions        []restoreStopSession `json:"stop_sessions,omitempty"`
+	StopManagedMagpie   bool                 `json:"stop_managed_magpie,omitempty"`
+	OldStateArchive     string               `json:"old_state_archive,omitempty"`
 	Projects            []restoreProjectPlan `json:"projects,omitempty"`
 	WriteAuthorized     bool                 `json:"write_authorized"`
 	Warnings            []string             `json:"warnings,omitempty"`
 	ManualSteps         []string             `json:"manual_steps,omitempty"`
 	Manifest            *backupManifest      `json:"manifest,omitempty"`
 }
+
+type restoreStopSession struct {
+	ID     string `json:"id"`
+	Name   string `json:"name,omitempty"`
+	Client string `json:"client,omitempty"`
+	State  string `json:"state"`
+}
+
+type backupReplaceRequest struct {
+	JobID                  string            `json:"job_id,omitempty"`
+	RollbackArchiveJobID   string            `json:"rollback_archive_job_id,omitempty"`
+	SnapshotID             string            `json:"snapshot_id"`
+	TargetWorkspaceID      string            `json:"target_workspace_id"`
+	RestoreProjects        bool              `json:"restore_projects,omitempty"`
+	OverwriteProjects      bool              `json:"overwrite_projects,omitempty"`
+	ExpectedStopSessionIDs []string          `json:"expected_stop_session_ids"`
+	StopManagedMagpie      bool              `json:"stop_managed_magpie,omitempty"`
+	ProjectTargets         map[string]string `json:"project_targets,omitempty"`
+}
+
+type backupReplaceJob struct {
+	Request    backupReplaceRequest `json:"request"`
+	Status     string               `json:"status"`
+	StartedAt  time.Time            `json:"started_at"`
+	FinishedAt *time.Time           `json:"finished_at,omitempty"`
+	Error      string               `json:"error,omitempty"`
+	Result     *restoreResult       `json:"result,omitempty"`
+}
+
+const (
+	backupReplaceJobRunning   = "running"
+	backupReplaceJobSucceeded = "succeeded"
+	backupReplaceJobFailed    = "failed"
+	backupReplaceJobRecovered = "recovered"
+)
 
 // backupUIController decouples the Settings › Snapshots & backup TUI model from
 // live subprocess execution so UI unit tests and parallel development stay fast and deterministic.
@@ -311,6 +357,9 @@ type backupUIController interface {
 	ListSnapshots(ctx context.Context, limit int) ([]backupSnapshot, error)
 	PreviewRestore(ctx context.Context, snapshotID string, overwriteProjects bool) (restoreResult, error)
 	ExecuteRollback(ctx context.Context, snapshotID string, overwriteProjects, stopRunning bool) (restoreResult, error)
+	PreviewReplace(ctx context.Context, snapshotID, targetWorkspaceID string, restoreProjects, overwriteProjects bool) (restoreResult, error)
+	StartReplace(ctx context.Context, request backupReplaceRequest) (backupReplaceJob, error)
+	ReplaceJob(ctx context.Context, jobID string) (backupReplaceJob, error)
 }
 
 func defaultBackupRetention() backupRetention {

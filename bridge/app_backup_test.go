@@ -34,8 +34,10 @@ type fakeBackupUIController struct {
 	runRes backupRunResult
 	runErr error
 
-	previewRes restoreResult
-	previewErr error
+	previewRes        restoreResult
+	previewErr        error
+	replacePreviewRes restoreResult
+	replacePreviewErr error
 
 	rollbackRes restoreResult
 	rollbackErr error
@@ -54,6 +56,13 @@ type fakeBackupUIController struct {
 		overwriteProjects bool
 		stopRunning       bool
 	}
+	replacePreviewCalls []struct {
+		snapshotID, targetWorkspaceID      string
+		restoreProjects, overwriteProjects bool
+	}
+	replaceRequests []backupReplaceRequest
+	replaceJob      backupReplaceJob
+	replaceJobErr   error
 }
 
 func (f *fakeBackupUIController) Overview(_ context.Context) (backupOverview, error) {
@@ -180,6 +189,64 @@ func (f *fakeBackupUIController) ExecuteRollback(_ context.Context, snapshotID s
 		res.SnapshotID = snapshotID
 	}
 	return res, nil
+}
+
+func (f *fakeBackupUIController) PreviewReplace(_ context.Context, snapshotID, targetWorkspaceID string, restoreProjects, overwriteProjects bool) (restoreResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.replacePreviewCalls = append(f.replacePreviewCalls, struct {
+		snapshotID, targetWorkspaceID      string
+		restoreProjects, overwriteProjects bool
+	}{snapshotID, targetWorkspaceID, restoreProjects, overwriteProjects})
+	if f.replacePreviewErr != nil {
+		return restoreResult{}, f.replacePreviewErr
+	}
+	res := f.replacePreviewRes
+	res.DryRun, res.SnapshotID, res.TargetWorkspaceID = true, snapshotID, targetWorkspaceID
+	for i := range res.Projects {
+		res.Projects[i].WillWrite = restoreProjects || overwriteProjects
+		if restoreProjects {
+			res.Projects[i].TargetPath = res.Projects[i].SourcePath + ".restored-" + shortBackupID("", snapshotID)
+		} else {
+			res.Projects[i].TargetPath = res.Projects[i].SourcePath
+		}
+		if overwriteProjects {
+			res.Projects[i].ExistingNonEmpty = true
+		}
+	}
+	return res, nil
+}
+
+func (f *fakeBackupUIController) StartReplace(_ context.Context, request backupReplaceRequest) (backupReplaceJob, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	request.ExpectedStopSessionIDs = append([]string{}, request.ExpectedStopSessionIDs...)
+	f.replaceRequests = append(f.replaceRequests, request)
+	if f.replaceJobErr != nil {
+		return backupReplaceJob{}, f.replaceJobErr
+	}
+	job := f.replaceJob
+	if job.Request.JobID == "" {
+		job.Request = request
+		job.Request.JobID = "fixture-replace-job"
+	}
+	if job.Status == "" {
+		job.Status = backupReplaceJobSucceeded
+		job.Result = &restoreResult{SnapshotID: request.SnapshotID, TargetWorkspaceID: request.TargetWorkspaceID,
+			OldStateArchive: "/tmp/harbor/backup/replace-archives/test"}
+	}
+	return job, nil
+}
+
+func (f *fakeBackupUIController) ReplaceJob(_ context.Context, jobID string) (backupReplaceJob, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.replaceJobErr != nil {
+		return backupReplaceJob{}, f.replaceJobErr
+	}
+	job := f.replaceJob
+	job.Request.JobID = jobID
+	return job, nil
 }
 
 func settleSettings(m settingsModel, cmd tea.Cmd) settingsModel {
@@ -763,6 +830,138 @@ func TestBackupTUIPreviewGenerationAndBusyClose(t *testing.T) {
 	}
 }
 
+func TestBackupTUIReplaceForeignWorkspaceAndCancel(t *testing.T) {
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", t.TempDir())
+	fake := configuredFakeBackupController()
+	fake.snapshots[0].WorkspaceID = strings.Repeat("a", 32)
+	fake.overview.WorkspaceID = strings.Repeat("b", 32)
+	stopSessions := make([]restoreStopSession, 12)
+	for i := range stopSessions {
+		id := strconv.FormatInt(int64(i+1), 16)
+		stopSessions[i] = restoreStopSession{ID: strings.Repeat(id, 32), Name: "active task " + strconv.Itoa(i+1), Client: "codex", State: "Working"}
+	}
+	fake.replacePreviewRes = restoreResult{
+		Mode: restoreReplace, SourceWorkspaceID: fake.snapshots[0].WorkspaceID,
+		StopSessions: stopSessions,
+		Projects:     []restoreProjectPlan{{SourcePath: "/old/project", TargetPath: "/old/project.restored", FileCount: 4, WillWrite: true}},
+	}
+	withFakeBackupController(t, fake)
+	m := newSettingsModel()
+	m.width, m.height, m.backupOpen = 105, 33, true
+	m.backup.overview = fake.overview
+	m.backup.snapshots = append([]backupSnapshot(nil), fake.snapshots...)
+	m.backup.cursor = backupConfigRowCount
+	page := ansi.Strip(m.View().Content)
+	if !strings.Contains(page, "w Replace workspace") {
+		t.Fatalf("foreign snapshot is missing the separate replace action:\n%s", page)
+	}
+	if m.backupCanReplace(backupSnapshot{WorkspaceID: fake.overview.WorkspaceID}) || m.backupCanReplace(backupSnapshot{}) {
+		t.Fatal("same-workspace or unknown-workspace snapshots exposed replacement")
+	}
+
+	next, cmd := m.Update(uiKey("w"))
+	m = settleSettings(next.(settingsModel), cmd)
+	if m.backup.mode != backupModeReplace || len(fake.replacePreviewCalls) != 1 {
+		t.Fatalf("replace action did not open its independent preview: mode=%q previews=%+v", m.backup.mode, fake.replacePreviewCalls)
+	}
+	view := ansi.Strip(m.View().Content)
+	for _, want := range []string{"Snapshot workspace:", "Current workspace:", "Will replace Harbor state", "Sessions to stop: 12", "active task 1", "Restore into new sibling directories", "project.restored", "PgUp/PgDn scroll"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("replace confirmation missing %q:\n%s", want, view)
+		}
+	}
+	fullPage := strings.Join(m.backupContent().Lines, "\n")
+	if !strings.Contains(fullPage, "active task 12") || strings.Contains(fullPage, "+9 more") {
+		t.Fatalf("replacement confirmation did not retain the complete stop list:\n%s", fullPage)
+	}
+	m.width, m.height = 60, 24
+	next, _ = m.Update(tea.WindowSizeMsg{Width: m.width, Height: m.height})
+	m = next.(settingsModel)
+	for i := 0; i < 5; i++ {
+		next, _ = m.Update(uiKey("pgdown"))
+		m = next.(settingsModel)
+	}
+	view = ansi.Strip(m.View().Content)
+	if !strings.Contains(view, "active task 12") || !strings.Contains(view, "Replace workspace") {
+		t.Fatalf("replacement stop list could not be scrolled to its end with the fixed footer intact:\n%s", view)
+	}
+	if !strings.Contains(m.View().Content, "backup:replace:execute") && !strings.Contains(view, "Replace workspace") {
+		t.Fatalf("replace action footer missing:\n%s", view)
+	}
+	next, _ = m.Update(uiKey("esc"))
+	m = next.(settingsModel)
+	if m.backup.mode != backupModeMain || len(fake.replaceRequests) != 0 {
+		t.Fatal("cancelling replacement changed workspace or launched a job")
+	}
+}
+
+func TestBackupTUIReplaceUsesReviewedPreviewAndServerJob(t *testing.T) {
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", t.TempDir())
+	fake := configuredFakeBackupController()
+	fake.snapshots[0].WorkspaceID = strings.Repeat("a", 32)
+	fake.overview.WorkspaceID = strings.Repeat("b", 32)
+	fake.replacePreviewRes = restoreResult{
+		Mode: restoreReplace, SourceWorkspaceID: fake.snapshots[0].WorkspaceID,
+		StopSessions: []restoreStopSession{{ID: strings.Repeat("1", 32), Name: "active task"}},
+		Projects:     []restoreProjectPlan{{SourcePath: "/old/project", TargetPath: "/old/project.restored", FileCount: 4, WillWrite: true}},
+	}
+	withFakeBackupController(t, fake)
+	m := newSettingsModel()
+	m.width, m.height, m.backupOpen = 105, 33, true
+	m.backup.overview, m.backup.snapshots, m.backup.cursor = fake.overview, append([]backupSnapshot(nil), fake.snapshots...), backupConfigRowCount
+	next, cmd := m.Update(uiKey("w"))
+	m = settleSettings(next.(settingsModel), cmd)
+	next, cmd = m.Update(uiKey("3"))
+	m = settleSettings(next.(settingsModel), cmd)
+	if len(fake.replacePreviewCalls) != 2 || fake.replacePreviewCalls[1].restoreProjects || !fake.replacePreviewCalls[1].overwriteProjects {
+		t.Fatalf("overwrite choice did not refresh the bound preview: %+v", fake.replacePreviewCalls)
+	}
+	next, _ = m.Update(uiKey("o"))
+	m = next.(settingsModel)
+	next, cmd = m.Update(uiKey("enter"))
+	m = settleSettings(next.(settingsModel), cmd)
+	if len(fake.replaceRequests) != 1 {
+		t.Fatalf("expected one server-side job, got %+v", fake.replaceRequests)
+	}
+	request := fake.replaceRequests[0]
+	if request.SnapshotID != fake.snapshots[0].ID || request.TargetWorkspaceID != fake.overview.WorkspaceID ||
+		request.RestoreProjects || !request.OverwriteProjects || request.StopManagedMagpie ||
+		len(request.ExpectedStopSessionIDs) != 1 || request.ExpectedStopSessionIDs[0] != strings.Repeat("1", 32) {
+		t.Fatalf("replacement job did not preserve reviewed choices: %+v", request)
+	}
+	if request.ProjectTargets["/old/project"] != "/old/project" {
+		t.Fatalf("overwrite target was not bound to its preview: %+v", request.ProjectTargets)
+	}
+	if m.backup.mode != backupModeMain || m.backup.busy || !strings.Contains(m.backup.notice, "Workspace replaced") {
+		t.Fatalf("completed server-side job was not surfaced after reconnect: %+v", m.backup)
+	}
+}
+
+func TestBackupTUIReconnectShowsReplacementResultAndReviewSteps(t *testing.T) {
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", t.TempDir())
+	fake := configuredFakeBackupController()
+	fake.overview.LatestReplacement = &backupReplaceJob{
+		Request: backupReplaceRequest{JobID: "restored-job", SnapshotID: fake.snapshots[0].ID},
+		Status:  backupReplaceJobSucceeded,
+		Result: &restoreResult{SnapshotID: fake.snapshots[0].ID, OldStateArchive: "/private/old-state",
+			ManualSteps: []string{"Review Codex login before resuming."}},
+	}
+	withFakeBackupController(t, fake)
+	m := newSettingsModel()
+	m.width, m.height, m.cursor = 105, 33, settingBackup
+	next, cmd := m.Update(uiKey("enter"))
+	m = settleSettings(next.(settingsModel), cmd)
+	if !strings.Contains(m.backup.notice, "Workspace replaced") || !strings.Contains(m.backup.notice, "Review 1 client") {
+		t.Fatalf("reconnect did not show replacement completion and review status: %q", m.backup.notice)
+	}
+	details := m.backupDetailsText()
+	for _, want := range []string{"restored-job", "/private/old-state", "Review Codex login before resuming."} {
+		if !strings.Contains(details, want) {
+			t.Fatalf("replacement details missing %q:\n%s", want, details)
+		}
+	}
+}
+
 func TestBackupTUIAllFourViewportsNoColorAndASCII(t *testing.T) {
 	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", t.TempDir())
 
@@ -794,6 +993,13 @@ func TestBackupTUIAllFourViewportsNoColorAndASCII(t *testing.T) {
 			}
 
 			fake := configuredFakeBackupController()
+			fake.overview.WorkspaceID = strings.Repeat("b", 32)
+			for i := range fake.snapshots {
+				fake.snapshots[i].WorkspaceID = strings.Repeat("a", 32)
+			}
+			fake.replacePreviewRes = restoreResult{Mode: restoreReplace, SourceWorkspaceID: strings.Repeat("a", 32),
+				StopSessions: []restoreStopSession{{ID: strings.Repeat("1", 32), Name: "long-running session", Client: "codex", State: "Working"}},
+				Projects:     []restoreProjectPlan{{SourcePath: "/long/source/project", TargetPath: "/long/source/project.restored", FileCount: 24, WillWrite: true}}}
 			// Add enough snapshots to exercise scrolling and scrollRail at compact heights.
 			for i := 0; i < 6; i++ {
 				fake.snapshots = append(fake.snapshots, backupSnapshot{
@@ -801,7 +1007,7 @@ func TestBackupTUIAllFourViewportsNoColorAndASCII(t *testing.T) {
 					ShortID:     "d4e5f60" + string(rune('a'+i)),
 					Time:        time.Date(2026, 12, 1, 10+i, 0, 0, 0, time.Local),
 					Hostname:    "workstation-long-hostname",
-					WorkspaceID: "ws9988776655",
+					WorkspaceID: strings.Repeat("a", 32),
 					Trigger:     backupTriggerStop,
 					Complete:    true,
 				})
@@ -889,6 +1095,15 @@ func TestBackupTUIAllFourViewportsNoColorAndASCII(t *testing.T) {
 					if page.target(hit.X, hit.Y+hit.H-1) != id {
 						t.Fatalf("rollback %dx%d choice continuation not clickable: %+v", w, h, hit)
 					}
+				}
+				n, replaceCmd := m.Update(uiKey("w"))
+				replaceModel := settleSettings(n.(settingsModel), replaceCmd)
+				checkPage("replace", replaceModel)
+				if replaceModel.backup.mode != backupModeReplace || !strings.Contains(ansi.Strip(replaceModel.View().Content), "Replace workspace") {
+					t.Fatalf("replace %dx%d confirmation page did not render:\n%s", w, h, replaceModel.View().Content)
+				}
+				if _, ok := findPageHit(replaceModel.layout(), "backup:replace:project:1"); !ok {
+					t.Fatalf("replace %dx%d missing project choice interaction:\n%s", w, h, replaceModel.View().Content)
 				}
 
 				// 3. Repo init dialog (top and scrolled to bottom toggle).

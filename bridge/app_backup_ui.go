@@ -21,6 +21,8 @@ func (m settingsModel) backupContent() uiPage {
 		return m.backupInitContent()
 	case backupModeRollback:
 		return m.backupRollbackContent()
+	case backupModeReplace:
+		return m.backupReplaceContent()
 	default:
 		return m.backupMainContent()
 	}
@@ -39,6 +41,11 @@ func (m settingsModel) backupActiveHitID() string {
 		default:
 			return "backup:rb:stop"
 		}
+	case backupModeReplace:
+		if m.backup.rollback.cursor >= 0 && m.backup.rollback.cursor <= 2 {
+			return "backup:replace:project:" + strconv.Itoa(m.backup.rollback.cursor)
+		}
+		return "backup:replace:confirm"
 	default:
 		if m.backup.cursor < backupConfigRowCount {
 			return "backup:cfg:" + strconv.Itoa(m.backup.cursor)
@@ -403,6 +410,10 @@ func (m settingsModel) attachBackupMainFooter(p *uiPage) {
 	actions = append(actions, uiAction{ID: "backup:now", Key: "b", Label: "Backup now", Primary: !m.backup.hasUnsaved() && m.backup.cursor < backupConfigRowCount})
 	if m.backup.cursor >= backupConfigRowCount && len(m.backup.snapshots) > 0 {
 		actions = append(actions, uiAction{ID: "backup:enter", Key: "Enter", Label: "Inspect / Restore", Primary: !m.backup.hasUnsaved()})
+		idx := m.backup.cursor - backupConfigRowCount
+		if idx >= 0 && idx < len(m.backup.snapshots) && m.backupCanReplace(m.backup.snapshots[idx]) {
+			actions = append(actions, uiAction{ID: "backup:replace", Key: "w", Label: "Replace workspace"})
+		}
 	}
 	actions = append(actions,
 		uiAction{ID: "backup:config", Key: "c", Label: "Configure repo"},
@@ -698,6 +709,136 @@ func (m settingsModel) backupRollbackContent() uiPage {
 	return p
 }
 
+func (m settingsModel) backupReplaceContent() uiPage {
+	rb := m.backup.rollback
+	shortID := shortBackupID(rb.snapshot.ShortID, rb.snapshot.ID)
+	p := newUIPage(m.width, m.height)
+	p.line(paint(fg("brand"), "⚓ Settings › Snapshots & backup › Replace workspace"))
+	p.PinnedTop = 1
+	origH := p.Height
+	p.Height = max(origH, 10000)
+	lineW := m.backupLineWidth(p.Width)
+
+	meta := []string{shortID}
+	if !rb.snapshot.Time.IsZero() {
+		meta = append(meta, rb.snapshot.Time.Local().Format("2006-01-02 15:04"))
+	}
+	if rb.snapshot.Trigger != "" {
+		meta = append(meta, rb.snapshot.Trigger)
+	}
+	p.line(paint(fg("text"), ansi.Truncate("  "+cleanUI(strings.Join(meta, " · ")), lineW, "…")))
+	p.groupBand("Workspace replacement", "Explicit confirmation")
+	uiWrapRoleLines(&p, "Snapshot workspace: "+rb.snapshot.WorkspaceID, "value")
+	uiWrapRoleLines(&p, "Current workspace: "+rb.targetWorkspaceID, "value")
+	uiWrapRoleLines(&p, "Will replace Harbor state, Profiles, session records and selected managed configuration.", "warn")
+	uiWrapRoleLines(&p, "Verified managed sessions below will stop before state is switched.", "text")
+	uiWrapRoleLines(&p, "Current workspace ID, remote context, Herdr startup entry and state directory remain.", "muted")
+	uiWrapRoleLines(&p, "Backup writes stay paused until the existing takeover confirmation.", "warn")
+
+	if rb.previewLoading {
+		p.emptyState("Inspecting snapshot and current workspace…")
+	} else if rb.previewErr != "" {
+		p.line(paint(fg("bad"), ansi.Truncate("  ⚠ Preview failed: "+cleanUI(rb.previewErr), lineW, "…")))
+	} else if rb.previewReady() {
+		if rb.preview.Manifest != nil && rb.preview.Manifest.IncludeCredentials {
+			uiWrapRoleLines(&p, "⚠ Snapshot includes encrypted client credentials and managed gateway data.", "warn")
+		}
+		if len(rb.preview.StopSessions) == 0 {
+			p.line(paint(fg("muted"), "  Sessions to stop: none"))
+		} else {
+			p.line(paint(fg("section"), fmt.Sprintf("  Sessions to stop: %d verified managed session(s)", len(rb.preview.StopSessions))))
+			for _, session := range rb.preview.StopSessions {
+				label := strings.TrimSpace(session.Name)
+				if label == "" {
+					label = shortBackupID("", session.ID)
+				}
+				if session.Client != "" {
+					label += " · " + session.Client
+				}
+				if session.State != "" {
+					label += " · " + session.State
+				}
+				p.line(paint(fg("value"), ansi.Truncate("  • "+cleanUI(label), lineW, "…")))
+			}
+		}
+		if rb.preview.StopManagedMagpie {
+			p.line(paint(fg("warn"), "  Managed Magpie gateway: will stop"))
+		}
+	}
+
+	p.groupBand("Project files", "Shared configuration stays untouched")
+	labels := []string{"Keep current project files", "Restore into new sibling directories", "Overwrite existing project files"}
+	for i, label := range labels {
+		id := "backup:replace:project:" + strconv.Itoa(i)
+		p.choiceRow(uiChoiceRow{ID: id, Key: strconv.Itoa(i + 1), Label: label, Wrap: true,
+			Row: uiRowStyle{cursor: rb.projectMode == i, selected: rb.projectMode == i, hovered: m.hover == id}})
+	}
+	if rb.projectMode == 2 {
+		box := "[ ]"
+		if rb.overwriteConfirmed {
+			box = "[x]"
+		}
+		line := ansi.Truncate("> "+box+" Confirm overwrite of existing project files", lineW, "…")
+		p.line(paint(fg("warn"), line))
+		p.hit("backup:replace:confirm", 1, len(p.Lines)-1, lineW, 1)
+	}
+	if rb.previewReady() && len(rb.preview.Projects) > 0 {
+		for i, project := range rb.preview.Projects {
+			if i == 3 {
+				p.line(paint(fg("muted"), fmt.Sprintf("  +%d project(s)", len(rb.preview.Projects)-i)))
+				break
+			}
+			state, role := "kept untouched", "muted"
+			if project.WillWrite {
+				state, role = "restored", "value"
+				if project.ExistingNonEmpty {
+					state, role = "overwrites existing files", "warn"
+				}
+			}
+			line := fmt.Sprintf("  • %s (%d files · %s)", project.TargetPath, project.FileCount, state)
+			p.line(paint(fg(role), ansi.Truncate(cleanUI(line), lineW, "…")))
+		}
+		for i, warning := range rb.preview.Warnings {
+			if i == 2 {
+				break
+			}
+			p.line(paint(fg("warn"), ansi.Truncate("  ⚠ "+cleanUI(warning), lineW, "…")))
+		}
+	}
+	if m.backup.busy {
+		p.line(paint(fg("brand"), ansi.Truncate("⏳ "+cleanUI(m.backup.busyLabel), lineW, "…")))
+	} else if rb.errMsg != "" {
+		p.line(paint(fg("bad").Bold(true), ansi.Truncate("⚠ "+cleanUI(rb.errMsg), lineW, "…")))
+	}
+
+	p.Height = origH
+	if !m.backup.busy {
+		disabled := ""
+		if rb.previewErr != "" {
+			disabled = "preview failed"
+		} else if !rb.previewReady() {
+			disabled = "loading preview"
+		} else if rb.projectMode == 2 && !rb.overwriteConfirmed {
+			disabled = "confirm project overwrite with o"
+		}
+		actions := []uiAction{{ID: "backup:replace:execute", Key: "Enter", Label: "Replace workspace", Primary: true, Disabled: disabled}}
+		if rb.projectMode == 2 {
+			label := "Confirm overwrite"
+			if rb.overwriteConfirmed {
+				label = "Overwrite confirmed"
+			}
+			actions = append(actions, uiAction{ID: "backup:replace:confirm", Key: "o", Label: label})
+		}
+		if rb.previewErr != "" {
+			actions = append(actions, uiAction{ID: "backup:replace:refresh", Key: "r", Label: "Re-preview"})
+		}
+		actions = append(actions, uiAction{ID: "backup:back", Key: "Esc", Label: "Back"})
+		p.shortcuts(actions, "")
+		p.Hint = "1/2/3 projects · PgUp/PgDn scroll · o confirms overwrite"
+	}
+	return p
+}
+
 func (m settingsModel) backupDetailsText() string {
 	var lines []string
 	if m.backup.overview.Configured && m.backup.overview.Config != nil {
@@ -732,7 +873,24 @@ func (m settingsModel) backupDetailsText() string {
 	if m.backup.notice != "" {
 		lines = append(lines, "Notice: "+cleanUI(m.backup.notice))
 	}
-	if m.backup.mode == backupModeRollback && m.backup.rollback.preview != nil {
+	if job := m.backup.overview.LatestReplacement; job != nil {
+		lines = append(lines, "", "Latest workspace replacement:", "Job: "+cleanUI(job.Request.JobID), "Status: "+cleanUI(job.Status))
+		if job.Error != "" {
+			lines = append(lines, "Error: "+cleanUI(job.Error))
+		}
+		if job.Result != nil {
+			if job.Result.OldStateArchive != "" {
+				lines = append(lines, "Previous state archive: "+cleanUI(job.Result.OldStateArchive))
+			}
+			for _, step := range job.Result.ManualSteps {
+				lines = append(lines, "Review before resume: "+cleanUI(step))
+			}
+			for _, warning := range job.Result.Warnings {
+				lines = append(lines, "⚠ "+cleanUI(warning))
+			}
+		}
+	}
+	if (m.backup.mode == backupModeRollback || m.backup.mode == backupModeReplace) && m.backup.rollback.preview != nil {
 		prev := m.backup.rollback.preview
 		lines = append(lines, "", "Rollback preview:")
 		lines = append(lines, "Snapshot: "+cleanUI(prev.SnapshotID))

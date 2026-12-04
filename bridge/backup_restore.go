@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ import (
 const (
 	restoreRollback  = "rollback"
 	restoreCrossHost = "cross_host_restore"
+	restoreReplace   = "replace_current_workspace"
 )
 
 var restoreReadManifestHook = func(ctx context.Context, snapshot string, opts backupListOptions) (backupManifest, string, error) {
@@ -40,6 +42,14 @@ var restoreExtractSnapshotHook = func(ctx context.Context, snapshot, extractDir 
 // returns an ID only once the pre-rollback snapshot is marked complete.
 var restorePreRollbackHook = func(ctx context.Context, opts restoreOptions, projects []restoreOverlay) (backupRunResult, error) {
 	return backupRunResult{}, errors.New("pre-rollback backup is unavailable")
+}
+
+var restoreStopReviewedHook = func(h harborService, ctx context.Context, root string, sessionIDs []string) error {
+	return h.stopForRestoreReviewed(ctx, root, sessionIDs)
+}
+
+var restoreStopSessionsHook = func(h harborService, ctx context.Context, root string) ([]restoreStopSession, error) {
+	return h.restoreStopSessions(ctx, root)
 }
 
 var restoreStatePaths = []string{
@@ -62,6 +72,9 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		return result, err
 	}
 	if err := restoreCheckPath(backupRootDir(root)); err != nil {
+		return result, err
+	}
+	if err := recoverReplaceRestoreStageIfPresent(root); err != nil {
 		return result, err
 	}
 	if opts.Snapshot == "" {
@@ -92,9 +105,12 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	}
 
 	// Plan before touching the target, including for unconfirmed invocations.
-	target, err := classifyRestoreTarget(root, manifest, nil)
+	target, err := classifyRestoreTargetMode(root, manifest, nil, opts.ReplaceCurrentWorkspace)
 	if err != nil {
 		return result, err
+	}
+	if opts.ReplaceCurrentWorkspace && (!validID(opts.ExpectedTargetWorkspaceID) || opts.ExpectedTargetWorkspaceID != target.workspaceID) {
+		return result, errors.New("current workspace identity changed; review the replacement again")
 	}
 	local, err := restoreLocalBackupConfig(root, target.mode, opts)
 	if err != nil {
@@ -115,9 +131,58 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	}
 	result.Mode, result.TargetWorkspaceID = target.mode, target.workspaceID
 	result.WriteAuthorized = target.mode == restoreRollback
+	if target.mode == restoreReplace {
+		result.StopSessions, err = restoreStopSessionsHook(h, ctx, root)
+		if err != nil {
+			return result, err
+		}
+		action, actionErr := restoreManagedAction(root)
+		if actionErr != nil {
+			return result, actionErr
+		}
+		if action == managedStopForeign || action == managedStopUnverifiable {
+			return result, errors.New("managed Magpie ownership is foreign or unverifiable; inspect it before replacing the workspace")
+		}
+		result.StopManagedMagpie = action == managedStopOwn
+		if opts.ExpectedStopSessionIDs != nil && !sameRestoreStopSessionIDs(result.StopSessions, opts.ExpectedStopSessionIDs) {
+			return result, errors.New("the sessions to stop changed after preview; review the replacement again")
+		}
+		if !opts.DryRun && result.StopManagedMagpie != opts.ExpectedStopManagedMagpie {
+			return result, errors.New("managed gateway stop requirements changed after preview; review the replacement again")
+		}
+	}
+	if target.mode == restoreReplace && opts.OverwriteProjects && !opts.DryRun && !opts.Confirmed {
+		return result, errors.New("overwriting current project files requires a separate explicit confirmation")
+	}
+	if target.mode == restoreReplace && !opts.RestoreProjectsToNewDirs && !opts.OverwriteProjects {
+		opts.HarborOnly = true
+	}
+	if target.mode == restoreReplace && opts.RestoreProjectsToNewDirs {
+		opts.HarborOnly = false
+		if opts.ExpectedProjectTargets != nil {
+			opts.MapDirs = opts.ExpectedProjectTargets
+		} else {
+			opts.MapDirs = replaceProjectDirectories(opts.MapDirs, manifest, id)
+		}
+	}
+	if target.mode == restoreReplace && opts.OverwriteProjects {
+		opts.HarborOnly = false
+		opts.MapDirs = replaceProjectOriginalDirectories(opts.MapDirs, manifest)
+	}
 	result.Projects, err = planRestoreProjects(opts, manifest, protected)
 	if err != nil {
 		return result, err
+	}
+	if target.mode == restoreReplace && opts.ExpectedProjectTargets != nil &&
+		!restoreProjectsMatchTargets(result.Projects, opts.ExpectedProjectTargets) {
+		return result, errors.New("project restore targets changed after preview; review the replacement again")
+	}
+	if target.mode == restoreReplace && !opts.DryRun && opts.RestoreProjectsToNewDirs {
+		for _, project := range result.Projects {
+			if !project.WillWrite {
+				return result, fmt.Errorf("new project restore target is no longer available: %s", project.TargetPath)
+			}
+		}
 	}
 	if opts.DryRun {
 		for _, project := range result.Projects {
@@ -148,12 +213,15 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	if err := syscall.Flock(int(parentLock.Fd()), syscall.LOCK_EX); err != nil {
 		return result, err
 	}
-	current, err := classifyRestoreTarget(root, manifest, nil)
+	current, err := classifyRestoreTargetMode(root, manifest, nil, opts.ReplaceCurrentWorkspace)
 	if err != nil {
 		return result, err
 	}
 	if current.mode != target.mode || current.workspaceID != target.workspaceID {
 		return result, errors.New("restore target changed while planning; review it again")
+	}
+	if target.mode == restoreReplace && current.workspaceID != opts.ExpectedTargetWorkspaceID {
+		return result, errors.New("current workspace identity changed while planning; review the replacement again")
 	}
 	target = current
 	if target.workspaceID == "" {
@@ -211,13 +279,19 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		return result, fmt.Errorf("unfinished restore staging exists at %s; inspect it before retrying", stage)
 	}
 
-	if opts.StopRunning {
+	if opts.StopRunning && target.mode != restoreReplace {
 		if err := h.stopForRestore(ctx, root); err != nil {
 			return result, err
 		}
 	}
-	if err := checkRestoreQuiescent(ctx, root); err != nil {
-		return result, err
+	if target.mode != restoreReplace {
+		if err := checkRestoreQuiescent(ctx, root); err != nil {
+			return result, err
+		}
+	} else {
+		if !opts.StopRunning || opts.ExpectedStopSessionIDs == nil {
+			return result, errors.New("replacement requires a reviewed stop confirmation")
+		}
 	}
 	if err := os.Mkdir(stage, 0700); err != nil {
 		if os.IsExist(err) {
@@ -275,11 +349,45 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	if result.Projects, err = planRestoreProjects(opts, manifest, protected); err != nil {
 		return result, err
 	}
+	if target.mode == restoreReplace && opts.ExpectedProjectTargets != nil &&
+		!restoreProjectsMatchTargets(result.Projects, opts.ExpectedProjectTargets) {
+		return result, errors.New("project restore targets changed after preview; review the replacement again")
+	}
+	if target.mode == restoreReplace && !opts.DryRun && opts.RestoreProjectsToNewDirs {
+		for _, project := range result.Projects {
+			if !project.WillWrite {
+				return result, fmt.Errorf("new project restore target is no longer available: %s", project.TargetPath)
+			}
+		}
+	}
 	overlays, err := planRestoreOverlays(extract, payload, home, opts, local, &result, &rebind)
 	if err != nil {
 		return result, err
 	}
-
+	if target.mode == restoreReplace {
+		if err := rebind.write(root, next, opts, &result, time.Now().UTC()); err != nil {
+			return result, err
+		}
+	}
+	preserveCredentials := (target.mode == restoreRollback || target.mode == restoreReplace) && !manifest.IncludeCredentials
+	var replaceJournal *restoreReplaceJournal
+	if target.mode == restoreReplace {
+		journal, journalErr := writeReplaceRestoreJournal(root, stage, next, id, manifest, opts, preserveCredentials)
+		if journalErr != nil {
+			return result, journalErr
+		}
+		replaceJournal = &journal
+		replaceJournal.ManualSteps = append([]string(nil), result.ManualSteps...)
+		replaceJournal.Warnings = append([]string(nil), result.Warnings...)
+		if err := updateReplaceRestoreJournal(stage, *replaceJournal); err != nil {
+			return result, err
+		}
+		defer func() {
+			if !committed && !preserveStage {
+				_ = os.RemoveAll(filepath.Join(root, journal.ArchiveRel))
+			}
+		}()
+	}
 	if target.mode == restoreRollback && !opts.SkipPreSnapshot {
 		projectOverlays := 0
 		for _, plan := range result.Projects {
@@ -305,6 +413,26 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 			return result, errors.New("pre-rollback backup did not produce a complete snapshot")
 		}
 		result.PreRollbackSnapshot = pre.SnapshotID
+	}
+	if target.mode == restoreReplace {
+		if err := verifyRestoreTarget(root, manifest, target); err != nil {
+			return result, err
+		}
+		currentSessions, err := restoreStopSessionsHook(h, ctx, root)
+		if err != nil {
+			return result, err
+		}
+		if !sameRestoreStopSessionIDs(currentSessions, opts.ExpectedStopSessionIDs) {
+			return result, errors.New("the sessions to stop changed after preview; review the replacement again")
+		}
+		action, err := restoreManagedAction(root)
+		if err != nil || action == managedStopForeign || action == managedStopUnverifiable ||
+			(action == managedStopOwn) != opts.ExpectedStopManagedMagpie {
+			return result, errors.New("managed gateway stop requirements changed after preview; review the replacement again")
+		}
+		if err := restoreStopReviewedHook(h, ctx, root, opts.ExpectedStopSessionIDs); err != nil {
+			return result, err
+		}
 	}
 
 	unlockCommit, err := lockRestoreCommit(ctx, root)
@@ -335,15 +463,53 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		}
 	}
 
-	preserveCredentials := target.mode == restoreRollback && !manifest.IncludeCredentials
 	if preserveCredentials {
 		if err := preserveRestoreCredentials(ctx, root, next, rebind.registry, &result); err != nil {
 			return result, err
 		}
 	}
-
+	if replaceJournal != nil {
+		if err := archiveReplaceProjectOverlays(ctx, root, stage, replaceJournal, overlays); err != nil {
+			return result, err
+		}
+		replaceJournal.Warnings = append([]string(nil), result.Warnings...)
+		if err := updateReplaceRestoreJournal(stage, *replaceJournal); err != nil {
+			return result, err
+		}
+	}
 	var overlayChanges []restoreOverlayChange
 	defer func() {
+		if target.mode == restoreReplace {
+			if committed {
+				for i := len(overlayChanges) - 1; i >= 0; i-- {
+					if cleanupErr := overlayChanges[i].finish(true); cleanupErr != nil {
+						result.Warnings = append(result.Warnings, cleanupErr.Error())
+					}
+				}
+				return
+			}
+			for i := len(overlayChanges) - 1; i >= 0; i-- {
+				if cleanupErr := overlayChanges[i].finish(false); cleanupErr != nil {
+					err = errors.Join(err, cleanupErr)
+				}
+			}
+			if replaceJournal == nil {
+				return
+			}
+			archive, recovered, recoveryErr := recoverInterruptedReplace(root)
+			if recoveryErr != nil {
+				preserveStage = true
+				result.OldStateArchive = filepath.Join(stage, "prev")
+				result.Warnings = append(result.Warnings, fmt.Sprintf("Could not restore the previous workspace state; recovery data remains at %s: %v", stage, recoveryErr))
+				err = errors.Join(err, recoveryErr)
+			} else if recovered {
+				preserveStage = false
+				if archive != "" {
+					committed, result.OldStateArchive, err = true, archive, nil
+				}
+			}
+			return
+		}
 		for i := len(overlayChanges) - 1; i >= 0; i-- {
 			if cleanupErr := overlayChanges[i].finish(committed); cleanupErr != nil {
 				if committed {
@@ -366,13 +532,38 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 			return result, err
 		}
 	}
-	if err := rebind.write(root, next, opts, &result, time.Now().UTC()); err != nil {
+	if target.mode == restoreReplace {
+		if err := refreshReboundProjectIdentities(next); err != nil {
+			return result, err
+		}
+	} else if err := rebind.write(root, next, opts, &result, time.Now().UTC()); err != nil {
 		return result, err
 	}
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
-	preserveStage, err = swapRestoreState(root, next, prev, manifest, opts.SavePassword, preserveCredentials, os.Rename)
+	if target.mode == restoreReplace {
+		preserveStage, err = swapRestoreState(root, next, prev, manifest, opts.SavePassword, preserveCredentials, restoreReplaceRename)
+		if err != nil {
+			return result, err
+		}
+		replaceJournal.Phase = "committed"
+		if err = updateReplaceRestoreJournal(stage, *replaceJournal); err != nil {
+			replaceJournal.Phase = "switching"
+			return result, err
+		}
+		committed = true
+		result.OldStateArchive, err = archiveReplacedState(root, stage, prev, *replaceJournal)
+		if err != nil {
+			preserveStage = true
+			result.OldStateArchive = filepath.Join(stage, "prev")
+			result.Warnings = append(result.Warnings, fmt.Sprintf("The replacement is active, but its old-state archive needs recovery at %s: %v", result.OldStateArchive, err))
+			return result, err
+		}
+		preserveStage = false
+	} else {
+		preserveStage, err = swapRestoreState(root, next, prev, manifest, opts.SavePassword, preserveCredentials, os.Rename)
+	}
 	if err != nil {
 		return result, err
 	}
@@ -406,6 +597,19 @@ func restoreLocalBackupConfig(root, mode string, opts restoreOptions) (backupCon
 }
 
 func validateRestoreOptions(opts restoreOptions) error {
+	if opts.OverwriteProjects && opts.ReplaceCurrentWorkspace && !opts.DryRun && !opts.Confirmed {
+		return errors.New("overwriting current project files requires a separate explicit confirmation")
+	}
+	if opts.ReplaceCurrentWorkspace {
+		if !validID(opts.ExpectedTargetWorkspaceID) {
+			return errors.New("replace current workspace requires a reviewed target workspace ID")
+		}
+		if opts.RestoreProjectsToNewDirs && opts.OverwriteProjects {
+			return errors.New("choose either new project directories or explicit project overwrite")
+		}
+	} else if opts.ExpectedTargetWorkspaceID != "" || opts.RestoreProjectsToNewDirs || len(opts.ExpectedStopSessionIDs) > 0 {
+		return errors.New("replace-only options require explicit replace current workspace mode")
+	}
 	if opts.Snapshot != "latest" {
 		if len(opts.Snapshot) == 0 || len(opts.Snapshot) > 64 || strings.Trim(opts.Snapshot, "0123456789abcdef") != "" {
 			return errors.New("snapshot must be latest or a hexadecimal snapshot ID")
@@ -493,6 +697,10 @@ func restoreCheckPath(path string) error {
 }
 
 func classifyRestoreTarget(root string, m backupManifest, setup map[string]bool) (restoreTarget, error) {
+	return classifyRestoreTargetMode(root, m, setup, false)
+}
+
+func classifyRestoreTargetMode(root string, m backupManifest, setup map[string]bool, allowReplace bool) (restoreTarget, error) {
 	t := restoreTarget{mode: restoreCrossHost, initial: map[string]bool{}}
 	if root == "/" {
 		return t, errors.New("choose a dedicated Harbor workspace directory")
@@ -532,6 +740,23 @@ func classifyRestoreTarget(root string, m backupManifest, setup map[string]bool)
 		if err != nil {
 			return t, err
 		}
+	}
+	if allowReplace {
+		if !t.initial[".agent-harbor-bridge"] || !t.initial["profiles.json"] {
+			return t, errors.New("replace current workspace requires an initialized Harbor workspace")
+		}
+		registry, err := readRestoreRegistry(root)
+		if err != nil {
+			return t, err
+		}
+		if remote.ID != "" && remote.ID != registry.WorkspaceID {
+			return t, errors.New("remote workspace identity does not match the current Harbor workspace")
+		}
+		if registry.WorkspaceID == m.SourceWorkspaceID {
+			return t, errors.New("snapshot belongs to the current workspace; use the existing rollback flow")
+		}
+		t.mode, t.workspaceID = restoreReplace, registry.WorkspaceID
+		return t, nil
 	}
 	if t.initial["profiles.json"] && t.initial[".agent-harbor-bridge"] && root == m.SourceBridgeHome {
 		p, err := readRestoreRegistry(root)
@@ -589,11 +814,12 @@ func verifyRestoreTarget(root string, manifest backupManifest, expected restoreT
 	if expected.mode == restoreCrossHost {
 		setup = expected.initial
 	}
-	current, err := classifyRestoreTarget(root, manifest, setup)
+	current, err := classifyRestoreTargetMode(root, manifest, setup, expected.mode == restoreReplace)
 	if err != nil {
 		return err
 	}
-	if current.mode != expected.mode || (current.workspaceID != "" && current.workspaceID != expected.workspaceID) ||
+	if current.mode != expected.mode || (expected.mode == restoreReplace && current.workspaceID != expected.workspaceID) ||
+		(expected.mode != restoreReplace && current.workspaceID != "" && current.workspaceID != expected.workspaceID) ||
 		(expected.initial["remote-context.json"] && current.workspaceID != expected.workspaceID) {
 		return errors.New("restore workspace identity changed; review the target again")
 	}
@@ -691,7 +917,7 @@ func restoreBackendProtectedPaths(root, home string, local backupConfig, opts re
 	}
 	protected := backupBackendCredentialPaths(values, home, opts.OCITokenFile)
 	saveToken := restoreOCITokenFileToSave(local, opts, target.mode) != ""
-	preserveCredentials := target.mode == restoreRollback && !m.IncludeCredentials
+	preserveCredentials := (target.mode == restoreRollback || target.mode == restoreReplace) && !m.IncludeCredentials
 	paths := restoreStateSwapPaths(m, opts.SavePassword, saveToken, preserveCredentials)
 	paths = append(paths, "backup/restore-stage", "backup/backup.lock")
 	for _, rel := range paths {
@@ -857,6 +1083,53 @@ func planRestoreProjects(opts restoreOptions, m backupManifest, protected []stri
 	return plans, nil
 }
 
+func replaceProjectDirectories(existing map[string]string, manifest backupManifest, snapshotID string) map[string]string {
+	mappings := make(map[string]string, len(existing)+len(manifest.Projects))
+	for source, target := range existing {
+		mappings[source] = target
+	}
+	suffix := shortBackupID("", snapshotID)
+	for _, project := range manifest.Projects {
+		if _, exists := mappings[project.OriginalPath]; !exists {
+			base := project.OriginalPath + ".restored-" + suffix
+			candidate := base
+			for index := 2; ; index++ {
+				if _, err := os.Lstat(candidate); os.IsNotExist(err) {
+					break
+				} else if err != nil {
+					break
+				}
+				candidate = fmt.Sprintf("%s-%d", base, index)
+			}
+			mappings[project.OriginalPath] = candidate
+		}
+	}
+	return mappings
+}
+
+func restoreProjectsMatchTargets(projects []restoreProjectPlan, expected map[string]string) bool {
+	if len(projects) != len(expected) {
+		return false
+	}
+	for _, project := range projects {
+		if expected[project.SourcePath] != project.TargetPath {
+			return false
+		}
+	}
+	return true
+}
+
+func replaceProjectOriginalDirectories(existing map[string]string, manifest backupManifest) map[string]string {
+	mappings := make(map[string]string, len(existing)+len(manifest.Projects))
+	for source, target := range existing {
+		mappings[source] = target
+	}
+	for _, project := range manifest.Projects {
+		mappings[project.OriginalPath] = project.OriginalPath
+	}
+	return mappings
+}
+
 func restoreProjectOverwriteMessage(path string) string {
 	return fmt.Sprintf("project %s is non-empty; pass --overwrite-projects --yes or --harbor-only", path)
 }
@@ -915,15 +1188,25 @@ func stageRestoreBackupConfig(root, next string, opts restoreOptions, local back
 	}
 	if t.mode == restoreRollback {
 		cfg.WriteAuthorized, cfg.WriterWorkspaceID = true, t.workspaceID
+	} else if t.mode == restoreReplace {
+		cfg.WriteAuthorized, cfg.ScheduleMinutes, cfg.WriterWorkspaceID = false, 0, t.workspaceID
+		if local.Version != 0 {
+			cfg.Repository, cfg.TargetFilesystemID = local.Repository, local.TargetFilesystemID
+			cfg.PasswordFile, cfg.RcloneConfig = local.PasswordFile, local.RcloneConfig
+		}
 	} else {
 		cfg.WriteAuthorized, cfg.ScheduleMinutes = false, 0
 		cfg.PasswordFile, cfg.RcloneConfig, cfg.TargetFilesystemID = "", "", ""
 	}
-	if t.mode == restoreRollback && local.Version != 0 {
+	if (t.mode == restoreRollback || t.mode == restoreReplace) && local.Version != 0 {
 		// A read-only repository override must not redirect the live
 		// schedule or repurpose that repository's credential files.
 		cfg.Repository, cfg.TargetFilesystemID = local.Repository, local.TargetFilesystemID
-		cfg.ScheduleMinutes = local.ScheduleMinutes
+		if t.mode == restoreRollback {
+			cfg.ScheduleMinutes = local.ScheduleMinutes
+		} else {
+			cfg.WriteAuthorized, cfg.ScheduleMinutes = false, 0
+		}
 		cfg.PasswordFile, cfg.RcloneConfig = local.PasswordFile, local.RcloneConfig
 	} else {
 		if opts.Repository != "" {
@@ -1166,6 +1449,64 @@ func checkRestoreQuiescent(ctx context.Context, root string) error {
 var restoreStopEnvironment sync.Mutex
 
 func (h harborService) stopForRestore(ctx context.Context, root string) error {
+	return h.stopForRestoreExpected(ctx, root, nil)
+}
+
+func (h harborService) stopForRestoreReviewed(ctx context.Context, root string, expected []string) error {
+	return h.stopForRestoreExpected(ctx, root, expected)
+}
+
+func (h harborService) restoreStopSessions(ctx context.Context, root string) ([]restoreStopSession, error) {
+	var saved []session
+	if err := readRestoreJSON(filepath.Join(root, "sessions.json"), &saved); err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	if len(saved) == 0 {
+		return []restoreStopSession{}, nil
+	}
+	views, err := h.ListContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return restoreStopSessionsFromViews(views), nil
+}
+
+func restoreStopSessionsFromViews(views []sessionView) []restoreStopSession {
+	result := make([]restoreStopSession, 0)
+	for _, view := range views {
+		if view.External || !(view.Running || view.ProcessGroup > 1 && processGroupActive(view.ProcessGroup)) {
+			continue
+		}
+		result = append(result, restoreStopSession{ID: view.ID, Name: view.Name, Client: view.CLI, State: view.Status})
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].ID < result[j].ID })
+	return result
+}
+
+func sameRestoreStopSessionIDs(sessions []restoreStopSession, expected []string) bool {
+	if expected == nil {
+		return false
+	}
+	actual := make([]string, 0, len(sessions))
+	for _, session := range sessions {
+		actual = append(actual, session.ID)
+	}
+	sort.Strings(actual)
+	expected = append([]string(nil), expected...)
+	sort.Strings(expected)
+	return slices.Equal(actual, expected)
+}
+
+func restoreSessionIDs(sessions []restoreStopSession) []string {
+	result := make([]string, 0, len(sessions))
+	for _, session := range sessions {
+		result = append(result, session.ID)
+	}
+	sort.Strings(result)
+	return result
+}
+
+func (h harborService) stopForRestoreExpected(ctx context.Context, root string, expected []string) error {
 	restoreStopEnvironment.Lock()
 	defer restoreStopEnvironment.Unlock()
 	old, set := os.LookupEnv(suppressBackupHookEnv)
@@ -1197,8 +1538,12 @@ func (h harborService) stopForRestore(ctx context.Context, root string) error {
 		if err != nil {
 			return err
 		}
+		active := restoreStopSessionsFromViews(views)
+		if expected != nil && !slices.Equal(restoreSessionIDs(active), sortedRestoreIDs(expected)) {
+			return errors.New("the sessions to stop changed before shutdown; review the replacement again")
+		}
 		for _, v := range views {
-			if !v.External && (v.Running || v.ProcessGroup > 1 && processGroupActive(v.ProcessGroup)) {
+			if !v.External && containsRestoreSessionID(expected, v.ID) && (v.Running || v.ProcessGroup > 1 && processGroupActive(v.ProcessGroup)) {
 				if err := h.stop(sessionApproval{Session: v.session, Observation: &v.Runtime, Confirmed: true}, false); err != nil {
 					return fmt.Errorf("stop session %s for restore: %w", v.ID, err)
 				}
@@ -1219,6 +1564,19 @@ func (h harborService) stopForRestore(ctx context.Context, root string) error {
 		}
 	}
 	return nil
+}
+
+func sortedRestoreIDs(ids []string) []string {
+	result := append([]string(nil), ids...)
+	sort.Strings(result)
+	return result
+}
+
+func containsRestoreSessionID(expected []string, id string) bool {
+	if expected == nil {
+		return true
+	}
+	return slices.Contains(expected, id)
 }
 
 func restoreStateSwapPaths(m backupManifest, savePassword, saveBackendEnv, preserveCredentials bool) []string {
@@ -1243,6 +1601,10 @@ func swapRestoreState(root, next, prev string, m backupManifest, savePassword, p
 		return false, err
 	}
 	paths := restoreStateSwapPaths(m, savePassword, err == nil, preserveCredentials)
+	return swapRestorePaths(root, next, prev, paths, rename)
+}
+
+func swapRestorePaths(root, next, prev string, paths []string, rename func(string, string) error) (bool, error) {
 	for _, rel := range paths {
 		if err := restoreCheckPath(filepath.Dir(filepath.Join(root, rel))); err != nil {
 			return false, err

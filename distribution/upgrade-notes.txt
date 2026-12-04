@@ -1,1 +1,1 @@
-Run `ah` after upgrading and reopen any open Harbor popup.
+After upgrading, detach from Herdr with `Ctrl+B q` and run `ah` again to load the updated sidebar.

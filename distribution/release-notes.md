@@ -1,14 +1,12 @@
-Changes in v0.1.0-dev.20:
+Changes in v0.1.0-dev.21:
 
-- Unify Harbor TUI screens on shared dual-column, scrollable list, multi-select, inline choice bar, and progress components with improved narrow-screen wrapping, contrast, ASCII scrollbars, and mouse hit areas.
-- Improve Codex account quota refresh, login recovery, and sign-out handling so signing out clears the active login without removing saved accounts or switching to another account.
-- Add native Antigravity JSON account import (`ah accounts import-agy` and `I` in Accounts).
-- Add opt-in Codex WebSocket forwarding configuration for managed caller-only Magpie gateways in Connections (takes effect with a WebSocket-patched Magpie build).
-- Keep New session drawers open when resizing and protect modified drafts with discard confirmation.
+- Restore the clickable Harbor anchor, workspace group headings, and Harbor shortcut hints in the bundled Herdr interface.
+- Build or reuse Herdr from Agent Harbor's pinned upstream commit and patch list, then verify the sidebar in each native package.
+- Add Rules & Agents to Extensions for browsing, creating, and opening supported client definitions in an external editor.
 
 Native development candidate for Apple Silicon macOS and Linux arm64/amd64. For Intel macOS, use the [v0.1.0-dev.18 release](https://github.com/JesseZen/agent-harbor/releases/tag/v0.1.0-dev.18).
 
-Includes Agent Harbor, patched Herdr 0.9.5 (`harbor-v2`), patched Magpie 0.1.4786 (`harbor-v4`) and upstream codex-auth 0.4.0. Install AI CLIs separately or from CLI clients inside Harbor. Local dependency patches are not upstream releases.
+Includes Agent Harbor, patched Herdr 0.9.5, patched Magpie 0.1.4786 (`harbor-v4`) and upstream codex-auth 0.4.0. Install AI CLIs separately or from CLI clients inside Harbor. Local dependency patches are not upstream releases.
 
 Install (no sudo):
 

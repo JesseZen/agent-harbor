@@ -12,7 +12,26 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 jobs:
+  herdr:
+    name: Find or build the pinned Herdr
+    runs-on: ubuntu-24.04
+    timeout-minutes: 115
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+      - name: Resolve Herdr for the selected platforms
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HERDR_BUILD_TOKEN: ${{ secrets.HERDR_BUILD_TOKEN }}
+          MACOS_INTEL: ${{ inputs.macos_intel }}
+        shell: bash
+        run: |
+          groups=(standard)
+          if [ "$MACOS_INTEL" = true ]; then groups+=(intel); fi
+          python3 distribution/herdr-release.py resolve "$GITHUB_SHA" "${groups[@]}"
   build:
+    needs: herdr
     strategy:
       fail-fast: false
       matrix: &release_targets
@@ -50,6 +69,7 @@ jobs:
           export XDG_CONFIG_HOME="$HOME/config" XDG_DATA_HOME="$HOME/data" XDG_STATE_HOME="$HOME/state" XDG_CACHE_HOME="$HOME/cache" XDG_RUNTIME_DIR="$HOME/runtime" CODEX_HOME="$HOME/codex" CODEX_SQLITE_HOME="$HOME/sqlite" TMPDIR="$HOME/tmp"
           mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$XDG_RUNTIME_DIR" "$CODEX_HOME" "$CODEX_SQLITE_HOME" "$TMPDIR"
           python3 bridge/tests/package_install.py dist/*.tar.gz
+          python3 bridge/tests/herdr_sidebar.py dist/${{ matrix.target }}/herdr
           python3 bridge/tests/distribution_install.py dist/${{ matrix.target }}/agent-harbor
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:

@@ -7,38 +7,39 @@ executables and licenses, and tests the native
 package and CLI lifecycle in isolated homes. `build-dependencies.sh` remains
 available for local source builds with Rust 1.96.1, Zig 0.16.0 and Go 1.26.8.
 
-## Fork-built dependencies
+## Bundled Herdr
 
-`fork-release.yml` is the workflow for `JesseZen/herdr` and `JesseZen/magpie`.
-Install it at `.github/workflows/harbor-dependency.yml` on each fork's
-Harbor-specific branch, based on the exact upstream commit in
-`build-dependencies.sh`, with the corresponding patches applied in order.
-Keep unrelated upstream workflows off the Harbor release branch if they would
-also trigger on the new tags. A push to `harbor-candidate` runs the Intel-only
-diagnostic on Herdr and all four builds on Magpie, without publishing. To run
-a manual diagnostic, the workflow must also exist on the fork's default branch.
-Select the patched ref and set
-`intel_only=true` for Herdr. Download `intel-zig-samples` from the run to
-inspect Zig stacks and compare them with the logged CPU and elapsed times.
-The diagnostic does not publish a release.
+Update `herdr-build.json` when changing the pinned upstream commit, patch list,
+or toolchains. Local builds and the release workflow apply the listed patches
+in order. A release run reuses matching binaries from `JesseZen/herdr` or
+dispatches a build there and waits for the finished release. The release tag
+is derived from the source commit, ordered patch checksums, native build script,
+toolchain versions, and runner targets. Intel macOS uses a separate build.
+Packaging verifies the manifest and SHA-256 for each binary it bundles.
 
-Push a unique `harbor-v*` tag on each reviewed fork commit to build the four
-native assets. Check the successful build and the tag's resolved commit before
-recording the SHA256 of each downloaded binary. Add `dependencies.lock` only
-when both releases are complete, with one space-separated row per dependency
-and target:
+Install `harbor-herdr-build.yml` as `.github/workflows/harbor-herdr-build.yml`
+on `JesseZen/herdr`'s default branch. Set the `HERDR_BUILD_TOKEN` Actions
+secret on `JesseZen/agent-harbor` with Actions read/write permission limited to
+the fork. The fork publishes using its own repository token. A run on
+Agent Harbor's `main` can publish a missing Herdr dependency and verify the
+Harbor packages without publishing an Agent Harbor release. The fork only builds
+from Agent Harbor commits on `main`. A branch can run package acceptance with
+an already built Herdr recipe.
+
+## Bundled Magpie
+
+Install `fork-release.yml` at `.github/workflows/harbor-dependency.yml` on
+the Magpie fork's Harbor-specific branch. Push a unique `harbor-v*` tag on the
+reviewed fork commit to build the native assets. Check the successful build and
+record the tag's commit and each binary's SHA-256 in `dependencies.lock`, with
+one row per platform.
 
 ```text
-dependency target tag fork-commit binary-sha256 first-patch-sha256:second-patch-sha256[:third-patch-sha256]
+magpie target tag fork-commit binary-sha256 caller:profiles:responses-lite:agy
 ```
 
-The last column records the patched inputs in source-build order. Magpie
-`harbor-v2` uses upstream `v0.1.4786` with caller-only forwarding, Profile
-isolation and Responses Lite. Record new fork assets that match all three
-patches before running the prebuilt release. On Harbor, first dispatch the release workflow on an
-untagged ref containing the lock and verify the selected package/install jobs.
-Harbor does not compile dependencies during release builds. A missing lock or
-mismatched asset fails the run; it does not trigger a source rebuild.
+The final column records the four patch checksums in source-build order. A
+missing lock or mismatched Magpie asset fails the release.
 
 ## Harbor releases
 

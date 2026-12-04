@@ -27,7 +27,7 @@ fi
 
 cache_root="${XDG_CACHE_HOME:-$HOME/.cache}/agent-harbor"
 source_cache="$cache_root/herdr.git"
-herdr_commit="ee5bfb5041bb3e4a49d591c72308aae3c81ecdde"
+herdr_commit=$(python3 "$root/distribution/herdr-release.py" base)
 if [ ! -d "$source_cache/.git" ]; then
   mkdir -p "$cache_root"
   git clone --filter=blob:none https://github.com/herdrdev/herdr.git "$source_cache"
@@ -53,10 +53,7 @@ export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-stable}"
 git -C "$source_cache" reset --hard HEAD >/dev/null
 git -C "$source_cache" clean -fd >/dev/null
 git -C "$source_cache" checkout "$herdr_commit" --detach >/dev/null
-git -C "$source_cache" apply \
-  "$root/docs/herdr-resume-command.patch" \
-  "$root/docs/herdr-remote-executable.patch" \
-  "$root/docs/herdr-ui-polish.patch"
+python3 "$root/distribution/herdr-release.py" apply "$source_cache"
 
 printf 'Building patched Herdr (%s)\n' "$herdr_commit"
 (cd "$source_cache" && cargo build --release --locked)

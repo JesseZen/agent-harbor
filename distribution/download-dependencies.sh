@@ -10,62 +10,38 @@ work=$(mktemp -d "${RUNNER_TEMP:?}/harbor-prebuilt.XXXXXX")
 digest() { shasum -a 256 "$@" | cut -d ' ' -f 1; }
 download() { curl -fsSL --retry 3 --connect-timeout 15 --max-time 180 "$1" -o "$2"; }
 
-for dependency in herdr magpie; do
-  entry=$(awk -v dep="$dependency" -v target="$target" '$1 == dep && $2 == target { print; count++ } END { if (count != 1) exit 1 }' "$root/distribution/dependencies.lock") || {
-    printf 'Expected one lock entry for %s %s\n' "$dependency" "$target" >&2
-    exit 1
-  }
-  IFS=' ' read -r name platform tag commit checksum patches extra <<EOF
+mkdir -p "$work/herdr" "$work/magpie"
+python3 "$root/distribution/herdr-release.py" stage "$target" "$work/herdr"
+
+entry=$(awk -v target="$target" '$1 == "magpie" && $2 == target { print; count++ } END { if (count != 1) exit 1 }' "$root/distribution/dependencies.lock") || {
+  printf 'Expected one Magpie lock entry for %s\n' "$target" >&2
+  exit 1
+}
+IFS=' ' read -r name platform tag commit checksum patches extra <<EOF
 $entry
 EOF
-  case "$tag" in *[!a-zA-Z0-9._-]*) exit 1 ;; harbor-v?*) ;; *) exit 1 ;; esac
-  case "$commit$checksum" in *[!0-9a-f]*) exit 1 ;; esac
-  test "${#commit}" = 40 && test "${#checksum}" = 64 && test -z "$extra" || exit 1
-  mkdir -p "$work/$dependency"
-  third_patch=
-  fourth_patch=
-  case "$dependency" in
-    herdr)
-      candidate="$work/herdr/herdr-candidate-$target"
-      source=60a5316204b0c538229defb2628e50660a469b85
-      first_patch="$root/docs/herdr-resume-command.patch"
-      second_patch="$root/docs/herdr-remote-executable.patch"
-      attestation=remote-patch ;;
-    magpie)
-      candidate="$work/magpie/magpie-caller-candidate-$target"
-      source=58cf2ad413d0175810629dd20127361e5277582c
-      first_patch="$root/docs/magpie-caller-only.patch"
-      second_patch="$root/docs/magpie-profile-isolation.patch"
-      third_patch="$root/docs/magpie-responses-lite.patch"
-      fourth_patch="$root/docs/magpie-antigravity-isolation.patch"
-      attestation=profiles-patch ;;
-  esac
-  patch_pair="$(digest "$first_patch"):$(digest "$second_patch")"
-  expected_patches=$patch_pair
-  if [ -n "$third_patch" ]; then
-    lite_patch_sha=$(digest "$third_patch")
-    expected_patches="$patch_pair:$lite_patch_sha"
-  fi
-  if [ -n "$fourth_patch" ]; then
-    agy_patch_sha=$(digest "$fourth_patch")
-    expected_patches="$expected_patches:$agy_patch_sha"
-  fi
-  test "$patches" = "$expected_patches" || { printf 'Patch lock mismatch: %s\n' "$dependency" >&2; exit 1; }
-  base="https://github.com/JesseZen/$dependency/releases/download/$tag/$dependency-$target"
-  download "$base.commit" "$candidate.commit"
-  test "$(cat "$candidate.commit")" = "$commit" || { printf 'Fork commit mismatch: %s\n' "$dependency" >&2; exit 1; }
-  download "$base" "$candidate"
-  test "$(digest "$candidate")" = "$checksum" || { printf 'Checksum mismatch: %s %s\n' "$dependency" "$target" >&2; exit 1; }
-  printf '%s\n' "$source" > "$candidate.source"
-  printf '%s\n' "$checksum" > "$candidate.sha256"
-  printf '%s\n' "${patch_pair#*:}" > "$candidate.$attestation.sha256"
-  if [ -n "$third_patch" ]; then
-    printf '%s\n' "$lite_patch_sha" > "$candidate.responses-lite-patch.sha256"
-  fi
-  if [ -n "$fourth_patch" ]; then
-    printf '%s\n' "$agy_patch_sha" > "$candidate.antigravity-isolation-patch.sha256"
-  fi
-done
+case "$tag" in *[!a-zA-Z0-9._-]*) exit 1 ;; harbor-v?*) ;; *) exit 1 ;; esac
+case "$commit$checksum" in *[!0-9a-f]*) exit 1 ;; esac
+test "${#commit}" = 40 && test "${#checksum}" = 64 && test -z "$extra" || exit 1
+candidate="$work/magpie/magpie-caller-candidate-$target"
+caller_patch_sha=$(digest "$root/docs/magpie-caller-only.patch")
+profiles_patch_sha=$(digest "$root/docs/magpie-profile-isolation.patch")
+lite_patch_sha=$(digest "$root/docs/magpie-responses-lite.patch")
+agy_patch_sha=$(digest "$root/docs/magpie-antigravity-isolation.patch")
+test "$patches" = "$caller_patch_sha:$profiles_patch_sha:$lite_patch_sha:$agy_patch_sha" || {
+  printf '%s\n' 'Magpie patch lock mismatch' >&2
+  exit 1
+}
+base="https://github.com/JesseZen/magpie/releases/download/$tag/magpie-$target"
+download "$base.commit" "$candidate.commit"
+test "$(cat "$candidate.commit")" = "$commit" || { printf '%s\n' 'Magpie fork commit mismatch' >&2; exit 1; }
+download "$base" "$candidate"
+test "$(digest "$candidate")" = "$checksum" || { printf '%s\n' 'Magpie checksum mismatch' >&2; exit 1; }
+printf '%s\n' 58cf2ad413d0175810629dd20127361e5277582c > "$candidate.source"
+printf '%s\n' "$checksum" > "$candidate.sha256"
+printf '%s\n' "$profiles_patch_sha" > "$candidate.profiles-patch.sha256"
+printf '%s\n' "$lite_patch_sha" > "$candidate.responses-lite-patch.sha256"
+printf '%s\n' "$agy_patch_sha" > "$candidate.antigravity-isolation-patch.sha256"
 
 mkdir -p "$work/codex-auth"
 auth=$(awk -v target="$target" '$1 == target {print $2}' "$root/bridge/codex-auth-assets.txt")

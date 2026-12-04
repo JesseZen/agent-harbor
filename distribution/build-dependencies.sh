@@ -8,14 +8,13 @@ work=${RUNNER_TEMP:?}/harbor-dependencies
 if [ ! -f "$work/assets/.complete" ]; then
 mkdir -p "$work/assets/herdr" "$work/assets/magpie" "$work/assets/codex-auth"
 git clone https://github.com/herdrdev/herdr.git "$work/herdr"
-git -C "$work/herdr" checkout ee5bfb5041bb3e4a49d591c72308aae3c81ecdde
-git -C "$work/herdr" apply "$root/docs/herdr-resume-command.patch" "$root/docs/herdr-remote-executable.patch" "$root/docs/herdr-ui-polish.patch"
+herdr_base=$(python3 "$root/distribution/herdr-release.py" base)
+git -C "$work/herdr" checkout "$herdr_base"
+python3 "$root/distribution/herdr-release.py" apply "$work/herdr"
 (cd "$work/herdr" && cargo build --release --locked)
 herdr=$work/assets/herdr/herdr-candidate-$target
 cp "$work/herdr/target/release/herdr" "$herdr"
-printf '%s\n' 60a5316204b0c538229defb2628e50660a469b85 > "$herdr.source"
-shasum -a 256 "$root/docs/herdr-remote-executable.patch" | cut -d ' ' -f 1 > "$herdr.remote-patch.sha256"
-shasum -a 256 "$herdr" | cut -d ' ' -f 1 > "$herdr.sha256"
+python3 "$root/distribution/herdr-release.py" stamp "$herdr"
 magpie=$work/assets/magpie/magpie-caller-candidate-$target
 build_magpie "$root" "$work/magpie.git" "$magpie"
 printf '%s\n' "$magpie_source" > "$magpie.source"

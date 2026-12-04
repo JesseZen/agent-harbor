@@ -24,6 +24,7 @@ for target in ${AGENT_HARBOR_CANDIDATE_TARGETS:-linux-amd64}; do
   esac
   herdr_asset="herdr-candidate-$target"
   herdr_sha=$(cat "$deps/herdr/$herdr_asset.sha256")
+  herdr_upstream=$(cat "$deps/herdr/$herdr_asset.upstream" 2>/dev/null || printf '%s\n' ee5bfb5041bb3e4a49d591c72308aae3c81ecdde)
   test "$(cat "$deps/herdr/$herdr_asset.source")" = "60a5316204b0c538229defb2628e50660a469b85" || { printf '%s\n' 'Wrong Herdr candidate source' >&2; exit 1; }
   if command -v sha256sum >/dev/null 2>&1; then
     remote_patch_sha=$(sha256sum "$bridge_root/../docs/herdr-remote-executable.patch" | cut -d ' ' -f 1)
@@ -86,7 +87,7 @@ for target in ${AGENT_HARBOR_CANDIDATE_TARGETS:-linux-amd64}; do
   install -m 755 "$bridge_root/install.sh" "$stage/install.sh"
   install -m 755 "$bridge_root/../distribution/install.sh" "$stage/manage.sh"
   cp "$bridge_root/PACKAGE-README.md" "$stage/README.md"
-  printf '%s\n' 'EXPERIMENTAL DEVELOPMENT CANDIDATE: Herdr query and Magpie caller-only patches are not accepted or released. Do not replace a supported installation.' 'Herdr source: 60a5316204b0c538229defb2628e50660a469b85; base ee5bfb5041bb3e4a49d591c72308aae3c81ecdde' "Herdr SHA256: $herdr_sha" 'Magpie base: 58cf2ad413d0175810629dd20127361e5277582c with caller-only, Profile isolation and Responses Lite patches' "Magpie SHA256: $magpie_sha" >> "$stage/README.md"
+  printf '%s\n' 'EXPERIMENTAL DEVELOPMENT CANDIDATE: Herdr query and Magpie caller-only patches are not accepted or released. Do not replace a supported installation.' "Herdr upstream commit with Harbor patches: $herdr_upstream" "Herdr SHA256: $herdr_sha" 'Magpie base: 58cf2ad413d0175810629dd20127361e5277582c with caller-only, Profile isolation and Responses Lite patches' "Magpie SHA256: $magpie_sha" >> "$stage/README.md"
   printf '%s\n' "Herdr remote-executable patch SHA256: $remote_patch_sha (local candidate, not upstream)" >> "$stage/README.md"
   printf '%s\n' "Magpie Profile isolation patch SHA256: $profiles_patch_sha (local candidate, not upstream)" >> "$stage/README.md"
   if [ -s "$bridge_root/../distribution/upgrade-notes.txt" ]; then

@@ -360,6 +360,7 @@ type extensionStatusSummary struct {
 	HookCount    int              `json:"hook_count"`
 	MCPCount     int              `json:"mcp_count"`
 	PluginCount  int              `json:"plugin_count"`
+	RulesCount   int              `json:"rules_count"`
 	BuiltInSkill string           `json:"built_in_skill,omitempty"`
 	Warnings     []string         `json:"warnings,omitempty"`
 }

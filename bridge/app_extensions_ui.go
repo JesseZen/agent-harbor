@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -73,6 +74,15 @@ type appExtPluginsLoaded struct {
 }
 
 func (appExtPluginsLoaded) isExtAsyncMsg() {}
+
+type appExtRulesLoaded struct {
+	generation uint64
+	scopeKey   string
+	snapshot   rulesSnapshot
+	err        error
+}
+
+func (appExtRulesLoaded) isExtAsyncMsg() {}
 
 type appExtSkillSearchLoaded struct {
 	generation uint64
@@ -234,6 +244,11 @@ type extPluginsCacheEntry struct {
 	updated  time.Time
 }
 
+type extRulesCacheEntry struct {
+	snapshot rulesSnapshot
+	updated  time.Time
+}
+
 type extensionState struct {
 	initialized bool
 	scope       extensionScope
@@ -258,11 +273,13 @@ type extensionState struct {
 	hooksCache   map[string]extHooksCacheEntry
 	mcpCache     map[string]extMCPCacheEntry
 	pluginsCache map[string]extPluginsCacheEntry
+	rulesCache   map[string]extRulesCacheEntry
 
 	skills  *skillSnapshot
 	hooks   *hooksSnapshot
 	mcp     *mcpSnapshot
 	plugins *pluginsSnapshot
+	rules   *rulesSnapshot
 
 	hookDryRuns map[string]clientHookDryRunResult
 	wsHookTests map[string]workspaceHookRunResult
@@ -286,9 +303,11 @@ type extensionState struct {
 	discoverSubmitted  bool
 	discoverTarget     skillInstallTarget
 
-	// Generic Add subscreen (skill / plugin / marketplace / agy-validate / agy-link)
-	addKind   string
-	addTarget skillInstallTarget
+	// Generic Add subscreen
+	addKind           string
+	addTarget         skillInstallTarget
+	rulesTargets      []rulesCreateTarget
+	rulesTargetCursor int
 
 	// Unified Remove confirmation subscreen
 	removeKind          string
@@ -391,7 +410,9 @@ func (m harborModel) extensionsEditingText() bool {
 		return m.ext.discoverSearching
 	case "extensions-plugin-discover":
 		return m.ext.pluginCatalogSearching
-	case "extensions-add", "extensions-mcp-add":
+	case "extensions-add":
+		return m.ext.addKind != "rules" || m.ext.rulesTargets[m.ext.rulesTargetCursor].suffix != ""
+	case "extensions-mcp-add":
 		return true
 	case "extensions-workspace-hook-add":
 		return m.ext.wsHookCursor <= 1
@@ -817,20 +838,16 @@ func (m *harborModel) syncActiveSnapshotsFromCache() {
 	} else {
 		m.ext.plugins = nil
 	}
+	if c, ok := m.ext.rulesCache[key]; ok {
+		s := c.snapshot
+		m.ext.rules = &s
+	} else {
+		m.ext.rules = nil
+	}
 }
 
 func (m *harborModel) invalidateCurrentCategoryCache() {
-	key := m.ext.scope.scopeKey()
-	switch m.activeExtCategory() {
-	case extCatSkills:
-		delete(m.ext.skillsCache, key)
-	case extCatHooks:
-		delete(m.ext.hooksCache, key)
-	case extCatMCP:
-		delete(m.ext.mcpCache, key)
-	case extCatPlugins:
-		delete(m.ext.pluginsCache, key)
-	}
+	m.invalidateCategoryCacheForScope(m.ext.scope.scopeKey(), m.activeExtCategory())
 	m.ext.loading = false
 }
 
@@ -844,6 +861,8 @@ func (m *harborModel) invalidateCategoryCacheForScope(scopeKey string, cat exten
 		delete(m.ext.mcpCache, scopeKey)
 	case extCatPlugins:
 		delete(m.ext.pluginsCache, scopeKey)
+	case extCatRules:
+		delete(m.ext.rulesCache, scopeKey)
 	}
 }
 
@@ -876,11 +895,6 @@ func (m *harborModel) beginExtensionsInspect() tea.Cmd {
 func (m *harborModel) beginCurrentCategoryLoad(force bool) tea.Cmd {
 	m.ensureExtensionsScope()
 	cat := m.activeExtCategory()
-	if cat == extCatRules {
-		m.ext.loading = false
-		m.ext.err = ""
-		return nil
-	}
 	scope := m.ext.scope
 	scopeKey := scope.scopeKey()
 
@@ -930,6 +944,17 @@ func (m *harborModel) beginCurrentCategoryLoad(force bool) tea.Cmd {
 					return nil
 				}
 			}
+		case extCatRules:
+			if c, ok := m.ext.rulesCache[scopeKey]; ok {
+				s := c.snapshot
+				m.ext.rules = &s
+				m.ext.err = ""
+				m.clampExtCursor()
+				if time.Since(c.updated) < extCacheTTL {
+					m.ext.loading = false
+					return nil
+				}
+			}
 		}
 	}
 
@@ -965,6 +990,11 @@ func (m *harborModel) beginCurrentCategoryLoad(force bool) tea.Cmd {
 		return func() tea.Msg {
 			snap, err := svc.InspectPluginsV2(context.Background(), scope)
 			return appExtPluginsLoaded{generation: gen, scopeKey: scopeKey, snapshot: snap, err: err}
+		}
+	case extCatRules:
+		return func() tea.Msg {
+			snap, err := svc.InspectRulesV2(context.Background(), scope)
+			return appExtRulesLoaded{generation: gen, scopeKey: scopeKey, snapshot: snap, err: err}
 		}
 	}
 	return nil
@@ -1044,13 +1074,14 @@ type extListEntry struct {
 	foldSkills    []skillEntry
 	parentFoldKey string
 
-	kind       string // "skill", "skill-fold", "bridge", "client-hook", "ws-hook", "mcp", "plugin"
+	kind       string
 	skill      *skillEntry
 	bridge     *hookBridgeItem
 	clientHook *clientHookItem
 	wsHook     *workspaceHookEntry
 	mcp        *mcpServerItem
 	plugin     *pluginEntry
+	rule       *rulesEntry
 }
 
 func (e extListEntry) height() int {
@@ -1070,6 +1101,26 @@ func (m harborModel) extBuildEntries() ([]extListEntry, int, int) {
 		return m.extBuildMCPEntries()
 	case extCatPlugins:
 		return m.extBuildPluginEntries()
+	case extCatRules:
+		if m.ext.rules == nil {
+			return nil, 0, 0
+		}
+		items := m.ext.rules.Entries
+		entries := make([]extListEntry, 0, len(items))
+		if q := strings.TrimSpace(m.ext.filter); q != "" {
+			texts := make([]string, len(items))
+			for i, entry := range items {
+				texts[i] = entry.Name + " " + entry.Kind + " " + entry.Source + " " + entry.Path
+			}
+			for _, hit := range searchMatches(q, texts) {
+				entries = append(entries, extListEntry{index: len(entries), top: len(entries) * 2, kind: "rule", rule: &items[hit.Index]})
+			}
+		} else {
+			for i := range items {
+				entries = append(entries, extListEntry{index: i, top: i * 2, kind: "rule", rule: &items[i]})
+			}
+		}
+		return entries, len(entries), len(entries) * 2
 	default:
 		return nil, 0, 0
 	}
@@ -1113,7 +1164,7 @@ func extColumnsSpec() uiColumnsSpec {
 }
 
 func (m harborModel) extMainShowsSearch() bool {
-	return m.activeExtCategory() != extCatRules && (m.width >= 90 || m.ext.searching)
+	return m.width >= 90 || m.ext.searching
 }
 
 func (m harborModel) extMainGeometry() (top, bodyH, innerW, leftW, rightW int, split bool) {
@@ -1217,6 +1268,10 @@ func (m harborModel) extCategoryCount(cat extensionCategory) (int, bool) {
 		}
 		if m.ext.plugins != nil && m.ext.plugins.Scope.scopeKey() == key {
 			return len(m.ext.plugins.Plugins), true
+		}
+	case extCatRules:
+		if c, ok := m.ext.rulesCache[key]; ok {
+			return len(c.snapshot.Entries), true
 		}
 	}
 	return 0, false
@@ -1330,7 +1385,7 @@ func (m harborModel) renderExtCategoryBar(p *uiPage) {
 			case 3:
 				text = fmt.Sprintf("%d %c", c.Number(), label[0])
 			}
-			if mode == 0 && c != extCatRules {
+			if mode == 0 {
 				if cnt, ok := m.extCategoryCount(c); ok {
 					text = fmt.Sprintf("%d %s %d", c.Number(), label, cnt)
 				}
@@ -1586,6 +1641,8 @@ func (m harborModel) extensionsActions() []uiAction {
 				if entry.plugin.Toggleable {
 					out = append(out, uiAction{ID: "ext:toggle", Key: "space", Label: "Toggle"})
 				}
+			case "rule":
+				out = append(out, uiAction{ID: "ext:editor", Key: "E", Label: "$EDITOR"})
 			}
 		}
 		return append(out, uiAction{ID: "ext:back", Key: "esc", Label: "Back"})
@@ -1599,6 +1656,8 @@ func (m harborModel) extensionsActions() []uiAction {
 			confirmLabel = "Validate"
 		case "agy-link":
 			confirmLabel = "Link"
+		case "rules":
+			confirmLabel = "Create"
 		}
 		actions := []uiAction{
 			{ID: "ext:add-confirm", Key: "enter", Label: confirmLabel, Primary: true},
@@ -1606,6 +1665,9 @@ func (m harborModel) extensionsActions() []uiAction {
 		if (m.ext.addKind == "" || m.ext.addKind == "skill") && len(availableSkillInstallTargets(m.ext.scope)) > 1 {
 			shortLabel, _, _ := m.describeSkillInstallTarget(m.ext.scope, m.ext.addTarget)
 			actions = append(actions, uiAction{ID: "ext:add-dest", Key: "tab", Label: "Target: " + shortLabel})
+		}
+		if m.ext.addKind == "rules" && len(m.ext.rulesTargets) > 1 {
+			actions = append(actions, uiAction{ID: "ext:rules-target", Key: "tab", Label: "Change target"})
 		}
 		return append(actions, uiAction{ID: "ext:back", Key: "esc", Label: "Cancel"})
 
@@ -1621,10 +1683,21 @@ func (m harborModel) extensionsActions() []uiAction {
 	entry, hasSel := m.selectedExtEntry()
 	switch cat {
 	case extCatRules:
-		return []uiAction{
-			{ID: "ext:env", Key: "e", Label: "Env"},
-			{ID: "ext:project", Key: "w", Label: "Dir"},
+		var actions []uiAction
+		if hasSel {
+			actions = append(actions,
+				uiAction{ID: "ext:detail", Key: "enter", Label: "Details", Primary: true},
+				uiAction{ID: "ext:editor", Key: "E", Label: "$EDITOR"},
+			)
 		}
+		if m.ext.rules != nil && len(m.ext.rules.Targets) > 0 {
+			actions = append(actions, uiAction{ID: "ext:add", Key: "a", Label: "Create"})
+		}
+		return append(actions,
+			uiAction{ID: "ext:env", Key: "e", Label: "Env"},
+			uiAction{ID: "ext:project", Key: "w", Label: "Dir"},
+			uiAction{ID: "ext:refresh", Key: "r", Label: "Refresh"},
+		)
 
 	case extCatSkills:
 		actions := []uiAction{}
@@ -1925,16 +1998,6 @@ func (m harborModel) extensionsPageRaw() (uiPage, bool) {
 	m.renderExtCategoryBar(&p)
 
 	cat := m.activeExtCategory()
-	if cat == extCatRules {
-		p.PinnedTop = len(p.Lines)
-		p.line("")
-		p.emptyState("Rules (AGENTS.md / GEMINI.md) and custom agents management pending.")
-		footer := newUIPage(m.width, m.height)
-		footer.shortcuts(m.extensionsActions(), "")
-		footer.Hint = "Tab/1-5 category · " + tabHint + " · ? help"
-		return p.withViewportFooter(footer, m.height, 0), true
-	}
-
 	placeholder := "Filter installed skills"
 	switch cat {
 	case extCatHooks:
@@ -1943,6 +2006,8 @@ func (m harborModel) extensionsPageRaw() (uiPage, bool) {
 		placeholder = "Filter MCP servers"
 	case extCatPlugins:
 		placeholder = "Filter installed plugins"
+	case extCatRules:
+		placeholder = "Filter rules and agents"
 	}
 	if m.extMainShowsSearch() {
 		p.search(m.ext.filter, placeholder, m.ext.searching, m.input)
@@ -2056,6 +2121,10 @@ func (m harborModel) renderExtMainList(pane *uiPage, entries []extListEntry, fla
 		pane.hit(id, 1, y+1, lineW, 1)
 	}
 	if flatCount == 0 {
+		if cat == extCatRules {
+			extPreviewWrapped(pane, lineW, "muted", m.extEmptyMessage())
+			return
+		}
 		pane.emptyState(m.extEmptyMessage())
 	}
 }
@@ -2071,12 +2140,15 @@ func (m harborModel) currentCategoryHasSnapshot() bool {
 	case extCatPlugins:
 		return m.ext.plugins != nil
 	case extCatRules:
-		return true
+		return m.ext.rules != nil
 	}
 	return false
 }
 
 func (m harborModel) extEmptyMessage() string {
+	if m.activeExtCategory() == extCatRules && m.ext.scope.EnvKind == extEnvShared && m.ext.scope.ProjectDir == "" {
+		return "Press w to choose a project, or e to switch environments for personal rules and custom agents."
+	}
 	if strings.TrimSpace(m.ext.filter) != "" {
 		return fmt.Sprintf("No matching %s.", m.activeExtCategory().Label())
 	}
@@ -2092,6 +2164,8 @@ func (m harborModel) extEmptyMessage() string {
 			return "No project plugins in .agents/plugins. Press e to switch to Codex or Antigravity."
 		}
 		return "No plugins installed. Press d to discover or a to add."
+	case extCatRules:
+		return "No rules or custom agents found."
 	}
 	return "Nothing found."
 }
@@ -2127,6 +2201,10 @@ func (m harborModel) extStatusStrip() (string, string) {
 		if m.ext.plugins != nil {
 			warns = m.ext.plugins.Warnings
 		}
+	case extCatRules:
+		if m.ext.rules != nil {
+			warns = m.ext.rules.Warnings
+		}
 	}
 	if len(warns) > 0 {
 		return warns[0], "muted"
@@ -2148,6 +2226,16 @@ func (m harborModel) renderExtListRow(e extListEntry, row uiRowStyle, lineW int)
 		title, badge, badgeRole, sub = m.extMCPRowData(e.mcp)
 	case "plugin":
 		title, badge, badgeRole, sub = m.extPluginRowData(e.plugin)
+	case "rule":
+		title, badge, badgeRole, sub = cleanUI(e.rule.Name), e.rule.Kind, "muted", cleanUI(e.rule.Source)
+		if !e.rule.Exists {
+			badge, badgeRole = "Missing", "warn"
+		} else if e.rule.Priority != "" {
+			badge = e.rule.Priority
+		}
+		if e.rule.Kind == rulesKindAgent {
+			sub += " · " + cleanUI(filepath.Base(e.rule.Path))
+		}
 	}
 
 	badgeW := ansi.StringWidth(badge)
@@ -2187,6 +2275,24 @@ func (m harborModel) renderExtRightPreview(r *uiPage, split bool) {
 		m.renderExtMCPPreview(r, entry.mcp, wrapW)
 	case "plugin":
 		m.renderExtPluginPreview(r, entry.plugin, wrapW)
+	case "rule":
+		r.columnHeader(entry.rule.Name, false)
+		extPreviewKV(r, wrapW, "Source", entry.rule.Source, "value")
+		extPreviewKV(r, wrapW, "Path", entry.rule.Path, "value")
+		if entry.rule.Priority != "" {
+			extPreviewKV(r, wrapW, "Priority", entry.rule.Priority, "value")
+		}
+		r.line("")
+		switch {
+		case !entry.rule.Exists:
+			r.emptyState("File does not exist yet.")
+		case entry.rule.Preview == "":
+			r.emptyState("File is empty.")
+		default:
+			for _, line := range strings.Split(strings.TrimSuffix(entry.rule.Preview, "\n"), "\n") {
+				extPreviewWrapped(r, wrapW, "text", line)
+			}
+		}
 	}
 }
 
@@ -2199,6 +2305,11 @@ func (m harborModel) extensionsDetailPage() uiPage {
 	r := newUIPage(uiListLineWidth(m.width)+2, 4096)
 	m.renderExtRightPreview(&r, false)
 	lines := make([]string, 0, len(r.Lines)+4)
+	if m.activeExtCategory() == extCatRules {
+		if notice, _ := m.extStatusStrip(); notice != "" {
+			lines = append(lines, cleanUI(notice), "")
+		}
+	}
 	for _, l := range r.Lines {
 		lines = append(lines, ansi.Strip(l))
 	}
@@ -2252,6 +2363,8 @@ func (m harborModel) extensionsAddPage() uiPage {
 	placeholder := "owner/repo, owner/repo --skill name, Git URL, local path, or keyword"
 	envNote := "Environment: " + m.extScopeEnvLabel(m.ext.scope, false)
 	isSkill := m.ext.addKind == "" || m.ext.addKind == "skill"
+	showInput := true
+	var targetPath string
 	switch m.ext.addKind {
 	case "plugin":
 		title = "Add Plugin"
@@ -2267,6 +2380,17 @@ func (m harborModel) extensionsAddPage() uiPage {
 		title = "Generate Antigravity Marketplace Link"
 		placeholder = "<marketplace> <target>"
 		envNote += " (runs agy plugin link <mp> <target>)"
+	case "rules":
+		target := m.ext.rulesTargets[m.ext.rulesTargetCursor]
+		title = "Create " + target.label()
+		placeholder = "Agent name"
+		showInput = target.suffix != ""
+		name := strings.TrimSpace(m.input.Value())
+		if file, err := target.file(name); err == nil {
+			targetPath = filepath.Join(target.location.root, file)
+		} else if name == "" {
+			targetPath = filepath.Join(target.location.root, target.location.dir, "<name>"+target.suffix)
+		}
 	}
 
 	p := newUIPage(m.width, max(m.height, 64))
@@ -2277,11 +2401,16 @@ func (m harborModel) extensionsAddPage() uiPage {
 	if m.width < 90 && m.width > 16 {
 		entryW = m.width - 1
 	}
-	for _, line := range strings.Split(textEntry(m.input, entryW, placeholder), "\n") {
-		p.line(line)
+	if showInput {
+		for _, line := range strings.Split(textEntry(m.input, entryW, placeholder), "\n") {
+			p.line(line)
+		}
 	}
 	if isSkill {
 		m.renderSkillInstallTargetLine(&p, "ext:add-dest", m.ext.addTarget, "Tab")
+	}
+	if m.ext.addKind == "rules" && targetPath != "" {
+		extNarrowWrap(&p, "value", "Path "+targetPath)
 	}
 	if m.ext.notice != "" {
 		p.line("")
@@ -2455,6 +2584,48 @@ func (m harborModel) extensionsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 			m.ext.pluginsCache = map[string]extPluginsCacheEntry{}
 		}
 		m.ext.pluginsCache[msg.scopeKey] = extPluginsCacheEntry{snapshot: snap, updated: time.Now()}
+		m.clampExtCursor()
+		return m, nil, true
+
+	case appExtRulesLoaded:
+		if msg.generation != m.ext.generation || msg.scopeKey != m.ext.scope.scopeKey() || m.activeExtCategory() != extCatRules {
+			return m, nil, true
+		}
+		m.ext.loading = false
+		if msg.err != nil {
+			if !m.ext.noticeWarn {
+				m.ext.notice = ""
+			}
+			m.ext.err = msg.err.Error()
+			return m, nil, true
+		}
+		selected, hasSelection := m.selectedExtEntry()
+		snap := msg.snapshot
+		snap.Scope = m.ext.scope
+		m.ext.rules = &snap
+		if m.ext.rulesCache == nil {
+			m.ext.rulesCache = map[string]extRulesCacheEntry{}
+		}
+		m.ext.rulesCache[msg.scopeKey] = extRulesCacheEntry{snapshot: snap, updated: time.Now()}
+		if hasSelection {
+			path := selected.rule.Path
+			entries, _, _ := m.extBuildEntries()
+			index := slices.IndexFunc(entries, func(entry extListEntry) bool { return entry.rule.Path == path })
+			if index < 0 && m.screen == "extensions-detail" {
+				index = slices.IndexFunc(snap.Entries, func(entry rulesEntry) bool { return entry.Path == path })
+				if index < 0 {
+					m.screen = "extensions"
+					m.scroll = 0
+				} else {
+					m.ext.filter = ""
+				}
+			}
+			if index >= 0 && index != m.ext.cursor {
+				m.ext.cursor = index
+				_, bodyH, _, _, _, _ := m.extMainGeometry()
+				m.ensureExtCursorVisible(bodyH)
+			}
+		}
 		m.clampExtCursor()
 		return m, nil, true
 
@@ -2807,6 +2978,10 @@ func (m harborModel) extensionsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 		return m, nil, true
 
 	case appExtEditorDone:
+		m.invalidateCategoryCacheForScope(msg.scopeKey, msg.category)
+		if msg.scopeKey != m.ext.scope.scopeKey() || msg.category != m.activeExtCategory() {
+			return m, tea.EnableMouseAllMotion, true
+		}
 		if msg.err != nil {
 			m.ext.notice = fmt.Sprintf("Editor exited with error: %v", msg.err)
 			m.ext.noticeWarn = true
@@ -2814,7 +2989,6 @@ func (m harborModel) extensionsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 			m.ext.notice = fmt.Sprintf("Reloaded after editing %s.", filepath.Base(msg.path))
 			m.ext.noticeWarn = false
 		}
-		m.invalidateCategoryCacheForScope(msg.scopeKey, msg.category)
 		return m, tea.Batch(tea.EnableMouseAllMotion, m.beginCurrentCategoryLoad(true)), true
 	}
 
@@ -2850,9 +3024,6 @@ func (m harborModel) extensionsMouseInput(mouse tea.MouseMsg, wheelSteps int) (t
 		}
 		switch m.screen {
 		case "extensions":
-			if m.activeExtCategory() == extCatRules {
-				return m, nil, true
-			}
 			_, bodyH, _, _, _, _ := m.extMainGeometry()
 			layout := resolveUIColumnLayout(m.width, bodyH, extColumnsSpec())
 			if layout.ContainsRight(mouse.X) {
@@ -3010,6 +3181,9 @@ func (m harborModel) extensionsKeyInput(key tea.KeyMsg) (tea.Model, tea.Cmd, boo
 		case "esc":
 			return m.extensionsActivate("ext:back")
 		case "tab":
+			if m.ext.addKind == "rules" && len(m.ext.rulesTargets) > 1 {
+				return m.extensionsActivate("ext:rules-target")
+			}
 			if (m.ext.addKind == "" || m.ext.addKind == "skill") && len(availableSkillInstallTargets(m.ext.scope)) > 1 {
 				return m.extensionsActivate("ext:add-dest")
 			}
@@ -3063,6 +3237,10 @@ func (m harborModel) extensionsKeyInput(key tea.KeyMsg) (tea.Model, tea.Cmd, boo
 			return m.extensionsActivate("ext:fix")
 		case "t":
 			return m.extensionsActivate("ext:test")
+		case "E":
+			if m.activeExtCategory() == extCatRules {
+				return m.extensionsActivate("ext:editor")
+			}
 		case "down", "j":
 			m.scroll = clampScroll(m.scroll, 1, m.extensionsDetailPage().MaxScroll)
 		case "up", "k":
@@ -3175,10 +3353,6 @@ func (m harborModel) extensionsKeyInput(key tea.KeyMsg) (tea.Model, tea.Cmd, boo
 		return m, m.switchExtensionCategory(extCatRules), true
 	}
 
-	if m.activeExtCategory() == extCatRules {
-		return m, nil, true
-	}
-
 	switch k {
 	case "/":
 		m.ext.searching = true
@@ -3280,7 +3454,7 @@ func (m harborModel) extensionsKeyInput(key tea.KeyMsg) (tea.Model, tea.Cmd, boo
 	case "x":
 		return m.extensionsActivate("ext:remove")
 	case "E":
-		if m.activeExtCategory() == extCatHooks || m.activeExtCategory() == extCatMCP {
+		if m.activeExtCategory() == extCatHooks || m.activeExtCategory() == extCatMCP || m.activeExtCategory() == extCatRules {
 			return m.extensionsActivate("ext:editor")
 		}
 	}
@@ -3512,11 +3686,43 @@ func (m harborModel) extensionsActivate(id string) (tea.Model, tea.Cmd, bool) {
 			m.input.SetValue("")
 			m.screen = "extensions-add"
 			return m, m.input.Focus(), true
+		case extCatRules:
+			if m.ext.rules == nil || len(m.ext.rules.Targets) == 0 {
+				return m, nil, true
+			}
+			m.ext.addKind = "rules"
+			m.ext.rulesTargets = m.ext.rules.Targets
+			m.ext.rulesTargetCursor = 0
+			if entry, ok := m.selectedExtEntry(); ok {
+				for i, target := range m.ext.rulesTargets {
+					if target.location == entry.rule.location {
+						m.ext.rulesTargetCursor = i
+						break
+					}
+				}
+			}
+			m.input.SetValue("")
+			m.screen = "extensions-add"
+			if m.extensionsEditingText() {
+				return m, m.input.Focus(), true
+			}
+			m.input.Blur()
+			return m, nil, true
 		}
 		return m, nil, true
 
 	case "ext:add-confirm":
 		return m.extensionsAddConfirm(svc, scope, scopeKey, gen)
+
+	case "ext:rules-target":
+		m.ext.rulesTargetCursor = (m.ext.rulesTargetCursor + 1) % len(m.ext.rulesTargets)
+		m.ext.notice = ""
+		m.scroll = 0
+		if m.extensionsEditingText() {
+			return m, m.input.Focus(), true
+		}
+		m.input.Blur()
+		return m, nil, true
 
 	case "ext:remove":
 		entry, ok := m.selectedExtEntry()
@@ -3612,31 +3818,46 @@ func (m harborModel) extensionsActivate(id string) (tea.Model, tea.Cmd, bool) {
 					return m, nil, true
 				}
 				itemPath = entry.mcp.ConfigPath
+			case "rule":
+				itemPath = entry.rule.Path
 			}
 		}
 		if svc == nil {
 			return m, nil, true
 		}
 		cat := m.activeExtCategory()
-		path, err := svc.ResolveExtensionConfigPathV2(context.Background(), scope, cat, itemPath)
-		if err != nil || strings.TrimSpace(path) == "" {
+		if cat == extCatRules && itemPath == "" {
+			return m, nil, true
+		}
+		var path string
+		var editor *exec.Cmd
+		prepare := func() error {
+			var err error
+			path, err = svc.ResolveExtensionConfigPathV2(m.refreshContext, scope, cat, itemPath)
 			if err != nil {
-				m.ext.notice = err.Error()
-			} else {
-				m.ext.notice = "No editable configuration file path for the selected item."
+				return err
 			}
-			m.ext.noticeWarn = true
-			return m, nil, true
+			if strings.TrimSpace(path) == "" {
+				return fmt.Errorf("no editable configuration file path for the selected item")
+			}
+			editor, err = svc.ExtensionEditorCommand(context.Background(), path)
+			return err
 		}
-		cmd, err := svc.ExtensionEditorCommand(context.Background(), path)
-		if err != nil {
-			m.ext.notice = err.Error()
-			m.ext.noticeWarn = true
-			return m, nil, true
+		launch := func(n *harborModel, err error) tea.Cmd {
+			if err != nil {
+				n.ext.notice = err.Error()
+				n.ext.noticeWarn = true
+				return nil
+			}
+			return tea.ExecProcess(editor, func(err error) tea.Msg {
+				return appExtEditorDone{scopeKey: scopeKey, category: cat, path: path, err: err}
+			})
 		}
-		return m, tea.ExecProcess(cmd, func(err error) tea.Msg {
-			return appExtEditorDone{scopeKey: scopeKey, category: cat, path: path, err: err}
-		}), true
+		if cat == extCatRules {
+			return m.serviceTask(prepare, launch)
+		}
+		cmd := launch(&m, prepare())
+		return m, cmd, true
 	}
 
 	if next, cmd, handled := m.extensionsSkillsActivate(id, svc, scope, scopeKey, gen); handled {
@@ -3661,6 +3882,36 @@ func (m harborModel) extensionsAddConfirm(svc extensionsV2Service, scope extensi
 		return m, nil, true
 	}
 	switch m.ext.addKind {
+	case "rules":
+		target := m.ext.rulesTargets[m.ext.rulesTargetCursor]
+		if _, err := target.file(value); err != nil {
+			m.ext.notice = err.Error()
+			m.ext.noticeWarn = true
+			return m, nil, true
+		}
+		var path string
+		return m.serviceTask(func() error {
+			var err error
+			path, err = svc.CreateRulesV2(m.refreshContext, scope, target, value)
+			return err
+		}, func(n *harborModel, err error) tea.Cmd {
+			if err != nil {
+				n.ext.notice = err.Error()
+				n.ext.noticeWarn = true
+				return nil
+			}
+			n.screen = "extensions"
+			n.input.Blur()
+			name := filepath.Base(path)
+			if target.suffix == "/agent.md" {
+				name = value
+			}
+			n.ext.notice = "Created " + name + "."
+			n.ext.noticeWarn = false
+			n.invalidateCategoryCacheForScope(scopeKey, extCatRules)
+			return n.beginCurrentCategoryLoad(true)
+		})
+
 	case "", "skill":
 		if !skillInputIsSource(value) {
 			m.ext.discoverQuery = value

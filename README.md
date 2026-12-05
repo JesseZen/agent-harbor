@@ -76,6 +76,12 @@ refreshes opted-in Codex names once before opening Harbor, but their running
 pane observers do not hot-update; ongoing changes need a pane opened after the
 update.
 
+Run `./bridge/dev-magpie.sh` to build the pinned Magpie source with the current
+Harbor patches and replace the Homebrew `libexec/magpie` companion. It uses the
+same `AGENT_HARBOR_DEV_COMPANION_DIR` override and caches the upstream source
+under `${XDG_CACHE_HOME:-$HOME/.cache}/agent-harbor`. An already-running managed
+gateway picks up the companion when you run `ah magpie stop && ah magpie start`.
+
 Start here when working on the project:
 
 - [Product outline](docs/spec.md) and [glossary](docs/glossary.md): intended behavior and terminology.

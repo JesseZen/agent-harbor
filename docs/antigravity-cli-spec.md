@@ -156,6 +156,13 @@
 - 命令直接连接 Google 的 OAuth 和用户信息接口。确认邮箱后才更新系统凭据及 `agy` 和桌面 App 的回退文件。系统凭据已更新但文件同步失败时报告局部状态，用户可使用有效凭据重新导入或在 `agy` 恢复登录。Harbor 不保存账号名单或源文件副本。文件内容和 OAuth 响应不进入日志。
 - 下一次启动原版 `agy` 时由客户端加载登录并直接请求模型。此功能使用 Cockpit v1.5.1 的凭据布局，属于版本相关的兼容入口。需要用实际客户端验证登录邮箱和一次模型请求。
 
+##### 历史参考：Cockpit Tools v1.5.1 的 JSON 格式
+
+以下记录 2026-12-03 调研的 Cockpit Tools `v1.5.1`（`a90b940`）。Harbor 的导入格式以本节上方的说明为准。 [Cockpit v1.5.1 发布记录](https://github.com/jlcodes99/cockpit-tools/releases/tag/v1.5.1)
+
+- **导入文件**接受单个对象或对象数组，读取顶层 `refresh_token` 或嵌套的 `token.refresh_token`。缺少顶层 `email` 时，可从文件名或 Google 用户信息补齐。标记 `pending_oauth` 或 `pendingOAuth` 的条目按待授权资料处理。 [Cockpit 文件导入实现](https://github.com/jlcodes99/cockpit-tools/blob/a90b940894b7fe985759d3d526e9c973f42f7be1/src-tauri/src/modules/import.rs#L921-L1069)
+- **粘贴 JSON**也接受单个对象或对象数组。简化解析优先查找顶层 `refresh_token` 或 `refreshToken`。只有嵌套 `token.refresh_token` 的条目可能被当成待授权资料，缺少邮箱时可能被跳过。嵌套格式应走 Cockpit 的文件导入入口。 [Cockpit 粘贴解析实现](https://github.com/jlcodes99/cockpit-tools/blob/a90b940894b7fe985759d3d526e9c973f42f7be1/src-tauri/src/modules/import.rs#L580-L732)
+
 **M4 验收标准**：
 - 第一档：单元测试覆盖快照展示（含 `remaining_amount` 桶）、陈旧/缺失态、活跃窗拦截与串行切号；隔离环境验证 Accounts 页正确反映当前登录与额度且零额外 Google API 请求。
 - 第二档（若该阶段一并启用）：在独立系统用户或等效隔离 Keyring 环境下实测 `agy 1.5.17` 的 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`；若无法稳定保证完全不碰系统 Keychain，按仓库规则如实汇报并保持第二档关闭，仅交付第一档。

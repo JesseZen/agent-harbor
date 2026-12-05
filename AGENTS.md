@@ -15,6 +15,7 @@ If `AGENTS.local.md` exists at the repository root, read it for machine-specific
 ## Working and validation
 
 - Inspect Git status and worktrees first. Preserve unrelated user changes and protect credentials, conversations and private material.
+- All commit messages must follow [Conventional Commits](https://www.conventionalcommits.org/). Use `feat:` for features, `fix:` for bug fixes, and `docs:` for documentation-only changes. Add a scope when it clarifies the subject.
 - Match tests to the changed behavior. For runtime, packaging or acceptance work, follow [bridge/tests/README.md](bridge/tests/README.md) and use isolated homes, configuration, state, ports and processes. Do not disturb existing user-managed services.
 - Run the smallest relevant local test set with `sh bridge/test-local.sh TEST_PATTERN`. Use [GitHub Actions](bridge/tests/README.md#development-checks) for the full Go suite and live upgrade acceptance.
 - For changes to startup, recovery or packaging, choose acceptance for the affected path. Keep working on independent tasks while cloud checks run. Report the tested commit, the run link and the current result separately from local checks.

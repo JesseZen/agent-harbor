@@ -1,4 +1,4 @@
-Changes in v0.1.0-dev.25:
+Changes in v0.1.0-dev.26:
 
 - Add cross-machine CLI control (`ah --machine <NAME_OR_ID> <subcmd>`) over strict non-interactive SSH reusing saved remote workspace identities, with framed stdout/stderr transport for stderr-stripping SSH gateways, immutable `machine` IDs and local `herdr_bin` rewriting in `--pane --json` output, and `--yes` support for `verify` and `remove`.
 - Update the managed `herdr` wrapper so top-level `herdr --machine <NAME_OR_ID> ...` commands skip local `--session agent-harbor` injection while keeping managed Herdr config isolation, and document cross-machine orchestration in the built-in `agent-harbor` skill.

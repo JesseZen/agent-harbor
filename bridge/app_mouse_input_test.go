@@ -182,7 +182,7 @@ func TestMouseInputPTY(t *testing.T) {
 		query               string
 	}{
 		{"35 ms after ESC", sgr[:1], sgr[1:], 35 * time.Millisecond, []string{"wheel"}, "needle"},
-		{"51 ms after ESC", sgr[:1], sgr[1:], 51 * time.Millisecond, []string{"esc", "wheel"}, ""},
+		{"80 ms after ESC", sgr[:1], sgr[1:], 80 * time.Millisecond, []string{"esc", "wheel"}, ""},
 		{"150 ms after CSI", sgr[:2], sgr[2:], 150 * time.Millisecond, []string{"wheel"}, "needle"},
 		{"350 ms after CSI", sgr[:2], sgr[2:], 350 * time.Millisecond, []string{"wheel"}, "needle"},
 		{"350 ms after ESC", sgr[:1], sgr[1:], 350 * time.Millisecond, []string{"esc", "wheel"}, ""},

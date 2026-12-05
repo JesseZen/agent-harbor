@@ -833,3 +833,126 @@ func TestExtensionsM5ReviewRegressions(t *testing.T) {
 		t.Fatalf("ASCII display sanitizer mutated underlying draft value: %q / %q", m.ext.wsHookName, m.input.Value())
 	}
 }
+
+func TestExtensionsMCPPresetAddEntry(t *testing.T) {
+	f, p1, b1, _, _, _, _ := extTestFixture(t)
+	m := newHarborModel(f)
+	m.width, m.height = 110, 24
+	m.profiles = []profile{p1}
+	m.activeProfile = &b1
+	m.screen = "extensions"
+	m.ext.category = extCatMCP
+	m = settleApp(m, m.beginExtensionsInspect()).(harborModel)
+	press := func(key string) {
+		next, cmd := m.Update(uiKey(key))
+		m = settleApp(next, cmd).(harborModel)
+	}
+
+	main := ansi.Strip(m.View().Content)
+	for _, name := range []string{"1 Skills", "2 Hooks", "3 MCP Servers", "4 Plugins", "5 Instructions & Agents"} {
+		if !strings.Contains(main, name) {
+			t.Errorf("category bar is missing %q:\n%s", name, main)
+		}
+	}
+	press("a")
+	for _, width := range []int{110, 80, 60, 41} {
+		m.width = width
+		view := m.View().Content
+		assertExtViewBoundsAndASCII(t, view, width, 24, false, "MCP preset chooser")
+		for _, name := range []string{"Browser", "Computer Use", "Custom MCP"} {
+			if !strings.Contains(ansi.Strip(view), name) {
+				t.Errorf("width %d missing %q:\n%s", width, name, ansi.Strip(view))
+			}
+		}
+	}
+	press("enter")
+	if got := ansi.Strip(m.View().Content); !strings.Contains(got, "Isolated Chrome") || !strings.Contains(got, p1.Name) {
+		t.Fatalf("expected browser setup and target Profile:\n%s", got)
+	}
+	press("esc")
+	press("esc")
+	if countCall(f.Calls, "ext-mcp-add:") != 0 {
+		t.Fatalf("opening and canceling the preset wrote configuration: %v", f.Calls)
+	}
+	press("a")
+	press("down")
+	press("down")
+	press("enter")
+	if got := ansi.Strip(m.View().Content); !strings.Contains(got, "Name") || !strings.Contains(got, "Streamable HTTP URL") {
+		t.Fatalf("Custom MCP did not open the existing manual form:\n%s", got)
+	}
+}
+
+func TestExtensionsMCPPresetInstallationSelectsServer(t *testing.T) {
+	f, p1, b1, _, _, _, _ := extTestFixture(t)
+	existingID := "codex:global:alpha"
+	f.ExtMCPProbeResults = map[string]mcpProbeResult{"chrome-devtools": {Connected: true, ToolCount: 1}}
+	f.ExtMCPV2 = map[string]mcpSnapshot{"codex:" + b1.ProfileID: {
+		Servers: []mcpServerItem{{ID: existingID, Name: "alpha", Client: "codex", Enabled: true}},
+	}}
+	m := newHarborModel(f)
+	m.width, m.height = 110, 24
+	m.profiles = []profile{p1}
+	m.activeProfile = &b1
+	m.screen = "extensions"
+	m.ext.category = extCatMCP
+	m = settleApp(m, m.beginExtensionsInspect()).(harborModel)
+	for _, key := range []string{"a", "enter", "space", "enter"} {
+		n, cmd := m.Update(uiKey(key))
+		m = settleApp(n, cmd).(harborModel)
+	}
+	entry, ok := m.selectedExtEntry()
+	if !ok || entry.mcp == nil || entry.mcp.Name != "chrome-devtools" || m.screen != "extensions" {
+		t.Fatalf("saved server not selected:\n%s", ansi.Strip(m.View().Content))
+	}
+
+	// A concurrent or earlier configuration is located, even when the popup's
+	// snapshot did not know about it when the Add flow started.
+	f.ExtActionErr = map[string]error{"ext-mcp-add:chrome-devtools": errMCPServerExists}
+	for _, key := range []string{"home", "a", "enter", "enter"} {
+		n, cmd := m.Update(uiKey(key))
+		m = settleApp(n, cmd).(harborModel)
+	}
+	entry, ok = m.selectedExtEntry()
+	if !ok || entry.mcp == nil || entry.mcp.Name != "chrome-devtools" || !strings.Contains(ansi.Strip(m.View().Content), "already configured") {
+		t.Fatalf("existing server not selected after duplicate add:\n%s", ansi.Strip(m.View().Content))
+	}
+}
+
+func TestExtensionsMCPPresetVerificationBelongsToTheSelectedProfile(t *testing.T) {
+	f, p1, b1, p2, b2, _, _ := extTestFixture(t)
+	req := chromeDevToolsMCP(false)
+	f.ExtMCPV2 = map[string]mcpSnapshot{"*": {Servers: []mcpServerItem{
+		{ID: "codex:global:chrome-devtools", Name: req.Name, Command: req.Command, Args: req.Args, Client: "codex", Enabled: true, CommandFound: true},
+	}}}
+	m := newHarborModel(f)
+	m.width, m.height = 110, 24
+	m.profiles = []profile{p1, p2}
+	m.activeProfile = &b1
+	m.screen = "extensions"
+	m.ext.category = extCatMCP
+	m = settleApp(m, m.beginExtensionsInspect()).(harborModel)
+	press := func(key string) {
+		n, cmd := m.Update(uiKey(key))
+		m = settleApp(n, cmd).(harborModel)
+	}
+	press("v")
+	press("enter")
+	if got := ansi.Strip(m.View().Content); !strings.Contains(got, "Verified by you") {
+		t.Fatalf("Profile A verification was not shown:\n%s", got)
+	}
+	next := extensionScope{EnvKind: extEnvCodex, Binding: &b2}
+	cmd := m.switchExtensionScope(next)
+	m = settleApp(m, cmd).(harborModel)
+	if got := ansi.Strip(m.View().Content); strings.Contains(got, "Verified by you") || !strings.Contains(got, "Configured") {
+		t.Fatalf("Profile A verification carried into Profile B:\n%s", got)
+	}
+	press("v")
+	press("enter")
+	scopeKey := m.ext.scope.scopeKey()
+	n, cmd := m.Update(appExtEditorDone{scopeKey: scopeKey, category: extCatMCP, path: "config.toml"})
+	m = settleApp(n, cmd).(harborModel)
+	if got := ansi.Strip(m.View().Content); strings.Contains(got, "Verified by you") {
+		t.Fatalf("Editing config kept an old verification:\n%s", got)
+	}
+}

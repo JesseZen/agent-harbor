@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"path/filepath"
@@ -141,6 +142,7 @@ type appExtMCPActionDone struct {
 	scopeKey   string
 	action     string
 	target     string
+	serverID   string
 	err        error
 }
 
@@ -339,9 +341,15 @@ type extensionState struct {
 	wsHookCursor        int
 
 	// MCP add form
-	mcpAddName   string
-	mcpAddTarget string
-	mcpAddCursor int
+	mcpAddName      string
+	mcpAddTarget    string
+	mcpAddCursor    int
+	mcpPresetCursor int
+	mcpPresetScope  extensionScope
+	mcpAttachChrome bool
+	mcpAddedID      string
+	mcpVerifyTarget *mcpServerItem
+	mcpVerified     map[string]bool
 
 	// MCP cross-env copy
 	mcpCopySource       *mcpServerItem
@@ -804,7 +812,8 @@ func (m *harborModel) syncExtensionsScopeToProfile(b profileBinding) {
 		m.ext.expandedSkillGroups = nil
 		m.ext.hookDryRuns = nil
 		m.ext.wsHookTests = nil
-		m.ext.mcpProbes = nil
+		m.resetExtMCPChecks()
+		m.ext.mcpAddedID = ""
 		m.ext.pluginCatalog = nil
 		m.ext.pluginCatalogScopeKey = ""
 		m.clearMarketplacesState()
@@ -1024,7 +1033,8 @@ func (m *harborModel) switchExtensionScope(next extensionScope) tea.Cmd {
 	m.ext.expandedSkillGroups = nil
 	m.ext.hookDryRuns = nil
 	m.ext.wsHookTests = nil
-	m.ext.mcpProbes = nil
+	m.resetExtMCPChecks()
+	m.ext.mcpAddedID = ""
 	m.ext.pluginCatalog = nil
 	m.ext.pluginCatalogScopeKey = ""
 	m.clearMarketplacesState()
@@ -1580,6 +1590,15 @@ func (m harborModel) extSubpageActions() []uiAction {
 			{ID: "ext:back", Key: "esc", Label: "Cancel"},
 		}
 
+	case "extensions-mcp-verify":
+		return []uiAction{
+			{ID: "ext:mcp-verified", Key: "enter", Label: "Mark verified", Primary: true},
+			{ID: "ext:back", Key: "esc", Label: "Back"},
+		}
+	case "extensions-mcp-presets":
+		return []uiAction{{ID: "ext:mcp-preset-open", Key: "enter", Label: "Continue", Primary: true}, {ID: "ext:back", Key: "esc", Label: "Back"}}
+	case "extensions-mcp-preset-confirm":
+		return m.extensionsMCPPresetActions()
 	case "extensions-mcp-add":
 		return []uiAction{
 			{ID: "ext:mcp-add-save", Key: "enter", Label: "Save", Primary: true},
@@ -1816,10 +1835,15 @@ func (m harborModel) extMainActions(entry extListEntry, hasSel bool) []uiAction 
 				actions = append(actions, uiAction{ID: "ext:toggle", Key: "space", Label: "Toggle"})
 			}
 			actions = append(actions, uiAction{ID: "ext:test", Key: "t", Label: "Probe"})
+			if entry.mcp.Enabled && mcpPresetForItem(*entry.mcp) != mcpPresetCustom {
+				actions = append(actions, uiAction{ID: "ext:mcp-verify", Key: "v", Label: "Verify"})
+			}
 		}
 		actions = append(actions, uiAction{ID: "ext:add", Key: "a", Label: "Add"})
 		if hasSel {
-			actions = append(actions, uiAction{ID: "ext:mcp-copy", Key: "y", Label: "Copy Env"})
+			if !isOpenAIComputerUseMCP(*entry.mcp) {
+				actions = append(actions, uiAction{ID: "ext:mcp-copy", Key: "y", Label: "Copy Env"})
+			}
 			if !entry.mcp.ReadOnly {
 				actions = append(actions, uiAction{ID: "ext:remove", Key: "x", Label: "Remove"})
 			}
@@ -2005,6 +2029,12 @@ func (m harborModel) extensionsPageRaw() (uiPage, bool) {
 		return m.extensionsHookTemplatePage(), true
 	case "extensions-workspace-hook-add":
 		return m.extensionsWorkspaceHookAddPage(), true
+	case "extensions-mcp-verify":
+		return m.extensionsMCPVerifyPage(), true
+	case "extensions-mcp-presets":
+		return m.extensionsMCPPresetPage(), true
+	case "extensions-mcp-preset-confirm":
+		return m.extensionsMCPPresetConfirmPage(), true
 	case "extensions-mcp-add":
 		return m.extensionsMCPAddPage(), true
 	case "extensions-mcp-copy":
@@ -2189,6 +2219,9 @@ func (m harborModel) extEmptyMessage() string {
 	case extCatHooks:
 		return "No hooks configured for this scope. Press a to add."
 	case extCatMCP:
+		if m.ext.scope.EnvKind == extEnvCodex {
+			return "Add Browser, Computer Use, or a custom MCP server."
+		}
 		return "No MCP servers configured. Press a to add."
 	case extCatPlugins:
 		if m.ext.scope.EnvKind == extEnvShared {
@@ -2592,6 +2625,17 @@ func (m harborModel) extensionsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 			m.ext.mcpCache = map[string]extMCPCacheEntry{}
 		}
 		m.ext.mcpCache[msg.scopeKey] = extMCPCacheEntry{snapshot: snap, updated: time.Now()}
+		if m.ext.mcpAddedID != "" {
+			entries, _, _ := m.extBuildMCPEntries()
+			for _, entry := range entries {
+				if entry.mcp != nil && entry.mcp.ID == m.ext.mcpAddedID {
+					m.ext.cursor = entry.index
+					m.ext.detailScroll = 0
+					break
+				}
+			}
+			m.ext.mcpAddedID = ""
+		}
 		m.clampExtCursor()
 		return m, nil, true
 
@@ -2796,17 +2840,34 @@ func (m harborModel) extensionsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 		return m, nil, true
 
 	case appExtMCPActionDone:
+		presetExists := msg.action == "preset" && errors.Is(msg.err, errMCPServerExists)
+		if msg.err == nil || presetExists {
+			m.invalidateCategoryCacheForScope(msg.scopeKey, extCatMCP)
+		}
 		if msg.scopeKey != m.ext.scope.scopeKey() {
 			return m, nil, true
 		}
 		m.ext.busyText = ""
-		if msg.err != nil {
+		if msg.err != nil && !presetExists {
 			m.ext.notice = msg.err.Error()
 			m.ext.noticeWarn = true
 			return m, nil, true
 		}
+		delete(m.ext.mcpVerified, msg.serverID)
+		delete(m.ext.mcpProbes, msg.serverID)
 		m.ext.noticeWarn = false
 		switch msg.action {
+		case "preset":
+			m.ext.notice = fmt.Sprintf("Added MCP server %s. Check /mcp in Codex. If missing, restart this Harbor session.", msg.target)
+			if presetExists {
+				m.ext.notice = fmt.Sprintf("MCP server %s is already configured.", msg.target)
+			}
+			m.ext.mcpAddedID = "codex:global:" + msg.target
+			m.ext.filter = ""
+			m.ext.searching = false
+			if m.screen == "extensions-mcp-preset-confirm" {
+				m.screen = "extensions"
+			}
 		case "add":
 			m.ext.notice = fmt.Sprintf("Added MCP server %s.", msg.target)
 			if m.screen == "extensions-mcp-add" {
@@ -2825,7 +2886,6 @@ func (m harborModel) extensionsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 		default:
 			m.ext.notice = fmt.Sprintf("Updated MCP server %s.", msg.target)
 		}
-		m.invalidateCategoryCacheForScope(msg.scopeKey, extCatMCP)
 		if m.activeExtCategory() == extCatMCP {
 			return m, m.beginCurrentCategoryLoad(true), true
 		}
@@ -2845,6 +2905,9 @@ func (m harborModel) extensionsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 			m.ext.mcpProbes = map[string]mcpProbeResult{}
 		}
 		m.ext.mcpProbes[msg.serverID] = msg.result
+		if !msg.result.Connected {
+			delete(m.ext.mcpVerified, msg.serverID)
+		}
 		if msg.result.Connected {
 			m.ext.noticeWarn = false
 			m.ext.notice = fmt.Sprintf("Probe connected (%dms · %d tools).", msg.result.DurationMs, msg.result.ToolCount)
@@ -3008,6 +3071,9 @@ func (m harborModel) extensionsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 		m.invalidateCategoryCacheForScope(msg.scopeKey, msg.category)
 		if msg.scopeKey != m.ext.scope.scopeKey() || msg.category != m.activeExtCategory() {
 			return m, nil, true
+		}
+		if msg.category == extCatMCP {
+			m.resetExtMCPChecks()
 		}
 		if msg.err != nil {
 			m.ext.notice = fmt.Sprintf("Editor exited with error: %v", msg.err)
@@ -3280,7 +3346,7 @@ func (m harborModel) extensionsKeyInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 		return m.extensionsDiscoverKeyInput(msg)
 	case "extensions-herdr-notif", "extensions-hook-template", "extensions-workspace-hook-add":
 		return m.extensionsHooksKeyInput(msg)
-	case "extensions-mcp-add", "extensions-mcp-copy":
+	case "extensions-mcp-add", "extensions-mcp-copy", "extensions-mcp-presets", "extensions-mcp-preset-confirm", "extensions-mcp-verify":
 		return m.extensionsMCPKeyInput(msg)
 	case "extensions-plugin-discover", "extensions-marketplaces", "extensions-plugin-sync":
 		return m.extensionsPluginsKeyInput(msg)
@@ -3447,6 +3513,11 @@ func (m harborModel) extensionsKeyInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 		if m.activeExtCategory() == extCatHooks {
 			return m.extensionsActivate("ext:fix")
 		}
+	case "v":
+		if m.activeExtCategory() == extCatMCP {
+			return m.extensionsActivate("ext:mcp-verify")
+		}
+
 	case "t":
 		if m.activeExtCategory() == extCatHooks || m.activeExtCategory() == extCatMCP {
 			return m.extensionsActivate("ext:test")
@@ -3550,6 +3621,16 @@ func (m harborModel) extensionsActivate(id string) (tea.Model, tea.Cmd, bool) {
 		m.input.Blur()
 		m.scroll = 0
 		switch m.screen {
+		case "extensions-mcp-preset-confirm":
+			if m.ext.busyText == "" {
+				m.screen = "extensions-mcp-presets"
+				m.ext.notice = ""
+			}
+		case "extensions-mcp-add":
+			m.screen = "extensions"
+			if m.ext.scope.EnvKind == extEnvCodex {
+				m.screen = "extensions-mcp-presets"
+			}
 		case "extensions-discover":
 			if m.ext.discoverSearching {
 				m.ext.discoverSearching = false
@@ -3602,6 +3683,9 @@ func (m harborModel) extensionsActivate(id string) (tea.Model, tea.Cmd, bool) {
 		return m, nil, true
 
 	case "ext:refresh":
+		if m.activeExtCategory() == extCatMCP {
+			m.resetExtMCPChecks()
+		}
 		m.ext.notice = ""
 		m.ext.noticeWarn = false
 		m.ext.err = ""
@@ -3682,12 +3766,14 @@ func (m harborModel) extensionsActivate(id string) (tea.Model, tea.Cmd, bool) {
 			m.screen = "extensions-hook-template"
 			return m, nil, true
 		case extCatMCP:
-			m.ext.mcpAddName = ""
-			m.ext.mcpAddTarget = ""
-			m.ext.mcpAddCursor = 0
-			m.input.SetValue("")
-			m.screen = "extensions-mcp-add"
-			return m, m.input.Focus(), true
+			if scope.EnvKind != extEnvCodex {
+				return m.openExtensionsMCPManualForm()
+			}
+			m.ext.mcpPresetScope = scope
+			m.ext.mcpPresetCursor = 0
+			m.ext.mcpAttachChrome = false
+			m.screen = "extensions-mcp-presets"
+			return m, nil, true
 		case extCatPlugins:
 			m.ext.addKind = "plugin"
 			m.input.SetValue("")
@@ -4087,7 +4173,7 @@ func (m harborModel) extensionsRemoveConfirm(svc extensionsV2Service, scope exte
 		m.ext.busyText = fmt.Sprintf("Removing MCP %s…", target.Name)
 		return m, func() tea.Msg {
 			err := svc.RemoveMCPV2(context.Background(), scope, target)
-			return appExtMCPActionDone{generation: gen, scopeKey: scopeKey, action: "remove", target: target.Name, err: err}
+			return appExtMCPActionDone{generation: gen, scopeKey: scopeKey, action: "remove", target: target.Name, serverID: target.ID, err: err}
 		}, true
 
 	case "plugin":

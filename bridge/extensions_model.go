@@ -48,11 +48,11 @@ func (c extensionCategory) Label() string {
 	case extCatHooks:
 		return "Hooks"
 	case extCatMCP:
-		return "MCP"
+		return "MCP Servers"
 	case extCatPlugins:
 		return "Plugins"
 	case extCatRules:
-		return "Rules & Agents"
+		return "Instructions & Agents"
 	default:
 		return string(c)
 	}
@@ -60,8 +60,10 @@ func (c extensionCategory) Label() string {
 
 func (c extensionCategory) ShortLabel() string {
 	switch c {
+	case extCatMCP:
+		return "MCP"
 	case extCatRules:
-		return "Rules"
+		return "Instructions"
 	default:
 		return c.Label()
 	}

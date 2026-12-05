@@ -11,12 +11,12 @@
 
 | 编号 | 决策主题 | 已敲定方案 |
 |---|---|---|
-| D1 | 顶层纳管分类 | 二级导航横条固定 5 栏：**`1 Skills` · `2 Hooks` · `3 MCP` · `4 Plugins` · `5 Rules & Agents`**。`5 Rules & Agents` 提供浏览、创建和外部编辑。 |
+| D1 | 顶层纳管分类 | 二级导航横条固定 5 栏：**`1 Skills` · `2 Hooks` · `3 MCP Servers` · `4 Plugins` · `5 Instructions & Agents`**。`5 Instructions & Agents` 提供浏览、创建和外部编辑。 |
 | D2 | 客户端覆盖边界 | 本期支持 **`Shared (~/.agents)`**、**`Codex`（各隔离/既有 Profile）** 与 **`Antigravity (agy)`（共享环境）**，并支持叠加**项目目录**。**暂不实现 `Claude Code` 适配**（仅在后端接口保留扩展点，避免与并行开发的 Claude worktree 产生冲突）。 |
 | D3 | 作用域与页面布局（方案 A） | 页面顶部放置紧凑「**环境切换（`Env`）+ 项目目录切换（`Project`）**」与「**二级五栏横条**（`Tab`/`Shift+Tab` 或数字 `1`–`5` 切换，保留顶栏 `←→/hl` 给主 Tab）」；下方采用 Harbor 标准**左列表 │ 右实时预览**双栏布局（`<90` 列窄屏自动收为单栏，按 `Enter` 看详情）。全局/Profile 与项目级配置均可读写，新增资产默认落全局，可选落当前项目。 |
 | D4 | `1 Skills` 与内置技能拆分 | 目录搜索走 `skills.sh` JSON 接口；安装/更新/卸载**优先由纯 Go 直接拉取 Git/压缩包并安全落盘**（零 Node 强依赖，后台异步流式反馈，告别 `tea.ExecProcess` 闪退清屏；兼容已有 `skills` CLI）；支持单边全局目录（如仅在 `~/.gemini/config/skills`）一键软链共享至 `~/.agents/skills`。Harbor 内置 `agent-harbor` 技能拆分为**精简主 `SKILL.md` + `references/` 按需子文档**，并在主文件中立死「同客户端优先内置子代理、跨客户端或切异构路由/独立窗格才调 `ah new --pane`」的分流规则。 |
 | D5 | `2 Hooks` 三层能力与 Herdr 分工 | 分为三组：① **Harbor & Herdr 系统桥接（置顶）**：检查并一键修复 Herdr 恢复身份 Hook、Harbor StatusLine 桥接，以及直接对接 **Herdr 原生 `[ui.toast]` 与 `[ui.sound]`** 通知配置（复用其焦点免打扰、`prefix+o` 跳转与 SSH 远端穿透）；② **客户端原生 `hooks.json`**：查看、脚本路径/权限检查、`Space` 开关、`t` 喂合成 JSON 试跑校验输出、内置模板与 `e` 调 `$EDITOR`；③ **Harbor 外层状态脚本钩子**：只负责 Herdr 原生未覆盖的「`Idle` / `Blocked` / `Exited` 自定义脚本 / Webhook 回调」，带焦点与耗时防打扰过滤。 |
-| D6 | `3 MCP` 管理深度 | 纯 Go 按各环境原配置文件读写（Codex `config.toml` `[mcp_servers.*]` 过滤内部 statusline 桩；AGY `mcp_config.json`），右栏对 `env` 明文值做脱敏展示并校验本地 `command` 可执行性；支持 `Space` 启停、`a` 添加、`x` 移除、`e` `$EDITOR`、**`t` 轻量 `initialize` + `tools/list` 握手探测**，以及 **`y` 显式单向复制到另一环境**（默认剥离内联密钥，绝不复制 OAuth 登录态）。 |
+| D6 | `3 MCP Servers` 管理深度 | 纯 Go 按各环境原配置文件读写（Codex `config.toml` `[mcp_servers.*]` 过滤内部 statusline 桩；AGY `mcp_config.json`），右栏对 `env` 明文值做脱敏展示并校验本地 `command` 可执行性；支持 `Space` 启停、`a` 添加、`x` 移除、`e` `$EDITOR`、**`t` 轻量 `initialize` + `tools/list` 握手探测**，以及 **`y` 显式单向复制到另一环境**（默认剥离内联密钥，绝不复制 OAuth 登录态）。 |
 | D7 | `4 Plugins` 拆包与目录流 | 主列表仅展示当前环境**已装插件**，右栏解析清单透视列出包内包含的 `Skills / Hooks / MCP / Rules`；AGY 支持 `Space` 原生启停（`enable/disable`），Codex 走 `add/remove`；按 **`d` 进真实可安装目录**（兼容 Codex `0.172+` 字段与双形态 `source`，分离处理 stdout 与 stderr `401` 未登录提示，不造假预设市场），按 **`m` 管理 Git/本地市场源**，多 Codex Profile 支持 **`y` 声明式增量清单同步**。 |
 | D8 | CLI 配套与实施编排 | CLI 保持 `ah skill` 兼容，新增 `ah skill sync` 与 `ah ext status/list --json` 供脚本及自动化验收调用。规格确认后在独立 Git worktree 按里程碑推进，利用子代理对无文件重叠的后端适配模块并行开发、UI 与核心锁逻辑串行集成。 |
 
@@ -84,7 +84,7 @@ type extensionScope struct {
  ⚓ Harbor
   🚢 Sessions  [🧩 Extensions]  🐦 Connections  👤 Accounts  ⚙ Settings
   Env: ‹ Codex · Default ›   Project: ‹ agent-harbor-workspace ›             (e env · w dir)
-  [1 Skills 12]   2 Hooks 5   3 MCP 3   4 Plugins 2   5 Rules & Agents        (Tab / 1-5)
+  [1 Skills 12]   2 Hooks 5   3 MCP Servers 3   4 Plugins 2   5 Instructions & Agents        (Tab / 1-5)
  ╭────────────────────────────────────────────────────────────────────────────────────────────╮
  │ ⌕ Filter installed skills…                                                                 │
  ╰────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -292,7 +292,7 @@ bridge/skills/agent-harbor/
 
 ---
 
-### 4.5 `5 Rules & Agents`
+### 4.5 `5 Instructions & Agents`
 
 - **Shared** 只列项目共用的 `AGENTS.md`。未选项目时，提示用 `w` 选项目，或用 `e` 切到客户端环境管理个人规则和自定义 agents。
 - **Codex** 列所选 Profile 的 `$CODEX_HOME/AGENTS.md` 与项目各级 `AGENTS.md`。每层已有的 `AGENTS.override.md` 单独列出，并标明其对同目录基础规则的优先级。自定义 agents 来自 `$CODEX_HOME/agents/*.toml` 与项目原生 `.codex/agents/*.toml`。
@@ -345,7 +345,7 @@ ah ext list <skills|hooks|mcp|plugins|rules> [--env shared|codex:<profile>|agy] 
   - **子代理 C（Harbor 外层状态脚本钩子，`bridge/workspace_hooks.go` + 最小接入 `bridge/identity_candidate.go` / `bridge/launch.go`）**：`<bridgeHome>/workspace-hooks.json` 读写、`idle / blocked / exited` 跃迁检测与焦点/耗时防打扰过滤、无凭据异步子进程派发与测试触发器。
 - **串行集成**：接入 `2 Hooks` UI 视图与快捷键，完成竞态测试与隔离 Herdr 真机热加载验收。
 
-### Milestone 3：`3 MCP` 管理与轻量握手探测
+### Milestone 3：`3 MCP Servers` 管理与轻量握手探测
 - **子代理 A（MCP 解析与安全读写，`bridge/extensions_mcp.go`）**：Codex `config.toml`（过滤 `agent_harbor_statusline`）与 AGY `mcp_config.json` / 插件只读配置解析、`env` 脱敏、可执行命令检查、Codex/AGY 启停开关与无密钥跨环境单向复制。
 - **子代理 B（MCP 轻量握手探测器，`bridge/extensions_mcp_probe.go`）**：6s 硬超时 Stdio（进程组生命周期受控）与 Streamable HTTP 的 JSON-RPC `initialize` + `tools/list` 探测器。
 - **串行集成**：接入 `3 MCP` UI 视图与 `ah ext` CLI 输出，验证本地 mock MCP stdio/HTTP 服务探测与进程零残留。

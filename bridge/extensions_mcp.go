@@ -29,20 +29,27 @@ const (
 )
 
 var (
+	errMCPServerExists   = errors.New("MCP server already exists")
 	mcpServerNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 	mcpTOMLBareKeyRegex  = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 )
 
 type mcpAddRequest struct {
-	Name              string            `json:"name"`
-	Transport         string            `json:"transport,omitempty"`
-	Command           string            `json:"command,omitempty"`
-	Args              []string          `json:"args,omitempty"`
-	URL               string            `json:"url,omitempty"`
-	Env               map[string]string `json:"env,omitempty"`
-	EnvVars           []string          `json:"env_vars,omitempty"`
-	BearerTokenEnvVar string            `json:"bearer_token_env_var,omitempty"`
-	Enabled           *bool             `json:"enabled,omitempty"`
+	Preset             mcpPreset         `json:"-"`
+	AttachChrome       bool              `json:"-"`
+	StartupTimeoutSec  uint64            `json:"-"`
+	EnabledTools       []string          `json:"-"`
+	OmitToolsFrom      []string          `json:"-"`
+	JSOutputTokenLimit uint64            `json:"-"`
+	Name               string            `json:"name"`
+	Transport          string            `json:"transport,omitempty"`
+	Command            string            `json:"command,omitempty"`
+	Args               []string          `json:"args,omitempty"`
+	URL                string            `json:"url,omitempty"`
+	Env                map[string]string `json:"env,omitempty"`
+	EnvVars            []string          `json:"env_vars,omitempty"`
+	BearerTokenEnvVar  string            `json:"bearer_token_env_var,omitempty"`
+	Enabled            *bool             `json:"enabled,omitempty"`
 }
 
 type mcpCopyPlan struct {
@@ -1081,13 +1088,17 @@ func mcpNormalizeAddRequest(req mcpAddRequest) (mcpAddRequest, error) {
 		return mcpAddRequest{}, err
 	}
 	out := mcpAddRequest{
-		Name:              req.Name,
-		Transport:         strings.ToLower(strings.TrimSpace(req.Transport)),
-		Command:           strings.TrimSpace(req.Command),
-		Args:              append([]string(nil), req.Args...),
-		URL:               strings.TrimSpace(req.URL),
-		BearerTokenEnvVar: strings.TrimSpace(req.BearerTokenEnvVar),
-		Enabled:           req.Enabled,
+		Name:               req.Name,
+		Transport:          strings.ToLower(strings.TrimSpace(req.Transport)),
+		Command:            strings.TrimSpace(req.Command),
+		Args:               append([]string(nil), req.Args...),
+		URL:                strings.TrimSpace(req.URL),
+		BearerTokenEnvVar:  strings.TrimSpace(req.BearerTokenEnvVar),
+		Enabled:            req.Enabled,
+		StartupTimeoutSec:  req.StartupTimeoutSec,
+		EnabledTools:       req.EnabledTools,
+		OmitToolsFrom:      req.OmitToolsFrom,
+		JSOutputTokenLimit: req.JSOutputTokenLimit,
 	}
 	if len(req.Env) > 0 {
 		out.Env = make(map[string]string, len(req.Env))
@@ -1257,7 +1268,7 @@ func addCodexMCPServer(codexHome string, req mcpAddRequest) error {
 			return fmt.Errorf("Codex config.toml could not be parsed: %w", err)
 		}
 		if _, dup := parsed.MCPServers[norm.Name]; dup {
-			return fmt.Errorf("MCP server %q already exists in Codex config", norm.Name)
+			return fmt.Errorf("%w in Codex config: %s", errMCPServerExists, norm.Name)
 		}
 	}
 
@@ -1656,6 +1667,18 @@ func mcpRenderCodexTOMLBlock(req mcpAddRequest) []string {
 		enabled = *req.Enabled
 	}
 	lines = append(lines, "enabled = "+strconv.FormatBool(enabled))
+	if req.StartupTimeoutSec > 0 {
+		lines = append(lines, "startup_timeout_sec = "+strconv.FormatUint(req.StartupTimeoutSec, 10))
+	}
+	if len(req.EnabledTools) > 0 {
+		lines = append(lines, "enabled_tools = "+mcpFormatTOMLStringArray(req.EnabledTools))
+	}
+	if len(req.OmitToolsFrom) > 0 {
+		lines = append(lines, "omit_tools_from = "+mcpFormatTOMLStringArray(req.OmitToolsFrom))
+	}
+	if req.JSOutputTokenLimit > 0 {
+		lines = append(lines, "", "[mcp_servers."+key+".tools.js]", "output_token_limit = "+strconv.FormatUint(req.JSOutputTokenLimit, 10))
+	}
 
 	if len(req.Env) > 0 {
 		envKeys := make([]string, 0, len(req.Env))

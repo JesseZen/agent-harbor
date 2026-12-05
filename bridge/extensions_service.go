@@ -1242,6 +1242,9 @@ func (h harborService) ToggleMCPV2(ctx context.Context, scope extensionScope, it
 
 func (h harborService) AddMCPV2(ctx context.Context, scope extensionScope, req mcpAddRequest) error {
 	scope = normalizeExtensionScope(scope)
+	if req.Preset != mcpPresetCustom && scope.EnvKind != extEnvCodex {
+		return errors.New("select a Codex Profile to add this MCP preset")
+	}
 	switch scope.EnvKind {
 	case extEnvCodex:
 		binding, err := requireCodexScopeBinding(scope)
@@ -1249,6 +1252,12 @@ func (h harborService) AddMCPV2(ctx context.Context, scope extensionScope, req m
 			return err
 		}
 		return h.WithProfileClient(ctx, profileClientRequest{Binding: binding}, profileConfig, func(pScope profileClientScope) error {
+			if req.Preset != mcpPresetCustom {
+				req, err = resolveCodexMCPPreset(req, pScope.Environment)
+				if err != nil {
+					return err
+				}
+			}
 			if err := addCodexMCPServer(pScope.Environment.Home, req); err != nil {
 				return err
 			}
@@ -1321,6 +1330,9 @@ func (h harborService) ProbeMCPV2(ctx context.Context, scope extensionScope, ite
 
 func (h harborService) PlanMCPCopyV2(_ context.Context, item mcpServerItem, targetScope extensionScope) (mcpCopyPlan, error) {
 	targetScope = normalizeExtensionScope(targetScope)
+	if isOpenAIComputerUseMCP(item) {
+		return mcpCopyPlan{}, errors.New("Add the OpenAI Computer Use preset in the destination Profile to set its paths.")
+	}
 	switch targetScope.EnvKind {
 	case extEnvCodex:
 		if _, err := requireCodexScopeBinding(targetScope); err != nil {

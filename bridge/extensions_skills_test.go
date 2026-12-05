@@ -19,7 +19,7 @@ func TestExtensionScopeKeyAndCategories(t *testing.T) {
 	if len(allExtensionCategories) != 5 {
 		t.Fatalf("expected 5 extension categories, got %d", len(allExtensionCategories))
 	}
-	if extCatRules.Number() != 5 || extCatRules.Label() != "Rules & Agents" || extCatRules.ShortLabel() != "Rules" {
+	if extCatRules.Number() != 5 || extCatRules.Label() != "Instructions & Agents" || extCatRules.ShortLabel() != "Instructions" {
 		t.Fatalf("unexpected rules category metadata")
 	}
 

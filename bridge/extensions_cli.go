@@ -338,7 +338,7 @@ func writeExtensionsStatusTable(w io.Writer, summary extensionStatusSummary, pro
 	if summary.BuiltInSkill != "" {
 		builtInNote = fmt.Sprintf(" (built-in: %s)", summary.BuiltInSkill)
 	}
-	fmt.Fprintf(w, "Counts:      Skills %d%s · Hooks %d · MCP %d · Plugins %d · Rules & Agents %d\n",
+	fmt.Fprintf(w, "Counts:      Skills %d%s · Hooks %d · MCP Servers %d · Plugins %d · Instructions & Agents %d\n",
 		summary.SkillCount, builtInNote, summary.HookCount, summary.MCPCount, summary.PluginCount, summary.RulesCount)
 
 	if len(summary.Bridges) > 0 {

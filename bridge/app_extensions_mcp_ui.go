@@ -66,14 +66,29 @@ func (m harborModel) extBuildMCPEntries() ([]extListEntry, int, int) {
 	return entries, flatIdx, vTop
 }
 
+func (m *harborModel) resetExtMCPChecks() {
+	m.ext.mcpProbes = nil
+	m.ext.mcpVerified = nil
+	m.ext.mcpVerifyTarget = nil
+	if m.screen == "extensions-mcp-verify" {
+		m.screen = "extensions"
+	}
+}
+
 func (m harborModel) extMCPRowData(s *mcpServerItem) (title, badge, badgeRole, sub string) {
 	if s == nil {
 		return "", "", "muted", ""
 	}
 	title = cleanUI(s.Name)
-	if probe, ok := m.ext.mcpProbes[s.ID]; ok {
+	isPreset := mcpPresetForItem(*s) != mcpPresetCustom
+	if s.Enabled && m.ext.mcpVerified[s.ID] {
+		badge, badgeRole = "Verified by you", "ok"
+	} else if probe, ok := m.ext.mcpProbes[s.ID]; ok {
 		if probe.Connected {
 			badge, badgeRole = fmt.Sprintf("● %dms", probe.DurationMs), "ok"
+			if isPreset {
+				badge = "Connected"
+			}
 		} else {
 			badge, badgeRole = "Probe err", "warn"
 		}
@@ -83,6 +98,8 @@ func (m harborModel) extMCPRowData(s *mcpServerItem) (title, badge, badgeRole, s
 		badge, badgeRole = "Disabled", "muted"
 	} else if s.ReadOnly {
 		badge, badgeRole = "Plugin", "muted"
+	} else if isPreset {
+		badge, badgeRole = "Configured", "ok"
 	} else {
 		badge, badgeRole = "Enabled", "ok"
 	}
@@ -117,6 +134,9 @@ func (m harborModel) renderExtMCPPreview(r *uiPage, s *mcpServerItem, wrapW int)
 	if s.Enabled {
 		statusRole = "ok"
 		status = "Enabled"
+		if mcpPresetForItem(*s) != mcpPresetCustom {
+			status = "Configured"
+		}
 	}
 	if s.ReadOnly {
 		status += " (plugin read-only)"
@@ -168,6 +188,13 @@ func (m harborModel) renderExtMCPPreview(r *uiPage, s *mcpServerItem, wrapW int)
 				extPreviewWrapped(r, wrapW, "muted", fmt.Sprintf("%s (env_vars: %s)", ek.Key, state))
 			}
 		}
+	}
+	if mcpPresetForItem(*s) != mcpPresetCustom {
+		text := "Run the check in Codex"
+		if m.ext.mcpVerified[s.ID] {
+			text = "Verified by you"
+		}
+		extPreviewKV(r, wrapW, "Function check", text, "value")
 	}
 	probe := s.LastProbe
 	if pRes, ok := m.ext.mcpProbes[s.ID]; ok {
@@ -331,6 +358,20 @@ func (m harborModel) extensionsMCPKeyInput(msg tea.Msg) (tea.Model, tea.Cmd, boo
 	k, _ := textInputKey(msg)
 
 	switch m.screen {
+	case "extensions-mcp-presets", "extensions-mcp-preset-confirm":
+		return m.extensionsMCPPresetKeyInput(k)
+	case "extensions-mcp-verify":
+		switch k {
+		case "esc", "q":
+			return m.extensionsActivate("ext:back")
+		case "enter":
+			return m.extensionsActivate("ext:mcp-verified")
+		case "down", "j":
+			m.scroll = clampScroll(m.scroll, 1, m.extensionsMCPVerifyPage().MaxScroll)
+		case "up", "k":
+			m.scroll = clampScroll(m.scroll, -1, m.extensionsMCPVerifyPage().MaxScroll)
+		}
+		return m, nil, true
 	case "extensions-mcp-add":
 		commit := func() {
 			if m.ext.mcpAddCursor == 0 {
@@ -420,6 +461,9 @@ func (m harborModel) extensionsMCPKeyInput(msg tea.Msg) (tea.Model, tea.Cmd, boo
 }
 
 func (m harborModel) extensionsMCPMouseClick(target string) (tea.Model, tea.Cmd, bool) {
+	if next, cmd, ok := m.extensionsMCPPresetMouseClick(target); ok {
+		return next, cmd, true
+	}
 	if idxStr, ok := strings.CutPrefix(target, "ext-mcpcopy:"); ok {
 		var idx int
 		if _, err := fmt.Sscanf(idxStr, "%d", &idx); err == nil && idx >= 0 && idx < len(m.ext.mcpCopyTargets) {
@@ -468,7 +512,7 @@ func (m harborModel) extensionsToggleMCP(svc extensionsV2Service, scope extensio
 	m.ext.busyText = fmt.Sprintf("Updating MCP %s…", s.Name)
 	return m, func() tea.Msg {
 		err := svc.ToggleMCPV2(context.Background(), scope, s, nextEnabled)
-		return appExtMCPActionDone{generation: gen, scopeKey: scopeKey, action: "toggle", target: s.Name, err: err}
+		return appExtMCPActionDone{generation: gen, scopeKey: scopeKey, action: "toggle", target: s.Name, serverID: s.ID, err: err}
 	}, true
 }
 
@@ -485,6 +529,9 @@ func (m harborModel) extensionsProbeMCP(svc extensionsV2Service, scope extension
 }
 
 func (m harborModel) extensionsMCPActivate(id string, svc extensionsV2Service, scope extensionScope, scopeKey string, gen uint64) (tea.Model, tea.Cmd, bool) {
+	if next, cmd, ok := m.extensionsMCPPresetActivate(id, svc, scope, scopeKey, gen); ok {
+		return next, cmd, true
+	}
 	switch id {
 	case "ext:mcp-add-save":
 		if svc == nil {

@@ -1287,6 +1287,9 @@ func (f *fakeApplicationService) ToggleMCPV2(_ context.Context, scope extensionS
 
 func (f *fakeApplicationService) AddMCPV2(_ context.Context, scope extensionScope, req mcpAddRequest) error {
 	norm := normalizeExtensionScope(scope)
+	if req.Preset == mcpPresetChrome {
+		req = chromeDevToolsMCP(req.AttachChrome)
+	}
 	if err := f.extCall("ext-mcp-add:" + req.Name); err != nil {
 		return err
 	}

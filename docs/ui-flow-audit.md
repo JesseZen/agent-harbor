@@ -18,6 +18,12 @@ macOS arm64 隔离 Herdr 0.9.5 / tmux 3.6b 弹窗使用合成 Codex Profile 历�
 
 macOS arm64 的隔离 Herdr 0.9.5 / tmux 3.6b 弹窗在 `160×45`、`100×30`、`80×24` 和 `60×24` 通过彩色与无色 ASCII 验证。宽屏用假编辑器核对实际路径和刷新结果，并通过创建表单写入 Codex agent。定向 Go 测试覆盖 Git worktree、Profile 隔离、AGY 两种 agent 布局、Shared 引导、缺失规则的编辑和 CLI。Linux 及客户端加载新模板待实测。 [弹窗验收脚本](../bridge/tests/extensions_popup.py)
 
+## `Extensions › 3 MCP Servers` 预设（2026-12-05）
+
+Codex Profile 的 `a Add` 提供 Browser / Chrome DevTools、Computer Use / OpenAI 和 Custom MCP。确认页固定显示目标 Profile。浏览器可在独立 Chrome 和已运行的 Chrome 之间切换。返回列表会选中新增或已存在的条目。`t Probe` 显示连接状态，`v Verify` 记录用户在 Codex 中实际测试的结果。切换 Profile、编辑配置或修改服务会清除相应的本次检查结果。第 5 栏改为 `Instructions & Agents`。
+
+macOS arm64 使用隔离 Herdr/tmux 验证外层 `160×45`、`100×30`、`80×24` 和 `60×24` 的彩色及无色 ASCII 流程。真实 Codex 0.174.0 使用 Harbor 生成的隔离 Profile 配置，已通过 Chrome MCP 打开测试页并读回标题和正文。同一隔离 Profile 的真实 OpenAI Computer Use 经会话审批后，以计算器窗口的按钮输入 `1 + 2`，从无障碍树读回 `3`。已运行 Chrome 的附加模式覆盖界面配置，真实连接待验。Linux 和远端待验。 [弹窗验收脚本](../bridge/tests/extensions_popup.py)
+
 ## 合并 main 后的 Accounts 与 Connections（2026-12-04）
 
 - Accounts 保留登出后的全部名册，刷新额度也只清除激活标记。Codex 额度按账号更新，单行 401 和超时使用合并列。隔离 Herdr/tmux 用四种外层尺寸验证登出、重新选用保存账号、失败重试与回环 OAuth 续期。 [验收步骤](../bridge/tests/README.md#accounts-popup)

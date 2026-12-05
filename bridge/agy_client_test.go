@@ -849,7 +849,7 @@ func TestAGYRejectsHerdrAliasAndPreservesCodexExtensionsAndDefaultNew(t *testing
 	m.screen = "extensions"
 	m.width, m.height = 100, 30
 	extView := cleanUI(m.View().Content)
-	for _, want := range []string{"Antigravity", "1 Skills", "2 Hooks", "3 MCP", "4 Plugins", "5 Rules & Agents"} {
+	for _, want := range []string{"Antigravity", "1 Skills", "2 Hooks", "3 MCP", "4 Plugins", "5 Instructions & Agents"} {
 		if !strings.Contains(extView, want) {
 			t.Fatalf("Extensions v2 view for AGY profile missing %q:\n%s", want, extView)
 		}

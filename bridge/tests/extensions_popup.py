@@ -156,6 +156,9 @@ def seed_extensions_fixture(root: pathlib.Path, bin_dir: pathlib.Path) -> None:
         encoding="utf-8",
     )
     editor.chmod(0o700)
+    npx = bin_dir / "npx"
+    npx.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    npx.chmod(0o700)
     (codex_dir / "config.toml").write_text(
         'check_for_update_on_startup = false\n\n'
         '[mcp_servers.github]\n'
@@ -341,6 +344,29 @@ def main():
             ws.keys("3")
             ws.wait("github")
             ws.snapshot("extensions-mcp", cols)
+
+            ws.keys("a")
+            ws.wait("Custom MCP")
+            ws.snapshot("extensions-mcp-presets", cols)
+            ws.keys("Enter")
+            ws.wait("Isolated Chrome")
+            ws.snapshot("extensions-mcp-preset-setup", cols)
+            ws.keys("Right")
+            ws.wait("Existing Chrome")
+            ws.keys("Left")
+            ws.wait("Isolated Chrome")
+            if idx == 0:
+                ws.keys("Enter")
+                ws.wait("Added MCP server chrome-devtools")
+                cfg = (root / "codex" / "config.toml").read_text(encoding="utf-8")
+                assert cfg.count("[mcp_servers.chrome-devtools]") == 1
+                assert '"--headless", "--isolated"' in cfg
+                ws.keys("v")
+                ws.wait("Verify MCP in Codex")
+                ws.keys("Escape")
+            else:
+                ws.keys("Escape", "Escape")
+                ws.wait("github")
 
             ws.keys("4")
             ws.wait("Plugins")

@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -1053,5 +1056,142 @@ func TestExtensionsV2ServiceStage1Convergence(t *testing.T) {
 	stdioReq, err := parseMCPAddInput("local-gh", `npx -y "@modelcontextprotocol/server-github"`)
 	if err != nil || stdioReq.Transport != mcpTransportStdio || stdioReq.Command != "npx" || len(stdioReq.Args) != 2 || stdioReq.Args[1] != "@modelcontextprotocol/server-github" {
 		t.Fatalf("parseMCPAddInput(stdio) unexpected: %+v err=%v", stdioReq, err)
+	}
+}
+
+func TestExtensionsMCPBrowserPresetWritesOnlySelectedProfile(t *testing.T) {
+	userHome, _, _, project := setupIsolatedExtTestEnv(t)
+	bin := filepath.Join(userHome, "bin")
+	if err := os.Mkdir(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "npx"), []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	svc := harborService{}
+	ctx := context.Background()
+	a, err := svc.CreateProfile(profileCreateRequest{Name: "Browser", Kind: profileIsolated})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := svc.CreateProfile(profileCreateRequest{Name: "Other", Kind: profileIsolated})
+	if err != nil {
+		t.Fatal(err)
+	}
+	aBinding, _ := bindingOf(a, "codex")
+	bBinding, _ := bindingOf(b, "codex")
+	target := extensionScope{EnvKind: extEnvCodex, Binding: &aBinding, ProjectDir: project}
+	other := extensionScope{EnvKind: extEnvCodex, Binding: &bBinding}
+	req := mcpAddRequest{Name: "chrome-devtools", Preset: mcpPresetChrome}
+	if err := svc.AddMCPV2(ctx, target, req); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := svc.InspectMCPV2(ctx, target)
+	if err != nil || len(snap.Servers) != 1 {
+		t.Fatalf("expected one browser server in target Profile, got %+v, %v", snap, err)
+	}
+	server := snap.Servers[0]
+	if server.Name != "chrome-devtools" || !server.Enabled || !server.CommandFound ||
+		!strings.Contains(strings.Join(server.Args, " "), "chrome-devtools-mcp@latest --headless --isolated") {
+		t.Fatalf("unexpected browser preset: %+v", server)
+	}
+	before, err := os.ReadFile(server.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AttachChrome = true
+	if err := svc.AddMCPV2(ctx, target, req); !errors.Is(err, errMCPServerExists) {
+		t.Fatalf("expected the existing registration to win, got %v", err)
+	}
+	after, err := os.ReadFile(server.ConfigPath)
+	if err != nil || string(after) != string(before) {
+		t.Fatal("adding a duplicate changed the existing configuration")
+	}
+	otherSnap, err := svc.InspectMCPV2(ctx, other)
+	if err != nil || len(otherSnap.Servers) != 0 {
+		t.Fatalf("browser preset escaped the selected Profile: %+v, %v", otherSnap, err)
+	}
+}
+
+func TestExtensionsMCPOpenAIPresetRebindsComputerUse(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("OpenAI Computer Use preset is for macOS")
+	}
+	userHome, _, _, _ := setupIsolatedExtTestEnv(t)
+	desktopHome := filepath.Join(userHome, ".codex")
+	cache := filepath.Join(desktopHome, "plugins", "cache", "openai-bundled", "unified-computer-use", "26.1103.31037")
+	helper := filepath.Join(desktopHome, "computer-use", "Codex Computer Use.app")
+	nodeRuntime := filepath.Join(userHome, "Applications", "ChatGPT.app", "Contents", "Resources", "cua_node")
+	for _, dir := range []string{filepath.Join(cache, ".codex-plugin"), helper, filepath.Join(nodeRuntime, "bin"), filepath.Join(nodeRuntime, "lib", "node_modules")} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, exe := range []string{"node", "node_repl"} {
+		if err := os.WriteFile(filepath.Join(nodeRuntime, "bin", exe), []byte("#!/bin/sh\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plugin := filepath.Join(cache, ".codex-plugin", "plugin.json")
+	if err := os.WriteFile(plugin, []byte(`{"name":"unified-computer-use","mcpServers":"./.mcp.json"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := json.Marshal(map[string]any{"mcpServers": map[string]any{"cua_repl": map[string]any{
+		"startup_timeout_sec": 120,
+		"enabled_tools":       []string{"js", "js_reset", "turn_ended"},
+		"omit_tools_from":     []string{"code_mode", "deferred"},
+		"env_vars":            []string{"BROWSER_USE_ACCESS_PIPE_PATH"},
+		"env": map[string]string{
+			"CODEX_HOME":                   desktopHome,
+			"NODE_REPL_NODE_PATH":          filepath.Join(nodeRuntime, "bin", "node"),
+			"NODE_REPL_NODE_MODULE_DIRS":   filepath.Join(nodeRuntime, "lib", "node_modules"),
+			"NODE_REPL_TRUSTED_CODE_PATHS": desktopHome,
+			"UNRELATED_TOKEN":              "must-not-copy",
+		},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cache, ".mcp.json"), manifest, 0600); err != nil {
+		t.Fatal(err)
+	}
+	svc := harborService{}
+	profile, err := svc.CreateProfile(profileCreateRequest{Name: "Isolated Computer", Kind: profileIsolated})
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, _ := bindingOf(profile, "codex")
+	scope := extensionScope{EnvKind: extEnvCodex, Binding: &binding}
+	ctx := context.Background()
+	if err := svc.AddMCPV2(ctx, scope, mcpAddRequest{Name: "cua_repl", Preset: mcpPresetComputer}); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := svc.InspectMCPV2(ctx, scope)
+	if err != nil || len(snap.Servers) != 1 {
+		t.Fatalf("expected a registered Computer Use server, got %+v, %v", snap, err)
+	}
+	item := snap.Servers[0]
+	raw, err := os.ReadFile(item.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"CODEX_HOME = " + strconv.Quote(filepath.Dir(item.ConfigPath)),
+		"CUA_REPL_ENABLED_SURFACES = \"computer\"",
+		"enabled_tools = [\"js\", \"js_reset\", \"turn_ended\"]",
+		"startup_timeout_sec = 120",
+	} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("generated config is missing %q", want)
+		}
+	}
+	for _, unwanted := range []string{"BROWSER_USE_ACCESS_PIPE_PATH", "must-not-copy", "CODEX_HOME = " + strconv.Quote(desktopHome)} {
+		if strings.Contains(string(raw), unwanted) {
+			t.Errorf("generated config copied %q", unwanted)
+		}
+	}
+	if _, err := svc.PlanMCPCopyV2(ctx, item, scope); err == nil {
+		t.Fatal("copying Computer Use should require installing it in the destination Profile")
 	}
 }

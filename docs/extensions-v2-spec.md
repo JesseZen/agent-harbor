@@ -182,7 +182,7 @@ bridge/skills/agent-harbor/
    - `Env == Codex`：实时检查绑定 Profile 下的 `herdr integration status`（`codex: current`）与 `$CODEX_HOME/config.toml` 的 `features.hooks`。显示 `Ready` / `Not installed` / `Disabled in config.toml`；按 `Enter` 或 `f`（Fix）在 Profile 锁内执行 `herdr integration install codex` 并开启 `features.hooks = true`（右栏如实说明首次打开 Codex 时仍由用户在 Codex 内确认信任）。
    - `Env == Antigravity`：实时检查 `~/.gemini/config/hooks.json` 的 `Herdr.PreInvocation` 条目、脚本文件完整性及 `PATH` 上的 `python3`。缺失或损坏时按 `f` 一键重装（缺 `python3` 时明确提示安装 Python 3）。
 2. **`Harbor StatusLine Bridge`（状态栏遥测桥接）**：
-   - `Env == Codex`：显示当前 Codex 二进制是否支持 `tui_extensions_statusline` 及隔离 Profile 下 `agent_harbor_statusline` MCP 桩是否就绪，支持一键补齐修复。
+   - `Env == Codex`：对选定 Profile 使用与会话启动相同的检查，报告 Codex `0.174.0+`、`tui_extensions_statusline` 和 Harbor 回调的具体失败原因。仅隔离 Profile 缺少 `agent_harbor_statusline` MCP transport 桩时可执行 `Repair`，写入默认禁用的桩。Existing Profile 由本次启动注入配置，`Inherit` 会话使用该 Profile 原有底栏配置。
    - `Env == Antigravity`：显示 `_agy-statusline` 桥接就绪态；若检测到用户 `settings.json` 配有自定义 `statusLine.command`，在右栏清晰列出链式透传目标命令及该脚本是否存在。
 3. **`Herdr Workspace Notifications`（对接 Herdr 原生通知配置）**：
    - 直接读取并展示当前托管工作区 `shortcuts.json` / `herdr.toml` 中的原生通知状态：

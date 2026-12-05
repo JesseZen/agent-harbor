@@ -181,6 +181,28 @@ authorization suspended until an explicit takeover in Settings or
 `ah backup now --allow-new-writer`). See the
 [Transport Plugin spec](backup-transport-plugin-spec.md).
 
+### Codex status line
+
+`Status line: Inherit` retains the Profile's native Codex footer or custom
+provider. It can be saved without checking or configuring Harbor's provider.
+`Status line: Harbor` (`--status-line harbor`) requires Codex CLI 0.174.0 or
+later and `tui_extensions_statusline` on the workspace that owns the Profile.
+Harbor reports version, feature, callback, isolated Profile stub and selected
+App Server failures when validating or starting the session. A renderer below
+0.174.0 or an invalid `resources/read` request receives an MCP error.
+
+The footer follows the configured order of supported identity fields. Codex
+wraps the `UiTree` between fields, clamps the title to one line and lays out
+quota or balance as a group. The footer adds context, cache, billing and
+`Out … TPM` when positive output was observed in the trailing minute. The
+output count uses only increases in that selection's cumulative `output_tokens`.
+It starts at the first valid sample and resets on a selection or counter reset.
+Rollout reads, account checks, Magpie requests and snapshot writes run in the
+background. The MCP read formats in-memory data and a current unavailable
+reading can appear as `—` or `Waiting for route`. When the account worker
+detects an auth change, it clears the official quota until the running App
+Server confirms the current account and matching quota.
+
 Extensions (`🧩 Extensions`) manages cross-client assets across Shared (`~/.agents`), Codex Profiles, Antigravity (`agy`), and an optional project directory (`e` switches environment, `w` switches project scope). A five-category secondary bar (`1 Skills · 2 Hooks · 3 MCP Servers · 4 Plugins · 5 Instructions & Agents`, switched via `Tab`/`Shift+Tab` or `1`–`5`) lazily loads and caches each `(scope, category)` snapshot for 30 seconds (`r` refreshes), rendering a 48%/52% list-and-preview split at `>=90` columns and a single column with `Enter` Details below 90 columns.
 
 `1 Skills` scans built-in `agent-harbor` (progressively split into `SKILL.md` + `references/*.md`, synced via `u` or `ah skill sync`), project `.agents/skills`, shared `~/.agents/skills`, `$CODEX_HOME/skills`, and `~/.gemini/config/skills`, merges Codex `skills/list` RPC in the background, toggles Codex `[[skills.config]]` per Profile, shares single-client skills to `~/.agents/skills`, searches `skills.sh` JSON (`d`), and performs pure-Go root-confined Git/tarball installs (`a`) and updates (`u`) without requiring Node. `2 Hooks` surfaces Harbor & Herdr system bridges (Herdr recovery hooks, StatusLine bridge, and Herdr native `[ui.toast]`/`[ui.sound]` stored via `shortcuts.json` for upgrade compatibility), inspects/toggles/dry-runs client `hooks.json` with 3 templates, and manages cross-client outer workspace event hooks (`workspace-hooks.json`, detached on `exited` and anti-spam filtered on `idle`/`blocked`). `3 MCP Servers` inspects Codex `config.toml` (filtering internal `agent_harbor_statusline`) and AGY `mcp_config.json` with redacted secrets, lossless toggles, live 6-second Stdio/Streamable HTTP `initialize`+`tools/list` probes (`t`), and secret-stripping cross-environment copies (`y`). `4 Plugins` lists installed plugins with right-pane bundle breakdowns (`Skills`/`Hooks`/`MCP`/`Rules`), supports AGY enable/disable, separates stdout/stderr for Codex `0.172+` (`Loaded`/`Partial` 401/`Empty`/`Error`) in `d` Discover, manages Marketplaces (`m`), and supports declarative cross-Profile Codex plugin sync (`y`). `5 Instructions & Agents` lists shared project `AGENTS.md`, Codex Profile and project rules with same-directory override priority, and Antigravity personal and project rules. Project discovery follows the selected directory's ancestors through the Git root. Codex and Antigravity scopes also list custom agents in their native directories. Use `a` to create a rule or native agent template and `E` to open the selected file in `$VISUAL` or `$EDITOR` and refresh on exit. `ah ext list rules` reports paths, sources, and rule priority in text or JSON. Companion CLI commands `ah skill [sync]` and `ah ext status|list --json` expose redacted automation views. See [Extensions v2 spec](extensions-v2-spec.md).

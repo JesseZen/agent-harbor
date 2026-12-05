@@ -187,55 +187,39 @@ func openPaneOptions(s session, action launchKind, override string, selection *c
 		}
 		args = append(args, "--env", "AGENT_HARBOR_BRIDGE_SELECTION="+base64.RawURLEncoding.EncodeToString(data))
 	}
-	resultPath := ""
-	if recovery != nil {
-		root, err := bridgeHome()
-		if err != nil {
-			return err
-		}
-		file, err := os.CreateTemp(root, "recovery-result-")
-		if err != nil {
-			return err
-		}
-		resultPath = file.Name()
-		defer os.Remove(resultPath)
-		if err := file.Close(); err != nil {
-			return err
-		}
-		args = append(args, "--env", "AGENT_HARBOR_BRIDGE_RECOVERY_RESULT="+resultPath, "--env", "AGENT_HARBOR_BRIDGE_RECOVERY_FINGERPRINT="+recovery.Fingerprint)
-	} else {
+	_, startCtx, cancelStart := paneStartupContext(s, paneLaunchConfirmationTimeout)
+	defer cancelStart()
+	resultPath, resultArgs, err := preparePaneLaunchResult(startCtx, recovery, harborStatusLineSelected(s))
+	if err != nil {
+		return err
+	}
+	if resultPath != "" {
+		defer removePaneLaunchResult(resultPath)
+	}
+	args = append(args, resultArgs...)
+	if resultPath == "" {
 		args = append(args, "--focus")
 	}
-	out, err := requestHerdrSessionPane(context.Background(), s, managedHerdrCLI{Binary: herdr, Env: os.Environ()}, args...)
+	opened, err := openHerdrSessionPane(startCtx, s, managedHerdrCLI{Binary: herdr, Env: os.Environ()}, resultPath, args...)
 	if err != nil {
 		closeCreatedWorkspaceOnFailure(os.Getenv("HERDR_SOCKET_PATH"), wsID, placeholderTabID)
 		return err
 	}
-	var result struct {
-		Result struct {
-			PluginPane struct {
-				Pane struct {
-					PaneID string `json:"pane_id"`
-					TabID  string `json:"tab_id"`
-				} `json:"pane"`
-			} `json:"plugin_pane"`
-		} `json:"result"`
-	}
-	if json.Unmarshal(out, &result) != nil || result.Result.PluginPane.Pane.TabID == "" {
+	if opened.TabID == "" {
 		return errors.New("Herdr did not return the new session tab")
 	}
-	closeWorkspacePlaceholderTab(os.Getenv("HERDR_SOCKET_PATH"), placeholderTabID, result.Result.PluginPane.Pane.TabID)
+	closeWorkspacePlaceholderTab(os.Getenv("HERDR_SOCKET_PATH"), placeholderTabID, opened.TabID)
 	if resultPath != "" {
-		if err := awaitRecoveryLaunch(resultPath); err != nil {
+		if err := awaitPaneLaunch(startCtx, resultPath); err != nil {
 			return err
 		}
 	}
 	// The returned tab belongs to this just-opened plugin pane.
-	if err := exec.Command(herdr, "tab", "rename", result.Result.PluginPane.Pane.TabID, herdrTabLabel(s.Name)).Run(); err != nil {
+	if err := exec.Command(herdr, "tab", "rename", opened.TabID, herdrTabLabel(s.Name)).Run(); err != nil {
 		return errors.New("session opened, but its tab name could not be set")
 	}
-	if result.Result.PluginPane.Pane.PaneID != "" {
-		if err := exec.Command(herdr, "pane", "rename", result.Result.PluginPane.Pane.PaneID, s.Name).Run(); err != nil {
+	if opened.PaneID != "" {
+		if err := exec.Command(herdr, "pane", "rename", opened.PaneID, s.Name).Run(); err != nil {
 			return errors.New("session opened, but its pane name could not be set")
 		}
 	}
@@ -243,7 +227,7 @@ func openPaneOptions(s session, action launchKind, override string, selection *c
 	if err != nil {
 		return err
 	}
-	helper := exec.Command(bin, "_focus", strconv.Itoa(os.Getpid()), result.Result.PluginPane.Pane.TabID)
+	helper := exec.Command(bin, "_focus", strconv.Itoa(os.Getpid()), opened.TabID)
 	helper.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := helper.Start(); err != nil {
 		return fmt.Errorf("session opened but could not focus its tab: %w", err)
@@ -320,17 +304,26 @@ func focusVerifiedPane(socket, identity, pane, terminal string) error {
 var errManagedStop = errors.New("session stopped by Harbor")
 
 func herdrPane() (err error) {
-	if path := recoveryHandshakePath(); path != "" {
+	recoveryPath := recoveryHandshakePath()
+	startPath := launchHandshakePath("AGENT_HARBOR_BRIDGE_START_RESULT", "pane-start-result-")
+	if confirmation, confirmationErr := paneLaunchConfirmationFromEnv(); confirmationErr != nil {
+		return confirmationErr
+	} else if confirmation.path != "" {
 		defer func() {
-			if err != nil && reportRecoveryLaunch(path, err) == nil {
+			if err != nil && confirmation.report(err) == nil && recoveryPath != "" {
 				err = nil
 			}
 		}()
-	}
-	if startPath := os.Getenv("AGENT_HARBOR_BRIDGE_START_RESULT"); startPath != "" {
+	} else if recoveryPath != "" {
+		defer func() {
+			if err != nil && reportRecoveryLaunch(recoveryPath, err) == nil {
+				err = nil
+			}
+		}()
+	} else if startPath != "" {
 		defer func() {
 			if err != nil {
-				_ = reportPaneStartError(startPath, err)
+				_ = reportRecoveryLaunch(startPath, err)
 			}
 		}()
 	}

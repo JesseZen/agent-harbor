@@ -268,6 +268,7 @@ func TestCodexStatusSnapshotFeedsSessionsPreviewDetailsAndOverallCache(t *testin
 		CodexHome:   codexHome,
 		HomeDir:     "/Users/demo",
 	})
+	t.Cleanup(provider.stopSnapshots)
 	st := codexStatusLineState{
 		Config: codexSLConfig{StatuslineItems: []string{"model-with-reasoning", "current-dir", "thread-title"}},
 		Account: codexSLAccount{RateLimits: []codexSLRateLimit{{
@@ -287,7 +288,8 @@ func TestCodexStatusSnapshotFeedsSessionsPreviewDetailsAndOverallCache(t *testin
 		},
 	}
 
-	_, plainBar := provider.render(context.Background(), st)
+	warmStatusLine(t, provider, st)
+	plainBar := flattenUiTree(provider.render(st))
 	// Bottom bar displays Overall cache (70%), not just last turn (90%)!
 	if !strings.Contains(plainBar, "Cache 70%") {
 		t.Fatalf("Codex bottom bar should show overall 70%% cache: %s", plainBar)
@@ -298,7 +300,7 @@ func TestCodexStatusSnapshotFeedsSessionsPreviewDetailsAndOverallCache(t *testin
 	var err error
 	for range 40 {
 		snap, err = readCodexStatusSnapshot(stateRoot, "ws-cx", "sess-cx-1", "run-cx-1")
-		if err == nil {
+		if err == nil && snap.Cache.TurnAvailable {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)

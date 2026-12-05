@@ -5,17 +5,21 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"golang.org/x/sys/unix"
 )
 
 func slInt64(v int64) *int64       { return &v }
@@ -106,7 +110,14 @@ func TestCodexStatusLineOptionValidationUIAndDetails(t *testing.T) {
 	}
 }
 
-func TestCodexStatusLineLaunchInjectionAndFallback(t *testing.T) {
+func stubStatusLineCapability(t *testing.T) {
+	t.Helper()
+	old := probeCodexStatusLineCapability
+	probeCodexStatusLineCapability = func(context.Context, string, []string) (string, error) { return "codex-cli 0.174.0", nil }
+	t.Cleanup(func() { probeCodexStatusLineCapability = old })
+}
+
+func TestCodexStatusLineLaunchInjectionAndErrors(t *testing.T) {
 	origExe := resolveHarborStatusLineExecutable
 	origProbe := probeCodexStatusLineCapability
 	defer func() {
@@ -114,23 +125,20 @@ func TestCodexStatusLineLaunchInjectionAndFallback(t *testing.T) {
 		probeCodexStatusLineCapability = origProbe
 	}()
 
-	resolveHarborStatusLineExecutable = func() (string, error) { return "/abs/path/agent-harbor", nil }
-	probeCodexStatusLineCapability = func(context.Context, string, []string) bool { return true }
-
 	env := profileClientEnvironment{Home: "/isolated/codex-home", Environment: []string{"CODEX_HOME=/isolated/codex-home"}}
 	profile := &profileBinding{WorkspaceID: "ws-1", ProfileID: "prof-1", Client: "codex", EnvironmentID: "env-1"}
 
-	// 1. Default / Inherit / legacy nil CodexOptions injects nothing.
+	// Default and legacy records bypass the launch preflight and injection.
 	for _, s := range []session{
 		{ID: "s1", CLI: "codex", Mode: "local", Profile: profile},
 		{ID: "s2", CLI: "codex", Mode: "local", Profile: profile, CodexOptions: &codexOptions{}},
 	} {
-		if _, ok, _ := buildCodexStatusLineInjection(context.Background(), "/usr/bin/codex", env, s, "tok-1"); ok {
-			t.Fatalf("Inherit unexpectedly injected status line for %+v", s)
+		if harborStatusLineSelected(s) {
+			t.Fatalf("Inherit unexpectedly selected Harbor for %+v", s)
 		}
 	}
 
-	// 2. Explicit Harbor injects feature, mcp_servers, and provider selection for local/server and selector for remote.
+	// Explicit Harbor injects feature, mcp_servers, and provider selection for local/server and selector for remote.
 	sMagpie := session{
 		ID:              "sess-123",
 		CLI:             "codex",
@@ -140,9 +148,14 @@ func TestCodexStatusLineLaunchInjectionAndFallback(t *testing.T) {
 		Profile:         profile,
 		CodexOptions:    &codexOptions{StatusLine: "harbor"},
 	}
-	got, ok, note := buildCodexStatusLineInjection(context.Background(), "/usr/bin/codex", env, sMagpie, "run-xyz")
-	if !ok || note != "" {
-		t.Fatalf("expected injection success: ok=%v note=%q", ok, note)
+	if !harborStatusLineSelected(sMagpie) {
+		t.Fatal("explicit Harbor selection was ignored")
+	}
+	resolveHarborStatusLineExecutable = func() (string, error) { return "/abs/path/agent-harbor", nil }
+	probeCodexStatusLineCapability = func(context.Context, string, []string) (string, error) { return "codex-cli 0.174.0", nil }
+	got, err := buildCodexStatusLineInjection(context.Background(), "/usr/bin/codex", env, sMagpie, "run-xyz", "/state")
+	if err != nil {
+		t.Fatal(err)
 	}
 	joinedLocal := strings.Join(got.local, " ")
 	for _, want := range []string{
@@ -172,17 +185,440 @@ func TestCodexStatusLineLaunchInjectionAndFallback(t *testing.T) {
 		t.Fatalf("unexpected remote args: %q", got.remote)
 	}
 
-	// 3. Older Codex / capability check failure falls back gracefully without erroring launch.
-	probeCodexStatusLineCapability = func(context.Context, string, []string) bool { return false }
-	if _, ok, note := buildCodexStatusLineInjection(context.Background(), "/usr/bin/old-codex", env, sMagpie, "run-xyz"); ok || note == "" {
-		t.Fatalf("expected graceful fallback when capability unsupported: ok=%v note=%q", ok, note)
+	probeCodexStatusLineCapability = func(context.Context, string, []string) (string, error) { return "", errors.New("missing feature") }
+	if _, err := buildCodexStatusLineInjection(context.Background(), "/usr/bin/old-codex", env, sMagpie, "run-xyz", "/state"); err == nil || !strings.Contains(err.Error(), "missing feature") {
+		t.Fatalf("capability error = %v", err)
 	}
 
-	// 4. Unresolvable Harbor executable falls back gracefully.
-	probeCodexStatusLineCapability = func(context.Context, string, []string) bool { return true }
+	probeCodexStatusLineCapability = func(context.Context, string, []string) (string, error) { return "codex-cli 0.174.0", nil }
 	resolveHarborStatusLineExecutable = func() (string, error) { return "", errors.New("missing binary") }
-	if _, ok, note := buildCodexStatusLineInjection(context.Background(), "/usr/bin/codex", env, sMagpie, "run-xyz"); ok || note == "" {
-		t.Fatalf("expected graceful fallback when executable unavailable: ok=%v note=%q", ok, note)
+	if _, err := buildCodexStatusLineInjection(context.Background(), "/usr/bin/codex", env, sMagpie, "run-xyz", "/state"); err == nil || !strings.Contains(err.Error(), "missing binary") {
+		t.Fatalf("callback error = %v", err)
+	}
+}
+
+func TestCodexStatusLineNativeCapabilityOutput(t *testing.T) {
+	for _, tc := range []struct{ name, version, features, failure string }{
+		{"minimum", "codex-cli 0.174.0", "echo tui_extensions_statusline experimental false", ""},
+		{"higher", "codex-cli 0.200.0", "echo tui_extensions_statusline stable true", ""},
+		{"old", "codex-cli 0.172.0", "exit 8", "found 0.172.0"},
+		{"prerelease", "codex-cli 0.174.0-rc.1", "exit 8", "found 0.174.0-rc.1"},
+		{"unknown", "unknown", "exit 8", "could not determine the Codex CLI version"},
+		{"missing", "codex-cli 0.174.0", "echo another_feature experimental false", "not advertised"},
+		{"removed", "codex-cli 0.174.0", "echo tui_extensions_statusline removed false", "removed"},
+		{"failure", "codex-cli 0.174.0", "exit 8", "exit status 8"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			binary := filepath.Join(t.TempDir(), "codex")
+			script := "#!/bin/sh\ncase \"$*\" in\n--version) echo '" + tc.version + "' ;;\n'features list') " + tc.features + " ;;\n*) exit 9 ;;\nesac\n"
+			if err := os.WriteFile(binary, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			version, err := defaultCodexSupportsStatusLine(context.Background(), binary, nil)
+			if tc.failure == "" {
+				if err != nil || version != tc.version {
+					t.Fatalf("capability = %q, %v", version, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.failure) {
+				t.Fatalf("capability = %q, %v, want %s", version, err, tc.failure)
+			}
+		})
+	}
+}
+
+const statusLineWireFixture = `{"account":{"rate_limits":[]},"app":{"cli_version":"0.174.0","display_mode":"standard"},"config":{"statusline_items":["thread-name","thread-title"]},"thread":{"id":"01912345-6789-7abc-8def-0123456789ab","name":"独立测试","agent":{"state":"ready"},"model":{"display_name":"Fixture","provider":"openai","id":"group/fast"},"workspace":{"cwd":""},"usage":{"context":{},"total":{"total_input_tokens":100,"cache_read_input_tokens":80,"cache_write_input_tokens":0,"other_input_tokens":20,"output_tokens":20}}},"future_field":true}`
+
+func statusLineWireParams(state string) string {
+	return `{"uri":"ui://agent-harbor-statusline/footer","_meta":{"com.openai/codex-statusline-state":` + state + `}}`
+}
+
+func TestCodexStatusLineRPCStrictRead(t *testing.T) {
+	p := newCodexStatusLineProvider(codexStatusLineConfig{Mode: "local", NoColor: true})
+	p.snapCh = make(chan codexStatusSnapshot, 1)
+	state := statusLineWireFixture
+	params := statusLineWireParams(state)
+	call := func(method, params string) map[string]json.RawMessage {
+		t.Helper()
+		var out bytes.Buffer
+		message := `{"jsonrpc":"2.0","id":7,"method":"` + method + `","params":` + params + "}\n"
+		if err := p.serve(strings.NewReader(message), &out); err != nil {
+			t.Fatal(err)
+		}
+		var reply map[string]json.RawMessage
+		if err := json.Unmarshal(out.Bytes(), &reply); err != nil {
+			t.Fatal(err)
+		}
+		return reply
+	}
+	for _, tc := range []struct{ params, name string }{
+		{params, "独立测试"},
+		{strings.Replace(params, `["thread-name","thread-title"]`, "[]", 1), ""},
+	} {
+		reply := call("resources/read", tc.params)
+		var result struct {
+			Contents []struct{ URI, MIMEType, Text string }
+		}
+		if err := json.Unmarshal(reply["result"], &result); err != nil || len(result.Contents) != 1 {
+			t.Fatalf("expected one resource: %v", reply)
+		}
+		resource := result.Contents[0]
+		if resource.URI != codexStatusLineResourceURI || resource.MIMEType != "application/json" ||
+			!strings.Contains(resource.Text, `"justify":"start"`) || strings.Contains(resource.Text, `"color"`) {
+			t.Fatalf("unexpected resource: %+v", resource)
+		}
+		if tc.name != "" {
+			if strings.Count(resource.Text, tc.name) != 1 || !strings.Contains(resource.Text, `"maxLines":1`) {
+				t.Fatalf("unexpected title: %s", resource.Text)
+			}
+		} else if strings.Contains(resource.Text, `"maxLines"`) {
+			t.Fatalf("empty configured items rendered a title: %s", resource.Text)
+		}
+	}
+	baseline := p.output
+	if baseline.lastTotal != 20 || len(p.snapCh) != 1 {
+		t.Fatal("valid reads did not initialize TPM and the snapshot queue")
+	}
+	<-p.snapCh
+	for _, bad := range []string{
+		strings.Replace(params, "/footer", "/wrong", 1),
+		strings.Replace(params, codexStatusLineMetaKey, "wrong", 1),
+		strings.Replace(params, state, "null", 1),
+		strings.Replace(params, `"0.174.0"`, `"0.172.0"`, 1),
+		strings.Replace(params, `"0.174.0"`, `false`, 1),
+		strings.Replace(params, `"model":{"display_name":"Fixture","provider":"openai","id":"group/fast"}`, `"model":null`, 1),
+		strings.Replace(params, `"workspace":{"cwd":""},`, "", 1),
+		strings.Replace(params, `"cwd":""`, `"cwd":null`, 1),
+		strings.Replace(params, `"rate_limits":[]`, `"rate_limits":[null]`, 1),
+		strings.Replace(params, `"rate_limits":[]`, `"rate_limits":[{"limit_id":"codex","primary_limit":null,"secondary_limit":null}]`, 1),
+		strings.Replace(params, `"rate_limits":[]`, `"rate_limits":[{"limit_id":"codex","limit_name":null,"secondary_limit":null}]`, 1),
+		strings.Replace(params, `"rate_limits":[]`, `"rate_limits":[{"limit_id":"codex","limit_name":null,"primary_limit":null}]`, 1),
+		strings.Replace(params, `"rate_limits":[]`, `"rate_limits":[{"limit_id":"codex","limit_name":null,"primary_limit":{"used_percent":5,"resets_at":null},"secondary_limit":null}]`, 1),
+		strings.Replace(params, `"rate_limits":[]`, `"rate_limits":[{"limit_id":"codex","limit_name":null,"primary_limit":null,"secondary_limit":{"used_percent":5,"window_minutes":null}}]`, 1),
+		strings.Replace(params, `"context":{}`, `"context":{"used_tokens":null}`, 1),
+		strings.Replace(params, `"statusline_items":["thread-name","thread-title"]`, `"statusline_items":[null]`, 1),
+		strings.Replace(params, `"output_tokens":20`, `"output_tokens":[]`, 1),
+		strings.Replace(params, `"statusline_items":["thread-name","thread-title"]`, `"unused":0`, 1),
+		strings.Replace(params, "01912345-6789-7abc-8def-0123456789ab", "wrong", 1),
+	} {
+		reply := call("resources/read", strings.Replace(bad, `"output_tokens":20`, `"output_tokens":90`, 1))
+		if reply["result"] != nil || !strings.Contains(string(reply["error"]), `"code":-32602`) || strings.Contains(string(reply["error"]), "独立测试") {
+			t.Fatalf("bad read returned %s", reply)
+		}
+	}
+	if !reflect.DeepEqual(p.output, baseline) || len(p.snapCh) != 0 {
+		t.Fatalf("invalid snapshots changed TPM or queued telemetry: %+v", p.output)
+	}
+	optional := strings.Replace(state, `"name":"独立测试"`, `"name":null`, 1)
+	optional = strings.Replace(optional, `,"total":{"total_input_tokens":100,"cache_read_input_tokens":80,"cache_write_input_tokens":0,"other_input_tokens":20,"output_tokens":20}`, "", 1)
+	optional = strings.Replace(optional, `"rate_limits":[]`, `"rate_limits":[{"limit_id":"codex","limit_name":null,"primary_limit":{"used_percent":5,"window_minutes":null,"resets_at":null},"secondary_limit":null}]`, 1)
+	if reply := call("resources/read", statusLineWireParams(optional)); reply["error"] != nil {
+		t.Fatalf("legal missing telemetry or null title rejected: %s", reply)
+	}
+	reply := call("tools/call", `{"name":"statusline"}`)
+	if !strings.Contains(string(reply["result"]), "Read "+codexStatusLineResourceURI) || strings.Contains(string(reply["result"]), "独立测试") {
+		t.Fatalf("tool replayed footer: %s", reply)
+	}
+}
+
+func TestCodexStatusLineOutputWindow(t *testing.T) {
+	var window codexOutputWindow
+	now := time.Now()
+	selection := statusLineSelection{thread: "first", model: "model"}
+	usage := &codexSLTokenUsage{TotalInputTokens: 1100, CacheReadInputTokens: 700}
+	observe := func(seconds int, total, want int64) {
+		t.Helper()
+		usage.OutputTokens = &total
+		if got := window.observe(selection, usage, now.Add(time.Duration(seconds)*time.Second)); got != want {
+			t.Fatalf("output = %d at %ds, want %d", got, seconds, want)
+		}
+	}
+	observe(0, 300, 0)
+	usage.TotalInputTokens += 10000
+	usage.CacheReadInputTokens += 9000
+	observe(1, 300, 0)
+	observe(2, 320, 20)
+	observe(22, 327, 27)
+	observe(62, 327, 7)
+	observe(82, 327, 0)
+	observe(83, 2, 0)
+	observe(84, 8, 6)
+	selection.thread = "second"
+	observe(85, 400, 0)
+	observe(86, 403, 3)
+	selection.switchedAt = now.Add(87 * time.Second)
+	observe(87, 500, 0)
+	if got := window.observe(selection, nil, now.Add(88*time.Second)); got != 0 {
+		t.Fatalf("output without usage = %d", got)
+	}
+	observe(89, 700, 0)
+	observe(90, 710, 10)
+	observe(150, 730, 0)
+}
+
+func TestCodexStatusLineReadDoesNotWaitForMagpieOrSnapshotWriter(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/magpie/route" {
+			close(started)
+			<-release
+		}
+		w.Write([]byte(`{}`))
+	}))
+	defer server.Close()
+	defer close(release)
+	p := newCodexStatusLineProvider(codexStatusLineConfig{Mode: "magpie", MagpieURL: server.URL})
+	// A full queue with a detached writer models a worker waiting on fsync.
+	p.snapCh = make(chan codexStatusSnapshot, 1)
+	p.snapCh <- codexStatusSnapshot{ThreadID: "previous"}
+	params := json.RawMessage(statusLineWireParams(statusLineWireFixture))
+	for range 2 {
+		reply := make(chan any, 1)
+		go func() {
+			result, rpcErr := p.respond("resources/read", params)
+			if rpcErr != nil {
+				reply <- rpcErr
+				return
+			}
+			reply <- result
+		}()
+		select {
+		case result := <-reply:
+			if !strings.Contains(fmt.Sprint(result), "Waiting for route") {
+				t.Fatalf("unexpected read result: %v", result)
+			}
+		case <-time.After(120 * time.Millisecond):
+			t.Fatal("resources/read waited for the gateway or snapshot writer")
+		}
+		select {
+		case <-started:
+		case <-time.After(time.Second):
+			t.Fatal("Magpie request did not start")
+		}
+	}
+	if got := <-p.snapCh; got.ThreadID != "01912345-6789-7abc-8def-0123456789ab" {
+		t.Fatalf("latest snapshot did not replace the queued snapshot: %+v", got)
+	}
+}
+
+func TestCodexStatusLineSnapshotDrainsOnEOF(t *testing.T) {
+	p := newCodexStatusLineProvider(codexStatusLineConfig{
+		Mode: "local", StateDir: t.TempDir(), SessionID: "fixture", RunToken: "run",
+	})
+	done := p.snapDone
+	read := `{"jsonrpc":"2.0","id":1,"method":"resources/read","params":` + statusLineWireParams(statusLineWireFixture) + "}\n"
+	var out bytes.Buffer
+	if err := p.serve(strings.NewReader(read), &out); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	default:
+		t.Fatal("serve returned before the snapshot worker exited")
+	}
+	if snap, err := readCodexStatusSnapshot(p.cfg.StateDir, "", "fixture", "run"); err != nil || snap.ThreadID == "" {
+		t.Fatalf("last snapshot lost on EOF: %+v, %v", snap, err)
+	}
+}
+
+func TestCodexStatusLineSnapshotDrainIsBounded(t *testing.T) {
+	p := newCodexStatusLineProvider(codexStatusLineConfig{Mode: "local"})
+	p.snapCh = make(chan codexStatusSnapshot, 1)
+	p.snapDone = make(chan struct{}) // Simulates a writer still blocked on disk.
+	returned := make(chan error, 1)
+	go func() { returned <- p.serve(strings.NewReader(""), &bytes.Buffer{}) }()
+	select {
+	case err := <-returned:
+		if err != nil || p.snapCh != nil {
+			t.Fatalf("serve did not close the queue: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("serve waited for a blocked snapshot writer")
+	}
+}
+
+func TestCodexStatusLineAccountSwitch(t *testing.T) {
+	t.Run("FIFO replacement", func(t *testing.T) { testStatusLineAccountSwitch(t, true) })
+	t.Run("regular replacement", func(t *testing.T) { testStatusLineAccountSwitch(t, false) })
+}
+
+func TestCodexStatusLineAccountSwitchFirstRead(t *testing.T) {
+	t.Run("switched", func(t *testing.T) { testStatusLineAccountChange(t, true, "switched") })
+	t.Run("failed before writing auth", func(t *testing.T) { testStatusLineAccountChange(t, false, "") })
+	t.Run("unconfirmed after writing auth", func(t *testing.T) { testStatusLineAccountChange(t, true, "not confirmed") })
+}
+
+func testStatusLineAccountChange(t *testing.T, authChanged bool, outcome string) {
+	t.Helper()
+	root, home := t.TempDir(), t.TempDir()
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", root)
+	s := session{ID: "session", RunToken: "run", CLI: "codex", Mode: "local", CodexOptions: &codexOptions{StatusLine: "harbor"}, Profile: &profileBinding{WorkspaceID: "workspace"}}
+	counter, err := openStatusLineAccountGeneration(root, s.Profile.WorkspaceID, s.ID, s.RunToken, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Munmap(counter)
+	p := newCodexStatusLineProvider(codexStatusLineConfig{Mode: "local", CodexHome: home})
+	p.account.generation = counter
+	writeAuth := func(account string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(home, "auth.json"), []byte(`{"tokens":{"account_id":"`+account+`"}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeAuth("wsA")
+	params := statusLineWireParams(strings.Replace(statusLineWireFixture, `"rate_limits":[]`, `"rate_limits":[{"limit_id":"codex","limit_name":null,"primary_limit":{"used_percent":16,"window_minutes":300,"resets_at":null},"secondary_limit":null}]`, 1))
+	read := func() string {
+		t.Helper()
+		result, rpcErr := p.respond("resources/read", json.RawMessage(params))
+		if rpcErr != nil {
+			t.Fatalf("resources/read: %+v", rpcErr)
+		}
+		text := result.(map[string]any)["contents"].([]any)[0].(map[string]any)["text"].(string)
+		var tree any
+		if err := json.Unmarshal([]byte(text), &tree); err != nil {
+			t.Fatal(err)
+		}
+		return flattenUiTree(tree)
+	}
+	check := func(want string) {
+		t.Helper()
+		if got := read(); !strings.Contains(got, want) {
+			t.Fatalf("wanted %q in %q", want, got)
+		}
+	}
+	p.account.refresh(0)
+	// Hold an older read in flight so the next render must use only its cache
+	// and the account generation published by the switch command.
+	p.accountRead.done = make(chan struct{})
+	check("Codex 5h 84%")
+	finish, err := beginStatusLineAccountChange([]session{s}, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("Codex 5h —")
+	if authChanged {
+		writeAuth("wsB")
+	}
+	var outcomes []accountSessionOutcome
+	if outcome != "" {
+		outcomes = append(outcomes, accountSessionOutcome{ID: s.ID, State: outcome})
+	}
+	finish(outcomes)
+	check("Codex 5h —") // First unprimed MCP read after the operation completes.
+	if odd := counter.load()%2 != 0; odd != (outcome == "not confirmed") {
+		t.Fatalf("unexpected account generation %d after outcome %q", counter.load(), outcome)
+	}
+	if !authChanged {
+		p.account.probeServer = func(context.Context, string, string) (string, *accountQuota, bool) {
+			quota := &accountQuota{AccountID: "wsA"}
+			quota.RateLimits.Primary = &accountWindow{UsedPercent: 16, Minutes: 300}
+			return "userA::wsA", quota, true
+		}
+		p.accountRead.done = nil
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if strings.Contains(read(), "Codex 5h 84%") {
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+		check("Codex 5h 84%")
+	}
+}
+
+func testStatusLineAccountSwitch(t *testing.T, fifo bool) {
+	home := t.TempDir()
+	path := filepath.Join(home, "auth.json")
+	writeAccount := func(id string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(`{"tokens":{"account_id":"`+id+`"}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeAccount("wsA")
+	p := newCodexStatusLineProvider(codexStatusLineConfig{Mode: "local", CodexHome: home})
+	var state codexStatusLineState
+	if err := json.Unmarshal([]byte(statusLineWireFixture), &state); err != nil {
+		t.Fatal(err)
+	}
+	state.Account.RateLimits = []codexSLRateLimit{{LimitID: "codex", PrimaryLimit: &codexSLRateWindow{
+		UsedPercent: 16, WindowMinutes: slInt(300),
+	}}}
+	started, allowConfirm := make(chan struct{}), make(chan struct{})
+	defer func() {
+		select {
+		case <-allowConfirm:
+		default:
+			close(allowConfirm)
+		}
+	}()
+	p.account.probeServer = func(ctx context.Context, _, _ string) (string, *accountQuota, bool) {
+		close(started)
+		select {
+		case <-allowConfirm:
+		case <-ctx.Done():
+			return "", nil, false
+		}
+		quota := &accountQuota{AccountID: "wsB"}
+		quota.RateLimits.Primary = &accountWindow{UsedPercent: 5, Minutes: 300}
+		return "userB::wsB", quota, true
+	}
+
+	readFooter := func() string { return flattenUiTree(p.render(state)) }
+	waitFooter := func(want string) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if got := readFooter(); strings.Contains(got, want) {
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+		t.Fatalf("wanted %q, got %q", want, readFooter())
+	}
+	waitFooter("Codex 5h 84%")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if fifo {
+		if err := syscall.Mkfifo(path, 0600); err != nil {
+			t.Fatal(err)
+		}
+		waitFooter("Codex 5h —")
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeAccount("wsB")
+	select {
+	case <-started:
+		t.Fatal("probe ran without an auth refresh")
+	default:
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		readFooter()
+		select {
+		case <-started:
+			for range 3 {
+				if line := readFooter(); !strings.Contains(line, "Codex 5h —") {
+					t.Fatalf("unconfirmed account showed stale quota: %s", line)
+				}
+			}
+			close(allowConfirm)
+			waitFooter("Codex 5h 95%")
+			if line := readFooter(); !strings.Contains(line, "Codex 5h 95%") {
+				t.Fatalf("old inline quota displaced the verified account: %s", line)
+			}
+			return
+		default:
+			if time.Now().After(deadline) {
+				t.Fatal("background auth refresh did not recover")
+			}
+			time.Sleep(time.Millisecond)
+		}
 	}
 }
 
@@ -336,17 +772,16 @@ func TestCodexStatusLineQuotaThresholdsRoundingAndNoColor(t *testing.T) {
 			Workspace: codexSLWorkspace{CWD: "/Users/demo/dev/agent-harbor-workspace"},
 			Usage: codexSLUsage{
 				Context: codexSLContext{ContextWindowSize: slInt64(200000), UsedPercentage: slFloat64(42)},
+				Total:   &codexSLTokenUsage{TotalInputTokens: 1000, CacheReadInputTokens: 890},
 			},
 		},
 	}
 
 	pColor := newCodexStatusLineProvider(codexStatusLineConfig{Mode: "local", HomeDir: "/Users/demo"})
-	pColor.cache.SetBaseline(state.Thread.ID, "gpt-6.2-sol", codexTokenTotals{Input: 0, Cached: 0})
-	pColor.cache.OnTokenUsage(state.Thread.ID, "turn-1", "gpt-6.2-sol", codexTokenTotals{Input: 1000, Cached: 890})
-	pColor.cache.OnTurnCompleted(state.Thread.ID, "turn-1", "gpt-6.2-sol", true)
 
-	treeColor, plainColor := pColor.render(context.Background(), state)
-	wantLine := "GPT-6.2-Sol high · Fast · ~/dev/agent-harbor-workspace · Route review · Ctx 42% · Cache 89% · Codex 5h 84% / 7d 38% left"
+	treeColor := pColor.render(state)
+	plainColor := flattenUiTree(treeColor)
+	wantLine := "GPT-6.2-Sol high Fast ~/dev/agent-harbor-workspace Route review Ctx 42% Cache 89% Codex 5h 84% / 7d 38% left"
 	if plainColor != wantLine {
 		t.Fatalf("plain mismatch:\ngot:  %s\nwant: %s", plainColor, wantLine)
 	}
@@ -359,10 +794,8 @@ func TestCodexStatusLineQuotaThresholdsRoundingAndNoColor(t *testing.T) {
 
 	// NO_COLOR strips all color props while preserving text & meaning.
 	pMono := newCodexStatusLineProvider(codexStatusLineConfig{Mode: "local", HomeDir: "/Users/demo", NoColor: true})
-	pMono.cache.SetBaseline(state.Thread.ID, "gpt-6.2-sol", codexTokenTotals{Input: 0, Cached: 0})
-	pMono.cache.OnTokenUsage(state.Thread.ID, "turn-1", "gpt-6.2-sol", codexTokenTotals{Input: 1000, Cached: 890})
-	pMono.cache.OnTurnCompleted(state.Thread.ID, "turn-1", "gpt-6.2-sol", true)
-	treeMono, plainMono := pMono.render(context.Background(), state)
+	treeMono := pMono.render(state)
+	plainMono := flattenUiTree(treeMono)
 	if plainMono != wantLine {
 		t.Fatalf("NO_COLOR text changed: %s", plainMono)
 	}
@@ -373,7 +806,7 @@ func TestCodexStatusLineQuotaThresholdsRoundingAndNoColor(t *testing.T) {
 	// Fast deduplication when fast-mode is already in config.statusline_items, and omission of empty title.
 	state.Config.StatuslineItems = []string{"model-with-reasoning", "fast-mode", "current-dir", "thread-title"}
 	state.Thread.Name = slStr("")
-	_, plainDedup := pColor.render(context.Background(), state)
+	plainDedup := flattenUiTree(pColor.render(state))
 	if strings.Count(plainDedup, "Fast") != 1 {
 		t.Fatalf("Fast was duplicated: %s", plainDedup)
 	}
@@ -384,7 +817,7 @@ func TestCodexStatusLineQuotaThresholdsRoundingAndNoColor(t *testing.T) {
 	// Toggling /fast off removes Fast immediately; missing 7d shows — for 7d only.
 	state.Thread.Model.ServiceTier = "normal"
 	state.Account.RateLimits[0].SecondaryLimit = nil
-	_, plainHalf := pColor.render(context.Background(), state)
+	plainHalf := flattenUiTree(pColor.render(state))
 	if strings.Contains(plainHalf, "Fast") {
 		t.Fatalf("Fast remained after service_tier=normal: %s", plainHalf)
 	}
@@ -560,6 +993,8 @@ func TestCodexStatusLineMCPFullMagpieTransitionsAndMultiKeyAttribution(t *testin
 	}
 
 	readFooter := func(st codexStatusLineState) string {
+		st.App = codexSLApp{CLIVersion: "0.174.0", DisplayMode: "standard"}
+		warmStatusLine(t, provider, st)
 		stRaw, _ := json.Marshal(st)
 		resp := callMCP(map[string]any{
 			"jsonrpc": "2.0",
@@ -597,8 +1032,9 @@ func TestCodexStatusLineMCPFullMagpieTransitionsAndMultiKeyAttribution(t *testin
 				SecondaryLimit: &codexSLRateWindow{UsedPercent: 62, WindowMinutes: slInt(10080)},
 			}}},
 			Thread: codexSLThread{
-				ID:   threadID,
-				Name: slStr("Route review"),
+				ID:    threadID,
+				Name:  slStr("Route review"),
+				Agent: codexSLAgent{State: "ready"},
 				Model: codexSLModel{
 					DisplayName:    displayName,
 					ID:             modelID,
@@ -741,35 +1177,41 @@ func TestCodexStatusLineMCPFullMagpieTransitionsAndMultiKeyAttribution(t *testin
 		t.Fatalf("gateway outage broke rendering: %s", line)
 	}
 
-	// Step 12: Switch back to Official -> shows Codex 5h / 7d immediately; then account change masks quota until confirmed!
+	// Step 12: Returning to Official restores the per-account quota segment.
 	line = readFooter(baseState(t1, "gpt-6.2-sol", "GPT-6.2-Sol", 200000, 40))
 	if !strings.Contains(line, "Codex 5h 84% / 7d 38% left") {
 		t.Fatalf("switch back to official failed: %s", line)
 	}
-	if err := os.WriteFile(authPath, []byte(`{"account":"acct-B"}`), 0600); err != nil {
-		t.Fatal(err)
+}
+
+func TestCodexStatusLineMagpieFirstRouteBetweenReads(t *testing.T) {
+	tracker := newCodexMagpieTracker("http://127.0.0.1:3425")
+	oldRead := time.Now()
+	newRead := oldRead.Add(time.Second)
+	requestAt := oldRead.Add(200 * time.Millisecond)
+	tracker.selectModel(statusLineSelection{thread: "thread", model: "a/model"}, time.Time{})
+	tracker.IngestRoute("thread", magpieStatusRoute{ID: 5, Time: oldRead, Kind: "main", Asked: "a/model", Model: "a/model"})
+	route := magpieStatusRoute{ID: 6, Time: requestAt, Kind: "main", Asked: "group/new", Model: "a/model"}
+	tracker.IngestRoute("thread", route) // The old A poll sees the first B route.
+	if view := tracker.Snapshot("thread", "a/model"); view.ConfirmedID != 5 {
+		t.Fatalf("B was attributed to A: %+v", view)
 	}
-	line = readFooter(baseState(t1, "gpt-6.2-sol", "GPT-6.2-Sol", 200000, 40))
-	if !strings.Contains(line, "Codex 5h — / 7d — left") {
-		t.Fatalf("unconfirmed account switch leaked old account quota: %s", line)
+	tracker.selectModel(statusLineSelection{thread: "thread", model: "group/new", switchedAt: newRead}, oldRead)
+
+	ambiguous := magpieStatusRoute{ID: 6, Time: requestAt, Kind: "main", Group: "new", Model: "b/model"}
+	tracker.IngestRoute("thread", ambiguous)
+	if view := tracker.Snapshot("thread", "group/new"); !view.Waiting {
+		t.Fatalf("an ambiguous pre-observation route was attributed: %+v", view)
 	}
-	// Once App Server confirms acct-B and matching quota, new quota displays!
-	provider.account.ConfirmAccount("userB::wsB", &accountQuota{
-		AccountID: "wsB",
-		RateLimits: struct {
-			Primary   *accountWindow `json:"primary"`
-			Secondary *accountWindow `json:"secondary"`
-		}{
-			Primary:   &accountWindow{UsedPercent: 5, Minutes: 300},
-			Secondary: &accountWindow{UsedPercent: 10, Minutes: 10080},
-		},
-	})
-	// Snapshot without inline rate_limits falls back to confirmed App Server quota:
-	stNoInline := baseState(t1, "gpt-6.2-sol", "GPT-6.2-Sol", 200000, 40)
-	stNoInline.Account.RateLimits = nil
-	line = readFooter(stNoInline)
-	if !strings.Contains(line, "Codex 5h 95% / 7d 90% left") {
-		t.Fatalf("confirmed new account quota not shown: %s", line)
+	tracker.IngestRoute("thread", route)
+	if view := tracker.Snapshot("thread", "group/new"); view.Waiting || view.ConfirmedID != 6 {
+		t.Fatalf("the first explicitly matched new route was lost: %+v", view)
+	}
+
+	tracker.selectModel(statusLineSelection{thread: "thread", model: "a/model", switchedAt: newRead.Add(time.Second)}, newRead)
+	tracker.IngestRoute("thread", magpieStatusRoute{ID: 8, Time: requestAt, Kind: "main", Asked: "a/model", Model: "a/model"})
+	if view := tracker.Snapshot("thread", "a/model"); !view.Waiting {
+		t.Fatalf("an old A route was attributed to the second A selection: %+v", view)
 	}
 }
 
@@ -785,6 +1227,7 @@ func TestCodexStatusLineSharedBalanceMultiKeyWalletDeduplication(t *testing.T) {
 }
 
 func TestCodexStatusLineStoppedSessionEditAndParallelPanesIsolation(t *testing.T) {
+	stubStatusLineCapability(t)
 	service, root := profileFixture(t)
 	herdrSrv := startFakeHerdrServer(t, root)
 	t.Setenv("HERDR_SOCKET_PATH", herdrSrv.socket)
@@ -855,8 +1298,10 @@ func TestCodexStatusLineStoppedSessionEditAndParallelPanesIsolation(t *testing.T
 			Model: codexSLModel{DisplayName: "DeepSeek", ID: "deepseek/deepseek-chat", Provider: "agent_harbor_magpie"},
 		},
 	}
-	_, line1 := pane1.render(context.Background(), st1)
-	_, line2 := pane2.render(context.Background(), st2)
+	warmStatusLine(t, pane1, st1)
+	warmStatusLine(t, pane2, st2)
+	line1 := flattenUiTree(pane1.render(st1))
+	line2 := flattenUiTree(pane2.render(st2))
 	if !strings.Contains(line1, "OpenRouter $4.20 balance") || strings.Contains(line1, "DeepSeek") {
 		t.Fatalf("pane 1 billing wrong: %s", line1)
 	}
@@ -867,10 +1312,35 @@ func TestCodexStatusLineStoppedSessionEditAndParallelPanesIsolation(t *testing.T
 	pane1.magpie.IngestRoute(st1.Thread.ID, magpieStatusRoute{
 		ID: 3, Time: time.Now().Add(-time.Minute), Kind: "main", Asked: "openrouter/glm-5", Model: "deepseek/deepseek-chat",
 	})
-	_, line1After := pane1.render(context.Background(), st1)
+	line1After := flattenUiTree(pane1.render(st1))
 	if !strings.Contains(line1After, "OpenRouter $4.20 balance") {
 		t.Fatalf("stale older route overwrote pane 1: %s", line1After)
 	}
+}
+
+func finishStatusLineRead[T any](t *testing.T, read *statusLineRead[T]) {
+	t.Helper()
+	if read.done == nil {
+		return
+	}
+	select {
+	case read.value = <-read.done:
+		read.key, read.done = read.pendingKey, nil
+	case <-time.After(2 * time.Second):
+		t.Fatal("background status line read timed out")
+	}
+}
+
+func warmStatusLine(t *testing.T, provider *codexStatusLineProvider, state codexStatusLineState) {
+	t.Helper()
+	finish := func() {
+		finishStatusLineRead(t, &provider.rolloutRead)
+		finishStatusLineRead(t, &provider.accountRead)
+		finishStatusLineRead(t, &provider.billingRead)
+	}
+	finish()
+	provider.render(state)
+	finish()
 }
 
 func flattenUiTree(node any) string {
@@ -891,6 +1361,8 @@ func flattenUiTree(node any) string {
 			if props, ok := v["props"].(map[string]any); ok {
 				if g, ok := props["gap"].(float64); ok {
 					gap = int(g)
+				} else if g, ok := props["gap"].(int); ok {
+					gap = g
 				}
 			}
 			return strings.Join(parts, strings.Repeat(" ", gap))

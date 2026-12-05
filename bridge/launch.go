@@ -23,6 +23,17 @@ func launchWithPlan(s session, kind launchKind, overrideReason string, query *re
 }
 func launchWithSelection(s session, kind launchKind, overrideReason string, query *resumeCommandPlan, selection *codexSelection, gatewayKey string) error {
 	resultPath := recoveryHandshakePath()
+	var confirmation paneLaunchConfirmation
+	if harborStatusLineSelected(s) {
+		var err error
+		confirmation, err = paneLaunchConfirmationFromEnv()
+		if err != nil {
+			return err
+		}
+		if err := confirmation.check(); err != nil {
+			return err
+		}
+	}
 	var releaseProfile func()
 	if s.Profile != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -151,6 +162,11 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 		cmd.Env = claudeMagpieEnvironment(cmd.Env)
 	}
 	cmd.Env = profileProcessEnvironment(cmd.Env, s.Profile)
+	if confirmation.path != "" {
+		cmd.Env = replaceEnvironment(cmd.Env, map[string]*string{
+			paneLaunchDeadlineEnv: nil, "AGENT_HARBOR_BRIDGE_START_RESULT": nil, "AGENT_HARBOR_BRIDGE_RECOVERY_RESULT": nil,
+		})
+	}
 	if s.Profile != nil {
 		policy := profilePolicyArguments(environment)
 		cmd.Args = append(append([]string{cmd.Path}, policy...), cmd.Args[1:]...)
@@ -245,22 +261,24 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 	}
 	cmd.Env = replaceEnvironment(cmd.Env, envUpdates)
 	var slArgs codexStatusLineArgs
-	slOK := false
-	if !neutral && s.CLI == "codex" && s.CodexOptions != nil && s.CodexOptions.StatusLine == "harbor" {
-		var slNote string
-		if slArgs, slOK, slNote = buildCodexStatusLineInjection(context.Background(), binary, environment, s, plan.Token); slOK {
-			queryLength := 0
-			if query != nil {
-				queryLength = len(query.Argv) - 1
-			}
-			atLocal := len(cmd.Args) - queryLength
-			cmd.Args = append(append(append([]string(nil), cmd.Args[:atLocal]...), slArgs.local...), cmd.Args[atLocal:]...)
-			atRemote := len(remoteArgs) - queryLength
-			remoteArgs = append(append(append([]string(nil), remoteArgs[:atRemote]...), slArgs.remote...), remoteArgs[atRemote:]...)
-			serverSettings = append(serverSettings, slArgs.server...)
-		} else if slNote != "" {
-			fmt.Fprintln(os.Stderr, "Opening Codex with native status line:", slNote)
+	if harborStatusLineSelected(s) {
+		root, err := bridgeHome()
+		if err != nil {
+			return err
 		}
+		slArgs, err = buildCodexStatusLineInjection(context.Background(), binary, environment, s, plan.Token, root)
+		if err != nil {
+			return err
+		}
+		queryLength := 0
+		if query != nil {
+			queryLength = len(query.Argv) - 1
+		}
+		atLocal := len(cmd.Args) - queryLength
+		cmd.Args = append(append(append([]string(nil), cmd.Args[:atLocal]...), slArgs.local...), cmd.Args[atLocal:]...)
+		atRemote := len(remoteArgs) - queryLength
+		remoteArgs = append(append(append([]string(nil), remoteArgs[:atRemote]...), slArgs.remote...), remoteArgs[atRemote:]...)
+		serverSettings = append(serverSettings, slArgs.server...)
 	}
 	if s.CLI == agyClient {
 		settingsArg, err := buildAGYStatusLineSettings(s, plan.Token, cmd.Env)
@@ -342,7 +360,11 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 		}
 	}
 	if resultPath != "" {
-		if _, err := os.Stat(resultPath); err != nil {
+		if confirmation.path != "" {
+			if err := confirmation.check(); err != nil {
+				return err
+			}
+		} else if _, err := os.Stat(resultPath); err != nil {
 			return errRecoveryStale
 		}
 		if s.CLI != claudeClient {
@@ -366,6 +388,13 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 			return fmt.Errorf("%w: %v", errRecoveryStale, err)
 		}
 	}
+	// Recovery fingerprints cover config.toml. Check the reviewed config before
+	// writing Harbor's own disabled MCP stub on the first launch or an upgrade.
+	if slArgs.harborBin != "" {
+		if err := ensureIsolatedCodexStatusLineMCPStub(environment, slArgs.harborBin); err != nil {
+			return fmt.Errorf("Harbor status line could not prepare the isolated Profile MCP stub: %w", err)
+		}
+	}
 	if claudeMagpie {
 		settingsPath, err := writeClaudeMagpieSettings(s, environment, plan.Token, gatewayKey)
 		if err != nil {
@@ -374,16 +403,13 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 		defer os.Remove(settingsPath)
 		cmd.Args = append([]string{cmd.Path, "--settings", settingsPath, "--model", s.MagpieModel}, cmd.Args[1:]...)
 	}
-	if err := beginRun(s, kind, plan); err != nil {
-		return err
-	}
-	if slOK {
-		_ = ensureIsolatedCodexStatusLineMCPStub(environment, slArgs.harborBin)
-	}
 	var accountServer *ownedCodexServer
 	if ownsAccountServer {
 		accountServer, err = startOwnedCodexServer(binary, serverSettings, s.WorkingDirectory, cmd.Env)
 		if err != nil {
+			if harborStatusLineSelected(s) {
+				return fmt.Errorf("Harbor status line could not start the selected private Codex App Server: %w", err)
+			}
 			fmt.Fprintln(os.Stderr, "Opening Codex without live account changes:", err)
 		} else {
 			defer accountServer.Close()
@@ -392,8 +418,14 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 			cmd.Args = append([]string{cmd.Path, "--remote", "unix://" + accountServer.socket, "-c", "check_for_update_on_startup=false"}, remoteArgs[1:]...)
 		}
 	}
-	version := ""
-	if !neutral {
+	if err := confirmation.check(); err != nil {
+		return err
+	}
+	if err := beginRun(s, kind, plan); err != nil {
+		return err
+	}
+	version := slArgs.version
+	if !neutral && version == "" {
 		version = codexVersionForBinary(context.Background(), binary, cmd.Env)
 	} else if s.CLI == agyClient {
 		version = agyVersion(cmd.Env)
@@ -412,13 +444,17 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 			_ = finishCapture()
 		}
 	}()
-	restore, err := startSessionClient(cmd)
+	var restore func()
+	if err = confirmation.check(); err == nil {
+		restore, err = startSessionClient(cmd)
+	}
 	if err != nil {
-		if rollbackErr := undoFailedStart(s, plan); rollbackErr != nil {
-			return fmt.Errorf("client could not start: %v; could not restore session state: %w", err, rollbackErr)
+		if rollbackErr := undoFailedStart(s, plan, nil); rollbackErr != nil {
+			return errors.Join(err, fmt.Errorf("could not restore session state: %w", rollbackErr))
 		}
 		return fmt.Errorf("client could not start; retry this session: %w", err)
 	}
+	var started session
 	if err := withSessions(func(all []session) ([]session, error) {
 		for i := range all {
 			if all[i].ID == s.ID && all[i].RunToken == plan.Token {
@@ -446,6 +482,7 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 				if overrideReason != "" {
 					all[i].Overrides = append(all[i].Overrides, sessionOverride{At: now, Reason: overrideReason})
 				}
+				started = all[i]
 				return all, nil
 			}
 		}
@@ -456,6 +493,13 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 		restore()
 		return err
 	}
+	if confirmation.path != "" {
+		if err := confirmStartedPane(confirmation, cmd, restore, func() error {
+			return undoFailedStart(s, plan, &started)
+		}); err != nil {
+			return err
+		}
+	}
 	// Reports need the recorded run and Profile, including the accepted settings.
 	activateCapture()
 	if releaseProfile != nil {
@@ -465,7 +509,7 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 	if err := deleteStoppedPreview(s.ID); err != nil {
 		fmt.Fprintf(os.Stderr, "Harbor could not clear the previous stopped preview: %v\n", err)
 	}
-	if resultPath != "" {
+	if confirmation.path == "" && resultPath != "" {
 		_ = reportRecoveryLaunch(resultPath, nil)
 	}
 	if current, e := getSession(s.ID); e == nil && current.HerdrPane != "" {
@@ -545,4 +589,19 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 		return fmt.Errorf("client exited: %w", err)
 	}
 	return nil
+}
+
+func confirmStartedPane(confirmation paneLaunchConfirmation, cmd *exec.Cmd, restore func(), rollback func() error) error {
+	err := confirmation.report(nil)
+	if err == nil {
+		return nil
+	}
+	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	_ = cmd.Wait()
+	restore()
+	err = fmt.Errorf("could not confirm Harbor pane startup: %w", err)
+	if rollbackErr := rollback(); rollbackErr != nil {
+		return errors.Join(err, fmt.Errorf("could not restore session state: %w", rollbackErr))
+	}
+	return err
 }

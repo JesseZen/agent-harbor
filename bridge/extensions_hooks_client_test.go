@@ -63,6 +63,7 @@ exit 0
 `)
 	fakeCodex := filepath.Join(binDir, "codex")
 	writeExecScript(t, fakeCodex, `#!/bin/sh
+if [ "$1" = "--version" ]; then echo 'codex-cli 0.174.0'; exit 0; fi
 if [ "$1" = "features" ] && [ "$2" = "list" ]; then
   echo "tui_extensions_statusline  experimental  false"
   exit 0
@@ -78,7 +79,7 @@ exit 0
 	scope := extensionScope{EnvKind: extEnvCodex}
 
 	// 1. Not installed yet + missing isolated statusline stub + default notifications (off).
-	bridges := inspectHookSystemBridges(context.Background(), scope, root, fakeHerdr, fakeCodex, codexHome, "", env)
+	bridges := inspectHookSystemBridges(context.Background(), scope, root, fakeHerdr, fakeCodex, codexHome, "", env, profileIsolated)
 	idBridge := findBridgeByID(t, bridges, hookBridgeIDHerdrIdentityCodex)
 	if idBridge.Status != "not_installed" || !idBridge.Fixable {
 		t.Fatalf("expected codex identity not_installed+fixable, got %+v", idBridge)
@@ -99,7 +100,7 @@ exit 0
 	if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte("[features]\nhooks = false\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	bridges = inspectHookSystemBridges(context.Background(), scope, root, fakeHerdr, fakeCodex, codexHome, "", env)
+	bridges = inspectHookSystemBridges(context.Background(), scope, root, fakeHerdr, fakeCodex, codexHome, "", env, profileIsolated)
 	idBridge = findBridgeByID(t, bridges, hookBridgeIDHerdrIdentityCodex)
 	if idBridge.Status != "disabled" || !idBridge.Fixable {
 		t.Fatalf("expected codex identity disabled+fixable, got %+v", idBridge)
@@ -122,7 +123,7 @@ exit 0
 		t.Fatal(err)
 	}
 
-	bridges = inspectHookSystemBridges(context.Background(), scope, root, fakeHerdr, fakeCodex, codexHome, "", env)
+	bridges = inspectHookSystemBridges(context.Background(), scope, root, fakeHerdr, fakeCodex, codexHome, "", env, profileIsolated)
 	idBridge = findBridgeByID(t, bridges, hookBridgeIDHerdrIdentityCodex)
 	if idBridge.Status != "ready" || idBridge.Fixable {
 		t.Fatalf("expected codex identity ready, got %+v", idBridge)
@@ -169,7 +170,7 @@ exit 0
 		"PATH=" + binDir + ":/usr/bin:/bin",
 		"ANTIGRAVITY_CLI_CONFIG_DIR=" + agyConfig,
 	}
-	bridges := inspectHookSystemBridges(context.Background(), extensionScope{EnvKind: extEnvAGY}, root, fakeHerdr, "", "", agyConfig, envWithPy)
+	bridges := inspectHookSystemBridges(context.Background(), extensionScope{EnvKind: extEnvAGY}, root, fakeHerdr, "", "", agyConfig, envWithPy, profileExisting)
 	agyID := findBridgeByID(t, bridges, hookBridgeIDHerdrIdentityAGY)
 	if agyID.Status != "not_installed" || !agyID.Fixable {
 		t.Fatalf("expected AGY identity not_installed+fixable, got %+v", agyID)
@@ -181,7 +182,7 @@ exit 0
 		"PATH=" + emptyPathDir,
 		"ANTIGRAVITY_CLI_CONFIG_DIR=" + agyConfig,
 	}
-	bridges = inspectHookSystemBridges(context.Background(), extensionScope{EnvKind: extEnvAGY}, root, fakeHerdr, "", "", agyConfig, envNoPy)
+	bridges = inspectHookSystemBridges(context.Background(), extensionScope{EnvKind: extEnvAGY}, root, fakeHerdr, "", "", agyConfig, envNoPy, profileExisting)
 	agyID = findBridgeByID(t, bridges, hookBridgeIDHerdrIdentityAGY)
 	if agyID.Status != "missing_dep" || agyID.Fixable {
 		t.Fatalf("expected AGY missing_dep without python3, got %+v", agyID)
@@ -206,7 +207,7 @@ exit 0
 	if err := os.WriteFile(settingsPath, []byte(`{"statusLine":{"type":"command","command":"./missing-statusline.sh"}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	bridges = inspectHookSystemBridges(context.Background(), extensionScope{EnvKind: extEnvAGY}, root, fakeHerdr, "", "", agyConfig, envWithPy)
+	bridges = inspectHookSystemBridges(context.Background(), extensionScope{EnvKind: extEnvAGY}, root, fakeHerdr, "", "", agyConfig, envWithPy, profileExisting)
 	agyID = findBridgeByID(t, bridges, hookBridgeIDHerdrIdentityAGY)
 	if agyID.Status != "ready" {
 		t.Fatalf("expected AGY identity ready, got %+v", agyID)
@@ -218,7 +219,7 @@ exit 0
 
 	// Valid chained statusLine script -> ready.
 	writeExecScript(t, filepath.Join(agyConfig, "missing-statusline.sh"), "#!/bin/sh\necho ok\n")
-	bridges = inspectHookSystemBridges(context.Background(), extensionScope{EnvKind: extEnvShared}, root, fakeHerdr, "", "", agyConfig, envWithPy)
+	bridges = inspectHookSystemBridges(context.Background(), extensionScope{EnvKind: extEnvShared}, root, fakeHerdr, "", "", agyConfig, envWithPy, profileExisting)
 	if len(bridges) != 5 {
 		t.Fatalf("expected 5 bridges for shared scope (2 codex + 2 agy + 1 notifications), got %d", len(bridges))
 	}
@@ -229,6 +230,7 @@ exit 0
 }
 
 func TestRepairHookBridgeCodexAndAGY(t *testing.T) {
+	stubStatusLineCapability(t)
 	tmp := t.TempDir()
 	userHome := filepath.Join(tmp, "home")
 	codexHome := filepath.Join(tmp, "codex-isolated")

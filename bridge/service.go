@@ -661,6 +661,14 @@ func (h harborService) Draft(d sessionDraft) (sessionDraft, error) {
 	if err := h.validateDraftCodexOptions(d); err != nil {
 		return d, err
 	}
+	if d.Client == "codex" && d.CodexOptions != nil && d.CodexOptions.StatusLine == "harbor" {
+		if d.Profile == nil {
+			return d, ErrProfileUnsupported
+		}
+		if _, err := checkCodexStatusLine(context.Background(), "", environment.Environment); err != nil {
+			return d, err
+		}
+	}
 	if err := agyOptionsValue(d.AGYOptions).validate(d.Client, true); err != nil {
 		return d, err
 	}

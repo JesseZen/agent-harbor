@@ -78,15 +78,13 @@ func TestCodexStatusLineAndAGYContextHookFollowPackageUpgrade(t *testing.T) {
 	pkg.installLauncher(t, state)
 	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", state)
 	t.Setenv("AGENT_HARBOR_DEV_IDENTITY_EXECUTABLE", pkg.oldBin)
-	oldProbe := probeCodexStatusLineCapability
-	probeCodexStatusLineCapability = func(context.Context, string, []string) bool { return true }
-	t.Cleanup(func() { probeCodexStatusLineCapability = oldProbe })
+	stubStatusLineCapability(t)
 
 	s := session{ID: "sess-1", CLI: "codex", Mode: "local", CodexOptions: &codexOptions{StatusLine: "harbor"}}
 	profile := profileClientEnvironment{Kind: profileIsolated, Home: filepath.Join(root, "codex")}
-	args, ok, note := buildCodexStatusLineInjection(context.Background(), "/fixture/codex", profile, s, "run-1")
-	if !ok {
-		t.Fatal(note)
+	args, err := buildCodexStatusLineInjection(context.Background(), "/fixture/codex", profile, s, "run-1", state)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if err := ensureIsolatedCodexStatusLineMCPStub(profile, args.harborBin); err != nil {
 		t.Fatal(err)

@@ -284,6 +284,11 @@ func profileCodexAccounts(ctx context.Context, service applicationService, req c
 		if err != nil {
 			return err
 		}
+		finishStatusLineChange, err := beginStatusLineAccountChange(live, env.Home)
+		if err != nil {
+			return fmt.Errorf("could not invalidate the Harbor status line account: %w", err)
+		}
+		defer func() { finishStatusLineChange(result.Sessions) }()
 		actionErr := cmd.Run()
 		readErr := readProfileAccounts(context.WithoutCancel(ctx), tool, env, &result)
 		if actionErr != nil {

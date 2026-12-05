@@ -110,8 +110,8 @@ func beginRun(expected session, kind launchKind, plan runPlan) error {
 	})
 }
 
-// Only called when exec.Start proves that no Codex process was created.
-func undoFailedStart(previous session, plan runPlan) error {
+// The client never started or was reaped before startup could be confirmed.
+func undoFailedStart(previous session, plan runPlan, started *session) error {
 	return withSessions(func(all []session) ([]session, error) {
 		for i := range all {
 			if all[i].ID == previous.ID {
@@ -126,6 +126,10 @@ func undoFailedStart(previous session, plan runPlan) error {
 				}
 				if expected.CodexSessionID != "" {
 					expected.Recovery = "needs_review"
+				}
+				expected.StopRequested = false
+				if started != nil {
+					expected = *started
 				}
 				if !sameSession(all[i], expected) {
 					return nil, errors.New("session changed during failed start; review it manually")

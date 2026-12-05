@@ -174,9 +174,15 @@ macOS arm64 隔离 Herdr 0.9.5 / tmux 3.6b 覆盖外层 `160×45`、`100×30`、
 
 ## Harbor Codex 会话底栏（2026-11-28）
 
-Codex 会话底栏在 Codex 原生输入框（`› Ask Codex to do anything`）与原生快捷键行（`← for agents · ? for shortcuts`）之间以通栏单流呈现，沿用 Codex 原生主题色角色（`status-model`、`status-path`、`status-thread`、`status-metadata`）与 `·` 分隔，并在其后以可区分色阶追加 `Ctx`（`#c7b7ea`）、`Cache`（`#a4cec8`）和计费段（官方 5h/7d 剩余比例按原始值 `>=70%` `#abd3a4` 绿、`30%–<70%` `#e0bc7d` 琥珀、`<30%` `#eda5a2` 红独立着色，第三方供应商名用 `status-thread`、原币种余额与单位用 `#c5ce9a`，未知与等待态用 `status-metadata`）。宽屏单行展开；`100`、`80`、`60` 列依托 Codex `row.wrap` 在字段边界自动折行，各数值与单位通过 `gap: 1, wrap: nowrap` 子行保持相邻，实测 60 列三行完整保留模型与推理档位、`Fast`、`~` 路径、CJK 会话名、`Ctx`、`Cache` 和计费余额，无断字或贴合缺空格。`NO_COLOR` / `TERM=dumb` 移除全部颜色属性并保留完整英文标签、`left` 与 `balance`。
+显式 `Harbor` 底栏使用 Codex `0.174.0+` 的 `UiTree`。根行从左对齐、在字段边界折行，标题最多一行，额度和余额的数字与单位成组显示。状态栏用 Codex 主题角色区分身份字段，沿用 Ctx、Cache 和计费色阶。最近 60 秒有新增输出时在 Cache 与计费之间显示 `Out … TPM`。无色时保留同样的层次、数值与单位。
 
 `New session → Options` 与停机会话 `Details → o` 复用既有双栏/单列壳，在 `Advanced` 分组末行新增 `Status line`（`Inherit` / `Harbor`）：`160×45` 宽屏左栏对齐展示、右栏预览候选与说明并保持笔直 `│` 分隔线；`100×30`、`80×24`、`60×24` 退化为单列与比例滚动条及固定两行底栏。
+
+New session 内联 `Status line` 切换遇到预检错误时保留行焦点和已应用的值，并在同一页面显示原因。
+
+2026-12-06 在 macOS arm64 用真实 Codex `0.174.0` 和 tmux `3.6b` 捕获 `--no-daemon` 与私有 App Server + `--remote` 的终端文本。`160×45`、`100×30`、`80×24`、`60×24` 和 `60→120` 调宽均保留单行 CJK 自动标题、`Ctx`、`Cache`、`Out 5 TPM` 和完整计费标签。MCP 树核对通过 `justify: "start"`、标题 `maxLines: 1` 和 `NO_COLOR` 下无颜色属性。[复测入口](../bridge/tests/README.md#codex-status-line)
+
+2026-11-28 的 `0.172.0` 布局记录。Codex 会话底栏在 Codex 原生输入框（`› Ask Codex to do anything`）与原生快捷键行（`← for agents · ? for shortcuts`）之间以通栏单流呈现，沿用 Codex 原生主题色角色（`status-model`、`status-path`、`status-thread`、`status-metadata`）与 `·` 分隔，并在其后以可区分色阶追加 `Ctx`（`#c7b7ea`）、`Cache`（`#a4cec8`）和计费段（官方 5h/7d 剩余比例按原始值 `>=70%` `#abd3a4` 绿、`30%–<70%` `#e0bc7d` 琥珀、`<30%` `#eda5a2` 红独立着色，第三方供应商名用 `status-thread`、原币种余额与单位用 `#c5ce9a`，未知与等待态用 `status-metadata`）。宽屏单行展开；`100`、`80`、`60` 列依托 Codex `row.wrap` 在字段边界自动折行，各数值与单位通过 `gap: 1, wrap: nowrap` 子行保持相邻，实测 60 列三行完整保留模型与推理档位、`Fast`、`~` 路径、CJK 会话名、`Ctx`、`Cache` 和计费余额，无断字或贴合缺空格。`NO_COLOR` / `TERM=dumb` 移除全部颜色属性并保留完整英文标签、`left` 与 `balance`。
 
 已在 macOS arm64 隔离真实 Codex `0.172.0` 与 Herdr `0.9.5` / tmux 捕获 9 帧脱敏 ANSI（实机 Codex `waiting-160`、`confirmed-160/100/80/60` 及 Herdr `popup-options-160/100/80/60`），经仓库 `bridge/tests/render_terminal.cjs`（Unicode 15-graphemes，`--check-divider`，`60×24` 带 `--rows 24`）重渲染为 PNG 并逐张目视核对通过（属真实终端捕获的 Unicode 15 重渲染，区别于早先设计样稿，非原生终端像素截图）。真实线上官方账号额度、真实第三方供应商余额、Linux/远端实机与原生像素截图待补。
 

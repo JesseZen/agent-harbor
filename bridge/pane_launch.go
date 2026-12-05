@@ -181,6 +181,34 @@ func requestHerdrSessionPane(ctx context.Context, s session, cli managedHerdrCLI
 	return out, nil
 }
 
+func openHerdrSessionPane(ctx context.Context, s session, cli managedHerdrCLI, resultPath string, args ...string) (paneLaunchResult, error) {
+	out, err := requestHerdrSessionPane(ctx, s, cli, args...)
+	if err != nil {
+		if _, confirmed := ctx.Deadline(); confirmed && resultPath != "" {
+			// Atomically cancel an empty request or honor a receipt that already won.
+			cancelled, cancel := context.WithCancel(ctx)
+			cancel()
+			receipt, receiptErr := awaitPaneLaunchReceipt(cancelled, resultPath)
+			if receiptErr == nil {
+				return paneLaunchResult{PaneID: receipt.PaneID, TabID: receipt.TabID}, receipt.err()
+			}
+			return paneLaunchResult{}, errors.Join(err, receiptErr)
+		}
+		return paneLaunchResult{}, err
+	}
+	var opened struct {
+		Result struct {
+			PluginPane struct {
+				Pane paneLaunchResult `json:"pane"`
+			} `json:"plugin_pane"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(out, &opened) != nil || opened.Result.PluginPane.Pane.TabID == "" {
+		return paneLaunchResult{}, errors.New("Herdr did not return the new session pane")
+	}
+	return opened.Result.PluginPane.Pane, nil
+}
+
 func prepareCLIRecovery(d *sessionDraft, herdrBin, recoverySetup string, jsonOutput bool) error {
 	if (d.Client != "codex" && d.Client != agyClient && d.Client != claudeClient) || d.Profile == nil {
 		if recoverySetup != "" {
@@ -295,17 +323,69 @@ func resolveDefaultMagpieInstance(b *profileBinding, client string) (string, err
 	return "", errors.New("multiple Magpie instances exist with no default selected; run 'ah magpie status --json' and pass --instance ID")
 }
 
-func reportPaneStartError(path string, startErr error) error {
-	if path == "" || startErr == nil {
-		return nil
+func preparePaneLaunchResult(ctx context.Context, recovery *recoveryApproval, needStart bool) (string, []string, error) {
+	if recovery == nil && !needStart {
+		return "", nil, nil
 	}
-	data, err := json.Marshal(struct {
-		Error string `json:"error"`
-	}{Error: startErr.Error()})
+	prefix, variable := "pane-start-result-", "AGENT_HARBOR_BRIDGE_START_RESULT="
+	if recovery != nil {
+		prefix, variable = "recovery-result-", "AGENT_HARBOR_BRIDGE_RECOVERY_RESULT="
+	}
+	root, err := bridgeHome()
 	if err != nil {
-		return err
+		return "", nil, err
 	}
-	return writePrivate(path, data)
+	var path string
+	var args []string
+	if deadline, ok := ctx.Deadline(); ok {
+		dir, err := os.MkdirTemp(root, prefix)
+		if err != nil {
+			return "", nil, err
+		}
+		path = filepath.Join(dir, "result.json")
+		args = append(args, "--env", paneLaunchDeadlineEnv+"="+deadline.Format(time.RFC3339Nano))
+	} else {
+		file, err := os.CreateTemp(root, prefix)
+		if err != nil {
+			return "", nil, err
+		}
+		path = file.Name()
+		if err := file.Close(); err != nil {
+			os.Remove(path)
+			return "", nil, err
+		}
+	}
+	args = append(args, "--env", variable+path)
+	if recovery != nil {
+		args = append(args, "--env", "AGENT_HARBOR_BRIDGE_RECOVERY_FINGERPRINT="+recovery.Fingerprint)
+	}
+	return path, args, nil
+}
+
+func paneStartupContext(s session, timeout time.Duration) (context.Context, context.Context, func()) {
+	ctx := context.Background()
+	if !harborStatusLineSelected(s) {
+		return ctx, ctx, func() {}
+	}
+	signalCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	startCtx, cancel := context.WithTimeout(signalCtx, timeout)
+	return signalCtx, startCtx, func() {
+		cancel()
+		stop()
+	}
+}
+
+func removePaneLaunchResult(path string) {
+	if filepath.Base(path) != "result.json" {
+		_ = os.Remove(path)
+		return
+	}
+	dir := filepath.Dir(path)
+	closed := dir + ".closed"
+	if os.Rename(dir, closed) == nil {
+		_ = os.Remove(filepath.Join(closed, "result.json"))
+		_ = os.Remove(closed)
+	}
 }
 
 func readPaneStartError(path string) string {
@@ -362,42 +442,20 @@ func openManagedSessionPaneWithAction(s session, cli managedHerdrCLI, opts paneL
 		}
 		args = append(args, "--env", "AGENT_HARBOR_BRIDGE_SELECTION="+base64.RawURLEncoding.EncodeToString(data))
 	}
-	recoveryResultPath := ""
-	startResultPath := ""
-	if recovery != nil {
-		root, err := bridgeHome()
-		if err != nil {
-			return paneLaunchResult{}, err
-		}
-		file, err := os.CreateTemp(root, "recovery-result-")
-		if err != nil {
-			return paneLaunchResult{}, err
-		}
-		recoveryResultPath = file.Name()
-		defer os.Remove(recoveryResultPath)
-		if err := file.Close(); err != nil {
-			return paneLaunchResult{}, err
-		}
-		args = append(args,
-			"--env", "AGENT_HARBOR_BRIDGE_RECOVERY_RESULT="+recoveryResultPath,
-			"--env", "AGENT_HARBOR_BRIDGE_RECOVERY_FINGERPRINT="+recovery.Fingerprint,
-		)
-	} else if opts.Wait {
-		root, err := bridgeHome()
-		if err != nil {
-			return paneLaunchResult{}, err
-		}
-		file, err := os.CreateTemp(root, "pane-start-result-")
-		if err != nil {
-			return paneLaunchResult{}, err
-		}
-		startResultPath = file.Name()
-		defer os.Remove(startResultPath)
-		if err := file.Close(); err != nil {
-			return paneLaunchResult{}, err
-		}
-		args = append(args, "--env", "AGENT_HARBOR_BRIDGE_START_RESULT="+startResultPath)
+	timeout := paneLaunchConfirmationTimeout
+	if opts.Wait && opts.WaitTimeout > 0 {
+		timeout = min(timeout, opts.WaitTimeout)
 	}
+	signalCtx, startCtx, cancelStart := paneStartupContext(s, timeout)
+	defer cancelStart()
+	resultPath, resultArgs, err := preparePaneLaunchResult(startCtx, recovery, opts.Wait || harborStatusLineSelected(s))
+	if err != nil {
+		return paneLaunchResult{}, err
+	}
+	if resultPath != "" {
+		defer removePaneLaunchResult(resultPath)
+	}
+	args = append(args, resultArgs...)
 	var createdWSID, placeholderTabID string
 	if opts.Placement == "tab" {
 		if wsID, tabID, hasWS := resolveOrCreateSessionWorkspace(cli.Socket, s.WorkingDirectory); hasWS && wsID != "" {
@@ -423,31 +481,20 @@ func openManagedSessionPaneWithAction(s session, cli managedHerdrCLI, opts paneL
 	} else {
 		args = append(args, "--focus")
 	}
-	out, err := requestHerdrSessionPane(context.Background(), s, cli, args...)
+	opened, err := openHerdrSessionPane(startCtx, s, cli, resultPath, args...)
 	if err != nil {
 		closeCreatedWorkspaceOnFailure(cli.Socket, createdWSID, placeholderTabID)
 		return paneLaunchResult{}, err
 	}
-	var opened struct {
-		Result struct {
-			PluginPane struct {
-				Pane struct {
-					PaneID string `json:"pane_id"`
-					TabID  string `json:"tab_id"`
-				} `json:"pane"`
-			} `json:"plugin_pane"`
-		} `json:"result"`
-	}
-	if json.Unmarshal(out, &opened) != nil || opened.Result.PluginPane.Pane.PaneID == "" || opened.Result.PluginPane.Pane.TabID == "" {
+	if opened.PaneID == "" || opened.TabID == "" {
 		return paneLaunchResult{}, errors.New("Herdr did not return the new session pane")
 	}
-	paneID := opened.Result.PluginPane.Pane.PaneID
-	tabID := opened.Result.PluginPane.Pane.TabID
+	paneID, tabID := opened.PaneID, opened.TabID
 	if opts.Placement == "tab" {
 		closeWorkspacePlaceholderTab(cli.Socket, placeholderTabID, tabID)
 	}
-	if recoveryResultPath != "" {
-		if err := awaitRecoveryLaunch(recoveryResultPath); err != nil {
+	if recovery != nil || harborStatusLineSelected(s) {
+		if err := awaitPaneLaunch(startCtx, resultPath); err != nil {
 			return paneLaunchResult{}, err
 		}
 	}
@@ -467,9 +514,9 @@ func openManagedSessionPaneWithAction(s session, cli managedHerdrCLI, opts paneL
 	if !opts.Wait {
 		return res, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), opts.WaitTimeout)
+	ctx, cancel := context.WithTimeout(signalCtx, opts.WaitTimeout)
 	defer cancel()
-	readyRes, err := waitForOpenedPaneReady(ctx, cli.Socket, s.ID, paneID, s.CLI, startResultPath)
+	readyRes, err := waitForOpenedPaneReady(ctx, cli.Socket, s.ID, paneID, s.CLI, resultPath)
 	if err != nil {
 		return res, err
 	}
@@ -674,6 +721,9 @@ func waitForOpenedPaneReady(ctx context.Context, socket, sessionID, paneID, clie
 		}
 		select {
 		case <-ctx.Done():
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return paneLaunchResult{}, fmt.Errorf("waiting for %s in pane %s: %w", client, paneID, ctx.Err())
+			}
 			return paneLaunchResult{}, fmt.Errorf("timed out waiting for %s to become ready in pane %s (session %s); inspect with 'herdr pane read %s'", client, paneID, sessionID, paneID)
 		case <-ticker.C:
 		}

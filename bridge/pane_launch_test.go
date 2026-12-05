@@ -4,12 +4,14 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -391,6 +393,200 @@ exit 0
 	}
 }
 
+func TestHarborPaneStartupConfirmationCancellation(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", root)
+	for _, state := range []string{"cancelled", "expired", "committed", "failed"} {
+		t.Run(state, func(t *testing.T) {
+			timeout := 5 * time.Second
+			if state == "expired" {
+				timeout = -time.Second
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			defer cancel()
+			path, args, err := preparePaneLaunchResult(ctx, nil, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer removePaneLaunchResult(path)
+			for i := 1; i < len(args); i += 2 {
+				key, value, _ := strings.Cut(args[i], "=")
+				t.Setenv(key, value)
+			}
+			receipt, err := paneLaunchConfirmationFromEnv()
+			if err != nil || receipt.path != path {
+				t.Fatalf("receipt = %+v, %v", receipt, err)
+			}
+			if state == "failed" {
+				t.Setenv("AGENT_HARBOR_BRIDGE_ACTION", "invalid")
+				if err := herdrPane(); err == nil || err.Error() != "invalid pane action" {
+					t.Fatalf("expected the child error: %v", err)
+				}
+				cancel()
+				if _, err := openHerdrSessionPane(ctx, session{}, managedHerdrCLI{Binary: "/bin/false"}, path); err == nil || err.Error() != "invalid pane action" {
+					t.Fatalf("canceled Herdr request lost committed failure: %v", err)
+				}
+				return
+			}
+			if state == "committed" {
+				t.Setenv("HERDR_PANE_ID", "w1:p9")
+				t.Setenv("HERDR_TAB_ID", "w1:t1")
+				if err := receipt.report(nil); err != nil {
+					t.Fatal(err)
+				}
+				cancel()
+				if err := awaitPaneLaunch(ctx, path); err != nil {
+					t.Fatalf("cancellation overrode the committed receipt: %v", err)
+				}
+				opened, err := openHerdrSessionPane(ctx, session{}, managedHerdrCLI{Binary: "/bin/false"}, path)
+				if err != nil || opened.PaneID != "w1:p9" || opened.TabID != "w1:t1" {
+					t.Fatalf("canceled Herdr request lost committed startup: %+v, %v", opened, err)
+				}
+				return
+			}
+			if state == "cancelled" {
+				cancel()
+			}
+			if err := awaitPaneLaunch(ctx, path); !errors.Is(err, errPaneStartupExpired) {
+				t.Fatalf("expected expiry, got %v", err)
+			}
+			if err := receipt.report(nil); !errors.Is(err, errPaneStartupExpired) {
+				t.Fatalf("late child published a receipt: %v", err)
+			}
+			s := session{CLI: "codex", CodexOptions: &codexOptions{StatusLine: "harbor"}}
+			if err := launchWithSelection(s, newConversation, "", nil, nil, ""); !errors.Is(err, errPaneStartupExpired) {
+				t.Fatalf("cancelled child advanced to launch preflight: %v", err)
+			}
+			if _, err := os.Stat(filepath.Dir(path)); !os.IsNotExist(err) {
+				t.Fatalf("request directory reappeared: %v", err)
+			}
+		})
+	}
+}
+
+func TestHarborPaneStartupConfirmationRollsBackStartedProcess(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", root)
+	if err := ensureHome(root); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	path, _, err := preparePaneLaunchResult(ctx, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer removePaneLaunchResult(path)
+	deadline, _ := ctx.Deadline()
+	confirmation := paneLaunchConfirmation{path: path, deadline: deadline}
+	previous := session{Version: 3, ID: "11111111111111111111111111111111", CLI: "codex"}
+	plan := runPlan{Token: "new-run"}
+	cmd := exec.Command("/bin/sleep", "30")
+	restore, err := startSessionClient(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			restore()
+		}
+	})
+	started := previous
+	started.Started, started.RunToken, started.ProcessGroup = true, plan.Token, cmd.Process.Pid
+	if err := withSessions(func([]session) ([]session, error) { return []session{started}, nil }); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if err := awaitPaneLaunch(ctx, path); !errors.Is(err, errPaneStartupExpired) {
+		t.Fatalf("cancel after exec.Start: %v", err)
+	}
+	err = confirmStartedPane(confirmation, cmd, restore, func() error {
+		return undoFailedStart(previous, plan, &started)
+	})
+	if !errors.Is(err, errPaneStartupExpired) || cmd.ProcessState == nil {
+		t.Fatalf("unconfirmed process was not reaped: %v, %v", cmd.ProcessState, err)
+	}
+	got, err := getSession(previous.ID)
+	if err != nil || !sameSession(got, previous) {
+		t.Fatalf("unconfirmed run survived rollback: %+v, %v", got, err)
+	}
+}
+
+func TestHarborPaneStartupConfirmationInterruptsReadyWait(t *testing.T) {
+	root := visibilityTestRoot(t)
+	t.Setenv("HERDR_SOCKET_PATH", "")
+	s := session{Version: 3, ID: "0123456789abcdef0123456789abcdef", Name: "fixture", CLI: "codex",
+		Mode: "local", WorkingDirectory: root, CodexOptions: &codexOptions{StatusLine: "harbor"}}
+	if err := withSessions(func([]session) ([]session, error) { return []session{s}, nil }); err != nil {
+		t.Fatal(err)
+	}
+	herdr := filepath.Join(root, "herdr-fixture")
+	if err := os.WriteFile(herdr, []byte(`#!/bin/sh
+if [ "$1 $2 $3" = 'plugin pane open' ]; then
+  for arg; do
+    case "$arg" in
+      AGENT_HARBOR_BRIDGE_START_RESULT=*) printf '{}' > "${arg#*=}" || exit 1 ;;
+    esac
+  done
+  printf '%s\n' '{"result":{"plugin_pane":{"pane":{"pane_id":"w1:p9","tab_id":"w1:t1"}}}}'
+fi
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(root, "ready.sock")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	if err := listener.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	// Keep SIGINT within the test process even if the launch stops subscribing.
+	interrupts := make(chan os.Signal, 1)
+	signal.Notify(interrupts, os.Interrupt)
+	defer signal.Stop(interrupts)
+	done := make(chan struct{})
+	var res paneLaunchResult
+	var launchErr error
+	go func() {
+		defer close(done)
+		res, launchErr = openManagedSessionPane(s, managedHerdrCLI{Binary: herdr, Socket: socket},
+			paneLaunchOptions{Placement: "split", Wait: true, WaitTimeout: 4 * time.Second})
+	}()
+	defer func() { <-done }()
+	conn, err := listener.AcceptUnix()
+	if err != nil {
+		<-done
+		t.Fatalf("readiness wait did not start: %v (%v)", err, launchErr)
+	}
+	defer conn.Close()
+	if err := conn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var req struct{ Method string }
+	if err := json.NewDecoder(conn).Decode(&req); err != nil || req.Method != "agent.list" {
+		t.Fatalf("expected readiness poll, got %+v, %v", req, err)
+	}
+	self, err := os.FindProcess(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := self.Signal(os.Interrupt); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+		if !errors.Is(launchErr, context.Canceled) || res.PaneID != "w1:p9" || res.Ready {
+			t.Fatalf("interrupt after receipt returned %+v, %v", res, launchErr)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("SIGINT did not cancel the readiness wait")
+	}
+}
+
 func TestWaitForOpenedPaneReadyBlockedAndStartError(t *testing.T) {
 	root := tempRoot(t)
 	bridgeRoot := filepath.Join(root, "bridge")
@@ -461,7 +657,10 @@ func TestWaitForOpenedPaneReadyBlockedAndStartError(t *testing.T) {
 
 	srv.setPane("w1:p5", true)
 	startErrFile := filepath.Join(bridgeRoot, "start-err.json")
-	if err := reportPaneStartError(startErrFile, fmt.Errorf("Magpie catalog unavailable")); err != nil {
+	if err := os.WriteFile(startErrFile, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reportRecoveryLaunch(startErrFile, fmt.Errorf("Magpie catalog unavailable")); err != nil {
 		t.Fatal(err)
 	}
 	srv.setAgents(nil)
@@ -528,14 +727,22 @@ if [ "$1" = "plugin" ] && [ "$2" = "pane" ] && [ "$3" = "open" ]; then
   for arg in "$@"; do
     if [ "$prev" = "--env" ]; then
       case "$arg" in
-        AGENT_HARBOR_BRIDGE_RECOVERY_RESULT=*)
-          rpath="${arg#AGENT_HARBOR_BRIDGE_RECOVERY_RESULT=}"
-          printf '{}' > "$rpath"
-          ;;
+        AGENT_HARBOR_BRIDGE_*=*) export "$arg" ;;
       esac
     fi
     prev="$arg"
   done
+  if [ -n "$AGENT_HARBOR_BRIDGE_START_DEADLINE" ]; then
+    HERDR_PANE_ID=w1:p12 HERDR_TAB_ID=w1:t1 HERDR_BIN_PATH="$0" \
+      HERDR_PLUGIN_ID=agent-harbor.bridge HERDR_PLUGIN_ENTRYPOINT_ID=codex \
+      "$HARBOR_FIXTURE_EXECUTABLE" -test.run='^TestBridgeProcess$' -- _pane > "$HARBOR_FIXTURE_PANE_LOG" 2>&1 || exit $?
+    if [ ! -s "$AGENT_HARBOR_BRIDGE_RECOVERY_RESULT" ]; then
+      cat "$HARBOR_FIXTURE_PANE_LOG" >&2
+      exit 1
+    fi
+  else
+    printf '{}' > "$AGENT_HARBOR_BRIDGE_RECOVERY_RESULT"
+  fi
   printf '{"result":{"plugin_pane":{"pane":{"pane_id":"w1:p12","tab_id":"w1:t1"}}}}\n'
   exit 0
 fi
@@ -672,6 +879,61 @@ exit 0
 	}
 	if strings.Contains(calls, "tab rename") {
 		t.Fatalf("split resume should not rename existing tab:\n%s", calls)
+	}
+
+	appSocket, appCalls := accountFixtureServer(t, "fixture", false)
+	if err := writeNativeClientFixture(filepath.Join(b.root, "bin", "codex"), []byte(`#!/bin/sh
+case "$1" in
+  --version) echo 'codex-cli 0.174.0' ;;
+  features) echo 'tui_extensions_statusline experimental false' ;;
+  app-server)
+    socket="${3#unix://}"
+    ln -s "$HARBOR_FIXTURE_APP_SOCKET" "$socket" || exit 1
+    while [ -S "$socket" ]; do sleep 0.05; done ;;
+  *) printf '%s\n' "$@" > "$CAPTURE" ;;
+esac
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	paneLog := filepath.Join(b.root, "pane.log")
+	b.env = append(b.env, "BRIDGE_NATIVE_CLIENT=0", "HARBOR_FIXTURE_APP_SERVER=1", "HARBOR_FIXTURE_APP_SOCKET="+appSocket, "HARBOR_FIXTURE_EXECUTABLE="+os.Args[0], "HARBOR_FIXTURE_PANE_LOG="+paneLog)
+	for _, action := range []string{"resume --pane", "edit --restart"} {
+		t.Run(action, func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte("[features]\nhooks = true\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			seed := stoppedOK
+			args := []string{"edit", "--restart", "--status-line", "harbor"}
+			if action == "resume --pane" {
+				seed.CodexOptions = &codexOptions{StatusLine: "harbor"}
+				args = []string{"resume", "--pane"}
+			}
+			data, err := json.Marshal([]session{seed})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(bridgeRoot, "sessions.json"), data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			out, err := b.command(append(args, "--placement", "split", "--yes", "--json", seed.ID)...)
+			if err != nil {
+				log, _ := os.ReadFile(paneLog)
+				t.Fatalf("%s with the Harbor footer failed: %s %v\nchild pane:\n%s", action, out, err, log)
+			}
+			var got editSessionOutput
+			if err := json.Unmarshal([]byte(out), &got); err != nil || got.PaneID != "w1:p12" || got.ConversationID != conversation || (action == "edit --restart" && !got.Restarted) {
+				t.Fatalf("unexpected recovery result: %s, %v", out, err)
+			}
+			argv, err := os.ReadFile(filepath.Join(b.root, "capture"))
+			if err != nil || !strings.HasSuffix(string(argv), "resume\n"+conversation+"\n") {
+				t.Fatalf("child did not resume the exact conversation: %q, %v", argv, err)
+			}
+			select {
+			case <-appCalls:
+			case <-time.After(time.Second):
+				t.Fatal("private App Server was not initialized")
+			}
+		})
 	}
 }
 
@@ -975,7 +1237,18 @@ func TestNewCommandClientFlagValidationAndCodexExtendedOptions(t *testing.T) {
 	script := `#!/bin/sh
 case "$1 $2 $3" in
   "integration status ") printf 'codex: current\n'; exit 0 ;;
-  "plugin pane open") printf '{"result":{"plugin_pane":{"pane":{"pane_id":"w1:p20","tab_id":"w1:t2"}}}}\n'; exit 0 ;;
+  "plugin pane open")
+    for arg in "$@"; do
+      case "$arg" in
+        AGENT_HARBOR_BRIDGE_START_RESULT=*)
+          if [ -n "$HARBOR_FIXTURE_START_RECEIPT" ]; then
+            printf '%s\n' "$HARBOR_FIXTURE_START_RECEIPT" > "${arg#*=}"
+          else
+            echo '{}' > "${arg#*=}"
+          fi ;;
+      esac
+    done
+    printf '{"result":{"plugin_pane":{"pane":{"pane_id":"w1:p20","tab_id":"w1:t2"}}}}\n'; exit 0 ;;
 esac
 exit 0
 `
@@ -986,6 +1259,8 @@ exit 0
 	srv.setAgents([]herdrAgent{{Pane: "w1:p20", Tab: "w1:t2", Client: "codex", Activity: "idle", InteractiveReady: true}})
 
 	writeNativeClientFixture(filepath.Join(b.root, "bin", "codex"), []byte(`#!/bin/sh
+if [ "$1" = "--version" ]; then echo 'codex-cli 0.174.0'; exit 0; fi
+if [ "$1" = "features" ]; then echo 'tui_extensions_statusline experimental false'; exit 0; fi
 if [ "$1" = "app-server" ]; then
   while IFS= read -r line; do
     case "$line" in
@@ -999,7 +1274,7 @@ if [ "$1" = "app-server" ]; then
 fi
 exit 0
 `), 0700)
-	b.env = append(b.env, "AGENT_HARBOR_HERDR_BIN="+herdrBin, "HARBOR_FIXTURE_APP_SERVER=1")
+	b.env = append(b.env, "AGENT_HARBOR_HERDR_BIN="+herdrBin, "HARBOR_FIXTURE_APP_SERVER=1", "BRIDGE_NATIVE_CLIENT=0")
 	out, err := b.command(
 		"new", "--pane",
 		"--dir", b.project,
@@ -1030,6 +1305,28 @@ exit 0
 		len(got.WritableDirs) != 1 || got.WritableDirs[0] != extraDir ||
 		got.StatusLine != "harbor" {
 		t.Fatalf("unexpected extended codex JSON output: %+v", got)
+	}
+
+	b.env = append(b.env, `HARBOR_FIXTURE_START_RECEIPT={"Error":"Harbor status line callback: unavailable"}`)
+	out, err = b.command("new", "--pane", "--dir", b.project, "--name", "codex-start-error",
+		"--status-line", "harbor", "--recovery-setup", "skip", "--json")
+	if err == nil || !strings.Contains(out, "Harbor status line callback: unavailable") || strings.Contains(out, `"pane_id"`) {
+		t.Fatalf("no-wait pane launch did not return its startup error: out=%q err=%v", out, err)
+	}
+	if paths, err := filepath.Glob(filepath.Join(bridgeRoot, "pane-start-result-*")); err != nil || len(paths) != 0 {
+		t.Fatalf("stale startup receipts: %v, %v", paths, err)
+	}
+
+	// The fake Codex above handles stdio config, but cannot listen on a private socket.
+	out, err = b.command("new", "--dir", b.project, "--name", "codex-broken-server",
+		"--status-line", "harbor", "--recovery-setup", "skip")
+	if err == nil || !strings.Contains(out, "Harbor status line could not start the selected private Codex App Server") {
+		t.Fatalf("expected private server startup error: out=%q err=%v", out, err)
+	}
+	for _, session := range b.sessions() {
+		if session.Name == "codex-broken-server" && (session.Started || session.RunToken != "" || session.CodexServerPID != 0) {
+			t.Fatalf("failed private server left a running session: %+v", session)
+		}
 	}
 }
 

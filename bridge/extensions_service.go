@@ -929,7 +929,7 @@ func (h harborService) InspectHooksV2(ctx context.Context, scope extensionScope)
 			userHome, _, agyConfigDir := resolveExtensionBaseEnv(env.Environment)
 			herdrBin := resolveExtensionHerdrBinary(env.Environment)
 			codexBin, _ := profileAccountCodex(env)
-			bridges = inspectHookSystemBridges(ctx, scope, root, herdrBin, codexBin, env.Home, agyConfigDir, env.Environment)
+			bridges = inspectHookSystemBridges(ctx, scope, root, herdrBin, codexBin, env.Home, agyConfigDir, env.Environment, env.Kind)
 			var cWarns []string
 			clientHooks, cWarns = scanClientHooksForScope(scope, userHome, env.Home, agyConfigDir, env.Environment)
 			warnings = append(warnings, cWarns...)
@@ -948,7 +948,7 @@ func (h harborService) InspectHooksV2(ctx context.Context, scope extensionScope)
 		if scope.EnvKind != extEnvAGY {
 			codexBin, _ = resolveCodexBinary(runEnv)
 		}
-		bridges = inspectHookSystemBridges(ctx, scope, root, herdrBin, codexBin, codexHome, agyConfigDir, runEnv)
+		bridges = inspectHookSystemBridges(ctx, scope, root, herdrBin, codexBin, codexHome, agyConfigDir, runEnv, profileExisting)
 		var cWarns []string
 		clientHooks, cWarns = scanClientHooksForScope(scope, userHome, codexHome, agyConfigDir, runEnv)
 		warnings = append(warnings, cWarns...)

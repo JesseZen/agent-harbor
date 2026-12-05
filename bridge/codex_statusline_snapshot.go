@@ -190,7 +190,7 @@ func loadSessionCodexStatus(s session) *codexStatusSnapshot {
 	}
 	// Passive fallback for Inherit Codex sessions: inspect only the bound Profile's
 	// rollout tail for a verified (same-run or observed/reviewed resumed) conversation.
-	if s.CodexHome == "" || s.Conversation == nil {
+	if harborStatusLineSelected(s) || s.CodexHome == "" || s.Conversation == nil {
 		return nil
 	}
 	if s.Conversation.RunToken != s.RunToken && s.Conversation.Status != "observed" && s.Conversation.Status != "reviewed" {

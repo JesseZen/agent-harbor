@@ -104,4 +104,9 @@ Herdr hook need `--recovery-setup prepare|skip`.
 - `--auto-compact TOKENS`: positive integer token count (e.g. `272000`, `450000`).
 - `--post-turn-compact PERCENT`: integer `0`–`100`.
 - `--add-dir PATH`: repeatable absolute writable directory (requires `workspace-write` sandbox).
-- `--status-line inherit|harbor`: use Codex native status line or Harbor's Codex status line.
+- `--status-line inherit|harbor` selects the Profile's Codex footer or Harbor's footer.
+  `inherit` can be saved independently of Harbor footer support. `harbor` requires
+  Codex CLI 0.174.0+ and `tui_extensions_statusline` on the owning workspace.
+  Harbor reports selection or startup failures in the CLI or pane launcher.
+  The footer shows `Out … TPM` while the trailing minute has positive observed
+  `output_tokens` deltas. Input and cache counts are excluded.

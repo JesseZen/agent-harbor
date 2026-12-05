@@ -1417,7 +1417,7 @@ func TestClaudeBeginRunClearsLiveReference(t *testing.T) {
 	if err != nil || started.Conversation.LiveReference != nil || started.Conversation.Reference != s.Conversation.Reference {
 		t.Fatalf("new run carried forward the previous live reference: %+v, %v", started.Conversation, err)
 	}
-	if err := undoFailedStart(s, plan); err != nil {
+	if err := undoFailedStart(s, plan, nil); err != nil {
 		t.Fatal(err)
 	}
 	restored, err := getSession(s.ID)

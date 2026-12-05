@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,6 +28,7 @@ type codexStatusLineArgs struct {
 	remote    []string
 	server    []string
 	harborBin string
+	version   string
 }
 
 var (
@@ -36,61 +38,106 @@ var (
 
 func defaultResolveHarborExecutable() (string, error) {
 	executable, err := resolveHarborCallbackExecutable()
-	if err != nil || executable == "" {
-		return "", errors.New("Harbor executable path is unavailable")
+	if err != nil {
+		return "", err
 	}
 	if !filepath.IsAbs(executable) {
 		return "", errors.New("Harbor executable path is not absolute")
 	}
 	info, err := os.Stat(executable)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
-		return "", errors.New("Harbor executable is not runnable")
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+		return "", fmt.Errorf("Harbor callback is not executable: %s", executable)
 	}
 	return executable, nil
 }
 
-func defaultCodexSupportsStatusLine(ctx context.Context, binary string, env []string) bool {
-	if strings.TrimSpace(binary) == "" {
-		return false
+func requireStatusLineVersion(client, version string) error {
+	base, _, _ := strings.Cut(version, "+")
+	parsed := parseSemver(base)
+	if !parsed.valid || parsed.String() != base {
+		return fmt.Errorf("Harbor status line could not determine the %s version", client)
+	}
+	if compareSemver(parsed, parsedSemver{minor: 174, valid: true}) < 0 {
+		return fmt.Errorf("Harbor status line requires %s 0.174.0 or later (found %s)", client, version)
+	}
+	return nil
+}
+
+func defaultCodexSupportsStatusLine(ctx context.Context, binary string, env []string) (string, error) {
+	if binary == "" {
+		var err error
+		binary, err = resolveCodexBinary(env)
+		if err != nil {
+			return "", fmt.Errorf("Harbor status line could not resolve Codex CLI: %w", err)
+		}
+	}
+	version := codexVersionForBinary(ctx, binary, env)
+	if err := requireStatusLineVersion("Codex CLI", strings.TrimPrefix(version, "codex-cli ")); err != nil {
+		return "", err
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(probeCtx, binary, "features", "list")
 	cmd.Env = env
+	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
 	if err != nil {
-		return false
+		if probeCtx.Err() != nil {
+			err = probeCtx.Err()
+		}
+		return "", fmt.Errorf("Harbor status line could not inspect Codex features: %w", err)
 	}
 	for _, line := range strings.Split(string(out), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) >= 2 && fields[0] == codexStatusLineFeature {
 			for _, field := range fields[1:] {
 				if strings.EqualFold(field, "removed") {
-					return false
+					return "", fmt.Errorf("Harbor status line requires Codex feature %q (removed)", codexStatusLineFeature)
 				}
 			}
-			return true
+			return version, nil
 		}
 	}
-	return false
+	return "", fmt.Errorf("Harbor status line requires Codex feature %q (not advertised)", codexStatusLineFeature)
+}
+
+func harborStatusLineSelected(s session) bool {
+	return s.CLI == "codex" && s.CodexOptions != nil && s.CodexOptions.StatusLine == "harbor"
+}
+
+func checkCodexStatusLine(ctx context.Context, binary string, env []string) (codexStatusLineArgs, error) {
+	version, err := probeCodexStatusLineCapability(ctx, binary, env)
+	if err != nil {
+		return codexStatusLineArgs{}, err
+	}
+	callback, err := resolveHarborStatusLineExecutable()
+	if err != nil {
+		return codexStatusLineArgs{}, fmt.Errorf("Harbor status line callback: %w", err)
+	}
+	return codexStatusLineArgs{harborBin: callback, version: version}, nil
 }
 
 // buildCodexStatusLineInjection produces per-launch -c arguments for Codex.
 // Callers pair it with ensureIsolatedCodexStatusLineMCPStub for isolated
 // Profiles so Codex temporary threads can disable the MCP server without
 // tripping "invalid transport". Existing user config.toml files are untouched.
-// If capability checks or executable resolution fail, it returns ok=false so
-// the session opens normally with native status line.
-func buildCodexStatusLineInjection(ctx context.Context, codexBinary string, env profileClientEnvironment, s session, runToken string) (codexStatusLineArgs, bool, string) {
-	if s.CLI != "codex" || s.CodexOptions == nil || s.CodexOptions.StatusLine != "harbor" {
-		return codexStatusLineArgs{}, false, ""
-	}
-	harborBin, err := resolveHarborStatusLineExecutable()
+func buildCodexStatusLineInjection(ctx context.Context, codexBinary string, env profileClientEnvironment, s session, runToken, root string) (codexStatusLineArgs, error) {
+	args, err := checkCodexStatusLine(ctx, codexBinary, env.Environment)
 	if err != nil {
-		return codexStatusLineArgs{}, false, err.Error()
+		return codexStatusLineArgs{}, err
 	}
-	if !probeCodexStatusLineCapability(ctx, codexBinary, env.Environment) {
-		return codexStatusLineArgs{}, false, "this Codex client does not advertise tui_extensions_statusline"
+	cfg := codexStatusLineConfig{
+		StateDir: root, SessionID: s.ID, RunToken: runToken, Mode: s.Mode,
+		CodexHome: env.Home, Connection: s.CodexConnection, MagpieURL: s.MagpieURL,
+	}
+	if s.Profile != nil {
+		cfg.WorkspaceID = s.Profile.WorkspaceID
+	}
+	if err := cfg.validate(); err != nil {
+		return codexStatusLineArgs{}, err
 	}
 	providerArgs := []string{
 		"_codex-statusline",
@@ -98,9 +145,7 @@ func buildCodexStatusLineInjection(ctx context.Context, codexBinary string, env 
 		"--run-token", runToken,
 		"--mode", s.Mode,
 		"--codex-home", env.Home,
-	}
-	if root, rootErr := bridgeHome(); rootErr == nil && root != "" {
-		providerArgs = append(providerArgs, "--state-dir", root)
+		"--state-dir", root,
 	}
 	if s.CodexConnection != "" {
 		providerArgs = append(providerArgs, "--connection", s.CodexConnection)
@@ -108,13 +153,10 @@ func buildCodexStatusLineInjection(ctx context.Context, codexBinary string, env 
 	if s.Profile != nil {
 		providerArgs = append(providerArgs, "--workspace-id", s.Profile.WorkspaceID, "--profile-id", s.Profile.ProfileID)
 	}
-	if s.Mode == "magpie" && s.MagpieURL != "" {
+	if s.Mode == "magpie" {
 		providerArgs = append(providerArgs, "--magpie-url", s.MagpieURL)
 	}
-	encodedArgs, err := json.Marshal(providerArgs)
-	if err != nil {
-		return codexStatusLineArgs{}, false, "could not encode status line provider arguments"
-	}
+	encodedArgs, _ := json.Marshal(providerArgs)
 	envVars := []string{"NO_COLOR", "TERM", "HOME", "CODEX_HOME", "AGENT_HARBOR_BRIDGE_HOME", "XDG_STATE_HOME"}
 	encodedEnvVars, _ := json.Marshal(envVars)
 
@@ -122,7 +164,7 @@ func buildCodexStatusLineInjection(ctx context.Context, codexBinary string, env 
 	full := []string{
 		"-c", "features." + codexStatusLineFeature + "=true",
 		"-c", "mcp_servers." + codexStatusLineServerName + ".enabled=true",
-		"-c", "mcp_servers." + codexStatusLineServerName + ".command=" + strconv.Quote(harborBin),
+		"-c", "mcp_servers." + codexStatusLineServerName + ".command=" + strconv.Quote(args.harborBin),
 		"-c", "mcp_servers." + codexStatusLineServerName + ".args=" + string(encodedArgs),
 		"-c", "mcp_servers." + codexStatusLineServerName + ".env_vars=" + string(encodedEnvVars),
 		"-c", "tui.status_line_provider=" + providerSelect,
@@ -131,12 +173,8 @@ func buildCodexStatusLineInjection(ctx context.Context, codexBinary string, env 
 		"-c", "features." + codexStatusLineFeature + "=true",
 		"-c", "tui.status_line_provider=" + providerSelect,
 	}
-	return codexStatusLineArgs{
-		local:     append([]string(nil), full...),
-		server:    append([]string(nil), full...),
-		remote:    remote,
-		harborBin: harborBin,
-	}, true, ""
+	args.local, args.server, args.remote = full, full, remote
+	return args, nil
 }
 
 // ensureIsolatedCodexStatusLineMCPStub keeps a disabled transport stub for
@@ -147,8 +185,11 @@ func buildCodexStatusLineInjection(ctx context.Context, codexBinary string, env 
 // "invalid transport" unless a transport exists in config.toml.
 // Existing (user-owned) profiles are never modified.
 func ensureIsolatedCodexStatusLineMCPStub(env profileClientEnvironment, harborBin string) error {
-	if env.Kind != profileIsolated || strings.TrimSpace(env.Home) == "" || strings.TrimSpace(harborBin) == "" {
+	if env.Kind != profileIsolated {
 		return nil
+	}
+	if !filepath.IsAbs(env.Home) || !filepath.IsAbs(harborBin) {
+		return errors.New("isolated status line stub requires absolute Profile and callback paths")
 	}
 	configPath := filepath.Join(env.Home, "config.toml")
 	info, err := os.Lstat(configPath)

@@ -30,6 +30,42 @@ type codexTokenTotals struct {
 	Cached int64
 }
 
+type codexOutputSample struct {
+	at    time.Time
+	delta int64
+}
+
+type codexOutputWindow struct {
+	selection statusLineSelection
+	lastAt    time.Time
+	lastTotal int64
+	samples   []codexOutputSample
+}
+
+func (w *codexOutputWindow) observe(selection statusLineSelection, usage *codexSLTokenUsage, now time.Time) int64 {
+	if usage == nil || usage.OutputTokens == nil || *usage.OutputTokens < 0 {
+		*w = codexOutputWindow{}
+		return 0
+	}
+	total := *usage.OutputTokens
+	if selection != w.selection || w.lastAt.IsZero() || now.Sub(w.lastAt) >= time.Minute || total < w.lastTotal {
+		*w = codexOutputWindow{selection: selection, lastAt: now, lastTotal: total}
+		return 0
+	}
+	if delta := total - w.lastTotal; delta > 0 {
+		w.samples = append(w.samples, codexOutputSample{now, delta})
+	}
+	w.lastAt, w.lastTotal = now, total
+	for len(w.samples) > 0 && now.Sub(w.samples[0].at) >= time.Minute {
+		w.samples = w.samples[1:]
+	}
+	var output int64
+	for _, sample := range w.samples {
+		output += sample.delta
+	}
+	return output
+}
+
 // codexTurnCacheTracker tracks both overall cumulative cache hit rate and
 // per-turn cache hit rate from App Server notifications.
 type codexTurnCacheTracker struct {

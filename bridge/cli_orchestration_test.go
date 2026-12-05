@@ -1560,7 +1560,7 @@ func TestCodexMagpieCachedQuotaExpiresAcrossRepeatedRendersDuringOutage(t *testi
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	tracker := newCodexMagpieTracker("http://127.0.0.1:3437")
 	tracker.now = func() time.Time { return now }
-	tracker.OnSelection("thread-1", "prov/model-x")
+	tracker.selectModel(statusLineSelection{thread: "thread-1", model: "prov/model-x"}, time.Time{})
 	tracker.IngestRoute("thread-1", magpieStatusRoute{
 		ID:    1,
 		Kind:  "main",

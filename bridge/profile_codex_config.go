@@ -32,8 +32,14 @@ func (h harborService) RememberCodexOptions(binding profileBinding, options code
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	return withProfileClientLock(ctx, binding, func() error {
-		if _, err := h.ResolveProfileClient(profileClientRequest{binding}); err != nil {
+		env, err := h.ResolveProfileClient(profileClientRequest{binding})
+		if err != nil {
 			return err
+		}
+		if options.StatusLine == "harbor" {
+			if _, err := checkCodexStatusLine(ctx, "", env.Environment); err != nil {
+				return err
+			}
 		}
 		return withProfiles(false, func(registry *profileRegistry) (bool, error) {
 			if registry.WorkspaceID != binding.WorkspaceID {

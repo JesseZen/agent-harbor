@@ -635,7 +635,7 @@ func codexOptionDescription(field int, choice string) string {
 		return "After a reply, check context usage against a percentage of the usable window."
 	case optionStatusLine:
 		if choice == "harbor" {
-			return "Inject Harbor's native-style status line with context, cache, and confirmed quota or balance on next launch."
+			return "Requires Codex 0.174.0+ and tui_extensions_statusline. Shows context, cache, recent output and billing."
 		}
 		return "Use Codex's effective status line and provider configuration for this session."
 	case optionModel:
@@ -1056,6 +1056,47 @@ func (m *harborModel) requestCodexReasoning() tea.Cmd {
 	}
 }
 
+func (m harborModel) saveDraftCodexEditor(editor codexOptionEditor) (tea.Model, tea.Cmd, bool) {
+	service, ok := m.service.(codexOptionService)
+	if !ok {
+		m.notice = "Codex options are unavailable in this environment."
+		return m, nil, true
+	}
+	if m.draft.Profile == nil {
+		m.notice = ErrProfileNotReady.Error()
+		return m, nil, true
+	}
+	binding := *m.draft.Profile
+	editing := m.screen == codexOptionsScreen
+	return m.serviceTask(func() error {
+		return service.RememberCodexOptions(binding, editor.value)
+	}, func(next *harborModel, err error) tea.Cmd {
+		if editing {
+			next.codexEditor.mode = ""
+		}
+		if err != nil {
+			if editing {
+				next.codexEditorError(err)
+				return next.requestCodexReasoning()
+			}
+			next.notice = err.Error()
+			return nil
+		}
+		if editing {
+			next.screen, next.scroll = editor.returnScreen, editor.returnScroll
+			next.codexEditor = codexOptionEditor{}
+		}
+		next.notice = ""
+		next.draft.CodexOptions = editor.value.saved()
+		if editor.responsesFormat != "" {
+			next.draft.ResponsesFormat, next.draft.ResponsesLiteModel = editor.responsesFormat, ""
+		}
+		next.environment.CodexOptions = editor.value
+		next.draft.RecoveryChoice = ""
+		return nil
+	})
+}
+
 func (m harborModel) applyCodexEditor() (tea.Model, tea.Cmd, bool) {
 	editor := m.codexEditor
 	if err := editor.value.validate("codex", false); err != nil {
@@ -1107,6 +1148,9 @@ func (m harborModel) applyCodexEditor() (tea.Model, tea.Cmd, bool) {
 			return next.load()
 		})
 	}
+	if editor.session == nil && editor.defaults == nil {
+		return m.saveDraftCodexEditor(editor)
+	}
 	service, ok := m.service.(codexOptionService)
 	updater, hasUpdater := m.service.(codexSessionUpdateService)
 	if !ok && !(editor.session != nil && hasUpdater) {
@@ -1119,36 +1163,28 @@ func (m harborModel) applyCodexEditor() (tea.Model, tea.Cmd, bool) {
 	}
 	var saved profileCodexDefaults
 	return m.serviceTask(func() error {
-		switch {
-		case editor.defaults != nil:
+		if editor.defaults != nil {
 			var err error
 			saved, err = service.SaveProfileCodexDefaults(*editor.defaults, editor.value)
 			return err
-		case editor.session != nil:
-			if hasUpdater {
-				update := codexSessionUpdate{
-					Options:         editor.value,
-					Model:           editor.model,
-					ModelSet:        editor.isMagpieSession() && editor.model != editor.initialModel,
-					ResponsesFormat: editor.responsesFormat,
-					ResponsesSet:    editor.isMagpieSession() && editor.responsesFormat != editor.initialResponses,
-				}
-				return updater.SaveSessionCodexUpdate(*editor.session, update)
-			}
-			return service.SaveSessionCodexOptions(*editor.session, editor.value)
-		default:
-			if m.draft.Profile == nil {
-				return ErrProfileNotReady
-			}
-			return service.RememberCodexOptions(*m.draft.Profile, editor.value)
 		}
+		if hasUpdater {
+			update := codexSessionUpdate{
+				Options:         editor.value,
+				Model:           editor.model,
+				ModelSet:        editor.isMagpieSession() && editor.model != editor.initialModel,
+				ResponsesFormat: editor.responsesFormat,
+				ResponsesSet:    editor.isMagpieSession() && editor.responsesFormat != editor.initialResponses,
+			}
+			return updater.SaveSessionCodexUpdate(*editor.session, update)
+		}
+		return service.SaveSessionCodexOptions(*editor.session, editor.value)
 	}, func(next *harborModel, err error) tea.Cmd {
 		next.codexEditor.mode = ""
 		if err != nil {
 			next.codexEditorError(err)
 			return next.requestCodexReasoning()
 		}
-		next.notice = ""
 		if editor.defaults != nil {
 			next.codexEditor.defaults, next.codexEditor.value = &saved, saved.Saved
 			next.codexEditor.initial = cloneCodexOptions(saved.Saved)
@@ -1157,17 +1193,8 @@ func (m harborModel) applyCodexEditor() (tea.Model, tea.Cmd, bool) {
 		}
 		next.screen, next.scroll = editor.returnScreen, editor.returnScroll
 		next.codexEditor = codexOptionEditor{}
-		if editor.session != nil {
-			next.notice = codexOptionsSaved
-			return next.load()
-		}
-		next.draft.CodexOptions = editor.value.saved()
-		if editor.responsesFormat != "" {
-			next.draft.ResponsesFormat, next.draft.ResponsesLiteModel = editor.responsesFormat, ""
-		}
-		next.environment.CodexOptions = editor.value
-		next.draft.RecoveryChoice = ""
-		return nil
+		next.notice = codexOptionsSaved
+		return next.load()
 	})
 }
 

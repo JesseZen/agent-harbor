@@ -1934,11 +1934,11 @@ func (m harborModel) renderRightLaunchSummary(page *uiPage, bodyH int) {
 	}
 }
 
-func (m *harborModel) cycleDraftOptionInline(delta int) tea.Cmd {
+func (m harborModel) cycleDraftOptionInline(delta int) (tea.Model, tea.Cmd, bool) {
 	if m.selectedClient() == agyClient {
 		ed := m.buildDraftAGYEditor()
 		if len(ed.quickChoices()) <= 1 {
-			return nil
+			return m, nil, true
 		}
 		ed.cycleChoice(delta)
 		m.draft.AGYOptions = ed.value.saved()
@@ -1947,33 +1947,19 @@ func (m *harborModel) cycleDraftOptionInline(delta int) tea.Cmd {
 		if service, ok := m.service.(agyOptionService); ok && m.draft.Profile != nil {
 			binding := *m.draft.Profile
 			rem := agyOptionsValue(ed.value.remembered())
-			return func() tea.Msg {
+			return m, func() tea.Msg {
 				_ = service.RememberAGYOptions(binding, rem)
 				return nil
-			}
+			}, true
 		}
-		return nil
+		return m, nil, true
 	}
 	ed := m.buildDraftCodexEditor()
 	if len(ed.quickChoices()) <= 1 {
-		return nil
+		return m, nil, true
 	}
 	ed.cycleChoice(delta)
-	m.draft.CodexOptions = ed.value.saved()
-	if ed.responsesFormat != "" {
-		m.draft.ResponsesFormat, m.draft.ResponsesLiteModel = ed.responsesFormat, ""
-	}
-	m.environment.CodexOptions = ed.value
-	m.draft.RecoveryChoice = ""
-	if service, ok := m.service.(codexOptionService); ok && m.draft.Profile != nil {
-		binding := *m.draft.Profile
-		saved := ed.value
-		return func() tea.Msg {
-			_ = service.RememberCodexOptions(binding, saved)
-			return nil
-		}
-	}
-	return nil
+	return m.saveDraftCodexEditor(ed)
 }
 
 func (m harborModel) cycleFormClient(delta int) (tea.Model, tea.Cmd, bool) {
@@ -2624,11 +2610,9 @@ func (m harborModel) newFormRightPaneKey(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 				m.formOptionsField = (m.formOptionsField + 1) % count
 			}
 		case "left", "h":
-			cmd := m.cycleDraftOptionInline(-1)
-			return m, cmd, true
+			return m.cycleDraftOptionInline(-1)
 		case "right", "l":
-			cmd := m.cycleDraftOptionInline(1)
-			return m, cmd, true
+			return m.cycleDraftOptionInline(1)
 		case "enter":
 			if m.selectedClient() == "codex" {
 				ed := m.buildDraftCodexEditor()
@@ -3270,7 +3254,7 @@ func (m harborModel) newFormWorkbenchMouse(mouse uiMouseEvent, page uiPageState)
 			if subAct == "prev" {
 				delta = -1
 			}
-			return m, m.cycleDraftOptionInline(delta), true
+			return m.cycleDraftOptionInline(delta)
 		}
 		return m, nil, true
 	}

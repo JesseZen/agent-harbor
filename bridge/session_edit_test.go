@@ -99,24 +99,24 @@ func TestSaveSessionCodexUpdateModelOptionsAndProfiles(t *testing.T) {
 
 	seed := []session{
 		{
-			Version:          3,
-			ID:               joinedID,
-			Name:             "joined-codex",
-			WorkingDirectory: project,
-			CLI:              "codex",
-			Mode:             "magpie",
-			CodexConnection:  "caller",
-			InstanceID:       "mp-1",
-			MagpieURL:        server.URL,
-			MagpieModel:      "aihub/gpt-6.2-sol",
-			ResponsesFormat:  responsesAutomatic,
+			Version:            3,
+			ID:                 joinedID,
+			Name:               "joined-codex",
+			WorkingDirectory:   project,
+			CLI:                "codex",
+			Mode:               "magpie",
+			CodexConnection:    "caller",
+			InstanceID:         "mp-1",
+			MagpieURL:          server.URL,
+			MagpieModel:        "aihub/gpt-6.2-sol",
+			ResponsesFormat:    responsesAutomatic,
 			ResponsesLiteModel: "aihub/gpt-6.2-sol",
-			Profile:          &binding,
-			Started:          true,
-			LastExitAt:       &ended,
-			Recovery:         "ready",
-			Conversation:     &conversationEvidence{Reference: herdrIdentity{Agent: "codex", Kind: "id", Value: threadID}, Provenance: "herdr-hook", Status: "observed"},
-			CodexSessionID:   threadID,
+			Profile:            &binding,
+			Started:            true,
+			LastExitAt:         &ended,
+			Recovery:           "ready",
+			Conversation:       &conversationEvidence{Reference: herdrIdentity{Agent: "codex", Kind: "id", Value: threadID}, Provenance: "herdr-hook", Status: "observed"},
+			CodexSessionID:     threadID,
 		},
 		{
 			Version:          3,
@@ -352,6 +352,7 @@ func TestRunningRestartBlockReason(t *testing.T) {
 }
 
 func TestEditSessionCommandCLIStoppedCodexAndAGY(t *testing.T) {
+	stubStatusLineCapability(t)
 	server := newMockMagpieEditServer(t)
 	defer server.Close()
 	_, project, codexBinding := setupIsolatedEditEnv(t)
@@ -490,6 +491,13 @@ func TestEditSessionCommandCLIStoppedCodexAndAGY(t *testing.T) {
 	}
 	if parsed.SandboxMode != "" || parsed.ReasoningEffort != "" || len(parsed.WritableDirs) != 0 {
 		t.Fatalf("expected cleared fields, got %+v", parsed)
+	}
+	probeCodexStatusLineCapability = func(context.Context, string, []string) (string, error) {
+		t.Fatal("saving Inherit probed Harbor status line capability")
+		return "", nil
+	}
+	if _, err := runEdit("--status-line", "inherit", codexID); err != nil {
+		t.Fatalf("could not restore Inherit: %v", err)
 	}
 
 	// Edit stopped AGY session.

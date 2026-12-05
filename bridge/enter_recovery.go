@@ -464,25 +464,126 @@ func (h harborService) approveEnterRecovery(a sessionApproval) (session, error) 
 }
 
 func recoveryHandshakePath() string {
-	path := os.Getenv("AGENT_HARBOR_BRIDGE_RECOVERY_RESULT")
+	return launchHandshakePath("AGENT_HARBOR_BRIDGE_RECOVERY_RESULT", "recovery-result-")
+}
+
+const (
+	paneLaunchConfirmationTimeout = 20 * time.Second
+	paneLaunchDeadlineEnv         = "AGENT_HARBOR_BRIDGE_START_DEADLINE"
+)
+
+var errPaneStartupExpired = errors.New("the client did not confirm startup before the pane request expired or was canceled")
+
+func launchHandshakePath(variable, prefix string) string {
+	path := os.Getenv(variable)
+	if path == "" {
+		return ""
+	}
+	entry := path
+	if filepath.Base(path) == "result.json" && os.Getenv(paneLaunchDeadlineEnv) != "" {
+		entry = filepath.Dir(path)
+	}
 	root, err := bridgeHome()
-	if err != nil || filepath.Dir(path) != root || !strings.HasPrefix(filepath.Base(path), "recovery-result-") {
+	if err != nil || filepath.Dir(entry) != root || !strings.HasPrefix(filepath.Base(entry), prefix) {
 		return ""
 	}
 	return path
 }
 
 type recoveryLaunchResult struct {
-	Error string
-	Stale bool
+	Error  string
+	Stale  bool
+	PaneID string `json:",omitempty"`
+	TabID  string `json:",omitempty"`
+}
+
+func launchReceipt(err error) recoveryLaunchResult {
+	if err == nil {
+		return recoveryLaunchResult{}
+	}
+	return recoveryLaunchResult{Error: err.Error(), Stale: errors.Is(err, errRecoveryStale)}
+}
+
+func (r recoveryLaunchResult) err() error {
+	if r.Stale {
+		return fmt.Errorf("%w%s", errRecoveryStale, strings.TrimPrefix(r.Error, errRecoveryStale.Error()))
+	}
+	if r.Error != "" {
+		return errors.New(r.Error)
+	}
+	return nil
+}
+
+type paneLaunchConfirmation struct {
+	path     string
+	deadline time.Time
+}
+
+func paneLaunchConfirmationFromEnv() (paneLaunchConfirmation, error) {
+	value := os.Getenv(paneLaunchDeadlineEnv)
+	if value == "" {
+		return paneLaunchConfirmation{}, nil
+	}
+	deadline, err := time.Parse(time.RFC3339Nano, value)
+	path := recoveryHandshakePath()
+	if path == "" {
+		path = launchHandshakePath("AGENT_HARBOR_BRIDGE_START_RESULT", "pane-start-result-")
+	}
+	if err != nil || filepath.Base(path) != "result.json" {
+		return paneLaunchConfirmation{}, errors.New("invalid Harbor pane startup confirmation")
+	}
+	return paneLaunchConfirmation{path: path, deadline: deadline}, nil
+}
+
+func (c paneLaunchConfirmation) check() error {
+	if c.path == "" {
+		return nil
+	}
+	if !time.Now().Before(c.deadline) {
+		return errPaneStartupExpired
+	}
+	info, err := os.Stat(filepath.Dir(c.path))
+	if err != nil || !info.IsDir() {
+		return errPaneStartupExpired
+	}
+	return nil
+}
+
+func (c paneLaunchConfirmation) report(startErr error) error {
+	if err := c.check(); err != nil {
+		return err
+	}
+	receipt := launchReceipt(startErr)
+	if startErr == nil {
+		receipt.PaneID = os.Getenv("HERDR_PANE_ID")
+		receipt.TabID = os.Getenv("HERDR_TAB_ID")
+	}
+	data, err := json.Marshal(receipt)
+	if err != nil {
+		return err
+	}
+	// Prepare outside the request directory. Publishing the receipt and
+	// canceling an empty request directory then race in one filesystem step.
+	f, err := os.CreateTemp(filepath.Dir(filepath.Dir(c.path)), ".pane-receipt-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(data)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if err := c.check(); err != nil {
+		return err
+	}
+	return os.Link(f.Name(), c.path)
 }
 
 func reportRecoveryLaunch(path string, err error) error {
-	result := recoveryLaunchResult{}
-	if err != nil {
-		result.Error, result.Stale = err.Error(), errors.Is(err, errRecoveryStale)
-	}
-	data, encodeErr := json.Marshal(result)
+	data, encodeErr := json.Marshal(launchReceipt(err))
 	if encodeErr != nil {
 		return encodeErr
 	}
@@ -493,26 +594,58 @@ func reportRecoveryLaunch(path string, err error) error {
 }
 
 func awaitRecoveryLaunch(path string) error {
-	deadline := time.Now().Add(20 * time.Second)
-	for time.Now().Before(deadline) {
+	return awaitPaneLaunch(context.Background(), path)
+}
+
+func awaitPaneLaunch(ctx context.Context, path string) error {
+	receipt, err := awaitPaneLaunchReceipt(ctx, path)
+	if err != nil {
+		return err
+	}
+	return receipt.err()
+}
+
+func awaitPaneLaunchReceipt(ctx context.Context, path string) (recoveryLaunchResult, error) {
+	var receipt recoveryLaunchResult
+	_, harbor := ctx.Deadline()
+	if !harbor {
+		var cancel func()
+		ctx, cancel = context.WithTimeout(ctx, paneLaunchConfirmationTimeout)
+		defer cancel()
+	}
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		cancelled := ctx.Err() != nil
+		if cancelled {
+			if !harbor {
+				return receipt, fmt.Errorf("%w: the client did not report startup", errRecoveryStale)
+			}
+			err := os.Remove(filepath.Dir(path))
+			if err == nil || os.IsNotExist(err) {
+				return receipt, errPaneStartupExpired
+			}
+			// A committed receipt made the directory nonempty. Read it below.
+		}
 		data, err := os.ReadFile(path)
 		if err != nil {
-			return err
+			if cancelled {
+				return receipt, errors.Join(errPaneStartupExpired, err)
+			}
+			if !harbor || !os.IsNotExist(err) {
+				return receipt, err
+			}
 		}
 		if len(data) > 0 {
-			var result recoveryLaunchResult
-			if err := json.Unmarshal(data, &result); err != nil {
-				return err
-			}
-			if result.Stale {
-				return fmt.Errorf("%w%s", errRecoveryStale, strings.TrimPrefix(result.Error, errRecoveryStale.Error()))
-			}
-			if result.Error != "" {
-				return errors.New(result.Error)
-			}
-			return nil
+			err := json.Unmarshal(data, &receipt)
+			return receipt, err
 		}
-		time.Sleep(50 * time.Millisecond)
+		if cancelled {
+			return receipt, errPaneStartupExpired
+		}
+		select {
+		case <-ctx.Done():
+		case <-ticker.C:
+		}
 	}
-	return fmt.Errorf("%w: the client did not report startup", errRecoveryStale)
 }

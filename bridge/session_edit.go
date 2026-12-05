@@ -177,6 +177,15 @@ func (h harborService) validateCodexSessionUpdate(ctx context.Context, expected 
 	if err := update.Options.validate("codex", true); err != nil {
 		return resolvedCodexUpdate{}, err
 	}
+	if update.Options.StatusLine == "harbor" {
+		env, err := h.ResolveProfileClient(profileClientRequest{Binding: *expected.Profile})
+		if err != nil {
+			return resolvedCodexUpdate{}, err
+		}
+		if _, err := checkCodexStatusLine(ctx, "", env.Environment); err != nil {
+			return resolvedCodexUpdate{}, err
+		}
+	}
 	targetModel := expected.MagpieModel
 	if update.ModelSet {
 		if expected.Mode != "magpie" {

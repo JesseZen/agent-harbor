@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -12,17 +11,17 @@ import (
 )
 
 type magpieStatusRoute struct {
-	ID         int64        `json:"id"`
-	Time       time.Time    `json:"time"`
-	Kind       string       `json:"kind,omitempty"`
-	Asked      string       `json:"asked,omitempty"`
-	Group      string       `json:"group,omitempty"`
-	Model      string       `json:"model,omitempty"`
-	Served     string       `json:"served,omitempty"`
-	Done       bool         `json:"done,omitempty"`
-	Status     int          `json:"status,omitempty"`
-	Error      string       `json:"error,omitempty"`
-	Tries      []routeAttempt `json:"tries,omitempty"`
+	ID     int64          `json:"id"`
+	Time   time.Time      `json:"time"`
+	Kind   string         `json:"kind,omitempty"`
+	Asked  string         `json:"asked,omitempty"`
+	Group  string         `json:"group,omitempty"`
+	Model  string         `json:"model,omitempty"`
+	Served string         `json:"served,omitempty"`
+	Done   bool           `json:"done,omitempty"`
+	Status int            `json:"status,omitempty"`
+	Error  string         `json:"error,omitempty"`
+	Tries  []routeAttempt `json:"tries,omitempty"`
 }
 
 type magpieQuotaSpan struct {
@@ -72,15 +71,15 @@ type magpieBillingView struct {
 }
 
 type magpieThreadRouteState struct {
-	selectedModel   string
-	switched        bool
-	switchAt        time.Time
-	minRouteID      int64
-	preSwitchID     int64
-	lastMainID      int64
-	lastMainTime    time.Time
-	confirmed       *magpieStatusRoute
-	confirmedWallet *magpieQuotaCard
+	selectedModel  string
+	switched       bool
+	switchAt       time.Time
+	minRouteID     int64
+	preSwitchID    int64
+	lastMainID     int64
+	lastMainTime   time.Time
+	confirmed      *magpieStatusRoute
+	previousSeenAt time.Time
 }
 
 // codexMagpieTracker queries the session's bound Magpie gateway asynchronously
@@ -91,15 +90,13 @@ type codexMagpieTracker struct {
 	client *http.Client
 	now    func() time.Time
 
-	mu           sync.Mutex
-	threads      map[string]*magpieThreadRouteState
-	quotas       []magpieQuotaCard
-	quotasAt     time.Time
-	quotasOK     bool
-	requests     []magpieUsageRequestRow
-	requestsAt   time.Time
-	fetching     bool
-	lastFetchErr time.Time
+	mu         sync.Mutex
+	threads    map[string]*magpieThreadRouteState
+	quotas     []magpieQuotaCard
+	quotasAt   time.Time
+	quotasOK   bool
+	requests   []magpieUsageRequestRow
+	requestsAt time.Time
 }
 
 func newCodexMagpieTracker(rawBase string) *codexMagpieTracker {
@@ -119,7 +116,8 @@ func newCodexMagpieTracker(rawBase string) *codexMagpieTracker {
 	}
 }
 
-func (m *codexMagpieTracker) OnSelection(threadID, selectedModel string) {
+func (m *codexMagpieTracker) selectModel(selection statusLineSelection, previousSeenAt time.Time) {
+	threadID, selectedModel := selection.thread, selection.model
 	if m == nil || threadID == "" {
 		return
 	}
@@ -127,60 +125,21 @@ func (m *codexMagpieTracker) OnSelection(threadID, selectedModel string) {
 	defer m.mu.Unlock()
 	st, ok := m.threads[threadID]
 	if !ok {
-		m.threads[threadID] = &magpieThreadRouteState{selectedModel: selectedModel}
-		return
+		st = &magpieThreadRouteState{selectedModel: selectedModel}
+		m.threads[threadID] = st
 	}
-	if st.selectedModel != selectedModel {
+	if st.selectedModel != selectedModel || st.switchAt != selection.switchedAt {
 		st.selectedModel = selectedModel
 		st.switched = true
-		st.switchAt = m.now()
+		st.switchAt = selection.switchedAt
 		st.minRouteID = st.lastMainID
 		st.preSwitchID = st.lastMainID
 		st.confirmed = nil
-		st.confirmedWallet = nil
+		st.previousSeenAt = previousSeenAt
 	}
-}
-
-// Poll refreshes route/quotas/ledger for the displayed thread within a strict
-// budget so resources/read never approaches Codex's 1-second timeout.
-func (m *codexMagpieTracker) Poll(ctx context.Context, threadID, selectedModel string) magpieBillingView {
-	if m == nil || threadID == "" || selectedModel == "" {
-		return magpieBillingView{Waiting: true}
-	}
-	m.OnSelection(threadID, selectedModel)
-
-	// Fast bounded sync read (<=150ms); if slower, background goroutine finishes
-	// and updates the cache for the next 1s tick without risking Codex's 1s timeout.
-	pollCtx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
-	defer cancel()
-
-	done := make(chan struct{}, 1)
-	go func() {
-		m.refresh(threadID, selectedModel)
-		done <- struct{}{}
-	}()
-	select {
-	case <-done:
-	case <-pollCtx.Done():
-	}
-
-	return m.Snapshot(threadID, selectedModel)
 }
 
 func (m *codexMagpieTracker) refresh(threadID, selectedModel string) {
-	m.mu.Lock()
-	if m.fetching {
-		m.mu.Unlock()
-		return
-	}
-	m.fetching = true
-	m.mu.Unlock()
-	defer func() {
-		m.mu.Lock()
-		m.fetching = false
-		m.mu.Unlock()
-	}()
-
 	route, routeOK := m.fetchRoute(threadID)
 
 	prevConfirmedID := int64(0)
@@ -258,36 +217,44 @@ func (m *codexMagpieTracker) IngestRoute(threadID string, route magpieStatusRout
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	st, ok := m.threads[threadID]
-	if !ok {
-		st = &magpieThreadRouteState{}
-		m.threads[threadID] = st
+	st := m.threads[threadID]
+	if st == nil || !magpieRouteMatchesSelection(route, st.selectedModel) {
+		return
 	}
 	restarted := false
 	if st.lastMainID > 0 && route.ID > 0 && route.ID < st.lastMainID {
 		if !route.Time.IsZero() && (st.lastMainTime.IsZero() || route.Time.After(st.lastMainTime)) {
 			// Magpie restarted and reset its monotonic route counter.
 			restarted = true
-			st.minRouteID = 0
 		} else {
 			// Stale out-of-order response from an earlier route ID.
 			return
 		}
 	}
+	if st.switched {
+		newerByID := route.ID > st.minRouteID && route.ID != st.preSwitchID
+		notBefore := st.switchAt
+		// An explicitly requested new model can have already produced its first
+		// route by the time the next Codex snapshot observes the selection.
+		if (newerByID || restarted) && !st.previousSeenAt.IsZero() &&
+			strings.EqualFold(strings.TrimSpace(route.Asked), strings.TrimSpace(st.selectedModel)) {
+			notBefore = st.previousSeenAt
+		}
+		if !route.Time.IsZero() && route.Time.Before(notBefore) {
+			return
+		}
+		newerAfterRestart := restarted && !route.Time.IsZero() && !notBefore.IsZero() && !route.Time.Before(notBefore)
+		if !newerByID && !newerAfterRestart {
+			return
+		}
+	}
+	if restarted {
+		st.minRouteID = 0
+	}
 	if route.ID > st.lastMainID || restarted {
 		st.lastMainID = route.ID
 		if !route.Time.IsZero() {
 			st.lastMainTime = route.Time
-		}
-	}
-	if !magpieRouteMatchesSelection(route, st.selectedModel) {
-		return
-	}
-	if st.switched {
-		newerByID := route.ID > st.minRouteID && route.ID != st.preSwitchID
-		newerAfterRestart := restarted && !route.Time.IsZero() && !st.switchAt.IsZero() && !route.Time.Before(st.switchAt)
-		if !newerByID && !newerAfterRestart {
-			return
 		}
 	}
 	// Accept route (or updated fallback member for an in-flight/retried route).
@@ -345,8 +312,8 @@ func magpieRouteMatchesSelection(route magpieStatusRoute, selectedModel string) 
 	if sel == "" {
 		return false
 	}
-	if strings.EqualFold(strings.TrimSpace(route.Asked), sel) {
-		return true
+	if asked := strings.TrimSpace(route.Asked); asked != "" {
+		return strings.EqualFold(asked, sel)
 	}
 	if route.Group != "" {
 		if strings.EqualFold(route.Group, sel) || strings.EqualFold("group/"+route.Group, sel) {

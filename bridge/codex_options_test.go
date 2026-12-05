@@ -156,8 +156,26 @@ func TestCodexOptionMemoryIsScopedAndIndependentOfSessions(t *testing.T) {
 			t.Fatalf("wrote memory for unproven binding: %+v", binding)
 		}
 	}
+	previousProbe := probeCodexStatusLineCapability
+	t.Cleanup(func() { probeCodexStatusLineCapability = previousProbe })
+	probes := 0
+	rejected := errors.New("fixture missing status line capability")
+	probeCodexStatusLineCapability = func(context.Context, string, []string) (string, error) {
+		probes++
+		return "", rejected
+	}
+	if err := service.RememberCodexOptions(bindingA, codexOptions{StatusLine: "harbor"}); !errors.Is(err, rejected) {
+		t.Fatalf("unsupported Harbor choice did not fail: %v", err)
+	}
+	reopened, err = service.ProfileEnvironment(bindingA)
+	if err != nil || !reflect.DeepEqual(reopened.CodexOptions, options) {
+		t.Fatalf("failed preflight changed profile options: %+v %v", reopened.CodexOptions, err)
+	}
 	if err := service.RememberCodexOptions(bindingA, codexOptions{}); err != nil {
 		t.Fatal(err)
+	}
+	if probes != 1 {
+		t.Fatalf("Inherit did not bypass status line capability probing: %d probes", probes)
 	}
 	reopened, err = service.ProfileEnvironment(bindingA)
 	if err != nil || !reopened.CodexOptions.empty() {
@@ -202,17 +220,61 @@ func TestCodexWindowReportsOnlyCompleteUsageFromTheSelectedRun(t *testing.T) {
 type optionUIService struct {
 	*fakeApplicationService
 	codexOptionService
-	saved   codexOptions
-	binding profileBinding
+	saved     codexOptions
+	binding   profileBinding
+	statusErr error
 }
 
 func (service *optionUIService) RememberCodexOptions(binding profileBinding, options codexOptions) error {
+	if options.StatusLine == "harbor" && service.statusErr != nil {
+		return service.statusErr
+	}
 	service.saved, service.binding = options, binding
 	return nil
 }
 
 func (service *optionUIService) CodexReasoningChoices(sessionDraft) (codexReasoningChoices, error) {
 	return codexReasoningChoices{Model: "fixture", Efforts: []string{"low", "high"}}, nil
+}
+
+func TestCodexOptionsNewSessionInlineStatusLinePreflight(t *testing.T) {
+	m, fake := formFixture()
+	rejected := errors.New("Harbor status line requires Codex CLI 0.174.0 or later (found 0.172.0)")
+	service := &optionUIService{fakeApplicationService: fake, statusErr: rejected}
+	m.service = service
+	m.width, m.height = 160, 45
+	m.draft.Client = "codex"
+	binding := profileBinding{WorkspaceID: "workspace", ProfileID: "profile", Client: "codex", EnvironmentID: "environment"}
+	m.environment.Profile, m.draft.Profile = &binding, &binding
+	m.formFocus, m.formPane = formOptions, "right"
+	m.draft.RecoveryChoice = "skip"
+	m.formOptionsField = slices.Index(m.buildDraftCodexEditor().fields(), optionStatusLine)
+	if m.formOptionsField < 0 {
+		t.Fatal("missing Status line control")
+	}
+
+	waiting, cmd := m.Update(uiKey("right"))
+	if pending := waiting.(harborModel); cmd == nil || !pending.servicePending || pending.draft.CodexOptions != nil {
+		t.Fatalf("inline choice applied before save completed: %+v", pending.draft)
+	}
+	m = settleApp(waiting, cmd).(harborModel)
+	if m.notice != rejected.Error() || m.formPane != "right" || m.formFocus != formOptions ||
+		m.draft.CodexOptions != nil || m.draft.RecoveryChoice != "skip" || !service.saved.empty() {
+		t.Fatalf("inline failure changed the draft or discarded its diagnostic: %q %+v", m.notice, m.draft)
+	}
+
+	service.statusErr = nil
+	waiting, cmd = m.Update(uiKey("right"))
+	m = settleApp(waiting, cmd).(harborModel)
+	if codexOptionsValue(m.draft.CodexOptions).StatusLine != "harbor" || service.saved.StatusLine != "harbor" || m.notice != "" {
+		t.Fatalf("accepted selection was not applied and remembered: %q %+v", m.notice, m.draft)
+	}
+	service.statusErr = rejected
+	waiting, cmd = m.Update(uiKey("left"))
+	m = settleApp(waiting, cmd).(harborModel)
+	if codexOptionsValue(m.draft.CodexOptions).StatusLine != "" || service.saved.StatusLine != "" || m.notice != "" {
+		t.Fatalf("inherit was not saved: %q %+v", m.notice, m.draft)
+	}
 }
 
 func TestCodexOptionsPageApplyCancelResetAndReasoningChoices(t *testing.T) {

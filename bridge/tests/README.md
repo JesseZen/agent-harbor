@@ -640,6 +640,37 @@ verifies the live catalog and Lite forwarding with real Codex and synthetic OAut
 
 ## Profile gates
 
+### Codex status line
+
+Run the protocol, token and background I/O tests, then the launch and save
+regressions:
+
+```sh
+sh bridge/test-local.sh 'TestCodexStatusLine|TestEnsureIsolatedCodexStatusLineMCPStub|TestCodexStatusSnapshot|TestCodexTurnCacheTracker|TestCodexMagpieCachedQuota'
+sh bridge/test-local.sh 'TestInspectHookSystemBridges|TestRepairHookBridgeCodexAndAGY|TestNewCommandClientFlagValidationAndCodexExtendedOptions|TestEditSessionCommandCLIStoppedCodexAndAGY|TestSaveSessionCodexUpdate|TestWaitForOpenedPaneReady|TestNewPaneLaunch|TestResumePane|TestRemoteCLI|TestEnterRecovery'
+```
+
+Build the current Harbor checkout and supply the native Codex executables for
+both versions. The test requires Python 3 and tmux on `PATH`.
+
+```sh
+python3 -B bridge/tests/codex_statusline_real.py --binary /path/to/ah \
+  --codex /path/to/0.174.0/codex --old-codex /path/to/0.172.0/codex \
+  --work-root /tmp
+```
+
+Each case uses fresh home, XDG and Codex directories, an isolated tmux socket,
+and a loopback model. The native 0.174.0 TUI checks `--no-daemon` and `--remote`,
+footer timing through replacement of a nonregular auth path, `Out 5 TPM` across
+two synthetic turns, and CJK title rendering at four sizes plus widening from 60
+to 120 columns. A separate `ah new` case checks the isolated Profile stub,
+automatic title and snapshot. The 0.172.0 case verifies the Harbor selection
+error, rendering with a custom provider under `inherit`, and the old renderer's
+`-32602` response. The script checks socket path lengths and verifies fixture
+processes exit before cleanup. The 2026-11-28 positive 0.172.0 acceptance used the
+previous provider.
+[Historical results](../../docs/ui-flow-audit.md#harbor-codex-会话底栏2026-11-28)
+
 ### Codex options and defaults
 
 `TestCodexOption*` and `TestCodexWindow*` cover binding-scoped memory, Apply and

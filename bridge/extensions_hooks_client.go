@@ -68,7 +68,7 @@ type hookTemplate struct {
 // inspectHookSystemBridges builds Partition 1 bridge cards for the selected
 // scope: Herdr identity hooks, Harbor statusline bridges, and Herdr workspace
 // notifications.
-func inspectHookSystemBridges(ctx context.Context, scope extensionScope, root, herdrBin, codexBin, codexHome, agyConfigDir string, env []string) []hookBridgeItem {
+func inspectHookSystemBridges(ctx context.Context, scope extensionScope, root, herdrBin, codexBin, codexHome, agyConfigDir string, env []string, kind profileKind) []hookBridgeItem {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -102,7 +102,7 @@ func inspectHookSystemBridges(ctx context.Context, scope extensionScope, root, h
 	if includeCodex {
 		bridges = append(bridges,
 			inspectCodexIdentityBridge(scope, herdrBin, codexHome, baseEnv),
-			inspectCodexStatusLineBridge(ctx, codexBin, codexHome, userHome, baseEnv),
+			inspectCodexStatusLineBridge(ctx, codexBin, codexHome, kind, baseEnv),
 		)
 	}
 	if includeAGY {
@@ -184,7 +184,7 @@ func inspectCodexIdentityBridge(scope extensionScope, herdrBin, codexHome string
 	return item
 }
 
-func inspectCodexStatusLineBridge(ctx context.Context, codexBin, codexHome, userHome string, baseEnv []string) hookBridgeItem {
+func inspectCodexStatusLineBridge(ctx context.Context, codexBin, codexHome string, kind profileKind, baseEnv []string) hookBridgeItem {
 	configPath := ""
 	if codexHome != "" {
 		configPath = filepath.Join(codexHome, "config.toml")
@@ -204,19 +204,14 @@ func inspectCodexStatusLineBridge(ctx context.Context, codexBin, codexHome, user
 		home := codexHome
 		runEnv = replaceEnvironment(runEnv, map[string]*string{"CODEX_HOME": &home})
 	}
-	supported := probeCodexStatusLineCapability(ctx, codexBin, runEnv)
-	if !supported {
+	if _, err := checkCodexStatusLine(ctx, codexBin, runEnv); err != nil {
 		item.Status = "missing_dep"
-		item.Summary = "Codex binary does not advertise tui_extensions_statusline"
-		item.Details = []string{
-			"Codex binary: " + codexBin,
-			"Sessions fall back to Codex's native status line.",
-		}
+		item.Summary = err.Error()
+		item.Details = []string{"Codex binary: " + codexBin}
 		return item
 	}
 
 	present, hasTransport, stubCmd, stubErr := inspectCodexStatusLineStub(codexHome)
-	existingDefaultHome := userHome != "" && codexHome != "" && filepath.Clean(codexHome) == filepath.Clean(filepath.Join(userHome, ".codex"))
 
 	item.Details = []string{
 		"Feature: " + codexStatusLineFeature + " (supported)",
@@ -235,7 +230,7 @@ func inspectCodexStatusLineBridge(ctx context.Context, codexBin, codexHome, user
 		}
 		return item
 	}
-	if existingDefaultHome {
+	if kind != profileIsolated {
 		item.Status = "ready"
 		item.Summary = "tui_extensions_statusline supported (per-launch injection; existing config.toml untouched)"
 		item.Details = append(item.Details, "Harbor never modifies an existing user-owned ~/.codex/config.toml.")
@@ -655,11 +650,11 @@ func repairHookBridge(ctx context.Context, bridgeID string, scope extensionScope
 		if codexEnv.Kind != profileIsolated {
 			return errors.New("statusline MCP stub is only managed for isolated Codex profiles; existing user config.toml is untouched")
 		}
-		harborBin, err := resolveHarborStatusLineExecutable()
+		args, err := checkCodexStatusLine(ctx, "", codexEnv.Environment)
 		if err != nil {
 			return err
 		}
-		return ensureIsolatedCodexStatusLineMCPStub(*codexEnv, harborBin)
+		return ensureIsolatedCodexStatusLineMCPStub(*codexEnv, args.harborBin)
 
 	default:
 		return fmt.Errorf("bridge %q cannot be repaired automatically", bridgeID)

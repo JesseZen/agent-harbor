@@ -1,6 +1,6 @@
-Changes in v0.1.0-dev.22:
+Changes in v0.1.0-dev.23:
 
-- Add transactional workspace replacement from backup snapshots with background worker execution, crash recovery, and rollback archives.
+- Add transactional workspace replacement from backup snapshots with a unified replacement/rollback transaction engine, batched crash-recovery journaling, isolated Profile identity rebinding on rollback, and automatic retention of the latest three rollback archives.
 - Add session conversation content search in Sessions with stabilized mouse wheel input.
 - Migrate the Harbor TUI to Bubble Tea v2, Lip Gloss v2, and Bubbles v2 with synchronized cell-level rendering and restored bracketed paste and standalone Esc handling.
 - Eliminate redundant full-page renders and switch shared lists, viewports, and columns to visible-window rendering for lower scroll latency across large lists.

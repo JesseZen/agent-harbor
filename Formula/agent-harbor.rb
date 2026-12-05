@@ -1,22 +1,22 @@
 class AgentHarbor < Formula
   desc "AI CLI sessions with Profiles, conversation recovery and optional routing"
   homepage "https://github.com/JesseZen/agent-harbor"
-  version "0.1.0-dev.24"
+  version "0.1.0-dev.27"
   license "MIT"
 
   on_macos do
     depends_on arch: :arm64
-    url "https://github.com/JesseZen/agent-harbor/releases/download/v0.1.0-dev.24/agent-harbor-v0.1.0-dev.24-darwin-arm64.tar.gz"
-    sha256 "13c6701c3bee0a3e91753d2fd79d0a5f390bb22483f8fb2d10e7bab6969ecd8b"
+    url "https://github.com/JesseZen/agent-harbor/releases/download/v0.1.0-dev.27/agent-harbor-v0.1.0-dev.27-darwin-arm64.tar.gz"
+    sha256 "1e06c0735320da563d1348138274f629f90904bbfb96b848d5a97fe26ced0813"
   end
 
   on_linux do
     if Hardware::CPU.arm?
-      url "https://github.com/JesseZen/agent-harbor/releases/download/v0.1.0-dev.24/agent-harbor-v0.1.0-dev.24-linux-arm64.tar.gz"
-      sha256 "e0b6920cce431f4f12e9128c41e6f99173950bb1329f24274acb6a51d30481b7"
+      url "https://github.com/JesseZen/agent-harbor/releases/download/v0.1.0-dev.27/agent-harbor-v0.1.0-dev.27-linux-arm64.tar.gz"
+      sha256 "7d7f08aed495a811b0b55f57c126f3cbb28d5c7f68520042eba9ab73879c1368"
     else
-      url "https://github.com/JesseZen/agent-harbor/releases/download/v0.1.0-dev.24/agent-harbor-v0.1.0-dev.24-linux-amd64.tar.gz"
-      sha256 "f8b6335ac6cbff8512b2e0b5c78045652d81b536e80ba131d9a03c294457889d"
+      url "https://github.com/JesseZen/agent-harbor/releases/download/v0.1.0-dev.27/agent-harbor-v0.1.0-dev.27-linux-amd64.tar.gz"
+      sha256 "e79394d9c6f994380071d997e70a3469da6685c27303b4662dcec168d6f141ab"
     end
   end
 
@@ -40,7 +40,7 @@ class AgentHarbor < Formula
     message += <<~'HARBOR_CAVEATS'
       Run `ah` after upgrading and reopen any open Harbor popup.
     HARBOR_CAVEATS
-    message + "\nRelease notes: https://github.com/JesseZen/agent-harbor/releases/tag/v0.1.0-dev.24\n"
+    message + "\nRelease notes: https://github.com/JesseZen/agent-harbor/releases/tag/v0.1.0-dev.27\n"
   end
 
   test do

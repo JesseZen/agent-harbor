@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -29,6 +30,21 @@ func backupReplaceJobLockPath(root string) string {
 	return filepath.Join(backupReplaceJobsDir(root), "worker.lock")
 }
 
+func lockBackupReplaceWorker(root string) (*os.File, error) {
+	lock, err := openRestoreLock(backupReplaceJobLockPath(root), true)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = lock.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, errBackupBusy
+		}
+		return nil, err
+	}
+	return lock, nil
+}
+
 func startBackupReplaceJob(request backupReplaceRequest) (backupReplaceJob, error) {
 	root, err := bridgeHome()
 	if err != nil {
@@ -36,12 +52,6 @@ func startBackupReplaceJob(request backupReplaceRequest) (backupReplaceJob, erro
 	}
 	if !validRestoreSnapshotID(request.SnapshotID) || !validID(request.TargetWorkspaceID) || request.ExpectedStopSessionIDs == nil {
 		return backupReplaceJob{}, errors.New("replacement requires a reviewed snapshot, workspace, and stop list")
-	}
-	if request.RollbackArchiveJobID != "" {
-		_, archive, _, err := replacementArchiveForJob(root, request.RollbackArchiveJobID)
-		if err != nil || archive.SnapshotID != request.SnapshotID || archive.WorkspaceID != request.TargetWorkspaceID {
-			return backupReplaceJob{}, errors.New("rollback archive does not match the reviewed workspace")
-		}
 	}
 	if request.OverwriteProjects && request.RestoreProjects {
 		return backupReplaceJob{}, errors.New("choose either new project directories or explicit project overwrite")
@@ -57,23 +67,38 @@ func startBackupReplaceJob(request backupReplaceRequest) (backupReplaceJob, erro
 	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm() != 0700 {
 		return backupReplaceJob{}, errors.New("replacement job directory must be private")
 	}
-	lock, err := openRestoreLock(backupReplaceJobLockPath(root), true)
+	lock, err := lockBackupReplaceWorker(root)
+	if errors.Is(err, errBackupBusy) {
+		return backupReplaceJob{}, errors.New("a workspace replacement is already running")
+	}
 	if err != nil {
 		return backupReplaceJob{}, err
 	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		_ = lock.Close()
-		return backupReplaceJob{}, errors.New("a workspace replacement is already running")
+	defer lock.Close()
+	if request.RollbackArchiveJobID != "" {
+		if err := restoreCheckBackupPaths(root); err != nil {
+			return backupReplaceJob{}, err
+		}
+		unlock, err := acquireBackupLock(root, false)
+		if err != nil {
+			return backupReplaceJob{}, err
+		}
+		defer unlock()
+		archive, _, err := replacementArchiveForJob(root, request.RollbackArchiveJobID)
+		if err != nil {
+			return backupReplaceJob{}, err
+		}
+		if archive.SnapshotID != request.SnapshotID || archive.WorkspaceID != request.TargetWorkspaceID {
+			return backupReplaceJob{}, errors.New("rollback archive does not match the reviewed workspace")
+		}
 	}
 	jobID, err := opaqueProfileID()
 	if err != nil {
-		_ = lock.Close()
 		return backupReplaceJob{}, err
 	}
 	request.JobID = jobID
 	job := backupReplaceJob{Request: request, Status: backupReplaceJobRunning, StartedAt: time.Now().UTC()}
 	if err := writeBackupReplaceJob(root, job); err != nil {
-		_ = lock.Close()
 		return backupReplaceJob{}, err
 	}
 	if err := launchBackupReplaceWorker(root, jobID, lock); err != nil {
@@ -81,10 +106,8 @@ func startBackupReplaceJob(request backupReplaceRequest) (backupReplaceJob, erro
 		finished := time.Now().UTC()
 		job.FinishedAt = &finished
 		_ = writeBackupReplaceJob(root, job)
-		_ = lock.Close()
 		return job, err
 	}
-	_ = lock.Close()
 	return job, nil
 }
 
@@ -198,181 +221,278 @@ func readBackupReplaceJob(root, jobID string) (backupReplaceJob, error) {
 	return job, nil
 }
 
-func latestBackupReplaceJob(root string) (*backupReplaceJob, error) {
-	if err := restoreCheckPath(backupReplaceJobsDir(root)); err != nil {
+func backupReplaceJobIDs(root string) ([]string, error) {
+	dir := backupReplaceJobsDir(root)
+	if err := restoreCheckPath(dir); err != nil {
 		return nil, err
 	}
-	entries, err := os.ReadDir(backupReplaceJobsDir(root))
+	entries, err := os.ReadDir(dir)
 	if os.IsNotExist(err) {
 		return nil, nil
 	}
+	var ids []string
+	for _, entry := range entries {
+		if id, ok := strings.CutSuffix(entry.Name(), ".json"); ok && validID(id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids, err
+}
+
+func latestBackupReplaceJob(ctx context.Context, root string) (*backupReplaceJob, error) {
+	ids, err := backupReplaceJobIDs(root)
 	if err != nil {
 		return nil, err
 	}
-	var jobs []backupReplaceJob
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
-			continue
+	var latest *backupReplaceJob
+	for _, id := range ids {
+		job, err := readBackupReplaceJob(root, id)
+		if err == nil && (latest == nil || job.StartedAt.After(latest.StartedAt)) {
+			latest = &job
 		}
-		job, err := readBackupReplaceJob(root, strings.TrimSuffix(entry.Name(), ".json"))
-		if err != nil {
-			continue
-		}
-		jobs = append(jobs, job)
 	}
-	if len(jobs) == 0 {
+	if latest == nil {
 		return nil, nil
 	}
-	sort.Slice(jobs, func(i, j int) bool { return jobs[i].StartedAt.After(jobs[j].StartedAt) })
-	job := jobs[0]
-	if job.Status == backupReplaceJobRunning {
-		if held, err := restoreFileLockHeld(backupReplaceJobLockPath(root)); err != nil {
-			return nil, err
-		} else if held {
-			return &job, nil
-		}
-		job, err = reconcileInterruptedBackupReplace(root, job)
-		if err != nil {
-			return nil, err
-		}
-	}
-	return &job, nil
+	job, err := backupReplaceJobStatus(ctx, root, *latest)
+	return &job, err
 }
 
-func reconcileInterruptedBackupReplace(root string, job backupReplaceJob) (backupReplaceJob, error) {
-	stage := backupRestoreStageDir(root)
-	if _, err := os.Lstat(stage); os.IsNotExist(err) {
-		archive, record, err := findReplaceArchive(root, job.Request)
+func backupReplaceJobStatus(ctx context.Context, root string, job backupReplaceJob) (backupReplaceJob, error) {
+	if job.Status == backupReplaceJobRunning {
+		var err error
+		job, err = reconcileInterruptedBackupReplace(ctx, root, job)
 		if err != nil {
 			return job, err
 		}
-		if archive != "" {
-			job.Status = backupReplaceJobSucceeded
-			job.Result = &restoreResult{Mode: restoreReplace, SnapshotID: job.Request.SnapshotID,
-				ShortID: shortBackupID("", job.Request.SnapshotID), TargetWorkspaceID: job.Request.TargetWorkspaceID,
-				OldStateArchive: archive, WriteAuthorized: false,
-				ManualSteps: record.ManualSteps, Warnings: record.Warnings}
-		} else {
-			job.Status, job.Error = backupReplaceJobRecovered, "Replacement worker stopped before switching the workspace; the previous state remains active."
-		}
-		finished := time.Now().UTC()
-		job.FinishedAt = &finished
-		return job, writeBackupReplaceJob(root, job)
-	} else if err != nil {
-		return job, err
 	}
-	unlock, err := acquireBackupLock(root, true)
+	if job.Result != nil && job.Result.OldStateArchive != "" {
+		if _, _, err := replacementArchiveForRecord(root, job); err != nil {
+			result := *job.Result
+			result.OldStateArchive = ""
+			job.Result = &result
+		}
+	}
+	return job, nil
+}
+
+func reconcileInterruptedBackupReplace(ctx context.Context, root string, job backupReplaceJob) (backupReplaceJob, error) {
+	lock, err := lockBackupReplaceWorker(root)
 	if errors.Is(err, errBackupBusy) {
 		return job, nil
 	}
 	if err != nil {
 		return job, err
 	}
+	defer lock.Close()
+	job, err = readBackupReplaceJob(root, job.Request.JobID)
+	if err != nil || job.Status != backupReplaceJobRunning {
+		return job, err
+	}
+	tx := restoreTransaction{root: root}
+	if err := tx.lockRecovery(); err != nil {
+		if errors.Is(err, errBackupBusy) {
+			return job, nil
+		}
+		return job, err
+	}
+	defer tx.closeParent()
+	defer tx.release()
+	stage := backupRestoreStageDir(root)
+	if err := restoreCheckPath(stage); err != nil {
+		return job, err
+	}
 	var journal restoreReplaceJournal
-	journalErr := readRestoreJSON(restoreReplaceJournalFile(stage), &journal)
-	if os.IsNotExist(journalErr) {
-		recoveryErr := os.RemoveAll(stage)
-		unlock()
-		if recoveryErr != nil {
-			job.Status, job.Error = backupReplaceJobFailed, "Replacement stopped before switching; staging cleanup failed: "+recoveryErr.Error()
+	err = readRestoreJSON(restoreReplaceJournalFile(stage), &journal)
+	message := "Replacement worker stopped before switching the workspace; the previous state remains active."
+	job.Status, job.Error = backupReplaceJobRecovered, message
+	if os.IsNotExist(err) {
+		entries, readErr := os.ReadDir(filepath.Join(stage, "prev"))
+		if len(entries) != 0 || readErr != nil && !os.IsNotExist(readErr) {
+			err = errors.New("restore staging contains previous state without a replacement journal")
 		} else {
-			job.Status, job.Error = backupReplaceJobRecovered, "Replacement stopped before switching; the current workspace remains active."
+			err = os.RemoveAll(stage)
 		}
-		finished := time.Now().UTC()
-		job.FinishedAt = &finished
-		return job, writeBackupReplaceJob(root, job)
+	} else if err == nil && journal.JobID == job.Request.JobID {
+		var archive string
+		archive, err = tx.recoverReplaceJournal(ctx, journal, true)
+		if archive != "" {
+			if warn := errors.Join(err, pruneReplaceArchives(root, archive)); warn != nil {
+				log.Printf("warning: finalize recovered replacement archive: %v", warn)
+			}
+			err = nil
+		}
+		job.Error = "Replacement worker stopped; the previous workspace state was restored."
 	}
-	if journalErr != nil {
-		unlock()
-		return job, journalErr
-	}
-	archive, recovered, recoveryErr := recoverInterruptedReplace(root)
-	unlock()
-	if recoveryErr != nil {
-		job.Status, job.Error = backupReplaceJobFailed, "Replacement worker stopped; recovery needs inspection: "+recoveryErr.Error()
-	} else if recovered && archive != "" {
-		_, record, archiveErr := findReplaceArchive(root, job.Request)
-		if archiveErr != nil {
-			return job, archiveErr
-		}
-		job.Status = backupReplaceJobSucceeded
-		job.Result = &restoreResult{Mode: restoreReplace, SnapshotID: job.Request.SnapshotID,
-			ShortID: shortBackupID("", job.Request.SnapshotID), TargetWorkspaceID: job.Request.TargetWorkspaceID,
-			OldStateArchive: archive, WriteAuthorized: false}
-		if record != nil {
-			job.Result.ManualSteps, job.Result.Warnings = record.ManualSteps, record.Warnings
-		}
+	if err != nil {
+		job.Status, job.Error = backupReplaceJobFailed, "Replacement worker stopped; recovery needs inspection: "+err.Error()
 	} else {
-		job.Status, job.Error = backupReplaceJobRecovered, "Replacement worker stopped; the previous workspace state was restored."
+		archives, err := completedReplaceArchives(root)
+		if err != nil {
+			return job, err
+		}
+		for _, item := range archives {
+			archive := item.metadata
+			if archive.JobID == job.Request.JobID && archive.SnapshotID == job.Request.SnapshotID && archive.WorkspaceID == job.Request.TargetWorkspaceID {
+				job.Status, job.Error = backupReplaceJobSucceeded, ""
+				job.Result = &restoreResult{Mode: restoreReplace, SnapshotID: archive.SnapshotID,
+					ShortID: shortBackupID("", archive.SnapshotID), SourceWorkspaceID: archive.SourceWorkspaceID,
+					TargetWorkspaceID: archive.WorkspaceID, OldStateArchive: item.path,
+					ManualSteps: archive.ManualSteps, Warnings: archive.Warnings}
+				break
+			}
+		}
 	}
 	finished := time.Now().UTC()
 	job.FinishedAt = &finished
 	return job, writeBackupReplaceJob(root, job)
 }
 
-func findReplaceArchive(root string, request backupReplaceRequest) (string, *restoreReplaceArchive, error) {
-	dir := filepath.Join(backupRootDir(root), "replace-archives")
-	entries, err := os.ReadDir(dir)
-	if os.IsNotExist(err) {
-		return "", nil, nil
-	}
-	if err != nil {
-		return "", nil, err
-	}
-	var found string
-	var foundArchive *restoreReplaceArchive
-	var latest time.Time
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		var archive restoreReplaceArchive
-		if err := readRestoreJSON(filepath.Join(dir, entry.Name(), "archive.json"), &archive); err != nil {
-			continue
-		}
-		if archive.SnapshotID == request.SnapshotID && archive.WorkspaceID == request.TargetWorkspaceID &&
-			(request.JobID == "" || archive.JobID == request.JobID) && archive.CreatedAt.After(latest) {
-			latest = archive.CreatedAt
-			found = filepath.Join(dir, entry.Name())
-			foundArchive = &archive
-		}
-	}
-	return found, foundArchive, nil
+type completedReplaceArchive struct {
+	path     string
+	metadata restoreReplaceArchive
 }
 
-func replacementArchiveForJob(root, jobID string) (backupReplaceJob, restoreReplaceArchive, string, error) {
+func completedReplaceArchives(root string) ([]completedReplaceArchive, error) {
+	dir := filepath.Join(root, replaceArchivesRel)
+	if err := restoreCheckPath(dir); err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	var archives []completedReplaceArchive
+	for _, entry := range entries {
+		if entry.IsDir() && validID(entry.Name()) {
+			path := filepath.Join(dir, entry.Name())
+			if archive, err := readReplaceArchive(root, path); err == nil {
+				archives = append(archives, completedReplaceArchive{path, archive})
+			}
+		}
+	}
+	sort.Slice(archives, func(i, j int) bool {
+		a, b := archives[i], archives[j]
+		if a.metadata.CreatedAt.Equal(b.metadata.CreatedAt) {
+			return a.path > b.path
+		}
+		return a.metadata.CreatedAt.After(b.metadata.CreatedAt)
+	})
+	return archives, err
+}
+
+func replacementArchiveForJob(root, jobID string) (restoreReplaceArchive, string, error) {
 	job, err := readBackupReplaceJob(root, jobID)
 	if err != nil {
-		return job, restoreReplaceArchive{}, "", err
+		return restoreReplaceArchive{}, "", err
 	}
+	return replacementArchiveForRecord(root, job)
+}
+
+func replacementArchiveForRecord(root string, job backupReplaceJob) (restoreReplaceArchive, string, error) {
 	if job.Status != backupReplaceJobSucceeded || job.Result == nil || job.Result.OldStateArchive == "" {
-		return job, restoreReplaceArchive{}, "", errors.New("replacement job has no completed rollback archive")
+		return restoreReplaceArchive{}, "", errors.New("replacement job has no completed rollback archive")
 	}
-	archiveRoot := job.Result.OldStateArchive
-	if !cleanRestorePath(archiveRoot) || !restoreContains(root, archiveRoot) ||
-		filepath.Dir(archiveRoot) != filepath.Join(backupRootDir(root), "replace-archives") {
-		return job, restoreReplaceArchive{}, "", errors.New("replacement archive path is invalid")
+	path := job.Result.OldStateArchive
+	archive, err := readReplaceArchive(root, path)
+	if err == nil && (archive.JobID != job.Request.JobID || archive.WorkspaceID != job.Request.TargetWorkspaceID || archive.SnapshotID != job.Request.SnapshotID) {
+		err = errors.New("replacement archive does not belong to this job")
 	}
+	return archive, path, err
+}
+
+func validReplaceArchivePath(root, path string) bool {
+	return filepath.Dir(path) == filepath.Join(root, replaceArchivesRel) &&
+		validID(filepath.Base(path)) && filepath.Clean(path) == path
+}
+
+var errReplaceArchiveUnavailable = errors.New("replacement archive has expired under the retention policy, was removed, or is incomplete")
+
+func readReplaceArchive(root, path string) (restoreReplaceArchive, error) {
 	var archive restoreReplaceArchive
-	if err := readRestoreJSON(filepath.Join(archiveRoot, "archive.json"), &archive); err != nil {
-		return job, archive, "", err
+	if !validReplaceArchivePath(root, path) {
+		return archive, errors.New("replacement archive path is invalid")
 	}
-	if archive.JobID != job.Request.JobID {
-		return job, archive, "", errors.New("replacement archive does not belong to this job")
+	if err := restoreCheckPath(path); err != nil {
+		return archive, err
+	}
+	if err := readRestoreJSON(filepath.Join(path, "archive.json"), &archive); err != nil {
+		if os.IsNotExist(err) {
+			return archive, errReplaceArchiveUnavailable
+		}
+		return archive, err
 	}
 	journal := restoreReplaceJournal{
-		Version: restoreReplaceJournalVersion, Phase: "switching", SnapshotID: archive.SnapshotID, JobID: archive.JobID,
-		SourceWorkspaceID: archive.SourceWorkspaceID, TargetWorkspaceID: archive.WorkspaceID,
-		ArchiveRel: filepath.Join("backup", "replace-archives", filepath.Base(archiveRoot)),
-		Paths:      archive.Paths, ProjectFiles: archive.ProjectFiles,
-		ProjectDirectories:          archive.ProjectDirectoriesToRemove,
-		ProjectDirectoriesToRestore: archive.ProjectDirectoriesToCreate,
+		restoreReplaceMetadata: archive.restoreReplaceMetadata, Phase: "switching", TargetWorkspaceID: archive.WorkspaceID,
+		ArchiveRel:         filepath.Join(replaceArchivesRel, filepath.Base(path)),
+		ProjectDirectories: archive.ProjectDirectoriesToRemove, ProjectDirectoriesToRestore: archive.ProjectDirectoriesToCreate,
 	}
-	if archive.StateDirectory != filepath.Join(journal.ArchiveRel, "state") || validateReplaceRestoreJournal(journal) != nil {
-		return job, archive, "", errors.New("replacement archive metadata is invalid")
+	if archive.CreatedAt.IsZero() || archive.StateDirectory != filepath.Join(journal.ArchiveRel, "state") || validateReplaceRestoreJournal(journal) != nil {
+		return archive, errors.New("replacement archive metadata is invalid")
 	}
-	if _, err := os.Stat(filepath.Join(root, archive.StateDirectory)); err != nil {
-		return job, archive, "", errors.New("replacement archive has already been applied or is incomplete")
+	state := filepath.Join(root, archive.StateDirectory)
+	if info, err := os.Lstat(state); err != nil || !info.IsDir() {
+		return archive, errReplaceArchiveUnavailable
 	}
-	return job, archive, archiveRoot, nil
+	return archive, nil
+}
+
+func pruneReplaceArchives(root, published string) error {
+	archives, err := completedReplaceArchives(root)
+	if err != nil || len(archives) <= 3 {
+		return err
+	}
+	protected := map[string]bool{published: true}
+	stage := backupRestoreStageDir(root)
+	if _, err := os.Lstat(stage); !os.IsNotExist(err) {
+		if err != nil {
+			return err
+		}
+		if err := restoreCheckPath(stage); err != nil {
+			return err
+		}
+		var journal restoreReplaceJournal
+		if err := readRestoreJSON(restoreReplaceJournalFile(stage), &journal); err != nil {
+			return err
+		}
+		if err := validateReplaceRestoreJournal(journal); err != nil {
+			return err
+		}
+		protected[filepath.Join(root, journal.ArchiveRel)] = true
+	}
+	jobIDs, err := backupReplaceJobIDs(root)
+	if err != nil {
+		return err
+	}
+	running := map[string]bool{}
+	for _, id := range jobIDs {
+		job, err := readBackupReplaceJob(root, id)
+		if err != nil {
+			return err
+		}
+		if job.Status != backupReplaceJobRunning {
+			continue
+		}
+		running[id] = true
+		if input := job.Request.RollbackArchiveJobID; input != "" {
+			_, path, err := replacementArchiveForJob(root, input)
+			if err != nil {
+				return err
+			}
+			protected[path] = true
+		}
+		if job.Result != nil && job.Result.OldStateArchive != "" {
+			path := job.Result.OldStateArchive
+			if !validReplaceArchivePath(root, path) {
+				return errors.New("running replacement job has an invalid archive path")
+			}
+			protected[path] = true
+		}
+	}
+	for _, item := range archives[3:] {
+		if !protected[item.path] && !running[item.metadata.JobID] {
+			err = errors.Join(err, os.RemoveAll(item.path))
+		}
+	}
+	return err
 }

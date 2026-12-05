@@ -405,6 +405,11 @@ func TestBackupRestoreRollbackSafetySnapshot(t *testing.T) {
 func TestBackupRestoreReplaceCurrentWorkspacePreservesIdentityAndArchive(t *testing.T) {
 	base, root, _ := backupRestoreFixture(t)
 	manifest, repo, targetWorkspace, snapshotProfiles, saved := backupReplaceFixture(t, base, root)
+	oldSession := saved
+	binding := *saved.Profile
+	binding.WorkspaceID = targetWorkspace
+	oldSession.Profile, oldSession.RunnerPID, oldSession.ProcessGroup = &binding, 0, 0
+	backupFixtureJSON(t, filepath.Join(root, "sessions.json"), []session{oldSession})
 	manifest.Projects = []backupProjectManifest{{ID: "project", OriginalPath: saved.WorkingDirectory, FileCount: 1}}
 	backupFixtureWrite(t, filepath.Join(saved.WorkingDirectory, "README"), "current project")
 	backupFixtureHooks(t, manifest, func(_, payload string) {
@@ -420,7 +425,7 @@ func TestBackupRestoreReplaceCurrentWorkspacePreservesIdentityAndArchive(t *test
 	restoreStopSessionsHook = func(h harborService, ctx context.Context, _ string) ([]restoreStopSession, error) {
 		return []restoreStopSession{{ID: strings.Repeat("1", 32), Name: "old current run", Client: "codex", State: "Working"}}, nil
 	}
-	restoreStopReviewedHook = func(_ harborService, _ context.Context, _ string, ids []string) error {
+	restoreStopReviewedHook = func(_ harborService, _ context.Context, _ string, ids []string, _ bool) error {
 		if len(ids) != 1 || ids[0] != strings.Repeat("1", 32) {
 			t.Errorf("unexpected sessions to stop: %v", ids)
 		}
@@ -506,7 +511,7 @@ func TestBackupRestoreReplaceCurrentWorkspacePreservesIdentityAndArchive(t *test
 	restoreStopSessionsHook = func(h harborService, ctx context.Context, _ string) ([]restoreStopSession, error) {
 		return []restoreStopSession{}, nil
 	}
-	restoreStopReviewedHook = func(_ harborService, _ context.Context, _ string, _ []string) error { return nil }
+	restoreStopReviewedHook = func(_ harborService, _ context.Context, _ string, _ []string, _ bool) error { return nil }
 	t.Cleanup(func() { restoreStopSessionsHook, restoreStopReviewedHook = oldSessionsHook, oldStopHook })
 	var archivedRecord restoreReplaceArchive
 	if err := readRestoreJSON(filepath.Join(archive, "archive.json"), &archivedRecord); err != nil {
@@ -523,6 +528,13 @@ func TestBackupRestoreReplaceCurrentWorkspacePreservesIdentityAndArchive(t *test
 	registry, err = readRestoreRegistry(root)
 	if err != nil || registry.WorkspaceID != targetWorkspace || registry.Profiles[0].ID != snapshotProfiles[0].ID {
 		t.Fatalf("replacement archive rollback did not restore the previous Profile state: %+v, %v", registry, err)
+	}
+	if err := readRestoreJSON(filepath.Join(root, "sessions.json"), &sessions); err != nil || len(sessions) != 1 || sessions[0].Profile == nil {
+		t.Fatalf("rollback did not restore the original session binding: %+v / %v", sessions, err)
+	}
+	env, err := (harborService{}).ResolveProfileClient(profileClientRequest{Binding: *sessions[0].Profile})
+	if err != nil || sessions[0].CodexHome != env.Home || sessions[0].CodexSessionID != oldSession.CodexSessionID {
+		t.Fatalf("rolled-back Codex Profile cannot resolve the restored session: %+v / %v", env, err)
 	}
 	if got := backupFixtureMustRead(t, filepath.Join(root, "shortcuts.json")); got != "current shortcuts" {
 		t.Fatalf("replacement archive rollback did not restore previous state: %q", got)
@@ -577,7 +589,7 @@ func TestBackupRestoreReplaceRejectsChangedTargetAndRecoversInterruptedSwitch(t 
 	restoreStopSessionsHook = func(h harborService, ctx context.Context, _ string) ([]restoreStopSession, error) {
 		return []restoreStopSession{{ID: strings.Repeat("2", 32)}}, nil
 	}
-	restoreStopReviewedHook = func(h harborService, ctx context.Context, root string, ids []string) error {
+	restoreStopReviewedHook = func(h harborService, ctx context.Context, root string, ids []string, _ bool) error {
 		t.Fatal("replacement stopped a session after its reviewed stop list changed")
 		return nil
 	}
@@ -599,7 +611,7 @@ func TestBackupRestoreReplaceRejectsChangedTargetAndRecoversInterruptedSwitch(t 
 	backupFixtureJSON(t, filepath.Join(root, "profiles.json"), currentRegistry)
 	backupFixtureWrite(t, filepath.Join(root, "shortcuts.json"), "current shortcuts")
 	oldStop := restoreStopReviewedHook
-	restoreStopReviewedHook = func(_ harborService, _ context.Context, _ string, _ []string) error { return nil }
+	restoreStopReviewedHook = func(_ harborService, _ context.Context, _ string, _ []string, _ bool) error { return nil }
 	t.Cleanup(func() { restoreStopReviewedHook = oldStop })
 	oldRename := restoreReplaceRename
 	defer func() { restoreReplaceRename = oldRename }()
@@ -651,7 +663,7 @@ func TestBackupRestoreReplaceRequiresProjectOverwriteAndArchivesPreviousFiles(t 
 	restoreStopSessionsHook = func(h harborService, ctx context.Context, _ string) ([]restoreStopSession, error) {
 		return []restoreStopSession{}, nil
 	}
-	restoreStopReviewedHook = func(_ harborService, _ context.Context, _ string, _ []string) error {
+	restoreStopReviewedHook = func(_ harborService, _ context.Context, _ string, _ []string, _ bool) error {
 		backupFixtureWrite(t, filepath.Join(saved.WorkingDirectory, "README"), "written while stopping")
 		return nil
 	}
@@ -708,7 +720,7 @@ func TestBackupRestoreReplaceRejectsProjectTargetChangedAfterPreview(t *testing.
 	restoreStopSessionsHook = func(h harborService, ctx context.Context, _ string) ([]restoreStopSession, error) {
 		return []restoreStopSession{}, nil
 	}
-	restoreStopReviewedHook = func(_ harborService, _ context.Context, _ string, _ []string) error {
+	restoreStopReviewedHook = func(_ harborService, _ context.Context, _ string, _ []string, _ bool) error {
 		t.Fatal("replacement stopped sessions after its reviewed project target changed")
 		return nil
 	}
@@ -723,6 +735,54 @@ func TestBackupRestoreReplaceRejectsProjectTargetChangedAfterPreview(t *testing.
 	}
 	if got := backupFixtureMustRead(t, filepath.Join(projectTarget, "raced")); got != "user data" {
 		t.Fatalf("replacement modified the raced project target: %q", got)
+	}
+}
+
+func TestBackupRestoreReplacePreflightPreservesNewProjectFile(t *testing.T) {
+	for _, afterJournal := range []bool{false, true} {
+		t.Run(fmt.Sprintf("afterJournal=%t", afterJournal), func(t *testing.T) {
+			base, root, _ := backupRestoreFixture(t)
+			manifest, repo, workspace, profiles, saved := backupReplaceFixture(t, base, root)
+			manifest.Projects = []backupProjectManifest{{ID: "project", OriginalPath: saved.WorkingDirectory, FileCount: 1}}
+			backupFixtureHooks(t, manifest, func(_, payload string) {
+				backupFixtureStage(t, payload, repo, profiles, []session{saved})
+				backupFixtureWrite(t, filepath.Join(payload, "profiles", profiles[0].ID, "codex", "history"), "history")
+				backupFixtureWrite(t, filepath.Join(payload, "profiles", profiles[0].ID, "sqlite", "threads.db"), "database")
+				backupFixtureWrite(t, filepath.Join(filepath.Dir(payload), "projects", "project", "README"), "snapshot")
+			})
+			target := saved.WorkingDirectory + ".restored-" + shortBackupID("", restoreFixtureSnapshot)
+			file := filepath.Join(target, "README")
+			stop, write := restoreStopReviewedHook, updateReplaceRestoreJournal
+			t.Cleanup(func() { restoreStopReviewedHook, updateReplaceRestoreJournal = stop, write })
+			restoreStopReviewedHook = func(h harborService, ctx context.Context, root string, ids []string, magpie bool) error {
+				if !afterJournal {
+					backupFixtureWrite(t, file, "external")
+				}
+				return stop(h, ctx, root, ids, magpie)
+			}
+			journalWrites := 0
+			updateReplaceRestoreJournal = func(stage string, journal restoreReplaceJournal) error {
+				journalWrites++
+				err := write(stage, journal)
+				if err == nil && afterJournal {
+					backupFixtureWrite(t, file, "external")
+				}
+				return err
+			}
+			_, err := (harborService{}).RestoreWorkspace(context.Background(), restoreOptions{
+				Snapshot: restoreFixtureSnapshot, ReplaceCurrentWorkspace: true, ExpectedTargetWorkspaceID: workspace,
+				ExpectedStopSessionIDs: []string{}, RestoreProjectsToNewDirs: true, StopRunning: true, Confirmed: true,
+			})
+			if err == nil || !strings.Contains(err.Error(), "non-empty") {
+				t.Fatalf("replacement did not reject the raced target: %v", err)
+			}
+			if journalWrites > 1 || (journalWrites == 1) != afterJournal || backupFixtureMustRead(t, file) != "external" {
+				t.Fatalf("preflight changed the external file or wrote an unexpected journal: writes=%d", journalWrites)
+			}
+			if _, err := os.Stat(backupRestoreStageDir(root)); !os.IsNotExist(err) {
+				t.Fatalf("failed preflight left staging behind: %v", err)
+			}
+		})
 	}
 }
 
@@ -1394,7 +1454,7 @@ func TestBackupRestoreExternalOverlayUndo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	change, err := o.apply(context.Background())
+	change, err := o.apply(context.Background(), "")
 	if err != nil {
 		_ = change.finish(false)
 		t.Fatal(err)
@@ -1591,5 +1651,245 @@ func TestBackupRestoreRejectsChangedExtraction(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
 		t.Fatalf("substituted snapshot left workspace state: %v %v", entries, err)
+	}
+}
+
+func TestBackupRestoreReplaceCrashBatchJournal(t *testing.T) {
+	for _, point := range []string{"before batch", "before project changes", "partial project and state changes", "legacy v1 preimages"} {
+		t.Run(point, func(t *testing.T) {
+			base, root, _ := backupRestoreFixture(t)
+			if err := ensureHome(root); err != nil {
+				t.Fatal(err)
+			}
+			tx := restoreTransaction{root: root}
+			if err := os.MkdirAll(backupRootDir(root), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.createStage(); err != nil {
+				t.Fatal(err)
+			}
+			targetWorkspace := strings.Repeat("b", 32)
+			backupFixtureJSON(t, filepath.Join(root, "profiles.json"), profileRegistry{Version: 1, WorkspaceID: targetWorkspace})
+			state := backupConfigPath(root)
+			project := filepath.Join(base, "project")
+			backupFixtureWrite(t, state, "old state")
+			backupFixtureWrite(t, filepath.Join(project, "old"), "before")
+			backupFixtureWrite(t, filepath.Join(project, "untouched"), "unchanged")
+			if err := os.Chmod(filepath.Join(project, "old"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			source := filepath.Join(tx.next, "project")
+			backupFixtureWrite(t, filepath.Join(source, "old"), "overlay")
+			backupFixtureWrite(t, filepath.Join(source, "new", "file"), "new file")
+			backupFixtureWrite(t, filepath.Join(source, "untouched"), "future overlay")
+			overlay, _, err := newRestoreOverlay(source, project, []string{"empty/nested"}, false, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := restoreResult{SnapshotID: restoreFixtureSnapshot, SourceWorkspaceID: restoreFixtureWorkspace,
+				TargetWorkspaceID: targetWorkspace}
+			writes := 0
+			write := updateReplaceRestoreJournal
+			updateReplaceRestoreJournal = func(stage string, journal restoreReplaceJournal) error {
+				writes++
+				return write(stage, journal)
+			}
+			t.Cleanup(func() { updateReplaceRestoreJournal = write })
+			if err := tx.prepareSwitch(result, "", []string{"profiles.json", "backup/backup.json"}); err != nil {
+				t.Fatal(err)
+			}
+			if point == "before batch" {
+				if err := tx.archiveProjectFile(context.Background(), project, "old"); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := tx.archiveReplaceProjectOverlays(context.Background(), []restoreOverlay{overlay}); err != nil {
+					t.Fatal(err)
+				}
+				var journal restoreReplaceJournal
+				if err := readRestoreJSON(restoreReplaceJournalFile(tx.stage), &journal); err != nil ||
+					writes != 1 || len(journal.ProjectFiles) != 3 || len(journal.ProjectDirectories) != 3 {
+					t.Fatalf("expected one batch write with all preimages: %+v, writes=%d, err=%v", journal, writes, err)
+				}
+				if point == "legacy v1 preimages" {
+					legacy := filepath.Join(root, tx.journal.ArchiveRel)
+					if err := os.MkdirAll(legacy, 0700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Rename(filepath.Join(tx.stage, "projects"), filepath.Join(legacy, "projects")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if point == "partial project and state changes" || point == "legacy v1 preimages" {
+					overlay.entries = overlay.entries[:len(overlay.entries)-1]
+					change, err := overlay.apply(context.Background(), tx.projectScratch())
+					if err != nil {
+						t.Fatal(err)
+					}
+					_ = change.root.Close()
+					if err := os.MkdirAll(backupRootDir(tx.prev), 0700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Rename(state, backupConfigPath(tx.prev)); err != nil {
+						t.Fatal(err)
+					}
+					backupFixtureWrite(t, state, "new state")
+					if err := os.Rename(filepath.Join(root, "profiles.json"), filepath.Join(tx.prev, "profiles.json")); err != nil {
+						t.Fatal(err)
+					}
+					backupFixtureWrite(t, filepath.Join(project, "new", "external"), "keep external data")
+				}
+			}
+			if point == "partial project and state changes" {
+				running, err := openRestoreLock(filepath.Join(root, "running-fixture.lock"), true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer running.Close()
+				if err := syscall.Flock(int(running.Fd()), syscall.LOCK_EX); err != nil {
+					t.Fatal(err)
+				}
+				if err := recoverReplaceRestoreStageIfPresent(context.Background(), root); err == nil ||
+					!strings.Contains(err.Error(), "still running") || backupFixtureMustRead(t, state) != "new state" {
+					t.Fatalf("recovery touched live state before quiescence: %v", err)
+				}
+				if err := running.Close(); err != nil {
+					t.Fatal(err)
+				}
+				rename, fail := restoreReplaceRename, errors.New("injected interruption while restoring state")
+				restoreReplaceRename = func(_, _ string) error { return fail }
+				err = recoverReplaceRestoreStageIfPresent(context.Background(), root)
+				restoreReplaceRename = rename
+				if !errors.Is(err, fail) {
+					t.Fatalf("expected interrupted recovery, got %v", err)
+				}
+			}
+			synced := map[string]int{}
+			syncDir := syncRestoreDirectory
+			syncRestoreDirectory = func(dir string) error {
+				err := syncDir(dir)
+				if err == nil {
+					synced[dir]++
+				}
+				return err
+			}
+			t.Cleanup(func() { syncRestoreDirectory = syncDir })
+			// Simulate a process exit by recovering without calling tx.finish.
+			if point == "before batch" {
+				if _, err := os.Lstat(restoreReplaceJournalFile(tx.stage)); !os.IsNotExist(err) || writes != 0 {
+					t.Fatalf("staging a preimage prematurely published the journal: %v, writes=%d", err, writes)
+				}
+				job := backupReplaceJob{Request: backupReplaceRequest{JobID: strings.Repeat("c", 32),
+					SnapshotID: result.SnapshotID, TargetWorkspaceID: result.TargetWorkspaceID}, Status: backupReplaceJobRunning}
+				backupFixtureJSON(t, backupReplaceJobPath(root, job.Request.JobID), job)
+				if recovered, err := reconcileInterruptedBackupReplace(context.Background(), root, job); err != nil || recovered.Status != backupReplaceJobRecovered {
+					t.Fatalf("recover stage before journal: %+v / %v", recovered, err)
+				}
+			} else if err := recoverReplaceRestoreStageIfPresent(context.Background(), root); err != nil {
+				t.Fatalf("recover: %v", err)
+			}
+			if point == "partial project and state changes" {
+				for _, dir := range []string{project, filepath.Join(project, "new"), backupRootDir(root), backupRootDir(tx.prev)} {
+					if synced[dir] != 1 {
+						t.Errorf("replay synced %s %d times, want once", dir, synced[dir])
+					}
+				}
+			}
+			if err := recoverReplaceRestoreStageIfPresent(context.Background(), root); err != nil {
+				t.Fatalf("second recovery: %v", err)
+			}
+			for path, want := range map[string]string{state: "old state", filepath.Join(project, "old"): "before",
+				filepath.Join(project, "untouched"): "unchanged"} {
+				if got := backupFixtureMustRead(t, path); got != want {
+					t.Errorf("%s = %q, want %q", path, got, want)
+				}
+			}
+			if info, err := os.Stat(filepath.Join(project, "old")); err != nil || info.Mode().Perm() != 0755 {
+				t.Fatalf("project mode changed during recovery: %v, %v", info, err)
+			}
+			for _, path := range []string{tx.stage, filepath.Join(project, tx.projectScratch()),
+				filepath.Join(project, "new", "file"), filepath.Join(project, "empty"), filepath.Join(root, tx.journal.ArchiveRel)} {
+				if _, err := os.Lstat(path); !os.IsNotExist(err) {
+					t.Errorf("%s should be absent: %v", path, err)
+				}
+			}
+			if point == "partial project and state changes" || point == "legacy v1 preimages" {
+				if got := backupFixtureMustRead(t, filepath.Join(project, "new", "external")); got != "keep external data" {
+					t.Errorf("external directory content changed: %q", got)
+				}
+			}
+		})
+	}
+}
+
+func TestBackupRestoreReplaceCrashAfterJournalRename(t *testing.T) {
+	for _, phase := range []string{"committed", "archived"} {
+		t.Run(phase, func(t *testing.T) { testBackupRestoreReplaceJournalRename(t, phase) })
+	}
+}
+
+func testBackupRestoreReplaceJournalRename(t *testing.T, phase string) {
+	t.Helper()
+	base, root, _ := backupRestoreFixture(t)
+	manifest, repo, workspaceID, profiles, saved := backupReplaceFixture(t, base, root)
+	manifest.Projects = []backupProjectManifest{{ID: "project", OriginalPath: saved.WorkingDirectory, FileCount: 1}}
+	project := filepath.Join(saved.WorkingDirectory, "README")
+	backupFixtureWrite(t, project, "current project")
+	backupFixtureHooks(t, manifest, func(_, payload string) {
+		backupFixtureStage(t, payload, repo, profiles, []session{saved})
+		backupFixtureWrite(t, filepath.Join(payload, "profiles", profiles[0].ID, "codex", "history"), "fixture history")
+		backupFixtureWrite(t, filepath.Join(payload, "profiles", profiles[0].ID, "sqlite", "threads.db"), "fixture database")
+		backupFixtureWrite(t, filepath.Join(payload, "state", "shortcuts.json"), "snapshot shortcuts")
+		backupFixtureWrite(t, filepath.Join(filepath.Dir(payload), "projects", "project", "README"), "snapshot project")
+	})
+	syncDir := syncRestoreDirectory
+	projectSyncs := 0
+	syncRestoreDirectory = func(dir string) error {
+		err := syncDir(dir)
+		if err == nil && dir == filepath.Dir(project) {
+			projectSyncs++
+		}
+		return err
+	}
+	t.Cleanup(func() { syncRestoreDirectory = syncDir })
+	write := updateReplaceRestoreJournal
+	t.Cleanup(func() { updateReplaceRestoreJournal = write })
+	updateReplaceRestoreJournal = func(stage string, journal restoreReplaceJournal) error {
+		if journal.Phase == "committed" && projectSyncs != 1 {
+			t.Errorf("wrote committed journal after %d project-directory syncs, want once", projectSyncs)
+		}
+		if err := write(stage, journal); err != nil {
+			return err
+		}
+		if journal.Phase == phase {
+			return errors.New("injected directory sync failure after journal rename")
+		}
+		return nil
+	}
+	result, err := (harborService{}).RestoreWorkspace(context.Background(), restoreOptions{
+		Snapshot: restoreFixtureSnapshot, ReplaceCurrentWorkspace: true, ExpectedTargetWorkspaceID: workspaceID,
+		ExpectedStopSessionIDs: []string{}, OverwriteProjects: true, StopRunning: true, Confirmed: true,
+	})
+	if err != nil || result.OldStateArchive == "" {
+		t.Fatalf("replacement did not finish from committed journal: %+v / %v", result, err)
+	}
+	if got := backupFixtureMustRead(t, project); got != "snapshot project" {
+		t.Errorf("committed project was reverted: %q", got)
+	}
+	if got := backupFixtureMustRead(t, filepath.Join(root, "shortcuts.json")); got != "snapshot shortcuts" {
+		t.Errorf("committed state was reverted: %q", got)
+	}
+	archive, err := readReplaceArchive(root, result.OldStateArchive)
+	if err != nil || len(archive.ProjectFiles) != 1 {
+		t.Fatalf("archive not published: %+v / %v", archive, err)
+	}
+	if got := backupFixtureMustRead(t, filepath.Join(result.OldStateArchive, archive.ProjectFiles[0].ArchivePath)); got != "current project" {
+		t.Errorf("old project preimage was lost: %q", got)
+	}
+	if err := recoverReplaceRestoreStageIfPresent(context.Background(), root); err != nil {
+		t.Fatalf("retry archive finalization: %v", err)
+	}
+	if _, err := os.Lstat(backupRestoreStageDir(root)); !os.IsNotExist(err) {
+		t.Errorf("replacement staging was left behind: %v", err)
 	}
 }

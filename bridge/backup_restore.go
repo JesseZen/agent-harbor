@@ -44,19 +44,8 @@ var restorePreRollbackHook = func(ctx context.Context, opts restoreOptions, proj
 	return backupRunResult{}, errors.New("pre-rollback backup is unavailable")
 }
 
-var restoreStopReviewedHook = func(h harborService, ctx context.Context, root string, sessionIDs []string) error {
-	return h.stopForRestoreReviewed(ctx, root, sessionIDs)
-}
-
-var restoreStopSessionsHook = func(h harborService, ctx context.Context, root string) ([]restoreStopSession, error) {
-	return h.restoreStopSessions(ctx, root)
-}
-
-var restoreStatePaths = []string{
-	"sessions.json", "session_organization.json", "session_responses.json",
-	"profiles.json", "magpie.json", "shortcuts.json", "workspace-hooks.json",
-	"cli-clients.json", "stopped-previews", "model-race",
-}
+var restoreStopReviewedHook = (harborService).stopForRestoreExpected
+var restoreStopSessionsHook = (harborService).restoreStopSessions
 
 type restoreTarget struct {
 	mode, workspaceID string
@@ -74,7 +63,7 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	if err := restoreCheckPath(backupRootDir(root)); err != nil {
 		return result, err
 	}
-	if err := recoverReplaceRestoreStageIfPresent(root); err != nil {
+	if err := recoverReplaceRestoreStageIfPresent(ctx, root); err != nil {
 		return result, err
 	}
 	if opts.Snapshot == "" {
@@ -132,27 +121,9 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	result.Mode, result.TargetWorkspaceID = target.mode, target.workspaceID
 	result.WriteAuthorized = target.mode == restoreRollback
 	if target.mode == restoreReplace {
-		result.StopSessions, err = restoreStopSessionsHook(h, ctx, root)
-		if err != nil {
+		if err := h.reviewReplacementStop(ctx, root, &result, opts.ExpectedStopSessionIDs, opts.ExpectedStopManagedMagpie, !opts.DryRun); err != nil {
 			return result, err
 		}
-		action, actionErr := restoreManagedAction(root)
-		if actionErr != nil {
-			return result, actionErr
-		}
-		if action == managedStopForeign || action == managedStopUnverifiable {
-			return result, errors.New("managed Magpie ownership is foreign or unverifiable; inspect it before replacing the workspace")
-		}
-		result.StopManagedMagpie = action == managedStopOwn
-		if opts.ExpectedStopSessionIDs != nil && !sameRestoreStopSessionIDs(result.StopSessions, opts.ExpectedStopSessionIDs) {
-			return result, errors.New("the sessions to stop changed after preview; review the replacement again")
-		}
-		if !opts.DryRun && result.StopManagedMagpie != opts.ExpectedStopManagedMagpie {
-			return result, errors.New("managed gateway stop requirements changed after preview; review the replacement again")
-		}
-	}
-	if target.mode == restoreReplace && opts.OverwriteProjects && !opts.DryRun && !opts.Confirmed {
-		return result, errors.New("overwriting current project files requires a separate explicit confirmation")
 	}
 	if target.mode == restoreReplace && !opts.RestoreProjectsToNewDirs && !opts.OverwriteProjects {
 		opts.HarborOnly = true
@@ -173,16 +144,8 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	if err != nil {
 		return result, err
 	}
-	if target.mode == restoreReplace && opts.ExpectedProjectTargets != nil &&
-		!restoreProjectsMatchTargets(result.Projects, opts.ExpectedProjectTargets) {
-		return result, errors.New("project restore targets changed after preview; review the replacement again")
-	}
-	if target.mode == restoreReplace && !opts.DryRun && opts.RestoreProjectsToNewDirs {
-		for _, project := range result.Projects {
-			if !project.WillWrite {
-				return result, fmt.Errorf("new project restore target is no longer available: %s", project.TargetPath)
-			}
-		}
+	if err := checkReviewedProjectTargets(opts, result.Projects); err != nil {
+		return result, err
 	}
 	if opts.DryRun {
 		for _, project := range result.Projects {
@@ -199,58 +162,39 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		return result, err
 	}
 
-	// Serialize bootstrapping with other restores of the same target. The
-	// parent inode exists before a fresh target has a backup.lock.
-	parent := filepath.Dir(root)
-	if err := os.MkdirAll(parent, 0700); err != nil {
+	tx := restoreTransaction{root: root}
+	if err := tx.lockParent(false); err != nil {
 		return result, err
 	}
-	parentLock, _, _, err := openVerifiedDirectory(parent, false)
-	if err != nil {
-		return result, err
-	}
-	defer parentLock.Close()
-	if err := syscall.Flock(int(parentLock.Fd()), syscall.LOCK_EX); err != nil {
-		return result, err
-	}
-	current, err := classifyRestoreTargetMode(root, manifest, nil, opts.ReplaceCurrentWorkspace)
-	if err != nil {
-		return result, err
-	}
-	if current.mode != target.mode || current.workspaceID != target.workspaceID {
-		return result, errors.New("restore target changed while planning; review it again")
-	}
-	if target.mode == restoreReplace && current.workspaceID != opts.ExpectedTargetWorkspaceID {
-		return result, errors.New("current workspace identity changed while planning; review the replacement again")
-	}
-	target = current
-	if target.workspaceID == "" {
-		target.workspaceID, err = opaqueProfileID()
+	defer tx.closeParent()
+	if target.mode != restoreReplace {
+		current, err := classifyRestoreTarget(root, manifest, nil)
 		if err != nil {
 			return result, err
 		}
+		if current.mode != target.mode || current.workspaceID != target.workspaceID {
+			return result, errors.New("restore target changed while planning; review it again")
+		}
+		target = current
+		if target.workspaceID == "" {
+			target.workspaceID, err = opaqueProfileID()
+			if err != nil {
+				return result, err
+			}
+		}
+		result.TargetWorkspaceID = target.workspaceID
 	}
-	result.TargetWorkspaceID = target.workspaceID
-
-	committed := false
 	if target.mode == restoreCrossHost {
 		defer func() {
-			if !committed {
+			if !tx.committed {
 				cleanupRestoreBootstrap(root, target.initial)
 			}
 		}()
 	}
-	if err := ensureHome(root); err != nil {
+	if err := tx.lockBackup(target.mode == restoreReplace, false); err != nil {
 		return result, err
 	}
-	if err := restoreCheckBackupPaths(root); err != nil {
-		return result, err
-	}
-	unlock, err := acquireBackupLock(root, false)
-	if err != nil {
-		return result, err
-	}
-	defer unlock()
+	defer tx.release()
 	if err := verifyRestoreTarget(root, manifest, target); err != nil {
 		return result, err
 	}
@@ -266,52 +210,34 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	if err != nil {
 		return result, err
 	}
-	result.Projects, err = planRestoreProjects(opts, manifest, protected)
-	if err != nil {
+
+	if err := tx.createStage(); err != nil {
 		return result, err
 	}
-
-	stage := backupRestoreStageDir(root)
-	if _, err := os.Lstat(stage); !os.IsNotExist(err) {
-		if err != nil {
-			return result, err
+	var rebind restoreRebind
+	defer func() {
+		tx.finish(ctx, &result, &err)
+		if err == nil && root != manifest.SourceBridgeHome {
+			rebind.installHooks(ctx, root, &result)
 		}
-		return result, fmt.Errorf("unfinished restore staging exists at %s; inspect it before retrying", stage)
-	}
-
-	if opts.StopRunning && target.mode != restoreReplace {
-		if err := h.stopForRestore(ctx, root); err != nil {
-			return result, err
-		}
-	}
-	if target.mode != restoreReplace {
-		if err := checkRestoreQuiescent(ctx, root); err != nil {
-			return result, err
-		}
-	} else {
+	}()
+	if target.mode == restoreReplace {
 		if !opts.StopRunning || opts.ExpectedStopSessionIDs == nil {
 			return result, errors.New("replacement requires a reviewed stop confirmation")
 		}
-	}
-	if err := os.Mkdir(stage, 0700); err != nil {
-		if os.IsExist(err) {
-			return result, fmt.Errorf("unfinished restore staging exists at %s; inspect it before retrying", stage)
-		}
-		return result, err
-	}
-	preserveStage := false
-	defer func() {
-		if !preserveStage {
-			if cleanupErr := os.RemoveAll(stage); cleanupErr != nil {
-				result.Warnings = append(result.Warnings, fmt.Sprintf("Remove the restore staging directory %s: %v", stage, cleanupErr))
+	} else {
+		if opts.StopRunning {
+			if err := h.stopForRestore(ctx, root); err != nil {
+				return result, err
 			}
 		}
-	}()
-	extract, next, prev := filepath.Join(stage, "extract"), filepath.Join(stage, "next"), filepath.Join(stage, "prev")
-	for _, path := range []string{extract, next, prev} {
-		if err := os.Mkdir(path, 0700); err != nil {
+		if err := checkRestoreQuiescent(ctx, root); err != nil {
 			return result, err
 		}
+	}
+	extract, next := filepath.Join(tx.stage, "extract"), tx.next
+	if err := os.Mkdir(extract, 0700); err != nil {
+		return result, err
 	}
 	extracted, extractedID, err := restoreExtractSnapshotHook(ctx, id, extract, list)
 	if err != nil {
@@ -327,11 +253,8 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	if err := stageRestoreState(ctx, payload, next, manifest); err != nil {
 		return result, err
 	}
-	if err := stageRestoreBackupConfig(root, next, opts, local, target, result.Projects); err != nil {
-		return result, err
-	}
 
-	rebind, err := readRestoreRebind(next, manifest)
+	rebind, err = readRestoreRebind(next, manifest)
 	if err != nil {
 		return result, err
 	}
@@ -349,17 +272,13 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	if result.Projects, err = planRestoreProjects(opts, manifest, protected); err != nil {
 		return result, err
 	}
-	if target.mode == restoreReplace && opts.ExpectedProjectTargets != nil &&
-		!restoreProjectsMatchTargets(result.Projects, opts.ExpectedProjectTargets) {
-		return result, errors.New("project restore targets changed after preview; review the replacement again")
+	if err := checkReviewedProjectTargets(opts, result.Projects); err != nil {
+		return result, err
 	}
-	if target.mode == restoreReplace && !opts.DryRun && opts.RestoreProjectsToNewDirs {
-		for _, project := range result.Projects {
-			if !project.WillWrite {
-				return result, fmt.Errorf("new project restore target is no longer available: %s", project.TargetPath)
-			}
-		}
+	if err := stageRestoreBackupConfig(root, next, opts, local, target, result.Projects); err != nil {
+		return result, err
 	}
+
 	overlays, err := planRestoreOverlays(extract, payload, home, opts, local, &result, &rebind)
 	if err != nil {
 		return result, err
@@ -370,24 +289,6 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		}
 	}
 	preserveCredentials := (target.mode == restoreRollback || target.mode == restoreReplace) && !manifest.IncludeCredentials
-	var replaceJournal *restoreReplaceJournal
-	if target.mode == restoreReplace {
-		journal, journalErr := writeReplaceRestoreJournal(root, stage, next, id, manifest, opts, preserveCredentials)
-		if journalErr != nil {
-			return result, journalErr
-		}
-		replaceJournal = &journal
-		replaceJournal.ManualSteps = append([]string(nil), result.ManualSteps...)
-		replaceJournal.Warnings = append([]string(nil), result.Warnings...)
-		if err := updateReplaceRestoreJournal(stage, *replaceJournal); err != nil {
-			return result, err
-		}
-		defer func() {
-			if !committed && !preserveStage {
-				_ = os.RemoveAll(filepath.Join(root, journal.ArchiveRel))
-			}
-		}()
-	}
 	if target.mode == restoreRollback && !opts.SkipPreSnapshot {
 		projectOverlays := 0
 		for _, plan := range result.Projects {
@@ -415,38 +316,11 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		result.PreRollbackSnapshot = pre.SnapshotID
 	}
 	if target.mode == restoreReplace {
-		if err := verifyRestoreTarget(root, manifest, target); err != nil {
-			return result, err
-		}
-		currentSessions, err := restoreStopSessionsHook(h, ctx, root)
-		if err != nil {
-			return result, err
-		}
-		if !sameRestoreStopSessionIDs(currentSessions, opts.ExpectedStopSessionIDs) {
-			return result, errors.New("the sessions to stop changed after preview; review the replacement again")
-		}
-		action, err := restoreManagedAction(root)
-		if err != nil || action == managedStopForeign || action == managedStopUnverifiable ||
-			(action == managedStopOwn) != opts.ExpectedStopManagedMagpie {
-			return result, errors.New("managed gateway stop requirements changed after preview; review the replacement again")
-		}
-		if err := restoreStopReviewedHook(h, ctx, root, opts.ExpectedStopSessionIDs); err != nil {
+		if err := tx.stopReviewed(ctx, h, manifest, target, opts.ExpectedStopSessionIDs, opts.ExpectedStopManagedMagpie); err != nil {
 			return result, err
 		}
 	}
-
-	unlockCommit, err := lockRestoreCommit(ctx, root)
-	if err != nil {
-		return result, err
-	}
-	defer unlockCommit()
-	if err := verifyRestoreTarget(root, manifest, target); err != nil {
-		return result, err
-	}
-	if err := checkRestoreQuiescent(ctx, root); err != nil {
-		return result, err
-	}
-	if err := ctx.Err(); err != nil {
+	if err := tx.lockCommit(ctx, manifest, target); err != nil {
 		return result, err
 	}
 	if _, err := restoreLocalBackupConfig(root, target.mode, opts); err != nil {
@@ -468,67 +342,26 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 			return result, err
 		}
 	}
-	if replaceJournal != nil {
-		if err := archiveReplaceProjectOverlays(ctx, root, stage, replaceJournal, overlays); err != nil {
+	if target.mode == restoreReplace {
+		paths, err := stagedRestoreSwapPaths(next, manifest, opts.SavePassword, preserveCredentials)
+		if err != nil {
 			return result, err
 		}
-		replaceJournal.Warnings = append([]string(nil), result.Warnings...)
-		if err := updateReplaceRestoreJournal(stage, *replaceJournal); err != nil {
+		if err := tx.prepareSwitch(result, opts.ReplacementJobID, paths); err != nil {
+			return result, err
+		}
+		if err := tx.archiveReplaceProjectOverlays(ctx, overlays); err != nil {
 			return result, err
 		}
 	}
-	var overlayChanges []restoreOverlayChange
-	defer func() {
-		if target.mode == restoreReplace {
-			if committed {
-				for i := len(overlayChanges) - 1; i >= 0; i-- {
-					if cleanupErr := overlayChanges[i].finish(true); cleanupErr != nil {
-						result.Warnings = append(result.Warnings, cleanupErr.Error())
-					}
-				}
-				return
-			}
-			for i := len(overlayChanges) - 1; i >= 0; i-- {
-				if cleanupErr := overlayChanges[i].finish(false); cleanupErr != nil {
-					err = errors.Join(err, cleanupErr)
-				}
-			}
-			if replaceJournal == nil {
-				return
-			}
-			archive, recovered, recoveryErr := recoverInterruptedReplace(root)
-			if recoveryErr != nil {
-				preserveStage = true
-				result.OldStateArchive = filepath.Join(stage, "prev")
-				result.Warnings = append(result.Warnings, fmt.Sprintf("Could not restore the previous workspace state; recovery data remains at %s: %v", stage, recoveryErr))
-				err = errors.Join(err, recoveryErr)
-			} else if recovered {
-				preserveStage = false
-				if archive != "" {
-					committed, result.OldStateArchive, err = true, archive, nil
-				}
-			}
-			return
-		}
-		for i := len(overlayChanges) - 1; i >= 0; i-- {
-			if cleanupErr := overlayChanges[i].finish(committed); cleanupErr != nil {
-				if committed {
-					result.Warnings = append(result.Warnings, cleanupErr.Error())
-				} else {
-					err = errors.Join(err, cleanupErr)
-				}
-			}
-		}
-	}()
 	for _, overlay := range overlays {
-		if err := ctx.Err(); err != nil {
-			return result, err
-		}
-		change, err := overlay.apply(ctx)
-		if change.root != nil || len(change.directories) != 0 {
-			overlayChanges = append(overlayChanges, change)
+		change, err := overlay.apply(ctx, tx.projectScratch())
+		tx.overlays = append(tx.overlays, change)
+		if target.mode == restoreReplace {
+			change.recordDirectories(tx.projectDirs)
 		}
 		if err != nil {
+			tx.undoOverlays = target.mode == restoreReplace
 			return result, err
 		}
 	}
@@ -543,35 +376,50 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		return result, err
 	}
 	if target.mode == restoreReplace {
-		preserveStage, err = swapRestoreState(root, next, prev, manifest, opts.SavePassword, preserveCredentials, restoreReplaceRename)
-		if err != nil {
-			return result, err
-		}
-		replaceJournal.Phase = "committed"
-		if err = updateReplaceRestoreJournal(stage, *replaceJournal); err != nil {
-			replaceJournal.Phase = "switching"
-			return result, err
-		}
-		committed = true
-		result.OldStateArchive, err = archiveReplacedState(root, stage, prev, *replaceJournal)
-		if err != nil {
-			preserveStage = true
-			result.OldStateArchive = filepath.Join(stage, "prev")
-			result.Warnings = append(result.Warnings, fmt.Sprintf("The replacement is active, but its old-state archive needs recovery at %s: %v", result.OldStateArchive, err))
-			return result, err
-		}
-		preserveStage = false
-	} else {
-		preserveStage, err = swapRestoreState(root, next, prev, manifest, opts.SavePassword, preserveCredentials, os.Rename)
+		return result, tx.switchState()
 	}
+	tx.keepStage, err = swapRestoreState(root, next, tx.prev, manifest, opts.SavePassword, preserveCredentials, os.Rename)
+	tx.committed = err == nil
+	return result, err
+}
+
+func checkReviewedProjectTargets(opts restoreOptions, projects []restoreProjectPlan) error {
+	if opts.ReplaceCurrentWorkspace {
+		if opts.ExpectedProjectTargets != nil && !restoreProjectsMatchTargets(projects, opts.ExpectedProjectTargets) {
+			return errors.New("project restore targets changed after preview; review the replacement again")
+		}
+		if !opts.DryRun && opts.RestoreProjectsToNewDirs {
+			for _, project := range projects {
+				if !project.WillWrite {
+					return fmt.Errorf("new project restore target is no longer available: %s", project.TargetPath)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (h harborService) reviewReplacementStop(ctx context.Context, root string, result *restoreResult, sessions []string, magpie, confirmed bool) error {
+	var err error
+	result.StopSessions, err = restoreStopSessionsHook(h, ctx, root)
 	if err != nil {
-		return result, err
+		return err
 	}
-	committed = true
-	if root != manifest.SourceBridgeHome {
-		rebind.installHooks(ctx, root, &result)
+	action, err := restoreManagedAction(root)
+	if err != nil {
+		return err
 	}
-	return result, nil
+	if action == managedStopForeign || action == managedStopUnverifiable {
+		return errors.New("managed Magpie ownership is foreign or unverifiable; inspect it before replacing the workspace")
+	}
+	result.StopManagedMagpie = action == managedStopOwn
+	if sessions != nil && !slices.Equal(restoreSessionIDs(result.StopSessions), sortedRestoreIDs(sessions)) {
+		return errors.New("the sessions to stop changed after preview; review the replacement again")
+	}
+	if confirmed && (sessions == nil || result.StopManagedMagpie != magpie) {
+		return errors.New("replacement requires a reviewed stop list and matching managed gateway stop requirements")
+	}
+	return nil
 }
 
 func restoreLocalBackupConfig(root, mode string, opts restoreOptions) (backupConfig, error) {
@@ -723,15 +571,8 @@ func classifyRestoreTargetMode(root string, m backupManifest, setup map[string]b
 		t.initial[e.Name()] = true
 	}
 	if t.initial[".agent-harbor-bridge"] {
-		f, err := openPrivateRegularReadOnly(filepath.Join(root, ".agent-harbor-bridge"), 64)
-		if err != nil {
+		if err := checkRestoreOwnershipMarker(root); err != nil {
 			return t, err
-		}
-		info, statErr := f.Stat()
-		data, err := io.ReadAll(f)
-		_ = f.Close()
-		if statErr != nil || info.Mode().Perm() != 0600 || err != nil || string(data) != "agent-harbor-bridge-state-v1\n" {
-			return t, errors.New("invalid bridge state ownership marker")
 		}
 	}
 	var remote remoteWorkspace
@@ -800,6 +641,20 @@ func classifyRestoreTargetMode(root string, m backupManifest, setup map[string]b
 	return t, nil
 }
 
+func checkRestoreOwnershipMarker(root string) error {
+	f, err := openPrivateRegularReadOnly(filepath.Join(root, ".agent-harbor-bridge"), 64)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, statErr := f.Stat()
+	data, err := io.ReadAll(f)
+	if statErr != nil || info.Mode().Perm() != 0600 || err != nil || string(data) != "agent-harbor-bridge-state-v1\n" {
+		return errors.New("invalid bridge state ownership marker")
+	}
+	return nil
+}
+
 func readRestoreRegistry(root string) (profileRegistry, error) {
 	var r profileRegistry
 	err := readRestoreJSON(filepath.Join(root, "profiles.json"), &r)
@@ -818,9 +673,8 @@ func verifyRestoreTarget(root string, manifest backupManifest, expected restoreT
 	if err != nil {
 		return err
 	}
-	if current.mode != expected.mode || (expected.mode == restoreReplace && current.workspaceID != expected.workspaceID) ||
-		(expected.mode != restoreReplace && current.workspaceID != "" && current.workspaceID != expected.workspaceID) ||
-		(expected.initial["remote-context.json"] && current.workspaceID != expected.workspaceID) {
+	if current.mode != expected.mode || current.workspaceID != expected.workspaceID &&
+		(expected.mode == restoreReplace || current.workspaceID != "" || expected.initial["remote-context.json"]) {
 		return errors.New("restore workspace identity changed; review the target again")
 	}
 	return nil
@@ -1370,10 +1224,15 @@ func restoreManagedAction(root string) (string, error) {
 	return managedStopAction(record, probe, probeFacts(probe)), nil
 }
 
-func checkRestoreQuiescent(ctx context.Context, root string) error {
+func checkRestoreQuiescent(ctx context.Context, root string, previous ...string) error {
+	roots := append([]string{root}, previous...)
 	var sessions []session
-	if err := readRestoreJSON(filepath.Join(root, "sessions.json"), &sessions); err != nil && !os.IsNotExist(err) {
-		return err
+	for _, dir := range roots {
+		var saved []session
+		if err := readRestoreJSON(filepath.Join(dir, "sessions.json"), &saved); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		sessions = append(sessions, saved...)
 	}
 	entries, err := os.ReadDir(root)
 	if err != nil {
@@ -1433,15 +1292,17 @@ func checkRestoreQuiescent(ctx context.Context, root string) error {
 			}
 		}
 	}
-	action, err := restoreManagedAction(root)
-	if err != nil {
-		return err
-	}
-	switch action {
-	case managedStopOwn:
-		return errors.New("managed Magpie is running; stop it before restoring")
-	case managedStopForeign, managedStopUnverifiable:
-		return errors.New("managed Magpie ownership is foreign or unverifiable; inspect it before restoring")
+	for _, dir := range roots {
+		action, err := restoreManagedAction(dir)
+		if err != nil {
+			return err
+		}
+		switch action {
+		case managedStopOwn:
+			return errors.New("managed Magpie is running; stop it before restoring")
+		case managedStopForeign, managedStopUnverifiable:
+			return errors.New("managed Magpie ownership is foreign or unverifiable; inspect it before restoring")
+		}
 	}
 	return ctx.Err()
 }
@@ -1449,26 +1310,24 @@ func checkRestoreQuiescent(ctx context.Context, root string) error {
 var restoreStopEnvironment sync.Mutex
 
 func (h harborService) stopForRestore(ctx context.Context, root string) error {
-	return h.stopForRestoreExpected(ctx, root, nil)
-}
-
-func (h harborService) stopForRestoreReviewed(ctx context.Context, root string, expected []string) error {
-	return h.stopForRestoreExpected(ctx, root, expected)
+	return h.stopForRestoreExpected(ctx, root, nil, false)
 }
 
 func (h harborService) restoreStopSessions(ctx context.Context, root string) ([]restoreStopSession, error) {
+	views, err := h.restoreRunningViews(ctx, root)
+	return restoreStopSessionsFromViews(views), err
+}
+
+func (h harborService) restoreRunningViews(ctx context.Context, root string) ([]sessionView, error) {
 	var saved []session
 	if err := readRestoreJSON(filepath.Join(root, "sessions.json"), &saved); err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
+	// Listing a fresh workspace would initialize its session state.
 	if len(saved) == 0 {
-		return []restoreStopSession{}, nil
+		return nil, nil
 	}
-	views, err := h.ListContext(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return restoreStopSessionsFromViews(views), nil
+	return h.ListContext(ctx)
 }
 
 func restoreStopSessionsFromViews(views []sessionView) []restoreStopSession {
@@ -1483,20 +1342,6 @@ func restoreStopSessionsFromViews(views []sessionView) []restoreStopSession {
 	return result
 }
 
-func sameRestoreStopSessionIDs(sessions []restoreStopSession, expected []string) bool {
-	if expected == nil {
-		return false
-	}
-	actual := make([]string, 0, len(sessions))
-	for _, session := range sessions {
-		actual = append(actual, session.ID)
-	}
-	sort.Strings(actual)
-	expected = append([]string(nil), expected...)
-	sort.Strings(expected)
-	return slices.Equal(actual, expected)
-}
-
 func restoreSessionIDs(sessions []restoreStopSession) []string {
 	result := make([]string, 0, len(sessions))
 	for _, session := range sessions {
@@ -1506,7 +1351,7 @@ func restoreSessionIDs(sessions []restoreStopSession) []string {
 	return result
 }
 
-func (h harborService) stopForRestoreExpected(ctx context.Context, root string, expected []string) error {
+func (h harborService) stopForRestoreExpected(ctx context.Context, root string, expected []string, expectedMagpie bool) error {
 	restoreStopEnvironment.Lock()
 	defer restoreStopEnvironment.Unlock()
 	old, set := os.LookupEnv(suppressBackupHookEnv)
@@ -1524,29 +1369,23 @@ func (h harborService) stopForRestoreExpected(ctx context.Context, root string, 
 	if err != nil {
 		return err
 	}
+	if expected != nil && (action == managedStopOwn) != expectedMagpie {
+		return errors.New("managed gateway stop requirements changed before shutdown; review the replacement again")
+	}
 	if action == managedStopForeign || action == managedStopUnverifiable {
 		return errors.New("managed Magpie ownership is foreign or unverifiable; inspect it before restoring")
 	}
-	// Avoid calling the session service on a fresh workspace. It creates
-	// session locks and can populate legacy state as part of normal reads.
-	var sessions []session
-	if err := readRestoreJSON(filepath.Join(root, "sessions.json"), &sessions); err != nil && !os.IsNotExist(err) {
+	views, err := h.restoreRunningViews(ctx, root)
+	if err != nil {
 		return err
 	}
-	if len(sessions) != 0 {
-		views, err := h.ListContext(ctx)
-		if err != nil {
-			return err
-		}
-		active := restoreStopSessionsFromViews(views)
-		if expected != nil && !slices.Equal(restoreSessionIDs(active), sortedRestoreIDs(expected)) {
-			return errors.New("the sessions to stop changed before shutdown; review the replacement again")
-		}
-		for _, v := range views {
-			if !v.External && containsRestoreSessionID(expected, v.ID) && (v.Running || v.ProcessGroup > 1 && processGroupActive(v.ProcessGroup)) {
-				if err := h.stop(sessionApproval{Session: v.session, Observation: &v.Runtime, Confirmed: true}, false); err != nil {
-					return fmt.Errorf("stop session %s for restore: %w", v.ID, err)
-				}
+	if expected != nil && !slices.Equal(restoreSessionIDs(restoreStopSessionsFromViews(views)), sortedRestoreIDs(expected)) {
+		return errors.New("the sessions to stop changed before shutdown; review the replacement again")
+	}
+	for _, v := range views {
+		if !v.External && (expected == nil || slices.Contains(expected, v.ID)) && (v.Running || v.ProcessGroup > 1 && processGroupActive(v.ProcessGroup)) {
+			if err := h.stop(sessionApproval{Session: v.session, Observation: &v.Runtime, Confirmed: true}, false); err != nil {
+				return fmt.Errorf("stop session %s for restore: %w", v.ID, err)
 			}
 		}
 	}
@@ -1572,44 +1411,29 @@ func sortedRestoreIDs(ids []string) []string {
 	return result
 }
 
-func containsRestoreSessionID(expected []string, id string) bool {
-	if expected == nil {
-		return true
+func swapRestoreState(root, next, prev string, m backupManifest, savePassword, preserveCredentials bool, rename func(string, string) error) (bool, error) {
+	paths, err := stagedRestoreSwapPaths(next, m, savePassword, preserveCredentials)
+	if err != nil {
+		return false, err
 	}
-	return slices.Contains(expected, id)
+	state, err := restoreStateInventory(root, paths)
+	if err != nil {
+		return false, err
+	}
+	return swapRestorePaths(root, next, prev, state, rename)
 }
 
-func restoreStateSwapPaths(m backupManifest, savePassword, saveBackendEnv, preserveCredentials bool) []string {
-	paths := append(append([]string{}, restoreStatePaths...), "profiles", "backup/backup.json")
-	if savePassword {
-		paths = append(paths, "backup/repo.key")
+func stagedRestoreSwapPaths(next string, m backupManifest, savePassword, preserveCredentials bool) ([]string, error) {
+	_, err := os.Lstat(backupBackendEnvPath(next))
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
 	}
-	if saveBackendEnv {
-		paths = append(paths, "backup/backend.env")
-	}
-	if m.ManagedMagpie != nil && m.IncludeCredentials || preserveCredentials {
-		paths = append(paths, "magpie/bin/data", "magpie/home", "magpie/web.key", "magpie/instance.json")
-	}
-	return paths
+	return restoreStateSwapPaths(m, savePassword, err == nil, preserveCredentials), nil
 }
 
 // Stage every previous path before publishing any replacement. Reverse
 // completed renames on failure, keeping prev on disk if recovery itself fails.
-func swapRestoreState(root, next, prev string, m backupManifest, savePassword, preserveCredentials bool, rename func(string, string) error) (bool, error) {
-	_, err := os.Lstat(backupBackendEnvPath(next))
-	if err != nil && !os.IsNotExist(err) {
-		return false, err
-	}
-	paths := restoreStateSwapPaths(m, savePassword, err == nil, preserveCredentials)
-	return swapRestorePaths(root, next, prev, paths, rename)
-}
-
-func swapRestorePaths(root, next, prev string, paths []string, rename func(string, string) error) (bool, error) {
-	for _, rel := range paths {
-		if err := restoreCheckPath(filepath.Dir(filepath.Join(root, rel))); err != nil {
-			return false, err
-		}
-	}
+func swapRestorePaths(root, next, prev string, state []restoreReplaceJournalEntry, rename func(string, string) error) (bool, error) {
 	type move struct{ from, to string }
 	var moved []move
 	var created []string
@@ -1630,12 +1454,18 @@ func swapRestorePaths(root, next, prev string, paths []string, rename func(strin
 		return false, cause
 	}
 	for _, pair := range [][2]string{{root, prev}, {next, root}} {
-		for _, rel := range paths {
+		for _, item := range state {
+			rel := item.Path
 			from, to := filepath.Join(pair[0], rel), filepath.Join(pair[1], rel)
-			if _, err := os.Lstat(from); os.IsNotExist(err) {
+			if pair[0] == root && !item.HadOld {
 				continue
-			} else if err != nil {
-				return undo(err)
+			}
+			if pair[0] == next {
+				if _, err := os.Lstat(from); os.IsNotExist(err) {
+					continue
+				} else if err != nil {
+					return undo(err)
+				}
 			}
 			if err := makeRestoreDirectories(filepath.Dir(to), &created); err != nil {
 				return undo(err)
@@ -1651,21 +1481,9 @@ func swapRestorePaths(root, next, prev string, paths []string, rename func(strin
 		dirs[filepath.Dir(op.from)] = true
 		dirs[filepath.Dir(op.to)] = true
 	}
-	var ordered []string
-	for dir := range dirs {
-		ordered = append(ordered, dir)
-	}
-	sort.Strings(ordered)
-	for _, dir := range ordered {
-		f, err := os.Open(dir)
-		if err != nil {
-			return undo(err)
-		}
-		err = f.Sync()
-		_ = f.Close()
-		if err != nil {
-			return undo(err)
-		}
+	recordCreatedRestoreDirs(dirs, created)
+	if err := syncRestoreDirectories(dirs, false); err != nil {
+		return undo(err)
 	}
 	return false, nil
 }

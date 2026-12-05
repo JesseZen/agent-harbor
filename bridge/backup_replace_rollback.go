@@ -4,12 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
-	"time"
 )
 
 func summarizeArchivedProjects(files []restoreReplaceProjectFile) []restoreProjectPlan {
@@ -51,123 +52,54 @@ func (h harborService) RestoreReplacementArchive(ctx context.Context, jobID, rol
 	if err != nil {
 		return restoreResult{}, err
 	}
-	_, archive, archiveRoot, err := replacementArchiveForJob(root, jobID)
-	if err != nil {
-		return restoreResult{}, err
+	tx := restoreTransaction{root: root}
+	if confirmed {
+		if err := tx.lockParent(false); err != nil {
+			return result, err
+		}
+		defer tx.closeParent()
+		if err := tx.lockBackup(true, false); err != nil {
+			return result, err
+		}
+		defer tx.release()
 	}
-	current, err := readRestoreRegistry(root)
+	archive, archiveRoot, err := replacementArchiveForJob(root, jobID)
 	if err != nil {
-		return restoreResult{}, err
+		return result, err
+	}
+	manifest := backupManifest{SourceWorkspaceID: archive.SourceWorkspaceID}
+	target, err := classifyRestoreTargetMode(root, manifest, nil, true)
+	if err != nil {
+		return result, err
 	}
 	if !validID(targetWorkspaceID) {
-		targetWorkspaceID = current.WorkspaceID
+		targetWorkspaceID = target.workspaceID
 	}
-	if current.WorkspaceID != targetWorkspaceID || archive.WorkspaceID != targetWorkspaceID {
-		return restoreResult{}, errors.New("current workspace identity changed; review the rollback again")
-	}
-	if remote, err := readRemoteWorkspace(root); err == nil && remote.ID != targetWorkspaceID {
-		return restoreResult{}, errors.New("remote workspace identity does not match the current Harbor workspace")
-	} else if err != nil && !os.IsNotExist(err) {
-		return restoreResult{}, err
-	}
-	stopSessions, err := restoreStopSessionsHook(h, ctx, root)
-	if err != nil {
-		return restoreResult{}, err
-	}
-	action, err := restoreManagedAction(root)
-	if err != nil {
-		return restoreResult{}, err
-	}
-	if action == managedStopForeign || action == managedStopUnverifiable {
-		return restoreResult{}, errors.New("managed Magpie ownership is foreign or unverifiable; inspect it before rollback")
+	if target.workspaceID != targetWorkspaceID || archive.WorkspaceID != targetWorkspaceID {
+		return result, errors.New("current workspace identity changed; review the rollback again")
 	}
 	result = restoreResult{Mode: restoreReplace, SnapshotID: archive.SnapshotID,
 		ShortID: shortBackupID("", archive.SnapshotID), SourceWorkspaceID: archive.SourceWorkspaceID,
-		TargetWorkspaceID: targetWorkspaceID, TargetBridgeHome: root, StopSessions: stopSessions,
-		StopManagedMagpie: action == managedStopOwn, WriteAuthorized: false,
-		ManualSteps: append([]string(nil), archive.ManualSteps...), Warnings: append([]string(nil), archive.Warnings...)}
-	projectCounts := map[string]int{}
-	for _, file := range archive.ProjectFiles {
-		projectCounts[file.Directory]++
-	}
-	for directory, count := range projectCounts {
-		result.Projects = append(result.Projects, restoreProjectPlan{SourcePath: directory, TargetPath: directory,
-			FileCount: count, WillWrite: true, ExistingNonEmpty: true})
-	}
-	sort.Slice(result.Projects, func(i, j int) bool { return result.Projects[i].TargetPath < result.Projects[j].TargetPath })
-	if !confirmed {
-		return result, nil
-	}
-	if expectedSessions == nil || !sameRestoreStopSessionIDs(stopSessions, expectedSessions) || result.StopManagedMagpie != expectedMagpie {
-		return result, errors.New("sessions or managed gateway changed after rollback preview; review it again")
+		TargetWorkspaceID: targetWorkspaceID, TargetBridgeHome: root,
+		ManualSteps: archive.ManualSteps, Warnings: archive.Warnings, Projects: summarizeArchivedProjects(archive.ProjectFiles)}
+	if err := h.reviewReplacementStop(ctx, root, &result, expectedSessions, expectedMagpie, confirmed); err != nil || !confirmed {
+		return result, err
 	}
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
-	parent := filepath.Dir(root)
-	parentFile, _, _, err := openVerifiedDirectory(parent, false)
-	if err != nil {
-		return result, err
-	}
-	defer parentFile.Close()
-	if err := syscall.Flock(int(parentFile.Fd()), syscall.LOCK_EX); err != nil {
-		return result, err
-	}
-	if err := verifyReplacementRollbackTarget(root, targetWorkspaceID); err != nil {
-		return result, err
-	}
-	unlockBackup, err := acquireBackupLock(root, false)
-	if err != nil {
-		return result, err
-	}
-	defer unlockBackup()
-	if err := verifyReplacementRollbackTarget(root, targetWorkspaceID); err != nil {
-		return result, err
-	}
 	local, ok, err := readBackupConfig(root)
-	if err != nil || !ok {
-		if err == nil {
-			err = errBackupNotConfigured
-		}
+	if err != nil {
 		return result, err
 	}
-	stage := backupRestoreStageDir(root)
-	if _, err := os.Lstat(stage); !os.IsNotExist(err) {
-		if err != nil {
-			return result, err
-		}
-		return result, fmt.Errorf("unfinished restore staging exists at %s; inspect it before rollback", stage)
+	if !ok {
+		return result, errBackupNotConfigured
 	}
-	if err := os.Mkdir(stage, 0700); err != nil {
+	if err := tx.createStage(); err != nil {
 		return result, err
 	}
-	var archiveRel string
-	keepStage, journalWritten, committed := false, false, false
-	defer func() {
-		if journalWritten && !committed && !keepStage {
-			archive, recovered, recoveryErr := recoverInterruptedReplace(root)
-			if recoveryErr != nil {
-				keepStage = true
-				result.Warnings = append(result.Warnings, fmt.Sprintf("Rollback recovery data remains at %s: %v", stage, recoveryErr))
-				err = errors.Join(err, recoveryErr)
-			} else if recovered && archive != "" {
-				committed, result.OldStateArchive, err = true, archive, nil
-			}
-		}
-		if !keepStage {
-			if !committed && archiveRel != "" {
-				_ = os.RemoveAll(filepath.Join(root, archiveRel))
-			}
-			_ = os.RemoveAll(stage)
-		}
-	}()
-	next, prev := filepath.Join(stage, "next"), filepath.Join(stage, "prev")
-	if err := os.Mkdir(next, 0700); err != nil {
-		return result, err
-	}
-	if err := os.Mkdir(prev, 0700); err != nil {
-		return result, err
-	}
+	defer tx.finish(ctx, &result, &err)
+	next := tx.next
 	projectStage := filepath.Join(next, "rollback-projects")
 	rollbackArchive := archive
 	rollbackArchive.ProjectFiles = append([]restoreReplaceProjectFile(nil), archive.ProjectFiles...)
@@ -176,24 +108,19 @@ func (h harborService) RestoreReplacementArchive(ctx context.Context, jobID, rol
 			continue
 		}
 		source := filepath.Join(archiveRoot, file.ArchivePath)
-		if err := restoreCheckPath(filepath.Dir(source)); err != nil {
+		if err := checkRestoreProjectArchiveFile(source); err != nil {
 			return result, err
 		}
-		info, err := os.Lstat(source)
-		if err != nil {
-			return result, fmt.Errorf("replacement project archive is missing %s: %w", file.Path, err)
-		}
-		if !info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
-			return result, fmt.Errorf("replacement project archive is not a regular file: %s", file.Path)
-		}
-		stagedPath := filepath.Join("projects", fmt.Sprintf("%d", i), file.Path)
+		stagedPath := filepath.Join("projects", fmt.Sprint(i))
 		if err := copyRestoreTree(ctx, source, filepath.Join(projectStage, stagedPath), true); err != nil {
 			return result, err
 		}
 		rollbackArchive.ProjectFiles[i].ArchivePath = stagedPath
 	}
 	stateRoot := filepath.Join(archiveRoot, "state")
+	var paths []string
 	for _, item := range archive.Paths {
+		paths = append(paths, item.Path)
 		if item.HadOld {
 			if err := stageRestorePath(ctx, filepath.Join(stateRoot, item.Path), filepath.Join(next, item.Path)); err != nil {
 				return result, err
@@ -204,11 +131,9 @@ func (h harborService) RestoreReplacementArchive(ctx context.Context, jobID, rol
 	if err != nil || nextRegistry.WorkspaceID != targetWorkspaceID {
 		return result, errors.New("rollback archive does not belong to the current workspace")
 	}
-	var sessions []session
-	if err := readRestoreJSON(filepath.Join(next, "sessions.json"), &sessions); err != nil && !os.IsNotExist(err) {
+	if err := rebindArchivedProfiles(root, next, nextRegistry, &result); err != nil {
 		return result, err
 	}
-	result.ReboundProfiles, result.RestoredSessions = len(nextRegistry.Profiles), len(sessions)
 	local.WriteAuthorized, local.ScheduleMinutes, local.WriterWorkspaceID = false, 0, targetWorkspaceID
 	if err := os.MkdirAll(backupRootDir(next), 0700); err != nil {
 		return result, err
@@ -216,177 +141,77 @@ func (h harborService) RestoreReplacementArchive(ctx context.Context, jobID, rol
 	if err := writeRestoreJSON(backupConfigPath(next), local); err != nil {
 		return result, err
 	}
-	archiveID, err := opaqueProfileID()
-	if err != nil {
+	if err := tx.stopReviewed(ctx, h, manifest, target, expectedSessions, expectedMagpie); err != nil {
 		return result, err
 	}
-	archiveRel = filepath.Join("backup", "replace-archives", archiveID)
-	journal := restoreReplaceJournal{Version: restoreReplaceJournalVersion, Phase: "switching",
-		SnapshotID: archive.SnapshotID, JobID: rollbackJobID, SourceWorkspaceID: archive.SourceWorkspaceID,
-		TargetWorkspaceID: targetWorkspaceID, ArchiveRel: archiveRel,
-		CreatedAt: time.Now().UTC(), ProjectDirectoriesToRestore: append([]string(nil), archive.ProjectDirectoriesToRemove...)}
-	for _, item := range archive.Paths {
-		_, statErr := os.Lstat(filepath.Join(root, item.Path))
-		if statErr != nil && !os.IsNotExist(statErr) {
-			return result, statErr
-		}
-		journal.Paths = append(journal.Paths, restoreReplaceJournalEntry{Path: item.Path, HadOld: statErr == nil})
-	}
-	archiveTarget := filepath.Join(root, journal.ArchiveRel)
-	if err := updateReplaceRestoreJournal(stage, journal); err != nil {
+	if err := tx.lockCommit(ctx, manifest, target); err != nil {
 		return result, err
 	}
-	journalWritten = true
-	if err := verifyReplacementRollbackTarget(root, targetWorkspaceID); err != nil {
+	if err := tx.prepareSwitch(result, rollbackJobID, paths); err != nil {
 		return result, err
 	}
-	currentSessions, err := restoreStopSessionsHook(h, ctx, root)
-	if err != nil || !sameRestoreStopSessionIDs(currentSessions, expectedSessions) {
-		return result, errors.New("sessions to stop changed after rollback preview; review it again")
-	}
-	currentAction, err := restoreManagedAction(root)
-	if err != nil || currentAction == managedStopForeign || currentAction == managedStopUnverifiable ||
-		(currentAction == managedStopOwn) != expectedMagpie {
-		return result, errors.New("managed gateway stop requirements changed after rollback preview; review it again")
-	}
-	if err := restoreStopReviewedHook(h, ctx, root, expectedSessions); err != nil {
+	if err := tx.archiveRollbackProjects(ctx, archive); err != nil {
 		return result, err
 	}
-	unlockCommit, err := lockRestoreCommit(ctx, root)
-	if err != nil {
+	if err := applyReplacementArchiveProjects(ctx, projectStage, rollbackArchive.ProjectFiles,
+		tx.journal.ProjectDirectories, tx.journal.ProjectDirectoriesToRestore, tx.projectDirs, false); err != nil {
 		return result, err
 	}
-	defer unlockCommit()
-	if err := verifyReplacementRollbackTarget(root, targetWorkspaceID); err != nil {
-		return result, err
-	}
-	if err := checkRestoreQuiescent(ctx, root); err != nil {
-		return result, err
-	}
-	if err := os.MkdirAll(archiveTarget, 0700); err != nil {
-		return result, err
-	}
-	for i, file := range archive.ProjectFiles {
-		if err := ctx.Err(); err != nil {
-			return result, err
-		}
-		target := filepath.Join(file.Directory, file.Path)
-		if err := restoreCheckPath(filepath.Dir(target)); err != nil {
-			return result, err
-		}
-		info, statErr := os.Lstat(target)
-		if statErr != nil && !os.IsNotExist(statErr) {
-			return result, statErr
-		}
-		previous := restoreReplaceProjectFile{Directory: file.Directory, Path: file.Path, HadOld: statErr == nil}
-		if previous.HadOld {
-			if !info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
-				return result, fmt.Errorf("rollback project destination is not a regular file: %s", target)
-			}
-			if info.Mode().IsRegular() {
-				previous.Mode = uint32(info.Mode().Perm())
-			}
-			previous.ArchivePath = filepath.Join("projects", fmt.Sprintf("%d", i), file.Path)
-			if err := copyRestoreTree(ctx, target, filepath.Join(archiveTarget, previous.ArchivePath), true); err != nil {
-				return result, err
-			}
-		}
-		journal.ProjectFiles = append(journal.ProjectFiles, previous)
-		if err := updateReplaceRestoreJournal(stage, journal); err != nil {
-			return result, err
-		}
-	}
-	if err := applyReplacementArchiveProjects(ctx, projectStage, rollbackArchive, &journal, stage); err != nil {
-		return result, err
-	}
-	paths := make([]string, 0, len(archive.Paths))
-	for _, item := range archive.Paths {
-		paths = append(paths, item.Path)
-	}
-	if _, err := swapRestorePaths(root, next, prev, paths, restoreReplaceRename); err != nil {
-		return result, err
-	}
-	journal.Phase = "committed"
-	if err := updateReplaceRestoreJournal(stage, journal); err != nil {
-		journal.Phase = "switching"
-		return result, err
-	}
-	committed = true
-	result.OldStateArchive, err = archiveReplacedState(root, stage, prev, journal)
-	if err != nil {
-		keepStage = true
-		return result, err
-	}
-	keepStage = false
-	return result, nil
+	return result, tx.switchState()
 }
 
-func verifyReplacementRollbackTarget(root, expectedWorkspaceID string) error {
-	registry, err := readRestoreRegistry(root)
-	if err != nil {
-		return err
-	}
-	if registry.WorkspaceID != expectedWorkspaceID {
-		return errors.New("current workspace identity changed; review the rollback again")
-	}
-	if remote, err := readRemoteWorkspace(root); err == nil && remote.ID != expectedWorkspaceID {
-		return errors.New("remote workspace identity does not match the current Harbor workspace")
-	} else if err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	return nil
-}
-
-func applyReplacementArchiveProjects(ctx context.Context, archiveRoot string, archive restoreReplaceArchive, journal *restoreReplaceJournal, stage string) error {
+func (t *restoreTransaction) archiveRollbackProjects(ctx context.Context, archive restoreReplaceArchive) error {
+	create, remove := map[string]bool{}, map[string]bool{}
 	for _, directory := range archive.ProjectDirectoriesToCreate {
-		if _, err := os.Lstat(directory); os.IsNotExist(err) {
-			journal.ProjectDirectories = append(journal.ProjectDirectories, directory)
-			if err := updateReplaceRestoreJournal(stage, *journal); err != nil {
-				return err
-			}
-			if err := os.MkdirAll(directory, 0700); err != nil {
-				return err
-			}
-		} else if err != nil {
+		if err := recordMissingProjectDirs(directory, create); err != nil {
 			return err
 		}
 	}
 	for _, file := range archive.ProjectFiles {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		target := filepath.Join(file.Directory, file.Path)
-		if err := restoreCheckPath(filepath.Dir(target)); err != nil {
+		if err := t.archiveProjectFile(ctx, file.Directory, file.Path); err != nil {
 			return err
 		}
 		if file.HadOld {
-			source := filepath.Join(archiveRoot, file.ArchivePath)
-			if err := checkRestoreProjectArchiveFile(source); err != nil {
+			if err := recordMissingProjectDirs(filepath.Dir(filepath.Join(file.Directory, file.Path)), create); err != nil {
 				return err
 			}
-			if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
-				return err
-			}
-			if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
-				return err
-			}
-			if err := restoreReplaceProjectFileFromArchive(ctx, source, target, file); err != nil {
-				return err
-			}
-		} else if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
+		}
+	}
+	for _, directory := range archive.ProjectDirectoriesToRemove {
+		if err := restoreCheckPath(directory); err != nil {
+			return err
+		}
+		if _, err := os.Lstat(directory); err == nil {
+			remove[directory] = true
+		} else if !os.IsNotExist(err) {
 			return err
 		}
 	}
-	for i := len(archive.ProjectDirectoriesToRemove) - 1; i >= 0; i-- {
-		directory := archive.ProjectDirectoriesToRemove[i]
-		if err := restoreCheckPath(filepath.Dir(directory)); err != nil {
+	t.journal.ProjectDirectories = slices.Sorted(maps.Keys(create))
+	t.journal.ProjectDirectoriesToRestore = slices.Sorted(maps.Keys(remove))
+	return t.flushProjectJournal()
+}
+
+func applyReplacementArchiveProjects(ctx context.Context, archiveRoot string, files []restoreReplaceProjectFile, create, remove []string, dirs map[string]bool, recovering bool) error {
+	for _, directory := range create {
+		if err := makeRestoreProjectDirs(directory, dirs); err != nil {
 			return err
 		}
-		journal.ProjectDirectoriesToRestore = append(journal.ProjectDirectoriesToRestore, directory)
-		if err := updateReplaceRestoreJournal(stage, *journal); err != nil {
+		dirs[filepath.Dir(directory)] = true
+	}
+	if err := restoreReplacedProjectFiles(ctx, archiveRoot, files, dirs, recovering); err != nil {
+		return err
+	}
+	for _, directory := range slices.Backward(slices.Sorted(slices.Values(remove))) {
+		if err := restoreCheckPath(directory); err != nil {
 			return err
 		}
-		if err := os.Remove(directory); err != nil && !os.IsNotExist(err) {
+		err := os.Remove(directory)
+		if err == nil || os.IsNotExist(err) {
+			delete(dirs, directory)
+			dirs[filepath.Dir(directory)] = true
+		}
+		if err != nil && !os.IsNotExist(err) && !(recovering && errors.Is(err, syscall.ENOTEMPTY)) {
 			return err
 		}
 	}

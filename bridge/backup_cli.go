@@ -232,19 +232,10 @@ func backupCommand(args []string) error {
 			if *jobID == "" {
 				return nil, "", errors.New("--job-id is required")
 			}
-			root, err := bridgeHome()
+			plan, err := service.RestoreReplacementArchive(ctx, *jobID, "", "", nil, false, false)
 			if err != nil {
 				return nil, "", err
 			}
-			job, archive, _, err := replacementArchiveForJob(root, *jobID)
-			if err != nil {
-				return nil, "", err
-			}
-			plan, err := service.RestoreReplacementArchive(ctx, *jobID, "", job.Request.TargetWorkspaceID, nil, false, false)
-			if err != nil {
-				return nil, "", err
-			}
-			plan.Projects = summarizeArchivedProjects(archive.ProjectFiles)
 			if !*yes {
 				return plan, formatReplacementRollbackPreview(plan) + "Pass --yes to start this server-side rollback.\n", nil
 			}

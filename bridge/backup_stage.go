@@ -18,6 +18,58 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const (
+	restoreProfilesPath = "profiles"
+	restoreRepoKeyPath  = "backup/repo.key"
+	restoreBackendPath  = "backup/backend.env"
+	restoreMagpieRecord = "magpie/instance.json"
+)
+
+var restoreStatePaths = []string{
+	"sessions.json", "session_organization.json", "session_responses.json",
+	"profiles.json", "magpie.json", "shortcuts.json", "workspace-hooks.json",
+	"cli-clients.json", "stopped-previews", "model-race", "backup/backup.json",
+}
+var restoreMagpiePaths = []string{"magpie/bin/data", "magpie/home", "magpie/web.key"}
+var restoreAllSwapPaths = restoreStateSwapPaths(backupManifest{}, true, true, true)
+
+func restoreStateSwapPaths(m backupManifest, savePassword, saveBackendEnv, preserveCredentials bool) []string {
+	paths := append(slices.Clone(restoreStatePaths), restoreProfilesPath)
+	if savePassword {
+		paths = append(paths, restoreRepoKeyPath)
+	}
+	if saveBackendEnv {
+		paths = append(paths, restoreBackendPath)
+	}
+	if m.ManagedMagpie != nil && m.IncludeCredentials || preserveCredentials {
+		paths = append(append(paths, restoreMagpiePaths...), restoreMagpieRecord)
+	}
+	return paths
+}
+
+func stageRestoreState(ctx context.Context, payload, next string, m backupManifest) error {
+	for _, source := range []string{"state", "state/backup", "magpie/bin"} {
+		if err := restoreCheckPath(filepath.Join(payload, source)); err != nil {
+			return err
+		}
+	}
+	for _, rel := range restoreStatePaths {
+		if err := stageRestorePath(ctx, filepath.Join(payload, "state", rel), filepath.Join(next, rel)); err != nil {
+			return err
+		}
+	}
+	paths := []string{restoreProfilesPath}
+	if m.ManagedMagpie != nil && m.IncludeCredentials {
+		paths = append(paths, restoreMagpiePaths...)
+	}
+	for _, rel := range paths {
+		if err := stageRestorePath(ctx, filepath.Join(payload, rel), filepath.Join(next, rel)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 var errBackupSpecialFile = errors.New("backup source is not a regular file")
 
 func openBackupRegular(path string) (*os.File, error) {

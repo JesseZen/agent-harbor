@@ -1373,9 +1373,9 @@ func replacementNotice(job backupReplaceJob) (string, bool) {
 		}
 		if archive != "" {
 			message += " Previous state: " + archive
-		}
-		if job.Request.JobID != "" {
-			message += fmt.Sprintf(" Use ah backup replace-rollback --job-id %s --yes to restore it.", job.Request.JobID)
+			if job.Request.JobID != "" {
+				message += fmt.Sprintf(" Use ah backup replace-rollback --job-id %s --yes to restore it.", job.Request.JobID)
+			}
 		}
 		if job.Result != nil && len(job.Result.ManualSteps) > 0 {
 			message += fmt.Sprintf(" Review %d client or connection item(s) before resuming.", len(job.Result.ManualSteps))

@@ -4,9 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strconv"
+	"syscall"
 	"time"
 )
 
@@ -14,21 +19,25 @@ const restoreReplaceJournalVersion = 1
 
 var restoreReplaceRename = os.Rename
 
+type restoreReplaceMetadata struct {
+	Version           int                          `json:"version"`
+	SnapshotID        string                       `json:"snapshot_id"`
+	JobID             string                       `json:"job_id,omitempty"`
+	SourceWorkspaceID string                       `json:"source_workspace_id"`
+	CreatedAt         time.Time                    `json:"created_at"`
+	Paths             []restoreReplaceJournalEntry `json:"paths"`
+	ProjectFiles      []restoreReplaceProjectFile  `json:"project_files,omitempty"`
+	ManualSteps       []string                     `json:"manual_steps,omitempty"`
+	Warnings          []string                     `json:"warnings,omitempty"`
+}
+
 type restoreReplaceJournal struct {
-	Version                     int                          `json:"version"`
-	Phase                       string                       `json:"phase"`
-	SnapshotID                  string                       `json:"snapshot_id"`
-	JobID                       string                       `json:"job_id,omitempty"`
-	SourceWorkspaceID           string                       `json:"source_workspace_id"`
-	TargetWorkspaceID           string                       `json:"target_workspace_id"`
-	ArchiveRel                  string                       `json:"archive_rel"`
-	Paths                       []restoreReplaceJournalEntry `json:"paths"`
-	ProjectFiles                []restoreReplaceProjectFile  `json:"project_files,omitempty"`
-	ProjectDirectories          []string                     `json:"project_directories,omitempty"`
-	ProjectDirectoriesToRestore []string                     `json:"project_directories_to_restore,omitempty"`
-	ManualSteps                 []string                     `json:"manual_steps,omitempty"`
-	Warnings                    []string                     `json:"warnings,omitempty"`
-	CreatedAt                   time.Time                    `json:"created_at"`
+	restoreReplaceMetadata
+	Phase                       string   `json:"phase"`
+	TargetWorkspaceID           string   `json:"target_workspace_id"`
+	ArchiveRel                  string   `json:"archive_rel"`
+	ProjectDirectories          []string `json:"project_directories,omitempty"`
+	ProjectDirectoriesToRestore []string `json:"project_directories_to_restore,omitempty"`
 }
 
 type restoreReplaceJournalEntry struct {
@@ -45,61 +54,216 @@ type restoreReplaceProjectFile struct {
 }
 
 type restoreReplaceArchive struct {
-	Version                    int                          `json:"version"`
-	SnapshotID                 string                       `json:"snapshot_id"`
-	JobID                      string                       `json:"job_id,omitempty"`
-	SourceWorkspaceID          string                       `json:"source_workspace_id"`
-	WorkspaceID                string                       `json:"workspace_id"`
-	CreatedAt                  time.Time                    `json:"created_at"`
-	StateDirectory             string                       `json:"state_directory"`
-	Paths                      []restoreReplaceJournalEntry `json:"paths"`
-	ProjectFiles               []restoreReplaceProjectFile  `json:"project_files,omitempty"`
-	ProjectDirectoriesToRemove []string                     `json:"project_directories_to_remove,omitempty"`
-	ProjectDirectoriesToCreate []string                     `json:"project_directories_to_create,omitempty"`
-	ManualSteps                []string                     `json:"manual_steps,omitempty"`
-	Warnings                   []string                     `json:"warnings,omitempty"`
+	restoreReplaceMetadata
+	WorkspaceID                string   `json:"workspace_id"`
+	StateDirectory             string   `json:"state_directory"`
+	ProjectDirectoriesToRemove []string `json:"project_directories_to_remove,omitempty"`
+	ProjectDirectoriesToCreate []string `json:"project_directories_to_create,omitempty"`
 }
 
 func restoreReplaceJournalFile(stage string) string {
 	return filepath.Join(stage, "replace-journal.json")
 }
 
-func writeReplaceRestoreJournal(root, stage, next, snapshotID string, manifest backupManifest, opts restoreOptions, preserveCredentials bool) (restoreReplaceJournal, error) {
-	var journal restoreReplaceJournal
-	if !validID(opts.ExpectedTargetWorkspaceID) {
-		return journal, errors.New("replace journal requires a verified current workspace ID")
-	}
-	_, backendEnvErr := os.Lstat(backupBackendEnvPath(next))
-	if backendEnvErr != nil && !os.IsNotExist(backendEnvErr) {
-		return journal, backendEnvErr
-	}
-	paths := restoreStateSwapPaths(manifest, opts.SavePassword, backendEnvErr == nil, preserveCredentials)
-	archiveID, err := opaqueProfileID()
-	if err != nil {
-		return journal, err
-	}
-	journal = restoreReplaceJournal{
-		Version: restoreReplaceJournalVersion, Phase: "switching", SnapshotID: snapshotID, JobID: opts.ReplacementJobID,
-		SourceWorkspaceID: manifest.SourceWorkspaceID, TargetWorkspaceID: opts.ExpectedTargetWorkspaceID,
-		ArchiveRel: filepath.Join("backup", "replace-archives", archiveID), CreatedAt: time.Now().UTC(),
-	}
-	for _, rel := range paths {
-		if !filepath.IsLocal(rel) || filepath.Clean(rel) != rel {
-			return restoreReplaceJournal{}, errors.New("replace journal contains an unsafe state path")
-		}
-		_, err := os.Lstat(filepath.Join(root, rel))
-		if err != nil && !os.IsNotExist(err) {
-			return restoreReplaceJournal{}, err
-		}
-		journal.Paths = append(journal.Paths, restoreReplaceJournalEntry{Path: rel, HadOld: err == nil})
-	}
-	if err := writeRestoreJSON(restoreReplaceJournalFile(stage), journal); err != nil {
-		return restoreReplaceJournal{}, err
-	}
-	return journal, syncRestoreDirectory(stage)
+const replaceArchivesRel = "backup/replace-archives"
+
+type restoreTransaction struct {
+	root, stage, next, prev            string
+	parent                             *os.File
+	unlockBackup, unlockCommit         func()
+	overlays                           []restoreOverlayChange
+	journal                            restoreReplaceJournal
+	journalReady, committed, keepStage bool
+	undoOverlays                       bool
+	projectDirs                        map[string]bool
 }
 
-func syncRestoreDirectory(path string) error {
+func (t *restoreTransaction) lockParent(nonBlocking bool) error {
+	parent := filepath.Dir(t.root)
+	if err := os.MkdirAll(parent, 0700); err != nil {
+		return err
+	}
+	f, _, _, err := openVerifiedDirectory(parent, false)
+	if err != nil {
+		return err
+	}
+	flags := syscall.LOCK_EX
+	if nonBlocking {
+		flags |= syscall.LOCK_NB
+	}
+	if err := syscall.Flock(int(f.Fd()), flags); err != nil {
+		f.Close()
+		if nonBlocking && errors.Is(err, syscall.EWOULDBLOCK) {
+			return errBackupBusy
+		}
+		return err
+	}
+	t.parent = f
+	return nil
+}
+
+func (t *restoreTransaction) closeParent() { _ = t.parent.Close() }
+
+func checkInitializedRestoreRoot(root string) error {
+	f, _, info, err := openVerifiedDirectory(root, false)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if info.Mode().Perm() != 0700 {
+		return errors.New("restore target must be a private directory (mode 0700)")
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	return checkRestoreOwnershipMarker(root)
+}
+
+func (t *restoreTransaction) lockBackup(replace, nonBlocking bool) error {
+	checkRoot := ensureHome
+	if replace {
+		checkRoot = checkInitializedRestoreRoot
+	}
+	if err := checkRoot(t.root); err != nil {
+		return err
+	}
+	if err := restoreCheckBackupPaths(t.root); err != nil {
+		return err
+	}
+	var err error
+	t.unlockBackup, err = acquireBackupLock(t.root, nonBlocking)
+	return err
+}
+
+func (t *restoreTransaction) createStage() error {
+	t.stage = backupRestoreStageDir(t.root)
+	if err := os.Mkdir(t.stage, 0700); err != nil {
+		if os.IsExist(err) {
+			return fmt.Errorf("unfinished restore staging exists at %s; inspect it before retrying", t.stage)
+		}
+		return err
+	}
+	t.next, t.prev = filepath.Join(t.stage, "next"), filepath.Join(t.stage, "prev")
+	for _, dir := range []string{t.next, t.prev} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			return errors.Join(err, os.RemoveAll(t.stage))
+		}
+	}
+	return nil
+}
+
+func (t *restoreTransaction) stopReviewed(ctx context.Context, h harborService, manifest backupManifest, target restoreTarget, sessions []string, magpie bool) error {
+	if err := verifyRestoreTarget(t.root, manifest, target); err != nil {
+		return err
+	}
+	return restoreStopReviewedHook(h, ctx, t.root, sessions, magpie)
+}
+
+func (t *restoreTransaction) lockCommit(ctx context.Context, manifest backupManifest, target restoreTarget) error {
+	var err error
+	t.unlockCommit, err = lockRestoreCommit(ctx, t.root)
+	if err != nil {
+		return err
+	}
+	if err := verifyRestoreTarget(t.root, manifest, target); err != nil {
+		return err
+	}
+	return checkRestoreQuiescent(ctx, t.root)
+}
+
+func (t *restoreTransaction) prepareSwitch(result restoreResult, jobID string, paths []string) error {
+	if err := restoreCheckPath(filepath.Join(t.root, replaceArchivesRel)); err != nil {
+		return err
+	}
+	id, err := opaqueProfileID()
+	if err != nil {
+		return err
+	}
+	journal := restoreReplaceJournal{
+		restoreReplaceMetadata: restoreReplaceMetadata{Version: restoreReplaceJournalVersion, SnapshotID: result.SnapshotID,
+			JobID: jobID, SourceWorkspaceID: result.SourceWorkspaceID, CreatedAt: time.Now().UTC(),
+			ManualSteps: result.ManualSteps, Warnings: result.Warnings},
+		Phase: "switching", TargetWorkspaceID: result.TargetWorkspaceID, ArchiveRel: filepath.Join(replaceArchivesRel, id),
+	}
+	journal.Paths, err = restoreStateInventory(t.root, paths)
+	if err != nil {
+		return err
+	}
+	t.journal = journal
+	t.projectDirs = map[string]bool{}
+	return nil
+}
+
+func (t *restoreTransaction) switchState() error {
+	if err := syncRestoreDirectories(t.projectDirs, false); err != nil {
+		return err
+	}
+	if _, err := swapRestorePaths(t.root, t.next, t.prev, t.journal.Paths, restoreReplaceRename); err != nil {
+		return err
+	}
+	t.journal.Phase = "committed"
+	return updateReplaceRestoreJournal(t.stage, t.journal)
+}
+
+func (t *restoreTransaction) release() {
+	if t.unlockCommit != nil {
+		t.unlockCommit()
+	}
+	t.unlockBackup()
+}
+
+func (t *restoreTransaction) finish(ctx context.Context, result *restoreResult, runErr *error) {
+	if t.journalReady && !t.undoOverlays {
+		for _, change := range t.overlays {
+			if change.root != nil {
+				_ = change.root.Close()
+			}
+		}
+		// A failed writeStateFile may have already renamed the journal.
+		archive, err := t.recoverInterruptedReplace(context.WithoutCancel(ctx), *runErr != nil)
+		if archive != "" {
+			result.OldStateArchive, *runErr = archive, nil
+			if err := errors.Join(err, pruneReplaceArchives(t.root, archive)); err != nil {
+				result.Warnings = append(result.Warnings, err.Error())
+			}
+		} else if err != nil {
+			*runErr = errors.Join(*runErr, fmt.Errorf("restore recovery data remains at %s: %w", t.stage, err))
+		}
+		return
+	}
+	for _, change := range slices.Backward(t.overlays) {
+		if err := change.finish(t.committed); err != nil {
+			if t.committed {
+				result.Warnings = append(result.Warnings, err.Error())
+			} else {
+				*runErr = errors.Join(*runErr, err)
+				t.keepStage = t.keepStage || t.undoOverlays
+			}
+		}
+	}
+	if t.undoOverlays {
+		if err := syncRestoreDirectories(t.projectDirs, true); err != nil {
+			*runErr = errors.Join(*runErr, err)
+			t.keepStage = true
+		}
+	}
+	if !t.keepStage {
+		if err := os.RemoveAll(t.stage); err != nil {
+			result.Warnings = append(result.Warnings, fmt.Sprintf("Remove the restore staging directory %s: %v", t.stage, err))
+		}
+	}
+}
+
+func syncRestoreDirectories(dirs map[string]bool, allowMissing bool) error {
+	for _, dir := range slices.Backward(slices.Sorted(maps.Keys(dirs))) {
+		if err := syncRestoreDirectory(dir); err != nil && !(allowMissing && os.IsNotExist(err)) {
+			return err
+		}
+	}
+	return nil
+}
+
+var syncRestoreDirectory = func(path string) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -108,154 +272,230 @@ func syncRestoreDirectory(path string) error {
 	return errors.Join(err, f.Close())
 }
 
-func updateReplaceRestoreJournal(stage string, journal restoreReplaceJournal) error {
-	if err := writeRestoreJSON(restoreReplaceJournalFile(stage), journal); err != nil {
-		return err
-	}
-	return syncRestoreDirectory(stage)
+var updateReplaceRestoreJournal = func(stage string, journal restoreReplaceJournal) error {
+	return writeRestoreJSON(restoreReplaceJournalFile(stage), journal)
 }
 
 func archiveReplacedState(root, stage, prev string, journal restoreReplaceJournal) (string, error) {
 	archiveRoot := filepath.Join(root, journal.ArchiveRel)
+	if err := restoreCheckPath(archiveRoot); err != nil {
+		return "", err
+	}
 	if err := os.MkdirAll(archiveRoot, 0700); err != nil {
 		return "", err
 	}
-	paths := append([]restoreReplaceJournalEntry(nil), journal.Paths...)
-	sort.Slice(paths, func(i, j int) bool { return paths[i].Path < paths[j].Path })
 	archive := restoreReplaceArchive{
-		Version: restoreReplaceJournalVersion, SnapshotID: journal.SnapshotID, JobID: journal.JobID,
-		SourceWorkspaceID: journal.SourceWorkspaceID, WorkspaceID: journal.TargetWorkspaceID,
-		CreatedAt: journal.CreatedAt, StateDirectory: filepath.Join(journal.ArchiveRel, "state"), Paths: paths,
-		ProjectFiles:               journal.ProjectFiles,
-		ProjectDirectoriesToRemove: journal.ProjectDirectories,
-		ProjectDirectoriesToCreate: journal.ProjectDirectoriesToRestore,
-		ManualSteps:                journal.ManualSteps,
-		Warnings:                   journal.Warnings,
+		restoreReplaceMetadata: journal.restoreReplaceMetadata,
+		WorkspaceID:            journal.TargetWorkspaceID, StateDirectory: filepath.Join(journal.ArchiveRel, "state"),
+		ProjectDirectoriesToRemove: journal.ProjectDirectories, ProjectDirectoriesToCreate: journal.ProjectDirectoriesToRestore,
 	}
+	archive.Paths = slices.Clone(journal.Paths)
+	sort.Slice(archive.Paths, func(i, j int) bool { return archive.Paths[i].Path < archive.Paths[j].Path })
 	if err := writeRestoreJSON(filepath.Join(archiveRoot, "archive.json"), archive); err != nil {
 		return "", err
 	}
-	statePath := filepath.Join(archiveRoot, "state")
-	if _, err := os.Lstat(prev); err == nil {
-		if _, stateErr := os.Lstat(statePath); stateErr == nil {
-			return "", errors.New("replace archive state already exists")
-		} else if !os.IsNotExist(stateErr) {
-			return "", stateErr
-		}
-		if err := restoreReplaceRename(prev, statePath); err != nil {
+	for _, move := range [][2]string{{filepath.Join(stage, "projects"), filepath.Join(archiveRoot, "projects")},
+		{prev, filepath.Join(archiveRoot, "state")}} {
+		if _, err := os.Lstat(move[0]); os.IsNotExist(err) {
+			continue
+		} else if err != nil {
 			return "", err
 		}
-	} else if !os.IsNotExist(err) {
-		return "", err
-	} else if _, err := os.Lstat(statePath); os.IsNotExist(err) {
+		if _, err := os.Lstat(move[1]); !os.IsNotExist(err) {
+			return "", fmt.Errorf("cannot publish replacement archive directory %s: %w", move[1], errors.Join(err, os.ErrExist))
+		}
+		if err := restoreReplaceRename(move[0], move[1]); err != nil {
+			return "", err
+		}
+	}
+	if info, err := os.Lstat(filepath.Join(archiveRoot, "state")); err != nil || !info.IsDir() {
 		return "", errors.New("previous workspace state is missing from the replace archive")
 	}
-	if err := syncRestoreDirectory(archiveRoot); err != nil {
-		return "", err
+	for _, dir := range []string{archiveRoot, filepath.Dir(archiveRoot), backupRootDir(root)} {
+		if err := syncRestoreDirectory(dir); err != nil {
+			return "", err
+		}
 	}
 	journal.Phase = "archived"
-	if err := updateReplaceRestoreJournal(stage, journal); err != nil {
-		return "", err
-	}
-	return archiveRoot, nil
+	return archiveRoot, updateReplaceRestoreJournal(stage, journal)
 }
 
-func recoverInterruptedReplace(root string) (string, bool, error) {
-	stage := backupRestoreStageDir(root)
+func (t *restoreTransaction) recoverInterruptedReplace(ctx context.Context, retrySync bool) (string, error) {
+	stage := backupRestoreStageDir(t.root)
+	if err := restoreCheckPath(stage); err != nil {
+		return "", err
+	}
 	var journal restoreReplaceJournal
 	if err := readRestoreJSON(restoreReplaceJournalFile(stage), &journal); err != nil {
 		if os.IsNotExist(err) {
-			return "", false, fmt.Errorf("unfinished restore staging exists at %s; inspect it before retrying", stage)
+			return "", fmt.Errorf("unfinished restore staging exists at %s; inspect it before retrying", stage)
 		}
-		return "", false, err
+		return "", err
 	}
+	return t.recoverReplaceJournal(ctx, journal, retrySync)
+}
+
+func (t *restoreTransaction) recoverReplaceJournal(ctx context.Context, journal restoreReplaceJournal, retrySync bool) (string, error) {
+	root := t.root
+	stage := backupRestoreStageDir(root)
 	if err := validateReplaceRestoreJournal(journal); err != nil {
-		return "", false, err
-	}
-	if journal.Phase == "committed" || journal.Phase == "archived" {
-		archive, err := archiveReplacedState(root, stage, filepath.Join(stage, "prev"), journal)
-		if err != nil {
-			return "", false, fmt.Errorf("replacement completed but its old-state archive needs recovery at %s: %w", stage, err)
-		}
-		if err := os.RemoveAll(stage); err != nil {
-			return archive, true, err
-		}
-		return archive, true, nil
+		return "", err
 	}
 	if journal.Phase != "switching" {
-		return "", false, errors.New("replace journal has an unsupported transaction phase")
-	}
-	if err := restoreReplacedProjectFiles(root, journal); err != nil {
-		return "", false, err
-	}
-	for _, directory := range journal.ProjectDirectoriesToRestore {
-		if err := os.MkdirAll(directory, 0700); err != nil {
-			return "", false, err
+		if retrySync {
+			if err := syncRestoreDirectory(stage); err != nil {
+				return "", err
+			}
 		}
-	}
-	for i := len(journal.ProjectDirectories) - 1; i >= 0; i-- {
-		directory := journal.ProjectDirectories[i]
-		if err := restoreCheckPath(filepath.Dir(directory)); err != nil {
-			return "", false, err
+		archive := filepath.Join(root, journal.ArchiveRel)
+		var err error
+		if journal.Phase == "committed" {
+			archive, err = archiveReplacedState(root, stage, filepath.Join(stage, "prev"), journal)
+		} else if _, err := readReplaceArchive(root, archive); err != nil {
+			return "", err
 		}
-		if err := os.Remove(directory); err != nil && !os.IsNotExist(err) {
-			return "", false, err
+		if err != nil {
+			return archive, fmt.Errorf("replacement archive finalization needs recovery at %s: %w", stage, err)
 		}
+		if err := cleanupReplaceProjectScratch(journal, nil); err != nil {
+			log.Printf("warning: remove replacement project staging: %v", err)
+		}
+		return archive, os.RemoveAll(stage)
 	}
 	prev := filepath.Join(stage, "prev")
-	for i := len(journal.Paths) - 1; i >= 0; i-- {
-		item := journal.Paths[i]
-		current := filepath.Join(root, item.Path)
-		old := filepath.Join(prev, item.Path)
-		if item.HadOld {
-			if _, err := os.Lstat(old); err == nil {
-				if err := os.RemoveAll(current); err != nil {
-					return "", false, err
-				}
-				if err := os.MkdirAll(filepath.Dir(current), 0700); err != nil {
-					return "", false, err
-				}
-				if err := restoreReplaceRename(old, current); err != nil {
-					return "", false, err
-				}
-			} else if os.IsNotExist(err) {
-				if _, currentErr := os.Lstat(current); os.IsNotExist(currentErr) {
-					return "", false, fmt.Errorf("previous state for %s is missing from both target and restore journal", item.Path)
-				} else if currentErr != nil {
-					return "", false, currentErr
-				}
-			} else {
-				return "", false, err
-			}
-		} else if err := os.RemoveAll(current); err != nil {
-			return "", false, err
+	if t.unlockCommit == nil {
+		var err error
+		t.unlockCommit, err = lockRestoreCommit(ctx, root)
+		if err != nil {
+			return "", err
+		}
+		if err := verifyInterruptedReplaceTarget(root, prev, journal.TargetWorkspaceID); err != nil {
+			return "", err
+		}
+		if err := checkRestoreQuiescent(ctx, root, prev); err != nil {
+			return "", err
 		}
 	}
-	if err := syncRestoreDirectory(root); err != nil {
-		return "", false, err
+	dirs := map[string]bool{}
+	if err := cleanupReplaceProjectScratch(journal, dirs); err != nil {
+		return "", err
+	}
+	preimages := filepath.Join(root, journal.ArchiveRel)
+	if _, err := os.Lstat(filepath.Join(stage, "projects")); err == nil {
+		preimages = stage
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+	if err := restoreCheckPath(preimages); err != nil {
+		return "", err
+	}
+	if err := applyReplacementArchiveProjects(ctx, preimages,
+		journal.ProjectFiles, journal.ProjectDirectoriesToRestore, journal.ProjectDirectories, dirs, true); err != nil {
+		return "", err
+	}
+	if err := restorePreviousState(root, prev, journal.Paths, dirs); err != nil {
+		return "", err
+	}
+	if err := syncRestoreDirectories(dirs, true); err != nil {
+		return "", err
 	}
 	if err := os.RemoveAll(stage); err != nil {
-		return "", false, err
+		return "", err
 	}
-	return "", true, nil
+	if err := os.RemoveAll(filepath.Join(root, journal.ArchiveRel)); err != nil {
+		log.Printf("warning: remove incomplete replacement archive: %v", err)
+	}
+	return "", nil
+}
+
+func verifyInterruptedReplaceTarget(root, prev, workspaceID string) error {
+	if err := restoreCheckPath(prev); err != nil {
+		return err
+	}
+	registry, err := readRestoreRegistry(root)
+	if os.IsNotExist(err) {
+		registry, err = readRestoreRegistry(prev)
+	}
+	if err != nil {
+		return err
+	}
+	if registry.WorkspaceID != workspaceID {
+		return errors.New("current workspace identity differs from the interrupted replacement")
+	}
+	remote, err := readRemoteWorkspace(root)
+	if err == nil && remote.ID != workspaceID {
+		return errors.New("remote workspace identity differs from the interrupted replacement")
+	}
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
+}
+
+func restoreStateInventory(root string, paths []string) ([]restoreReplaceJournalEntry, error) {
+	var state []restoreReplaceJournalEntry
+	for _, rel := range paths {
+		path := filepath.Join(root, rel)
+		if err := restoreCheckPath(filepath.Dir(path)); err != nil {
+			return nil, err
+		}
+		_, err := os.Lstat(path)
+		if err != nil && !os.IsNotExist(err) {
+			return nil, err
+		}
+		state = append(state, restoreReplaceJournalEntry{Path: rel, HadOld: err == nil})
+	}
+	return state, nil
+}
+
+func restorePreviousState(root, prev string, state []restoreReplaceJournalEntry, dirs map[string]bool) error {
+	for _, item := range slices.Backward(state) {
+		current, old := filepath.Join(root, item.Path), filepath.Join(prev, item.Path)
+		for _, base := range []string{root, prev} {
+			for dir := filepath.Join(base, filepath.Dir(item.Path)); dir != filepath.Dir(base); dir = filepath.Dir(dir) {
+				dirs[dir] = true
+			}
+		}
+		if err := restoreCheckPath(filepath.Dir(current)); err != nil {
+			return err
+		}
+		if item.HadOld {
+			if _, err := os.Lstat(old); os.IsNotExist(err) {
+				if _, err := os.Lstat(current); err != nil {
+					return fmt.Errorf("previous state for %s is missing or unreadable: %w", item.Path, err)
+				}
+				continue
+			} else if err != nil {
+				return err
+			}
+		}
+		if err := os.RemoveAll(current); err != nil {
+			return err
+		}
+		if item.HadOld {
+			if err := os.MkdirAll(filepath.Dir(current), 0700); err != nil {
+				return err
+			}
+			if err := restoreReplaceRename(old, current); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func validateReplaceRestoreJournal(journal restoreReplaceJournal) error {
-	if journal.Version != restoreReplaceJournalVersion || journal.Phase == "" ||
+	if journal.Version != restoreReplaceJournalVersion ||
+		journal.Phase != "switching" && journal.Phase != "committed" && journal.Phase != "archived" ||
 		!validRestoreSnapshotID(journal.SnapshotID) || !validID(journal.SourceWorkspaceID) ||
 		!validID(journal.TargetWorkspaceID) || journal.SourceWorkspaceID == journal.TargetWorkspaceID ||
 		journal.JobID != "" && !validID(journal.JobID) ||
-		filepath.Dir(journal.ArchiveRel) != filepath.Join("backup", "replace-archives") ||
-		!validID(filepath.Base(journal.ArchiveRel)) {
+		!validReplaceArchivePath(".", journal.ArchiveRel) {
 		return errors.New("invalid replace restore journal")
-	}
-	allowed := map[string]bool{}
-	for _, rel := range append(append([]string{}, restoreStatePaths...), "profiles", "backup/backup.json", "backup/repo.key", "backup/backend.env", "magpie/bin/data", "magpie/home", "magpie/web.key", "magpie/instance.json") {
-		allowed[rel] = true
 	}
 	seen := map[string]bool{}
 	for _, item := range journal.Paths {
-		if !allowed[item.Path] || seen[item.Path] || !filepath.IsLocal(item.Path) || filepath.Clean(item.Path) != item.Path {
+		if !slices.Contains(restoreAllSwapPaths, item.Path) || seen[item.Path] {
 			return errors.New("replace journal contains an invalid state path")
 		}
 		seen[item.Path] = true
@@ -279,64 +519,124 @@ func validateReplaceRestoreJournal(journal restoreReplaceJournal) error {
 	return nil
 }
 
-func archiveReplaceProjectOverlays(ctx context.Context, root, stage string, journal *restoreReplaceJournal, overlays []restoreOverlay) error {
-	archiveRoot := filepath.Join(root, journal.ArchiveRel)
-	for projectIndex, overlay := range overlays {
-		if _, err := os.Lstat(overlay.target); os.IsNotExist(err) {
-			journal.ProjectDirectories = append(journal.ProjectDirectories, overlay.target)
-		} else if err != nil {
+func (t *restoreTransaction) archiveReplaceProjectOverlays(ctx context.Context, overlays []restoreOverlay) error {
+	dirs := map[string]bool{}
+	for _, overlay := range overlays {
+		if err := recordMissingProjectDirs(overlay.target, dirs); err != nil {
 			return err
 		}
 		for _, entry := range overlay.entries {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			target := filepath.Join(overlay.target, entry.rel)
-			info, err := os.Lstat(target)
-			if err != nil && !os.IsNotExist(err) {
-				return err
-			}
 			if entry.mode.IsDir() {
-				if os.IsNotExist(err) {
-					journal.ProjectDirectories = append(journal.ProjectDirectories, target)
-					if err := updateReplaceRestoreJournal(stage, *journal); err != nil {
-						return err
-					}
-				}
-				continue
-			}
-			file := restoreReplaceProjectFile{Directory: overlay.target, Path: entry.rel, HadOld: err == nil}
-			if file.HadOld && !info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
-				return fmt.Errorf("unsupported existing project file: %s", target)
-			}
-			if file.HadOld {
-				if info.Mode().IsRegular() {
-					file.Mode = uint32(info.Mode().Perm())
-				}
-				file.ArchivePath = filepath.Join("projects", fmt.Sprintf("%d", projectIndex), entry.rel)
-				if err := copyRestoreTree(ctx, target, filepath.Join(archiveRoot, file.ArchivePath), true); err != nil {
+				if err := recordMissingProjectDirs(filepath.Join(overlay.target, entry.rel), dirs); err != nil {
 					return err
 				}
-			}
-			journal.ProjectFiles = append(journal.ProjectFiles, file)
-			if err := updateReplaceRestoreJournal(stage, *journal); err != nil {
+			} else if err := t.archiveProjectFile(ctx, overlay.target, entry.rel); err != nil {
 				return err
 			}
 		}
 	}
-	sort.Strings(journal.ProjectDirectories)
-	if err := updateReplaceRestoreJournal(stage, *journal); err != nil {
+	for _, overlay := range overlays {
+		if err := overlay.preflight(); err != nil {
+			return err
+		}
+	}
+	t.journal.ProjectDirectories = slices.Sorted(maps.Keys(dirs))
+	return t.flushProjectJournal()
+}
+
+func (t *restoreTransaction) archiveProjectFile(ctx context.Context, dir, rel string) error {
+	if err := ctx.Err(); err != nil {
 		return err
+	}
+	target := filepath.Join(dir, rel)
+	if err := restoreCheckPath(filepath.Dir(target)); err != nil {
+		return err
+	}
+	info, err := os.Lstat(target)
+	file := restoreReplaceProjectFile{Directory: dir, Path: rel, HadOld: err == nil}
+	if file.HadOld {
+		if info.Mode().IsRegular() {
+			file.Mode = uint32(info.Mode().Perm())
+		} else if info.Mode()&os.ModeSymlink == 0 {
+			return fmt.Errorf("unsupported existing project file: %s", target)
+		}
+		file.ArchivePath = filepath.Join("projects", strconv.Itoa(len(t.journal.ProjectFiles)))
+		if err := copyRestoreTree(ctx, target, filepath.Join(t.stage, file.ArchivePath), true); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	t.journal.ProjectFiles = append(t.journal.ProjectFiles, file)
+	return nil
+}
+
+func (t *restoreTransaction) flushProjectJournal() error {
+	if err := validateReplaceRestoreJournal(t.journal); err != nil {
+		return err
+	}
+	if err := syncRestoreDirectory(filepath.Join(t.stage, "projects")); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err := updateReplaceRestoreJournal(t.stage, t.journal); err != nil {
+		return err
+	}
+	t.journalReady = true
+	return syncRestoreDirectory(backupRootDir(t.root))
+}
+
+func recordMissingProjectDirs(dir string, dirs map[string]bool) error {
+	if err := restoreCheckPath(dir); err != nil {
+		return err
+	}
+	for !dirs[dir] {
+		if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+			return err
+		}
+		dirs[dir] = true
+		dir = filepath.Dir(dir)
 	}
 	return nil
 }
 
-func restoreReplacedProjectFiles(root string, journal restoreReplaceJournal) error {
-	archiveRoot := filepath.Join(root, journal.ArchiveRel)
-	for i := len(journal.ProjectFiles) - 1; i >= 0; i-- {
-		file := journal.ProjectFiles[i]
+func (t *restoreTransaction) projectScratch() string {
+	if t.journal.ArchiveRel == "" {
+		return ""
+	}
+	return replaceProjectScratch(t.journal)
+}
+
+func replaceProjectScratch(journal restoreReplaceJournal) string {
+	return ".harbor-restore-" + filepath.Base(journal.ArchiveRel)
+}
+
+func cleanupReplaceProjectScratch(journal restoreReplaceJournal, dirs map[string]bool) error {
+	done := map[string]bool{}
+	for _, file := range journal.ProjectFiles {
+		if !done[file.Directory] {
+			if err := restoreCheckPath(file.Directory); err != nil {
+				return err
+			}
+			if err := os.RemoveAll(filepath.Join(file.Directory, replaceProjectScratch(journal))); err != nil {
+				return err
+			}
+			if dirs != nil {
+				dirs[file.Directory] = true
+			}
+			done[file.Directory] = true
+		}
+	}
+	return nil
+}
+
+func restoreReplacedProjectFiles(ctx context.Context, archiveRoot string, files []restoreReplaceProjectFile, dirs map[string]bool, recovering bool) error {
+	for _, file := range slices.Backward(files) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		target := filepath.Join(file.Directory, file.Path)
-		if err := restoreCheckPath(filepath.Dir(target)); err != nil {
+		dir := filepath.Dir(target)
+		if err := restoreCheckPath(dir); err != nil {
 			return err
 		}
 		archiveFile := filepath.Join(archiveRoot, file.ArchivePath)
@@ -344,15 +644,20 @@ func restoreReplacedProjectFiles(root string, journal restoreReplaceJournal) err
 			if err := checkRestoreProjectArchiveFile(archiveFile); err != nil {
 				return err
 			}
+			if err := makeRestoreProjectDirs(dir, dirs); err != nil {
+				return err
+			}
 		}
-		if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
+		if info, err := os.Lstat(target); err == nil && info.IsDir() {
+			return fmt.Errorf("project file became a directory: %s", target)
+		}
+		if err := os.Remove(target); err == nil || (file.HadOld || recovering) && os.IsNotExist(err) {
+			dirs[dir] = true
+		} else if !os.IsNotExist(err) {
 			return err
 		}
 		if file.HadOld {
-			if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
-				return err
-			}
-			if err := restoreReplaceProjectFileFromArchive(context.Background(), archiveFile, target, file); err != nil {
+			if err := restoreReplaceProjectFileFromArchive(ctx, archiveFile, target, file); err != nil {
 				return err
 			}
 		}
@@ -388,17 +693,39 @@ func checkRestoreProjectArchiveFile(path string) error {
 	return nil
 }
 
-func recoverReplaceRestoreStageIfPresent(root string) error {
-	if _, err := os.Lstat(backupRestoreStageDir(root)); os.IsNotExist(err) {
+func (t *restoreTransaction) lockRecovery() error {
+	if err := t.lockParent(true); err != nil {
+		return err
+	}
+	if err := t.lockBackup(true, true); err != nil {
+		t.closeParent()
+		return err
+	}
+	return nil
+}
+
+func recoverReplaceRestoreStageIfPresent(ctx context.Context, root string) error {
+	stage := backupRestoreStageDir(root)
+	if _, err := os.Lstat(stage); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	tx := restoreTransaction{root: root}
+	if err := tx.lockRecovery(); err != nil {
+		return err
+	}
+	defer tx.closeParent()
+	defer tx.release()
+	if _, err := os.Lstat(stage); os.IsNotExist(err) {
 		return nil
-	} else if err != nil {
-		return err
 	}
-	unlock, err := acquireBackupLock(root, true)
-	if err != nil {
-		return err
+	archive, err := tx.recoverInterruptedReplace(ctx, true)
+	if archive != "" {
+		if pruneErr := pruneReplaceArchives(root, archive); pruneErr != nil {
+			log.Printf("warning: prune replacement archives: %v", pruneErr)
+		}
 	}
-	defer unlock()
-	_, _, err = recoverInterruptedReplace(root)
 	return err
 }

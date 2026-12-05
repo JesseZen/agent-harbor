@@ -39,7 +39,7 @@ func (harborBackupUIController) Overview(ctx context.Context) (backupOverview, e
 	if err != nil {
 		return ov, err
 	}
-	job, jobErr := latestBackupReplaceJob(ov.BridgeHome)
+	job, jobErr := latestBackupReplaceJob(ctx, ov.BridgeHome)
 	if jobErr != nil {
 		ov.RepositoryNotice = jobErr.Error()
 	} else {
@@ -129,20 +129,16 @@ func (harborBackupUIController) StartReplace(_ context.Context, request backupRe
 	return startBackupReplaceJob(request)
 }
 
-func (harborBackupUIController) ReplaceJob(_ context.Context, jobID string) (backupReplaceJob, error) {
+func (harborBackupUIController) ReplaceJob(ctx context.Context, jobID string) (backupReplaceJob, error) {
 	root, err := bridgeHome()
 	if err != nil {
 		return backupReplaceJob{}, err
 	}
 	job, err := readBackupReplaceJob(root, jobID)
-	if err != nil || job.Status != backupReplaceJobRunning {
+	if err != nil {
 		return job, err
 	}
-	held, err := restoreFileLockHeld(backupReplaceJobLockPath(root))
-	if err != nil || held {
-		return job, err
-	}
-	return reconcileInterruptedBackupReplace(root, job)
+	return backupReplaceJobStatus(ctx, root, job)
 }
 
 var backupDaemonStartForConfig = startBackupDaemon

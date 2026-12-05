@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,27 +49,29 @@ func TestBackupReplaceJobPersistsBeforeLaunchingAndCanBeReadAgain(t *testing.T) 
 	if err != nil || !launched || job.Status != backupReplaceJobRunning || job.Request.JobID == "" {
 		t.Fatalf("replacement job did not launch with a durable ID: %+v, launched=%t, err=%v", job, launched, err)
 	}
-	settled, err := (harborBackupUIController{}).ReplaceJob(nil, job.Request.JobID)
+	settled, err := (harborBackupUIController{}).ReplaceJob(context.Background(), job.Request.JobID)
 	if err != nil || settled.Status != backupReplaceJobRecovered || !strings.Contains(settled.Error, "previous state remains active") {
 		t.Fatalf("worker exit without a terminal write remained stuck as running: %+v, %v", settled, err)
 	}
 	finished := time.Now().UTC()
-	job.Status, job.FinishedAt = backupReplaceJobSucceeded, &finished
-	job.Result = &restoreResult{Mode: restoreReplace, SnapshotID: request.SnapshotID,
-		TargetWorkspaceID: request.TargetWorkspaceID, OldStateArchive: base + "/old-state"}
-	if err := writeBackupReplaceJob(root, job); err != nil {
+	failed := job
+	failed.Status, failed.Error, failed.FinishedAt = backupReplaceJobFailed, "worker's terminal error", &finished
+	if err := writeBackupReplaceJob(root, failed); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := latestBackupReplaceJob(root)
-	if err != nil || loaded == nil || loaded.Status != backupReplaceJobSucceeded || loaded.Result == nil || loaded.Result.OldStateArchive != job.Result.OldStateArchive {
-		t.Fatalf("replacement result was not available for reconnect: %+v, %v", loaded, err)
+	if reread, err := backupReplaceJobStatus(context.Background(), root, job); err != nil || reread.Status != failed.Status || reread.Error != failed.Error {
+		t.Fatalf("stale running read overwrote terminal worker status: %+v / %v", reread, err)
 	}
+	job.Status, job.FinishedAt = backupReplaceJobSucceeded, &finished
+	job.Result = &restoreResult{Mode: restoreReplace, SnapshotID: request.SnapshotID, TargetWorkspaceID: request.TargetWorkspaceID}
 	archiveID := strings.Repeat("8", 32)
-	archive := restoreReplaceArchive{Version: restoreReplaceJournalVersion, SnapshotID: request.SnapshotID, JobID: job.Request.JobID,
-		SourceWorkspaceID: "cccccccccccccccccccccccccccccccc", WorkspaceID: request.TargetWorkspaceID,
-		CreatedAt: time.Now().UTC(), StateDirectory: filepath.Join("backup", "replace-archives", archiveID, "state"),
-		Paths: []restoreReplaceJournalEntry{{Path: "profiles.json", HadOld: true}, {Path: "sessions.json", HadOld: true},
-			{Path: "shortcuts.json", HadOld: true}, {Path: "backup/backup.json", HadOld: true}}}
+	archive := restoreReplaceArchive{
+		restoreReplaceMetadata: restoreReplaceMetadata{Version: restoreReplaceJournalVersion, SnapshotID: request.SnapshotID,
+			JobID: job.Request.JobID, SourceWorkspaceID: "cccccccccccccccccccccccccccccccc", CreatedAt: time.Now().UTC(),
+			Paths: []restoreReplaceJournalEntry{{Path: "profiles.json", HadOld: true}, {Path: "sessions.json", HadOld: true},
+				{Path: "shortcuts.json", HadOld: true}, {Path: "backup/backup.json", HadOld: true}}},
+		WorkspaceID: request.TargetWorkspaceID, StateDirectory: filepath.Join(replaceArchivesRel, archiveID, "state"),
+	}
 	archiveRoot := filepath.Join(backupRootDir(root), "replace-archives", archiveID)
 	backupFixtureJSON(t, filepath.Join(archiveRoot, "archive.json"), archive)
 	backupFixtureJSON(t, filepath.Join(archiveRoot, "state", "profiles.json"), profileRegistry{Version: 1, WorkspaceID: restoreFixtureWorkspace, Profiles: []profile{}})
@@ -78,6 +81,10 @@ func TestBackupReplaceJobPersistsBeforeLaunchingAndCanBeReadAgain(t *testing.T) 
 	job.Result.OldStateArchive = archiveRoot
 	if err := writeBackupReplaceJob(root, job); err != nil {
 		t.Fatal(err)
+	}
+	loaded, err := latestBackupReplaceJob(context.Background(), root)
+	if err != nil || loaded == nil || loaded.Status != backupReplaceJobSucceeded || loaded.Result == nil || loaded.Result.OldStateArchive != archiveRoot {
+		t.Fatalf("replacement result was not available for reconnect: %+v, %v", loaded, err)
 	}
 	preview, err := (harborService{}).RestoreReplacementArchive(context.Background(), job.Request.JobID, "", request.TargetWorkspaceID, nil, false, false)
 	if err != nil || preview.SnapshotID != request.SnapshotID {
@@ -101,7 +108,7 @@ func TestBackupReplaceJobPersistsBeforeLaunchingAndCanBeReadAgain(t *testing.T) 
 	if err := os.Chmod(filepath.Join(archiveRoot, archive.ProjectFiles[0].ArchivePath), 0644); err != nil {
 		t.Fatal(err)
 	}
-	archive.ProjectDirectoriesToRemove = []string{filepath.Join(project, "new-empty")}
+	archive.ProjectDirectoriesToRemove = []string{filepath.Join(project, "new-empty"), filepath.Join(project, "already-gone")}
 	if err := os.Mkdir(archive.ProjectDirectoriesToRemove[0], 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -143,15 +150,10 @@ func TestBackupReplaceJobPersistsBeforeLaunchingAndCanBeReadAgain(t *testing.T) 
 			t.Fatalf("failed rollback left an orphan project archive: %v, %v", archives, err)
 		}
 	}
-	var sessionChecks int
 	restoreStopSessionsHook = func(h harborService, ctx context.Context, _ string) ([]restoreStopSession, error) {
-		sessionChecks++
-		if sessionChecks == 1 {
-			return []restoreStopSession{}, nil
-		}
 		return []restoreStopSession{{ID: strings.Repeat("2", 32)}}, nil
 	}
-	restoreStopReviewedHook = func(h harborService, ctx context.Context, _ string, _ []string) error {
+	restoreStopReviewedHook = func(h harborService, ctx context.Context, _ string, _ []string, _ bool) error {
 		t.Fatal("rollback stopped sessions after the reviewed stop list changed")
 		return nil
 	}
@@ -163,7 +165,7 @@ func TestBackupReplaceJobPersistsBeforeLaunchingAndCanBeReadAgain(t *testing.T) 
 	restoreStopSessionsHook = func(h harborService, ctx context.Context, _ string) ([]restoreStopSession, error) {
 		return []restoreStopSession{}, nil
 	}
-	restoreStopReviewedHook = func(h harborService, ctx context.Context, _ string, _ []string) error {
+	restoreStopReviewedHook = func(h harborService, ctx context.Context, _ string, _ []string, _ bool) error {
 		return errors.New("injected stop failure")
 	}
 	if _, err := (harborService{}).RestoreReplacementArchive(context.Background(), job.Request.JobID,
@@ -171,7 +173,7 @@ func TestBackupReplaceJobPersistsBeforeLaunchingAndCanBeReadAgain(t *testing.T) 
 		t.Fatalf("expected stop failure, got %v", err)
 	}
 	assertCurrentProject()
-	restoreStopReviewedHook = func(h harborService, ctx context.Context, _ string, _ []string) error {
+	restoreStopReviewedHook = func(h harborService, ctx context.Context, _ string, _ []string, _ bool) error {
 		assertCurrentProject()
 		return nil
 	}
@@ -210,7 +212,128 @@ func TestBackupReplaceJobPersistsBeforeLaunchingAndCanBeReadAgain(t *testing.T) 
 	if _, err := os.Stat(archive.ProjectDirectoriesToCreate[0]); err != nil {
 		t.Fatalf("rollback did not recreate previous empty directory: %v", err)
 	}
-	if result.OldStateArchive == "" {
-		t.Fatalf("rollback did not retain the replaced workspace state: %+v", result)
+	inverse, err := readReplaceArchive(root, result.OldStateArchive)
+	if err != nil || len(inverse.ProjectDirectoriesToCreate) != 1 || inverse.ProjectDirectoriesToCreate[0] != archive.ProjectDirectoriesToRemove[0] ||
+		len(inverse.ProjectDirectoriesToRemove) != 0 {
+		t.Fatalf("rollback recorded duplicate or untouched directories: %+v / %v", inverse, err)
+	}
+}
+
+func TestBackupReplaceArchiveRetention(t *testing.T) {
+	base, root, _ := backupRestoreFixture(t)
+	dir := filepath.Join(root, replaceArchivesRel)
+	created := time.Now().UTC()
+	id := func(n int) string { return fmt.Sprintf("%032x", n) }
+	put := func(n int, when time.Time) string {
+		path := filepath.Join(dir, id(n))
+		archive := restoreReplaceArchive{
+			restoreReplaceMetadata: restoreReplaceMetadata{Version: restoreReplaceJournalVersion, SnapshotID: restoreFixtureSnapshot,
+				JobID: id(100 + n), SourceWorkspaceID: id(200), CreatedAt: when,
+				Paths: []restoreReplaceJournalEntry{{Path: "profiles.json", HadOld: true}}},
+			WorkspaceID: restoreFixtureWorkspace, StateDirectory: filepath.Join(replaceArchivesRel, id(n), "state"),
+		}
+		backupFixtureJSON(t, filepath.Join(path, "archive.json"), archive)
+		backupFixtureWrite(t, filepath.Join(path, "state", "profiles.json"), "fixture")
+		return path
+	}
+	for n := 1; n <= 7; n++ {
+		put(n, created.Add(-time.Hour))
+	}
+	for n := 8; n <= 11; n++ {
+		put(n, created) // IDs 9, 10 and 11 win the timestamp tie.
+	}
+	backupFixtureWrite(t, filepath.Join(dir, id(12), "archive.json"), "invalid metadata")
+	backupFixtureWrite(t, filepath.Join(dir, "foreign", "state"), "invalid ID")
+	linkTarget := filepath.Join(base, "external")
+	backupFixtureWrite(t, filepath.Join(linkTarget, "keep"), "external")
+	if err := os.Symlink(linkTarget, filepath.Join(dir, id(13))); err != nil {
+		t.Fatal(err)
+	}
+	job := func(n int, status string, archive int, input string) {
+		backupFixtureJSON(t, backupReplaceJobPath(root, id(100+n)), backupReplaceJob{
+			Request: backupReplaceRequest{JobID: id(100 + n), SnapshotID: restoreFixtureSnapshot,
+				TargetWorkspaceID: restoreFixtureWorkspace, RollbackArchiveJobID: input},
+			Status: status, Result: &restoreResult{OldStateArchive: filepath.Join(dir, id(archive))},
+		})
+	}
+	job(1, backupReplaceJobSucceeded, 1, "")
+	job(2, backupReplaceJobRunning, 3, id(101)) // Protect input 1, job-owned output 2 and explicit output 3.
+	journal := restoreReplaceJournal{
+		restoreReplaceMetadata: restoreReplaceMetadata{Version: restoreReplaceJournalVersion, SnapshotID: restoreFixtureSnapshot,
+			SourceWorkspaceID: id(200), Paths: []restoreReplaceJournalEntry{{Path: "profiles.json"}}},
+		Phase: "switching", TargetWorkspaceID: restoreFixtureWorkspace, ArchiveRel: filepath.Join(replaceArchivesRel, id(4)),
+	}
+	journalPath := restoreReplaceJournalFile(backupRestoreStageDir(root))
+	backupFixtureWrite(t, journalPath, "unreadable journal")
+	published := filepath.Join(dir, id(5))
+	if err := pruneReplaceArchives(root, published); err == nil {
+		t.Fatal("pruning proceeded without verifying stage references")
+	}
+	if _, err := os.Stat(filepath.Join(dir, id(8))); err != nil {
+		t.Fatalf("archive removed despite unknown stage reference: %v", err)
+	}
+	backupFixtureJSON(t, journalPath, journal)
+	if err := pruneReplaceArchives(root, published); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []int{1, 2, 3, 4, 5, 9, 10, 11, 12, 13} {
+		if _, err := os.Lstat(filepath.Join(dir, id(n))); err != nil {
+			t.Errorf("archive %d should have been retained: %v", n, err)
+		}
+	}
+	for _, n := range []int{6, 7, 8} {
+		if _, err := os.Lstat(filepath.Join(dir, id(n))); !os.IsNotExist(err) {
+			t.Errorf("archive %d should have been pruned: %v", n, err)
+		}
+	}
+	if got := backupFixtureMustRead(t, filepath.Join(linkTarget, "keep")); got != "external" {
+		t.Errorf("symlink target changed: %q", got)
+	}
+}
+
+func TestBackupReplaceArchiveRetentionExpiredJob(t *testing.T) {
+	_, root, _ := backupRestoreFixture(t)
+	jobID, archiveID := strings.Repeat("b", 32), strings.Repeat("c", 32)
+	path := filepath.Join(root, replaceArchivesRel, archiveID)
+	job := backupReplaceJob{Request: backupReplaceRequest{JobID: jobID, SnapshotID: restoreFixtureSnapshot,
+		TargetWorkspaceID: restoreFixtureWorkspace}, Status: backupReplaceJobSucceeded,
+		Result: &restoreResult{OldStateArchive: path, ManualSteps: []string{"Keep this step"}}, StartedAt: time.Now().UTC()}
+	backupFixtureJSON(t, backupReplaceJobPath(root, jobID), job)
+	for _, missing := range []string{"archive directory", "archive.json", "state directory"} {
+		t.Run(missing, func(t *testing.T) {
+			switch missing {
+			case "archive.json":
+				backupFixtureWrite(t, filepath.Join(path, "state", "profiles.json"), "fixture")
+			case "state directory":
+				if err := os.RemoveAll(filepath.Join(path, "state")); err != nil {
+					t.Fatal(err)
+				}
+				backupFixtureJSON(t, filepath.Join(path, "archive.json"), restoreReplaceArchive{
+					restoreReplaceMetadata: restoreReplaceMetadata{Version: restoreReplaceJournalVersion, SnapshotID: restoreFixtureSnapshot,
+						JobID: jobID, SourceWorkspaceID: archiveID, CreatedAt: time.Now().UTC(),
+						Paths: []restoreReplaceJournalEntry{{Path: "profiles.json", HadOld: true}}},
+					WorkspaceID: restoreFixtureWorkspace, StateDirectory: filepath.Join(replaceArchivesRel, archiveID, "state"),
+				})
+			}
+			status, err := (harborBackupUIController{}).ReplaceJob(context.Background(), jobID)
+			if err != nil || status.Status != backupReplaceJobSucceeded || status.Result.OldStateArchive != "" {
+				t.Fatalf("job status returned a missing archive: %+v / %v", status, err)
+			}
+			latest, err := latestBackupReplaceJob(context.Background(), root)
+			if err != nil || latest == nil || latest.Result.OldStateArchive != "" {
+				t.Fatalf("overview returned a missing archive: %+v / %v", latest, err)
+			}
+			if notice, _ := replacementNotice(status); strings.Contains(notice, "replace-rollback") || !strings.Contains(notice, "Review 1") {
+				t.Errorf("replacement notice retained an invalid action or lost manual steps: %q", notice)
+			}
+			saved, err := readBackupReplaceJob(root, jobID)
+			if err != nil || saved.Result.OldStateArchive != path || saved.Status != job.Status || len(saved.Result.ManualSteps) != 1 {
+				t.Fatalf("saved job changed: %+v / %v", saved, err)
+			}
+			if err := backupCommand([]string{"replace-rollback", "--job-id", jobID}); err == nil ||
+				!strings.Contains(err.Error(), "expired under the retention policy, was removed, or is incomplete") {
+				t.Fatalf("CLI omitted the expired archive explanation: %v", err)
+			}
+		})
 	}
 }

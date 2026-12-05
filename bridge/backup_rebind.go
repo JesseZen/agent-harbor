@@ -24,31 +24,6 @@ func restoreCaseOverlap(a, b string) bool {
 	return runtime.GOOS == "darwin" && restoreOverlaps(strings.ToLower(a), strings.ToLower(b))
 }
 
-func stageRestoreState(ctx context.Context, payload, next string, m backupManifest) error {
-	for _, source := range []string{"state", "state/backup", "magpie/bin"} {
-		if err := restoreCheckPath(filepath.Join(payload, source)); err != nil {
-			return err
-		}
-	}
-	paths := append(append([]string{}, restoreStatePaths...), "backup/backup.json")
-	for _, rel := range paths {
-		if err := stageRestorePath(ctx, filepath.Join(payload, "state", rel), filepath.Join(next, rel)); err != nil {
-			return err
-		}
-	}
-	if err := stageRestorePath(ctx, filepath.Join(payload, "profiles"), filepath.Join(next, "profiles")); err != nil {
-		return err
-	}
-	if m.ManagedMagpie != nil && m.IncludeCredentials {
-		for _, rel := range []string{"magpie/bin/data", "magpie/home", "magpie/web.key"} {
-			if err := stageRestorePath(ctx, filepath.Join(payload, rel), filepath.Join(next, rel)); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
 // State collectors write regular files only. Use fresh private directories and
 // files even if the extraction tool preserved other permission bits.
 func stageRestorePath(ctx context.Context, source, target string) error {
@@ -159,7 +134,7 @@ func preserveRestoreCredentials(ctx context.Context, root, next string, restored
 		}
 	}
 	layout := managedLayoutFor(filepath.Join(root, "magpie"))
-	for _, rel := range []string{"magpie/bin/data", "magpie/home", "magpie/web.key"} {
+	for _, rel := range restoreMagpiePaths {
 		source := filepath.Join(root, rel)
 		if err := restoreCheckPath(filepath.Dir(source)); err != nil {
 			return err
@@ -414,11 +389,80 @@ func (r *restoreRebind) write(root, next string, opts restoreOptions, result *re
 	if err := writeRestoreJSON(filepath.Join(next, "profiles.json"), r.registry); err != nil {
 		return err
 	}
-	data, err := marshalSessionsPreservingUnknown(r.sessions, r.extras)
+	return writeRestoreSessions(filepath.Join(next, "sessions.json"), r.sessions, r.extras)
+}
+
+func writeRestoreSessions(path string, sessions []session, extras map[string]map[string]json.RawMessage) error {
+	data, err := marshalSessionsPreservingUnknown(sessions, extras)
 	if err != nil {
 		return err
 	}
-	return writeStateFile(filepath.Join(next, "sessions.json"), append(data, '\n'))
+	return writeStateFile(path, append(data, '\n'))
+}
+
+func rebindArchivedProfiles(root, next string, registry profileRegistry, result *restoreResult) error {
+	path := filepath.Join(next, "sessions.json")
+	var sessions []session
+	data, err := os.ReadFile(path)
+	if err == nil {
+		if err := json.Unmarshal(data, &sessions); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	result.ReboundProfiles, result.RestoredSessions = len(registry.Profiles), len(sessions)
+	type clientRebind struct{ before, after profileClientHome }
+	clients := map[string]clientRebind{}
+	for _, profile := range registry.Profiles {
+		if profile.Kind != profileIsolated {
+			continue
+		}
+		if !validID(profile.ID) || profile.WorkspaceID != registry.WorkspaceID {
+			return ErrProfileIdentity
+		}
+		for i := range profile.Clients {
+			client := &profile.Clients[i]
+			before := *client
+			if err := rebindIsolatedClient(root, next, profile.ID, client, result); err != nil {
+				return err
+			}
+			clients[restoreClientKey(profile.ID, client.ID)] = clientRebind{before, *client}
+		}
+	}
+	if len(clients) == 0 {
+		return nil
+	}
+	if err := writeRestoreJSON(filepath.Join(next, "profiles.json"), registry); err != nil {
+		return err
+	}
+	extras := extractUnknownSessionFields(data, sessions)
+	changed := false
+	for i := range sessions {
+		s := &sessions[i]
+		if s.Profile == nil || s.Profile.WorkspaceID != registry.WorkspaceID {
+			continue
+		}
+		client := clients[restoreClientKey(s.Profile.ProfileID, s.Profile.EnvironmentID)]
+		if s.Profile.Client != client.after.Client {
+			continue
+		}
+		switch {
+		case s.CLI == "codex" && client.after.Client == "codex":
+			changed = changed || s.CodexHome != client.after.Home
+			s.CodexHome = client.after.Home
+		case s.ClaudeEnvironment != nil && client.after.Client == claudeClient:
+			e := s.ClaudeEnvironment
+			if e.ConfigDir == client.before.Home && e.ConfigIdentity == client.before.HomeIdentity && e.ConfigIdentity != "" {
+				e.ConfigDir, e.ConfigIdentity = client.after.Home, client.after.HomeIdentity
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return writeRestoreSessions(path, sessions, extras)
 }
 
 func restoredProfileCredentialsPresent(next, profileID string, client profileClientHome) bool {
@@ -834,11 +878,7 @@ func refreshReboundProjectIdentities(next string) error {
 			}
 		}
 	}
-	data, err = marshalSessionsPreservingUnknown(sessions, extras)
-	if err != nil {
-		return err
-	}
-	return writeStateFile(path, append(data, '\n'))
+	return writeRestoreSessions(path, sessions, extras)
 }
 
 func (r restoreRebind) installHooks(ctx context.Context, root string, result *restoreResult) {
@@ -1232,7 +1272,10 @@ type restoreOverlayChange struct {
 	files        []restoreOverlayMove
 }
 
-func (o restoreOverlay) apply(ctx context.Context) (change restoreOverlayChange, err error) {
+func (o restoreOverlay) apply(ctx context.Context, journal string) (change restoreOverlayChange, err error) {
+	if err := ctx.Err(); err != nil {
+		return change, err
+	}
 	if err := o.preflight(); err != nil {
 		return change, err
 	}
@@ -1244,15 +1287,6 @@ func (o restoreOverlay) apply(ctx context.Context) (change restoreOverlayChange,
 	if err != nil {
 		return change, err
 	}
-	nonce, err := opaqueProfileID()
-	if err != nil {
-		return change, err
-	}
-	journal := ".harbor-restore-" + nonce
-	if err := change.root.Mkdir(journal, 0700); err != nil {
-		return change, err
-	}
-	change.journal = journal
 	for i, item := range o.entries {
 		if err := ctx.Err(); err != nil {
 			return change, err
@@ -1273,6 +1307,19 @@ func (o restoreOverlay) apply(ctx context.Context) (change restoreOverlayChange,
 				return change, fmt.Errorf("restore directory changed: %s", item.rel)
 			}
 			continue
+		}
+		if change.journal == "" {
+			if journal == "" {
+				nonce, err := opaqueProfileID()
+				if err != nil {
+					return change, err
+				}
+				journal = ".harbor-restore-" + nonce
+			}
+			if err := change.root.Mkdir(journal, 0700); err != nil {
+				return change, err
+			}
+			change.journal = journal
 		}
 		staged := filepath.Join(journal, "next")
 		if item.link != "" {
@@ -1341,6 +1388,29 @@ func makeRestoreDirectories(path string, created *[]string) error {
 	}
 	*created = append(*created, path)
 	return nil
+}
+
+func recordCreatedRestoreDirs(dirs map[string]bool, created []string) {
+	for _, dir := range created {
+		dirs[dir], dirs[filepath.Dir(dir)] = true, true
+	}
+}
+
+func makeRestoreProjectDirs(path string, dirs map[string]bool) error {
+	var created []string
+	err := makeRestoreDirectories(path, &created)
+	recordCreatedRestoreDirs(dirs, created)
+	return err
+}
+
+func (c restoreOverlayChange) recordDirectories(dirs map[string]bool) {
+	recordCreatedRestoreDirs(dirs, c.directories)
+	if c.journal != "" {
+		dirs[c.dir], dirs[filepath.Join(c.dir, c.journal)] = true, true
+	}
+	for _, move := range c.files {
+		dirs[filepath.Dir(filepath.Join(c.dir, move.rel))] = true
+	}
 }
 
 func (c restoreOverlayChange) finish(committed bool) error {

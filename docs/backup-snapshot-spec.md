@@ -198,7 +198,7 @@ type backupConfig struct {
 - 使用 `uiPage`、固定第 0 行 `PinnedTop` + 右上角共享 `←` / `✕` 控件、`groupBand`、`controlRow`、`choiceRow`、`boxedInput` 与 `scrollRail`；宽屏（`>= 90` 列）双栏或清晰上下分区，窄屏（`100×30`、`80×24`、`60×24`）单列零裁切退化，完整支持 `NO_COLOR=1` 与 `AGENT_HARBOR_ASCII=1`。
 - 支持配置仓库（URI、口令文件或掩码口令初始化）、步进调整 `Schedule` / `Auto on stop` / `Before update` / `Include projects` / `Include credentials`、`b Backup now`、`r Refresh`、浏览 `harbor-complete` 快照列表并按 `Enter` 查看 `manifest` 预览与显式确认同机回滚（自动停止/拒绝活跃会话提醒、默认不覆盖非空项目目录、可选覆盖切换）。只允许执行与当前快照及覆盖选项匹配的最新成功预览。上下键移动焦点，预览完成后保持焦点行可见。备份或恢复正在写入时，忽略 `✕` 和 `Ctrl+C`。
 - 选中已知不同 `WorkspaceID` 的快照时额外提供 `w Replace workspace`，不改变 `Enter` 的普通回滚/空目标恢复流程。确认页显示快照与当前工作区 ID、将替换的 Harbor 状态、逐项核实需停止的受管会话、共享配置保留策略、项目文件处理和写入权暂停状态。项目文件默认恢复到按快照 ID 命名的新同级目录；覆盖原有项目文件须选独立覆盖选项并再次按 `o` 确认。执行前重新核验目标 ID、项目计划和停止清单；任务交给 detached server worker，关闭发起 TUI 不会取消，重连后读取持久任务结果。
-- `Replace workspace` 复用快照提取、Profile/Session 重绑定和状态交换引擎，但保留当前远端 `WorkspaceID`、`remote-context.json`、Herdr 启动入口、状态目录与备份仓库配置；Profile 与会话身份按 `WorkspaceID` 而不是相同的文件系统路径绑定。恢复会话保持停止，未随快照恢复的环境/凭据显示待检查。状态交换前保留事务日志；中断时下次操作先恢复旧状态。成功后把旧 Harbor 状态及受影响的项目文件留在 `backup/replace-archives/`；可用 `ah backup replace-rollback --job-id <JOB_ID>` 预览，并加 `--yes` 交给服务器侧执行旧状态回退。每次接手都保持备份写入禁用，直到既有接手确认流程重新授权。
+- `Replace workspace` 复用快照提取、Profile/Session 重绑定和状态交换引擎，但保留当前远端 `WorkspaceID`、`remote-context.json`、Herdr 启动入口、状态目录与备份仓库配置；Profile 与会话身份按 `WorkspaceID` 而不是相同的文件系统路径绑定。恢复会话保持停止，未随快照恢复的环境/凭据显示待检查。状态交换前写入事务日志。提交前中断会恢复旧状态，提交后中断会完成旧状态归档。成功后把旧 Harbor 状态及受影响的项目文件留在 `backup/replace-archives/`；可用 `ah backup replace-rollback --job-id <JOB_ID>` 预览，并加 `--yes` 交给服务器侧执行旧状态回退。每次接手都保持备份写入禁用，直到既有接手确认流程重新授权。新归档发布后保留最近 3 份已完成归档，并额外保留本次归档、运行中任务及未完成事务引用的归档。
 
 ---
 

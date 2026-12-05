@@ -67,7 +67,7 @@ esac
 }
 
 func TestHerdrWrapperMachineDispatch(t *testing.T) {
-	root := t.TempDir()
+	root := filepath.Join(t.TempDir(), "state")
 	if err := ensureHome(root); err != nil {
 		t.Fatal(err)
 	}

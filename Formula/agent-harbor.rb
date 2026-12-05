@@ -1,22 +1,22 @@
 class AgentHarbor < Formula
   desc "AI CLI sessions with Profiles, conversation recovery and optional routing"
   homepage "https://github.com/JesseZen/agent-harbor"
-  version "0.1.0-dev.21"
+  version "0.1.0-dev.23"
   license "MIT"
 
   on_macos do
     depends_on arch: :arm64
-    url "https://github.com/JesseZen/agent-harbor/releases/download/v0.1.0-dev.21/agent-harbor-v0.1.0-dev.21-darwin-arm64.tar.gz"
-    sha256 "a2fc53dabebb538958fd704e97b6ad4d5753d0cf50c1b36cd03da9c70fa3041f"
+    url "https://github.com/JesseZen/agent-harbor/releases/download/v0.1.0-dev.23/agent-harbor-v0.1.0-dev.23-darwin-arm64.tar.gz"
+    sha256 "f112c6b927c995f4f28bee9e018f9a0fb6787a96a91381f13090636880c7c41c"
   end
 
   on_linux do
     if Hardware::CPU.arm?
-      url "https://github.com/JesseZen/agent-harbor/releases/download/v0.1.0-dev.21/agent-harbor-v0.1.0-dev.21-linux-arm64.tar.gz"
-      sha256 "d737c75e70acbb4522bef42b3d2a0cb53e74bd2d6e99fdd5346bd011c249238d"
+      url "https://github.com/JesseZen/agent-harbor/releases/download/v0.1.0-dev.23/agent-harbor-v0.1.0-dev.23-linux-arm64.tar.gz"
+      sha256 "d62cb9c010e4995092b92f9b1c23ab4c6bc3ade2f454e1bbdf87bb94b4b01822"
     else
-      url "https://github.com/JesseZen/agent-harbor/releases/download/v0.1.0-dev.21/agent-harbor-v0.1.0-dev.21-linux-amd64.tar.gz"
-      sha256 "f27e92197b36837c2b99229bd085899c67e501392c294c8df14f3c286ecf7992"
+      url "https://github.com/JesseZen/agent-harbor/releases/download/v0.1.0-dev.23/agent-harbor-v0.1.0-dev.23-linux-amd64.tar.gz"
+      sha256 "e17cf612e3daeb1cf3de79b7774c9601842dcc4078defc1bbbb30844c7fcbf9b"
     end
   end
 
@@ -38,9 +38,9 @@ class AgentHarbor < Formula
     CAVEATS
     message += "\n#{Tty.bold}#{Tty.yellow}After upgrading#{Tty.reset}\n"
     message += <<~'HARBOR_CAVEATS'
-      After upgrading, detach from Herdr with `Ctrl+B q` and run `ah` again to load the updated sidebar.
+      Run `ah` after upgrading and reopen any open Harbor popup.
     HARBOR_CAVEATS
-    message + "\nRelease notes: https://github.com/JesseZen/agent-harbor/releases/tag/v0.1.0-dev.21\n"
+    message + "\nRelease notes: https://github.com/JesseZen/agent-harbor/releases/tag/v0.1.0-dev.23\n"
   end
 
   test do

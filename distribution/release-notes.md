@@ -1,8 +1,9 @@
-Changes in v0.1.0-dev.21:
+Changes in v0.1.0-dev.22:
 
-- Restore the clickable Harbor anchor, workspace group headings, and Harbor shortcut hints in the bundled Herdr interface.
-- Build or reuse Herdr from Agent Harbor's pinned upstream commit and patch list, then verify the sidebar in each native package.
-- Add Rules & Agents to Extensions for browsing, creating, and opening supported client definitions in an external editor.
+- Add transactional workspace replacement from backup snapshots with background worker execution, crash recovery, and rollback archives.
+- Add session conversation content search in Sessions with stabilized mouse wheel input.
+- Migrate the Harbor TUI to Bubble Tea v2, Lip Gloss v2, and Bubbles v2 with synchronized cell-level rendering and restored bracketed paste and standalone Esc handling.
+- Eliminate redundant full-page renders and switch shared lists, viewports, and columns to visible-window rendering for lower scroll latency across large lists.
 
 Native development candidate for Apple Silicon macOS and Linux arm64/amd64. For Intel macOS, use the [v0.1.0-dev.18 release](https://github.com/JesseZen/agent-harbor/releases/tag/v0.1.0-dev.18).
 

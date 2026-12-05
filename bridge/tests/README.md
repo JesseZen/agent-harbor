@@ -58,7 +58,10 @@ python3 -B bridge/tests/backup_e2e_linux.py --binary HARBOR --herdr HERDR \
 The popup fixture verifies unconfigured and configured `Settings › Snapshots & backup`
 across outer `160×45`, `100×30`, `80×24`, and `60×24`, inline `Schedule` steppers,
 snapshot dry-run inspection (`[1]`/`[2]` rollback choices), busy-close protection,
-and pending-preview resizes. The Linux E2E runner starts a loopback `rclone serve webdav`
+pending-preview resizes, foreign repository takeover and write authorization
+after workspace replacement. The takeover cases verify cancellation, a fresh
+review when another snapshot appears, and the first backup after replacement.
+The Linux E2E runner starts a loopback `rclone serve webdav`
 cloud target and verifies live WAL SQLite `.backup` integrity, `include_credentials`
 and `$CODEX_HOME/accounts/` + AGY `$HOME` boundaries, `harbor-pending` rejection,
 unmounted removable-drive skipping (`skipped_unmounted`), same-host Time Machine

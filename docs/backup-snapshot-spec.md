@@ -17,7 +17,7 @@
    - **异机复活**：18 小时临时容器/远端机销毁后，在新机器**全新/空目标 `<bridgeHome>`**（或已执行 `remote prepare` 的空远端工作区）通过 `ah restore` 一键拉回 Harbor 状态、隔离 Profile（Codex / Claude 对话历史与配置）及关联项目源码，**显式执行 Harbor 原生重绑定（Rebind）**——对齐目标机 `WorkspaceID`、重算磁盘 `fsid/vol + inode` 身份、刷新 `ClaudeEnvironment` / `AGYEnvironment` 目录身份、保留托管 Magpie 持久化模式与端口、清洗死亡进程/Socket 字段并重装隔离 Profile 的 Herdr hooks，使历史会话直接回到 `Stopped` 可恢复状态。
 
 ### 1.2 明确不做（防范围膨胀边界）
-- **不做多机并发双写合并（Multi-writer Sync / CRDT）**：`restic backup` 本身使用仓库追加锁而非跨机排他租约，因此 Harbor 通过快照标签 `ws:<workspace_id>` + 本地 `WriteAuthorized` 提供**单写者防误写保护（Advisory Single-Writer Guard）**，要求切换写入主机前先停用旧写入端。异机恢复完成后默认置 `WriteAuthorized = false`（挂起一切写入操作，含 `now`、定时守护、停机/升级钩子与 `prune`），直到用户显式执行 `ah backup now --allow-new-writer` 接管写入权。
+- **不做多机并发双写合并（Multi-writer Sync / CRDT）**：`restic backup` 本身使用仓库追加锁而非跨机排他租约，因此 Harbor 通过快照标签 `ws:<workspace_id>` + 本地 `WriteAuthorized` 提供**单写者防误写保护（Advisory Single-Writer Guard）**，要求切换写入主机前先停用旧写入端。异机恢复完成后默认置 `WriteAuthorized = false`（挂起一切写入操作，含 `now`、定时守护、停机/升级钩子与 `prune`），直到用户在 TUI 确认 `Take over & back up` 或执行 `ah backup now --allow-new-writer` 接管写入权。
 - **不做活进程内存热迁移（CRIU / PTY 续接）**：恢复后所有曾处于运行态的会话统一归入已停止（`historical_exit`），按 Harbor 既有确认流 `resume` 续接上一轮已落盘对话。
 - **不导出/注入操作系统钥匙串，也不篡改上游内部数据格式**：
   - 存储在 macOS Keychain 或 Linux Secret Service 内的凭据（如 Antigravity CLI 官方 Google 登录态）不在文件备份范围内，新机恢复后由用户重新登录客户端；
@@ -199,6 +199,9 @@ type backupConfig struct {
 - 支持配置仓库（URI、口令文件或掩码口令初始化）、步进调整 `Schedule` / `Auto on stop` / `Before update` / `Include projects` / `Include credentials`、`b Backup now`、`r Refresh`、浏览 `harbor-complete` 快照列表并按 `Enter` 查看 `manifest` 预览与显式确认同机回滚（自动停止/拒绝活跃会话提醒、默认不覆盖非空项目目录、可选覆盖切换）。只允许执行与当前快照及覆盖选项匹配的最新成功预览。上下键移动焦点，预览完成后保持焦点行可见。备份或恢复正在写入时，忽略 `✕` 和 `Ctrl+C`。
 - 选中已知不同 `WorkspaceID` 的快照时额外提供 `w Replace workspace`，不改变 `Enter` 的普通回滚/空目标恢复流程。确认页显示快照与当前工作区 ID、将替换的 Harbor 状态、逐项核实需停止的受管会话、共享配置保留策略、项目文件处理和写入权暂停状态。项目文件默认恢复到按快照 ID 命名的新同级目录；覆盖原有项目文件须选独立覆盖选项并再次按 `o` 确认。执行前重新核验目标 ID、项目计划和停止清单；任务交给 detached server worker，关闭发起 TUI 不会取消，重连后读取持久任务结果。
 - `Replace workspace` 复用快照提取、Profile/Session 重绑定和状态交换引擎，但保留当前远端 `WorkspaceID`、`remote-context.json`、Herdr 启动入口、状态目录与备份仓库配置；Profile 与会话身份按 `WorkspaceID` 而不是相同的文件系统路径绑定。恢复会话保持停止，未随快照恢复的环境/凭据显示待检查。状态交换前写入事务日志。提交前中断会恢复旧状态，提交后中断会完成旧状态归档。成功后把旧 Harbor 状态及受影响的项目文件留在 `backup/replace-archives/`；可用 `ah backup replace-rollback --job-id <JOB_ID>` 预览，并加 `--yes` 交给服务器侧执行旧状态回退。每次接手都保持备份写入禁用，直到既有接手确认流程重新授权。新归档发布后保留最近 3 份已完成归档，并额外保留本次归档、运行中任务及未完成事务引用的归档。
+
+- 当连接已有其他工作区快照的仓库，或在恢复或替换后选择 `b Take over & back up`，确认页显示完整仓库 URI、最近完成的快照 ID 和时间，并提示先停止旧工作区的备份。按 `y` 确认，`Esc` 返回原页。仓库配置入口保存写入授权，备份入口在新快照完成后保存写入授权。服务在提交前复查仓库和最近快照。仓库变化时要求返回刷新，快照变化时显示新快照并再次确认。
+- 本地仓库的 TUI 只读快照列表使用 `--no-lock`，关闭弹窗时不会留下该查询的仓库读锁。确认后的写入沿用现有备份锁与 restic 锁。
 
 ---
 

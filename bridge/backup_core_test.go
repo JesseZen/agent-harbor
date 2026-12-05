@@ -501,6 +501,47 @@ func TestBackupCoreMountWriterAndLock(t *testing.T) {
 	maybeRunStopBackupHook()
 }
 
+func TestBackupCoreWriterReviewChecksSnapshotAfterStaging(t *testing.T) {
+	dir, root, cfg := backupTestWorkspaceSetup(t)
+	cfg.WriteAuthorized = false
+	backupTestWrite(t, filepath.Join(cfg.Repository, "config"), "{}", 0600)
+	if err := writeBackupConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	reviewed, latest := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	restic, trace := filepath.Join(dir, "restic"), filepath.Join(dir, "restic-calls")
+	t.Setenv("AGENT_HARBOR_RESTIC_BIN", restic)
+	t.Setenv("BACKUP_RESTIC_CALLS", trace)
+	t.Setenv("BACKUP_STAGE_MANIFEST", filepath.Join(backupStageHarborDir(root), "manifest.json"))
+	t.Setenv("BACKUP_REVIEWED_SNAPSHOT", reviewed)
+	t.Setenv("BACKUP_LATEST_SNAPSHOT", latest)
+	backupTestWrite(t, restic, `#!/bin/sh
+set -eu
+printf '%s\n' "$3" >> "$BACKUP_RESTIC_CALLS"
+[ "$3" = snapshots ]
+id=$BACKUP_REVIEWED_SNAPSHOT
+if [ -f "$BACKUP_STAGE_MANIFEST" ]; then
+  id=$BACKUP_LATEST_SNAPSHOT
+fi
+printf '[{"id":"%s","tags":["harbor-complete"]}]\n' "$id"
+`, 0700)
+
+	_, err := (harborService{}).BackupRun(context.Background(), backupRunOptions{
+		AllowNewWriter: true,
+		writerReview:   &backupWriterReview{Repository: cfg.Repository, Latest: backupSnapshot{ID: reviewed}},
+	})
+	var required *backupWriterReviewRequired
+	if !errors.As(err, &required) || required.review.Latest.ID != latest {
+		t.Fatalf("expected review of post-staging snapshot %s, got %v", latest, err)
+	}
+	if calls := string(backupTestRead(t, trace)); calls != "snapshots\nsnapshots\n" {
+		t.Fatalf("expected only the two existing snapshot reads, got %q", calls)
+	}
+	if saved, err := backupConfigRequired(root); err != nil || saved.WriteAuthorized {
+		t.Fatalf("writer authorization changed before the new review: %t, %v", saved.WriteAuthorized, err)
+	}
+}
+
 func TestBackupCorePublicationAndRead(t *testing.T) {
 	dir, root, cfg := backupTestWorkspaceSetup(t)
 	project := filepath.Join(dir, "project")

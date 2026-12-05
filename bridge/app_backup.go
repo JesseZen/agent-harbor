@@ -71,11 +71,11 @@ func (localReadOnlyBackupUIController) SaveConfig(_ backupConfig) (backupConfig,
 	return backupConfig{}, errBackupEngineNotWired
 }
 
-func (localReadOnlyBackupUIController) RunNow(_ context.Context) (backupRunResult, error) {
+func (localReadOnlyBackupUIController) RunNow(_ context.Context, _ *backupWriterReview) (backupRunResult, error) {
 	return backupRunResult{}, errBackupEngineNotWired
 }
 
-func (localReadOnlyBackupUIController) ListSnapshots(_ context.Context, _ int) ([]backupSnapshot, error) {
+func (localReadOnlyBackupUIController) ListSnapshots(_ context.Context, _ backupListOptions) ([]backupSnapshot, error) {
 	root, err := bridgeHome()
 	if err != nil {
 		return nil, err
@@ -166,6 +166,7 @@ func formatBackupSummary(cfg *backupConfig, st backupStatus, repoReady bool, rep
 const (
 	backupModeMain     = "main"
 	backupModeInit     = "init"
+	backupModeWriter   = "writer"
 	backupModeRollback = "rollback"
 	backupModeReplace  = "replace"
 )
@@ -336,8 +337,18 @@ type backupSettingsState struct {
 	notice           string
 	noticeErr        bool
 	initForm         backupInitForm
+	writer           backupWriterState
 	rollback         backupRollbackState
 	mainScroll       int
+}
+
+type backupWriterState struct {
+	repository   string
+	review       *backupWriterReview
+	returnMode   string
+	returnScroll int
+	previewGen   uint64
+	message      string
 }
 
 func newBackupSettingsState(ctrl backupUIController) backupSettingsState {
@@ -362,6 +373,12 @@ func (b backupSettingsState) hasUnsaved() bool {
 		b.draftCfg.AutoPreUpdate != b.savedCfg.AutoPreUpdate ||
 		b.draftCfg.IncludeProjects != b.savedCfg.IncludeProjects ||
 		b.draftCfg.IncludeCredentials != b.savedCfg.IncludeCredentials
+}
+
+func (b backupSettingsState) writerPending() bool {
+	cfg := b.overview.Config
+	return cfg != nil && (!cfg.WriteAuthorized ||
+		cfg.WriterWorkspaceID != "" && b.overview.WorkspaceID != "" && cfg.WriterWorkspaceID != b.overview.WorkspaceID)
 }
 
 func (b backupSettingsState) configRowModified(row int) bool {
@@ -447,6 +464,12 @@ type backupRunDoneMsg struct {
 	err    error
 }
 
+type backupWriterPreviewDoneMsg struct {
+	gen    uint64
+	review backupWriterReview
+	err    error
+}
+
 type backupPreviewDoneMsg struct {
 	gen    uint64
 	key    backupPreviewKey
@@ -480,6 +503,7 @@ func isBackupAsyncMsg(msg tea.Msg) bool {
 		backupInitDoneMsg,
 		backupConfigSavedMsg,
 		backupRunDoneMsg,
+		backupWriterPreviewDoneMsg,
 		backupPreviewDoneMsg,
 		backupRollbackDoneMsg,
 		backupReplaceStartedMsg,
@@ -540,7 +564,7 @@ func (m settingsModel) startBackupRefresh(keepNotice bool) (settingsModel, tea.C
 	loadSnapshots := func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		snaps, err := ctrl.ListSnapshots(ctx, 20)
+		snaps, err := ctrl.ListSnapshots(ctx, backupListOptions{Limit: 20})
 		return backupSnapshotsLoadedMsg{gen: gen, snapshots: snaps, err: err}
 	}
 	return m, tea.Batch(loadOverview, loadSnapshots)
@@ -575,7 +599,9 @@ func (m settingsModel) handleBackupMsg(msg tea.Msg) (settingsModel, tea.Cmd) {
 		}
 		m.backup.clampMainCursor()
 		if job := v.overview.LatestReplacement; job != nil {
-			m.backup.notice, m.backup.noticeErr = replacementNotice(*job)
+			if m.backup.notice == "" || job.Status == backupReplaceJobRunning {
+				m.backup.notice, m.backup.noticeErr = replacementNotice(*job)
+			}
 			if job.Status == backupReplaceJobRunning {
 				m.backup.rollback.replaceJobID = job.Request.JobID
 				return m, m.pollBackupReplaceJob(job.Request.JobID, m.backup.gen)
@@ -605,6 +631,13 @@ func (m settingsModel) handleBackupMsg(msg tea.Msg) (settingsModel, tea.Cmd) {
 		m.backup.busy = false
 		m.backup.busyLabel = ""
 		if v.err != nil {
+			var reviewErr *backupWriterReviewRequired
+			if errors.As(v.err, &reviewErr) {
+				return m.showBackupWriterReview(reviewErr.review), nil
+			}
+			if m.backup.mode == backupModeWriter {
+				m = m.leaveBackupWriterReview()
+			}
 			m.backup.initForm.errMsg = v.err.Error()
 			return m, nil
 		}
@@ -619,9 +652,16 @@ func (m settingsModel) handleBackupMsg(msg tea.Msg) (settingsModel, tea.Cmd) {
 		m.backup.overview.RepositoryReady = true
 		m.backup.loaded = true
 		m.backupSummary = formatBackupOverviewSummary(m.backup.overview)
+		claimed := m.backup.mode == backupModeWriter
+		if claimed {
+			m = m.leaveBackupWriterReview()
+		}
 		m.backup.mode = backupModeMain
 		m.backup.unsavedWarn = false
 		m.backup.notice = "Backup repository initialized."
+		if claimed {
+			m.backup.notice = "This workspace can now write backups."
+		}
 		m.backup.noticeErr = false
 		m.scroll = 0
 		return m.startBackupRefresh(true)
@@ -657,6 +697,15 @@ func (m settingsModel) handleBackupMsg(msg tea.Msg) (settingsModel, tea.Cmd) {
 		m.backup.busy = false
 		m.backup.busyLabel = ""
 		if v.err != nil {
+			var reviewErr *backupWriterReviewRequired
+			if errors.As(v.err, &reviewErr) {
+				return m.showBackupWriterReview(reviewErr.review), nil
+			}
+			if m.backup.mode == backupModeWriter {
+				m = m.leaveBackupWriterReview()
+			} else if errors.Is(v.err, errBackupWriteNotAllowed) {
+				return m.previewBackupWriter()
+			}
 			m.backup.notice = "Backup failed: " + v.err.Error()
 			m.backup.noticeErr = true
 			return m, nil
@@ -677,7 +726,20 @@ func (m settingsModel) handleBackupMsg(msg tea.Msg) (settingsModel, tea.Cmd) {
 			}
 			m.backup.noticeErr = false
 		}
+		if m.backup.mode == backupModeWriter {
+			m = m.leaveBackupWriterReview()
+		}
 		return m.startBackupRefresh(true)
+
+	case backupWriterPreviewDoneMsg:
+		if m.backup.mode != backupModeWriter || v.gen != m.backup.writer.previewGen {
+			return m, nil
+		}
+		if v.err != nil {
+			m.backup.writer.message = v.err.Error()
+			return m, nil
+		}
+		return m.showBackupWriterReview(v.review), nil
 
 	case backupPreviewDoneMsg:
 		if v.gen != m.backup.gen || (m.backup.mode != backupModeRollback && m.backup.mode != backupModeReplace) || v.key != m.backup.rollback.previewKey() {
@@ -776,6 +838,8 @@ func (m settingsModel) updateBackupSubpage(v tea.KeyPressMsg) (settingsModel, te
 	switch m.backup.mode {
 	case backupModeInit:
 		return m.updateBackupInitKey(v)
+	case backupModeWriter:
+		return m.updateBackupWriterKey(v)
 	case backupModeRollback:
 		return m.updateBackupRollbackKey(v)
 	case backupModeReplace:
@@ -961,11 +1025,13 @@ func (m settingsModel) triggerBackupRunNow() (settingsModel, tea.Cmd) {
 		m.backup.noticeErr = true
 		return m, nil
 	}
-	if m.backup.overview.Config != nil && !m.backup.overview.Config.WriteAuthorized {
-		m.backup.notice = errBackupWriteNotAllowed.Error()
-		m.backup.noticeErr = true
-		return m, nil
+	if m.backup.writerPending() {
+		return m.previewBackupWriter()
 	}
+	return m.runBackupNow(nil)
+}
+
+func (m settingsModel) runBackupNow(review *backupWriterReview) (settingsModel, tea.Cmd) {
 	m.backup.busy = true
 	m.backup.busyLabel = "Running backup snapshot…"
 	m.backup.unsavedWarn = false
@@ -976,9 +1042,78 @@ func (m settingsModel) triggerBackupRunNow() (settingsModel, tea.Cmd) {
 	return m, func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
-		res, err := ctrl.RunNow(ctx)
+		res, err := ctrl.RunNow(ctx, review)
 		return backupRunDoneMsg{gen: gen, result: res, err: err}
 	}
+}
+
+func (m settingsModel) openBackupWriterReview(repo string) settingsModel {
+	m.backup.writer = backupWriterState{
+		repository: repo, returnMode: m.backup.mode, returnScroll: m.scroll,
+		previewGen: m.backup.writer.previewGen + 1,
+	}
+	m.backup.mode = backupModeWriter
+	m.scroll = 0
+	return m
+}
+
+func (m settingsModel) previewBackupWriter() (settingsModel, tea.Cmd) {
+	repo := m.backup.savedCfg.Repository
+	m = m.openBackupWriterReview(repo)
+	gen := m.backup.writer.previewGen
+	ctrl := m.backupController()
+	return m, func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		snapshots, err := ctrl.ListSnapshots(ctx, backupListOptions{Repository: repo, Limit: 1})
+		review := backupWriterReview{Repository: repo}
+		if len(snapshots) > 0 {
+			review.Latest = snapshots[0]
+		}
+		return backupWriterPreviewDoneMsg{gen: gen, review: review, err: err}
+	}
+}
+
+func (m settingsModel) showBackupWriterReview(review backupWriterReview) settingsModel {
+	if m.backup.mode != backupModeWriter {
+		m = m.openBackupWriterReview(review.Repository)
+	} else if m.backup.writer.review != nil {
+		m.backup.writer.message = "Latest backup changed. Review it again."
+	}
+	m.backup.writer.review = &review
+	m.scroll = 0
+	return m
+}
+
+func (m settingsModel) leaveBackupWriterReview() settingsModel {
+	writer := m.backup.writer
+	m.backup.mode, m.scroll = writer.returnMode, writer.returnScroll
+	m.backup.writer = backupWriterState{previewGen: writer.previewGen}
+	return m
+}
+
+func (m settingsModel) updateBackupWriterKey(v tea.KeyPressMsg) (settingsModel, tea.Cmd) {
+	switch v.String() {
+	case "esc", "q":
+		return m.leaveBackupWriterReview(), nil
+	case "y":
+		if m.backup.writer.review == nil {
+			return m, nil
+		}
+		if m.backup.writer.returnMode == backupModeInit {
+			return m.submitBackupInitForm()
+		}
+		return m.runBackupNow(m.backup.writer.review)
+	case "up":
+		m.scroll--
+	case "down":
+		m.scroll++
+	case "pgup":
+		m.scroll -= max(1, m.height/2)
+	case "pgdown":
+		m.scroll += max(1, m.height/2)
+	}
+	return m, nil
 }
 
 func (m settingsModel) openBackupInitDialog() (settingsModel, tea.Cmd) {
@@ -1090,6 +1225,10 @@ func (m settingsModel) submitBackupInitForm() (settingsModel, tea.Cmd) {
 		ScheduleMinutes:    scheduleMinutes,
 		IncludeCredentials: m.backup.initForm.includeCredentials,
 		IncludeProjects:    &includeProjects,
+	}
+	if m.backup.mode == backupModeWriter {
+		req.writerReview = m.backup.writer.review
+		req.AllowNewWriter = req.writerReview != nil
 	}
 	m.backup.initForm.errMsg = ""
 	m.backup.busy = true
@@ -1367,9 +1506,9 @@ func replacementNotice(job backupReplaceJob) (string, bool) {
 		if job.Result != nil {
 			archive = job.Result.OldStateArchive
 		}
-		message := "Workspace replaced. Backup writes remain paused until takeover is confirmed."
+		message := "Workspace replaced."
 		if job.Request.RollbackArchiveJobID != "" {
-			message = "Previous workspace state restored. Backup writes remain paused until takeover is confirmed."
+			message = "Previous workspace state restored."
 		}
 		if archive != "" {
 			message += " Previous state: " + archive
@@ -1414,7 +1553,9 @@ func (m settingsModel) updateBackupMouse(target string) (settingsModel, tea.Cmd)
 			return m.openBackupReplaceView(m.backup.snapshots[idx])
 		}
 	case "backup:init:submit":
-		return m.submitBackupInitForm()
+		return m.updateBackupSubpage(uiKey("ctrl+s"))
+	case "backup:writer:confirm":
+		return m.updateBackupSubpage(uiKey("y"))
 	case "backup:rb:opt:0":
 		return m.updateBackupRollbackKey(uiKey("1"))
 	case "backup:rb:opt:1":

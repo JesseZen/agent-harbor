@@ -903,10 +903,10 @@ def main():
     recorded_herdr_socket = (None, None)
     recorded_tmux_socket = (None, None)
 
-    def run(cmd, check=True, timeout=30):
+    def run(cmd, check=True, timeout=30, env_overrides=None):
         res = subprocess.run(
             list(map(str, cmd)),
-            env=env,
+            env=env | (env_overrides or {}),
             cwd=str(project_dir),
             text=True,
             capture_output=True,
@@ -1255,6 +1255,92 @@ def main():
         click_header_glyph("✕")
         wait_absent("┌popup")
         print("PASS pending-preview 4-size resize verified across 160x45, 100x30, 80x24, 60x24", flush=True)
+
+        # An old workspace owns a second repository, as after rebuilding a devbox.
+        old_bridge = root / "old-harbor"
+        old_bridge.mkdir(mode=0o700)
+        old_marker = old_bridge / marker.name
+        shutil.copy2(marker, old_marker)
+        old_env = {"AGENT_HARBOR_BRIDGE_HOME": str(old_bridge)}
+        old_repo = root / "foreign-backups" / "devbox-main"
+        run([harbor_bin, "backup", "init", "--repo", old_repo, "--password-file", pw_file], env_overrides=old_env)
+
+        def old_snapshot():
+            return json.loads(run([harbor_bin, "backup", "now", "--json"], env_overrides=old_env).stdout)["short_id"]
+
+        first = old_snapshot()
+        cfg_path = bridge_home / "backup" / "backup.json"
+        original = cfg_path.read_bytes()
+        tm("resize-window", "-t", "app:0", "-x", "160", "-y", "45")
+        open_snapshots_from_settings()
+        keys("c")
+        wait_text("Initialize repo")
+        keys("End", "C-u")
+        keys("-l", str(old_repo))
+        keys("Tab", "Tab", "End", "C-u")
+        keys("-l", str(pw_file))
+        keys("Enter")
+        wait_text("Take over backup writes")
+        wait_text(first)
+        wait_text("ah restore first")
+        keys("Enter")
+        assert cfg_path.read_bytes() == original
+        for cols, rows in OUTER_SIZES:
+            tm("resize-window", "-t", "app:0", "-x", str(cols), "-y", str(rows))
+            wait_for(
+                lambda screen: first in screen
+                and "Stop backups on the old workspace" in screen
+                and "Take over writes" in screen
+                and any(
+                    "Take over backup writes" in line and "←" in line and "✕" in line
+                    for line in screen.splitlines()
+                ),
+                f"{cols}x{rows} writer review and fixed footer",
+            )
+            save_ansi("backup-writer-review", cols)
+        keys("Escape")
+        wait_text("Initialize repo")
+        assert cfg_path.read_bytes() == original
+        keys("Enter")
+        wait_text(first)
+        newer = old_snapshot()
+        keys("y")
+        wait_text(newer)
+        assert cfg_path.read_bytes() == original
+        keys("y")
+        wait_text("Configuration")
+        cfg = json.loads(cfg_path.read_bytes())
+        assert cfg["repository"] == str(old_repo) and cfg["write_authorized"], cfg
+        print("PASS foreign repository takeover at four sizes, cancel, and review after a new snapshot", flush=True)
+
+        # Replacing the workspace through the popup suspends the writer.
+        tm("resize-window", "-t", "app:0", "-x", "160", "-y", "45")
+        wait_text("2 snapshots")
+        keys(*(["Down"] * 6))
+        wait_text("Replace workspace")
+        keys("w")
+        wait_text("Workspace replacement")
+        keys("1")
+        wait_text("Sessions to stop: none")
+        keys("Enter")
+        wait_text("Workspace replaced", timeout=60.0)
+        assert not json.loads(cfg_path.read_bytes())["write_authorized"]
+        wait_text("Take over & back up")
+        keys("b")
+        wait_text("Take over backup writes")
+        wait_text(newer)
+        latest = old_snapshot()
+        keys("y")
+        wait_text(latest)
+        assert not json.loads(cfg_path.read_bytes())["write_authorized"]
+        keys("y")
+        wait_for(lambda screen: "Snapshot " in screen and " created (" in screen, "takeover snapshot created")
+        cfg = json.loads(cfg_path.read_bytes())
+        assert cfg["write_authorized"], cfg
+        snapshots = json.loads(run([harbor_bin, "backup", "snapshots", "--json"]).stdout)
+        assert len(snapshots) == 4, snapshots
+        assert snapshots[0]["workspace_id"] == cfg["writer_workspace_id"], snapshots[0]
+        print("PASS workspace replacement pauses writes and takeover creates a snapshot after a fresh confirmation", flush=True)
 
         print("PASS backup_popup 4-size acceptance complete", flush=True)
     finally:

@@ -229,9 +229,12 @@ func (harborService) BackupInit(ctx context.Context, req backupInitRequest) (bac
 	if err != nil {
 		return backupConfig{}, err
 	}
-	cfg, err = authorizeBackupWriter(cfg, registry.WorkspaceID, req.AllowNewWriter)
-	if err != nil {
-		return backupConfig{}, err
+	cfg, writeErr := authorizeBackupWriter(cfg, registry.WorkspaceID, req.AllowNewWriter)
+	if writeErr != nil && !req.reviewWriter {
+		return backupConfig{}, writeErr
+	}
+	if req.writerReview != nil && req.writerReview.Repository != cfg.Repository {
+		return backupConfig{}, errors.New("backup repository changed; review the repository again")
 	}
 
 	if !isRemoteBackupRepository(cfg.Repository) {
@@ -239,18 +242,33 @@ func (harborService) BackupInit(ctx context.Context, req backupInitRequest) (bac
 			return backupConfig{}, err
 		}
 	}
-	snapshots, err := r.snapshots(ctx, false)
+	snapshots, err := r.snapshots(ctx, backupListOptions{})
 	var resticErr backupResticError
 	if errors.As(err, &resticErr) && resticErr.code == 10 {
+		if req.writerReview != nil {
+			return backupConfig{}, err
+		}
+		if writeErr != nil {
+			return backupConfig{}, writeErr
+		}
 		if err = r.run(ctx, nil, "init"); err != nil {
 			return backupConfig{}, err
 		}
 	} else if err != nil {
 		return backupConfig{}, err
 	}
-	if len(snapshots) > 0 && snapshots[0].WorkspaceID != registry.WorkspaceID && !req.AllowNewWriter &&
-		(!configured || !old.WriteAuthorized || old.WriterWorkspaceID != registry.WorkspaceID || old.Repository != cfg.Repository) {
-		return backupConfig{}, errBackupWriteNotAllowed
+	foreignWriter := len(snapshots) > 0 && snapshots[0].WorkspaceID != registry.WorkspaceID &&
+		(!configured || !old.WriteAuthorized || old.WriterWorkspaceID != registry.WorkspaceID || old.Repository != cfg.Repository)
+	if writeErr != nil || foreignWriter && !req.AllowNewWriter {
+		if !req.reviewWriter {
+			return backupConfig{}, errBackupWriteNotAllowed
+		}
+		return backupConfig{}, &backupWriterReviewRequired{review: newBackupWriterReview(cfg.Repository, snapshots)}
+	}
+	if req.writerReview != nil {
+		if err := checkBackupWriterReview(*req.writerReview, snapshots); err != nil {
+			return backupConfig{}, err
+		}
 	}
 	if !isRemoteBackupRepository(cfg.Repository) {
 		cfg.TargetFilesystemID, err = backupRepositoryFilesystem(cfg.Repository, true)
@@ -268,6 +286,22 @@ func (harborService) BackupInit(ctx context.Context, req backupInitRequest) (bac
 		return backupConfig{}, err
 	}
 	return cfg, nil
+}
+
+func newBackupWriterReview(repo string, snapshots []resticBackupSnapshot) backupWriterReview {
+	review := backupWriterReview{Repository: repo}
+	if len(snapshots) > 0 {
+		review.Latest = snapshots[0].backupSnapshot
+	}
+	return review
+}
+
+func checkBackupWriterReview(expected backupWriterReview, snapshots []resticBackupSnapshot) error {
+	current := newBackupWriterReview(expected.Repository, snapshots)
+	if current.Latest.ID != expected.Latest.ID {
+		return &backupWriterReviewRequired{review: current}
+	}
+	return nil
 }
 
 // The caller holds backup.lock. Readers see a complete backend.env on each
@@ -432,6 +466,27 @@ func backupRunLocked(ctx context.Context, root string, opts backupRunOptions) (r
 		}
 	}
 
+	var r backupRestic
+	if opts.writerReview != nil {
+		if opts.writerReview.Repository != cfg.Repository {
+			return result, errors.New("backup repository changed; go back and refresh")
+		}
+		if err := verifyBackupTarget(cfg); err != nil {
+			return result, err
+		}
+		r, err = newBackupRestic(root, cfg, nil)
+		if err != nil {
+			return result, err
+		}
+		snapshots, err := r.snapshots(ctx, backupListOptions{})
+		if err != nil {
+			return result, err
+		}
+		if err := checkBackupWriterReview(*opts.writerReview, snapshots); err != nil {
+			return result, err
+		}
+	}
+
 	started := time.Now().UTC()
 	result.CreatedAt, result.Trigger = started, opts.Trigger
 	status, err := readBackupStatus(root)
@@ -467,16 +522,18 @@ func backupRunLocked(ctx context.Context, root string, opts backupRunOptions) (r
 	if !cfg.WriteAuthorized && !opts.AllowNewWriter {
 		return result, errBackupWriteNotAllowed
 	}
-	if err := verifyBackupTarget(cfg); err != nil {
-		if opts.Trigger == backupTriggerSchedule || opts.Trigger == backupTriggerStop {
-			result.Skipped, result.SkipReason = true, "skipped_unmounted"
-			return result, nil
+	if opts.writerReview == nil {
+		if err := verifyBackupTarget(cfg); err != nil {
+			if opts.Trigger == backupTriggerSchedule || opts.Trigger == backupTriggerStop {
+				result.Skipped, result.SkipReason = true, "skipped_unmounted"
+				return result, nil
+			}
+			return result, err
 		}
-		return result, err
-	}
-	r, err := newBackupRestic(root, cfg, nil)
-	if err != nil {
-		return result, err
+		r, err = newBackupRestic(root, cfg, nil)
+		if err != nil {
+			return result, err
+		}
 	}
 	manifest := backupManifest{
 		Version: backupManifestVersion, CreatedAt: started, Trigger: opts.Trigger,
@@ -494,12 +551,17 @@ func backupRunLocked(ctx context.Context, root string, opts backupRunOptions) (r
 	for _, tag := range opts.ExtraTags {
 		args = append(args, "--tag", tag)
 	}
-	// The staging root is fixed across runs. Prefer the previous complete
-	// snapshot from this workspace when project file membership changes.
-	snapshots, err := r.snapshots(ctx, false)
+	snapshots, err := r.snapshots(ctx, backupListOptions{})
 	if err != nil {
 		return result, err
 	}
+	if opts.writerReview != nil {
+		if err := checkBackupWriterReview(*opts.writerReview, snapshots); err != nil {
+			return result, err
+		}
+	}
+	// The staging root is fixed across runs. Prefer the previous complete
+	// snapshot from this workspace when project file membership changes.
 	for _, snapshot := range snapshots {
 		if snapshot.WorkspaceID == manifest.SourceWorkspaceID {
 			args = append(args, "--parent", snapshot.ID)
@@ -543,7 +605,7 @@ func backupRunLocked(ctx context.Context, root string, opts backupRunOptions) (r
 		return result, err
 	}
 	// Restic rewrites the snapshot object when tags change, assigning a new ID.
-	snapshots, err = r.snapshots(ctx, false)
+	snapshots, err = r.snapshots(ctx, backupListOptions{})
 	if err != nil {
 		return result, err
 	}
@@ -590,9 +652,12 @@ func validBackupSnapshotID(id string) bool {
 	return err == nil
 }
 
-func (r backupRestic) snapshots(ctx context.Context, raw bool) ([]resticBackupSnapshot, error) {
+func (r backupRestic) snapshots(ctx context.Context, opts backupListOptions) ([]resticBackupSnapshot, error) {
 	args := []string{"--json"}
-	if !raw {
+	if opts.noLock && !isRemoteBackupRepository(r.repository) {
+		args = append(args, "--no-lock")
+	}
+	if !opts.IncludeIncomplete {
 		args = append(args, "--tag", backupTagComplete)
 	}
 	var snapshots []resticBackupSnapshot
@@ -600,7 +665,7 @@ func (r backupRestic) snapshots(ctx context.Context, raw bool) ([]resticBackupSn
 		return nil, err
 	}
 	snapshots = slices.DeleteFunc(snapshots, func(s resticBackupSnapshot) bool {
-		return !validBackupSnapshotID(s.ID) || !raw &&
+		return !validBackupSnapshotID(s.ID) || !opts.IncludeIncomplete &&
 			(!slices.Contains(s.Tags, backupTagComplete) || slices.Contains(s.Tags, backupTagPending))
 	})
 	for i := range snapshots {
@@ -687,7 +752,7 @@ func (harborService) BackupSnapshots(ctx context.Context, opts backupListOptions
 	if err != nil {
 		return nil, err
 	}
-	raw, err := r.snapshots(ctx, opts.IncludeIncomplete)
+	raw, err := r.snapshots(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -702,7 +767,7 @@ func (harborService) BackupSnapshots(ctx context.Context, opts backupListOptions
 }
 
 func (r backupRestic) resolveSnapshot(ctx context.Context, ref string) (backupSnapshot, error) {
-	snapshots, err := r.snapshots(ctx, false)
+	snapshots, err := r.snapshots(ctx, backupListOptions{})
 	if err != nil {
 		return backupSnapshot{}, err
 	}

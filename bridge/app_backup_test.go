@@ -117,7 +117,7 @@ func (f *fakeBackupUIController) SaveConfig(cfg backupConfig) (backupConfig, err
 	return cfg, nil
 }
 
-func (f *fakeBackupUIController) RunNow(_ context.Context) (backupRunResult, error) {
+func (f *fakeBackupUIController) RunNow(_ context.Context, _ *backupWriterReview) (backupRunResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.runCalls++
@@ -143,7 +143,7 @@ func (f *fakeBackupUIController) RunNow(_ context.Context) (backupRunResult, err
 	return res, nil
 }
 
-func (f *fakeBackupUIController) ListSnapshots(_ context.Context, _ int) ([]backupSnapshot, error) {
+func (f *fakeBackupUIController) ListSnapshots(_ context.Context, _ backupListOptions) ([]backupSnapshot, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.listCalls++
@@ -432,7 +432,7 @@ func TestBackupTUISummaryStringsAndSettingsEntry(t *testing.T) {
 	if _, err := roCtrl.SaveConfig(cfgSched); err == nil {
 		t.Fatal("expected clear error from read-only SaveConfig")
 	}
-	if _, err := roCtrl.RunNow(context.Background()); err == nil {
+	if _, err := roCtrl.RunNow(context.Background(), nil); err == nil {
 		t.Fatal("expected clear error from read-only RunNow")
 	}
 	if _, err := roCtrl.Init(context.Background(), backupInitRequest{}); err == nil {
@@ -635,13 +635,11 @@ func TestBackupTUIRepoInitDialog(t *testing.T) {
 		t.Fatal("raw password leaked into rendered init dialog view")
 	}
 
-	// Tab twice to Rclone config, type clean path, Tab to Include credentials and toggle On.
+	// Tab twice to Rclone config, paste a clean path, then toggle Include credentials.
 	stepKey(tea.KeyPressMsg{Code: tea.KeyTab}) // Password file path (leave empty)
 	stepKey(tea.KeyPressMsg{Code: tea.KeyTab}) // Rclone config
 	rclonePath := "/etc/harbor/rclone.conf"
-	for _, r := range rclonePath {
-		stepKey(tea.KeyPressMsg{Code: r, Text: string(r)})
-	}
+	stepKey(tea.PasteMsg{Content: rclonePath})
 	stepKey(tea.KeyPressMsg{Code: tea.KeyTab}) // Include credentials
 	stepKey(uiKey("space"))
 	if !m.backup.initForm.includeCredentials {
@@ -679,6 +677,65 @@ func TestBackupTUIRepoInitDialog(t *testing.T) {
 	m, _ = clickSettingsHit(t, m, winBackID)
 	if m.backup.mode != backupModeMain {
 		t.Fatalf("win:back from init dialog did not return to main view: mode=%q", m.backup.mode)
+	}
+}
+
+func TestBackupTUISnapshotListDoesNotLockLocalRepo(t *testing.T) {
+	dir, root, cfg := backupTestWorkspaceSetup(t)
+	backupTestWrite(t, filepath.Join(cfg.Repository, "config"), "{}", 0600)
+	if err := writeBackupConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	restic, trace := filepath.Join(dir, "restic"), filepath.Join(dir, "restic-args")
+	t.Setenv("AGENT_HARBOR_RESTIC_BIN", restic)
+	t.Setenv("BACKUP_TRACE", trace)
+	backupTestWrite(t, restic, `#!/bin/sh
+printf '%s\n' "$@" > "$BACKUP_TRACE"
+printf '[]\n'
+`, 0700)
+
+	ctx := context.Background()
+	if _, err := (harborBackupUIController{}).ListSnapshots(ctx, backupListOptions{Limit: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if args := string(backupTestRead(t, trace)); !strings.Contains(args, "\n--no-lock\n") {
+		t.Fatalf("popup read can leave a restic lock when closed: %s", args)
+	}
+	if _, err := (harborService{}).BackupSnapshots(ctx, backupListOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if args := string(backupTestRead(t, trace)); strings.Contains(args, "\n--no-lock\n") {
+		t.Fatalf("local CLI snapshot listing should use the normal restic lock: %s", args)
+	}
+}
+
+func TestBackupTUIBackupNowReviewsWriterWhenAuthorizationChanged(t *testing.T) {
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", t.TempDir())
+	fake := configuredFakeBackupController()
+	fake.runErr = errBackupWriteNotAllowed
+	withFakeBackupController(t, fake)
+	m := newSettingsModel()
+	m.width, m.height, m.cursor = 105, 33, settingBackup
+	next, cmd := m.Update(uiKey("enter"))
+	m = settleSettings(next.(settingsModel), cmd)
+	if m.backup.writerPending() {
+		t.Fatal("overview must still show an authorized writer")
+	}
+
+	next, cmd = m.Update(uiKey("b"))
+	m = settleSettings(next.(settingsModel), cmd)
+	review := m.backup.writer.review
+	if m.backup.mode != backupModeWriter || review == nil || review.Latest.ID != fake.snapshots[0].ID || m.backup.busy {
+		t.Fatalf("authorization failure did not open a ready writer review: %+v", m.backup.writer)
+	}
+	next, cmd = m.Update(uiKey("enter"))
+	m = next.(settingsModel)
+	if cmd != nil || fake.runCalls != 1 {
+		t.Fatal("Enter must leave takeover unconfirmed")
+	}
+	next, _ = m.Update(uiKey("esc"))
+	if next.(settingsModel).backup.mode != backupModeMain {
+		t.Fatal("cancelling review must return to the backup page")
 	}
 }
 
@@ -1114,6 +1171,38 @@ func TestBackupTUIAllFourViewportsNoColorAndASCII(t *testing.T) {
 				checkPage("init-top", initModel)
 				if strings.Contains(ansi.Strip(initModel.View().Content), "secret123") {
 					t.Fatalf("init %dx%d leaked plaintext password", w, h)
+				}
+				review := backupWriterReview{
+					Repository: "oci://registry.example/team/harbor-backups/container-2026/devbox:main",
+					Latest:     fake.snapshots[0],
+				}
+				writerModel := initModel.showBackupWriterReview(review)
+				checkPage("writer-review", writerModel)
+				page := writerModel.layout()
+				view := ansi.Strip(page.view())
+				for _, want := range []string{"devbox:main", review.Latest.ShortID, "Stop backups on the old workspace", "Take over writes"} {
+					if !strings.Contains(view, want) {
+						t.Fatalf("writer-review %dx%d missing %q:\n%s", w, h, want, view)
+					}
+				}
+				if strings.Contains(view, "secret123") {
+					t.Fatal("writer review displayed the repository password")
+				}
+				confirm, ok := findPageHit(page, "backup:writer:confirm")
+				if !ok || confirm.Y < h-2 || page.target(confirm.X, confirm.Y) != confirm.ID {
+					t.Fatalf("writer-review %dx%d confirm action missing from fixed footer: %+v", w, h, confirm)
+				}
+				if w == 41 {
+					review.Repository += "/" + strings.Repeat("nested/", 100) + "snapshot"
+					longReview := initModel.showBackupWriterReview(review)
+					review.Latest = fake.snapshots[1]
+					page := longReview.showBackupWriterReview(review).layout()
+					view := ansi.Strip(page.view())
+					if page.MaxScroll == 0 || !strings.Contains(view, review.Latest.ShortID) ||
+						!strings.Contains(view, "Stop backups on the old workspace") ||
+						!strings.Contains(view, "Latest backup changed.") {
+						t.Fatalf("writer-review %dx%d hid review details behind a long repository URI:\n%s", w, h, view)
+					}
 				}
 				for i := 0; i < initFieldIncludeCreds; i++ {
 					n, _ = initModel.Update(tea.KeyPressMsg{Code: tea.KeyTab})

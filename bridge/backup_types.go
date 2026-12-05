@@ -203,7 +203,21 @@ type backupInitRequest struct {
 	IncludeProjects    *bool
 	AllowNewWriter     bool
 	backendEnv         backupBackendEnvChanges
+	reviewWriter       bool
+	writerReview       *backupWriterReview
 }
+
+type backupWriterReview struct {
+	Repository string
+	Latest     backupSnapshot
+}
+
+type backupWriterReviewRequired struct {
+	review backupWriterReview
+}
+
+func (e *backupWriterReviewRequired) Error() string { return errBackupWriteNotAllowed.Error() }
+func (e *backupWriterReviewRequired) Unwrap() error { return errBackupWriteNotAllowed }
 
 type backupRunOptions struct {
 	Trigger         string
@@ -213,6 +227,7 @@ type backupRunOptions struct {
 	NonBlocking     bool
 	forceProjects   bool
 	projectOverlays []restoreOverlay
+	writerReview    *backupWriterReview
 }
 
 type backupRunResult struct {
@@ -240,6 +255,7 @@ type backupListOptions struct {
 	OCITokenFile      string
 	Limit             int
 	IncludeIncomplete bool
+	noLock            bool
 }
 
 type backupPruneOptions struct {
@@ -353,8 +369,8 @@ type backupUIController interface {
 	Overview(ctx context.Context) (backupOverview, error)
 	Init(ctx context.Context, req backupInitRequest) (backupConfig, error)
 	SaveConfig(cfg backupConfig) (backupConfig, error)
-	RunNow(ctx context.Context) (backupRunResult, error)
-	ListSnapshots(ctx context.Context, limit int) ([]backupSnapshot, error)
+	RunNow(ctx context.Context, review *backupWriterReview) (backupRunResult, error)
+	ListSnapshots(ctx context.Context, opts backupListOptions) ([]backupSnapshot, error)
 	PreviewRestore(ctx context.Context, snapshotID string, overwriteProjects bool) (restoreResult, error)
 	ExecuteRollback(ctx context.Context, snapshotID string, overwriteProjects, stopRunning bool) (restoreResult, error)
 	PreviewReplace(ctx context.Context, snapshotID, targetWorkspaceID string, restoreProjects, overwriteProjects bool) (restoreResult, error)

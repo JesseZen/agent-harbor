@@ -57,13 +57,17 @@ CNB 定向复看覆盖 Snapshots & backup、恢复与移除、Sessions、Extensi
 
 `Snapshots & backup` 作为 `Settings` 下 `Environment & Profiles` 的内嵌子页，直接复用 Harbor 深灰底色、固定第 0 行标题栏（`PinnedTop = 1` + 右上角无缝并排 ` ←   ✕` 控件）、`groupBand` 分组横条（`Configuration` 与 `Recent snapshots`）、共享 `controlRow` 内联步进器（`‹ [Manual] · 5m · 15m · 30m · 60m ›` 与 `‹ [On] · Off ›`）、比例右侧滚动条与固定两行底栏。开启 `Include credentials` 时在配置区下方以柔和 `warn` 色单行披露加密凭据范围，未保存修改项沿用琥珀色高亮。快照检查与回滚确认页复用共享 `choiceRow`（`> ● [1]` / `  ○ [2]`，ASCII 退化 `> (*)` / `  ( )`）区分仅恢复 Harbor 状态与覆盖项目源码，窄屏（`80×24 → 41×16`、`60×24 → 46×15`）按单元格宽截断路径与快照元数据，并在异步预览到达后自动重定位焦点行，保持双选项与固定底栏完整可见，完整支持 `NO_COLOR=1` 与 `AGENT_HARBOR_ASCII=1`。
 
-已在 macOS arm64 完成 Go 四尺寸 × 彩色/`NO_COLOR`/`ASCII` 零溢出与鼠标热区单测，并通过隔离真实 Herdr `0.9.5` / tmux 四尺寸门禁 `bridge/tests/backup_popup.py` 捕获 9 帧脱敏 ANSI 逐帧核对排版与截断边界。Unicode 15 PNG 重渲染、Linux 弹窗视觉捕获与原生终端像素截图待补。
+已在 macOS arm64 完成 Go 四尺寸 × 彩色/`NO_COLOR`/`ASCII` 零溢出与鼠标热区单测，并通过隔离真实 Herdr `0.9.5` / tmux 四尺寸门禁 `bridge/tests/backup_popup.py` 核对排版与截断边界。本次运行对备份页和回滚预览的 9 帧脱敏 ANSI 进行了 Unicode 15 重渲染。Linux 弹窗视觉捕获和原生终端像素截图待补。
+
+`Take over backup writes` 复用 `uiPage`、`uiReadOnlyKV`、共享折行与固定快捷键底栏。仓库 URI 宽窗对齐显示，窄窗折行。正文显示最近完成的快照及停用旧写入端的提示，配置仓库时同时提示可先用 `ah restore` 找回会话。底栏 `y` 确认，`Esc` 返回原页。
+
+接手确认页通过彩色、`NO_COLOR` 和 ASCII 的 Go 布局检查。macOS arm64 隔离 Herdr / tmux 弹窗的四尺寸脱敏 ANSI 经 Unicode 15 重渲染，已检查仓库路径、快照 ID 和时间、风险提示及固定底栏。Linux 弹窗与原生终端像素截图待验证。
 
 ### Replace current workspace（2026-12-05）
 
 新增确认页复用固定标题、滚动主体、`choiceRow` 项目处理选项和固定底栏。宽屏显示来源/目标 WorkspaceID、将替换的状态、完整待停会话清单与项目处理；窄屏通过 `PgUp/PgDn` 查看长列表和完整说明，底栏始终可见。项目默认恢复到新同级目录；原目录覆盖另有明确选项和第二次确认。
 
-Go 渲染回归覆盖外层及 Herdr 内层八种尺寸（`160×45`、`105×33`、`100×30`、`57×21`、`80×24`、`41×16`、`60×24`、`46×15`）及彩色、`NO_COLOR`、ASCII。尚无本页真实 Herdr/tmux 捕获或 Unicode 15 PNG 目视证据；mock 画面不作为实机验收。
+Go 渲染回归覆盖外层及 Herdr 内层八种尺寸（`160×45`、`105×33`、`100×30`、`57×21`、`80×24`、`41×16`、`60×24`、`46×15`）及彩色、`NO_COLOR`、ASCII。macOS arm64 在 `160×45` 的隔离 Herdr / tmux 弹窗完成原地替换。本页脱敏 ANSI 捕获和 Unicode 15 PNG 目检待补。
 
 ## 冲突恢复目标选择与 `Sessions` 停机冲突提示（2026-12-01）
 

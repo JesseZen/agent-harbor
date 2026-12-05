@@ -49,6 +49,7 @@ func (harborBackupUIController) Overview(ctx context.Context) (backupOverview, e
 }
 
 func (harborBackupUIController) Init(ctx context.Context, req backupInitRequest) (backupConfig, error) {
+	req.reviewWriter = true
 	cfg, err := (harborService{}).BackupInit(ctx, req)
 	if err != nil {
 		return backupConfig{}, err
@@ -80,12 +81,25 @@ func (harborBackupUIController) SaveConfig(next backupConfig) (backupConfig, err
 	return cfg, nil
 }
 
-func (harborBackupUIController) RunNow(ctx context.Context) (backupRunResult, error) {
-	return (harborService{}).BackupRun(ctx, backupRunOptions{Trigger: backupTriggerManual})
+func (harborBackupUIController) RunNow(ctx context.Context, review *backupWriterReview) (backupRunResult, error) {
+	result, err := (harborService{}).BackupRun(ctx, backupRunOptions{
+		Trigger: backupTriggerManual, AllowNewWriter: review != nil, writerReview: review,
+	})
+	if err == nil && review != nil && result.SnapshotID != "" {
+		if root, rootErr := bridgeHome(); rootErr == nil {
+			if cfg, cfgErr := backupConfigRequired(root); cfgErr == nil {
+				_ = syncBackupDaemonForConfig(cfg)
+			}
+		}
+	}
+	return result, err
 }
 
-func (harborBackupUIController) ListSnapshots(ctx context.Context, limit int) ([]backupSnapshot, error) {
-	return (harborService{}).BackupSnapshots(ctx, backupListOptions{Limit: limit})
+func (harborBackupUIController) ListSnapshots(ctx context.Context, opts backupListOptions) ([]backupSnapshot, error) {
+	// Closing the popup can interrupt restic while listing a local repository.
+	// Skip the local read lock so it cannot outlive the popup.
+	opts.noLock = true
+	return (harborService{}).BackupSnapshots(ctx, opts)
 }
 
 func (harborBackupUIController) PreviewRestore(ctx context.Context, snapshotID string, overwriteProjects bool) (restoreResult, error) {

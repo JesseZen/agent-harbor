@@ -177,7 +177,8 @@ background snapshots (`_backup-daemon`) plus bounded `stop` and script-install
 cross-host restore/rebinding onto fresh or `remote prepare`d workspaces (refreshing
 `WorkspaceID`, directory/inode identities, `ClaudeEnvironment`/`AGYEnvironment`,
 Codex SQLite `rollout_path` prefixes, and isolated Herdr hooks while leaving write
-authorization suspended until `--allow-new-writer`). See the
+authorization suspended until an explicit takeover in Settings or
+`ah backup now --allow-new-writer`). See the
 [Transport Plugin spec](backup-transport-plugin-spec.md).
 
 Extensions (`🧩 Extensions`) manages cross-client assets across Shared (`~/.agents`), Codex Profiles, Antigravity (`agy`), and an optional project directory (`e` switches environment, `w` switches project scope). A five-category secondary bar (`1 Skills · 2 Hooks · 3 MCP · 4 Plugins · 5 Rules & Agents`, switched via `Tab`/`Shift+Tab` or `1`–`5`) lazily loads and caches each `(scope, category)` snapshot for 30 seconds (`r` refreshes), rendering a 48%/52% list-and-preview split at `>=90` columns and a single column with `Enter` Details below 90 columns.

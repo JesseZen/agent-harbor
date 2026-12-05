@@ -19,6 +19,8 @@ func (m settingsModel) backupContent() uiPage {
 	switch m.backup.mode {
 	case backupModeInit:
 		return m.backupInitContent()
+	case backupModeWriter:
+		return m.backupWriterContent()
 	case backupModeRollback:
 		return m.backupRollbackContent()
 	case backupModeReplace:
@@ -32,6 +34,8 @@ func (m settingsModel) backupActiveHitID() string {
 	switch m.backup.mode {
 	case backupModeInit:
 		return "backup:init:" + strconv.Itoa(m.backup.initForm.focus)
+	case backupModeWriter:
+		return ""
 	case backupModeRollback:
 		switch m.backup.rollback.cursor {
 		case 0:
@@ -138,11 +142,11 @@ func (m settingsModel) backupStatusDiagnostic() (string, string) {
 		if !m.backup.overview.RepositoryReady && m.backup.overview.RepositoryNotice != "" {
 			return "warn", "⚠ " + m.backup.overview.RepositoryNotice
 		}
+		if m.backup.writerPending() {
+			return "warn", "⚠ Backup writes paused. Review the repository to take over."
+		}
 		if m.backup.overview.Status.LastState == "error" && m.backup.overview.Status.LastError != "" {
 			return "bad", "⚠ Last backup failed: " + m.backup.overview.Status.LastError
-		}
-		if !m.backup.overview.Config.WriteAuthorized {
-			return "warn", "⚠ Write authorization pending after restore (run backup now --allow-new-writer)."
 		}
 	}
 	return "", ""
@@ -407,7 +411,11 @@ func (m settingsModel) attachBackupMainFooter(p *uiPage) {
 	if m.backup.hasUnsaved() {
 		actions = append(actions, uiAction{ID: "backup:save", Key: "Ctrl+S", Label: "Save", Primary: true})
 	}
-	actions = append(actions, uiAction{ID: "backup:now", Key: "b", Label: "Backup now", Primary: !m.backup.hasUnsaved() && m.backup.cursor < backupConfigRowCount})
+	backupLabel := "Backup now"
+	if m.backup.writerPending() {
+		backupLabel = "Take over & back up"
+	}
+	actions = append(actions, uiAction{ID: "backup:now", Key: "b", Label: backupLabel, Primary: !m.backup.hasUnsaved() && m.backup.cursor < backupConfigRowCount})
 	if m.backup.cursor >= backupConfigRowCount && len(m.backup.snapshots) > 0 {
 		actions = append(actions, uiAction{ID: "backup:enter", Key: "Enter", Label: "Inspect / Restore", Primary: !m.backup.hasUnsaved()})
 		idx := m.backup.cursor - backupConfigRowCount
@@ -542,6 +550,59 @@ func (m settingsModel) backupInitContent() uiPage {
 			{ID: "backup:back", Key: "Esc", Label: "Cancel"},
 		}, "")
 		p.Hint = "↵ initialize · ↑↓/⇥ fields"
+	}
+	return p
+}
+
+func (m settingsModel) backupWriterContent() uiPage {
+	writer := m.backup.writer
+	p := newUIPage(m.width, m.height)
+	p.line(paint(fg("brand"), "Take over backup writes"))
+	p.PinnedTop = 1
+	height := p.Height
+	p.Height = max(height, 10000)
+
+	const column = 16
+	actions := []uiAction{{ID: "backup:back", Key: "Esc", Label: "Back"}}
+	switch {
+	case m.backup.busy:
+		uiWrapRoleLines(&p, m.backup.busyLabel, "brand")
+	case writer.review != nil:
+		latest := writer.review.Latest
+		label := "None"
+		if latest.ID != "" {
+			label = shortBackupID(latest.ShortID, latest.ID) + " · " + latest.Time.Local().Format("2006-01-02 15:04")
+		}
+		if ansi.StringWidth(label)+column <= uiNarrowSafeWidth(p.Width) {
+			uiReadOnlyKV(&p, "Latest backup", label, column)
+		} else {
+			uiReadOnlyKV(&p, "Latest backup", "", column)
+			uiWrapRoleLines(&p, label, "value")
+		}
+		uiWrapRoleLines(&p, "Stop backups on the old workspace before continuing.", "warn")
+		confirm := "Take over & back up"
+		if writer.returnMode == backupModeInit {
+			confirm = "Take over writes"
+			uiWrapRoleLines(&p, "To recover old sessions, run ah restore first.", "muted")
+		}
+		if writer.message != "" {
+			uiWrapRoleLines(&p, writer.message, "warn")
+		}
+		actions = append([]uiAction{{ID: "backup:writer:confirm", Key: "y", Label: confirm, Primary: true}}, actions...)
+	case writer.message != "":
+		uiWrapRoleLines(&p, writer.message, "bad")
+	default:
+		uiWrapRoleLines(&p, "Reading latest backup…", "muted")
+	}
+	if ansi.StringWidth(writer.repository)+column <= uiNarrowSafeWidth(p.Width) {
+		uiReadOnlyKV(&p, "Repository", writer.repository, column)
+	} else {
+		uiReadOnlyKV(&p, "Repository", "", column)
+		uiWrapRoleLines(&p, writer.repository, "value")
+	}
+	p.Height = height
+	if !m.backup.busy {
+		p.shortcuts(actions, "")
 	}
 	return p
 }

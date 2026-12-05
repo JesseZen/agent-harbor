@@ -122,8 +122,8 @@ func execTerminalProcess(cmd *exec.Cmd, done tea.ExecCallback) tea.Cmd {
 
 const pasteStart, pasteEnd = "\x1b[200~", "\x1b[201~"
 
-// CSI 27 u lets the terminal decoder emit Esc without a second timeout.
-const framedEscape = "\x1b[27u"
+// CSI u lets the terminal decoder emit these keys without a second timeout.
+const framedEscape, framedAltBracket = "\x1b[27u", "\x1b[91;3u"
 
 type mouseInputFramer struct {
 	source   io.Reader
@@ -184,7 +184,7 @@ func (r *mouseInputFramer) Read(p []byte) (int, error) {
 					r.emit = end
 					return r.emitBytes(p)
 				}
-				return r.emitEscape(p)
+				return r.emitKey(p, 1, framedEscape)
 			case unitDrop:
 				if end != 0 {
 					r.emit = end
@@ -232,12 +232,10 @@ func (r *mouseInputFramer) Read(p []byte) (int, error) {
 			if !deadline.IsZero() && !time.Now().Before(deadline) {
 				if bytes.Equal(r.buf, []byte("\x1b")) || bytes.Equal(r.buf, []byte("\x1b[")) {
 					r.tailUntil = time.Now().Add(mouseInputTailWindow)
-					r.since = time.Time{}
 					if len(r.buf) == 1 {
-						return r.emitEscape(p)
+						return r.emitKey(p, 1, framedEscape)
 					}
-					r.emit = len(r.buf)
-					return r.emitBytes(p)
+					return r.emitKey(p, 2, framedAltBracket)
 				}
 				// An unfinished keyboard control sequence cannot be parsed.
 				r.buf, r.since = nil, time.Time{}
@@ -274,9 +272,9 @@ func (r *mouseInputFramer) emitBytes(p []byte) (int, error) {
 	return n, nil
 }
 
-func (r *mouseInputFramer) emitEscape(p []byte) (int, error) {
-	r.buf = slices.Replace(r.buf, 0, 1, []byte(framedEscape)...)
-	r.emit = len(framedEscape)
+func (r *mouseInputFramer) emitKey(p []byte, consumed int, sequence string) (int, error) {
+	r.buf = slices.Replace(r.buf, 0, consumed, []byte(sequence)...)
+	r.emit = len(sequence)
 	r.since = time.Time{}
 	return r.emitBytes(p)
 }

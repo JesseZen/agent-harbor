@@ -400,6 +400,20 @@ func TestMouseInputBadFramesAndReadErrors(t *testing.T) {
 	}
 }
 
+func TestMouseInputExpiredCSIWithWheelTail(t *testing.T) {
+	const wheel = "\x1b[<65;32;20M"
+	input := &mouseInputFramer{
+		buf:    []byte(wheel[:2]),
+		since:  time.Now().Add(-mouseInputCSIWait),
+		ready:  func(time.Time) bool { return false },
+		source: &mouseInputChunks{chunks: []string{wheel[2:]}},
+	}
+	got, err := io.ReadAll(input)
+	if want := "\x1b[91;3u" + wheel; string(got) != want || err != nil {
+		t.Fatalf("expired CSI and repaired wheel = %q, %v; want %q", got, err, want)
+	}
+}
+
 func TestMouseInputTimeoutRepairsOnlyNextTail(t *testing.T) {
 	const prefix = "\x1b"
 	const text = "[<1;2;3M"

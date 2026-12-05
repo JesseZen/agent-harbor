@@ -25,7 +25,14 @@ type remoteMachineService interface {
 }
 
 func (harborService) ListRemoteMachines(ctx context.Context) ([]remoteMachine, error) {
-	return listRemoteMachines(ctx)
+	rows, err := listRemoteMachines(ctx)
+	for i := range rows {
+		rows[i] = sanitizeRemoteMachine(rows[i])
+		if !rows[i].Enabled {
+			rows[i].Status = "disabled"
+		}
+	}
+	return rows, err
 }
 func (harborService) CheckRemoteMachinesStatus(ctx context.Context, labelOrID string) ([]remoteMachine, error) {
 	return checkRemoteMachinesStatus(ctx, labelOrID)

@@ -2,7 +2,9 @@ package main
 
 import (
 	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 	"unicode"
@@ -260,18 +262,23 @@ func recordCommand(args []string) error {
 		}
 		return appService.Rename(args[1], args[2])
 	}
-	if len(args) != 2 {
-		return errors.New("usage: remove SESSION_ID")
+	flags := flag.NewFlagSet("remove", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	yes := flags.Bool("yes", false, "confirm record removal")
+	if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 1 {
+		return errors.New("usage: remove [--yes] SESSION_ID")
 	}
-	view, err := appService.Get(args[1])
+	view, err := appService.Get(flags.Arg(0))
 	s := view.session
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Remove %q from Harbor? Codex history is kept. Type yes: ", s.Name)
-	var reply string
-	if _, err := fmt.Scanln(&reply); err != nil || reply != "yes" {
-		return errors.New("removal cancelled")
+	if !*yes {
+		fmt.Printf("Remove %q from Harbor? Codex history is kept. Type yes: ", s.Name)
+		var reply string
+		if _, err := fmt.Scanln(&reply); err != nil || reply != "yes" {
+			return errors.New("removal cancelled")
+		}
 	}
 	return appService.Remove(sessionApproval{Session: s, Observation: &view.Runtime, Confirmed: true})
 }

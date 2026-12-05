@@ -23,6 +23,9 @@ func TestBundledAgentHarborSkillStructureAndSubagentRoutingRule(t *testing.T) {
 		"ah sessions --running --json",
 		"ah context --json",
 		"ah accounts list --usage --json",
+		"ah remote list --json",
+		"ah remote status <M> --json",
+		"The returned `machine` is the immutable machine ID",
 		"Cross-client",
 		"Magpie model/routing group",
 		"do NOT invoke nested orchestration or workflow skills and do NOT spawn internal subagents",
@@ -81,9 +84,55 @@ func TestBundledAgentHarborSkillStructureAndSubagentRoutingRule(t *testing.T) {
 		"quota_exhausted",
 		"New activity",
 		"git worktree",
+		`ah --machine "$M" sessions --running --json`,
+		`ah --machine "$M" show --json "$session_id"`,
+		`ah --machine "$M" context --json "$session_id"`,
+		`ah --machine "$M" new --pane --dir "$remote_dir" --placement tab --no-focus --wait --json`,
+		`ah --machine "$M" stop-session --yes`,
+		`ah --machine "$M" update`,
+		`"$herdr_bin" --machine "$machine" agent prompt "$pane_id"`,
+		`"$herdr_bin" --machine "$machine" agent read "$pane_id"`,
+		`"$herdr_bin" --machine "$machine" agent wait "$pane_id"`,
+		`"$herdr_bin" --machine "$machine" agent send-keys "$pane_id"`,
+		"If `herdr_bin` is empty, open the updated Harbor on your local machine",
 	} {
 		if !strings.Contains(allText, want) {
 			t.Fatalf("bundled agent-harbor skill bundle missing %q", want)
+		}
+	}
+	remoteGuide := string(files["references/herdr-panes-and-messaging.md"])
+	for _, want := range []string{
+		"`machine` (the immutable machine ID)",
+		"`--recovery-setup prepare|skip`",
+		"applies to script installations",
+		"`brew upgrade agent-harbor` on the server",
+	} {
+		if !strings.Contains(remoteGuide, want) {
+			t.Errorf("remote pane guide missing %q", want)
+		}
+	}
+}
+
+func TestRemoteWorkspaceCLIDocumentation(t *testing.T) {
+	doc, err := os.ReadFile("../docs/remote-workspaces.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"ah --machine Build sessions --running --json",
+		"ah --machine Build update",
+		"`machine` (the immutable machine ID)",
+		"`--recovery-setup prepare|skip`",
+		"applies to script installations",
+		"`brew upgrade agent-harbor` on the server",
+		`"$herdr_bin" --machine "$machine" agent read "$pane_id"`,
+		"saved `remote_executable`",
+		"`_harbor-cli`",
+		"require a Harbor upgrade",
+		"herdr --machine Build",
+	} {
+		if !bytes.Contains(doc, []byte(want)) {
+			t.Errorf("remote-workspaces.md missing %q", want)
 		}
 	}
 }
@@ -112,18 +161,26 @@ func TestInspectAndSyncBundledAgentHarborSkill(t *testing.T) {
 		t.Fatalf("unexpected sync result: %+v", res)
 	}
 
-	// Verify safe permissions (0755 dir, 0644 files) and .harbor-skill.json metadata.
+	probe := filepath.Join(projectDir, "mode-probe")
+	if err := os.WriteFile(probe, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	probeInfo, err := os.Stat(probe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantFileMode := probeInfo.Mode().Perm()
 	dirInfo, err := os.Stat(targetDir)
 	if err != nil || dirInfo.Mode().Perm() != 0755 {
 		t.Fatalf("expected target dir 0755, got %v %v", dirInfo, err)
 	}
 	skillInfo, err := os.Stat(filepath.Join(targetDir, "SKILL.md"))
-	if err != nil || skillInfo.Mode().Perm() != 0644 {
-		t.Fatalf("expected SKILL.md 0644, got %v %v", skillInfo, err)
+	if err != nil || skillInfo.Mode().Perm() != wantFileMode {
+		t.Fatalf("expected SKILL.md %04o, got %v %v", wantFileMode, skillInfo, err)
 	}
 	metaInfo, err := os.Stat(filepath.Join(targetDir, bundledSkillMetadataFile))
-	if err != nil || metaInfo.Mode().Perm() != 0644 {
-		t.Fatalf("expected metadata 0644, got %v %v", metaInfo, err)
+	if err != nil || metaInfo.Mode().Perm() != wantFileMode {
+		t.Fatalf("expected metadata %04o, got %v %v", wantFileMode, metaInfo, err)
 	}
 	meta, err := readSkillSourceMetadata(targetDir)
 	if err != nil || !meta.Bundled || meta.CommitOrHash != res.Digest || meta.Source != bundledSkillSourceID {

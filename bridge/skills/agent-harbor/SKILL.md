@@ -52,6 +52,10 @@ ah new --pane --dir "$PWD" \
 
 Check `ready == true` before prompting (if `ready == false` or `agent_status == "blocked"`, read `--source visible` first: you may confirm a workspace-trust prompt for an explicitly authorized project/worktree path, never command permissions, logins, or unrelated paths), then send prompts via `"${herdr_bin:-herdr}" agent prompt "$pane_id" "..." --wait --timeout 300000` and read replies with `agent read`.
 
+## Saved remote machines
+
+Discover machines with `ah remote list --json` and check one with `ah remote status <M> --json`. Put `--machine <M>` before the Harbor subcommand to inspect or manage that machine's sessions. The returned `machine` is the immutable machine ID. Use it with `pane_id` and `herdr_bin` to address a remote pane. See [remote pane commands](references/herdr-panes-and-messaging.md#saved-remote-machines).
+
 ## Mandatory orchestration guardrails
 
 1. **Leaf-worker anti-nesting header**: When dispatching a **leaf worker** inside an outer Harbor orchestration (omit or relax this when the user explicitly wants the pane to run its own workflow skill or subagents), start the first prompt with:

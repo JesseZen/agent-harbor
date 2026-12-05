@@ -1,12 +1,19 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"encoding/base64"
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func remoteFixture(t *testing.T) (testBridge, remoteWorkspace) {
@@ -203,4 +210,221 @@ func TestRemoteBridgeRestoresSetAndUnsetClientPaths(t *testing.T) {
 	if err != nil || string(data) != filepath.Join(b.root, "codex")+"\nunset\n" {
 		t.Fatalf("later login changed client paths: %q %v", data, err)
 	}
+}
+
+func TestRemoteHarborCLIRejectsInvalidWorkspaceAndCommands(t *testing.T) {
+	b, w := remoteFixture(t)
+	encode := func(payload string) string { return base64.RawURLEncoding.EncodeToString([]byte(payload)) }
+	for _, tc := range []struct {
+		id   string
+		args []string
+		want string
+	}{
+		{strings.Repeat("a", 32), []string{"_harbor-cli", "!"}, "workspace identity changed"},
+		{w.ID, []string{"--session", "foreign", "_harbor-cli", "!"}, "session mismatch"},
+		{w.ID, []string{"_harbor-cli"}, "invalid remote Harbor CLI invocation"},
+		{w.ID, []string{"_harbor-cli", encode(`["version"]`), "extra"}, "invalid remote Harbor CLI invocation"},
+		{w.ID, []string{"_harbor-cli", "!"}, "invalid remote Harbor CLI arguments"},
+		{w.ID, []string{"_harbor-cli", encode(`{"command":"version"}`)}, "invalid remote Harbor CLI arguments"},
+		{w.ID, []string{"_harbor-cli", encode(`["version",null]`)}, "invalid remote Harbor CLI argument"},
+		{w.ID, []string{"_harbor-cli", encode(`["version","\u0000"]`)}, "invalid remote Harbor CLI argument"},
+		{w.ID, []string{"_harbor-cli", encode(`[]`)}, "subcommand is required"},
+		{w.ID, []string{"_harbor-cli", encode(`["open"]`)}, "unavailable via --machine"},
+		{w.ID, []string{"_harbor-cli", encode(`["_remote-herdr"]`)}, "unavailable via --machine"},
+		{w.ID, []string{"_harbor-cli", encode(`["cli","_run-job"]`)}, "internal cli subcommands"},
+		{w.ID, []string{"_harbor-cli", encode(`["cli","status","--state","/foreign"]`)}, "cli --state"},
+		{w.ID, []string{"_harbor-cli", encode(`["cli","update","codex","--state=/foreign"]`)}, "cli --state"},
+		{w.ID, []string{"_harbor-cli", encode(`["cli","status","-state=/foreign"]`)}, "cli --state"},
+		{w.ID, []string{"_harbor-cli", encode(`["magpie","manage"]`)}, "interactive local invocation"},
+		{w.ID, []string{"_harbor-cli", encode(`["magpie","web"]`)}, "interactive local invocation"},
+		{w.ID, []string{"_harbor-cli", encode(`["new","--pane=false"]`)}, "requires --pane"},
+	} {
+		args := append([]string{"_remote-herdr", w.State, tc.id}, tc.args...)
+		if out, err := b.command(args...); err == nil || !strings.Contains(out, tc.want) {
+			t.Errorf("dispatch %q = %q, %v; want %q", tc.args, out, err, tc.want)
+		}
+	}
+}
+
+func TestRemoteHarborCLIReexecUpdatesScriptInstallation(t *testing.T) {
+	b := newTestBridge(t)
+	prefix := filepath.Join(b.root, "script install")
+	old := filepath.Join(prefix, "releases", "old", "agent-harbor")
+	next := filepath.Join(prefix, "releases", "next", "agent-harbor")
+	current := filepath.Join(prefix, "current")
+	for _, bin := range []string{old, next} {
+		dir := filepath.Dir(bin)
+		writeExecScript(t, filepath.Join(dir, "herdr"), remoteFixtureHerdr)
+		for _, name := range []string{"magpie", "codex-auth"} {
+			writeExecScript(t, filepath.Join(dir, name), "#!/bin/sh\nexit 0\n")
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".agent-harbor-package"), []byte("agent-harbor-package-v1\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	build := exec.Command("go", "build", "-p=1", "-trimpath", "-o", old, ".")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build native Harbor: %s %v", out, err)
+	}
+	binary, err := os.ReadFile(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(next, binary, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(prefix, ".agent-harbor-distribution"), []byte("agent-harbor-distribution-v1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("releases/old", current); err != nil {
+		t.Fatal(err)
+	}
+
+	state := filepath.Join(b.root, "bridge")
+	writeExecScript(t, filepath.Join(prefix, "manage.sh"), `#!/bin/sh
+set -eu
+if env | grep -Eq '^(HERDR_PANE_ID|HERDR_TAB_ID|HERDR_PLUGIN_ID|HERDR_PLUGIN_ENTRYPOINT_ID|AGENT_HARBOR_SESSION_ID|AGENT_HARBOR_BRIDGE_SESSION)='; then
+    echo 'inherited a caller pane or session' >&2
+    exit 9
+fi
+test "$AGENT_HARBOR_BRIDGE_HOME" = `+shellQuote(state)+`
+test "$CODEX_HOME" = `+shellQuote(filepath.Join(b.root, "codex"))+`
+test "$XDG_STATE_HOME" = `+shellQuote(filepath.Join(state, "herdr", "state"))+`
+test "$#" -eq 5
+test "$1" = update
+test "$2" = --version
+test "$4" = --prefix
+test "$5" = `+shellQuote(prefix)+`
+case "$3" in
+    hold-stderr)
+        sleep 30 >/dev/null &
+        exit 0
+        ;;
+    broken-stdout)
+        printf '%s\n' "$PPID" > "$HOME/remote-child-pid"
+        while test ! -f "$HOME/remote-stdout-closed"; do sleep 0.01; done
+        printf 'remote stderr after stdout closed\n' >&2
+        exec sleep 30
+        ;;
+esac
+test "$3" = next
+rm "$5/current"
+ln -s releases/next "$5/current"
+printf 'updated fixture\n'
+printf 'update diagnostic\n' >&2
+`)
+	prepare := exec.Command(filepath.Join(current, "agent-harbor"), "remote", "prepare", "--state", state, "--native")
+	prepare.Env = b.env
+	out, err := prepare.CombinedOutput()
+	if err != nil {
+		t.Fatalf("prepare packaged workspace: %s %v", out, err)
+	}
+	var w remoteWorkspace
+	if err := json.Unmarshal(out, &w); err != nil {
+		t.Fatalf("workspace descriptor: %s %v", out, err)
+	}
+	command := func(ctx context.Context, args string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, w.Executable, "_harbor-cli", base64.RawURLEncoding.EncodeToString([]byte(args)))
+		cmd.Env = append(b.env, "HERDR_PANE_ID=foreign", "HERDR_TAB_ID=foreign", "HERDR_PLUGIN_ID=foreign",
+			"HERDR_PLUGIN_ENTRYPOINT_ID=foreign", "AGENT_HARBOR_SESSION_ID=foreign", "CODEX_HOME=/wrong",
+			"AGENT_HARBOR_BRIDGE_SESSION=0123456789abcdef0123456789abcdef", "AGENT_HARBOR_BRIDGE_HOME=/wrong")
+		return cmd
+	}
+	run := func(args string) (string, string, error) {
+		t.Helper()
+		cmd := command(t.Context(), args)
+		var stdout, stderr, wrapperStderr bytes.Buffer
+		cmd.Stderr = &wrapperStderr
+		wire, err := cmd.Output()
+		if !bytes.HasPrefix(wire, []byte("AHRCLI1\x00")) || wrapperStderr.Len() != 0 {
+			t.Fatalf("remote wire output: %q, wrapper stderr: %q, exit: %v", wire, &wrapperStderr, err)
+		}
+		if framed, rawBytes, err := demuxRemoteOutput(bytes.NewReader(wire), &stdout, &stderr); err != nil || !framed || rawBytes != 0 {
+			t.Fatalf("remote output decode: framed=%v rawBytes=%d err=%v", framed, rawBytes, err)
+		}
+		return stdout.String(), stderr.String(), err
+	}
+	if out, stderr, err := run(`["update","--version","next","--skip-backup"]`); err != nil || out != "updated fixture\n" || stderr != "update diagnostic\n" {
+		t.Fatalf("remote update: %q %q %v", out, stderr, err)
+	}
+	if got, err := filepath.EvalSymlinks(filepath.Join(current, "agent-harbor")); err != nil || got != next {
+		t.Fatalf("selector after update: %q %v", got, err)
+	}
+	if err := os.Remove(old); err != nil {
+		t.Fatal(err)
+	}
+	if out, stderr, err := run(`["--version"]`); err != nil || out != "agent-harbor-bridge "+version+"\n" || stderr != "" {
+		t.Fatalf("saved wrapper after removing previous release: %q %q %v", out, stderr, err)
+	}
+	outText, stderr, err := run(`["update","--invalid-flag"]`)
+	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 || outText != "" ||
+		!strings.Contains(stderr, "usage: update") || strings.Count(stderr, "\nError\n") != 1 {
+		t.Fatalf("remote update error: %q %q %v", outText, stderr, err)
+	}
+
+	t.Run("inherited stderr", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		cmd := command(ctx, `["update","--version","hold-stderr","--skip-backup"]`)
+		var wire, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &wire, &stderr
+		startRemoteCLIFixtureProcess(t, cmd)
+		if err := cmd.Wait(); err != nil || wire.String() != remoteCLIFrameMagic || stderr.Len() != 0 {
+			t.Fatalf("remote exit with inherited stderr: exit=%v stdout=%q stderr=%q", err, &wire, &stderr)
+		}
+	})
+
+	t.Run("broken stdout reaps child", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		cmd := command(ctx, `["update","--version","broken-stdout","--skip-backup"]`)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		pipe, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pipe.Close()
+		startRemoteCLIFixtureProcess(t, cmd)
+		var magic [len(remoteCLIFrameMagic)]byte
+		if _, err := io.ReadFull(pipe, magic[:]); err != nil || string(magic[:]) != remoteCLIFrameMagic {
+			t.Fatalf("remote magic: %q %v", magic, err)
+		}
+		if err := pipe.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(b.root, "remote-stdout-closed"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		err = cmd.Wait()
+		if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 || !strings.Contains(stderr.String(), "broken pipe") {
+			t.Fatalf("remote broken stdout: exit=%v stderr=%q", err, &stderr)
+		}
+		data, err := os.ReadFile(filepath.Join(b.root, "remote-child-pid"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+		if err != nil || pid <= 1 {
+			t.Fatalf("invalid direct child PID: %q %v", data, err)
+		}
+		if err := syscall.Kill(pid, 0); err != syscall.ESRCH {
+			t.Fatalf("remote Harbor child %d was not reaped: %v", pid, err)
+		}
+	})
+}
+
+func startRemoteCLIFixtureProcess(t *testing.T, cmd *exec.Cmd) {
+	t.Helper()
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		// Only descendants of this fixture may belong to this process group.
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if cmd.ProcessState == nil {
+			_ = cmd.Wait()
+		}
+	})
 }

@@ -78,6 +78,30 @@ authentication and host-key recovery follow Herdr/OpenSSH; unavailable remote
 machines do not fall back to Local. Herdr's cached disconnected display is not
 proof that a task is currently running.
 
+Use the saved label or profile ID with the leading `--machine` flag to run
+Harbor CLI commands on one server. Paths and session IDs belong to that server.
+Commands receive EOF on stdin, so supply explicit confirmation flags when
+required. New and resumed sessions require `--pane`. If a new session needs a
+recovery hook choice, pass `--recovery-setup prepare|skip`.
+
+```sh
+ah --machine Build sessions --running --json
+ah --machine Build show --json "$session_id"
+ah --machine Build context --json "$session_id"
+ah --machine Build new --pane --dir /srv/project --placement tab --no-focus --wait --json
+ah --machine Build stop-session --yes "$session_id"
+ah --machine Build update
+```
+
+The remote `update` command applies to script installations. For Homebrew, run
+`brew upgrade agent-harbor` on the server.
+
+The JSON launch response provides `machine` (the immutable machine ID),
+`pane_id` and the local `herdr_bin`.
+Use `"$herdr_bin" --machine "$machine" agent read "$pane_id" --source visible`
+or the corresponding `agent prompt`, `agent wait` and `agent send-keys` commands.
+If `herdr_bin` is empty, open the updated Harbor locally to refresh the wrapper.
+
 For unattended work, the server needs independent provider access, source files,
 MCP services and any Git credentials required by the task. A forwarded laptop
 SSH agent or a laptop-hosted gateway cannot perform new operations while that
@@ -109,11 +133,17 @@ probes and bridges. Process, file and socket ownership checks stay on the server
 that owns them. Terminal transport, rendering, navigation and reconnects remain
 Herdr's responsibility; Harbor does not implement a second terminal protocol.
 
+The remote CLI uses the saved `remote_executable` over strict, non-interactive
+SSH. The wrapper checks the same workspace identity for `_harbor-cli`, then
+runs the requested Harbor command in the saved server environment. Older
+servers require a Harbor upgrade on the server before they can handle
+`ah --machine`. The existing `herdr --machine Build ...` commands remain available.
+
 For packaged workspaces, the remote wrapper follows the workspace's verified
-package launcher for Harbor and the bundled Herdr. To migrate a workspace
-prepared by an older version, run `ah remote prepare --state /srv/harbor-state`
-once on the server with the updated Harbor. This preserves the saved workspace
-ID and remote executable path.
+package launcher for Harbor and the bundled Herdr across updates. If a workspace
+was prepared before that launcher was available, run
+`ah remote prepare --state /srv/harbor-state` once on the server to migrate the
+wrapper and preserve the saved workspace ID and executable path.
 
 `bridge/tests/remote_workspace.py` exercises real SSH between two isolated Linux
 environments, native Herdr UI, a remote Harbor popup and native Codex against a

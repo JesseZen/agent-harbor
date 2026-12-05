@@ -378,12 +378,6 @@ func listRemoteMachines(ctx context.Context) ([]remoteMachine, error) {
 	if err := json.Unmarshal(out, &rows); err != nil {
 		return nil, fmt.Errorf("invalid saved remote machine list: %w", err)
 	}
-	for i := range rows {
-		rows[i] = sanitizeRemoteMachine(rows[i])
-		if !rows[i].Enabled {
-			rows[i].Status = "disabled"
-		}
-	}
 	return rows, nil
 }
 

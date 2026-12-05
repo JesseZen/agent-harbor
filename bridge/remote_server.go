@@ -2,15 +2,20 @@ package main
 
 import (
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
+	"unicode/utf8"
 )
 
 // A stable workspace identity survives a server restart when its state survives.
@@ -221,10 +226,103 @@ func remoteHerdr(args []string) error {
 		updates[key] = &value
 	}
 	env := replaceEnvironment(os.Environ(), updates)
+	if len(forwarded) > 0 && forwarded[0] == "_harbor-cli" {
+		if len(forwarded) != 2 {
+			return errors.New("invalid remote Harbor CLI invocation")
+		}
+		payload, err := base64.RawURLEncoding.Strict().DecodeString(forwarded[1])
+		var encodedArgs []*string
+		if err != nil || !utf8.Valid(payload) || json.Unmarshal(payload, &encodedArgs) != nil || encodedArgs == nil {
+			return errors.New("invalid remote Harbor CLI arguments")
+		}
+		decodedArgs := make([]string, len(encodedArgs))
+		for i, arg := range encodedArgs {
+			if arg == nil || strings.ContainsRune(*arg, 0) {
+				return errors.New("invalid remote Harbor CLI argument")
+			}
+			decodedArgs[i] = *arg
+		}
+		if _, err := validateRemoteCLI(decodedArgs); err != nil {
+			return err
+		}
+		env = replaceEnvironment(env, map[string]*string{
+			"HERDR_PANE_ID":               nil,
+			"HERDR_TAB_ID":                nil,
+			"HERDR_PLUGIN_ID":             nil,
+			"HERDR_PLUGIN_ENTRYPOINT_ID":  nil,
+			"AGENT_HARBOR_SESSION_ID":     nil,
+			"AGENT_HARBOR_BRIDGE_SESSION": nil,
+		})
+		bin, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		bin, err = filepath.EvalSymlinks(bin)
+		if err != nil {
+			return err
+		}
+		cmd := exec.Command(bin, decodedArgs...)
+		cmd.Env, cmd.Stdin = env, nil
+		cmd.WaitDelay = 2 * time.Second
+		var mu sync.Mutex
+		var stop sync.Once
+		var streamErr error
+		fail := func(err error) {
+			stop.Do(func() {
+				streamErr = err
+				_ = cmd.Process.Kill()
+			})
+		}
+		cmd.Stdout = &remoteFrameWriter{channel: '1', mu: &mu, fail: fail}
+		cmd.Stderr = &remoteFrameWriter{channel: '2', mu: &mu, fail: fail}
+		// Treat a closed SSH stdout as a write error so the child can be reaped.
+		signal.Ignore(syscall.SIGPIPE)
+		if _, err := os.Stdout.WriteString(remoteCLIFrameMagic); err != nil {
+			return err
+		}
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		err = cmd.Wait()
+		if streamErr != nil {
+			return streamErr
+		}
+		var exit *exec.ExitError
+		if errors.Is(err, exec.ErrWaitDelay) || errors.As(err, &exit) {
+			switch code := cmd.ProcessState.ExitCode(); {
+			case code == 0:
+				return nil
+			case code > 0:
+				return remoteExitError{code: code}
+			}
+		}
+		return err
+	}
 	argv := []string{w.Herdr}
 	if w.Herdr == workspacePackageEntry(root) {
 		argv = append(argv, "_workspace-herdr")
 	}
 	argv = append(append(argv, "--session", herdrSession), forwarded...)
 	return syscall.Exec(w.Herdr, argv, env)
+}
+
+type remoteFrameWriter struct {
+	channel byte
+	mu      *sync.Mutex
+	fail    func(error)
+}
+
+func (w *remoteFrameWriter) Write(p []byte) (int, error) {
+	for written := 0; written < len(p); {
+		end := min(written+(32<<10), len(p))
+		w.mu.Lock()
+		err := writeRemoteCLIFrame(os.Stdout, w.channel, p[written:end])
+		w.mu.Unlock()
+		if err != nil {
+			w.fail(err)
+			return written, err
+		}
+		written = end
+	}
+	return len(p), nil
 }

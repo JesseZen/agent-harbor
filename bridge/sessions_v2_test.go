@@ -91,6 +91,40 @@ func TestRemoveCancellationKeepsTheRecord(t *testing.T) {
 	}
 }
 
+func TestVerifyAndRemoveYesWithEOF(t *testing.T) {
+	b := newTestBridge(t)
+	if out, err := b.command("create", "--directory", b.project); err != nil {
+		t.Fatal(out, err)
+	}
+	id := b.sessions()[0].ID
+	conversation := "01912345-6789-7abc-8def-0123456789ac"
+	runEOF := func(args ...string) (string, error) {
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestBridgeProcess$", "--"}, args...)...)
+		cmd.Env = b.env
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	for _, flag := range []string{"--yes=false", "--yes"} {
+		out, err := runEOF("verify", "--directory", b.project, flag, id, conversation)
+		if flag == "--yes=false" {
+			if err == nil || !strings.Contains(out, "verification cancelled") {
+				t.Fatalf("verify without approval: %s, %v", out, err)
+			}
+		} else if err != nil || strings.Contains(out, "Type yes") {
+			t.Fatalf("verify with approval: %s, %v", out, err)
+		}
+	}
+	if got := b.sessions()[0]; got.CodexSessionID != conversation || got.Recovery != "ready" {
+		t.Fatalf("verification was not recorded: %+v", got)
+	}
+	if out, err := runEOF("remove", "--yes", id); err != nil || strings.Contains(out, "Type yes") {
+		t.Fatalf("remove with approval: %s, %v", out, err)
+	}
+	if got := b.sessions(); len(got) != 0 {
+		t.Fatalf("record survived removal: %+v", got)
+	}
+}
+
 func TestNewerSessionStoreIsPreserved(t *testing.T) {
 	b := newTestBridge(t)
 	b.sessions()

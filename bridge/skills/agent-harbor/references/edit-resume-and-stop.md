@@ -28,6 +28,8 @@ To stop a running session you created (preserving its conversation history and H
 ah stop-session --yes --json <SESSION_ID>
 ```
 
+Run remote commands as `ah --machine "$M" COMMAND`. If the user has explicitly approved manual verification or record removal, pass `--yes` before the session ID to `verify` or `remove`.
+
 ## Edit saved options or model on a stopped session (`ah edit`)
 
 For Codex (Native or Magpie) and Antigravity CLI (`agy`) sessions, you can update saved launch overrides (and switch models within the same Magpie instance for Codex, or any available model for `agy`) with `ah edit` (put all flags **before** `<SESSION_ID>`). Pass `inherit` to clear a string/numeric override, `--clear-add-dirs` / `--clear-skip-permissions` / `--clear-model` to clear specific overrides, or `--reset` to reset all saved options before applying new flags:

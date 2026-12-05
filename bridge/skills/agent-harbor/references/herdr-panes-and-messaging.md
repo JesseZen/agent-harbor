@@ -49,6 +49,33 @@ Review the uncommitted diff in this repo and report actionable findings." --wait
 
 To coordinate with an **already running** Harbor session (only when the user asks to reuse or talk to it), discover its `herdr_pane` and live state via `ah sessions --running --json` (or `"$HERDR" agent list`), confirm it is `idle`/`done` (not `working` or `blocked`), and use `"$HERDR" agent prompt <PANE_ID> ... --wait` + `agent read`. Because Herdr exposes pane-to-pane prompting without a built-in shared message bus, multi-turn exchanges between two agents work best as a request/reply loop driven by one coordinator (or by telling the peer your own `$HERDR_PANE_ID` / a shared temporary Markdown file for long replies).
 
+## Saved remote machines
+
+```bash
+ah remote list --json
+ah remote status "$M" --json
+ah --machine "$M" sessions --running --json
+ah --machine "$M" show --json "$session_id"
+ah --machine "$M" context --json "$session_id"
+ah --machine "$M" new --pane --dir "$remote_dir" --placement tab --no-focus --wait --json
+ah --machine "$M" resume --pane --placement tab --no-focus --wait --yes --json "$session_id"
+ah --machine "$M" stop-session --yes --json "$session_id"
+ah --machine "$M" update
+```
+
+Use the saved machine label or ID for `M` and an absolute path on that server for `remote_dir`. Pass explicit confirmation flags when required and `--recovery-setup prepare|skip` when a new session needs a recovery hook choice. The remote `update` command applies to script installations. For Homebrew, run `brew upgrade agent-harbor` on the server.
+
+Use the launch response's `machine` (the immutable machine ID), `pane_id` and `herdr_bin` to address the pane. If `herdr_bin` is empty, open the updated Harbor on your local machine to refresh its Herdr wrapper.
+
+```bash
+"$herdr_bin" --machine "$machine" agent read "$pane_id" --source visible --lines 45
+"$herdr_bin" --machine "$machine" agent prompt "$pane_id" "$prompt" --wait --timeout 300000
+"$herdr_bin" --machine "$machine" agent wait "$pane_id" --timeout 600000
+"$herdr_bin" --machine "$machine" agent send-keys "$pane_id" esc
+```
+
+Apply the same readiness, interruption, and approval rules as for local panes. For an older remote Harbor installation, upgrade it on the server to enable `ah --machine`; existing `herdr --machine "$M" ...` commands work without that Harbor upgrade.
+
 ## Sending logical keys and interrupting a peer agent
 
 When you need terminal-level control over another running agent pane (for example, intentionally interrupting an off-track generation or inspecting the live screen), use Herdr's native key and screen commands directly rather than wrapping them:

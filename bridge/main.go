@@ -49,6 +49,10 @@ func main1(args []string) int {
 		return 0
 	}
 	if err := run(args); err != nil {
+		var remoteExit remoteExitError
+		if errors.As(err, &remoteExit) {
+			return remoteExit.code
+		}
 		fmt.Fprintf(os.Stderr, "\nError\n  %v\n\nRecovery\n  Check the session details and try again.\n\n", err)
 		return 1
 	}
@@ -58,6 +62,9 @@ func main1(args []string) int {
 func run(args []string) error {
 	if len(args) == 0 {
 		return openHerdr()
+	}
+	if isMachineFlag(args[0]) {
+		return remoteCLI(args)
 	}
 	switch args[0] {
 	case "update", "uninstall":
@@ -216,6 +223,7 @@ func run(args []string) error {
 		return appService.Start(sessionApproval{Session: s, Observation: &view.Runtime, Confirmed: true})
 	case "help", "--help", "-h":
 		fmt.Println("  update [--version TAG] [--skip-backup] | uninstall  manage a script installation (ah is an alias)")
+		fmt.Println("  --machine <NAME_OR_ID> COMMAND  run a supported CLI command on one saved remote machine")
 		fmt.Println("agent-harbor-bridge: open, stop, settings, settings-recover, create, start, sessions, show, context, edit, bind, verify, reassociate, resume, stop-session, rename, remove, focus, route, new, models, race, magpie, profiles, accounts, cli, backup, restore, ext, skill")
 		fmt.Println("  sessions [--running] [--health ...] [--client ...] [--dir ...] [--parent ...] [--query TEXT] [--limit N] [--all] [--json [--full]]")
 		fmt.Println("  show [--json] SESSION_ID  inspect one session's live, saved, and conflict identity")

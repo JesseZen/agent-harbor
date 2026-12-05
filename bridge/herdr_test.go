@@ -66,6 +66,70 @@ esac
 	}
 }
 
+func TestHerdrWrapperMachineDispatch(t *testing.T) {
+	root := t.TempDir()
+	if err := ensureHome(root); err != nil {
+		t.Fatal(err)
+	}
+	env, _, err := managedEnvironment(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := environmentValue(env, "XDG_CONFIG_HOME")
+	if config != filepath.Join(root, "herdr", "config") {
+		t.Cleanup(func() { _ = os.Remove(config) })
+	}
+	herdr := filepath.Join(root, "fake-herdr")
+	writeExecScript(t, herdr, `#!/bin/sh
+printf '%s\n' "$XDG_CONFIG_HOME" "$XDG_STATE_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_RUNTIME_DIR" "$HERDR_CONFIG_PATH" "${HERDR_SOCKET_PATH-unset}" "$@"
+`)
+	t.Setenv("AGENT_HARBOR_HERDR_BIN", herdr)
+	writeExecScript(t, workspacePackageEntry(root), "#!/bin/sh\nexec "+shellQuote(os.Args[0])+" -test.run=^TestBridgeProcess$ -- \"$@\"\n")
+	if err := writeHerdrWrapper(root, env, packageEntry{selector: "fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	wrapper := filepath.Join(root, "herdr", "bin", "herdr")
+	runWrapper := func(args ...string) ([]byte, error) {
+		cmd := exec.Command(wrapper, args...)
+		cmd.Env = append(os.Environ(), "BRIDGE_TEST_PROCESS=1", "HERDR_SOCKET_PATH=/ambient.sock",
+			"XDG_CONFIG_HOME=/ambient", "XDG_STATE_HOME=/ambient", "XDG_DATA_HOME=/ambient",
+			"XDG_CACHE_HOME=/ambient", "XDG_RUNTIME_DIR=/ambient", "HERDR_CONFIG_PATH=/ambient/herdr.toml")
+		return cmd.CombinedOutput()
+	}
+	wantEnv := []string{config, filepath.Join(root, "herdr", "state"), filepath.Join(root, "herdr", "data"),
+		filepath.Join(root, "herdr", "cache"), filepath.Join(root, "herdr", "runtime"),
+		filepath.Join(root, "herdr", "config", "herdr.toml"), "unset"}
+	for _, tc := range []struct {
+		name  string
+		args  []string
+		local bool
+	}{
+		{"local", []string{"agent", "list"}, true},
+		{"machine", []string{"--machine", "Build Box", "agent", "list"}, false},
+		{"machine equals", []string{"--machine=Build Box", "agent", "list"}, false},
+		{"after terminator", []string{"--", "--machine", "agent", "list"}, true},
+		{"prompt text", []string{"agent", "prompt", "p1", "--machine", "a prompt with --machine=Build"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := tc.args
+			if tc.local {
+				args = append([]string{"--session", herdrSession}, args...)
+			}
+			want := strings.Join(append(append([]string{}, wantEnv...), args...), "\n") + "\n"
+			if out, err := runWrapper(tc.args...); err != nil || string(out) != want {
+				t.Fatalf("wrapper output = %q, %v; want %q", out, err, want)
+			}
+		})
+	}
+	if err := os.Chmod(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runWrapper("--machine", "Build", "agent", "list"); err == nil ||
+		!strings.Contains(string(out), "state directory must be private") || strings.Contains(string(out), "agent\nlist") {
+		t.Fatalf("wrapper bypassed config check: %q, %v", out, err)
+	}
+}
+
 func TestOpenRejectsUnknownHerdrServerState(t *testing.T) {
 	b := newTestBridge(t)
 	herdr := filepath.Join(b.root, "bin", "herdr")

@@ -181,7 +181,17 @@ func writeHerdrWrapper(root string, env []string, entry packageEntry) error {
 			fmt.Fprintf(&script, "export %s=%s\n", key, shellQuote(value))
 		}
 	}
-	fmt.Fprintf(&script, "unset HERDR_SOCKET_PATH\nexec %s --session %s \"$@\"\n", command, shellQuote(herdrSession))
+	fmt.Fprintf(&script, `unset HERDR_SOCKET_PATH
+for arg do
+    case "$arg" in
+        --) break;;
+        --machine|--machine=*) exec %s "$@";;
+        -*) ;;
+        *) break;;
+    esac
+done
+exec %s --session %s "$@"
+`, command, command, shellQuote(herdrSession))
 	wrapper := filepath.Join(dir, "herdr")
 	return writeOwnedFile(wrapper, []byte(script.String()), 0700)
 }

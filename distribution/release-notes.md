@@ -1,7 +1,8 @@
-Changes in v0.1.0-dev.24:
+Changes in v0.1.0-dev.25:
 
-- Add an in-TUI `Take over backup writes` confirmation flow in Settings > Snapshots & backup for both connecting to an existing repository with snapshots from another workspace and resuming backup writes after a restore or workspace replacement, without requiring `--allow-new-writer` on the CLI.
-- Re-verify the latest completed snapshot before saving write authorization and keep the snapshot summary and takeover warning visible above long repository URIs on narrow popups.
+- Add cross-machine CLI control (`ah --machine <NAME_OR_ID> <subcmd>`) over strict non-interactive SSH reusing saved remote workspace identities, with framed stdout/stderr transport for stderr-stripping SSH gateways, immutable `machine` IDs and local `herdr_bin` rewriting in `--pane --json` output, and `--yes` support for `verify` and `remove`.
+- Update the managed `herdr` wrapper so top-level `herdr --machine <NAME_OR_ID> ...` commands skip local `--session agent-harbor` injection while keeping managed Herdr config isolation, and document cross-machine orchestration in the built-in `agent-harbor` skill.
+- Add Profile-scoped Browser and Computer Use MCP presets in Extensions.
 
 Native development candidate for Apple Silicon macOS and Linux arm64/amd64. For Intel macOS, use the [v0.1.0-dev.18 release](https://github.com/JesseZen/agent-harbor/releases/tag/v0.1.0-dev.18).
 

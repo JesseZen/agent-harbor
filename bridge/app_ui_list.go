@@ -141,9 +141,9 @@ func (s *uiListState) ClickRow(index, listStart int, input *textinput.Model, pin
 // input stays focused, Enter blurs search, and printable keys update input.
 // When Searching is false, '/' focuses search (when input != nil), ↑/↓/k/j,
 // PgUp/PgDn, and Home/End move the cursor, and Esc clears filter or requests exit.
-func (s *uiListState) HandleKey(key tea.KeyPressMsg, count, pageStep int, input *textinput.Model) (cmd tea.Cmd, handled bool, exitScreen bool) {
+func (s *uiListState) HandleKey(msg tea.Msg, count, pageStep int, input *textinput.Model) (cmd tea.Cmd, handled bool, exitScreen bool) {
 	step := max(1, pageStep)
-	k := key.String()
+	k, _ := textInputKey(msg)
 
 	if s.Searching {
 		switch k {
@@ -169,7 +169,7 @@ func (s *uiListState) HandleKey(key tea.KeyPressMsg, count, pageStep int, input 
 		}
 		if input != nil {
 			before := input.Value()
-			*input, cmd = input.Update(key)
+			*input, cmd = input.Update(msg)
 			if input.Value() != before {
 				s.Query = input.Value()
 				s.Cursor = 0

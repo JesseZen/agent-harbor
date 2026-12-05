@@ -740,8 +740,8 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			}
 			return m, nil, true
 		}
-		if key, ok := msg.(tea.KeyPressMsg); ok {
-			switch key.String() {
+		if key, ok := textInputKey(msg); ok {
+			switch key {
 			case "esc":
 				m.cli.pathErr = ""
 				m.screen = "cli-clients"
@@ -750,7 +750,7 @@ func (m harborModel) cliPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 				return m, m.beginCLISetPath(m.cli.pathClientID, m.cli.pathInput.Value()), true
 			default:
 				var cmd tea.Cmd
-				m.cli.pathInput, cmd = m.cli.pathInput.Update(key)
+				m.cli.pathInput, cmd = m.cli.pathInput.Update(msg)
 				m.cli.pathErr = ""
 				return m, cmd, true
 			}

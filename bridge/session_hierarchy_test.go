@@ -411,11 +411,11 @@ func TestSessionHierarchyKeyboardMouseAndRendering(t *testing.T) {
 	m2.sessions = sessions
 	m2.width, m2.height = 104, 32
 	m2.focusSessionRowID("c1") // select grandchild under b2 under a
-	m2 = sendSessionsKey(t, m2, " ")
+	m2 = sendSessionsKey(t, m2, "space")
 	if sel, ok := m2.selected(); !ok || sel.ID != "b2" {
 		t.Fatalf("Space on grandchild should collapse direct parent b2 and move focus to b2, got %+v", sel)
 	}
-	m2 = sendSessionsKey(t, m2, " ")
+	m2 = sendSessionsKey(t, m2, "space")
 	// Expanding b2 again keeps focus on b2 and reveals c1.
 	if len(m2.visible()) < 7 {
 		t.Fatalf("Space on collapsed parent b2 should expand it")
@@ -515,7 +515,7 @@ func TestSessionHierarchyRefreshPreservesSelectedDescendant(t *testing.T) {
 	m.sessions = sessions
 	m.width, m.height = 100, 30
 	// Expand stopped root and select its child.
-	m = sendSessionsKey(t, m, " ")
+	m = sendSessionsKey(t, m, "space")
 	m.focusSessionRowID("old1")
 	if m.searchSelectedID() != "old1" {
 		t.Fatalf("expected old1 selected, got %s", m.searchSelectedID())

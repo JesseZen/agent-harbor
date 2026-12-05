@@ -752,8 +752,8 @@ func (m harborModel) newSessionPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 									}
 								}
 							}
+							return m, nil, true
 						}
-						return m, nil, true
 					}
 				}
 			}
@@ -929,15 +929,14 @@ func (m harborModel) newSessionPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 		}
 		return m, nil, true
 	}
-	key, ok := msg.(tea.KeyPressMsg)
+	k, ok := textInputKey(msg)
 	if !ok {
 		return m, nil, false
 	}
-	if m.screen == "new-form" && key.String() == "ctrl+s" {
+	if m.screen == "new-form" && k == "ctrl+s" {
 		return activate("new-create")
 	}
 	if m.screen == "new-cli" {
-		k := key.String()
 		if m.uiFocus == "new-client-search" {
 			if k == "esc" && m.input.Value() != "" {
 				m.input.SetValue("")
@@ -950,7 +949,7 @@ func (m harborModel) newSessionPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 				return m, nil, true
 			}
 			var c tea.Cmd
-			m.input, c = m.input.Update(key)
+			m.input, c = m.input.Update(msg)
 			m.clientCursor = 0
 			return m, c, true
 		}
@@ -971,7 +970,6 @@ func (m harborModel) newSessionPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 		return m, nil, true
 	}
 	if m.screen == "new-agy-model" {
-		k := key.String()
 		if m.uiFocus == "new-agy-model-search" {
 			if k == "esc" && m.input.Value() != "" {
 				m.input.SetValue("")
@@ -984,7 +982,7 @@ func (m harborModel) newSessionPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 				return m, nil, true
 			}
 			var c tea.Cmd
-			m.input, c = m.input.Update(key)
+			m.input, c = m.input.Update(msg)
 			m.agyModelsCursor = 0
 			return m, c, true
 		}
@@ -1008,11 +1006,11 @@ func (m harborModel) newSessionPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 		}
 		return m, nil, true
 	}
-	if (key.String() == "?" || key.String() == "!") && m.screen != "new-name" && m.screen != "new-agy-model-custom" {
-		n, c := m.update(key)
+	if (k == "?" || k == "!") && m.screen != "new-name" && m.screen != "new-agy-model-custom" {
+		n, c := m.update(msg)
 		return n, c, true
 	}
-	n, c := m.updateForm(key)
+	n, c := m.updateForm(msg)
 	return n, c, true
 }
 

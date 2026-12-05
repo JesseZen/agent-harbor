@@ -283,12 +283,12 @@ func TestPreviewResponsiveMetadataAndMouse(t *testing.T) {
 		next, _ := model.Update(msg)
 		model = next.(harborModel)
 	}
+	for i := 0; i < 35; i++ {
+		model.sessions = append(model.sessions, previewFixture(fmt.Sprintf("extra-%02d", i)))
+	}
 	step(tea.MouseWheelMsg{X: geometry.left + 3, Y: geometry.top, Button: tea.MouseWheelUp})
 	if model.cursor != 0 || model.preview.offset != 1 || strings.Contains(model.View().Content, "BOTTOM-FIXTURE") {
 		t.Fatal("preview scroll changed the selection or did not crop the screen")
-	}
-	for i := 0; i < 35; i++ {
-		model.sessions = append(model.sessions, previewFixture(fmt.Sprintf("extra-%02d", i)))
 	}
 	step(tea.MouseWheelMsg{X: 2, Y: geometry.top, Button: tea.MouseWheelDown})
 	_, _, scrollTop := model.sessionListPlan(geometry)

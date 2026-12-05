@@ -460,7 +460,7 @@ func TestExtensionsV2SkillsBuiltInSyncShareToggleAndPureGoDiscover(t *testing.T)
 	if countCall(f.Calls, "ext-skill-share:/codex/solo") != 1 {
 		t.Fatalf("s did not call ShareSkillV2: %v", f.Calls)
 	}
-	n, cmd = m.Update(uiKey(" "))
+	n, cmd = m.Update(uiKey("space"))
 	m = settleApp(n, cmd).(harborModel)
 	if countCall(f.Calls, "ext-skill-toggle:/codex/solo") != 1 {
 		t.Fatalf("Space did not call ToggleSkillV2: %v", f.Calls)
@@ -530,7 +530,7 @@ func TestExtensionsV2HooksBridgesNotificationsDryRunAndWorkspaceTest(t *testing.
 	// 2. Move to Herdr Notifications -> Space cycles off -> herdr; Enter opens editor.
 	n, _ = m.Update(uiKey("j"))
 	m = n.(harborModel)
-	n, cmd = m.Update(uiKey(" "))
+	n, cmd = m.Update(uiKey("space"))
 	m = settleApp(n, cmd).(harborModel)
 	if f.ExtHerdrNotifDelivery != "herdr" {
 		t.Fatalf("Space on Herdr Notifications did not cycle to herdr: %q", f.ExtHerdrNotifDelivery)
@@ -1596,7 +1596,7 @@ func TestExtensionsV2SkillsGroupingDefaultFoldingExpandCollapseAndSearch(t *test
 		t.Fatal("clicking already-focused fold row did not collapse it")
 	}
 	// Expand again via Space, move down onto mp-skill-02, then press z -> collapses group and returns cursor to fold row!
-	n, _ = m.Update(uiKey(" "))
+	n, _ = m.Update(uiKey("space"))
 	m = n.(harborModel)
 	n, _ = m.Update(uiKey("j"))
 	m = n.(harborModel)

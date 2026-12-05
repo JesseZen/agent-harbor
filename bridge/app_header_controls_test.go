@@ -487,7 +487,7 @@ func TestHeaderControlsPinnedScrollRailSizesHoverAndASCII(t *testing.T) {
 		cHit, _ := findPageHit(hm.renderedPage(), winCloseID)
 		next, _ = hm.Update(tea.MouseMotionMsg{X: cHit.X + 2, Y: 0})
 		hmCloseHov := next.(harborModel)
-		closeHoverSeq := termenv.RGBColor(harborPalette["closeHoverBg"]).Sequence(true)
+		closeHoverSeq := "48;2;184;74;82"
 		if r0 := strings.Split(hmCloseHov.View().Content, "\n")[0]; !strings.Contains(r0, closeHoverSeq) {
 			t.Fatalf("expected closeHoverBg (%s) on Close, got %q", closeHoverSeq, r0)
 		}

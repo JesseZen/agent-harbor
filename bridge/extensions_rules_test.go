@@ -374,7 +374,7 @@ func rulesTestRunEditor(t *testing.T, m harborModel) harborModel {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	p := tea.NewProgram(rulesEditorTestModel{m}, tea.WithoutRenderer(), tea.WithOutput(io.Discard),
-		tea.WithInput(strings.NewReader("")), tea.WithContext(ctx), tea.WithoutSignalHandler())
+		tea.WithInput(strings.NewReader("")), tea.WithContext(ctx), tea.WithoutSignalHandler(), tea.WithWindowSize(m.width, m.height))
 	final, err := p.Run()
 	if err != nil {
 		t.Fatal(err)

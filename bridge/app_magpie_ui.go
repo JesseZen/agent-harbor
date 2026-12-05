@@ -344,8 +344,8 @@ func (m harborModel) connectionPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 			}
 		}
 		return m, nil, true
-	case tea.KeyPressMsg:
-		key := v.String()
+	case tea.KeyPressMsg, tea.PasteMsg:
+		key, _ := textInputKey(v)
 		if m.screen == "magpie-busy" {
 			return m, nil, true
 		}

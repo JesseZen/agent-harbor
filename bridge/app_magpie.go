@@ -34,8 +34,8 @@ func (e managementExec) Run() error         { return e.service.Magpie(e.action, 
 func (managementExec) SetStdin(r io.Reader) { terminalCommandInput(r) }
 func (managementExec) SetStdout(io.Writer)  {}
 func (managementExec) SetStderr(io.Writer)  {}
-func (m harborModel) updateMagpie(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	key := msg.String()
+func (m harborModel) updateMagpie(msg tea.Msg) (tea.Model, tea.Cmd) {
+	key, _ := textInputKey(msg)
 	rows := m.instanceRows()
 	if m.screen == "magpie-context-loading" {
 		if key == "esc" {

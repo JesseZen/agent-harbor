@@ -9,16 +9,10 @@ import (
 
 func creationClick(t *testing.T, m harborModel, id string) harborModel {
 	t.Helper()
-	p, ok := m.newSessionPage()
-	if !ok {
-		t.Fatal(m.screen)
-	}
+	p := m.renderedPage()
 	for _, r := range p.Hits {
 		if r.ID == id {
-			next, cmd, handled := m.newSessionPageInput(tea.MouseClickMsg{X: r.X, Y: r.Y, Button: tea.MouseLeft})
-			if !handled {
-				t.Fatal("unhandled")
-			}
+			next, cmd := m.Update(tea.MouseClickMsg{X: r.X, Y: r.Y, Button: tea.MouseLeft})
 			return settleApp(next, cmd).(harborModel)
 		}
 	}

@@ -127,11 +127,11 @@ func newSessionClaudeProfile(service applicationService, preferred ...*profileBi
 	return b, profiles, err
 }
 
-func (m harborModel) updateNew(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+func (m harborModel) updateNew(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.formActive {
 		return m.updateForm(msg)
 	}
-	key := msg.String()
+	key, _ := textInputKey(msg)
 	rows := m.instanceRows()
 	if key == "esc" {
 		m.generation++

@@ -469,15 +469,15 @@ func TestExtensionsM5WorkspaceHookMultiSelectInteractionValidationAndRender(t *t
 	}
 
 	// Uncheck all 3 events with Space / Down / Space / Down / Space -> verify "0 selected" and validation block on Ctrl+S.
-	n, _ = m.Update(uiKey(" ")) // uncheck idle (0)
+	n, _ = m.Update(uiKey("space")) // uncheck idle (0)
 	m = n.(harborModel)
 	n, _ = m.Update(uiKey("down")) // move to blocked (1)
 	m = n.(harborModel)
-	n, _ = m.Update(uiKey(" ")) // uncheck blocked (1)
+	n, _ = m.Update(uiKey("space")) // uncheck blocked (1)
 	m = n.(harborModel)
 	n, _ = m.Update(uiKey("down")) // move to exited (2)
 	m = n.(harborModel)
-	n, _ = m.Update(uiKey(" ")) // uncheck exited (2)
+	n, _ = m.Update(uiKey("space")) // uncheck exited (2)
 	m = n.(harborModel)
 
 	if len(m.ext.wsHookEventsMS.SelectedValues()) != 0 {

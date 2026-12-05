@@ -12,12 +12,15 @@ import platform
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
 import threading
 import time
+
+from popup_harness import canonical_pwd, find_owned_herdr_socket
 
 
 def wait_for(check, description):
@@ -71,7 +74,7 @@ def homebrew_formula(source, dist, tag, base_url, formula):
 
 
 def exercise(args, root):
-    root = root.resolve()
+    root = canonical_pwd(root)
     installed = args.old_libexec.resolve()
     candidate = args.binary.resolve()
     source = Path(__file__).resolve().parents[2]
@@ -223,6 +226,34 @@ def exercise(args, root):
         assert len(pids) == 1, (fragment, pids)
         return pids[0]
 
+    def close_harbor_popup(binary, pid):
+        press("q")
+        # Bubble Tea clears the popup before Herdr can route keys back to Codex.
+        wait_for(lambda: pid not in processes(f"{binary} _app") and "Search sessions" not in capture(),
+                 "closed Harbor popup")
+
+    herdr_socket = None
+    herdr_socket_id = None
+    herdr_dir = workspace / "herdr"
+    config_dir = herdr_dir / "config"
+    digest = hashlib.sha256(os.fsencode(config_dir)).hexdigest()[:32]
+    socket_alias = Path("/tmp").resolve() / f"ah-{os.getuid()}" / digest
+
+    def find_herdr_socket():
+        if herdr_dir.is_dir():
+            path, identity = find_owned_herdr_socket(herdr_dir)
+            if path is not None:
+                return path, identity
+
+    def stop_owned_herdr():
+        if herdr_socket is None or not herdr_socket.exists():
+            return
+        st = herdr_socket.lstat()
+        assert stat.S_ISSOCK(st.st_mode) and (st.st_dev, st.st_ino) == herdr_socket_id
+        assert herdr_socket.resolve().is_relative_to(herdr_dir)
+        run([ah, "stop"])
+        wait_for(lambda: not herdr_socket.exists(), "owned Herdr stop")
+
     try:
         workspace.mkdir(mode=0o700)
         marker = workspace / ".agent-harbor-bridge"
@@ -236,6 +267,7 @@ def exercise(args, root):
         launcher.chmod(0o700)
         tm("new-session", "-d", "-s", "fixture", "-x", "160", "-y", "45", launcher)
         attach()
+        herdr_socket, herdr_socket_id = wait_for(find_herdr_socket, "fixture Herdr socket")
         visible("Harbor ^B t")
         press("C-b", "t")
         visible("Search sessions")
@@ -332,16 +364,17 @@ exec {shlex.quote(str(real_herdr))} "$@"
         migrate()
         assert config.stat().st_ino == config_inode, "repeat open rewrote the already migrated configuration"
         assert plugin_command() == str(stable)
-        press("q")
+        close_harbor_popup(old_bin, old_popup_pid)
         visible_draft(draft)
         press("C-b", "t")
         visible("Search sessions")
         new_popup_pid = own_pid(f"{new_bin} _app")
         assert new_popup_pid != old_popup_pid
-        press("q")
+        close_harbor_popup(new_bin, new_popup_pid)
         visible_draft(draft)
         press("C-b", "f")
         visible("No recorded instances.")
+        own_pid(f"{new_bin} _magpie")
         press("Escape")
         visible("Search sessions")
         press("q")
@@ -372,7 +405,7 @@ exec {shlex.quote(str(real_herdr))} "$@"
         assert any((root / "codex").glob("hooks*.json")), "Harbor did not install recovery integration through the current Herdr companion"
         press("C-b", "q")
         assert own_pid(f"{old_bin.parent}/herdr --session agent-harbor server") == old_herdr_pid
-        run([ah, "stop"])
+        stop_owned_herdr()
         wait_for(lambda: old_herdr_pid not in processes(f"{old_bin.parent}/herdr --session agent-harbor server"), "owned Herdr stop")
         print(json.dumps({"method": args.method, "old": run([installed / "agent-harbor", "version"]).stdout.strip(),
                           "new": run([ah, "version"]).stdout.strip(), "herdr": run([installed / "herdr", "--version"]).stdout.strip(),
@@ -384,11 +417,19 @@ exec {shlex.quote(str(real_herdr))} "$@"
             print(f"{log.name}\n" + "\n".join(log.read_text().splitlines()[-25:]))
         raise
     finally:
-        run([ah, "stop"], check=False)
-        tm("kill-server", check=False)
-        if downloads:
-            downloads.shutdown()
-            downloads.server_close()
+        try:
+            if herdr_socket is None:
+                socket_record = find_herdr_socket()
+                if socket_record is not None:
+                    herdr_socket, herdr_socket_id = socket_record
+            stop_owned_herdr()
+        finally:
+            tm("kill-server", check=False)
+            if socket_alias.is_symlink() and socket_alias.readlink() == config_dir:
+                socket_alias.unlink()
+            if downloads:
+                downloads.shutdown()
+                downloads.server_close()
 
 
 def main():

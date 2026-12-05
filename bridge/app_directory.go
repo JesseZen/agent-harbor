@@ -175,9 +175,9 @@ func (p directoryPicker) matches() []directoryEntry {
 	}
 	return out
 }
-func (m harborModel) updateDirectory(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+func (m harborModel) updateDirectory(msg tea.Msg) (tea.Model, tea.Cmd) {
 	p := &m.picker
-	key := msg.String()
+	key, _ := textInputKey(msg)
 	rows := p.matches()
 	switch key {
 	case "esc":
@@ -567,12 +567,12 @@ func (m harborModel) directoryPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 		}
 		return m, nil, true
 	}
-	key, ok := msg.(tea.KeyPressMsg)
+	key, ok := textInputKey(msg)
 	if !ok {
 		return m, nil, false
 	}
 	if m.picker.details {
-		switch key.String() {
+		switch key {
 		case "esc":
 			m.picker.details = false
 			return m, nil, true
@@ -584,7 +584,7 @@ func (m harborModel) directoryPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 			return m, nil, true
 		}
 	}
-	switch key.String() {
+	switch key {
 	case "tab", "shift+tab":
 		if m.picker.details {
 			return m, nil, true
@@ -629,6 +629,6 @@ func (m harborModel) directoryPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 			return activate(m.uiFocus)
 		}
 	}
-	n, c := m.updateDirectory(key)
+	n, c := m.updateDirectory(msg)
 	return n, c, true
 }

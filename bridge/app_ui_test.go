@@ -25,6 +25,38 @@ func TestSettingsSearchOwnsInputAndPreservesDraft(t *testing.T) {
 		t.Fatal("Esc did not leave only search")
 	}
 }
+
+func TestSettingsSearchBracketedPaste(t *testing.T) {
+	for _, tc := range []struct {
+		name, prefix, paste, want string
+		herdr                     bool
+	}{
+		{name: "overview", prefix: "Mag", paste: "\x1b[31mpie\x1b[0m", want: "Magpie"},
+		{name: "herdr shortcuts", prefix: "next", paste: "\tagent", want: "next agent", herdr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newSettingsModel()
+			m.herdrOpen = tc.herdr
+			step := func(msg tea.Msg) {
+				next, _ := m.Update(msg)
+				m = next.(settingsModel)
+			}
+			step(uiKey("/"))
+			step(uiKey(tc.prefix))
+			m.scroll = 1
+			// Check the reset before Update clamps scroll for the filtered list.
+			m, _ = m.update(tea.PasteMsg{Content: tc.paste})
+			query, focused := m.query, m.searching
+			if tc.herdr {
+				query, focused = m.herdrQuery, m.herdrSearching
+			}
+			if query != tc.want || !focused || m.scroll != 0 {
+				t.Fatalf("query=%q, searching=%v, scroll=%d", query, focused, m.scroll)
+			}
+		})
+	}
+}
+
 func TestSettingsLayoutControlsRemainReachable(t *testing.T) {
 	for _, sz := range [][2]int{{45, 12}, {48, 14}, {60, 20}, {100, 30}, {160, 45}} {
 		m := newSettingsModel()

@@ -1337,6 +1337,15 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		return m, nil
+	case tea.PasteMsg:
+		switch m.screen {
+		case "new-project", "new-name", "new-catalog-filter":
+			return m.updateNew(msg)
+		case "new-instance-filter":
+			var cmd tea.Cmd
+			m.input, cmd = m.input.Update(msg)
+			return m, cmd
+		}
 	case tea.KeyPressMsg:
 		key := msg.String()
 		if key == "ctrl+c" {

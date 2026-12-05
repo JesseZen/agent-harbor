@@ -657,6 +657,7 @@ func (m harborModel) agyOptionsInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	switch event := msg.(type) {
 	case tea.KeyPressMsg:
 		key = event.String()
+	case tea.PasteMsg:
 	case tea.MouseMsg:
 		mouse := toUIMouseEvent(event)
 		if mouse.Kind == uiMouseWheel && (mouse.Button == tea.MouseWheelUp || mouse.Button == tea.MouseWheelDown) {
@@ -740,9 +741,9 @@ func (m harborModel) agyOptionsInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		return m, nil, true
 	}
 	if m.agyEditorText() && key != "enter" {
-		if event, ok := msg.(tea.KeyPressMsg); ok {
+		if _, ok := textInputKey(msg); ok {
 			var cmd tea.Cmd
-			m.input, cmd = m.input.Update(event)
+			m.input, cmd = m.input.Update(msg)
 			return m, cmd, true
 		}
 		return m, nil, true

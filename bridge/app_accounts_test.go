@@ -54,7 +54,7 @@ func TestAccountRowCursorHoverAndLogin(t *testing.T) {
 			}
 			style := fg(fgRole).Background(lipgloss.Color(harborPalette[bgRole]))
 			want := paint(style, mark+email)
-			prefix := strings.TrimSuffix(want, "\x1b[0m")
+			prefix := strings.TrimSuffix(strings.TrimSuffix(want, "\x1b[0m"), "\x1b[m")
 			if !strings.HasPrefix(row, prefix) {
 				t.Fatalf("%s: got %q, expected prefix %q", email, row, prefix)
 			}

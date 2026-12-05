@@ -590,9 +590,10 @@ func (m harborModel) connectionSelectorInput(msg tea.Msg) (tea.Model, tea.Cmd, b
 		return m, nil, true
 	}
 	editing := m.screen == claudeModelScreen
-	moveCatalog := func(key tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
+	moveCatalog := func() (tea.Model, tea.Cmd, bool) {
 		if editing {
-			switch key.String() {
+			key, _ := textInputKey(msg)
+			switch key {
 			case "up", "k":
 				m.catalogCursor = max(0, m.catalogCursor-1)
 			case "down", "j":
@@ -600,7 +601,7 @@ func (m harborModel) connectionSelectorInput(msg tea.Msg) (tea.Model, tea.Cmd, b
 			}
 			return m, nil, true
 		}
-		n, c := m.updateForm(key)
+		n, c := m.updateForm(msg)
 		return n, c, true
 	}
 	act := func(id string) (tea.Model, tea.Cmd, bool) {
@@ -732,11 +733,10 @@ func (m harborModel) connectionSelectorInput(msg tea.Msg) (tea.Model, tea.Cmd, b
 		}
 		return m, nil, true
 	}
-	key, ok := msg.(tea.KeyPressMsg)
+	k, ok := textInputKey(msg)
 	if !ok {
 		return m, nil, false
 	}
-	k := key.String()
 	switch k {
 	case "pgup":
 		m.scroll = max(0, m.scroll-max(1, m.height/2))
@@ -756,7 +756,7 @@ func (m harborModel) connectionSelectorInput(msg tea.Msg) (tea.Model, tea.Cmd, b
 		case "enter":
 			return act("selector-apply")
 		case "up", "down":
-			return moveCatalog(key)
+			return moveCatalog()
 		case "left":
 			if m.cycleFocusedCatalogEffort(-1) {
 				return m, nil, true
@@ -790,7 +790,7 @@ func (m harborModel) connectionSelectorInput(msg tea.Msg) (tea.Model, tea.Cmd, b
 		}
 		before := m.input.Value()
 		var cmd tea.Cmd
-		m.input, cmd = m.input.Update(key)
+		m.input, cmd = m.input.Update(msg)
 		if m.input.Value() == before {
 			return m, cmd, true
 		}
@@ -806,7 +806,7 @@ func (m harborModel) connectionSelectorInput(msg tea.Msg) (tea.Model, tea.Cmd, b
 	}
 	switch k {
 	case "?", "ctrl+c", "ctrl+g":
-		n, c := m.update(key)
+		n, c := m.update(msg)
 		return n, c, true
 	case "esc":
 		return act("selector-cancel")
@@ -831,7 +831,7 @@ func (m harborModel) connectionSelectorInput(msg tea.Msg) (tea.Model, tea.Cmd, b
 		}
 	case "up", "k", "down", "j":
 		m.uiFocus = ""
-		return moveCatalog(key)
+		return moveCatalog()
 	}
 	return m, nil, true
 }

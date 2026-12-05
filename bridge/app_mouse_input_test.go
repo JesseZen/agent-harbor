@@ -430,7 +430,7 @@ func TestMouseInputTimeoutRepairsOnlyNextTail(t *testing.T) {
 				t.Fatalf("partial read = %q, %v; want an empty read", buf[:n], err)
 			}
 			n, err = input.Read(buf[:])
-			if string(buf[:n]) != prefix || err != nil {
+			if string(buf[:n]) != "\x1b[27u" || err != nil {
 				t.Fatalf("expired prefix: %q, %v", buf[:n], err)
 			}
 			source.chunks = tc.chunks

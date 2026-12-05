@@ -205,11 +205,10 @@ func (m *harborModel) clearSearchQuery(id string) {
 }
 
 func (m harborModel) updateSearch(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
-	key, ok := msg.(tea.KeyPressMsg)
+	k, ok := textInputKey(msg)
 	if !ok || !m.searchList() {
 		return m, nil, false
 	}
-	k := key.String()
 	if k == "/" && m.searchFocus != m.screen {
 		m.searchFocus = m.screen
 		m.input.SetValue(m.searchQuery())
@@ -240,7 +239,7 @@ func (m harborModel) updateSearch(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	case "ctrl+c", "ctrl+g", "up", "down":
 		return m, nil, false
 	}
-	if key.Mod.Contains(tea.ModAlt) && key.Text == "[" {
+	if key, ok := msg.(tea.KeyPressMsg); ok && key.Mod.Contains(tea.ModAlt) && key.Text == "[" {
 		return m, nil, true
 	}
 	before := m.searchQuery()
@@ -249,7 +248,7 @@ func (m harborModel) updateSearch(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	if m.screen == "sessions" {
 		m.input.CharLimit = sessionSearchCharLimit
 	}
-	m.input, cmd = m.input.Update(key)
+	m.input, cmd = m.input.Update(msg)
 	m.input.CharLimit = limit
 	if m.input.Value() != before {
 		if m.screen == "sessions" && strings.TrimSpace(m.input.Value()) == "" {

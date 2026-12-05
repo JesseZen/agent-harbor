@@ -298,9 +298,9 @@ func TestRemoteWizardMultiCLISelectionChinaMirrorAndSkipRecovery(t *testing.T) {
 	// Explicitly tick Codex (row index 2: 0=Install Harbor, 1=Install source, 2=Codex, 3=Claude Code).
 	next, _ := m.Update(uiKey("j"))
 	next, _ = next.(harborModel).Update(uiKey("j"))
-	next, _ = next.(harborModel).Update(uiKey(" "))
+	next, _ = next.(harborModel).Update(uiKey("space"))
 	next, _ = next.(harborModel).Update(uiKey("j"))
-	next, _ = next.(harborModel).Update(uiKey(" "))
+	next, _ = next.(harborModel).Update(uiKey("space"))
 	m = next.(harborModel)
 	if got := strings.Join(m.remote.wizard.selectedCLIList(), ","); got != "codex,claude" {
 		t.Fatalf("expected codex,claude selected, got %q", got)
@@ -1708,7 +1708,7 @@ func TestRemoteWizardStep2MultiSelectPersistenceMouseAndNarrowRail(t *testing.T)
 		// Move to Codex (index 2) and toggle with Space, then Claude Code (index 3) and toggle with Enter.
 		next, _ := m.Update(uiKey("j"))
 		next, _ = next.(harborModel).Update(uiKey("j"))
-		next, _ = next.(harborModel).Update(uiKey(" "))
+		next, _ = next.(harborModel).Update(uiKey("space"))
 		next, _ = next.(harborModel).Update(uiKey("j"))
 		next, _ = next.(harborModel).Update(uiKey("enter"))
 		m = next.(harborModel)
@@ -1720,7 +1720,7 @@ func TestRemoteWizardStep2MultiSelectPersistenceMouseAndNarrowRail(t *testing.T)
 		}
 
 		// Toggle Claude back off with Space.
-		next, _ = m.Update(uiKey(" "))
+		next, _ = m.Update(uiKey("space"))
 		m = next.(harborModel)
 		if !slices.Equal(m.remote.wizard.selectedCLIList(), []string{"codex"}) {
 			t.Fatalf("expected [codex] after unchecking claude, got %v", m.remote.wizard.selectedCLIList())
@@ -1735,7 +1735,7 @@ func TestRemoteWizardStep2MultiSelectPersistenceMouseAndNarrowRail(t *testing.T)
 			t.Fatalf("expected More CLIs expanded")
 		}
 		next, _ = m.Update(uiKey("j")) // 6: Gemini CLI
-		next, _ = next.(harborModel).Update(uiKey(" "))
+		next, _ = next.(harborModel).Update(uiKey("space"))
 		m = next.(harborModel)
 		if !slices.Equal(m.remote.wizard.selectedCLIList(), []string{"codex", "gemini"}) {
 			t.Fatalf("expected [codex gemini] after checking Gemini CLI, got %v", m.remote.wizard.selectedCLIList())
@@ -1802,7 +1802,7 @@ func TestRemoteWizardStep2MultiSelectPersistenceMouseAndNarrowRail(t *testing.T)
 		}
 		// Space and Enter on Installed row also preserve the notice and never check it.
 		m.remote.notice = ""
-		next, _ := m.Update(uiKey(" "))
+		next, _ := m.Update(uiKey("space"))
 		m = next.(harborModel)
 		if m.remote.notice != "Codex is already installed on this server." || len(m.remote.wizard.selectedCLIList()) != 0 {
 			t.Fatalf("Space on Installed row should show notice without selecting: notice=%q selected=%v", m.remote.notice, m.remote.wizard.selectedCLIList())

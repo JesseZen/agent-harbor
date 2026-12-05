@@ -365,6 +365,26 @@ func (m settingsModel) update(msg tea.Msg) (settingsModel, tea.Cmd) {
 		}
 	case tea.MouseMsg:
 		return m.updateMouse(v)
+	case tea.PasteMsg:
+		if m.busy || m.backup.busy || m.details || m.help {
+			return m, nil
+		}
+		if m.backupOpen && m.backup.mode == backupModeInit {
+			return m.updateBackupInitKey(v)
+		}
+		if m.bindingsOpen && m.editing {
+			return m.updateBindings(v)
+		}
+		switch {
+		case m.backupOpen || m.bindingsOpen:
+			return m, nil
+		case m.herdrOpen && m.herdrSearching:
+			m.herdrQuery += cleanUI(v.Content)
+			m.scroll = 0
+		case !m.herdrOpen && m.searching:
+			m.query += cleanUI(v.Content)
+			m.scroll = 0
+		}
 	case tea.KeyPressMsg:
 		if m.busy || m.backup.busy {
 			return m, nil
@@ -594,10 +614,11 @@ func (m settingsModel) updateMouse(v tea.MouseMsg) (settingsModel, tea.Cmd) {
 	return m, nil
 }
 
-func (m settingsModel) updateBindings(msg tea.KeyPressMsg) (settingsModel, tea.Cmd) {
+func (m settingsModel) updateBindings(msg tea.Msg) (settingsModel, tea.Cmd) {
 	keys := m.activeBindings()
+	key, _ := textInputKey(msg)
 	if m.editing {
-		switch msg.String() {
+		switch key {
 		case "esc":
 			m.editing = false
 			m.bindingNotice = ""
@@ -639,7 +660,7 @@ func (m settingsModel) updateBindings(msg tea.KeyPressMsg) (settingsModel, tea.C
 		}
 		return m, nil
 	}
-	switch msg.String() {
+	switch key {
 	case "esc":
 		m.bindingsOpen = false
 		if m.herdrOpen {

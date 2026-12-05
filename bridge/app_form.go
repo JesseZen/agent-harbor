@@ -25,8 +25,8 @@ type appFormCreated struct {
 	result     appCreated
 }
 
-func (m harborModel) updateForm(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	k := msg.String()
+func (m harborModel) updateForm(msg tea.Msg) (tea.Model, tea.Cmd) {
+	k, _ := textInputKey(msg)
 	back := func() (tea.Model, tea.Cmd) {
 		m.screen = "new-form"
 		m.ensureValidFormFocus()

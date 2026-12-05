@@ -262,8 +262,8 @@ func (m harborModel) secondaryPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 		} else {
 			return m, nil, true
 		}
-	case tea.KeyPressMsg:
-		key = v.String()
+	case tea.KeyPressMsg, tea.PasteMsg:
+		key, _ = textInputKey(v)
 		if m.screen == "rename" || m.screen == "filter" {
 			if key != "enter" && key != "esc" && key != "ctrl+c" && key != "ctrl+g" && key != "tab" && key != "shift+tab" {
 				m.uiFocus = ""

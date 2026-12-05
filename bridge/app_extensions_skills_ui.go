@@ -785,8 +785,8 @@ func (m *harborModel) beginSkillsSearch() tea.Cmd {
 
 // --- Skills Input & Actions ---
 
-func (m harborModel) extensionsDiscoverKeyInput(key tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
-	k := key.String()
+func (m harborModel) extensionsDiscoverKeyInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
+	k, _ := textInputKey(msg)
 	if m.ext.discoverSearching {
 		switch k {
 		case "esc":
@@ -797,7 +797,7 @@ func (m harborModel) extensionsDiscoverKeyInput(key tea.KeyPressMsg) (tea.Model,
 			return m.extensionsActivate("ext:discover-search")
 		default:
 			var cmd tea.Cmd
-			m.input, cmd = m.input.Update(key)
+			m.input, cmd = m.input.Update(msg)
 			m.ext.discoverQuery = m.input.Value()
 			return m, cmd, true
 		}

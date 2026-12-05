@@ -620,8 +620,8 @@ func (m *harborModel) focusWSHookField(nextIdx int) tea.Cmd {
 	}
 }
 
-func (m harborModel) extensionsHooksKeyInput(key tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
-	k := key.String()
+func (m harborModel) extensionsHooksKeyInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
+	k, _ := textInputKey(msg)
 
 	switch m.screen {
 	case "extensions-herdr-notif":
@@ -718,7 +718,7 @@ func (m harborModel) extensionsHooksKeyInput(key tea.KeyPressMsg) (tea.Model, te
 					return m, m.focusWSHookField(1), true
 				}
 			case "home", "end":
-				m.ext.wsHookEventsMS, _ = m.ext.wsHookEventsMS.Update(key)
+				m.ext.wsHookEventsMS, _ = m.ext.wsHookEventsMS.Update(msg)
 			}
 			return m, nil, true
 		}
@@ -766,7 +766,7 @@ func (m harborModel) extensionsHooksKeyInput(key tea.KeyPressMsg) (tea.Model, te
 			return m, m.focusWSHookField((m.ext.wsHookCursor + 4) % 5), true
 		}
 		var cmd tea.Cmd
-		m.input, cmd = m.input.Update(key)
+		m.input, cmd = m.input.Update(msg)
 		m.commitWSHookTextInput()
 		return m, cmd, true
 	}

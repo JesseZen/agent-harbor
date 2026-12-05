@@ -1001,8 +1001,8 @@ func (m settingsModel) openBackupInitDialog() (settingsModel, tea.Cmd) {
 	return m, cmd
 }
 
-func (m settingsModel) updateBackupInitKey(v tea.KeyPressMsg) (settingsModel, tea.Cmd) {
-	key := v.String()
+func (m settingsModel) updateBackupInitKey(v tea.Msg) (settingsModel, tea.Cmd) {
+	key, _ := textInputKey(v)
 	switch key {
 	case "esc":
 		m.backup.initForm.clearSensitive()

@@ -1158,7 +1158,7 @@ func (m harborModel) remotePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	switch v := msg.(type) {
 	case tea.MouseMsg:
 		return m.remoteMouseInput(toUIMouseEvent(v))
-	case tea.KeyPressMsg:
+	case tea.KeyPressMsg, tea.PasteMsg:
 		return m.remoteKeyInput(v)
 	}
 	return m, nil, false
@@ -1311,8 +1311,8 @@ func (m harborModel) remoteActivate(id string) (tea.Model, tea.Cmd, bool) {
 	return m, nil, true
 }
 
-func (m harborModel) remoteKeyInput(v tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
-	key := v.String()
+func (m harborModel) remoteKeyInput(v tea.Msg) (tea.Model, tea.Cmd, bool) {
+	key, _ := textInputKey(v)
 	switch m.screen {
 	case "remote-list":
 		return m.updateRemoteListKey(v, key)
@@ -1380,7 +1380,7 @@ func (m harborModel) remoteKeyInput(v tea.KeyPressMsg) (tea.Model, tea.Cmd, bool
 	return m, nil, false
 }
 
-func (m harborModel) updateRemoteListKey(v tea.KeyPressMsg, key string) (tea.Model, tea.Cmd, bool) {
+func (m harborModel) updateRemoteListKey(v tea.Msg, key string) (tea.Model, tea.Cmd, bool) {
 	if m.remote.searching {
 		switch key {
 		case "esc":
@@ -1489,7 +1489,7 @@ func (m harborModel) updateRemoteListKey(v tea.KeyPressMsg, key string) (tea.Mod
 	return m, nil, true
 }
 
-func (m harborModel) updateWizardTargetKey(v tea.KeyPressMsg, key string) (tea.Model, tea.Cmd, bool) {
+func (m harborModel) updateWizardTargetKey(v tea.Msg, key string) (tea.Model, tea.Cmd, bool) {
 	cands := m.wizardHostCandidates()
 	switch key {
 	case "esc":
@@ -1537,7 +1537,7 @@ func (m harborModel) updateWizardTargetKey(v tea.KeyPressMsg, key string) (tea.M
 	}
 }
 
-func (m harborModel) updateWizardCheckKey(v tea.KeyPressMsg, key string) (tea.Model, tea.Cmd, bool) {
+func (m harborModel) updateWizardCheckKey(v tea.Msg, key string) (tea.Model, tea.Cmd, bool) {
 	w := &m.remote.wizard
 	if w.editingField != "" {
 		switch key {

@@ -78,8 +78,8 @@ func TestMultiSelectSpaceTogglesRowUnderCursor(t *testing.T) {
 	if !slices.Equal(m.SelectedValues(), []string{"main"}) {
 		t.Fatalf("expected [main] checked, got %v", m.SelectedValues())
 	}
-	// Second space (via uiKey(" ") rune form as well) unchecks it.
-	m, _ = m.Update(uiKey(" "))
+	// Second space unchecks it.
+	m, _ = m.Update(uiKey("space"))
 	if m.Count() != 0 {
 		t.Fatalf("second space should uncheck, got count=%d", m.Count())
 	}

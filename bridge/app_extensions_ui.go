@@ -3033,11 +3033,10 @@ func (m harborModel) extensionsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 		return m.extensionsMouseInput(toUIMouseEvent(mouse), 0)
 	}
 
-	key, ok := msg.(tea.KeyPressMsg)
-	if !ok {
+	if _, ok := textInputKey(msg); !ok {
 		return m, nil, false
 	}
-	return m.extensionsKeyInput(key)
+	return m.extensionsKeyInput(msg)
 }
 
 func (m harborModel) extensionsMouseInput(mouse uiMouseEvent, delta int) (tea.Model, tea.Cmd, bool) {
@@ -3180,8 +3179,8 @@ func (m harborModel) extensionsMouseInput(mouse uiMouseEvent, delta int) (tea.Mo
 	return m, nil, true
 }
 
-func (m harborModel) extensionsKeyInput(key tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
-	k := key.String()
+func (m harborModel) extensionsKeyInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
+	k, _ := textInputKey(msg)
 
 	switch m.screen {
 	case "extensions-add":
@@ -3200,7 +3199,7 @@ func (m harborModel) extensionsKeyInput(key tea.KeyPressMsg) (tea.Model, tea.Cmd
 			return m.extensionsActivate("ext:add-confirm")
 		default:
 			var cmd tea.Cmd
-			m.input, cmd = m.input.Update(key)
+			m.input, cmd = m.input.Update(msg)
 			return m, cmd, true
 		}
 
@@ -3278,13 +3277,13 @@ func (m harborModel) extensionsKeyInput(key tea.KeyPressMsg) (tea.Model, tea.Cmd
 		return m, nil, true
 
 	case "extensions-discover":
-		return m.extensionsDiscoverKeyInput(key)
+		return m.extensionsDiscoverKeyInput(msg)
 	case "extensions-herdr-notif", "extensions-hook-template", "extensions-workspace-hook-add":
-		return m.extensionsHooksKeyInput(key)
+		return m.extensionsHooksKeyInput(msg)
 	case "extensions-mcp-add", "extensions-mcp-copy":
-		return m.extensionsMCPKeyInput(key)
+		return m.extensionsMCPKeyInput(msg)
 	case "extensions-plugin-discover", "extensions-marketplaces", "extensions-plugin-sync":
-		return m.extensionsPluginsKeyInput(key)
+		return m.extensionsPluginsKeyInput(msg)
 	}
 
 	// --- Main "extensions" screen ---
@@ -3308,7 +3307,7 @@ func (m harborModel) extensionsKeyInput(key tea.KeyPressMsg) (tea.Model, tea.Cmd
 			return m, nil, true
 		default:
 			var cmd tea.Cmd
-			m.input, cmd = m.input.Update(key)
+			m.input, cmd = m.input.Update(msg)
 			m.ext.filter = m.input.Value()
 			m.ext.cursor = 0
 			m.ext.listScroll = 0

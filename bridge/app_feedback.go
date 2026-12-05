@@ -9,6 +9,17 @@ import (
 
 type appNoticeExpired struct{ id uint64 }
 
+func textInputKey(msg tea.Msg) (string, bool) {
+	switch msg := msg.(type) {
+	case tea.KeyPressMsg:
+		return msg.String(), true
+	case tea.PasteMsg:
+		return "", true
+	default:
+		return "", false
+	}
+}
+
 // Text fields own printable input, including the details shortcut.
 func (m harborModel) editingText() bool {
 	if m.codexEditorText() || m.agyEditorText() || m.remoteEditingText() || m.newFormEditingText() || m.modelRaceEditingText() {
@@ -131,6 +142,9 @@ func (m harborModel) updatePage(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if m.servicePending {
+		if _, ok := msg.(tea.PasteMsg); ok {
+			return m, nil
+		}
 		if key, ok := msg.(tea.KeyPressMsg); ok && key.String() != "ctrl+c" {
 			return m, nil
 		}
@@ -239,6 +253,12 @@ func (m harborModel) updateFrame(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	if m.settings != nil && !isRuntimeRefresh(msg) {
 		return m.update(msg)
+	}
+	if _, ok := msg.(tea.PasteMsg); ok {
+		if !m.editingText() {
+			return m, nil
+		}
+		m.closeWarned = false
 	}
 	if next, cmd, handled := m.handleWindowControlMouse(msg); handled {
 		return next, cmd

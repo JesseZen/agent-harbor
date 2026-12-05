@@ -616,8 +616,8 @@ func (m harborModel) extensionsPluginSyncPage() uiPage {
 
 // --- Plugins Input & Actions ---
 
-func (m harborModel) extensionsPluginsKeyInput(key tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
-	k := key.String()
+func (m harborModel) extensionsPluginsKeyInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
+	k, _ := textInputKey(msg)
 
 	switch m.screen {
 	case "extensions-plugin-discover":
@@ -641,7 +641,7 @@ func (m harborModel) extensionsPluginsKeyInput(key tea.KeyPressMsg) (tea.Model, 
 				return m, nil, true
 			default:
 				var cmd tea.Cmd
-				m.input, cmd = m.input.Update(key)
+				m.input, cmd = m.input.Update(msg)
 				m.ext.pluginCatalogFilter = m.input.Value()
 				m.ext.pluginCatalogCursor = 0
 				m.ext.pluginCatalogScroll = 0

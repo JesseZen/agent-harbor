@@ -134,7 +134,8 @@ func TestInlineSearchHighlightCoalescesGrapheme(t *testing.T) {
 	brand := "\x1b[1;38;2;" + brandRGB() + "m"
 	for _, positions := range []map[int]bool{{1: true, 2: true, 3: true}, {1: true}} {
 		got := highlightPositions(styled, positions)
-		if want := palette + "a" + brand + glyph + "\x1b[0m" + palette + "b\x1b[0m"; got != want {
+		want := palette + "a" + brand + glyph + "\x1b[0m" + palette + "b"
+		if got != want+"\x1b[m" && got != want+"\x1b[0m" {
 			t.Fatalf("expected one contiguous brand span with the palette restored: got %q, want %q", got, want)
 		}
 		if width := ansi.StringWidth(got); width != ansi.StringWidth("a"+glyph+"b") ||

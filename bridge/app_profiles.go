@@ -232,8 +232,7 @@ func (m harborModel) profilePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	if _, ok := msg.(tea.WindowSizeMsg); ok {
 		return m, nil, false
 	}
-	key, iskey := msg.(tea.KeyPressMsg)
-	k := key.String()
+	k, iskey := textInputKey(msg)
 	if mouse, ok := msg.(tea.MouseMsg); ok {
 		event := toUIMouseEvent(mouse)
 		if event.Kind == uiMouseWheel && (event.Button == tea.MouseWheelDown || event.Button == tea.MouseWheelUp) {
@@ -413,7 +412,7 @@ func (m harborModel) profilePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		page, _ := m.profilePage()
 		count := len(m.profiles)
 		list := uiListState{Cursor: m.profileCursor}
-		list.HandleKey(key, count, count-page.MaxScroll, nil)
+		list.HandleKey(msg, count, count-page.MaxScroll, nil)
 		m.profileCursor = list.Cursor
 		m.uiFocus = ""
 		m.mouseListScreen = ""

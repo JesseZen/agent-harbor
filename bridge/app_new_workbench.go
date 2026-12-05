@@ -2220,11 +2220,10 @@ func (m harborModel) newFormWorkbenchInput(msg tea.Msg) (tea.Model, tea.Cmd, boo
 		return m.newFormWorkbenchMouse(toUIMouseEvent(mouse), m.mousePageState())
 	}
 	split := m.newFormColumnLayout().Split
-	key, ok := msg.(tea.KeyPressMsg)
+	k, ok := textInputKey(msg)
 	if !ok {
 		return m, nil, false
 	}
-	k := key.String()
 
 	if m.formDiscardConfirm {
 		switch k {
@@ -2279,7 +2278,7 @@ func (m harborModel) newFormWorkbenchInput(msg tea.Msg) (tea.Model, tea.Cmd, boo
 			return m, nil, true
 		default:
 			var cmd tea.Cmd
-			m.input, cmd = m.input.Update(key)
+			m.input, cmd = m.input.Update(msg)
 			return m, cmd, true
 		}
 	}
@@ -2300,11 +2299,11 @@ func (m harborModel) newFormWorkbenchInput(msg tea.Msg) (tea.Model, tea.Cmd, boo
 	}
 
 	if m.formPane == "right" {
-		return m.newFormRightPaneKey(key)
+		return m.newFormRightPaneKey(msg)
 	}
 
 	if k == "?" || k == "!" {
-		n, c := m.update(key)
+		n, c := m.update(msg)
 		return n, c, true
 	}
 
@@ -2445,8 +2444,8 @@ func (m harborModel) activateNewFormField(split bool) (tea.Model, tea.Cmd, bool)
 	return n, c, true
 }
 
-func (m harborModel) newFormRightPaneKey(key tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
-	k := key.String()
+func (m harborModel) newFormRightPaneKey(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
+	k, _ := textInputKey(msg)
 
 	switch m.formFocus {
 	case formProject:
@@ -2475,7 +2474,7 @@ func (m harborModel) newFormRightPaneKey(key tea.KeyPressMsg) (tea.Model, tea.Cm
 				return m, nil, true
 			default:
 				d.list = false
-				n, cmd := m.updateDirectory(key)
+				n, cmd := m.updateDirectory(msg)
 				nm := n.(harborModel)
 				nm.screen = "new-form"
 				return nm, cmd, true
@@ -2594,16 +2593,16 @@ func (m harborModel) newFormRightPaneKey(key tea.KeyPressMsg) (tea.Model, tea.Cm
 		return m, nil, true
 
 	case formConnection, formInstance:
-		return m.newFormGatewayDrawerKey(key, false)
+		return m.newFormGatewayDrawerKey(msg, false)
 
 	case formModel:
 		if m.selectedClient() == agyClient {
-			return m.newFormAGYModelDrawerKey(key)
+			return m.newFormAGYModelDrawerKey(msg)
 		}
 		if m.draft.Instance == "" {
-			return m.newFormGatewayDrawerKey(key, true)
+			return m.newFormGatewayDrawerKey(msg, true)
 		}
-		return m.newFormMagpieModelDrawerKey(key)
+		return m.newFormMagpieModelDrawerKey(msg)
 
 	case formOptions:
 		var count int
@@ -2652,8 +2651,8 @@ func (m harborModel) newFormRightPaneKey(key tea.KeyPressMsg) (tea.Model, tea.Cm
 	return m, nil, true
 }
 
-func (m harborModel) newFormGatewayDrawerKey(key tea.KeyPressMsg, stayInModel bool) (tea.Model, tea.Cmd, bool) {
-	k := key.String()
+func (m harborModel) newFormGatewayDrawerKey(msg tea.Msg, stayInModel bool) (tea.Model, tea.Cmd, bool) {
+	k, _ := textInputKey(msg)
 	if m.formDrawerMode == "search" {
 		switch k {
 		case "esc":
@@ -2672,7 +2671,7 @@ func (m harborModel) newFormGatewayDrawerKey(key tea.KeyPressMsg, stayInModel bo
 			return m, nil, true
 		default:
 			var cmd tea.Cmd
-			m.input, cmd = m.input.Update(key)
+			m.input, cmd = m.input.Update(msg)
 			m.instanceFilter = m.input.Value()
 			m.instanceCursor = 0
 			return m, cmd, true
@@ -2716,8 +2715,8 @@ func (m harborModel) newFormGatewayDrawerKey(key tea.KeyPressMsg, stayInModel bo
 	return m, nil, true
 }
 
-func (m harborModel) newFormMagpieModelDrawerKey(key tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
-	k := key.String()
+func (m harborModel) newFormMagpieModelDrawerKey(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
+	k, _ := textInputKey(msg)
 	rows := m.filteredModels()
 	switch k {
 	case "ctrl+o":
@@ -2754,7 +2753,7 @@ func (m harborModel) newFormMagpieModelDrawerKey(key tea.KeyPressMsg) (tea.Model
 			return m.applyRightMagpieModel()
 		default:
 			var cmd tea.Cmd
-			m.input, cmd = m.input.Update(key)
+			m.input, cmd = m.input.Update(msg)
 			m.catalogFilter = m.input.Value()
 			m.catalogCursor = 0
 			return m, cmd, true
@@ -2787,8 +2786,8 @@ func (m harborModel) newFormMagpieModelDrawerKey(key tea.KeyPressMsg) (tea.Model
 	return m, nil, true
 }
 
-func (m harborModel) newFormAGYModelDrawerKey(key tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
-	k := key.String()
+func (m harborModel) newFormAGYModelDrawerKey(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
+	k, _ := textInputKey(msg)
 	if m.formDrawerMode == "custom-agy-model" {
 		switch k {
 		case "esc":
@@ -2809,7 +2808,7 @@ func (m harborModel) newFormAGYModelDrawerKey(key tea.KeyPressMsg) (tea.Model, t
 			return next, cmd, true
 		default:
 			var cmd tea.Cmd
-			m.input, cmd = m.input.Update(key)
+			m.input, cmd = m.input.Update(msg)
 			return m, cmd, true
 		}
 	}
@@ -2830,7 +2829,7 @@ func (m harborModel) newFormAGYModelDrawerKey(key tea.KeyPressMsg) (tea.Model, t
 			return m, nil, true
 		default:
 			var cmd tea.Cmd
-			m.input, cmd = m.input.Update(key)
+			m.input, cmd = m.input.Update(msg)
 			m.agyModelsCursor = 0
 			return m, cmd, true
 		}

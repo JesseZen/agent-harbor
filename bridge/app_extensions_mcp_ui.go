@@ -327,8 +327,8 @@ func (m harborModel) extensionsMCPCopyPage() uiPage {
 
 // --- MCP Input & Actions ---
 
-func (m harborModel) extensionsMCPKeyInput(key tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
-	k := key.String()
+func (m harborModel) extensionsMCPKeyInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
+	k, _ := textInputKey(msg)
 
 	switch m.screen {
 	case "extensions-mcp-add":
@@ -363,7 +363,7 @@ func (m harborModel) extensionsMCPKeyInput(key tea.KeyPressMsg) (tea.Model, tea.
 			return m.extensionsActivate("ext:mcp-add-save")
 		default:
 			var cmd tea.Cmd
-			m.input, cmd = m.input.Update(key)
+			m.input, cmd = m.input.Update(msg)
 			commit()
 			return m, cmd, true
 		}

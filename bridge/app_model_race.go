@@ -287,7 +287,7 @@ func (m harborModel) modelRacePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 		}
 		return m, nil, true
 
-	case tea.KeyPressMsg:
+	case tea.KeyPressMsg, tea.PasteMsg:
 		st := m.race.modelsListState()
 		cmd, handled, exitScreen := st.HandleKey(v, len(rows), max(1, m.height/3), &m.input)
 		m.race.setModelsListState(st)
@@ -298,7 +298,8 @@ func (m harborModel) modelRacePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 			}
 			return m, cmd, true
 		}
-		switch v.String() {
+		key, _ := textInputKey(v)
+		switch key {
 		case "q":
 			next, cmd := m.closePopup()
 			return next, cmd, true

@@ -1,8 +1,9 @@
-Changes in v0.1.0-dev.26:
+Changes in v0.1.0-dev.27:
 
 - Add cross-machine CLI control (`ah --machine <NAME_OR_ID> <subcmd>`) over strict non-interactive SSH reusing saved remote workspace identities, with framed stdout/stderr transport for stderr-stripping SSH gateways, immutable `machine` IDs and local `herdr_bin` rewriting in `--pane --json` output, and `--yes` support for `verify` and `remove`.
 - Update the managed `herdr` wrapper so top-level `herdr --machine <NAME_OR_ID> ...` commands skip local `--session agent-harbor` injection while keeping managed Herdr config isolation, and document cross-machine orchestration in the built-in `agent-harbor` skill.
 - Add Profile-scoped Browser and Computer Use MCP presets in Extensions.
+- Fix a Bubble Tea v2 terminal input race where a timed-out `ESC [` prefix could swallow a following repaired SGR mouse wheel frame.
 
 Native development candidate for Apple Silicon macOS and Linux arm64/amd64. For Intel macOS, use the [v0.1.0-dev.18 release](https://github.com/JesseZen/agent-harbor/releases/tag/v0.1.0-dev.18).
 

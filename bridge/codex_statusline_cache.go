@@ -30,40 +30,52 @@ type codexTokenTotals struct {
 	Cached int64
 }
 
-type codexOutputSample struct {
-	at    time.Time
-	delta int64
+// codexOutputRate is owned by the serial MCP reader.
+type codexOutputRate struct {
+	selection  statusLineSelection
+	lastAt     time.Time
+	lastTotal  int64
+	active     bool
+	turnDelta  int64
+	turnActive time.Duration
+	lastTPS    int64
 }
 
-type codexOutputWindow struct {
-	selection statusLineSelection
-	lastAt    time.Time
-	lastTotal int64
-	samples   []codexOutputSample
-}
-
-func (w *codexOutputWindow) observe(selection statusLineSelection, usage *codexSLTokenUsage, now time.Time) int64 {
+func (r *codexOutputRate) observe(selection statusLineSelection, state string, usage *codexSLTokenUsage, now time.Time) int64 {
 	if usage == nil || usage.OutputTokens == nil || *usage.OutputTokens < 0 {
-		*w = codexOutputWindow{}
+		*r = codexOutputRate{}
 		return 0
 	}
+	active := state == "working" || state == "thinking"
 	total := *usage.OutputTokens
-	if selection != w.selection || w.lastAt.IsZero() || now.Sub(w.lastAt) >= time.Minute || total < w.lastTotal {
-		*w = codexOutputWindow{selection: selection, lastAt: now, lastTotal: total}
+	if selection != r.selection || r.lastAt.IsZero() || total < r.lastTotal {
+		*r = codexOutputRate{selection: selection, lastAt: now, lastTotal: total, active: active}
 		return 0
 	}
-	if delta := total - w.lastTotal; delta > 0 {
-		w.samples = append(w.samples, codexOutputSample{now, delta})
+	const pollInterval = time.Second
+	elapsed := max(0, now.Sub(r.lastAt))
+	delta := total - r.lastTotal
+	if r.active && active {
+		r.turnActive += elapsed
+	} else if delta > 0 && (r.active || active) {
+		// Only new output provides evidence of activity across a state boundary.
+		r.turnActive += min(elapsed, pollInterval)
 	}
-	w.lastAt, w.lastTotal = now, total
-	for len(w.samples) > 0 && now.Sub(w.samples[0].at) >= time.Minute {
-		w.samples = w.samples[1:]
+	if delta > 0 {
+		r.turnDelta += delta
+		// One poll is the minimum measurable duration, including a short turn
+		// that starts and finishes between two ready samples.
+		r.lastTPS = r.turnDelta
+		if r.turnActive > pollInterval {
+			r.lastTPS = max(1, int64(math.Round(float64(r.turnDelta)/r.turnActive.Seconds())))
+		}
 	}
-	var output int64
-	for _, sample := range w.samples {
-		output += sample.delta
+	if !active && state != "waiting" {
+		// Waiting for a background terminal pauses the current turn.
+		r.turnDelta, r.turnActive = 0, 0
 	}
-	return output
+	r.lastAt, r.lastTotal, r.active = now, total, active
+	return r.lastTPS
 }
 
 // codexTurnCacheTracker tracks both overall cumulative cache hit rate and

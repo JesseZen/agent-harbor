@@ -332,11 +332,14 @@ macOS arm64 上使用真实 Herdr 0.9.5 / tmux 3.6b 和合成会话，在 `160×
   - New session 内联切换使用 Options 的同一保存流程。预检通过才应用草稿，失败时保留当前控件与草稿并显示具体原因。显式 Harbor 窗格的父子进程使用同一启动截止时刻，取消时关闭未确认的请求。
 - 内置 Go stdio MCP provider（`bridge/codex_statusline.go`、`bridge/codex_statusline_cache.go`、`bridge/codex_statusline_magpie.go`）：
   - `resources/read` 先验证 URI、状态和 renderer 版本，再用内存数据生成 `UiTree`。rollout、账号检查、Magpie 和快照写盘全部在后台处理，读请求不等待这些工作。协议错误由 MCP 返回，Codex 负责提示。
-  - 根行用 `wrap: "wrap", justify: "start"`，按 `config.statusline_items` 重绘支持的身份字段，长标题用 `maxLines: 1`，空标题省略，`Fast` 去重。之后追加 `Ctx`、`Cache`、活跃的 `Out … TPM` 和成组计费段。无色终端保留同一布局。
-  - `Ctx` 切模后等待新的窗口或用量。底栏优先用快照累计 input/cache 计算 `Cache`，后台读取绑定 Profile rollout 补累计和已完成主回合的缓存率，并供 Sessions 快照使用。Output TPM 单独累计同一线程和模型最近 60 秒内观测到的正 `output_tokens` 差值，初始采样只建基线，缺失、计数回退、切换或窗口内无新增时隐藏。
+  - 根行用 `wrap: "wrap", justify: "start"`，按 `config.statusline_items` 重绘支持的身份字段，长标题用 `maxLines: 1`，空标题省略，`Fast` 去重。之后追加 `Ctx`、`Cache`、`<N> TPS` 和成组计费段。无色终端保留同一布局。
+  - `Ctx` 切模后等待新的窗口或用量。底栏优先用快照累计 input/cache 计算 `Cache`，后台读取绑定 Profile rollout 补累计和已完成主回合的缓存率，并供 Sessions 快照使用。
+  - TPS 按当前回合累计 `output_tokens` 正增量除以采样的活跃耗时。仅 `working`、`thinking` 连续采样区间计入完整耗时，状态切换时有输出才估算至多一秒，`waiting` 暂停计时。分母至少一秒，覆盖两次轮询之间完成的短回合。首次采样建立基线，空闲与下一轮初始阶段保留最近有效读数，切线程、切模型、计数缺失或回退时隐藏。
   - **官方额度与 Magpie 归属**：Native 与 caller-only 官方裸模型从 Codex 额度快照换算 5h / 7d 剩余比例（基于有效原始读数按 `>=70%` 绿 / `30%–<70%` 琥珀 / `<30%` 红独立着色、显示取整，缺窗单显 `—`）。Harbor 切号前立即遮蔽旧额度，直到自有 App Server 确认所选登录与匹配额度。Harbor 外部的 `auth.json` 变更由后台检查发现。Magpie 第三方与路由组按 `(threadID, selectedModel)` 隔离确认主路由（拦截辅助流量 `kind!=main`、阻止 `A→B→A` 复用旧 `route.id`、支持路由组回退成员刷新与网关重启 ID 归零），查 `/v1/magpie/quotas?kept=1`，同供应商多把独立 key 仅在 `/v1/magpie/usage/requests` 按 `route_id` + `session` 唯一匹配钱包时显示金额，否则显示 `<Provider> balance —`。
 
-2026-12-06 在 macOS arm64 用真正的 Codex `0.174.0`、tmux `3.6b` 与回环模型复测。`--no-daemon` 和私有 App Server + `--remote` 各完成 7 次 MCP 读取，Go provider 往返峰值分别为 `0.58 ms` 和 `0.33 ms`。`auth.json` FIFO 阻塞期间继续轮询，两轮合成回复后显示 `Out 5 TPM`。另通过正式 `ah new` 验证隔离 Profile 的禁用 MCP 桩、自动标题、当前 run 的 `0600` v1 快照与正常退出。用真正的 `0.172.0` 验证显式 Harbor 启动退出 `1`、`Inherit` 可启动，以及直接调用 provider 的旧 renderer 收到 `-32602` 后提示 `/statusline` 并停止轮询。[复测入口](../bridge/tests/README.md#codex-status-line)
+活跃 TPS 在 macOS arm64 用真实 Codex `0.174.0`、tmux `3.6b` 与回环模型复测通过。`--no-daemon` 和私有 App Server + `--remote` 各完成 11 次 MCP 读取，往返峰值分别为 `0.70 ms` 和 `1.36 ms`。`auth.json` FIFO 存在期间持续轮询并在换成普通文件后继续刷新。两轮合成回复后在空闲轮询与窗口调宽时保留 `5 TPS`。正式 `ah new` 验证通过隔离 Profile、自动标题、快照和正常退出。原生 `0.172.0` 验证通过显式 Harbor 退出 `1`、`Inherit` 渲染自定义 provider、旧 renderer 返回 `-32602` 并停止轮询。[复测入口](../bridge/tests/README.md#codex-status-line)
+
+2026-12-06 的分钟吞吐版本在 macOS arm64 用真正的 Codex `0.174.0`、tmux `3.6b` 与回环模型复测。`--no-daemon` 和私有 App Server + `--remote` 各完成 7 次 MCP 读取，Go provider 往返峰值分别为 `0.58 ms` 和 `0.33 ms`。`auth.json` FIFO 阻塞期间继续轮询，两轮合成回复后显示输出速率。另通过正式 `ah new` 验证隔离 Profile 的禁用 MCP 桩、自动标题、当前 run 的 `0600` v1 快照与正常退出。用真正的 `0.172.0` 验证显式 Harbor 启动退出 `1`、`Inherit` 可启动，以及直接调用 provider 的旧 renderer 收到 `-32602` 后提示 `/statusline` 并停止轮询。[复测入口](../bridge/tests/README.md#codex-status-line)
 
 审计修复后，两种 `0.174.0` 启动方式各完成 9 次读取，峰值分别为 `0.59 ms` 和 `0.38 ms`。两组都在无写端的 `auth.json` FIFO 存在时继续轮询，随后换成普通文件并继续刷新。`0.172.0` 的 `Inherit` 实际渲染了 fixture 自定义 provider。正式 `ah new`、旧 renderer 拒绝和 fixture 进程退出检查全部通过。[复测入口](../bridge/tests/README.md#codex-status-line)
 

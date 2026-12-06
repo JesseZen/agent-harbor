@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -276,7 +275,7 @@ func TestCodexStatusLineRPCStrictRead(t *testing.T) {
 	}
 	baseline := p.output
 	if baseline.lastTotal != 20 || len(p.snapCh) != 1 {
-		t.Fatal("valid reads did not initialize TPM and the snapshot queue")
+		t.Fatal("valid reads did not initialize the output baseline and the snapshot queue")
 	}
 	<-p.snapCh
 	for _, bad := range []string{
@@ -305,8 +304,8 @@ func TestCodexStatusLineRPCStrictRead(t *testing.T) {
 			t.Fatalf("bad read returned %s", reply)
 		}
 	}
-	if !reflect.DeepEqual(p.output, baseline) || len(p.snapCh) != 0 {
-		t.Fatalf("invalid snapshots changed TPM or queued telemetry: %+v", p.output)
+	if p.output != baseline || len(p.snapCh) != 0 {
+		t.Fatalf("invalid snapshots changed the output rate or queued telemetry: %+v", p.output)
 	}
 	optional := strings.Replace(state, `"name":"独立测试"`, `"name":null`, 1)
 	optional = strings.Replace(optional, `,"total":{"total_input_tokens":100,"cache_read_input_tokens":80,"cache_write_input_tokens":0,"other_input_tokens":20,"output_tokens":20}`, "", 1)
@@ -320,39 +319,66 @@ func TestCodexStatusLineRPCStrictRead(t *testing.T) {
 	}
 }
 
-func TestCodexStatusLineOutputWindow(t *testing.T) {
-	var window codexOutputWindow
+func TestCodexStatusLineOutputRate(t *testing.T) {
+	var rate codexOutputRate
 	now := time.Now()
 	selection := statusLineSelection{thread: "first", model: "model"}
 	usage := &codexSLTokenUsage{TotalInputTokens: 1100, CacheReadInputTokens: 700}
-	observe := func(seconds int, total, want int64) {
+	observe := func(at time.Duration, state string, total, want int64) {
 		t.Helper()
 		usage.OutputTokens = &total
-		if got := window.observe(selection, usage, now.Add(time.Duration(seconds)*time.Second)); got != want {
-			t.Fatalf("output = %d at %ds, want %d", got, seconds, want)
+		if got := rate.observe(selection, state, usage, now.Add(at)); got != want {
+			t.Fatalf("output rate = %d TPS at %s (%s, total %d), want %d TPS", got, at, state, total, want)
 		}
 	}
-	observe(0, 300, 0)
+	const s = time.Second
+	observe(0, "ready", 300, 0)
 	usage.TotalInputTokens += 10000
 	usage.CacheReadInputTokens += 9000
-	observe(1, 300, 0)
-	observe(2, 320, 20)
-	observe(22, 327, 27)
-	observe(62, 327, 7)
-	observe(82, 327, 0)
-	observe(83, 2, 0)
-	observe(84, 8, 6)
+	observe(s, "starting", 300, 0)
+	observe(2*s, "working", 300, 0)
+	observe(3*s, "thinking", 320, 20)
+	observe(4*s, "working", 320, 20) // Accumulate active time without refreshing TPS.
+	observe(5*s, "working", 370, 23) // 70 / 3, rounded.
+	observe(6*s, "waiting", 370, 23)
+	observe(120*s, "waiting", 370, 23)
+	observe(121*s, "thinking", 370, 23)
+	observe(122*s, "working", 420, 30) // 120 / 4, with the wait excluded.
+	observe(123*s, "ready", 440, 28)   // Include output reported at turn completion.
+	observe(3600*s, "ready", 440, 28)  // Retain indefinitely across idle reads.
+	observe(3601*s, "ready", 447, 7)   // A short turn entirely between polls.
+	observe(3602*s, "ready", 453, 6)   // Each short turn gets its own denominator.
+	observe(3603*s, "working", 453, 6)
+	observe(3604*s, "thinking", 521, 68)
+	observe(3605*s, "ready", 521, 68)
+	observe(3605*s+time.Millisecond, "thinking", 531, 10) // Near-simultaneous samples.
+	observe(3605*s+time.Millisecond, "working", 533, 12)  // Identical timestamps.
+	observe(3607*s, "ready", 533, 12)
+
+	observe(3608*s, "working", 522, 0) // Rollback clears the previous rate immediately.
+	observe(3611*s, "thinking", 523, 1)
 	selection.thread = "second"
-	observe(85, 400, 0)
-	observe(86, 403, 3)
-	selection.switchedAt = now.Add(87 * time.Second)
-	observe(87, 500, 0)
-	if got := window.observe(selection, nil, now.Add(88*time.Second)); got != 0 {
-		t.Fatalf("output without usage = %d", got)
+	observe(3612*s, "ready", 800, 0)
+	observe(3613*s, "ready", 820, 20)
+	selection.model = "other"
+	observe(3614*s, "ready", 830, 0)
+	observe(3615*s, "ready", 831, 1)
+	selection.switchedAt = now.Add(3616 * s)
+	observe(3616*s, "ready", 832, 0)
+	observe(3617*s, "ready", 833, 1)
+	if got := rate.observe(selection, "ready", nil, now.Add(3618*s)); got != 0 {
+		t.Fatalf("output rate without usage = %d TPS", got)
 	}
-	observe(89, 700, 0)
-	observe(90, 710, 10)
-	observe(150, 730, 0)
+	observe(3619*s, "ready", 900, 0)
+	observe(3620*s, "ready", 910, 10)
+	usage.OutputTokens = nil
+	if got := rate.observe(selection, "ready", usage, now.Add(3621*s)); got != 0 {
+		t.Fatalf("output rate without output_tokens = %d TPS", got)
+	}
+	observe(3622*s, "ready", 920, 0)
+	observe(3623*s, "ready", 921, 1)
+	observe(3624*s, "ready", -1, 0)
+	observe(3625*s, "ready", 922, 0)
 }
 
 func TestCodexStatusLineReadDoesNotWaitForMagpieOrSnapshotWriter(t *testing.T) {
@@ -371,8 +397,11 @@ func TestCodexStatusLineReadDoesNotWaitForMagpieOrSnapshotWriter(t *testing.T) {
 	// A full queue with a detached writer models a worker waiting on fsync.
 	p.snapCh = make(chan codexStatusSnapshot, 1)
 	p.snapCh <- codexStatusSnapshot{ThreadID: "previous"}
-	params := json.RawMessage(statusLineWireParams(statusLineWireFixture))
-	for range 2 {
+	for _, state := range []string{
+		statusLineWireFixture,
+		strings.Replace(statusLineWireFixture, `"output_tokens":20`, `"output_tokens":1220`, 1),
+	} {
+		params := json.RawMessage(statusLineWireParams(state))
 		reply := make(chan any, 1)
 		go func() {
 			result, rpcErr := p.respond("resources/read", params)
@@ -384,8 +413,16 @@ func TestCodexStatusLineReadDoesNotWaitForMagpieOrSnapshotWriter(t *testing.T) {
 		}()
 		select {
 		case result := <-reply:
-			if !strings.Contains(fmt.Sprint(result), "Waiting for route") {
+			rendered := fmt.Sprint(result)
+			if !strings.Contains(rendered, "Waiting for route") {
 				t.Fatalf("unexpected read result: %v", result)
+			}
+			if state == statusLineWireFixture {
+				if strings.Contains(rendered, " TPS") {
+					t.Fatalf("first read displayed a rate: %s", rendered)
+				}
+			} else if !strings.Contains(rendered, `"children":["1.2k TPS"],"props":{"color":"status-usage"}`) {
+				t.Fatalf("read did not display the new output rate in the usage color: %s", rendered)
 			}
 		case <-time.After(120 * time.Millisecond):
 			t.Fatal("resources/read waited for the gateway or snapshot writer")

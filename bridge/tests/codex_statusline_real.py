@@ -6,6 +6,7 @@ import http.server
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -52,6 +53,7 @@ def relay(binary, root):
             row = {
                 'ms': round(elapsed, 2),
                 'version': state['app']['cli_version'],
+                'state': state['thread'].get('agent', {}).get('state'),
                 'output': usage.get('output_tokens'),
                 'error': response.get('error'),
                 'tree': json.loads(resource['text']) if resource else None,
@@ -271,9 +273,17 @@ enabled = false
 ''')
 
     def check_render(command):
+        def tps_segments(row):
+            return [value for node in tree_nodes(row['tree']) for value in node['children']
+                    if isinstance(value, str) and value.endswith(' TPS')]
+
+        def completed_reads():
+            return [row for row in fixture.reads()
+                    if row['state'] == 'ready' and row['output'] == 10]
+
         fixture.start_tui(command)
         fixture.wait_screen('Codex 5h')
-        assert ' TPM' not in fixture.capture()
+        assert ' TPS' not in fixture.capture()
         # Leave the FIFO without a writer, then replace it with a regular auth file.
         fifo = fixture.root / 'bound' / 'auth.json'
         before = len(fixture.reads())
@@ -296,7 +306,13 @@ enabled = false
                   f'loopback answer {count} missing', fixture.capture)
             until(lambda: any((row['output'] or 0) >= count * 5 for row in fixture.reads()),
                   f'output count for turn {count} missing', fixture.capture)
-        fixture.wait_screen('Out 5 TPM')
+        until(lambda: len(completed_reads()) >= 3, 'missing idle reads after the second turn', fixture.capture)
+        completed = completed_reads()
+        segments = tps_segments(completed[0])
+        assert len(segments) == 1 and re.fullmatch(r'[1-5] TPS', segments[0]), completed[0]
+        tps = segments[0]
+        assert all(tps_segments(row) == [tps] for row in completed), completed
+        fixture.wait_screen(tps)
         fixture.wait_screen(TITLE[:12])
         assert getattr(server, 'title_calls', 0) > 0, 'Codex did not generate a title'
 
@@ -304,7 +320,7 @@ enabled = false
             fixture.tm('resize-window', '-t', 'fixture', '-x', str(width), '-y', str(height))
             time.sleep(.2)
             screen = fixture.capture()
-            assert all(text in screen for text in ('Ctx ', 'Cache ', 'Out 5 TPM', 'Codex 5h', '/ 7d', 'left')), screen
+            assert all(text in screen for text in ('Ctx ', 'Cache ', tps, 'Codex 5h', '/ 7d', 'left')), screen
             assert sum(TITLE[:12] in line for line in screen.splitlines()) == 1, screen
         rows = fixture.reads()
         assert all(row['version'] == '0.174.0' and row['error'] is None for row in rows), rows
@@ -315,7 +331,8 @@ enabled = false
         assert any(node['props'].get('maxLines') == 1 for row in rows for node in tree_nodes(row['tree'])), rows
         label = 'private App Server + --remote' if remote else '--no-daemon'
         print(f'PASS Codex 0.174.0 {label} | {len(rows)} reads | max '
-              f"{max(row['ms'] for row in rows):.2f} ms | auth FIFO replaced | Out 5 TPM | CJK title | five terminal sizes",
+              f"{max(row['ms'] for row in rows):.2f} ms | auth FIFO replaced | "
+              f'{tps} retained while idle | CJK title | five terminal sizes',
               flush=True)
 
     if remote:

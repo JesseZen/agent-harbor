@@ -194,9 +194,13 @@ App Server failures when validating or starting the session. A renderer below
 The footer follows the configured order of supported identity fields. Codex
 wraps the `UiTree` between fields, clamps the title to one line and lays out
 quota or balance as a group. The footer adds context, cache, billing and
-`Out … TPM` when positive output was observed in the trailing minute. The
-output count uses only increases in that selection's cumulative `output_tokens`.
-It starts at the first valid sample and resets on a selection or counter reset.
+`<N> TPS` once a positive increase in cumulative `output_tokens` is observed.
+The rate divides the turn's output increase by sampled active time in
+`working` or `thinking`, with a one-second minimum for turns that fit within a
+poll. `waiting` pauses the turn's clock. Idle reads and the start of a new turn
+retain the latest valid rate until more output arrives. The first valid sample
+sets the baseline. A thread or model change, counter rollback, or unavailable
+token totals clears the rate.
 Rollout reads, account checks, Magpie requests and snapshot writes run in the
 background. The MCP read formats in-memory data and a current unavailable
 reading can appear as `—` or `Waiting for route`. When the account worker

@@ -298,7 +298,7 @@ type codexStatusLineProvider struct {
 	rolloutRead  statusLineRead[codexCacheDualReading]
 	billingRead  statusLineRead[magpieBillingView]
 	accountRead  statusLineRead[struct{}]
-	output       codexOutputWindow
+	output       codexOutputRate
 	lastSnapKey  string
 	lastSnapTime time.Time
 	snapCh       chan codexStatusSnapshot
@@ -464,7 +464,7 @@ func (cfg codexStatusLineConfig) validate() error {
 var harborStatusLineToolDef = map[string]any{
 	"name":        codexStatusLineToolName,
 	"title":       "Harbor status line",
-	"description": "Displays the current Codex session model, directory, title, context, cache hit rate, recent output, and billing.",
+	"description": "Displays the current Codex session model, directory, title, context, cache hit rate, active output TPS, and billing.",
 	"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 	"annotations": map[string]any{"readOnlyHint": true, "openWorldHint": false},
 	"_meta": map[string]any{
@@ -830,8 +830,8 @@ func (p *codexStatusLineProvider) render(state codexStatusLineState) any {
 		segments = append(segments, p.textNode("Cache —", "status-metadata"))
 	}
 
-	if out := p.output.observe(selection, state.Thread.Usage.Total, time.Now()); out > 0 {
-		segments = append(segments, p.textNode("Out "+formatCompactTokenCount(out)+" TPM", "status-usage"))
+	if tps := p.output.observe(selection, state.Thread.Agent.State, state.Thread.Usage.Total, time.Now()); tps > 0 {
+		segments = append(segments, p.textNode(formatCompactTokenCount(tps)+" TPS", "status-usage"))
 	}
 	billingSeg, billingSnap := p.renderBilling(selection, state)
 	segments = append(segments, billingSeg)

@@ -358,6 +358,9 @@ func (m settingsModel) update(msg tea.Msg) (settingsModel, tea.Cmd) {
 		m.busy = false
 		if v.err != nil {
 			m.notice = v.err.Error()
+			if hint := errorRecoveryHint(v.err); hint != defaultRecoveryHint {
+				m.notice += " " + hint
+			}
 		} else {
 			m.notice = "Saved for this workspace and restart."
 			m.saved = m.values

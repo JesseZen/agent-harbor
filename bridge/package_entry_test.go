@@ -191,12 +191,32 @@ func TestWorkspacePackageEntryFollowsVerifiedRelease(t *testing.T) {
 			if err := entry.installWorkspaceEntry(workspace); err != nil {
 				t.Fatal(err)
 			}
+			// The shipped launcher differs from the current one by the codex-auth check.
+			legacy := strings.Replace(entry.workspaceScript(), "for name in agent-harbor herdr magpie; do", "for name in agent-harbor herdr magpie codex-auth; do", 1)
+			write(workspace, legacy, 0700)
+			before, err := os.Lstat(workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
 			selectRelease(filepath.Join(versions, "new"))
 			if err := os.Remove(old); err != nil {
 				t.Fatal(err)
 			}
 			if newEntry, err := packageEntryFor(next); err != nil || newEntry != entry || !newEntry.ownsVersion(old) {
 				t.Fatal(newEntry, err)
+			}
+			files := workspacePopupFiles(filepath.Join(root, "workspace"))
+			shortcuts := defaultShortcuts()
+			write(files.config, configWithShortcuts(workspace, shortcuts), 0600)
+			write(files.manifest, herdrManifest(workspace), 0600)
+			if err := files.prepare(filepath.Join(root, "workspace"), nil, entry, next, shortcuts, true); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.ReadFile(workspace); err != nil || string(got) != entry.workspaceScript() || strings.Contains(string(got), "codex-auth") {
+				t.Fatalf("upgraded launcher = %q, %v", got, err)
+			}
+			if info, err := os.Lstat(workspace); err != nil || info.Mode() != 0700 || os.SameFile(before, info) {
+				t.Fatalf("launcher was not atomically replaced with a mode-0700 file: %v, %v", info, err)
 			}
 			check := func(herdr, want string) {
 				t.Helper()
@@ -217,6 +237,134 @@ func TestWorkspacePackageEntryFollowsVerifiedRelease(t *testing.T) {
 				t.Fatalf("launcher followed foreign selector: %q, %v", out, err)
 			}
 		})
+	}
+}
+
+func TestWorkspacePackageEntryRejectsUnownedOrUnsafeLaunchers(t *testing.T) {
+	root := t.TempDir()
+	entry := packageEntry{
+		selector: filepath.Join(root, "install", "current", "agent-harbor"),
+		versions: filepath.Join(root, "install", "releases"),
+		suffix:   "agent-harbor",
+		marker:   true,
+	}
+	otherVersions, otherSelector := entry, entry
+	otherVersions.versions = filepath.Join(root, "other-install", "releases")
+	otherSelector.selector = filepath.Join(root, "install", "other-current", "agent-harbor")
+	legacy := entry.previousWorkspaceScript()
+	for _, tc := range []struct {
+		name, contents, reason string
+		mode                   os.FileMode
+	}{
+		{"other-versions", otherVersions.previousWorkspaceScript(), "another installation or was modified", 0700},
+		{"other-selector", otherSelector.previousWorkspaceScript(), "another installation or was modified", 0700},
+		{"modified", legacy + "# local edit\n", "another installation or was modified", 0700},
+		{"symlink", legacy, "is a symlink", os.ModeSymlink},
+		{"legacy-permissions", legacy, "permissions", 0755},
+		{"current-permissions", entry.workspaceScript(), "permissions", 0600},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := workspacePackageEntry(t.TempDir())
+			if tc.mode == os.ModeSymlink {
+				target := path + ".target"
+				writeExecScript(t, target, tc.contents)
+				if err := os.Symlink(target, path); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				writeExecScript(t, path, tc.contents)
+				if err := os.Chmod(path, tc.mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, err := os.Lstat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = entry.installWorkspaceEntry(path)
+			var hinted recoveryHintError
+			if !errors.As(err, &hinted) || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), tc.reason) {
+				t.Fatalf("expected a path-specific %q error, got %v", tc.reason, err)
+			}
+			if hint := hinted.RecoveryHint(); !strings.Contains(hint, path) || !strings.Contains(hint, "move the launcher aside and rerun ah") {
+				t.Fatalf("missing recovery steps for %s: %q", path, hint)
+			}
+			if info, err := os.Lstat(path); err != nil || !os.SameFile(before, info) || info.Mode() != before.Mode() {
+				t.Fatalf("rejected launcher was replaced or changed mode: %v, %v", info, err)
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != tc.contents {
+				t.Fatalf("rejected launcher contents changed: %q, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestWorkspacePackageEntryRecoveryHint(t *testing.T) {
+	err := workspaceEntryError{"/fixture/herdr/bin/agent-harbor", "is a symlink"}
+	if got := errorRecoveryHint(fmt.Errorf("open workspace: %w", err)); got != err.RecoveryHint() {
+		t.Fatalf("wrapped recovery hint = %q", got)
+	}
+	if got := errorRecoveryHint(errors.New("ordinary error")); got != "Check the session details and try again." {
+		t.Fatalf("default recovery hint = %q", got)
+	}
+}
+
+func TestSettingsSaveUpgradesWorkspacePackageEntry(t *testing.T) {
+	root := t.TempDir()
+	state := filepath.Join(root, "workspace")
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", state)
+	pkg := newHomebrewUpgradeFixture(t, root, func(string) string { return "#!/bin/sh\nexit 0\n" })
+	pkg.upgrade(t)
+	t.Setenv("AGENT_HARBOR_DEV_IDENTITY_EXECUTABLE", pkg.newBin)
+	writeExecScript(t, filepath.Join(filepath.Dir(pkg.newBin), "herdr"), `#!/bin/sh
+case "$*" in
+  --version) echo 'herdr 0.9.5';;
+  *'session list --json') echo '{"sessions":[]}';;
+  'config check') echo 'config: ok';;
+  *) exit 1;;
+esac
+`)
+	if err := ensureHome(state); err != nil {
+		t.Fatal(err)
+	}
+	entry, err := packageEntryFor(pkg.newBin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	launcher := workspacePackageEntry(state)
+	old := defaultShortcuts()
+	next := old
+	next.Settings = "prefix+."
+	config := workspacePopupFiles(state).config
+	if err := os.MkdirAll(filepath.Dir(config), 0700); err != nil {
+		t.Fatal(err)
+	}
+	prior := configWithShortcuts(launcher, old)
+	if err := writePrivate(config, []byte(prior)); err != nil {
+		t.Fatal(err)
+	}
+	writeExecScript(t, launcher, entry.previousWorkspaceScript()+"# local edit\n")
+	err = saveShortcuts(next, old)
+	var hinted recoveryHintError
+	if !errors.As(err, &hinted) || !strings.Contains(err.Error(), launcher) {
+		t.Fatalf("settings save did not report the launcher conflict: %v", err)
+	}
+	model, _ := newSettingsModel().update(settingsSaved{err})
+	if !strings.Contains(model.notice, hinted.RecoveryHint()) {
+		t.Fatalf("Settings notice omitted recovery instructions: %q", model.notice)
+	}
+	if got, err := os.ReadFile(config); err != nil || string(got) != prior {
+		t.Fatalf("config changed after launcher rejection: %q, %v", got, err)
+	}
+	writeExecScript(t, launcher, entry.previousWorkspaceScript())
+	if err := saveShortcuts(next, old); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(launcher); err != nil || string(got) != entry.workspaceScript() {
+		t.Fatalf("settings save did not upgrade the launcher: %q, %v", got, err)
+	}
+	if got, err := readShortcuts(state); err != nil || got != next {
+		t.Fatalf("settings were not saved: %+v, %v", got, err)
 	}
 }
 

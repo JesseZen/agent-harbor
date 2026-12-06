@@ -54,10 +54,25 @@ func main1(args []string) int {
 		if errors.As(err, &remoteExit) {
 			return remoteExit.code
 		}
-		fmt.Fprintf(os.Stderr, "\nError\n  %v\n\nRecovery\n  Check the session details and try again.\n\n", err)
+		fmt.Fprintf(os.Stderr, "\nError\n  %v\n\nRecovery\n  %s\n\n", err, errorRecoveryHint(err))
 		return 1
 	}
 	return 0
+}
+
+type recoveryHintError interface {
+	error
+	RecoveryHint() string
+}
+
+const defaultRecoveryHint = "Check the session details and try again."
+
+func errorRecoveryHint(err error) string {
+	var hinted recoveryHintError
+	if errors.As(err, &hinted) {
+		return hinted.RecoveryHint()
+	}
+	return defaultRecoveryHint
 }
 
 func run(args []string) error {

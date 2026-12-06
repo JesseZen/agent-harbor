@@ -413,14 +413,14 @@ func saveShortcutsAt(root string, mutate func(old shortcutPreferences) (shortcut
 	if err != nil {
 		return errors.New("open the Harbor workspace before saving settings")
 	}
-	if entry.selector != "" && recognizedHerdrConfig(string(prior), workspacePackageEntry(root), old) {
-		bin = workspacePackageEntry(root)
-		if !regularContent(bin, entry.workspaceScript()) || workspaceEntryMode(bin) != nil {
-			return errors.New("workspace Harbor entry changed; settings were not changed")
-		}
-	}
 	if _, err := os.Lstat(files.pending); !os.IsNotExist(err) {
 		return errors.New("finish the workspace popup upgrade by reopening Harbor before saving settings")
+	}
+	if entry.selector != "" && recognizedHerdrConfig(string(prior), workspacePackageEntry(root), old) {
+		bin = workspacePackageEntry(root)
+		if err := entry.installWorkspaceEntry(bin); err != nil {
+			return err
+		}
 	}
 	if !recognizedHerdrConfig(string(prior), bin, old) {
 		return errors.New("owned Herdr configuration differs; settings were not changed")

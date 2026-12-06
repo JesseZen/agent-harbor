@@ -223,23 +223,57 @@ func (p packageEntry) installWorkspaceEntry(path string) error {
 	if regularContent(path, contents) {
 		return workspaceEntryMode(path)
 	}
-	if _, err := os.Lstat(path); !os.IsNotExist(err) {
-		return errors.New("workspace Harbor entry is owned by another installation or was modified")
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+	if err := workspaceEntryMode(path); os.IsNotExist(err) {
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			return err
+		}
+	} else if err != nil {
 		return err
+	} else if !regularContent(path, p.previousWorkspaceScript()) {
+		return workspaceEntryError{path, "is owned by another installation or was modified"}
 	}
 	return writeOwnedFile(path, []byte(contents), 0700)
 }
 
+type workspaceEntryError struct {
+	path   string
+	reason string
+}
+
+func (e workspaceEntryError) Error() string {
+	return fmt.Sprintf("workspace Harbor entry %q %s", e.path, e.reason)
+}
+
+func (e workspaceEntryError) RecoveryHint() string {
+	return fmt.Sprintf("Inspect %q. To let Harbor recreate it, move the launcher aside and rerun ah.", e.path)
+}
+
 func workspaceEntryMode(path string) error {
-	if info, err := os.Lstat(path); err == nil && info.Mode().Perm() == 0700 {
-		return nil
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
 	}
-	return errors.New("workspace Harbor entry must be executable and private")
+	if info.Mode()&os.ModeSymlink != 0 {
+		return workspaceEntryError{path, "is a symlink"}
+	}
+	if !info.Mode().IsRegular() {
+		return workspaceEntryError{path, "is not a regular file"}
+	}
+	if info.Mode() != 0700 {
+		return workspaceEntryError{path, fmt.Sprintf("has permissions %s (expected 0700)", info.Mode())}
+	}
+	return nil
 }
 
 func (p packageEntry) workspaceScript() string {
+	return p.workspaceScriptWithCompanions("agent-harbor herdr magpie")
+}
+
+func (p packageEntry) previousWorkspaceScript() string {
+	return p.workspaceScriptWithCompanions("agent-harbor herdr magpie codex-auth")
+}
+
+func (p packageEntry) workspaceScriptWithCompanions(companions string) string {
 	selector := filepath.Dir(p.selector)
 	herdrSuffix := filepath.Join(filepath.Dir(p.suffix), "herdr")
 	checks := `test ! -L "$release/libexec" || fail`
@@ -261,7 +295,7 @@ test "${release%%/*}" = "$versions" || fail
 case "${release##*/}" in ''|.|..|*[!a-zA-Z0-9._-]*) fail;; esac
 %s
 bin="$release"/%s
-for name in agent-harbor herdr magpie; do
+for name in %s; do
     test -f "${bin%%/*}/$name" && test -x "${bin%%/*}/$name" && test ! -L "${bin%%/*}/$name" || fail
 done
 case "${HERDR_BIN_PATH:-}" in
@@ -272,5 +306,5 @@ if test "${1:-}" = _workspace-herdr; then
     exec "${bin%%/*}/herdr" "$@"
 fi
 exec "$bin" "$@"
-`, shellQuote(selector), shellQuote(p.versions), checks, shellQuote(p.suffix), shellQuote(herdrSuffix))
+`, shellQuote(selector), shellQuote(p.versions), checks, shellQuote(p.suffix), companions, shellQuote(herdrSuffix))
 }

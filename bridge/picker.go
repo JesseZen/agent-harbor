@@ -395,7 +395,7 @@ func interactiveResult(err error) error {
 	if err == nil {
 		return nil
 	}
-	fmt.Fprintf(os.Stderr, "\n\033[1;31mError\033[0m\n  %v\n\nRecovery\n  Check the session details and try again.\n\n", err)
+	fmt.Fprintf(os.Stderr, "\n\033[1;31mError\033[0m\n  %v\n\nRecovery\n  %s\n\n", err, errorRecoveryHint(err))
 	_, _ = readChoice(bufio.NewReader(os.Stdin), "Press Enter to close: ")
 	return nil
 }

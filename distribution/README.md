@@ -2,7 +2,7 @@
 
 The release workflow builds on native GitHub runners for macOS arm64 and Ubuntu
 24.04 arm64/amd64. Its `macos_intel` input adds macOS amd64. It builds Harbor
-with Go 1.26.8, downloads and verifies pinned dependencies, packages Harbor, Herdr and
+with Go 1.26.11, downloads and verifies pinned dependencies, packages Harbor, Herdr and
 Magpie with their licenses, and tests the native archive and CLI lifecycle in
 isolated homes. `build-dependencies.sh` remains
 available for local source builds with Rust 1.96.1, Zig 0.16.0 and Go 1.26.8.
@@ -43,36 +43,44 @@ missing lock or mismatched Magpie asset fails the release.
 
 ## Harbor releases
 
-Before tagging, update `release-notes.md` and set `upgrade-notes.txt` to a short
-English message with any action users should take after upgrading. If no action
-is needed, leave `upgrade-notes.txt` empty. GitHub adds this message to the release
-description, Homebrew puts it in the formula caveats, and `ah update` reads it
-from the checksum-verified package README after a successful upgrade. Both
-terminal paths link to the release. Homebrew highlights the setup and upgrade
-headings according to its terminal color settings. These notices do not inspect or restart
-processes. To migrate an older script installation whose manager requires the
-former account companion, follow the one-time procedure in the release notes.
+Use small pull requests with Conventional Commit titles. The `Harbor CI` check
+requires Go tests, lint and vulnerability checks. Make `Harbor CI` a required
+status check from GitHub Actions on `main`. Keep up-to-date checks enabled.
+The installer channel workflow also tests its generated commit before pushing
+it to `main`.
 
-To publish a development candidate, commit changes, push a new unique `v0.*`
-tag on that commit, and dispatch the release workflow on that tag. For example:
+When an upgrade needs user action, put a short English message in
+`upgrade-notes.txt`. The package README, GitHub Release and Homebrew caveats all
+use this file. Clear the file when the next release has no upgrade step.
+
+Preview packages on a pushed branch, or publish the selected `main` commit:
 
 ```sh
-gh workflow run release.yml --ref v0.1.0-dev.19
-# Or explicitly include Intel macOS in the same release.
-gh workflow run release.yml --ref v0.1.0-dev.19 -f macos_intel=true
+# Preview only. This uploads workflow artifacts.
+gh workflow run release.yml --ref my-branch
+# Publish a prerelease after passing checks on this exact main commit.
+gh workflow run release.yml --ref main -f publish=true
+# Add the Intel macOS package to the same release.
+gh workflow run release.yml --ref main -f publish=true -f macos_intel=true
 ```
 
-Choose one dispatch per tag. Never move or reuse a published tag. A dispatch on
-a branch builds and tests packages without publishing. The workflow requires
-all selected builds/tests, uploads release archives,
-`SHA256SUMS`, `install.sh` and `agent-harbor.rb`, publishes a prerelease, then
-commits the Homebrew formula and `distribution/latest` pointer to main. The
-channel pointer intentionally supports development prereleases, independently
-of GitHub's stable-only latest-release API. If a build fails, it does not change
-the public channel. If publication succeeds but the channel push fails, fix the
-main-branch conflict and commit the generated formula/pointer; do not recreate
-the release. A draft release from an interrupted upload must be inspected before
-retrying. Workflow write access to main is required for channel updates.
+The semantic-release commit analyzer checks for releasable changes since the
+last promoted version. Its release-notes generator writes the GitHub Release
+body from those commits. Harbor advances its existing `v0.1.0-dev.N` sequence
+past every reserved tag, including tags from failed releases. Preview runs
+can build docs-only changes. Publication requires a releasable commit.
+
+The release job builds and tests every selected platform before tagging the
+tested commit. It publishes `SHA256SUMS`, `install.sh`, `agent-harbor.rb` and the
+archives as a GitHub prerelease. It verifies public installs by version on the
+selected runners before it advances both the Homebrew formula and
+`distribution/latest`. The promotion job uses a temporary branch to pass the
+same `Harbor CI` check as product changes, then fast-forwards `main`.
+
+If a public install or channel promotion fails, re-run the failed jobs on the
+original workflow. If `main` advanced while the generated channel commit was
+being checked, retry the promotion so it can test a commit on the current
+`main`. Keep published tags attached to their original commits.
 
 The online installer verifies the selected release's checksum file over HTTPS.
 This detects corrupt or mismatched downloads; it is not an independent signature.

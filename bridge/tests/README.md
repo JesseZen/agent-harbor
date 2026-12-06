@@ -8,11 +8,15 @@ reuses Go's build and module caches. An example for the AGY status line is
 `sh bridge/test-local.sh 'TestAGYStatusLine'`.
 
 The [Development checks workflow](../../.github/workflows/checks.yml) runs the
-full Go suite and `go vet` on Ubuntu for code changes in pull requests and on
-`main`. It cancels superseded runs on the same ref. For asynchronous acceptance,
-run **Development checks** in Actions on the ref to test and select `all`, `go`
-or `upgrade`. The nightly run on `main` runs the live upgrade suite at 18:37 UTC.
-The release workflow still verifies each packaged platform before publication.
+full Go suite and `go vet` on Ubuntu for pull requests to `main` and pushes to
+`main`. It also checks Go formatting and workflow syntax, tests release
+planning, and scans Go dependencies for reachable vulnerabilities on supported
+targets. The `Harbor CI` result requires all of those checks.
+
+For on-demand acceptance, run **Development checks** on the ref to test and
+select `all`, `go` or `upgrade`. The nightly run on `main` runs the live upgrade
+suite at 18:37 UTC. The release workflow requires `Harbor CI` on the selected
+`main` commit and verifies each packaged platform before publication.
 
 To queue an upgrade acceptance run for a pushed ref and return immediately:
 

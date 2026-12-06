@@ -2,6 +2,10 @@ name: Release native packages
 on:
   workflow_dispatch:
     inputs:
+      publish:
+        description: Publish the tested main commit and promote the install channel
+        type: boolean
+        default: false
       macos_intel:
         description: Include a native Intel macOS package
         type: boolean
@@ -9,11 +13,54 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: release-${{ github.ref }}
+  group: ${{ inputs.publish && 'release-publish' || format('release-preview-{0}', github.ref) }}
   cancel-in-progress: false
 jobs:
+  plan:
+    name: Plan the development release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require passing CI on the selected main commit
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo 'Select main when publishing a release.' >&2
+            exit 1
+          fi
+          sh distribution/release/wait-for-ci.sh main "$GITHUB_SHA" push
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Calculate version and release notes
+        id: plan
+        env:
+          PUBLISH_RELEASE: ${{ inputs.publish }}
+        run: |
+          npm ci --prefix distribution/release --ignore-scripts --legacy-peer-deps --no-audit
+          node distribution/release/plan.mjs "$RUNNER_TEMP/release-notes.md"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/release-notes.md
+          if-no-files-found: error
+
   herdr:
     name: Find or build the pinned Herdr
+    needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 115
     steps:
@@ -31,7 +78,7 @@ jobs:
           if [ "$MACOS_INTEL" = true ]; then groups+=(intel); fi
           python3 distribution/herdr-release.py resolve "$GITHUB_SHA" "${groups[@]}"
   build:
-    needs: herdr
+    needs: [plan, herdr]
     strategy:
       fail-fast: false
       matrix: &release_targets
@@ -46,7 +93,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         with:
-          go-version: '1.26.8'
+          go-version: '1.26.11'
           cache-dependency-path: bridge/go.sum
       - name: Test Go module in isolated homes
         shell: bash
@@ -60,7 +107,7 @@ jobs:
           (cd bridge && GOWORK=off go test ./... && GOWORK=off go vet ./...)
       - name: Download pinned dependencies and package Harbor
         env:
-          AGENT_HARBOR_BRIDGE_VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('ci-{0}', github.sha) }}
+          AGENT_HARBOR_BRIDGE_VERSION: ${{ needs.plan.outputs.tag }}
         run: sh distribution/download-dependencies.sh '${{ matrix.target }}'
       - name: Test in isolated homes
         shell: bash
@@ -81,52 +128,40 @@ jobs:
           path: dist/*-${{ matrix.target }}.tar.gz
           if-no-files-found: error
   publish:
-    if: startsWith(github.ref, 'refs/tags/v0.')
-    needs: build
+    if: inputs.publish && github.ref == 'refs/heads/main'
+    needs: [plan, build]
     runs-on: ubuntu-24.04
+    env:
+      RELEASE_TAG: ${{ needs.plan.outputs.tag }}
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           path: dist
+          pattern: '*-*64'
           merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}
       - name: Prepare checksums and Homebrew formula
         run: |
           cp distribution/install.sh dist/install.sh
           (cd dist && sha256sum *.tar.gz install.sh > SHA256SUMS)
-          python3 distribution/homebrew.py "$GITHUB_REF_NAME" dist/SHA256SUMS > dist/agent-harbor.rb
-          {
-            cat distribution/release-notes.md
-            if [ -s distribution/upgrade-notes.txt ]; then
-              printf '\n## After upgrading\n\n'
-              cat distribution/upgrade-notes.txt
-            fi
-          } > "$RUNNER_TEMP/harbor-release-notes.md"
+          python3 distribution/homebrew.py "$RELEASE_TAG" dist/SHA256SUMS > dist/agent-harbor.rb
       - name: Publish development candidate
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --draft --prerelease --title "Agent Harbor $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/harbor-release-notes.md"
-          gh release edit "$GITHUB_REF_NAME" --draft=false
-      - name: Advance install channel and Homebrew formula
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          git fetch origin main
-          git checkout -B distribution-channel origin/main
-          mkdir -p Formula
-          cp dist/agent-harbor.rb Formula/agent-harbor.rb
-          printf '%s\n' "$GITHUB_REF_NAME" > distribution/latest
-          git config user.name github-actions[bot]
-          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
-          git add Formula/agent-harbor.rb distribution/latest
-          git diff --cached --quiet || git commit -m "Publish $GITHUB_REF_NAME install channel and Homebrew formula"
-          git push origin HEAD:main
+        run: sh distribution/release/publish.sh
   verify-public-install:
-    needs: publish
+    needs: [plan, publish]
     runs-on: ${{ matrix.os }}
+    env:
+      RELEASE_TAG: ${{ needs.plan.outputs.tag }}
     strategy:
       fail-fast: false
       matrix: *release_targets
@@ -137,18 +172,41 @@ jobs:
           export HOME="$RUNNER_TEMP/published-home"
           mkdir -p "$HOME"
           export PATH="$HOME/.local/bin:$PATH"
-          curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/install.sh" -o "$RUNNER_TEMP/install-harbor.sh"
-          sh "$RUNNER_TEMP/install-harbor.sh" --version "$GITHUB_REF_NAME"
-          ah version
-          agent-harbor version
-          ah update --version "$GITHUB_REF_NAME"
+          curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/install.sh" -o "$RUNNER_TEMP/install-harbor.sh"
+          sh "$RUNNER_TEMP/install-harbor.sh" --version "$RELEASE_TAG"
+          test "$(ah version)" = "agent-harbor-bridge $RELEASE_TAG"
+          test "$(agent-harbor version)" = "agent-harbor-bridge $RELEASE_TAG"
+          ah update --version "$RELEASE_TAG"
           ah uninstall
           test ! -e "$HOME/.local/bin/ah"
       - name: Verify Homebrew installation
         if: runner.os == 'macOS'
         run: |
-          brew tap jessezen/agent-harbor "https://github.com/$GITHUB_REPOSITORY"
-          brew install jessezen/agent-harbor/agent-harbor
-          brew test agent-harbor
-          ah version
-          brew uninstall agent-harbor
+          tap=jessezen/agent-harbor
+          brew tap "$tap" "https://github.com/$GITHUB_REPOSITORY"
+          curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/agent-harbor.rb" \
+            -o "$(brew --repository "$tap")/Formula/agent-harbor.rb"
+          brew install "$tap/agent-harbor"
+          brew test "$tap/agent-harbor"
+          test "$(ah version)" = "agent-harbor-bridge $RELEASE_TAG"
+          brew uninstall "$tap/agent-harbor"
+
+  promote:
+    name: Advance the default install channel
+    needs: [plan, verify-public-install]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: write
+      checks: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Verify and advance the channel on main
+        run: sh distribution/release/promote.sh

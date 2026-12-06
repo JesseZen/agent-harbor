@@ -228,7 +228,7 @@ func run(args []string) error {
 		fmt.Println("agent-harbor-bridge: open, stop, settings, settings-recover, create, start, sessions, show, context, edit, bind, verify, reassociate, resume, stop-session, rename, remove, focus, route, new, models, race, magpie, profiles, accounts, cli, backup, restore, ext, skill")
 		fmt.Println("  sessions [--running] [--health ...] [--client ...] [--dir ...] [--parent ...] [--query TEXT] [--limit N] [--all] [--json [--full]]")
 		fmt.Println("  show [--json] SESSION_ID  inspect one session's live, saved, and conflict identity")
-		fmt.Println("  accounts list|switch  inspect or switch scoped Codex Profile accounts")
+		fmt.Println("  accounts list|switch|remove  inspect or manage scoped Codex Profile accounts")
 		fmt.Println("  accounts import-agy   import and activate one native Antigravity account")
 		fmt.Println("  context [--json] [SESSION_ID]  inspect context usage and compaction headroom")
 		fmt.Println("  backup init|status|config|now|snapshots|prune|daemon  encrypted workspace snapshots")

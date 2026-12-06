@@ -14,33 +14,38 @@ import (
 )
 
 func (m harborModel) accountActions() []uiAction {
+	remove := uiAction{ID: "account:remove", Label: "Remove saved login", Key: "x"}
 	switch m.screen {
 	case "accounts-busy":
-		if m.accountWaiting != nil || m.agySwitchWaiting {
-			return []uiAction{{ID: "account:cancel-wait", Label: "Cancel switch", Key: "esc"}}
+		if m.canCancelAccountOperation() || m.agySwitchWaiting {
+			return []uiAction{{ID: "account:cancel-wait", Label: "Cancel", Key: "esc"}}
 		}
 		return nil
 	case "accounts-resetting":
 		return nil
 	case "accounts-signout-confirm":
-		return []uiAction{{ID: "account:confirm-signout", Label: "Sign out", Key: "y"}, {ID: "account:cancel-signout", Label: "Cancel", Key: "esc"}}
+		return []uiAction{{ID: "account:cancel-review", Label: "Cancel", Key: "esc"}, {ID: "account:confirm-signout", Label: "Log out locally", Key: "y"}}
+	case "accounts-remove-confirm":
+		return []uiAction{{ID: "account:cancel-review", Label: "Cancel", Key: "esc"}, {ID: "account:confirm-remove", Label: "Remove saved login", Key: "y"}}
 	case "accounts-reset-confirm":
 		return []uiAction{{ID: "account:cancel-reset", Label: "Cancel", Key: "esc"}, {ID: "account:confirm-reset", Label: "Confirm use", Key: "y"}}
 	case "accounts-detail":
 		back := uiAction{ID: "account:back", Label: "Back to accounts", Key: "esc"}
+		var actions []uiAction
 		if account, ok := m.selectedAccount(); ok {
-			if account.Usage.unauthorized() {
-				actions, _ := m.accountLoginHelp(account)
-				return append(actions, back)
+			switch {
+			case account.Usage.unauthorized():
+				actions, _ = m.accountLoginHelp(account)
+			case account.Usage.lookupFailed():
+				actions = append(actions, uiAction{ID: "account:r", Label: "Refresh all quotas", Key: "r"})
+			case m.canResetAccount():
+				actions = append(actions, uiAction{ID: "account:use-reset", Label: "Use reset card", Key: "u"})
 			}
-			if account.Usage.lookupFailed() {
-				return []uiAction{{ID: "account:r", Label: "Refresh all quotas", Key: "r"}, back}
+			if m.canReviewAccountRemoval() {
+				actions = append(actions, remove)
 			}
 		}
-		if m.canResetAccount() {
-			return []uiAction{{ID: "account:use-reset", Label: "Use reset card", Key: "u"}, back}
-		}
-		return []uiAction{back}
+		return append(actions, back)
 	case "accounts-agy-detail":
 		return []uiAction{
 			{ID: "account:agy-switch", Label: "Switch account", Key: "s", Primary: true},
@@ -80,7 +85,7 @@ func (m harborModel) accountActions() []uiAction {
 		}
 		actions = append(actions, uiAction{ID: "account:i", Label: label, Key: "enter"})
 	} else if m.canSignOutAccount() {
-		actions = append(actions, uiAction{ID: "account:o", Label: "Sign out", Key: "enter"})
+		actions = append(actions, uiAction{ID: "account:o", Label: "Log out locally", Key: "enter"})
 	}
 	if hasAccount && m.canUseAccount(account.Key) {
 		actions = append(actions, uiAction{ID: "account:s", Label: "Use selected login", Key: "s", Primary: true})
@@ -89,15 +94,21 @@ func (m harborModel) accountActions() []uiAction {
 	if m.accountProfile != nil {
 		refreshLabel = "Refresh all"
 	}
+	actions = append(actions, uiAction{ID: "account:r", Label: refreshLabel, Key: "r"})
+	if m.canReviewAccountRemoval() {
+		if m.width < 44 {
+			remove.Label = "Remove saved"
+		}
+		actions = append(actions, remove)
+	}
 	actions = append(actions, []uiAction{
-		{ID: "account:r", Label: refreshLabel, Key: "r"},
 		{ID: "account:" + accountLoginKey, Label: "Add login", Key: accountLoginKey},
 		{ID: "account:?", Label: "Help", Key: "?"},
 		{ID: "account:p", Label: "Choose Profile", Key: "p"},
 		{ID: "account:back", Label: "Back", Key: "esc"},
 	}...)
 	if m.uiFocus != accountRowPrefix && m.canSignOutAccount() {
-		actions = append(actions, uiAction{ID: "account:signout-shortcut", Label: "Sign out", Key: "o"})
+		actions = append(actions, uiAction{ID: "account:signout-shortcut", Label: "Log out locally", Key: "o"})
 	}
 	return append(actions, uiAction{ID: "account:,", Label: "Settings", Key: ","})
 }
@@ -135,12 +146,26 @@ func (m harborModel) accountContent() uiPage {
 	if m.screen == "accounts" {
 		p.tabs("accounts", m.uiHover, m.uiFocus)
 		m.accountOverview(&p)
-	} else if m.screen == "accounts-signout-confirm" {
-		p.line(paint(fg("section"), "Sign out of Codex"))
-		if m.accountProfile != nil && m.accountSnapshot != nil {
-			p.line(kvw("Profile", cleanUI(orUnknown(m.accountSnapshot.ProfileName)), 9))
+	} else if m.screen == "accounts-signout-confirm" || m.screen == "accounts-remove-confirm" {
+		title := "Remove saved login"
+		if m.screen == "accounts-signout-confirm" {
+			title = "Log out locally"
 		}
-		wrap("Saved logins stay available.")
+		p.line(paint(fg("section"), title))
+		review := m.accountReview
+		wrap("Profile: " + orUnknown(review.profileName))
+		wrap("Email: " + accountName(review.account))
+		workspace := review.account.Workspace
+		if workspace == "" && !strings.HasPrefix(review.account.Key, "apikey::") {
+			_, workspace, _ = strings.Cut(review.account.Key, "::")
+		}
+		if workspace != "" {
+			wrap("Workspace: " + workspace)
+		}
+		wrap("Plan: " + accountPlan(review.account))
+		if m.screen == "accounts-signout-confirm" {
+			wrap("Saved logins stay available.")
+		}
 	} else if m.screen == "accounts-detail" || m.screen == "accounts-reset-confirm" || m.screen == "accounts-resetting" {
 		m.accountDetail(&p, wrap)
 	} else if m.screen == "accounts-agy-detail" {
@@ -148,7 +173,9 @@ func (m harborModel) accountContent() uiPage {
 	} else if m.screen == "accounts-agy-switch" {
 		m.agyAccountSwitchGuide(&p, wrap)
 	} else if m.screen == "accounts-busy" {
-		if m.accountWaiting != nil {
+		if m.accountWaiting != nil && m.accountWaiting.gate.Load() == accountCommitted {
+			wrap("Finishing the account change…")
+		} else if m.accountWaitReason != "" && m.accountWaiting != nil {
 			p.line(paint(fg("section"), "Waiting to change login"))
 			wrap(m.accountWaitReason)
 		} else if m.agySwitchWaiting {
@@ -300,7 +327,7 @@ func (m harborModel) accountDetail(p *uiPage, wrap func(string)) {
 		switch {
 		case m.accountUsagePending && !a.Usage.current():
 			status = "Checking…"
-		case !a.Usage.current() || a.Usage.ResetCount == nil:
+		case !a.Usage.current() || a.Usage.ResetCount == nil || a.Usage.ResetError != "":
 		case *a.Usage.ResetCount <= 0:
 			status = "None available"
 		default:
@@ -319,8 +346,17 @@ func (m harborModel) accountDetail(p *uiPage, wrap func(string)) {
 				field("", "Card details unavailable")
 			}
 		}
+		if a.Usage.ResetError != "" {
+			wrapInto(dst, a.Usage.ResetError)
+		}
+		if a.Usage.WorkspaceError != "" {
+			wrapInto(dst, "Workspace name: "+a.Usage.WorkspaceError)
+		}
 		if m.accountResetNotice != "" {
 			wrapInto(dst, m.accountResetNotice)
+		}
+		if warning := m.accountSnapshot.UsageCacheWarning; warning != "" {
+			wrapInto(dst, warning)
 		}
 	}
 
@@ -1056,7 +1092,7 @@ func (m harborModel) accountsPage() (uiPage, bool) {
 	footer := newUIPage(m.width, 10000)
 	actions := m.accountActions()
 	footer.shortcuts(actions, m.uiFocus)
-	if m.screen != "accounts-busy" && m.screen != "accounts-reset-confirm" && m.screen != "accounts-resetting" && m.screen != "accounts-signout-confirm" {
+	if m.screen != "accounts-busy" && m.screen != "accounts-reset-confirm" && m.screen != "accounts-resetting" && m.screen != "accounts-signout-confirm" && m.screen != "accounts-remove-confirm" {
 		footer.Hint = scrollHint
 	}
 	if m.screen == "accounts" {
@@ -1117,17 +1153,31 @@ func (m harborModel) accountActivate(id string) (tea.Model, tea.Cmd) {
 		if m.accountWaiting == nil {
 			return m, nil
 		}
-		m.accountWaiting.login.close()
-		m.accountWaiting, m.accountWaitReason = nil, ""
+		if !m.cancelAccountOperation() {
+			return m, nil
+		}
 		m.screen, m.scroll = "accounts", m.accountListScroll
 		m.reconcileAccountRow()
-		return m, m.loadAccountUsage(false)
+		return m, nil
 	case "account:o", "account:signout-shortcut":
 		return m.updateAccounts("o")
 	case "account:confirm-signout":
-		return m.runAccountAction("signed-out", "")
-	case "account:cancel-signout":
-		m.screen, m.scroll = "accounts", m.accountListScroll
+		if m.screen == "accounts-signout-confirm" {
+			return m.submitAccountReview("signed-out")
+		}
+	case "account:remove":
+		return m.reviewAccountRemoval()
+	case "account:confirm-remove":
+		if m.screen == "accounts-remove-confirm" {
+			return m.submitAccountReview("remove")
+		}
+	case "account:cancel-review":
+		m.screen, m.scroll = m.accountReview.returnTo, 0
+		m.accountReview = accountActionReview{}
+		if m.screen == "accounts" {
+			m.scroll = m.accountListScroll
+			m.reconcileAccountRow()
+		}
 		return m, nil
 	case "account:use-reset":
 		return m.reviewAccountReset()
@@ -1285,6 +1335,7 @@ func (m *harborModel) applyAccountRead(read appAccountRead) tea.Cmd {
 			m.reconcileAccountRow()
 			return nil
 		}
+		snapshot.UsageCacheWarning = read.result.UsageCacheWarning
 		refreshed := make(map[string]savedCodexAccount, len(read.result.Accounts))
 		for _, a := range read.result.Accounts {
 			refreshed[a.Key] = a
@@ -1309,7 +1360,16 @@ func (m *harborModel) applyAccountRead(read appAccountRead) tea.Cmd {
 		}
 		m.screen, m.scroll = "accounts-detail", 0
 		m.accountResetReview = ""
-		m.accountResetNotice = "Reset completed."
+		switch read.result.ResetOutcome {
+		case "already_redeemed":
+			m.accountResetNotice = "Reset card already redeemed."
+		case "nothing_to_reset":
+			m.accountResetNotice = "No quota needs resetting."
+		case "no_credit":
+			m.accountResetNotice = "No available reset card."
+		default:
+			m.accountResetNotice = "Reset completed."
+		}
 		if read.err != nil {
 			m.accountResetNotice = read.err.Error() + "."
 		}
@@ -1420,10 +1480,10 @@ func (m harborModel) accountsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		return m, m.beginAGYAccountInspect(), true
 	}
 	if retry, ok := msg.(appAccountRetry); ok {
-		if m.screen != "accounts-busy" || m.accountWaiting != retry.operation {
+		if m.screen != "accounts-busy" || m.accountWaiting != retry.operation || m.accountRetryInFlight {
 			return m, nil, true
 		}
-		m.accountWaiting, m.accountWaitReason = nil, ""
+		m.accountRetryInFlight = true
 		return m, runAccountOperation(retry.operation), true
 	}
 	if status, ok := msg.(appAccountStatus); ok {
@@ -1458,32 +1518,47 @@ func (m harborModel) accountsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		return m, cmd, true
 	}
 	if done, ok := msg.(appAccountDone); ok {
-		if m.screen != "accounts-busy" || done.profile != nil && (m.accountProfile == nil || *done.profile != *m.accountProfile) {
+		if m.screen != "accounts-busy" || done.profile != nil && (m.accountProfile == nil || *done.profile != *m.accountProfile) ||
+			done.operation != nil && done.operation.generation != m.accountGeneration {
 			if done.snapshot != nil {
 				done.snapshot.login.close()
 			}
 			if done.operation != nil {
 				done.operation.login.close()
+				if done.operation == m.accountQuitAfter {
+					m.accountQuitAfter = nil
+					next, cmd := m.closePopup()
+					return next, cmd, true
+				}
 			}
 			return m, nil, true
 		}
 		if done.operation != nil {
-			if done.err == nil && done.snapshot.login != nil {
+			m.accountRetryInFlight = false
+			if done.err == nil && done.snapshot != nil && done.snapshot.login != nil {
+				m.accountRetryInFlight = true
 				done.operation.login = done.snapshot.login
 				done.snapshot.login = nil
 				return m, runAccountOperation(done.operation), true
 			}
 			var pending *accountTurnPending
-			if errors.As(done.err, &pending) && pending.detail == "" {
+			if done.operation.action != "remove" && errors.As(done.err, &pending) && pending.detail == "" {
 				m.accountWaiting, m.accountWaitReason = done.operation, pending.Error()
 				return m, retryAccountOperation(done.operation), true
 			}
 			done.operation.login.close()
+			if done.operation.cancel != nil {
+				done.operation.cancel()
+			}
+			m.accountWaiting, m.accountWaitReason = nil, ""
 		}
 		var cmd tea.Cmd
-		if done.snapshot != nil && m.accountProfile != nil && done.snapshot.State != "" {
+		if done.snapshot != nil && m.accountProfile != nil && done.snapshot.State != "" &&
+			(done.snapshot.Removal == nil || done.snapshot.Removal.InRegistry != nil) {
 			m.setAccountRoster(*done.snapshot)
-			cmd = m.loadAccountUsage(false)
+			if done.operation == nil || done.operation.action != "remove" {
+				cmd = m.loadAccountUsage(false)
+			}
 		} else if m.accountUsagePending {
 			cmd = m.beginAccountInspect()
 		}
@@ -1533,6 +1608,10 @@ func (m harborModel) accountsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		return m, nil, true
 	case tea.KeyPressMsg:
 		page, _ := m.accountsPage()
+		if m.screen == "accounts-busy" && v.String() == "ctrl+c" {
+			next, cmd := m.closePopup()
+			return next, cmd, true
+		}
 		if m.screen == "accounts-busy" && (m.accountWaiting != nil || m.agySwitchWaiting) && v.String() == "esc" {
 			next, cmd := m.accountActivate("account:cancel-wait")
 			return next, cmd, true
@@ -1576,8 +1655,8 @@ func (m harborModel) accountsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			if m.screen == "accounts-reset-confirm" {
 				target = "account:cancel-reset"
 			}
-			if m.screen == "accounts-signout-confirm" {
-				target = "account:cancel-signout"
+			if m.screen == "accounts-signout-confirm" || m.screen == "accounts-remove-confirm" {
+				target = "account:cancel-review"
 			}
 			n, c := m.accountActivate(target)
 			return n, c, true
@@ -1586,8 +1665,8 @@ func (m harborModel) accountsPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			if m.screen == "accounts-reset-confirm" {
 				target = "account:cancel-reset"
 			}
-			if m.screen == "accounts-signout-confirm" {
-				target = "account:cancel-signout"
+			if m.screen == "accounts-signout-confirm" || m.screen == "accounts-remove-confirm" {
+				target = "account:cancel-review"
 			}
 			n, c := m.accountActivate(target)
 			return n, c, true

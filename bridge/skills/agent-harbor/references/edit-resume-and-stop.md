@@ -88,6 +88,14 @@ Safety boundaries for `ah edit`:
    - Check the returned `sessions` array per pane: **only send `"Continue"` to the worker pane when that session's outcome has `state == "switched"`**. If a pane reports `"not confirmed"`, the window may still be running (so `ah resume --pane` will refuse it): verify the window is idle, obtain user authorization to stop it (`ah stop-session --yes`), and then reopen with `ah resume --pane` to verify the active login. If it reports `"closed"`, reopen the same conversation (`ah resume --pane ...`) and verify the active login.
 5. **Authorized Magpie model hot-swap**: For an **existing Magpie-connected** Codex session, `ah edit --restart --yes --model "<PROVIDER/MODEL>" <SESSION_ID>` preserves the exact Conversation UUID and routes subsequent turns through the third-party provider. Note that Codex's native TUI may keep showing the previous ChatGPT account's `<5%` 5h warning banner even after requests move to the third-party API — rely on `ah show` / `codex_status.billing.kind` rather than that stale banner.
 
+For explicit saved-login removal, use the complete `account_key` from the
+scoped list and `ah accounts remove --session <SESSION_ID> <ACCOUNT_KEY> --yes --json`.
+Confirm the target key, Profile, and `removed` result. A failure requires
+readback using `ah accounts list` before deciding what to do next. The current
+login can be changed with a switch or **Log out locally** in the Accounts popup.
+Local logout preserves saved logins and verifies the Profile's stored state.
+An open window may still hold its previous login.
+
 ## Resume a stopped session (`ah resume --pane`) & conflict resolution (`ah reassociate`)
 
 To resume a stopped, unambiguous Harbor session in a managed Herdr pane, reusing its exact saved Conversation ID, Profile, connection, model, and saved options (put all flags **before** `<SESSION_ID>`):

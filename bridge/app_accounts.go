@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -15,32 +16,72 @@ import (
 
 const accountLoginKey = "n"
 
-type accountActionService interface {
-	CodexAccountAction(string, io.Reader, io.Writer, io.Writer) (string, error)
+type accountActionReview struct {
+	profile     profileBinding
+	profileName string
+	sessionID   string
+	account     savedCodexAccount
+	returnTo    string
 }
 
 type accountExec struct {
-	service  profileAccountService
-	profile  profileBinding
-	snapshot profileAccountResult
-	action   string
-	selected string
-	input    io.Reader
-	output   io.Writer
-	errors   io.Writer
-	result   string
-	login    *stagedCodexLogin
+	service    profileAccountService
+	profile    profileBinding
+	sessionID  string
+	action     string
+	selected   string
+	generation uint64
+	login      *stagedCodexLogin
+	ctx        context.Context
+	cancel     context.CancelFunc
+	gate       atomic.Uint32
 }
 
-func (e *accountExec) Run() error {
-	result, err := e.service.ProfileCodexAccounts(context.Background(), codexAccountRequest{Profile: e.profile, Action: e.action, Selected: e.selected, login: e.login}, e.input, e.output, e.errors)
-	e.snapshot = result
-	e.result = accountResultText(result)
-	return err
+const (
+	accountCancelled = 1
+	accountCommitted = 2
+)
+
+func (e *accountExec) commit() error {
+	if !e.gate.CompareAndSwap(0, accountCommitted) {
+		return context.Canceled
+	}
+	return nil
 }
-func (e *accountExec) SetStdin(r io.Reader)  { e.input = terminalCommandInput(r) }
-func (e *accountExec) SetStdout(w io.Writer) { e.output = w }
-func (e *accountExec) SetStderr(w io.Writer) { e.errors = w }
+
+func (e *accountExec) cancelPending() bool {
+	if !e.gate.CompareAndSwap(0, accountCancelled) {
+		return false
+	}
+	e.cancel()
+	return true
+}
+
+func (e *accountExec) run(in io.Reader, out, diagnostic io.Writer) appAccountDone {
+	result, err := e.service.ProfileCodexAccounts(e.ctx, codexAccountRequest{
+		Profile: e.profile, sessionID: e.sessionID, Action: e.action, Selected: e.selected, login: e.login, commit: e.commit,
+	}, in, out, diagnostic)
+	text := accountResultText(result)
+	if err == nil && e.action == "remove" {
+		text = "Saved login removed.\n" + text
+	}
+	return appAccountDone{result: text, err: err, profile: &e.profile, snapshot: &result, operation: e}
+}
+
+type accountLoginExec struct {
+	operation      *accountExec
+	input          io.Reader
+	output, errors io.Writer
+	done           appAccountDone
+}
+
+func (e *accountLoginExec) Run() error {
+	e.done = e.operation.run(e.input, e.output, e.errors)
+	return e.done.err
+}
+func (e *accountLoginExec) SetStdin(r io.Reader)  { e.input = terminalCommandInput(r) }
+func (e *accountLoginExec) SetStdout(w io.Writer) { e.output = w }
+func (e *accountLoginExec) SetStderr(w io.Writer) { e.errors = w }
 
 type appAccountDone struct {
 	result    string
@@ -53,13 +94,36 @@ type appAccountDone struct {
 type appAccountRetry struct{ operation *accountExec }
 
 func runAccountOperation(operation *accountExec) tea.Cmd {
-	done := func(err error) tea.Msg {
-		return appAccountDone{result: operation.result, err: err, profile: &operation.profile, snapshot: &operation.snapshot, operation: operation}
-	}
 	if operation.action == "login" && operation.login == nil {
-		return tea.Exec(operation, done)
+		exec := &accountLoginExec{operation: operation}
+		return tea.Exec(exec, func(err error) tea.Msg {
+			done := exec.done
+			done.err, done.operation, done.profile = err, operation, &operation.profile
+			return done
+		})
 	}
-	return func() tea.Msg { return done(operation.Run()) }
+	return func() tea.Msg { return operation.run(nil, io.Discard, io.Discard) }
+}
+
+func (m harborModel) canCancelAccountOperation() bool {
+	return m.accountWaiting != nil && m.accountWaiting.gate.Load() == 0
+}
+
+func (m *harborModel) cancelAccountOperation() bool {
+	operation := m.accountWaiting
+	if operation == nil {
+		return true
+	}
+	if !operation.cancelPending() {
+		m.accountWaitReason = "Finishing the account change…"
+		return false
+	}
+	if !m.accountRetryInFlight {
+		operation.login.close()
+	}
+	m.accountGeneration++
+	m.accountWaiting, m.accountWaitReason, m.accountRetryInFlight = nil, "", false
+	return true
 }
 
 func retryAccountOperation(operation *accountExec) tea.Cmd {
@@ -126,8 +190,56 @@ func (m harborModel) updateAccounts(key string) (tea.Model, tea.Cmd) {
 	if !m.canSignOutAccount() {
 		return m, nil
 	}
-	m.screen, m.scroll = "accounts-signout-confirm", 0
+	for _, a := range m.accountSnapshot.Accounts {
+		if m.currentAccount(a.Key) {
+			return m.reviewAccountAction("accounts-signout-confirm", a)
+		}
+	}
+	m.accountResultAGY = false
+	m.accountResult = "The current Codex login could not be verified. Review this Profile's login before logging out locally."
+	m.screen, m.scroll, m.uiFocus = "accounts-result", 0, "account:back"
 	return m, nil
+}
+
+func (m harborModel) canReviewAccountRemoval() bool {
+	_, ok := m.selectedAccount()
+	return ok && m.accountProfile != nil && (m.screen == "accounts-detail" ||
+		m.screen == "accounts" && m.uiFocus == accountRowPrefix+m.accountRow)
+}
+
+func (m harborModel) reviewAccountRemoval() (tea.Model, tea.Cmd) {
+	if !m.canReviewAccountRemoval() {
+		return m, nil
+	}
+	a, _ := m.selectedAccount()
+	if m.screen == "accounts" {
+		m.accountListScroll = m.scroll
+	}
+	if m.currentAccount(a.Key) {
+		m.accountResultAGY = false
+		m.accountResult = "This login is current. Log out locally or switch before removing it."
+		m.screen, m.scroll, m.uiFocus = "accounts-result", 0, "account:back"
+		return m, nil
+	}
+	return m.reviewAccountAction("accounts-remove-confirm", a)
+}
+
+func (m harborModel) reviewAccountAction(screen string, account savedCodexAccount) (tea.Model, tea.Cmd) {
+	m.accountReview = accountActionReview{profile: *m.accountProfile, sessionID: m.accountSessionID, profileName: m.accountSnapshot.ProfileName, account: account, returnTo: m.screen}
+	m.screen, m.scroll = screen, 0
+	return m, nil
+}
+
+func (m harborModel) submitAccountReview(action string) (tea.Model, tea.Cmd) {
+	review := m.accountReview
+	m.accountReview = accountActionReview{}
+	if m.accountProfile == nil || review.profile != *m.accountProfile || review.sessionID != m.accountSessionID || review.account.Key == "" {
+		m.accountResultAGY = false
+		m.accountResult = "The Profile changed. Review the action again."
+		m.screen, m.scroll, m.uiFocus = "accounts-result", 0, "account:back"
+		return m, nil
+	}
+	return m.runAccountAction(action, review.account.Key)
 }
 
 func (m harborModel) runAccountAction(action, selected string) (tea.Model, tea.Cmd) {
@@ -142,7 +254,10 @@ func (m harborModel) runAccountAction(action, selected string) (tea.Model, tea.C
 	}
 	m.accountGeneration++
 	captured := *m.accountProfile
-	operation := &accountExec{service: service, action: action, selected: selected, profile: captured}
+	ctx, cancel := context.WithCancel(context.Background())
+	operation := &accountExec{service: service, action: action, selected: selected, profile: captured, sessionID: m.accountSessionID, generation: m.accountGeneration, ctx: ctx, cancel: cancel}
+	m.accountWaiting, m.accountRetryInFlight = operation, true
+	m.accountUsagePending = false
 	m.accountResultAGY = false
 	m.agySwitchPending, m.agySwitchWaiting, m.agySwitchLaunch = false, false, false
 	m.screen, m.scroll = "accounts-busy", 0
@@ -333,7 +448,7 @@ func (m harborModel) inspectAccounts(binding profileBinding, renewLogin bool) te
 		if !ok {
 			return appAccountStatus{generation: generation, agyGeneration: agyGeneration, profile: binding, agy: agySnap, agyLoaded: agyLoaded, err: fmt.Errorf("account management unavailable")}
 		}
-		result, err := service.ProfileCodexAccounts(context.Background(), codexAccountRequest{Profile: binding, Action: "inspect"}, nil, nil, nil)
+		result, err := service.ProfileCodexAccounts(context.Background(), codexAccountRequest{Profile: binding, sessionID: m.accountSessionID, Action: "inspect"}, nil, nil, nil)
 		return appAccountStatus{generation: generation, agyGeneration: agyGeneration, profile: binding, result: result, agy: agySnap, agyLoaded: agyLoaded, renewLogin: renewLogin, err: err}
 	}
 }
@@ -390,6 +505,7 @@ func (m harborModel) readAccountData(req codexAccountRequest) tea.Cmd {
 		return nil
 	}
 	generation := m.accountGeneration
+	req.sessionID = m.accountSessionID
 	return func() tea.Msg {
 		result, err := service.ProfileCodexAccounts(context.Background(), req, nil, nil, nil)
 		return appAccountRead{generation: generation, request: req, result: result, err: err}
@@ -406,7 +522,7 @@ func (m *harborModel) loadAccountUsage(renewLogin bool) tea.Cmd {
 	if renewLogin {
 		action = "refresh-usage"
 	}
-	cmd := m.readAccountData(codexAccountRequest{Profile: *m.accountProfile, Action: action})
+	cmd := m.readAccountData(codexAccountRequest{Profile: *m.accountProfile, Action: action, cacheUsage: true})
 	m.accountUsagePending = cmd != nil
 	return cmd
 }
@@ -489,6 +605,31 @@ func accountResultText(result profileAccountResult) string {
 	}
 	for _, s := range result.Sessions {
 		lines = append(lines, fmt.Sprintf("%s · %s: %s", s.Name, s.State, s.Detail))
+	}
+	if removal := result.Removal; removal != nil && removal.ErrorCode != "" {
+		state := func(flag *bool) string {
+			switch {
+			case flag == nil:
+				return "unknown"
+			case *flag:
+				return "yes"
+			default:
+				return "no"
+			}
+		}
+		active := "unknown"
+		if removal.RegistryActiveVerified {
+			active = "none"
+			if removal.NewActive != nil {
+				active = *removal.NewActive
+			}
+		} else if removal.NewActive != nil {
+			active = *removal.NewActive + " (unverified)"
+		}
+		lines = append(lines, "Removal state uncertain",
+			"In saved roster: "+state(removal.InRegistry),
+			"Snapshot present: "+state(removal.SnapshotPresent),
+			"Registry active: "+active)
 	}
 	if result.Detail != "" {
 		lines = append(lines, result.Detail)

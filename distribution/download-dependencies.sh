@@ -43,7 +43,4 @@ printf '%s\n' "$profiles_patch_sha" > "$candidate.profiles-patch.sha256"
 printf '%s\n' "$lite_patch_sha" > "$candidate.responses-lite-patch.sha256"
 printf '%s\n' "$agy_patch_sha" > "$candidate.antigravity-isolation-patch.sha256"
 
-mkdir -p "$work/codex-auth"
-auth=$(awk -v target="$target" '$1 == target {print $2}' "$root/bridge/codex-auth-assets.txt")
-download "https://github.com/Loongphy/codex-auth/releases/download/v0.4.0/$auth" "$work/codex-auth/$auth"
 AGENT_HARBOR_DEVELOPMENT_CANDIDATE=1 AGENT_HARBOR_DEPENDENCIES_DIR="$work" AGENT_HARBOR_CANDIDATE_TARGETS="$target" sh "$root/bridge/package.sh" "$root/dist"

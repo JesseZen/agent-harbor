@@ -248,7 +248,7 @@ ah reassociate -h | --help
 #### 新增 `ah accounts` 子命令（仅限 Codex，修复 P1 #3 与 P1 #4）
 挂入 `bridge/main.go` 顶层分派及 `help` / `usage()`。完全复用现有 `appService.ProfileCodexAccounts`（同一 Profile 写锁、`CODEX_HOME` 校验、Native 与 joined-Magpie 受管会话全员 idle 校验 `accountIdleSessions`、在线 App Server 刷新 `applyRunningCodexLogin`）。
 
-> **上游工具边界说明（对齐 `codex-auth` v0.4.0 实测行为）**：Harbor 在 Profile 锁和隔离 `CODEX_HOME` 下委托 `codex-auth` 访问受控凭证——`codex-auth list --skip-api` 读取本地状态（且上游命令本身可能将 `auth.json` 同步进其本地注册表），`codex-auth list --api` 会使用该 Profile 内已保存的 access token 请求官方配额接口并在刷新失败时仍可能返回旧缓存行。Harbor 保证：(1) 绝不向 stdout/stderr/JSON 输出任何 token、`auth.json` 原始内容或凭证路径；(2) 仅在显式传 `--usage` 时触发 `--api` 联网刷新；(3) 严格按 `account_key` 将 `--usage` 结果合并回 `inspect` 名单，并仅将 `usage.current()`（`Source == "api" && Refresh.Status == "ok"`）标为实时可用配额（`usage_available: true`），刷新失败或缓存旧值明确标记 `usage_available: false` 与失败状态，不用于自动限流决策。
+> **账号读取边界**。Harbor 从绑定 Profile 的 `$CODEX_HOME/accounts/` 和 `auth.json` 读取名册。只有显式传 `--usage` 才使用已保存的 access token 查询官方额度。查询不刷新凭证。Harbor 按完整 `account_key` 合并结果。只有 `usage.current()` 为真的行标记 `usage_available: true`。旧缓存和失败结果不可作为实时额度。输出不含 token 或凭证内容。
 
 1. **`ah accounts list`（只读查询）**
    ```text

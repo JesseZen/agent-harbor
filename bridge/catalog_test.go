@@ -192,14 +192,9 @@ func TestModelsCommandAGYAndDefaultMagpieInstance(t *testing.T) {
 		}
 	}))
 	defer magpie.Close()
-	selector := filepath.Join(b.root, "account-selector")
-	if err := os.WriteFile(selector, []byte("#!/bin/sh\nprintf '%s\\n' '{\"schema_version\":1,\"accounts\":[]}'\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
 	if err := writeNativeClientFixture(filepath.Join(b.root, "bin", "codex"), []byte("#!/bin/sh\nif [ \"$1\" = \"login\" ]; then echo 'Not logged in'; exit 1; fi\nexit 0\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	b.env = append(b.env, "AGENT_HARBOR_CODEX_AUTH_BIN="+selector)
 	if out, err := b.command("magpie", "bind", "--address", magpie.URL); err != nil {
 		t.Fatalf("magpie bind: %s %v", out, err)
 	}

@@ -3,7 +3,8 @@
 import os,pathlib,subprocess,sys,tarfile,tempfile
 root=pathlib.Path(tempfile.mkdtemp(prefix='harbor03-install-')).resolve();stage=root/'archive';stage.mkdir()
 with tarfile.open(sys.argv[1]) as archive:
-    assert all(n in ('agent-harbor','herdr','magpie','codex-auth','README.md','install.sh','manage.sh','licenses') or n.startswith('licenses/') for n in archive.getnames()), 'unexpected archive contents'
+    assert all(n in ('agent-harbor','herdr','magpie','README.md','install.sh','manage.sh','licenses') or n.startswith('licenses/') for n in archive.getnames()), 'unexpected archive contents'
+    assert not any('codex-auth' in name for name in archive.getnames()), 'legacy companion in new archive'
     archive.extractall(stage,filter='data')
 env=os.environ.copy()
 for key in ('HOME','XDG_CONFIG_HOME','XDG_DATA_HOME','XDG_STATE_HOME','XDG_CACHE_HOME','XDG_RUNTIME_DIR','TMPDIR','CODEX_HOME','CODEX_SQLITE_HOME'):
@@ -12,8 +13,9 @@ prefix=root/'installed'
 def install(action,check=True):
     return subprocess.run(['sh',str(stage/'install.sh'),action,'--prefix',str(prefix)],env=env,check=check,capture_output=True,text=True)
 install('install')
+assert not (prefix/'codex-auth').exists()
 assert install('install',False).returncode!=0, 'overwrote populated prefix'
-for executable,args in [('agent-harbor',['version']),('herdr',['--version']),('magpie',['--version']),('codex-auth',['--version'])]:
+for executable,args in [('agent-harbor',['version']),('herdr',['--version']),('magpie',['--version'])]:
     result=subprocess.run([str(prefix/executable),*args],env=env,check=True,capture_output=True,text=True,timeout=20)
     print(executable,result.stdout.strip())
 help_text=subprocess.run([str(prefix/'agent-harbor'),'help'],env=env,check=True,capture_output=True,text=True,timeout=20).stdout
@@ -23,7 +25,7 @@ account_data=pathlib.Path(env['CODEX_HOME'])/'accounts'
 account_data.mkdir();(account_data/'user-owned').write_text('synthetic saved login data')
 install('uninstall')
 assert (prefix/'added.txt').read_text()=='preserve'
-assert not (prefix/'agent-harbor').exists() and not (prefix/'codex-auth').exists()
+assert not (prefix/'agent-harbor').exists()
 assert (account_data/'user-owned').read_text()=='synthetic saved login data'
 assert install('uninstall',False).returncode!=0, 'accepted unowned prefix'
 print('PASS archive allowlist, native versions, prefix install/uninstall and preservation',root)

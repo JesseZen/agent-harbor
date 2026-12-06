@@ -20,6 +20,7 @@ import tempfile
 import threading
 import time
 
+from accounts_popup import seed_account
 from popup_harness import canonical_pwd, find_owned_herdr_socket
 
 
@@ -50,13 +51,21 @@ def make_archives(root, source, installed, candidate):
         directory = dist / tag
         directory.mkdir(parents=True)
         archive = directory / f"agent-harbor-{tag}-{system}-{arch}.tar.gz"
+        old_release = binary == installed / "agent-harbor"
+        files = {"agent-harbor": binary, "herdr": installed / "herdr", "magpie": installed / "magpie"}
+        if old_release:
+            files.update({name: installed / name for name in
+                          ("README.md", "install.sh", "manage.sh", "licenses")})
+            # Recreate the previous release exactly enough to exercise its historical manager.
+            legacy_companion = installed / "codex-auth"
+            if legacy_companion.is_file():
+                files[legacy_companion.name] = legacy_companion
+        else:
+            files.update({"README.md": source / "bridge/PACKAGE-README.md",
+                          "install.sh": source / "bridge/install.sh",
+                          "manage.sh": source / "distribution/install.sh", "licenses": source / "bridge/licenses"})
         with tarfile.open(archive, "w:gz", compresslevel=1) as package:
-            for name, path in {
-                "agent-harbor": binary, "herdr": installed / "herdr", "magpie": installed / "magpie",
-                "codex-auth": installed / "codex-auth", "README.md": source / "bridge/PACKAGE-README.md",
-                "install.sh": source / "bridge/install.sh", "manage.sh": source / "distribution/install.sh",
-                "licenses": source / "bridge/licenses",
-            }.items():
+            for name, path in files.items():
                 package.add(path, arcname=name)
         with archive.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -96,6 +105,15 @@ def exercise(args, root):
         f'[projects.{json.dumps(str(project))}]\ntrust_level = "trusted"\n'
     )
     (root / "codex/config.toml").write_text(codex_config)
+    preserved = {}
+    saved_profile_root = root / "codex-profiles"
+    saved_profile_root.mkdir(mode=0o700)
+    for label, name in (("a", "coding"), ("b", "parallel")):
+        home = saved_profile_root / name
+        home.mkdir(mode=0o700)
+        _, snapshot = seed_account(home, label)
+        for path in (snapshot, home / "accounts/registry.json"):
+            preserved[path] = path.read_bytes()
     workspace = root / "harbor"
     env["AGENT_HARBOR_BRIDGE_HOME"] = str(workspace)
 
@@ -132,7 +150,7 @@ def exercise(args, root):
         old_bin = root / "installation/releases/v0.1.0-dev.8/agent-harbor"
         new_bin = root / "installation/releases/v0.1.0-popup-test/agent-harbor"
         ah = root / "commands/ah"
-        run(["/bin/sh", source / "distribution/install.sh", "install", "--version", "v0.1.0-dev.8"])
+        run(["/bin/sh", installed / "manage.sh", "install", "--version", "v0.1.0-dev.8"])
     elif args.brew:
         brew = args.brew.resolve()
         prefix = brew.parent.parent
@@ -175,7 +193,8 @@ def exercise(args, root):
         new_bin = cellar / "0.1.0-popup-test/libexec/agent-harbor"
         for binary, source_bin in [(old_bin, installed / "agent-harbor"), (new_bin, candidate)]:
             binary.parent.mkdir(parents=True)
-            for name, executable in [("agent-harbor", source_bin), *[(n, installed / n) for n in ("herdr", "magpie", "codex-auth")]]:
+            companions = ("herdr", "magpie", "codex-auth") if binary == old_bin and (installed / "codex-auth").is_file() else ("herdr", "magpie")
+            for name, executable in [("agent-harbor", source_bin), *[(n, installed / n) for n in companions]]:
                 target = binary.parent / name
                 try:
                     os.link(executable, target)
@@ -292,7 +311,12 @@ def exercise(args, root):
         old_popup_pid = own_pid(f"{old_bin} _app")
 
         if args.method == "script":
-            run([ah, "update", "--version", "v0.1.0-popup-test"])
+            if (old_bin.parent / "codex-auth").is_file():
+                refused = run([ah, "update", "--version", "v0.1.0-popup-test"], check=False)
+                assert refused.returncode and "missing regular file: codex-auth" in refused.stderr, refused.stderr
+                assert ah.resolve() == old_bin
+            run(["/bin/sh", source / "distribution/install.sh", "update", "--version", "v0.1.0-popup-test"])
+            assert ah.resolve() == new_bin
         elif args.brew:
             homebrew_formula(source, dist, "v0.1.0-popup-test", download_base, formula)
             brew_command("upgrade", name)
@@ -355,6 +379,8 @@ exec {shlex.quote(str(real_herdr))} "$@"
             blocker.rmdir()
 
         migrate()
+        assert not (new_bin.parent / "codex-auth").exists()
+        assert all(path.read_bytes() == content for path, content in preserved.items())
         stable = workspace / "herdr/bin/agent-harbor"
         wait_for(lambda: str(stable) in config.read_text(), "stable workspace entry")
         assert plugin_command() == str(stable)
@@ -403,6 +429,12 @@ exec {shlex.quote(str(real_herdr))} "$@"
         assert len(sessions) == 1 and sessions[0]["herdr_pane"] != pane_id
         assert sessions[0]["process_group"] > 1
         assert any((root / "codex").glob("hooks*.json")), "Harbor did not install recovery integration through the current Herdr companion"
+        for name in ("coding", "parallel"):
+            home = saved_profile_root / name
+            profile = json.loads(run([ah, "profiles", "existing", "--home", home, "--sqlite", home, name]).stdout)
+            listing = json.loads(run([ah, "accounts", "list", "--profile", profile["id"], "--json"]).stdout)
+            assert listing["state"] == "signed-out" and len(listing["accounts"]) == 1, listing
+        assert all(path.read_bytes() == content for path, content in preserved.items())
         press("C-b", "q")
         assert own_pid(f"{old_bin.parent}/herdr --session agent-harbor server") == old_herdr_pid
         stop_owned_herdr()

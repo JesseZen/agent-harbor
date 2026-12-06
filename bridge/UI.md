@@ -57,7 +57,7 @@ requests for those modules rather than editing shared entry points concurrently.
 | Experimental account menu, external action waiting, per-session result | Accounts (08) |
 | Session details, contextual help, rename/filter, history explanation, error/retry, waiting | Secondary pages (09) |
 
-Magpie management, codex-auth and client terminals are external interfaces.
+Magpie management and client terminals are external interfaces.
 Harbor releases their terminal and restores its own mouse reporting on return.
 They are not Harbor page layouts. The experimental account switch stays hidden
 unless enabled; synthetic checks do not prove live ChatGPT account switching.

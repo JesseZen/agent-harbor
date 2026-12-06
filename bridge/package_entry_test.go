@@ -29,7 +29,7 @@ func newHomebrewUpgradeFixture(t *testing.T, root string, harborScript func(stri
 	for _, version := range []string{"old", "new"} {
 		dir := filepath.Join(versions, version, "libexec")
 		writeExecScript(t, filepath.Join(dir, "agent-harbor"), harborScript(version))
-		for _, companion := range []string{"herdr", "magpie", "codex-auth"} {
+		for _, companion := range []string{"herdr", "magpie"} {
 			writeExecScript(t, filepath.Join(dir, companion), "#!/bin/sh\nexit 1\n")
 		}
 	}
@@ -158,7 +158,7 @@ func TestWorkspacePackageEntryFollowsVerifiedRelease(t *testing.T) {
 			for _, version := range []string{"old", "new"} {
 				executable := filepath.Join(versions, version, suffix)
 				write(executable, "#!/bin/sh\nprintf '%s|%s|%s' "+version+" \"$HERDR_BIN_PATH\" \"$1\"\n", 0700)
-				for _, dependency := range []string{"herdr", "magpie", "codex-auth"} {
+				for _, dependency := range []string{"herdr", "magpie"} {
 					write(filepath.Join(filepath.Dir(executable), dependency), "fixture", 0700)
 				}
 				if method == "script" {

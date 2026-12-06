@@ -3,9 +3,6 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -39,44 +36,5 @@ func TestAPIOnlyCatalogAndResume(t *testing.T) {
 	}
 	if joinedCodex(s) {
 		t.Fatal("API connection became joined")
-	}
-}
-
-func TestBundledCodexAuthLookup(t *testing.T) {
-	if os.Getenv("HARBOR_AUTH_LOOKUP_CHILD") == "1" {
-		path, err := codexAuthProgram()
-		if err != nil {
-			t.Fatal(err)
-		}
-		output, err := exec.Command(path).Output()
-		if err != nil || string(output) != "bundled" {
-			t.Fatal("PATH tool used", err)
-		}
-		return
-	}
-	root := t.TempDir()
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(self)
-	if err != nil {
-		t.Fatal(err)
-	}
-	copy := filepath.Join(root, "harbor-test")
-	if err = os.WriteFile(copy, data, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.WriteFile(filepath.Join(root, "codex-auth"), []byte("#!/bin/sh\nprintf bundled"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	pathTool := filepath.Join(root, "path")
-	os.Mkdir(pathTool, 0700)
-	os.WriteFile(filepath.Join(pathTool, "codex-auth"), []byte("#!/bin/sh\nprintf wrong"), 0700)
-	cmd := exec.Command(copy, "-test.run=^TestBundledCodexAuthLookup$")
-	cmd.Env = replaceEnvironment(os.Environ(), map[string]*string{"AGENT_HARBOR_CODEX_AUTH_BIN": nil, "PATH": &pathTool})
-	cmd.Env = append(cmd.Env, "HARBOR_AUTH_LOOKUP_CHILD=1")
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%v: %s", err, output)
 	}
 }

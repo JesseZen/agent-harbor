@@ -14,26 +14,30 @@ import (
 	"github.com/charmbracelet/x/term"
 )
 
-const accountsUsageText = `usage: accounts <list|switch|import-agy> [flags]
+const accountsUsageText = `usage: accounts <list|switch|remove|import-agy> [flags]
   accounts list [--profile PROFILE_ID | --session SESSION_ID] [--usage] [--json]
   accounts switch (--profile PROFILE_ID | --session SESSION_ID) ACCOUNT_KEY --yes [--json]
+  accounts remove (--profile PROFILE_ID | --session SESSION_ID) ACCOUNT_KEY --yes [--json]
   accounts import-agy --file FILE [--oauth-client FILE] [--email EMAIL] --yes [--json]`
 
 type accountCLIEntry struct {
-	AccountKey      string   `json:"account_key"`
-	Alias           string   `json:"alias,omitempty"`
-	Email           string   `json:"email,omitempty"`
-	Workspace       string   `json:"workspace,omitempty"`
-	Plan            string   `json:"plan,omitempty"`
-	Active          bool     `json:"active"`
-	UsageAvailable  *bool    `json:"usage_available,omitempty"`
-	RefreshStatus   string   `json:"refresh_status,omitempty"`
-	UsageHTTPStatus int      `json:"usage_http_status,omitempty"`
-	Rem5h           *float64 `json:"rem_5h,omitempty"`
-	Rem7d           *float64 `json:"rem_7d,omitempty"`
-	Resets5hAt      string   `json:"resets_5h_at,omitempty"`
-	Resets7dAt      string   `json:"resets_7d_at,omitempty"`
-	QuotaExhausted  bool     `json:"quota_exhausted,omitempty"`
+	AccountKey        string   `json:"account_key"`
+	Alias             string   `json:"alias,omitempty"`
+	Email             string   `json:"email,omitempty"`
+	Workspace         string   `json:"workspace,omitempty"`
+	Plan              string   `json:"plan,omitempty"`
+	Active            bool     `json:"active"`
+	UsageAvailable    *bool    `json:"usage_available,omitempty"`
+	RefreshStatus     string   `json:"refresh_status,omitempty"`
+	UsageHTTPStatus   int      `json:"usage_http_status,omitempty"`
+	UsageErrorCode    string   `json:"usage_error_code,omitempty"`
+	ResetDetailsError string   `json:"reset_details_error,omitempty"`
+	WorkspaceError    string   `json:"workspace_error,omitempty"`
+	Rem5h             *float64 `json:"rem_5h,omitempty"`
+	Rem7d             *float64 `json:"rem_7d,omitempty"`
+	Resets5hAt        string   `json:"resets_5h_at,omitempty"`
+	Resets7dAt        string   `json:"resets_7d_at,omitempty"`
+	QuotaExhausted    bool     `json:"quota_exhausted,omitempty"`
 }
 
 type accountListOutput struct {
@@ -81,8 +85,8 @@ func runAccountsCommand(args []string, stdout io.Writer) error {
 		return nil
 	case "list":
 		return runAccountsListCommand(args[1:], stdout)
-	case "switch":
-		return runAccountsSwitchCommand(args[1:], stdout)
+	case "switch", "remove":
+		return runAccountsMutationCommand(args[0], args[1:], stdout)
 	case "import-agy":
 		flags := args[1:]
 		if len(flags) == 1 && flags[0] == "--prompt" {
@@ -101,46 +105,46 @@ func runAccountsCommand(args []string, stdout io.Writer) error {
 	}
 }
 
-func resolveCodexAccountBinding(profileID, sessionID string, allowDefault bool) (profileBinding, error) {
+func resolveCodexAccountBinding(profileID, sessionID string, allowDefault bool) (profileBinding, string, error) {
 	profileID = strings.TrimSpace(profileID)
 	sessionID = strings.TrimSpace(sessionID)
 	if profileID != "" && sessionID != "" {
-		return profileBinding{}, errors.New("--profile and --session cannot be used together")
+		return profileBinding{}, "", errors.New("--profile and --session cannot be used together")
 	}
 	if profileID != "" {
 		b, err := findProfileBinding(profileID, "codex")
 		if err != nil {
-			return profileBinding{}, fmt.Errorf("Codex Profile %q not available: %w", profileID, err)
+			return profileBinding{}, "", fmt.Errorf("Codex Profile %q not available: %w", profileID, err)
 		}
-		return b, nil
+		return b, "", nil
 	}
 	if sessionID != "" {
 		if !validID(sessionID) {
-			return profileBinding{}, errors.New("invalid --session ID")
+			return profileBinding{}, "", errors.New("invalid --session ID")
 		}
 		v, err := appService.Get(sessionID)
 		if err != nil {
-			return profileBinding{}, err
+			return profileBinding{}, "", err
 		}
 		if v.CLI != "codex" {
-			return profileBinding{}, fmt.Errorf("session %s uses client %q; accounts CLI supports Codex Profiles only", sessionID, v.CLI)
+			return profileBinding{}, "", fmt.Errorf("session %s uses client %q; accounts CLI supports Codex Profiles only", sessionID, v.CLI)
 		}
 		if v.Profile == nil || v.Profile.Client != "codex" {
-			return profileBinding{}, fmt.Errorf("session %s has no bound Codex Profile", sessionID)
+			return profileBinding{}, "", fmt.Errorf("session %s has no bound Codex Profile", sessionID)
 		}
-		return *v.Profile, nil
+		return *v.Profile, sessionID, nil
 	}
 	if !allowDefault {
-		return profileBinding{}, errors.New("explicit --profile PROFILE_ID or --session SESSION_ID is required")
+		return profileBinding{}, "", errors.New("explicit --profile PROFILE_ID or --session SESSION_ID is required")
 	}
 	// 1. Prefer the calling Harbor session's bound Codex Profile when inside a Codex session.
 	// If the current session is an unbound legacy Codex session, refuse rather than silently querying another Profile.
 	if curID, err := resolveCurrentHarborSessionID(); err == nil && validID(curID) {
 		if v, err := appService.Get(curID); err == nil && v.CLI == "codex" {
 			if v.Profile == nil || v.Profile.Client != "codex" {
-				return profileBinding{}, fmt.Errorf("current Codex session %s has no bound Codex Profile; pass --profile PROFILE_ID", curID)
+				return profileBinding{}, "", fmt.Errorf("current Codex session %s has no bound Codex Profile; pass --profile PROFILE_ID", curID)
 			}
-			return *v.Profile, nil
+			return *v.Profile, curID, nil
 		}
 	}
 	// 2. Read-only lookup of the workspace's selected/existing Codex Profile (never provision via EnsureProfiles).
@@ -166,18 +170,18 @@ func resolveCodexAccountBinding(profileID, sessionID string, allowDefault bool) 
 			return false, nil
 		})
 		if resolved != nil {
-			return *resolved, nil
+			return *resolved, "", nil
 		}
-		return profileBinding{}, errors.New("no existing Codex Profile found; pass --profile PROFILE_ID or --session SESSION_ID")
+		return profileBinding{}, "", errors.New("no existing Codex Profile found; pass --profile PROFILE_ID or --session SESSION_ID")
 	}
 	if all, err := appService.Profiles(); err == nil {
 		for _, p := range all {
 			if b, err := bindingOf(p, "codex"); err == nil {
-				return b, nil
+				return b, "", nil
 			}
 		}
 	}
-	return profileBinding{}, errors.New("no Codex Profile available; pass --profile PROFILE_ID or --session SESSION_ID")
+	return profileBinding{}, "", errors.New("no Codex Profile available; pass --profile PROFILE_ID or --session SESSION_ID")
 }
 
 func remainingPercentFromUsed(w *savedUsageWindow) (rounded *float64, rawRemaining *float64, reset string) {
@@ -219,6 +223,9 @@ func buildAccountCLIEntry(a savedCodexAccount, usageRequested bool) accountCLIEn
 	}
 	entry.RefreshStatus = a.Usage.Refresh.Status
 	entry.UsageHTTPStatus = a.Usage.Refresh.HTTPStatus
+	entry.UsageErrorCode = a.Usage.Refresh.ErrorCode
+	entry.ResetDetailsError = a.Usage.ResetError
+	entry.WorkspaceError = a.Usage.WorkspaceError
 	if a.Usage.current() {
 		avail := true
 		entry.UsageAvailable = &avail
@@ -290,7 +297,7 @@ func runAccountsListCommand(args []string, stdout io.Writer) error {
 			return fmt.Errorf("unknown argument %q\n%s", arg, accountsUsageText)
 		}
 	}
-	binding, err := resolveCodexAccountBinding(profileID, sessionID, true)
+	binding, scopedSession, err := resolveCodexAccountBinding(profileID, sessionID, true)
 	if err != nil {
 		return err
 	}
@@ -300,20 +307,20 @@ func runAccountsListCommand(args []string, stdout io.Writer) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	inspected, err := accountSvc.ProfileCodexAccounts(ctx, codexAccountRequest{Profile: binding, Action: "inspect"}, nil, io.Discard, io.Discard)
+	inspected, err := accountSvc.ProfileCodexAccounts(ctx, codexAccountRequest{Profile: binding, sessionID: scopedSession, Action: "inspect"}, nil, io.Discard, io.Discard)
 	if err != nil {
 		return err
 	}
-	usageByKey := map[string]*savedAccountUsage{}
+	usageByKey := map[string]savedCodexAccount{}
 	usageWarning := ""
 	if fetchUsage {
-		usageRes, usageErr := accountSvc.ProfileCodexAccounts(ctx, codexAccountRequest{Profile: binding, Action: "usage"}, nil, io.Discard, io.Discard)
+		usageRes, usageErr := accountSvc.ProfileCodexAccounts(ctx, codexAccountRequest{Profile: binding, sessionID: scopedSession, Action: "usage"}, nil, io.Discard, io.Discard)
 		if usageErr != nil {
 			usageWarning = "live usage refresh failed: " + usageErr.Error()
 		} else {
 			for _, ua := range usageRes.Accounts {
-				if ua.Key != "" && ua.Usage != nil {
-					usageByKey[ua.Key] = ua.Usage
+				if ua.Key != "" {
+					usageByKey[ua.Key] = ua
 				}
 			}
 		}
@@ -321,10 +328,13 @@ func runAccountsListCommand(args []string, stdout io.Writer) error {
 	entries := make([]accountCLIEntry, 0, len(inspected.Accounts))
 	for _, a := range inspected.Accounts {
 		if fetchUsage {
-			if u, ok := usageByKey[a.Key]; ok {
-				a.Usage = u
-			} else {
-				a.Usage = nil
+			batch := usageByKey[a.Key]
+			a.Usage = batch.Usage
+			if batch.Plan != "" {
+				a.Plan = batch.Plan
+			}
+			if batch.Workspace != "" {
+				a.Workspace = batch.Workspace
 			}
 		}
 		entries = append(entries, buildAccountCLIEntry(a, fetchUsage))
@@ -395,7 +405,7 @@ func runAccountsListCommand(args []string, stdout io.Writer) error {
 	return nil
 }
 
-func runAccountsSwitchCommand(args []string, stdout io.Writer) error {
+func runAccountsMutationCommand(action string, args []string, stdout io.Writer) error {
 	var (
 		profileID  string
 		sessionID  string
@@ -439,9 +449,16 @@ func runAccountsSwitchCommand(args []string, stdout io.Writer) error {
 		return errors.New(accountsUsageText)
 	}
 	if !yes {
+		if action == "remove" {
+			return errors.New("removing a saved Codex login requires explicit confirmation; pass --yes")
+		}
 		return errors.New("switching a Profile's Codex account requires explicit confirmation; pass --yes")
 	}
-	binding, err := resolveCodexAccountBinding(profileID, sessionID, false)
+	selectedKey := positional[0]
+	if action == "remove" && !validSavedAccountKey(selectedKey) {
+		return errors.New("accounts remove requires one complete account_key from accounts list")
+	}
+	binding, scopedSession, err := resolveCodexAccountBinding(profileID, sessionID, false)
 	if err != nil {
 		return err
 	}
@@ -449,10 +466,38 @@ func runAccountsSwitchCommand(args []string, stdout io.Writer) error {
 	if !ok {
 		return errors.New("account service unavailable")
 	}
-	selectedKey := strings.TrimSpace(positional[0])
 	ctx, cancel := context.WithTimeout(context.Background(), codexLoginRenewalTimeout+30*time.Second)
 	defer cancel()
-	res, err := accountSvc.ProfileCodexAccounts(ctx, codexAccountRequest{Profile: binding, Action: "switch", Selected: selectedKey}, nil, io.Discard, io.Discard)
+	selectedKey = strings.TrimSpace(selectedKey)
+	res, err := accountSvc.ProfileCodexAccounts(ctx, codexAccountRequest{Profile: binding, sessionID: scopedSession, Action: action, Selected: selectedKey}, nil, io.Discard, io.Discard)
+	if action == "remove" {
+		if jsonOutput {
+			output := struct {
+				Removed      bool   `json:"removed"`
+				AccountKey   string `json:"account_key"`
+				ProfileID    string `json:"profile_id"`
+				ProfileName  string `json:"profile_name,omitempty"`
+				State        string `json:"state,omitempty"`
+				Selected     string `json:"selected,omitempty"`
+				Error        string `json:"error,omitempty"`
+				ErrorMessage string `json:"error_message,omitempty"`
+				codexAccountRemoval
+			}{Removed: err == nil, AccountKey: selectedKey, ProfileID: binding.ProfileID,
+				ProfileName: res.ProfileName, State: res.State, Selected: res.Selected}
+			if res.Removal != nil {
+				output.codexAccountRemoval = *res.Removal
+			}
+			if err != nil {
+				output.Error = err.Error()
+				output.ErrorMessage = err.Error()
+			}
+			return errors.Join(err, json.NewEncoder(stdout).Encode(output))
+		}
+		if err == nil {
+			fmt.Fprintf(stdout, "Removed saved login %s from Profile %s (%s)\n", selectedKey, res.ProfileName, binding.ProfileID)
+		}
+		return err
+	}
 	if err != nil {
 		if jsonOutput {
 			var busy []accountBusySession

@@ -294,7 +294,7 @@ func TestMouseInputPreservesTerminalForSubprocesses(t *testing.T) {
 	input := newTerminalMouseInput(os.Stdin)
 	editor := terminalProcess{&exec.Cmd{}}
 	editor.SetStdin(input)
-	login := &accountExec{}
+	login := &accountLoginExec{}
 	login.SetStdin(input)
 	switcher := &agySwitchExec{}
 	switcher.SetStdin(input)

@@ -5,14 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
-
-func codexAuthProgram() (string, error) {
-	return findCodexAuth(os.Getenv("AGENT_HARBOR_CODEX_AUTH_BIN"))
-}
 
 var errCodexLoginNotRenewed = errors.New("Codex could not renew the saved login. Retry when its windows are idle or reauthorize that account in Accounts.")
 
@@ -22,7 +18,7 @@ const codexLoginRenewalTimeout = 55 * time.Second
 
 // Let Codex refresh its own active credential in its bound home. Never copy an
 // inactive credential into a second home or redeem its refresh token here.
-func renewProfileCodexLogin(ctx context.Context, tool string, scope profileClientScope, result *profileAccountResult, force bool) error {
+func renewProfileCodexLogin(ctx context.Context, scope profileClientScope, result *profileAccountResult, force bool, projectDir string) error {
 	selected := result.Selected
 	if selected == "" || (result.State != "selected" && result.State != "expired") {
 		return ErrProfileIdentity
@@ -68,7 +64,7 @@ func renewProfileCodexLogin(ctx context.Context, tool string, scope profileClien
 			break
 		}
 	}
-	if err := readProfileAccounts(ctx, tool, env, result); err != nil {
+	if err := syncRenewedCodexLogin(ctx, env, selected, result, projectDir); err != nil {
 		return err
 	}
 	if result.Selected != selected || result.State != "selected" ||
@@ -78,44 +74,36 @@ func renewProfileCodexLogin(ctx context.Context, tool string, scope profileClien
 	return nil
 }
 
-func refreshProfileCodexUsage(ctx context.Context, tool string, scope profileClientScope, result *profileAccountResult) error {
-	env := scope.Environment
-	if err := readProfileAccounts(ctx, tool, env, result); err != nil {
-		return err
-	}
-	wasExpired := result.State == "expired"
-	if wasExpired {
-		// A failed renewal still leaves the other accounts' usage available.
-		if err := renewProfileCodexLogin(ctx, tool, scope, result, false); err != nil {
-			result.RenewalWarning = err.Error()
-		}
-	}
-	list, err := listProfileAccounts(ctx, tool, env, "--api")
+func syncRenewedCodexLogin(ctx context.Context, env profileClientEnvironment, key string, result *profileAccountResult, projectDir string) error {
+	unlock, err := lockCodexAuthCommit(ctx, env.Home)
 	if err != nil {
 		return err
 	}
-	if !wasExpired && result.State == "selected" && list.Active == result.Selected {
-		for _, a := range list.Accounts {
-			if a.Key == result.Selected && a.Usage.unauthorized() && a.Usage.Refresh.ErrorCode == "token_expired" {
-				if err := renewProfileCodexLogin(ctx, tool, scope, result, true); err != nil {
-					result.RenewalWarning = err.Error()
-				} else if retried, err := listProfileAccounts(ctx, tool, env, "--api"); err == nil {
-					list = retried
-				}
-				break
-			}
-		}
+	defer unlock()
+	if err := requireCodexFileBackend(ctx, env, "sync Codex login", projectDir); err != nil {
+		return err
 	}
-	if result.Selected != "" && list.Active != result.Selected {
-		return errors.New("The selected login changed during the usage lookup. Refresh Accounts again.")
+	reg, err := readCodexAccountRegistry(env.Home)
+	if err != nil {
+		return err
 	}
-	result.Accounts = list.Accounts
-	if result.State == "signed-out" {
-		for i := range result.Accounts {
-			result.Accounts[i].Active = false
-		}
+	path := filepath.Join(env.Home, "auth.json")
+	auth, err := readCodexAuthFile(path)
+	if err != nil {
+		return err
 	}
-	return nil
+	reg.project(auth, result)
+	if auth.row.Key != key {
+		return errors.New("the current Codex login changed during account verification")
+	}
+	if err := auth.verify(path); err != nil {
+		return err
+	}
+	if err := reg.sync(env.Home, auth); err != nil {
+		return err
+	}
+	reg.setActive(key)
+	return reg.save(env.Home)
 }
 
 type accountQuota struct {

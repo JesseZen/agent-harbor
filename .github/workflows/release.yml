@@ -68,9 +68,13 @@ jobs:
           export HOME="$RUNNER_TEMP/harbor-test-home"
           export XDG_CONFIG_HOME="$HOME/config" XDG_DATA_HOME="$HOME/data" XDG_STATE_HOME="$HOME/state" XDG_CACHE_HOME="$HOME/cache" XDG_RUNTIME_DIR="$HOME/runtime" CODEX_HOME="$HOME/codex" CODEX_SQLITE_HOME="$HOME/sqlite" TMPDIR="$HOME/tmp"
           mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$XDG_RUNTIME_DIR" "$CODEX_HOME" "$CODEX_SQLITE_HOME" "$TMPDIR"
-          python3 bridge/tests/package_install.py dist/*.tar.gz
-          python3 bridge/tests/herdr_sidebar.py dist/${{ matrix.target }}/herdr
-          python3 bridge/tests/distribution_install.py dist/${{ matrix.target }}/agent-harbor
+          set -- dist/*-${{ matrix.target }}.tar.gz
+          test "$#" -eq 1
+          python3 -B bridge/tests/package_install.py "$1"
+          extracted=$(mktemp -d "$RUNNER_TEMP/harbor-package-test.XXXXXX")
+          tar -xzf "$1" -C "$extracted"
+          python3 -B bridge/tests/herdr_sidebar.py "$extracted/herdr"
+          python3 -B bridge/tests/distribution_install.py "$extracted/agent-harbor"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: ${{ matrix.target }}

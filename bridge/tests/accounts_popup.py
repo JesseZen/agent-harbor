@@ -22,6 +22,7 @@ sys.dont_write_bytecode = True
 from e2e_local import ANSWER, MockResponses
 from e2e_package import MockResponses as MockCompletions
 from popup_harness import (
+    OUTER_SIZES,
     find_owned_herdr_socket,
     make_canonical_tempdir,
     sanitize_ansi,
@@ -36,14 +37,23 @@ class Discovery(MockResponses):
         account = self.caller()
         if path.endswith("/accounts/check"):
             self.reply(json.dumps({"accounts": [{"id": "fixture-" + account,
+                "name": "Workspace " + account.upper(),
                 "workspace_backend_origin": "https://chatgpt.com", "account_routing_override": "NO_CONSTRAINT"}]}).encode(), "application/json")
         elif path.endswith("/wham/usage"):
             self.server.quota_calls.append(account)
+            if account == self.server.revoked_workspace:
+                self.send_response(401)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"error":{"code":"token_revoked"}}')
+                return
             if self.server.renewal and account == "unknown":
-                if self.server.quota_timeout or self.server.quota_transport_failure:
-                    self.send_response(503)
-                    self.send_header("X-Fixture-Curl-Exit", "28" if self.server.quota_timeout else "7")
-                    self.end_headers()
+                if self.server.quota_timeout:
+                    time.sleep(5.5)
+                    return
+                if self.server.quota_transport_failure:
+                    self.close_connection = True
+                    self.connection.shutdown(socket.SHUT_RDWR)
                     return
                 if pause := self.server.quota_pause:
                     started, release = pause
@@ -54,7 +64,8 @@ class Discovery(MockResponses):
                 self.end_headers()
                 self.wfile.write(b'{"error":{"code":"token_expired"}}')
                 return
-            self.reply(json.dumps({"account_id": "fixture-" + account, "plan_type": "plus",
+            plan = "pro" if self.server.saved_only and account == "b" else "plus"
+            self.reply(json.dumps({"account_id": "fixture-" + account, "plan_type": plan,
                 "rate_limit": {"primary_window": {"used_percent": 20,
                     "limit_window_seconds": 18000, "reset_at": 4102444800},
                     "secondary_window": {"used_percent": 10,
@@ -69,14 +80,18 @@ class Discovery(MockResponses):
             self.send_error(404)
 
     def caller(self):
-        for label in ("a", "b"):
-            if self.headers.get("Authorization") == "Bearer " + account_token(label) and self.headers.get("chatgpt-account-id") == "fixture-" + label:
+        for label in ("a", "b", "c"):
+            if self.headers.get("Authorization") == "Bearer " + account_token(label, shared=self.server.saved_only) and self.headers.get("chatgpt-account-id") == "fixture-" + label:
                 return label
         return "unknown"
 
     def do_POST(self):
         raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         path = self.path.split("?")[0]
+        if path == "/oauth/revoke" and self.server.saved_only:
+            self.server.revocations.append(json.loads(raw)["token"])
+            self.reply(b"{}", "application/json")
+            return
         if path == "/oauth/token" and self.server.renewal:
             refresh_token = json.loads(raw).get("refresh_token", "")
             label = next((key for key, value in self.server.refresh_grants.items() if value == refresh_token), None)
@@ -115,9 +130,11 @@ class Discovery(MockResponses):
             self.respond(body)
 
 
-def account_token(label, expired=False, rejected=False):
-    claims = {"email": f"{label}@lab.test", "exp": 946684800 if expired else 4102444800, "https://api.openai.com/auth": {
-        "chatgpt_plan_type": "plus", "chatgpt_account_id": f"fixture-{label}", "chatgpt_user_id": f"user-{label}",
+def account_token(label, expired=False, rejected=False, shared=False):
+    user = "ab" if shared and label in ("a", "b") else label
+    claims = {"email": f"{user}@lab.test", "exp": 946684800 if expired else 4102444800, "https://api.openai.com/auth": {
+        "chatgpt_plan_type": "pro" if shared and label == "b" else "plus",
+        "chatgpt_account_id": f"fixture-{label}", "chatgpt_user_id": f"user-{user}",
     }}
     if rejected:
         claims["jti"] = "fixture-rejected"
@@ -128,38 +145,36 @@ def account_token(label, expired=False, rejected=False):
     return ".".join((encode({"alg": "none"}), encode(claims), "Zml4dHVyZQ"))
 
 
-def import_account(root, auth, label, run, env, expired=False):
-    token = account_token(label)
-    fixture = root / f"account-{label}.json"
-    fixture.write_text(json.dumps({"auth_mode": "chatgpt", "tokens": {
-        "id_token": token, "access_token": account_token(label, expired), "refresh_token": f"fixture-renew-{label}", "account_id": f"fixture-{label}",
+def seed_account(home, label, *, expired=False, shared=False):
+    user = "ab" if shared and label in ("a", "b") else label
+    key = f"user-{user}::fixture-{label}"
+    directory = home / "accounts"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    registry = directory / "registry.json"
+    data = json.loads(registry.read_text()) if registry.exists() else {
+        "schema_version": 4, "active_account_key": None,
+        "previous_active_account_key": None, "active_account_activated_at_ms": None,
+        "interval_seconds": 60, "accounts": [],
+    }
+    assert not any(row["account_key"] == key for row in data["accounts"])
+    data["accounts"].append({
+        "account_key": key, "chatgpt_user_id": f"user-{user}", "chatgpt_account_id": f"fixture-{label}",
+        "email": f"{user}@lab.test", "alias": f"Fixture {label.upper()}",
+        "plan": "pro" if shared and label == "b" else "plus", "auth_mode": "chatgpt",
+        "access_token_expires_at": 946684800 if expired else 4102444800,
+        "created_at": int(time.time()),
+    })
+    token = account_token(label, shared=shared)
+    encoded = base64.urlsafe_b64encode(key.encode()).decode().rstrip("=")
+    snapshot = directory / (encoded + ".auth.json")
+    snapshot.write_text(json.dumps({"auth_mode": "chatgpt", "tokens": {
+        "id_token": token, "access_token": account_token(label, expired, shared=shared),
+        "refresh_token": f"fixture-renew-{label}", "account_id": f"fixture-{label}",
     }, "last_refresh": datetime.datetime.now(datetime.timezone.utc).isoformat()}))
-    run(auth, "import", fixture, "--alias", f"Fixture {label.upper()}", child_env=env)
-
-
-def write_quota_curl(bin_dir, port):
-    # The released codex-auth has a fixed quota URL. Replace only curl's
-    # transport so the released tool still constructs and parses each request.
-    curl = bin_dir / "curl"
-    curl.write_text(f"#!{sys.executable}\n" + """
-import http.client
-import json
-import re
-import sys
-import urllib.parse
-
-options = re.findall(r'^(url|header)\\s*=\\s*(".*")$', sys.stdin.read(), re.MULTILINE)
-url = next(urllib.parse.urlsplit(json.loads(value)) for key, value in options if key == 'url')
-assert url.hostname == 'chatgpt.com' and url.path.startswith('/backend-api/')
-headers = dict(json.loads(value).split(': ', 1) for key, value in options if key == 'header')
-conn = http.client.HTTPConnection('127.0.0.1', PORT, timeout=5)
-conn.request('GET', url.path + ('?' + url.query if url.query else ''), headers=headers)
-response = conn.getresponse()
-if exit_code := response.getheader('X-Fixture-Curl-Exit'):
-    sys.exit(int(exit_code))
-sys.stdout.buffer.write(response.read() + ('\\n' + str(response.status)).encode())
-""".replace("PORT", str(port)))
-    curl.chmod(0o700)
+    snapshot.chmod(0o600)
+    registry.write_text(json.dumps(data))
+    registry.chmod(0o600)
+    return key, snapshot
 
 
 def start_fixture_magpie(run, harbor, root, port):
@@ -177,7 +192,6 @@ def main(args, discovery):
     binary = verify_native_binary(args.binary, "--binary")
     herdr = verify_native_binary(args.herdr, "--herdr")
     codex = verify_native_binary(args.codex, "--codex")
-    codex_auth = verify_native_binary(args.codex_auth, "--codex-auth")
     magpie_src = verify_native_binary(args.magpie, "--magpie") if args.magpie else None
 
     out_dir = pathlib.Path(args.output).resolve() if args.output else None
@@ -220,18 +234,20 @@ def main(args, discovery):
         (discovery_config / "settings.json").write_text(json.dumps({"port": discovery.server_port}))
         bin_dir = root / "bin"
         bin_dir.mkdir()
-        for name, source in (("agent-harbor", binary), ("herdr", herdr), ("codex", codex), ("codex-auth", codex_auth)):
+        for name, source in (("agent-harbor", binary), ("herdr", herdr), ("codex", codex)):
             shutil.copy2(source, bin_dir / name)
             (bin_dir / name).chmod(0o700)
+        env["AGENT_HARBOR_TEST_CODEX_USAGE_PORT"] = str(discovery.server_port)
         if args.renewal:
-            write_quota_curl(bin_dir, discovery.server_port)
             env["CODEX_REFRESH_TOKEN_URL_OVERRIDE"] = f"http://127.0.0.1:{discovery.server_port}/oauth/token"
+        if discovery.saved_only:
+            env["CODEX_REVOKE_TOKEN_URL_OVERRIDE"] = f"http://127.0.0.1:{discovery.server_port}/oauth/revoke"
         if magpie_src:
             shutil.copy2(magpie_src, bin_dir / "magpie")
             (bin_dir / "magpie").chmod(0o700)
             env["AGENT_HARBOR_MAGPIE_BIN"] = str(bin_dir / "magpie")
         env.update(PATH=f"{bin_dir}:/usr/bin:/bin:/usr/sbin:/sbin", AGENT_HARBOR_HERDR_BIN=str(bin_dir / "herdr"),
-                   AGENT_HARBOR_BRIDGE_HOME=str(root / "harbor"), AGENT_HARBOR_CODEX_AUTH_BIN=str(bin_dir / "codex-auth"))
+                   AGENT_HARBOR_BRIDGE_HOME=str(root / "harbor"))
         project.mkdir()
 
         def capture(*flags):
@@ -273,9 +289,10 @@ def main(args, discovery):
             tm("send-keys", "-t", "app:0.0", *items)
             time.sleep(0.25)
 
-        def click(label):
+        def click(label, account=""):
             lines = capture().splitlines()
-            offset, line = next((offset, line) for offset, line in enumerate(lines) if label in line)
+            offset, line = next((offset, line) for offset, line in enumerate(lines)
+                                if label in line and (account in line or offset and account in lines[offset - 1]))
             column = str_cells(line[: line.index(label)]) + 1
             keys("-l", f"\x1b[<0;{column};{offset+1}M\x1b[<0;{column};{offset+1}m")
 
@@ -288,19 +305,19 @@ def main(args, discovery):
             time.sleep(0.7)
 
         harbor = bin_dir / "agent-harbor"
-        auth = bin_dir / "codex-auth"
-        profile_args = ("existing", "--home", root / "codex", "--sqlite", root / "sqlite") if args.renewal else ("new",)
+        profile_args = ("existing", "--home", root / "codex", "--sqlite", root / "sqlite") if args.renewal or discovery.saved_only else ("new",)
         profile = json.loads(run(harbor, "profiles", *profile_args, "Fixture"))
         run(harbor, "profiles", "select", profile["id"])
         home = pathlib.Path(profile["clients"][0]["home"])
         auth_path = home / "auth.json"
-        account_env = dict(env, CODEX_HOME=str(home), CODEX_SQLITE_HOME=profile["clients"][0]["sqlite"])
         base = f"http://127.0.0.1:{discovery.server_port}"
-        if args.live_switch or args.renewal:
+        if args.live_switch or args.renewal or discovery.saved_only:
             (home / "config.toml").write_text(
                 'model = "gpt-5.5"\nopenai_base_url = ' + json.dumps(base + "/v1")
                 + '\nchatgpt_base_url = ' + json.dumps(base + "/backend-api")
-                + '\ncheck_for_update_on_startup = false\ncli_auth_credentials_store = "file"\n[features]\napps = false\nplugins = false\n'
+                + '\ncheck_for_update_on_startup = false'
+                + ('' if discovery.saved_only else '\ncli_auth_credentials_store = "file"')
+                + '\n[features]\napps = false\nplugins = false\n'
                 + '\n[projects.' + json.dumps(str(project)) + ']\ntrust_level = "trusted"\n')
 
         def login_is(label):
@@ -321,11 +338,132 @@ def main(args, discovery):
         see("No saved logins")
         assert active_mark in row("Not signed in") and login_is(None)
         save("accounts-empty", 160)
-        for label in ("a", "b"):
-            import_account(root, auth, label, run, account_env, expired=args.renewal and label == "b")
-        roster = json.loads(run(auth, "list", "--skip-api", "--json", child_env=account_env))
-        first = next(account["account_key"] for account in roster["accounts"] if account["email"] == "a@lab.test")
-        run(auth, "switch", first, "--no-restart-daemon", child_env=account_env)
+        def run_accounts(action, *args):
+            return json.loads(run(harbor, "accounts", action, "--profile", profile["id"], *args, "--json"))
+
+        def select_login(key):
+            run_accounts("switch", key, "--yes")
+
+        def verify_loopback_quota():
+            result = run_accounts("list", "--usage")
+            if not any(account.get("usage_available") for account in result["accounts"]):
+                raise RuntimeError("loopback quota unavailable; build with -ldflags '-X main.codexUsageLoopbackFixture=enabled'")
+
+        if discovery.saved_only:
+            account_keys = {"a": "user-ab::fixture-a", "b": "user-ab::fixture-b", "c": "user-c::fixture-c"}
+
+            def seed_shared(label):
+                seed_account(home, label, shared=True)
+
+            def saved_snapshot(label):
+                encoded = base64.urlsafe_b64encode(account_keys[label].encode()).decode().rstrip("=")
+                return (home / "accounts" / (encoded + ".auth.json")).read_bytes()
+
+            for label in account_keys:
+                seed_shared(label)
+            control = root / "native-logout-control"
+            control.mkdir(mode=0o700)
+            (control / "auth.json").write_bytes(saved_snapshot("a"))
+            (control / "auth.json").chmod(0o600)
+            run(bin_dir / "codex", "logout", child_env=dict(env, CODEX_HOME=str(control)))
+            assert discovery.revocations == ["fixture-renew-a"] and not (control / "auth.json").exists()
+
+            def roster():
+                data = run_accounts("list")
+                return {account["account_key"] for account in data["accounts"]}
+
+            verify_loopback_quota()
+            for index, (width, height) in enumerate(OUTER_SIZES):
+                revoked = index % 2 == 0
+                discovery.revoked_workspace = "b" if revoked else None
+                select_login(account_keys["a"])
+                resize(width, height)
+                keys("r")
+                wait(lambda: "80%" in row("c@lab") and
+                     ("HTTP 401" if revoked else "80%") in row(" pro "), "sibling quota before logout")
+                saved_before = {label: saved_snapshot(label) for label in account_keys}
+                click(" pro ")
+                see("x Remove saved")
+                save("accounts-saved-login-actions", width)
+                keys("o")
+                see("Workspace: fixture-a")
+                save("accounts-local-logout-review", width)
+                keys("Enter")
+                assert login_is("a")
+                keys("o")
+                see("Workspace: fixture-a")
+                if index % 2:
+                    click("y Log out locally")
+                else:
+                    keys("y")
+                see("Saved login: Not signed in")
+                assert login_is(None) and roster() == set(account_keys.values())
+                assert discovery.revocations == ["fixture-renew-a"], discovery.revocations
+                assert all(saved_snapshot(label) == value for label, value in saved_before.items())
+                keys("Escape")
+                wait(lambda: active_mark in row("Not signed in") and "80%" in row("c@lab") and
+                     ("HTTP 401" if revoked else "80%") in row(" pro "), "sibling quota after logout")
+
+                target = "b" if revoked else "a"
+                if revoked:
+                    # Delete the rejected B login while A is current. The
+                    # signed-out case below removes the stale registry active key.
+                    select_login(account_keys["a"])
+                    keys("r")
+                    wait(lambda: any("ab@la" in line and active_mark in line for line in capture().splitlines()) and
+                         "HTTP 401" in row(" pro "), "A current before removing B")
+                    click(" pro ")
+                else:
+                    # Select A by its quota plan. A reinserted row can move in the roster.
+                    click(" plus ", account="ab@la")
+                before_remove = auth_path.read_bytes() if revoked else None
+                before_inode = auth_path.stat().st_ino if revoked else None
+                keys("x")
+                see("Remove saved login")
+                see("Email: ab@lab.test")
+                see("Workspace:")
+                see("Plan: " + ("pro" if revoked else "plus"))
+                save("accounts-remove-saved-review", width)
+                keys("Enter")
+                assert account_keys[target] in roster()
+                keys("Enter")
+                see("Account details")
+                keys("x")
+                see("Email: ab@lab.test")
+                click("Cancel")
+                see("Account details")
+                keys("x")
+                see("Email: ab@lab.test")
+                if index % 2:
+                    keys("y")
+                else:
+                    click("y Remove saved login")
+                see("Saved login removed.")
+                save("accounts-remove-saved-result", width)
+                assert login_is("a" if revoked else None) and roster() == set(account_keys.values()) - {account_keys[target]}
+                if revoked:
+                    assert auth_path.read_bytes() == before_remove and auth_path.stat().st_ino == before_inode
+                assert all(saved_snapshot(label) == value for label, value in saved_before.items() if label != target)
+                keys("Escape")
+                wait(lambda: (any("ab@la" in line and active_mark in line for line in capture().splitlines()) if revoked else
+                              active_mark in row("Not signed in")) and "80%" in row("c@lab"), "quota retained on surviving account")
+                save("accounts-remove-saved-roster", width)
+                seed_shared(target)
+
+            select_login(account_keys["a"])
+            before = auth_path.read_bytes()
+            result = run_accounts("remove", account_keys["c"], "--yes")
+            assert (result["removed"] and result["account_key"] == account_keys["c"] and result["selected"] == account_keys["a"]
+                    and result["in_registry"] is False and result["snapshot_present"] is False
+                    and result["registry_active_verified"] and result["new_active_account_key"] == account_keys["a"]), result
+            assert auth_path.read_bytes() == before and account_keys["c"] not in roster()
+            assert discovery.revocations == ["fixture-renew-a"]
+            print("PASS four popup sizes: local logout, zero Harbor revocations, sibling quota, cancelled and confirmed saved-only removal, CLI JSON")
+            return
+        first, _ = seed_account(home, "a")
+        seed_account(home, "b", expired=args.renewal)
+        select_login(first)
+        verify_loopback_quota()
         if args.renewal:
             keys("Escape")
             see("Search sessions")
@@ -462,13 +600,13 @@ def main(args, discovery):
             see("> Not signed in")
             assert login_is("a"), f"{width}x{height} expected login a:\n{sanitize(capture())}"
             keys("Enter")
-            see("Sign out of Codex")
+            see("Log out locally")
             save("accounts-signout-confirm", width)
             keys("Escape")
             see("> Not signed in")
             assert login_is("a"), f"{width}x{height} expected login a:\n{sanitize(capture())}"
             click("Not signed in")
-            see("Sign out of Codex")
+            see("Log out locally")
             keys("y")
             see("Account action result")
             assert login_is(None), f"{width}x{height} expected signed out:\n{sanitize(capture())}"
@@ -613,12 +751,20 @@ def exercise_live_switch(args, provider, root, harbor, wrapper, run, wait, see, 
     for width, height in sizes:
         resize(width, height)
         see("Waiting to change login")
-        see("Cancel switch")
+        see("Cancel")
         save(f"{args.live_switch}-waiting", width)
     keys("Escape")
     resize(160, 45)
     see("b@lab")
     assert login_is("a")
+    keys("o")
+    see("Log out locally")
+    keys("y")
+    see("Waiting to change login")
+    assert login_is("a"), "local logout changed login during an active turn"
+    keys("Escape")
+    see("b@lab")
+    assert login_is("a"), "cancelling local logout changed the login"
     keys("s")
     see("Waiting to change login")
     provider.release_turn.set()
@@ -651,12 +797,27 @@ def exercise_live_switch(args, provider, root, harbor, wrapper, run, wait, see, 
     assert (first[1], second[1]) == (("provider", "provider") if joined else ("a", "b")), provider.turns
     if joined:
         assert "b" in provider.quota_calls, "running server did not use B for official quota"
+    keys("C-b", "a")
+    wait(lambda: row("Search sessions") or row("b@lab"), "Harbor popup for local logout")
+    if not row("b@lab"):
+        keys("a")
+    wait(lambda: active_mark in row("b@lab"), "B current before local logout")
+    keys("o")
+    see("Log out locally")
+    keys("y")
+    see("Saved login: Not signed in")
+    see("Live sign-out was not verified")
+    assert login_is(None)
+    logged_out = record()
+    for field in ("id", "herdr_pane", "process_group", "codex_server_pid", "codex_session_id"):
+        assert logged_out[field] == after[field], f"{field} changed during local logout"
+    save(f"{args.live_switch}-logged-out", 160)
     print(f"PASS {args.live_switch}: Working → cancel → wait → B, same window, verified requests: {root}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    for dependency in ("binary", "herdr", "codex", "codex-auth"):
+    for dependency in ("binary", "herdr", "codex"):
         parser.add_argument(f"--{dependency}", required=True)
     parser.add_argument("--no-color", action="store_true")
     parser.add_argument("--ascii", action="store_true")
@@ -664,6 +825,7 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--renewal", action="store_true", help="real official Codex renewal against a loopback token endpoint")
     mode.add_argument("--live-switch", choices=("native", "magpie"))
+    mode.add_argument("--saved-only", action="store_true", help="exercise native saved-login removal at four popup sizes")
     parser.add_argument("--magpie", help="native Magpie caller-only candidate for --live-switch magpie or --renewal")
     args = parser.parse_args()
     if args.live_switch == "magpie" and not args.magpie:
@@ -671,6 +833,8 @@ if __name__ == "__main__":
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Discovery) as server:
         server.observed, server.events, server.turns, server.quota_calls = [], [], [], []
         server.renewal, server.renewals = args.renewal, []
+        server.saved_only = args.saved_only
+        server.revoked_workspace, server.revocations = None, []
         server.quota_pause = None
         server.quota_timeout = False
         server.quota_transport_failure = False

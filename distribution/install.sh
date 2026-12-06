@@ -85,13 +85,24 @@ if command -v sha256sum >/dev/null 2>&1; then actual=$(sha256sum "$stage/$asset"
 [ "$actual" = "$expected" ] || fail 'archive checksum mismatch; installation unchanged'
 # Trusted release archive, with an explicit path allowlist before extraction.
 tar -tzf "$stage/$asset" > "$stage/entries"
+legacy_companion=false
 while IFS= read -r entry; do
-  case "$entry" in agent-harbor|herdr|magpie|codex-auth|README.md|install.sh|manage.sh|licenses|licenses/|licenses/*) ;; *) fail 'unexpected archive entry' ;; esac
+  case "$entry" in
+    agent-harbor|herdr|magpie|README.md|install.sh|manage.sh|licenses|licenses/|licenses/*) ;;
+    codex-auth)
+      "$legacy_companion" && fail 'duplicate archive entry: codex-auth'
+      legacy_companion=true ;;
+    *) fail 'unexpected archive entry' ;;
+  esac
   case "$entry" in *../*|*/..|/*) fail 'unsafe archive path' ;; esac
 done < "$stage/entries"
+if "$legacy_companion"; then
+  metadata=$(tar -tvzf "$stage/$asset" codex-auth) || fail 'could not verify archive entry: codex-auth'
+  case "$metadata" in -*) ;; *) fail 'expected a regular archive entry: codex-auth' ;; esac
+fi
 mkdir "$stage/package"
 tar -xzf "$stage/$asset" -C "$stage/package"
-for name in agent-harbor herdr magpie codex-auth install.sh manage.sh README.md; do
+for name in agent-harbor herdr magpie install.sh manage.sh README.md; do
   [ -f "$stage/package/$name" ] && [ ! -L "$stage/package/$name" ] || fail "missing regular file: $name"
 done
 mkdir -p "$prefix/releases" "$bin_dir"

@@ -255,9 +255,7 @@ func TestRemoteHarborCLIReexecUpdatesScriptInstallation(t *testing.T) {
 	for _, bin := range []string{old, next} {
 		dir := filepath.Dir(bin)
 		writeExecScript(t, filepath.Join(dir, "herdr"), remoteFixtureHerdr)
-		for _, name := range []string{"magpie", "codex-auth"} {
-			writeExecScript(t, filepath.Join(dir, name), "#!/bin/sh\nexit 0\n")
-		}
+		writeExecScript(t, filepath.Join(dir, "magpie"), "#!/bin/sh\nexit 0\n")
 		if err := os.WriteFile(filepath.Join(dir, ".agent-harbor-package"), []byte("agent-harbor-package-v1\n"), 0600); err != nil {
 			t.Fatal(err)
 		}

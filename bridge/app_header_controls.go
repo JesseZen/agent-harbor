@@ -175,7 +175,7 @@ func (m harborModel) windowControlsSpec() (enabled, showBack bool) {
 	case "busy", "magpie-busy", "accounts-resetting":
 		return true, false
 	case "accounts-busy":
-		return true, m.accountWaiting != nil || m.agySwitchWaiting
+		return true, m.canCancelAccountOperation() || m.agySwitchWaiting
 	default:
 		return true, true
 	}
@@ -230,8 +230,16 @@ func (m harborModel) renderedPageUncached() uiPage {
 }
 
 func (m harborModel) closePopup() (tea.Model, tea.Cmd) {
-	if m.accountWaiting != nil {
-		m.accountWaiting.login.close()
+	if m.accountQuitAfter != nil {
+		return m, nil
+	}
+	operation, inFlight := m.accountWaiting, m.accountRetryInFlight
+	if !m.cancelAccountOperation() {
+		return m, nil
+	}
+	if inFlight {
+		m.accountQuitAfter = operation
+		return m, nil
 	}
 	if m.cancelRefresh != nil {
 		m.cancelRefresh()

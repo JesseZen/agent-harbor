@@ -32,7 +32,6 @@ def main():
     p.add_argument('--synthetic-api-login',action='store_true',help='seed a fixture API login instead of starting signed out')
     p.add_argument('--owned-server-recovery',choices=['native','magpie'],help='exercise same-conversation recovery with the owned App Server')
     for name in ('binary','herdr','magpie','codex'): p.add_argument('--'+name,required=True)
-    p.add_argument('--codex-auth',help='native codex-auth when testing an unpackaged Harbor executable')
     p.add_argument('--onboarding',choices=['local','managed','external'],default='local')
     p.add_argument('--mcp', help='built herdr-mcp dist/index.js; enables exact-target MCP acceptance')
     a=p.parse_args()
@@ -54,9 +53,6 @@ def main():
         else:
             shutil.copy2(source,root/'bin'/name);(root/'bin'/name).chmod(0o700)
     env.update(PATH=str(root/'bin')+':'+env['PATH'],AGENT_HARBOR_BRIDGE_HOME=str(root/'harbor'),AGENT_HARBOR_HERDR_BIN=str(root/'bin/herdr'),AGENT_HARBOR_MAGPIE_BIN=str(root/'bin/magpie'))
-    auth=pathlib.Path(a.codex_auth) if a.codex_auth else pathlib.Path(a.binary).resolve().with_name('codex-auth')
-    if auth.is_file():
-        shutil.copy2(auth,root/'bin/codex-auth');(root/'bin/codex-auth').chmod(0o700)
     if a.replacement:env['AGENT_HARBOR_REPLACEMENT_CANDIDATE']='1'
     if a.synthetic_api_login:
         env['OPENAI_API_KEY']='sk-harbor-fixture'

@@ -170,7 +170,6 @@ def main():
     p.add_argument("--binary", required=True)
     p.add_argument("--herdr", required=True)
     p.add_argument("--codex", required=True)
-    p.add_argument("--codex-auth", required=True)
     p.add_argument("--output", default="")
     p.add_argument("--work-root", type=pathlib.Path, default=pathlib.Path("/tmp"))
     p.add_argument("--no-color", action="store_true")
@@ -180,7 +179,6 @@ def main():
     binary = verify_native_binary(args.binary, "--binary")
     herdr = verify_native_binary(args.herdr, "--herdr")
     codex = verify_native_binary(args.codex, "--codex")
-    codex_auth = verify_native_binary(args.codex_auth, "--codex-auth")
 
     go_bin = shutil.which("go")
     assert go_bin, "go is required to compile the isolated native agy fixture stub"
@@ -240,8 +238,7 @@ def main():
         shutil.copy2(binary, harbor_bin)
         shutil.copy2(herdr, herdr_bin)
         shutil.copy2(codex, bin_dir / "codex")
-        shutil.copy2(codex_auth, bin_dir / "codex-auth")
-        for name in ("agent-harbor", "herdr", "codex", "codex-auth"):
+        for name in ("agent-harbor", "herdr", "codex"):
             (bin_dir / name).chmod(0o700)
 
         # Build isolated native Mach-O/ELF stub for agy so host Keychain/accounts are never touched.
@@ -255,7 +252,6 @@ def main():
         bridge_home = root / "harbor"
         env["PATH"] = f"{bin_dir}:{env['PATH']}"
         env["AGENT_HARBOR_HERDR_BIN"] = str(herdr_bin)
-        env["AGENT_HARBOR_CODEX_AUTH_BIN"] = str(bin_dir / "codex-auth")
         env["AGENT_HARBOR_BRIDGE_HOME"] = str(bridge_home)
 
         ws = PopupWorkspace(

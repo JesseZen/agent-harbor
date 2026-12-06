@@ -15,7 +15,7 @@ for its scope and the separate validation requirements.
 Native packages are published on [GitHub Releases](https://github.com/JesseZen/agent-harbor/releases)
 for macOS arm64 and Linux arm64/amd64. Selected releases may also include a
 macOS Intel package. These development candidates include patched Herdr and
-Magpie plus codex-auth. Install the Codex CLI separately (native or official npm installation).
+Magpie. Install the Codex CLI separately (native or official npm installation).
 Linux requires glibc 2.39+ (for example Ubuntu 24.04); Alpine/musl is not supported
 by these packages. macOS packages are not Apple notarized.
 
@@ -65,8 +65,8 @@ Product runtime and packaging require Herdr, Magpie and a supported native clien
 
 For rapid local TUI validation on the development machine, run
 `./bridge/dev-run.sh`. It builds only the host's Harbor binary and atomically
-replaces the Homebrew `libexec/agent-harbor`, reusing the installed Herdr,
-Magpie and codex-auth companions. On Apple Silicon this is a native arm64 build
+replaces the Homebrew `libexec/agent-harbor`, reusing the installed Herdr and
+Magpie companions. On Apple Silicon this is a native arm64 build
 and normally takes a few seconds. `brew upgrade` or `brew reinstall` restores
 the released binary. Set `AGENT_HARBOR_DEV_COMPANION_DIR` when the companions
 are not installed through Homebrew. The command uses the existing Harbor state,

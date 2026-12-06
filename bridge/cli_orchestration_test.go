@@ -30,6 +30,9 @@ type fakeAccountsAppService struct {
 	switchErr      error
 	lastSwitchReq  codexAccountRequest
 	lastInspectReq codexAccountRequest
+	removeRequests []codexAccountRequest
+	removeErr      error
+	removeRes      profileAccountResult
 	usageCalled    bool
 }
 
@@ -57,6 +60,9 @@ func (f *fakeAccountsAppService) ProfileCodexAccounts(_ context.Context, req cod
 	case "usage":
 		f.usageCalled = true
 		return f.usageRes, f.usageErr
+	case "remove":
+		f.removeRequests = append(f.removeRequests, req)
+		return f.removeRes, f.removeErr
 	case "switch":
 		f.lastSwitchReq = req
 		return f.switchRes, f.switchErr
@@ -789,8 +795,8 @@ func TestAccountsCLIListUsageMergeAndSwitchGuards(t *testing.T) {
 	if err := runAccountsCommand([]string{"list", "--session", sID, "--usage", "--json"}, &out); err != nil {
 		t.Fatalf("accounts list --usage failed: %v", err)
 	}
-	if !fake.usageCalled {
-		t.Fatal("expected usage action to be invoked when --usage is passed")
+	if !fake.usageCalled || fake.lastInspectReq.sessionID != sID {
+		t.Fatal("expected inspection and usage for the selected session")
 	}
 	var listOut accountListOutput
 	if err := json.Unmarshal(out.Bytes(), &listOut); err != nil {
@@ -834,7 +840,7 @@ func TestAccountsCLIListUsageMergeAndSwitchGuards(t *testing.T) {
 	unboundID := "99999999999999999999999999999999"
 	fake.sessions = append(fake.sessions, sessionView{session: session{ID: unboundID, Name: "legacy-unbound", CLI: "codex"}})
 	t.Setenv("AGENT_HARBOR_SESSION_ID", unboundID)
-	if _, err := resolveCodexAccountBinding("", "", true); err == nil || !strings.Contains(err.Error(), "no bound Codex Profile") {
+	if _, _, err := resolveCodexAccountBinding("", "", true); err == nil || !strings.Contains(err.Error(), "no bound Codex Profile") {
 		t.Fatalf("expected explicit refusal for unbound current Codex session, got: %v", err)
 	}
 	t.Setenv("AGENT_HARBOR_SESSION_ID", "")
@@ -1594,5 +1600,81 @@ func TestCodexMagpieCachedQuotaExpiresAcrossRepeatedRendersDuringOutage(t *testi
 	}
 	if snapLater.QuotaExhaustedAt(later) {
 		t.Fatalf("stale cached Magpie quota must expire even when status-line UpdatedAt advances: %+v", snapLater.Billing)
+	}
+}
+
+func TestAccountsCLIRemoveScopeAndJSON(t *testing.T) {
+	profileID := strings.Repeat("a", 32)
+	sessionID := strings.Repeat("b", 32)
+	environmentID := strings.Repeat("c", 32)
+	binding := profileBinding{ProfileID: profileID, Client: "codex", EnvironmentID: environmentID}
+	key := "user::workspace-b"
+	fake := &fakeAccountsAppService{
+		profiles: []profile{{ID: profileID, Name: "Coding", Kind: profileIsolated, Clients: []profileClientHome{
+			{ID: environmentID, Client: "codex"},
+		}}},
+		sessions:  []sessionView{{session: session{ID: sessionID, CLI: "codex", Profile: &binding}}},
+		removeRes: profileAccountResult{Profile: binding, ProfileName: "Coding", State: "selected", Selected: "user::workspace-a"},
+	}
+	original := appService
+	appService = fake
+	t.Cleanup(func() { appService = original })
+	var out bytes.Buffer
+	for _, args := range [][]string{
+		{key, "--yes"},
+		{"--profile", profileID, key},
+		{"--profile", profileID, "--session", sessionID, key, "--yes"},
+		{"--profile", profileID, "--all", "--yes"},
+		{"--profile", profileID, "name@example.test", "--yes"},
+		{"--profile", profileID, "alias", "--yes"},
+		{"--profile", profileID, "1", "--yes"},
+		{"--profile", profileID, key, "user::workspace-c", "--yes"},
+	} {
+		if err := runAccountsCommand(append([]string{"remove"}, args...), &out); err == nil {
+			t.Fatalf("invalid removal accepted: %v", args)
+		}
+	}
+	if len(fake.removeRequests) != 0 {
+		t.Fatal("invalid removal reached the service")
+	}
+	for _, scope := range [][]string{{"--profile", profileID}, {"--session", sessionID}} {
+		out.Reset()
+		args := append(append([]string{"remove"}, scope...), key, "--yes", "--json")
+		if err := runAccountsCommand(args, &out); err != nil {
+			t.Fatal(err)
+		}
+		var result map[string]any
+		if err := json.Unmarshal(out.Bytes(), &result); err != nil || result["removed"] != true ||
+			result["account_key"] != key || result["profile_id"] != profileID ||
+			result["state"] != "selected" || result["selected"] != "user::workspace-a" {
+			t.Fatalf("unexpected JSON %q: %v", out.String(), err)
+		}
+	}
+	fake.removeRes.Removal = &codexAccountRemoval{
+		InRegistry: new(false), SnapshotPresent: new(true), NewActive: new("user::workspace-a"),
+		RegistryActiveVerified: true, ErrorCode: "state_uncertain",
+	}
+	fake.removeErr = errors.New("unlink snapshot: is a directory")
+	out.Reset()
+	err := runAccountsCommand([]string{"remove", "--session", sessionID, key, "--yes", "--json"}, &out)
+	var result map[string]any
+	if !errors.Is(err, fake.removeErr) || json.Unmarshal(out.Bytes(), &result) != nil ||
+		result["removed"] != false || result["account_key"] != key || result["error"] != fake.removeErr.Error() ||
+		result["error_code"] != "state_uncertain" || result["error_message"] != fake.removeErr.Error() ||
+		result["in_registry"] != false || result["snapshot_present"] != true ||
+		result["new_active_account_key"] != "user::workspace-a" || result["registry_active_verified"] != true {
+		t.Fatalf("failure %v returned %q", err, out.String())
+	}
+	if len(fake.removeRequests) != 3 {
+		t.Fatalf("remove retried: %+v", fake.removeRequests)
+	}
+	for i, req := range fake.removeRequests {
+		wantSession := sessionID
+		if i == 0 {
+			wantSession = ""
+		}
+		if req.Profile != binding || req.Selected != key || req.Action != "remove" || req.sessionID != wantSession {
+			t.Fatalf("wrong scoped request: %+v", req)
+		}
 	}
 }

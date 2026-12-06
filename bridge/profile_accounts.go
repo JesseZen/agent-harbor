@@ -15,10 +15,13 @@ import (
 )
 
 type codexAccountRequest struct {
-	Profile  profileBinding
-	Action   string // inspect, prepare-login, usage, refresh-usage, reset, login, switch, signed-out
-	Selected string
-	login    *stagedCodexLogin
+	Profile    profileBinding
+	sessionID  string
+	Action     string // inspect, prepare-login, usage, refresh-usage, reset, login, switch, signed-out, remove
+	Selected   string
+	login      *stagedCodexLogin
+	commit     func() error
+	cacheUsage bool
 }
 type savedCodexAccount struct {
 	Key         string             `json:"account_key"`
@@ -33,14 +36,17 @@ type savedCodexAccount struct {
 }
 
 type savedAccountUsage struct {
-	Source       string             `json:"source"`
-	UpdatedAt    int64              `json:"updated_at"`
-	CheckedAt    time.Time          `json:"-"`
-	Primary      *savedUsageWindow  `json:"primary"`
-	Secondary    *savedUsageWindow  `json:"secondary"`
-	ResetCount   *int               `json:"reset_credits"`
-	ResetCredits []savedResetCredit `json:"reset_credit"`
-	Refresh      savedUsageRefresh  `json:"refresh"`
+	Source         string             `json:"source"`
+	UpdatedAt      int64              `json:"updated_at"`
+	CheckedAt      time.Time          `json:"-"`
+	Primary        *savedUsageWindow  `json:"primary"`
+	Secondary      *savedUsageWindow  `json:"secondary"`
+	ResetCount     *int               `json:"reset_credits"`
+	ResetCredits   []savedResetCredit `json:"reset_credit"`
+	Credits        json.RawMessage    `json:"credits,omitempty"`
+	ResetError     string             `json:"reset_error,omitempty"`
+	WorkspaceError string             `json:"workspace_error,omitempty"`
+	Refresh        savedUsageRefresh  `json:"refresh"`
 }
 
 type savedUsageRefresh struct {
@@ -50,6 +56,8 @@ type savedUsageRefresh struct {
 }
 
 type savedResetCredit struct {
+	ID        string `json:"id,omitempty"`
+	Title     string `json:"title,omitempty"`
 	Status    string `json:"status"`
 	ExpiresAt string `json:"expires_at"`
 }
@@ -83,13 +91,13 @@ func (u *savedAccountUsage) lookupFailed() bool {
 }
 
 func (u *savedAccountUsage) hasResetCard() bool {
-	if !u.current() || u.ResetCount == nil || *u.ResetCount <= 0 {
+	if !u.current() || u.ResetError != "" || u.ResetCount == nil || *u.ResetCount <= 0 {
 		return false
 	}
 	now := time.Now()
 	for _, card := range u.ResetCredits {
 		expiry := card.expiration()
-		if card.Status == "available" && (expiry.IsZero() || expiry.After(now)) {
+		if card.Status == "available" && (card.ExpiresAt == "" || expiry.After(now)) {
 			return true
 		}
 	}
@@ -103,6 +111,9 @@ type profileAccountResult struct {
 	Sessions                           []accountSessionOutcome
 	Detail                             string
 	RenewalWarning                     string
+	UsageCacheWarning                  string
+	Removal                            *codexAccountRemoval
+	ResetOutcome                       string
 	login                              *stagedCodexLogin
 }
 type accountSessionOutcome struct{ ID, Name, State, Detail string }
@@ -158,193 +169,376 @@ func (h harborService) ProfileCodexAccounts(ctx context.Context, req codexAccoun
 	return profileCodexAccounts(ctx, h, req, in, out, diagnostic)
 }
 
-// Uses the same service lock as Profile launch. The callback never resolves an
-// ambient home or takes the lock recursively. Production retains #19's gate.
+func (req codexAccountRequest) beginCommit(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if req.commit != nil {
+		return req.commit()
+	}
+	return nil
+}
+
 func profileCodexAccounts(ctx context.Context, service applicationService, req codexAccountRequest, in io.Reader, out, diagnostic io.Writer) (profileAccountResult, error) {
 	result := profileAccountResult{Profile: req.Profile}
-	operation := profileAccountMutation
-	switch req.Action {
-	case "inspect", "usage":
-		operation = profileInspect
-	case "prepare-login", "refresh-usage", "reset", "login", "switch", "signed-out":
-	default:
-		return result, errors.New("unknown account action")
-	}
 	if req.Profile.Client != "codex" {
 		return result, ErrProfileUnsupported
 	}
-	if req.Action == "login" && req.login == nil {
-		var err error
-		result.login, err = authorizeCodexLogin(ctx, service, req.Profile, in, out, diagnostic)
-		return result, err
+	operation := profileAccountMutation
+	switch req.Action {
+	case "inspect", "usage", "reset":
+		operation = profileInspect
+	case "prepare-login", "refresh-usage", "login", "switch", "signed-out", "remove":
+	default:
+		return result, errors.New("unknown account action")
 	}
-	err := service.WithProfileClient(ctx, profileClientRequest{Binding: req.Profile}, operation, func(scope profileClientScope) error {
-		env := scope.Environment
-		result.ProfileName, result.Home = env.ProfileName, env.Home
-		if env.Kind == profileExisting {
-			result.Detail = "Existing environment: external Codex clients may share this login; Harbor cannot inspect or control them."
-		}
-		if env.Binding != req.Profile || environmentValue(env.Environment, "CODEX_HOME") != env.Home {
-			return ErrProfileIdentity
-		}
-		for _, s := range scope.Sessions {
-			if s.Profile == nil || *s.Profile != req.Profile || s.CLI != "codex" {
+	var projectDir string
+	withProfile := func(ctx context.Context, operation profileClientOperation, fn func(profileClientScope) error) error {
+		return service.WithProfileClient(ctx, profileClientRequest{Binding: req.Profile}, operation, func(scope profileClientScope) error {
+			env := scope.Environment
+			result.ProfileName, result.Home = env.ProfileName, env.Home
+			if env.Kind == profileExisting && result.Detail == "" {
+				result.Detail = "Existing environment: external Codex clients may share this login; Harbor cannot inspect or control them."
+			}
+			if env.Binding != req.Profile || environmentValue(env.Environment, "CODEX_HOME") != env.Home {
 				return ErrProfileIdentity
 			}
-		}
-		// Even status must not accidentally consult a global keychain before the
-		// client runtime policy is enabled by the Profile implementation.
-		if !env.Executable {
-			return ErrProfileNotReady
-		}
-		tool, err := codexAuthProgram()
-		if err != nil {
-			if req.Action == "inspect" {
-				result.State = "unavailable"
+			projectDir = ""
+			for _, s := range scope.Sessions {
+				if s.Profile == nil || *s.Profile != req.Profile || s.CLI != "codex" {
+					return ErrProfileIdentity
+				}
+				if s.ID == req.sessionID {
+					projectDir = s.WorkingDirectory
+				}
 			}
+			if req.sessionID != "" && projectDir == "" {
+				return fmt.Errorf("cannot verify the project directory for Codex session %s", req.sessionID)
+			}
+			if err := requireCodexFileBackend(ctx, env, req.Action, projectDir); err != nil {
+				result.State = "unavailable"
+				return err
+			}
+			return fn(scope)
+		})
+	}
+	var scope profileClientScope
+	var inputs []codexUsageInput
+	renewalAttempted := false
+	var loginEnv profileClientEnvironment
+	capture := func(ctx context.Context, current profileClientScope) error {
+		scope = current
+		auth, err := readProfileAccounts(current.Environment, &result)
+		if err != nil {
 			return err
 		}
+		if req.Action == "refresh-usage" && result.State == "expired" && !renewalAttempted {
+			renewalAttempted = true
+			if err := renewProfileCodexLogin(ctx, current, &result, false, projectDir); err != nil {
+				result.RenewalWarning = err.Error()
+			}
+			auth, err = readProfileAccounts(current.Environment, &result)
+			if err != nil {
+				return err
+			}
+		}
+		inputs = captureCodexUsage(current.Environment.Home, auth, result.Accounts)
+		return nil
+	}
+	err := withProfile(ctx, operation, func(current profileClientScope) error {
+		env := current.Environment
 		switch req.Action {
 		case "inspect":
-			return readProfileAccounts(ctx, tool, env, &result)
+			_, err := readProfileAccounts(env, &result)
+			return err
 		case "prepare-login":
-			if err := readProfileAccounts(ctx, tool, env, &result); err != nil || result.State != "expired" {
+			if _, err := readProfileAccounts(env, &result); err != nil || result.State != "expired" {
 				return err
 			}
-			return renewProfileCodexLogin(ctx, tool, scope, &result, false)
-		case "usage":
-			list, err := listProfileAccounts(ctx, tool, env, "--api")
-			result.Accounts = list.Accounts
-			return err
-		case "refresh-usage":
-			return refreshProfileCodexUsage(ctx, tool, scope, &result)
-		case "reset":
-			return resetProfileAccount(ctx, tool, env, req.Selected)
-		}
-		// Sync the current credential with upstream's saved collection before logout.
-		// This is an explicit mutation action, not a Harbor credential backup.
-		if req.Action == "signed-out" {
-			if err := readProfileAccounts(ctx, tool, env, &result); err != nil {
-				return err
-			}
-			if result.State != "selected" && result.State != "expired" && result.State != "signed-out" {
-				return errors.New("current login is unconfirmed; repair it before signing out")
-			}
-		}
-		if req.Action == "switch" {
-			list, err := listProfileAccounts(ctx, tool, env, "--skip-api")
-			if err != nil {
-				return err
-			}
-			if !list.hasKey(req.Selected) {
-				return errors.New("the saved login is no longer in this Profile")
-			}
-		}
-		selected := req.Selected
-		if req.Action == "login" {
-			if req.login.profile != req.Profile || req.login.key == "" {
-				return ErrProfileIdentity
-			}
-			selected = req.login.key
-		}
-		var cmd *exec.Cmd
-		switch req.Action {
-		case "login", "switch":
-			cmd = exec.CommandContext(ctx, tool, "switch", selected, "--json", "--no-restart-daemon")
+			return renewProfileCodexLogin(ctx, current, &result, false, projectDir)
+		case "usage", "refresh-usage", "reset":
+			return capture(ctx, current)
+		case "remove":
+			return removeProfileSavedLogin(ctx, env, req, &result, projectDir)
 		case "signed-out":
-			codex, err := profileAccountCodex(env)
-			if err != nil {
-				return err
-			}
-			args := append(append([]string{}, env.Arguments...), "logout")
-			cmd = exec.CommandContext(ctx, codex, args...)
-		}
-		cmd.Env, cmd.Dir = env.Environment, env.Home
-		if req.Action == "login" {
-			if _, err := accountIdleSessions(ctx, scope.Sessions); err != nil {
-				return err
-			}
-			if _, err := listProfileAccounts(ctx, tool, env, "--skip-api"); err != nil {
-				return err
-			}
-			importCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-			importLogin := exec.CommandContext(importCtx, tool, "import", filepath.Join(req.login.home, "auth.json"))
-			importLogin.Env, importLogin.Dir = env.Environment, env.Home
-			importErr := importLogin.Run()
-			cancel()
-			if importErr != nil {
-				return errors.New("codex-auth could not save the authorized login")
-			}
-			list, err := listProfileAccounts(ctx, tool, env, "--skip-api")
-			if err != nil || !list.hasKey(selected) {
-				return errors.New("codex-auth did not confirm the newly saved login")
+			return logOutProfileLocally(ctx, current, req, &result, projectDir)
+		case "login":
+			if req.login == nil {
+				loginEnv = env
+				return nil
 			}
 		}
-		live, err := accountIdleSessions(ctx, scope.Sessions)
-		if err != nil {
-			return err
-		}
-		finishStatusLineChange, err := beginStatusLineAccountChange(live, env.Home)
-		if err != nil {
-			return fmt.Errorf("could not invalidate the Harbor status line account: %w", err)
-		}
-		defer func() { finishStatusLineChange(result.Sessions) }()
-		actionErr := cmd.Run()
-		readErr := readProfileAccounts(context.WithoutCancel(ctx), tool, env, &result)
-		if actionErr != nil {
-			return errors.New("account action cancelled or failed; the displayed state was reread, running identities remain unconfirmed")
-		}
-		if readErr != nil {
-			return readErr
-		}
-		if req.Action == "signed-out" && result.State != "signed-out" {
-			return errors.New("Codex did not confirm sign-out; repair this Profile's login")
-		}
-		if req.Action != "signed-out" && (result.Selected != selected || (result.State != "selected" && result.State != "expired")) {
-			return errors.New("Codex did not confirm the selected login")
-		}
-		if result.State == "expired" && len(live) == 0 {
-			if err := renewProfileCodexLogin(ctx, tool, scope, &result, false); err != nil {
-				return err
-			}
-		}
-		for _, s := range live {
-			result.Sessions = append(result.Sessions, applyRunningCodexLogin(ctx, s, result))
-		}
-		if result.State == "expired" {
-			// The owned servers' account reload and quota read can also renew
-			// the login. Verify what they actually left on disk.
-			if err := readProfileAccounts(context.WithoutCancel(ctx), tool, env, &result); err != nil {
-				return err
-			}
-			if result.Selected != selected || result.State != "selected" {
-				return errCodexLoginNotRenewed
-			}
-		}
-		return nil
-	})
-	return result, err
-}
-
-func authorizeCodexLogin(ctx context.Context, service applicationService, binding profileBinding, in io.Reader, out, diagnostic io.Writer) (*stagedCodexLogin, error) {
-	var env profileClientEnvironment
-	err := service.WithProfileClient(ctx, profileClientRequest{Binding: binding}, profileAccountMutation, func(scope profileClientScope) error {
-		env = scope.Environment
-		if env.Binding != binding || environmentValue(env.Environment, "CODEX_HOME") != env.Home {
-			return ErrProfileIdentity
-		}
-		return nil
+		return switchProfileCodexLogin(ctx, current, req, &result, projectDir)
 	})
 	if err != nil {
-		return nil, err
+		return result, err
 	}
-	tool, err := codexAuthProgram()
+	if loginEnv.Home != "" {
+		result.login, err = authorizeCodexLogin(ctx, loginEnv, req.Profile, in, out, diagnostic)
+		return result, err
+	}
+	if req.Action != "usage" && req.Action != "refresh-usage" && req.Action != "reset" {
+		return result, nil
+	}
+	client, err := newCodexUsageClient(ctx, scope.Environment.Environment)
+	if err != nil {
+		return result, err
+	}
+	defer client.CloseIdleConnections()
+	if req.Action == "reset" {
+		for i, row := range result.Accounts {
+			if row.Key == req.Selected && inputs[i].err == nil && inputs[i].auth.accessToken != "" {
+				input := inputs[i]
+				result.ResetOutcome, err = redeemCodexResetCredit(ctx, client, input.auth, func() error {
+					return withProfile(ctx, profileInspect, func(latest profileClientScope) error {
+						reg, err := readCodexAccountRegistry(latest.Environment.Home)
+						if err != nil {
+							return err
+						}
+						if input.path != filepath.Join(latest.Environment.Home, "auth.json") && reg.index(req.Selected) < 0 {
+							return errors.New("the saved login is no longer in this Profile")
+						}
+						return input.auth.verify(input.path)
+					})
+				})
+				return result, err
+			}
+		}
+		return result, errors.New("the selected login has no verified ChatGPT credential")
+	}
+	fetchCodexAccountUsage(ctx, client, inputs, result.Accounts)
+	if req.Action == "refresh-usage" && !renewalAttempted && result.State == "selected" {
+		for _, row := range result.Accounts {
+			if row.Key != result.Selected || !row.Usage.unauthorized() || row.Usage.Refresh.ErrorCode != "token_expired" {
+				continue
+			}
+			selected := result.Selected
+			before := result
+			err := withProfile(ctx, profileAccountMutation, func(latest profileClientScope) error {
+				if _, err := readProfileAccounts(latest.Environment, &result); err != nil {
+					return err
+				}
+				if result.Selected != selected {
+					return errors.New("the current Codex login changed during the usage lookup")
+				}
+				if err := renewProfileCodexLogin(ctx, latest, &result, true, projectDir); err != nil {
+					return err
+				}
+				return capture(ctx, latest)
+			})
+			if err != nil {
+				result = before
+				result.RenewalWarning = err.Error()
+			} else {
+				fetchCodexAccountUsage(ctx, client, inputs, result.Accounts)
+			}
+			break
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
+	if req.cacheUsage {
+		err = withProfile(ctx, profileAccountMutation, func(latest profileClientScope) error {
+			return cacheCodexUsage(ctx, latest.Environment.Home, inputs, result.Accounts)
+		})
+		if err != nil {
+			result.UsageCacheWarning = "Could not save the quota cache: " + err.Error()
+		}
+	}
+	return result, nil
+}
+
+func readProfileAccounts(env profileClientEnvironment, result *profileAccountResult) (codexAuthFile, error) {
+	reg, err := readCodexAccountRegistry(env.Home)
+	if err != nil {
+		result.State, result.Selected = "unavailable", ""
+		return codexAuthFile{}, err
+	}
+	auth, err := readCodexAuthFile(filepath.Join(env.Home, "auth.json"))
+	if err != nil {
+		result.State, result.Selected = "unconfirmed", ""
+		return auth, err
+	}
+	reg.project(auth, result)
+	if selected := profileCodexExternalAuth(env); selected != "" {
+		result.State, result.Selected = "unconfirmed", ""
+		for i := range result.Accounts {
+			result.Accounts[i].Active = false
+		}
+		result.Detail = "The Profile supplies " + selected + ". Review it before choosing Magpie."
+	}
+	return auth, nil
+}
+
+func profileCodexExternalAuth(env profileClientEnvironment) string {
+	for _, name := range []string{"CODEX_API_KEY", "CODEX_ACCESS_TOKEN"} {
+		if strings.TrimSpace(environmentValue(env.Environment, name)) != "" {
+			return name
+		}
+	}
+	for _, name := range []string{"OPENAI_FEDERATION_RULE_ID", "OPENAI_IDENTITY_TOKEN_FILE", "OPENAI_IDENTITY_TOKEN_SOURCE", "OPENAI_SPIFFE_AUDIENCE", "OPENAI_SPIFFE_ID"} {
+		for _, entry := range env.Environment {
+			if strings.HasPrefix(entry, name+"=") {
+				return name
+			}
+		}
+	}
+	return ""
+}
+
+func removeProfileSavedLogin(ctx context.Context, env profileClientEnvironment, req codexAccountRequest, result *profileAccountResult, projectDir string) error {
+	if !validSavedAccountKey(req.Selected) {
+		return errors.New("Remove saved login requires one complete account_key")
+	}
+	if selector := profileCodexExternalAuth(env); selector != "" {
+		return fmt.Errorf("cannot verify the current login before removal: this Profile supplies %s", selector)
+	}
+	unlock, err := lockCodexAuthCommit(ctx, env.Home)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := requireCodexFileBackend(ctx, env, req.Action, projectDir); err != nil {
+		return err
+	}
+	reg, err := readCodexAccountRegistry(env.Home)
+	if err != nil {
+		return err
+	}
+	auth, err := readCodexAuthFile(filepath.Join(env.Home, "auth.json"))
+	if err != nil {
+		return err
+	}
+	if auth.info != nil && auth.row.Key == "" && auth.apiKeyHash == "" {
+		return errors.New("the current Codex credential has an unconfirmed identity")
+	}
+	reg.project(auth, result)
+	return removeCodexSavedLogin(ctx, env.Home, req, reg, auth, result)
+}
+
+func logOutProfileLocally(ctx context.Context, scope profileClientScope, req codexAccountRequest, result *profileAccountResult, projectDir string) error {
+	env := scope.Environment
+	if selector := profileCodexExternalAuth(env); selector != "" {
+		return fmt.Errorf("local logout requires file-backed authentication; this Profile supplies %s", selector)
+	}
+	before, err := readProfileAccounts(env, result)
+	if err != nil {
+		return err
+	}
+	if req.Selected == "" || req.Selected != before.row.Key {
+		return errors.New("the current Codex login changed; review Log out locally again")
+	}
+	codex, err := profileAccountCodex(env)
+	if err != nil {
+		return err
+	}
+	live, err := accountIdleSessions(ctx, scope.Sessions)
+	if err != nil {
+		return err
+	}
+	mask, finish, err := prepareStatusLineAccountChange(live)
+	if err != nil {
+		return fmt.Errorf("prepare the Harbor status line account counters: %w", err)
+	}
+	cleared, unchanged, err := commitCodexLocalLogout(ctx, env, req, result, mask, projectDir)
+	defer func() { finish(result.Sessions, unchanged) }()
+	if err != nil {
+		_, readErr := readProfileAccounts(env, result)
+		if cleared && result.State == "signed-out" {
+			result.State = "unconfirmed"
+		}
+		return errors.Join(err, readErr)
+	}
+	if current, err := readProfileAccounts(env, result); err != nil || current.info != nil {
+		return errors.Join(errors.New("auth.json was cleared, then the current Codex credential changed"), err)
+	}
+
+	verifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(verifyCtx, codex, append(profilePolicyArguments(env), "login", "status")...)
+	cmd.Env, cmd.Dir = env.Environment, env.Home
+	status, statusErr := cmd.CombinedOutput()
+	if _, err := readProfileAccounts(env, result); err != nil {
+		return fmt.Errorf("auth.json was cleared but local sign-out could not be verified: %w", err)
+	}
+	if result.Selected != "" {
+		return errors.New("auth.json was cleared, then the current Codex login changed; the new credential was retained")
+	}
+	var exit *exec.ExitError
+	if result.State != "signed-out" || !errors.As(statusErr, &exit) || exit.ExitCode() != 1 ||
+		!slices.Contains(strings.Split(strings.TrimSpace(string(status)), "\n"), "Not logged in") {
+		result.State = "unconfirmed"
+		return errors.New("auth.json was cleared, but official Codex login status could not verify local sign-out")
+	}
+	for _, s := range live {
+		result.Sessions = append(result.Sessions, applyRunningCodexLogin(verifyCtx, s, *result))
+	}
+	return nil
+}
+
+func switchProfileCodexLogin(ctx context.Context, scope profileClientScope, req codexAccountRequest, result *profileAccountResult, projectDir string) error {
+	env := scope.Environment
+	if selector := profileCodexExternalAuth(env); selector != "" {
+		return fmt.Errorf("account switching requires file-backed authentication; this Profile supplies %s", selector)
+	}
+	if req.login != nil && (req.login.profile != req.Profile || req.login.key == "") {
+		return ErrProfileIdentity
+	}
+	live, err := accountIdleSessions(ctx, scope.Sessions)
+	if err != nil {
+		return err
+	}
+	mask, finish, err := prepareStatusLineAccountChange(live)
+	if err != nil {
+		return fmt.Errorf("prepare the Harbor status line account counters: %w", err)
+	}
+	unchanged := false
+	defer func() { finish(result.Sessions, unchanged) }()
+	selected := req.Selected
+	if req.login != nil {
+		selected = req.login.key
+	}
+	if !validSavedAccountKey(selected) {
+		return errors.New("switch requires one complete account_key")
+	}
+	unchanged, err = commitCodexAccountSwitch(ctx, env, req, selected, mask, projectDir)
+	_, readErr := readProfileAccounts(env, result)
+	if err != nil || readErr != nil {
+		return errors.Join(err, readErr)
+	}
+	if result.Selected != selected {
+		return errors.New("Codex did not confirm the selected login")
+	}
+	ctx = context.WithoutCancel(ctx)
+	if result.State == "expired" && len(live) == 0 {
+		return renewProfileCodexLogin(ctx, scope, result, false, projectDir)
+	}
+	for _, s := range live {
+		result.Sessions = append(result.Sessions, applyRunningCodexLogin(ctx, s, *result))
+	}
+	if len(live) > 0 {
+		if err := syncRenewedCodexLogin(ctx, env, selected, result, projectDir); err != nil {
+			return err
+		}
+		if result.State != "selected" {
+			return errCodexLoginNotRenewed
+		}
+	}
+	return nil
+}
+
+func authorizeCodexLogin(ctx context.Context, env profileClientEnvironment, binding profileBinding, in io.Reader, out, diagnostic io.Writer) (*stagedCodexLogin, error) {
+	if selector := profileCodexExternalAuth(env); selector != "" {
+		return nil, fmt.Errorf("account authorization requires file-backed authentication; this Profile supplies %s", selector)
+	}
+	codex, err := profileAccountCodex(env)
 	if err != nil {
 		return nil, err
 	}
 	home, err := os.MkdirTemp(env.Runtime, "account-login-")
 	if err != nil {
-		return nil, errors.New("could not prepare a private Codex login directory")
+		return nil, fmt.Errorf("prepare a private Codex login directory: %w", err)
 	}
 	login := &stagedCodexLogin{profile: binding, home: home}
 	defer func() {
@@ -352,26 +546,21 @@ func authorizeCodexLogin(ctx context.Context, service applicationService, bindin
 			login.close()
 		}
 	}()
-	env.Home = home
-	if len(env.Arguments) == 0 {
-		env.Arguments = []string{"-c", `cli_auth_credentials_store="file"`}
+	args := append(profilePolicyArguments(env), "-c", `cli_auth_credentials_store="file"`, "login")
+	cmd := exec.CommandContext(ctx, codex, args...)
+	cmd.Env, cmd.Dir = replaceEnvironment(env.Environment, map[string]*string{"CODEX_HOME": &home}), home
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = in, out, diagnostic
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("Codex login cancelled or failed: %w", err)
 	}
-	env.Environment = replaceEnvironment(env.Environment, map[string]*string{"CODEX_HOME": &home})
-	childEnv, cleanup, err := accountLoginEnvironment(env)
+	auth, err := readCodexAuthFile(filepath.Join(home, "auth.json"))
 	if err != nil {
 		return nil, err
 	}
-	defer cleanup()
-	cmd := exec.CommandContext(ctx, tool, "login")
-	cmd.Env, cmd.Dir, cmd.Stdin, cmd.Stdout, cmd.Stderr = childEnv, home, in, out, diagnostic
-	if err := cmd.Run(); err != nil {
-		return nil, errors.New("Codex login cancelled or failed; the Profile login was not changed")
+	if auth.row.Key == "" || (auth.row.Expires != nil && *auth.row.Expires <= time.Now().Unix()) {
+		return nil, errors.New("Codex did not confirm a fresh ChatGPT login in the staged home")
 	}
-	result := profileAccountResult{}
-	if err := readProfileAccounts(ctx, tool, env, &result); err != nil || result.State != "selected" {
-		return nil, errors.New("Codex did not confirm the new ChatGPT login; the Profile login was not changed")
-	}
-	login.key = result.Selected
+	login.key = auth.row.Key
 	return login, nil
 }
 
@@ -487,141 +676,22 @@ func applyRunningCodexLogin(ctx context.Context, s session, result profileAccoun
 	return outcome
 }
 
-func resetProfileAccount(ctx context.Context, tool string, env profileClientEnvironment, selected string) error {
-	list, err := listProfileAccounts(ctx, tool, env, "--skip-api")
-	if err != nil {
-		return err
-	}
-	// codex-auth tries the exact registry key before its other selector forms.
-	if !list.hasKey(selected) {
-		return errors.New("the saved login is no longer in this Profile")
-	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, tool, "reset", selected)
-	cmd.Env, cmd.Dir = env.Environment, env.Home
-	if err := cmd.Run(); err != nil {
-		return errors.New("codex-auth did not confirm the reset")
-	}
-	return nil
+func hasSavedAccount(accounts []savedCodexAccount, key string) bool {
+	return key != "" && slices.ContainsFunc(accounts, func(account savedCodexAccount) bool { return account.Key == key })
 }
 
-type savedAccountList struct {
-	Version  int                 `json:"schema_version"`
-	Active   string              `json:"active_account_key"`
-	Accounts []savedCodexAccount `json:"accounts"`
-}
-
-func (list savedAccountList) hasKey(key string) bool {
-	return key != "" && slices.ContainsFunc(list.Accounts, func(account savedCodexAccount) bool { return account.Key == key })
-}
-
-func listProfileAccounts(ctx context.Context, tool string, env profileClientEnvironment, flag string) (savedAccountList, error) {
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, tool, "list", flag, "--json")
-	cmd.Env = env.Environment
-	cmd.Dir = env.Home
-	data, err := cmd.Output()
-	if err != nil {
-		if ctx.Err() != nil {
-			return savedAccountList{}, ctx.Err()
-		}
-		return savedAccountList{}, errors.New("codex-auth could not read saved account data")
-	}
-	var list savedAccountList
-	if json.Unmarshal(data, &list) != nil || list.Version != 1 {
-		return savedAccountList{}, errors.New("incompatible codex-auth account response; reinstall the pinned tool")
-	}
-	if flag == "--api" {
-		checked := time.Now()
-		for _, account := range list.Accounts {
-			if account.Usage.current() {
-				account.Usage.CheckedAt = checked
-			}
-		}
-	}
-	return list, nil
-}
-
-func readProfileAccounts(ctx context.Context, tool string, env profileClientEnvironment, result *profileAccountResult) error {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	list, err := listProfileAccounts(ctx, tool, env, "--skip-api")
-	if err != nil {
-		result.State = "unavailable"
-		return err
-	}
-	result.Accounts = list.Accounts
-	result.Selected = ""
-	result.State = "unconfirmed"
-	// codex-auth retains a stale registry active key after official logout.
-	// A missing file alone is insufficient for Existing/keychain environments.
-	codex, err := profileAccountCodex(env)
-	if err != nil {
-		return err
-	}
-	cmd := exec.CommandContext(ctx, codex, append(append([]string{}, env.Arguments...), "login", "status")...)
-	cmd.Env = env.Environment
-	cmd.Dir = env.Home
-	status, err := cmd.CombinedOutput()
-	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if strings.Contains(string(status), "Not logged in") {
-			for i := range result.Accounts {
-				result.Accounts[i].Active = false
-			}
-			result.State = "signed-out"
-			return nil
-		}
-		return errors.New("official Codex login status is unavailable; no signed-out state assumed")
-	}
-	if !strings.Contains(string(status), "Logged in using ChatGPT") {
-		result.Detail = "Codex uses another authentication method; explicitly review it before choosing Magpie."
-		return nil
-	}
-	if info, err := os.Lstat(filepath.Join(env.Home, "auth.json")); err != nil || !info.Mode().IsRegular() {
-		return errors.New("Codex login is not confirmed in this Profile's file backend")
-	}
-	for _, a := range list.Accounts {
-		if a.Active && a.Key == list.Active && a.Key != "" {
+func (result *profileAccountResult) selectSavedAccount(key string) bool {
+	for _, a := range result.Accounts {
+		if a.Active && a.Key == key && a.Key != "" {
 			result.Selected = a.Key
 			result.State = "selected"
 			if a.Expires != nil && *a.Expires <= time.Now().Unix() {
 				result.State = "expired"
 			}
-			return nil
+			return true
 		}
 	}
-	return errors.New("Codex login and saved account selection are unconfirmed")
-}
-
-func accountLoginEnvironment(env profileClientEnvironment) ([]string, func(), error) {
-	if len(env.Arguments) == 0 {
-		return env.Environment, func() {}, nil
-	}
-	codex, err := profileAccountCodex(env)
-	if err != nil {
-		return nil, nil, err
-	}
-	dir, err := os.MkdirTemp(env.Runtime, "account-cli-")
-	if err != nil {
-		return nil, nil, err
-	}
-	cleanup := func() { _ = os.RemoveAll(dir) }
-	parts := []string{shellQuote(codex)}
-	for _, arg := range env.Arguments {
-		parts = append(parts, shellQuote(arg))
-	}
-	script := "#!/bin/sh\nexec " + strings.Join(parts, " ") + " \"$@\"\n"
-	if err = os.WriteFile(filepath.Join(dir, "codex"), []byte(script), 0700); err != nil {
-		cleanup()
-		return nil, nil, err
-	}
-	path := dir + string(os.PathListSeparator) + environmentValue(env.Environment, "PATH")
-	return replaceEnvironment(env.Environment, map[string]*string{"PATH": &path}), cleanup, nil
+	return false
 }
 
 // Resolve the native client from the captured environment (honoring Harbor custom/managed overrides).

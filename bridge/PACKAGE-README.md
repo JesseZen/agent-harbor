@@ -139,30 +139,53 @@ row. Highlight it and use `s` to select it so Codex can try renewal. If renewal
 fails, Accounts shows the selected login and offers reauthorization.
 Enter on a saved account opens Details. A ticket marks available
 reset cards. In Details, `u` opens a confirmation and `y` redeems one card
-through bundled codex-auth, which chooses the card.
+for that login. Harbor selects the available card with the earliest expiry and refreshes usage after the result.
 
 `n` adds and selects a login through official Codex. Highlight a saved account
-and press `s` to use it. Not signed in is in the same list: select it and
-press Enter, then confirm to sign out without deleting any saved account.
-`o` also opens that confirmation. The check mark shows the Profile's stored
+and press `s` to use it. Select **Not signed in** and press Enter, or press
+`o`, to review **Log out locally**. The review shows the Profile and its
+current workspace. Confirm with `y` or click **Log out locally**. Harbor
+saves the current credential in the Profile account pool, clears the file
+backend's `auth.json`, and checks Codex reports **Not signed in**. All
+saved logins stay available and no OAuth token is revoked. Keychain and
+other unverified backends return an error. The check mark shows the Profile's stored
 login. Accounts waits for affected Codex windows to finish their turns before
-changing it; Esc cancels the wait. If Herdr cannot verify a window's activity,
+changing it. Esc cancels the activity recheck or lock wait before the write begins. If Herdr cannot verify a window's activity,
 Accounts names that window and leaves the login unchanged. Existing environments
 may also affect external clients sharing that home.
+
+Press `x` on a saved Codex login or in Details to review **Remove saved
+login**. Inactive logins can be removed even when their quota lookup shows
+HTTP 401. To remove the current login, first log out locally or switch.
+Confirm with `y` or click **Remove saved login**. Enter or Esc cancels
+either confirmation. The CLI accepts one complete key from
+`ah accounts list --json`, with an explicit Profile or session scope.
+
+```sh
+ah accounts remove --profile PROFILE_ID ACCOUNT_KEY --yes --json
+```
+
+Harbor checks the file backend offline, confirms the target is inactive,
+writes and rereads the roster, then unlinks the exact snapshot and matching
+credential backups. List and removal launch no Codex process. Use `--usage`
+to request quotas over HTTPS without refreshing credentials. Missing backend
+configuration uses the Codex file default. Other configured backends are refused.
+
+Removal JSON includes `removed`, `account_key`, the Profile and any confirmed
+login state. `in_registry` and `snapshot_present` are true, false, or null
+when readback could not determine the state. `new_active_account_key` reports
+the disk marker and `registry_active_verified` reports whether the marker was
+verified. A partial failure exits nonzero with `error_code: state_uncertain`
+and the underlying error.
 
 Profile runtime and account integration are implemented together. The maintainer
 reported macOS manual acceptance on 2026-11-16; the [acceptance record](../docs/issues-19-20-acceptance.md)
 distinguishes that trial from the remaining detailed real-account, remote and
 native-platform validation matrix. Unbound records cannot mutate an ambient login.
 
-Packages include the unmodified codex-auth v0.4.0 release. No PATH installation
-or npm download is needed. The explicit `AGENT_HARBOR_CODEX_AUTH_BIN` override
-remains for development. Package builders supply the upstream release archive
-under `codex-auth/` in the dependencies directory; `codex-auth-assets.txt` pins
-the exact filenames and GitHub release-asset digests for all four targets.
-The archive checksum is verified before extraction; MIT notices travel in
-`licenses/codex-auth-MIT.txt`. Uninstall removes the package executable and
-preserves Codex/codex-auth account and conversation data in their client homes.
+Existing saved logins remain in `$CODEX_HOME/accounts/`. Harbor reads schema 4
+and normalizes schema 3 on write. Unsupported or corrupt rosters produce an
+error. Uninstall preserves account and conversation data in the client homes.
 
 ### Switching an open Codex window
 
@@ -176,9 +199,9 @@ Profile login and whether each affected window confirmed the switch. An idle
 older window does not prevent saving, but it may keep using the old login.
 For a window whose switch was not confirmed, reopen the same Conversation
 explicitly to use the stored login. Harbor never restarts a window for you.
-Selecting Not signed in changes the stored login, not a confirmed live sign-out.
-After Codex reports that it is signed out, Harbor keeps all saved logins and
-marks the Profile as Not signed in.
+Local sign-out marks the Profile as **Not signed in** after verification.
+An open window reports **Live sign-out was not verified**. Reopen the same
+Conversation explicitly to use the stored state.
 The refresh relies on an undocumented effect of `app/list`; Harbor checks the
 resulting identity instead of assuming all Codex versions reload it.
 

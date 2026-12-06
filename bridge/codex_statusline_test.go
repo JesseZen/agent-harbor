@@ -480,12 +480,13 @@ func TestCodexStatusLineAccountSwitch(t *testing.T) {
 }
 
 func TestCodexStatusLineAccountSwitchFirstRead(t *testing.T) {
-	t.Run("switched", func(t *testing.T) { testStatusLineAccountChange(t, true, "switched") })
-	t.Run("failed before writing auth", func(t *testing.T) { testStatusLineAccountChange(t, false, "") })
-	t.Run("unconfirmed after writing auth", func(t *testing.T) { testStatusLineAccountChange(t, true, "not confirmed") })
+	t.Run("switched", func(t *testing.T) { testStatusLineAccountChange(t, "wsB", "switched") })
+	t.Run("failed before writing auth", func(t *testing.T) { testStatusLineAccountChange(t, "wsA", "") })
+	t.Run("unconfirmed after writing auth", func(t *testing.T) { testStatusLineAccountChange(t, "wsB", "not confirmed") })
+	t.Run("local logout", func(t *testing.T) { testStatusLineAccountChange(t, "", "not confirmed") })
 }
 
-func testStatusLineAccountChange(t *testing.T, authChanged bool, outcome string) {
+func testStatusLineAccountChange(t *testing.T, accountAfter, outcome string) {
 	t.Helper()
 	root, home := t.TempDir(), t.TempDir()
 	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", root)
@@ -529,24 +530,32 @@ func testStatusLineAccountChange(t *testing.T, authChanged bool, outcome string)
 	// and the account generation published by the switch command.
 	p.accountRead.done = make(chan struct{})
 	check("Codex 5h 84%")
-	finish, err := beginStatusLineAccountChange([]session{s}, home)
+	mask, finish, err := prepareStatusLineAccountChange([]session{s})
 	if err != nil {
 		t.Fatal(err)
 	}
+	check("Codex 5h 84%")
+	mask()
 	check("Codex 5h —")
-	if authChanged {
-		writeAuth("wsB")
+	switch accountAfter {
+	case "":
+		if err := os.Remove(filepath.Join(home, "auth.json")); err != nil {
+			t.Fatal(err)
+		}
+	case "wsA":
+	default:
+		writeAuth(accountAfter)
 	}
 	var outcomes []accountSessionOutcome
 	if outcome != "" {
 		outcomes = append(outcomes, accountSessionOutcome{ID: s.ID, State: outcome})
 	}
-	finish(outcomes)
+	finish(outcomes, accountAfter == "wsA")
 	check("Codex 5h —") // First unprimed MCP read after the operation completes.
 	if odd := counter.load()%2 != 0; odd != (outcome == "not confirmed") {
 		t.Fatalf("unexpected account generation %d after outcome %q", counter.load(), outcome)
 	}
-	if !authChanged {
+	if accountAfter == "wsA" {
 		p.account.probeServer = func(context.Context, string, string) (string, *accountQuota, bool) {
 			quota := &accountQuota{AccountID: "wsA"}
 			quota.RateLimits.Primary = &accountWindow{UsedPercent: 16, Minutes: 300}
@@ -1407,4 +1416,39 @@ func flattenUiTree(node any) string {
 		return strings.Join(parts, "")
 	}
 	return ""
+}
+
+func TestCodexStatusLineAccountReselectExpiredLeavesGeneration(t *testing.T) {
+	root, home := t.TempDir(), t.TempDir()
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", root)
+	s := session{ID: "session", RunToken: "retry", CLI: "codex", Mode: "local",
+		CodexOptions: &codexOptions{StatusLine: "harbor"}, Profile: &profileBinding{WorkspaceID: "workspace"}}
+	counter, err := openStatusLineAccountGeneration(root, s.Profile.WorkspaceID, s.ID, s.RunToken, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Munmap(counter)
+	c := codexFixtureCredential("user", "a", "fixture", 1)
+	writeAccountFixture(t, filepath.Join(home, "auth.json"), c)
+	seedCodexAccountRegistry(t, home, "user::a", c, codexFixtureCredential("user", "b", "fixture", 4102444800))
+	for _, tc := range []struct {
+		key      string
+		replaced bool
+	}{{"user::a", false}, {"user::b", true}} {
+		mask, finish, err := prepareStatusLineAccountChange([]session{s})
+		if err != nil {
+			t.Fatal(err)
+		}
+		env := profileClientEnvironment{Home: home}
+		before, err := readCodexAuthFile(filepath.Join(home, "auth.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		unchanged, err := commitCodexAccountSwitch(t.Context(), env, codexAccountRequest{Action: "switch"}, tc.key, mask, "")
+		// Model an unconfirmed running window after the switch or a rejected renewal.
+		finish([]accountSessionOutcome{{ID: s.ID, State: "not confirmed"}}, unchanged)
+		if err != nil || (counter.load()%2 != 0) != tc.replaced || (before.verify(filepath.Join(home, "auth.json")) != nil) != tc.replaced {
+			t.Fatalf("switch to %s: generation %d, replaced=%v, err=%v", tc.key, counter.load(), tc.replaced, err)
+		}
+	}
 }

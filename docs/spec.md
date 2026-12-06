@@ -326,10 +326,32 @@ fallback files. The next `agy` process uses its normal login and connection.
 See the [Antigravity account specification](antigravity-cli-spec.md#手动-json-导入).
 
 Accounts selects the login for the displayed Profile's Codex home; Connections
-selects where model requests go. Accounts offers official login through bundled
-`codex-auth`, saved logins, and “Not signed in” in the same list. Sign-out
-requires confirmation, clears the Profile's current Codex login and retains
-all saved accounts. The check mark represents the Profile's current stored login.
+selects where model requests go. Accounts offers official `codex login`, saved
+logins, and “Not signed in” in the same list. **Log out locally** (`o` or Enter on “Not signed in”) identifies the Profile and current
+workspace before confirmation. Under the Profile lock, Harbor checks the
+same current identity and requires a verified Codex file credential backend.
+Harbor saves the current credential in the Profile account pool and unlinks
+`auth.json` under `auth.lock` and `auth.json.lock`. Once those locks are released,
+Harbor checks `codex login status` and rereads the file state. Saved logins
+remain available, and Harbor sends no OAuth revocation request. A non-file backend, ambiguous
+identity, abnormal file, or failed readback is an error. The check mark
+represents the Profile's current stored login.
+
+**Remove saved login** (`x` in the Codex list or Details) confirms the Profile,
+email, and workspace or plan. The target is one complete `account_key`,
+including when its quota request returns HTTP 401. The current login must
+first be changed or logged out locally. Harbor checks the credential backend
+offline. Missing configuration uses the Codex file default. Inspect and removal
+start no Codex process and make no network request. Removal atomically writes
+and rereads `$CODEX_HOME/accounts/registry.json` before unlinking the exact
+snapshot and its identity-matched backups. A signed-out Profile clears stale
+registry active markers on removal. Partial failure reports `state_uncertain`,
+the underlying error, and the verified roster, active marker and snapshot state.
+The pool reads schema 4 and normalizes schema 3 on write, preserving unknown
+fields. Account directories are private and credential files require mode 0600.
+Removal takes no action against running windows.
+The CLI equivalent is
+`ah accounts remove (--profile PROFILE_ID | --session SESSION_ID) ACCOUNT_KEY --yes [--json]`.
 
 New Native and signed-in caller-only Magpie Codex runs use a private official
 App Server automatically, without a switch or version allowlist. If the server
@@ -338,8 +360,8 @@ Magpie API sessions do not start a dedicated server or block account changes.
 
 Account changes coordinate with launch. Herdr activity is trusted only for a
 verified foreground run in the captured Profile, independently of its saved
-Conversation identity. A busy window defers the change and the user can cancel
-the wait. Unknown activity prevents writing the login and names the window.
+Conversation identity. A busy window defers the change. Esc cancels through
+the automatic recheck and credential lock wait until the operation starts writing. Unknown activity prevents writing the login and names the window.
 Adding a login completes authorization in a private temporary home before this
 check. Harbor rechecks before writing the login and before requesting a refresh;
 these checks cannot lock out new input to Codex.
@@ -348,15 +370,15 @@ Harbor reports the stored login separately from each affected window's result.
 `app/list` refresh uses an undocumented Codex side effect. Verify the selected
 identity in the owned App Server before reporting a live switch. A verified idle older window without a dedicated server does not block saving.
 Older windows, `--no-daemon` fallback windows, failed refreshes and live
-sign-out are reported honestly as not confirmed. Do not restart any window
+sign-out are reported as not confirmed. After local sign-out, Harbor's status
+line masks the old official quota in an affected run. Do not restart any window
 automatically or change its Conversation, model, or connection.
 Magpie keeps its providers and does not rotate the caller's official account.
 Opening Accounts loads saved Codex logins for the selected Profile and
 automatically refreshes 5-hour and weekly availability and reset cards
-through bundled codex-auth. The Codex band shows when Harbor is checking logins
+through the official ChatGPT HTTPS endpoints using the Profile proxy settings. The Codex band shows when Harbor is checking logins
 or refreshing quotas. Previous quota stays visible in a muted style while the
-query runs. On a fresh popup, Harbor can also show a saved quota snapshot from
-codex-auth. A row without prior quota or a reported failure shows Checking
+query runs. On a fresh popup, Harbor can also show a saved quota snapshot from the Profile account pool. A row without prior quota or a reported failure shows Checking
 while it waits. Details shows when Harbor last checked the quota or when its
 cached snapshot was saved. HTTP 401, timeouts, and quota request failures
 appear on the affected row and stay visible during a retry until the next
@@ -368,7 +390,7 @@ the current login if its access token has expired locally or the usage endpoint
 explicitly identifies it as expired. Saved inactive logins keep their own
 credentials. Selecting an expired saved login lets Codex try to renew it in
 the Profile that owns it. An explicit confirmation in Details redeems one card for
-that saved account through codex-auth, which selects the card. Harbor
+that saved account. Harbor selects the available card with the earliest expiry and
 refreshes the account list after the operation.
 Profile-bound execution is implemented and received maintainer-reported macOS
 manual acceptance on 2026-11-16. The [acceptance record](issues-19-20-acceptance.md)

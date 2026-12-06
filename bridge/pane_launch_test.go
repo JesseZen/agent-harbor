@@ -271,11 +271,7 @@ exit 0
 	}
 	srv.setPane("w1:p9", true)
 
-	// Fake codex-auth (signed-out API-only) and fake codex app-server config pipe.
-	selector := filepath.Join(b.root, "account-selector")
-	if err := os.WriteFile(selector, []byte("#!/bin/sh\nprintf '%s\\n' '{\"schema_version\":1,\"accounts\":[]}'\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
+	// The empty account pool selects API-only; fake the Codex App Server config pipe.
 	writeNativeClientFixture(filepath.Join(b.root, "bin", "codex"), []byte(`#!/bin/sh
 if [ "$1" = "login" ]; then
   echo 'Not logged in'
@@ -317,7 +313,6 @@ exit 0
 	defer magpie.Close()
 
 	b.env = append(b.env,
-		"AGENT_HARBOR_CODEX_AUTH_BIN="+selector,
 		"AGENT_HARBOR_HERDR_BIN="+herdrBin,
 		"HARBOR_FIXTURE_APP_SERVER=1",
 		"HERDR_SOCKET_PATH="+srv.socket,

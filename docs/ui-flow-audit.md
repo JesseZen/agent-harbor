@@ -31,6 +31,16 @@ macOS arm64 使用隔离 Herdr/tmux 验证外层 `160×45`、`100×30`、`80×24
 - Connections 在托管实例摘要提供 WebSocket 状态行和固定底栏 `v`。macOS arm64 的隔离 Herdr/tmux 复测覆盖四种外层尺寸和实际托管 Magpie 重启。外部实例保持地址去重并沿用已有的管理入口。
 - 选中已验证的托管网关时，41 列弹窗的底栏首行同时提供 `↵ Manage` 和 `v Codex WebSocket`。Go 回归验证了两处热区，隔离 Herdr/tmux 在外层 80×24 实际点击了两个入口。
 
+## Codex 本地登出与删除已保存登录（2026-12-06）
+
+当前账号池由 Harbor 原生读写（已移除外部 `codex-auth` 二进制）。列表和删除通过离线配置校验，删除先读回名册再清理目标快照。登出在 `Profile → auth.lock → auth.json.lock` 双锁内重验身份，Esc 可取消忙窗口自动复查和锁等待。
+
+`o` 和 `Not signed in` 行打开 **Log out locally**，确认显示当前 Profile 和实际正在使用的 workspace。底栏 `y` 或点击确认，Enter 或 Esc 取消。忙窗口保留等待与取消，活动未知时拒绝写入，完成后逐窗显示 `Live sign-out was not verified`。
+
+Codex 已保存账号行与 Details 的 `x` 打开 **Remove saved login**。HTTP 401 行仍可删除，当前登录需先切换或本地登出。确认固定绑定 Profile 与完整 `account_key`。读回更新名册并保留其他行额度，旧刷新回包会被丢弃。
+
+macOS arm64 隔离 Herdr 0.9.5 / tmux 3.6b 使用原生 Codex 0.174.0、Magpie 候选与无 `codex-auth` 的原生 Go 候选包，已复测 `--saved-only`（外层 160×45、100×30、80×24、60×24：原生登出对照 1 次撤销、Harbor 路径 0 次撤销、同邮箱双 workspace 可用与 401 删除、CLI JSON）、`--renewal`（非活跃 401、主动续期与联合 Magpie 会话）以及 `--live-switch native` / `--live-switch magpie`（忙时取消、等待后切号、同窗口同会话续跑）。Linux、远端与真实 ChatGPT 账号仍待验。 [弹窗验收](../bridge/tests/README.md#accounts-popup)
+
 ## CNB 实机渲染整改（2026-12-04）
 
 基于 `1098a21` 的工作树已修复回滚选项和凭据标签裁切、恢复候选证据排序、移除影响提示、Hook 过期校验、Sessions 树密度与详情右框，并精简 Extensions、Connections、New session / Options、CLI clients、Settings、Accounts 和 Profiles 的显示。ASCII 滚动条使用 `|` 和 `:`。
@@ -678,13 +688,13 @@ macOS arm64 用真实 Codex 0.172.0、Herdr 0.9.5、tmux 和随包 codex-auth 0.
 
 ## Accounts 登录被阻止（2026-11-19）
 
-已修复：同一 Profile 的会话活动无法确认时，登录仍在调用 codex-auth 前被阻止。结果页先说明哪个会话阻止了操作及原因；未检查登录时不显示 `Login: unconfirmed`。返回 Accounts 保留原账号和额度；若操作已开始并实际重查，则使用重查结果。
+已修复：同一 Profile 的会话活动无法确认时，凭证写入会被阻止。结果页先说明哪个会话阻止了操作及原因；未检查登录时不显示 `Login: unconfirmed`。返回 Accounts 保留原账号和额度；若操作已开始并实际重查，则使用重查结果。
 
 macOS arm64 隔离 Herdr/tmux 用合成账号在 dev.7 复现返回后账号行消失，在修复版本的 160×45、100×30、80×24、60×24 验证提示和返回流程。保留合成 ANSI；未提交真实账号授权，也未停止用户会话。
 
 ## Accounts 重开弹窗的额度刷新（2026-11-18）
 
-已修复。新弹窗在 API 查完前显示 codex-auth 的同账号缓存或本地额度快照。已显示的 API 额度优先保留到新结果到达。缺少快照的窗口在等待时显示 `...`，完成后仍无数据才显示 `N/A`。兑现重置卡继续要求 API 当前结果。
+已修复。新弹窗在 API 查完前显示账号池的同账号缓存或本地额度快照。已显示的 API 额度优先保留到新结果到达。缺少快照的窗口在等待时显示 `...`，完成后仍无数据才显示 `N/A`。兑现重置卡继续要求 API 当前结果。
 
 macOS arm64 的隔离 Herdr 弹窗在 160×45、100×30、80×24、60×24 使用合成 codex-auth 数据验证首次进入、切页回来和延迟刷新，宽屏也验证退出并重开弹窗。Go 回归覆盖无缓存、缓存与本地数据，以及保留已显示的 API 额度。真实账号此次未验。
 
@@ -700,7 +710,7 @@ macOS arm64 使用 Herdr 0.9.5、隔离 tmux 和合成 codex-auth 响应，在�
 
 ## Accounts 额度（2026-11-18）
 
-Accounts 先显示当前 Profile 的 Codex 保存账号，再通过 codex-auth 批量刷新 5 小时余量、7 天余量和重置卡。缺失或刷新失败的窗口显示 N/A，详情中显示账号级错误。列表的 ↻ 表示服务返回了可用卡。方向键选择，Enter 或点击打开详情。详情展示账号、套餐、可用卡数和到期时间。按 u 后用 y 确认，codex-auth 为该账号选卡并兑换，随后 Harbor 自动重查。Claude Code 和 Antigravity 仍为占位入口。
+Accounts 先显示当前 Profile 的 Codex 保存账号，再从官方端点批量刷新 5 小时余量、7 天余量和重置卡。缺失或刷新失败的窗口显示 N/A，详情中显示账号级错误。列表的 ↻ 表示服务返回了可用卡。方向键选择，Enter 或点击打开详情。详情展示账号、套餐、可用卡数和到期时间。按 u 后用 y 确认，Harbor 为该账号选卡并兑换，随后 Harbor 自动重查。Claude Code 和 Antigravity 仍为占位入口。
 
 macOS arm64 使用隔离 Herdr 0.9.5、Codex 0.169.0、codex-auth 0.4.0 和模拟额度服务，在 160×45、100×30、80×24、60×24 检查实际弹窗。验证详情值列与右边框对齐、卡片日期解析、取消、兑换备用账号的模拟卡、重查及单行失败。真实 ChatGPT 账号和其他平台尚未验证。
 

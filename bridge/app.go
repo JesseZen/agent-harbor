@@ -181,8 +181,11 @@ type harborModel struct {
 	nativeReview           string
 	accountResult          string
 	accountWaiting         *accountExec
+	accountRetryInFlight   bool
+	accountQuitAfter       *accountExec
 	accountWaitReason      string
 	accountProfile         *profileBinding
+	accountSessionID       string
 	accountGeneration      uint64
 	accountSnapshot        *profileAccountResult
 	accountCache           map[profileBinding]profileAccountResult
@@ -191,6 +194,7 @@ type harborModel struct {
 	accountSpinner         uiSpinner
 	accountRow             string
 	accountListScroll      int
+	accountReview          accountActionReview
 	accountResetReview     string
 	accountResetNotice     string
 	agyAccount             *agyAccountSnapshot
@@ -1176,13 +1180,6 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.notice = "Magpie action completed"
 		}
 		return m, m.loadInstances()
-	case appAccountDone:
-		m.screen = "accounts-result"
-		m.accountResult = msg.result
-		if msg.err != nil {
-			m.accountResult = msg.err.Error()
-		}
-		return m, nil
 	case appNewReady:
 		if msg.generation != m.generation || m.screen != "new-project-loading" {
 			return m, nil
@@ -1349,14 +1346,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		key := msg.String()
 		if key == "ctrl+c" {
-			if m.accountWaiting != nil {
-				m.accountWaiting.login.close()
-			}
-			if m.cancelRefresh != nil {
-				m.cancelRefresh()
-			}
-			m.cancelRemoteTasks()
-			return m, tea.Quit
+			return m.closePopup()
 		}
 		if m.screen == "busy" || m.screen == "magpie-busy" || m.screen == "accounts-busy" {
 			return m, nil
@@ -1718,6 +1708,12 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				b := *m.draft.Profile
 				m.accountProfile = &b
 				m.accountSnapshot = nil
+			}
+			m.accountSessionID = ""
+			if !m.formActive && m.accountProfile != nil {
+				if selected, ok := m.selected(); ok && selected.CLI == "codex" && sameProfileBinding(selected.Profile, m.accountProfile) {
+					m.accountSessionID = selected.ID
+				}
 			}
 			cmd := m.beginAccountInspect()
 			if m.accountProfile == nil {

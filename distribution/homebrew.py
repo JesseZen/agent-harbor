@@ -41,7 +41,7 @@ for platform,condition in [('darwin','on_macos'),('linux','on_linux')]:
         print('    end')
     print('  end\n')
 print('''  def install
-    libexec.install "agent-harbor", "herdr", "magpie", "codex-auth"
+    libexec.install "agent-harbor", "herdr", "magpie"
     bin.install_symlink libexec/"agent-harbor"
     bin.install_symlink libexec/"agent-harbor" => "ah"
     (pkgshare/"licenses").install Dir["licenses/*"]

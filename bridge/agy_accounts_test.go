@@ -587,7 +587,7 @@ func TestAGYSwitchUITransitionsWaitCancelRefusalAndGuidedHandoff(t *testing.T) {
 	waitView := ansi.Strip(m.View().Content)
 	if !strings.Contains(waitView, "Waiting to switch Antigravity account") ||
 		!strings.Contains(waitView, "Waiting for Busy AGY to finish") ||
-		!strings.Contains(waitView, "Cancel switch") {
+		!strings.Contains(waitView, "Cancel") {
 		t.Fatalf("unexpected waiting view:\n%s", waitView)
 	}
 

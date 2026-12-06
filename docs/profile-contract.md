@@ -100,8 +100,7 @@ SQLite configuration can override CODEX_SQLITE_HOME, so both controls are needed
 The resolver also rejects Profile home config that redirects those roots or
 selects another credential backend. The launcher applies the policy to TUI and
 owned App Server starts; `--no-daemon` is a TUI flag and is omitted from the App
-Server subcommand. Login adapters must apply the same policy to their Codex child.
-Do not blindly pass Codex flags to codex-auth itself.
+Server subcommand. Login and login-status commands apply the same subcommand policy.
 
 `Executable` is now true for successfully resolved supported environments.
 Consequential operations still revalidate the binding, client/connection,
@@ -112,7 +111,7 @@ adapter is the consumer of `WithProfileClient`.
 
 `ProfileSessions` returns all owned matching records, including stopped/pending
 ones. It does not prove activity, idleness or safe adoption. #20 owns activity
-checks, explicit signed-out selection, actual codex-auth operations, per-session
+checks, explicit signed-out selection, native account-pool operations, per-session
 results and optional experimental refresh. Unknown activity must remain unknown.
 External clients may share an existing environment and cannot be counted as
 verified owned sessions.
@@ -121,6 +120,13 @@ Capture the value binding at dispatch and carry it in every async result.
 `ValidateProfileResult(captured, visible)` rejects stale cross-Profile UI results.
 Account execution revalidates the captured binding under `WithProfileClient`;
 navigation never redirects a pending login into the newly visible Profile.
+
+Accounts checks file-backend configuration offline before reaching credentials.
+The Profile lock encloses Harbor mutations, with `auth.lock` and
+`auth.json.lock` acquired in that order for credential commits. The pool stores
+schema 4 under `$CODEX_HOME/accounts/` and migrates schema 3 on write. Usage
+captures credentials under the Profile lock and queries outside it. A quota
+cache commit rechecks the account entry and credential before saving.
 
 `WithProfileClient` uses a cancelable cross-process lock keyed by
 workspace/Profile/environment/client. A and B do not serialize each other.
@@ -166,7 +172,7 @@ creation verifies the supplemental patch attestation as well as executable hashe
 
 #19 owns this resolver/discovery/management boundary. #20 owns API-only versus
 joined choice, catalogs for that connection form, persisted provider provenance,
-account UI/actions and codex-auth packaging. It should extend ProfileCatalog or
+account UI/actions and native Codex account storage. It should extend ProfileCatalog or
 consume ResolveProfileClient rather than restore ambient homes. The existing
 unscoped catalog remains for instance inspection and legacy compatibility;
 Profile-aware catalog reads only the bound client's official model cache.
@@ -181,7 +187,7 @@ The targeted native tests use Codex 0.169.0, local synthetic upstreams and
 independently authored synthetic credentials. They check A/B request identity,
 separate histories/SQLite, A credential change with B untouched, exact A
 Conversation recovery, and separately owned App Servers. They do not establish
-real ChatGPT authorization, codex-auth rotation or cloud account eligibility.
+real ChatGPT authorization, real-account rotation or cloud account eligibility.
 The supplemental Magpie guard tests run on the actual patched source, alongside
 its caller-only native-client/identity tests.
 

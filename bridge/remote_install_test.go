@@ -56,7 +56,6 @@ func validHarborTestFiles() map[string]string {
 		"agent-harbor": "#!/bin/sh\necho harbor\n",
 		"herdr":        "#!/bin/sh\necho herdr\n",
 		"magpie":       "#!/bin/sh\necho magpie\n",
-		"codex-auth":   "#!/bin/sh\necho auth\n",
 		"install.sh":   "#!/bin/sh\nmkdir -p \"$3\"\ncp \"$(dirname \"$0\")/agent-harbor\" \"$3/agent-harbor\"\ntouch \"$3/.agent-harbor-package\"\n",
 		"manage.sh":    "#!/bin/sh\necho manage\n",
 		"README.md":    "# Harbor\n",
@@ -1131,5 +1130,47 @@ func TestRemoteSetupServiceContractParity(t *testing.T) {
 				t.Fatalf("mock progress = %+v, real progress = %+v", mockProgress, realProgress)
 			}
 		})
+	}
+}
+
+func TestRemoteHarborInstallArchiveLegacyCompanion(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		files := validHarborTestFiles()
+		if legacy {
+			files["codex-auth"] = "#!/bin/sh\nexit 0\n"
+		}
+		archive, _ := buildTestTarGz(t, files)
+		path := filepath.Join(t.TempDir(), "release.tar.gz")
+		if err := os.WriteFile(path, archive, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := validateHarborReleaseArchive(path); err != nil {
+			t.Fatalf("archive with legacy companion=%v: %v", legacy, err)
+		}
+	}
+	for _, kind := range []byte{tar.TypeSymlink, tar.TypeLink, tar.TypeDir} {
+		var archive bytes.Buffer
+		gz := gzip.NewWriter(&archive)
+		tarWriter := tar.NewWriter(gz)
+		header := &tar.Header{Name: "codex-auth", Mode: 0755, Typeflag: kind}
+		if kind == tar.TypeSymlink || kind == tar.TypeLink {
+			header.Linkname = "agent-harbor"
+		}
+		if err := tarWriter.WriteHeader(header); err != nil {
+			t.Fatal(err)
+		}
+		if err := tarWriter.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := gz.Close(); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "invalid.tar.gz")
+		if err := os.WriteFile(path, archive.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := validateHarborReleaseArchive(path); err == nil || !strings.Contains(err.Error(), "expected a regular archive entry") {
+			t.Fatalf("archive accepted companion type %q: %v", kind, err)
+		}
 	}
 }

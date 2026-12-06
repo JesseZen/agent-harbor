@@ -182,7 +182,7 @@ func (p packageEntry) verify(executable string) error {
 	if real, err := filepath.EvalSymlinks(leafDir); err != nil || real != leafDir {
 		return errors.New("package executable directory is redirected")
 	}
-	for _, name := range []string{"agent-harbor", "herdr", "magpie", "codex-auth"} {
+	for _, name := range []string{"agent-harbor", "herdr", "magpie"} {
 		info, err := os.Lstat(filepath.Join(leafDir, name))
 		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
 			return fmt.Errorf("package companion %s is missing or redirected", name)
@@ -261,7 +261,7 @@ test "${release%%/*}" = "$versions" || fail
 case "${release##*/}" in ''|.|..|*[!a-zA-Z0-9._-]*) fail;; esac
 %s
 bin="$release"/%s
-for name in agent-harbor herdr magpie codex-auth; do
+for name in agent-harbor herdr magpie; do
     test -f "${bin%%/*}/$name" && test -x "${bin%%/*}/$name" && test ! -L "${bin%%/*}/$name" || fail
 done
 case "${HERDR_BIN_PATH:-}" in

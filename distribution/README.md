@@ -2,9 +2,9 @@
 
 The release workflow builds on native GitHub runners for macOS arm64 and Ubuntu
 24.04 arm64/amd64. Its `macos_intel` input adds macOS amd64. It builds Harbor
-with Go 1.26.8, downloads and verifies pinned dependencies, packages all four
-executables and licenses, and tests the native
-package and CLI lifecycle in isolated homes. `build-dependencies.sh` remains
+with Go 1.26.8, downloads and verifies pinned dependencies, packages Harbor, Herdr and
+Magpie with their licenses, and tests the native archive and CLI lifecycle in
+isolated homes. `build-dependencies.sh` remains
 available for local source builds with Rust 1.96.1, Zig 0.16.0 and Go 1.26.8.
 
 ## Bundled Herdr
@@ -50,8 +50,8 @@ description, Homebrew puts it in the formula caveats, and `ah update` reads it
 from the checksum-verified package README after a successful upgrade. Both
 terminal paths link to the release. Homebrew highlights the setup and upgrade
 headings according to its terminal color settings. These notices do not inspect or restart
-processes. An installed updater from before this feature can still install the
-new archive; it starts showing notices on subsequent updates.
+processes. To migrate an older script installation whose manager requires the
+former account companion, follow the one-time procedure in the release notes.
 
 To publish a development candidate, commit changes, push a new unique `v0.*`
 tag on that commit, and dispatch the release workflow on that tag. For example:
@@ -89,8 +89,8 @@ not stop running processes.
 
 Homebrew uses a formula in this repository's `Formula/` directory and downloads
 the same archives. The formula shows Intel macOS as available when the selected
-release includes an Intel archive. Older GitHub Releases remain available for
-explicit `--version TAG` installs. The shared `distribution/latest` advances to
+release includes an Intel archive. Explicit `--version TAG` can select an older archive. Its package installer
+handles any legacy account companion included in that archive. The shared `distribution/latest` advances to
 each new release. Its default installer reports when that release lacks the
 machine's archive. Homebrew's lifecycle belongs to brew. Homebrew workspaces follow
 the same formula's `opt` selector. Migration recognizes its generated

@@ -193,7 +193,7 @@ runs an isolated Herdr `0.9.5` / tmux workspace across outer `160×45`, `100×30
 
 ## New session workbench, Options steppers and CLI clients jump
 
-`python3 -B bridge/tests/new_session_workbench_popup.py --binary HARBOR --herdr HERDR --codex NATIVE_CODEX --codex-auth CODEX_AUTH`
+`python3 -B bridge/tests/new_session_workbench_popup.py --binary HARBOR --herdr HERDR --codex NATIVE_CODEX`
 runs an isolated Herdr 0.9.5/tmux workspace across outer `160×45`, `100×30`, `80×24`, and `60×24` popups with a loopback Magpie gateway and isolated native `agy` stub. It verifies the wide dual-pane `New session` workbench (`Tab` pane switching, inline `Client` and `Connection` steppers, readonly skip on `Connection`/`Model`, right-pane `Antigravity` and `Magpie` model drawers with inline `Effort`/`Reasoning` bars, `Options` `◀ … ▶` steppers and `Tab` pane switching, single-row inline `Name` editing, and `c` jump to `CLI clients` returning with draft intact) plus narrow single-column fallbacks across `100×30`, `80×24`, and `60×24`.
 
 ## Popup top-right Back and Close controls
@@ -420,41 +420,45 @@ binary in a terminal with the isolated environment described below and
 
 ## Accounts popup
 
+Build the loopback fixture executable separately from the release package.
+
 ```sh
-python3 bridge/tests/accounts_popup.py --binary HARBOR --herdr HERDR \
-  --codex NATIVE_CODEX --codex-auth CODEX_AUTH
+(cd bridge && GOWORK=off go build -ldflags '-X main.codexUsageLoopbackFixture=enabled' -o /absolute/fixture/agent-harbor .)
+python3 -B bridge/tests/accounts_popup.py --binary /absolute/fixture/agent-harbor \
+  --herdr HERDR --codex NATIVE_CODEX
 ```
 
-Uses Herdr and tmux with isolated homes and the pinned codex-auth binary.
-The fixture imports two synthetic identities and tests A → Not signed in → B,
-cancellation, and account details at 160×45, 100×30, 80×24 and 60×24. This
-checks stored login selection and retained saved accounts. The fixture retains
-sanitized ANSI captures.
+The fixture seeds schema 4 and private synthetic snapshots in an isolated Profile,
+then uses Harbor commands and real Herdr/tmux popups. It tests A → Not signed in → B,
+cancellation, and Details at 160×45, 100×30, 80×24, and 60×24 with sanitized ANSI captures.
 
-Add `--renewal` for a synthetic multi-account quota and token-renewal run.
-The released codex-auth constructs and parses usage requests with a
-fixture-local curl transport. Native Codex refreshes credentials through a
-loopback OAuth endpoint in an isolated Existing environment. The popup shows
-the inactive account's 401 and the shared spinner at all four sizes while
-the fixture holds the usage request. It also checks a single-account timeout
-and the successful quota's last-checked time in Details. Manual refresh keeps
-the active login. Explicit activation renews the expired login, and its new
-credential remains usable after switching back. The fixture also expires the
-current token and tests renewal through `r`.
-With `--renewal --magpie MAGPIE`, the fixture also expires the selected token
-before creating a joined Magpie session and verifies the recorded connection
-still uses the same caller.
+Add `--saved-only` for the local logout and removal flow. A and B share an email
+and user ID with distinct workspace IDs, and C has a separate identity. The
+native logout control makes one loopback OAuth revocation request. Harbor local
+logout makes zero. The fixture checks quota and snapshots survive local logout,
+including a preexisting 401 on B. It exercises keyboard and mouse confirmation
+and cancellation, removal while signed out, and removal of a rejected saved login
+while A remains current. The scoped CLI check asserts the structured removal state.
+
+Add `--renewal` for native Codex renewal through a loopback OAuth endpoint.
+The popup verifies a per-account 401, a transport failure, a 5-second quota
+timeout, and retained quota during a delayed lookup. Manual refresh renews only
+the current login when necessary. Activation can renew an expired saved login.
+With `--renewal --magpie MAGPIE`, the fixture also checks that an expired login
+renews before joined Magpie session creation and retains the same caller.
 
 Add `--live-switch native` for a real Codex window and a loopback Responses
 provider, or `--live-switch magpie --magpie MAGPIE` for a signed-in Magpie
 window and a loopback Chat Completions provider. These runs require Python
 3.14+ for compressed Codex requests. Both use synthetic accounts, Herdr and
 the default owned App Server. The fixture pauses a turn, checks that the
-Profile still uses A, cancels once, then finishes the turn and verifies B
-without changing the pane, processes, Conversation, or model. Native verifies
-the next model request uses B; joined Magpie verifies its provider credential
-stays the same and the official quota request uses B. These checks do not
-replace validation with two real authorized accounts.
+Profile still uses A, and cancels a queued switch and a queued local logout.
+It then finishes the turn and verifies B without changing the pane, processes,
+Conversation, or model. Native verifies the next model request uses B. Joined
+Magpie verifies its provider credential stays the same and the official quota
+request uses B. An idle local logout verifies the stored sign-out and the
+running window's `Live sign-out was not verified` result. These checks use
+loopback endpoints and synthetic credentials.
 
 ## Terminal visual evidence
 
@@ -618,7 +622,7 @@ source build for the pinned version:
 
 ```sh
 python3 bridge/tests/app_acceptance.py --replacement --responses-lite \
-  --binary HARBOR --herdr HERDR --magpie MAGPIE --codex NATIVE_CODEX --codex-auth CODEX_AUTH
+  --binary HARBOR --herdr HERDR --magpie MAGPIE --codex NATIVE_CODEX
 ```
 
 This uses a loopback Responses provider with the default transport. It checks
@@ -712,8 +716,7 @@ explicit Harbor rename.
 It asserts display naming did not create a Conversation reference. The original
 `/rename`-first fixture missed the no-hook failure found during user testing.
 The fixture retains an ANSI sidebar capture and checks native style settings.
-For an unpackaged executable, supply `--codex-auth NATIVE_CODEX_AUTH`; packaged
-runs copy the adjacent bundled executable into the fixture. This gate passed
+This gate passed
 on Linux amd64 on 2026-11-16 with Codex 0.169.0 and Herdr 0.9.5.
 
 `TestProfileContract*`, `TestProfileDefault*`, `TestProfileUpgrade*`,
@@ -747,19 +750,23 @@ separate mandatory acceptance records.
 ## Profile account integration candidate
 
 `TestProfileAccountsScopeAndSignedOut` uses the real Profile resolver and lock
-with controlled native tool subprocesses. It checks scoped selection, explicit
-sign-out retaining the list, failed authorization, A/B separation and uncertain
-live activity. Other Go tests verify Herdr run ownership despite Conversation
-conflicts, omission of API-only sessions, cancellation, stale UI results and
-refresh failure.
+with controlled native tool subprocesses. It checks scoped selection,
+local logout without invoking native logout, non-file backend refusal,
+abnormal auth files, sign-out readback, stale active-key removal, active
+login refusal, lock ordering and partially applied failure.
+The Existing Profile uses the Codex default file store. The removal cases
+assert that no Codex process is called, the current credential file is
+untouched, and partial removal exposes the real disk error and verified state.
+The Accounts CLI and TUI tests cover explicit scope and confirmation,
+one complete key, JSON, cancellation, retained quota and stale responses.
+Other Go tests verify Herdr run ownership despite Conversation conflicts,
+omission of API-only sessions and status line masking.
 
-Package installation acceptance includes codex-auth version execution without
-installing it on PATH, archive allowlisting and saved-account-data retention on
-uninstall. Native Linux package checks do not establish macOS/keychain behavior.
+Package installation acceptance covers the Herdr and Magpie companions, archive
+allowlisting, and saved-account-data retention on uninstall. Native Linux package checks do not establish macOS/keychain behavior.
 
 The remaining detailed #20 validation matrix includes normal UI signed-out
-managed/external Magpie turns and exact recovery, login/select/cancel against
-real codex-auth, A/B real request identities, remote execution and native macOS
+managed/external Magpie turns and exact recovery, real Codex login/select/cancel, A/B real request identities, remote execution and native macOS
 package journeys. Use the maintained application/package runner after integrating
 #19; controlled-tool tests are not substitutes for these gates. Real disposable
 account authorization and later model requests must be tested separately.

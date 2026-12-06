@@ -50,7 +50,6 @@ def start_mock_release_server():
         "agent-harbor": b"#!/bin/sh\necho harbor\n",
         "herdr": b"#!/bin/sh\necho herdr\n",
         "magpie": b"#!/bin/sh\necho magpie\n",
-        "codex-auth": b"#!/bin/sh\necho auth\n",
         "install.sh": b"#!/bin/sh\nexit 0\n",
         "manage.sh": b"#!/bin/sh\nexit 0\n",
         "README.md": b"# Harbor\n",

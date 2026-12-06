@@ -10,7 +10,7 @@ notice='Wait for fixture requests to finish before restarting the gateway.'
 release_url='https://github.com/JesseZen/agent-harbor/releases/tag/'
 for version in ('v0.1.0-dev.1','v0.1.0-dev.2'):
     stage=root/version;stage.mkdir();(stage/'licenses').mkdir()
-    for name in ('agent-harbor','herdr','magpie','codex-auth'):
+    for name in ('agent-harbor','herdr','magpie'):
         file=stage/name;file.write_text('#!/bin/sh\nprintf "%s\\n" '+version+'\n');file.chmod(0o755)
     if len(sys.argv)>1:
         (stage/'agent-harbor').write_bytes(pathlib.Path(sys.argv[1]).read_bytes())
@@ -18,7 +18,13 @@ for version in ('v0.1.0-dev.1','v0.1.0-dev.2'):
     if version.endswith('.2'):
         readme+=f'\n## After upgrading\n\n{notice}\n'
     (stage/'README.md').write_text(readme)
-    (stage/'install.sh').write_bytes((repo/'bridge/install.sh').read_bytes())
+    installer = (repo/'bridge/install.sh').read_text()
+    if version.endswith('.1'):
+        installer = installer.replace('agent-harbor herdr magpie README.md',
+                                      'agent-harbor herdr magpie codex-auth README.md')
+        (stage/'codex-auth').write_text('#!/bin/sh\nexit 0\n')
+        (stage/'codex-auth').chmod(0o755)
+    (stage/'install.sh').write_text(installer)
     (stage/'manage.sh').write_bytes((repo/'distribution/install.sh').read_bytes())
     release_dir=server_root/version;release_dir.mkdir()
     archive=release_dir/f'agent-harbor-{version}-{platform_name}-{arch}.tar.gz'
@@ -40,9 +46,30 @@ try:
     bin_dir.mkdir();(bin_dir/'ah').write_text('user command')
     run('install',ok=False);assert not prefix.exists()
     (bin_dir/'ah').unlink()
+    old_release=server_root/'v0.1.0-dev.1'
+    old_archive=next(old_release.glob('*.tar.gz'))
+    old_sums=old_release/'SHA256SUMS'
+    real_archive, real_sums=old_archive.read_bytes(), old_sums.read_text()
+    invalid_archive=root/'invalid.tar.gz'
+    with tarfile.open(old_archive,'r:gz') as src, tarfile.open(invalid_archive,'w:gz') as dst:
+        for member in src.getmembers():
+            if member.name=='codex-auth':
+                member.type=tarfile.SYMTYPE
+                member.linkname='agent-harbor'
+                member.size=0
+                dst.addfile(member)
+            else:
+                dst.addfile(member,src.extractfile(member) if member.isfile() else None)
+    old_archive.write_bytes(invalid_archive.read_bytes())
+    old_sums.write_text(hashlib.sha256(old_archive.read_bytes()).hexdigest()+'  '+old_archive.name+'\n')
+    refused=run('install',ok=False)
+    assert 'expected a regular archive entry: codex-auth' in refused.stderr and not (prefix/'current').exists()
+    old_archive.write_bytes(real_archive)
+    old_sums.write_text(real_sums)
     run('install')
     assert (bin_dir/'ah').resolve()==prefix/'releases/v0.1.0-dev.1/agent-harbor'
     assert (bin_dir/'agent-harbor').resolve()==(bin_dir/'ah').resolve()
+    assert ((bin_dir/'ah').resolve().parent/'codex-auth').is_file()
     state=home/'client-state';state.write_text('synthetic account and conversation')
     (server_root/'latest').write_text('v0.1.0-dev.2\n')
     sums=server_root/'v0.1.0-dev.2/SHA256SUMS';saved=sums.read_text()
@@ -62,6 +89,7 @@ try:
     assert 'After upgrading:' in update.stdout and notice in update.stdout
     assert release_url+'v0.1.0-dev.2' in update.stdout
     assert (bin_dir/'ah').resolve()==prefix/'releases/v0.1.0-dev.2/agent-harbor'
+    assert not ((bin_dir/'ah').resolve().parent/'codex-auth').exists()
     assert (prefix/'releases/v0.1.0-dev.1/agent-harbor').exists(),'removed running version'
     without_notice=run('update','--version','v0.1.0-dev.1').stdout
     assert 'After upgrading:' not in without_notice and notice not in without_notice

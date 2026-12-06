@@ -197,27 +197,27 @@ func profileBindingText(b *profileBinding) string {
 // that selects another credential backend or database root before yielding scope.
 func validateProfilePolicy(home profileClientHome) error {
 	path := filepath.Join(home.Home, "config.toml")
-	info, err := os.Lstat(path)
-	if os.IsNotExist(err) {
+	data, _, err := readCodexAccountFile(path, false)
+	if err != nil {
+		return errors.Join(ErrProfileHome, err)
+	}
+	if data == nil {
 		return nil
 	}
-	if err != nil {
-		return ErrProfileHome
-	}
-	if !info.Mode().IsRegular() || info.Size() > 1<<20 {
-		return ErrProfileHome
-	}
 	var config struct {
-		Auth   string `toml:"cli_auth_credentials_store"`
+		Auth   any    `toml:"cli_auth_credentials_store"`
 		MCP    string `toml:"mcp_oauth_credentials_store"`
 		SQLite string `toml:"sqlite_home"`
 		Log    string `toml:"log_dir"`
 	}
-	if _, err := toml.DecodeFile(path, &config); err != nil {
-		return ErrProfileHome
+	if _, err := toml.Decode(string(data), &config); err != nil {
+		return fmt.Errorf("%s: invalid Codex TOML: %w", path, ErrProfileHome)
 	}
-	if config.Auth != "" && config.Auth != "file" || config.MCP != "" && config.MCP != "file" {
-		return errors.New("isolated Profile requires file credential backends; repair its Codex configuration")
+	if err := checkCodexBackend(path, config.Auth); err != nil {
+		return err
+	}
+	if config.MCP != "" && config.MCP != "file" {
+		return fmt.Errorf("%s: isolated Profile requires a file MCP credential backend", path)
 	}
 	if config.SQLite != "" && config.SQLite != home.SQLite || config.Log != "" && config.Log != filepath.Join(home.Home, "log") {
 		return errors.New("isolated Profile configuration redirects its database or logs; repair the Profile configuration")

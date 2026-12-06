@@ -442,6 +442,7 @@ func (m harborModel) profilePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 					return nil
 				}
 				n.activeProfile = &b
+				n.accountSessionID = ""
 				n.claudeAccountGeneration++
 				n.claudeAccountRequest = profileBinding{}
 				n.claudeAccount = nil

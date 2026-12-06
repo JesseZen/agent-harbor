@@ -891,11 +891,11 @@ func validateHarborReleaseArchive(archivePath string) error {
 	}
 	defer gz.Close()
 	tr := tar.NewReader(gz)
+	legacyCompanion := false
 	required := map[string]bool{
 		"agent-harbor": false,
 		"herdr":        false,
 		"magpie":       false,
-		"codex-auth":   false,
 		"install.sh":   false,
 		"manage.sh":    false,
 		"README.md":    false,
@@ -912,7 +912,17 @@ func validateHarborReleaseArchive(archivePath string) error {
 		if strings.HasPrefix(name, "/") || strings.Contains(name, "..") {
 			return fmt.Errorf("unsafe archive path: %q", hdr.Name)
 		}
-		allowed := name == "agent-harbor" || name == "herdr" || name == "magpie" || name == "codex-auth" ||
+		if name == "codex-auth" {
+			if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
+				return fmt.Errorf("expected a regular archive entry: %q", hdr.Name)
+			}
+			if legacyCompanion {
+				return fmt.Errorf("duplicate archive entry: %q", hdr.Name)
+			}
+			legacyCompanion = true
+			continue
+		}
+		allowed := name == "agent-harbor" || name == "herdr" || name == "magpie" ||
 			name == "README.md" || name == "install.sh" || name == "manage.sh" ||
 			name == "licenses" || name == "licenses/" || strings.HasPrefix(name, "licenses/")
 		if !allowed {

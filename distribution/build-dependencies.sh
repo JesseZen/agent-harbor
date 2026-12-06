@@ -6,7 +6,7 @@ root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 work=${RUNNER_TEMP:?}/harbor-dependencies
 . "$root/distribution/magpie-build.sh"
 if [ ! -f "$work/assets/.complete" ]; then
-mkdir -p "$work/assets/herdr" "$work/assets/magpie" "$work/assets/codex-auth"
+mkdir -p "$work/assets/herdr" "$work/assets/magpie"
 git clone https://github.com/herdrdev/herdr.git "$work/herdr"
 herdr_base=$(python3 "$root/distribution/herdr-release.py" base)
 git -C "$work/herdr" checkout "$herdr_base"
@@ -22,8 +22,6 @@ shasum -a 256 "$root/docs/magpie-profile-isolation.patch" | cut -d ' ' -f 1 > "$
 shasum -a 256 "$root/docs/magpie-responses-lite.patch" | cut -d ' ' -f 1 > "$magpie.responses-lite-patch.sha256"
 shasum -a 256 "$root/docs/magpie-antigravity-isolation.patch" | cut -d ' ' -f 1 > "$magpie.antigravity-isolation-patch.sha256"
 shasum -a 256 "$magpie" | cut -d ' ' -f 1 > "$magpie.sha256"
-auth=$(awk -v target="$target" '$1 == target {print $2}' "$root/bridge/codex-auth-assets.txt")
-curl -fL --retry 3 "https://github.com/Loongphy/codex-auth/releases/download/v0.4.0/$auth" -o "$work/assets/codex-auth/$auth"
 touch "$work/assets/.complete"
 fi
 AGENT_HARBOR_DEVELOPMENT_CANDIDATE=1 AGENT_HARBOR_DEPENDENCIES_DIR="$work/assets" AGENT_HARBOR_CANDIDATE_TARGETS="$target" sh "$root/bridge/package.sh" "$root/dist"

@@ -192,7 +192,7 @@ type sessionGrouper interface {
  Active                                                          2
 > fix-session-binding                                  ● Working
   agent-harbor-workspace  codex  Native
-  codex-auth-quota                                        ● Idle
+  codex-quota                                        ● Idle
   agent-harbor-workspace  codex  Magpie · claude-sonnet-4
 
  Stopped                                                         2
@@ -334,13 +334,13 @@ type extensionSnapshot struct {
 3. **外部 `skills` CLI 解析与交互交接（`tea.ExecProcess`）**：
    - 解析顺序（不触碰网络，纯本地探测）：
      1. `AGENT_HARBOR_SKILLS_BIN` 环境变量指定的绝对路径（校验可执行）
-     2. Harbor 伴生目录（companion dir，与 `codex-auth` 同级）下的 `skills`（为未来按需捆绑预留）
+     2. Harbor 伴生目录（companion dir，与 `herdr` 同级）下的 `skills`（为未来按需捆绑预留）
      3. Profile 恢复后的用户 `PATH` 中的 `skills`
      4. 用户 `PATH` 中的 `npx`（调用时使用 `npx --yes skills ...`）
      5. 均不可用时返回 `SkillsCLI: "unavailable"`，列表浏览与开关照常可用，触发安装/搜索/更新/卸载时弹出清晰引导（提示安装 Node.js 或 `npm i -g skills`）。
    - **执行环境与安全边界**：
      - 执行 `skills` CLI 时注入当前 Profile 的 `env.Environment`（含正确的 `CODEX_HOME` 和真实 `HOME`，**不泄露 Harbor 内部私有锁或 Magpie 密钥**）。
-     - 通过 `tea.ExecProcess`（与 `accounts` 调 `codex-auth login`、`connections` 调 `magpie manage` 相同机制）将终端临时交接给：
+     - 通过 `tea.ExecProcess`（与 `accounts` 调官方 `codex login`、`connections` 调 `magpie manage` 相同机制）将终端临时交接给：
        - **安装/搜索（`a` Add）**：支持在弹窗内输入仓库/关键词（如 `vercel-labs/agent-skills` 或留空进 `skills find`），执行 `skills add <source> -g -a codex`（默认全局装入 `~/.agents/skills/` 并软链到目标客户端，多 CLI 支持后可勾选目标 agents）。
        - **更新（`u` Update）**：执行 `skills update`（或针对单项）。
        - **卸载（`x` Remove）**：经 Harbor 确认页（明确提示“卸载全局共享源会影响共享 `~/.agents/skills` 的环境”或仅移除当前客户端链接）后执行 `skills remove <name> -g`。

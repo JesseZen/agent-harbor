@@ -24,14 +24,14 @@ import (
 )
 
 const (
-	mcpProbeTimeout          = 6 * time.Second
-	mcpProbeKillGrace        = 150 * time.Millisecond
-	mcpProbeMaxTools         = 32
-	mcpProbeMaxPayloadBytes  = 2 << 20 // 2 MiB
-	mcpProbeMaxStderrBytes   = 4096
-	mcpProbeProtocolVersion  = "2025-03-26"
-	mcpProbeClientName       = "agent-harbor"
-	mcpProbeClientVersion    = "0.1"
+	mcpProbeTimeout         = 6 * time.Second
+	mcpProbeKillGrace       = 150 * time.Millisecond
+	mcpProbeMaxTools        = 32
+	mcpProbeMaxPayloadBytes = 2 << 20 // 2 MiB
+	mcpProbeMaxStderrBytes  = 4096
+	mcpProbeProtocolVersion = "2025-03-26"
+	mcpProbeClientName      = "agent-harbor"
+	mcpProbeClientVersion   = "0.1"
 )
 
 type mcpProbeTarget struct {

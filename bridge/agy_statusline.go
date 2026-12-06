@@ -155,22 +155,22 @@ type agyStatusSnapshot struct {
 	ConversationID      string                    `json:"conversation_id,omitempty"`
 	SeenConversationIDs []string                  `json:"seen_conversation_ids,omitempty"`
 	ConversationTitle   string                    `json:"conversation_title,omitempty"`
-	WorkingDir        string                    `json:"working_dir,omitempty"`
-	VCSBranch         string                    `json:"vcs_branch,omitempty"`
-	VCSDirty          bool                      `json:"vcs_dirty,omitempty"`
-	SandboxEnabled    bool                      `json:"sandbox_enabled,omitempty"`
-	VimMode           string                    `json:"vim_mode,omitempty"`
-	RunningSubagents  int                       `json:"running_subagents,omitempty"`
-	TaskCount         int                       `json:"task_count,omitempty"`
-	Model             *agyStatusLineModel       `json:"model,omitempty"`
-	Context           *agyContextSnapshot       `json:"context,omitempty"`
-	Cache             agyCacheSnapshot          `json:"cache"`
-	Quota             map[string]agyQuotaBucket `json:"quota,omitempty"`
-	Email             string                    `json:"email,omitempty"`
-	PlanTier          string                    `json:"plan_tier,omitempty"`
-	AgentState        string                    `json:"agent_state,omitempty"`
-	CycleMode         string                    `json:"cycle_mode,omitempty"`
-	ClientVersion     string                    `json:"client_version,omitempty"`
+	WorkingDir          string                    `json:"working_dir,omitempty"`
+	VCSBranch           string                    `json:"vcs_branch,omitempty"`
+	VCSDirty            bool                      `json:"vcs_dirty,omitempty"`
+	SandboxEnabled      bool                      `json:"sandbox_enabled,omitempty"`
+	VimMode             string                    `json:"vim_mode,omitempty"`
+	RunningSubagents    int                       `json:"running_subagents,omitempty"`
+	TaskCount           int                       `json:"task_count,omitempty"`
+	Model               *agyStatusLineModel       `json:"model,omitempty"`
+	Context             *agyContextSnapshot       `json:"context,omitempty"`
+	Cache               agyCacheSnapshot          `json:"cache"`
+	Quota               map[string]agyQuotaBucket `json:"quota,omitempty"`
+	Email               string                    `json:"email,omitempty"`
+	PlanTier            string                    `json:"plan_tier,omitempty"`
+	AgentState          string                    `json:"agent_state,omitempty"`
+	CycleMode           string                    `json:"cycle_mode,omitempty"`
+	ClientVersion       string                    `json:"client_version,omitempty"`
 }
 
 type agyUserStatusLineConfig struct {
@@ -355,15 +355,15 @@ func buildAGYStatusSnapshotWithPrev(workspaceID, sessionID, runToken string, in 
 		ConversationID:      convID,
 		SeenConversationIDs: mergeSeenConversationIDs(prev, convID),
 		ConversationTitle:   title,
-		WorkingDir:        workDir,
-		RunningSubagents:  runningSubs,
-		TaskCount:         max(0, in.TaskCount),
-		Cache:             computeAGYDualCache(in, prev, convID),
-		Email:             sanitizeSnapshotString(in.Email, 160),
-		PlanTier:          sanitizeSnapshotString(in.PlanTier, 80),
-		AgentState:        sanitizeSnapshotToken(strings.ToLower(in.AgentState), 40),
-		CycleMode:         sanitizeSnapshotToken(strings.ToLower(in.CycleMode), 40),
-		ClientVersion:     sanitizeSnapshotToken(in.Version, 80),
+		WorkingDir:          workDir,
+		RunningSubagents:    runningSubs,
+		TaskCount:           max(0, in.TaskCount),
+		Cache:               computeAGYDualCache(in, prev, convID),
+		Email:               sanitizeSnapshotString(in.Email, 160),
+		PlanTier:            sanitizeSnapshotString(in.PlanTier, 80),
+		AgentState:          sanitizeSnapshotToken(strings.ToLower(in.AgentState), 40),
+		CycleMode:           sanitizeSnapshotToken(strings.ToLower(in.CycleMode), 40),
+		ClientVersion:       sanitizeSnapshotToken(in.Version, 80),
 	}
 	if in.VCS != nil && strings.TrimSpace(in.VCS.Branch) != "" {
 		snap.VCSBranch = sanitizeSnapshotString(in.VCS.Branch, 80)
@@ -980,13 +980,13 @@ func formatAGYQuotaAmount(amount float64, unit string) string {
 }
 
 type agyQuotaGroup struct {
-	ID         string
-	Name       string
-	Compact    string
-	ShortKey   string
-	Short      *agyQuotaBucket
-	WeeklyKey  string
-	Weekly     *agyQuotaBucket
+	ID        string
+	Name      string
+	Compact   string
+	ShortKey  string
+	Short     *agyQuotaBucket
+	WeeklyKey string
+	Weekly    *agyQuotaBucket
 }
 
 func agyCanonicalQuotaKey(key string) (groupID, window string, ok bool) {

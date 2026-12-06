@@ -49,10 +49,10 @@ type inBandResizeEvent struct {
 // Stream parser that extracts terminal in-band resize reports while passing
 // every normal keystroke, arrow key, mouse report, and UTF-8 sequence untouched.
 type inBandResizeParser struct {
-	buf             []byte
-	acceptMode2048  bool
-	acceptCSI18     bool
-	acceptDSR6n     bool
+	buf            []byte
+	acceptMode2048 bool
+	acceptCSI18    bool
+	acceptDSR6n    bool
 }
 
 func (p *inBandResizeParser) hasPending() bool {

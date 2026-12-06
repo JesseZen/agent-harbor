@@ -2,10 +2,9 @@ name: Development checks
 
 on:
   pull_request:
-    paths: ['bridge/**', 'distribution/**', '.github/workflows/checks.yml', '.github/workflows/release.yml']
+    branches: [main]
   push:
     branches: [main]
-    paths: ['bridge/**', 'distribution/**', '.github/workflows/checks.yml', '.github/workflows/release.yml']
   schedule:
     - cron: '37 18 * * *'
   workflow_dispatch:
@@ -31,6 +30,66 @@ env:
   GOWORK: off
 
 jobs:
+  lint:
+    name: Lint
+    if: github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.suite != 'upgrade')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.11'
+          cache-dependency-path: bridge/go.sum
+      - name: Check Go formatting
+        shell: bash
+        run: |
+          unformatted=$(git ls-files -z -- 'bridge/*.go' | xargs -0 gofmt -l)
+          if [[ -n "$unformatted" ]]; then
+            printf 'Run gofmt on:\n%s\n' "$unformatted" >&2
+            exit 1
+          fi
+      - name: Lint GitHub Actions workflows
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -shellcheck= -pyflakes=
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Test release planning and audit its dependencies
+        working-directory: distribution/release
+        run: |
+          npm ci --ignore-scripts --legacy-peer-deps --no-audit
+          npm audit --audit-level=high --legacy-peer-deps
+          node --test plan.test.mjs
+
+  security:
+    name: Go vulnerability scan
+    if: github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.suite != 'upgrade')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [linux/amd64, linux/arm64, darwin/arm64, darwin/amd64]
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.11'
+          cache-dependency-path: bridge/go.sum
+      - name: Scan reachable vulnerabilities
+        shell: bash
+        working-directory: bridge
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          GOBIN="$RUNNER_TEMP/bin" go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          GOOS="${TARGET%/*}" GOARCH="${TARGET#*/}" CGO_ENABLED=0 "$RUNNER_TEMP/bin/govulncheck" ./...
+
   go:
     name: Go suite
     if: github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.suite != 'upgrade')
@@ -42,7 +101,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         with:
-          go-version: '1.26.8'
+          go-version: '1.26.11'
           cache-dependency-path: bridge/go.sum
       - name: Check release formula variants
         run: python3 -B bridge/tests/release_formula.py
@@ -67,6 +126,23 @@ jobs:
           path: ${{ runner.temp }}/go-suite.log
           retention-days: 7
 
+  required:
+    name: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.suite == 'upgrade')) && 'Upgrade-only run' || 'Harbor CI' }}
+    needs: [lint, security, go]
+    if: ${{ always() && github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.suite != 'upgrade') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    env:
+      LINT: ${{ needs.lint.result }}
+      SECURITY: ${{ needs.security.result }}
+      GO_SUITE: ${{ needs.go.result }}
+    steps:
+      - name: Require every development check
+        shell: bash
+        run: |
+          printf 'Lint: %s\nVulnerability scan: %s\nGo suite: %s\n' "$LINT" "$SECURITY" "$GO_SUITE"
+          [[ "$LINT" == success && "$SECURITY" == success && "$GO_SUITE" == success ]]
+
   upgrade:
     name: Live upgrade (${{ matrix.runner }})
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.suite != 'go')
@@ -84,7 +160,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         with:
-          go-version: '1.26.8'
+          go-version: '1.26.11'
           cache-dependency-path: bridge/go.sum
       - name: Prepare tmux, candidate and native fixtures
         shell: bash

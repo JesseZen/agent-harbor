@@ -18,9 +18,9 @@ func TestInBandResizeParserMode2048AndCSI18AndDSR6n(t *testing.T) {
 		[]byte("hello"),
 		[]byte("\x1b[48;42"),
 		[]byte(";74;840;592t"),
-		[]byte("\x1b[A"),          // arrow up must pass through
-		[]byte("\x1b[8;55;48t"),   // CSI 18t reply
-		[]byte("\x1b[60;44R"),     // DSR 6n reply
+		[]byte("\x1b[A"),        // arrow up must pass through
+		[]byte("\x1b[8;55;48t"), // CSI 18t reply
+		[]byte("\x1b[60;44R"),   // DSR 6n reply
 		[]byte("中文"),
 	}
 	for _, c := range chunks {

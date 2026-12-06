@@ -83,6 +83,7 @@ func sessionConflictingReference(s session) *herdrIdentity {
 	}
 	return nil
 }
+
 type resumeCommandPlan struct {
 	Version int      `json:"version"`
 	Kind    string   `json:"kind"`

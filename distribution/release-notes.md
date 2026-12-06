@@ -1,9 +1,9 @@
-Changes in v0.1.0-dev.27:
+Changes in v0.1.0-dev.28:
 
-- Add cross-machine CLI control (`ah --machine <NAME_OR_ID> <subcmd>`) over strict non-interactive SSH reusing saved remote workspace identities, with framed stdout/stderr transport for stderr-stripping SSH gateways, immutable `machine` IDs and local `herdr_bin` rewriting in `--pane --json` output, and `--yes` support for `verify` and `remove`.
-- Update the managed `herdr` wrapper so top-level `herdr --machine <NAME_OR_ID> ...` commands skip local `--session agent-harbor` injection while keeping managed Herdr config isolation, and document cross-machine orchestration in the built-in `agent-harbor` skill.
-- Add Profile-scoped Browser and Computer Use MCP presets in Extensions.
-- Fix a Bubble Tea v2 terminal input race where a timed-out `ESC [` prefix could swallow a following repaired SGR mouse wheel frame.
+- Upgrade Harbor's Codex status line for Codex CLI `0.174.0+` (`UiTree` `justify: "start"` and single-line `maxLines: 1` thread titles) with strict fail-fast validation across CLI, TUI, Hooks, and MCP (`resources/read`) instead of silent fallback to native status lines or cached text.
+- Move Codex status line rollout reads, account checks, Magpie billing lookups, and snapshot writes off the `resources/read` hot path (with shared in-memory account-switch invalidation), eliminating `Status line timed out · /statusline` stalls under Codex's 1s poll limit.
+- Display active output throughput (`<N> TPS`, calculated from `output_tokens` during active `working`/`thinking` turns and preserved across idle periods) in Harbor's Codex status line.
+- Fix direct packaged `ah` invocations (`ah new --pane`, etc.) from pre-upgrade panes after Homebrew or release upgrades by normalizing stale same-package `HERDR_BIN_PATH` values to the active release's bundled `herdr` while rejecting invalid or relative external paths explicitly without `PATH` fallback.
 
 Native development candidate for Apple Silicon macOS and Linux arm64/amd64. For Intel macOS, use the [v0.1.0-dev.18 release](https://github.com/JesseZen/agent-harbor/releases/tag/v0.1.0-dev.18).
 

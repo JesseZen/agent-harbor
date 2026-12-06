@@ -1,8 +1,7 @@
-Changes in v0.1.0-dev.31:
+Changes in v0.1.0-dev.32:
 
-- Fix upgrades from `v0.1.0-dev.9`–`v0.1.0-dev.29` where an existing same-installation workspace Harbor launcher (`herdr/bin/agent-harbor` containing the legacy `codex-auth` check) blocked opening `ah` or saving settings; Harbor now atomically migrates that owned launcher in place while still rejecting foreign, symlinked, modified, or non-`0700` launchers with the exact path and actionable recovery steps.
-- Replace ModelTrace with the built-in `lmfpd` fingerprint detector in Model Race and extend fingerprint / degradation testing beyond Magpie providers to native Codex, Claude, and Antigravity (`agy`) models, with grouped target selection, mixed slot comparison, and headless Linux SSH port-forward guidance.
-- Document `ah sessions` fast filter flags (`--dir`, `--query`, `--client`, `--parent`, `--limit`) in the bundled `agent-harbor` skill.
+- Add a first-run Welcome & 3-step Restore from Backup wizard for newly initialized local and remote workspaces (`Start fresh` vs `Restore from backup`), with read-only repository connection, separated snapshot cursor/selection (`>` vs `✓`), CNB non-empty project conflict strategies (`Keep existing`, `Sibling folders`, explicit `Overwrite`), detached background restore with phase progress, durable post-commit receipt, target `cli-clients.json` preservation, and compliant single-writer takeover (`Take over & back up`).
+- Upgrade shared TUI controls and conventions: add a reusable centered confirmation modal (`uiConfirmModal`) that dims the underlying page (including top-right `←` and `✕`) and disables background hit targets for First-run Step 1/2 and `New session` draft discard; center values inside fixed-width `controlRow` stepper slots (`◀ value ▶`) so repeated mouse clicks stay pinned; distinguish active logins in `Accounts` with client-specific colors (Codex purple, Antigravity blue, Claude Code orange); and publish the structured Harbor TUI Design System in `docs/agents/tui.md`.
 
 Native development candidate for Apple Silicon macOS and Linux arm64/amd64. For Intel macOS, use the [v0.1.0-dev.18 release](https://github.com/JesseZen/agent-harbor/releases/tag/v0.1.0-dev.18).
 

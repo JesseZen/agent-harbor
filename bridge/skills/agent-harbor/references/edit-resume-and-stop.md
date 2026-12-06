@@ -6,8 +6,11 @@ Use filtered `ah sessions` and structured `ah show` instead of dumping unfiltere
 
 ```bash
 ah sessions --running --json                 # compact live summary (archived hidden by default)
+ah sessions --dir "$PWD" --json              # filter by working directory (prefer over unfiltered --all)
+ah sessions --query "<TEXT>" --json          # search session metadata and conversation content
+ah sessions --parent <SESSION_ID> --json     # list direct child sessions (combine with --client KIND, --limit N)
 ah sessions --health needs_review --json     # inspect identity/recovery issues
-ah sessions --all --full --json              # full sessionView including archived records
+ah sessions --all --full --json              # full sessionView including archived records (slower on large histories)
 ah show <SESSION_ID>                         # structured live / saved / conflict summary
 ah show --json <SESSION_ID>                  # complete sessionView JSON
 ah context --json                            # current session context usage & compaction headroom

@@ -34,6 +34,7 @@ ah models --json                         # Codex Magpie catalog
 ah models --client agy --dir "$PWD" --json
 ah models --client claude --json          # Claude Magpie API models
 ah sessions --running --json             # compact live summary (--all includes archived, --full for full view)
+ah sessions --dir "$PWD" --json          # fast directory filter (also --query TEXT, --client KIND, --parent ID, --limit N)
 ah sessions --health needs_review --json # inspect identity/recovery blockers
 ah show <SESSION_ID>                     # structured live/saved/conflict summary (--json for full view)
 ah context --json [SESSION_ID]           # context usage & compaction headroom

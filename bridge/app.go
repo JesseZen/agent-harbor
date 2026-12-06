@@ -93,6 +93,7 @@ type appRoute struct {
 
 // harborModel owns interaction only. All product effects cross the service seam.
 type harborModel struct {
+	firstRun             *firstRunUIState
 	preview              previewState
 	previewExpanded      bool
 	projectBranch        sessionBranchState
@@ -222,6 +223,8 @@ type harborModel struct {
 	formDrawerMode         string
 	formInitialDraft       sessionDraft
 	formDiscardConfirm     bool
+	formDiscardClose       bool
+	confirmModalFocus      int
 	formOptionsField       int
 	formClientsShowMissing bool
 	workbenchMagpieGen     uint64
@@ -278,6 +281,9 @@ func newMagpieModel(s applicationService) harborModel {
 	return m
 }
 func (m harborModel) Init() tea.Cmd {
+	if m.screen == firstRunOpeningScreen {
+		return m.readFirstRunStatus()
+	}
 	if m.screen == "magpie-context-loading" {
 		return func() tea.Msg { id, err := m.service.ManagementContext(); return appContextReady{id, err} }
 	}
@@ -1866,14 +1872,23 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	return m, nil
 }
-func runHarborApp(newSession bool) error {
-	m := newHarborModel(appService)
+func newHarborPopupModel(service applicationService, newSession bool) harborModel {
+	m := newHarborModel(service)
 	if newSession {
 		m.newOnOpen = true
 		m.screen = "new-project-loading"
-	} else if pane, socket := os.Getenv("HERDR_ACTIVE_PANE_ID"), os.Getenv("HERDR_SOCKET_PATH"); pane != "" && socket != "" {
-		m.popupOrigin = sessionPopupOrigin{pane: pane, socket: socket, identity: socketIdentity(socket)}
+	} else {
+		m.screen, m.refreshing = firstRunOpeningScreen, false
+		m.firstRun = &firstRunUIState{}
+		if pane, socket := os.Getenv("HERDR_ACTIVE_PANE_ID"), os.Getenv("HERDR_SOCKET_PATH"); pane != "" && socket != "" {
+			m.popupOrigin = sessionPopupOrigin{pane: pane, socket: socket, identity: socketIdentity(socket)}
+		}
 	}
+	return m
+}
+
+func runHarborApp(newSession bool) error {
+	m := newHarborPopupModel(appService, newSession)
 	defer m.cancelRefresh()
 	prog, closeCoalescer := newCoalescedTeaProgram(m)
 	defer closeCoalescer()

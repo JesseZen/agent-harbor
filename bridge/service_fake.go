@@ -75,6 +75,60 @@ type fakeApplicationService struct {
 	ClaudeAccountErr           error
 	ClaudeCatalogErr           error
 	ClaudeRecoveryErr          error
+	FirstRun                   firstRunStatus
+	FreshPreview               freshRestorePreview
+	FreshJob                   freshRestoreJobStatus
+	Snapshots                  []backupSnapshot
+}
+
+func (f *fakeApplicationService) FirstRunStatus() (firstRunStatus, error) {
+	return f.FirstRun, f.call("first run status")
+}
+
+func (f *fakeApplicationService) CompleteFirstRunFresh() error {
+	if err := f.call("complete first run fresh"); err != nil {
+		return err
+	}
+	if f.FreshJob.running() {
+		return errFreshRestoreBusy
+	}
+	f.FirstRun.State, f.FirstRun.ShowWelcome = firstRunFresh, false
+	return nil
+}
+
+func (f *fakeApplicationService) MarkFirstRunReceiptSeen() error {
+	if err := f.call("mark first run receipt seen"); err != nil {
+		return err
+	}
+	f.FirstRun.ReceiptUnseen, f.FirstRun.ShowWelcome = false, false
+	return nil
+}
+
+func (f *fakeApplicationService) BackupSnapshots(context.Context, backupListOptions) ([]backupSnapshot, error) {
+	return f.Snapshots, f.call("list backup snapshots")
+}
+
+func (f *fakeApplicationService) PreviewFreshRestore(freshRestoreRequest) (freshRestorePreview, error) {
+	return f.FreshPreview, f.call("preview fresh restore")
+}
+
+func (f *fakeApplicationService) StartFreshRestore(freshRestoreRequest) (freshRestoreJobStatus, error) {
+	if err := f.call("start fresh restore"); err != nil {
+		return f.FreshJob, err
+	}
+	if f.FreshJob.running() {
+		return f.FreshJob, errFreshRestoreBusy
+	}
+	if f.FirstRun.State != firstRunPending {
+		return f.FreshJob, errFreshRestoreTarget
+	}
+	f.FreshJob = freshRestoreJobStatus{JobID: "0123456789abcdef0123456789abcdef", Phase: freshRestoreChecking}
+	f.FirstRun.JobID, f.FirstRun.RestoreRunning, f.FirstRun.ShowWelcome = f.FreshJob.JobID, true, true
+	return f.FreshJob, nil
+}
+
+func (f *fakeApplicationService) FreshRestoreStatus() (freshRestoreJobStatus, error) {
+	return f.FreshJob, f.call("fresh restore status")
 }
 
 func (f *fakeApplicationService) call(action string) error {

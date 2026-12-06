@@ -813,13 +813,21 @@ func (m harborModel) newFormWorkbenchFooter(split bool) ([]uiAction, string) {
 	return actions, hint
 }
 
-func (m harborModel) newFormWorkbenchPage() uiPage {
-	if m.formDiscardConfirm {
-		return secondaryDocument(m.width, m.height, "New session", "Discard session draft?", []uiAction{
-			{ID: "new-discard", Label: "Discard", Key: "y"},
-			{ID: "new-keep-draft", Label: "Keep editing", Key: "esc", Primary: true},
-		}, "", 0)
+const (
+	newFormDiscardID = "new-discard"
+	newFormKeepID    = "new-keep-draft"
+)
+
+func (m harborModel) newFormConfirmModal() uiConfirmModal {
+	modal := uiConfirmModal{Title: "Discard session draft?", Danger: true,
+		CancelLabel: "Keep editing", CancelID: newFormKeepID, ConfirmLabel: "Discard", ConfirmID: newFormDiscardID}
+	if m.formDiscardClose {
+		modal.Body = "Discard the draft and close Harbor?"
 	}
+	return modal
+}
+
+func (m harborModel) newFormWorkbenchPage() uiPage {
 	p := newUIPage(m.width, m.height)
 	headerTitle := "New session"
 	if len(m.formSelectableProfiles()) <= 1 && m.draft.Profile != nil {
@@ -2211,16 +2219,6 @@ func (m harborModel) newFormWorkbenchInput(msg tea.Msg) (tea.Model, tea.Cmd, boo
 		return m, nil, false
 	}
 
-	if m.formDiscardConfirm {
-		switch k {
-		case "y":
-			return m.leaveNewForm()
-		case "esc", "n", "enter":
-			m.formDiscardConfirm = false
-		}
-		return m, nil, true
-	}
-
 	if k == "ctrl+s" {
 		if m.formNameEditing {
 			val := m.input.Value()
@@ -2378,16 +2376,43 @@ func (m harborModel) newFormWorkbenchInput(msg tea.Msg) (tea.Model, tea.Cmd, boo
 }
 
 func (m harborModel) cancelNewForm() (tea.Model, tea.Cmd, bool) {
-	if !reflect.DeepEqual(m.draft, m.formInitialDraft) {
-		m.formDiscardConfirm = true
+	return m.requestNewFormExit(false)
+}
+
+func (m harborModel) requestNewFormExit(closePopup bool) (tea.Model, tea.Cmd, bool) {
+	if !reflect.DeepEqual(m.draft, m.formInitialDraft) || m.formNameEditing && m.input.Value() != m.formNameSaved {
+		m.formDiscardConfirm, m.formDiscardClose, m.confirmModalFocus = true, closePopup, 0
 		return m, nil, true
+	}
+	if closePopup {
+		next, cmd := m.closePopup()
+		return next, cmd, true
 	}
 	return m.leaveNewForm()
 }
 
+func (m harborModel) finishNewFormExit(action string) (tea.Model, tea.Cmd) {
+	switch action {
+	case newFormKeepID:
+		m.formDiscardConfirm, m.formDiscardClose = false, false
+	case newFormDiscardID:
+		if m.formDiscardClose {
+			m.formDiscardConfirm, m.formDiscardClose = false, false
+			return m.closePopup()
+		}
+		next, cmd, _ := m.leaveNewForm()
+		return next, cmd
+	}
+	return m, nil
+}
+
 func (m harborModel) leaveNewForm() (tea.Model, tea.Cmd, bool) {
 	m.generation++
-	m.formActive, m.formDiscardConfirm = false, false
+	m.formActive, m.formDiscardConfirm, m.formDiscardClose = false, false, false
+	if m.formNameEditing {
+		m.formNameEditing = false
+		m.input.Blur()
+	}
 	m.formPane, m.formDrawerMode = "left", ""
 	m.notice = ""
 	m.screen = "sessions"
@@ -2934,10 +2959,6 @@ func (m harborModel) newFormWorkbenchMouse(mouse uiMouseEvent, page uiPageState)
 		return n, c, true
 	case "new-cancel":
 		return m.cancelNewForm()
-	case "new-discard":
-		return m.newFormWorkbenchInput(uiKey("y"))
-	case "new-keep-draft":
-		return m.newFormWorkbenchInput(uiKey("esc"))
 	case "new-name-inline-save":
 		return m.newFormWorkbenchInput(uiKey("enter"))
 	case "new-name-inline-cancel":

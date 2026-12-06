@@ -121,6 +121,10 @@ func bridgeHome() (string, error) {
 }
 
 func ensureHome(root string) error {
+	return ensureHomeForOpen(root, false)
+}
+
+func ensureHomeForOpen(root string, firstRun bool) error {
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return err
 	}
@@ -159,6 +163,9 @@ func ensureHome(root string) error {
 			_, createErr = f.WriteString(markerContent)
 			if closeErr := f.Close(); createErr == nil {
 				createErr = closeErr
+			}
+			if createErr == nil && firstRun {
+				return writeFirstRun(root, firstRunRecord{State: firstRunPending})
 			}
 			return createErr
 		}

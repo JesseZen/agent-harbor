@@ -32,7 +32,9 @@ func init() {
 	}
 }
 
-type harborBackupUIController struct{}
+type harborBackupUIController struct{ harborService }
+
+var _ firstRunService = harborBackupUIController{}
 
 func (harborBackupUIController) Overview(ctx context.Context) (backupOverview, error) {
 	ov, err := (harborService{}).BackupOverview(ctx)

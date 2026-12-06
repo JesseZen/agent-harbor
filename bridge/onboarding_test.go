@@ -31,7 +31,7 @@ func TestDependencyChecksShowOnlyTheActualFailure(t *testing.T) {
 
 func TestFirstRunWithoutTerminalDoesNotStartWorkspace(t *testing.T) {
 	b := newTestBridge(t)
-	b.env = append(b.env, "BRIDGE_TEST_ONBOARDING=1")
+	b.env = append(b.env, "BRIDGE_TEST_ONBOARDING=1", "AGENT_HARBOR_HERDR_BIN="+filepath.Join(b.root, "missing-herdr"))
 	out, err := b.command("open")
 	if err == nil || !strings.Contains(out, "interactive terminal") || !strings.Contains(out, "Herdr:") {
 		t.Fatal(out, err)

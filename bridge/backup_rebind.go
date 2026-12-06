@@ -1113,8 +1113,8 @@ func planRestoreOverlays(extract, payload, home string, opts restoreOptions, loc
 			}
 			source = filepath.Join(projects, project.ID)
 		}
-		o, count, err := newRestoreOverlay(source, plan.TargetPath,
-			project.EmptyDirs, true, opts.OverwriteProjects && opts.Confirmed)
+		overwrite := opts.OverwriteProjects && opts.Confirmed && (!opts.RequireCrossHost || plan.ExistingNonEmpty)
+		o, count, err := newRestoreOverlay(source, plan.TargetPath, project.EmptyDirs, true, overwrite)
 		if err != nil {
 			return nil, err
 		}

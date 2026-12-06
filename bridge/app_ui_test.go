@@ -1,11 +1,46 @@
 package main
 
 import (
-	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/x/ansi"
 	"strings"
 	"testing"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
+
+func TestControlRowSingleValueStepperKeepsArrowPositions(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("AGENT_HARBOR_ASCII", "0")
+	modes := []string{"Keep existing", "Sibling folders", "Overwrite"}
+	centered := []string{"◀  Keep existing  ▶", "◀ Sibling folders ▶", "◀    Overwrite    ▶"}
+	var prevX, nextX int
+	for i, mode := range modes {
+		p := newUIPage(60, 10)
+		p.controlRow(uiControlRow{
+			ID: "mode", Label: "Mode", Value: mode, Segments: modes, SegmentIdx: i,
+			Cursor: true, ActivePane: true, Stepper: true,
+		})
+		prev, hasPrev := findPageHit(p, "mode:prev")
+		next, hasNext := findPageHit(p, "mode:next")
+		if !hasPrev || !hasNext {
+			t.Fatalf("%q is missing arrow hits: %+v", mode, p.Hits)
+		}
+		if i == 0 {
+			prevX, nextX = prev.X, next.X
+		}
+		if prev.X != prevX || next.X != nextX {
+			t.Errorf("%q arrow X coordinates = (%d, %d), want (%d, %d)", mode, prev.X, next.X, prevX, nextX)
+		}
+		slotX, slotW := prev.X+prev.W, len("Sibling folders")
+		if next.X != slotX+slotW || p.target(slotX+slotW-1, next.Y) != "mode" {
+			t.Errorf("%q does not retain a %d-cell value hit before the next arrow: %+v", mode, slotW, p.Hits)
+		}
+		line := ansi.Strip(p.Lines[0])
+		if got := ansi.Cut(line, prev.X-1, next.X+next.W-1); got != centered[i] {
+			t.Errorf("%q stepper = %q, want %q", mode, got, centered[i])
+		}
+	}
+}
 
 func TestSettingsSearchOwnsInputAndPreservesDraft(t *testing.T) {
 	m := newSettingsModel()

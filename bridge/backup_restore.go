@@ -50,6 +50,7 @@ var restoreStopSessionsHook = (harborService).restoreStopSessions
 type restoreTarget struct {
 	mode, workspaceID string
 	initial           map[string]bool
+	freshShell        bool
 }
 
 func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions) (result restoreResult, err error) {
@@ -63,8 +64,16 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	if err := restoreCheckPath(backupRootDir(root)); err != nil {
 		return result, err
 	}
-	if err := recoverReplaceRestoreStageIfPresent(ctx, root); err != nil {
-		return result, err
+	if !opts.DryRun && !opts.RequireCrossHost {
+		if _, err := os.Lstat(freshRestoreStageDir(root)); !os.IsNotExist(err) {
+			if err != nil {
+				return result, err
+			}
+			return result, errors.New("finish recovering the first-run restore before restoring again")
+		}
+		if err := recoverReplaceRestoreStageIfPresent(ctx, root); err != nil {
+			return result, err
+		}
 	}
 	if opts.Snapshot == "" {
 		opts.Snapshot = "latest"
@@ -87,6 +96,9 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	if err := validateRestoreManifest(manifest, id); err != nil {
 		return result, err
 	}
+	if opts.RequireCrossHost && !opts.DryRun && id != opts.Snapshot {
+		return result, errors.New("snapshot changed after preview; preview the first-run restore again")
+	}
 	result = restoreResult{
 		DryRun: opts.DryRun, SnapshotID: id, ShortID: id[:8], SourceWorkspaceID: manifest.SourceWorkspaceID,
 		TargetBridgeHome: root, Manifest: &manifest, ReboundProfiles: len(manifest.Profiles),
@@ -97,6 +109,13 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	target, err := classifyRestoreTargetMode(root, manifest, nil, opts.ReplaceCurrentWorkspace)
 	if err != nil {
 		return result, err
+	}
+	if opts.RequireCrossHost {
+		if !target.freshShell || target.mode != restoreCrossHost {
+			return result, errFreshRestoreTarget
+		}
+		result.Repository, result.SourceHostname = opts.Repository, manifest.Hostname
+		result.HasSavedCredentials = manifest.IncludeCredentials
 	}
 	if opts.ReplaceCurrentWorkspace && (!validID(opts.ExpectedTargetWorkspaceID) || opts.ExpectedTargetWorkspaceID != target.workspaceID) {
 		return result, errors.New("current workspace identity changed; review the replacement again")
@@ -140,11 +159,8 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		opts.HarborOnly = false
 		opts.MapDirs = replaceProjectOriginalDirectories(opts.MapDirs, manifest)
 	}
-	result.Projects, err = planRestoreProjects(opts, manifest, protected)
+	result.Projects, err = planReviewedRestoreProjects(opts, manifest, protected)
 	if err != nil {
-		return result, err
-	}
-	if err := checkReviewedProjectTargets(opts, result.Projects); err != nil {
 		return result, err
 	}
 	if opts.DryRun {
@@ -158,11 +174,14 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	if !opts.Confirmed {
 		return result, errors.New("restore requires confirmation; review --dry-run and pass --yes")
 	}
+	if opts.RequireCrossHost && !validID(opts.freshJobID) {
+		return result, errors.New("first-run restore requires a detached restore job")
+	}
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
 
-	tx := restoreTransaction{root: root}
+	tx := restoreTransaction{root: root, fresh: opts.RequireCrossHost}
 	if err := tx.lockParent(false); err != nil {
 		return result, err
 	}
@@ -172,7 +191,7 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		if err != nil {
 			return result, err
 		}
-		if current.mode != target.mode || current.workspaceID != target.workspaceID {
+		if current.mode != target.mode || current.workspaceID != target.workspaceID || target.freshShell && !current.freshShell {
 			return result, errors.New("restore target changed while planning; review it again")
 		}
 		target = current
@@ -184,13 +203,14 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		}
 		result.TargetWorkspaceID = target.workspaceID
 	}
-	if target.mode == restoreCrossHost {
+	if target.mode == restoreCrossHost && !tx.fresh {
 		defer func() {
 			if !tx.committed {
 				cleanupRestoreBootstrap(root, target.initial)
 			}
 		}()
 	}
+	keepCLIClients := target.freshShell && target.mode == restoreCrossHost
 	if err := tx.lockBackup(target.mode == restoreReplace, false); err != nil {
 		return result, err
 	}
@@ -217,7 +237,10 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	var rebind restoreRebind
 	defer func() {
 		tx.finish(ctx, &result, &err)
-		if err == nil && root != manifest.SourceBridgeHome {
+		if err == nil && !tx.fresh && root != manifest.SourceBridgeHome {
+			if keepCLIClients {
+				tx.release()
+			}
 			rebind.installHooks(ctx, root, &result)
 		}
 	}()
@@ -236,6 +259,11 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		}
 	}
 	extract, next := filepath.Join(tx.stage, "extract"), tx.next
+	if tx.fresh {
+		if err := advanceFreshRestoreJob(root, opts.freshJobID, freshRestoreExtracting); err != nil {
+			return result, err
+		}
+	}
 	if err := os.Mkdir(extract, 0700); err != nil {
 		return result, err
 	}
@@ -250,7 +278,7 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	if err := restoreCheckPath(payload); err != nil {
 		return result, err
 	}
-	if err := stageRestoreState(ctx, payload, next, manifest); err != nil {
+	if err := stageRestoreState(ctx, payload, next, manifest, keepCLIClients); err != nil {
 		return result, err
 	}
 
@@ -269,10 +297,7 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 			}
 		}
 	}
-	if result.Projects, err = planRestoreProjects(opts, manifest, protected); err != nil {
-		return result, err
-	}
-	if err := checkReviewedProjectTargets(opts, result.Projects); err != nil {
+	if result.Projects, err = planReviewedRestoreProjects(opts, manifest, protected); err != nil {
 		return result, err
 	}
 	if err := stageRestoreBackupConfig(root, next, opts, local, target, result.Projects); err != nil {
@@ -336,32 +361,53 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 			return result, err
 		}
 	}
+	if tx.fresh {
+		if _, err := planReviewedRestoreProjects(opts, manifest, currentProtected); err != nil {
+			return result, err
+		}
+		if len(overlays) != 0 {
+			if err := advanceFreshRestoreJob(root, opts.freshJobID, freshRestoreRestoringProjects); err != nil {
+				return result, err
+			}
+		}
+	}
 
 	if preserveCredentials {
 		if err := preserveRestoreCredentials(ctx, root, next, rebind.registry, &result); err != nil {
 			return result, err
 		}
 	}
-	if target.mode == restoreReplace {
-		paths, err := stagedRestoreSwapPaths(next, manifest, opts.SavePassword, preserveCredentials)
+	journaled := target.mode == restoreReplace || tx.fresh
+	if journaled {
+		paths, err := stagedRestoreSwapPaths(next, manifest, opts.SavePassword, preserveCredentials, keepCLIClients)
 		if err != nil {
 			return result, err
 		}
-		if err := tx.prepareSwitch(result, opts.ReplacementJobID, paths); err != nil {
+		jobID := opts.ReplacementJobID
+		if tx.fresh {
+			jobID = opts.freshJobID
+		}
+		if err := tx.prepareSwitch(result, jobID, paths); err != nil {
 			return result, err
 		}
 		if err := tx.archiveReplaceProjectOverlays(ctx, overlays); err != nil {
+			if tx.fresh {
+				err = fmt.Errorf("could not prepare reviewed restore targets; preview the first-run restore again: %w", err)
+			}
 			return result, err
 		}
 	}
 	for _, overlay := range overlays {
 		change, err := overlay.apply(ctx, tx.projectScratch())
 		tx.overlays = append(tx.overlays, change)
-		if target.mode == restoreReplace {
+		if journaled {
 			change.recordDirectories(tx.projectDirs)
 		}
 		if err != nil {
-			tx.undoOverlays = target.mode == restoreReplace
+			tx.undoOverlays = journaled
+			if tx.fresh {
+				err = fmt.Errorf("could not apply reviewed restore targets; preview the first-run restore again: %w", err)
+			}
 			return result, err
 		}
 	}
@@ -378,9 +424,41 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	if target.mode == restoreReplace {
 		return result, tx.switchState()
 	}
-	tx.keepStage, err = swapRestoreState(root, next, tx.prev, manifest, opts.SavePassword, preserveCredentials, os.Rename)
+	if tx.fresh {
+		tx.journal.FreshResult = freshRestoreReceipt(result)
+		if err := advanceFreshRestoreJob(root, opts.freshJobID, freshRestoreSwitching); err != nil {
+			return result, err
+		}
+		if err := tx.switchState(); err != nil {
+			return result, err
+		}
+		tx.release()
+		if root != manifest.SourceBridgeHome {
+			before := len(result.Warnings)
+			rebind.installHooks(ctx, root, &result)
+			if len(result.Warnings) != before {
+				tx.journal.FreshResult = freshRestoreReceipt(result)
+				if err := updateReplaceRestoreJournal(tx.stage, tx.journal); err != nil {
+					return result, err
+				}
+			}
+		}
+		return result, nil
+	}
+	tx.keepStage, err = swapRestoreState(root, next, tx.prev, manifest, opts.SavePassword, preserveCredentials, keepCLIClients, os.Rename)
 	tx.committed = err == nil
 	return result, err
+}
+
+func planReviewedRestoreProjects(opts restoreOptions, m backupManifest, protected []string) ([]restoreProjectPlan, error) {
+	projects, err := planRestoreProjects(opts, m, protected)
+	if opts.RequireCrossHost && !opts.DryRun && (err != nil || !slices.Equal(projects, opts.expectedFreshProjects)) {
+		return nil, errors.Join(errors.New("project restore targets changed after preview; preview the first-run restore again"), err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return projects, checkReviewedProjectTargets(opts, projects)
 }
 
 func checkReviewedProjectTargets(opts restoreOptions, projects []restoreProjectPlan) error {
@@ -445,6 +523,14 @@ func restoreLocalBackupConfig(root, mode string, opts restoreOptions) (backupCon
 }
 
 func validateRestoreOptions(opts restoreOptions) error {
+	if opts.RequireCrossHost {
+		if opts.ReplaceCurrentWorkspace || opts.Repository == "" {
+			return errors.New("first-run restore requires a repository and an empty first-run workspace")
+		}
+		if !opts.DryRun && (!validRestoreSnapshotID(opts.Snapshot) || opts.expectedFreshProjects == nil) {
+			return errors.New("first-run restore requires a full snapshot ID and reviewed project targets")
+		}
+	}
 	if opts.OverwriteProjects && opts.ReplaceCurrentWorkspace && !opts.DryRun && !opts.Confirmed {
 		return errors.New("overwriting current project files requires a separate explicit confirmation")
 	}
@@ -610,6 +696,23 @@ func classifyRestoreTargetMode(root string, m backupManifest, setup map[string]b
 		}
 	}
 	t.workspaceID = remote.ID
+	if t.initial[firstRunFile] {
+		first, err := readFirstRun(root)
+		if err != nil {
+			return t, err
+		}
+		if first.State == firstRunPending {
+			empty, err := emptyFirstRunWorkspace(root, remote.ID, remote.ID != "", first.JobID != "", setup != nil)
+			if err != nil {
+				return t, err
+			}
+			if !empty {
+				return t, errors.New("restore target contains unrelated state; choose an empty Harbor workspace directory")
+			}
+			t.freshShell = t.initial[".agent-harbor-bridge"]
+			return t, nil
+		}
+	}
 	prepared := remote.ID != "" && t.initial["herdr"] && t.initial[".agent-harbor-bridge"]
 	if prepared && t.initial["sessions.json"] {
 		var existingSessions []session
@@ -673,7 +776,7 @@ func verifyRestoreTarget(root string, manifest backupManifest, expected restoreT
 	if err != nil {
 		return err
 	}
-	if current.mode != expected.mode || current.workspaceID != expected.workspaceID &&
+	if current.mode != expected.mode || expected.freshShell && !current.freshShell || current.workspaceID != expected.workspaceID &&
 		(expected.mode == restoreReplace || current.workspaceID != "" || expected.initial["remote-context.json"]) {
 		return errors.New("restore workspace identity changed; review the target again")
 	}
@@ -933,6 +1036,13 @@ func planRestoreProjects(opts restoreOptions, m backupManifest, protected []stri
 		}
 		plans = append(plans, restoreProjectPlan{ID: p.ID, SourcePath: p.OriginalPath, TargetPath: target, FileCount: p.FileCount,
 			ExistingNonEmpty: nonempty, WillWrite: !opts.HarborOnly && !blocked, LinkedGitWorktree: p.LinkedGitWorktree})
+		if opts.RequireCrossHost {
+			_, err := os.Lstat(target)
+			if err != nil && !os.IsNotExist(err) {
+				return nil, err
+			}
+			plans[len(plans)-1].TargetExists = err == nil
+		}
 	}
 	return plans, nil
 }
@@ -1051,6 +1161,9 @@ func stageRestoreBackupConfig(root, next string, opts restoreOptions, local back
 	} else {
 		cfg.WriteAuthorized, cfg.ScheduleMinutes = false, 0
 		cfg.PasswordFile, cfg.RcloneConfig, cfg.TargetFilesystemID = "", "", ""
+		if opts.RequireCrossHost {
+			cfg.PasswordFile = opts.PasswordFile
+		}
 	}
 	if (t.mode == restoreRollback || t.mode == restoreReplace) && local.Version != 0 {
 		// A read-only repository override must not redirect the live
@@ -1411,8 +1524,8 @@ func sortedRestoreIDs(ids []string) []string {
 	return result
 }
 
-func swapRestoreState(root, next, prev string, m backupManifest, savePassword, preserveCredentials bool, rename func(string, string) error) (bool, error) {
-	paths, err := stagedRestoreSwapPaths(next, m, savePassword, preserveCredentials)
+func swapRestoreState(root, next, prev string, m backupManifest, savePassword, preserveCredentials, keepCLIClients bool, rename func(string, string) error) (bool, error) {
+	paths, err := stagedRestoreSwapPaths(next, m, savePassword, preserveCredentials, keepCLIClients)
 	if err != nil {
 		return false, err
 	}
@@ -1421,14 +1534,6 @@ func swapRestoreState(root, next, prev string, m backupManifest, savePassword, p
 		return false, err
 	}
 	return swapRestorePaths(root, next, prev, state, rename)
-}
-
-func stagedRestoreSwapPaths(next string, m backupManifest, savePassword, preserveCredentials bool) ([]string, error) {
-	_, err := os.Lstat(backupBackendEnvPath(next))
-	if err != nil && !os.IsNotExist(err) {
-		return nil, err
-	}
-	return restoreStateSwapPaths(m, savePassword, err == nil, preserveCredentials), nil
 }
 
 // Stage every previous path before publishing any replacement. Reverse

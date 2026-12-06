@@ -7,6 +7,9 @@ import (
 
 // The integration owner owns page ordering, navigation and shared dispatch.
 func (m harborModel) additionalPage() (uiPage, bool) {
+	if m.inFirstRun() {
+		return m.firstRunPage(), true
+	}
 	for _, render := range []func() (uiPage, bool){m.codexOptionsPage, m.agyOptionsPage, m.claudeSessionModelPage, m.cliPage, m.profilePage, m.extensionsPage, m.newSessionPage, m.remotePage, m.modelRacePage, m.connectionPage, m.accountsPage, m.secondaryPage} {
 		if p, ok := render(); ok {
 			return p, true

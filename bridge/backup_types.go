@@ -277,6 +277,7 @@ type restoreProjectPlan struct {
 	ExistingNonEmpty  bool   `json:"existing_non_empty,omitempty"`
 	WillWrite         bool   `json:"will_write"`
 	LinkedGitWorktree bool   `json:"linked_git_worktree,omitempty"`
+	TargetExists      bool   `json:"target_exists,omitempty"`
 }
 
 type restoreOptions struct {
@@ -300,11 +301,14 @@ type restoreOptions struct {
 	ExpectedStopManagedMagpie bool
 	RestoreProjectsToNewDirs  bool
 	ExpectedProjectTargets    map[string]string
+	RequireCrossHost          bool
 	ReplacementJobID          string
 	SkipPreSnapshot           bool
 	DryRun                    bool
 	Confirmed                 bool
 	backendProtected          backupPaths
+	freshJobID                string
+	expectedFreshProjects     []restoreProjectPlan
 }
 
 type restoreResult struct {
@@ -326,6 +330,54 @@ type restoreResult struct {
 	Warnings            []string             `json:"warnings,omitempty"`
 	ManualSteps         []string             `json:"manual_steps,omitempty"`
 	Manifest            *backupManifest      `json:"manifest,omitempty"`
+	Repository          string               `json:"repository,omitempty"`
+	SourceHostname      string               `json:"source_hostname,omitempty"`
+	HasSavedCredentials bool                 `json:"has_saved_credentials,omitempty"`
+}
+
+type freshRestoreRequest struct {
+	SnapshotID             string               `json:"snapshot_id"`
+	Repository             string               `json:"repository"`
+	PasswordFile           string               `json:"password_file,omitempty"`
+	PasswordFromStdin      []byte               `json:"-"`
+	SavePassword           bool                 `json:"save_password,omitempty"`
+	RcloneConfig           string               `json:"rclone_config,omitempty"`
+	OCITokenFile           string               `json:"oci_token_file,omitempty"`
+	SaveOCITokenFile       bool                 `json:"save_oci_token_file,omitempty"`
+	MapDirs                map[string]string    `json:"map_dirs,omitempty"`
+	HarborOnly             bool                 `json:"harbor_only,omitempty"`
+	OverwriteProjects      bool                 `json:"overwrite_projects,omitempty"`
+	ExpectedProjectTargets []restoreProjectPlan `json:"expected_project_targets"`
+}
+
+type freshRestorePreview struct {
+	restoreResult
+	SuggestedProjectTargets map[string]string
+}
+
+type freshRestoreJobStatus struct {
+	JobID   string               `json:"job_id"`
+	Phase   string               `json:"phase"`
+	Error   string               `json:"error,omitempty"`
+	Result  *restoreResult       `json:"result,omitempty"`
+	Request *freshRestoreRequest `json:"-"`
+}
+
+const (
+	freshRestoreChecking          = "checking"
+	freshRestoreExtracting        = "extracting"
+	freshRestoreRestoringProjects = "restoring_projects"
+	freshRestoreSwitching         = "switching"
+	freshRestoreCommitted         = "committed"
+	freshRestoreFailed            = "failed"
+)
+
+func (s freshRestoreJobStatus) running() bool {
+	switch s.Phase {
+	case freshRestoreChecking, freshRestoreExtracting, freshRestoreRestoringProjects, freshRestoreSwitching:
+		return true
+	}
+	return false
 }
 
 type restoreStopSession struct {

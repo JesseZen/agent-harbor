@@ -22,14 +22,14 @@ func openHerdr() error {
 }
 
 func openHerdrMode(attach bool) error {
-	if err := ensureOnboarding(onboardingAppService); err != nil {
-		return err
-	}
 	root, err := bridgeHome()
 	if err != nil {
 		return err
 	}
-	if err := ensureHome(root); err != nil {
+	if err := ensureHomeForOpen(root, attach); err != nil {
+		return err
+	}
+	if err := ensureOnboarding(onboardingAppService); err != nil {
 		return err
 	}
 	env, snapshot, err := managedEnvironment(root)

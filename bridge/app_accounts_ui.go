@@ -460,12 +460,13 @@ func (m harborModel) appendClaudeAccountSection(p *uiPage) {
 	}
 
 	state, row := "checking…", "Checking login…"
+	role := "text"
 	if status := m.claudeAccount; status != nil && status.Binding == binding {
 		switch {
 		case !status.Checked:
 			state, row = "unverified", firstNonEmpty(status.Notice, "Claude Code login status unavailable")
 		case status.LoggedIn:
-			state, row = "signed in", "Signed in"
+			state, row, role = "signed in", chromeText("✓ ")+"Signed in", "clientClaude"
 			if status.AuthMethod != "" {
 				row += " · " + status.AuthMethod
 			}
@@ -493,7 +494,7 @@ func (m harborModel) appendClaudeAccountSection(p *uiPage) {
 		meta = ansi.Truncate(profName, nameWidth, "…") + suffix
 	}
 	appendAccountClient(p, claudeLabel, meta)
-	p.line(paint(fg("text"), ansi.Truncate(cleanUI(row), uiNarrowSafeWidth(p.Width), "…")))
+	p.line(paint(fg(role), ansi.Truncate(cleanUI(row), uiNarrowSafeWidth(p.Width), "…")))
 	for _, line := range strings.Split(ansi.Wrap("Run /login or claude auth login inside a Claude session in this Profile.", uiNarrowSafeWidth(p.Width), ""), "\n") {
 		p.line(paint(fg("muted"), line))
 	}
@@ -562,20 +563,20 @@ func (m harborModel) appendAGYAccountSection(p *uiPage, showHeader bool) {
 		icons := ""
 		if emailWidth >= 5 {
 			nameWidth -= 3
-			icons = paint(row.style("value"), " ") + paint(row.style("section"), mark) + paint(row.style("value"), " ")
+			icons = paint(row.style("value"), " ") + paint(row.style("clientAGY"), mark) + paint(row.style("value"), " ")
 		}
 		gap := paint(row.style("value"), "  ")
-		line := paint(row.style("text"), row.marker()+accountTableCell(email, nameWidth)) + icons + gap +
+		line := paint(row.style("clientAGY"), row.marker()+accountTableCell(email, nameWidth)) + icons + gap +
 			paint(row.style("value"), accountTableCell(plan, planWidth))
 		p.line(line + row.line("", "value", max(0, contentWidth-ansi.StringWidth(line))))
 	} else {
 		// On narrow popups, the account row has no quota columns to its right,
 		// so give email the available width instead of truncating it to 9 chars.
 		planCell := accountTableCell(plan, planWidth)
-		iconPart := paint(row.style("value"), " ") + paint(row.style("section"), mark) + paint(row.style("value"), " ")
+		iconPart := paint(row.style("value"), " ") + paint(row.style("clientAGY"), mark) + paint(row.style("value"), " ")
 		emailAvail := max(8, contentWidth-2-3-2-planWidth)
 		emailCell := ansi.Truncate(email, emailAvail, "…")
-		line := paint(row.style("text"), row.marker()+emailCell) + iconPart + paint(row.style("value"), "  "+planCell)
+		line := paint(row.style("clientAGY"), row.marker()+emailCell) + iconPart + paint(row.style("value"), "  "+planCell)
 		p.line(line + row.line("", "value", max(0, contentWidth-ansi.StringWidth(line))))
 	}
 
@@ -926,7 +927,7 @@ func (m harborModel) appendCodexAccountTable(p *uiPage) {
 	label := row.marker() + accountTableCell(noLoginLabel, max(len(noLoginLabel)+1, emailWidth-2))
 	line := paint(row.style("text"), label)
 	if row.selected {
-		line += paint(row.style("section"), "✓")
+		line = paint(row.style("clientCodex"), label+chromeText("✓"))
 	}
 	lineW := uiNarrowSafeWidth(p.Width)
 	p.hit(accountRowPrefix, 1, len(p.Lines), lineW, 1)
@@ -935,13 +936,17 @@ func (m harborModel) appendCodexAccountTable(p *uiPage) {
 		id := accountRowPrefix + account.Key
 		row := m.rowStyle(id, account.Key != "" && id == m.uiFocus, m.currentAccount(account.Key))
 		usage := account.Usage
+		nameRole := "text"
+		if row.selected {
+			nameRole = "clientCodex"
+		}
 		nameWidth := emailWidth
 		icons := ""
 		if emailWidth >= 5 {
 			nameWidth -= 3
 			selected, reset := " ", " "
 			if row.selected {
-				selected = "✓"
+				selected = chromeText("✓")
 			}
 			if usage.current() && usage.ResetCount != nil && *usage.ResetCount > 0 {
 				reset = "↻"
@@ -949,7 +954,7 @@ func (m harborModel) appendCodexAccountTable(p *uiPage) {
 			if asciiUI() {
 				reset = strings.ReplaceAll(reset, "↻", "+")
 			}
-			icons = paint(row.style("value"), " ") + paint(row.style("section"), selected) + paint(row.style("warn"), reset)
+			icons = paint(row.style("value"), " ") + paint(row.style("clientCodex"), selected) + paint(row.style("warn"), reset)
 		}
 		gap := paint(row.style("value"), "  ")
 		cell := func(minutes, width int) string {
@@ -964,11 +969,11 @@ func (m harborModel) appendCodexAccountTable(p *uiPage) {
 		name, marker := accountName(account), row.marker()
 		if p.Width < 50 && row.cursor && ansi.StringWidth(name) > nameWidth {
 			iconWidth := ansi.StringWidth(icons)
-			p.line(paint(row.style("text"), ansi.Truncate(marker+name, lineW-iconWidth, "…")) + icons)
+			p.line(paint(row.style(nameRole), ansi.Truncate(marker+name, lineW-iconWidth, "…")) + icons)
 			name, marker = "", "  "
 			icons = paint(row.style("value"), strings.Repeat(" ", iconWidth))
 		}
-		p.line(paint(row.style("text"), marker+accountTableCell(name, nameWidth)) + icons + gap +
+		p.line(paint(row.style(nameRole), marker+accountTableCell(name, nameWidth)) + icons + gap +
 			paint(row.style("value"), accountTableCell(accountPlan(account), planWidth)) + gap +
 			quota)
 		if account.Key != "" {

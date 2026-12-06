@@ -766,6 +766,27 @@ func (harborService) BackupSnapshots(ctx context.Context, opts backupListOptions
 	return snapshots, nil
 }
 
+func (r freshRestoreRequest) options(dryRun bool) restoreOptions {
+	return restoreOptions{
+		Snapshot: r.SnapshotID, Repository: r.Repository, PasswordFile: r.PasswordFile,
+		PasswordFromStdin: r.PasswordFromStdin, SavePassword: r.SavePassword,
+		RcloneConfig: r.RcloneConfig, OCITokenFile: r.OCITokenFile, SaveOCITokenFile: r.SaveOCITokenFile,
+		MapDirs: r.MapDirs, HarborOnly: r.HarborOnly, OverwriteProjects: r.OverwriteProjects,
+		RequireCrossHost: true, DryRun: dryRun, Confirmed: !dryRun, expectedFreshProjects: r.ExpectedProjectTargets,
+	}
+}
+
+func (h harborService) PreviewFreshRestore(req freshRestoreRequest) (freshRestorePreview, error) {
+	opts := req.options(true)
+	opts.expectedFreshProjects = nil
+	result, err := h.RestoreWorkspace(context.Background(), opts)
+	preview := freshRestorePreview{restoreResult: result}
+	if err == nil {
+		preview.SuggestedProjectTargets = replaceProjectDirectories(nil, *result.Manifest, result.SnapshotID)
+	}
+	return preview, err
+}
+
 func (r backupRestic) resolveSnapshot(ctx context.Context, ref string) (backupSnapshot, error) {
 	snapshots, err := r.snapshots(ctx, backupListOptions{})
 	if err != nil {

@@ -1049,7 +1049,7 @@ func TestBackupRestoreSwapFailureRecoversPreviousState(t *testing.T) {
 				}
 				return os.Rename(from, to)
 			}
-			keep, err := swapRestoreState(root, next, prev, backupManifest{}, false, false, rename)
+			keep, err := swapRestoreState(root, next, prev, backupManifest{}, false, false, false, rename)
 			if keep != failUndo || !errors.Is(err, fail) {
 				t.Fatalf("swap failure recovery: %t, %v", keep, err)
 			}

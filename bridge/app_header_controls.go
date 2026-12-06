@@ -168,6 +168,10 @@ func (m harborModel) windowControlsSpec() (enabled, showBack bool) {
 		return true, false
 	}
 	switch m.screen {
+	case firstRunOpeningScreen, firstRunWelcomeScreen, firstRunReceiptScreen:
+		return true, false
+	case firstRunProgressScreen:
+		return true, m.firstRun.job.Phase == freshRestoreFailed
 	case "sessions":
 		return true, m.archivedView
 	case "extensions", "magpie", "remote-list", "accounts", "magpie-context-loading":
@@ -205,7 +209,11 @@ func (m harborModel) renderedPageUncached() uiPage {
 		return m.withWindowControls(p)
 	}
 	if p, ok := m.additionalPage(); ok {
-		return m.withWindowControls(p)
+		p = m.withWindowControls(p)
+		if modal, open := m.confirmModal(); open {
+			p = overlayConfirmModal(p, modal)
+		}
+		return p
 	}
 	if m.screen == "confirm" || m.screen == "confirm-evidence" {
 		return m.withWindowControls(m.reviewLayout())
@@ -289,10 +297,10 @@ func (m harborModel) handleWindowControlMouse(msg tea.Msg) (tea.Model, tea.Cmd, 
 		m.closeWarned = false
 		return m, nil, false
 	}
-	if m.screen == "new-form" && m.formDiscardConfirm {
-		return m.newFormWorkbenchInput(uiKey("esc"))
-	}
 	if target == winCloseID {
+		if m.screen == "new-form" && m.formActive {
+			return m.requestNewFormExit(true)
+		}
 		if m.hasUnsavedOptionsOnClose() && !m.closeWarned {
 			m.closeWarned = true
 			m.notice = "Unsaved changes — press ^S to apply, or click close again to discard."
@@ -337,9 +345,7 @@ func (m harborModel) handleWindowControlMouse(msg tea.Msg) (tea.Model, tea.Cmd, 
 	}
 	if m.screen == "new-form" && m.formActive {
 		if m.formNameEditing {
-			m.draft.Name = m.formNameSaved
-			m.formNameEditing = false
-			m.input.Blur()
+			return m.cancelNewForm()
 		}
 		if m.formPane == "right" {
 			m.formPane = "left"

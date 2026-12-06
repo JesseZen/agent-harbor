@@ -14,6 +14,10 @@ import (
 // p.field cursor/background chrome or decorative icons, reserving a 1-cell
 // breathing gap before any right-edge scroll rail on narrow (< 90 col) pages.
 func uiReadOnlyKV(p *uiPage, label, value string, col int) {
+	uiReadOnlyKVRole(p, label, value, col, "value")
+}
+
+func uiReadOnlyKVRole(p *uiPage, label, value string, col int, role string) {
 	lineW := uiNarrowSafeWidth(p.Width)
 	ellipsis := uiColumnEllipsis()
 	key := cleanUI(label)
@@ -31,7 +35,7 @@ func uiReadOnlyKV(p *uiPage, label, value string, col int) {
 	prefix := key + pad
 	avail := max(1, lineW-ansi.StringWidth(prefix))
 	val := ansi.Truncate(cleanUI(value), avail, ellipsis)
-	p.line(paint(fg("muted"), prefix) + paint(fg("value"), val))
+	p.line(paint(fg("muted"), prefix) + paint(fg(role), val))
 }
 
 // uiNarrowGroupBand renders a groupBand sized to uiNarrowSafeWidth so narrow

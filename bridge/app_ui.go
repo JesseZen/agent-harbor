@@ -14,6 +14,7 @@ import (
 type uiAction struct {
 	ID, Label, Key, Disabled string
 	Primary                  bool
+	ShowDisabledReason       bool
 }
 type uiRect struct {
 	X, Y, W, H int
@@ -177,14 +178,14 @@ func (p uiPage) shortcutBar() uiPage {
 			line = ""
 		}
 	}
-	appendHint := func(key, label, id string, disabled, focused bool) {
+	appendHint := func(key, label, id, disabled string, focused bool) {
 		key = keyLabel(key)
 		label = cleanUI(label)
-		if disabled {
-			label += " (unavailable)"
+		if disabled != "" {
+			label += " (" + cleanUI(disabled) + ")"
 		}
 		role := "text"
-		if disabled {
+		if disabled != "" {
 			role = "muted"
 		}
 		text := paint(fg("muted"), label)
@@ -207,14 +208,18 @@ func (p uiPage) shortcutBar() uiPage {
 			if y == 1 && ansi.StringWidth(line) <= p.Width-6 {
 				lastWholeHint = ansi.StringWidth(line)
 			}
-			if id != "" && !disabled {
+			if id != "" && disabled == "" {
 				bar.hit(id, x, y, ansi.StringWidth(part), 1)
 			}
 		}
 	}
 	for _, a := range p.Actions {
 		if a.Key != "" {
-			appendHint(a.Key, a.Label, a.ID, a.Disabled != "", p.Focus == a.ID)
+			reason := a.Disabled
+			if reason != "" && !a.ShowDisabledReason {
+				reason = "unavailable"
+			}
+			appendHint(a.Key, a.Label, a.ID, reason, p.Focus == a.ID)
 		}
 	}
 	for _, hint := range strings.Split(p.Hint, " · ") {
@@ -222,7 +227,7 @@ func (p uiPage) shortcutBar() uiPage {
 			continue
 		}
 		key, label := splitHint(hint)
-		appendHint(key, label, "", false, false)
+		appendHint(key, label, "", "", false)
 	}
 	flush()
 	if len(bar.Lines) > 2 {
@@ -634,21 +639,32 @@ func (p *uiPage) controlRow(r uiControlRow) {
 		innerAvail := max(1, avail-ansi.StringWidth(lArrow)-ansi.StringWidth(rArrow))
 		val := ansi.Truncate(cleanUI(r.Value), innerAvail, "…")
 		valW := ansi.StringWidth(val)
+		slotW := valW
+		if len(r.Segments) > 0 {
+			maxSegW := 0
+			for _, seg := range r.Segments {
+				maxSegW = max(maxSegW, ansi.StringWidth(cleanUI(seg)))
+			}
+			slotW = min(innerAvail, max(valW, maxSegW))
+		}
 		x := 1 + keyW
 		lw := ansi.StringWidth(lArrow)
 		rw := ansi.StringWidth(rArrow)
-		trail := max(0, avail-lw-valW-rw)
+		trail := max(0, avail-lw-slotW-rw)
 		if r.ID != "" {
 			p.hit(r.ID+":prev", x, y, lw, 1)
 			p.hit(r.ID, 1, y, keyW, 1)
-			p.hit(r.ID, x+lw, y, valW, 1)
-			p.hit(r.ID+":next", x+lw+valW, y, rw, 1)
+			p.hit(r.ID, x+lw, y, slotW, 1)
+			p.hit(r.ID+":next", x+lw+slotW, y, rw, 1)
 			if trail > 0 {
-				p.hit(r.ID, x+lw+valW+rw, y, trail, 1)
+				p.hit(r.ID, x+lw+slotW+rw, y, trail, 1)
 			}
 		}
+		padLeft := (slotW - valW) / 2
+		padRight := slotW - valW - padLeft
+		centered := strings.Repeat(" ", padLeft) + val + strings.Repeat(" ", padRight)
 		rightPart := paint(styleFor(arrowRole, focused), lArrow) +
-			paint(styleFor(valRole, focused), val) +
+			paint(styleFor(valRole, focused), centered) +
 			paint(styleFor(arrowRole, focused), rArrow) +
 			paint(styleFor("muted", false), strings.Repeat(" ", trail))
 		p.line(leftPart + rightPart)

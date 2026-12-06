@@ -83,19 +83,36 @@ func TestNewSessionStartsWithCleanDraft(t *testing.T) {
 func TestNewSessionDiscardConfirmationActions(t *testing.T) {
 	for _, tc := range []struct {
 		action         string
+		focusKeys      []string
 		mouse, discard bool
 	}{
 		{action: "esc"}, {action: "n"}, {action: "enter"},
-		{action: winBackID, mouse: true}, {action: winCloseID, mouse: true},
 		{action: "new-keep-draft", mouse: true},
 		{action: "y", discard: true}, {action: "new-discard", mouse: true, discard: true},
+		{action: "enter", focusKeys: []string{"tab"}, discard: true},
+		{action: "enter", focusKeys: []string{"left", "shift+tab"}},
 	} {
 		t.Run(tc.action, func(t *testing.T) {
 			m := newHarborModel(&fakeApplicationService{})
 			m.screen, m.formActive, m.draft.Name = "new-form", true, "keep-draft"
+			base := m.renderedPage()
 			m = appKey(m, "esc").(harborModel)
 			if !m.formDiscardConfirm {
 				t.Fatal("Esc did not open the discard confirmation")
+			}
+			for _, id := range []string{winBackID, winCloseID} {
+				hit, ok := findPageHit(base, id)
+				if !ok || m.renderedPage().target(hit.X, hit.Y) != "" {
+					t.Fatalf("window control %q was missing from the workbench or active under the modal", id)
+				}
+				next, cmd := m.Update(tea.MouseClickMsg{X: hit.X, Y: hit.Y, Button: tea.MouseLeft})
+				m = next.(harborModel)
+				if !m.formDiscardConfirm || isQuitCmd(cmd) {
+					t.Fatalf("clicking %q behind the modal changed the draft flow", id)
+				}
+			}
+			for _, key := range tc.focusKeys {
+				m = appKey(m, key).(harborModel)
 			}
 			var msg tea.Msg = uiKey(tc.action)
 			if tc.mouse {
@@ -118,6 +135,32 @@ func TestNewSessionDiscardConfirmationActions(t *testing.T) {
 				t.Fatal("dismissal did not return to the edited draft")
 			}
 		})
+	}
+}
+
+func TestNewSessionCloseKeepsInlineDraftUntilConfirmed(t *testing.T) {
+	m := newHarborModel(&fakeApplicationService{})
+	m.screen, m.formActive, m.formNameEditing = "new-form", true, true
+	m.input.SetValue("unsaved-name")
+	base := m.renderedPage()
+	hit, ok := findPageHit(base, winCloseID)
+	if !ok {
+		t.Fatal("workbench has no close control")
+	}
+	close := tea.MouseClickMsg{X: hit.X, Y: hit.Y, Button: tea.MouseLeft}
+	next, _ := m.Update(close)
+	m = next.(harborModel)
+	if !m.formDiscardConfirm || !strings.Contains(ansi.Strip(m.View().Content), "Discard the draft and close Harbor?") {
+		t.Fatal("closing an edited name opens the wrong confirmation")
+	}
+	m = appKey(m, "enter").(harborModel)
+	if m.formDiscardConfirm || !m.formNameEditing || m.input.Value() != "unsaved-name" {
+		t.Fatal("cancelling Close lost the inline name edit")
+	}
+	m = appKey(m, "ctrl+c").(harborModel)
+	_, cmd := m.Update(uiKey("y"))
+	if !isQuitCmd(cmd) {
+		t.Fatal("confirmed Close did not quit")
 	}
 }
 

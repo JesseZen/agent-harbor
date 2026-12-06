@@ -60,9 +60,20 @@ type observedRoute struct {
 	Reason    string `json:"reason,omitempty"`
 }
 
+type firstRunService interface {
+	FirstRunStatus() (firstRunStatus, error)
+	CompleteFirstRunFresh() error
+	MarkFirstRunReceiptSeen() error
+	BackupSnapshots(context.Context, backupListOptions) ([]backupSnapshot, error)
+	PreviewFreshRestore(freshRestoreRequest) (freshRestorePreview, error)
+	StartFreshRestore(freshRestoreRequest) (freshRestoreJobStatus, error)
+	FreshRestoreStatus() (freshRestoreJobStatus, error)
+}
+
 // The CLI and Harbor app share this boundary. Approval carries the exact record
 // reviewed by the user; changes invalidate it at the atomic launch boundary.
 type applicationService interface {
+	firstRunService
 	EnsureProfiles() (profile, error)
 	EnsureClaudeProfileBinding() (profileBinding, error)
 	EnsureProfileClaudeBinding(string) (profileBinding, error)

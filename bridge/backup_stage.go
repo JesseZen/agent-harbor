@@ -19,16 +19,17 @@ import (
 )
 
 const (
-	restoreProfilesPath = "profiles"
-	restoreRepoKeyPath  = "backup/repo.key"
-	restoreBackendPath  = "backup/backend.env"
-	restoreMagpieRecord = "magpie/instance.json"
+	restoreProfilesPath   = "profiles"
+	restoreRepoKeyPath    = "backup/repo.key"
+	restoreBackendPath    = "backup/backend.env"
+	restoreMagpieRecord   = "magpie/instance.json"
+	restoreCLIClientsPath = "cli-clients.json"
 )
 
 var restoreStatePaths = []string{
 	"sessions.json", "session_organization.json", "session_responses.json",
 	"profiles.json", "magpie.json", "shortcuts.json", "workspace-hooks.json",
-	"cli-clients.json", "stopped-previews", "model-race", "backup/backup.json",
+	restoreCLIClientsPath, "stopped-previews", "model-race", "backup/backup.json",
 }
 var restoreMagpiePaths = []string{"magpie/bin/data", "magpie/home", "magpie/web.key"}
 var restoreAllSwapPaths = restoreStateSwapPaths(backupManifest{}, true, true, true)
@@ -47,13 +48,28 @@ func restoreStateSwapPaths(m backupManifest, savePassword, saveBackendEnv, prese
 	return paths
 }
 
-func stageRestoreState(ctx context.Context, payload, next string, m backupManifest) error {
+func stagedRestoreSwapPaths(next string, m backupManifest, savePassword, preserveCredentials, keepCLIClients bool) ([]string, error) {
+	_, err := os.Lstat(backupBackendEnvPath(next))
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	paths := restoreStateSwapPaths(m, savePassword, err == nil, preserveCredentials)
+	if keepCLIClients {
+		paths = slices.DeleteFunc(paths, func(path string) bool { return path == restoreCLIClientsPath })
+	}
+	return paths, nil
+}
+
+func stageRestoreState(ctx context.Context, payload, next string, m backupManifest, keepCLIClients bool) error {
 	for _, source := range []string{"state", "state/backup", "magpie/bin"} {
 		if err := restoreCheckPath(filepath.Join(payload, source)); err != nil {
 			return err
 		}
 	}
 	for _, rel := range restoreStatePaths {
+		if keepCLIClients && rel == restoreCLIClientsPath {
+			continue
+		}
 		if err := stageRestorePath(ctx, filepath.Join(payload, "state", rel), filepath.Join(next, rel)); err != nil {
 			return err
 		}

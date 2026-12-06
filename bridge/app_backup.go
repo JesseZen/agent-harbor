@@ -1065,13 +1065,18 @@ func (m settingsModel) previewBackupWriter() (settingsModel, tea.Cmd) {
 	return m, func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		snapshots, err := ctrl.ListSnapshots(ctx, backupListOptions{Repository: repo, Limit: 1})
-		review := backupWriterReview{Repository: repo}
-		if len(snapshots) > 0 {
-			review.Latest = snapshots[0]
-		}
+		review, err := reviewBackupWriter(ctx, ctrl, repo)
 		return backupWriterPreviewDoneMsg{gen: gen, review: review, err: err}
 	}
+}
+
+func reviewBackupWriter(ctx context.Context, ctrl backupUIController, repo string) (backupWriterReview, error) {
+	snapshots, err := ctrl.ListSnapshots(ctx, backupListOptions{Repository: repo, Limit: 1})
+	review := backupWriterReview{Repository: repo}
+	if len(snapshots) > 0 {
+		review.Latest = snapshots[0]
+	}
+	return review, err
 }
 
 func (m settingsModel) showBackupWriterReview(review backupWriterReview) settingsModel {

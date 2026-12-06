@@ -394,7 +394,10 @@ func (m harborModel) remoteRemovePage() uiPage {
 }
 
 func (m harborModel) wizardStepHeader(step int) string {
-	steps := []string{"1 Target", "2 Check & setup", "3 Connect"}
+	return renderWizardSteps([]string{"1 Target", "2 Check & setup", "3 Connect"}, step)
+}
+
+func renderWizardSteps(steps []string, step int) string {
 	parts := make([]string, len(steps))
 	for i, s := range steps {
 		if i+1 == step {
@@ -1068,14 +1071,11 @@ func (m harborModel) remoteWizardProgressPage() uiPage {
 			for _, line := range strings.Split(ansi.Wrap(fmt.Sprintf("Saved %q (skipped remaining CLI installs).", cleanUI(name)), wrapW, ""), "\n") {
 				p.line(paint(fg("ok").Bold(true), line))
 			}
-			for _, line := range strings.Split(ansi.Wrap(fmt.Sprintf("Select %q in Herdr's machine sidebar. You can install or configure AI CLIs anytime in CLI clients.", name), wrapW, ""), "\n") {
-				p.line(paint(fg("muted"), line))
-			}
 		} else {
 			p.line(paint(fg("ok").Bold(true), fmt.Sprintf("Saved %q.", cleanUI(name))))
-			for _, line := range strings.Split(ansi.Wrap(fmt.Sprintf("Select %q in Herdr's machine sidebar to open its remote Harbor workspace.", name), wrapW, ""), "\n") {
-				p.line(paint(fg("muted"), line))
-			}
+		}
+		for _, line := range strings.Split(ansi.Wrap(fmt.Sprintf("Select %q in Herdr's machine sidebar. On first open, Harbor lets you start fresh or restore from a backup.", cleanUI(name)), wrapW, ""), "\n") {
+			p.line(paint(fg("muted"), line))
 		}
 		footer.shortcuts([]uiAction{{ID: "remote-act:enter", Label: "Done", Key: "enter", Primary: true}}, m.uiFocus)
 

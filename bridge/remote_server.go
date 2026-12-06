@@ -104,9 +104,20 @@ func prepareRemoteWorkspace(root string, native bool) (remoteWorkspace, error) {
 	if err != nil && !os.IsNotExist(err) {
 		return w, err
 	}
+	pending := false
 	if os.IsNotExist(err) {
 		if !native {
 			return w, errors.New("remote setup requires --native to select this server's native client configuration")
+		}
+		first, err := readFirstRun(root)
+		if err != nil {
+			return w, err
+		}
+		if first.State == "" {
+			pending, err = emptyFirstRunWorkspace(root, "", true, false, false)
+			if err != nil {
+				return w, err
+			}
 		}
 		id := make([]byte, 16)
 		if _, err := rand.Read(id); err != nil {
@@ -168,6 +179,17 @@ func prepareRemoteWorkspace(root string, native bool) (remoteWorkspace, error) {
 	script := fmt.Sprintf("#!/bin/sh\nexec %s _remote-herdr %s %s \"$@\"\n", shellQuote(launcher), shellQuote(root), shellQuote(w.ID))
 	if err := writeOwnedFile(w.Executable, []byte(script), 0700); err != nil {
 		return w, err
+	}
+	if pending {
+		pending, err = emptyFirstRunWorkspace(root, "", true, false, false)
+		if err != nil {
+			return w, err
+		}
+	}
+	if pending {
+		if err := writeFirstRun(root, firstRunRecord{State: firstRunPending}); err != nil {
+			return w, err
+		}
 	}
 	w.Environment = nil
 	return w, nil

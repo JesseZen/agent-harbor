@@ -16,7 +16,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-func TestAccountRowCursorHoverAndLogin(t *testing.T) {
+func TestAppAccountRowCursorHoverAndLogin(t *testing.T) {
 	t.Setenv("TERM", "xterm-256color")
 	t.Setenv("AGENT_HARBOR_ASCII", "0")
 	t.Setenv("NO_COLOR", "")
@@ -65,18 +65,75 @@ func TestAccountRowCursorHoverAndLogin(t *testing.T) {
 		}
 		t.Fatalf("no row for %s", email)
 	}
-	verify("first@example.test", "> ", "section", "bg")
+	verify("first@example.test", "> ", "clientCodex", "bg")
 	n, _ := m.Update(tea.MouseMotionMsg{X: target.X, Y: target.Y})
 	m = n.(harborModel)
-	verify("first@example.test", "> ", "section", "bg")
+	verify("first@example.test", "> ", "clientCodex", "bg")
 	verify("second@example.test", "  ", "text", "selBg")
 	n, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	m = n.(harborModel)
-	verify("first@example.test", "  ", "section", "bg")
+	verify("first@example.test", "  ", "clientCodex", "bg")
 	verify("second@example.test", "> ", "brand", "selBg")
 	n, _ = m.Update(tea.MouseMotionMsg{X: 0, Y: 0})
 	m = n.(harborModel)
 	verify("second@example.test", "> ", "brand", "bg")
+	first, ok := findPageHit(page, accountRowPrefix+"first")
+	if !ok {
+		t.Fatal("first row has no mouse target")
+	}
+	n, _ = m.Update(tea.MouseMotionMsg{X: first.X, Y: first.Y})
+	m = n.(harborModel)
+	verify("first@example.test", "  ", "clientCodex", "selBg")
+}
+
+func TestAppAccountClientLoginColors(t *testing.T) {
+	for _, mode := range []struct {
+		name           string
+		noColor, ascii bool
+	}{{"color", false, false}, {"no-color", true, false}, {"ascii", false, true}, {"plain-ascii", true, true}} {
+		t.Run(mode.name, func(t *testing.T) {
+			setTestColorProfile(t, mode.noColor, mode.ascii)
+			m := newHarborModel(&fakeApplicationService{})
+			defer m.cancelRefresh()
+			m.accountSnapshot = &profileAccountResult{State: "signed-out"}
+			m.agyAccount = &agyAccountSnapshot{Observed: true, Email: "agy@example.test", UpdatedAt: time.Now()}
+			m.profiles = []profile{{
+				ID: "test", Name: "Test", Clients: []profileClientHome{{Client: claudeClient}},
+			}}
+			binding := existingClaudeBinding(m.profiles, nil)
+			m.claudeAccount = &claudeAccountStatus{Binding: binding, Checked: true, LoggedIn: true}
+			m.rowHover = agyAccountRowID
+			p := newUIPage(100, 30)
+			m.appendCodexAccountTable(&p)
+			m.appendAGYAccountSection(&p, true)
+			m.appendClaudeAccountSection(&p)
+			check := func(page uiPage, style lipgloss.Style, label, text string) {
+				t.Helper()
+				want := paint(style, text)
+				for _, line := range page.Lines {
+					if strings.Contains(ansi.Strip(line), label) {
+						if !strings.Contains(line, want) || mode.noColor && line != ansi.Strip(line) {
+							t.Fatalf("%s: expected %q in %q", label, want, line)
+						}
+						return
+					}
+				}
+				t.Fatalf("missing account row %q", label)
+			}
+			mark := chromeText("✓")
+			emailWidth, _, _, _ := accountTableColumns(p.Width)
+			check(p, fg("clientCodex"), "Not signed in", "  "+accountTableCell("Not signed in", max(len("Not signed in")+1, emailWidth-2))+mark)
+			agyStyle := fg("clientAGY").Background(lipgloss.Color(harborPalette["selBg"]))
+			check(p, agyStyle, "agy@example.test", mark)
+			check(p, agyStyle, "agy@example.test", "  "+accountTableCell("agy@example.test", emailWidth-3))
+			check(p, fg("clientClaude"), "Signed in", mark+" Signed in")
+
+			m.claudeAccount.LoggedIn = false
+			p = newUIPage(100, 30)
+			m.appendClaudeAccountSection(&p)
+			check(p, fg("text"), "Not signed in", "Not signed in")
+		})
+	}
 }
 
 func TestAccountDetailsAlignFieldsAndReadCardExpiry(t *testing.T) {

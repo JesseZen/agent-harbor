@@ -571,7 +571,7 @@ func (m settingsModel) backupWriterContent() uiPage {
 		latest := writer.review.Latest
 		label := "None"
 		if latest.ID != "" {
-			label = shortBackupID(latest.ShortID, latest.ID) + " · " + latest.Time.Local().Format("2006-01-02 15:04")
+			label = latest.ID + " · " + latest.Time.Local().Format("2006-01-02 15:04")
 		}
 		if ansi.StringWidth(label)+column <= uiNarrowSafeWidth(p.Width) {
 			uiReadOnlyKV(&p, "Latest backup", label, column)

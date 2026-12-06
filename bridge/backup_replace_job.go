@@ -14,9 +14,10 @@ import (
 	"time"
 )
 
-const backupReplaceWorkerLockFD = 3
+const detachedRestoreWorkerLockFD = 3
 
 var launchBackupReplaceWorker = launchBackupReplaceProcess
+var detachedRestoreCommand = exec.Command
 
 func backupReplaceJobsDir(root string) string {
 	return filepath.Join(backupRootDir(root), "replace-jobs")
@@ -31,7 +32,11 @@ func backupReplaceJobLockPath(root string) string {
 }
 
 func lockBackupReplaceWorker(root string) (*os.File, error) {
-	lock, err := openRestoreLock(backupReplaceJobLockPath(root), true)
+	return lockDetachedRestoreWorker(backupReplaceJobLockPath(root))
+}
+
+func lockDetachedRestoreWorker(path string) (*os.File, error) {
+	lock, err := openRestoreLock(path, true)
 	if err != nil {
 		return nil, err
 	}
@@ -112,6 +117,10 @@ func startBackupReplaceJob(request backupReplaceRequest) (backupReplaceJob, erro
 }
 
 func launchBackupReplaceProcess(root, jobID string, lock *os.File) error {
+	return launchDetachedRestoreProcess(root, "_backup-replace-worker", "backup-replace:"+jobID, jobID, lock, nil)
+}
+
+func launchDetachedRestoreProcess(root, command, token, jobID string, lock, input *os.File) error {
 	bin, err := os.Executable()
 	if err != nil {
 		return err
@@ -125,13 +134,15 @@ func launchBackupReplaceProcess(root, jobID string, lock *os.File) error {
 		return err
 	}
 	defer devNull.Close()
-	token := "backup-replace:" + jobID
-	cmd := exec.Command(bin, "_backup-replace-worker", jobID)
+	cmd := detachedRestoreCommand(bin, command, jobID)
 	cmd.Env = replaceEnvironment(os.Environ(), map[string]*string{
 		"AGENT_HARBOR_BRIDGE_HOME": &root,
 		processStartedAtVariable:   &token,
 	})
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = devNull, devNull, devNull
+	if input != nil {
+		cmd.Stdin = input
+	}
 	cmd.ExtraFiles = []*os.File{lock}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
@@ -149,7 +160,7 @@ func runBackupReplaceWorker(args []string) error {
 	if err != nil {
 		return err
 	}
-	lease := os.NewFile(backupReplaceWorkerLockFD, backupReplaceJobLockPath(root))
+	lease := os.NewFile(detachedRestoreWorkerLockFD, backupReplaceJobLockPath(root))
 	if lease == nil {
 		return errors.New("replacement worker has no server-side job lease")
 	}

@@ -19,6 +19,7 @@ var harborPalette = map[string]string{
 	"text": "#ECECF2", "label": "#9397A4", "value": "#9397A4",
 	"muted": "#777D8C", "border": "#4B505F", "button": "#333742",
 	"section": "#BEB7F2", "title": "#94B9EF", "key": "#B4B7C2",
+	"clientCodex": "#BEB7F2", "clientAGY": "#94B9EF", "clientClaude": "#E5A277",
 	"ok": "#99C793", "warn": "#DAB77E", "bad": "#E3A09B",
 	"idle": "#9397A4", "selBg": "#3A4050",
 	"closeBg": "#6E383C", "closeHoverBg": "#B84A52",

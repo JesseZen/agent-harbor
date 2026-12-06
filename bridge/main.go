@@ -167,6 +167,8 @@ func run(args []string) error {
 		return runBackupDaemonWorker(args[1:])
 	case "_backup-replace-worker":
 		return runBackupReplaceWorker(args[1:])
+	case "_fresh-restore-worker":
+		return runFreshRestoreWorker(args[1:])
 	case "backup":
 		return backupCommand(args[1:])
 	case "restore":

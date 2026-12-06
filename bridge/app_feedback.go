@@ -57,6 +57,9 @@ func (m harborModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if tick, ok := msg.(motionTick); ok {
 		return m.motionFrame(tick)
 	}
+	if m.inFirstRun() {
+		return m.updateFirstRun(msg)
+	}
 	if tick, ok := msg.(uiSpinnerTick); ok {
 		cmd := tea.Batch(m.accountSpinner.update(tick), m.contentSpinner.update(tick))
 		return m, cmd
@@ -96,6 +99,15 @@ func isMouseWheelMsg(msg tea.Msg) bool {
 }
 
 func (m harborModel) updatePage(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if !isMouseMotionMsg(msg) {
+		if action, handled := m.confirmModalInput(msg); handled {
+			next, cmd := m.finishNewFormExit(action)
+			n := next.(harborModel)
+			n.invalidateHitCache()
+			n.updateRowHover(m.screen, msg)
+			return n, cmd
+		}
+	}
 	if key, ok := msg.(tea.KeyPressMsg); ok {
 		m.closeWarned = false
 		switch key.String() {
@@ -264,6 +276,10 @@ func (m harborModel) updateFrame(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return next, cmd
 	}
 	if key, ok := msg.(tea.KeyPressMsg); ok && (key.String() == "ctrl+c" || key.String() == "ctrl+g") {
+		if key.String() == "ctrl+c" && m.screen == "new-form" && m.formActive {
+			next, cmd, _ := m.requestNewFormExit(true)
+			return next, cmd
+		}
 		return m.update(msg)
 	}
 	if key, ok := msg.(tea.KeyPressMsg); ok && !m.editingText() && !m.archivedView {

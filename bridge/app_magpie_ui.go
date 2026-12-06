@@ -97,7 +97,11 @@ func magpieStatusGlyph(health string) string {
 }
 
 func (m harborModel) connectionActions() []uiAction {
-	a := []uiAction{{ID: "conn:b", Label: "Bind external", Key: "b"}, {ID: "conn:r", Label: "Refresh", Key: "r"}}
+	raceAction := uiAction{ID: "conn:R", Label: "Race (Web)", Key: "R"}
+	if m.race.openingWeb {
+		raceAction.Disabled = "Opening Model Race in browser…"
+	}
+	a := []uiAction{raceAction, {ID: "conn:b", Label: "Bind external", Key: "b"}, {ID: "conn:r", Label: "Refresh", Key: "r"}}
 	rows := m.instanceRows()
 	if len(rows) > 0 {
 		r := rows[min(m.instanceCursor, len(rows)-1)]
@@ -116,11 +120,6 @@ func (m harborModel) connectionActions() []uiAction {
 		}
 		a = append(a, uiAction{ID: "conn:o", Label: "Models", Key: "o", Disabled: reason}, uiAction{ID: "conn:i", Label: "Details", Key: "i"})
 	}
-	raceAction := uiAction{ID: "conn:R", Label: "Race (Web)", Key: "R"}
-	if m.race.openingWeb {
-		raceAction.Disabled = "Opening Model Race in browser…"
-	}
-	a = append([]uiAction{raceAction}, a...)
 	if m.race.webAccess != nil {
 		a = append(a, uiAction{ID: "race-access:dismiss", Label: "Dismiss link", Key: "esc"})
 	}

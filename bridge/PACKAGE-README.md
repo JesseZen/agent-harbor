@@ -226,13 +226,12 @@ outputs preview inline in image mode right inside each card. Requests use the
 selected gateway's regular Responses API. Races keep a local history of at most
 five completed batches per instance, expiring after 24 hours.
 
-Fingerprint mode uses a local [ModelTrace](https://github.com/xqy2006/ModelTrace)
-Python backend on the workspace host. Start it separately, following its
-project instructions. Harbor defaults to `http://127.0.0.1:7860`. Set
-`AGENT_HARBOR_MODELTRACE_URL` before starting the Race Web server to use a
-different loopback port. Harbor asks ModelTrace for challenges and sends it the
-model outputs for analysis. The Magpie gateway handles provider credentials.
-Candy, Pelican SVG, and Custom prompts work using the gateway alone.
+Fingerprint mode uses the built-in [lmfpd](https://lm.ikale.io/) SDK to generate
+three probes shared across Fingerprint slots and score replies locally. The first
+run downloads reference data to `lmfpd/data.bin` under the Harbor bridge state
+directory. For an offline copy, set `AGENT_HARBOR_LMFPD_DATA_DIR` before starting
+Race Web to a directory containing `unified_bank.json` and `shared_detector.bin`.
+Candy, Pelican SVG, and Custom prompts can run while the reference data loads.
 
 Magpie Library can share skills and MCP servers with a specific project: open the managed Magpie web page with `Ctrl+B m`, then `w`, and use Library's Projects section to add the project and select the items and Codex target. Review the resulting project files: Magpie may place skills in `.agents/skills`, configure MCP in `.codex/config.toml`, and update `.gitignore`. The managed instance's global Codex target uses its isolated home, so assigning a global skill there does not automatically put it in your normal Codex home. Codex plugins remain managed by Codex; assigning a Library item does not install a Codex plugin.
 

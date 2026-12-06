@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/Ikaleio/dubias/sdk/go"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -23,7 +24,6 @@ const (
 	modelRaceResponseLimit = 128 << 10
 	modelRaceWireLimit     = 4 << 20
 	modelRaceSlotTimeout   = 5 * time.Minute
-	modelRaceTraceTimeout  = 10 * time.Second
 )
 
 // This wording preserves the inventory and the distinction between choosing a
@@ -38,16 +38,6 @@ const modelRaceCandyPrompt = `不用工具解题，并说明为什么你的方�
 
 const modelRacePelicanPrompt = `Generate a complete standalone SVG of a pelican riding a bicycle. Use only SVG markup, with no scripts, linked assets, tools, or prose.`
 
-type modelRaceChallenge struct {
-	Prompt        string `json:"prompt"`
-	ExpectedCount int    `json:"expected_count"`
-}
-
-type modelRaceSample struct {
-	Text          string `json:"text"`
-	ExpectedCount int    `json:"expected_count"`
-}
-
 func newModelRaceClient() *http.Client {
 	return &http.Client{
 		Transport:     &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 8, IdleConnTimeout: 30 * time.Second},
@@ -55,7 +45,7 @@ func newModelRaceClient() *http.Client {
 	}
 }
 
-func (m *modelRace) executeSlot(parent context.Context, run modelRaceRun, i int, address string, slot modelRaceSlot) {
+func (m *modelRace) executeSlot(parent context.Context, run modelRaceRun, i int, address string, slot modelRaceSlot, bank modelRaceReference) {
 	ctx, cancel := context.WithTimeout(parent, modelRaceSlotTimeout)
 	defer cancel()
 	start := time.Now()
@@ -63,7 +53,7 @@ func (m *modelRace) executeSlot(parent context.Context, run modelRaceRun, i int,
 		current.Results[i].State = "running"
 		current.Results[i].StartedAt = start.UTC()
 	})
-	err := m.sampleSlot(ctx, run, i, address, slot, start)
+	err := m.sampleSlot(ctx, run, i, address, slot, start, bank)
 	m.change(run, func(current *modelRaceRun) {
 		result := &current.Results[i]
 		if result.Elapsed == 0 {
@@ -76,7 +66,7 @@ func (m *modelRace) executeSlot(parent context.Context, run modelRaceRun, i int,
 	})
 }
 
-func (m *modelRace) sampleSlot(ctx context.Context, run modelRaceRun, i int, address string, slot modelRaceSlot, start time.Time) error {
+func (m *modelRace) sampleSlot(ctx context.Context, run modelRaceRun, i int, address string, slot modelRaceSlot, start time.Time, bank modelRaceReference) error {
 	base, err := parseCatalogGatewayAddress(address)
 	if err != nil {
 		return err
@@ -85,13 +75,13 @@ func (m *modelRace) sampleSlot(ctx context.Context, run modelRaceRun, i int, add
 	challenges := run.Challenges
 	switch mode {
 	case modelRaceCandy:
-		challenges = []modelRaceChallenge{{Prompt: modelRaceCandyPrompt}}
+		challenges = []lmfpd.Challenge{{Prompt: modelRaceCandyPrompt}}
 	case modelRacePelican:
-		challenges = []modelRaceChallenge{{Prompt: modelRacePelicanPrompt}}
+		challenges = []lmfpd.Challenge{{Prompt: modelRacePelicanPrompt}}
 	case modelRaceCustom:
-		challenges = []modelRaceChallenge{{Prompt: slot.Prompt}}
+		challenges = []lmfpd.Challenge{{Prompt: slot.Prompt}}
 	}
-	samples := make([]modelRaceSample, 0, len(challenges))
+	samples := make([]lmfpd.Output, 0, len(challenges))
 	var route modelRaceRoute
 	var firstText time.Duration
 	var mixed, unobserved bool
@@ -149,17 +139,17 @@ func (m *modelRace) sampleSlot(ctx context.Context, run modelRaceRun, i int, add
 		if err != nil {
 			return err
 		}
-		samples = append(samples, modelRaceSample{Text: output, ExpectedCount: challenge.ExpectedCount})
+		samples = append(samples, lmfpd.Output{Text: output, ExpectedCount: challenge.ExpectedCount})
 	}
 	if mode == modelRaceFingerprint {
 		var fingerprint, reference string
-		switch {
-		case mixed:
+		if mixed {
 			fingerprint = "Unknown · mixed routes"
-		case unobserved:
-			fingerprint = "Unknown · route evidence unavailable"
-		default:
-			fingerprint, reference, err = m.analyzeSamples(ctx, samples)
+		} else {
+			fingerprint, reference, err = bank.analyze(samples)
+			if err == nil && unobserved {
+				reference += " · route unverified"
+			}
 		}
 		m.change(run, func(current *modelRaceRun) {
 			current.Results[i].Fingerprint = fingerprint
@@ -196,7 +186,7 @@ func (m *modelRace) observedRoute(parent context.Context, base, id, model string
 	var lastSeq int64 = -1
 	for attempt := range modelRaceRouteMaxPolls {
 		var data routePacket
-		err := m.doJSON(ctx, http.MethodGet, base+"/v1/magpie/route?"+query.Encode(), nil, &data, true)
+		err := m.getRouteJSON(ctx, base+"/v1/magpie/route?"+query.Encode(), &data)
 		if err != nil || data.Session != id {
 			break
 		}
@@ -308,7 +298,7 @@ func formatIncompleteOrFailedError(eventType string, resp modelRaceResponse, env
 	return errors.New("the model did not complete its response")
 }
 
-func (m *modelRace) streamResponse(ctx context.Context, base, id string, slot modelRaceSlot, challenge modelRaceChallenge, update func(string)) error {
+func (m *modelRace) streamResponse(ctx context.Context, base, id string, slot modelRaceSlot, challenge lmfpd.Challenge, update func(string)) error {
 	input := map[string]any{"model": slot.Model, "input": challenge.Prompt, "stream": true, "store": false}
 	if slot.MaxOutputTokens > 0 {
 		input["max_output_tokens"] = slot.MaxOutputTokens
@@ -450,128 +440,19 @@ func modelRaceText(value string) string {
 	}, ansi.Strip(value))
 }
 
-func (m *modelRace) ModelTraceStatus(parent context.Context) (string, bool, string) {
-	base, err := parseModelTraceAddress(m.traceURL)
-	if err != nil {
-		return m.traceURL, false, err.Error()
-	}
-	ctx, cancel := context.WithTimeout(parent, 1500*time.Millisecond)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/challenges", nil)
-	if err != nil {
-		return base, false, err.Error()
-	}
-	res, err := m.client.Do(req)
-	if err != nil {
-		return base, false, "not reachable (start ModelTrace on this host)"
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return base, false, fmt.Sprintf("HTTP %d", res.StatusCode)
-	}
-	return base, true, "ready"
-}
-
-func (m *modelRace) fetchChallenges(parent context.Context) ([]modelRaceChallenge, error) {
-	ctx, cancel := context.WithTimeout(parent, modelRaceTraceTimeout)
-	defer cancel()
-	base, err := parseModelTraceAddress(m.traceURL)
-	if err != nil {
-		return nil, err
-	}
-	var packet struct{ Challenges []modelRaceChallenge }
-	if err := m.doJSON(ctx, http.MethodGet, base+"/api/challenges", nil, &packet, false); err != nil {
-		return nil, fmt.Errorf("ModelTrace challenges: %w. Start ModelTrace on this workspace host", err)
-	}
-	if len(packet.Challenges) != 3 {
-		return nil, errors.New("ModelTrace did not return three fingerprint challenges")
-	}
-	for _, challenge := range packet.Challenges {
-		if strings.TrimSpace(challenge.Prompt) == "" || len(challenge.Prompt) > 8192 || challenge.ExpectedCount < 1 || challenge.ExpectedCount > 4096 {
-			return nil, errors.New("ModelTrace returned an invalid fingerprint challenge")
-		}
-	}
-	return packet.Challenges, nil
-}
-
-func (m *modelRace) analyzeSamples(parent context.Context, samples []modelRaceSample) (string, string, error) {
-	ctx, cancel := context.WithTimeout(parent, modelRaceTraceTimeout)
-	defer cancel()
-	base, err := parseModelTraceAddress(m.traceURL)
-	if err != nil {
-		return "", "", err
-	}
-	var result struct {
-		Decision          string
-		AcceptedModel     string `json:"accepted_model"`
-		AcceptedModelName string `json:"accepted_model_name"`
-		UsedOutputs       int    `json:"used_outputs"`
-		Bank              struct {
-			ModelCount int `json:"model_count"`
-		}
-	}
-	input := map[string][]modelRaceSample{"outputs": samples}
-	err = m.doJSON(ctx, http.MethodPost, base+"/api/analyze", input, &result, false)
-	if err != nil {
-		var status modelRaceHTTPStatus
-		if errors.As(err, &status) && status == http.StatusBadRequest {
-			return "Unknown · no usable samples", "ModelTrace", nil
-		}
-		return "", "", fmt.Errorf("ModelTrace analysis: %w", err)
-	}
-	reference := fmt.Sprintf("ModelTrace · %d candidates · %d/%d usable samples", result.Bank.ModelCount, result.UsedOutputs, len(samples))
-	switch {
-	case result.Decision == "reject", result.UsedOutputs != len(samples):
-		return "Unknown", reference, nil
-	case result.Decision == "accept" && result.AcceptedModel != "":
-		name := result.AcceptedModelName
-		if name == "" {
-			name = result.AcceptedModel
-		}
-		return "Likely " + modelRaceText(name), reference, nil
-	default:
-		return "", "", errors.New("ModelTrace returned an unrecognized attribution result")
-	}
-}
-
-func parseModelTraceAddress(address string) (string, error) {
-	base, err := parseCatalogGatewayAddress(address)
-	if err != nil {
-		return "", errors.New("AGENT_HARBOR_MODELTRACE_URL must be a local HTTP loopback IP and port")
-	}
-	return base, nil
-}
-
-type modelRaceHTTPStatus int
-
-func (status modelRaceHTTPStatus) Error() string { return fmt.Sprintf("HTTP %d", status) }
-
-func (m *modelRace) doJSON(ctx context.Context, method, address string, input, output any, gateway bool) error {
-	var body io.Reader
-	if input != nil {
-		data, err := json.Marshal(input)
-		if err != nil {
-			return err
-		}
-		body = bytes.NewReader(data)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, address, body)
+func (m *modelRace) getRouteJSON(ctx context.Context, address string, output any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return err
 	}
-	if gateway {
-		req.Header.Set("Authorization", "Bearer magpie-harbor-race")
-	}
-	if input != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
+	req.Header.Set("Authorization", "Bearer magpie-harbor-race")
 	res, err := m.client.Do(req)
 	if err != nil {
-		return errors.New("could not reach the local service")
+		return err
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return modelRaceHTTPStatus(res.StatusCode)
+		return fmt.Errorf("HTTP %d", res.StatusCode)
 	}
 	return readModelRaceJSON(res.Body, output)
 }

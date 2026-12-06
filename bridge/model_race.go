@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Ikaleio/dubias/sdk/go"
 )
 
 type modelRaceMode string
@@ -64,26 +66,22 @@ type modelRaceRun struct {
 	Results                []modelRaceResult
 	HistoryError           string `json:"-"`
 	InstanceIdentity       string
-	Challenges             []modelRaceChallenge `json:",omitempty"`
+	Challenges             []lmfpd.Challenge `json:",omitempty"`
 }
 
 type modelRace struct {
-	mu        sync.Mutex
-	runs      map[string][]modelRaceRun
-	active    map[string]context.CancelFunc
-	listeners map[chan struct{}]struct{}
-	closed    bool
-	resolve   func(context.Context, string) (magpieInstance, error)
-	catalog   func(context.Context, string) ([]catalogModel, error)
-	client    *http.Client
-	traceURL  string
+	mu           sync.Mutex
+	runs         map[string][]modelRaceRun
+	active       map[string]context.CancelFunc
+	listeners    map[chan struct{}]struct{}
+	closed       bool
+	resolve      func(context.Context, string) (magpieInstance, error)
+	catalog      func(context.Context, string) ([]catalogModel, error)
+	client       *http.Client
+	loadDetector func(context.Context, lmfpd.LoadOptions) (modelRaceDetector, error)
 }
 
 func newModelRace() *modelRace {
-	trace := os.Getenv("AGENT_HARBOR_MODELTRACE_URL")
-	if trace == "" {
-		trace = "http://127.0.0.1:7860"
-	}
 	return &modelRace{
 		runs:      make(map[string][]modelRaceRun),
 		active:    make(map[string]context.CancelFunc),
@@ -91,7 +89,9 @@ func newModelRace() *modelRace {
 		resolve:   resolveModelRaceInstance,
 		catalog:   modelRaceCatalog,
 		client:    newModelRaceClient(),
-		traceURL:  trace,
+		loadDetector: func(ctx context.Context, options lmfpd.LoadOptions) (modelRaceDetector, error) {
+			return lmfpd.Load(ctx, options)
+		},
 	}
 }
 
@@ -356,32 +356,17 @@ func (m *modelRace) execute(ctx context.Context, run modelRaceRun, retry int) {
 		return
 	}
 
-	needsFingerprint := false
-	for i, result := range run.Results {
-		if retry >= 0 && retry != i {
-			continue
-		}
-		if result.Slot.effectiveMode(run.Mode) == modelRaceFingerprint {
-			needsFingerprint = true
-			break
-		}
+	if retry < 0 && slices.ContainsFunc(run.Results, func(result modelRaceResult) bool {
+		return result.Slot.effectiveMode(run.Mode) == modelRaceFingerprint
+	}) {
+		run.Challenges, _ = lmfpd.GenerateChallenges(3)
+		m.change(run, func(current *modelRaceRun) { current.Challenges = run.Challenges })
 	}
-	var challengeErr error
-	if needsFingerprint && len(run.Challenges) == 0 {
-		run.Challenges, challengeErr = m.fetchChallenges(ctx)
-		if challengeErr == nil {
-			m.change(run, func(current *modelRaceRun) { current.Challenges = run.Challenges })
-		}
-	}
+	loadReference := sync.OnceValues(func() (modelRaceReference, error) { return m.loadFingerprintReference(ctx) })
 
 	var workers sync.WaitGroup
 	for i, result := range run.Results {
 		if retry >= 0 && retry != i {
-			continue
-		}
-		slotMode := result.Slot.effectiveMode(run.Mode)
-		if slotMode == modelRaceFingerprint && challengeErr != nil {
-			m.setFailure(ctx, run, i, challengeErr)
 			continue
 		}
 		index := slices.IndexFunc(models, func(model catalogModel) bool { return model.ID == result.Slot.Model })
@@ -393,7 +378,18 @@ func (m *modelRace) execute(ctx context.Context, run modelRaceRun, retry int) {
 			m.setFailure(ctx, run, i, errors.New("model does not advertise the selected reasoning effort"))
 			continue
 		}
-		workers.Go(func() { m.executeSlot(ctx, run, i, instance.Address, result.Slot) })
+		workers.Go(func() {
+			var reference modelRaceReference
+			if result.Slot.effectiveMode(run.Mode) == modelRaceFingerprint {
+				var err error
+				reference, err = loadReference()
+				if err != nil || ctx.Err() != nil {
+					m.setFailure(ctx, run, i, err)
+					return
+				}
+			}
+			m.executeSlot(ctx, run, i, instance.Address, result.Slot, reference)
+		})
 	}
 	workers.Wait()
 }

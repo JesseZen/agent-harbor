@@ -44,7 +44,8 @@
   const state = {
     maxSlots: 6,
     presets: [],
-    modeltrace: { url: "http://127.0.0.1:7860", reachable: false, detail: "" },
+    lmfpd: { state: "download_required" },
+    lastRefreshedFingerprintRunId: "",
     instances: [],
     instanceId: "",
     instanceIdentity: "",
@@ -325,7 +326,7 @@
       ]);
       state.presets = presetData.presets || [];
       if (presetData.max_slots) state.maxSlots = presetData.max_slots;
-      if (presetData.modeltrace) state.modeltrace = presetData.modeltrace;
+      state.lmfpd = presetData.lmfpd;
       state.instances = instData.instances || [];
       renderBatchChips();
       syncBatchDrawer();
@@ -350,7 +351,7 @@
         apiFetch("/api/instances"),
       ]);
       state.presets = presetData.presets || [];
-      if (presetData.modeltrace) state.modeltrace = presetData.modeltrace;
+      state.lmfpd = presetData.lmfpd;
       state.instances = instData.instances || [];
       renderInstances();
       if (state.instanceId) {
@@ -456,7 +457,16 @@
   }
 
   function applyRunsSnapshot(runs, historyError) {
-    state.runs = runs || [];
+    state.runs = runs;
+    const completed = runs.find((run) => !run.active && run.results.some((res) => res.slot.mode === "fingerprint"));
+    if (state.lmfpd.state === "download_required" && completed && completed.id !== state.lastRefreshedFingerprintRunId) {
+      state.lastRefreshedFingerprintRunId = completed.id;
+      apiFetch("/api/presets").then((data) => {
+        state.lmfpd = data.lmfpd;
+        syncBatchDrawer();
+        renderGrid();
+      }).catch(() => {});
+    }
     if (historyError) {
       toast("History warning: " + historyError, "warn");
     }
@@ -690,14 +700,16 @@
       els.batchInfoText.textContent =
         "Candy logic test — deterministic arithmetic & parity reasoning (1 request per slot, Magpie only).";
     } else if (state.batchMode === "fingerprint") {
-      els.batchInfoText.textContent = state.modeltrace.reachable
-        ? "Fingerprint attribution — 3 ModelTrace probes per slot (ModelTrace online at " +
-          state.modeltrace.url +
-          ")."
-        : "Fingerprint attribution — 3 probes per slot. Local ModelTrace service is currently offline at " +
-          state.modeltrace.url +
-          " (configure via AGENT_HARBOR_MODELTRACE_URL).";
+      els.batchInfoText.textContent = "3 lmfpd probes per slot. " + fingerprintStatusText();
     }
+  }
+
+  function fingerprintStatusText() {
+    const { state: status, model_count: count } = state.lmfpd;
+    if (status === "cached") return "Ready · " + count + " cached reference models";
+    if (status === "local") return "Ready · " + count + " local reference models";
+    if (status === "unavailable") return "Reference data unavailable. Check the Harbor state or offline data directory.";
+    return "The first run needs internet access to download and cache the reference data.";
   }
 
   function renderHeaderAndToolbar() {
@@ -1210,41 +1222,10 @@
       return panel;
     }
 
-    // Fingerprint
-    const callout = document.createElement("div");
-    callout.className =
-      "trace-callout " + (state.modeltrace.reachable ? "is-online" : "is-offline");
-
-    const title = document.createElement("div");
-    title.className = "trace-callout-title";
-    title.textContent = state.modeltrace.reachable
-      ? "● ModelTrace connected · " + state.modeltrace.url
-      : "○ ModelTrace offline · " + state.modeltrace.url;
-    callout.appendChild(title);
-
-    const sub = document.createElement("div");
-    sub.className = "trace-callout-sub";
-    if (state.modeltrace.reachable) {
-      sub.textContent = "Runs 3 attribution probes to identify the upstream model behind this route.";
-    } else {
-      sub.appendChild(
-        document.createTextNode(
-          "Fingerprint probes require a local ModelTrace service (default "
-        )
-      );
-      const urlCode = document.createElement("code");
-      urlCode.textContent = state.modeltrace.url || "http://127.0.0.1:7860";
-      sub.appendChild(urlCode);
-      sub.appendChild(document.createTextNode(" or "));
-      const envCode = document.createElement("code");
-      envCode.textContent = "AGENT_HARBOR_MODELTRACE_URL";
-      sub.appendChild(envCode);
-      sub.appendChild(
-        document.createTextNode("). Custom / SVG Draw and Candy work with Magpie alone.")
-      );
-    }
-    callout.appendChild(sub);
-    panel.appendChild(callout);
+    const note = document.createElement("div");
+    note.className = "mode-panel-note";
+    note.textContent = "lmfpd (lm.ikale.io) · " + fingerprintStatusText();
+    panel.appendChild(note);
     return panel;
   }
 
@@ -1843,24 +1824,11 @@
         svgSubject: DEFAULT_SVG_SUBJECT,
       }),
       makeSlot({ model: route, effort, mode: "candy" }),
+      makeSlot({ model: route, effort, mode: "fingerprint" }),
     ];
 
-    if (state.modeltrace.reachable) {
-      next.push(makeSlot({ model: route, effort, mode: "fingerprint" }));
-      toast(
-        "Prepared 3-test suite for " + (route || "slot 1") + ": SVG Draw, Candy, Fingerprint.",
-        "ok"
-      );
-    } else {
-      toast(
-        "Prepared 2-test suite for " +
-          (route || "slot 1") +
-          ": SVG Draw & Candy (Fingerprint skipped while ModelTrace is offline).",
-        "ok"
-      );
-    }
-
     state.slots = next;
+    toast("Prepared SVG Draw, Candy, and Fingerprint for " + (route || "slot 1") + ".", "ok");
     state.liveRunId = "";
     renderAll();
   }

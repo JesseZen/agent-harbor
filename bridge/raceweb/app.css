@@ -957,50 +957,6 @@ body {
   color: var(--brand);
 }
 
-/* Trace Callout (Fingerprint only) */
-.trace-callout {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 9px 11px;
-  border-radius: var(--radius-sm);
-  font-size: 12px;
-  line-height: 1.45;
-}
-
-.trace-callout.is-online {
-  background: var(--ok-bg);
-  border: 1px solid var(--ok-border);
-  color: var(--ok);
-}
-
-.trace-callout.is-offline {
-  background: var(--warn-bg);
-  border: 1px solid var(--warn-border);
-  color: var(--warn);
-}
-
-.trace-callout-title {
-  font-weight: 600;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.trace-callout-sub {
-  color: var(--text-dim);
-  font-size: 11.5px;
-}
-
-.trace-callout code {
-  font-family: var(--mono);
-  font-size: 11px;
-  padding: 1px 4px;
-  border-radius: 4px;
-  background: rgba(0, 0, 0, 0.25);
-  color: var(--text);
-}
-
 /* ---------- Result Section ---------- */
 .slot-result {
   padding: 14px 16px 16px;

@@ -27,54 +27,6 @@ from popup_harness import (
 )
 
 
-def start_mock_modeltrace():
-    class Handler(http.server.BaseHTTPRequestHandler):
-        def do_GET(self):
-            if self.path == "/api/challenges":
-                body = json.dumps({
-                    "challenges": [
-                        {"prompt": "Probe 1: list 3 colors", "expected_count": 3},
-                        {"prompt": "Probe 2: list 3 cities", "expected_count": 3},
-                        {"prompt": "Probe 3: list 3 rivers", "expected_count": 3},
-                    ]
-                }).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-                return
-            self.send_response(404)
-            self.end_headers()
-
-        def do_POST(self):
-            length = int(self.headers.get("Content-Length", "0"))
-            _ = self.rfile.read(length)
-            if self.path == "/api/analyze":
-                body = json.dumps({
-                    "decision": "accept",
-                    "accepted_model": "gpt-6.2-sol",
-                    "accepted_model_name": "GPT-6.2 Sol",
-                    "used_outputs": 3,
-                    "bank": {"model_count": 12},
-                }).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-                return
-            self.send_response(404)
-            self.end_headers()
-
-        def log_message(self, *args):
-            pass
-
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    return srv
-
-
 MOCK_MODELS = [
     {"id": "auto/coding", "owned_by": "magpie", "magpie_label": "Coding · routing group"},
     {"id": "aihub/gpt-6.2-sol", "owned_by": "aihub", "supports_responses_lite": True},
@@ -234,7 +186,7 @@ def verify_race_web_via_redirect(redirect_file_url: str):
             return json.loads(r.read().decode("utf-8"))
 
     presets = api_json("/api/presets")
-    assert presets["modeltrace"]["reachable"] is True, presets
+    assert presets["lmfpd"] == {"state": "local", "model_count": 1}, presets
     instances = api_json("/api/instances")["instances"]
     verified = [i for i in instances if i["health"] == "verified"]
     assert len(verified) == 1, instances
@@ -272,7 +224,10 @@ def verify_race_web_via_redirect(redirect_file_url: str):
     assert final_run["mode"] == "mixed", final_run
     assert final_run["results"][0]["state"] == "completed" and "17" in final_run["results"][0]["output"], final_run["results"][0]
     assert final_run["results"][1]["state"] == "completed" and final_run["results"][1]["svg_data_url"].startswith("data:image/svg+xml;base64,"), final_run["results"][1]
-    assert final_run["results"][2]["state"] == "completed" and final_run["results"][2]["fingerprint"] == "Likely GPT-6.2 Sol", final_run["results"][2]
+    fingerprint = final_run["results"][2]
+    assert fingerprint["state"] == "completed" and fingerprint["probes_done"] == 3, fingerprint
+    assert fingerprint["fingerprint"] == "Unknown · Not enough valid samples", fingerprint
+    assert fingerprint["reference"] == "lmfpd · 1 reference models · 0/3 valid samples", fingerprint
     assert final_run["results"][3]["state"] == "completed" and "custom-ok:Say hello" in final_run["results"][3]["output"], final_run["results"][3]
 
 
@@ -328,9 +283,7 @@ def main():
     codex = verify_native_binary(args.codex, "codex")
 
     magpie_srv = start_mock_magpie()
-    trace_srv = start_mock_modeltrace()
     magpie_url = f"http://127.0.0.1:{magpie_srv.server_address[1]}"
-    trace_url = f"http://127.0.0.1:{trace_srv.server_address[1]}"
 
     root = make_canonical_tempdir("harbor-race-popup-", "/tmp")
     out_dir = pathlib.Path(args.output).resolve() if args.output else None
@@ -342,7 +295,7 @@ def main():
         "COLORTERM": "truecolor",
         "LANG": "en_US.UTF-8",
         "SHELL": "/bin/sh",
-        "AGENT_HARBOR_MODELTRACE_URL": trace_url,
+        "AGENT_HARBOR_LMFPD_DATA_DIR": str(pathlib.Path(__file__).resolve().parents[1] / "testdata/lmfpd"),
     }
     if args.no_color:
         env["NO_COLOR"] = "1"
@@ -521,7 +474,6 @@ def main():
             ws.close()
         finally:
             magpie_srv.shutdown()
-            trace_srv.shutdown()
             shutil.rmtree(root, ignore_errors=True)
 
 

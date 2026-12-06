@@ -230,7 +230,7 @@ func (s *raceWebServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/health":
 		s.handleHealth(w)
 	case r.Method == http.MethodGet && r.URL.Path == "/api/presets":
-		s.handlePresets(w, r)
+		s.handlePresets(w)
 	case r.Method == http.MethodGet && r.URL.Path == "/api/instances":
 		s.handleInstances(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/api/shutdown":
@@ -304,8 +304,11 @@ func (s *raceWebServer) handleHealth(w http.ResponseWriter) {
 	})
 }
 
-func (s *raceWebServer) handlePresets(w http.ResponseWriter, r *http.Request) {
-	traceURL, traceOK, traceDetail := s.race.ModelTraceStatus(r.Context())
+func (s *raceWebServer) handlePresets(w http.ResponseWriter) {
+	status := modelRaceFingerprintStatus{State: "unavailable"}
+	if options, err := modelRaceFingerprintOptions(); err == nil {
+		status = raceFingerprintStatus(options)
+	}
 	presets := []raceWebPreset{
 		{
 			ID:          "candy",
@@ -327,7 +330,7 @@ func (s *raceWebServer) handlePresets(w http.ResponseWriter, r *http.Request) {
 			ID:          "fingerprint",
 			Mode:        modelRaceFingerprint,
 			Label:       "Fingerprint",
-			Description: "3 ModelTrace probes for model attribution & route consistency",
+			Description: "3 lmfpd probes for model attribution",
 			Requests:    3,
 		},
 		{
@@ -350,11 +353,7 @@ func (s *raceWebServer) handlePresets(w http.ResponseWriter, r *http.Request) {
 	writeRaceWebJSON(w, http.StatusOK, map[string]any{
 		"presets":   presets,
 		"max_slots": modelRaceMaxSlots,
-		"modeltrace": map[string]any{
-			"url":       traceURL,
-			"reachable": traceOK,
-			"detail":    traceDetail,
-		},
+		"lmfpd":     status,
 	})
 }
 

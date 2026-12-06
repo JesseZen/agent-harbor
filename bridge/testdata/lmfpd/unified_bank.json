@@ -1,0 +1,9 @@
+{
+  "built_at": "test",
+  "models": [
+    {
+      "id": "fixture-model",
+      "response_count": 1
+    }
+  ]
+}

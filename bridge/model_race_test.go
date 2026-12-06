@@ -3,19 +3,26 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Ikaleio/dubias/sdk/go"
 )
 
 func raceTestRunner(t *testing.T, gateway string) *modelRace {
 	t.Helper()
 	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", t.TempDir())
+	t.Setenv("AGENT_HARBOR_LMFPD_DATA_DIR", "testdata/lmfpd")
 	race := newModelRace()
 	t.Cleanup(race.Close)
 	race.resolve = func(_ context.Context, id string) (magpieInstance, error) {
@@ -29,6 +36,20 @@ func raceTestRunner(t *testing.T, gateway string) *modelRace {
 		}, nil
 	}
 	return race
+}
+
+type raceDetectorFunc func([]lmfpd.Output, bool) (*lmfpd.Analysis, error)
+
+func (f raceDetectorFunc) Analyze(samples []lmfpd.Output, strict bool) (*lmfpd.Analysis, error) {
+	return f(samples, strict)
+}
+
+func raceScoredAnalysis() *lmfpd.Analysis {
+	return &lmfpd.Analysis{
+		Decision: "scored", Prediction: "candidate", PredictionName: "Candidate Model",
+		Probability: new(0.975), ProbabilityStatus: "reference_calibrated",
+		UsedOutputs: 3, Results: []lmfpd.AnalysisResult{{Model: "candidate"}, {Model: "other"}},
+	}
 }
 
 func awaitRace(t *testing.T, race *modelRace, id string) modelRaceRun {
@@ -61,7 +82,8 @@ func startRace(t *testing.T, race *modelRace, mode modelRaceMode, slots ...model
 
 func raceTextResponse(w http.ResponseWriter, answer string) {
 	w.Header().Set("Content-Type", "text/event-stream")
-	fmt.Fprintf(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":%q}\n\n", answer)
+	delta, _ := json.Marshal(answer)
+	fmt.Fprintf(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":%s}\n\n", delta)
 	fmt.Fprint(w, "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n")
 }
 
@@ -159,7 +181,10 @@ func TestModelRaceConcurrentSlotsAndSingleRetry(t *testing.T) {
 
 func TestModelRaceFingerprintUsesLocalAnalysisAndRejectsMixedRoutes(t *testing.T) {
 	var mu sync.Mutex
-	type sampleRequest struct{ Model, Input string }
+	type sampleRequest struct {
+		Model, Input string
+		Number       int `json:"-"`
+	}
 	models := make(map[string]sampleRequest)
 	prompts := make(map[string][]string)
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -174,7 +199,7 @@ func TestModelRaceFingerprintUsesLocalAnalysisAndRejectsMixedRoutes(t *testing.T
 				member = "api/" + id
 			}
 			if request.Model == "api/drift" {
-				served := map[string]string{"one": "model-a", "three": "model-b"}[request.Input]
+				served := map[int]string{1: "model-a", 3: "model-b"}[request.Number]
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"session": id,
 					"route":   map[string]any{"asked": request.Model, "model": member, "done": true, "served": served},
@@ -186,6 +211,7 @@ func TestModelRaceFingerprintUsesLocalAnalysisAndRejectsMixedRoutes(t *testing.T
 			var input sampleRequest
 			_ = json.NewDecoder(r.Body).Decode(&input)
 			mu.Lock()
+			input.Number = len(prompts[input.Model]) + 1
 			models[r.Header.Get("X-Magpie-Session")] = input
 			prompts[input.Model] = append(prompts[input.Model], input.Input)
 			mu.Unlock()
@@ -195,41 +221,46 @@ func TestModelRaceFingerprintUsesLocalAnalysisAndRejectsMixedRoutes(t *testing.T
 		}
 	}))
 	t.Cleanup(gateway.Close)
-	analyzed := make(chan struct{}, 2)
-	modelTrace := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "" {
-			t.Error("ModelTrace received a gateway credential")
-		}
-		switch r.URL.Path {
-		case "/api/challenges":
-			fmt.Fprint(w, `{"challenges":[{"prompt":"one","expected_count":310},{"prompt":"two","expected_count":320},{"prompt":"three","expected_count":330}]}`)
-		case "/api/analyze":
-			var input struct{ Outputs []modelRaceSample }
-			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || len(input.Outputs) != 3 ||
-				input.Outputs[0] != (modelRaceSample{Text: "12, 24, 48", ExpectedCount: 310}) {
-				t.Error("ModelTrace did not receive the expected samples")
-			}
-			analyzed <- struct{}{}
-			fmt.Fprint(w, `{"decision":"accept","accepted_model":"candidate","accepted_model_name":"Candidate","used_outputs":3,"bank":{"model_count":22}}`)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(modelTrace.Close)
+	var loaded atomic.Int32
+	analyzed := make(chan []lmfpd.Output, 3)
 	race := raceTestRunner(t, gateway.URL)
-	race.traceURL = modelTrace.URL
+	race.loadDetector = func(context.Context, lmfpd.LoadOptions) (modelRaceDetector, error) {
+		loaded.Add(1)
+		return raceDetectorFunc(func(samples []lmfpd.Output, strict bool) (*lmfpd.Analysis, error) {
+			if strict {
+				t.Error("partial lmfpd scoring should be enabled")
+			}
+			analyzed <- samples
+			return raceScoredAnalysis(), nil
+		}), nil
+	}
 	id := startRace(t, race, modelRaceFingerprint,
 		modelRaceSlot{Model: "api/model"}, modelRaceSlot{Model: "group/mixed"}, modelRaceSlot{Model: "api/drift"})
 	run := awaitRace(t, race, id)
-	if len(analyzed) != 1 || run.Results[0].Fingerprint != "Likely Candidate" ||
+	if loaded.Load() != 1 || len(analyzed) != 1 ||
+		run.Results[0].Fingerprint != "Candidate · Candidate Model · 97.5% reference confidence" ||
+		run.Results[0].Reference != "lmfpd · 2 reference models · 3/3 valid samples" ||
 		run.Results[1].Fingerprint != "Unknown · mixed routes" || run.Results[1].ProbesDone != 3 ||
 		run.Results[2].Fingerprint != "Unknown · mixed routes" || run.Results[2].ProbesDone != 3 {
 		t.Fatalf("unexpected fingerprint results: %+v", run.Results)
 	}
+	samples := <-analyzed
+	if len(samples) != 3 || len(run.Challenges) != 3 {
+		t.Fatalf("expected three samples and challenges: %+v, %+v", samples, run.Challenges)
+	}
 	mu.Lock()
 	defer mu.Unlock()
-	if !slices.Equal(prompts["api/model"], prompts["group/mixed"]) {
-		t.Fatalf("slots did not receive identical challenges: %v", prompts)
+	for i, challenge := range run.Challenges {
+		if challenge.ID == "" || challenge.ExpectedCount < 292 || challenge.ExpectedCount > 332 ||
+			samples[i] != (lmfpd.Output{Text: "12, 24, 48", ExpectedCount: challenge.ExpectedCount}) {
+			t.Fatalf("unexpected lmfpd challenge and sample: %+v, %+v", challenge, samples[i])
+		}
+	}
+	wantPrompts := []string{run.Challenges[0].Prompt, run.Challenges[1].Prompt, run.Challenges[2].Prompt}
+	for model, got := range prompts {
+		if !slices.Equal(wantPrompts, got) {
+			t.Fatalf("%s did not receive the shared challenges: %v", model, got)
+		}
 	}
 }
 
@@ -462,7 +493,7 @@ func TestModelRaceRetryRequiresOriginalFingerprintChallenges(t *testing.T) {
 	}
 }
 
-func TestModelRaceFreeMixingSlotsCustomPromptAndPartialModelTraceFailure(t *testing.T) {
+func TestModelRaceFreeMixingSlotsCustomPromptAndFingerprintLoadFailure(t *testing.T) {
 	var mu sync.Mutex
 	type reqSeen struct {
 		Model           string
@@ -506,8 +537,21 @@ func TestModelRaceFreeMixingSlotsCustomPromptAndPartialModelTraceFailure(t *test
 	t.Cleanup(gateway.Close)
 
 	race := raceTestRunner(t, gateway.URL)
-	// Point ModelTrace at an unreachable loopback port to ensure only the Fingerprint slot fails.
-	race.traceURL = "http://127.0.0.1:1"
+	t.Setenv("AGENT_HARBOR_LMFPD_DATA_DIR", "")
+	release := make(chan struct{})
+	race.loadDetector = func(ctx context.Context, options lmfpd.LoadOptions) (modelRaceDetector, error) {
+		wantCache := filepath.Join(os.Getenv("AGENT_HARBOR_BRIDGE_HOME"), "lmfpd", "data.bin")
+		permissions, err := os.Stat(filepath.Dir(wantCache))
+		if options.Cache != wantCache || len(options.Sources) != 0 || err != nil || permissions.Mode().Perm() != 0700 {
+			t.Errorf("expected private cache with SDK default sources: %+v, %v, %v", options, permissions, err)
+		}
+		select {
+		case <-release:
+			return nil, errors.New("fixture: network unavailable")
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 
 	id := startRace(t, race, "",
 		modelRaceSlot{Model: "api/model", Effort: "low", Mode: modelRaceCandy, Number: 1},
@@ -515,6 +559,21 @@ func TestModelRaceFreeMixingSlotsCustomPromptAndPartialModelTraceFailure(t *test
 		modelRaceSlot{Model: "api/model", Mode: modelRaceCustom, Prompt: "Write hello world", MaxOutputTokens: 512, Number: 3},
 		modelRaceSlot{Model: "api/model", Mode: modelRaceFingerprint, Number: 4},
 	)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		results := race.Current("test")[0].Results
+		if results[0].State == "completed" && results[1].State == "completed" && results[2].State == "completed" {
+			if results[3].State != "queued" {
+				t.Fatalf("fingerprint should still be waiting for reference data: %+v", results[3])
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("other slots waited for the fingerprint reference load: %+v", results)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	close(release)
 	run := awaitRace(t, race, id)
 	if run.Mode != modelRaceMixed {
 		t.Fatalf("expected mixed run mode, got %q", run.Mode)
@@ -531,8 +590,17 @@ func TestModelRaceFreeMixingSlotsCustomPromptAndPartialModelTraceFailure(t *test
 	if run.Results[2].State != "completed" || !strings.Contains(run.Results[2].Output, "Write hello") {
 		t.Fatalf("custom slot failed: %+v", run.Results[2])
 	}
-	if run.Results[3].State != "failed" || !strings.Contains(run.Results[3].Problem, "ModelTrace") {
-		t.Fatalf("fingerprint slot should fail cleanly when ModelTrace is down: %+v", run.Results[3])
+	if run.Results[3].State != "failed" ||
+		!strings.Contains(run.Results[3].Problem, "lmfpd reference data unavailable") ||
+		!strings.Contains(run.Results[3].Problem, "network unavailable") {
+		t.Fatalf("unexpected fingerprint load failure: %+v", run.Results[3])
+	}
+	if err := race.Retry(id, 3); err != nil {
+		t.Fatal(err)
+	}
+	retried := awaitRace(t, race, id)
+	if !slices.Equal(retried.Challenges, run.Challenges) || retried.Results[3].State != "failed" {
+		t.Fatalf("retry should keep the original challenges: %+v", retried)
 	}
 
 	mu.Lock()
@@ -667,35 +735,16 @@ func TestModelRaceObservedRouteFollowsMultipleUpdatesUntilDone(t *testing.T) {
 	}))
 	t.Cleanup(gateway.Close)
 
-	analyzed := 0
-	modelTrace := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/challenges":
-			fmt.Fprint(w, `{"challenges":[{"prompt":"p1","expected_count":310},{"prompt":"p2","expected_count":320},{"prompt":"p3","expected_count":330}]}`)
-		case "/api/analyze":
-			mu.Lock()
-			analyzed++
-			mu.Unlock()
-			fmt.Fprint(w, `{"decision":"accept","accepted_model":"gpt-6.2-sol","accepted_model_name":"GPT 6.2 Sol","used_outputs":3,"bank":{"model_count":22}}`)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(modelTrace.Close)
-
 	race := raceTestRunner(t, gateway.URL)
-	race.traceURL = modelTrace.URL
 	id := startRace(t, race, modelRaceFingerprint, modelRaceSlot{Model: "api/model"})
 	run := awaitRace(t, race, id)
 	res := run.Results[0]
-	if res.State != "completed" || res.Fingerprint != "Likely GPT 6.2 Sol" || res.ProbesDone != 3 {
-		t.Fatalf("expected successful fingerprint across multi-step route updates, got %+v", res)
+	if res.State != "completed" || res.Fingerprint != "Unknown · Not enough valid samples" || res.ProbesDone != 3 ||
+		res.Reference != "lmfpd · 1 reference models · 0/3 valid samples" {
+		t.Fatalf("expected local SDK analysis after multi-step route updates, got %+v", res)
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if analyzed != 1 {
-		t.Fatalf("expected 1 ModelTrace /api/analyze call, got %d", analyzed)
-	}
 	for sid, order := range probeOrder {
 		if order == 1 && !slices.Equal(afterSeen[sid], []string{"", "1", "2"}) {
 			t.Fatalf("probe 1 did not advance after cursor: %v", afterSeen[sid])
@@ -706,50 +755,67 @@ func TestModelRaceObservedRouteFollowsMultipleUpdatesUntilDone(t *testing.T) {
 	}
 }
 
-func TestModelRaceFingerprintRejectsMissingOrMismatchedRoute(t *testing.T) {
-	var mu sync.Mutex
-	probeCount := 0
-	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/v1/responses":
-			raceTextResponse(w, "10, 20, 30")
-		case "/v1/magpie/route":
-			mu.Lock()
-			probeCount++
-			n := probeCount
-			mu.Unlock()
-			if n == 2 {
-				// Completed route for wrong asked model must abort immediately as unobserved.
-				raceFixtureRoute(w, r, "other/model", "other/model")
-				return
+func TestModelRaceFingerprintAnalyzesMissingOrMismatchedRoute(t *testing.T) {
+	// 332 values cover every SDK challenge length and pass its sequence-shape gate.
+	answer := strings.Repeat("1, 355\n", 166)
+	for _, scenario := range []string{"missing", "mismatched"} {
+		t.Run(scenario, func(t *testing.T) {
+			gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/responses":
+					raceTextResponse(w, answer)
+				case "/v1/magpie/route":
+					if scenario == "missing" {
+						http.NotFound(w, r)
+					} else {
+						raceFixtureRoute(w, r, "other/model", "other/model")
+					}
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(gateway.Close)
+			race := raceTestRunner(t, gateway.URL)
+			id := startRace(t, race, modelRaceFingerprint, modelRaceSlot{Model: "api/model"})
+			res := awaitRace(t, race, id).Results[0]
+			if res.State != "completed" || res.Fingerprint != "Candidate · fixture-model · confidence unavailable" ||
+				res.ProbesDone != 3 || res.Model != "" || res.Reference != "lmfpd · 1 reference models · 3/3 valid samples · route unverified" {
+				t.Fatalf("expected fingerprint with unverified route, got %+v", res)
 			}
-			raceFixtureRoute(w, r, "api/model", "api/model")
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(gateway.Close)
+		})
+	}
+}
 
-	analyzed := 0
-	modelTrace := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/challenges":
-			fmt.Fprint(w, `{"challenges":[{"prompt":"p1","expected_count":310},{"prompt":"p2","expected_count":320},{"prompt":"p3","expected_count":330}]}`)
-		case "/api/analyze":
-			analyzed++
-			fmt.Fprint(w, `{"decision":"accept","accepted_model":"x","accepted_model_name":"X","used_outputs":3,"bank":{"model_count":22}}`)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(modelTrace.Close)
-
-	race := raceTestRunner(t, gateway.URL)
-	race.traceURL = modelTrace.URL
-	id := startRace(t, race, modelRaceFingerprint, modelRaceSlot{Model: "api/model"})
-	run := awaitRace(t, race, id)
-	res := run.Results[0]
-	if res.State != "completed" || res.Fingerprint != "Unknown · route evidence unavailable" || analyzed != 0 {
-		t.Fatalf("expected unobserved route to skip ModelTrace analysis, got res=%+v analyzed=%d", res, analyzed)
+func TestModelRaceFingerprintAnalysisPresentation(t *testing.T) {
+	for _, tc := range []struct {
+		analysis    lmfpd.Analysis
+		fingerprint string
+		reference   string
+	}{
+		{
+			analysis:    lmfpd.Analysis{Decision: "scored", Prediction: "model-id", UsedOutputs: 3},
+			fingerprint: "Candidate · model-id · confidence unavailable",
+			reference:   "lmfpd · 2 reference models · 3/3 valid samples",
+		},
+		{
+			analysis:    lmfpd.Analysis{Decision: "partial", PredictionName: "Candidate Model", UsedOutputs: 1},
+			fingerprint: "Unknown · insufficient valid samples",
+			reference:   "lmfpd · 2 reference models · 1/3 valid samples · partial candidate Candidate Model",
+		},
+		{
+			analysis:    lmfpd.Analysis{Decision: "not_model", UsedOutputs: 3, Evidence: lmfpd.Evidence{Label: "Not like a language model reply"}},
+			fingerprint: "Unknown · Not like a language model reply",
+			reference:   "lmfpd · 2 reference models · 3/3 valid samples",
+		},
+	} {
+		t.Run(tc.analysis.Decision, func(t *testing.T) {
+			bank := modelRaceReference{modelCount: 2, detector: raceDetectorFunc(func([]lmfpd.Output, bool) (*lmfpd.Analysis, error) {
+				return &tc.analysis, nil
+			})}
+			fingerprint, reference, err := bank.analyze(make([]lmfpd.Output, 3))
+			if err != nil || fingerprint != tc.fingerprint || reference != tc.reference {
+				t.Fatalf("unexpected attribution %q, %q, %v", fingerprint, reference, err)
+			}
+		})
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Ikaleio/dubias/sdk/go"
 )
 
 func TestRaceWebServerAuthCSRFAndFreeMixingAPI(t *testing.T) {
@@ -126,6 +129,20 @@ func TestRaceWebServerAuthCSRFAndFreeMixingAPI(t *testing.T) {
 	if csp := res.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "script-src 'self'") || strings.Contains(csp, "unsafe-inline") {
 		t.Fatalf("unexpected CSP: %q", csp)
 	}
+	req, _ = http.NewRequest(http.MethodGet, srv.URL+"/api/presets", nil)
+	req.AddCookie(cookie)
+	res, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var presets struct {
+		LMFPD modelRaceFingerprintStatus
+	}
+	err = json.NewDecoder(res.Body).Decode(&presets)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || err != nil || presets.LMFPD != (modelRaceFingerprintStatus{State: "local", ModelCount: 1}) {
+		t.Fatalf("unexpected offline presets: %d %+v, %v", res.StatusCode, presets, err)
+	}
 
 	// 5. Cookie-authenticated POST without X-Harbor-Race header is blocked (CSRF guard).
 	startBody, _ := json.Marshal(map[string]any{
@@ -133,6 +150,7 @@ func TestRaceWebServerAuthCSRFAndFreeMixingAPI(t *testing.T) {
 		"slots": []map[string]any{
 			{"model": "api/model", "mode": "pelican", "number": 1},
 			{"model": "api/model", "mode": "custom", "prompt": "Hello custom", "number": 2},
+			{"model": "api/model", "mode": "fingerprint", "number": 3},
 		},
 	})
 	req, _ = http.NewRequest(http.MethodPost, srv.URL+"/api/instances/test/runs", bytes.NewReader(startBody))
@@ -208,7 +226,7 @@ func TestRaceWebServerAuthCSRFAndFreeMixingAPI(t *testing.T) {
 	if completedRun == nil {
 		t.Fatal("did not observe completed run via SSE")
 	}
-	if completedRun.Mode != modelRaceMixed || len(completedRun.Results) != 2 {
+	if completedRun.Mode != modelRaceMixed || len(completedRun.Results) != 3 {
 		t.Fatalf("unexpected completed run: %+v", completedRun)
 	}
 	if !strings.HasPrefix(completedRun.Results[0].SVGDataURL, "data:image/svg+xml;base64,") {
@@ -217,6 +235,96 @@ func TestRaceWebServerAuthCSRFAndFreeMixingAPI(t *testing.T) {
 	if completedRun.Results[1].Slot.Mode != modelRaceCustom || !strings.Contains(completedRun.Results[1].Output, "Hello") {
 		t.Fatalf("unexpected custom slot result: %+v", completedRun.Results[1])
 	}
+	if result := completedRun.Results[2]; result.State != "completed" || result.ProbesDone != 3 ||
+		result.Fingerprint != "Unknown · Not enough valid samples" || result.Reference != "lmfpd · 1 reference models · 0/3 valid samples" {
+		t.Fatalf("unexpected fingerprint slot result: %+v", result)
+	}
+}
+
+func TestRaceWebFingerprintPresetsCacheStatus(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", home)
+	t.Setenv("AGENT_HARBOR_LMFPD_DATA_DIR", "")
+	web := &raceWebServer{}
+	check := func(want modelRaceFingerprintStatus) {
+		t.Helper()
+		response := httptest.NewRecorder()
+		web.handlePresets(response)
+		var presets struct {
+			LMFPD   modelRaceFingerprintStatus
+			Presets []raceWebPreset
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &presets); err != nil || response.Code != http.StatusOK || presets.LMFPD != want {
+			t.Fatalf("want lmfpd status %+v, got %s, %v", want, response.Body, err)
+		}
+		for _, preset := range presets.Presets {
+			if preset.Mode == modelRaceFingerprint && preset.Requests == 3 {
+				return
+			}
+		}
+		t.Fatal("missing three-probe Fingerprint preset")
+	}
+	check(modelRaceFingerprintStatus{State: "download_required"})
+
+	cacheDir := filepath.Join(home, "lmfpd")
+	if err := ensureHome(cacheDir); err != nil {
+		t.Fatal(err)
+	}
+	manifest := []byte(`{"built_at":"test","models":[{"id":"fixture-model","response_count":1}],"files":{"shared_detector.bin":{"sha256":"fixture"}}}`)
+	detector, err := os.ReadFile("testdata/lmfpd/shared_detector.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := binary.LittleEndian.AppendUint32(nil, uint32(len(manifest)))
+	cache = append(cache, manifest...)
+	cachePath := filepath.Join(cacheDir, "data.bin")
+	for _, invalid := range [][]byte{
+		append(binary.LittleEndian.AppendUint32(nil, 0), manifest...),
+		append(binary.LittleEndian.AppendUint32(nil, ^uint32(0)), manifest...),
+		cache,
+	} {
+		if err := os.WriteFile(cachePath, invalid, 0600); err != nil {
+			t.Fatal(err)
+		}
+		check(modelRaceFingerprintStatus{State: "download_required"})
+	}
+	if err := os.WriteFile(cachePath, append(cache, detector...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(modelRaceFingerprintStatus{State: "cached", ModelCount: 1})
+	offline := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("lmfpd contacted its data source with a fresh cache")
+		http.Error(w, "offline", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(offline.Close)
+	race := newModelRace()
+	t.Cleanup(race.Close)
+	race.loadDetector = func(ctx context.Context, options lmfpd.LoadOptions) (modelRaceDetector, error) {
+		options.Sources = []string{offline.URL + "/"}
+		return lmfpd.Load(ctx, options)
+	}
+	if reference, err := race.loadFingerprintReference(t.Context()); err != nil || reference.modelCount != 1 {
+		t.Fatalf("could not reuse lmfpd cache: %+v, %v", reference, err)
+	}
+	t.Setenv("AGENT_HARBOR_LMFPD_DATA_DIR", filepath.Join(home, "missing"))
+	check(modelRaceFingerprintStatus{State: "unavailable"})
+	localDir := t.TempDir()
+	t.Setenv("AGENT_HARBOR_LMFPD_DATA_DIR", localDir)
+	localDetector := filepath.Join(localDir, "shared_detector.bin")
+	if err := os.WriteFile(filepath.Join(localDir, "unified_bank.json"), manifest, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(localDetector, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(modelRaceFingerprintStatus{State: "unavailable"})
+	if err := os.Remove(localDetector); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(localDetector, 0700); err != nil {
+		t.Fatal(err)
+	}
+	check(modelRaceFingerprintStatus{State: "unavailable"})
 }
 
 func TestRaceWebRedirectFilePermissionsAndIdleDetection(t *testing.T) {

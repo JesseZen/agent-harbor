@@ -81,7 +81,7 @@ func (f *fakeModelRaceService) OpenWeb(instanceID, prefillModel string) (raceWeb
 	return f.openRecord, nil
 }
 
-func newRaceUITestModel(t *testing.T, fake *fakeModelRaceService, width, height int) harborModel {
+func newRaceUITestModel(t *testing.T, race modelRaceService, width, height int) harborModel {
 	t.Helper()
 	instances := []instanceReport{
 		{
@@ -106,7 +106,7 @@ func newRaceUITestModel(t *testing.T, fake *fakeModelRaceService, width, height 
 		},
 	}
 	m := newHarborModel(&fakeApplicationService{})
-	m.raceSvc = fake
+	m.raceSvc = race
 	m.reports = instances
 	m.screen = "magpie"
 	m.width = width
@@ -219,6 +219,17 @@ func TestModelRaceEntryFromConnectionsSearchAndOpenWeb(t *testing.T) {
 	m = next.(harborModel)
 	if m.screen != "magpie" {
 		t.Fatalf("second Esc should return to Connections, got %q", m.screen)
+	}
+}
+
+func TestModelRaceModelsEntryWithUnavailableFingerprintData(t *testing.T) {
+	race := raceTestRunner(t, "http://127.0.0.1:18389")
+	t.Setenv("AGENT_HARBOR_LMFPD_DATA_DIR", t.TempDir())
+	m := newRaceUITestModel(t, race, 104, 33)
+	next, cmd := m.Update(uiKey("o"))
+	m = drainRaceCmd(next.(harborModel), cmd)
+	if m.screen != raceModelsScreen || m.race.catalogErr != "" || len(m.race.catalog) != 3 {
+		t.Fatalf("expected Models catalog with an empty fingerprint data directory: %+v", m.race)
 	}
 }
 

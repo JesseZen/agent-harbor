@@ -107,6 +107,9 @@ func resolveManagedHerdrCLI() (managedHerdrCLI, error) {
 	var binary string
 	var env []string
 	if herdr := os.Getenv("HERDR_BIN_PATH"); herdr != "" && os.Getenv("HERDR_SOCKET_PATH") == socket {
+		if err := validateHerdrBinPath(herdr); err != nil {
+			return managedHerdrCLI{}, err
+		}
 		binary = herdr
 		env = append([]string(nil), os.Environ()...)
 	} else {

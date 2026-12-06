@@ -125,7 +125,7 @@ func inspectCodexIdentityBridge(scope extensionScope, herdrBin, codexHome string
 		Name:       "Herdr Identity Hook (Codex)",
 		ConfigPath: configPath,
 	}
-	if strings.TrimSpace(herdrBin) == "" {
+	if herdrBin == "" {
 		item.Status = "missing_dep"
 		item.Summary = "Herdr binary unavailable; cannot inspect Codex identity hooks"
 		return item
@@ -289,7 +289,7 @@ func inspectAGYIdentityBridge(scope extensionScope, herdrBin, agyConfigDir strin
 		ConfigPath: hooksPath,
 	}
 	pythonPath, pythonOK := hookLookPathInEnv("python3", baseEnv)
-	if strings.TrimSpace(herdrBin) == "" {
+	if herdrBin == "" {
 		item.Status = "missing_dep"
 		item.Summary = "Herdr binary unavailable; cannot inspect Antigravity identity hooks"
 		return item
@@ -561,8 +561,8 @@ func repairHookBridge(ctx context.Context, bridgeID string, scope extensionScope
 
 	switch bridgeID {
 	case hookBridgeIDHerdrIdentityCodex:
-		if strings.TrimSpace(herdrBin) == "" {
-			return errors.New("Herdr binary is required to repair Codex identity hooks")
+		if err := validateHerdrBinPath(herdrBin); err != nil {
+			return err
 		}
 		if codexEnv == nil || strings.TrimSpace(codexEnv.Home) == "" {
 			return errors.New("Codex profile environment is required to repair Codex identity hooks")
@@ -602,8 +602,8 @@ func repairHookBridge(ctx context.Context, bridgeID string, scope extensionScope
 		return nil
 
 	case hookBridgeIDHerdrIdentityAGY:
-		if strings.TrimSpace(herdrBin) == "" {
-			return errors.New("Herdr binary is required to repair Antigravity identity hooks")
+		if err := validateHerdrBinPath(herdrBin); err != nil {
+			return err
 		}
 		runEnv := baseEnv
 		if agyConfigDir == "" {

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -37,23 +38,129 @@ func regularContent(path, content string) bool {
 }
 
 func packageEntryFor(executable string) (packageEntry, error) {
+	p := packageEntryLayout(executable)
+	if p.selector != "" {
+		if err := p.verify(executable); err != nil {
+			return packageEntry{}, err
+		}
+	}
+	return p, nil
+}
+
+func packageEntryLayout(executable string) packageEntry {
 	dir := filepath.Dir(executable)
 	versions := filepath.Dir(dir)
 	root := filepath.Dir(versions)
-	var p packageEntry
 	switch {
 	case filepath.Base(versions) == "releases" && regularContent(filepath.Join(root, ".agent-harbor-distribution"), "agent-harbor-distribution-v1\n"):
-		p = packageEntry{filepath.Join(root, "current", "agent-harbor"), versions, "agent-harbor", true}
+		return packageEntry{filepath.Join(root, "current", "agent-harbor"), versions, "agent-harbor", true}
 	case filepath.Base(dir) == "libexec" && filepath.Base(root) == "agent-harbor" && filepath.Base(filepath.Dir(root)) == "Cellar":
 		prefix := filepath.Dir(filepath.Dir(root))
-		p = packageEntry{filepath.Join(prefix, "opt", "agent-harbor", "libexec", "agent-harbor"), root, filepath.Join("libexec", "agent-harbor"), false}
+		return packageEntry{filepath.Join(prefix, "opt", "agent-harbor", "libexec", "agent-harbor"), root, filepath.Join("libexec", "agent-harbor"), false}
 	default:
-		return p, nil
+		return packageEntry{}
 	}
-	if err := p.verify(executable); err != nil {
-		return packageEntry{}, err
+}
+
+// Direct package commands bypass the workspace launcher. Commands validate
+// the inherited path when they need to execute Herdr.
+func normalizeHerdrBinPath() {
+	inherited := os.Getenv("HERDR_BIN_PATH")
+	if !filepath.IsAbs(inherited) {
+		return
 	}
-	return p, nil
+	executable, err := runningExecutable()
+	if err != nil {
+		return
+	}
+	if sibling := packagedHerdrReplacement(executable, inherited); sibling != "" {
+		_ = os.Setenv("HERDR_BIN_PATH", sibling)
+	}
+}
+
+func packagedHerdr(executable string) (packageEntry, string) {
+	entry := packageEntryLayout(executable)
+	dir := filepath.Dir(executable)
+	if !entry.ownsVersion(executable) || entry.marker && !hasPackageMarker(dir) {
+		return packageEntry{}, ""
+	}
+	entry.suffix = filepath.Join(filepath.Dir(entry.suffix), "herdr")
+	return entry, filepath.Join(dir, "herdr")
+}
+
+func packagedHerdrReplacement(executable, inherited string) string {
+	entry, sibling := packagedHerdr(executable)
+	if sibling == "" || inherited == sibling {
+		return ""
+	}
+	// Match the existing versions root by identity. The version directory
+	// below it may already have been removed by package cleanup.
+	old := entry
+	old.versions = filepath.Dir(filepath.Dir(inherited))
+	if filepath.Dir(entry.suffix) == "libexec" {
+		old.versions = filepath.Dir(old.versions)
+	}
+	if !old.ownsVersion(inherited) || !samePackageDirectory(old.versions, entry.versions) ||
+		samePackageDirectory(filepath.Dir(inherited), filepath.Dir(sibling)) {
+		return ""
+	}
+	if info, err := os.Lstat(inherited); !os.IsNotExist(err) && (err != nil || !info.Mode().IsRegular()) {
+		return ""
+	}
+	for dir := filepath.Dir(inherited); dir != old.versions; dir = filepath.Dir(dir) {
+		if info, err := os.Lstat(dir); !os.IsNotExist(err) && (err != nil || !info.IsDir()) {
+			return ""
+		}
+	}
+	if info, err := os.Lstat(sibling); err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	if _, err := exec.LookPath(sibling); err != nil {
+		return ""
+	}
+	return sibling
+}
+
+func samePackageDirectory(left, right string) bool {
+	a, err := os.Stat(left)
+	if err != nil || !a.IsDir() {
+		return false
+	}
+	b, err := os.Stat(right)
+	return err == nil && os.SameFile(a, b)
+}
+
+func validateHerdrBinPath(path string) error {
+	if !filepath.IsAbs(path) {
+		return fmt.Errorf("HERDR_BIN_PATH %q must be an absolute executable path", path)
+	}
+	info, err := os.Lstat(path)
+	if err == nil && info.Mode()&os.ModeSymlink != 0 {
+		// The bundled sibling must be a regular file, including when the
+		// inherited spelling reaches that same link through a directory alias.
+		if executable, exeErr := runningExecutable(); exeErr == nil {
+			if _, sibling := packagedHerdr(executable); sibling != "" {
+				if bundled, statErr := os.Lstat(sibling); statErr == nil && os.SameFile(info, bundled) {
+					return fmt.Errorf("HERDR_BIN_PATH %q: bundled Herdr must be a regular file, not a symlink", path)
+				}
+			}
+		}
+		info, err = os.Stat(path)
+	}
+	if err != nil {
+		return fmt.Errorf("HERDR_BIN_PATH %q: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("HERDR_BIN_PATH %q must be a regular executable file", path)
+	}
+	if _, err := exec.LookPath(path); err != nil {
+		return fmt.Errorf("HERDR_BIN_PATH %q: %w", path, err)
+	}
+	return nil
+}
+
+func hasPackageMarker(dir string) bool {
+	return regularContent(filepath.Join(dir, ".agent-harbor-package"), "agent-harbor-package-v1\n")
 }
 
 func (p packageEntry) verify(executable string) error {
@@ -68,7 +175,7 @@ func (p packageEntry) verify(executable string) error {
 	if err != nil || filepath.Dir(selectedDir) != p.versions || !p.ownsVersion(executable) || executable != filepath.Join(selectedDir, p.suffix) {
 		return errors.New("package current or opt does not select this Harbor installation")
 	}
-	if p.marker && !regularContent(filepath.Join(selectedDir, ".agent-harbor-package"), "agent-harbor-package-v1\n") {
+	if p.marker && !hasPackageMarker(selectedDir) {
 		return errors.New("package current lacks the Harbor package ownership marker")
 	}
 	leafDir := filepath.Dir(executable)

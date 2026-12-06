@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -214,6 +217,244 @@ func TestWorkspacePackageEntryFollowsVerifiedRelease(t *testing.T) {
 				t.Fatalf("launcher followed foreign selector: %q, %v", out, err)
 			}
 		})
+	}
+}
+
+func TestNewPaneNormalizesPackagedHerdrBinPath(t *testing.T) {
+	executable, err := runningExecutable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary, err := os.ReadFile(executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, method := range []string{"homebrew", "script"} {
+		t.Run(method, func(t *testing.T) {
+			b := newTestBridge(t)
+			root, err := filepath.EvalSymlinks(b.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			install := filepath.Join(root, "install")
+			versions, suffix := filepath.Join(install, "releases"), "herdr"
+			if method == "homebrew" {
+				versions = filepath.Join(install, "Cellar", "agent-harbor")
+				suffix = filepath.Join("libexec", "herdr")
+			}
+			old := filepath.Join(versions, "old", suffix)
+			current := filepath.Join(versions, "new", suffix)
+			calls := filepath.Join(root, "herdr-calls")
+			writeExecScript(t, old, "#!/bin/sh\nexit 99\n")
+			writeExecScript(t, current, fmt.Sprintf(`#!/bin/sh
+printf '%%s\n' "$1 $2 $3" >> %s
+case "$1 $2 $3" in
+  "integration status ") printf 'codex: current (v10)\n';;
+  "plugin pane open") printf '{"result":{"plugin_pane":{"pane":{"pane_id":"w1:p9","tab_id":"w1:t1"}}}}\n';;
+  "pane rename "*) ;;
+  *) exit 99;;
+esac
+`, shellQuote(calls)))
+			harbor := filepath.Join(filepath.Dir(current), "agent-harbor")
+			if err := os.WriteFile(harbor, binary, 0700); err != nil {
+				t.Fatal(err)
+			}
+			linkTarget := harbor
+			if method == "script" {
+				for path, marker := range map[string]string{
+					filepath.Join(install, ".agent-harbor-distribution"):         "agent-harbor-distribution-v1\n",
+					filepath.Join(filepath.Dir(harbor), ".agent-harbor-package"): "agent-harbor-package-v1\n",
+				} {
+					if err := os.WriteFile(path, []byte(marker), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				selector := filepath.Join(install, "current")
+				if err := os.Symlink("releases/new", selector); err != nil {
+					t.Fatal(err)
+				}
+				linkTarget = filepath.Join(selector, "agent-harbor")
+			}
+			alias := filepath.Join(root, "bin", "ah")
+			if err := os.Symlink(linkTarget, alias); err != nil {
+				t.Fatal(err)
+			}
+			if got := packagedHerdrReplacement(harbor, old); got != current {
+				t.Fatalf("retained old Herdr = %q; want %q", got, current)
+			}
+			external := filepath.Join(root, "operator", "herdr")
+			writeExecScript(t, external, "#!/bin/sh\nexit 99\n")
+			if err := os.Remove(old); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(external, old); err != nil {
+				t.Fatal(err)
+			}
+			if got := packagedHerdrReplacement(harbor, old); got != "" {
+				t.Fatalf("old path pointing outside the package was rewritten to %q", got)
+			}
+			if err := os.RemoveAll(filepath.Join(versions, "old")); err != nil {
+				t.Fatal(err)
+			}
+			versionsAlias := filepath.Join(root, "aliased-versions")
+			if err := os.Symlink(versions, versionsAlias); err != nil {
+				t.Fatal(err)
+			}
+			oldAlias := filepath.Join(versionsAlias, "old", suffix)
+			t.Run("case-insensitive-root", func(t *testing.T) {
+				alternateRoot := filepath.Join(filepath.Dir(versions), strings.ToUpper(filepath.Base(versions)))
+				if _, err := os.Stat(alternateRoot); os.IsNotExist(err) {
+					t.Skip("fixture volume is case-sensitive")
+				} else if err != nil {
+					t.Fatal(err)
+				}
+				if got := packagedHerdrReplacement(harbor, filepath.Join(alternateRoot, "old", suffix)); got != current {
+					t.Fatalf("alternate casing of the versions root = %q; want %q", got, current)
+				}
+			})
+
+			state := filepath.Join(b.root, "bridge")
+			if err := ensureHome(state); err != nil {
+				t.Fatal(err)
+			}
+			srv := startFakeHerdrServer(t, state)
+			srv.setPane("w1:p9", true)
+			if err := writeNativeClientFixture(filepath.Join(root, "bin", "codex"), []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			b.env = append(b.env, "HERDR_SOCKET_PATH="+srv.socket, "HERDR_PANE_ID=w1:p1")
+			launch := func(herdr string) (string, error) {
+				cmd := exec.Command(alias, "-test.run=^TestBridgeProcess$", "--", "new", "--pane", "--dir", b.project,
+					"--client", "codex", "--connection", "local", "--placement", "split", "--json")
+				cmd.Env = append(append([]string(nil), b.env...), "HERDR_BIN_PATH="+herdr)
+				out, err := cmd.CombinedOutput()
+				return string(out), err
+			}
+			out, err := launch(oldAlias)
+			var pane newSessionOutput
+			if err != nil || json.Unmarshal([]byte(out), &pane) != nil || pane.PaneID != "w1:p9" {
+				t.Fatalf("new --pane with removed release: %s, %v", out, err)
+			}
+			logged, err := os.ReadFile(calls)
+			if err != nil || !strings.Contains(string(logged), "integration status \nplugin pane open\n") {
+				t.Fatalf("current bundled Herdr did not inspect recovery and open the pane: %q, %v", logged, err)
+			}
+
+			custom := filepath.Join(root, "operator", "herdr")
+			if err := os.Remove(custom); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(current, custom); err != nil {
+				t.Fatal(err)
+			}
+			if got := packagedHerdrReplacement(harbor, custom); got != "" {
+				t.Fatalf("custom Herdr path was rewritten to %q", got)
+			}
+			decoyCall := filepath.Join(root, "path-herdr-called")
+			writeExecScript(t, filepath.Join(root, "bin", "herdr"), "#!/bin/sh\n: > "+shellQuote(decoyCall)+"\n")
+			if err := os.Remove(custom); err != nil {
+				t.Fatal(err)
+			}
+			out, err = launch(custom)
+			if err == nil || !strings.Contains(out, "HERDR_BIN_PATH") || !strings.Contains(out, custom) || !strings.Contains(out, "no such file or directory") {
+				t.Fatalf("missing custom HERDR_BIN_PATH: %s, %v", out, err)
+			}
+			if err := os.WriteFile(custom, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := validateHerdrBinPath(custom); !errors.Is(err, os.ErrPermission) {
+				t.Fatalf("non-executable custom Herdr: %v; want permission denied", err)
+			}
+			if _, err := os.Stat(decoyCall); !os.IsNotExist(err) {
+				t.Fatalf("Herdr from PATH was invoked or could not be checked: %v", err)
+			}
+			if err := os.Remove(current); err != nil {
+				t.Fatal(err)
+			}
+			if got := packagedHerdrReplacement(harbor, oldAlias); got != "" {
+				t.Fatalf("missing bundled companion was selected: %q", got)
+			}
+			if err := os.Symlink(filepath.Join(root, "bin", "herdr"), current); err != nil {
+				t.Fatal(err)
+			}
+			if got := packagedHerdrReplacement(harbor, oldAlias); got != "" {
+				t.Fatalf("symlinked bundled companion was selected: %q", got)
+			}
+			for _, path := range []string{current, filepath.Join(versionsAlias, "new", suffix)} {
+				out, err := launch(path)
+				if err == nil || !strings.Contains(out, path) || !strings.Contains(out, "bundled Herdr must be a regular file") {
+					t.Fatalf("symlinked current HERDR_BIN_PATH: %s, %v", out, err)
+				}
+			}
+			if _, err := os.Stat(decoyCall); !os.IsNotExist(err) {
+				t.Fatalf("symlink target was invoked or could not be checked: %v", err)
+			}
+		})
+	}
+}
+
+func TestRecoveryIntegrationStatusPreservesExecutableError(t *testing.T) {
+	dir := t.TempDir()
+	herdr := filepath.Join(dir, "herdr")
+	if current, err := recoveryIntegrationStatus(herdr, dir, nil, "codex"); current || !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), herdr) {
+		t.Fatalf("missing Herdr status = %v, %v", current, err)
+	}
+	writeExecScript(t, herdr, "#!/bin/sh\nprintf 'codex: current (v10)\\n'\n")
+	if current, err := recoveryIntegrationStatus(herdr, dir, nil, "codex"); !current || err != nil {
+		t.Fatalf("current Herdr status = %v, %v", current, err)
+	}
+}
+
+func TestRecoveryIntegrationStatusRequiresAbsoluteHerdrPath(t *testing.T) {
+	project := t.TempDir()
+	called := filepath.Join(project, "herdr-called")
+	writeExecScript(t, filepath.Join(project, "herdr"), "#!/bin/sh\n: > "+shellQuote(called)+"\nprintf 'codex: current\\n'\n")
+	t.Setenv("PATH", project)
+	for _, path := range []string{"./herdr", "herdr"} {
+		current, err := recoveryIntegrationStatus(path, project, os.Environ(), "codex")
+		if current || err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "must be an absolute executable path") {
+			t.Fatalf("status with %q = %v, %v", path, current, err)
+		}
+	}
+	if _, err := os.Stat(called); !os.IsNotExist(err) {
+		t.Fatalf("Herdr from cmd.Dir or PATH was invoked or could not be checked: %v", err)
+	}
+}
+
+func TestExtensionHerdrUsesExplicitPathWithoutFallback(t *testing.T) {
+	dir := t.TempDir()
+	herdr := filepath.Join(dir, "missing", "herdr")
+	env := []string{"HERDR_BIN_PATH=" + herdr, "PATH=" + dir}
+	writeExecScript(t, filepath.Join(dir, "herdr"), "#!/bin/sh\nprintf 'codex: current\\n'\n")
+	t.Setenv("AGENT_HARBOR_HERDR_BIN", "")
+	got := resolveExtensionHerdrBinary(env)
+	if got != herdr {
+		t.Fatalf("resolved explicit path to %q; want %q", got, herdr)
+	}
+	item := inspectCodexIdentityBridge(extensionScope{}, got, dir, env)
+	if item.Status != "error" || !strings.Contains(item.Summary, herdr) || !strings.Contains(item.Summary, "no such file or directory") {
+		t.Fatalf("Extensions hid the explicit path error: %+v", item)
+	}
+	if err := repairHookBridge(t.Context(), hookBridgeIDHerdrIdentityCodex, extensionScope{}, got, nil, "", env); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("repair with missing Herdr = %v; want missing executable error", err)
+	}
+}
+
+func TestCommandsIgnoreUnusedHerdrBinPath(t *testing.T) {
+	f := newRemoteCLIFixture(t)
+	f.env = append(f.env, "HERDR_BIN_PATH="+filepath.Join(f.root, "missing", "herdr"))
+	if out, err := f.command("--help"); err != nil || !strings.Contains(out, "First use:") {
+		t.Fatalf("help with unused HERDR_BIN_PATH: %s, %v", out, err)
+	}
+	cmd := f.process(t.Context(), "_codex-statusline", "--state-dir", f.root, "--codex-home", filepath.Join(f.root, "codex"),
+		"--session", "session-1", "--run-token", "run-1", "--mode", "local")
+	cmd.Stdin = strings.NewReader("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}\n")
+	if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), `"serverInfo"`) {
+		t.Fatalf("statusline with unused HERDR_BIN_PATH: %s, %v", out, err)
+	}
+	f.reply(framedRemoteCLIOutput("remote version\n", ""), "", 0)
+	if code, out, stderr := f.run("--machine", f.machine.ID, "version"); code != 0 || out != "remote version\n" || stderr != "" {
+		t.Fatalf("remote version with unused HERDR_BIN_PATH: %d %q %q", code, out, stderr)
 	}
 }
 

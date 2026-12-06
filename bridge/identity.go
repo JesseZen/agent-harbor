@@ -18,6 +18,9 @@ type herdrIdentity struct {
 }
 
 func paneIdentity(ctx context.Context, herdr, pane string) (*herdrIdentity, error) {
+	if err := validateHerdrBinPath(herdr); err != nil {
+		return nil, err
+	}
 	request, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(request, herdr, "pane", "get", pane).Output()

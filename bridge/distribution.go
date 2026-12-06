@@ -72,6 +72,10 @@ func resolvedExecutable() (string, error) {
 	if development := os.Getenv("AGENT_HARBOR_DEV_IDENTITY_EXECUTABLE"); development != "" {
 		return filepath.EvalSymlinks(development)
 	}
+	return runningExecutable()
+}
+
+func runningExecutable() (string, error) {
 	executable, err := os.Executable()
 	if err != nil {
 		return "", err

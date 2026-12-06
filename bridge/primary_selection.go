@@ -61,7 +61,11 @@ func observePrimarySelection(s session, plan runPlan, kind launchKind, cmd *exec
 	if err != nil {
 		return stop, err
 	}
-	herdr, err := filepath.EvalSymlinks(os.Getenv("HERDR_BIN_PATH"))
+	herdr := os.Getenv("HERDR_BIN_PATH")
+	if err := validateHerdrBinPath(herdr); err != nil {
+		return stop, err
+	}
+	herdr, err = filepath.EvalSymlinks(herdr)
 	if err != nil {
 		return stop, err
 	}

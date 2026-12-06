@@ -16,6 +16,7 @@ var version = "dev-development-candidate"
 func main() { os.Exit(main1(os.Args[1:])) }
 
 func main1(args []string) int {
+	normalizeHerdrBinPath()
 	if len(args) > 0 && args[0] == "_backup-plugin-oci" {
 		return ociplugin.RunCLI(args[1:], os.Stdin, os.Stdout, os.Stderr)
 	}

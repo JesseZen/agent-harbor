@@ -21,13 +21,19 @@ const missingConversationRecovery = "Conversation identity was not captured. Aut
 // the selected UI Profile or the runner's ambient CODEX_HOME. Installation is
 // Herdr's responsibility; Codex retains responsibility for hook trust.
 func recoveryIntegrationStatus(herdr, dir string, env []string, target string) (bool, error) {
+	if err := validateHerdrBinPath(herdr); err != nil {
+		return false, err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, herdr, "integration", "status")
 	cmd.Env, cmd.Dir = env, dir
 	out, err := cmd.Output()
+	if err != nil {
+		return false, fmt.Errorf("could not inspect Herdr %s identity integration in this Profile using %q: %w", target, herdr, err)
+	}
 	prefix := strings.ToLower(target) + ": "
-	if err == nil && len(out) <= 65536 {
+	if len(out) <= 65536 {
 		for _, line := range strings.Split(string(out), "\n") {
 			line = strings.ToLower(strings.TrimSpace(line))
 			if strings.HasPrefix(line, prefix) {

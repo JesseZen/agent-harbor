@@ -171,6 +171,9 @@ func openPaneOptions(s session, action launchKind, override string, selection *c
 	if herdr == "" || os.Getenv("HERDR_SOCKET_PATH") == "" {
 		return errors.New("open the session picker from managed Herdr")
 	}
+	if err := validateHerdrBinPath(herdr); err != nil {
+		return err
+	}
 	entrypoint := "codex"
 	if candidateNeutral(s) {
 		entrypoint = "session"
@@ -250,6 +253,9 @@ func focusAfterPopup(args []string) error {
 		herdr := os.Getenv("HERDR_BIN_PATH")
 		if herdr == "" || os.Getenv("HERDR_SOCKET_PATH") == "" {
 			return errors.New("managed Herdr context is missing")
+		}
+		if err := validateHerdrBinPath(herdr); err != nil {
+			return err
 		}
 		return exec.Command(herdr, "tab", "focus", args[1]).Run()
 	})

@@ -102,13 +102,16 @@ func resolveExtensionBaseEnv(env []string) (userHome, codexHome, agyConfigDir st
 }
 
 func resolveExtensionHerdrBinary(env []string) string {
-	for _, key := range []string{"AGENT_HARBOR_HERDR_BIN", "HERDR_BIN_PATH"} {
-		if candidate := strings.TrimSpace(environmentValue(env, key)); candidate != "" && isExecutableFile(candidate) {
+	for _, value := range []string{environmentValue(env, "AGENT_HARBOR_HERDR_BIN"), os.Getenv("AGENT_HARBOR_HERDR_BIN")} {
+		if candidate := strings.TrimSpace(value); candidate != "" && isExecutableFile(candidate) {
 			return candidate
 		}
-		if candidate := strings.TrimSpace(os.Getenv(key)); candidate != "" && isExecutableFile(candidate) {
-			return candidate
-		}
+	}
+	if candidate := environmentValue(env, "HERDR_BIN_PATH"); candidate != "" {
+		return candidate
+	}
+	if candidate := os.Getenv("HERDR_BIN_PATH"); candidate != "" {
+		return candidate
 	}
 	if executable, err := resolvedExecutable(); err == nil {
 		bundled := filepath.Join(filepath.Dir(executable), "herdr")

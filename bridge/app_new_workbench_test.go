@@ -491,7 +491,7 @@ func TestWorkbenchClientDrawerTieredOrderingFoldingAndFirstClassStepper(t *testi
 
 	view := cleanUI(m.View().Content)
 	// 1. Even with 8 installed executables, left-column stepper exposes the current client and its selector!
-	if !strings.Contains(view, "◀ Codex ▶") {
+	if !strings.Contains(strings.Join(strings.Fields(view), " "), "◀ Codex ▶") {
 		t.Fatalf("left Client stepper does not expose client switching:\n%s", view)
 	}
 	// 2. Right drawer places Supported (Codex 0.172.0, Antigravity CLI 1.5.19) at top, Installed · experimental next, and folds 9 hook-only items at bottom!

@@ -1,9 +1,9 @@
-Changes in v0.1.0-dev.29:
+Changes in v0.1.0-dev.30:
 
-- Upgrade Harbor's Codex status line for Codex CLI `0.174.0+` (`UiTree` `justify: "start"` and single-line `maxLines: 1` thread titles) with strict fail-fast validation across CLI, TUI, Hooks, and MCP (`resources/read`) instead of silent fallback to native status lines or cached text.
-- Move Codex status line rollout reads, account checks, Magpie billing lookups, and snapshot writes off the `resources/read` hot path (with shared in-memory account-switch invalidation), eliminating `Status line timed out · /statusline` stalls under Codex's 1s poll limit.
-- Display active output throughput (`<N> TPS`, calculated from `output_tokens` during active `working`/`thinking` turns and preserved across idle periods) in Harbor's Codex status line.
-- Fix direct packaged `ah` invocations (`ah new --pane`, etc.) from pre-upgrade panes after Homebrew or release upgrades by normalizing stale same-package `HERDR_BIN_PATH` values to the active release's bundled `herdr` while rejecting invalid or relative external paths explicitly without `PATH` fallback.
+- Replace the external `codex-auth` binary and packaging dependency with a built-in Go Codex account pool inside Agent Harbor (directly compatible with existing `$CODEX_HOME/accounts/` schema 4 snapshots, direct `/backend-api/wham/usage`, workspace names, and reset-credit queries, while keeping official `codex login` for OAuth sign-in).
+- Replace Codex `Log out` with `Log out locally` (synchronizing the current snapshot and removing only the active Profile's `auth.json` under Codex's `auth.lock` -> `auth.json.lock` protocol without calling `codex logout`), preventing cross-workspace `HTTP 401 token_revoked` sign-outs under the same email.
+- Add saved-login removal in TUI (`x` on inactive saved rows in Accounts & Details with shared confirmation) and CLI (`ah accounts remove (--profile ID | --session ID) ACCOUNT_KEY --yes [--json]`) with explicit `state_uncertain` / disk verification diagnostics and zero Codex App Server or OAuth side effects.
+- Verify Codex file-backed credentials offline across system, managed, Profile, and session project layers (treating unset `cli_auth_credentials_store` as Codex's default `file` backend and failing fast on unsupported stores), and fix `Esc` cancellation during busy-logout auto-retry.
 
 Native development candidate for Apple Silicon macOS and Linux arm64/amd64. For Intel macOS, use the [v0.1.0-dev.18 release](https://github.com/JesseZen/agent-harbor/releases/tag/v0.1.0-dev.18).
 

@@ -1,9 +1,8 @@
-Changes in v0.1.0-dev.30:
+Changes in v0.1.0-dev.31:
 
-- Replace the external `codex-auth` binary and packaging dependency with a built-in Go Codex account pool inside Agent Harbor (directly compatible with existing `$CODEX_HOME/accounts/` schema 4 snapshots, direct `/backend-api/wham/usage`, workspace names, and reset-credit queries, while keeping official `codex login` for OAuth sign-in).
-- Replace Codex `Log out` with `Log out locally` (synchronizing the current snapshot and removing only the active Profile's `auth.json` under Codex's `auth.lock` -> `auth.json.lock` protocol without calling `codex logout`), preventing cross-workspace `HTTP 401 token_revoked` sign-outs under the same email.
-- Add saved-login removal in TUI (`x` on inactive saved rows in Accounts & Details with shared confirmation) and CLI (`ah accounts remove (--profile ID | --session ID) ACCOUNT_KEY --yes [--json]`) with explicit `state_uncertain` / disk verification diagnostics and zero Codex App Server or OAuth side effects.
-- Verify Codex file-backed credentials offline across system, managed, Profile, and session project layers (treating unset `cli_auth_credentials_store` as Codex's default `file` backend and failing fast on unsupported stores), and fix `Esc` cancellation during busy-logout auto-retry.
+- Fix upgrades from `v0.1.0-dev.9`–`v0.1.0-dev.29` where an existing same-installation workspace Harbor launcher (`herdr/bin/agent-harbor` containing the legacy `codex-auth` check) blocked opening `ah` or saving settings; Harbor now atomically migrates that owned launcher in place while still rejecting foreign, symlinked, modified, or non-`0700` launchers with the exact path and actionable recovery steps.
+- Replace ModelTrace with the built-in `lmfpd` fingerprint detector in Model Race and extend fingerprint / degradation testing beyond Magpie providers to native Codex, Claude, and Antigravity (`agy`) models, with grouped target selection, mixed slot comparison, and headless Linux SSH port-forward guidance.
+- Document `ah sessions` fast filter flags (`--dir`, `--query`, `--client`, `--parent`, `--limit`) in the bundled `agent-harbor` skill.
 
 Native development candidate for Apple Silicon macOS and Linux arm64/amd64. For Intel macOS, use the [v0.1.0-dev.18 release](https://github.com/JesseZen/agent-harbor/releases/tag/v0.1.0-dev.18).
 

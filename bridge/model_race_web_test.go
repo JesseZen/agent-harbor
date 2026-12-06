@@ -373,9 +373,10 @@ func TestRaceWebCLIDaemonLifecycle(t *testing.T) {
 	}
 
 	home := filepath.Join(tmp, "bridge")
+	raceFixtureWrite(t, filepath.Join(tmp, "open"), "#!/bin/sh\nexit 1\n", 0700)
 	runCLI := func(args ...string) (string, error) {
 		cmd := exec.Command(bin, args...)
-		cmd.Env = append(os.Environ(), "AGENT_HARBOR_BRIDGE_HOME="+home)
+		cmd.Env = append(os.Environ(), "AGENT_HARBOR_BRIDGE_HOME="+home, "DISPLAY=", "WAYLAND_DISPLAY=", "PATH="+tmp+":"+os.Getenv("PATH"))
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
@@ -387,18 +388,41 @@ func TestRaceWebCLIDaemonLifecycle(t *testing.T) {
 	}
 
 	out1, err := runCLI("race", "--no-open")
-	if err != nil || !strings.Contains(out1, "Harbor Race Web listening at http://127.0.0.1:") {
-		t.Fatalf("first race --no-open: %q, %v", out1, err)
+	if err != nil || !strings.Contains(out1, "Harbor Race Web listening at http://127.0.0.1:") ||
+		!strings.Contains(out1, "(port ") || !strings.Contains(out1, "SSH tunnel: ssh -L ") || !strings.Contains(out1, "/auth?k=") {
+		t.Fatalf("race --no-open did not print the port, tunnel and login link: %v", err)
 	}
 
 	// Second call reuses the exact same running daemon (same address and PID).
 	out2, err := runCLI("race", "--no-open")
 	if err != nil || strings.TrimSpace(out2) != strings.TrimSpace(out1) {
-		t.Fatalf("expected daemon reuse:\nfirst:  %q\nsecond: %q\nerr: %v", out1, out2, err)
+		t.Fatalf("expected daemon reuse: %v", err)
+	}
+
+	out, err = runCLI("race", "--target", "native:codex:fixture")
+	if err != nil || !strings.Contains(out, "SSH tunnel: ssh -L ") || !strings.Contains(out, "/auth?k=") ||
+		!strings.Contains(out, "target=native%3Acodex%3Afixture") ||
+		(!strings.Contains(out, "no graphical display") && !strings.Contains(out, "browser opener failed")) {
+		t.Fatal("headless/browser failure did not print an authenticated target URL")
+	}
+	_, link, _ := strings.Cut(out, "Open locally: ")
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Timeout: time.Second}
+	response, err := client.Get(strings.TrimSpace(link))
+	if err != nil {
+		t.Fatal("CLI login link did not reach the daemon")
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusSeeOther || response.Header.Get("Location") != "/?target=native%3Acodex%3Afixture" {
+		t.Fatal("CLI login link did not authenticate and preserve the target prefill")
+	}
+	if _, err := runCLI("race", "--instance", "a", "--target", "b"); err == nil {
+		t.Fatal("CLI accepted both --target and --instance")
 	}
 
 	out, err = runCLI("race", "status")
-	if err != nil || !strings.Contains(out, "running at http://127.0.0.1:") {
+	if err != nil || !strings.Contains(out, "running at http://127.0.0.1:") ||
+		!strings.Contains(out, "(port ") || !strings.Contains(out, "SSH tunnel: ssh -L ") ||
+		!strings.Contains(out, "ah race --no-open") || strings.Contains(out, "/auth?k=") {
 		t.Fatalf("running status: %q, %v", out, err)
 	}
 
@@ -428,5 +452,225 @@ func TestRaceWebCLIDaemonLifecycle(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		_ = idleCmd.Process.Kill()
 		t.Fatal("_race-web did not auto-exit after idle timeout")
+	}
+}
+
+func TestRaceWebNativeTargetsAndMixedFingerprintHistory(t *testing.T) {
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/magpie/route":
+			raceFixtureRoute(w, r, "api/model", "observed")
+		case "/v1/responses":
+			raceTextResponse(w, "Magpie answer")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer gateway.Close()
+	race := raceTestRunner(t, gateway.URL)
+	raceFixtureProfiles(t)
+	numbers := strings.TrimSuffix(strings.Repeat("12, 24, 48, 63, 95, ", 68), ", ")
+	binaries := map[string]string{
+		"codex": raceFixtureCLI(t, "cat >/dev/null\nprintf '%s\\n' "+shellQuote(`{"type":"item.completed","item":{"type":"agent_message","text":"`+numbers+`"}}`)),
+		claudeClient: raceFixtureCLI(t, `
+cat >/dev/null
+printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Claude"}}}'
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"Claude answer"}'
+`),
+		agyClient: raceFixtureCLI(t, `
+case "$1" in
+  models) printf '%s\n' '["gemini-4-neon-low"]'; exit ;;
+  conversations) printf '%s\n' fixture-private-credential >&2; exit 7 ;;
+esac
+printf '%s\n' '{"event":"init","conversation_id":"fixture-id"}'
+printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"AGY answer"}}'
+`),
+	}
+	race.nativeBinary = func(env profileClientEnvironment) (string, error) { return binaries[env.Binding.Client], nil }
+	key := "test-race-web-key"
+	web := newRaceWebServer(race, key, "", time.Minute)
+
+	req := func(method, path string, payload any) *http.Request {
+		t.Helper()
+		var body io.Reader
+		if payload != nil {
+			data, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body = bytes.NewReader(data)
+		}
+		r := httptest.NewRequest(method, path, body)
+		r.Header.Set("Authorization", "Bearer "+key)
+		return r
+	}
+	request := func(method, path string, body, out any, status int) {
+		t.Helper()
+		response := httptest.NewRecorder()
+		web.ServeHTTP(response, req(method, path, body))
+		if response.Code != status {
+			t.Fatalf("%s %s: got %d want %d, body %s", method, path, response.Code, status, response.Body)
+		}
+		if strings.Contains(response.Body.String(), key) || strings.Contains(response.Body.String(), raceCredentialSentinel) {
+			t.Fatal("HTTP API exposed a credential sentinel")
+		}
+		if out != nil {
+			if err := json.Unmarshal(response.Body.Bytes(), out); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	var listing struct{ Targets []modelRaceTargetRef }
+	request("GET", "/api/targets", nil, &listing, 200)
+	if len(listing.Targets) != 4 {
+		t.Fatalf("Native-only discovery returned %+v", listing.Targets)
+	}
+	root, _ := bridgeHome()
+	if _, err := os.Stat(filepath.Join(root, "magpie.json")); !os.IsNotExist(err) {
+		t.Fatal("Native-only discovery wrote the Magpie registry")
+	}
+	native := make(map[string]modelRaceTargetRef)
+	for _, target := range listing.Targets {
+		if target.Kind != modelRaceNative || target.Identity == "" {
+			t.Fatalf("invalid native target: %+v", target)
+		}
+		native[target.Label] = target
+	}
+	coding, parallel := native["Codex · coding"], native["Codex · parallel"]
+	claude, agy := native["Claude · parallel"], native["AGY · Antigravity environment"]
+	var catalog struct{ Models []raceWebCatalogModel }
+	request("GET", "/api/targets/"+agy.ID+"/catalog", nil, &catalog, 200)
+	if len(catalog.Models) != 1 || catalog.Models[0].ID != "gemini-4-neon-low" {
+		t.Fatalf("invalid AGY catalog: %+v", catalog.Models)
+	}
+	catalogPath := "/api/targets/" + coding.ID + "/catalog"
+	request("GET", catalogPath, nil, &catalog, 200)
+	if len(catalog.Models) != 1 || catalog.Models[0].ID != "gpt-fixture" {
+		t.Fatalf("invalid Codex catalog: %+v", catalog.Models)
+	}
+	var start struct {
+		RunID string `json:"run_id"`
+	}
+	post := func(target modelRaceTargetRef, slots []raceWebSlotDTO, status int) string {
+		t.Helper()
+		request("POST", "/api/runs", map[string]any{"default_target": target, "mode": modelRaceCandy, "slots": slots}, &start, status)
+		return start.RunID
+	}
+	post(agy, []raceWebSlotDTO{{Model: "gemini-4-neon-low", Effort: "low"}}, 400)
+	post(coding, []raceWebSlotDTO{{Model: "manual-native", MaxOutputTokens: 20}}, 400)
+	if id := post(coding, []raceWebSlotDTO{{Model: "manual-native"}}, 201); awaitRace(t, race, id).Results[0].State != "completed" {
+		t.Fatal("Native-only Race failed")
+	}
+
+	instance, _ := race.resolve(context.Background(), "test")
+	magpie := raceMagpieRef(instance.ID, "managed", modelRaceInstanceIdentity(instance))
+	web.listInstances = func(context.Context) ([]raceWebInstance, error) {
+		return []raceWebInstance{{ID: instance.ID, Name: magpie.Label, Identity: magpie.Identity}}, nil
+	}
+	request("GET", "/api/targets", nil, &listing, 200)
+	if len(listing.Targets) != 5 || listing.Targets[4] != magpie {
+		t.Fatalf("mixed discovery returned %+v", listing.Targets)
+	}
+	srv := httptest.NewServer(web)
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	events, _ := http.NewRequestWithContext(ctx, "GET", srv.URL+"/api/events", nil)
+	events.Header.Set("Authorization", "Bearer "+key)
+	sse, err := srv.Client().Do(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sse.Body.Close()
+	if sse.StatusCode != http.StatusOK {
+		t.Fatalf("unified SSE returned %d", sse.StatusCode)
+	}
+	id := post(coding, []raceWebSlotDTO{
+		{Model: "manual-codex", Effort: "high", Mode: modelRaceFingerprint},
+		{TargetID: parallel.ID, TargetIdentity: parallel.Identity, Model: "gpt-fixture"},
+		{TargetID: claude.ID, TargetIdentity: claude.Identity, Model: "sonnet"},
+		{TargetID: agy.ID, TargetIdentity: agy.Identity, Model: "gemini-4-neon-low"},
+		{TargetID: magpie.ID, TargetIdentity: magpie.Identity, Model: "api/model", MaxOutputTokens: 100},
+	}, 201)
+	var snapshot struct{ Runs []raceWebRunDTO }
+	var finished []raceWebResultDTO
+	scanner := bufio.NewScanner(sse.Body)
+	scanner.Buffer(make([]byte, 4096), 1<<20)
+	for scanner.Scan() && len(finished) == 0 {
+		if data, ok := strings.CutPrefix(scanner.Text(), "data: "); ok {
+			if err := json.Unmarshal([]byte(data), &snapshot); err != nil {
+				t.Fatal(err)
+			}
+			for _, run := range snapshot.Runs {
+				if run.ID == id && !run.Active {
+					finished = run.Results
+				}
+			}
+		}
+	}
+	if len(finished) != 5 {
+		t.Fatalf("SSE did not report all five completed slots: %+v, %v", finished, scanner.Err())
+	}
+	for i, expected := range []modelRaceTargetRef{coding, parallel, claude, agy, magpie} {
+		res := finished[i]
+		if res.State != "completed" || res.Slot.Target.ID != expected.ID || res.Slot.Target.Identity != expected.Identity {
+			t.Fatalf("unexpected mixed result %d: %+v", i, res)
+		}
+	}
+	if result := finished[0]; result.ProbesDone != 3 || result.Fingerprint == "" || result.Model != "manual-codex" ||
+		!strings.Contains(result.Reference, "3/3 valid samples") || strings.Contains(result.Reference, "route unverified") {
+		t.Fatalf("Native slot did not use real offline lmfpd: %+v", result)
+	}
+	if finished[2].Output != "Claude answer" || finished[3].Output != "AGY answer" ||
+		!strings.Contains(finished[3].Warning, "could not clean up") || finished[4].Model != "observed" {
+		t.Fatalf("source or cleanup metadata missing: %+v", finished)
+	}
+	legacy := startRace(t, race, modelRaceCandy, modelRaceSlot{Model: "api/model"})
+	awaitRace(t, race, legacy)
+	request("GET", "/api/instances/test/runs", nil, &snapshot, 200)
+	if len(snapshot.Runs) != 1 || snapshot.Runs[0].ID != legacy {
+		t.Fatalf("mixed history appeared in legacy instance endpoint: %+v", snapshot.Runs)
+	}
+	historyFiles, err := filepath.Glob(filepath.Join(root, "model-race", "*.json"))
+	if err != nil || len(historyFiles) != 2 {
+		t.Fatalf("expected one workspace and one Magpie history file: %v (%v)", historyFiles, err)
+	}
+	workspace, err := os.ReadFile(filepath.Join(root, "model-race", "workspace.json"))
+	if err != nil || strings.Count(string(workspace), id) != 1 || strings.Contains(string(workspace), key) ||
+		strings.Contains(string(workspace), raceCredentialSentinel) {
+		t.Fatal("workspace history duplicated the run or exposed credentials")
+	}
+	// Load both groups from storage through a fresh runner.
+	reopened := newModelRace()
+	defer reopened.Close()
+	persisted, err := reopened.Runs("")
+	if err != nil || len(persisted) != 3 {
+		t.Fatalf("merged workspace and legacy history returned %d runs: %v", len(persisted), err)
+	}
+}
+
+func TestRaceWebOldDaemonRequiresStopAndLinuxHeadlessSkipsBrowser(t *testing.T) {
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", filepath.Join(t.TempDir(), "bridge"))
+	const key = "fixture-key"
+	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+key {
+			t.Error("legacy health probe is missing the bearer token")
+		}
+		writeRaceWebJSON(w, http.StatusOK, map[string]any{"service": raceWebServiceName, "pid": os.Getpid()})
+	}))
+	defer old.Close()
+	dir, err := raceWebStateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, _ := json.Marshal(raceWebRecord{PID: os.Getpid(), Address: old.URL})
+	raceFixtureWrite(t, filepath.Join(dir, "web.json"), string(record), 0600)
+	raceFixtureWrite(t, filepath.Join(dir, "web.key"), key, 0600)
+	result, err := openRaceWeb(raceWebOpenOptions{NoOpen: true})
+	if err == nil || !strings.Contains(err.Error(), "ah race stop") || result.AuthURL != "" {
+		t.Fatal("an incompatible daemon was reused")
+	}
+	if reason := openRaceWebBrowser("http://127.0.0.1/auth?k=fixture", "linux", func(string) string { return "" }); reason != "no graphical display" {
+		t.Fatalf("Linux without DISPLAY or WAYLAND_DISPLAY selected browser: %q", reason)
 	}
 }

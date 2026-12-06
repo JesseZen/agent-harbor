@@ -120,6 +120,11 @@ TUI 侧收束为单一只读可搜索 `Models` 页（`race-models`），沿用 H
 
 已在 macOS arm64 通过 Go 7 尺寸（`160×45` 至 `36×12`）× 彩色/`NO_COLOR`/`ASCII` 零溢出测试、隔离真实 Herdr `0.9.5` / tmux 四尺寸实测、无头 Chrome 桌面/窄屏截图目检（0 控制台/网络报错）及本地 ModelTrace 真实路由指纹实测。Unicode 15 PNG 重渲染与 Linux / 远端工作区实机待补。
 
+Phase 2 在 Connections 和 Models 顶部显示可用 Esc 收起的 Race Web 访问区。
+窄屏将端口、SSH 命令与登录 URL 换行，溢出时可滚动。Web 顶栏及槽位共用
+Target 分组样式，并在结果和历史卡显示 Native / Magpie 来源及 AGY 清理警告。
+已覆盖 60×24 隔离 TUI 渲染及前端交互烟测。Phase 2 的实机视觉捕获待补。
+
 ## 会话参数编辑、Codex 同实例换模型与运行中重启确认（2026-11-29）
 
 `Sessions` 列表 `More…` 新增 `O Options`（`Shift+O`，保留 `o` 用于右栏上下文展开），`Session details` 的 `o` 对已停止与运行中的 Codex/AGY 会话均可见。Magpie Codex 会话 `Options` 复用既有双栏/单列 `controlRow` 步进器与分组横条，在 `Execution` 顶部新增 `Model`（含右栏候选说明与 `Lite` 标记，修改后琥珀色 `warn` 标亮并同步刷新 `Responses format` 可用性与 `Reasoning` 选项）；运行中会话的底栏主动作显示 `^S Apply & restart`，按 `Ctrl+S` 切换为单列 `restart-confirm` 确认页（对齐展示状态、Conversation ID、新选项摘要与 `Working` 琥珀色中断警示，固定底栏 `↵ Stop, apply & resume  ⎋ Back`）。窄屏（`80×24` / `60×24`）退化为单列 + 比例滚动条，标题按顶栏 `←  ✕` 预留宽度自然截断，完整支持 `NO_COLOR` 与 `AGENT_HARBOR_ASCII=1`。

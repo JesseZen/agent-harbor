@@ -215,6 +215,11 @@ macOS arm64 隔离 Herdr 0.9.5 / tmux 3.6b 四尺寸弹窗验证通过。
 待验证项：
 - Unicode 15 PNG 渲染复核、Linux amd64 / 远端工作区实机。
 
+Phase 2 已实现 Connections 独立 `R Race (Web)`、Models 加载失败后仍可打开、
+无头访问链接与 SSH 命令持久显示，以及 Web 按 Profile / Magpie 选择默认与逐槽
+Target。验证范围为隔离 Go 测试和前端交互烟测。真实 Herdr/tmux、Linux SSH
+转发和已登录官方客户端仍待 Phase 2 实机验证。
+
 ## 会话参数编辑、Codex 同实例换模型、`ah edit` 与运行中一键重启恢复（2026-11-29）
 
 已实现：

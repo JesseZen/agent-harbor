@@ -42,14 +42,13 @@
   ];
 
   const state = {
-    maxSlots: 6,
+    maxSlots: 8,
     presets: [],
     lmfpd: { state: "download_required" },
     lastRefreshedFingerprintRunId: "",
-    instances: [],
-    instanceId: "",
-    instanceIdentity: "",
-    catalog: [],
+    targets: [],
+    defaultTarget: null,
+    catalogs: new Map(),
     runs: [],
     liveRunId: "",
     selectedRunId: "",
@@ -66,7 +65,7 @@
     eventSource: null,
     timerHandle: null,
     initialQueryModel: "",
-    initialQueryInstance: "",
+    initialQueryTarget: "",
     openComboUID: null,
     modalContent: null,
   };
@@ -76,14 +75,14 @@
   document.addEventListener("DOMContentLoaded", init);
 
   function init() {
-    els.instanceSelect = document.getElementById("instanceSelect");
-    els.instanceMeta = document.getElementById("instanceMeta");
+    els.targetSelect = document.getElementById("targetSelect");
     els.refreshBtn = document.getElementById("refreshBtn");
     els.historySelect = document.getElementById("historySelect");
     els.stopServerBtn = document.getElementById("stopServerBtn");
     els.historyBanner = document.getElementById("historyBanner");
     els.historyBannerText = document.getElementById("historyBannerText");
     els.loadHistorySlotsBtn = document.getElementById("loadHistorySlotsBtn");
+    els.cancelHistoryRunBtn = document.getElementById("cancelHistoryRunBtn");
     els.backToLiveBtn = document.getElementById("backToLiveBtn");
     els.commandBar = document.getElementById("commandBar");
     els.addSlotBtn = document.getElementById("addSlotBtn");
@@ -114,7 +113,7 @@
     els.modalCloseBtn = document.getElementById("modalCloseBtn");
 
     const params = new URLSearchParams(window.location.search);
-    state.initialQueryInstance = params.get("instance") || "";
+    state.initialQueryTarget = params.get("target") || (params.has("instance") ? "magpie:" + params.get("instance") : "");
     state.initialQueryModel = params.get("model") || "";
 
     els.batchSvgSubject.value = state.batchSvgSubject;
@@ -126,8 +125,8 @@
   }
 
   function bindGlobalEvents() {
-    els.instanceSelect.addEventListener("change", () => {
-      selectInstance(els.instanceSelect.value, { preserveSlots: false });
+    els.targetSelect.addEventListener("change", () => {
+      selectDefaultTarget(els.targetSelect.value);
     });
 
     els.refreshBtn.addEventListener("click", () => {
@@ -153,6 +152,7 @@
     });
 
     els.loadHistorySlotsBtn.addEventListener("click", loadSelectedHistoryIntoEditor);
+    els.cancelHistoryRunBtn.addEventListener("click", cancelActiveRun);
 
     els.stopServerBtn.addEventListener("click", stopServer);
 
@@ -320,24 +320,15 @@
 
   async function bootstrap() {
     try {
-      const [presetData, instData] = await Promise.all([
-        apiFetch("/api/presets"),
-        apiFetch("/api/instances"),
-      ]);
-      state.presets = presetData.presets || [];
-      if (presetData.max_slots) state.maxSlots = presetData.max_slots;
-      state.lmfpd = presetData.lmfpd;
-      state.instances = instData.instances || [];
-      renderBatchChips();
-      syncBatchDrawer();
-      renderInstances();
-
-      const chosen = chooseInitialInstance();
-      if (chosen) {
-        await selectInstance(chosen, { preserveSlots: false });
+      await Promise.all([loadTargets(), loadRuns()]);
+      connectEventStream();
+      const chosen = state.initialQueryTarget || chooseInitialTarget();
+      if (targetById(chosen)) {
+        await selectDefaultTarget(chosen);
       } else {
+        state.initialQueryModel = "";
+        if (chosen) toast("The requested target is unavailable. Choose a target.", "warn");
         renderAll();
-        toast("No Magpie instances configured. Start or register Magpie in Harbor first.", "warn");
       }
     } catch (err) {
       toast("Failed to load Harbor Race Web: " + err.message, "bad");
@@ -346,106 +337,142 @@
 
   async function refreshAll() {
     try {
-      const [presetData, instData] = await Promise.all([
-        apiFetch("/api/presets"),
-        apiFetch("/api/instances"),
-      ]);
-      state.presets = presetData.presets || [];
-      state.lmfpd = presetData.lmfpd;
-      state.instances = instData.instances || [];
-      renderInstances();
-      if (state.instanceId) {
-        await loadCatalog(state.instanceId);
-        await loadRuns(state.instanceId);
-      }
+      await Promise.all([loadTargets(), loadRuns()]);
+      state.catalogs.clear();
+      const selected = [state.defaultTarget, ...state.slots.map(effectiveTarget)];
+      await Promise.all(selected.filter(isCurrentTarget).map(loadCatalog));
       syncBatchDrawer();
       renderAll();
-      toast("Refreshed instances and model catalog.", "ok");
     } catch (err) {
       toast("Refresh failed: " + err.message, "bad");
     }
   }
 
-  function chooseInitialInstance() {
-    if (!state.instances.length) return "";
-    if (state.initialQueryInstance) {
-      const match = state.instances.find((i) => i.id === state.initialQueryInstance);
-      if (match) return match.id;
+  async function loadTargets() {
+    const [presets, discovery] = await Promise.all([
+      apiFetch("/api/presets"),
+      apiFetch("/api/targets"),
+    ]);
+    state.presets = presets.presets || [];
+    state.maxSlots = presets.max_slots || state.maxSlots;
+    state.lmfpd = presets.lmfpd;
+    state.targets = discovery.targets || [];
+    for (const error of [discovery.native_error, discovery.magpie_error]) {
+      if (error) toast(error, "warn");
     }
-    const verified = state.instances.find((i) => i.health === "verified");
-    return verified ? verified.id : state.instances[0].id;
+    syncBatchDrawer();
+    renderTargets();
   }
 
-  async function selectInstance(instanceId, opts) {
-    const prevId = state.instanceId;
-    state.instanceId = instanceId;
-    state.selectedRunId = "";
-    state.viewingHistory = false;
-    state.liveRunId = "";
-    state.runs = [];
-    state.catalog = [];
-    state.instanceIdentity = "";
-    if (prevId && prevId !== instanceId && !(opts && opts.preserveSlots)) {
-      state.slots = [];
-    }
-    els.instanceSelect.value = instanceId;
-    updateInstanceMeta();
-    closeEventStream();
+  function targetById(id) {
+    return state.targets.find((target) => target.id === id) || null;
+  }
 
-    if (!instanceId) {
-      renderAll();
-      return;
+  function chooseInitialTarget() {
+    const preferred = state.targets.find((target) => target.kind === "magpie") || state.targets[0];
+    return preferred ? preferred.id : "";
+  }
+
+  function effectiveTarget(slot) {
+    return (slot && slot.target) || state.defaultTarget;
+  }
+
+  function sameTarget(a, b) {
+    return a === b || (a && b && a.id === b.id && a.identity === b.identity);
+  }
+
+  function isCurrentTarget(target) {
+    return Boolean(target && sameTarget(target, targetById(target.id)));
+  }
+
+  function resetSlotModel(slot) {
+    slot.model = "";
+    slot.effort = "";
+    slot.max_output_tokens = 0;
+    markSlotEdited(slot);
+  }
+
+  async function selectDefaultTarget(id) {
+    const previous = state.defaultTarget;
+    const target = targetById(id);
+    const prefill = state.initialQueryModel;
+    state.initialQueryModel = "";
+    state.defaultTarget = target;
+    if (!sameTarget(previous, target)) {
+      state.slots.filter((slot) => !slot.target).forEach(resetSlotModel);
     }
 
-    await loadCatalog(instanceId);
-    ensureInitialSlots();
-    await loadRuns(instanceId);
-    connectEventStream(instanceId);
+    renderTargets();
     renderAll();
-  }
-
-  async function loadCatalog(instanceId) {
-    try {
-      const data = await apiFetch("/api/instances/" + encodeURIComponent(instanceId) + "/catalog");
-      if (state.instanceId !== instanceId) return;
-      state.catalog = data.models || [];
-      state.instanceIdentity = data.identity || "";
-      updateInstanceMeta();
-    } catch (err) {
-      state.catalog = [];
-      updateInstanceMeta();
-      toast("Catalog unavailable for " + instanceId + ": " + err.message, "warn");
+    if (target) {
+      await loadCatalog(target);
+      if (sameTarget(state.defaultTarget, target)) {
+        ensureInitialSlots(prefill);
+        renderAll();
+      }
     }
   }
 
-  async function loadRuns(instanceId) {
+  async function selectSlotTarget(slot, id) {
+    const previous = effectiveTarget(slot);
+    slot.target = targetById(id);
+    const target = effectiveTarget(slot);
+    if (!sameTarget(previous, target)) resetSlotModel(slot);
+    renderAll();
+    if (isCurrentTarget(target)) {
+      await loadCatalog(target);
+      renderAll();
+    }
+  }
+
+  function catalogKey(target) {
+    return target.id + "\n" + target.identity;
+  }
+
+  function catalogFor(target) {
+    return (target && state.catalogs.get(catalogKey(target))?.models) || [];
+  }
+
+  function loadCatalog(target) {
+    const key = catalogKey(target);
+    const existing = state.catalogs.get(key);
+    if (existing) return existing.request;
+    const entry = { models: [] };
+    entry.request = apiFetch("/api/targets/" + encodeURIComponent(target.id) + "/catalog")
+      .then((data) => {
+        if (data.identity !== target.identity) throw new Error("Target changed. Refresh and choose it again.");
+        entry.models = data.models || [];
+      })
+      .catch((err) => {
+        toast("Catalog unavailable for " + target.label + ". " + err.message, "warn");
+      });
+    state.catalogs.set(key, entry);
+    return entry.request;
+  }
+
+  async function loadRuns() {
     try {
-      const data = await apiFetch("/api/instances/" + encodeURIComponent(instanceId) + "/runs");
-      if (state.instanceId !== instanceId) return;
+      const data = await apiFetch("/api/runs");
       applyRunsSnapshot(data.runs || [], data.history_error || "");
     } catch (err) {
       toast("Could not load runs: " + err.message, "warn");
     }
   }
 
-  function connectEventStream(instanceId) {
+  function connectEventStream() {
     closeEventStream();
-    const url = "/api/instances/" + encodeURIComponent(instanceId) + "/events";
-    const es = new EventSource(url);
+    const es = new EventSource("/api/events");
     es.addEventListener("runs", (ev) => {
-      if (state.instanceId !== instanceId) return;
       try {
         const payload = JSON.parse(ev.data);
+        const hadActiveRun = Boolean(activeRun());
         applyRunsSnapshot(payload.runs || [], payload.history_error || "");
         renderHeaderAndToolbar();
-        renderGrid();
+        if (hadActiveRun || activeRun() || state.viewingHistory) renderGrid();
       } catch (_) {
         // Ignore malformed SSE payload
       }
     });
-    es.onerror = () => {
-      // Browser EventSource retries automatically
-    };
     state.eventSource = es;
   }
 
@@ -469,15 +496,6 @@
     }
     if (historyError) {
       toast("History warning: " + historyError, "warn");
-    }
-
-    // Only auto-attach liveRunId when a run is actively executing.
-    // Completed historical runs from disk NEVER bleed into unrun live cards.
-    const active = state.runs.find((r) => r.active);
-    if (active) {
-      state.liveRunId = active.id;
-    } else if (state.liveRunId && !state.runs.some((r) => r.id === state.liveRunId)) {
-      state.liveRunId = "";
     }
 
     if (state.selectedRunId && !state.runs.some((r) => r.id === state.selectedRunId)) {
@@ -521,6 +539,7 @@
 
     return {
       uid,
+      target: (init && init.target) || null,
       model: (init && init.model) || "",
       effort: (init && init.effort) || "",
       mode,
@@ -532,12 +551,10 @@
     };
   }
 
-  function ensureInitialSlots() {
+  function ensureInitialSlots(prefill) {
     if (state.slots.length > 0) return;
 
-    const firstModel =
-      state.initialQueryModel ||
-      (state.catalog.length > 0 ? state.catalog[0].id : "");
+    const firstModel = prefill || pickNextCatalogModel("");
     const secondModel = pickNextCatalogModel(firstModel);
 
     state.slots = [
@@ -554,25 +571,22 @@
         svgSubject: DEFAULT_SVG_SUBJECT,
       }),
     ];
-    state.initialQueryModel = "";
   }
 
   function pickNextCatalogModel(afterId) {
-    if (!state.catalog.length) return "";
-    if (!afterId) return state.catalog[0].id;
-    const idx = state.catalog.findIndex((m) => m.id === afterId);
-    if (idx >= 0 && state.catalog.length > 1) {
-      return state.catalog[(idx + 1) % state.catalog.length].id;
+    const catalog = catalogFor(state.defaultTarget);
+    if (!catalog.length) return "";
+    if (!afterId) return catalog[0].id;
+    const idx = catalog.findIndex((m) => m.id === afterId);
+    if (idx >= 0 && catalog.length > 1) {
+      return catalog[(idx + 1) % catalog.length].id;
     }
-    return state.catalog[0].id === afterId ? "" : state.catalog[0].id;
-  }
-
-  function catalogModelById(id) {
-    return state.catalog.find((m) => m.id === id) || null;
+    return catalog[0].id === afterId ? "" : catalog[0].id;
   }
 
   function activeRun() {
-    return state.runs.find((r) => r.active) || null;
+    const run = liveRun();
+    return run && run.active ? run : null;
   }
 
   function liveRun() {
@@ -599,38 +613,35 @@
     renderGrid();
   }
 
-  function renderInstances() {
-    els.instanceSelect.textContent = "";
-    if (!state.instances.length) {
-      const opt = document.createElement("option");
-      opt.value = "";
-      opt.textContent = "No Magpie instances";
-      els.instanceSelect.appendChild(opt);
-      return;
+  function appendTargetOption(select, id, label) {
+    const option = document.createElement("option");
+    option.value = id;
+    option.textContent = label;
+    select.appendChild(option);
+  }
+
+  function fillTargetSelect(select, selected, fallbackLabel) {
+    select.textContent = "";
+    appendTargetOption(select, "", fallbackLabel);
+    for (const [kind, label] of [["native", "Native Profiles"], ["magpie", "Magpie instances"]]) {
+      const targets = state.targets.filter((target) => target.kind === kind);
+      if (!targets.length) continue;
+      const group = document.createElement("optgroup");
+      group.label = label;
+      for (const target of targets) appendTargetOption(group, target.id, target.label);
+      select.appendChild(group);
     }
-    for (const inst of state.instances) {
-      const opt = document.createElement("option");
-      opt.value = inst.id;
-      const dot = inst.health === "verified" ? "● " : "○ ";
-      opt.textContent = dot + inst.name;
-      els.instanceSelect.appendChild(opt);
-    }
-    if (state.instanceId) {
-      els.instanceSelect.value = state.instanceId;
+    if (selected && !isCurrentTarget(selected)) {
+      appendTargetOption(select, "stale", (selected.label || selected.id) + " · Choose again");
+      select.value = "stale";
+    } else {
+      select.value = selected ? selected.id : "";
     }
   }
 
-  function updateInstanceMeta() {
-    const inst = state.instances.find((i) => i.id === state.instanceId);
-    if (!inst) {
-      els.instanceMeta.textContent = "";
-      return;
-    }
-    const cleanAddr = String(inst.address || "").replace(/^https?:\/\//, "");
-    const parts = [];
-    if (cleanAddr) parts.push(cleanAddr);
-    parts.push(state.catalog.length + " models");
-    els.instanceMeta.textContent = parts.join(" · ");
+  function renderTargets() {
+    fillTargetSelect(els.targetSelect, state.defaultTarget,
+      state.targets.length ? "Choose a target" : "No targets available");
   }
 
   function renderBatchChips() {
@@ -745,6 +756,7 @@
     const hist = selectedHistoryRun();
     if (hist) {
       els.historyBanner.classList.remove("hidden");
+      els.cancelHistoryRunBtn.classList.toggle("hidden", !hist.active);
       const count = (hist.results || []).length;
       els.historyBannerText.textContent =
         formatFullTime(hist.started_at) +
@@ -764,6 +776,7 @@
     const locked = Boolean(running || state.viewingHistory || state.starting);
 
     els.commandBar.classList.toggle("hidden", state.viewingHistory);
+    els.targetSelect.disabled = Boolean(running || state.starting);
     els.addSlotBtn.disabled = locked || state.slots.length >= state.maxSlots;
     els.suiteBtn.disabled = locked;
     els.batchToggleBtn.disabled = locked;
@@ -773,7 +786,7 @@
     let filled = 0;
     let totalReqs = 0;
     for (const slot of state.slots) {
-      if (!slot.model.trim()) continue;
+      if (!slot.model.trim() || !isCurrentTarget(effectiveTarget(slot))) continue;
       filled++;
       totalReqs += slot.mode === "fingerprint" ? 3 : 1;
     }
@@ -857,7 +870,7 @@
     }
 
     const lr = liveRun();
-    const isRunning = Boolean(activeRun());
+    const isRunning = Boolean(activeRun() || state.starting);
     const resultByNumber = new Map();
     if (lr && lr.results) {
       lr.results.forEach((r, idx) => {
@@ -932,6 +945,7 @@
     cloneBtn.title = "Duplicate this slot";
     cloneBtn.addEventListener("click", () => {
       const copy = makeSlot({
+        target: slot.target,
         model: slot.model,
         effort: slot.effort,
         mode: slot.mode,
@@ -967,54 +981,96 @@
     const cfg = document.createElement("div");
     cfg.className = "slot-config" + (match ? " has-result" : "");
 
-    // 1. Model combobox (full width)
+    const target = effectiveTarget(slot);
+    const native = target && target.kind === "native";
+    const agy = native && target.client === "agy";
+    const locked = isRunning || state.starting;
+    const targetField = document.createElement("label");
+    targetField.className = "field";
+    const targetLabel = document.createElement("span");
+    targetLabel.className = "field-label";
+    targetLabel.textContent = "Target";
+    const targetSelect = document.createElement("select");
+    targetSelect.className = "select slot-target-select";
+    targetSelect.disabled = locked;
+    fillTargetSelect(targetSelect, slot.target, "Use default");
+    targetSelect.addEventListener("change", () => selectSlotTarget(slot, targetSelect.value));
+    targetField.appendChild(targetLabel);
+    targetField.appendChild(targetSelect);
+    cfg.appendChild(targetField);
+
     const modelField = document.createElement("div");
     modelField.className = "field";
     const modelLabel = document.createElement("label");
     modelLabel.className = "field-label";
-    modelLabel.textContent = "Model / Route";
+    modelLabel.textContent = native ? "Model" : "Model / Route";
     modelField.appendChild(modelLabel);
-    modelField.appendChild(buildModelCombobox(slot, isRunning));
     cfg.appendChild(modelField);
 
-    // 2. Effort + Max Tokens (2-column row, plenty of room so text never clips)
     const paramsRow = document.createElement("div");
-    paramsRow.className = "field-row-2";
-
-    const effortField = document.createElement("div");
+    paramsRow.className = native ? "field" : "field-row-2";
+    const effortField = document.createElement("label");
     effortField.className = "field";
-    const effortLabel = document.createElement("label");
-    effortLabel.className = "field-label";
-    effortLabel.textContent = "Reasoning effort";
-    const effortSelect = buildEffortSelect(slot, isRunning);
-    effortField.appendChild(effortLabel);
-    effortField.appendChild(effortSelect);
+    const showEffort = () => {
+      effortField.textContent = "";
+      const label = document.createElement("span");
+      label.className = "field-label";
+      label.textContent = "Reasoning effort";
+      effortField.appendChild(label);
+      effortField.appendChild(buildEffortSelect(slot, locked));
+    };
+    if (agy) {
+      const models = document.createElement("select");
+      models.className = "select";
+      models.setAttribute("aria-label", "Model");
+      models.disabled = locked || !isCurrentTarget(target);
+      appendTargetOption(models, "", "Choose a model");
+      for (const model of catalogFor(target)) appendTargetOption(models, model.id, model.display_name || model.id);
+      if (slot.model && !catalogFor(target).some((m) => m.id === slot.model)) {
+        appendTargetOption(models, slot.model, slot.model);
+      }
+      models.value = slot.model;
+      models.addEventListener("change", () => {
+        slot.model = models.value;
+        markSlotEdited(slot);
+        renderAll();
+      });
+      modelField.appendChild(models);
+    } else {
+      modelField.appendChild(buildModelCombobox(slot, locked || !isCurrentTarget(target), () => {
+        modelTitle.textContent = slot.model || "Select model…";
+        modelTitle.title = slot.model;
+        modelTitle.classList.toggle("is-empty", !slot.model);
+        showEffort();
+      }));
+      showEffort();
+      paramsRow.appendChild(effortField);
+    }
 
-    const tokField = document.createElement("div");
-    tokField.className = "field";
-    const tokLabel = document.createElement("label");
-    tokLabel.className = "field-label";
-    tokLabel.textContent = "Max tokens";
-    const tokInput = document.createElement("input");
-    tokInput.type = "number";
-    tokInput.min = "0";
-    tokInput.max = "65536";
-    tokInput.step = "256";
-    tokInput.className = "input";
-    tokInput.placeholder = "Auto (4096)";
-    tokInput.value = slot.max_output_tokens ? String(slot.max_output_tokens) : "";
-    tokInput.disabled = isRunning;
-    tokInput.addEventListener("input", () => {
-      const n = parseInt(tokInput.value, 10);
-      slot.max_output_tokens = Number.isFinite(n) && n > 0 ? n : 0;
-      markSlotEdited(slot);
-    });
-    tokField.appendChild(tokLabel);
-    tokField.appendChild(tokInput);
-
-    paramsRow.appendChild(effortField);
-    paramsRow.appendChild(tokField);
-    cfg.appendChild(paramsRow);
+    if (!native) {
+      const tokField = document.createElement("label");
+      tokField.className = "field";
+      const tokLabel = document.createElement("span");
+      tokLabel.className = "field-label";
+      tokLabel.textContent = "Max tokens";
+      const tokInput = document.createElement("input");
+      tokInput.type = "number";
+      tokInput.min = "0";
+      tokInput.max = "131072";
+      tokInput.className = "input";
+      tokInput.placeholder = "Auto";
+      tokInput.value = slot.max_output_tokens ? String(slot.max_output_tokens) : "";
+      tokInput.disabled = locked;
+      tokInput.addEventListener("input", () => {
+        const n = parseInt(tokInput.value, 10);
+        slot.max_output_tokens = Number.isFinite(n) && n > 0 ? n : 0;
+        markSlotEdited(slot);
+      });
+      tokField.appendChild(tokLabel);
+      tokField.appendChild(tokInput);
+      paramsRow.appendChild(tokField);
+    }
+    if (!agy) cfg.appendChild(paramsRow);
 
     // 3. Test Mode segmented switcher (Custom | Candy | Fingerprint)
     const modeField = document.createElement("div");
@@ -1217,7 +1273,7 @@
       const note = document.createElement("div");
       note.className = "mode-panel-note";
       note.textContent =
-        "Candy logic test — deterministic arithmetic & parity reasoning via Magpie (no external service needed).";
+        "Logic puzzle about drawing candy by shape.";
       panel.appendChild(note);
       return panel;
     }
@@ -1286,16 +1342,17 @@
     return card;
   }
 
-  function buildModelCombobox(slot, disabled) {
+  function buildModelCombobox(slot, disabled, onModelInput) {
     const wrap = document.createElement("div");
     wrap.className = "combo";
 
     const input = document.createElement("input");
     input.type = "text";
     input.className = "input combo-input";
-    input.placeholder = state.catalog.length
-      ? "Search or pick a route (" + state.catalog.length + " available)…"
-      : "Enter model / route ID…";
+    const target = effectiveTarget(slot);
+    const native = target && target.kind === "native";
+    input.setAttribute("aria-label", native ? "Model ID" : "Model or route ID");
+    input.placeholder = native ? "Choose or enter a model ID…" : "Search models and routes…";
     input.value = slot.model;
     input.disabled = disabled;
     input.autocomplete = "off";
@@ -1322,6 +1379,8 @@
 
     input.addEventListener("input", () => {
       slot.model = input.value;
+      if (!effortsForSlot(slot).includes(slot.effort)) slot.effort = "";
+      onModelInput();
       markSlotEdited(slot);
       openMenu(input.value);
       renderHeaderAndToolbar();
@@ -1345,7 +1404,9 @@
   function populateComboMenu(menu, slot, query, onPick) {
     menu.textContent = "";
     const q = (query || "").trim().toLowerCase();
-    const filtered = state.catalog.filter((m) => {
+    const target = effectiveTarget(slot);
+    const native = target && target.kind === "native";
+    const filtered = catalogFor(target).filter((m) => {
       if (!q) return true;
       return (
         m.id.toLowerCase().includes(q) ||
@@ -1358,9 +1419,9 @@
     if (!filtered.length) {
       const empty = document.createElement("div");
       empty.className = "combo-empty";
-      empty.textContent = q
-        ? 'No catalog match for "' + query + '" (custom route IDs still work)'
-        : "No models returned by Magpie";
+      empty.textContent = native
+        ? "Enter a model ID to use it directly."
+        : "No matching models or routes in this catalog.";
       menu.appendChild(empty);
       return;
     }
@@ -1398,10 +1459,10 @@
           item.appendChild(metaEl);
         }
 
-        item.addEventListener("mousedown", (e) => {
-          e.preventDefault();
+        item.addEventListener("mousedown", (e) => e.preventDefault());
+        item.addEventListener("click", () => {
           slot.model = m.id;
-          if (slot.effort && m.supported_efforts && !m.supported_efforts.includes(slot.effort)) {
+          if (!effortsForSlot(slot).includes(slot.effort)) {
             slot.effort = "";
           }
           onPick();
@@ -1416,13 +1477,23 @@
     state.openComboUID = null;
   }
 
+  function effortsForSlot(slot) {
+    const target = effectiveTarget(slot);
+    const model = catalogFor(target).find((m) => m.id === slot.model);
+    if (model && model.supported_efforts?.length) return model.supported_efforts;
+    if (target?.client === "codex") return ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+    if (target?.client === "claude") return ["low", "medium", "high", "xhigh", "max"];
+    return [];
+  }
+
   function buildEffortSelect(slot, disabled) {
     const sel = document.createElement("select");
     sel.className = "select";
     sel.disabled = disabled;
 
-    const cm = catalogModelById(slot.model);
-    const efforts = (cm && cm.supported_efforts) || [];
+    const cm = catalogFor(effectiveTarget(slot)).find((m) => m.id === slot.model);
+    const efforts = effortsForSlot(slot);
+    sel.setAttribute("aria-label", "Reasoning effort");
 
     const defOpt = document.createElement("option");
     defOpt.value = "";
@@ -1498,7 +1569,7 @@
 
     metrics.appendChild(left);
 
-    if (!readOnly && (st === "failed" || st === "cancelled")) {
+    if (!readOnly && st === "failed") {
       const retryBtn = document.createElement("button");
       retryBtn.type = "button";
       retryBtn.className = "btn btn-secondary btn-xs";
@@ -1508,6 +1579,20 @@
     }
 
     wrap.appendChild(metrics);
+    const target = res.slot && res.slot.target;
+    if (target) {
+      const source = document.createElement("div");
+      source.className = "result-source";
+      const sourceKind = target.kind === "native" ? "Native CLI" : "Magpie";
+      source.textContent = sourceKind + " · " + (target.label || targetById(target.id)?.label || target.client || target.id);
+      wrap.appendChild(source);
+    }
+    if (res.warning) {
+      const warning = document.createElement("div");
+      warning.className = "result-warning";
+      warning.textContent = res.warning;
+      wrap.appendChild(warning);
+    }
 
     // Error box
     if (res.problem) {
@@ -1550,7 +1635,8 @@
       }
 
       const metaParts = [];
-      if (res.model) metaParts.push("response model: " + res.model);
+      if (target?.kind === "native") metaParts.push("requested model: " + res.slot.model);
+      else if (res.model) metaParts.push("response model: " + res.model);
       if (res.reference) metaParts.push("ref: " + res.reference);
       if (metaParts.length) {
         const meta = document.createElement("div");
@@ -1711,41 +1797,29 @@
 
   async function startRun() {
     if (state.starting || state.viewingHistory || activeRun()) return;
-    if (!state.instanceId) {
-      toast("Select a Magpie instance first.", "warn");
-      return;
-    }
-
     const payloadSlots = [];
     for (let i = 0; i < state.slots.length; i++) {
       const s = state.slots[i];
       const model = (s.model || "").trim();
       if (!model) continue;
 
-      if (s.mode === "custom") {
-        const prompt = slotEffectivePrompt(s);
-        if (!prompt) {
-          toast("Slot #" + (i + 1) + " is Custom (Free Prompt) with an empty prompt.", "warn");
-          return;
-        }
-        payloadSlots.push({
-          model,
-          effort: s.effort || "",
-          mode: "custom",
-          prompt,
-          max_output_tokens: s.max_output_tokens || 0,
-          number: i + 1,
-        });
-      } else {
-        payloadSlots.push({
-          model,
-          effort: s.effort || "",
-          mode: s.mode,
-          prompt: "",
-          max_output_tokens: s.max_output_tokens || 0,
-          number: i + 1,
-        });
+      const target = effectiveTarget(s);
+      if (!isCurrentTarget(target)) {
+        toast("Choose an available target for slot #" + (i + 1) + ".", "warn");
+        return;
       }
+      const prompt = s.mode === "custom" ? slotEffectivePrompt(s) : "";
+      if (s.mode === "custom" && !prompt) {
+        toast("Slot #" + (i + 1) + " is Custom (Free Prompt) with an empty prompt.", "warn");
+        return;
+      }
+      const slot = { model, effort: s.effort || "", mode: s.mode, prompt, number: i + 1 };
+      if (target.kind === "magpie") slot.max_output_tokens = s.max_output_tokens || 0;
+      if (s.target) {
+        slot.target_id = target.id;
+        slot.target_identity = target.identity;
+      }
+      payloadSlots.push(slot);
     }
 
     if (!payloadSlots.length) {
@@ -1754,16 +1828,18 @@
     }
 
     state.starting = true;
-    renderHeaderAndToolbar();
+    renderAll();
 
     try {
       const data = await apiFetch(
-        "/api/instances/" + encodeURIComponent(state.instanceId) + "/runs",
+        "/api/runs",
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            identity: state.instanceIdentity,
+            default_target: state.defaultTarget && {
+              id: state.defaultTarget.id, identity: state.defaultTarget.identity,
+            },
             slots: payloadSlots,
           }),
         }
@@ -1774,19 +1850,18 @@
       state.slots.forEach((s) => {
         s.detachedResult = false;
       });
-      await loadRuns(state.instanceId);
-      renderAll();
+      await loadRuns();
     } catch (err) {
       toast("Could not start run: " + err.message, "bad");
     } finally {
       state.starting = false;
-      renderHeaderAndToolbar();
+      renderAll();
     }
   }
 
   async function cancelActiveRun() {
-    const run = activeRun();
-    if (!run) return;
+    const run = selectedHistoryRun() || activeRun();
+    if (!run?.active) return;
     try {
       await apiFetch("/api/runs/" + encodeURIComponent(run.id) + "/cancel", { method: "POST" });
       toast("Cancelling active run…", "warn");
@@ -1802,6 +1877,8 @@
         { method: "POST" }
       );
       state.liveRunId = runId;
+      await loadRuns();
+      renderAll();
       toast("Retrying slot #" + (slotIdx + 1) + "…", "ok");
     } catch (err) {
       toast("Retry failed: " + err.message, "bad");
@@ -1809,22 +1886,22 @@
   }
 
   function applyOneRouteSuite() {
-    const route =
-      (state.slots[0] && state.slots[0].model) ||
-      (state.catalog[0] && state.catalog[0].id) ||
-      "";
-    const effort = (state.slots[0] && state.slots[0].effort) || "";
+    const first = state.slots[0];
+    const target = first?.target;
+    const route = first?.model || catalogFor(effectiveTarget(first))[0]?.id || "";
+    const effort = first?.effort || "";
 
     const next = [
       makeSlot({
+        target,
         model: route,
         effort,
         mode: "custom",
         customKind: "svg",
         svgSubject: DEFAULT_SVG_SUBJECT,
       }),
-      makeSlot({ model: route, effort, mode: "candy" }),
-      makeSlot({ model: route, effort, mode: "fingerprint" }),
+      makeSlot({ target, model: route, effort, mode: "candy" }),
+      makeSlot({ target, model: route, effort, mode: "fingerprint" }),
     ];
 
     state.slots = next;
@@ -1877,12 +1954,13 @@
     renderAll();
   }
 
-  function loadSelectedHistoryIntoEditor() {
+  async function loadSelectedHistoryIntoEditor() {
     const run = selectedHistoryRun();
     if (!run || !run.results || !run.results.length) return;
     state.slots = run.results.slice(0, state.maxSlots).map((res) => {
       const effMode = (res.slot && res.slot.mode) || run.mode;
       return makeSlot({
+        target: res.slot?.target || null,
         model: (res.slot && res.slot.model) || "",
         effort: (res.slot && res.slot.effort) || "",
         mode: effMode,
@@ -1895,6 +1973,8 @@
     state.liveRunId = "";
     renderAll();
     toast("Loaded " + state.slots.length + " slot(s) into the workbench.", "ok");
+    await Promise.all(state.slots.map(effectiveTarget).filter(isCurrentTarget).map(loadCatalog));
+    renderAll();
   }
 
   async function stopServer() {

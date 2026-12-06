@@ -45,7 +45,7 @@ func newModelRaceClient() *http.Client {
 	}
 }
 
-func (m *modelRace) executeSlot(parent context.Context, run modelRaceRun, i int, address string, slot modelRaceSlot, bank modelRaceReference) {
+func (m *modelRace) executeSlot(parent context.Context, run modelRaceRun, i int, probe modelRaceProbe, slot modelRaceSlot, bank modelRaceReference) {
 	ctx, cancel := context.WithTimeout(parent, modelRaceSlotTimeout)
 	defer cancel()
 	start := time.Now()
@@ -53,7 +53,7 @@ func (m *modelRace) executeSlot(parent context.Context, run modelRaceRun, i int,
 		current.Results[i].State = "running"
 		current.Results[i].StartedAt = start.UTC()
 	})
-	err := m.sampleSlot(ctx, run, i, address, slot, start, bank)
+	err := m.sampleSlot(ctx, run, i, probe, slot, start, bank)
 	m.change(run, func(current *modelRaceRun) {
 		result := &current.Results[i]
 		if result.Elapsed == 0 {
@@ -66,11 +66,7 @@ func (m *modelRace) executeSlot(parent context.Context, run modelRaceRun, i int,
 	})
 }
 
-func (m *modelRace) sampleSlot(ctx context.Context, run modelRaceRun, i int, address string, slot modelRaceSlot, start time.Time, bank modelRaceReference) error {
-	base, err := parseCatalogGatewayAddress(address)
-	if err != nil {
-		return err
-	}
+func (m *modelRace) sampleSlot(ctx context.Context, run modelRaceRun, i int, probe modelRaceProbe, slot modelRaceSlot, start time.Time, bank modelRaceReference) error {
 	mode := slot.effectiveMode(run.Mode)
 	challenges := run.Challenges
 	switch mode {
@@ -88,8 +84,7 @@ func (m *modelRace) sampleSlot(ctx context.Context, run modelRaceRun, i int, add
 	for index, challenge := range challenges {
 		var output string
 		var published time.Time
-		requestID := rand.Text()
-		err := m.streamResponse(ctx, base, requestID, slot, challenge, func(text string) {
+		observation, warning, err := probe(ctx, slot, challenge, func(text string) {
 			output = text
 			now := time.Now()
 			firstVisible := firstText == 0 && strings.TrimSpace(modelRaceText(text)) != ""
@@ -108,9 +103,8 @@ func (m *modelRace) sampleSlot(ctx context.Context, run modelRaceRun, i int, add
 				}
 			})
 		})
-		requestDuration := time.Since(start)
-		observation := m.observedRoute(ctx, base, requestID, slot.Model)
-		unobserved = unobserved || observation.Model == ""
+		requestDuration := observation.finishedAt.Sub(start)
+		unobserved = unobserved || (slot.Target.Kind == modelRaceMagpie && observation.Model == "")
 		if observation.Model != "" {
 			if route.Model != "" && (route.Model != observation.Model || route.Effort != observation.Effort ||
 				(route.Served != "" && observation.Served != "" && route.Served != observation.Served)) {
@@ -123,6 +117,9 @@ func (m *modelRace) sampleSlot(ctx context.Context, run modelRaceRun, i int, add
 		}
 		m.change(run, func(current *modelRaceRun) {
 			result := &current.Results[i]
+			if warning != "" && !strings.Contains(result.Warning, warning) {
+				result.Warning = strings.TrimSpace(result.Warning + " " + warning)
+			}
 			result.Fallback = result.Fallback || len(observation.Tries) > 1
 			result.Model = modelRaceText(route.Model)
 			if mode != modelRaceFingerprint {
@@ -141,6 +138,7 @@ func (m *modelRace) sampleSlot(ctx context.Context, run modelRaceRun, i int, add
 		}
 		samples = append(samples, lmfpd.Output{Text: output, ExpectedCount: challenge.ExpectedCount})
 	}
+	var err error
 	if mode == modelRaceFingerprint {
 		var fingerprint, reference string
 		if mixed {
@@ -162,6 +160,7 @@ func (m *modelRace) sampleSlot(ctx context.Context, run modelRaceRun, i int, add
 type modelRaceRoute struct {
 	Model, Effort, Served string
 	Tries                 []routeAttempt
+	finishedAt            time.Time
 }
 
 const (
@@ -169,6 +168,17 @@ const (
 	modelRaceRouteMaxPolls  = 24
 	modelRaceRoutePollDelay = 50 * time.Millisecond
 )
+
+func (m *modelRace) magpieProbe(base string) modelRaceProbe {
+	return func(ctx context.Context, slot modelRaceSlot, challenge lmfpd.Challenge, update func(string)) (modelRaceRoute, string, error) {
+		id := rand.Text()
+		err := m.streamResponse(ctx, base, id, slot, challenge, update)
+		finishedAt := time.Now()
+		observation := m.observedRoute(ctx, base, id, slot.Model)
+		observation.finishedAt = finishedAt
+		return observation, "", err
+	}
+}
 
 func (m *modelRace) observedRoute(parent context.Context, base, id, model string) modelRaceRoute {
 	ctx, cancel := context.WithTimeout(parent, modelRaceRouteTimeout)

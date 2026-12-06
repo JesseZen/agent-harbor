@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,6 +35,7 @@ const (
 	raceWebDefaultIdle     = 30 * time.Minute
 	raceWebServiceName     = "agent-harbor-race"
 	raceWebStartupDeadline = 5 * time.Second
+	raceWebProtocolVersion = 2
 )
 
 type raceWebRecord struct {
@@ -43,11 +45,20 @@ type raceWebRecord struct {
 }
 
 type raceWebOpenOptions struct {
+	TargetID   string
 	InstanceID string
 	Model      string
 	Port       int
 	Idle       time.Duration
 	NoOpen     bool
+}
+
+type raceWebOpenResult struct {
+	Record               raceWebRecord
+	Port                 int
+	AuthURL              string
+	Opened               bool
+	BrowserSkippedReason string
 }
 
 type raceWebInstance struct {
@@ -73,12 +84,15 @@ type raceWebCatalogModel struct {
 }
 
 type raceWebSlotDTO struct {
-	Model           string        `json:"model"`
-	Effort          string        `json:"effort,omitempty"`
-	Mode            modelRaceMode `json:"mode"`
-	Prompt          string        `json:"prompt,omitempty"`
-	MaxOutputTokens int           `json:"max_output_tokens,omitempty"`
-	Number          int           `json:"number"`
+	Target          *modelRaceTargetRef `json:"target,omitempty"`
+	TargetID        string              `json:"target_id,omitempty"`
+	TargetIdentity  string              `json:"target_identity,omitempty"`
+	Model           string              `json:"model"`
+	Effort          string              `json:"effort,omitempty"`
+	Mode            modelRaceMode       `json:"mode"`
+	Prompt          string              `json:"prompt,omitempty"`
+	MaxOutputTokens int                 `json:"max_output_tokens,omitempty"`
+	Number          int                 `json:"number"`
 }
 
 type raceWebResultDTO struct {
@@ -97,6 +111,7 @@ type raceWebResultDTO struct {
 	Fallback    bool           `json:"fallback,omitempty"`
 	SVGDataURL  string         `json:"svg_data_url,omitempty"`
 	SVGError    string         `json:"svg_error,omitempty"`
+	Warning     string         `json:"warning,omitempty"`
 }
 
 type raceWebRunDTO struct {
@@ -233,6 +248,21 @@ func (s *raceWebServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handlePresets(w)
 	case r.Method == http.MethodGet && r.URL.Path == "/api/instances":
 		s.handleInstances(w, r)
+	case r.Method == http.MethodGet && r.URL.Path == "/api/targets":
+		s.handleTargets(w, r)
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/targets/"):
+		id, ok := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/api/targets/"), "/catalog")
+		if !ok || id == "" {
+			http.NotFound(w, r)
+			return
+		}
+		s.handleTargetCatalog(w, r, id)
+	case r.Method == http.MethodGet && r.URL.Path == "/api/runs":
+		s.handleRuns(w, "")
+	case r.Method == http.MethodPost && r.URL.Path == "/api/runs":
+		s.handleStartRun(w, r, "")
+	case r.Method == http.MethodGet && r.URL.Path == "/api/events":
+		s.handleEvents(w, r, "")
 	case r.Method == http.MethodPost && r.URL.Path == "/api/shutdown":
 		writeRaceWebJSON(w, http.StatusOK, map[string]bool{"ok": true})
 		go s.triggerShutdown()
@@ -264,12 +294,12 @@ func (s *raceWebServer) handleAuth(w http.ResponseWriter, r *http.Request) {
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 	})
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	next := url.Values{}
-	if inst := strings.TrimSpace(r.URL.Query().Get("instance")); inst != "" {
-		next.Set("instance", inst)
-	}
-	if model := strings.TrimSpace(r.URL.Query().Get("model")); model != "" {
-		next.Set("model", model)
+	for _, name := range []string{"target", "instance", "model"} {
+		if value := strings.TrimSpace(r.URL.Query().Get(name)); value != "" {
+			next.Set(name, value)
+		}
 	}
 	target := "/"
 	if encoded := next.Encode(); encoded != "" {
@@ -297,10 +327,11 @@ func (s *raceWebServer) handleHealth(w http.ResponseWriter) {
 	clients := s.sseClients
 	s.mu.Unlock()
 	writeRaceWebJSON(w, http.StatusOK, map[string]any{
-		"service":     raceWebServiceName,
-		"pid":         os.Getpid(),
-		"active_runs": s.race.ActiveCount(),
-		"sse_clients": clients,
+		"service":          raceWebServiceName,
+		"protocol_version": raceWebProtocolVersion,
+		"pid":              os.Getpid(),
+		"active_runs":      s.race.ActiveCount(),
+		"sse_clients":      clients,
 	})
 }
 
@@ -366,6 +397,49 @@ func (s *raceWebServer) handleInstances(w http.ResponseWriter, r *http.Request) 
 	writeRaceWebJSON(w, http.StatusOK, map[string]any{"instances": items})
 }
 
+func (s *raceWebServer) handleTargets(w http.ResponseWriter, r *http.Request) {
+	targets := make([]modelRaceTargetRef, 0)
+	resp := make(map[string]any)
+	native, nativeErr := s.race.nativeTargets(r.Context(), "")
+	for _, target := range native {
+		targets = append(targets, target.ref)
+	}
+	if nativeErr != nil {
+		resp["native_error"] = "Could not read Native Profiles"
+	}
+	instances, magpieErr := s.listInstances(r.Context())
+	for _, instance := range instances {
+		if instance.Identity != "" {
+			targets = append(targets, raceMagpieRef(instance.ID, instance.Name, instance.Identity))
+		}
+	}
+	if magpieErr != nil {
+		resp["magpie_error"] = "Could not read Magpie instances"
+	}
+	resp["targets"] = targets
+	writeRaceWebJSON(w, http.StatusOK, resp)
+}
+
+func (s *raceWebServer) handleTargetCatalog(w http.ResponseWriter, r *http.Request, id string) {
+	if instanceID, ok := strings.CutPrefix(id, "magpie:"); ok {
+		s.handleCatalog(w, r, instanceID)
+		return
+	}
+	target, err := s.race.resolveNativeTarget(r.Context(), id)
+	if err != nil {
+		writeRaceWebJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	models, err := target.catalog(r.Context())
+	if err != nil {
+		writeRaceWebJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	writeRaceWebJSON(w, http.StatusOK, map[string]any{
+		"target": target.ref, "identity": target.ref.Identity, "models": encodeRaceWebCatalog(models),
+	})
+}
+
 func (s *raceWebServer) handleInstanceRoute(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, "/api/instances/")
 	rawID, tail, ok := strings.Cut(rest, "/")
@@ -403,6 +477,17 @@ func (s *raceWebServer) handleCatalog(w http.ResponseWriter, r *http.Request, in
 		writeRaceWebJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
 	}
+	writeRaceWebJSON(w, http.StatusOK, map[string]any{
+		"instance_id": instance.ID,
+		"name":        instance.Name,
+		"address":     instance.Address,
+		"identity":    modelRaceInstanceIdentity(instance),
+		"target":      raceMagpieRef(instance.ID, instance.Name, modelRaceInstanceIdentity(instance)),
+		"models":      encodeRaceWebCatalog(models),
+	})
+}
+
+func encodeRaceWebCatalog(models []catalogModel) []raceWebCatalogModel {
 	out := make([]raceWebCatalogModel, 0, len(models))
 	for _, cm := range models {
 		gk, gt := catalogModelGroup(cm)
@@ -418,13 +503,7 @@ func (s *raceWebServer) handleCatalog(w http.ResponseWriter, r *http.Request, in
 			EffortDescriptions: cm.EffortDescriptions,
 		})
 	}
-	writeRaceWebJSON(w, http.StatusOK, map[string]any{
-		"instance_id": instance.ID,
-		"name":        instance.Name,
-		"address":     instance.Address,
-		"identity":    modelRaceInstanceIdentity(instance),
-		"models":      out,
-	})
+	return out
 }
 
 func (s *raceWebServer) handleRuns(w http.ResponseWriter, instanceID string) {
@@ -438,9 +517,10 @@ func (s *raceWebServer) handleRuns(w http.ResponseWriter, instanceID string) {
 
 func (s *raceWebServer) handleStartRun(w http.ResponseWriter, r *http.Request, instanceID string) {
 	var body struct {
-		Identity string           `json:"identity"`
-		Mode     modelRaceMode    `json:"mode"`
-		Slots    []raceWebSlotDTO `json:"slots"`
+		Identity      string             `json:"identity"`
+		DefaultTarget modelRaceTargetRef `json:"default_target"`
+		Mode          modelRaceMode      `json:"mode"`
+		Slots         []raceWebSlotDTO   `json:"slots"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&body); err != nil {
 		writeRaceWebJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request JSON"})
@@ -448,16 +528,26 @@ func (s *raceWebServer) handleStartRun(w http.ResponseWriter, r *http.Request, i
 	}
 	slots := make([]modelRaceSlot, 0, len(body.Slots))
 	for _, sl := range body.Slots {
-		slots = append(slots, modelRaceSlot{
+		slot := modelRaceSlot{
 			Model:           sl.Model,
 			Effort:          sl.Effort,
 			Mode:            sl.Mode,
 			Prompt:          sl.Prompt,
 			MaxOutputTokens: sl.MaxOutputTokens,
 			Number:          sl.Number,
-		})
+		}
+		if instanceID == "" && (sl.TargetID != "" || sl.TargetIdentity != "") {
+			slot.Target = &modelRaceTargetRef{ID: sl.TargetID, Identity: sl.TargetIdentity}
+		}
+		slots = append(slots, slot)
 	}
-	runID, err := s.race.Start(instanceID, body.Identity, body.Mode, slots)
+	var runID string
+	var err error
+	if instanceID == "" {
+		runID, err = s.race.StartTargets(body.DefaultTarget, body.Mode, slots)
+	} else {
+		runID, err = s.race.Start(instanceID, body.Identity, body.Mode, slots)
+	}
 	if err != nil {
 		writeRaceWebJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -597,8 +687,10 @@ func encodeRaceWebRuns(runs []modelRaceRun) []raceWebRunDTO {
 				num = i + 1
 			}
 			slotMode := res.Slot.effectiveMode(run.Mode)
+			target := run.slotTarget(res.Slot)
 			rdto := raceWebResultDTO{
 				Slot: raceWebSlotDTO{
+					Target:          &target,
 					Model:           res.Slot.Model,
 					Effort:          res.Slot.Effort,
 					Mode:            slotMode,
@@ -617,6 +709,7 @@ func encodeRaceWebRuns(runs []modelRaceRun) []raceWebRunDTO {
 				FirstTextMS: res.FirstText.Milliseconds(),
 				ElapsedMS:   res.Elapsed.Milliseconds(),
 				Fallback:    res.Fallback,
+				Warning:     res.Warning,
 			}
 			if !res.StartedAt.IsZero() {
 				rdto.StartedAt = res.StartedAt.UTC().Format(time.RFC3339Nano)
@@ -638,7 +731,7 @@ func encodeRaceWebRuns(runs []modelRaceRun) []raceWebRunDTO {
 }
 
 func defaultRaceWebInstances(ctx context.Context) ([]raceWebInstance, error) {
-	registry, err := loadMagpieRegistry()
+	registry, err := readRaceMagpieRegistry()
 	if err != nil {
 		return nil, err
 	}
@@ -733,37 +826,43 @@ func generateRaceWebKey() (string, error) {
 }
 
 func probeRaceWeb(ctx context.Context, rec *raceWebRecord, key string) bool {
+	_, ok := raceWebProtocol(ctx, rec, key)
+	return ok
+}
+
+func raceWebProtocol(ctx context.Context, rec *raceWebRecord, key string) (int, bool) {
 	if rec == nil || rec.PID <= 1 || rec.Address == "" || key == "" || !processAlive(rec.PID) {
-		return false
+		return 0, false
 	}
 	base, err := parseCatalogGatewayAddress(rec.Address)
 	if err != nil {
-		return false
+		return 0, false
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, base+"/api/health", nil)
 	if err != nil {
-		return false
+		return 0, false
 	}
 	req.Header.Set("Authorization", "Bearer "+key)
 	client := newModelRaceClient()
 	res, err := client.Do(req)
 	if err != nil {
-		return false
+		return 0, false
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return false
+		return 0, false
 	}
 	var health struct {
 		Service string `json:"service"`
 		PID     int    `json:"pid"`
+		Version int    `json:"protocol_version"`
 	}
 	if json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&health) != nil {
-		return false
+		return 0, false
 	}
-	return health.Service == raceWebServiceName && health.PID == rec.PID
+	return health.Version, health.Service == raceWebServiceName && health.PID == rec.PID
 }
 
 func raceWebRedirectFile(dir, target string) (string, error) {
@@ -798,12 +897,15 @@ func ensureRaceWebDaemon(port int, idle time.Duration) (raceWebRecord, string, e
 	err = withCLIFileLockCtx(lockCtx, filepath.Join(dir, "web.lock"), func() error {
 		rec, _ := readRaceWebRecord(dir)
 		existingKey, _ := readRaceWebKey(dir)
-		if probeRaceWeb(lockCtx, rec, existingKey) {
-			if port == 0 || strings.HasSuffix(rec.Address, ":"+strconv.Itoa(port)) {
-				result = *rec
-				key = existingKey
-				return nil
+		if version, ok := raceWebProtocol(lockCtx, rec, existingKey); ok {
+			if version != raceWebProtocolVersion {
+				return errors.New("Race Web protocol changed; run ah race stop, then reopen Race Web")
 			}
+			if port != 0 && port != raceWebPort(*rec) {
+				return fmt.Errorf("Race Web is already listening on port %d; run ah race stop to change the port", raceWebPort(*rec))
+			}
+			result, key = *rec, existingKey
+			return nil
 		}
 
 		// Clean stale files before starting a fresh daemon.
@@ -859,42 +961,80 @@ func ensureRaceWebDaemon(port int, idle time.Duration) (raceWebRecord, string, e
 	return result, key, err
 }
 
-func openRaceWeb(opts raceWebOpenOptions) (raceWebRecord, error) {
+func raceWebPort(rec raceWebRecord) int {
+	rawPort := strings.TrimPrefix(rec.Address, "http://127.0.0.1:")
+	port, _ := strconv.Atoi(rawPort)
+	return port
+}
+
+func raceWebTunnel(port int) string {
+	return fmt.Sprintf("SSH tunnel: ssh -L %d:127.0.0.1:%d <host>", port, port)
+}
+
+func openRaceWeb(opts raceWebOpenOptions) (raceWebOpenResult, error) {
+	if opts.InstanceID != "" && opts.TargetID != "" {
+		return raceWebOpenResult{}, errors.New("--target and --instance are mutually exclusive")
+	}
 	rec, key, err := ensureRaceWebDaemon(opts.Port, opts.Idle)
 	if err != nil {
-		return raceWebRecord{}, err
+		return raceWebOpenResult{}, err
 	}
-	if opts.NoOpen {
-		return rec, nil
-	}
-	dir, err := raceWebStateDir()
-	if err != nil {
-		return raceWebRecord{}, err
-	}
-	q := url.Values{"k": {key}}
-	if opts.InstanceID != "" {
+	result := raceWebOpenResult{Record: rec, Port: raceWebPort(rec)}
+	q := url.Values{}
+	if opts.TargetID != "" {
+		q.Set("target", opts.TargetID)
+	} else if opts.InstanceID != "" {
 		q.Set("instance", opts.InstanceID)
 	}
 	if opts.Model != "" {
 		q.Set("model", opts.Model)
 	}
-	authURL := rec.Address + "/auth?" + q.Encode()
-	redirectURL, err := raceWebRedirectFile(dir, authURL)
-	if err != nil {
-		return raceWebRecord{}, err
+	result.AuthURL = rec.Address + "/auth?k=" + url.QueryEscape(key)
+	if query := q.Encode(); query != "" {
+		result.AuthURL += "&" + query
+	}
+	if opts.NoOpen {
+		return result, nil
+	}
+
+	result.BrowserSkippedReason = openRaceWebBrowser(result.AuthURL, runtime.GOOS, os.Getenv)
+	result.Opened = result.BrowserSkippedReason == ""
+	return result, nil
+}
+
+func openRaceWebBrowser(authURL, platform string, getenv func(string) string) string {
+	if platform == "linux" && getenv("DISPLAY") == "" && getenv("WAYLAND_DISPLAY") == "" {
+		return "no graphical display"
 	}
 	opener, err := browserOpener()
+	if err == nil {
+		opener, err = exec.LookPath(opener)
+	}
 	if err != nil {
-		return raceWebRecord{}, err
+		return "no browser opener available"
+	}
+	dir, err := raceWebStateDir()
+	if err != nil {
+		return "could not prepare the browser link"
+	}
+	redirectURL, err := raceWebRedirectFile(dir, authURL)
+	if err != nil {
+		return "could not prepare the browser link"
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, opener, redirectURL)
-	cmd.Stdout, cmd.Stderr = nil, nil
-	if err := cmd.Run(); err != nil {
-		return rec, fmt.Errorf("could not open Race Web in browser: %w", err)
+	if err := exec.CommandContext(ctx, opener, redirectURL).Run(); err != nil {
+		return "browser opener failed"
 	}
-	return rec, nil
+	return ""
+}
+
+func raceWebAccessText(result raceWebOpenResult) string {
+	listening := fmt.Sprintf("Harbor Race Web listening at %s (port %d, PID %d)", result.Record.Address, result.Port, result.Record.PID)
+	if result.BrowserSkippedReason != "" {
+		listening += " — " + result.BrowserSkippedReason
+	}
+	return listening + "\n" + raceWebTunnel(result.Port) + "\nOpen locally: " + result.AuthURL
 }
 
 func stopRaceWebDaemon() (bool, error) {
@@ -927,7 +1067,8 @@ func stopRaceWebDaemon() (bool, error) {
 			}
 			reqCancel()
 		}
-		deadline := time.Now().Add(2 * time.Second)
+		// A shutting-down daemon waits for Native process groups and AGY cleanup.
+		deadline := time.Now().Add(6 * time.Second)
 		for time.Now().Before(deadline) {
 			if !processAlive(rec.PID) {
 				stopped = true
@@ -1026,6 +1167,7 @@ func runRaceWebDaemon(args []string) error {
 		case err := <-serveErr:
 			return err
 		case <-sigCh:
+			handler.triggerShutdown()
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
 			_ = srv.Shutdown(ctx)
@@ -1073,8 +1215,15 @@ func raceCommand(args []string) error {
 			}
 			rec, _ := readRaceWebRecord(dir)
 			key, _ := readRaceWebKey(dir)
-			if probeRaceWeb(context.Background(), rec, key) {
-				fmt.Printf("Harbor Race Web running at %s (PID %d)\n", rec.Address, rec.PID)
+			if version, ok := raceWebProtocol(context.Background(), rec, key); ok {
+				port := raceWebPort(*rec)
+				fmt.Printf("Harbor Race Web running at %s (port %d, PID %d)\n", rec.Address, port, rec.PID)
+				fmt.Println(raceWebTunnel(port))
+				if version == raceWebProtocolVersion {
+					fmt.Println("Run ah race --no-open to get the local login URL.")
+				} else {
+					fmt.Println("Race Web protocol changed. Run ah race stop, then reopen Race Web.")
+				}
 			} else {
 				fmt.Println("Harbor Race Web is not running.")
 			}
@@ -1083,6 +1232,7 @@ func raceCommand(args []string) error {
 	}
 	fs := flag.NewFlagSet("race", flag.ContinueOnError)
 	instanceID := fs.String("instance", "", "Magpie instance ID")
+	targetID := fs.String("target", "", "Model Race target ID")
 	model := fs.String("model", "", "initial model ID")
 	port := fs.Int("port", 0, "loopback port")
 	noOpen := fs.Bool("no-open", false, "start Race Web without opening a browser")
@@ -1090,9 +1240,10 @@ func raceCommand(args []string) error {
 		return err
 	}
 	if fs.NArg() > 0 {
-		return errors.New("usage: race [status|stop] [--instance ID] [--model ID] [--port N] [--no-open]")
+		return errors.New("usage: race [status|stop] [--target ID | --instance ID] [--model ID] [--port N] [--no-open]")
 	}
-	rec, err := openRaceWeb(raceWebOpenOptions{
+	result, err := openRaceWeb(raceWebOpenOptions{
+		TargetID:   strings.TrimSpace(*targetID),
 		InstanceID: strings.TrimSpace(*instanceID),
 		Model:      strings.TrimSpace(*model),
 		Port:       *port,
@@ -1101,10 +1252,10 @@ func raceCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	if *noOpen {
-		fmt.Printf("Harbor Race Web listening at %s (PID %d)\n", rec.Address, rec.PID)
+	if result.Opened {
+		fmt.Printf("Opened Harbor Race Web at %s\n", result.Record.Address)
 	} else {
-		fmt.Printf("Opened Harbor Race Web at %s\n", rec.Address)
+		fmt.Println(raceWebAccessText(result))
 	}
 	return nil
 }

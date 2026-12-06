@@ -116,6 +116,14 @@ func (m harborModel) connectionActions() []uiAction {
 		}
 		a = append(a, uiAction{ID: "conn:o", Label: "Models", Key: "o", Disabled: reason}, uiAction{ID: "conn:i", Label: "Details", Key: "i"})
 	}
+	raceAction := uiAction{ID: "conn:R", Label: "Race (Web)", Key: "R"}
+	if m.race.openingWeb {
+		raceAction.Disabled = "Opening Model Race in browser…"
+	}
+	a = append([]uiAction{raceAction}, a...)
+	if m.race.webAccess != nil {
+		a = append(a, uiAction{ID: "race-access:dismiss", Label: "Dismiss link", Key: "esc"})
+	}
 	return append(a, uiAction{ID: "conn:s", Label: "Start Harbor-managed", Key: "s"}, uiAction{ID: "conn:x", Label: "Stop Harbor-managed", Key: "x"}, uiAction{ID: "conn:w", Label: "Harbor-managed web", Key: "w"}, uiAction{ID: "conn:m", Label: "Remote machines", Key: "m"})
 }
 
@@ -131,6 +139,7 @@ func (m harborModel) connectionPage() (uiPage, bool) {
 	p.PinnedTop = 1
 	p.tabs("magpie", m.uiHover, m.uiFocus)
 	p.connectionsSubBar("magpie", m.uiHover)
+	m.raceWebAccessPanel(&p)
 
 	if m.notice != "" {
 		lineW := uiNarrowSafeWidth(m.width)
@@ -245,6 +254,10 @@ func (m harborModel) connectionDocument() uiPage {
 	return p.withViewportFooter(footer, m.height, m.scroll)
 }
 func (m harborModel) connectionActivate(id string) (tea.Model, tea.Cmd) {
+	if id == "race-access:dismiss" {
+		m.dismissRaceWebAccess()
+		return m, nil
+	}
 	if strings.HasPrefix(id, "nav:") {
 		return m.activateSessions(id)
 	}
@@ -292,6 +305,9 @@ func (m harborModel) connectionActivate(id string) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 		}
+	}
+	if key == "R" && m.screen == "magpie" {
+		return m.openModelRaceWeb("")
 	}
 	if key == "v" && m.screen == "magpie" {
 		rows := m.instanceRows()

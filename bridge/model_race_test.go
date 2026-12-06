@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -21,7 +22,7 @@ import (
 
 func raceTestRunner(t *testing.T, gateway string) *modelRace {
 	t.Helper()
-	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", t.TempDir())
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", filepath.Join(t.TempDir(), "bridge"))
 	t.Setenv("AGENT_HARBOR_LMFPD_DATA_DIR", "testdata/lmfpd")
 	race := newModelRace()
 	t.Cleanup(race.Close)
@@ -56,7 +57,7 @@ func awaitRace(t *testing.T, race *modelRace, id string) modelRaceRun {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		for _, run := range race.Current("test") {
+		for _, run := range race.Current("") {
 			if run.ID == id && !run.CompletedAt.IsZero() {
 				return run
 			}
@@ -170,7 +171,7 @@ func TestModelRaceConcurrentSlotsAndSingleRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	run = awaitRace(t, race, id)
-	if run.Results[0] != high || run.Results[1].State != "completed" || run.Results[1].Output != "21" {
+	if !reflect.DeepEqual(run.Results[0], high) || run.Results[1].State != "completed" || run.Results[1].Output != "21" {
 		t.Fatalf("retry changed the wrong result or failed: %+v", run.Results)
 	}
 	runs, err := newModelRace().Runs("test")

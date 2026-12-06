@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,12 +36,13 @@ const (
 )
 
 type modelRaceSlot struct {
-	Model           string        `json:"Model"`
-	Effort          string        `json:"Effort,omitempty"`
-	Mode            modelRaceMode `json:"Mode,omitempty"`
-	Prompt          string        `json:"Prompt,omitempty"`
-	MaxOutputTokens int           `json:"MaxOutputTokens,omitempty"`
-	Number          int           `json:"Number,omitempty"`
+	Target          *modelRaceTargetRef `json:"Target,omitempty"`
+	Model           string              `json:"Model"`
+	Effort          string              `json:"Effort,omitempty"`
+	Mode            modelRaceMode       `json:"Mode,omitempty"`
+	Prompt          string              `json:"Prompt,omitempty"`
+	MaxOutputTokens int                 `json:"MaxOutputTokens,omitempty"`
+	Number          int                 `json:"Number,omitempty"`
 }
 
 func (s modelRaceSlot) effectiveMode(runMode modelRaceMode) modelRaceMode {
@@ -57,6 +59,7 @@ type modelRaceResult struct {
 	StartedAt                                             time.Time
 	FirstText, Elapsed                                    time.Duration
 	Fallback                                              bool
+	Warning                                               string `json:",omitempty"`
 }
 
 type modelRaceRun struct {
@@ -71,10 +74,12 @@ type modelRaceRun struct {
 
 type modelRace struct {
 	mu           sync.Mutex
+	workers      sync.WaitGroup
 	runs         map[string][]modelRaceRun
 	active       map[string]context.CancelFunc
 	listeners    map[chan struct{}]struct{}
 	closed       bool
+	nativeBinary func(profileClientEnvironment) (string, error)
 	resolve      func(context.Context, string) (magpieInstance, error)
 	catalog      func(context.Context, string) ([]catalogModel, error)
 	client       *http.Client
@@ -83,12 +88,13 @@ type modelRace struct {
 
 func newModelRace() *modelRace {
 	return &modelRace{
-		runs:      make(map[string][]modelRaceRun),
-		active:    make(map[string]context.CancelFunc),
-		listeners: make(map[chan struct{}]struct{}),
-		resolve:   resolveModelRaceInstance,
-		catalog:   modelRaceCatalog,
-		client:    newModelRaceClient(),
+		runs:         make(map[string][]modelRaceRun),
+		active:       make(map[string]context.CancelFunc),
+		listeners:    make(map[chan struct{}]struct{}),
+		resolve:      resolveModelRaceInstance,
+		nativeBinary: raceNativeBinary,
+		catalog:      modelRaceCatalog,
+		client:       newModelRaceClient(),
 		loadDetector: func(ctx context.Context, options lmfpd.LoadOptions) (modelRaceDetector, error) {
 			return lmfpd.Load(ctx, options)
 		},
@@ -126,7 +132,7 @@ func (m *modelRace) ActiveCount() int {
 }
 
 func resolveModelRaceInstance(ctx context.Context, id string) (magpieInstance, error) {
-	registry, err := loadMagpieRegistry()
+	registry, err := readRaceMagpieRegistry()
 	if err != nil {
 		return magpieInstance{}, err
 	}
@@ -185,8 +191,16 @@ func (m *modelRace) Start(instanceID, identity string, mode modelRaceMode, slots
 	if instanceID == "" || identity == "" {
 		return "", errors.New("choose a verified Magpie instance")
 	}
+	return m.StartTargets(raceMagpieRef(instanceID, "", identity), mode, slots)
+}
+
+func (m *modelRace) StartTargets(defaultTarget modelRaceTargetRef, mode modelRaceMode, slots []modelRaceSlot) (string, error) {
+	if len(slots) > modelRaceMaxSlots {
+		return "", fmt.Errorf("choose one to %d models", modelRaceMaxSlots)
+	}
 	results := make([]modelRaceResult, 0, len(slots))
 	var summaryMode modelRaceMode
+	var instanceID, instanceIdentity string
 	for i, slot := range slots {
 		slot.Model = strings.TrimSpace(slot.Model)
 		if slot.Model == "" {
@@ -217,6 +231,30 @@ func (m *modelRace) Start(instanceID, identity string, mode modelRaceMode, slots
 		if slot.MaxOutputTokens < 0 || slot.MaxOutputTokens > modelRaceMaxOutputTokens {
 			return "", fmt.Errorf("slot #%d max_output_tokens must be between 0 and %d", slot.Number, modelRaceMaxOutputTokens)
 		}
+		target := defaultTarget
+		if slot.Target != nil {
+			target = *slot.Target
+		}
+		kind, id, _ := strings.Cut(target.ID, ":")
+		if id == "" || target.Identity == "" || (kind != modelRaceMagpie && kind != modelRaceNative) {
+			return "", fmt.Errorf("slot #%d requires a verified target and identity", slot.Number)
+		}
+		target.Kind, target.Client, target.Label = kind, "", ""
+		if kind == modelRaceNative {
+			target.Client, _, _ = strings.Cut(id, ":")
+			if target.Client != "codex" && target.Client != claudeClient && target.Client != agyClient {
+				return "", fmt.Errorf("slot #%d has an unsupported Native CLI", slot.Number)
+			}
+			if err := validateRaceNativeSlot(target.Client, slot); err != nil {
+				return "", fmt.Errorf("slot #%d: %w", slot.Number, err)
+			}
+		}
+		slot.Target = &target
+		if len(results) == 0 && kind == modelRaceMagpie {
+			instanceID, instanceIdentity = id, target.Identity
+		} else if kind != modelRaceMagpie || instanceID != id {
+			instanceID, instanceIdentity = "", ""
+		}
 		if summaryMode == "" {
 			summaryMode = slotMode
 		} else if summaryMode != slotMode {
@@ -224,12 +262,12 @@ func (m *modelRace) Start(instanceID, identity string, mode modelRaceMode, slots
 		}
 		results = append(results, newModelRaceResult(slot, summaryMode))
 	}
-	if len(results) == 0 || len(results) > modelRaceMaxSlots {
+	if len(results) == 0 {
 		return "", fmt.Errorf("choose one to %d models", modelRaceMaxSlots)
 	}
 	run := modelRaceRun{
 		ID: rand.Text(), InstanceID: instanceID, StartedAt: time.Now().UTC(),
-		Mode: summaryMode, Results: results, InstanceIdentity: identity,
+		Mode: summaryMode, Results: results, InstanceIdentity: instanceIdentity,
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -268,7 +306,7 @@ func (m *modelRace) Retry(runID string, slot int) error {
 		if run.Results[slot].Slot.effectiveMode(run.Mode) == modelRaceFingerprint && len(run.Challenges) != 3 {
 			return errors.New("no fingerprint challenges were loaded; start a new Race")
 		}
-		// Re-resolve the instance before retrying and check against the original.
+		// Re-resolve the target before retrying and check against the original.
 		run.CompletedAt = time.Time{}
 		run.HistoryError = ""
 		run.Results[slot] = newModelRaceResult(run.Results[slot].Slot, run.Mode)
@@ -301,11 +339,12 @@ func (m *modelRace) launch(run modelRaceRun, retry int) {
 	}
 	m.active[run.ID] = cancel
 	m.notifyLocked()
-	go func() {
+	run = cloneModelRaceRun(run)
+	m.workers.Go(func() {
 		defer cancel()
 		m.execute(ctx, run, retry)
 		m.finish(run, retry)
-	}()
+	})
 }
 
 func (m *modelRace) Cancel(runID string) {
@@ -319,43 +358,51 @@ func (m *modelRace) Cancel(runID string) {
 
 func (m *modelRace) Close() {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.closed = true
 	for _, cancel := range m.active {
-		if cancel != nil {
-			cancel()
-		}
+		cancel()
 	}
 	m.notifyLocked()
+	m.mu.Unlock()
+	m.workers.Wait()
 	m.client.CloseIdleConnections()
 }
 
-func (m *modelRace) execute(ctx context.Context, run modelRaceRun, retry int) {
-	instance, err := m.resolve(ctx, run.InstanceID)
-	if err != nil {
-		m.failQueued(ctx, run, retry, err)
-		return
-	}
-	identity := modelRaceInstanceIdentity(instance)
-	if run.InstanceIdentity != "" && run.InstanceIdentity != identity {
-		m.failQueued(ctx, run, retry, errors.New("Magpie instance changed since this Race"))
-		return
-	}
-	if ctx.Err() != nil {
-		m.failQueued(ctx, run, retry, ctx.Err())
-		return
-	}
-	m.change(run, func(current *modelRaceRun) { current.InstanceIdentity = identity })
-	models, err := m.catalog(ctx, instance.Address)
-	if err != nil {
-		m.failQueued(ctx, run, retry, err)
-		return
-	}
-	if ctx.Err() != nil {
-		m.failQueued(ctx, run, retry, ctx.Err())
-		return
+type modelRaceProbe func(context.Context, modelRaceSlot, lmfpd.Challenge, func(string)) (modelRaceRoute, string, error)
+
+func (m *modelRace) prepareTarget(ctx context.Context, ref modelRaceTargetRef) (modelRaceTargetRef, modelRaceProbe, []catalogModel, error) {
+	if ref.Kind == modelRaceNative {
+		target, err := m.resolveNativeTarget(ctx, ref.ID)
+		if err != nil {
+			return ref, nil, nil, err
+		}
+		if target.ref.Identity != ref.Identity {
+			return ref, nil, nil, errors.New("Native Profile changed since this Race; refresh and choose the target again")
+		}
+		return target.ref, target.probe, nil, nil
 	}
 
+	id := strings.TrimPrefix(ref.ID, "magpie:")
+	instance, err := m.resolve(ctx, id)
+	if err != nil {
+		return ref, nil, nil, err
+	}
+	actual := raceMagpieRef(id, instance.Name, modelRaceInstanceIdentity(instance))
+	if ref.Identity != "" && ref.Identity != actual.Identity {
+		return ref, nil, nil, errors.New("Magpie instance changed since this Race")
+	}
+	models, err := m.catalog(ctx, instance.Address)
+	if err != nil {
+		return actual, nil, nil, err
+	}
+	base, err := parseCatalogGatewayAddress(instance.Address)
+	if err != nil {
+		return actual, nil, nil, err
+	}
+	return actual, m.magpieProbe(base), models, nil
+}
+
+func (m *modelRace) execute(ctx context.Context, run modelRaceRun, retry int) {
 	if retry < 0 && slices.ContainsFunc(run.Results, func(result modelRaceResult) bool {
 		return result.Slot.effectiveMode(run.Mode) == modelRaceFingerprint
 	}) {
@@ -365,41 +412,63 @@ func (m *modelRace) execute(ctx context.Context, run modelRaceRun, retry int) {
 	loadReference := sync.OnceValues(func() (modelRaceReference, error) { return m.loadFingerprintReference(ctx) })
 
 	var workers sync.WaitGroup
+	type preparedTarget struct {
+		ref    modelRaceTargetRef
+		probe  modelRaceProbe
+		models []catalogModel
+	}
+	probes := make(map[modelRaceTargetRef]func() (preparedTarget, error))
 	for i, result := range run.Results {
 		if retry >= 0 && retry != i {
 			continue
 		}
-		index := slices.IndexFunc(models, func(model catalogModel) bool { return model.ID == result.Slot.Model })
-		if index < 0 {
-			m.setFailure(ctx, run, i, errors.New("model is no longer in this Magpie catalog"))
-			continue
+		ref := run.slotTarget(result.Slot)
+		key := modelRaceTargetRef{ID: ref.ID, Identity: ref.Identity}
+		if probes[key] == nil {
+			probes[key] = sync.OnceValues(func() (preparedTarget, error) {
+				actual, probe, models, err := m.prepareTarget(ctx, ref)
+				return preparedTarget{actual, probe, models}, err
+			})
 		}
-		if result.Slot.Effort != "" && !slices.Contains(models[index].SupportedEfforts, result.Slot.Effort) {
-			m.setFailure(ctx, run, i, errors.New("model does not advertise the selected reasoning effort"))
-			continue
-		}
+		prepare := probes[key]
 		workers.Go(func() {
+			target, err := prepare()
+			actual := target.ref
+			m.change(run, func(current *modelRaceRun) {
+				current.Results[i].Slot.Target = &actual
+				if current.InstanceID != "" && current.InstanceIdentity == "" {
+					current.InstanceIdentity = actual.Identity
+				}
+			})
+			if err != nil || ctx.Err() != nil {
+				m.setFailure(ctx, run, i, err)
+				return
+			}
+			slot := result.Slot
+			slot.Target = &actual
+			if actual.Kind == modelRaceMagpie {
+				index := slices.IndexFunc(target.models, func(model catalogModel) bool { return model.ID == slot.Model })
+				if index < 0 {
+					m.setFailure(ctx, run, i, errors.New("model is no longer in this Magpie catalog"))
+					return
+				}
+				if slot.Effort != "" && !slices.Contains(target.models[index].SupportedEfforts, slot.Effort) {
+					m.setFailure(ctx, run, i, errors.New("model does not advertise the selected reasoning effort"))
+					return
+				}
+			}
 			var reference modelRaceReference
-			if result.Slot.effectiveMode(run.Mode) == modelRaceFingerprint {
-				var err error
+			if slot.effectiveMode(run.Mode) == modelRaceFingerprint {
 				reference, err = loadReference()
 				if err != nil || ctx.Err() != nil {
 					m.setFailure(ctx, run, i, err)
 					return
 				}
 			}
-			m.executeSlot(ctx, run, i, instance.Address, result.Slot, reference)
+			m.executeSlot(ctx, run, i, target.probe, slot, reference)
 		})
 	}
 	workers.Wait()
-}
-
-func (m *modelRace) failQueued(ctx context.Context, run modelRaceRun, retry int, err error) {
-	for i := range run.Results {
-		if retry < 0 || i == retry {
-			m.setFailure(ctx, run, i, err)
-		}
-	}
 }
 
 func (m *modelRace) setFailure(ctx context.Context, run modelRaceRun, i int, err error) {
@@ -455,14 +524,21 @@ func (m *modelRace) finish(run modelRaceRun, retry int) {
 }
 
 func (m *modelRace) Runs(instanceID string) ([]modelRaceRun, error) {
-	history, err := modelRaceHistory(instanceID, nil, -1)
+	var history []modelRaceRun
+	var err error
+	if instanceID == "" {
+		history, err = allModelRaceHistory()
+	} else {
+		history, err = modelRaceHistory(instanceID, nil, -1)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, run := range history {
-		position := slices.IndexFunc(m.runs[instanceID], func(current modelRaceRun) bool { return current.ID == run.ID })
+		group := run.InstanceID
+		position := slices.IndexFunc(m.runs[group], func(current modelRaceRun) bool { return current.ID == run.ID })
 		if position < 0 {
-			m.runs[instanceID] = append(m.runs[instanceID], run)
-		} else if current := &m.runs[instanceID][position]; !current.CompletedAt.IsZero() && run.CompletedAt.After(current.CompletedAt) {
+			m.runs[group] = append(m.runs[group], run)
+		} else if current := &m.runs[group][position]; !current.CompletedAt.IsZero() && run.CompletedAt.After(current.CompletedAt) {
 			*current = run
 		}
 	}
@@ -476,12 +552,29 @@ func (m *modelRace) Current(instanceID string) []modelRaceRun {
 }
 
 func (m *modelRace) current(instanceID string) []modelRaceRun {
-	m.runs[instanceID] = trimModelRaceRuns(m.runs[instanceID], time.Now())
-	out := make([]modelRaceRun, 0, len(m.runs[instanceID]))
-	for _, run := range m.runs[instanceID] {
-		out = append(out, cloneModelRaceRun(run))
+	now := time.Now()
+	if instanceID != "" {
+		m.runs[instanceID] = trimModelRaceRuns(m.runs[instanceID], now)
+		out := make([]modelRaceRun, 0, len(m.runs[instanceID]))
+		for _, run := range m.runs[instanceID] {
+			out = append(out, cloneModelRaceRun(run))
+		}
+		return out
 	}
-	return out
+	var out []modelRaceRun
+	for group, runs := range m.runs {
+		m.runs[group] = trimModelRaceRuns(runs, now)
+		for _, run := range m.runs[group] {
+			out = append(out, cloneModelRaceRun(run))
+		}
+	}
+	slices.SortStableFunc(out, compareModelRaceRuns)
+	seen := make(map[string]bool, len(out))
+	return slices.DeleteFunc(out, func(run modelRaceRun) bool {
+		duplicate := seen[run.ID]
+		seen[run.ID] = true
+		return duplicate
+	})
 }
 
 func cloneModelRaceRun(run modelRaceRun) modelRaceRun {
@@ -490,19 +583,21 @@ func cloneModelRaceRun(run modelRaceRun) modelRaceRun {
 	return run
 }
 
-func trimModelRaceRuns(runs []modelRaceRun, now time.Time) []modelRaceRun {
-	slices.SortStableFunc(runs, func(a, b modelRaceRun) int {
-		if a.CompletedAt.IsZero() != b.CompletedAt.IsZero() {
-			if a.CompletedAt.IsZero() {
-				return -1
-			}
-			return 1
-		}
+func compareModelRaceRuns(a, b modelRaceRun) int {
+	if a.CompletedAt.IsZero() != b.CompletedAt.IsZero() {
 		if a.CompletedAt.IsZero() {
-			return b.StartedAt.Compare(a.StartedAt)
+			return -1
 		}
-		return b.CompletedAt.Compare(a.CompletedAt)
-	})
+		return 1
+	}
+	if a.CompletedAt.IsZero() {
+		return b.StartedAt.Compare(a.StartedAt)
+	}
+	return b.CompletedAt.Compare(a.CompletedAt)
+}
+
+func trimModelRaceRuns(runs []modelRaceRun, now time.Time) []modelRaceRun {
+	slices.SortStableFunc(runs, compareModelRaceRuns)
 	completed := 0
 	return slices.DeleteFunc(runs, func(run modelRaceRun) bool {
 		if run.CompletedAt.IsZero() {
@@ -525,12 +620,51 @@ func modelRaceHistory(instanceID string, completed *modelRaceRun, retry int) ([]
 	if err := ensureHome(dir); err != nil {
 		return nil, err
 	}
-	name := fmt.Sprintf("%x", sha256.Sum256([]byte(instanceID)))
+	name := "workspace"
+	if instanceID != "" {
+		name = fmt.Sprintf("%x", sha256.Sum256([]byte(instanceID)))
+	}
+	return modelRaceHistoryFile(dir, name, completed, retry)
+}
+
+func allModelRaceHistory() ([]modelRaceRun, error) {
+	root, err := bridgeHome()
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(root, "model-race")
+	files, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var history []modelRaceRun
+	var historyErr error
+	for _, file := range files {
+		name, ok := strings.CutSuffix(file.Name(), ".json")
+		if !ok || file.IsDir() {
+			continue
+		}
+		if name != "workspace" {
+			if hash, err := hex.DecodeString(name); err != nil || len(hash) != sha256.Size {
+				continue
+			}
+		}
+		runs, err := modelRaceHistoryFile(dir, name, nil, -1)
+		history = append(history, runs...)
+		historyErr = errors.Join(historyErr, err)
+	}
+	return history, historyErr
+}
+
+func modelRaceHistoryFile(dir, name string, completed *modelRaceRun, retry int) ([]modelRaceRun, error) {
 	path := filepath.Join(dir, name+".json")
 	var history []modelRaceRun
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	err = withCLIFileLockCtx(ctx, filepath.Join(dir, name+".lock"), func() error {
+	err := withCLIFileLockCtx(ctx, filepath.Join(dir, name+".lock"), func() error {
 		data, err := os.ReadFile(path)
 		if err == nil {
 			if err := json.Unmarshal(data, &history); err != nil {

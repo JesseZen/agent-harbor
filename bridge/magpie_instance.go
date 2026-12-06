@@ -79,27 +79,36 @@ func withMagpieRegistry(update func(*magpieRegistry) error) error {
 	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
 
 	path := filepath.Join(root, "magpie.json")
-	registry := magpieRegistry{Instances: []magpieInstance{}}
-	data, err := os.ReadFile(path)
-	if err != nil && !os.IsNotExist(err) {
+	registry, err := readMagpieRegistry(path)
+	if err != nil {
 		return err
-	}
-	if err == nil {
-		if err := json.Unmarshal(data, &registry); err != nil {
-			return fmt.Errorf("invalid Magpie instance state: %w", err)
-		}
-		if registry.Instances == nil {
-			return errors.New("invalid Magpie instance state: expected an array")
-		}
 	}
 	if err := update(&registry); err != nil {
 		return err
 	}
-	data, err = json.MarshalIndent(registry, "", "  ")
+	data, err := json.MarshalIndent(registry, "", "  ")
 	if err != nil {
 		return err
 	}
 	return writeStateFile(path, append(data, '\n'))
+}
+
+func readMagpieRegistry(path string) (magpieRegistry, error) {
+	registry := magpieRegistry{Instances: []magpieInstance{}}
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return registry, nil
+	}
+	if err != nil {
+		return registry, err
+	}
+	if err := json.Unmarshal(data, &registry); err != nil {
+		return registry, fmt.Errorf("invalid Magpie instance state: %w", err)
+	}
+	if registry.Instances == nil {
+		return registry, errors.New("invalid Magpie instance state: expected an array")
+	}
+	return registry, nil
 }
 
 func loadMagpieRegistry() (magpieRegistry, error) {

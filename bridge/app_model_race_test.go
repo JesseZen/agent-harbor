@@ -16,7 +16,7 @@ type fakeModelRaceService struct {
 	catalog     map[string][]catalogModel
 	catalogErr  map[string]error
 	openCalls   []fakeRaceOpenCall
-	openRecord  raceWebRecord
+	openResult  raceWebOpenResult
 	openErr     error
 	catalogHits map[string]int
 }
@@ -55,7 +55,7 @@ func newFakeModelRaceService() *fakeModelRaceService {
 		},
 		catalogErr:  map[string]error{},
 		catalogHits: map[string]int{},
-		openRecord:  raceWebRecord{PID: 4242, Address: "http://127.0.0.1:43123"},
+		openResult:  raceWebOpenResult{Opened: true, Record: raceWebRecord{PID: 4242, Address: "http://127.0.0.1:43123"}},
 	}
 }
 
@@ -71,14 +71,14 @@ func (f *fakeModelRaceService) Catalog(instanceID string) ([]catalogModel, error
 	return out, nil
 }
 
-func (f *fakeModelRaceService) OpenWeb(instanceID, prefillModel string) (raceWebRecord, error) {
+func (f *fakeModelRaceService) OpenWeb(instanceID, prefillModel string) (raceWebOpenResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.openCalls = append(f.openCalls, fakeRaceOpenCall{instanceID: instanceID, prefillModel: prefillModel})
 	if f.openErr != nil {
-		return raceWebRecord{}, f.openErr
+		return raceWebOpenResult{}, f.openErr
 	}
-	return f.openRecord, nil
+	return f.openResult, nil
 }
 
 func newRaceUITestModel(t *testing.T, race modelRaceService, width, height int) harborModel {
@@ -546,5 +546,66 @@ func TestModelRaceLargeCatalogNarrowScrollRailGapColorNoColorASCII(t *testing.T)
 				}
 			}
 		})
+	}
+}
+
+func TestModelRaceHeadlessTUIAccessPersistsAndWraps(t *testing.T) {
+	fake := newFakeModelRaceService()
+	fake.openResult.Opened = false
+	fake.openResult.Port = 43123
+	fake.openResult.BrowserSkippedReason = "no graphical display"
+	fake.openResult.AuthURL = "http://127.0.0.1:43123/auth?k=" + strings.Repeat("x", 45) + "&target=native%3Acodex%3Aexample"
+	m := newRaceUITestModel(t, fake, 60, 24)
+	reports := m.reports
+	m.reports = nil
+	next, cmd := m.Update(uiKey("R"))
+	m = drainRaceCmd(next.(harborModel), cmd)
+	if len(fake.openCalls) != 1 || fake.openCalls[0].instanceID != "" || m.race.webAccess == nil || m.notice != "" {
+		t.Fatal("Connections without Magpie did not open Race Web and keep the access details")
+	}
+
+	check := func(page uiPage) {
+		t.Helper()
+		var lines []string
+		for _, line := range page.Lines {
+			lines = append(lines, ansi.Strip(line))
+			if ansi.StringWidth(line) > m.width {
+				t.Fatalf("access panel exceeds %d columns", m.width)
+			}
+		}
+		frame := strings.Join(lines, "\n")
+		for _, part := range []string{"127.0.0.1:43123", "no graphical display", "ssh -L 43123:127.0.0.1:43123", "/auth?k="} {
+			if !strings.Contains(frame, part) {
+				t.Fatalf("access panel is missing %q", part)
+			}
+		}
+		if noSpaces := strings.Join(strings.Fields(frame), ""); !strings.Contains(noSpaces, fake.openResult.AuthURL) {
+			t.Fatal("wrapped access link was truncated")
+		}
+	}
+	p, _ := m.connectionPage()
+	check(p)
+	next, _ = m.Update(appNoticeExpired{id: m.noticeID})
+	m = next.(harborModel)
+	p, _ = m.connectionPage()
+	check(p)
+
+	m.reports = reports
+	fake.catalogErr["managed"] = errors.New("catalog offline")
+	next, cmd = m.Update(uiKey("o"))
+	m = drainRaceCmd(next.(harborModel), cmd)
+	if m.screen != raceModelsScreen || m.race.catalogErr == "" {
+		t.Fatal("failed catalog setup did not reach Models")
+	}
+	check(m.raceModelsPage())
+	next, cmd = m.Update(uiKey("enter"))
+	m = drainRaceCmd(next.(harborModel), cmd)
+	if len(fake.openCalls) != 2 || fake.openCalls[1].instanceID != "managed" || m.race.webAccess == nil {
+		t.Fatal("Models did not open Race Web when catalog loading failed")
+	}
+	next, _ = m.Update(uiKey("esc"))
+	m = next.(harborModel)
+	if m.race.webAccess != nil || m.screen != raceModelsScreen {
+		t.Fatal("Esc did not dismiss the link in place")
 	}
 }

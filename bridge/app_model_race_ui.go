@@ -46,21 +46,24 @@ func (m harborModel) raceModelsPage() uiPage {
 		}
 	}
 
+	m.raceWebAccessPanel(&p)
 	p.search(m.race.modelsFilter, "Search models and groups", m.race.modelsSearching, m.input)
 
 	footer := newUIPage(m.width, 10000)
 	raceDisabled := ""
 	if m.race.openingWeb {
 		raceDisabled = "Opening Model Race in browser…"
-	} else if len(m.race.catalog) == 0 && m.race.catalogErr != "" {
-		raceDisabled = "Load gateway models before opening Model Race"
 	}
 	if m.race.modelsSearching {
 		footer.Hint = "Type search · ↑↓ select · ↵ list · ⎋ clear"
 	} else {
 		footer.shortcut(uiAction{ID: "race-models:race", Label: "Race (Web)", Key: "enter", Primary: true, Disabled: raceDisabled}, false)
 		footer.shortcut(uiAction{ID: "race-models:refresh", Label: "Refresh", Key: "r"}, false)
-		footer.shortcut(uiAction{ID: "race-models:esc", Label: "Back", Key: "esc"}, false)
+		if m.race.webAccess != nil {
+			footer.shortcut(uiAction{ID: "race-access:dismiss", Label: "Dismiss link", Key: "esc"}, false)
+		} else {
+			footer.shortcut(uiAction{ID: "race-models:esc", Label: "Back", Key: "esc"}, false)
+		}
 		footer.Hint = "↑↓/jk select · / search · ? help"
 	}
 	footerBar := footer.shortcutBar()
@@ -171,5 +174,25 @@ func (m harborModel) raceModelsPage() uiPage {
 		}
 	}
 
-	return p.dockFooter(footerBar, m.height, 0)
+	return p.dockFooter(footerBar, m.height, m.scroll)
+}
+
+func (m harborModel) raceWebAccessPanel(p *uiPage) {
+	result := m.race.webAccess
+	if result == nil {
+		return
+	}
+	uiNarrowGroupBand(p, "Race Web access", "Esc dismiss")
+	rows := []string{fmt.Sprintf("Race Web listening on 127.0.0.1:%d", result.Port)}
+	if result.BrowserSkippedReason != "" {
+		rows = append(rows, result.BrowserSkippedReason)
+	}
+	rows = append(rows, raceWebTunnel(result.Port), "Open locally: "+result.AuthURL)
+	for _, row := range rows {
+		width := uiNarrowSafeWidth(p.Width)
+		wrapped := ansi.Hardwrap(ansi.Wrap(cleanUI(row), width, ""), width, false)
+		for _, line := range strings.Split(wrapped, "\n") {
+			p.line(paint(fg("value"), line))
+		}
+	}
 }

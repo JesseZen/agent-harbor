@@ -413,26 +413,44 @@ explicit sign-out. API-only catalogs do not include cached official choices.
 The integrated Profile-bound creation candidate is covered by that maintainer
 acceptance report; per-scenario automated evidence remains separately recorded.
 
-Connections opens **Models** for a selected, verified Magpie instance. The
-catalog shows API models and routing groups available through that gateway.
-From **Models** (`Enter`, `Race (Web)`) or via CLI (`ah race`), Harbor starts or
-reuses a local loopback background **Race Web** server (auto-exiting after idle
-inactivity, stoppable via `ah race stop`) and opens it in the host browser via a
-private `0600` redirect file. Closing the TUI popup keeps the background Race
-Web workbench running.
+Connections opens **Models** for a selected, verified Magpie instance. **Race
+(Web)** (`R`) is also available directly from Connections, including when no
+Magpie instance is configured. Opening Race Web from Models (`Enter`) prefills
+the focused model when one is available. Closing the Harbor popup keeps the
+loopback Race Web server running. The server exits after inactivity and can be
+stopped explicitly with `ah race stop`.
 
-**Model Race** compares models, routing groups, reasoning efforts, and test
-exercises without creating a client Conversation. A Race supports up to eight
-independently configured slots: each slot chooses its own model or routing
-group, optional reasoning effort advertised by the catalog, optional
-`max_output_tokens`, and exercise mode (**Candy**, **Pelican SVG**,
-**Fingerprint**, or **Custom prompt**). Users can mix exercises freely for a
-single route (e.g. a 1-route × 3-test suite) or broadcast a single exercise or
-custom prompt across multiple routes and efforts. Run all starts the filled
-slots concurrently and streams live progress via SSE. Each slot reports status,
-first visible text latency, duration, observed Magpie route and fallback status,
-and the actual upstream error or incomplete reason on failure. Users can cancel
-an active run or retry an individual failed slot.
+`ah race --target ID` prefills a Race target and `ah race --instance ID` accepts
+a Magpie instance ID. With `ah race --no-open`, a headless Linux host, or a
+browser opener failure, Harbor prints the listening port, an SSH port-forward
+command, and a private login URL. Run the SSH tunnel on the local machine and
+open the URL there. Connections and Models keep the same details visible until
+dismissed. `ah race status` shows the port and tunnel command. Run
+`ah race --no-open` to retrieve the login URL.
+
+**Model Race** compares models from verified Magpie instances and official
+Codex, Claude Code and Antigravity CLIs. Each native target is bound to a Harbor
+Profile's client environment. A valid unregistered shared Claude configuration
+can also appear as **Claude · Default (shared)**. Profile renames preserve the
+selection. Changing the directory binding requires choosing the target again.
+Codex uses a temporary copy of the Profile login and leaves the source directory
+alone. Claude disables session persistence, and Harbor cleans up each AGY
+conversation by its exact ID. The AGY slot displays a warning if cleanup cannot
+be confirmed.
+
+A Race supports up to eight slots and up to four runs can be active at once.
+Each slot uses the default target or selects its own, so multiple Native
+Profiles and Magpie instances can run side by side. Codex and Claude accept
+catalog models or a typed native model ID and optional reasoning effort. AGY
+model IDs include any effort suffix. Magpie accepts advertised efforts and an
+optional output token cap. Slots choose **Candy**, **Pelican SVG**,
+**Fingerprint**, or a **Custom prompt**. Run all starts the filled slots
+concurrently and streams status, first visible text latency, duration, output
+and errors via SSE. Magpie slots also report observed routing and fallback.
+Users can cancel active runs or retry failed slots with their original targets
+and settings. A single-instance Magpie run is saved in that instance's history.
+Native and mixed-target runs are saved once in workspace history. Both groups
+appear in Race Web, with up to five runs per group for 24 hours.
 
 The candy exercise shows the original answer. The pelican exercise (and any
 custom prompt returning standalone SVG) validates standalone SVG on the backend
@@ -451,12 +469,13 @@ saved challenges require a new Race.
 
 Fingerprint shows the top candidate and calibrated confidence when available,
 or an Unknown result with the reason. Reference reports bank coverage and valid
-sample counts. Observed route changes within a slot produce `Unknown · mixed routes`.
-Missing route evidence allows scoring and adds `route unverified` to Reference.
+sample counts. For Magpie, observed route changes within a slot produce
+`Unknown · mixed routes`. Missing Magpie route evidence allows scoring and adds
+`route unverified` to Reference. Native slots report their CLI source and
+requested model alongside the same local fingerprint scoring.
 Calibrated confidence is the candidate's probability within the reference bank,
-whose coverage and samples can differ from the route under test. Race uses
-regular Magpie Responses and the gateway's existing provider configuration.
-A caller-only Codex login has its own session path.
+whose coverage and samples can differ from the route under test. Magpie
+targets use the Responses API and the gateway's existing provider configuration.
 
 Completed Races are stored in private Harbor state. Opening history or saving a
 result prunes the instance's history to at most five completed Races from the

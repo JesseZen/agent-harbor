@@ -249,7 +249,7 @@ func run(args []string) error {
 		fmt.Println("  backup init|status|config|now|snapshots|prune|daemon  encrypted workspace snapshots")
 		fmt.Println("  restore [--snapshot ID] [--dry-run] [--yes]  rollback or rebind from a snapshot")
 		fmt.Println("  magpie status|bind|start|stop|manage|web|use  verified Magpie instances")
-		fmt.Println("  race [status|stop] [--instance ID] [--model ID]  local Model Race Web workbench")
+		fmt.Println("  race [status|stop] [--target ID | --instance ID] [--model ID] [--port N] [--no-open]")
 		fmt.Println("  profiles list|new|existing|select|rename|default|review  client environments")
 		fmt.Println("  cli status|probe|check|install|update|set-path|clear-path  manage AI CLI clients")
 		fmt.Println("  ext status|list <skills|hooks|mcp|plugins> [--env ...] [--json]  inspect Extensions")

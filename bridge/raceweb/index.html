@@ -17,10 +17,9 @@
           <span class="brand-sep">/</span>
           <span class="brand-sub">Model Race</span>
         </div>
-        <div class="instance-group">
-          <label class="sr-only" for="instanceSelect">Magpie instance</label>
-          <select id="instanceSelect" class="select select-instance"></select>
-          <span id="instanceMeta" class="instance-meta"></span>
+        <div class="target-group">
+          <label class="field-label" for="targetSelect">Default target</label>
+          <select id="targetSelect" class="select select-target"></select>
         </div>
       </div>
 
@@ -29,7 +28,7 @@
           <label class="sr-only" for="historySelect">Run history</label>
           <select id="historySelect" class="select select-history"></select>
         </div>
-        <button id="refreshBtn" class="btn btn-ghost btn-sm" title="Refresh instances and model catalog">Refresh</button>
+        <button id="refreshBtn" class="btn btn-ghost btn-sm" title="Refresh targets and model catalogs">Refresh</button>
         <button id="stopServerBtn" class="btn btn-ghost btn-sm btn-danger-subtle" title="Stop Harbor Race Web background server">Stop</button>
       </div>
     </div>
@@ -42,6 +41,7 @@
         <span id="historyBannerText" class="history-banner-text"></span>
       </div>
       <div class="history-banner-actions">
+        <button id="cancelHistoryRunBtn" class="btn btn-danger btn-sm hidden">Cancel run</button>
         <button id="loadHistorySlotsBtn" class="btn btn-secondary btn-sm">Load into workbench</button>
         <button id="backToLiveBtn" class="btn btn-primary btn-sm">Back to workbench</button>
       </div>

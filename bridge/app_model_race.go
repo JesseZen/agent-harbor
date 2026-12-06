@@ -12,14 +12,15 @@ const raceModelsScreen = "race-models"
 // modelRaceService is the UI-owned seam over *modelRace so UI tests can inject fakes.
 type modelRaceService interface {
 	Catalog(instanceID string) ([]catalogModel, error)
-	OpenWeb(instanceID, prefillModel string) (raceWebRecord, error)
+	OpenWeb(instanceID, prefillModel string) (raceWebOpenResult, error)
 }
 
-func (*modelRace) OpenWeb(instanceID, prefillModel string) (raceWebRecord, error) {
-	return openRaceWeb(raceWebOpenOptions{
-		InstanceID: instanceID,
-		Model:      prefillModel,
-	})
+func (*modelRace) OpenWeb(instanceID, prefillModel string) (raceWebOpenResult, error) {
+	options := raceWebOpenOptions{Model: prefillModel}
+	if instanceID != "" {
+		options.TargetID = "magpie:" + instanceID
+	}
+	return openRaceWeb(options)
 }
 
 var _ modelRaceService = (*modelRace)(nil)
@@ -42,6 +43,7 @@ type modelRaceUIState struct {
 
 	openingWeb bool
 	webGen     uint64
+	webAccess  *raceWebOpenResult
 }
 
 func (r modelRaceUIState) modelsListState() uiListState {
@@ -67,11 +69,9 @@ type appRaceCatalogLoaded struct {
 }
 
 type appRaceWebOpened struct {
-	gen        uint64
-	instanceID string
-	identity   string
-	record     raceWebRecord
-	err        error
+	gen    uint64
+	result raceWebOpenResult
+	err    error
 }
 
 func (m harborModel) modelRaceEditingText() bool {
@@ -94,8 +94,6 @@ func (m harborModel) openModelRaceModels(r instanceReport) (tea.Model, tea.Cmd) 
 		m.race.catalogErr = ""
 		m.race.modelsFilter = ""
 		m.race.modelsCursor = 0
-		m.race.openingWeb = false
-		m.race.webGen++
 	}
 	m.race.modelsSearching = false
 	m.input.Blur()
@@ -125,7 +123,7 @@ func (m *harborModel) beginRaceCatalogLoad() tea.Cmd {
 }
 
 func (m harborModel) openModelRaceWeb(prefillModel string) (tea.Model, tea.Cmd) {
-	if m.raceSvc == nil || m.race.instanceID == "" {
+	if m.raceSvc == nil {
 		m.notice = "Model Race Web is unavailable."
 		return m, nil
 	}
@@ -135,13 +133,15 @@ func (m harborModel) openModelRaceWeb(prefillModel string) (tea.Model, tea.Cmd) 
 	m.race.openingWeb = true
 	m.race.webGen++
 	gen := m.race.webGen
-	id := m.race.instanceID
-	identity := m.race.instanceIdentity
+	id := ""
+	if m.screen == raceModelsScreen {
+		id = m.race.instanceID
+	}
 	svc := m.raceSvc
 	m.notice = "Opening Model Race in browser…"
 	return m, func() tea.Msg {
-		rec, err := svc.OpenWeb(id, prefillModel)
-		return appRaceWebOpened{gen: gen, instanceID: id, identity: identity, record: rec, err: err}
+		result, err := svc.OpenWeb(id, prefillModel)
+		return appRaceWebOpened{gen: gen, result: result, err: err}
 	}
 }
 
@@ -219,16 +219,21 @@ func (m harborModel) modelRacePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 		return m, nil, true
 
 	case appRaceWebOpened:
-		if v.gen != m.race.webGen || v.instanceID != m.race.instanceID || v.identity != m.race.instanceIdentity {
+		if v.gen != m.race.webGen {
 			return m, nil, true
 		}
 		m.race.openingWeb = false
 		if v.err != nil {
 			m.notice = v.err.Error()
-		} else if v.record.Address != "" {
-			m.notice = "Opened Model Race in browser (" + v.record.Address + ")."
+		} else if v.result.Opened {
+			m.race.webAccess = nil
+			m.notice = "Opened Model Race in browser (" + v.result.Record.Address + ")."
 		} else {
-			m.notice = "Opened Model Race in browser."
+			m.race.webAccess = &v.result
+			m.notice = ""
+			if m.screen == "magpie" || m.screen == raceModelsScreen {
+				m.scroll = 0
+			}
 		}
 		return m, nil, true
 	}
@@ -242,6 +247,14 @@ func (m harborModel) modelRacePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 	case tea.MouseMsg:
 		event := toUIMouseEvent(v)
 		st := m.race.modelsListState()
+		if event.Kind == uiMouseWheel && m.race.webAccess != nil {
+			p := m.raceModelsPage()
+			if p.MaxScroll > 0 {
+				_, delta, _ := wheelDelta(v)
+				m.scroll = clampScroll(m.scroll, delta, p.MaxScroll)
+				return m, nil, true
+			}
+		}
 		if event.Kind == uiMouseWheel && st.HandleWheel(v.Mouse(), len(rows)) {
 			m.race.setModelsListState(st)
 			return m, nil, true
@@ -264,6 +277,9 @@ func (m harborModel) modelRacePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 				return next, cmd, true
 			case id == "race-models:refresh":
 				return m, m.beginRaceCatalogLoad(), true
+			case id == "race-access:dismiss":
+				m.dismissRaceWebAccess()
+				return m, nil, true
 			case id == "race-models:esc":
 				st.BlurSearch(&m.input)
 				m.race.setModelsListState(st)
@@ -288,6 +304,23 @@ func (m harborModel) modelRacePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 		return m, nil, true
 
 	case tea.KeyPressMsg, tea.PasteMsg:
+		key, _ := textInputKey(v)
+		if m.race.webAccess != nil && !m.race.modelsSearching {
+			switch key {
+			case "esc":
+				if m.race.modelsFilter == "" {
+					m.dismissRaceWebAccess()
+					return m, nil, true
+				}
+			case "pgup", "pgdown":
+				delta := max(1, m.height/2)
+				if key == "pgup" {
+					delta = -delta
+				}
+				m.scroll = clampScroll(m.scroll, delta, m.raceModelsPage().MaxScroll)
+				return m, nil, true
+			}
+		}
 		st := m.race.modelsListState()
 		cmd, handled, exitScreen := st.HandleKey(v, len(rows), max(1, m.height/3), &m.input)
 		m.race.setModelsListState(st)
@@ -298,7 +331,6 @@ func (m harborModel) modelRacePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 			}
 			return m, cmd, true
 		}
-		key, _ := textInputKey(v)
 		switch key {
 		case "q":
 			next, cmd := m.closePopup()
@@ -317,4 +349,9 @@ func (m harborModel) modelRacePageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 		return m, nil, true
 	}
 	return m, nil, false
+}
+
+func (m *harborModel) dismissRaceWebAccess() {
+	m.race.webAccess = nil
+	m.scroll = 0
 }

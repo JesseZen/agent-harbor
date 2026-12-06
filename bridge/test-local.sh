@@ -16,10 +16,11 @@ trap 'rm -rf -- "$fixture"' 0
 trap 'exit 130' INT
 trap 'exit 143' TERM
 fixture=$(CDPATH= cd -- "$fixture" && pwd -P)
-umask 077
 for dir in home tmp config data state cache runtime codex sqlite; do
-    mkdir "$fixture/$dir"
+    mkdir -m 0700 "$fixture/$dir"
 done
+# Match GitHub Actions default umask so tests cannot rely on 0700 t.TempDir().
+umask 022
 
 cd "$module"
 env -i PATH="$PATH" HOME="$fixture/home" TMPDIR="$fixture/tmp" \

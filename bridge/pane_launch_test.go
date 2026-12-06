@@ -465,7 +465,7 @@ func TestHarborPaneStartupConfirmationCancellation(t *testing.T) {
 }
 
 func TestHarborPaneStartupConfirmationRollsBackStartedProcess(t *testing.T) {
-	root := t.TempDir()
+	root := filepath.Join(t.TempDir(), "state")
 	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", root)
 	if err := ensureHome(root); err != nil {
 		t.Fatal(err)

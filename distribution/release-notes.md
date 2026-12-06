@@ -1,4 +1,4 @@
-Changes in v0.1.0-dev.28:
+Changes in v0.1.0-dev.29:
 
 - Upgrade Harbor's Codex status line for Codex CLI `0.174.0+` (`UiTree` `justify: "start"` and single-line `maxLines: 1` thread titles) with strict fail-fast validation across CLI, TUI, Hooks, and MCP (`resources/read`) instead of silent fallback to native status lines or cached text.
 - Move Codex status line rollout reads, account checks, Magpie billing lookups, and snapshot writes off the `resources/read` hot path (with shared in-memory account-switch invalidation), eliminating `Status line timed out · /statusline` stalls under Codex's 1s poll limit.

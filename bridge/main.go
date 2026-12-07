@@ -166,6 +166,10 @@ func run(args []string) error {
 		return runBackupDaemonWorker(args[1:])
 	case "_backup-replace-worker":
 		return runBackupReplaceWorker(args[1:])
+	case "workspace":
+		return workspaceCommand(args[1:], os.Stdout)
+	case "_workspace-service":
+		return runWorkspaceService(args[1:])
 	case "_fresh-restore-worker":
 		return runFreshRestoreWorker(args[1:])
 	case "backup":
@@ -250,6 +254,7 @@ func run(args []string) error {
 		fmt.Println("  context [--json] [SESSION_ID]  inspect context usage and compaction headroom")
 		fmt.Println("  backup init|status|config|now|snapshots|prune|daemon  encrypted workspace snapshots")
 		fmt.Println("  restore [--snapshot ID] [--dry-run] [--yes]  rollback or rebind from a snapshot")
+		fmt.Println("  workspace restore-status [OPERATION_ID]    inspect a first-run restore task")
 		fmt.Println("  magpie status|bind|start|stop|manage|web|use  verified Magpie instances")
 		fmt.Println("  race [status|stop] [--target ID | --instance ID] [--model ID] [--port N] [--no-open]")
 		fmt.Println("  profiles list|new|existing|select|rename|default|review  client environments")
@@ -291,7 +296,7 @@ Recovery:
 }
 
 func usage() error {
-	return errors.New("usage: agent-harbor-bridge {open|stop|settings|settings-recover|create|start|sessions|show|context|edit|bind|verify|reassociate|resume|stop-session|rename|remove|focus|route|new|models|race|magpie|profiles|accounts|cli|backup|restore|remote|ext|skill}")
+	return errors.New("usage: agent-harbor-bridge {open|stop|settings|settings-recover|create|start|sessions|show|context|edit|bind|verify|reassociate|resume|stop-session|rename|remove|focus|route|new|models|race|magpie|profiles|accounts|cli|backup|restore|workspace|remote|ext|skill}")
 }
 
 func checkDirectory(path string) (string, error) {

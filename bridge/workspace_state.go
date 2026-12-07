@@ -15,23 +15,30 @@ func workspaceStatePath(root string) string {
 	return filepath.Join(root, "runtime", "workspace.sqlite")
 }
 
-func openWorkspaceState(root string, create bool) (*sql.DB, error) {
-	path := workspaceStatePath(root)
-	dir := filepath.Dir(path)
+func workspaceRuntimeDir(root string, create bool) error {
+	dir := filepath.Dir(workspaceStatePath(root))
 	if err := restoreCheckPath(dir); err != nil {
-		return nil, err
+		return err
 	}
 	if create {
 		if err := os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
-			return nil, err
+			return err
 		}
 	}
 	info, err := os.Lstat(dir)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if !info.IsDir() || info.Mode().Perm() != 0700 {
-		return nil, errors.New("workspace runtime directory must be private (mode 0700)")
+		return errors.New("workspace runtime directory must be private (mode 0700)")
+	}
+	return nil
+}
+
+func openWorkspaceState(root string, create bool) (*sql.DB, error) {
+	path := workspaceStatePath(root)
+	if err := workspaceRuntimeDir(root, create); err != nil {
+		return nil, err
 	}
 	if create {
 		file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
@@ -43,7 +50,7 @@ func openWorkspaceState(root string, create bool) (*sql.DB, error) {
 			return nil, err
 		}
 	}
-	info, err = os.Lstat(path)
+	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
 	}
@@ -71,9 +78,9 @@ const workspaceStateSchema = `
 	PRAGMA user_version = 1;
 `
 
-func workspaceStateVersion(query interface{ QueryRow(string, ...any) *sql.Row }) (int, error) {
+func workspaceStateVersion(tx *sql.Tx) (int, error) {
 	var version int
-	err := query.QueryRow("PRAGMA user_version").Scan(&version)
+	err := tx.QueryRow("PRAGMA user_version").Scan(&version)
 	if err == nil && version != 0 && version != 1 {
 		err = errors.New("unsupported workspace database schema version")
 	}

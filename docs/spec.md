@@ -186,8 +186,11 @@ local SQLite transaction. Resubmitting the same operation ID and restore options
 returns the existing task. A different request with an already-used ID is
 rejected. The recovery journal determines whether an interrupted filesystem
 switch must be rolled back or published. The committed receipt and restored
-workspace state become visible in one transaction. Repository passwords entered
-for the task are held in memory and passed to its worker on stdin.
+workspace state become visible in one transaction. First-run restore submissions
+and status use a workspace-owned Unix socket. Use
+`ah workspace restore-status [OPERATION_ID]` to read task status locally or
+with `--machine`. Repository passwords entered for the task are held in memory
+and passed to its worker on stdin.
 
 ### Codex status line
 

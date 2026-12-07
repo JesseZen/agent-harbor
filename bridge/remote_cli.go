@@ -235,6 +235,10 @@ func validateRemoteCLI(args []string) (rewriteJSON bool, err error) {
 				return false, errors.New("version selection is unavailable; ah update uses the current verified release")
 			}
 		}
+	case "workspace":
+		if len(args) < 2 || args[1] != "restore-status" {
+			return false, errors.New("only workspace restore-status is available via --machine")
+		}
 	case "version", "--version", "sessions", "show", "context", "edit", "stop-session",
 		"rename", "remove", "route", "verify", "bind", "reassociate", "profiles", "models",
 		"accounts", "ext", "extensions":

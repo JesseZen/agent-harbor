@@ -340,7 +340,7 @@ func (m harborModel) startFirstRunRestore() (harborModel, tea.Cmd) {
 	return m, func() tea.Msg {
 		defer clear(req.PasswordFromStdin)
 		job, err := m.service.StartFreshRestore(req)
-		if err != nil && !errors.Is(err, errFreshRestoreBusy) {
+		if err != nil && !errors.Is(err, errFreshRestoreBusy) && !errors.Is(err, errWorkspaceDelivery) {
 			status, _ := m.service.FirstRunStatus()
 			return firstRunJobMsg{gen: gen, job: job, clean: status.ShowWelcome && !status.RestoreRunning && !status.ReceiptUnseen, err: err}
 		}
@@ -556,7 +556,7 @@ func (m harborModel) firstRunReply(msg tea.Msg) (harborModel, tea.Cmd) {
 		}
 		if v.err != nil && !errors.Is(v.err, errFreshRestoreBusy) {
 			w.message = v.err.Error()
-			if wasSubmitting || w.job.Phase == freshRestoreFailed {
+			if w.job.Phase == freshRestoreFailed || wasSubmitting && !errors.Is(v.err, errWorkspaceDelivery) {
 				w.job.Phase = freshRestoreFailed
 				break
 			}

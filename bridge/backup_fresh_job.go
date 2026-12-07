@@ -40,15 +40,8 @@ func freshRestoreStageDir(root string) string {
 }
 
 func lockFreshRestoreWorker(root string) (*os.File, error) {
-	runtime := filepath.Dir(workspaceStatePath(root))
-	if err := restoreCheckPath(runtime); err != nil {
+	if err := workspaceRuntimeDir(root, true); err != nil {
 		return nil, err
-	}
-	if err := os.Mkdir(runtime, 0700); err != nil && !os.IsExist(err) {
-		return nil, err
-	}
-	if info, err := os.Lstat(runtime); err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
-		return nil, errors.New("first-run restore runtime directory must be private (mode 0700)")
 	}
 	lease, err := lockDetachedRestoreWorker(freshRestoreJobLockPath(root))
 	if errors.Is(err, errBackupBusy) {
@@ -173,14 +166,7 @@ func replayFreshRestore(root string, req freshRestoreRequest) (freshRestoreJobSt
 	if req.OperationID == "" {
 		return freshRestoreJobStatus{}, false, nil
 	}
-	var job freshRestoreJob
-	err := readWorkspaceState(root, func(tx *sql.Tx) error {
-		var err error
-		job, err = loadFreshRestoreJob(tx.QueryRow(`
-			SELECT id, phase, request, result, error FROM restore_jobs WHERE id = ?
-		`, req.OperationID))
-		return err
-	})
+	job, err := findFreshRestoreJob(root, req.OperationID)
 	if os.IsNotExist(err) || errors.Is(err, sql.ErrNoRows) {
 		return freshRestoreJobStatus{}, false, nil
 	}
@@ -338,6 +324,42 @@ func runFreshRestoreWorker(args []string) error {
 		_, _, err = recoverFreshRestore(root, runErr)
 	}
 	return err
+}
+
+func findFreshRestoreJob(root, id string) (freshRestoreJob, error) {
+	var job freshRestoreJob
+	err := readWorkspaceState(root, func(tx *sql.Tx) error {
+		var err error
+		job, err = loadFreshRestoreJob(tx.QueryRow(`
+			SELECT id, phase, request, result, error FROM restore_jobs WHERE id = ?
+		`, id))
+		return err
+	})
+	return job, err
+}
+
+func (h harborService) FreshRestoreOperationStatus(id string) (freshRestoreJobStatus, error) {
+	if !validID(id) {
+		return freshRestoreJobStatus{}, errors.New("invalid restore operation ID")
+	}
+	root, err := bridgeHome()
+	if err != nil {
+		return freshRestoreJobStatus{}, err
+	}
+	job, err := findFreshRestoreJob(root, id)
+	if os.IsNotExist(err) || errors.Is(err, sql.ErrNoRows) {
+		return freshRestoreJobStatus{}, errors.New("restore operation was not found")
+	}
+	if err != nil || !job.running() {
+		return job.status(), err
+	}
+	// Reconcile the filesystem journal if this is still the active operation.
+	active, err := h.FreshRestoreStatus()
+	if err != nil || active.JobID == id {
+		return active, err
+	}
+	job, err = findFreshRestoreJob(root, id)
+	return job.status(), err
 }
 
 func (harborService) FreshRestoreStatus() (freshRestoreJobStatus, error) {

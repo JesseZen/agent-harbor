@@ -1900,7 +1900,11 @@ func newHarborPopupModel(service applicationService, newSession bool) harborMode
 }
 
 func runHarborApp(newSession bool) error {
-	m := newHarborPopupModel(appService, newSession)
+	service := appService
+	if harbor, ok := service.(harborService); ok {
+		service = workspaceAppService{harbor}
+	}
+	m := newHarborPopupModel(service, newSession)
 	m.releaseNoticeCheck = checkPopupReleaseNotice(m.refreshContext, version)
 	defer m.cancelRefresh()
 	prog, closeCoalescer := newCoalescedTeaProgram(m)

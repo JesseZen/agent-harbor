@@ -18,24 +18,9 @@ func managedConfigContext(root string) (string, error) {
 	if len(config+herdrSocketSuffix) < 104 {
 		return config, nil
 	}
-	// TMPDIR on macOS commonly exceeds the socket budget itself. /tmp is a
-	// system temporary directory on supported Unix platforms; resolve its system
-	// alias before creating a private namespace, never follow a namespace link.
-	base, err := filepath.EvalSymlinks("/tmp")
+	namespace, err := managedSocketNamespace()
 	if err != nil {
 		return "", err
-	}
-	namespace := filepath.Join(base, fmt.Sprintf("ah-%d", os.Getuid()))
-	if err := os.Mkdir(namespace, 0700); err != nil && !os.IsExist(err) {
-		return "", err
-	}
-	info, err := os.Lstat(namespace)
-	if err != nil {
-		return "", err
-	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !info.IsDir() || info.Mode().Perm() != 0700 || stat.Uid != uint32(os.Getuid()) {
-		return "", fmt.Errorf("unsafe managed Herdr socket namespace; inspect %s", namespace)
 	}
 	canonical, err := filepath.EvalSymlinks(config)
 	if err != nil {
@@ -54,6 +39,29 @@ func managedConfigContext(root string) (string, error) {
 		return "", fmt.Errorf("managed Herdr config alias changed; inspect %s", alias)
 	}
 	return alias, nil
+}
+
+func managedSocketNamespace() (string, error) {
+	// TMPDIR on macOS commonly exceeds the socket budget itself. /tmp is a
+	// system temporary directory on supported Unix platforms; resolve its system
+	// alias before creating a private namespace, never follow a namespace link.
+	base, err := filepath.EvalSymlinks("/tmp")
+	if err != nil {
+		return "", err
+	}
+	namespace := filepath.Join(base, fmt.Sprintf("ah-%d", os.Getuid()))
+	if err := os.Mkdir(namespace, 0700); err != nil && !os.IsExist(err) {
+		return "", err
+	}
+	info, err := os.Lstat(namespace)
+	if err != nil {
+		return "", err
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.IsDir() || info.Mode().Perm() != 0700 || stat.Uid != uint32(os.Getuid()) {
+		return "", fmt.Errorf("unsafe managed socket namespace; inspect %s", namespace)
+	}
+	return namespace, nil
 }
 
 // Resolve directory aliases but retain socketIdentity's no-final-symlink rule.

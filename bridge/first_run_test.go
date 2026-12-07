@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -471,6 +472,32 @@ func TestFreshRestoreProjectsAndReadOnlyPreview(t *testing.T) {
 	}
 }
 
+func startWorkspaceRestoreTestService(t *testing.T, root string) string {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- serveWorkspace(ctx, root, harborService{}) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("workspace service exit: %v", err)
+		}
+	})
+	socket, err := workspaceServiceSocket(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(4 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		conn, err := net.DialTimeout("unix", socket, 100*time.Millisecond)
+		if err == nil {
+			conn.Close()
+			return socket
+		}
+	}
+	t.Fatal("workspace service did not start")
+	return ""
+}
+
 func TestFreshRestoreDetachedCrashAndReceipt(t *testing.T) {
 	h := harborService{}
 	base, root, _ := backupRestoreFixture(t)
@@ -499,9 +526,15 @@ func TestFreshRestoreDetachedCrashAndReceipt(t *testing.T) {
 	}
 	req.ExpectedProjectTargets = preview.Projects
 	req.OperationID = strings.Repeat("1", 32)
+	socket := startWorkspaceRestoreTestService(t, root)
+	start := func(req freshRestoreRequest) (freshRestoreJobStatus, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return callWorkspaceRestore(ctx, socket, "", &workspaceRestoreSubmission{Request: req, Password: req.PasswordFromStdin})
+	}
 	t.Setenv("FRESH_TEST_PAUSE", "1")
 	t.Setenv("FRESH_TEST_CRASH", "switching")
-	first, err := h.StartFreshRestore(req)
+	first, err := start(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -511,16 +544,16 @@ func TestFreshRestoreDetachedCrashAndReceipt(t *testing.T) {
 	}
 	replay := req
 	replay.PasswordFromStdin = nil
-	if duplicate, err := h.StartFreshRestore(replay); err != nil || duplicate.JobID != first.JobID || duplicate.Phase != freshRestoreRestoringProjects {
+	if duplicate, err := start(replay); err != nil || duplicate.JobID != first.JobID || duplicate.Phase != freshRestoreRestoringProjects {
 		t.Fatalf("duplicate submission did not read the running task: %+v / %v", duplicate, err)
 	}
 	other := req
 	other.OperationID = strings.Repeat("2", 32)
-	if _, err := h.StartFreshRestore(other); !errors.Is(err, errFreshRestoreBusy) {
+	if _, err := start(other); !errors.Is(err, errFreshRestoreBusy) {
 		t.Fatalf("overlapping worker: %v", err)
 	}
 	replay.Repository += "-different"
-	if _, err := h.StartFreshRestore(replay); err == nil || !strings.Contains(err.Error(), "already belongs") {
+	if _, err := start(replay); err == nil || !strings.Contains(err.Error(), "already belongs") {
 		t.Fatalf("operation ID reused for a different request: %v", err)
 	}
 	if err := h.CompleteFirstRunFresh(); !errors.Is(err, errFreshRestoreBusy) {
@@ -548,7 +581,7 @@ func TestFreshRestoreDetachedCrashAndReceipt(t *testing.T) {
 	t.Setenv("FRESH_TEST_CRASH", "committed")
 	firstRequest := req
 	req.OperationID = other.OperationID
-	second, err := h.StartFreshRestore(req)
+	second, err := start(req)
 	if err != nil || second.JobID == first.JobID {
 		t.Fatalf("retry start: %+v / %v", second, err)
 	}
@@ -558,8 +591,16 @@ func TestFreshRestoreDetachedCrashAndReceipt(t *testing.T) {
 		phase string
 	}{{firstRequest, freshRestoreFailed}, {req, freshRestoreCommitted}} {
 		previous.req.PasswordFromStdin = nil
-		if replayed, err := h.StartFreshRestore(previous.req); err != nil || replayed.JobID != previous.req.OperationID || replayed.Phase != previous.phase {
+		if replayed, err := start(previous.req); err != nil || replayed.JobID != previous.req.OperationID || replayed.Phase != previous.phase {
 			t.Fatalf("terminal task replay: %+v / %v", replayed, err)
+		}
+	}
+	for _, id := range []string{first.JobID, second.JobID} {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		polled, err := callWorkspaceRestore(ctx, socket, id, nil)
+		cancel()
+		if err != nil || polled.JobID != id || polled.Request == nil || len(polled.Request.PasswordFromStdin) != 0 {
+			t.Fatalf("reconnected operation status: %+v / %v", polled, err)
 		}
 	}
 	r := job.Result

@@ -7,9 +7,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync"
 
 	_ "github.com/ncruces/go-sqlite3/driver"
 )
+
+const workspaceStateSchemaVersion = 3
 
 func workspaceStatePath(root string) string {
 	return filepath.Join(root, "runtime", "workspace.sqlite")
@@ -35,7 +38,7 @@ func workspaceRuntimeDir(root string, create bool) error {
 	return nil
 }
 
-func openWorkspaceState(root string, create bool) (*sql.DB, error) {
+func verifyWorkspaceStateFile(root string, create bool) (os.FileInfo, error) {
 	path := workspaceStatePath(root)
 	if err := workspaceRuntimeDir(root, create); err != nil {
 		return nil, err
@@ -57,8 +60,76 @@ func openWorkspaceState(root string, create bool) (*sql.DB, error) {
 	if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
 		return nil, errors.New("workspace database must be a private regular file (mode 0600)")
 	}
-	dsn := url.URL{Scheme: "file", Path: path, RawQuery: "mode=rw&_pragma=busy_timeout(5000)"}
+	return info, nil
+}
+
+func openWorkspaceState(root string) (*sql.DB, error) {
+	dsn := url.URL{Scheme: "file", Path: workspaceStatePath(root), RawQuery: "mode=rw&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)"}
 	return sql.Open("sqlite3", dsn.String())
+}
+
+type workspaceReadPool struct {
+	root    string
+	info    os.FileInfo
+	db      *sql.DB
+	readers int
+}
+
+var workspaceReadPools struct {
+	sync.Mutex
+	current *workspaceReadPool
+}
+
+// Keep one workspace's read connections warm per process and revalidate the
+// database on every checkout. Readers which straddle a root change retain
+// their pool until their own transaction ends.
+func acquireWorkspaceReadPool(root string) (*workspaceReadPool, error) {
+	info, err := os.Lstat(workspaceStatePath(root))
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
+		return nil, errors.New("workspace database must be a private regular file (mode 0600)")
+	}
+	workspaceReadPools.Lock()
+	defer workspaceReadPools.Unlock()
+	pool := workspaceReadPools.current
+	if pool != nil && pool.root == root && os.SameFile(pool.info, info) {
+		dir, err := os.Lstat(filepath.Dir(workspaceStatePath(root)))
+		if err != nil {
+			return nil, err
+		}
+		if !dir.IsDir() || dir.Mode().Perm() != 0700 {
+			return nil, errors.New("workspace runtime directory must be private (mode 0700)")
+		}
+		pool.readers++
+		return pool, nil
+	}
+	info, err = verifyWorkspaceStateFile(root, false)
+	if err != nil {
+		return nil, err
+	}
+	db, err := openWorkspaceState(root)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(4)
+	db.SetMaxIdleConns(2)
+	if pool != nil && pool.readers == 0 {
+		_ = pool.db.Close()
+	}
+	pool = &workspaceReadPool{root: root, info: info, db: db, readers: 1}
+	workspaceReadPools.current = pool
+	return pool, nil
+}
+
+func (pool *workspaceReadPool) release() {
+	workspaceReadPools.Lock()
+	defer workspaceReadPools.Unlock()
+	pool.readers--
+	if pool.readers == 0 && workspaceReadPools.current != pool {
+		_ = pool.db.Close()
+	}
 }
 
 const workspaceStateSchema = `
@@ -90,17 +161,43 @@ const workspaceBackupJobSchema = `
 	PRAGMA user_version = 2;
 `
 
+const workspaceLiveSessionSchema = `
+	CREATE TABLE session_sets (
+		id TEXT PRIMARY KEY NOT NULL
+	) STRICT;
+	CREATE TABLE live_sessions (
+		session_set TEXT NOT NULL REFERENCES session_sets(id) ON DELETE CASCADE,
+		id TEXT NOT NULL,
+		position INTEGER NOT NULL CHECK (position >= 0),
+		created_at INTEGER,
+		last_activity_at INTEGER,
+		record TEXT NOT NULL CHECK (json_valid(record) AND json_type(record) = 'object'),
+		PRIMARY KEY (session_set, id),
+		UNIQUE (session_set, position)
+	) STRICT;
+	CREATE INDEX live_sessions_recent ON live_sessions(
+		session_set, coalesce(last_activity_at, created_at) DESC, position
+	);
+	CREATE INDEX live_sessions_pane ON live_sessions(
+		session_set, json_extract(record, '$.herdr_pane')
+	) WHERE json_extract(record, '$.herdr_pane') IS NOT NULL;
+	PRAGMA user_version = 3;
+`
+
 func workspaceStateVersion(tx *sql.Tx) (int, error) {
 	var version int
 	err := tx.QueryRow("PRAGMA user_version").Scan(&version)
-	if err == nil && (version < 0 || version > 2) {
+	if err == nil && (version < 0 || version > workspaceStateSchemaVersion) {
 		err = errors.New("unsupported workspace database schema version")
 	}
 	return version, err
 }
 
 func writeWorkspaceState(root string, apply func(*sql.Tx) error) error {
-	db, err := openWorkspaceState(root, true)
+	if _, err := verifyWorkspaceStateFile(root, true); err != nil {
+		return err
+	}
+	db, err := openWorkspaceState(root)
 	if err != nil {
 		return err
 	}
@@ -124,6 +221,11 @@ func writeWorkspaceState(root string, apply func(*sql.Tx) error) error {
 			return err
 		}
 	}
+	if version < 3 {
+		if _, err := tx.Exec(workspaceLiveSessionSchema); err != nil {
+			return err
+		}
+	}
 	if err := apply(tx); err != nil {
 		return err
 	}
@@ -131,12 +233,12 @@ func writeWorkspaceState(root string, apply func(*sql.Tx) error) error {
 }
 
 func readWorkspaceState(root string, read func(*sql.Tx) error) error {
-	db, err := openWorkspaceState(root, false)
+	pool, err := acquireWorkspaceReadPool(root)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
-	tx, err := db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	defer pool.release()
+	tx, err := pool.db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err
 	}

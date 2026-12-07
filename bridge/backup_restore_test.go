@@ -1349,11 +1349,15 @@ func TestBackupRebindRestoresProjectProfilesAndConnections(t *testing.T) {
 		*registry.Profiles[2].OriginalPaths["CODEX_HOME"] != oldOther {
 		t.Fatal("an unrestored existing client was trusted or its original path changed")
 	}
-	raw := backupFixtureMustRead(t, filepath.Join(root, "sessions.json"))
-	var sessions []session
-	if err := json.Unmarshal([]byte(raw), &sessions); err != nil {
+	set, err := readSessionSet(root)
+	if err != nil {
 		t.Fatal(err)
 	}
+	rows, err := exportLiveSessions(root, set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions := rows.records
 	got, gotClaude, gotAGY := sessions[0], sessions[1], sessions[2]
 	if got.Profile.WorkspaceID != result.TargetWorkspaceID || got.WorkingDirectory != newProject ||
 		got.CodexHome != c.Home || len(got.Candidates) != 1 || got.Candidates[0].Directory != newProject ||
@@ -1361,7 +1365,7 @@ func TestBackupRebindRestoresProjectProfilesAndConnections(t *testing.T) {
 		got.RunnerPID != 0 || got.ProcessGroup != 0 || got.CodexServerPID != 0 || got.HerdrSocket != "" ||
 		got.HerdrAgentName != "" || got.CodexServerSocket != "" || got.CodexServerSocketID != "" || got.StopRequested || got.Ended != nil ||
 		got.RunToken != codex.RunToken || got.HerdrSocketIdentity != codex.HerdrSocketIdentity || got.HerdrTab != codex.HerdrTab || got.HerdrPane != codex.HerdrPane ||
-		got.LastExitAt == nil || !got.LastExitAt.Equal(start) || len(got.Overrides) != 1 || !strings.Contains(raw, "\"future_field\": 42") {
+		got.LastExitAt == nil || !got.LastExitAt.Equal(start) || len(got.Overrides) != 1 || string(rows.extras[got.ID]["future_field"]) != "42" {
 		t.Fatalf("incorrect rebound session: %#v", got)
 	}
 	projectID, err := observedDirectoryIdentity(newProject)

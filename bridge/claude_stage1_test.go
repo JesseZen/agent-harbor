@@ -391,7 +391,7 @@ func TestClaudeEnvironmentEvidenceAndProcessMatch(t *testing.T) {
 		!reflect.DeepEqual(evidence.ConnectionEnv, wantConnectionEnv) {
 		t.Fatalf("unexpected Claude evidence: %+v", evidence)
 	}
-	raw, err := os.ReadFile(filepath.Join(f.state, "sessions.json"))
+	raw, err := os.ReadFile(workspaceStatePath(f.state))
 	if err != nil {
 		t.Fatal(err)
 	}

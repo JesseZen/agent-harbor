@@ -1306,7 +1306,7 @@ printf 'empty\n' >> %q
 			time.Sleep(40 * time.Millisecond)
 		}
 
-		sessionsPath := filepath.Join(stateDir, "sessions.json")
+		sessionsPath := workspaceStatePath(stateDir)
 		infoBefore, err := os.Stat(sessionsPath)
 		if err != nil {
 			t.Fatal(err)
@@ -1327,7 +1327,7 @@ printf 'empty\n' >> %q
 			t.Fatal(err)
 		}
 		if !infoBefore.ModTime().Equal(infoDuringB.ModTime()) {
-			t.Fatalf("suppressed subagent B rewrote unchanged sessions.json (%v -> %v)", infoBefore.ModTime(), infoDuringB.ModTime())
+			t.Fatalf("suppressed subagent B rewrote unchanged SQLite state (%v -> %v)", infoBefore.ModTime(), infoDuringB.ModTime())
 		}
 
 		// Workflow C reports PreInvocation while statusLine still remains on conv-main-a.

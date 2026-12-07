@@ -243,6 +243,7 @@ func TestCandidateVerifiedInWindowSwitchFollowsAndRecordsHistory(t *testing.T) {
 
 func TestCandidateDuplicateActiveConversationMarksConflict(t *testing.T) {
 	b := newTestBridge(t)
+	seedLegacySessionStore(t, filepath.Join(b.root, "bridge"))
 	if out, err := b.command("sessions"); err != nil {
 		t.Fatal(out, err)
 	}
@@ -306,6 +307,7 @@ func TestCandidateDuplicateActiveConversationMarksConflict(t *testing.T) {
 
 func TestCandidateStopWaitsForFinalExitBookkeeping(t *testing.T) {
 	b := newTestBridge(t)
+	seedLegacySessionStore(t, filepath.Join(b.root, "bridge"))
 	if out, err := b.command("sessions"); err != nil {
 		t.Fatal(out, err)
 	}
@@ -440,6 +442,7 @@ else echo '{"result":{"pane":{}}}'; fi
 
 func TestCandidateRepeatedOfficialObservationPreservesStopApproval(t *testing.T) {
 	b := newTestBridge(t)
+	seedLegacySessionStore(t, filepath.Join(b.root, "bridge"))
 	if out, err := b.command("sessions"); err != nil {
 		t.Fatal(out, err)
 	}
@@ -522,6 +525,7 @@ esac
 
 func TestCandidateResumePreservesVerifiedIdentityWithoutHookReport(t *testing.T) {
 	b := newTestBridge(t)
+	seedLegacySessionStore(t, filepath.Join(b.root, "bridge"))
 	if out, err := b.command("sessions"); err != nil {
 		t.Fatal(out, err)
 	}

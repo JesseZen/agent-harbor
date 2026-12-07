@@ -52,7 +52,7 @@ func TestDeleteHistoryRefusesUnconfirmedChangedOrUnverifiedConversation(t *testi
 				t.Fatal("history changed", err)
 			}
 			root, _ := bridgeHome()
-			if _, err := os.Stat(filepath.Join(root, "sessions.json")); err != nil {
+			if _, err := os.Stat(workspaceStatePath(root)); err != nil {
 				t.Fatal(err)
 			}
 		})

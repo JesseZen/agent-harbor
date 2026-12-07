@@ -248,35 +248,17 @@ func TestStoppedPreviewCleanupOnDelete(t *testing.T) {
 	if err := os.Chmod(snapDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	// If sessions.json fails to write after staging, rollback must restore the snapshot intact.
+	// A rejected SQLite update must restore the staged preview intact.
 	snapPathB := filepath.Join(snapDir, idB+".json")
 	origBytesB, err := os.ReadFile(snapPathB)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sessionsPath := filepath.Join(root, "sessions.json")
-	savedSessionsBytes, err := os.ReadFile(sessionsPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeErr := withSessions(func(all []session) ([]session, error) {
-		if err := os.Remove(sessionsPath); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Mkdir(sessionsPath, 0700); err != nil {
-			t.Fatal(err)
-		}
-		return []session{}, nil
+	writeErr := withSessions(func([]session) ([]session, error) {
+		return []session{{ID: "invalid", Version: 3}}, nil
 	})
 	if writeErr == nil {
-		t.Fatal("expected writeStateFile to fail when sessions.json is replaced by a directory")
-	}
-	// Restore sessions.json for subsequent checks and verify snapshot B was rolled back untouched.
-	if err := os.Remove(sessionsPath); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(sessionsPath, savedSessionsBytes, 0600); err != nil {
-		t.Fatal(err)
+		t.Fatal("invalid Session update unexpectedly committed")
 	}
 	restoredBytesB, err := os.ReadFile(snapPathB)
 	if err != nil || string(restoredBytesB) != string(origBytesB) {
@@ -334,8 +316,8 @@ func TestStoppedPreviewReconcilesCrashedStagedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Any subsequent withSessions read reconciles all four cases.
-	if _, err := getSession(idKeep); err != nil {
+	// Listing Sessions reconciles all four cases.
+	if _, err := listSavedSessions(); err != nil {
 		t.Fatal(err)
 	}
 	if data, err := os.ReadFile(filepath.Join(dir, idKeep+".json")); err != nil || !strings.Contains(string(data), "restored") {

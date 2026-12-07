@@ -125,14 +125,9 @@ func readSessionCheckpoint(ctx context.Context, path string, expected int) (work
 			return workspaceSessionRows{}, errors.New("workspace session row does not match its session ID")
 		}
 		sessions.records = append(sessions.records, record)
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &fields); err != nil {
+		fields, err := decodeSessionExtras(raw)
+		if err != nil {
 			return workspaceSessionRows{}, err
-		}
-		for name := range fields {
-			if knownSessionJSONKeys[name] {
-				delete(fields, name)
-			}
 		}
 		if len(fields) != 0 {
 			if sessions.extras == nil {
@@ -148,4 +143,17 @@ func readSessionCheckpoint(ctx context.Context, path string, expected int) (work
 		return workspaceSessionRows{}, errors.New("session count differs from the snapshot manifest")
 	}
 	return sessions, nil
+}
+
+func decodeSessionExtras(raw []byte) (map[string]json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, err
+	}
+	for name := range fields {
+		if knownSessionJSONKeys[name] {
+			delete(fields, name)
+		}
+	}
+	return fields, nil
 }

@@ -402,15 +402,22 @@ func writeRestoreSessions(path string, sessions []session, extras map[string]map
 
 func rebindArchivedProfiles(root, next string, registry profileRegistry, result *restoreResult) error {
 	path := filepath.Join(next, "sessions.json")
-	var sessions []session
-	data, err := os.ReadFile(path)
+	var rows workspaceSessionRows
+	set, err := readSessionSet(next)
 	if err == nil {
-		if err := json.Unmarshal(data, &sessions); err != nil {
+		rows, err = exportLiveSessions(root, set)
+		if err != nil {
+			return err
+		}
+	} else if os.IsNotExist(err) {
+		rows, err = (backupStager{ctx: context.Background(), root: next}).captureSessionRows()
+		if err != nil {
 			return err
 		}
 	} else if !os.IsNotExist(err) {
 		return err
 	}
+	sessions := rows.records
 	result.ReboundProfiles, result.RestoredSessions = len(registry.Profiles), len(sessions)
 	type clientRebind struct{ before, after profileClientHome }
 	clients := map[string]clientRebind{}
@@ -431,12 +438,14 @@ func rebindArchivedProfiles(root, next string, registry profileRegistry, result 
 		}
 	}
 	if len(clients) == 0 {
+		if set != "" {
+			return rows.install(root, next)
+		}
 		return nil
 	}
 	if err := writeRestoreJSON(filepath.Join(next, "profiles.json"), registry); err != nil {
 		return err
 	}
-	extras := extractUnknownSessionFields(data, sessions)
 	changed := false
 	for i := range sessions {
 		s := &sessions[i]
@@ -459,10 +468,13 @@ func rebindArchivedProfiles(root, next string, registry profileRegistry, result 
 			}
 		}
 	}
+	if set != "" {
+		return rows.install(root, next)
+	}
 	if !changed {
 		return nil
 	}
-	return writeRestoreSessions(path, sessions, extras)
+	return writeRestoreSessions(path, sessions, rows.extras)
 }
 
 func restoredProfileCredentialsPresent(next, profileID string, client profileClientHome) bool {

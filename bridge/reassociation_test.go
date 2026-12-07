@@ -11,6 +11,7 @@ import (
 
 func TestLegacyReassociationExplicitReview(t *testing.T) {
 	b := newTestBridge(t)
+	seedLegacySessionStore(t, filepath.Join(b.root, "bridge"))
 	if out, err := b.command("create", "--dir", b.project); err != nil {
 		t.Fatal(out, err)
 	}

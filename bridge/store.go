@@ -61,7 +61,7 @@ type session struct {
 	IdentityWarning      string              `json:"identity_warning,omitempty"`
 	NotifyWarning        string              `json:"notify_warning,omitempty"`
 	LastActivityAt       *time.Time          `json:"last_activity_at,omitempty"`
-	Version              int                 `json:"version"`
+	Version              int                 `json:"version"` // Session record format, independent of the database schema.
 	Name                 string              `json:"name"`
 	AutoNamePending      bool                `json:"auto_name_pending,omitempty"`
 	AutoNameSync         bool                `json:"auto_name_sync,omitempty"`
@@ -190,7 +190,20 @@ func ensureHomeForOpen(root string, firstRun bool) error {
 	return nil
 }
 
-// withSessions serializes readers and writers; a successful update is atomic.
+func lockSessionStore(root string, mode int) (*os.File, error) {
+	lock, err := openRestoreLock(filepath.Join(root, "sessions.lock"), true)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(lock.Fd()), mode); err != nil {
+		lock.Close()
+		return nil, err
+	}
+	return lock, nil
+}
+
+// withSessions coordinates Session mutations with restore and the preview
+// files. SQLite makes the row changes durable in one transaction.
 func withSessions(update func([]session) ([]session, error)) error {
 	root, err := bridgeHome()
 	if err != nil {
@@ -199,16 +212,48 @@ func withSessions(update func([]session) ([]session, error)) error {
 	if err := ensureHome(root); err != nil {
 		return err
 	}
-	lock, err := os.OpenFile(filepath.Join(root, "sessions.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	lock, err := lockSessionStore(root, syscall.LOCK_EX)
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+	if err := checkSessionRestoreAccess(root); err != nil {
 		return err
 	}
-	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
 
+	set, err := readSessionSet(root)
+	if err == nil {
+		return updateLiveSessions(root, set, update)
+	}
+	if !os.IsNotExist(err) {
+		return err
+	}
+	// Existing JSON workspaces may still have writers from earlier releases.
+	// A completed restore can switch them under the workspace maintenance lock.
+	legacy, err := hasLegacySessionStore(root)
+	if err != nil {
+		return err
+	}
+	if legacy {
+		return updateLegacySessions(root, update)
+	}
+	next, err := update([]session{})
+	if err != nil || len(next) == 0 {
+		return err
+	}
+	return (workspaceSessionRows{records: next}).install(root, root)
+}
+
+func hasLegacySessionStore(root string) (bool, error) {
+	for _, rel := range []string{"sessions.json", "session_organization.json", "session_responses.json"} {
+		if _, err := os.Lstat(filepath.Join(root, rel)); !os.IsNotExist(err) {
+			return err == nil, err
+		}
+	}
+	return false, nil
+}
+
+func updateLegacySessions(root string, update func([]session) ([]session, error)) error {
 	path := filepath.Join(root, "sessions.json")
 	data, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
@@ -237,20 +282,11 @@ func withSessions(update func([]session) ([]session, error)) error {
 	formats.restore(sessions)
 	migrated := false
 	for i := range sessions {
-		if sessions[i].Version > 3 {
-			return errors.New("session state version is newer than this Harbor")
+		version := sessions[i].Version
+		if err := normalizeSessionVersion(&sessions[i]); err != nil {
+			return err
 		}
-		if sessions[i].Version < 2 {
-			sessions[i].Version = 2
-			sessions[i].Name = filepath.Base(sessions[i].WorkingDirectory) + " · " + sessions[i].Mode
-			if sessions[i].CodexSessionID != "" {
-				sessions[i].ConversationIDSource = "legacy-unverified"
-			}
-			if sessions[i].ReportedCodexID != "" && sessions[i].ReportedCodexID != sessions[i].CodexSessionID {
-				sessions[i].CandidateIDs = []string{sessions[i].ReportedCodexID}
-			}
-			migrated = true
-		}
+		migrated = migrated || version != sessions[i].Version
 	}
 	// Persist migrations while holding the same lock, including read-only calls.
 	if migrated {
@@ -298,6 +334,24 @@ func withSessions(update func([]session) ([]session, error)) error {
 		return err
 	}
 	return pruneRemovedSessionOrg(root, before, next)
+}
+
+func normalizeSessionVersion(s *session) error {
+	if s.Version > 3 {
+		return errors.New("session state version is newer than this Harbor")
+	}
+	if s.Version >= 2 {
+		return nil
+	}
+	s.Version = 2
+	s.Name = filepath.Base(s.WorkingDirectory) + " · " + s.Mode
+	if s.CodexSessionID != "" {
+		s.ConversationIDSource = "legacy-unverified"
+	}
+	if s.ReportedCodexID != "" && s.ReportedCodexID != s.CodexSessionID {
+		s.CandidateIDs = []string{s.ReportedCodexID}
+	}
+	return nil
 }
 
 // writeStateFile replaces path atomically and durably so an interrupted
@@ -473,15 +527,23 @@ func getSession(id string) (session, error) {
 	if !validID(id) {
 		return session{}, errors.New("invalid bridge session ID")
 	}
+	root, err := bridgeHome()
+	if err != nil {
+		return session{}, err
+	}
+	s, live, err := lookupLiveSession(root, id)
+	if live || err != nil {
+		return s, err
+	}
 	var found session
-	err := withSessions(func(all []session) ([]session, error) {
+	err = withSessions(func(all []session) ([]session, error) {
 		for _, s := range all {
 			if s.ID == id {
 				found = s
 				return nil, nil
 			}
 		}
-		return nil, errors.New("session not found")
+		return nil, errSessionNotFound
 	})
 	return found, err
 }

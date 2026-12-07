@@ -74,7 +74,7 @@ func TestCreatePublishesCompleteIntentOnce(t *testing.T) {
 	for off := 0; off < n; {
 		e := (*syscall.InotifyEvent)(unsafe.Pointer(&buf[off]))
 		name := strings.TrimRight(string(buf[off+syscall.SizeofInotifyEvent:off+syscall.SizeofInotifyEvent+int(e.Len)]), "\x00")
-		if name == "sessions.json" {
+		if name == sessionSetPath {
 			writes++
 		}
 		off += syscall.SizeofInotifyEvent + int(e.Len)

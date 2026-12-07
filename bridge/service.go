@@ -180,21 +180,10 @@ func (h harborService) ListContext(ctx context.Context) ([]sessionView, error) {
 	return h.list(ctx, true)
 }
 func (harborService) list(ctx context.Context, backgroundHealth bool) ([]sessionView, error) {
-	var all []session
-	err := withSessions(func(records []session) ([]session, error) { all = append([]session{}, records...); return nil, nil })
+	all, err := listSavedSessions()
 	if err != nil {
 		return nil, err
 	}
-	sort.SliceStable(all, func(i, j int) bool {
-		a, b := all[i].CreatedAt, all[j].CreatedAt
-		if all[i].LastActivityAt != nil {
-			a = *all[i].LastActivityAt
-		}
-		if all[j].LastActivityAt != nil {
-			b = *all[j].LastActivityAt
-		}
-		return a.After(b)
-	})
 	views := make([]sessionView, 0, len(all))
 	for _, s := range all {
 		v := sessionView{session: s}
@@ -254,9 +243,16 @@ func normalizeFilterDirectory(path string) string {
 	return filepath.Clean(abs)
 }
 
-func (harborService) listFiltered(ctx context.Context, filter sessionListFilter) ([]sessionView, error) {
-	var all []session
-	err := withSessions(func(records []session) ([]session, error) { all = append([]session{}, records...); return nil, nil })
+func listSavedSessions() ([]session, error) {
+	root, err := bridgeHome()
+	if err != nil {
+		return nil, err
+	}
+	all, live, err := readLiveSessionList(root, true)
+	if live || err != nil {
+		return all, err
+	}
+	err = withSessions(func(records []session) ([]session, error) { all = records; return nil, nil })
 	if err != nil {
 		return nil, err
 	}
@@ -270,6 +266,14 @@ func (harborService) listFiltered(ctx context.Context, filter sessionListFilter)
 		}
 		return a.After(b)
 	})
+	return all, nil
+}
+
+func (harborService) listFiltered(ctx context.Context, filter sessionListFilter) ([]sessionView, error) {
+	all, err := listSavedSessions()
+	if err != nil {
+		return nil, err
+	}
 	stubs := make([]sessionView, 0, len(all))
 	for _, s := range all {
 		stubs = append(stubs, sessionView{session: s})
@@ -383,11 +387,26 @@ func (h harborService) GetContext(ctx context.Context, id string) (sessionView, 
 }
 func (h harborService) get(ctx context.Context, id string, cached bool) (sessionView, error) {
 	var all []session
-	err := withSessions(func(records []session) ([]session, error) { all = append([]session{}, records...); return nil, nil })
-	if err != nil {
-		return sessionView{}, err
-	}
 	isExternal := strings.HasPrefix(id, "external:")
+	var live bool
+	if !isExternal {
+		root, err := bridgeHome()
+		if err != nil {
+			return sessionView{}, err
+		}
+		all, live, err = readLiveSessionPaneScope(root, id)
+		if errors.Is(err, errSessionNotFound) {
+			return sessionView{}, errors.New("session no longer available; refresh")
+		}
+		if err != nil {
+			return sessionView{}, err
+		}
+	}
+	if !live {
+		if err := withSessions(func(records []session) ([]session, error) { all = records; return nil, nil }); err != nil {
+			return sessionView{}, err
+		}
+	}
 	if !isExternal {
 		var target *session
 		for i := range all {

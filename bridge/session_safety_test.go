@@ -50,6 +50,7 @@ func TestResponsesFormatSurvivesOldPaneRewriteBeforeLaunch(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root := filepath.Join(t.TempDir(), "bridge")
 			t.Setenv("AGENT_HARBOR_BRIDGE_HOME", root)
+			seedLegacySessionStore(t, root)
 			const model = "aihub/gpt-6.2-sol"
 			draft := sessionDraft{Directory: t.TempDir(), Client: "codex", Connection: "magpie", Model: model, ResponsesFormat: tc.format}
 			if err := draft.resolveResponsesFormat(true); err != nil {

@@ -13,6 +13,7 @@ import (
 func reviewFixture(t *testing.T) (testBridge, harborService, session) {
 	t.Helper()
 	b := newTestBridge(t)
+	seedLegacySessionStore(t, filepath.Join(b.root, "bridge"))
 	for _, e := range b.env {
 		if k, v, ok := strings.Cut(e, "="); ok {
 			t.Setenv(k, v)

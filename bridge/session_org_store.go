@@ -80,6 +80,11 @@ func readSessionOrg(root string) (sessionOrgFile, error) {
 }
 
 func setSessionOrgState(root, id string, state sessionOrgState) error {
+	// The caller already holds the Session store lock. Pin and Archive are
+	// published by the same SQL transaction as the rest of the Session.
+	if _, err := readSessionSet(root); !os.IsNotExist(err) {
+		return err
+	}
 	_, err := withSessionOrg(root, func(entries map[string]sessionOrgState) bool {
 		if !state.Pinned && !state.Archived {
 			if _, exists := entries[id]; !exists {

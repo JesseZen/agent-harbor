@@ -1809,6 +1809,9 @@ def main():
         assert target_ws_id and target_ws_id != source_ws_id, xhost_res
         assert xhost_res["write_authorized"] is False, xhost_res
         assert xhost_res["restored_sessions"] == 3, xhost_res
+        assert (bridge_2 / "session-set").is_file()
+        assert (bridge_2 / "runtime/workspace.sqlite").is_file()
+        assert not (bridge_2 / "sessions.json").exists()
 
         b2_cfg = json.loads((bridge_2 / "backup/backup.json").read_text(encoding="utf-8"))
         assert b2_cfg["write_authorized"] is False and b2_cfg["schedule_minutes"] == 0, b2_cfg

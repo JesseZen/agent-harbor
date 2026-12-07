@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 )
 
 const (
@@ -93,9 +92,8 @@ func emptyFirstRunWorkspace(root, remoteID string, remoteShell, submitted, resto
 			name == "magpie.lock" || name == restoreCLIClientsPath || name == "cli-update-cache.json" ||
 			name == "cli-clients.lock" || name == "cli-update-cache.lock" ||
 			remoteShell && (name == "remote-context.json" || name == "remote-prepare.lock")) && entry.Type().IsRegular():
-		case name == "sessions.json" && entry.Type().IsRegular():
-			var sessions []session
-			if err := readRestoreJSON(filepath.Join(root, name), &sessions); err != nil || len(sessions) != 0 {
+		case (name == "sessions.json" || name == sessionSetPath) && entry.Type().IsRegular():
+			if sessions, err := readRestoreSessionRecords(root, root); err != nil || len(sessions) != 0 {
 				return false, err
 			}
 		case name == "profiles.json" && remoteID != "" && entry.Type().IsRegular():

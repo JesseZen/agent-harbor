@@ -668,6 +668,7 @@ func TestWaitForOpenedPaneReadyBlockedAndStartError(t *testing.T) {
 func TestResumePaneGuardsAndHappyPath(t *testing.T) {
 	const conversation = "01912345-6789-7abc-8def-0123456789ab"
 	b := newTestBridge(t)
+	seedLegacySessionStore(t, filepath.Join(b.root, "bridge"))
 	bridgeRoot := filepath.Join(b.root, "bridge")
 	if err := os.MkdirAll(bridgeRoot, 0700); err != nil {
 		t.Fatal(err)
@@ -1327,6 +1328,7 @@ exit 0
 
 func TestNewAndResumePaneAGYOutsideHerdrEnvOptionsRecoveryAndJSON(t *testing.T) {
 	b := newTestBridge(t)
+	seedLegacySessionStore(t, filepath.Join(b.root, "bridge"))
 	bridgeRoot := filepath.Join(b.root, "bridge")
 	if err := os.MkdirAll(bridgeRoot, 0700); err != nil {
 		t.Fatal(err)

@@ -722,7 +722,7 @@ func TestClaudeStage3PaneGatewayKeyHandoff(t *testing.T) {
 					}
 					assertClaudeStage3Settings(t, f, launched, f.resolve(t, *launched.Profile), tc.wantToken, uuid)
 					if tc.callerKey != "" {
-						if data, err := os.ReadFile(filepath.Join(f.state, "sessions.json")); err != nil || bytes.Contains(data, []byte(tc.wantToken)) {
+						if data, err := os.ReadFile(workspaceStatePath(f.state)); err != nil || bytes.Contains(data, []byte(tc.wantToken)) {
 							t.Fatalf("session store did not keep the gateway key private: %v", err)
 						}
 					}

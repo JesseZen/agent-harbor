@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -301,17 +300,7 @@ func ensureSidebarObserverRunning(root string, env []string, executable string) 
 }
 
 func readSessionsReadOnly(root string) []session {
-	if root == "" {
-		return nil
-	}
-	data, err := os.ReadFile(filepath.Join(filepath.Clean(root), "sessions.json"))
-	if err != nil || len(data) == 0 {
-		return nil
-	}
-	var sessions []session
-	if err := json.Unmarshal(data, &sessions); err != nil {
-		return nil
-	}
+	sessions, _ := readAllSessionRecordsReadOnly(root)
 	return sessions
 }
 

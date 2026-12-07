@@ -11,6 +11,7 @@ import (
 
 func TestLegacySessionIsMigratedWithoutLosingConversation(t *testing.T) {
 	b := newTestBridge(t)
+	seedLegacySessionStore(t, filepath.Join(b.root, "bridge"))
 	b.sessions()
 	path := filepath.Join(b.root, "bridge", "sessions.json")
 	legacy := `[{"id":"0123456789abcdef0123456789abcdef","working_directory":` + mustJSON(b.project) + `,"cli":"codex","mode":"local","codex_session_id":"01912345-6789-7abc-8def-0123456789ab","recovery":"ready","started":true,"created_at":"2026-11-11T00:00:00Z"}]`
@@ -127,6 +128,7 @@ func TestVerifyAndRemoveYesWithEOF(t *testing.T) {
 
 func TestNewerSessionStoreIsPreserved(t *testing.T) {
 	b := newTestBridge(t)
+	seedLegacySessionStore(t, filepath.Join(b.root, "bridge"))
 	b.sessions()
 	path := filepath.Join(b.root, "bridge", "sessions.json")
 	data := []byte(`[{"version":4,"id":"0123456789abcdef0123456789abcdef"}]`)

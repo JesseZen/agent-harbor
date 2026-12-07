@@ -127,6 +127,9 @@ func (h harborService) RestoreReplacementArchive(ctx context.Context, jobID, rol
 			}
 		}
 	}
+	if !slices.Contains(paths, sessionSetPath) {
+		paths = append(paths, sessionSetPath)
+	}
 	nextRegistry, err := readRestoreRegistry(next)
 	if err != nil || nextRegistry.WorkspaceID != targetWorkspaceID {
 		return result, errors.New("rollback archive does not belong to the current workspace")
@@ -145,6 +148,9 @@ func (h harborService) RestoreReplacementArchive(ctx context.Context, jobID, rol
 		return result, err
 	}
 	if err := tx.lockCommit(ctx, manifest, target); err != nil {
+		return result, err
+	}
+	if err := pruneUnreferencedSessionSets(root); err != nil {
 		return result, err
 	}
 	if err := tx.prepareSwitch(result, rollbackJobID, paths); err != nil {

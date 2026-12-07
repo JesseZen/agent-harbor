@@ -572,7 +572,7 @@ func TestFreshRestoreDetachedCrashAndReceipt(t *testing.T) {
 		backupFixtureMustRead(t, filepath.Join(base, "swap-phase")) != freshRestoreSwitching {
 		t.Fatalf("worker did not persist extracting and switching phases: %+v / %v", extracting, err)
 	}
-	freshTestAbsent(t, backupConfigPath(root), backupRepoKeyPath(root), freshRestoreStageDir(root))
+	freshTestAbsent(t, backupConfigPath(root), backupRepoKeyPath(root), freshRestoreStageDir(root), filepath.Join(root, sessionSetPath))
 	if status, err := h.FirstRunStatus(); err != nil || status.State != firstRunPending || !status.ShowWelcome || status.RestoreRunning {
 		t.Fatalf("first run should be retryable: %+v / %v", status, err)
 	}
@@ -615,7 +615,11 @@ func TestFreshRestoreDetachedCrashAndReceipt(t *testing.T) {
 		backupFixtureMustRead(t, readme) != "from snapshot" {
 		t.Fatalf("committed workspace: %+v / %v", reg, err)
 	}
-	freshTestAbsent(t, freshRestoreStageDir(root), filepath.Join(root, replaceArchivesRel))
+	freshTestAbsent(t, freshRestoreStageDir(root), filepath.Join(root, replaceArchivesRel), filepath.Join(root, "sessions.json"))
+	records, err := listSavedSessions()
+	if err != nil || len(records) != 1 || records[0].ID != strings.Repeat("b", 32) || records[0].WorkingDirectory != project {
+		t.Fatalf("recovered receipt did not publish rebound SQLite sessions: %+v / %v", records, err)
+	}
 	if key := backupFixtureMustRead(t, backupRepoKeyPath(root)); key != string(req.PasswordFromStdin) {
 		t.Fatal("committed restore did not save the explicitly requested repository key")
 	}

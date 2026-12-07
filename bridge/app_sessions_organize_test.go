@@ -800,6 +800,7 @@ func TestSessionsPinArchiveSurviveOldPaneRewritingSessionsJSON(t *testing.T) {
 	bridgeDir := filepath.Join(root, "bridge")
 	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", bridgeDir)
 	t.Setenv("HERDR_SOCKET_PATH", "")
+	seedLegacySessionStore(t, bridgeDir)
 
 	idA := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa01"
 	idB := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb02"
@@ -912,6 +913,7 @@ func TestStorePreservesUnknownSessionJSONFields(t *testing.T) {
 	root := t.TempDir()
 	bridgeDir := filepath.Join(root, "bridge")
 	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", bridgeDir)
+	seedLegacySessionStore(t, bridgeDir)
 
 	id := "cccccccccccccccccccccccccccccc03"
 	if err := withSessions(func([]session) ([]session, error) {
@@ -1088,16 +1090,16 @@ func TestIdentityCandidateSkipsDiskWriteWhenUnchanged(t *testing.T) {
 	}
 
 	// Start identity capture when initial report is empty (so first 1s tick captures convID,
-	// and subsequent 1s ticks observe the exact same convID and must NOT rewrite sessions.json).
+	// and subsequent ticks observe the same convID without rewriting the database).
 	stateFile := filepath.Join(root, "herdr-calls")
 	scriptWithFirstEmpty := fmt.Sprintf(`#!/bin/sh
 if [ ! -f %q ]; then
   touch %q
-  echo '{"pane":{}}'
+  echo '{"result":{"pane":{}}}'
   exit 0
 fi
 cat <<'EOF'
-{"pane":{"agent_session":{"source":"herdr:codex","agent":"codex","kind":"id","value":"%s"}}}
+{"result":{"pane":{"agent_session":{"source":"herdr:codex","agent":"codex","kind":"id","value":"%s"}}}}
 EOF
 `, stateFile, stateFile, convID)
 	if err := os.WriteFile(fakeHerdr, []byte(scriptWithFirstEmpty), 0o700); err != nil {
@@ -1111,27 +1113,32 @@ EOF
 	defer func() { _ = finish() }()
 
 	// Wait for the first 1s tick to observe convID and persist it.
-	sessionsPath := filepath.Join(bridgeDir, "sessions.json")
+	sessionsPath := workspaceStatePath(bridgeDir)
+	observed := false
 	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
 		cur, err := getSession(id)
 		if err == nil && cur.Conversation != nil && cur.Conversation.Reference.Value == convID && cur.Conversation.Status == "observed" {
+			observed = true
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+	if !observed {
+		t.Fatal("the identity observer did not record the fixture Conversation")
 	}
 	info1, err := os.Stat(sessionsPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// Wait across >1.5s (at least one more 1s ticker sample) -> sessions.json must NOT be rewritten!
+	// Allow at least one more periodic observation.
 	time.Sleep(1600 * time.Millisecond)
 	info2, err := os.Stat(sessionsPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !os.SameFile(info1, info2) || !info1.ModTime().Equal(info2.ModTime()) {
-		t.Fatalf("identity observer rewrote unchanged sessions.json (mtime %v -> %v)", info1.ModTime(), info2.ModTime())
+		t.Fatalf("identity observer rewrote unchanged SQLite state (mtime %v -> %v)", info1.ModTime(), info2.ModTime())
 	}
 }

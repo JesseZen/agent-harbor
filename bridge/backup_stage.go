@@ -45,7 +45,7 @@ func restoreStateSwapPaths(m backupManifest, savePassword, saveBackendEnv, prese
 	if m.ManagedMagpie != nil && m.IncludeCredentials || preserveCredentials {
 		paths = append(append(paths, restoreMagpiePaths...), restoreMagpieRecord)
 	}
-	return paths
+	return append(paths, sessionSetPath)
 }
 
 func stagedRestoreSwapPaths(next string, m backupManifest, savePassword, preserveCredentials, keepCLIClients bool) ([]string, error) {
@@ -305,6 +305,26 @@ func (s backupStager) stageSessions() (workspaceSessionRows, error) {
 		}
 		return err
 	}); err != nil {
+		return workspaceSessionRows{}, err
+	}
+	if err := checkSessionRestoreAccess(s.root); err != nil {
+		return workspaceSessionRows{}, err
+	}
+	set, err := readSessionSet(s.root)
+	if err == nil {
+		if err := checkLiveSessionFiles(s.root); err != nil {
+			return workspaceSessionRows{}, err
+		}
+		if s.secrets.contains(workspaceStatePath(s.root)) || s.secrets.contains(filepath.Join(s.root, sessionSetPath)) {
+			return workspaceSessionRows{}, errors.New("session state overlaps a protected backup path")
+		}
+		sessions, err := exportLiveSessions(s.root, set)
+		if err != nil {
+			return workspaceSessionRows{}, err
+		}
+		return sessions, s.stageSessionPreviews()
+	}
+	if !os.IsNotExist(err) {
 		return workspaceSessionRows{}, err
 	}
 	sessions, err := s.captureSessionRows()

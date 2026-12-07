@@ -287,7 +287,7 @@ type stagedStoppedPreviewCleanup struct {
 }
 
 // stageRemovedStoppedPreviews moves snapshots of removed sessions aside within
-// the same private directory before sessions.json is replaced, so a failed
+// the same private directory before Session state is committed, so a failed
 // state write rolls back cleanly without losing snapshots and a cleanup error
 // fails before deleting the session record.
 func stageRemovedStoppedPreviews(root string, before, after []session) (*stagedStoppedPreviewCleanup, error) {
@@ -370,7 +370,7 @@ func (c *stagedStoppedPreviewCleanup) commit() error {
 
 // reconcileStagedStoppedPreviews resolves `.removing-*` files left behind by a
 // crash or post-rename sync error and removes orphaned `<session_id>.json`
-// snapshots whose sessions are no longer in sessions.json. Must be called while
+// snapshots whose sessions are no longer in the store. Must be called while
 // holding sessions.lock.
 func reconcileStagedStoppedPreviews(root string, sessions []session) {
 	dir, err := stoppedPreviewDir(root, false)
@@ -432,7 +432,27 @@ func (harborService) ReadStoppedPreview(ctx context.Context, target stoppedPrevi
 	if err != nil || current.RunToken != target.run || processGroupActive(current.ProcessGroup) || sessionLaunchPending(current) {
 		return previewSnapshot{}, false, nil
 	}
-	return loadStoppedPreview(root, target)
+	snapshot, found, err := loadStoppedPreview(root, target)
+	if found || err != nil {
+		return snapshot, found, err
+	}
+	dir, err := stoppedPreviewDir(root, false)
+	if err != nil {
+		return snapshot, false, nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return snapshot, false, nil
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".removing-"+target.id+"-") {
+			if err := withSessions(func([]session) ([]session, error) { return nil, nil }); err != nil {
+				return snapshot, false, err
+			}
+			return loadStoppedPreview(root, target)
+		}
+	}
+	return snapshot, false, nil
 }
 
 func observeSessionsOnSocket(ctx context.Context, socket string) ([]sessionView, error) {

@@ -44,6 +44,7 @@ func TestPreviousPaneReviewRefusesForegroundWorkAndChangedReview(t *testing.T) {
 	}()
 
 	s := session{Version: 2, ID: "0123456789abcdef0123456789abcdef", Name: "API", HerdrPane: "w1:p2", HerdrTab: "w1:t2", HerdrSocket: socket, HerdrSocketIdentity: "previous-server", Started: true}
+	seedLegacySessionStore(t, root)
 	if err := withSessions(func([]session) ([]session, error) { return []session{s}, nil }); err != nil {
 		t.Fatal(err)
 	}

@@ -34,6 +34,7 @@ func TestJoinedRecoveryUsesCodexSelectionWithoutHarborProfile(t *testing.T) {
 	}))
 	defer server.Close()
 	b := newTestBridge(t)
+	seedLegacySessionStore(t, filepath.Join(b.root, "bridge"))
 	b.sessions()
 	const id = "0123456789abcdef0123456789abcdef"
 	const thread = "01912345-6789-7abc-8def-0123456789ab"

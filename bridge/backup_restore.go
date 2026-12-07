@@ -421,6 +421,15 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
+	_, sessionSetErr := readSessionSet(root)
+	if sessionSetErr != nil && !os.IsNotExist(sessionSetErr) {
+		return result, sessionSetErr
+	}
+	if target.mode == restoreCrossHost || sessionSetErr == nil {
+		if err := stageRestoreSessionSet(ctx, root, next); err != nil {
+			return result, err
+		}
+	}
 	if target.mode == restoreReplace {
 		return result, tx.switchState()
 	}
@@ -444,6 +453,11 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 			}
 		}
 		return result, nil
+	}
+	if target.mode == restoreCrossHost || sessionSetErr == nil {
+		if err := writeStateFile(filepath.Join(tx.stage, sessionSwitchPending), nil); err != nil {
+			return result, err
+		}
 	}
 	tx.keepStage, err = swapRestoreState(root, next, tx.prev, manifest, opts.SavePassword, preserveCredentials, keepCLIClients, os.Rename)
 	tx.committed = err == nil
@@ -714,9 +728,8 @@ func classifyRestoreTargetMode(root string, m backupManifest, setup map[string]b
 		}
 	}
 	prepared := remote.ID != "" && t.initial["herdr"] && t.initial[".agent-harbor-bridge"]
-	if prepared && t.initial["sessions.json"] {
-		var existingSessions []session
-		if err := readRestoreJSON(filepath.Join(root, "sessions.json"), &existingSessions); err != nil || len(existingSessions) > 0 {
+	if prepared && (t.initial["sessions.json"] || t.initial[sessionSetPath]) {
+		if existingSessions, err := readRestoreSessionRecords(root, root); err != nil || len(existingSessions) > 0 {
 			return t, errors.New("restore target contains unrelated state; choose an empty Harbor workspace directory")
 		}
 	}
@@ -731,7 +744,7 @@ func classifyRestoreTargetMode(root string, m backupManifest, setup map[string]b
 		case prepared && (name == "herdr" || name == "runtime" || name == "profiles") && entry.IsDir():
 		case prepared && (name == "remote-context.json" || name == ".agent-harbor-bridge" ||
 			name == "onboarding.json" || name == "shortcuts.json" || name == "profiles.json" ||
-			name == "sessions.json" || name == "cli-clients.json" || name == "cli-update-cache.json" ||
+			name == "sessions.json" || name == sessionSetPath || name == "cli-clients.json" || name == "cli-update-cache.json" ||
 			name == "cli-clients.lock" || name == "cli-update-cache.lock" ||
 			name == "remote-prepare.lock" || name == "herdr-open.lock" ||
 			name == "profiles-init.lock" || name == "sessions.lock" ||
@@ -1359,8 +1372,8 @@ func checkRestoreQuiescent(ctx context.Context, root string, previous ...string)
 	roots := append([]string{root}, previous...)
 	var sessions []session
 	for _, dir := range roots {
-		var saved []session
-		if err := readRestoreJSON(filepath.Join(dir, "sessions.json"), &saved); err != nil && !os.IsNotExist(err) {
+		saved, err := readRestoreSessionRecords(root, dir)
+		if err != nil {
 			return err
 		}
 		sessions = append(sessions, saved...)
@@ -1450,8 +1463,8 @@ func (h harborService) restoreStopSessions(ctx context.Context, root string) ([]
 }
 
 func (h harborService) restoreRunningViews(ctx context.Context, root string) ([]sessionView, error) {
-	var saved []session
-	if err := readRestoreJSON(filepath.Join(root, "sessions.json"), &saved); err != nil && !os.IsNotExist(err) {
+	saved, err := readRestoreSessionRecords(root, root)
+	if err != nil {
 		return nil, err
 	}
 	// Listing a fresh workspace would initialize its session state.

@@ -210,6 +210,21 @@ and status use a workspace-owned Unix socket. Use
 with `--machine`. Repository passwords entered for the task are held in memory
 and passed to its worker on stdin.
 
+New workspaces and cross-host restores store their live Session records in the
+same SQLite database as the workspace operations. A restore stages rebound
+Sessions in a new set. The filesystem switch selects that set with its Profile
+registry, so a failed switch can restore the previous selection without
+replacing the operation history. A replacement rollback copies the archived
+Session set before making it active again. New Session changes, including Pin
+and Archive, commit together. Workspaces using the previous JSON store
+continue to support running writers from earlier releases.
+
+Live Session lookups use the Session ID index. The recent list sorts by last
+recorded activity, falls back to creation time when activity is unknown, and
+preserves saved order for equal timestamps. Backup checkpoints export the
+selected Session set, preserving its timestamps and excluding local workspace
+operations.
+
 ### Codex status line
 
 `Status line: Inherit` retains the Profile's native Codex footer or custom

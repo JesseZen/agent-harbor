@@ -12,6 +12,8 @@ full Go suite and `go vet` on Ubuntu for pull requests to `main` and pushes to
 `main`. It also checks Go formatting and workflow syntax, tests release
 planning, and scans Go dependencies for reachable vulnerabilities on supported
 targets. The `Harbor CI` result requires all of those checks.
+See [submitting changes](../../README.md#submitting-changes) for the PR and
+auto-merge workflow.
 
 For on-demand acceptance, run **Development checks** on the ref to test and
 select `all`, `go` or `upgrade`. The nightly run on `main` runs the live upgrade

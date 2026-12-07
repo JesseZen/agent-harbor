@@ -46,6 +46,49 @@ Run `ah version --check` to see the latest verified version and any notice for
 your installed version. The Sessions popup also shows matching release notices.
 See [release maintenance](distribution/README.md).
 
+## Submitting changes
+
+Send changes to protected `main` through a pull request. Start new work on a
+branch from the latest `origin/main`.
+
+```sh
+git fetch origin
+git switch -c feat/agy-statusline origin/main
+```
+
+If your commits are already on local `main`, run
+`git switch -c feat/agy-statusline` from there to carry them onto the new branch.
+Review `git log --oneline origin/main..HEAD` before publishing. For a batch of
+unrelated changes, you can push the whole batch to `integration/dev-batch` and
+open focused PRs from fresh branches based on `origin/main`. One coherent change
+can go in a single PR with many commits.
+
+After committing and running the relevant local tests, push the branch and open
+a PR targeting `main`.
+
+```sh
+git push -u origin HEAD
+gh pr create --base main --fill
+```
+
+GitHub runs **Development checks** for the PR. When the PR is ready to merge,
+choose **Enable auto-merge** on GitHub or run `gh pr merge --auto --squash` from
+the PR branch. The repository allows auto-merge on a per-PR basis. You can also
+merge manually once the required `Harbor CI` check passes.
+
+If another PR merges first, `main` may advance past your branch even when the
+changes touch different files. Use **Update branch** on GitHub or merge the
+latest `origin/main` into your PR branch and push it. Resolve any conflicts
+before pushing. Auto-merge waits for the updated branch and a passing
+`Harbor CI`. For dependent changes, merge the prerequisite PR first, then
+update the dependent branch.
+
+After a merge, `git fetch origin` refreshes your local `origin/main`. GitHub
+runs **Development checks** on the merged commit. Publishing a release is a
+separate manual workflow and requires that commit's own `Harbor CI` to pass.
+See [development checks](bridge/tests/README.md#development-checks) and the
+[release workflow](distribution/README.md#harbor-releases).
+
 ## Code and testing
 
 The active Go module is in `bridge/`. Go 1.26 is required. Run the tests relevant

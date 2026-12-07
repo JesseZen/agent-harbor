@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -110,6 +111,36 @@ func TestWorkspaceS3RetentionUsesPublishedPeriods(t *testing.T) {
 	if got := expiredWorkspaceCheckpoints(snapshots, retention, now); !slices.Equal(got, []string{"same-period", "expired"}) {
 		t.Fatalf("unexpected expiration plan: %v", got)
 	}
+}
+
+func FuzzWorkspaceS3RetentionIgnoresIncompleteCheckpoints(f *testing.F) {
+	f.Add([]byte{0, 0, 0}, uint8(1), uint8(0), uint8(0), uint8(0))
+	f.Add([]byte{0, 1, 1, 2, 3, 2}, uint8(2), uint8(1), uint8(4), uint8(2))
+	f.Fuzz(func(t *testing.T, tags []byte, last, hourly, daily, weekly uint8) {
+		tags = tags[:min(len(tags), 96)]
+		now := time.Date(2026, 1, 1, 0, 15, 0, 0, time.UTC)
+		retention := backupRetention{KeepLast: int(last % 8), KeepHourly: int(hourly % 8),
+			KeepDaily: int(daily % 8), KeepWeekly: int(weekly % 8)}
+		published := make([]resticBackupSnapshot, 0, len(tags))
+		mixed := []resticBackupSnapshot{{backupSnapshot: backupSnapshot{
+			ID: "future", Time: now.Add(time.Minute), Complete: true, Tags: []string{"manual", "0"},
+		}}}
+		for index, tag := range tags {
+			group := fmt.Sprint(tag % 4)
+			point := backupSnapshot{ID: fmt.Sprintf("%064x", index+1), Time: now.Add(-time.Duration(index) * 53 * time.Minute),
+				Complete: true, Tags: []string{"manual", group}}
+			published = append(published, resticBackupSnapshot{backupSnapshot: point})
+			pending := point
+			pending.ID, pending.Complete = fmt.Sprintf("%064x", index+len(tags)+1), false
+			point.Tags = []string{group, "manual", group}
+			mixed = append(mixed, resticBackupSnapshot{backupSnapshot: pending}, resticBackupSnapshot{backupSnapshot: point})
+		}
+		mixed = append(mixed, resticBackupSnapshot{backupSnapshot: backupSnapshot{ID: "unknown-time", Complete: true}})
+		want := expiredWorkspaceCheckpoints(published, retention, now)
+		if got := expiredWorkspaceCheckpoints(mixed, retention, now); !slices.Equal(got, want) {
+			t.Fatalf("an unpublished, future, or undated checkpoint or a reordered tag changed retention: got %v, want %v", got, want)
+		}
+	})
 }
 
 func TestWorkspaceS3PublicationDistinguishesConflictFromUnknownOutcome(t *testing.T) {

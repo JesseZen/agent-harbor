@@ -2,11 +2,107 @@ package main
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
 )
+
+func TestWorkspaceBackupQueueCredentialPolicy(t *testing.T) {
+	_, root, _ := backupTestWorkspaceSetup(t)
+	repository := "s3:https://localhost/fixture/checkpoints"
+	operation, generation, other := "0123456789abcdef0123456789abcdef", backupTestWorkspace, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	const (
+		needsCredentials = 1 << iota
+		callerConnected
+		hasUpload
+		scheduleEnabled
+		schedulerConnected
+	)
+	for _, scheduled := range []bool{false, true} {
+		for flags := range 1 << 5 {
+			t.Run(fmt.Sprintf("scheduled=%v/flags=%05b", scheduled, flags), func(t *testing.T) {
+				needs := flags&needsCredentials != 0
+				callerReady := flags&callerConnected != 0
+				hasCandidate := flags&hasUpload != 0
+				enabled := flags&scheduleEnabled != 0
+				schedulerReady := flags&schedulerConnected != 0
+
+				req := storedWorkspaceBackupRequest{
+					workspaceBackupRequest: workspaceBackupRequest{OperationID: operation},
+					NeedsCallerEnvironment: needs,
+				}
+				if scheduled {
+					req.ScheduleEpoch = generation
+				}
+				request, err := json.Marshal(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				active := ""
+				if enabled {
+					active = generation
+				} else if schedulerReady {
+					active = other
+				}
+				var candidate any
+				if hasCandidate {
+					candidate = []byte(`{"snapshot_id":"fixture"}`)
+				}
+				err = writeWorkspaceState(root, func(tx *sql.Tx) error {
+					if _, err := tx.Exec("DELETE FROM backup_jobs; DELETE FROM backup_schedule"); err != nil {
+						return err
+					}
+					if active != "" {
+						if _, err := tx.Exec("INSERT INTO backup_schedule VALUES (1, ?, ?, 10, 20, 5, 1)", active, repository); err != nil {
+							return err
+						}
+					}
+					_, err := tx.Exec("INSERT INTO backup_jobs (id, phase, repository, request, result) VALUES (?, 'running', ?, ?, ?)",
+						operation, repository, request, candidate)
+					return err
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				queue := workspaceBackupQueue{environment: make(map[string]map[string]string)}
+				if callerReady {
+					queue.environment[operation] = map[string]string{"AWS_ACCESS_KEY_ID": "caller"}
+				}
+				if schedulerReady {
+					queue.scheduleEpoch = active
+					queue.scheduleEnvironment = map[string]string{"AWS_ACCESS_KEY_ID": "scheduler"}
+				}
+				selected, env, err := queue.next(root)
+				ownsSchedule := scheduled && enabled && schedulerReady
+				// A stopped job can be skipped without credentials only
+				// when there is no previously granted publication to reconcile.
+				wantReady := !needs || callerReady || ownsSchedule || scheduled && !enabled && !hasCandidate
+				if !wantReady {
+					if !errors.Is(err, sql.ErrNoRows) {
+						t.Fatalf("a job ran with missing credentials: %+v / %v", selected, err)
+					}
+					return
+				}
+				if err != nil || selected.OperationID != operation {
+					t.Fatalf("a ready job did not run: %+v / %v", selected, err)
+				}
+				var credential string
+				switch {
+				case callerReady:
+					credential = "caller"
+				case ownsSchedule:
+					credential = "scheduler"
+				}
+				if env["AWS_ACCESS_KEY_ID"] != credential {
+					t.Fatalf("job used credentials from the wrong source: got %q, want %q", env["AWS_ACCESS_KEY_ID"], credential)
+				}
+			})
+		}
+	}
+}
 
 func TestWorkspaceScheduleOwnsOneDueOperation(t *testing.T) {
 	_, root, cfg := backupTestWorkspaceSetup(t)

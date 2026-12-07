@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Isolated end-to-end acceptance gate for Harbor backup, WebDAV cloud sync, rollback, and cross-host restore."""
+"""Isolated Harbor backup, rollback, and cross-host restore over WebDAV or native S3."""
 
 import argparse
 import errno
@@ -57,12 +57,16 @@ def parse_args():
     parser.add_argument("--herdr", required=True, type=pathlib.Path, help="Verified native herdr 0.9.5 binary")
     parser.add_argument("--restic", required=True, type=pathlib.Path, help="Real restic executable")
     parser.add_argument("--rclone", required=True, type=pathlib.Path, help="Real rclone executable")
+    parser.add_argument("--s3-endpoint", help="Disposable MinIO loopback URL with an empty harbor-e2e bucket")
     parser.add_argument("--sqlite3", type=pathlib.Path, default=None, help="Optional sqlite3 executable (defaults to PATH)")
     parser.add_argument("--codex", type=pathlib.Path, default=None, help="Optional native codex binary")
     parser.add_argument("--claude", type=pathlib.Path, default=None, help="Optional native claude binary")
     parser.add_argument("--magpie", type=pathlib.Path, default=None, help="Optional native magpie binary")
     parser.add_argument("--work-root", type=pathlib.Path, default=pathlib.Path("/tmp"), help="Parent directory for isolated fixture state")
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.s3_endpoint and not re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}", args.s3_endpoint):
+        parser.error("--s3-endpoint requires a disposable http://127.0.0.1:PORT endpoint")
+    return args
 
 
 def verify_executable(path: pathlib.Path, label: str) -> pathlib.Path:
@@ -571,6 +575,41 @@ def run_cmd(cmd, env, cwd, check=True, timeout=90, stdin_text=None):
     return res
 
 
+def interrupt_before_publication(harbor, restic, env, project, fixture):
+    marker = fixture / "unpublished-snapshot-id"
+    resume = fixture / "release-restic-dump"
+    shim = fixture / "pause-restic-dump"
+    os.mkfifo(resume, 0o600)
+    write_private_file(shim, (
+        "#!/bin/sh\n"
+        "if [ \"$3\" = dump ] && [ \"$4\" = --no-lock ]; then\n"
+        f"  printf '%s\\n' \"$5\" > {shlex.quote(str(marker))}\n"
+        f"  read -r _ < {shlex.quote(str(resume))}\n"
+        "  exit 78\n"
+        "fi\n"
+        f"exec {shlex.quote(str(restic))} \"$@\"\n"
+    ), mode=0o700)
+    env = dict(env, AGENT_HARBOR_RESTIC_BIN=str(shim))
+    with os.fdopen(os.open(resume, os.O_RDWR), "w") as gate:
+        proc = subprocess.Popen([harbor, "backup", "now", "--json"], env=env, cwd=project,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            deadline = time.monotonic() + 90
+            while time.monotonic() < deadline and proc.poll() is None:
+                snapshot = marker.read_text().strip() if marker.exists() else ""
+                if re.fullmatch(r"[0-9a-f]{64}", snapshot):
+                    proc.kill()
+                    assert proc.wait(timeout=10) == -signal.SIGKILL
+                    return snapshot
+                time.sleep(0.05)
+            raise RuntimeError(f"source backup did not reach the publication boundary (exit={proc.poll()})")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=10)
+            gate.write("release\n")
+
+
 def restic_env(base_env: dict[str, str], pw_file: pathlib.Path, rclone_conf: pathlib.Path | None = None) -> dict[str, str]:
     env = dict(base_env)
     for k in list(env):
@@ -770,14 +809,25 @@ def main():
         sqlite_ver = run_cmd([sqlite3_bin, "--version"], base_probe_env, root, timeout=15).stdout.strip()
         print(f"TOOLS verified: {herdr_ver} | {restic_ver} | {rclone_ver} | sqlite3 {sqlite_ver}", flush=True)
 
-        # Start loopback `rclone serve webdav` server on 127.0.0.1:0.
-        webdav_dir = root / "webdav-store"
-        webdav_env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(root / "webdav-home"), "TMPDIR": str(root / "webdav-tmp")}
-        (root / "webdav-home").mkdir(mode=0o700)
-        (root / "webdav-tmp").mkdir(mode=0o700)
-        webdav = LoopbackWebDAV(rclone_bin, webdav_dir, webdav_env)
-        webdav_url = webdav.start()
-        print(f"PASS loopback WebDAV server started at {webdav_url}", flush=True)
+        s3_env = {}
+        if args.s3_endpoint:
+            cloud_repo = f"s3:{args.s3_endpoint}/harbor-e2e/checkpoints"
+            init_backend_args = ["--isolated-s3"]
+            s3_env = {"AWS_ACCESS_KEY_ID": "harbor-fixture", "AWS_SECRET_ACCESS_KEY": "harbor-fixture-secret",
+                      "AWS_DEFAULT_REGION": "us-east-1"}
+            # Keep a fixture rclone config so the protected path assertions still run.
+            rclone_conf_text = "[fixture]\ntype = local\n"
+        else:
+            webdav_dir = root / "webdav-store"
+            webdav_env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(root / "webdav-home"), "TMPDIR": str(root / "webdav-tmp")}
+            (root / "webdav-home").mkdir(mode=0o700)
+            (root / "webdav-tmp").mkdir(mode=0o700)
+            webdav = LoopbackWebDAV(rclone_bin, webdav_dir, webdav_env)
+            webdav_url = webdav.start()
+            print(f"PASS loopback WebDAV server started at {webdav_url}", flush=True)
+            cloud_repo = "rclone:cloud:harbor-backup"
+            init_backend_args = []
+            rclone_conf_text = f"[cloud]\ntype = webdav\nurl = {webdav_url}\nvendor = other\n"
 
         # Prepare protected secret files inside a dedicated project tree (`nested_secret_proj`)
         # to prove protected-path exclusion even when password_file / rclone.conf sit inside a project tree,
@@ -786,8 +836,7 @@ def main():
         nested_secret_proj.mkdir(mode=0o700)
         pw_file = nested_secret_proj / "repo.pw"
         rclone_conf = nested_secret_proj / "rclone.conf"
-        passphrase = "harbor-e2e-webdav-passphrase-2026\n"
-        rclone_conf_text = f"[cloud]\ntype = webdav\nurl = {webdav_url}\nvendor = other\n"
+        passphrase = "harbor-e2e-fixture-passphrase-2026\n"
         write_private_file(pw_file, passphrase, mode=0o600)
         write_private_file(rclone_conf, rclone_conf_text, mode=0o600)
         # Attempt to force-include secrets via .harbor-backup-include; protected-path rules must win.
@@ -801,8 +850,6 @@ def main():
         write_private_file(cloud_pw_file, passphrase, mode=0o600)
         write_private_file(cloud_rclone_conf, rclone_conf_text, mode=0o600)
 
-        cloud_repo = "rclone:cloud:harbor-backup"
-
         # Source workspace (bridge_home_1) & main project tree located under $HOME
         # so an AGY existing-environment Profile registered at $HOME exercises the
         # scoped .gemini protection without blocking projects inside $HOME.
@@ -810,6 +857,7 @@ def main():
         bridge_1.mkdir(mode=0o700)
         write_private_file(bridge_1 / ".agent-harbor-bridge", "agent-harbor-bridge-state-v1\n", mode=0o600)
         env_1 = make_workspace_env(root, "ws1", bin_dir, herdr_bin, restic_bin, rclone_bin, sqlite3_bin, bridge_1)
+        env_1.update(s3_env)
         ws1_home = pathlib.Path(env_1["HOME"])
 
         main_project = ws1_home / "project-alpha"
@@ -1188,7 +1236,7 @@ def main():
             },
         )
 
-        # Initialize WebDAV restic repository via Harbor CLI.
+        # Initialize the restic repository via Harbor CLI.
         init_cfg = json.loads(
             run_cmd(
                 [
@@ -1197,6 +1245,7 @@ def main():
                     "init",
                     "--repo",
                     cloud_repo,
+                    *init_backend_args,
                     "--password-file",
                     str(pw_file),
                     "--rclone-config",
@@ -1208,7 +1257,11 @@ def main():
                 timeout=120,
             ).stdout
         )
-        assert init_cfg["repository"] == cloud_repo, init_cfg
+        if args.s3_endpoint:
+            assert init_cfg["repository"] == f"{cloud_repo}/.harbor-workspaces/v1/{source_ws_id}/{source_ws_id}/repo", init_cfg
+            cloud_repo = init_cfg["repository"]
+        else:
+            assert init_cfg["repository"] == cloud_repo, init_cfg
         assert init_cfg["write_authorized"] is True, init_cfg
 
         # Place managed repo.key and backend.env sentinels in bridge_1/backup/ so Gate 2 proves both are never backed up.
@@ -1621,13 +1674,19 @@ def main():
         assert rb_by_id[codex_sess_id]["name"] == "E2E Codex Local"
         print(f"PASS Gate 5: Same-host Time Machine rollback verified (pre-rollback={pre_rb_id[:8]})", flush=True)
 
-        # Publish one clean post-rollback snapshot as the new `latest` so Gate 6 tests default `latest` WebDAV restore!
+        # Publish a clean post-rollback snapshot as the source recovery point.
         final_clean = json.loads(run_cmd([harbor_bin, "backup", "now", "--json"], env_1, main_project, timeout=120).stdout)
         snap_final_clean = final_clean["snapshot_id"]
         assert len(snap_final_clean) == 64
+        if args.s3_endpoint:
+            write_private_file(main_project / "src/main.txt", "UNPUBLISHED_SOURCE_CONTENT\n")
+            interrupted = interrupt_before_publication(harbor_bin, restic_bin, env_1, main_project, root)
+            raw = json.loads(run_cmd([harbor_bin, "backup", "snapshots", "--all-raw", "--json"], env_1, main_project).stdout)
+            assert any(s["id"] == interrupted and not s["complete"] for s in raw), raw
+            print(f"PASS S3: interrupted Harbor after restic upload ({interrupted[:8]}) and before publication", flush=True)
 
         # =====================================================================
-        # GATE 6: Simulated 18h container destruction & Cross-host WebDAV cloud restore
+        # GATE 6: Simulated 18h container destruction and cross-host restore
         # =====================================================================
         shutil.rmtree(bridge_1)
         shutil.rmtree(main_project)
@@ -1639,6 +1698,7 @@ def main():
         foreign_bridge.mkdir(mode=0o700)
         write_private_file(foreign_bridge / ".agent-harbor-bridge", "agent-harbor-bridge-state-v1\n", mode=0o600)
         env_foreign = make_workspace_env(root, "foreign", bin_dir, herdr_bin, restic_bin, rclone_bin, sqlite3_bin, foreign_bridge)
+        env_foreign.update(s3_env)
         run_cmd([harbor_bin, "profiles", "new", "ForeignWorkspace"], env_foreign, root)
         foreign_profiles_before = run_cmd([harbor_bin, "profiles", "list"], env_foreign, root).stdout
         foreign_refusal = run_cmd(
@@ -1666,6 +1726,7 @@ def main():
         # 6b. Cross-host restore into brand-new bridge_2 at canonical project path.
         bridge_2 = root / "bridge2"
         env_2 = make_workspace_env(root, "ws2", bin_dir, herdr_bin, restic_bin, rclone_bin, sqlite3_bin, bridge_2)
+        env_2.update(s3_env)
 
         dry_xhost = json.loads(
             run_cmd(
@@ -1848,12 +1909,22 @@ def main():
         assert len(claimed["snapshot_id"]) == 64
         b2_cfg_after = json.loads((bridge_2 / "backup/backup.json").read_text(encoding="utf-8"))
         assert b2_cfg_after["write_authorized"] is True and b2_cfg_after["writer_workspace_id"] == target_ws_id
-        print("PASS Gate 6b: Cross-host WebDAV restore, single-writer guard, Magpie rebind, previews & show health verified", flush=True)
+        if args.s3_endpoint:
+            destination_repo = b2_cfg_after["repository"]
+            assert destination_repo == xhost_res["backup_repository"] and destination_repo != cloud_repo, b2_cfg_after
+            assert claimed["manifest"]["logical_workspace_id"] == source_ws_id, claimed
+            assert claimed["manifest"]["parent_checkpoint"] == {"instance_id": source_ws_id, "snapshot_id": snap_final_clean}, claimed
+            history = json.loads(run_cmd([harbor_bin, "backup", "snapshots", "--workspace-history", "--json"], env_2, main_project).stdout)
+            by_id = {s["id"]: s["repository"] for s in history}
+            assert interrupted not in by_id and by_id[snap_final_clean] == cloud_repo, history
+            assert by_id[claimed["snapshot_id"]] == destination_repo, history
+        print("PASS Gate 6b: Cross-host restore, first backup, Magpie rebind, previews & show health verified", flush=True)
 
         # 6c. Prepared remote workspace (`remote-context.json`) WorkspaceID alignment + mapped Claude project manual_steps warning.
         bridge_3 = root / "bridge3"
         ws3_bin_dir = ssd_bin_dir if (codex_bin is None and claude_bin is None) else bin_dir
         env_3 = make_workspace_env(root, "ws3", ws3_bin_dir, ws3_bin_dir / "herdr", restic_bin, rclone_bin, sqlite3_bin, bridge_3)
+        env_3.update(s3_env)
         remote_prep = json.loads(
             run_cmd([ws3_bin_dir / "agent-harbor", "remote", "prepare", "--state", str(bridge_3), "--native"], env_3, root, timeout=30).stdout
         )

@@ -74,6 +74,13 @@ rebound `WorkspaceID`/identities/Codex SQLite `rollout_path` and real isolated
 `codex`/`claude` second-turn UUID continuation, plus `remote prepare --native`
 `WorkspaceID` alignment.
 
+For the same Linux gate over native S3, add `--s3-endpoint http://127.0.0.1:PORT`
+with a disposable MinIO instance and an empty `harbor-e2e` bucket. Use the
+fixture login and password below. The gate interrupts the actual source Harbor
+process after restic uploads and before Harbor publishes. It then resumes the
+same Codex and Claude UUIDs from the previous checkpoint, verifies the restored
+project bytes, and checks that the new instance publishes to a separate prefix.
+
 The native S3 checkpoint gate uses a disposable MinIO server and native restic.
 Run this command from `bridge/` with an endpoint dedicated to the test. Start
 MinIO with the fixture login `harbor-fixture` and password `harbor-fixture-secret`.

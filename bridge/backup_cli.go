@@ -122,6 +122,7 @@ func backupCommand(args []string) error {
 		credentials := flags.Bool("include-credentials", false, "Include file-backed credentials")
 		projects := flags.Bool("include-projects", true, "Include filtered project files")
 		allow := flags.Bool("allow-new-writer", false, "Authorize this workspace to write to the repository")
+		isolated := flags.Bool("isolated-s3", false, "Use a dedicated S3 prefix for this workspace instance")
 		run = func() (any, string, error) {
 			if repository.repo == "" {
 				return nil, "", errors.New("--repo is required")
@@ -131,7 +132,7 @@ func backupCommand(args []string) error {
 				return nil, "", err
 			}
 			req := backupInitRequest{
-				Repository: repository.repo, PasswordFile: repository.passwordFile,
+				Repository: repository.repo, PasswordFile: repository.passwordFile, IsolatedS3: *isolated,
 				PasswordFromStdin: password, RcloneConfig: repository.rcloneConfig,
 				ScheduleMinutes: *schedule, IncludeCredentials: *credentials, AllowNewWriter: *allow,
 				backendEnv: changes,
@@ -191,6 +192,7 @@ func backupCommand(args []string) error {
 		backupOCITokenFileFlag(flags, func(path string) { tokenFile = path })
 		limit := flags.Int("limit", 0, "Maximum number of snapshots (0 lists all)")
 		raw := flags.Bool("all-raw", false, "Include incomplete and non-Harbor snapshots")
+		history := flags.Bool("workspace-history", false, "List completed checkpoints across instances of an isolated S3 workspace")
 		run = func() (any, string, error) {
 			password, err := repository.password()
 			if err != nil {
@@ -198,7 +200,7 @@ func backupCommand(args []string) error {
 			}
 			snapshots, err := service.BackupSnapshots(ctx, backupListOptions{
 				Repository: repository.repo, PasswordFile: repository.passwordFile, PasswordFromStdin: password,
-				RcloneConfig: repository.rcloneConfig, Limit: *limit, IncludeIncomplete: *raw,
+				RcloneConfig: repository.rcloneConfig, Limit: *limit, IncludeIncomplete: *raw, WorkspaceHistory: *history,
 				OCITokenFile: tokenFile,
 			})
 			var out strings.Builder
@@ -207,7 +209,11 @@ func backupCommand(args []string) error {
 				if !snapshot.Complete {
 					state = "incomplete"
 				}
-				fmt.Fprintf(&out, "%s  %s  %s  %s\n", snapshot.ShortID, snapshot.Time.Local().Format(time.RFC3339), state, snapshot.Trigger)
+				fmt.Fprintf(&out, "%s  %s  %s  %s", snapshot.ShortID, snapshot.Time.Local().Format(time.RFC3339), state, snapshot.Trigger)
+				if snapshot.Repository != "" {
+					fmt.Fprintf(&out, "  %s", snapshot.Repository)
+				}
+				out.WriteByte('\n')
 			}
 			if len(snapshots) == 0 {
 				out.WriteString("No snapshots found.\n")

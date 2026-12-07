@@ -177,9 +177,18 @@ background snapshots (`_backup-daemon`) plus bounded `stop` and script-install
 cross-host restore/rebinding onto fresh or `remote prepare`d workspaces (refreshing
 `WorkspaceID`, directory/inode identities, `ClaudeEnvironment`/`AGYEnvironment`,
 Codex SQLite `rollout_path` prefixes, and isolated Herdr hooks while leaving write
-authorization suspended until an explicit takeover in Settings or
+authorization suspended until confirmation in the restore receipt, Settings or
 `ah backup now --allow-new-writer`). See the
 [Transport Plugin spec](backup-transport-plugin-spec.md).
+
+`ah backup init --isolated-s3` creates a native restic repository scoped to the
+current workspace instance. Harbor publishes a completed checkpoint by creating
+a conditional S3 completion record after verifying the uploaded manifest.
+`ah backup snapshots --workspace-history` lists published checkpoints across
+instances and identifies each source repository. A cross-host restore keeps the
+source checkpoint as its parent and saves a separate repository for the new
+instance. The receipt confirms workspace restore before offering a first backup
+to that repository. Its schedule remains Manual until explicitly changed.
 
 First-run restore records the operation and selected workspace state in the same
 local SQLite transaction. Resubmitting the same operation ID and restore options

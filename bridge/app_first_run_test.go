@@ -434,6 +434,34 @@ func TestAppFirstRunTakeoverReviewAndReconnect(t *testing.T) {
 	}
 }
 
+func TestAppFirstRunShowsIsolatedBackupDestination(t *testing.T) {
+	const destination = "s3:https://fixture.local/bucket/isolated-destination"
+	s := newFirstRunTestService()
+	s.FirstRun.State, s.FirstRun.ReceiptUnseen = firstRunRestored, true
+	s.FreshJob = firstRunTestReceipt(freshRestoreRequest{Repository: firstRunFixtureRepo, SnapshotID: restoreFixtureSnapshot, SavePassword: true})
+	s.FreshJob.Result.BackupRepository = destination
+	ctrl := &firstRunTestBackupController{fakeBackupUIController: &fakeBackupUIController{
+		overview: backupOverview{Config: &backupConfig{Repository: destination}, HasManagedRepoKey: true},
+		runRes:   backupRunResult{SnapshotID: restoreFixturePreSnapshot},
+	}}
+	m, cmd := firstRunTestOpening(t, s)
+	m.firstRun.backup = ctrl
+	m, cmd = firstRunTestApply(t, m, cmd)
+	m, _ = firstRunTestApply(t, m, cmd)
+	firstRunTestText(t, m, "Workspace restored", "First backup pending", "Start first backup")
+	m, cmd = firstRunTestKey(m, "b")
+	m, _ = firstRunTestApply(t, m, cmd)
+	firstRunTestText(t, m, "First backup for this workspace", destination, "Start first backup")
+	if frame := ansi.Strip(m.View().Content); strings.Contains(frame, "Stop backups on the old workspace") || strings.Contains(frame, "wraps-across-terminal-lines") {
+		t.Fatalf("isolated destination review showed shared-repository details:\n%s", frame)
+	}
+	m, cmd = firstRunTestKey(m, "y")
+	m, _ = firstRunTestApply(t, m, cmd)
+	if len(ctrl.reviews) != 1 || ctrl.reviews[0].Repository != destination || m.screen != firstRunReceiptScreen {
+		t.Fatalf("first backup did not use the destination: %+v, screen %s", ctrl.reviews, m.screen)
+	}
+}
+
 func TestAppFirstRunFailureAndResumableProgress(t *testing.T) {
 	s := newFirstRunTestService()
 	s.FirstRun.RestoreRunning = true

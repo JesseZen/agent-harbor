@@ -125,6 +125,14 @@ type backupConfig struct {
    - `ah backup snapshots`、TUI 列表、`latest` 解析、`pre-rollback` 校验与 `ah restore` 默认仅认带有 `harbor-complete` 标签的快照（`latest` 在 Harbor 内解析为匹配 `harbor-complete` 的最新完整 64 位快照 ID，不直接把裸字符串 `"latest"` 传给 `restic` 以免命中残缺的 `exit 3` 快照）。
    - `ah backup prune` 执行 `restic forget --tag harbor-complete --tag ws:<workspace_id> --group-by tags --prune ...`，按工作区与标签组合应用保留策略。
 
+### 原生 S3 实例仓库
+
+- 使用 `ah backup init --isolated-s3 --repo s3:https://ENDPOINT/BUCKET[/PREFIX]`，桶须已存在。设置 `AWS_DEFAULT_REGION`、`AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`，临时凭据另设 `AWS_SESSION_TOKEN`。Restic 负责加密和去重。Harbor 使用同一套 S3 环境凭据读写完成记录。
+- 工作区实例写入 `.harbor-workspaces/v1/<逻辑工作区 ID>/<实例 ID>/repo`。Harbor 验证 restic 已上传的清单，再以 S3 `If-None-Match: *` 在同一实例前缀创建 `completed/<完整快照 ID>.json`，保留 restic 原快照 ID。完成记录绑定清单摘要和父恢复点。上传中断的快照不会出现在默认列表，恢复前核对完成记录与清单。
+- `ah backup snapshots --workspace-history` 从任一实例仓库查同一逻辑工作区的可用恢复点。每条结果附来源仓库。恢复时使用该条目的仓库和完整快照 ID。目录查询需要读取各实例的仓库与完成记录，并使用同一仓库口令。
+- 异机恢复在清单中记录所选父恢复点，为新实例分配独立仓库前缀。用户可以先打开已恢复的工作区，随后单独确认首次备份。首次备份按需初始化该实例的仓库，计划仍为 Manual。
+- 保留策略仅从当前实例中已发布且仍存在的快照选取待删除项，按标签组合和 UTC 日历时段应用规则。完成记录保留，已裁剪的快照从历史目录消失。
+
 ---
 
 ## 3. 恢复、同机回滚与异机重绑定（Rebind）规格
@@ -177,11 +185,11 @@ type backupConfig struct {
 
 ### 4.1 CLI 命令面
 顶层注册 `ah backup` 与 `ah restore`（全部支持 `-h`/`--help` 与 `--json`）：
-- `ah backup init --repo <URI> [--password-file PATH | --password-stdin] [--rclone-config PATH] [--schedule MINUTES] [--include-credentials] [--include-projects=true|false] [--allow-new-writer] [--json]`
+- `ah backup init --repo <URI> [--isolated-s3] [--password-file PATH | --password-stdin] [--rclone-config PATH] [--schedule MINUTES] [--include-credentials] [--include-projects=true|false] [--allow-new-writer] [--json]`
 - `ah backup status [--json]`
 - `ah backup config [--schedule MIN] [--auto-on-stop=true|false] [--auto-pre-update=true|false] [--include-credentials=true|false] [--include-projects=true|false] [--include-shared-skills=true|false] [--include-existing-clients=true|false] [--respect-gitignore=true|false] [--max-file-size-mb N] [--add-project DIR] [--remove-project DIR] [--exclude-project DIR] [--unexclude-project DIR] [--keep-last N] [--keep-hourly N] [--keep-daily N] [--keep-weekly N] [--json]`
 - `ah backup now [--tag TAG] [--prune] [--allow-new-writer] [--json]`（别名 `ah backup run`）
-- `ah backup snapshots [--repo URI] [--password-file PATH | --password-stdin] [--rclone-config PATH] [--limit N] [--json]`（仅列 `harbor-complete` 快照；传 `--all-raw` 才展示未完成快照供排障）
+- `ah backup snapshots [--repo URI] [--password-file PATH | --password-stdin] [--rclone-config PATH] [--limit N] [--all-raw | --workspace-history] [--json]`。默认仅列已发布快照。`--all-raw` 同时列原始快照供排障。
 - `ah backup prune [--dry-run] [--allow-new-writer] [--json]`
 - `ah backup daemon <start|stop|status> [--json]`（及内部 `_backup-daemon`）
 - `ah restore [--snapshot ID|latest] [--repo URI] [--password-file PATH | --password-stdin] [--save-password] [--rclone-config PATH] [--map-dir OLD=NEW ...] [--projects-root DIR] [--harbor-only] [--overwrite-projects] [--overwrite-shared] [--stop-running] [--skip-pre-snapshot] [--dry-run] [--yes] [--json]`

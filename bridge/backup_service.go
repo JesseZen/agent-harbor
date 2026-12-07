@@ -190,11 +190,30 @@ func (harborService) BackupInit(ctx context.Context, req backupInitRequest) (bac
 	if err != nil {
 		return backupConfig{}, err
 	}
+	registry, err := readBackupProfiles(root)
+	if os.IsNotExist(err) {
+		if err = withProfiles(true, func(*profileRegistry) (bool, error) { return true, nil }); err == nil {
+			registry, err = readBackupProfiles(root)
+		}
+	}
+	if err != nil {
+		return backupConfig{}, err
+	}
+	if req.IsolatedS3 {
+		req.Repository, err = scopedS3Repository(req.Repository, registry.WorkspaceID)
+		if err != nil {
+			return backupConfig{}, err
+		}
+	}
 	cfg := defaultBackupConfig()
 	if configured {
 		cfg = old
 	}
 	cfg.Repository = req.Repository
+	cfg.S3NeedsInit = false
+	if old.Repository != cfg.Repository {
+		cfg.ParentCheckpoint = nil
+	}
 	cfg.TargetFilesystemID = ""
 	if !configured || old.Repository != req.Repository || req.PasswordFile != "" || req.PasswordFromStdin != nil {
 		cfg.PasswordFile = req.PasswordFile
@@ -220,15 +239,6 @@ func (harborService) BackupInit(ctx context.Context, req backupInitRequest) (bac
 	if err != nil {
 		return backupConfig{}, err
 	}
-	registry, err := readBackupProfiles(root)
-	if os.IsNotExist(err) {
-		if err = withProfiles(true, func(*profileRegistry) (bool, error) { return true, nil }); err == nil {
-			registry, err = readBackupProfiles(root)
-		}
-	}
-	if err != nil {
-		return backupConfig{}, err
-	}
 	cfg, writeErr := authorizeBackupWriter(cfg, registry.WorkspaceID, req.AllowNewWriter)
 	if writeErr != nil && !req.reviewWriter {
 		return backupConfig{}, writeErr
@@ -251,7 +261,7 @@ func (harborService) BackupInit(ctx context.Context, req backupInitRequest) (bac
 		if writeErr != nil {
 			return backupConfig{}, writeErr
 		}
-		if err = r.run(ctx, nil, "init"); err != nil {
+		if err = r.initUnpublishedRepository(ctx); err != nil {
 			return backupConfig{}, err
 		}
 	} else if err != nil {
@@ -417,6 +427,11 @@ func (harborService) backupUpdateConfig(update func(*backupConfig) error, change
 }
 
 func authorizeBackupWriter(cfg backupConfig, workspaceID string, allow bool) (backupConfig, error) {
+	if target, scoped, err := parseWorkspaceS3(cfg.Repository); err != nil {
+		return cfg, err
+	} else if scoped && target.instanceID != workspaceID {
+		return cfg, errors.New("isolated S3 repository belongs to another workspace instance")
+	}
 	if !allow && (!cfg.WriteAuthorized || cfg.WriterWorkspaceID != "" && cfg.WriterWorkspaceID != workspaceID) {
 		return cfg, errBackupWriteNotAllowed
 	}
@@ -466,6 +481,17 @@ func backupRunLocked(ctx context.Context, root string, opts backupRunOptions) (r
 		}
 	}
 
+	if target, scoped, err := parseWorkspaceS3(cfg.Repository); err != nil {
+		return result, err
+	} else if scoped {
+		registry, err := readBackupProfiles(root)
+		if err != nil {
+			return result, err
+		}
+		if target.instanceID != registry.WorkspaceID {
+			return result, errors.New("isolated S3 repository belongs to another workspace instance")
+		}
+	}
 	var r backupRestic
 	if opts.writerReview != nil {
 		if opts.writerReview.Repository != cfg.Repository {
@@ -535,6 +561,11 @@ func backupRunLocked(ctx context.Context, root string, opts backupRunOptions) (r
 			return result, err
 		}
 	}
+	if r.s3Receipts != nil && cfg.S3NeedsInit {
+		if err := ensureWorkspaceS3Destination(ctx, root, &cfg, &r); err != nil {
+			return result, err
+		}
+	}
 	manifest := backupManifest{
 		Version: backupManifestVersion, CreatedAt: started, Trigger: opts.Trigger,
 		IncludeCredentials: cfg.IncludeCredentials, IncludeProjects: cfg.IncludeProjects || opts.forceProjects,
@@ -562,10 +593,22 @@ func backupRunLocked(ctx context.Context, root string, opts backupRunOptions) (r
 	}
 	// The staging root is fixed across runs. Prefer the previous complete
 	// snapshot from this workspace when project file membership changes.
+	if r.s3Receipts != nil {
+		manifest.LogicalWorkspaceID = r.s3Receipts.target.logicalID
+		manifest.ParentCheckpoint = cfg.ParentCheckpoint
+	}
 	for _, snapshot := range snapshots {
 		if snapshot.WorkspaceID == manifest.SourceWorkspaceID {
 			args = append(args, "--parent", snapshot.ID)
+			if r.s3Receipts != nil {
+				manifest.ParentCheckpoint = &workspaceCheckpointRef{InstanceID: snapshot.WorkspaceID, SnapshotID: snapshot.ID}
+			}
 			break
+		}
+	}
+	if r.s3Receipts != nil {
+		if err := writeBackupStageJSON(filepath.Join(manifest.StageHarborPath, "manifest.json"), manifest); err != nil {
+			return result, err
 		}
 	}
 	args = append(args, backupStageDir(root))
@@ -615,23 +658,31 @@ func backupRunLocked(ctx context.Context, root string, opts backupRunOptions) (r
 	if !bytes.Equal(stagedJSON, storedJSON) {
 		return result, errors.New("uploaded workspace manifest differs from the staged checkpoint")
 	}
-	if err := r.run(ctx, nil, "tag", "--add", backupTagComplete, "--remove", backupTagPending, summary.ID); err != nil {
-		return result, err
-	}
-	// Restic rewrites the snapshot object when tags change, assigning a new ID.
-	snapshots, err = r.snapshots(ctx, backupListOptions{})
-	if err != nil {
-		return result, err
-	}
-	for _, snapshot := range snapshots {
-		if snapshot.WorkspaceID == manifest.SourceWorkspaceID &&
-			(snapshot.Original == summary.ID || snapshot.ID == summary.ID) {
-			result.SnapshotID, result.ShortID = snapshot.ID, snapshot.ShortID
-			break
+	if r.s3Receipts != nil {
+		receipt := r.s3Receipts.receipt(summary.ID, manifest, stagedJSON)
+		if err := r.s3Receipts.publish(ctx, receipt); err != nil {
+			return result, err
 		}
-	}
-	if result.SnapshotID == "" {
-		return result, errors.New("restic did not publish a completed snapshot ID")
+		result.SnapshotID, result.ShortID = summary.ID, summary.ID[:8]
+	} else {
+		if err := r.run(ctx, nil, "tag", "--add", backupTagComplete, "--remove", backupTagPending, summary.ID); err != nil {
+			return result, err
+		}
+		// Restic rewrites the snapshot object when tags change, assigning a new ID.
+		snapshots, err = r.snapshots(ctx, backupListOptions{})
+		if err != nil {
+			return result, err
+		}
+		for _, snapshot := range snapshots {
+			if snapshot.WorkspaceID == manifest.SourceWorkspaceID &&
+				(snapshot.Original == summary.ID || snapshot.ID == summary.ID) {
+				result.SnapshotID, result.ShortID = snapshot.ID, snapshot.ShortID
+				break
+			}
+		}
+		if result.SnapshotID == "" {
+			return result, errors.New("restic did not publish a completed snapshot ID")
+		}
 	}
 	result.BytesAdded, result.FilesTotal, result.Manifest = summary.BytesAdded, summary.FilesProcessed, &manifest
 	if !cfg.WriteAuthorized || cfg.WriterWorkspaceID != manifest.SourceWorkspaceID {
@@ -672,15 +723,29 @@ func (r backupRestic) snapshots(ctx context.Context, opts backupListOptions) ([]
 		args = append(args, "--no-lock")
 	}
 	if !opts.IncludeIncomplete {
-		args = append(args, "--tag", backupTagComplete)
+		tag := backupTagComplete
+		if r.s3Receipts != nil {
+			tag = backupTagNamespace
+		}
+		args = append(args, "--tag", tag)
 	}
 	var snapshots []resticBackupSnapshot
 	if err := r.readJSON(ctx, &snapshots, "snapshots", args...); err != nil {
+		if r.s3NeedsInit && isResticMissingRepository(err) {
+			return nil, nil
+		}
 		return nil, err
 	}
+	var published map[string]bool
+	if r.s3Receipts != nil && len(snapshots) != 0 {
+		var err error
+		published, err = r.s3Receipts.completed(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
 	snapshots = slices.DeleteFunc(snapshots, func(s resticBackupSnapshot) bool {
-		return !validBackupSnapshotID(s.ID) || !opts.IncludeIncomplete &&
-			(!slices.Contains(s.Tags, backupTagComplete) || slices.Contains(s.Tags, backupTagPending))
+		return !validBackupSnapshotID(s.ID)
 	})
 	for i := range snapshots {
 		s := &snapshots[i]
@@ -694,14 +759,25 @@ func (r backupRestic) snapshots(ctx context.Context, opts backupListOptions) ([]
 				s.Trigger = trigger
 			}
 		}
+		if r.s3Receipts != nil {
+			s.Complete = published[s.ID] && s.WorkspaceID == r.s3Receipts.target.instanceID &&
+				slices.Contains(s.Tags, backupTagNamespace)
+		}
 	}
+	if !opts.IncludeIncomplete {
+		snapshots = slices.DeleteFunc(snapshots, func(s resticBackupSnapshot) bool { return !s.Complete })
+	}
+	sortBackupSnapshots(snapshots)
+	return snapshots, nil
+}
+
+func sortBackupSnapshots(snapshots []resticBackupSnapshot) {
 	slices.SortFunc(snapshots, func(a, b resticBackupSnapshot) int {
 		if cmp := b.Time.Compare(a.Time); cmp != 0 {
 			return cmp
 		}
 		return strings.Compare(a.ID, b.ID)
 	})
-	return snapshots, nil
 }
 
 func backupReader(opts backupListOptions) (backupRestic, error) {
@@ -766,7 +842,15 @@ func (harborService) BackupSnapshots(ctx context.Context, opts backupListOptions
 	if err != nil {
 		return nil, err
 	}
-	raw, err := r.snapshots(ctx, opts)
+	var raw []resticBackupSnapshot
+	if opts.WorkspaceHistory {
+		if opts.IncludeIncomplete {
+			return nil, errors.New("workspace history lists completed checkpoints only")
+		}
+		raw, err = r.workspaceHistory(ctx)
+	} else {
+		raw, err = r.snapshots(ctx, opts)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -964,6 +1048,9 @@ func (harborService) BackupReadManifest(ctx context.Context, snapshot string, op
 	if err != nil {
 		return backupManifest{}, "", err
 	}
+	if err := r.verifyWorkspaceS3Manifest(ctx, resolved.ID, m); err != nil {
+		return backupManifest{}, "", err
+	}
 	return m, resolved.ID, nil
 }
 
@@ -1024,6 +1111,9 @@ func (harborService) BackupExtractSnapshot(ctx context.Context, snapshot, extrac
 	if err != nil {
 		return backupManifest{}, "", err
 	}
+	if err := r.verifyWorkspaceS3Manifest(ctx, resolved.ID, m); err != nil {
+		return backupManifest{}, "", err
+	}
 	return m, resolved.ID, nil
 }
 
@@ -1065,6 +1155,9 @@ func (harborService) BackupPrune(ctx context.Context, opts backupPruneOptions) (
 
 func (r backupRestic) prune(ctx context.Context, retention backupRetention, workspace string, dryRun bool) (backupPruneResult, error) {
 	result := backupPruneResult{DryRun: dryRun, RemovedIDs: []string{}}
+	if r.s3Receipts != nil {
+		return r.pruneWorkspaceS3(ctx, retention, workspace, dryRun)
+	}
 	// Repeated --tag filters broaden a restic forget policy (OR). A single
 	// comma-separated list limits removal to our completed workspace snapshots.
 	args := []string{"--json", "--tag", backupTagComplete + ",ws:" + workspace, "--group-by", "tags", "--prune"}

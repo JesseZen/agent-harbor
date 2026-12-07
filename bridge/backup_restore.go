@@ -300,7 +300,7 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	if result.Projects, err = planReviewedRestoreProjects(opts, manifest, protected); err != nil {
 		return result, err
 	}
-	if err := stageRestoreBackupConfig(root, next, opts, local, target, result.Projects); err != nil {
+	if err := stageRestoreBackupConfig(root, next, opts, local, target, &result); err != nil {
 		return result, err
 	}
 
@@ -1142,7 +1142,7 @@ func writeRestoreJSON(path string, value any) error {
 	return writeStateFile(path, append(data, '\n'))
 }
 
-func stageRestoreBackupConfig(root, next string, opts restoreOptions, local backupConfig, t restoreTarget, projects []restoreProjectPlan) error {
+func stageRestoreBackupConfig(root, next string, opts restoreOptions, local backupConfig, t restoreTarget, result *restoreResult) error {
 	cfg, exists, err := readBackupConfig(next)
 	if err != nil {
 		return err
@@ -1169,6 +1169,7 @@ func stageRestoreBackupConfig(root, next string, opts restoreOptions, local back
 		// A read-only repository override must not redirect the live
 		// schedule or repurpose that repository's credential files.
 		cfg.Repository, cfg.TargetFilesystemID = local.Repository, local.TargetFilesystemID
+		cfg.S3NeedsInit, cfg.ParentCheckpoint = local.S3NeedsInit, local.ParentCheckpoint
 		if t.mode == restoreRollback {
 			cfg.ScheduleMinutes = local.ScheduleMinutes
 		} else {
@@ -1183,13 +1184,30 @@ func stageRestoreBackupConfig(root, next string, opts restoreOptions, local back
 			cfg.RcloneConfig = opts.RcloneConfig
 		}
 	}
+	if t.mode == restoreCrossHost {
+		source, scoped, err := parseWorkspaceS3(cfg.Repository)
+		if err != nil {
+			return err
+		}
+		cfg.S3NeedsInit, cfg.ParentCheckpoint = false, nil
+		if scoped {
+			if source.instanceID != result.SourceWorkspaceID || source.instanceID == t.workspaceID {
+				return errors.New("isolated S3 restore requires a different workspace instance")
+			}
+			cfg.ParentCheckpoint = &workspaceCheckpointRef{InstanceID: source.instanceID, SnapshotID: result.SnapshotID}
+			source.instanceID = t.workspaceID
+			cfg.Repository = source.repository()
+			cfg.S3NeedsInit, cfg.WriterWorkspaceID = true, t.workspaceID
+			result.BackupRepository = cfg.Repository
+		}
+	}
 	if err := validateBackupConfig(cfg); err != nil {
 		return err
 	}
 	if err := checkBackupStorageLocations(root, cfg, false); err != nil {
 		return err
 	}
-	mappings := restoreSessionMappings(projects, opts.MapDirs)
+	mappings := restoreSessionMappings(result.Projects, opts.MapDirs)
 	for _, paths := range [][]string{cfg.ExtraProjectDirs, cfg.ExcludedProjectDirs} {
 		for i := range paths {
 			paths[i] = restoreMappedPath(paths[i], mappings)

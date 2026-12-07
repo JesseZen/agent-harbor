@@ -292,6 +292,8 @@ type backupRestic struct {
 	password                         []byte
 	plugin                           backupToolStatus
 	pluginEnv                        []string
+	s3Receipts                       *workspaceS3Receipts
+	s3NeedsInit                      bool
 }
 
 func newBackupRestic(root string, cfg backupConfig, password []byte) (backupRestic, error) {
@@ -355,6 +357,15 @@ func newBackupResticWithBackendEnv(root string, cfg backupConfig, password []byt
 	}
 	for key, value := range values {
 		r.env = append(r.env, key+"="+value)
+	}
+	if target, scoped, err := parseWorkspaceS3(r.repository); err != nil {
+		return backupRestic{}, err
+	} else if scoped {
+		r.s3NeedsInit = cfg.S3NeedsInit
+		r.s3Receipts, err = openWorkspaceS3Receipts(target, r.env)
+		if err != nil {
+			return backupRestic{}, err
+		}
 	}
 	if password == nil {
 		var err error

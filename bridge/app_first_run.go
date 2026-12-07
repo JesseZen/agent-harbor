@@ -415,6 +415,13 @@ func (m harborModel) loadFirstRunBackupOverview() tea.Cmd {
 	}
 }
 
+func firstRunBackupRepository(result *restoreResult) string {
+	if result.BackupRepository != "" {
+		return result.BackupRepository
+	}
+	return result.Repository
+}
+
 func (m harborModel) reviewFirstRunWriter() (harborModel, tea.Cmd) {
 	w := m.firstRun
 	if m.screen == firstRunReceiptScreen && (w.authorized || !w.canTakeOver || w.loading) {
@@ -423,7 +430,7 @@ func (m harborModel) reviewFirstRunWriter() (harborModel, tea.Cmd) {
 	w.generation++
 	w.loading, w.message, w.writer = true, "", nil
 	m.screen, m.scroll = firstRunTakeoverScreen, 0
-	gen, repo, ctrl := w.generation, w.job.Result.Repository, m.firstRunBackupController()
+	gen, repo, ctrl := w.generation, firstRunBackupRepository(w.job.Result), m.firstRunBackupController()
 	return m, func() tea.Msg {
 		ctx, cancel := context.WithTimeout(m.refreshContext, 20*time.Second)
 		defer cancel()
@@ -581,7 +588,7 @@ func (m harborModel) firstRunReply(msg tea.Msg) (harborModel, tea.Cmd) {
 			break
 		}
 		cfg := v.overview.Config
-		matches := cfg != nil && cfg.Repository == w.job.Result.Repository
+		matches := cfg != nil && cfg.Repository == firstRunBackupRepository(w.job.Result)
 		w.canTakeOver = matches && (v.overview.HasManagedRepoKey || cfg.PasswordFile != "")
 		w.authorized = matches && cfg.WriteAuthorized
 	case firstRunWriterMsg:

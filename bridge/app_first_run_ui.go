@@ -27,6 +27,13 @@ func firstRunAction(key, label, disabled string, primary bool) uiAction {
 	return uiAction{ID: "first-run-action:" + key, Key: key, Label: label, Disabled: disabled, Primary: primary}
 }
 
+func firstRunBackupAction(result *restoreResult) string {
+	if result != nil && result.BackupRepository != "" {
+		return "Start first backup"
+	}
+	return "Take over & back up"
+}
+
 func (m harborModel) firstRunFooter() uiPage {
 	w := m.firstRun
 	footer := newUIPage(m.width, m.height)
@@ -97,14 +104,14 @@ func (m harborModel) firstRunFooter() uiPage {
 				if !w.canTakeOver {
 					reason = "Save password or configure in Settings"
 				}
-				addAction := firstRunAction("b", "Take over & back up", reason, false)
+				addAction := firstRunAction("b", firstRunBackupAction(w.job.Result), reason, false)
 				footer.shortcut(addAction, false)
 			}
 		}
 	case firstRunTakeoverScreen:
 		if !w.writing {
 			if w.writer != nil && !w.loading {
-				primary("y", "Take over & back up", "")
+				primary("y", firstRunBackupAction(w.job.Result), "")
 			}
 			if w.writer == nil && !w.loading {
 				primary("r", "Refresh review", "")
@@ -607,6 +614,9 @@ func (m harborModel) firstRunReceiptContent(left, right *uiPage, split bool) {
 	}
 	firstRunKV(left, "Projects", strings.Join(counts, " · "), 15, "value")
 	writes, role := "Paused (single-writer protection)", "warn"
+	if result.BackupRepository != "" {
+		writes = "First backup pending"
+	}
 	if w.authorized {
 		writes, role = "Authorized", "ok"
 	}
@@ -635,14 +645,20 @@ func (m harborModel) firstRunReceiptContent(left, right *uiPage, split bool) {
 
 func (m harborModel) firstRunTakeoverContent(left, right *uiPage, split bool) {
 	w := m.firstRun
-	uiNarrowGroupBand(left, "Take over backup writes", "")
+	title := "Take over backup writes"
+	note, noteRole := "Stop backups on the old workspace before continuing. Schedule stays Manual until changed in Settings.", "warn"
+	if w.job.Result.BackupRepository != "" {
+		title = "First backup for this workspace"
+		note, noteRole = "Schedule stays Manual until changed in Settings.", "muted"
+	}
+	uiNarrowGroupBand(left, title, "")
 	if w.writing {
 		uiWrapRoleLines(left, w.spinner.label("Running backup snapshot…"), "brand")
 	} else if w.loading {
 		uiWrapRoleLines(left, w.spinner.label("Reading latest backup…"), "brand")
 	}
 	if w.writer != nil {
-		uiWrapRoleLines(left, "Stop backups on the old workspace before continuing. Schedule stays Manual until changed in Settings.", "warn")
+		uiWrapRoleLines(left, note, noteRole)
 	}
 	role := "bad"
 	if w.writer != nil {
@@ -652,7 +668,7 @@ func (m harborModel) firstRunTakeoverContent(left, right *uiPage, split bool) {
 	if !split {
 		right.line("")
 	}
-	firstRunKV(right, "Repository", w.job.Result.Repository, 16, "value")
+	firstRunKV(right, "Repository", firstRunBackupRepository(w.job.Result), 16, "value")
 	if w.writer != nil {
 		latest := w.writer.Latest
 		label := "None"

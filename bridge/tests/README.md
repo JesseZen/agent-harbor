@@ -74,6 +74,22 @@ rebound `WorkspaceID`/identities/Codex SQLite `rollout_path` and real isolated
 `codex`/`claude` second-turn UUID continuation, plus `remote prepare --native`
 `WorkspaceID` alignment.
 
+The native S3 checkpoint gate uses a disposable MinIO server and native restic.
+Run this command from `bridge/` with an endpoint dedicated to the test. Start
+MinIO with the fixture login `harbor-fixture` and password `harbor-fixture-secret`.
+The test creates a fresh bucket in that server.
+
+```sh
+AGENT_HARBOR_TEST_S3_ENDPOINT=http://127.0.0.1:9000 \
+AGENT_HARBOR_TEST_RESTIC_BIN=/absolute/path/to/restic \
+go test -count=1 -run '^TestWorkspaceS3NativeCheckpointHandoff$' .
+```
+
+The gate verifies conditional publication replay and conflict rejection,
+selection of published checkpoints after an unpublished upload, restoration of
+project bytes to a new instance, first backup in that instance, and history
+before and after retention. The WebDAV gate above covers real client resume.
+
 ## Claude Code Stage 1
 
 Run with the Harbor build and a verified native Herdr 0.9.5 companion, using a

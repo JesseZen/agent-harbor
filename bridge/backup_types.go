@@ -49,25 +49,27 @@ type backupRetention struct {
 }
 
 type backupConfig struct {
-	Version                int             `json:"version"`
-	Repository             string          `json:"repository"`
-	TargetFilesystemID     string          `json:"target_filesystem_id,omitempty"`
-	PasswordFile           string          `json:"password_file,omitempty"`
-	RcloneConfig           string          `json:"rclone_config,omitempty"`
-	WriterWorkspaceID      string          `json:"writer_workspace_id,omitempty"`
-	WriteAuthorized        bool            `json:"write_authorized"`
-	ScheduleMinutes        int             `json:"schedule_minutes"`
-	AutoOnStop             bool            `json:"auto_on_stop"`
-	AutoPreUpdate          bool            `json:"auto_pre_update"`
-	IncludeCredentials     bool            `json:"include_credentials"`
-	IncludeProjects        bool            `json:"include_projects"`
-	IncludeSharedSkills    bool            `json:"include_shared_skills"`
-	IncludeExistingClients bool            `json:"include_existing_clients"`
-	RespectGitignore       bool            `json:"respect_gitignore"`
-	MaxFileSizeMB          int             `json:"max_file_size_mb"`
-	ExtraProjectDirs       []string        `json:"extra_project_dirs,omitempty"`
-	ExcludedProjectDirs    []string        `json:"excluded_project_dirs,omitempty"`
-	Retention              backupRetention `json:"retention"`
+	Version                int                     `json:"version"`
+	Repository             string                  `json:"repository"`
+	TargetFilesystemID     string                  `json:"target_filesystem_id,omitempty"`
+	PasswordFile           string                  `json:"password_file,omitempty"`
+	RcloneConfig           string                  `json:"rclone_config,omitempty"`
+	WriterWorkspaceID      string                  `json:"writer_workspace_id,omitempty"`
+	WriteAuthorized        bool                    `json:"write_authorized"`
+	S3NeedsInit            bool                    `json:"s3_needs_init,omitempty"`
+	ParentCheckpoint       *workspaceCheckpointRef `json:"parent_checkpoint,omitempty"`
+	ScheduleMinutes        int                     `json:"schedule_minutes"`
+	AutoOnStop             bool                    `json:"auto_on_stop"`
+	AutoPreUpdate          bool                    `json:"auto_pre_update"`
+	IncludeCredentials     bool                    `json:"include_credentials"`
+	IncludeProjects        bool                    `json:"include_projects"`
+	IncludeSharedSkills    bool                    `json:"include_shared_skills"`
+	IncludeExistingClients bool                    `json:"include_existing_clients"`
+	RespectGitignore       bool                    `json:"respect_gitignore"`
+	MaxFileSizeMB          int                     `json:"max_file_size_mb"`
+	ExtraProjectDirs       []string                `json:"extra_project_dirs,omitempty"`
+	ExcludedProjectDirs    []string                `json:"excluded_project_dirs,omitempty"`
+	Retention              backupRetention         `json:"retention"`
 }
 
 type backupStatus struct {
@@ -168,6 +170,8 @@ type backupManifest struct {
 	SourceBridgeHome       string                         `json:"source_bridge_home"`
 	SourceHomeDir          string                         `json:"source_home_dir,omitempty"`
 	SourceWorkspaceID      string                         `json:"source_workspace_id"`
+	LogicalWorkspaceID     string                         `json:"logical_workspace_id,omitempty"`
+	ParentCheckpoint       *workspaceCheckpointRef        `json:"parent_checkpoint,omitempty"`
 	IncludeCredentials     bool                           `json:"include_credentials"`
 	IncludeProjects        bool                           `json:"include_projects"`
 	IncludeSharedSkills    bool                           `json:"include_shared_skills"`
@@ -189,6 +193,7 @@ type backupSnapshot struct {
 	Time        time.Time `json:"time"`
 	Hostname    string    `json:"hostname,omitempty"`
 	WorkspaceID string    `json:"workspace_id,omitempty"`
+	Repository  string    `json:"repository,omitempty"`
 	Trigger     string    `json:"trigger,omitempty"`
 	Complete    bool      `json:"complete"`
 	Tags        []string  `json:"tags,omitempty"`
@@ -196,6 +201,7 @@ type backupSnapshot struct {
 
 type backupInitRequest struct {
 	Repository         string
+	IsolatedS3         bool
 	PasswordFile       string
 	PasswordFromStdin  []byte
 	RcloneConfig       string
@@ -256,6 +262,7 @@ type backupListOptions struct {
 	OCITokenFile      string
 	Limit             int
 	IncludeIncomplete bool
+	WorkspaceHistory  bool
 	noLock            bool
 }
 
@@ -332,6 +339,7 @@ type restoreResult struct {
 	ManualSteps         []string             `json:"manual_steps,omitempty"`
 	Manifest            *backupManifest      `json:"manifest,omitempty"`
 	Repository          string               `json:"repository,omitempty"`
+	BackupRepository    string               `json:"backup_repository,omitempty"`
 	SourceHostname      string               `json:"source_hostname,omitempty"`
 	HasSavedCredentials bool                 `json:"has_saved_credentials,omitempty"`
 }
@@ -622,6 +630,12 @@ func validateBackupConfig(cfg backupConfig) error {
 	}
 	if err := validateBackupRepositoryURI(cfg.Repository); err != nil {
 		return err
+	}
+	if target, scoped, err := parseWorkspaceS3(cfg.Repository); err != nil {
+		return err
+	} else if cfg.ParentCheckpoint != nil && (!scoped || !cfg.ParentCheckpoint.valid() ||
+		cfg.ParentCheckpoint.InstanceID == target.instanceID) || cfg.S3NeedsInit && !scoped {
+		return errors.New("invalid isolated S3 backup lineage or initialization state")
 	}
 	if cfg.ScheduleMinutes != 0 && (cfg.ScheduleMinutes < 5 || cfg.ScheduleMinutes > 1440) {
 		return errors.New("backup schedule_minutes must be 0 (disabled) or between 5 and 1440")

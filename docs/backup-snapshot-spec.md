@@ -195,7 +195,7 @@ type backupConfig struct {
 - `ah restore [--snapshot ID|latest] [--repo URI] [--password-file PATH | --password-stdin] [--save-password] [--rclone-config PATH] [--map-dir OLD=NEW ...] [--projects-root DIR] [--harbor-only] [--overwrite-projects] [--overwrite-shared] [--stop-running] [--skip-pre-snapshot] [--dry-run] [--yes] [--json]`
 
 ### 4.2 自动守护与钩子执行顺序
-1. **`_backup-daemon`**：当 `backup.json` 存在、`WriteAuthorized == true` 且 `ScheduleMinutes >= 5` 时，`prepareHerdr` 自动确保单实例守护进程运行；`ah stop` 安全终止自有守护进程。CLI 的 `backup init`、`backup config` 与 `backup now --allow-new-writer` 在释放备份锁后同步守护进程，启动失败时输出告警。
+1. 计划备份由 `prepareHerdr` 启动。CLI 的 `backup init`、`backup config` 与 `backup now --allow-new-writer` 在释放备份锁后同步计划，启动失败时输出告警。隔离 S3 由工作区服务持久化下次执行时间和到期任务，其他仓库由 `_backup-daemon` 执行。`ah backup daemon stop` 关闭计划并保留配置的间隔。已经登记待发布的 S3 上传可以继续完成发布，手动任务独立运行。
 2. **`ah stop` / `ah stop-session`**：当 `AGENT_HARBOR_SUPPRESS_BACKUP_HOOK != "1"`、`backup.json` 存在、`WriteAuthorized == true` 且 `AutoOnStop == true` 时，以非阻塞锁与 30s 超时 best-effort 执行一次 `trigger:stop` 快照，任何跳过或失败均不阻塞停机或改变退出码。
 3. **`ah update [--skip-backup]`**：
    - **严格先校验安装归属**：先在 `distributionCommand` 中解析并剥离 `--skip-backup`，**先完成 `.agent-harbor-distribution` 脚本安装校验**（其他安装来源或开发构建会先报错）；

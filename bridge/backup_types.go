@@ -96,11 +96,12 @@ type backupToolStatus struct {
 }
 
 type backupDaemonStatus struct {
-	Running         bool       `json:"running"`
-	PID             int        `json:"pid,omitempty"`
-	StartedAt       *time.Time `json:"started_at,omitempty"`
-	WorkspaceID     string     `json:"workspace_id,omitempty"`
-	IntervalMinutes int        `json:"interval_minutes,omitempty"`
+	Running             bool       `json:"running"`
+	PID                 int        `json:"pid,omitempty"`
+	StartedAt           *time.Time `json:"started_at,omitempty"`
+	WorkspaceID         string     `json:"workspace_id,omitempty"`
+	IntervalMinutes     int        `json:"interval_minutes,omitempty"`
+	AwaitingCredentials bool       `json:"awaiting_credentials,omitempty"`
 }
 
 type backupOverview struct {

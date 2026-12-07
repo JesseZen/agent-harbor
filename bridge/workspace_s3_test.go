@@ -326,12 +326,89 @@ func TestWorkspaceS3NativeCheckpointHandoff(t *testing.T) {
 	}
 
 	verifyWorkspaceBackupServiceReplay(t, ctx, newRoot, b.Repository)
+	verifyWorkspaceScheduleReplay(t, ctx, newRoot)
 
 	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", root)
 	listed, err = service.BackupSnapshots(ctx, backupListOptions{})
 	if err != nil || !slices.EqualFunc(listed, []string{first.SnapshotID}, func(snapshot backupSnapshot, id string) bool { return snapshot.ID == id }) {
 		t.Fatalf("destination changed source visibility: %+v, %v", listed, err)
 	}
+}
+
+func verifyWorkspaceScheduleReplay(t *testing.T, ctx context.Context, root string) {
+	t.Helper()
+	if _, err := (harborService{}).BackupUpdateConfig(func(cfg *backupConfig) error {
+		cfg.ScheduleMinutes = 5
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := backupReader(backupListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var job workspaceBackupJob
+	if !t.Run("scheduled backup", func(t *testing.T) {
+		startWorkspaceRestoreTestService(t, root)
+		if err := startBackupDaemon(root); err != nil {
+			t.Fatal(err)
+		}
+		schedule, err := readWorkspaceSchedule(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := enqueueWorkspaceSchedule(root, schedule, time.Unix(0, schedule.nextAt)); err != nil {
+			t.Fatal(err)
+		}
+		if err := startBackupDaemon(root); err != nil {
+			t.Fatal(err)
+		}
+		job, err = readWorkspaceBackupJob(root, "")
+		if err != nil || job.request.ScheduleEpoch != schedule.epoch {
+			t.Fatalf("scheduled submission: %+v / %v", job, err)
+		}
+		job, err = waitWorkspaceBackup(ctx, job)
+		if err != nil || job.Phase != "completed" || job.Result == nil || job.Result.Manifest == nil ||
+			job.Result.Trigger != backupTriggerSchedule || job.Result.Manifest.BackupOperationID != job.OperationID {
+			t.Fatalf("scheduled result: %+v / %v", job, err)
+		}
+	}) {
+		t.FailNow()
+	}
+	before, err := r.snapshots(ctx, backupListOptions{IncludeIncomplete: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Recreate the durable boundary immediately after granting publication,
+	// with the real restic upload still present in this isolated repository.
+	if _, err := r.s3Receipts.client.DeleteObject(ctx, &s3.DeleteObjectInput{
+		Bucket: aws.String(r.s3Receipts.target.bucket), Key: aws.String(r.s3Receipts.receiptKey(job.Result.SnapshotID)),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeWorkspaceState(root, func(tx *sql.Tx) error {
+		_, err := tx.Exec("UPDATE backup_jobs SET phase = 'running' WHERE id = ?", job.OperationID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := stopBackupDaemon(root); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("replay granted publication after stopping the schedule", func(t *testing.T) {
+		startWorkspaceRestoreTestService(t, root)
+		if status := readBackupDaemonStatus(root); status.Running {
+			t.Fatalf("workspace restart restarted disabled schedule: %+v", status)
+		}
+		result, err := (harborBackupUIController{}).ResumeBackup(ctx, job.OperationID)
+		if err != nil || result.SnapshotID != job.Result.SnapshotID || result.Trigger != backupTriggerSchedule {
+			t.Fatalf("stopped schedule did not reconcile its exact upload: %+v / %v", result, err)
+		}
+		after, err := r.snapshots(ctx, backupListOptions{IncludeIncomplete: true})
+		if err != nil || len(after) != len(before) {
+			t.Fatalf("replay uploaded another snapshot: %+v / %v", after, err)
+		}
+	})
 }
 
 func verifyWorkspaceBackupServiceReplay(t *testing.T, ctx context.Context, root, repository string) {

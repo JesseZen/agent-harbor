@@ -285,12 +285,18 @@ func runBackupDaemonCommand(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	status := readBackupDaemonStatus(root)
+	status, err := backupScheduleStatus(root)
+	if err != nil {
+		return err
+	}
 	if *jsonOutput {
 		return json.NewEncoder(stdout).Encode(status)
 	}
 	if status.Running {
 		_, err = fmt.Fprintf(stdout, "Backup daemon running (PID %d, every %d minutes).\n", status.PID, status.IntervalMinutes)
+		if err == nil && status.AwaitingCredentials {
+			_, err = fmt.Fprintln(stdout, "Scheduled backups are waiting for S3 credentials. Run 'ah backup daemon start' with credentials to resume.")
+		}
 	} else {
 		_, err = fmt.Fprintln(stdout, "Backup daemon stopped.")
 	}

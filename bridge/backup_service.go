@@ -487,6 +487,9 @@ func backupRunLocked(ctx context.Context, root string, opts backupRunOptions) (r
 	if target, scoped, err := parseWorkspaceS3(cfg.Repository); err != nil {
 		return result, err
 	} else if scoped {
+		if opts.Trigger == backupTriggerSchedule && opts.operationID == "" {
+			return result, errors.New("isolated S3 scheduling must run in the workspace service")
+		}
 		registry, err := readBackupProfiles(root)
 		if err != nil {
 			return result, err
@@ -571,7 +574,7 @@ func backupRunLocked(ctx context.Context, root string, opts backupRunOptions) (r
 		}
 	}
 	if opts.operationCandidate != nil {
-		if err := r.publishWorkspaceBackupCandidate(ctx, opts.operationID, *opts.operationCandidate); err != nil {
+		if err := r.publishWorkspaceBackupCandidate(ctx, opts.operationID, *opts.operationCandidate, false); err != nil {
 			return result, err
 		}
 		result = *opts.operationCandidate

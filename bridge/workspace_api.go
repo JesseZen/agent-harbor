@@ -159,11 +159,14 @@ func serveWorkspace(ctx context.Context, root string, service workspaceRestoreSe
 	}
 	mux := workspaceRestoreHandler(service)
 	wake := make(chan struct{}, 1)
+	scheduleChanged := make(chan struct{}, 1)
 	backups := workspaceBackupQueue{environment: make(map[string]map[string]string)}
 	backups.register(mux, root, wake)
+	backups.registerSchedule(mux, root, scheduleChanged, wake)
 	workerContext, cancelWorker := context.WithCancel(ctx)
 	workerDone := make(chan struct{})
 	restoreDone := make(chan struct{})
+	scheduleDone := make(chan struct{})
 	go func() {
 		defer close(restoreDone)
 		resumeOrphanedFreshRestore(workerContext, root)
@@ -172,10 +175,15 @@ func serveWorkspace(ctx context.Context, root string, service workspaceRestoreSe
 		defer close(workerDone)
 		backups.drain(workerContext, root, wake)
 	}()
+	go func() {
+		defer close(scheduleDone)
+		watchWorkspaceSchedule(workerContext, root, scheduleChanged, wake)
+	}()
 	defer func() {
 		cancelWorker()
 		<-workerDone
 		<-restoreDone
+		<-scheduleDone
 	}()
 	server := &http.Server{
 		Handler:           mux,

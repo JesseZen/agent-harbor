@@ -725,6 +725,56 @@ def first_durable_backup(harbor, env, project):
     return completed
 
 
+def verify_workspace_schedule(harbor, env, project, bridge):
+    command = [harbor, "backup", "daemon"]
+    run_cmd([harbor, "backup", "config", "--schedule", "5", "--json"], env, project)
+    initial = json.loads(run_cmd([*command, "status", "--json"], env, project).stdout)
+    assert initial["running"] and initial["interval_minutes"] == 5, initial
+    stop_bootstrapped_workspace_service(harbor, bridge)
+    database = bridge / "runtime/workspace.sqlite"
+    with contextlib.closing(sqlite3.connect(database)) as db, db:
+        epoch, = db.execute("SELECT epoch FROM backup_schedule").fetchone()
+        db.execute("UPDATE backup_schedule SET next_at = 0")
+    service = start_workspace_service(harbor, env, project, bridge)
+    try:
+        assert service.pid != initial["pid"], initial
+        deadline = time.monotonic() + 30
+        operation = None
+        while time.monotonic() < deadline:
+            with contextlib.closing(sqlite3.connect(database)) as db:
+                jobs = db.execute(
+                    "SELECT id, phase FROM backup_jobs WHERE json_extract(CAST(request AS TEXT), '$.schedule_epoch') = ?",
+                    (epoch,),
+                ).fetchall()
+            if jobs:
+                assert len(jobs) == 1 and jobs[0][1] == "queued", jobs
+                operation = jobs[0][0]
+                break
+            time.sleep(0.1)
+        assert operation is not None, "overdue schedule did not enqueue after restarting the service"
+        waiting = json.loads(run_cmd([*command, "status", "--json"], env, project).stdout)
+        assert waiting["running"] and waiting["awaiting_credentials"], waiting
+        started = json.loads(run_cmd([*command, "start", "--json"], env, project).stdout)
+        assert started["pid"] == service.pid and not started.get("awaiting_credentials"), started
+        query = [harbor, "workspace", "backup-status", operation]
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            job = json.loads(run_cmd(query, env, project).stdout)
+            if job["phase"] in ("completed", "failed"):
+                break
+            time.sleep(0.1)
+        assert job["phase"] == "completed" and job["result"]["trigger"] == "schedule", job
+        assert job["result"]["manifest"]["backup_operation_id"] == operation, job
+        stopped = json.loads(run_cmd([*command, "stop", "--json"], env, project).stdout)
+        assert not stopped["running"] and service.poll() is None, stopped
+        assert json.loads(run_cmd(query, env, project).stdout) == job
+        config = json.loads((bridge / "backup/backup.json").read_text())
+        assert config["schedule_minutes"] == 5, config
+        print("PASS S3: service restart retained one overdue scheduled backup; schedule stop kept the service and receipt", flush=True)
+    finally:
+        stop_workspace_service(service)
+
+
 def restic_env(base_env: dict[str, str], pw_file: pathlib.Path, rclone_conf: pathlib.Path | None = None) -> dict[str, str]:
     env = dict(base_env)
     for k in list(env):
@@ -2130,6 +2180,7 @@ def main():
             moved_payload = next(p for p in moved_backup["manifest"]["projects"] if p["original_path"] == str(mapped_project))
             assert moved_payload["id"] == project_id, moved_payload
             print("PASS S3: first backup after relocating the project preserved its project ID", flush=True)
+            verify_workspace_schedule(mapped_harbor, env_3, mapped_project, bridge_3)
         run_cmd([ws3_bin_dir / "agent-harbor", "stop"], env_3, root, check=False, timeout=15)
         print(f"PASS Gate 6c: remote-context WorkspaceID alignment ({remote_ws_id[:8]}) & mapped Claude manual_steps verified", flush=True)
 

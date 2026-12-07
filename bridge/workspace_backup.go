@@ -58,7 +58,8 @@ type workspaceBackupSubmission struct {
 
 type storedWorkspaceBackupRequest struct {
 	workspaceBackupRequest
-	NeedsCallerEnvironment bool `json:"needs_caller_environment,omitempty"`
+	NeedsCallerEnvironment bool   `json:"needs_caller_environment,omitempty"`
+	ScheduleEpoch          string `json:"schedule_epoch,omitempty"`
 }
 
 type storedWorkspaceBackupResult struct {
@@ -222,8 +223,11 @@ func workspaceBackupCredentialSource(root, repository string, caller map[string]
 // Keep caller credentials in the service process only. Jobs that need them
 // can rejoin with the same operation ID after a service restart.
 type workspaceBackupQueue struct {
-	mu          sync.Mutex
-	environment map[string]map[string]string
+	mu                  sync.Mutex
+	environment         map[string]map[string]string
+	scheduleEpoch       string
+	scheduleEnvironment map[string]string
+	activeSchedule      *runningScheduledBackup
 }
 
 func (q *workspaceBackupQueue) next(root string) (workspaceBackupJob, map[string]string, error) {
@@ -242,8 +246,11 @@ func (q *workspaceBackupQueue) next(root string) (workspaceBackupJob, map[string
 		var err error
 		job, err = scanWorkspaceBackupJob(tx.QueryRow("SELECT "+workspaceBackupJobColumns+
 			" FROM backup_jobs WHERE phase IN ('queued', 'running')"+
-			" AND (json_extract(CAST(request AS TEXT), '$.needs_caller_environment') IS NOT TRUE OR id IN (SELECT value FROM json_each(?)))"+
-			" ORDER BY rowid LIMIT 1", string(ready)))
+			" AND (json_extract(CAST(request AS TEXT), '$.needs_caller_environment') IS NOT TRUE OR id IN (SELECT value FROM json_each(?))"+
+			" OR json_extract(CAST(request AS TEXT), '$.schedule_epoch') = ?"+
+			" OR (result IS NULL AND json_extract(CAST(request AS TEXT), '$.schedule_epoch') IS NOT NULL"+
+			" AND json_extract(CAST(request AS TEXT), '$.schedule_epoch') NOT IN (SELECT epoch FROM backup_schedule)))"+
+			" ORDER BY rowid LIMIT 1", string(ready), q.scheduleEpoch))
 		if err != nil {
 			return err
 		}
@@ -252,7 +259,14 @@ func (q *workspaceBackupQueue) next(root string) (workspaceBackupJob, map[string
 	})
 	env, ok := q.environment[job.OperationID]
 	if !ok {
-		env = map[string]string{}
+		env = q.scheduleEnvironment
+		if job.request.ScheduleEpoch == "" || job.request.ScheduleEpoch != q.scheduleEpoch || env == nil {
+			env = map[string]string{}
+		} else {
+			// Keep this attempt's credentials for recovery if the schedule is
+			// stopped while the outcome of publication is still unknown.
+			q.environment[job.OperationID] = env
+		}
 	}
 	return job, env, err
 }
@@ -263,7 +277,13 @@ func saveWorkspaceBackupCandidate(root, operation string, candidate backupRunRes
 		return err
 	}
 	return writeWorkspaceState(root, func(tx *sql.Tx) error {
-		updated, err := tx.Exec("UPDATE backup_jobs SET result = ? WHERE id = ? AND phase = 'running' AND result IS NULL", data, operation)
+		// This transaction grants publication of the verified upload. A stop
+		// either wins here or lets the specific granted upload reconcile.
+		updated, err := tx.Exec(`UPDATE backup_jobs SET result = ? WHERE id = ? AND phase = 'running' AND result IS NULL
+			AND (json_extract(CAST(request AS TEXT), '$.schedule_epoch') IS NULL OR EXISTS (
+				SELECT 1 FROM backup_schedule WHERE epoch = json_extract(CAST(backup_jobs.request AS TEXT), '$.schedule_epoch')
+				AND repository = backup_jobs.repository
+			))`, data, operation)
 		if err != nil {
 			return err
 		}
@@ -276,19 +296,46 @@ func saveWorkspaceBackupCandidate(root, operation string, candidate backupRunRes
 }
 
 func runWorkspaceBackup(ctx context.Context, root string, job workspaceBackupJob, environment map[string]string) error {
-	unlock, err := lockBackupContext(ctx, root, false)
+	scheduled := job.request.ScheduleEpoch != ""
+	unlock, err := lockBackupContext(ctx, root, scheduled && job.candidate == nil)
+	if scheduled && errors.Is(err, errBackupBusy) {
+		return finishWorkspaceBackupJob(root, job, skippedScheduledBackup("busy"), nil)
+	}
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	result, runErr := backupRunLocked(ctx, root, backupRunOptions{
+	opts := backupRunOptions{
 		Trigger: backupTriggerManual, ExtraTags: job.request.Tags, AllowNewWriter: job.request.AllowNewWriter,
 		writerReview: job.request.WriterReview, s3Environment: environment,
 		Prune: job.request.Prune, operationID: job.OperationID, operationRepo: job.Repository, operationCandidate: job.candidate,
-	})
+	}
+	if scheduled {
+		current, err := readWorkspaceSchedule(root)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		cfg, cfgErr := backupConfigRequired(root)
+		if job.candidate == nil && (current.epoch != job.request.ScheduleEpoch || cfgErr != nil || !current.matches(cfg)) {
+			return finishWorkspaceBackupJob(root, job, skippedScheduledBackup("schedule_stopped"), nil)
+		}
+		if job.candidate != nil && (cfgErr != nil || cfg.Repository != job.Repository || !cfg.WriteAuthorized) {
+			result, runErr := reconcileRevokedScheduledBackup(ctx, root, job, environment)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return finishWorkspaceBackupJob(root, job, result, runErr)
+		}
+		opts.Trigger = backupTriggerSchedule
+	}
+	result, runErr := backupRunLocked(ctx, root, opts)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	return finishWorkspaceBackupJob(root, job, result, runErr)
+}
+
+func finishWorkspaceBackupJob(root string, job workspaceBackupJob, result backupRunResult, runErr error) error {
 	if errors.Is(runErr, errWorkspaceS3PublicationUnconfirmed) {
 		// Keep the verified upload while its publication outcome is unknown.
 		// Another attempt reconciles the same conditional S3 object.
@@ -321,7 +368,7 @@ func (q *workspaceBackupQueue) drain(ctx context.Context, root string, wake <-ch
 	for ctx.Err() == nil {
 		job, env, err := q.next(root)
 		if err == nil {
-			err = runWorkspaceBackup(ctx, root, job, env)
+			err = q.run(ctx, root, job, env)
 			if err == nil {
 				q.mu.Lock()
 				delete(q.environment, job.OperationID)
@@ -369,7 +416,7 @@ func (q *workspaceBackupQueue) register(mux *http.ServeMux, root string, wake ch
 		}
 		q.mu.Lock()
 		job, err := readWorkspaceBackupJob(root, id)
-		job.AwaitingCredentials = job.unfinished() && job.request.NeedsCallerEnvironment && q.environment[job.OperationID] == nil
+		job.AwaitingCredentials = q.awaitingCredentials(job)
 		q.mu.Unlock()
 		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, os.ErrNotExist) {
 			err = errors.New("backup operation was not found")
@@ -384,7 +431,7 @@ func (q *workspaceBackupQueue) register(mux *http.ServeMux, root string, wake ch
 		}
 		q.mu.Lock()
 		job, err := readActiveWorkspaceBackupJob(root, cfg.Repository)
-		job.AwaitingCredentials = job.request.NeedsCallerEnvironment && q.environment[job.OperationID] == nil
+		job.AwaitingCredentials = q.awaitingCredentials(job)
 		q.mu.Unlock()
 		if errors.Is(err, sql.ErrNoRows) {
 			err = nil
@@ -410,10 +457,7 @@ func (q *workspaceBackupQueue) register(mux *http.ServeMux, root string, wake ch
 		}
 		q.mu.Unlock()
 		if err == nil {
-			select {
-			case wake <- struct{}{}:
-			default:
-			}
+			wakeWorkspaceBackups(wake)
 		}
 		reply(w, job, err)
 	})
@@ -536,7 +580,7 @@ func runManualWorkspaceBackup(ctx context.Context, opts backupRunOptions, operat
 	return backupRunResult{}, job, err
 }
 
-func (r backupRestic) publishWorkspaceBackupCandidate(ctx context.Context, operation string, candidate backupRunResult) error {
+func (r backupRestic) publishWorkspaceBackupCandidate(ctx context.Context, operation string, candidate backupRunResult, verifyOnly bool) error {
 	manifest := candidate.Manifest
 	if r.s3Receipts == nil || manifest == nil || manifest.BackupOperationID != operation || !validRestoreSnapshotID(candidate.SnapshotID) ||
 		manifest.LogicalWorkspaceID != r.s3Receipts.target.logicalID || manifest.SourceWorkspaceID != r.s3Receipts.target.instanceID {
@@ -549,7 +593,7 @@ func (r backupRestic) publishWorkspaceBackupCandidate(ctx context.Context, opera
 	receipt := r.s3Receipts.receipt(candidate.SnapshotID, *manifest, data)
 	if err := r.s3Receipts.verify(ctx, receipt); err == nil {
 		return nil
-	} else if !errors.Is(err, errWorkspaceS3ReceiptMissing) {
+	} else if verifyOnly || !errors.Is(err, errWorkspaceS3ReceiptMissing) {
 		return err
 	}
 	path, err := r.snapshotContents(ctx, candidate.SnapshotID, manifest)

@@ -12,7 +12,7 @@ import (
 	_ "github.com/ncruces/go-sqlite3/driver"
 )
 
-const workspaceStateSchemaVersion = 5
+const workspaceStateSchemaVersion = 6
 
 func workspaceStatePath(root string) string {
 	return filepath.Join(root, "runtime", "workspace.sqlite")
@@ -203,6 +203,19 @@ const workspaceProjectBindingSchema = `
 	PRAGMA user_version = 5;
 `
 
+const workspaceBackupScheduleSchema = `
+	CREATE TABLE backup_schedule (
+		singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+		epoch TEXT NOT NULL,
+		repository TEXT NOT NULL,
+		started_at INTEGER NOT NULL,
+		next_at INTEGER NOT NULL,
+		interval_minutes INTEGER NOT NULL CHECK (interval_minutes BETWEEN 5 AND 1440),
+		needs_caller_environment INTEGER NOT NULL CHECK (needs_caller_environment IN (0, 1))
+	) STRICT;
+	PRAGMA user_version = 6;
+`
+
 func workspaceStateVersion(tx *sql.Tx) (int, error) {
 	var version int
 	err := tx.QueryRow("PRAGMA user_version").Scan(&version)
@@ -255,6 +268,11 @@ func writeWorkspaceState(root string, apply func(*sql.Tx) error) error {
 	}
 	if version < 5 {
 		if _, err := tx.Exec(workspaceProjectBindingSchema); err != nil {
+			return err
+		}
+	}
+	if version < 6 {
+		if _, err := tx.Exec(workspaceBackupScheduleSchema); err != nil {
 			return err
 		}
 	}

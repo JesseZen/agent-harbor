@@ -204,6 +204,16 @@ credentials wait for those credentials to be supplied again after a service
 restart. `ah workspace backup-status [ID]` reads the task locally or via
 `ah --machine`.
 
+On an isolated S3 repository, the workspace service also runs the schedule.
+It records each due operation with the next due time in one transaction.
+After service restart it resumes pending work and queues at most one overdue
+operation. Scheduled tasks using temporary S3 environment credentials wait
+for `ah backup daemon start` to supply them again. `ah backup daemon stop`
+stops scheduling and cancels in-progress uploads while retaining the saved
+interval. A verified upload that already reached its durable publication
+point can still finish publishing the same snapshot. Manual jobs continue
+independently.
+
 First-run restore records the operation and selected workspace state in the same
 local SQLite transaction. Resubmitting the same operation ID and restore options
 returns the existing task. A different request with an already-used ID is

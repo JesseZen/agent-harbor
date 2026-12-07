@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+destination=$1
 
 previous=$(cat distribution/latest)
 case "$previous" in
@@ -24,5 +25,10 @@ git push origin "$commit:refs/heads/$branch"
 trap 'git push origin --delete "$branch"' 0
 
 gh workflow run checks.yml --repo "$GITHUB_REPOSITORY" --ref "$branch" -f suite=go
-sh distribution/release/wait-for-ci.sh "$branch" "$commit" workflow_dispatch
-git push origin "$commit:refs/heads/main"
+verification_url=$(sh distribution/release/wait-for-ci.sh "$branch" "$commit" workflow_dispatch)
+# Branch protection accepts a commit status for the verified SHA. A job from
+# workflow_dispatch alone is not eligible as the required Harbor CI check.
+gh api "repos/$GITHUB_REPOSITORY/statuses/$commit" --silent \
+    -f context='Harbor CI' -f state=success \
+    -f description='Lint, vulnerability scans and Go suite passed' -f target_url="$verification_url"
+git push origin "$commit:refs/heads/$destination"

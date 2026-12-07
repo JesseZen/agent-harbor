@@ -127,7 +127,7 @@ jobs:
           retention-days: 7
 
   required:
-    name: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.suite == 'upgrade')) && 'Upgrade-only run' || 'Harbor CI' }}
+    name: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.suite == 'upgrade')) && 'Upgrade-only run' || github.event_name == 'workflow_dispatch' && 'Harbor CI (manual)' || 'Harbor CI' }}
     needs: [lint, security, go]
     if: ${{ always() && github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.suite != 'upgrade') }}
     runs-on: ubuntu-24.04

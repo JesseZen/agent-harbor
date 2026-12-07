@@ -329,7 +329,7 @@ func verifyWorkspaceBackupServiceReplay(t *testing.T, ctx context.Context, root,
 		if err != nil || job.OperationID != request.OperationID || job.Repository != repository {
 			t.Fatalf("submit durable backup: %+v, %v", job, err)
 		}
-		job, err = waitWorkspaceBackup(ctx, job, request)
+		job, err = waitWorkspaceBackup(ctx, job)
 		if err != nil || job.Phase != "completed" || job.Result == nil || job.Result.Manifest == nil ||
 			!validRestoreSnapshotID(job.Result.SnapshotID) || job.Result.Manifest.BackupOperationID != request.OperationID {
 			t.Fatalf("completed durable backup: %+v, %v", job, err)
@@ -361,18 +361,16 @@ func verifyWorkspaceBackupServiceReplay(t *testing.T, ctx context.Context, root,
 		}
 		t.Run(name, func(t *testing.T) {
 			startWorkspaceRestoreTestService(t, root)
-			pending, err := requestWorkspaceBackup(ctx, request.OperationID, nil)
-			if err != nil || pending.Phase != "running" || !pending.AwaitingCredentials {
-				t.Fatalf("persisted job did not wait for fresh credentials: %+v, %v", pending, err)
+			controller := harborBackupUIController{}
+			overview, err := controller.Overview(ctx)
+			if err != nil || overview.ActiveBackup == nil || overview.ActiveBackup.OperationID != request.OperationID ||
+				overview.ActiveBackup.Phase != "running" || !overview.ActiveBackup.AwaitingCredentials {
+				t.Fatalf("persisted job did not wait for fresh credentials: %+v, %v", overview.ActiveBackup, err)
 			}
-			job, err := requestWorkspaceBackup(ctx, "", &request)
-			if err != nil {
-				t.Fatal(err)
-			}
-			job, err = waitWorkspaceBackup(ctx, job, request)
-			if err != nil || job.Result == nil || job.Result.SnapshotID != original.SnapshotID ||
-				job.Result.FilesTotal != original.FilesTotal || job.Result.BytesAdded != original.BytesAdded {
-				t.Fatalf("restarted operation lost its original upload/result: %+v, %v", job, err)
+			result, err := controller.ResumeBackup(ctx, request.OperationID)
+			if err != nil || result.SnapshotID != original.SnapshotID ||
+				result.FilesTotal != original.FilesTotal || result.BytesAdded != original.BytesAdded {
+				t.Fatalf("restarted operation lost its original upload/result: %+v, %v", result, err)
 			}
 			conflict := request
 			conflict.Tags = []string{"different"}

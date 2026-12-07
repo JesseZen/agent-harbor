@@ -462,6 +462,34 @@ func TestAppFirstRunShowsIsolatedBackupDestination(t *testing.T) {
 	}
 }
 
+func TestAppFirstRunResumesFirstBackupFromRestoreReceipt(t *testing.T) {
+	const destination = "s3:https://fixture.local/bucket/isolated-destination"
+	const operation = "0123456789abcdef0123456789abcdef"
+	s := newFirstRunTestService()
+	s.FirstRun.State, s.FirstRun.ReceiptUnseen = firstRunRestored, true
+	s.FreshJob = firstRunTestReceipt(freshRestoreRequest{Repository: firstRunFixtureRepo, SnapshotID: restoreFixtureSnapshot, SavePassword: true})
+	s.FreshJob.Result.BackupRepository = destination
+	ctrl := &fakeBackupUIController{
+		overview: backupOverview{
+			Config: &backupConfig{Repository: destination}, HasManagedRepoKey: true,
+			ActiveBackup: &workspaceBackupJob{OperationID: operation, Repository: destination, Phase: "running", AwaitingCredentials: true},
+		},
+		runRes: backupRunResult{SnapshotID: restoreFixturePreSnapshot},
+	}
+	m, cmd := firstRunTestOpening(t, s)
+	m.firstRun.backup = ctrl
+	m, cmd = firstRunTestApply(t, m, cmd)
+	m, _ = firstRunTestApply(t, m, cmd)
+	firstRunTestText(t, m, "Workspace restored", "Backup needs credentials", "Open workspace", "Resume backup")
+	m, cmd = firstRunTestKey(m, "b")
+	firstRunTestText(t, m, "Workspace restored", "Open workspace")
+	m, _ = firstRunTestApply(t, m, cmd)
+	if len(ctrl.resumeBackupIDs) != 1 || ctrl.resumeBackupIDs[0] != operation || ctrl.runCalls != 0 ||
+		m.screen != firstRunReceiptScreen || !m.firstRun.authorized {
+		t.Fatalf("restored receipt lost the first backup operation: %v, screen %s", ctrl.resumeBackupIDs, m.screen)
+	}
+}
+
 func TestAppFirstRunOpensRestoredWorkspaceAfterBackupLock(t *testing.T) {
 	s := newFirstRunTestService()
 	s.FirstRun.State, s.FirstRun.ReceiptUnseen = firstRunRestored, true

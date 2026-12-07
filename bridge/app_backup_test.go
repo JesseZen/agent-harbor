@@ -42,12 +42,13 @@ type fakeBackupUIController struct {
 	rollbackRes restoreResult
 	rollbackErr error
 
-	overviewCalls int
-	listCalls     int
-	initReqs      []backupInitRequest
-	savedConfigs  []backupConfig
-	runCalls      int
-	previewCalls  []struct {
+	overviewCalls   int
+	listCalls       int
+	initReqs        []backupInitRequest
+	savedConfigs    []backupConfig
+	runCalls        int
+	resumeBackupIDs []string
+	previewCalls    []struct {
 		snapshotID        string
 		overwriteProjects bool
 	}
@@ -141,6 +142,22 @@ func (f *fakeBackupUIController) RunNow(_ context.Context, _ *backupWriterReview
 		f.overview.Status.LastSnapshotID = res.SnapshotID
 	}
 	return res, nil
+}
+
+func (f *fakeBackupUIController) BackupTask(_ context.Context, _ string) (workspaceBackupJob, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if job := f.overview.ActiveBackup; job != nil {
+		return *job, nil
+	}
+	return workspaceBackupJob{Phase: "completed"}, nil
+}
+
+func (f *fakeBackupUIController) ResumeBackup(_ context.Context, id string) (backupRunResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.resumeBackupIDs = append(f.resumeBackupIDs, id)
+	return f.runRes, f.runErr
 }
 
 func (f *fakeBackupUIController) ListSnapshots(_ context.Context, _ backupListOptions) ([]backupSnapshot, error) {
@@ -1016,6 +1033,45 @@ func TestBackupTUIReconnectShowsReplacementResultAndReviewSteps(t *testing.T) {
 		if !strings.Contains(details, want) {
 			t.Fatalf("replacement details missing %q:\n%s", want, details)
 		}
+	}
+}
+
+func TestBackupTUIReconnectUsesExistingBackupOperation(t *testing.T) {
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", t.TempDir())
+	fake := configuredFakeBackupController()
+	const operation = "0123456789abcdef0123456789abcdef"
+	fake.overview.ActiveBackup = &workspaceBackupJob{OperationID: operation, Phase: "running", AwaitingCredentials: true}
+	fake.overview.Config.WriteAuthorized = false
+	withFakeBackupController(t, fake)
+	m := newSettingsModel()
+	m.width, m.height, m.cursor = 105, 33, settingBackup
+	next, _ := m.Update(uiKey("enter"))
+	m = next.(settingsModel)
+	next, poll := m.Update(backupOverviewLoadedMsg{gen: m.backup.gen, overview: fake.overview})
+	m = next.(settingsModel)
+	if poll == nil {
+		t.Fatal("reopening settings did not watch the active backup")
+	}
+	for _, width := range []int{105, 46} {
+		m.width = width
+		view := ansi.Strip(m.View().Content)
+		if !strings.Contains(view, "Resume backup") || !strings.Contains(view, "Backup needs credentials") {
+			t.Fatalf("%d-column status and resume action missing:\n%s", width, view)
+		}
+	}
+	next, cmd := m.Update(uiKey("b"))
+	m = next.(settingsModel)
+	if cmd == nil || !m.backup.busy {
+		t.Fatal("resume did not attach to the backup")
+	}
+	done := cmd().(backupRunDoneMsg)
+	if done.err != nil || len(fake.resumeBackupIDs) != 1 || fake.resumeBackupIDs[0] != operation || fake.runCalls != 0 {
+		t.Fatalf("resume started a new backup or returned an error: %v, %v", fake.resumeBackupIDs, done.err)
+	}
+	fake.overview.ActiveBackup = nil
+	m = settleSettings(m, func() tea.Msg { return done })
+	if m.backup.overview.ActiveBackup != nil || m.backup.busy || !strings.Contains(m.backup.notice, "Snapshot") {
+		t.Fatalf("existing backup result was not shown: %+v", m.backup)
 	}
 }
 

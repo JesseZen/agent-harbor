@@ -99,7 +99,9 @@ func (m harborModel) firstRunFooter() uiPage {
 	case firstRunReceiptScreen:
 		if !w.loading {
 			primary("enter", "Open workspace", "")
-			if !w.authorized {
+			if job := w.backupTask; job != nil {
+				add("b", backupTaskAction(*job))
+			} else if !w.authorized {
 				reason := ""
 				if !w.canTakeOver {
 					reason = "Save password or configure in Settings"
@@ -114,12 +116,16 @@ func (m harborModel) firstRunFooter() uiPage {
 				primary("y", firstRunBackupAction(w.job.Result), "")
 			}
 			if w.writer == nil && !w.loading {
-				primary("r", "Refresh review", "")
-			}
-			if !w.loading {
-				add("enter", "Open workspace")
+				label := "Refresh review"
+				if w.backupTask != nil {
+					label = "Refresh task"
+				}
+				primary("r", label, "")
 			}
 			add("esc", "Back")
+		}
+		if !w.loading || w.writing && w.job.Result.BackupRepository != "" {
+			add("enter", "Open workspace")
 		}
 	}
 	return footer
@@ -626,8 +632,11 @@ func (m harborModel) firstRunReceiptContent(left, right *uiPage, split bool) {
 	if w.authorized {
 		writes, role = "Authorized", "ok"
 	}
+	if job := w.backupTask; job != nil {
+		writes, role = backupTaskStatus(*job), "warn"
+	}
 	firstRunKV(left, "Backup writes", writes, 15, role)
-	if !w.authorized && !w.canTakeOver {
+	if !w.authorized && !w.canTakeOver && w.backupTask == nil {
 		uiWrapRoleLines(left, "Save password or configure in Settings", "muted")
 	}
 	uiWrapRoleLines(left, w.message, "bad")

@@ -142,7 +142,7 @@ func (m settingsModel) backupStatusDiagnostic() (string, string) {
 		if !m.backup.overview.RepositoryReady && m.backup.overview.RepositoryNotice != "" {
 			return "warn", "⚠ " + m.backup.overview.RepositoryNotice
 		}
-		if m.backup.writerPending() {
+		if m.backup.writerPending() && m.backup.overview.ActiveBackup == nil {
 			return "warn", "⚠ Backup writes paused. Review the repository to take over."
 		}
 		if m.backup.overview.Status.LastState == "error" && m.backup.overview.Status.LastError != "" {
@@ -412,7 +412,9 @@ func (m settingsModel) attachBackupMainFooter(p *uiPage) {
 		actions = append(actions, uiAction{ID: "backup:save", Key: "Ctrl+S", Label: "Save", Primary: true})
 	}
 	backupLabel := "Backup now"
-	if m.backup.writerPending() {
+	if job := m.backup.overview.ActiveBackup; job != nil {
+		backupLabel = backupTaskAction(*job)
+	} else if m.backup.writerPending() {
 		backupLabel = "Take over & back up"
 		if _, scoped, _ := parseWorkspaceS3(m.backup.savedCfg.Repository); scoped {
 			backupLabel = "Start first backup"

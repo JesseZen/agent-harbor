@@ -16,6 +16,7 @@ import (
 )
 
 const workspaceBackupEndpoint = "/v1/backup"
+const workspaceActiveBackupEndpoint = workspaceBackupEndpoint + "/active"
 
 type workspaceBackupRequest struct {
 	OperationID    string              `json:"operation_id"`
@@ -98,6 +99,17 @@ func readWorkspaceBackupJob(root, id string) (workspaceBackupJob, error) {
 		} else {
 			job, err = scanWorkspaceBackupJob(tx.QueryRow("SELECT "+workspaceBackupJobColumns+" FROM backup_jobs WHERE id = ?", id))
 		}
+		return err
+	})
+	return job, err
+}
+
+func readActiveWorkspaceBackupJob(root, repository string) (workspaceBackupJob, error) {
+	var job workspaceBackupJob
+	err := readWorkspaceState(root, func(tx *sql.Tx) error {
+		var err error
+		job, err = scanWorkspaceBackupJob(tx.QueryRow("SELECT "+workspaceBackupJobColumns+
+			" FROM backup_jobs WHERE repository = ? AND phase IN ('queued', 'running') ORDER BY phase = 'running' DESC, rowid LIMIT 1", repository))
 		return err
 	})
 	return job, err
@@ -313,13 +325,17 @@ func (q *workspaceBackupQueue) drain(ctx context.Context, root string, wake <-ch
 }
 
 type workspaceBackupResponse struct {
-	Job   workspaceBackupJob `json:"job"`
-	Error string             `json:"error,omitempty"`
+	Job     workspaceBackupJob      `json:"job"`
+	Request *workspaceBackupRequest `json:"request,omitempty"`
+	Error   string                  `json:"error,omitempty"`
 }
 
 func (q *workspaceBackupQueue) register(mux *http.ServeMux, root string, wake chan<- struct{}) {
 	reply := func(w http.ResponseWriter, job workspaceBackupJob, err error) {
 		response := workspaceBackupResponse{Job: job}
+		if job.OperationID != "" {
+			response.Request = &job.request.workspaceBackupRequest
+		}
 		if err != nil {
 			response.Error = err.Error()
 		}
@@ -338,6 +354,21 @@ func (q *workspaceBackupQueue) register(mux *http.ServeMux, root string, wake ch
 		q.mu.Unlock()
 		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, os.ErrNotExist) {
 			err = errors.New("backup operation was not found")
+		}
+		reply(w, job, err)
+	})
+	mux.HandleFunc("GET "+workspaceActiveBackupEndpoint, func(w http.ResponseWriter, r *http.Request) {
+		cfg, configured, err := readBackupConfig(root)
+		if err != nil || !configured {
+			reply(w, workspaceBackupJob{}, err)
+			return
+		}
+		q.mu.Lock()
+		job, err := readActiveWorkspaceBackupJob(root, cfg.Repository)
+		job.AwaitingCredentials = job.request.NeedsCallerEnvironment && q.environment[job.OperationID] == nil
+		q.mu.Unlock()
+		if errors.Is(err, sql.ErrNoRows) {
+			err = nil
 		}
 		reply(w, job, err)
 	})
@@ -372,6 +403,10 @@ func (q *workspaceBackupQueue) register(mux *http.ServeMux, root string, wake ch
 }
 
 func requestWorkspaceBackup(ctx context.Context, operation string, submitted *workspaceBackupRequest) (workspaceBackupJob, error) {
+	return callWorkspaceBackup(ctx, workspaceBackupEndpoint, operation, submitted)
+}
+
+func callWorkspaceBackup(ctx context.Context, endpoint, operation string, submitted *workspaceBackupRequest) (workspaceBackupJob, error) {
 	root, err := bridgeHome()
 	if err != nil {
 		return workspaceBackupJob{}, err
@@ -395,16 +430,19 @@ func requestWorkspaceBackup(ctx context.Context, operation string, submitted *wo
 	request, cancelRequest := context.WithTimeout(ctx, 15*time.Second)
 	defer cancelRequest()
 	var result workspaceBackupResponse
-	if err := callWorkspaceEndpoint(request, socket, workspaceBackupEndpoint, operation, payload, &result); err != nil {
+	if err := callWorkspaceEndpoint(request, socket, endpoint, operation, payload, &result); err != nil {
 		return workspaceBackupJob{}, err
 	}
 	if result.Error != "" {
 		return result.Job, errors.New(result.Error)
 	}
+	if result.Request != nil && result.Request.OperationID == result.Job.OperationID {
+		result.Job.request.workspaceBackupRequest = *result.Request
+	}
 	return result.Job, nil
 }
 
-func waitWorkspaceBackup(ctx context.Context, job workspaceBackupJob, submission workspaceBackupRequest) (workspaceBackupJob, error) {
+func waitWorkspaceBackup(ctx context.Context, job workspaceBackupJob) (workspaceBackupJob, error) {
 	ticker := time.NewTicker(350 * time.Millisecond)
 	defer ticker.Stop()
 	for job.unfinished() {
@@ -415,7 +453,7 @@ func waitWorkspaceBackup(ctx context.Context, job workspaceBackupJob, submission
 		}
 		updated, err := requestWorkspaceBackup(ctx, job.OperationID, nil)
 		if err == nil && updated.AwaitingCredentials {
-			updated, err = requestWorkspaceBackup(ctx, "", &submission)
+			updated, err = requestWorkspaceBackup(ctx, "", &updated.request.workspaceBackupRequest)
 		}
 		if errors.Is(err, errWorkspaceDelivery) && ctx.Err() == nil {
 			continue
@@ -477,7 +515,7 @@ func runManualWorkspaceBackup(ctx context.Context, opts backupRunOptions, operat
 	if err != nil || detach {
 		return backupRunResult{}, job, err
 	}
-	job, err = waitWorkspaceBackup(ctx, job, request)
+	job, err = waitWorkspaceBackup(ctx, job)
 	if job.Result != nil {
 		return *job.Result, job, err
 	}

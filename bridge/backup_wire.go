@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 )
 
@@ -47,6 +48,18 @@ func (harborBackupUIController) Overview(ctx context.Context) (backupOverview, e
 	} else {
 		ov.LatestReplacement = job
 	}
+	if ov.Config != nil {
+		_, scoped, _ := parseWorkspaceS3(ov.Config.Repository)
+		if scoped {
+			job, err := callWorkspaceBackup(ctx, workspaceActiveBackupEndpoint, "", nil)
+			if err != nil {
+				return ov, err
+			}
+			if job.unfinished() && job.Repository == ov.Config.Repository {
+				ov.ActiveBackup = &job
+			}
+		}
+	}
 	return ov, nil
 }
 
@@ -87,14 +100,39 @@ func (harborBackupUIController) RunNow(ctx context.Context, review *backupWriter
 	result, _, err := runManualWorkspaceBackup(ctx, backupRunOptions{
 		Trigger: backupTriggerManual, AllowNewWriter: review != nil, writerReview: review,
 	}, "", false)
-	if err == nil && review != nil && result.SnapshotID != "" {
+	syncBackupWriterAfterRun(result, err, review != nil)
+	return result, err
+}
+
+func (harborBackupUIController) BackupTask(ctx context.Context, operationID string) (workspaceBackupJob, error) {
+	return requestWorkspaceBackup(ctx, operationID, nil)
+}
+
+func (harborBackupUIController) ResumeBackup(ctx context.Context, operationID string) (backupRunResult, error) {
+	job, err := requestWorkspaceBackup(ctx, operationID, nil)
+	if err != nil {
+		return backupRunResult{}, err
+	}
+	job, err = waitWorkspaceBackup(ctx, job)
+	if job.Result == nil {
+		if err == nil {
+			err = errors.New("workspace backup finished without a result")
+		}
+		return backupRunResult{}, err
+	}
+	result := *job.Result
+	syncBackupWriterAfterRun(result, err, job.request.AllowNewWriter)
+	return result, err
+}
+
+func syncBackupWriterAfterRun(result backupRunResult, err error, authorizedWriter bool) {
+	if err == nil && authorizedWriter && result.SnapshotID != "" {
 		if root, rootErr := bridgeHome(); rootErr == nil {
 			if cfg, cfgErr := backupConfigRequired(root); cfgErr == nil {
 				_ = syncBackupDaemonForConfig(cfg)
 			}
 		}
 	}
-	return result, err
 }
 
 func (harborBackupUIController) ListSnapshots(ctx context.Context, opts backupListOptions) ([]backupSnapshot, error) {

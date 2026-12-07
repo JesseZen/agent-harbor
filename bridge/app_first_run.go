@@ -57,6 +57,7 @@ type firstRunUIState struct {
 	snapshots                           []backupSnapshot
 	base, plan                          *freshRestorePreview
 	job                                 freshRestoreJobStatus
+	backupTask                          *workspaceBackupJob
 
 	loading, submitting, writing          bool
 	cleanFailure, canTakeOver, authorized bool
@@ -429,6 +430,14 @@ func firstRunBackupRepository(result *restoreResult) string {
 
 func (m harborModel) reviewFirstRunWriter() (harborModel, tea.Cmd) {
 	w := m.firstRun
+	if m.screen == firstRunReceiptScreen && !w.loading && w.backupTask != nil {
+		m.screen, m.scroll = firstRunTakeoverScreen, 0
+		w.generation++
+		ctrl, id := m.firstRunBackupController(), w.backupTask.OperationID
+		return m.runFirstRunBackup(func(ctx context.Context) (backupRunResult, error) {
+			return ctrl.ResumeBackup(ctx, id)
+		})
+	}
 	if m.screen == firstRunReceiptScreen && (w.authorized || !w.canTakeOver || w.loading) {
 		return m, nil
 	}
@@ -449,12 +458,20 @@ func (m harborModel) confirmFirstRunWriter() (harborModel, tea.Cmd) {
 	if w.writer == nil || w.loading {
 		return m, nil
 	}
+	review, ctrl := *w.writer, m.firstRunBackupController()
+	return m.runFirstRunBackup(func(ctx context.Context) (backupRunResult, error) {
+		return ctrl.RunNow(ctx, &review)
+	})
+}
+
+func (m harborModel) runFirstRunBackup(run func(context.Context) (backupRunResult, error)) (harborModel, tea.Cmd) {
+	w := m.firstRun
 	w.writing, w.loading, w.message = true, true, ""
-	gen, review, ctrl := w.generation, *w.writer, m.firstRunBackupController()
+	gen := w.generation
 	return m, func() tea.Msg {
 		ctx, cancel := context.WithTimeout(m.refreshContext, 5*time.Minute)
 		defer cancel()
-		result, err := ctrl.RunNow(ctx, &review)
+		result, err := run(ctx)
 		return firstRunBackupDoneMsg{gen, result, err}
 	}
 }
@@ -596,6 +613,10 @@ func (m harborModel) firstRunReply(msg tea.Msg) (harborModel, tea.Cmd) {
 		matches := cfg != nil && cfg.Repository == firstRunBackupRepository(w.job.Result)
 		w.canTakeOver = matches && (v.overview.HasManagedRepoKey || cfg.PasswordFile != "")
 		w.authorized = matches && cfg.WriteAuthorized
+		w.backupTask = nil
+		if job := v.overview.ActiveBackup; matches && job != nil && job.Repository == cfg.Repository {
+			w.backupTask = job
+		}
 	case firstRunWriterMsg:
 		if m.screen != firstRunTakeoverScreen || v.gen != w.generation {
 			break
@@ -615,6 +636,7 @@ func (m harborModel) firstRunReply(msg tea.Msg) (harborModel, tea.Cmd) {
 		switch {
 		case errors.As(v.err, &reviewErr):
 			w.writer = &reviewErr.review
+			w.backupTask = nil
 			w.message = "Latest backup changed. Review it again."
 			m.scroll = 0
 		case v.err != nil:
@@ -625,6 +647,7 @@ func (m harborModel) firstRunReply(msg tea.Msg) (harborModel, tea.Cmd) {
 			w.writer = nil
 		default:
 			w.authorized, w.message = true, ""
+			w.backupTask = nil
 			m.screen, m.scroll = firstRunReceiptScreen, 0
 		}
 	}
@@ -830,7 +853,8 @@ func (m harborModel) firstRunKey(key tea.KeyPressMsg) (harborModel, tea.Cmd) {
 	case firstRunTakeoverScreen:
 		switch k {
 		case "enter":
-			if !w.loading && !w.writing {
+			if !w.loading || w.writing && w.job.Result.BackupRepository != "" {
+				w.writing, w.loading = false, false
 				m.screen, m.scroll = firstRunReceiptScreen, 0
 				return m.leaveFirstRunWorkspace()
 			}
@@ -838,6 +862,9 @@ func (m harborModel) firstRunKey(key tea.KeyPressMsg) (harborModel, tea.Cmd) {
 			return m.confirmFirstRunWriter()
 		case "r":
 			if !w.loading {
+				if w.backupTask != nil {
+					return m.backFirstRun()
+				}
 				return m.reviewFirstRunWriter()
 			}
 		}
@@ -981,6 +1008,9 @@ func (m harborModel) backFirstRun() (harborModel, tea.Cmd) {
 			w.generation++
 			w.loading, w.message = false, ""
 			m.screen, m.scroll = firstRunReceiptScreen, 0
+			if w.backupTask != nil {
+				return m, m.loadFirstRunBackupOverview()
+			}
 		}
 	default:
 		return m.closeFirstRun()

@@ -104,18 +104,19 @@ type backupDaemonStatus struct {
 }
 
 type backupOverview struct {
-	Configured        bool               `json:"configured"`
-	BridgeHome        string             `json:"bridge_home"`
-	WorkspaceID       string             `json:"workspace_id,omitempty"`
-	Config            *backupConfig      `json:"config,omitempty"`
-	HasManagedRepoKey bool               `json:"has_managed_repo_key"`
-	BackendEnvKeys    []string           `json:"backend_env_keys,omitempty"`
-	RepositoryReady   bool               `json:"repository_ready"`
-	RepositoryNotice  string             `json:"repository_notice,omitempty"`
-	Status            backupStatus       `json:"status"`
-	Daemon            backupDaemonStatus `json:"daemon"`
-	Tools             []backupToolStatus `json:"tools"`
-	LatestReplacement *backupReplaceJob  `json:"latest_replacement,omitempty"`
+	Configured        bool                `json:"configured"`
+	BridgeHome        string              `json:"bridge_home"`
+	WorkspaceID       string              `json:"workspace_id,omitempty"`
+	Config            *backupConfig       `json:"config,omitempty"`
+	HasManagedRepoKey bool                `json:"has_managed_repo_key"`
+	BackendEnvKeys    []string            `json:"backend_env_keys,omitempty"`
+	RepositoryReady   bool                `json:"repository_ready"`
+	RepositoryNotice  string              `json:"repository_notice,omitempty"`
+	Status            backupStatus        `json:"status"`
+	Daemon            backupDaemonStatus  `json:"daemon"`
+	Tools             []backupToolStatus  `json:"tools"`
+	ActiveBackup      *workspaceBackupJob `json:"active_backup,omitempty"`
+	LatestReplacement *backupReplaceJob   `json:"latest_replacement,omitempty"`
 }
 
 type backupManagedMagpie struct {
@@ -437,6 +438,8 @@ type backupUIController interface {
 	Init(ctx context.Context, req backupInitRequest) (backupConfig, error)
 	SaveConfig(cfg backupConfig) (backupConfig, error)
 	RunNow(ctx context.Context, review *backupWriterReview) (backupRunResult, error)
+	BackupTask(ctx context.Context, operationID string) (workspaceBackupJob, error)
+	ResumeBackup(ctx context.Context, operationID string) (backupRunResult, error)
 	ListSnapshots(ctx context.Context, opts backupListOptions) ([]backupSnapshot, error)
 	PreviewRestore(ctx context.Context, snapshotID string, overwriteProjects bool) (restoreResult, error)
 	ExecuteRollback(ctx context.Context, snapshotID string, overwriteProjects, stopRunning bool) (restoreResult, error)

@@ -251,7 +251,14 @@ func readBackupStageJSON(path string, value any) error {
 		return err
 	}
 	defer f.Close()
-	return json.NewDecoder(f).Decode(value)
+	decoder := json.NewDecoder(f)
+	if err := decoder.Decode(value); err != nil {
+		return err
+	}
+	if err := decoder.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("invalid data after %s", filepath.Base(path))
+	}
+	return nil
 }
 
 type backupProfileRegistry struct {

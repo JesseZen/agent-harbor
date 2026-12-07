@@ -1301,6 +1301,19 @@ def main():
             timeout=120,
         )
         stage_rel = str(bridge_1 / "backup/stage/harbor").lstrip("/")
+        checkpoint_state = extract_g1 / stage_rel / "state"
+        checkpoint = checkpoint_state / "workspace.sqlite"
+        assert run_no_creds["manifest"]["session_store"] == "sqlite-v1"
+        assert checkpoint.is_file(), "workspace session checkpoint missing from the restic payload"
+        for filename in ("sessions.json", "session_organization.json", "session_responses.json"):
+            assert not (checkpoint_state / filename).exists(), f"duplicated session state in checkpoint: {filename}"
+        checkpoint_db = sqlite3.connect(checkpoint.as_uri() + "?mode=ro", uri=True)
+        try:
+            checkpoint_ids = [row[0] for row in checkpoint_db.execute("SELECT id FROM sessions ORDER BY position")]
+        finally:
+            checkpoint_db.close()
+        assert checkpoint_ids == [session["id"] for session in sessions_payload], "session checkpoint changed record identity or order"
+        print("PASS SQLite workspace checkpoint preserved session identity and order", flush=True)
         restored_db = extract_g1 / stage_rel / "profiles" / profile_id / "sqlite" / "state_5.sqlite"
         assert restored_db.is_file(), f"backed-up SQLite DB missing at {restored_db}"
         for suffix in ("-wal", "-shm", "-journal"):

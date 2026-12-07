@@ -11,10 +11,8 @@ from pathlib import Path
 import platform
 import shlex
 import shutil
-import signal
 import stat
 import subprocess
-import sys
 import tarfile
 import tempfile
 import threading
@@ -73,15 +71,6 @@ def make_archives(root, source, installed, candidate):
     return dist
 
 
-def homebrew_formula(source, dist, tag, base_url, formula):
-    digest = (dist / tag / "SHA256SUMS").read_text().split()[0]
-    sums = dist / "homebrew-checksums"
-    sums.write_text("".join(f"{digest}  agent-harbor-{tag}-{system}-{arch}.tar.gz\n"
-                            for system in ("darwin", "linux") for arch in ("arm64", "amd64")))
-    recipe = subprocess.check_output([sys.executable, source / "distribution/homebrew.py", tag, sums], text=True)
-    formula.write_text(recipe.replace("https://github.com/JesseZen/agent-harbor/releases/download", base_url))
-
-
 def exercise(args, root):
     root = canonical_pwd(root)
     installed = args.old_libexec.resolve()
@@ -124,7 +113,7 @@ def exercise(args, root):
         return result
 
     downloads = None
-    if args.method == "script" or args.brew:
+    if args.method == "script":
         dist = make_archives(root, source, installed, candidate)
 
         class DownloadHandler(http.server.SimpleHTTPRequestHandler):
@@ -151,42 +140,6 @@ def exercise(args, root):
         new_bin = root / "installation/releases/v0.1.0-popup-test/agent-harbor"
         ah = root / "commands/ah"
         run(["/bin/sh", installed / "manage.sh", "install", "--version", "v0.1.0-dev.8"])
-    elif args.brew:
-        brew = args.brew.resolve()
-        prefix = brew.parent.parent
-        assert brew == prefix / "bin/brew"
-        assert (prefix / ".harbor-brew-fixture").read_text() == "agent-harbor-brew-fixture-v1\n"
-        env.update(HOMEBREW_NO_AUTO_UPDATE="1", HOMEBREW_NO_ANALYTICS="1",
-                   HOMEBREW_NO_INSTALL_CLEANUP="1", HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK="1",
-                   HOMEBREW_CACHE=str(root / "cache/brew"),
-                   HOMEBREW_LOGS=str(root / "logs"), HOMEBREW_TEMP=str(root / "tmp"))
-
-        def brew_command(*parts):
-            with subprocess.Popen([brew, *parts], env=env, cwd=project, text=True,
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True) as process:
-                try:
-                    stdout, stderr = process.communicate(timeout=90)
-                except subprocess.TimeoutExpired:
-                    os.killpg(process.pid, signal.SIGKILL)
-                    process.communicate()
-                    raise
-                if process.returncode:
-                    raise RuntimeError(f"brew {parts} failed: {stdout}{stderr}")
-
-        assert run([brew, "--prefix"]).stdout.strip() == str(prefix)
-        cellar = prefix / "Cellar/agent-harbor"
-        ah = prefix / "bin/ah"
-        tap = prefix / "Library/Taps/harbortest/homebrew-harbor"
-        assert all(not os.path.lexists(path) for path in (cellar, ah, prefix / "opt/agent-harbor", tap))
-        formula = tap / "Formula/agent-harbor.rb"
-        formula.parent.mkdir(parents=True)
-        run(["/usr/bin/git", "-c", "core.hooksPath=/dev/null", "init", tap])
-        name = "harbortest/harbor/agent-harbor"
-        homebrew_formula(source, dist, "v0.1.0-dev.8", download_base, formula)
-        brew_command("install", name)
-        old_bin = cellar / "0.1.0-dev.8/libexec/agent-harbor"
-        new_bin = cellar / "0.1.0-popup-test/libexec/agent-harbor"
-        assert ah.resolve() == old_bin
     else:
         cellar = root / "Cellar/agent-harbor"
         old_bin = cellar / "0.1.0-dev.8/libexec/agent-harbor"
@@ -317,12 +270,6 @@ def exercise(args, root):
                 assert ah.resolve() == old_bin
             run(["/bin/sh", source / "distribution/install.sh", "update", "--version", "v0.1.0-popup-test"])
             assert ah.resolve() == new_bin
-        elif args.brew:
-            homebrew_formula(source, dist, "v0.1.0-popup-test", download_base, formula)
-            brew_command("upgrade", name)
-            assert ah.resolve() == new_bin
-            brew_command("cleanup", name)
-            assert not old_bin.exists()
         else:
             next_selector = selector.with_name("next")
             next_selector.symlink_to(new_bin.parent.parent)
@@ -467,13 +414,10 @@ exec {shlex.quote(str(real_herdr))} "$@"
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--method", choices=("script", "homebrew"), required=True)
-    parser.add_argument("--brew", type=Path, help="run Homebrew from a clean, marked fixture prefix")
     parser.add_argument("--old-libexec", type=Path, required=True)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--codex", type=Path, required=True)
     args = parser.parse_args()
-    if args.brew and args.method != "homebrew":
-        parser.error("--brew requires --method homebrew")
     class DiscoveryHandler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             self.send_error(404)

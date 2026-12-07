@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	defaultHarborChannelURL    = "https://raw.githubusercontent.com/JesseZen/agent-harbor/main/distribution/latest"
+	defaultHarborChannelURL    = harborReleaseChannelBase + "/latest"
 	defaultHarborDownloadBase  = "https://github.com/JesseZen/agent-harbor/releases/download"
 	defaultHarborInstallScript = "https://raw.githubusercontent.com/JesseZen/agent-harbor/main/distribution/install.sh"
 	remoteMaxDownloadBytes     = 512 << 20
@@ -954,13 +954,11 @@ func downloadHarborReleaseLocally(ctx context.Context, targetOS, targetArch, rel
 	}
 	tag := strings.TrimSpace(releaseTag)
 	if tag == "" {
-		raw, fetchErr := httpGetBounded(ctx, harborChannelURL(), 4096)
-		if fetchErr != nil {
-			return "", "", "", fmt.Errorf("failed to resolve latest Harbor release: %w", fetchErr)
+		tag, err = latestHarborRelease(ctx)
+		if err != nil {
+			return "", "", "", err
 		}
-		tag = strings.TrimSpace(string(raw))
-	}
-	if err := validateReleaseTag(tag); err != nil {
+	} else if err := validateReleaseTag(tag); err != nil {
 		return "", "", "", err
 	}
 

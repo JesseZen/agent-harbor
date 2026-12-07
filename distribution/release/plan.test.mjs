@@ -13,11 +13,15 @@ test('reserves existing tags and generates notes from the promoted release', t =
   t.after(() => rmSync(cwd, { recursive: true }));
   const git = (...args) => execFileSync('git', args, { cwd, stdio: 'pipe' });
   mkdirSync(join(cwd, 'distribution'));
-  writeFileSync(join(cwd, 'distribution/latest'), 'v0.1.0-dev.31\n');
+  writeFileSync(join(cwd, 'latest'), 'v0.1.0-dev.31\n');
   writeFileSync(join(cwd, 'distribution/upgrade-notes.txt'), 'Reopen the popup.\n');
   git('init', '--initial-branch=main');
   git('config', 'user.name', 'Harbor release fixture');
   git('config', 'user.email', 'release@example.test');
+  git('add', 'latest');
+  git('commit', '-m', 'chore: set up the release channel');
+  git('update-ref', 'refs/remotes/origin/release-channel', 'HEAD');
+  git('rm', 'latest');
   git('add', '.');
   git('commit', '-m', 'feat: existing functionality');
   git('tag', 'v0.1.0-dev.31');

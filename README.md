@@ -41,18 +41,9 @@ you want to replace its running Herdr server. Uninstall keeps accounts,
 conversations, configuration, package ownership metadata, licenses and added
 files. Reinstall uses the same retained client data.
 
-Homebrew (macOS or Linux):
-
-```sh
-brew tap jessezen/agent-harbor https://github.com/JesseZen/agent-harbor
-brew install jessezen/agent-harbor/agent-harbor
-brew upgrade agent-harbor
-# brew uninstall agent-harbor
-```
-
-Use one installation method per machine. Homebrew manages its own updates and
-uninstall; script lifecycle commands only manage script installations. npm is
-not required or published. See [release maintenance](distribution/README.md).
+Run `ah version --check` to see the latest verified version and any notice for
+your installed version. The Sessions popup also shows matching release notices.
+See [release maintenance](distribution/README.md).
 
 ## Code and testing
 

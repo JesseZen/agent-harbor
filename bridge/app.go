@@ -173,6 +173,8 @@ type harborModel struct {
 	reviewed               session
 	reviewedObservation    *runtimeObservation
 	notice                 string
+	releaseNotice          *harborReleaseNotice
+	releaseNoticeCheck     tea.Cmd
 	noticeID               uint64
 	noticeTransient        bool
 	errorReturn            string
@@ -281,6 +283,10 @@ func newMagpieModel(s applicationService) harborModel {
 	return m
 }
 func (m harborModel) Init() tea.Cmd {
+	return tea.Batch(m.initialLoad(), m.releaseNoticeCheck)
+}
+
+func (m harborModel) initialLoad() tea.Cmd {
 	if m.screen == firstRunOpeningScreen {
 		return m.readFirstRunStatus()
 	}
@@ -1361,6 +1367,9 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateAccounts(key)
 		}
 		if key == "ctrl+g" {
+			if m.releaseNotice != nil && (m.notice == "" || m.notice == m.releaseNotice.details(version)) {
+				m.releaseNotice = nil
+			}
 			m.notice = ""
 			m.noticeID++
 			if m.screen == "error" {
@@ -1371,6 +1380,9 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.scroll = 0
 			}
 			return m, nil
+		}
+		if !m.editingText() && key == "!" && m.screen == "sessions" && m.notice == "" && m.releaseNotice != nil {
+			m.notice = m.releaseNotice.details(version)
 		}
 		if !m.editingText() && key == "!" && m.notice != "" && m.screen != "error" {
 			m.errorReturn = m.screen
@@ -1889,6 +1901,7 @@ func newHarborPopupModel(service applicationService, newSession bool) harborMode
 
 func runHarborApp(newSession bool) error {
 	m := newHarborPopupModel(appService, newSession)
+	m.releaseNoticeCheck = checkPopupReleaseNotice(m.refreshContext, version)
 	defer m.cancelRefresh()
 	prog, closeCoalescer := newCoalescedTeaProgram(m)
 	defer closeCoalescer()

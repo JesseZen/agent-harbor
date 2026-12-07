@@ -523,8 +523,11 @@ The migration preserves shortcuts and rolls back on failure. Already open popups
 can finish on their current version. The running workspace, terminals and agent
 processes continue through popup migration. Uninstall removes owned commands
 and package executables while retaining client data, ownership metadata, licenses
-and user-added files. Homebrew owns its own installation lifecycle. The bundled
-Herdr and Magpie remain patched development candidates; distribution does not
+and user-added files. The `release-channel` branch records the default version
+only after the public archives pass installation checks. It can also publish
+targeted upgrade notices. Sessions fetches those notices without blocking the
+popup. `ah version --check` reads them on request. The bundled Herdr and Magpie
+remain patched development candidates; distribution does not
 change their upstream acceptance or runtime evidence.
 
 Startup opens the workspace directly when Herdr 0.9.5 is available. Native

@@ -93,8 +93,8 @@ ah --machine Build stop-session --yes "$session_id"
 ah --machine Build update
 ```
 
-The remote `update` command applies to script installations. For Homebrew, run
-`brew upgrade agent-harbor` on the server.
+The remote `update` command applies to script installations. Run the official
+installer on the server to set one up.
 
 The JSON launch response provides `machine` (the immutable machine ID),
 `pane_id` and the local `herdr_bin`.

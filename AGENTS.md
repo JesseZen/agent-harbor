@@ -10,6 +10,7 @@ If `AGENTS.local.md` exists at the repository root, read it for machine-specific
 - Preserve the intended conversation and connection on recovery. When identity or connection evidence is insufficient, expose the uncertainty and require an explicit choice.
 - For recovery or upstream changes, read [docs/herdr-integration.md](docs/herdr-integration.md). The Herdr recovery query is a development candidate; distinguish a local patch from upstream acceptance and release.
 - For Codex account switching or Magpie routing, read [docs/magpie-caller-integration.md](docs/magpie-caller-integration.md) and the experimental account section of [bridge/PACKAGE-README.md](bridge/PACKAGE-README.md). Verify current upstream behavior: caller-only preserves identity, while cross-model history adaptation and HTTP fallback differ from byte-for-byte direct transport. App Server auth refresh currently relies on an undocumented side effect.
+- Agent Harbor is in development. Use the current distribution and update contracts. Preserve user-owned data when changing distribution. Add compatibility with older release channels or installers only when the user asks for it.
 - Define security and isolation contracts at observable process, host-path, and network egress boundaries rather than internal upstream file parsing or UI mechanics. Keep local upstream patches (Herdr, Magpie) minimal at choke points; do not rewrite upstream internals into local file sandboxes.
 
 ## Working and validation

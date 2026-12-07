@@ -180,11 +180,10 @@ jobs:
         with:
           name: release-notes
           path: ${{ runner.temp }}
-      - name: Prepare checksums and Homebrew formula
+      - name: Prepare checksums and installer
         run: |
           cp distribution/install.sh dist/install.sh
           (cd dist && sha256sum *.tar.gz install.sh > SHA256SUMS)
-          python3 distribution/homebrew.py "$RELEASE_TAG" dist/SHA256SUMS > dist/agent-harbor.rb
       - name: Publish development candidate
         env:
           GH_TOKEN: ${{ github.token }}
@@ -209,40 +208,25 @@ jobs:
           sh "$RUNNER_TEMP/install-harbor.sh" --version "$RELEASE_TAG"
           test "$(ah version)" = "agent-harbor-bridge $RELEASE_TAG"
           test "$(agent-harbor version)" = "agent-harbor-bridge $RELEASE_TAG"
+          ah version --check | grep '^Latest verified release '
           ah update --version "$RELEASE_TAG"
           ah uninstall
           test ! -e "$HOME/.local/bin/ah"
-      - name: Verify Homebrew installation
-        if: runner.os == 'macOS'
-        run: |
-          tap=jessezen/agent-harbor
-          brew tap "$tap" "https://github.com/$GITHUB_REPOSITORY"
-          curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/agent-harbor.rb" \
-            -o "$(brew --repository "$tap")/Formula/agent-harbor.rb"
-          brew install "$tap/agent-harbor"
-          brew test "$tap/agent-harbor"
-          test "$(ah version)" = "agent-harbor-bridge $RELEASE_TAG"
-          brew uninstall "$tap/agent-harbor"
-
   promote:
     name: Advance the default install channel
     needs: [plan, verify-public-install]
     # Resuming a published release deliberately skips the upstream build and publish jobs.
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.verify-public-install.result == 'success' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 5
     permissions:
-      actions: write
-      checks: read
       contents: write
-      statuses: write
     env:
       GH_TOKEN: ${{ github.token }}
       RELEASE_TAG: ${{ needs.plan.outputs.tag }}
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
         with:
-          ref: main
-          fetch-depth: 0
-      - name: Verify and advance the channel on main
-        run: sh distribution/release/promote.sh main
+          persist-credentials: false
+      - name: Advance the independent release channel
+        run: sh distribution/release/promote.sh

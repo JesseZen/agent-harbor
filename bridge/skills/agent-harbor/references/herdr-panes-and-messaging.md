@@ -63,7 +63,7 @@ ah --machine "$M" stop-session --yes --json "$session_id"
 ah --machine "$M" update
 ```
 
-Use the saved machine label or ID for `M` and an absolute path on that server for `remote_dir`. Pass explicit confirmation flags when required and `--recovery-setup prepare|skip` when a new session needs a recovery hook choice. The remote `update` command applies to script installations. For Homebrew, run `brew upgrade agent-harbor` on the server.
+Use the saved machine label or ID for `M` and an absolute path on that server for `remote_dir`. Pass explicit confirmation flags when required and `--recovery-setup prepare|skip` when a new session needs a recovery hook choice. The remote `update` command applies to script installations. Run the official installer on the server to set one up.
 
 Use the launch response's `machine` (the immutable machine ID), `pane_id` and `herdr_bin` to address the pane. If `herdr_bin` is empty, open the updated Harbor on your local machine to refresh its Herdr wrapper.
 

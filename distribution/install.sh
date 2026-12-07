@@ -61,7 +61,7 @@ done
 case "$(uname -s)" in Darwin) platform=darwin ;; Linux) platform=linux ;; *) fail 'supported systems: macOS and Linux' ;; esac
 case "$(uname -m)" in arm64|aarch64) arch=arm64 ;; x86_64|amd64) arch=amd64 ;; *) fail 'supported architectures: arm64 and amd64' ;; esac
 # Overrides are also used by the isolated local HTTP acceptance fixture.
-raw=${AGENT_HARBOR_CHANNEL_URL:-https://raw.githubusercontent.com/JesseZen/agent-harbor/main/distribution/latest}
+raw=${AGENT_HARBOR_CHANNEL_URL:-https://raw.githubusercontent.com/JesseZen/agent-harbor/release-channel/latest}
 base=${AGENT_HARBOR_DOWNLOAD_BASE:-https://github.com/JesseZen/agent-harbor/releases/download}
 fetch() { curl --fail --location --silent --show-error --retry 3 --connect-timeout 15 "$1" -o "$2"; }
 mkdir -p "$prefix"
@@ -70,7 +70,10 @@ stage=$(mktemp -d "$prefix/.download.XXXXXX")
 cleanup() { rm -rf "$stage"; rmdir "$prefix/.install-lock"; }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
-if [ -z "$release" ]; then fetch "$raw" "$stage/latest"; release=$(cat "$stage/latest"); fi
+if [ -z "$release" ]; then
+  fetch "$raw" "$stage/latest" || fail 'could not read the Agent Harbor release channel; check your connection and try again'
+  release=$(cat "$stage/latest")
+fi
 case "$release" in ''|*[!a-zA-Z0-9._-]*|.|..) fail 'invalid release tag' ;; esac
 asset=agent-harbor-$release-$platform-$arch.tar.gz
 fetch "$base/$release/SHA256SUMS" "$stage/SHA256SUMS"

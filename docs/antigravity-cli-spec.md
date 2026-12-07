@@ -98,9 +98,10 @@
   - 若用户全局 `settings.json` 已配自定义 `statusLine`，桥接记录快照后链式透传 stdin 给用户脚本，不顶掉用户配置。
 - **指标口径**：
   - **上下文**：读取 `context_window.used_percentage` 与 `context_window_size`。
+  - **输出速度**：Harbor 底栏用 `context_window.total_output_tokens` 的增量除以采样到的 `working` 时间（最少一秒）。只在收到新输出计数时更新 `<N> TPS`，空闲时保留上次读数。对话或模型变更、计数回退或缺失时清除读数。
   - **当前轮缓存命中率**（借鉴 `wycocoyu/agy-context-dashboard` CLI 已验证口径）：仅当 `cache_creation_input_tokens == 0`、模型属于已验证独立计数口径的第一方模型族（Gemini / Claude / GPT-OSS）且非忙碌期零读数时，按 `cache_read / (input + cache_read) * 100%` 计算；其余情况一律诚实显示 `--`，不沿用上一轮数值。
   - **额度桶展示（遵循官方 schema）**：官方 `quota` 桶返回 `remaining_fraction` 或 `remaining_amount` 二选一。仅 `remaining_fraction` 转为百分比并按剩余量分色（≥70% 绿 / 30–69% 黄 / <30% 红）；`remaining_amount` 桶保留并展示原始数值与单位，不强转百分比。遵循 `NO_COLOR` / `AGENT_HARBOR_ASCII=1`。
-- **本地脱敏快照**：原子写入 Harbor 运行时目录（按 `WorkspaceID / SessionID / RunToken` 索引，权限 `0600`），仅存 `conversation_id`、`conversation_title`、`model`、上下文与缓存数值及不可用原因、`quota` 原始字段、`email`、`plan_tier`、`agent_state`、时间戳；**严禁存消息正文、transcript 内容或任何凭据/token**。
+- **本地脱敏快照**：原子写入 Harbor 运行时目录（按 `WorkspaceID / SessionID / RunToken` 索引，权限 `0600`），仅存 `conversation_id`、`conversation_title`、`model`、上下文、缓存与输出速度数值及不可用原因、`quota` 原始字段、`email`、`plan_tier`、`agent_state`、时间戳；**严禁存消息正文、transcript 内容或任何凭据/token**。
 - **Harbor UI 消费**：
   - Sessions 右栏预览/摘要与 `i` Details 展示模型、Context %、Cache %、Quota 及更新时间。
   - 未手动重命名的 AGY 会话，在验证归属同一受管前台 run 后优先跟随 `statusLine` 的 `conversation_title` 更新显示名称；当上游 `statusLine` 省略自动标题时，仅按已确认的 `conversation_id` 只读本机绑定历史目录下的 `annotations/<id>.pbtxt` 顶层 `title` 字段作为展示兜底（不读正文、不读 SQLite、不碰凭据、读不到即静默跳过）；手动改名后停止自动同步；标题绝不供应恢复身份。

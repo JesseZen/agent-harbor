@@ -10,7 +10,7 @@ Build with `AGENT_HARBOR_DEVELOPMENT_CANDIDATE=1`, an explicit release tag as th
 
 The filename, version and packaged README identify the candidate. No automatic upgrades or process/configuration changes are performed by installation.
 
-Selected candidate flows have been exercised on native Linux amd64 and macOS arm64; Linux arm64 and macOS amd64 have cross-build and package evidence only. These results apply to the revisions and flows that were exercised. Verify changes on the relevant targets, and keep official upstream acceptance and release as separate, open delivery gates.
+Selected candidate flows have been exercised on native Linux amd64 and macOS arm64. Linux arm64 passed native Go tests and public installer verification for `v0.1.0-dev.34`. macOS amd64 has cross-build and package evidence only. These results apply to the revisions and flows that were exercised. Verify changes on the relevant targets, and keep official upstream acceptance and release as separate, open delivery gates.
 
 ## Using the candidate
 

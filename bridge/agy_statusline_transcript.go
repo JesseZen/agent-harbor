@@ -96,7 +96,10 @@ func extractSettleableAGYStepUsage(in agyStatusLineInput, convID string) (evalIn
 		return 0, 0, "", false
 	}
 	totIn := in.ContextWindow.TotalInputTokens
-	totOut := in.ContextWindow.TotalOutputTokens
+	var totOut int64
+	if in.ContextWindow.TotalOutputTokens != nil {
+		totOut = *in.ContextWindow.TotalOutputTokens
+	}
 	if totIn > 0 || totOut > 0 {
 		stepKey = fmt.Sprintf("%s:%d:%d:%d:%d", convID, totIn, totOut, totalStepInput, u.CacheReadInputTokens)
 	} else {

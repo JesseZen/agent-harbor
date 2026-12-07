@@ -64,6 +64,53 @@ func BenchmarkWorkspaceSessionLookup(b *testing.B) {
 	}
 }
 
+func BenchmarkWorkspaceSessionRename(b *testing.B) {
+	for _, indexed := range []bool{false, true} {
+		store := "whole-set"
+		if indexed {
+			store = "indexed-row"
+		}
+		b.Run(store, func(b *testing.B) {
+			base, err := filepath.EvalSymlinks(b.TempDir())
+			if err != nil {
+				b.Fatal(err)
+			}
+			root := filepath.Join(base, "workspace")
+			b.Setenv("AGENT_HARBOR_BRIDGE_HOME", root)
+			records := workspaceBenchmarkRecords(root, 2000)
+			if err := withSessions(func([]session) ([]session, error) { return records, nil }); err != nil {
+				b.Fatal(err)
+			}
+			id := records[len(records)-1].ID
+			rename := renameSession
+			if !indexed {
+				rename = func(id, name string) error {
+					if err := validateSessionName(name); err != nil {
+						return err
+					}
+					return withSessions(func(all []session) ([]session, error) {
+						for i := range all {
+							if all[i].ID == id {
+								setSessionName(&all[i], name)
+								return all, nil
+							}
+						}
+						return nil, errSessionNotFound
+					})
+				}
+			}
+			names := [...]string{"Rename A", "Rename B"}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := range b.N {
+				if err := rename(id, names[i%len(names)]); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 // This isolates the indexed row read and decode from the workspace API and
 // filesystem transaction. The live Session store is measured above.
 func BenchmarkCheckpointSessionIndexedLookup(b *testing.B) {

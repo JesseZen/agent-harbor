@@ -333,18 +333,23 @@ func getLiveSession(root, set, id string) (session, error) {
 }
 
 func queryLiveSession(tx *sql.Tx, set, id string) (session, error) {
-	var data string
-	err := tx.QueryRow("SELECT record FROM live_sessions WHERE session_set = ? AND id = ?", set, id).Scan(&data)
-	if errors.Is(err, sql.ErrNoRows) {
-		if err := verifyLiveSessionSet(tx, set); err != nil {
-			return session{}, err
-		}
-		return session{}, errSessionNotFound
-	}
+	data, err := queryLiveSessionRecord(tx, set, id)
 	if err != nil {
 		return session{}, err
 	}
 	return decodeLiveSession(id, data)
+}
+
+func queryLiveSessionRecord(tx *sql.Tx, set, id string) (string, error) {
+	var data string
+	err := tx.QueryRow("SELECT record FROM live_sessions WHERE session_set = ? AND id = ?", set, id).Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		if err := verifyLiveSessionSet(tx, set); err != nil {
+			return "", err
+		}
+		return "", errSessionNotFound
+	}
+	return data, err
 }
 
 // Detail views need the requested Session and any other live claim on its
@@ -393,6 +398,46 @@ func liveSessionTimestamp(t time.Time) any {
 		return nil
 	}
 	return t.UnixMicro()
+}
+
+func liveSessionActivityTimestamp(s session) any {
+	if s.LastActivityAt != nil {
+		return liveSessionTimestamp(*s.LastActivityAt)
+	}
+	return nil
+}
+
+func editLiveSessionRecord(root, set, id string, edit func(*session) error) error {
+	return writeWorkspaceState(root, func(tx *sql.Tx) error {
+		record, err := queryLiveSessionRecord(tx, set, id)
+		if err != nil {
+			return err
+		}
+		s, err := decodeLiveSession(id, record)
+		if err != nil {
+			return err
+		}
+		if err := edit(&s); err != nil {
+			return err
+		}
+		if s.ID != id {
+			return errors.New("session edits cannot change the session ID")
+		}
+		if err := normalizeSessionVersion(&s); err != nil {
+			return err
+		}
+		fields, err := decodeSessionExtras([]byte(record))
+		if err != nil {
+			return err
+		}
+		data, err := marshalSessionRecord(s, fields)
+		if err != nil || string(data) == record {
+			return err
+		}
+		_, err = tx.Exec("UPDATE live_sessions SET created_at = ?, last_activity_at = ?, record = ? WHERE session_set = ? AND id = ?",
+			liveSessionTimestamp(s.CreatedAt), liveSessionActivityTimestamp(s), string(data), set, id)
+		return err
+	})
 }
 
 func applyLiveSessionRows(tx *sql.Tx, set string, records []session, extras map[string]map[string]json.RawMessage, old map[string]liveSessionRow) error {
@@ -446,11 +491,7 @@ func applyLiveSessionRows(tx *sql.Tx, set string, records []session, extras map[
 		if existed && row.position == pos && row.record == string(data) {
 			continue
 		}
-		var activity any
-		if s.LastActivityAt != nil {
-			activity = liveSessionTimestamp(*s.LastActivityAt)
-		}
-		if _, err := stmt.Exec(set, s.ID, pos, liveSessionTimestamp(s.CreatedAt), activity, string(data)); err != nil {
+		if _, err := stmt.Exec(set, s.ID, pos, liveSessionTimestamp(s.CreatedAt), liveSessionActivityTimestamp(s), string(data)); err != nil {
 			return err
 		}
 	}

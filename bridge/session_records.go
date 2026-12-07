@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -44,6 +45,26 @@ func changeSessionRecordLocked(id string, change func(session) (*session, error)
 	})
 }
 
+func editSessionRecord(root, id string, edit func(*session) error) error {
+	if err := ensureHome(root); err != nil {
+		return err
+	}
+	live, err := withLiveSessionSet(root, syscall.LOCK_EX, func(set string) error {
+		return editLiveSessionRecord(root, set, id, edit)
+	})
+	if live || err != nil {
+		return err
+	}
+	return withSessions(func(all []session) ([]session, error) {
+		for i := range all {
+			if all[i].ID == id {
+				return all, edit(&all[i])
+			}
+		}
+		return nil, errSessionNotFound
+	})
+}
+
 func validateSessionName(name string) error {
 	name = strings.TrimSpace(name)
 	if name == "" || !utf8.ValidString(name) || utf8.RuneCountInString(name) > 80 || strings.IndexFunc(name, unicode.IsControl) >= 0 {
@@ -53,22 +74,16 @@ func validateSessionName(name string) error {
 }
 
 func renameSession(id, name string) error {
-	name = strings.TrimSpace(name)
 	if err := validateSessionName(name); err != nil {
 		return err
 	}
-	return withSessions(func(all []session) ([]session, error) {
-		for i := range all {
-			if all[i].ID != id {
-				continue
-			}
-			all[i].Name = name
-			all[i].AutoNamePending = false
-			all[i].AutoNameSync = false
-			all[i].HerdrAgentName = agentName(name, id)
-			return all, nil
-		}
-		return nil, errors.New("session not found")
+	root, err := bridgeHome()
+	if err != nil {
+		return err
+	}
+	return editSessionRecord(root, id, func(s *session) error {
+		setSessionName(s, name)
+		return nil
 	})
 }
 
@@ -76,21 +91,24 @@ func renameSessionReviewed(expected session, name string) error {
 	if err := validateSessionName(name); err != nil {
 		return err
 	}
-	return withSessions(func(all []session) ([]session, error) {
-		for i := range all {
-			if all[i].ID == expected.ID {
-				if !sameSession(all[i], expected) {
-					return nil, errors.New("session changed; review again")
-				}
-				all[i].Name = strings.TrimSpace(name)
-				all[i].AutoNamePending = false
-				all[i].AutoNameSync = false
-				all[i].HerdrAgentName = agentName(name, expected.ID)
-				return all, nil
-			}
+	root, err := bridgeHome()
+	if err != nil {
+		return err
+	}
+	return editSessionRecord(root, expected.ID, func(s *session) error {
+		if !sameSession(*s, expected) {
+			return errors.New("session changed; review again")
 		}
-		return nil, errors.New("session not found")
+		setSessionName(s, name)
+		return nil
 	})
+}
+
+func setSessionName(s *session, name string) {
+	s.Name = strings.TrimSpace(name)
+	s.AutoNamePending = false
+	s.AutoNameSync = false
+	s.HerdrAgentName = agentName(s.Name, s.ID)
 }
 
 func removeSession(expected session) error {
@@ -155,21 +173,9 @@ func (harborService) SetPinned(expected sessionView, pinned bool) error {
 	if err != nil {
 		return err
 	}
-	return withSessions(func(all []session) ([]session, error) {
-		for i := range all {
-			if all[i].ID == expected.ID {
-				all[i].Pinned = pinned
-				if err := setSessionOrgState(root, expected.ID, sessionOrgState{
-					Pinned:     all[i].Pinned,
-					Archived:   all[i].Archived,
-					ArchivedAt: all[i].ArchivedAt,
-				}); err != nil {
-					return nil, err
-				}
-				return all, nil
-			}
-		}
-		return nil, errors.New("session not found")
+	return editSessionRecord(root, expected.ID, func(s *session) error {
+		s.Pinned = pinned
+		return saveSessionOrganization(root, s)
 	})
 }
 
@@ -202,29 +208,16 @@ func (harborService) Archive(expected sessionView) error {
 		return errors.New(reason)
 	}
 	now := time.Now().UTC().Truncate(time.Millisecond)
-	return withSessions(func(all []session) ([]session, error) {
-		for i := range all {
-			if all[i].ID != expected.ID {
-				continue
-			}
-			if !sameSession(all[i], expected.session) {
-				return nil, errors.New("session changed; refresh and try again")
-			}
-			if processGroupActive(all[i].ProcessGroup) {
-				return nil, errors.New("session is still running; stop it before archiving")
-			}
-			all[i].Archived = true
-			all[i].ArchivedAt = &now
-			if err := setSessionOrgState(root, expected.ID, sessionOrgState{
-				Pinned:     all[i].Pinned,
-				Archived:   true,
-				ArchivedAt: &now,
-			}); err != nil {
-				return nil, err
-			}
-			return all, nil
+	return editSessionRecord(root, expected.ID, func(s *session) error {
+		if !sameSession(*s, expected.session) {
+			return errors.New("session changed; refresh and try again")
 		}
-		return nil, errors.New("session not found")
+		if processGroupActive(s.ProcessGroup) {
+			return errors.New("session is still running; stop it before archiving")
+		}
+		s.Archived = true
+		s.ArchivedAt = &now
+		return saveSessionOrganization(root, s)
 	})
 }
 
@@ -236,23 +229,29 @@ func (harborService) Unarchive(expected sessionView) error {
 	if err != nil {
 		return err
 	}
-	return changeSessionRecord(expected.ID, func(s session) (*session, error) {
-		if !sameSession(s, expected.session) {
-			return nil, errors.New("session changed; refresh and try again")
+	if !validID(expected.ID) {
+		return errors.New("invalid bridge session ID")
+	}
+	lock, err := lockSession(expected.ID)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	return editSessionRecord(root, expected.ID, func(s *session) error {
+		if !sameSession(*s, expected.session) {
+			return errors.New("session changed; refresh and try again")
 		}
 		if !s.Archived {
-			return nil, errors.New("session is not archived")
+			return errors.New("session is not archived")
 		}
 		s.Archived = false
 		s.ArchivedAt = nil
-		if err := setSessionOrgState(root, expected.ID, sessionOrgState{
-			Pinned:   s.Pinned,
-			Archived: false,
-		}); err != nil {
-			return nil, err
-		}
-		return &s, nil
+		return saveSessionOrganization(root, s)
 	})
+}
+
+func saveSessionOrganization(root string, s *session) error {
+	return setSessionOrgState(root, s.ID, sessionOrgState{Pinned: s.Pinned, Archived: s.Archived, ArchivedAt: s.ArchivedAt})
 }
 
 func recordCommand(args []string) error {

@@ -202,7 +202,10 @@ func writeWorkspaceState(root string, apply func(*sql.Tx) error) error {
 		return err
 	}
 	defer db.Close()
-	tx, err := db.BeginTx(context.Background(), nil)
+	// Reserve the SQLite writer before reading the schema or a record.
+	// A deferred transaction can fail immediately when it upgrades a read
+	// while the backup worker or a Session writer is committing.
+	tx, err := db.BeginTx(context.Background(), &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
 		return err
 	}

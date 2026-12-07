@@ -80,6 +80,109 @@ func TestWorkspaceLiveSessionsShareWorkspaceDatabase(t *testing.T) {
 	}
 }
 
+func TestWorkspaceLiveSessionEditChangesOnlyTheTargetRow(t *testing.T) {
+	root := filepath.Join(backupTestDir(t), "workspace")
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", root)
+	target := session{ID: strings.Repeat("a", 32), Version: 3, AutoNameSync: true}
+	other := session{ID: strings.Repeat("b", 32), Version: 3}
+	if err := withSessions(func([]session) ([]session, error) { return []session{target, other}, nil }); err != nil {
+		t.Fatal(err)
+	}
+	set, err := readSessionSet(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeWorkspaceState(root, func(tx *sql.Tx) error {
+		if _, err := tx.Exec("UPDATE live_sessions SET record = json_set(record, '$.future_field', 42) WHERE session_set = ? AND id = ?", set, target.ID); err != nil {
+			return err
+		}
+		// Editing another Session should not need to decode this row.
+		_, err := tx.Exec("UPDATE live_sessions SET record = json_set(record, '$.version', 99) WHERE session_set = ? AND id = ?", set, other.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := renameSessionReviewed(target, "Reviewed name"); err != nil {
+		t.Fatal(err)
+	}
+	if err := (harborService{}).SetPinned(sessionView{session: target}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := renameSessionReviewed(target, "Stale edit"); err == nil {
+		t.Fatal("a reviewed rename accepted an outdated Session")
+	}
+	if err := readWorkspaceState(root, func(tx *sql.Tx) error {
+		raw, err := queryLiveSessionRecord(tx, set, target.ID)
+		if err != nil {
+			return err
+		}
+		s, err := decodeLiveSession(target.ID, raw)
+		if err != nil {
+			return err
+		}
+		if s.Name != "Reviewed name" || s.AutoNameSync || !s.Pinned || !strings.Contains(raw, `"future_field":42`) {
+			t.Fatalf("edit lost known or forward-compatible fields: %s", raw)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWorkspaceLiveSessionEditWaitsForBackupWriter(t *testing.T) {
+	root := filepath.Join(backupTestDir(t), "workspace")
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", root)
+	target := session{ID: strings.Repeat("a", 32), Version: 3}
+	if err := withSessions(func([]session) ([]session, error) { return []session{target}, nil }); err != nil {
+		t.Fatal(err)
+	}
+
+	held, release := make(chan struct{}), make(chan struct{})
+	backupDone := make(chan error, 1)
+	go func() {
+		backupDone <- writeWorkspaceState(root, func(tx *sql.Tx) error {
+			id := strings.Repeat("b", 32)
+			request, err := json.Marshal(workspaceBackupRequest{OperationID: id})
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec("INSERT INTO backup_jobs (id, phase, repository, request) VALUES (?, 'queued', ?, ?)",
+				id, "fixture", request); err != nil {
+				return err
+			}
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	select {
+	case <-held:
+	case err := <-backupDone:
+		t.Fatalf("backup writer did not reach its insert: %v", err)
+	}
+	started := make(chan struct{})
+	editDone := make(chan error, 1)
+	go func() {
+		editDone <- editSessionRecord(root, target.ID, func(s *session) error {
+			close(started)
+			s.Pinned = true
+			return nil
+		})
+	}()
+	select {
+	case <-started:
+		t.Error("Session mutation read before it acquired the workspace write transaction")
+	case <-time.After(60 * time.Millisecond):
+	}
+	close(release)
+	if err := errors.Join(<-backupDone, <-editDone); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := getSession(target.ID); err != nil || !s.Pinned {
+		t.Fatalf("Session edit was lost: %+v / %v", s, err)
+	}
+}
+
 func TestWorkspaceSessionSchemaUpgradePreservesOperationHistory(t *testing.T) {
 	root := filepath.Join(backupTestDir(t), "workspace")
 	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", root)

@@ -37,11 +37,15 @@ func TestSessionHierarchyRoleValidationAndParentResolution(t *testing.T) {
 		}
 	}
 
-	root, err := os.MkdirTemp("/tmp", "ah-ht-*")
+	fixture, err := os.MkdirTemp("/tmp", "ah-ht-")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	t.Cleanup(func() { _ = os.RemoveAll(fixture) })
+	root, err := filepath.EvalSymlinks(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
 	bridgeDir := filepath.Join(root, "b")
 	projectDir := filepath.Join(root, "p")
 	if err := os.MkdirAll(projectDir, 0o700); err != nil {

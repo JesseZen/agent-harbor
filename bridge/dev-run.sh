@@ -1,24 +1,15 @@
 #!/bin/sh
 set -eu
 
-bridge_root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-companion_dir=${AGENT_HARBOR_DEV_COMPANION_DIR:-}
+bridge_root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+. "$bridge_root/dev-package.sh"
+dev_prepare_package agent-harbor herdr magpie
 
-[ -n "$companion_dir" ] || {
-  printf '%s\n' 'Set AGENT_HARBOR_DEV_COMPANION_DIR to a development package directory containing herdr and magpie.' >&2
-  exit 1
-}
-
-for name in agent-harbor herdr magpie; do
-  [ -x "$companion_dir/$name" ] || {
-    printf 'Missing executable: %s/%s\n' "$companion_dir" "$name" >&2
-    exit 1
-  }
-done
-[ ! -L "$companion_dir/agent-harbor" ] || {
-  printf 'Refusing to replace a linked executable: %s/agent-harbor\n' "$companion_dir" >&2
-  exit 1
-}
+if [ -z "${AGENT_HARBOR_DEV_COMPANION_DIR:-}" ]; then
+  export AGENT_HARBOR_BRIDGE_HOME="$dev_root/state"
+  unset AGENT_HARBOR_HERDR_BIN AGENT_HARBOR_MAGPIE_BIN AGENT_HARBOR_BRIDGE_USER_PATHS
+  unset HERDR_BIN_PATH HERDR_SOCKET_PATH HERDR_SESSION HERDR_PANE_ID
+fi
 
 staged=$(mktemp "$companion_dir/.agent-harbor-dev.XXXXXX")
 cleanup() {

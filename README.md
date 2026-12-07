@@ -55,18 +55,22 @@ and reuses Go's build and module caches. GitHub Actions runs the full Go suite
 and the scheduled live upgrade checks. See [development checks](bridge/tests/README.md#development-checks).
 Product runtime and packaging require Herdr, Magpie and a supported native client.
 
-For rapid local TUI validation, set `AGENT_HARBOR_DEV_COMPANION_DIR` to the
-directory of a disposable development package containing `agent-harbor`,
-`herdr`, and `magpie`. Run `./bridge/dev-run.sh` to build and atomically replace
-its Harbor binary. Give it a separate `AGENT_HARBOR_BRIDGE_HOME` to protect
-your usual workspaces. With no arguments it refreshes opted-in Codex session
-names before opening Harbor. Running pane observers keep their current code.
+Run `./bridge/dev-run.sh` to build Harbor and open a development workspace.
+On first use, the developer scripts copy the active official package into a
+separate directory for the current Git worktree. Each worktree has its own
+package and Harbor state under
+`${XDG_STATE_HOME:-$HOME/.local/state}/agent-harbor-dev`.
+With no arguments, `dev-run.sh` refreshes opted-in Codex session names before
+opening Harbor. Running pane observers keep their current code.
 
 Run `./bridge/dev-herdr.sh` or `./bridge/dev-magpie.sh` to rebuild a companion
 with the pinned upstream source and Harbor patches in the same development
-package directory. Source is cached under
-`${XDG_CACHE_HOME:-$HOME/.cache}/agent-harbor`. Restart the development client or
-gateway to load its new executable.
+package. Build caches are under `${XDG_CACHE_HOME:-$HOME/.cache}/agent-harbor`.
+Restart the development client or gateway to load its new executable.
+
+To use a prepared development package, set `AGENT_HARBOR_DEV_COMPANION_DIR`
+to its directory and set `AGENT_HARBOR_BRIDGE_HOME` to its separate workspace
+state for `dev-run.sh`.
 
 Start here when working on the project:
 

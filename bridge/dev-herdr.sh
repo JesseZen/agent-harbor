@@ -6,27 +6,15 @@ if [ "$#" -ne 0 ]; then
   exit 2
 fi
 
-root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
-companion_dir=${AGENT_HARBOR_DEV_COMPANION_DIR:-}
-if [ -z "$companion_dir" ] || [ ! -x "$companion_dir/agent-harbor" ] || [ ! -x "$companion_dir/herdr" ]; then
-  printf '%s\n' 'Set AGENT_HARBOR_DEV_COMPANION_DIR to a development package directory.' >&2
-  exit 1
-fi
-companion_dir=$(CDPATH='' cd -- "$companion_dir" && pwd -P)
+bridge_root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+root=$(dirname -- "$bridge_root")
+. "$bridge_root/dev-package.sh"
+dev_prepare_package agent-harbor herdr
 destination="$companion_dir/herdr"
-if [ -L "$destination" ] || [ ! -f "$destination" ]; then
-  printf 'Expected a regular executable at %s\n' "$destination" >&2
-  exit 1
-fi
 
 cache_root="${XDG_CACHE_HOME:-$HOME/.cache}/agent-harbor"
 source_cache="$cache_root/herdr.git"
 herdr_commit=$(python3 "$root/distribution/herdr-release.py" base)
-if [ ! -d "$source_cache/.git" ]; then
-  mkdir -p "$cache_root"
-  git clone --filter=blob:none https://github.com/herdrdev/herdr.git "$source_cache"
-fi
-
 zig_bin="${ZIG:-}"
 if [ -z "$zig_bin" ] && [ -x "$cache_root/zig-0.16.0/zig" ]; then
   zig_bin="$cache_root/zig-0.16.0/zig"
@@ -44,27 +32,34 @@ if [ -z "${LIBGHOSTTY_VT_ZIG_SYSTEM_DIR:-}" ] && [ -d "$cache_root/zig-system-de
 fi
 export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-stable}"
 
-git -C "$source_cache" reset --hard HEAD >/dev/null
-git -C "$source_cache" clean -fd >/dev/null
-git -C "$source_cache" checkout "$herdr_commit" --detach >/dev/null
-python3 "$root/distribution/herdr-release.py" apply "$source_cache"
-
-printf 'Building patched Herdr (%s)\n' "$herdr_commit"
-(cd "$source_cache" && cargo build --release --locked)
-
-target_dir="${CARGO_TARGET_DIR:-$source_cache/target}"
-built_herdr="$target_dir/release/herdr"
-if [ ! -x "$built_herdr" ]; then
-  printf 'Expected built Herdr executable at %s\n' "$built_herdr" >&2
-  exit 1
+work=$(mktemp -d "${TMPDIR:-/tmp}/harbor-herdr-build.XXXXXX")
+staged=
+cleanup() {
+  if [ -n "$staged" ]; then unlink "$staged"; fi
+  rm -rf -- "$work"
+}
+trap cleanup EXIT
+source="$work/herdr"
+if git -C "$source_cache" cat-file -e "$herdr_commit^{commit}" 2>/dev/null; then
+  git clone --quiet --shared --no-checkout "$source_cache" "$source"
+else
+  git init --quiet "$source"
+  git -C "$source" fetch --depth=1 https://github.com/herdrdev/herdr.git "$herdr_commit"
 fi
+git -C "$source" checkout --quiet --detach "$herdr_commit"
+python3 "$root/distribution/herdr-release.py" apply "$source"
+
+target_dir="${CARGO_TARGET_DIR:-$cache_root/dev/$dev_id/herdr-target}"
+mkdir -p "$target_dir"
+target_dir=$(CDPATH='' cd -- "$target_dir" && pwd -P)
+printf 'Building patched Herdr (%s)\n' "$herdr_commit"
+(cd "$source" && CARGO_TARGET_DIR="$target_dir" cargo build --release --locked)
 
 staged=$(mktemp "$companion_dir/.herdr-dev.XXXXXX")
-trap 'if [ -n "$staged" ]; then rm -f "$staged"; fi' EXIT
-cp "$built_herdr" "$staged"
+cp "$target_dir/release/herdr" "$staged"
 chmod 0755 "$staged"
 "$staged" --version
 mv -f "$staged" "$destination"
 staged=
 printf 'Installed %s\n' "$destination"
-printf '%s\n' 'Restart your Harbor Herdr client (Ctrl+B q then ah) to load the updated client UI.'
+printf '%s\n' 'Restart the development Herdr client with ./bridge/dev-run.sh to load the updated client UI.'

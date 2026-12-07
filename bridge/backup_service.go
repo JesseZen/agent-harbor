@@ -487,8 +487,8 @@ func backupRunLocked(ctx context.Context, root string, opts backupRunOptions) (r
 	if target, scoped, err := parseWorkspaceS3(cfg.Repository); err != nil {
 		return result, err
 	} else if scoped {
-		if opts.Trigger == backupTriggerSchedule && opts.operationID == "" {
-			return result, errors.New("isolated S3 scheduling must run in the workspace service")
+		if (opts.Trigger == backupTriggerSchedule || opts.Trigger == backupTriggerStop || opts.Trigger == backupTriggerPreUpdate) && opts.operationID == "" {
+			return result, errors.New("isolated S3 automatic backups must run in the workspace service")
 		}
 		registry, err := readBackupProfiles(root)
 		if err != nil {
@@ -1252,12 +1252,12 @@ func maybeRunStopBackupHook() {
 		return
 	}
 	cfg, ok, err := readBackupConfig(root)
-	if err != nil || !ok || !cfg.WriteAuthorized || !cfg.AutoOnStop {
+	if err != nil || !ok || !lifecycleBackupEnabled(cfg, backupTriggerStop) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), stopBackupBudget)
 	defer cancel()
-	_, _ = (harborService{}).BackupRun(ctx, backupRunOptions{Trigger: backupTriggerStop, NonBlocking: true})
+	_, _ = runLifecycleBackup(ctx, root, cfg, backupTriggerStop)
 }
 
 func maybeRunPreUpdateBackup() error {
@@ -1266,21 +1266,11 @@ func maybeRunPreUpdateBackup() error {
 		return err
 	}
 	cfg, configured, err := readBackupConfig(root)
-	if err != nil || !configured || !cfg.WriteAuthorized || !cfg.AutoPreUpdate {
+	if err != nil || !configured || !lifecycleBackupEnabled(cfg, backupTriggerPreUpdate) {
 		return err
 	}
-	ctx := context.Background()
-	unlock, err := lockBackupContext(ctx, root, false)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	cfg, configured, err = readBackupConfig(root)
-	if err != nil || !configured || !cfg.WriteAuthorized || !cfg.AutoPreUpdate {
-		return err
-	}
-	result, err := backupRunLocked(ctx, root, backupRunOptions{Trigger: backupTriggerPreUpdate})
-	if err == nil && result.SnapshotID == "" {
+	result, err := runLifecycleBackup(context.Background(), root, cfg, backupTriggerPreUpdate)
+	if err == nil && !validRestoreSnapshotID(result.SnapshotID) && result.SkipReason != "backup_disabled" {
 		err = errors.New("pre-update backup did not produce a complete snapshot")
 	}
 	return err

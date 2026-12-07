@@ -214,18 +214,18 @@ func (q *workspaceBackupQueue) run(ctx context.Context, root string, job workspa
 	return runWorkspaceBackup(work, root, job, env)
 }
 
-func skippedScheduledBackup(reason string) backupRunResult {
-	return backupRunResult{Skipped: true, SkipReason: reason, Trigger: backupTriggerSchedule}
+func skippedWorkspaceBackup(trigger, reason string) backupRunResult {
+	return backupRunResult{Skipped: true, SkipReason: reason, Trigger: trigger}
 }
 
-func reconcileRevokedScheduledBackup(ctx context.Context, root string, job workspaceBackupJob, env map[string]string) (backupRunResult, error) {
-	result := skippedScheduledBackup("schedule_stopped")
+func reconcileRevokedWorkspaceBackup(ctx context.Context, root string, job workspaceBackupJob, env map[string]string, trigger string) (backupRunResult, error) {
+	result := skippedWorkspaceBackup(trigger, "backup_disabled")
 	if job.candidate == nil {
 		return result, nil
 	}
 	cfg, err := backupConfigRequired(root)
 	if err != nil || cfg.Repository != job.Repository {
-		return result, errors.New("cannot verify stopped scheduled backup after its repository changed")
+		return result, errors.New("cannot verify the backup publication after its repository changed")
 	}
 	r, err := newBackupResticWithCallerEnv(root, cfg, nil, env)
 	if err != nil {
@@ -236,6 +236,9 @@ func reconcileRevokedScheduledBackup(ctx context.Context, root string, job works
 		return *job.candidate, nil
 	}
 	if errors.Is(err, errWorkspaceS3ReceiptMissing) {
+		if trigger == backupTriggerPreUpdate {
+			return result, errBackupWriteNotAllowed
+		}
 		return result, nil
 	}
 	return result, err

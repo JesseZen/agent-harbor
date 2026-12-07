@@ -214,6 +214,14 @@ interval. A verified upload that already reached its durable publication
 point can still finish publishing the same snapshot. Manual jobs continue
 independently.
 
+Stop and pre-update hooks also use the durable workspace queue for isolated
+S3. A stop hook skips when the backup executor is busy and carries its
+original 30-second deadline across a service restart. An upload that
+already reached the publication point can reconcile its receipt after
+that deadline. An update with a required pre-update backup waits for its
+own published checkpoint before starting the installer. The task stays
+bound to the repository selected when the update began.
+
 First-run restore records the operation and selected workspace state in the same
 local SQLite transaction. Resubmitting the same operation ID and restore options
 returns the existing task. A different request with an already-used ID is

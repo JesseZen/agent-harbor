@@ -201,6 +201,8 @@ type backupConfig struct {
    - **严格先校验安装归属**：先在 `distributionCommand` 中解析并剥离 `--skip-backup`，**先完成 `.agent-harbor-distribution` 脚本安装校验**（其他安装来源或开发构建会先报错）；
    - 确认属于受支持的脚本安装后，若 `backup.json` 存在、`WriteAuthorized == true`、`AutoPreUpdate == true` 且未传 `--skip-backup`，执行同步 `trigger:pre-update` 快照；成功取得 `harbor-complete` 后再调用 `manage.sh update ...`，失败则阻断升级并提示修复或显式传 `--skip-backup`。
 
+隔离 S3 的停机和升级前备份都进入工作区服务的持久任务队列。服务重启后仍执行原停机期限，已登记待发布的上传可以继续确认原快照。已经提交的升级前任务如果遇到仓库变更或备份策略撤销，当前升级会被阻断。
+
 ### 4.3 TUI 交互入口（`Settings → Environment & Profiles → Snapshots & backup`）
 遵循 [tui.md](agents/tui.md) 共用视觉语言，在 `Settings` 的 `Environment & Profiles` 分组新增 **`Snapshots & backup`** 项：
 - 使用 `uiPage`、固定第 0 行 `PinnedTop` + 右上角共享 `←` / `✕` 控件、`groupBand`、`controlRow`、`choiceRow`、`boxedInput` 与 `scrollRail`；宽屏（`>= 90` 列）双栏或清晰上下分区，窄屏（`100×30`、`80×24`、`60×24`）单列零裁切退化，完整支持 `NO_COLOR=1` 与 `AGENT_HARBOR_ASCII=1`。

@@ -50,7 +50,8 @@ func TestWorkspaceS3QueueKeepsCallerCredentialsInMemory(t *testing.T) {
 			"AWS_ACCESS_KEY_ID": "fixture-access", "AWS_SECRET_ACCESS_KEY": "caller-fixture-secret", "AWS_DEFAULT_REGION": "us-east-1",
 		},
 	}
-	job, err := submitWorkspaceBackup(root, caller)
+	submissionQueue := &workspaceBackupQueue{}
+	job, err := submissionQueue.submit(root, caller)
 	if err != nil || !job.request.NeedsCallerEnvironment {
 		t.Fatalf("submit an environment-backed job: %+v, %v", job, err)
 	}
@@ -77,7 +78,7 @@ func TestWorkspaceS3QueueKeepsCallerCredentialsInMemory(t *testing.T) {
 		workspaceBackupRequest: workspaceBackupRequest{OperationID: "1123456789abcdef0123456789abcdef"},
 		Environment:            map[string]string{},
 	}
-	if job, err := submitWorkspaceBackup(root, file); err != nil || job.request.NeedsCallerEnvironment {
+	if job, err := submissionQueue.submit(root, file); err != nil || job.request.NeedsCallerEnvironment {
 		t.Fatalf("submit a file-backed job: %+v, %v", job, err)
 	}
 	job, env, err := q.next(root)
@@ -196,7 +197,7 @@ func TestWorkspaceS3NativeCheckpointHandoff(t *testing.T) {
 	t.Setenv("AWS_SESSION_TOKEN", "")
 	t.Setenv("AWS_DEFAULT_REGION", "us-east-1")
 	t.Setenv("HERDR_SOCKET_PATH", "")
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	id, err := opaqueProfileID()
 	if err != nil {
@@ -327,11 +328,70 @@ func TestWorkspaceS3NativeCheckpointHandoff(t *testing.T) {
 
 	verifyWorkspaceBackupServiceReplay(t, ctx, newRoot, b.Repository)
 	verifyWorkspaceScheduleReplay(t, ctx, newRoot)
+	verifyWorkspaceLifecycleBackupHooks(t, ctx, newRoot)
 
 	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", root)
 	listed, err = service.BackupSnapshots(ctx, backupListOptions{})
 	if err != nil || !slices.EqualFunc(listed, []string{first.SnapshotID}, func(snapshot backupSnapshot, id string) bool { return snapshot.ID == id }) {
 		t.Fatalf("destination changed source visibility: %+v, %v", listed, err)
+	}
+}
+
+func verifyWorkspaceLifecycleBackupHooks(t *testing.T, ctx context.Context, root string) {
+	t.Helper()
+	var originals []workspaceBackupJob
+	if !t.Run("lifecycle backups", func(t *testing.T) {
+		startWorkspaceRestoreTestService(t, root)
+		maybeRunStopBackupHook()
+		stop, err := readWorkspaceBackupJob(root, "")
+		if err != nil || stop.Phase != "completed" || stop.Result == nil || stop.Result.Trigger != backupTriggerStop ||
+			stop.request.StopDeadlineMS == 0 || stop.Result.Manifest == nil || stop.Result.Manifest.BackupOperationID != stop.OperationID {
+			t.Fatalf("stop hook did not publish a durable checkpoint: %+v / %v", stop, err)
+		}
+		if err := maybeRunPreUpdateBackup(); err != nil {
+			t.Fatal(err)
+		}
+		update, err := readWorkspaceBackupJob(root, "")
+		if err != nil || update.Phase != "completed" || update.Result == nil || update.Result.Trigger != backupTriggerPreUpdate ||
+			update.OperationID == stop.OperationID || update.Result.Manifest == nil || update.Result.Manifest.BackupOperationID != update.OperationID {
+			t.Fatalf("pre-update hook did not wait for its own checkpoint: %+v / %v", update, err)
+		}
+		originals = []workspaceBackupJob{stop, update}
+	}) {
+		t.FailNow()
+	}
+	r, err := backupReader(backupListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := r.snapshots(ctx, backupListOptions{IncludeIncomplete: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, original := range originals {
+		if err := writeWorkspaceState(root, func(tx *sql.Tx) error {
+			if original.request.Trigger == backupTriggerStop {
+				_, err := tx.Exec(`UPDATE backup_jobs SET phase = 'running',
+					request = CAST(json_set(CAST(request AS TEXT), '$.stop_deadline_ms', ?) AS BLOB) WHERE id = ?`,
+					time.Now().Add(-time.Second).UnixMilli(), original.OperationID)
+				return err
+			}
+			_, err := tx.Exec("UPDATE backup_jobs SET phase = 'running' WHERE id = ?", original.OperationID)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Run(original.request.Trigger+" replays publication after service restart", func(t *testing.T) {
+			startWorkspaceRestoreTestService(t, root)
+			result, err := (harborBackupUIController{}).ResumeBackup(ctx, original.OperationID)
+			if err != nil || result.SnapshotID != original.Result.SnapshotID || result.Trigger != original.Result.Trigger {
+				t.Fatalf("service restart changed lifecycle checkpoint: %+v / %v", result, err)
+			}
+		})
+	}
+	after, err := r.snapshots(ctx, backupListOptions{IncludeIncomplete: true})
+	if err != nil || len(after) != len(before) {
+		t.Fatalf("lifecycle replay uploaded another snapshot: %+v / %v", after, err)
 	}
 }
 

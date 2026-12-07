@@ -20,6 +20,9 @@ const workspaceActiveBackupEndpoint = workspaceBackupEndpoint + "/active"
 
 type workspaceBackupRequest struct {
 	OperationID    string              `json:"operation_id"`
+	Trigger        string              `json:"trigger,omitempty"`
+	Repository     string              `json:"repository,omitempty"`
+	StopDeadlineMS int64               `json:"stop_deadline_ms,omitempty"`
 	Tags           []string            `json:"tags,omitempty"`
 	AllowNewWriter bool                `json:"allow_new_writer,omitempty"`
 	Prune          bool                `json:"prune,omitempty"`
@@ -135,13 +138,17 @@ func readActiveWorkspaceBackupJob(root, repository string) (workspaceBackupJob, 
 	return job, err
 }
 
-func submitWorkspaceBackup(root string, submission workspaceBackupSubmission) (workspaceBackupJob, error) {
+// The caller holds q.mu until any transient credentials are attached.
+func (q *workspaceBackupQueue) submit(root string, submission workspaceBackupSubmission) (workspaceBackupJob, error) {
 	request := submission.workspaceBackupRequest
 	if !validID(request.OperationID) {
 		return workspaceBackupJob{}, errors.New("workspace backup requires a valid operation ID")
 	}
 	if request.WriterReview != nil && !request.AllowNewWriter {
 		return workspaceBackupJob{}, errors.New("writer review requires authorization to take over backup writes")
+	}
+	if err := validateLifecycleBackupRequest(request); err != nil {
+		return workspaceBackupJob{}, err
 	}
 	encoded, err := json.Marshal(request)
 	if err != nil {
@@ -173,6 +180,9 @@ func submitWorkspaceBackup(root string, submission workspaceBackupSubmission) (w
 	} else if !scoped {
 		return workspaceBackupJob{}, errors.New("workspace backup jobs require an isolated S3 repository")
 	}
+	if request.Repository != "" && cfg.Repository != request.Repository {
+		return workspaceBackupJob{}, errors.New("backup repository changed before submitting the lifecycle operation")
+	}
 	callerCredentials, err := workspaceBackupCredentialSource(root, cfg.Repository, submission.Environment)
 	if err != nil {
 		return workspaceBackupJob{}, err
@@ -183,8 +193,30 @@ func submitWorkspaceBackup(root string, submission workspaceBackupSubmission) (w
 	if err != nil {
 		return workspaceBackupJob{}, err
 	}
+	var busy bool
+	if request.Trigger == backupTriggerStop {
+		busy, err = restoreFileLockHeld(backupLockPath(root))
+		if err != nil {
+			return workspaceBackupJob{}, err
+		}
+	}
 	err = writeWorkspaceState(root, func(tx *sql.Tx) error {
-		if _, err := tx.Exec("INSERT INTO backup_jobs (id, phase, repository, request) VALUES (?, 'queued', ?, ?) ON CONFLICT(id) DO NOTHING", request.OperationID, cfg.Repository, stored); err != nil {
+		phase := "queued"
+		var result any
+		if request.Trigger == backupTriggerStop {
+			reason, err := q.stopAdmission(tx, request, busy, time.Now())
+			if err != nil {
+				return err
+			}
+			if reason != "" {
+				phase = "completed"
+				result, err = json.Marshal(skippedWorkspaceBackup(backupTriggerStop, reason))
+				if err != nil {
+					return err
+				}
+			}
+		}
+		if _, err := tx.Exec("INSERT INTO backup_jobs (id, phase, repository, request, result) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING", request.OperationID, phase, cfg.Repository, stored, result); err != nil {
 			return err
 		}
 		job, err = scanWorkspaceBackupJob(tx.QueryRow("SELECT "+workspaceBackupJobColumns+" FROM backup_jobs WHERE id = ?", request.OperationID))
@@ -233,24 +265,10 @@ type workspaceBackupQueue struct {
 func (q *workspaceBackupQueue) next(root string) (workspaceBackupJob, map[string]string, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	ids := make([]string, 0, len(q.environment))
-	for id := range q.environment {
-		ids = append(ids, id)
-	}
-	ready, err := json.Marshal(ids)
-	if err != nil {
-		return workspaceBackupJob{}, nil, err
-	}
 	var job workspaceBackupJob
-	err = writeWorkspaceState(root, func(tx *sql.Tx) error {
+	err := writeWorkspaceState(root, func(tx *sql.Tx) error {
 		var err error
-		job, err = scanWorkspaceBackupJob(tx.QueryRow("SELECT "+workspaceBackupJobColumns+
-			" FROM backup_jobs WHERE phase IN ('queued', 'running')"+
-			" AND (json_extract(CAST(request AS TEXT), '$.needs_caller_environment') IS NOT TRUE OR id IN (SELECT value FROM json_each(?))"+
-			" OR json_extract(CAST(request AS TEXT), '$.schedule_epoch') = ?"+
-			" OR (result IS NULL AND json_extract(CAST(request AS TEXT), '$.schedule_epoch') IS NOT NULL"+
-			" AND json_extract(CAST(request AS TEXT), '$.schedule_epoch') NOT IN (SELECT epoch FROM backup_schedule)))"+
-			" ORDER BY rowid LIMIT 1", string(ready), q.scheduleEpoch))
+		job, err = q.readyJob(tx, time.Now())
 		if err != nil {
 			return err
 		}
@@ -271,6 +289,25 @@ func (q *workspaceBackupQueue) next(root string) (workspaceBackupJob, map[string
 	return job, env, err
 }
 
+func (q *workspaceBackupQueue) readyJob(tx *sql.Tx, now time.Time) (workspaceBackupJob, error) {
+	ids := make([]string, 0, len(q.environment))
+	for id := range q.environment {
+		ids = append(ids, id)
+	}
+	ready, err := json.Marshal(ids)
+	if err != nil {
+		return workspaceBackupJob{}, err
+	}
+	return scanWorkspaceBackupJob(tx.QueryRow("SELECT "+workspaceBackupJobColumns+`
+		FROM backup_jobs WHERE phase IN ('queued', 'running')
+		AND (json_extract(CAST(request AS TEXT), '$.needs_caller_environment') IS NOT TRUE OR id IN (SELECT value FROM json_each(?))
+		OR json_extract(CAST(request AS TEXT), '$.schedule_epoch') = ?
+		OR (result IS NULL AND json_extract(CAST(request AS TEXT), '$.schedule_epoch') IS NOT NULL
+			AND json_extract(CAST(request AS TEXT), '$.schedule_epoch') NOT IN (SELECT epoch FROM backup_schedule))
+		OR (result IS NULL AND json_extract(CAST(request AS TEXT), '$.stop_deadline_ms') <= ?))
+		ORDER BY rowid LIMIT 1`, string(ready), q.scheduleEpoch, now.UnixMilli()))
+}
+
 func saveWorkspaceBackupCandidate(root, operation string, candidate backupRunResult) error {
 	data, err := json.Marshal(candidate)
 	if err != nil {
@@ -283,7 +320,8 @@ func saveWorkspaceBackupCandidate(root, operation string, candidate backupRunRes
 			AND (json_extract(CAST(request AS TEXT), '$.schedule_epoch') IS NULL OR EXISTS (
 				SELECT 1 FROM backup_schedule WHERE epoch = json_extract(CAST(backup_jobs.request AS TEXT), '$.schedule_epoch')
 				AND repository = backup_jobs.repository
-			))`, data, operation)
+			)) AND (json_extract(CAST(request AS TEXT), '$.stop_deadline_ms') IS NULL
+				OR json_extract(CAST(request AS TEXT), '$.stop_deadline_ms') > ?)`, data, operation, time.Now().UnixMilli())
 		if err != nil {
 			return err
 		}
@@ -297,16 +335,30 @@ func saveWorkspaceBackupCandidate(root, operation string, candidate backupRunRes
 
 func runWorkspaceBackup(ctx context.Context, root string, job workspaceBackupJob, environment map[string]string) error {
 	scheduled := job.request.ScheduleEpoch != ""
-	unlock, err := lockBackupContext(ctx, root, scheduled && job.candidate == nil)
-	if scheduled && errors.Is(err, errBackupBusy) {
-		return finishWorkspaceBackupJob(root, job, skippedScheduledBackup("busy"), nil)
+	trigger := job.request.Trigger
+	if scheduled {
+		trigger = backupTriggerSchedule
+	}
+	nonBlocking := job.candidate == nil && (scheduled || trigger == backupTriggerStop)
+	if trigger == backupTriggerStop && job.candidate == nil {
+		deadline := time.UnixMilli(job.request.StopDeadlineMS)
+		if !time.Now().Before(deadline) {
+			return finishWorkspaceBackupJob(root, job, skippedWorkspaceBackup(trigger, "deadline_exceeded"), nil)
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline)
+		defer cancel()
+	}
+	unlock, err := lockBackupContext(ctx, root, nonBlocking)
+	if nonBlocking && errors.Is(err, errBackupBusy) {
+		return finishWorkspaceBackupJob(root, job, skippedWorkspaceBackup(trigger, "busy"), nil)
 	}
 	if err != nil {
 		return err
 	}
 	defer unlock()
 	opts := backupRunOptions{
-		Trigger: backupTriggerManual, ExtraTags: job.request.Tags, AllowNewWriter: job.request.AllowNewWriter,
+		Trigger: trigger, ExtraTags: job.request.Tags, AllowNewWriter: job.request.AllowNewWriter,
 		writerReview: job.request.WriterReview, s3Environment: environment,
 		Prune: job.request.Prune, operationID: job.OperationID, operationRepo: job.Repository, operationCandidate: job.candidate,
 	}
@@ -317,20 +369,44 @@ func runWorkspaceBackup(ctx context.Context, root string, job workspaceBackupJob
 		}
 		cfg, cfgErr := backupConfigRequired(root)
 		if job.candidate == nil && (current.epoch != job.request.ScheduleEpoch || cfgErr != nil || !current.matches(cfg)) {
-			return finishWorkspaceBackupJob(root, job, skippedScheduledBackup("schedule_stopped"), nil)
+			return finishWorkspaceBackupJob(root, job, skippedWorkspaceBackup(trigger, "schedule_stopped"), nil)
 		}
 		if job.candidate != nil && (cfgErr != nil || cfg.Repository != job.Repository || !cfg.WriteAuthorized) {
-			result, runErr := reconcileRevokedScheduledBackup(ctx, root, job, environment)
+			result, runErr := reconcileRevokedWorkspaceBackup(ctx, root, job, environment, trigger)
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			return finishWorkspaceBackupJob(root, job, result, runErr)
 		}
-		opts.Trigger = backupTriggerSchedule
+	} else if trigger != "" {
+		cfg, err := backupConfigRequired(root)
+		if err == nil && cfg.Repository != job.Repository {
+			err = errors.New("backup repository changed before running the lifecycle operation")
+		}
+		if err != nil {
+			return finishWorkspaceBackupJob(root, job, backupRunResult{Trigger: trigger}, err)
+		}
+		if job.candidate == nil && !lifecycleBackupEnabled(cfg, trigger) {
+			var policyErr error
+			if trigger == backupTriggerPreUpdate {
+				policyErr = errors.New("pre-update backup policy or write authorization changed")
+			}
+			return finishWorkspaceBackupJob(root, job, skippedWorkspaceBackup(trigger, "backup_disabled"), policyErr)
+		}
+		if job.candidate != nil && !cfg.WriteAuthorized {
+			result, runErr := reconcileRevokedWorkspaceBackup(ctx, root, job, environment, trigger)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return finishWorkspaceBackupJob(root, job, result, runErr)
+		}
 	}
 	result, runErr := backupRunLocked(ctx, root, opts)
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if runErr != nil && trigger == backupTriggerStop && job.candidate == nil && time.Now().UnixMilli() >= job.request.StopDeadlineMS {
+		return context.DeadlineExceeded
 	}
 	return finishWorkspaceBackupJob(root, job, result, runErr)
 }
@@ -381,6 +457,8 @@ func (q *workspaceBackupQueue) drain(ctx context.Context, root string, wake <-ch
 			retry = time.After(10 * time.Second)
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			retry = time.After(time.Second)
+		} else {
+			retry = workspaceStopDeadlineWake(root)
 		}
 		select {
 		case <-ctx.Done():
@@ -451,7 +529,7 @@ func (q *workspaceBackupQueue) register(mux *http.ServeMux, root string, wake ch
 			return
 		}
 		q.mu.Lock()
-		job, err := submitWorkspaceBackup(root, request)
+		job, err := q.submit(root, request)
 		if err == nil && job.unfinished() {
 			q.environment[job.OperationID] = request.Environment
 		}
@@ -563,6 +641,10 @@ func runManualWorkspaceBackup(ctx context.Context, opts backupRunOptions, operat
 		OperationID: operation, Tags: opts.ExtraTags, Prune: opts.Prune,
 		AllowNewWriter: opts.AllowNewWriter, WriterReview: opts.writerReview,
 	}
+	return runSubmittedWorkspaceBackup(ctx, request, detach)
+}
+
+func runSubmittedWorkspaceBackup(ctx context.Context, request workspaceBackupRequest, detach bool) (backupRunResult, workspaceBackupJob, error) {
 	job, err := requestWorkspaceBackup(ctx, "", &request)
 	if errors.Is(err, errWorkspaceDelivery) && ctx.Err() == nil {
 		job, err = requestWorkspaceBackup(ctx, "", &request)

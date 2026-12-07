@@ -775,6 +775,41 @@ def verify_workspace_schedule(harbor, env, project, bridge):
         stop_workspace_service(service)
 
 
+def verify_workspace_update_barrier(harbor, env, project, bridge, fixture, sqlite):
+    prefix = fixture / "update-fixture"
+    managed = prefix / "releases/fixture/agent-harbor"
+    managed.parent.mkdir(parents=True)
+    shutil.copy2(harbor, managed)
+    write_private_file(prefix / ".agent-harbor-distribution", "agent-harbor-distribution-v1\n")
+    trace = prefix / "update-receipt"
+    database = bridge / "runtime/workspace.sqlite"
+    write_private_file(prefix / "manage.sh", """set -eu
+test "$1" = update
+receipt=$("$HARBOR_TEST_SQLITE" "$HARBOR_TEST_WORKSPACE_DB" "
+    SELECT json_extract(CAST(result AS TEXT), '$.snapshot_id')
+    FROM backup_jobs WHERE phase = 'completed'
+        AND json_extract(CAST(request AS TEXT), '$.trigger') = 'pre-update'
+    ORDER BY rowid DESC LIMIT 1")
+test ${#receipt} -eq 64
+printf '%s\n' "$receipt" > "$HARBOR_TEST_UPDATE_TRACE"
+""")
+    child_env = dict(env, HARBOR_TEST_WORKSPACE_DB=str(database), HARBOR_TEST_UPDATE_TRACE=str(trace),
+                     HARBOR_TEST_SQLITE=str(sqlite))
+    service = start_workspace_service(harbor, env, project, bridge)
+    try:
+        expired_env = {key: value for key, value in child_env.items() if not key.startswith("AWS_")}
+        refused = run_cmd([managed, "update"], expired_env, project, check=False)
+        assert refused.returncode != 0 and "update blocked by pre-update backup" in refused.stderr, refused.stderr
+        assert not trace.exists(), "installer ran before obtaining a backup receipt"
+        run_cmd([managed, "update"], child_env, project, timeout=120)
+        task = json.loads(run_cmd([harbor, "workspace", "backup-status"], env, project).stdout)
+        assert task["phase"] == "completed" and task["result"]["trigger"] == "pre-update", task
+        assert task["result"]["snapshot_id"] == trace.read_text().strip(), task
+        print("PASS S3: update waited for its durable checkpoint and blocked the installer when credentials were missing", flush=True)
+    finally:
+        stop_workspace_service(service)
+
+
 def restic_env(base_env: dict[str, str], pw_file: pathlib.Path, rclone_conf: pathlib.Path | None = None) -> dict[str, str]:
     env = dict(base_env)
     for k in list(env):
@@ -2181,6 +2216,7 @@ def main():
             assert moved_payload["id"] == project_id, moved_payload
             print("PASS S3: first backup after relocating the project preserved its project ID", flush=True)
             verify_workspace_schedule(mapped_harbor, env_3, mapped_project, bridge_3)
+            verify_workspace_update_barrier(mapped_harbor, env_3, mapped_project, bridge_3, root, sqlite3_bin)
         run_cmd([ws3_bin_dir / "agent-harbor", "stop"], env_3, root, check=False, timeout=15)
         print(f"PASS Gate 6c: remote-context WorkspaceID alignment ({remote_ws_id[:8]}) & mapped Claude manual_steps verified", flush=True)
 

@@ -239,6 +239,7 @@ type backupRunOptions struct {
 	operationID        string
 	operationRepo      string
 	operationCandidate *backupRunResult
+	s3Environment      map[string]string
 }
 
 type backupRunResult struct {

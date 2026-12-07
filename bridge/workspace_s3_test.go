@@ -30,6 +30,66 @@ func TestWorkspaceS3RejectsUnscopedAlias(t *testing.T) {
 	}
 }
 
+func TestWorkspaceS3QueueKeepsCallerCredentialsInMemory(t *testing.T) {
+	_, root, cfg := backupTestWorkspaceSetup(t)
+	repo, err := scopedS3Repository("s3:https://localhost/bucket/checkpoints", backupTestWorkspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Repository = repo
+	if err := writeBackupConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeWorkspaceState(root, func(*sql.Tx) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	caller := workspaceBackupSubmission{
+		workspaceBackupRequest: workspaceBackupRequest{OperationID: "0123456789abcdef0123456789abcdef"},
+		Environment: map[string]string{
+			"AWS_ACCESS_KEY_ID": "fixture-access", "AWS_SECRET_ACCESS_KEY": "caller-fixture-secret", "AWS_DEFAULT_REGION": "us-east-1",
+		},
+	}
+	job, err := submitWorkspaceBackup(root, caller)
+	if err != nil || !job.request.NeedsCallerEnvironment {
+		t.Fatalf("submit an environment-backed job: %+v, %v", job, err)
+	}
+	err = readWorkspaceState(root, func(tx *sql.Tx) error {
+		var data string
+		if err := tx.QueryRow("SELECT request FROM backup_jobs WHERE id = ?", job.OperationID).Scan(&data); err != nil {
+			return err
+		}
+		if strings.Contains(data, "caller-fixture-secret") || strings.Contains(data, "s3_environment") {
+			t.Error("stored backup request contains transient credentials")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := workspaceBackupQueue{environment: make(map[string]map[string]string)}
+	if _, _, err := q.next(root); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("job ran without its caller credentials: %v", err)
+	}
+	backend := backupBackendRepositoryPrefix + repo + "\nAWS_ACCESS_KEY_ID=file-access\nAWS_SECRET_ACCESS_KEY=file-secret\nAWS_DEFAULT_REGION=us-east-1\n"
+	backupTestWrite(t, backupBackendEnvPath(root), backend, 0600)
+	file := workspaceBackupSubmission{
+		workspaceBackupRequest: workspaceBackupRequest{OperationID: "1123456789abcdef0123456789abcdef"},
+		Environment:            map[string]string{},
+	}
+	if job, err := submitWorkspaceBackup(root, file); err != nil || job.request.NeedsCallerEnvironment {
+		t.Fatalf("submit a file-backed job: %+v, %v", job, err)
+	}
+	job, env, err := q.next(root)
+	if err != nil || job.OperationID != file.OperationID || env == nil || len(env) != 0 {
+		t.Fatalf("a waiting operation blocked a file-backed job: %+v, %v", job, err)
+	}
+	q.environment[caller.OperationID] = caller.Environment
+	job, env, err = q.next(root)
+	if err != nil || job.OperationID != caller.OperationID || env["AWS_SECRET_ACCESS_KEY"] != caller.Environment["AWS_SECRET_ACCESS_KEY"] {
+		t.Fatalf("resupply credentials to the waiting job: %+v, %v", job, err)
+	}
+}
+
 func TestWorkspaceS3RetentionUsesPublishedPeriods(t *testing.T) {
 	now := time.Date(2026, 1, 12, 12, 30, 0, 0, time.UTC)
 	snapshots := []resticBackupSnapshot{}
@@ -245,15 +305,31 @@ func TestWorkspaceS3NativeCheckpointHandoff(t *testing.T) {
 
 func verifyWorkspaceBackupServiceReplay(t *testing.T, ctx context.Context, root, repository string) {
 	t.Helper()
-	request := workspaceBackupRequest{OperationID: "0123456789abcdef0123456789abcdef", Tags: []string{"replay-fixture"}}
+	r, err := backupReader(backupListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeReview, err := r.snapshots(ctx, backupListOptions{})
+	if err != nil || len(beforeReview) == 0 {
+		t.Fatalf("writer review needs a current checkpoint: %+v, %v", beforeReview, err)
+	}
+	request := workspaceBackupRequest{
+		OperationID: "0123456789abcdef0123456789abcdef", Tags: []string{"replay-fixture"}, AllowNewWriter: true,
+	}
 	var original backupRunResult
 	if !t.Run("durable backup", func(t *testing.T) {
 		startWorkspaceRestoreTestService(t, root)
+		_, err := (harborBackupUIController{}).RunNow(ctx, &backupWriterReview{Repository: repository})
+		var stale *backupWriterReviewRequired
+		if !errors.As(err, &stale) || stale.review.Latest.ID != beforeReview[0].ID {
+			t.Fatalf("service lost the updated writer review: %v", err)
+		}
+		request.WriterReview = &stale.review
 		job, err := requestWorkspaceBackup(ctx, "", &request)
 		if err != nil || job.OperationID != request.OperationID || job.Repository != repository {
 			t.Fatalf("submit durable backup: %+v, %v", job, err)
 		}
-		job, err = waitWorkspaceBackup(ctx, job)
+		job, err = waitWorkspaceBackup(ctx, job, request)
 		if err != nil || job.Phase != "completed" || job.Result == nil || job.Result.Manifest == nil ||
 			!validRestoreSnapshotID(job.Result.SnapshotID) || job.Result.Manifest.BackupOperationID != request.OperationID {
 			t.Fatalf("completed durable backup: %+v, %v", job, err)
@@ -261,10 +337,6 @@ func verifyWorkspaceBackupServiceReplay(t *testing.T, ctx context.Context, root,
 		original = *job.Result
 	}) {
 		t.FailNow()
-	}
-	r, err := backupReader(backupListOptions{})
-	if err != nil {
-		t.Fatal(err)
 	}
 	before, err := r.snapshots(ctx, backupListOptions{IncludeIncomplete: true})
 	if err != nil {
@@ -289,11 +361,15 @@ func verifyWorkspaceBackupServiceReplay(t *testing.T, ctx context.Context, root,
 		}
 		t.Run(name, func(t *testing.T) {
 			startWorkspaceRestoreTestService(t, root)
+			pending, err := requestWorkspaceBackup(ctx, request.OperationID, nil)
+			if err != nil || pending.Phase != "running" || !pending.AwaitingCredentials {
+				t.Fatalf("persisted job did not wait for fresh credentials: %+v, %v", pending, err)
+			}
 			job, err := requestWorkspaceBackup(ctx, "", &request)
 			if err != nil {
 				t.Fatal(err)
 			}
-			job, err = waitWorkspaceBackup(ctx, job)
+			job, err = waitWorkspaceBackup(ctx, job, request)
 			if err != nil || job.Result == nil || job.Result.SnapshotID != original.SnapshotID ||
 				job.Result.FilesTotal != original.FilesTotal || job.Result.BytesAdded != original.BytesAdded {
 				t.Fatalf("restarted operation lost its original upload/result: %+v, %v", job, err)

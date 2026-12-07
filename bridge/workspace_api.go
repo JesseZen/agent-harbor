@@ -151,12 +151,13 @@ func serveWorkspace(ctx context.Context, root string, service workspaceRestoreSe
 	}
 	mux := workspaceRestoreHandler(service)
 	wake := make(chan struct{}, 1)
-	registerWorkspaceBackupRoute(mux, root, wake)
+	backups := workspaceBackupQueue{environment: make(map[string]map[string]string)}
+	backups.register(mux, root, wake)
 	workerContext, cancelWorker := context.WithCancel(ctx)
 	workerDone := make(chan struct{})
 	go func() {
 		defer close(workerDone)
-		drainWorkspaceBackups(workerContext, root, wake)
+		backups.drain(workerContext, root, wake)
 	}()
 	defer func() {
 		cancelWorker()

@@ -84,9 +84,9 @@ func (harborBackupUIController) SaveConfig(next backupConfig) (backupConfig, err
 }
 
 func (harborBackupUIController) RunNow(ctx context.Context, review *backupWriterReview) (backupRunResult, error) {
-	result, err := (harborService{}).BackupRun(ctx, backupRunOptions{
+	result, _, err := runManualWorkspaceBackup(ctx, backupRunOptions{
 		Trigger: backupTriggerManual, AllowNewWriter: review != nil, writerReview: review,
-	})
+	}, "", false)
 	if err == nil && review != nil && result.SnapshotID != "" {
 		if root, rootErr := bridgeHome(); rootErr == nil {
 			if cfg, cfgErr := backupConfigRequired(root); cfgErr == nil {

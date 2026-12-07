@@ -9,26 +9,57 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
+	"strings"
+	"sync"
 	"time"
 )
 
 const workspaceBackupEndpoint = "/v1/backup"
 
 type workspaceBackupRequest struct {
-	OperationID    string   `json:"operation_id"`
-	Tags           []string `json:"tags,omitempty"`
-	AllowNewWriter bool     `json:"allow_new_writer,omitempty"`
-	Prune          bool     `json:"prune,omitempty"`
+	OperationID    string              `json:"operation_id"`
+	Tags           []string            `json:"tags,omitempty"`
+	AllowNewWriter bool                `json:"allow_new_writer,omitempty"`
+	Prune          bool                `json:"prune,omitempty"`
+	WriterReview   *backupWriterReview `json:"writer_review,omitempty"`
+}
+
+var workspaceS3EnvironmentKeys = [...]string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_DEFAULT_REGION", "AWS_SESSION_TOKEN", "AWS_REGION"}
+
+func workspaceS3EnvironmentRequired(key string) bool {
+	return key == "AWS_ACCESS_KEY_ID" || key == "AWS_SECRET_ACCESS_KEY" || key == "AWS_DEFAULT_REGION"
+}
+
+type workspaceBackupSubmission struct {
+	workspaceBackupRequest
+	Environment map[string]string `json:"s3_environment"`
+}
+
+type storedWorkspaceBackupRequest struct {
+	workspaceBackupRequest
+	NeedsCallerEnvironment bool `json:"needs_caller_environment,omitempty"`
+}
+
+type storedWorkspaceBackupResult struct {
+	backupRunResult
+	WriterReview *backupWriterReview `json:"writer_review,omitempty"`
 }
 
 type workspaceBackupJob struct {
-	OperationID string           `json:"operation_id"`
-	Phase       string           `json:"phase"`
-	Repository  string           `json:"repository"`
-	Result      *backupRunResult `json:"result,omitempty"`
-	Error       string           `json:"error,omitempty"`
-	request     workspaceBackupRequest
-	candidate   *backupRunResult
+	OperationID         string              `json:"operation_id"`
+	Phase               string              `json:"phase"`
+	Repository          string              `json:"repository"`
+	Result              *backupRunResult    `json:"result,omitempty"`
+	Error               string              `json:"error,omitempty"`
+	WriterReview        *backupWriterReview `json:"writer_review,omitempty"`
+	AwaitingCredentials bool                `json:"awaiting_credentials,omitempty"`
+	request             storedWorkspaceBackupRequest
+	candidate           *backupRunResult
+}
+
+func (job workspaceBackupJob) unfinished() bool {
+	return job.Phase == "queued" || job.Phase == "running"
 }
 
 const workspaceBackupJobColumns = "id, phase, repository, request, result, error"
@@ -44,14 +75,15 @@ func scanWorkspaceBackupJob(row *sql.Row) (workspaceBackupJob, error) {
 		return workspaceBackupJob{}, errors.New("invalid stored backup request")
 	}
 	if len(result) != 0 {
-		var saved backupRunResult
+		var saved storedWorkspaceBackupResult
 		if err := json.Unmarshal(result, &saved); err != nil {
 			return workspaceBackupJob{}, errors.New("invalid stored backup result")
 		}
 		if job.Phase == "running" {
-			job.candidate = &saved
+			job.candidate = &saved.backupRunResult
 		} else {
-			job.Result = &saved
+			job.Result = &saved.backupRunResult
+			job.WriterReview = saved.WriterReview
 		}
 	}
 	return job, nil
@@ -71,16 +103,20 @@ func readWorkspaceBackupJob(root, id string) (workspaceBackupJob, error) {
 	return job, err
 }
 
-func submitWorkspaceBackup(root string, request workspaceBackupRequest) (workspaceBackupJob, error) {
+func submitWorkspaceBackup(root string, submission workspaceBackupSubmission) (workspaceBackupJob, error) {
+	request := submission.workspaceBackupRequest
 	if !validID(request.OperationID) {
 		return workspaceBackupJob{}, errors.New("workspace backup requires a valid operation ID")
+	}
+	if request.WriterReview != nil && !request.AllowNewWriter {
+		return workspaceBackupJob{}, errors.New("writer review requires authorization to take over backup writes")
 	}
 	encoded, err := json.Marshal(request)
 	if err != nil {
 		return workspaceBackupJob{}, err
 	}
 	checkRequest := func(job workspaceBackupJob) (workspaceBackupJob, error) {
-		previous, err := json.Marshal(job.request)
+		previous, err := json.Marshal(job.request.workspaceBackupRequest)
 		if err != nil || !bytes.Equal(encoded, previous) {
 			return workspaceBackupJob{}, errors.New("backup operation ID is already bound to another request")
 		}
@@ -88,7 +124,10 @@ func submitWorkspaceBackup(root string, request workspaceBackupRequest) (workspa
 	}
 	job, err := readWorkspaceBackupJob(root, request.OperationID)
 	if err == nil {
-		return checkRequest(job)
+		if job, err = checkRequest(job); err == nil && job.unfinished() {
+			_, err = workspaceBackupCredentialSource(root, job.Repository, submission.Environment)
+		}
+		return job, err
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return workspaceBackupJob{}, err
@@ -102,8 +141,18 @@ func submitWorkspaceBackup(root string, request workspaceBackupRequest) (workspa
 	} else if !scoped {
 		return workspaceBackupJob{}, errors.New("workspace backup jobs require an isolated S3 repository")
 	}
+	callerCredentials, err := workspaceBackupCredentialSource(root, cfg.Repository, submission.Environment)
+	if err != nil {
+		return workspaceBackupJob{}, err
+	}
+	stored, err := json.Marshal(storedWorkspaceBackupRequest{
+		workspaceBackupRequest: request, NeedsCallerEnvironment: callerCredentials,
+	})
+	if err != nil {
+		return workspaceBackupJob{}, err
+	}
 	err = writeWorkspaceState(root, func(tx *sql.Tx) error {
-		if _, err := tx.Exec("INSERT INTO backup_jobs (id, phase, repository, request) VALUES (?, 'queued', ?, ?) ON CONFLICT(id) DO NOTHING", request.OperationID, cfg.Repository, encoded); err != nil {
+		if _, err := tx.Exec("INSERT INTO backup_jobs (id, phase, repository, request) VALUES (?, 'queued', ?, ?) ON CONFLICT(id) DO NOTHING", request.OperationID, cfg.Repository, stored); err != nil {
 			return err
 		}
 		job, err = scanWorkspaceBackupJob(tx.QueryRow("SELECT "+workspaceBackupJobColumns+" FROM backup_jobs WHERE id = ?", request.OperationID))
@@ -115,19 +164,66 @@ func submitWorkspaceBackup(root string, request workspaceBackupRequest) (workspa
 	return checkRequest(job)
 }
 
-func nextWorkspaceBackup(root string) (workspaceBackupJob, error) {
+func workspaceBackupCredentialSource(root, repository string, caller map[string]string) (bool, error) {
+	if caller == nil {
+		return false, errors.New("workspace backup submission requires the caller's S3 environment")
+	}
+	file, _, err := readBackupBackendEnv(root, repository)
+	if err != nil {
+		return false, err
+	}
+	needsCaller := false
+	for _, key := range workspaceS3EnvironmentKeys {
+		if value, present := file[key]; present {
+			if workspaceS3EnvironmentRequired(key) && value == "" {
+				return false, errors.New("isolated S3 requires a non-empty " + key + " in backend.env")
+			}
+			continue
+		}
+		if workspaceS3EnvironmentRequired(key) && caller[key] == "" {
+			return false, errors.New("isolated S3 requires " + key)
+		}
+		needsCaller = needsCaller || caller[key] != ""
+	}
+	return needsCaller, nil
+}
+
+// Keep caller credentials in the service process only. Jobs that need them
+// can rejoin with the same operation ID after a service restart.
+type workspaceBackupQueue struct {
+	mu          sync.Mutex
+	environment map[string]map[string]string
+}
+
+func (q *workspaceBackupQueue) next(root string) (workspaceBackupJob, map[string]string, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	ids := make([]string, 0, len(q.environment))
+	for id := range q.environment {
+		ids = append(ids, id)
+	}
+	ready, err := json.Marshal(ids)
+	if err != nil {
+		return workspaceBackupJob{}, nil, err
+	}
 	var job workspaceBackupJob
-	err := writeWorkspaceState(root, func(tx *sql.Tx) error {
+	err = writeWorkspaceState(root, func(tx *sql.Tx) error {
 		var err error
-		job, err = scanWorkspaceBackupJob(tx.QueryRow("SELECT " + workspaceBackupJobColumns +
-			" FROM backup_jobs WHERE phase IN ('queued', 'running') ORDER BY rowid LIMIT 1"))
+		job, err = scanWorkspaceBackupJob(tx.QueryRow("SELECT "+workspaceBackupJobColumns+
+			" FROM backup_jobs WHERE phase IN ('queued', 'running')"+
+			" AND (json_extract(CAST(request AS TEXT), '$.needs_caller_environment') IS NOT TRUE OR id IN (SELECT value FROM json_each(?)))"+
+			" ORDER BY rowid LIMIT 1", string(ready)))
 		if err != nil {
 			return err
 		}
 		_, err = tx.Exec("UPDATE backup_jobs SET phase = 'running' WHERE id = ?", job.OperationID)
 		return err
 	})
-	return job, err
+	env, ok := q.environment[job.OperationID]
+	if !ok {
+		env = map[string]string{}
+	}
+	return job, env, err
 }
 
 func saveWorkspaceBackupCandidate(root, operation string, candidate backupRunResult) error {
@@ -148,7 +244,7 @@ func saveWorkspaceBackupCandidate(root, operation string, candidate backupRunRes
 	})
 }
 
-func runWorkspaceBackup(ctx context.Context, root string, job workspaceBackupJob) error {
+func runWorkspaceBackup(ctx context.Context, root string, job workspaceBackupJob, environment map[string]string) error {
 	unlock, err := lockBackupContext(ctx, root, false)
 	if err != nil {
 		return err
@@ -156,6 +252,7 @@ func runWorkspaceBackup(ctx context.Context, root string, job workspaceBackupJob
 	defer unlock()
 	result, runErr := backupRunLocked(ctx, root, backupRunOptions{
 		Trigger: backupTriggerManual, ExtraTags: job.request.Tags, AllowNewWriter: job.request.AllowNewWriter,
+		writerReview: job.request.WriterReview, s3Environment: environment,
 		Prune: job.request.Prune, operationID: job.OperationID, operationRepo: job.Repository, operationCandidate: job.candidate,
 	})
 	if ctx.Err() != nil {
@@ -174,7 +271,12 @@ func runWorkspaceBackup(ctx context.Context, root string, job workspaceBackupJob
 	if runErr != nil {
 		phase, detail = "failed", runErr.Error()
 	}
-	data, err := json.Marshal(result)
+	outcome := storedWorkspaceBackupResult{backupRunResult: result}
+	var review *backupWriterReviewRequired
+	if errors.As(runErr, &review) {
+		outcome.WriterReview = &review.review
+	}
+	data, err := json.Marshal(outcome)
 	if err != nil {
 		return err
 	}
@@ -184,12 +286,15 @@ func runWorkspaceBackup(ctx context.Context, root string, job workspaceBackupJob
 	})
 }
 
-func drainWorkspaceBackups(ctx context.Context, root string, wake <-chan struct{}) {
+func (q *workspaceBackupQueue) drain(ctx context.Context, root string, wake <-chan struct{}) {
 	for ctx.Err() == nil {
-		job, err := nextWorkspaceBackup(root)
+		job, env, err := q.next(root)
 		if err == nil {
-			err = runWorkspaceBackup(ctx, root, job)
+			err = runWorkspaceBackup(ctx, root, job, env)
 			if err == nil {
+				q.mu.Lock()
+				delete(q.environment, job.OperationID)
+				q.mu.Unlock()
 				continue
 			}
 		}
@@ -212,7 +317,7 @@ type workspaceBackupResponse struct {
 	Error string             `json:"error,omitempty"`
 }
 
-func registerWorkspaceBackupRoute(mux *http.ServeMux, root string, wake chan<- struct{}) {
+func (q *workspaceBackupQueue) register(mux *http.ServeMux, root string, wake chan<- struct{}) {
 	reply := func(w http.ResponseWriter, job workspaceBackupJob, err error) {
 		response := workspaceBackupResponse{Job: job}
 		if err != nil {
@@ -227,21 +332,35 @@ func registerWorkspaceBackupRoute(mux *http.ServeMux, root string, wake chan<- s
 			reply(w, workspaceBackupJob{}, errors.New("invalid backup operation ID"))
 			return
 		}
+		q.mu.Lock()
 		job, err := readWorkspaceBackupJob(root, id)
+		job.AwaitingCredentials = job.unfinished() && job.request.NeedsCallerEnvironment && q.environment[job.OperationID] == nil
+		q.mu.Unlock()
 		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, os.ErrNotExist) {
 			err = errors.New("backup operation was not found")
 		}
 		reply(w, job, err)
 	})
 	mux.HandleFunc("POST "+workspaceBackupEndpoint, func(w http.ResponseWriter, r *http.Request) {
-		var request workspaceBackupRequest
+		var request workspaceBackupSubmission
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, workspaceRequestLimit))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&request); err != nil || dec.Decode(new(json.RawMessage)) != io.EOF {
 			reply(w, workspaceBackupJob{}, errors.New("invalid workspace backup request"))
 			return
 		}
+		for key, value := range request.Environment {
+			if !slices.Contains(workspaceS3EnvironmentKeys[:], key) || strings.ContainsAny(value, "\r\n\x00") {
+				reply(w, workspaceBackupJob{}, errors.New("invalid workspace backup S3 environment"))
+				return
+			}
+		}
+		q.mu.Lock()
 		job, err := submitWorkspaceBackup(root, request)
+		if err == nil && job.unfinished() {
+			q.environment[job.OperationID] = request.Environment
+		}
+		q.mu.Unlock()
 		if err == nil {
 			select {
 			case wake <- struct{}{}:
@@ -265,7 +384,13 @@ func requestWorkspaceBackup(ctx context.Context, operation string, submitted *wo
 	}
 	var payload any
 	if submitted != nil {
-		payload = submitted
+		env := make(map[string]string)
+		for _, key := range workspaceS3EnvironmentKeys {
+			if value, present := os.LookupEnv(key); present {
+				env[key] = value
+			}
+		}
+		payload = workspaceBackupSubmission{workspaceBackupRequest: *submitted, Environment: env}
 	}
 	request, cancelRequest := context.WithTimeout(ctx, 15*time.Second)
 	defer cancelRequest()
@@ -279,25 +404,87 @@ func requestWorkspaceBackup(ctx context.Context, operation string, submitted *wo
 	return result.Job, nil
 }
 
-func waitWorkspaceBackup(ctx context.Context, job workspaceBackupJob) (workspaceBackupJob, error) {
+func waitWorkspaceBackup(ctx context.Context, job workspaceBackupJob, submission workspaceBackupRequest) (workspaceBackupJob, error) {
 	ticker := time.NewTicker(350 * time.Millisecond)
 	defer ticker.Stop()
-	for job.Phase == "queued" || job.Phase == "running" {
+	for job.unfinished() {
 		select {
 		case <-ctx.Done():
 			return job, ctx.Err()
 		case <-ticker.C:
 		}
 		updated, err := requestWorkspaceBackup(ctx, job.OperationID, nil)
+		if err == nil && updated.AwaitingCredentials {
+			updated, err = requestWorkspaceBackup(ctx, "", &submission)
+		}
+		if errors.Is(err, errWorkspaceDelivery) && ctx.Err() == nil {
+			continue
+		}
 		if err != nil {
 			return job, err
 		}
 		job = updated
 	}
+	if job.WriterReview != nil {
+		return job, &backupWriterReviewRequired{review: *job.WriterReview}
+	}
+	if job.Error == errBackupWriteNotAllowed.Error() {
+		return job, errBackupWriteNotAllowed
+	}
 	if job.Error != "" {
 		return job, errors.New(job.Error)
 	}
 	return job, nil
+}
+
+func runManualWorkspaceBackup(ctx context.Context, opts backupRunOptions, operation string, detach bool) (backupRunResult, workspaceBackupJob, error) {
+	if operation == "" && !detach {
+		root, err := bridgeHome()
+		if err != nil {
+			return backupRunResult{}, workspaceBackupJob{}, err
+		}
+		unlock, err := lockBackupContext(ctx, root, false)
+		if err != nil {
+			return backupRunResult{}, workspaceBackupJob{}, err
+		}
+		cfg, cfgErr := backupConfigRequired(root)
+		_, scoped, scopeErr := parseWorkspaceS3(cfg.Repository)
+		if cfgErr == nil && scopeErr == nil && !scoped {
+			result, runErr := backupRunLocked(ctx, root, opts)
+			unlock()
+			return result, workspaceBackupJob{}, runErr
+		}
+		unlock()
+		if err := errors.Join(cfgErr, scopeErr); err != nil {
+			return backupRunResult{}, workspaceBackupJob{}, err
+		}
+		operation, err = opaqueProfileID()
+		if err != nil {
+			return backupRunResult{}, workspaceBackupJob{}, err
+		}
+	}
+	if !validID(operation) {
+		return backupRunResult{}, workspaceBackupJob{}, errors.New("durable backup requires --operation-id with 32 lowercase hexadecimal characters")
+	}
+	request := workspaceBackupRequest{
+		OperationID: operation, Tags: opts.ExtraTags, Prune: opts.Prune,
+		AllowNewWriter: opts.AllowNewWriter, WriterReview: opts.writerReview,
+	}
+	job, err := requestWorkspaceBackup(ctx, "", &request)
+	if errors.Is(err, errWorkspaceDelivery) && ctx.Err() == nil {
+		job, err = requestWorkspaceBackup(ctx, "", &request)
+	}
+	if err != nil || detach {
+		return backupRunResult{}, job, err
+	}
+	job, err = waitWorkspaceBackup(ctx, job, request)
+	if job.Result != nil {
+		return *job.Result, job, err
+	}
+	if err == nil {
+		err = errors.New("workspace backup finished without a result")
+	}
+	return backupRunResult{}, job, err
 }
 
 func (r backupRestic) publishWorkspaceBackupCandidate(ctx context.Context, operation string, candidate backupRunResult) error {

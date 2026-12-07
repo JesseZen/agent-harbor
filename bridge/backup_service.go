@@ -495,15 +495,16 @@ func backupRunLocked(ctx context.Context, root string, opts backupRunOptions) (r
 			return result, errors.New("isolated S3 repository belongs to another workspace instance")
 		}
 	}
+	reviewPending := opts.writerReview != nil && opts.operationCandidate == nil
 	var r backupRestic
-	if opts.writerReview != nil {
+	if reviewPending {
 		if opts.writerReview.Repository != cfg.Repository {
 			return result, errors.New("backup repository changed; go back and refresh")
 		}
 		if err := verifyBackupTarget(cfg); err != nil {
 			return result, err
 		}
-		r, err = newBackupRestic(root, cfg, nil)
+		r, err = newBackupResticWithCallerEnv(root, cfg, nil, opts.s3Environment)
 		if err != nil {
 			return result, err
 		}
@@ -551,7 +552,7 @@ func backupRunLocked(ctx context.Context, root string, opts backupRunOptions) (r
 	if !cfg.WriteAuthorized && !opts.AllowNewWriter {
 		return result, errBackupWriteNotAllowed
 	}
-	if opts.writerReview == nil {
+	if !reviewPending {
 		if err := verifyBackupTarget(cfg); err != nil {
 			if opts.Trigger == backupTriggerSchedule || opts.Trigger == backupTriggerStop {
 				result.Skipped, result.SkipReason = true, "skipped_unmounted"
@@ -559,7 +560,7 @@ func backupRunLocked(ctx context.Context, root string, opts backupRunOptions) (r
 			}
 			return result, err
 		}
-		r, err = newBackupRestic(root, cfg, nil)
+		r, err = newBackupResticWithCallerEnv(root, cfg, nil, opts.s3Environment)
 		if err != nil {
 			return result, err
 		}

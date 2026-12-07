@@ -2,6 +2,7 @@
 """Isolated Harbor backup, rollback, and cross-host restore over WebDAV or native S3."""
 
 import argparse
+import contextlib
 import errno
 import fcntl
 import gzip
@@ -576,7 +577,35 @@ def run_cmd(cmd, env, cwd, check=True, timeout=90, stdin_text=None):
     return res
 
 
-def interrupt_before_publication(harbor, restic, env, project, fixture):
+def stop_workspace_service(service):
+    if service is not None and service.poll() is None:
+        service.terminate()
+        try:
+            service.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            service.kill()
+            service.wait(timeout=5)
+
+
+def start_workspace_service(harbor, env, project, bridge):
+    # The caller has the current credentials even when the service does not.
+    worker_env = dict(env, AWS_ACCESS_KEY_ID="expired-fixture-access", AWS_SECRET_ACCESS_KEY="expired-fixture-secret")
+    service = subprocess.Popen([harbor, "_workspace-service"], env=worker_env, cwd=project, stdin=subprocess.DEVNULL)
+    try:
+        path = bridge / "runtime/workspace.sock"
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and service.poll() is None:
+            with socket.socket(socket.AF_UNIX) as probe:
+                if probe.connect_ex(str(path)) == 0:
+                    return service
+            time.sleep(0.05)
+        raise RuntimeError("isolated workspace service did not become ready")
+    except BaseException:
+        stop_workspace_service(service)
+        raise
+
+
+def interrupt_before_publication(harbor, restic, env, project, fixture, bridge):
     marker = fixture / "unpublished-snapshot-id"
     resume = fixture / "release-restic-dump"
     shim = fixture / "pause-restic-dump"
@@ -590,56 +619,44 @@ def interrupt_before_publication(harbor, restic, env, project, fixture):
         "fi\n"
         f"exec {shlex.quote(str(restic))} \"$@\"\n"
     ), mode=0o700)
-    env = dict(env, AGENT_HARBOR_RESTIC_BIN=str(shim))
     with os.fdopen(os.open(resume, os.O_RDWR), "w") as gate:
-        proc = subprocess.Popen([harbor, "backup", "now", "--json"], env=env, cwd=project,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        service = start_workspace_service(harbor, dict(env, AGENT_HARBOR_RESTIC_BIN=str(shim)), project, bridge)
+        proc = None
         try:
+            proc = subprocess.Popen([harbor, "backup", "now", "--json"], env=env, cwd=project,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             deadline = time.monotonic() + 90
             while time.monotonic() < deadline and proc.poll() is None:
                 snapshot = marker.read_text().strip() if marker.exists() else ""
                 if re.fullmatch(r"[0-9a-f]{64}", snapshot):
                     proc.kill()
                     assert proc.wait(timeout=10) == -signal.SIGKILL
-                    return snapshot
+                    service.kill()
+                    assert service.wait(timeout=10) == -signal.SIGKILL
+                    with contextlib.closing(sqlite3.connect(bridge / "runtime/workspace.sqlite")) as db:
+                        job = db.execute("SELECT id, phase, result FROM backup_jobs ORDER BY rowid DESC LIMIT 1").fetchone()
+                    assert job and job[1:] == ("running", None), job
+                    return snapshot, job[0]
                 time.sleep(0.05)
             raise RuntimeError(f"source backup did not reach the publication boundary (exit={proc.poll()})")
         finally:
-            if proc.poll() is None:
+            if proc is not None and proc.poll() is None:
                 proc.kill()
                 proc.wait(timeout=10)
             gate.write("release\n")
+            stop_workspace_service(service)
 
 
-def first_durable_backup(harbor, env, project, bridge):
+def first_durable_backup(harbor, env, project):
     operation = "0123456789abcdef0123456789abcdef"
     command = [harbor, "backup", "now", "--allow-new-writer", "--operation-id", operation, "--json"]
-    service = subprocess.Popen([harbor, "_workspace-service"], env=env, cwd=project, stdin=subprocess.DEVNULL)
-    try:
-        path = bridge / "runtime/workspace.sock"
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline and service.poll() is None:
-            with socket.socket(socket.AF_UNIX) as probe:
-                if probe.connect_ex(str(path)) == 0:
-                    break
-            time.sleep(0.05)
-        else:
-            raise RuntimeError("isolated workspace service did not become ready")
-        submitted = json.loads(run_cmd([*command, "--detach"], env, project).stdout)
-        assert submitted["operation_id"] == operation and submitted["phase"] in ("queued", "running"), submitted
-        completed = json.loads(run_cmd(command, env, project, timeout=120).stdout)
-        status = json.loads(run_cmd([harbor, "workspace", "backup-status", operation], env, project).stdout)
-        assert status["phase"] == "completed" and status["result"] == completed, status
-        assert completed["manifest"]["backup_operation_id"] == operation, completed
-        return completed
-    finally:
-        if service.poll() is None:
-            service.terminate()
-            try:
-                service.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                service.kill()
-                service.wait(timeout=5)
+    submitted = json.loads(run_cmd([*command, "--detach"], env, project).stdout)
+    assert submitted["operation_id"] == operation and submitted["phase"] in ("queued", "running"), submitted
+    completed = json.loads(run_cmd(command, env, project, timeout=120).stdout)
+    status = json.loads(run_cmd([harbor, "workspace", "backup-status", operation], env, project).stdout)
+    assert status["phase"] == "completed" and status["result"] == completed, status
+    assert completed["manifest"]["backup_operation_id"] == operation, completed
+    return completed
 
 
 def restic_env(base_env: dict[str, str], pw_file: pathlib.Path, rclone_conf: pathlib.Path | None = None) -> dict[str, str]:
@@ -794,6 +811,8 @@ def main():
     ssd_env = None
     ssd_bridge = None
     harbor_bin = None
+    source_workspace_service = None
+    target_workspace_service = None
 
     try:
         bin_dir = root / "bin"
@@ -1319,6 +1338,8 @@ def main():
         # GATE 1: Live WAL SQLite `.backup` integrity + GATE 2a (`include_credentials=false`)
         # =====================================================================
         db_path = codex_sqlite / "state_5.sqlite"
+        if args.s3_endpoint:
+            source_workspace_service = start_workspace_service(harbor_bin, env_1, main_project, bridge_1)
         conn_writer = sqlite3.connect(str(db_path), isolation_level=None)
         conn_reader = None
         try:
@@ -1365,6 +1386,10 @@ def main():
 
         snap_no_creds = run_no_creds["snapshot_id"]
         assert len(snap_no_creds) == 64, run_no_creds
+        if args.s3_endpoint:
+            operation = run_no_creds["manifest"]["backup_operation_id"]
+            status = json.loads(run_cmd([harbor_bin, "workspace", "backup-status", operation], env_1, main_project).stdout)
+            assert status["phase"] == "completed" and status["result"] == run_no_creds, status
 
         # Extract snapshot using real restic and verify WAL SQLite backup integrity with real sqlite3.
         extract_g1 = root / "extract-gate1"
@@ -1712,10 +1737,21 @@ def main():
         assert len(snap_final_clean) == 64
         if args.s3_endpoint:
             write_private_file(main_project / "src/main.txt", "UNPUBLISHED_SOURCE_CONTENT\n")
-            interrupted = interrupt_before_publication(harbor_bin, restic_bin, env_1, main_project, root)
+            stop_workspace_service(source_workspace_service)
+            interrupted, operation = interrupt_before_publication(harbor_bin, restic_bin, env_1, main_project, root, bridge_1)
             raw = json.loads(run_cmd([harbor_bin, "backup", "snapshots", "--all-raw", "--json"], env_1, main_project).stdout)
             assert any(s["id"] == interrupted and not s["complete"] for s in raw), raw
-            print(f"PASS S3: interrupted Harbor after restic upload ({interrupted[:8]}) and before publication", flush=True)
+            complete = json.loads(run_cmd([harbor_bin, "backup", "snapshots", "--limit", "1", "--json"], env_1, main_project).stdout)
+            assert [snap["id"] for snap in complete] == [snap_final_clean], complete
+            source_workspace_service = start_workspace_service(harbor_bin, env_1, main_project, bridge_1)
+            pending = json.loads(run_cmd([harbor_bin, "workspace", "backup-status", operation], env_1, main_project).stdout)
+            assert pending["phase"] == "running" and pending["awaiting_credentials"], pending
+            resumed = json.loads(run_cmd(
+                [harbor_bin, "backup", "now", "--operation-id", operation, "--json"], env_1, main_project, timeout=120
+            ).stdout)
+            assert resumed["manifest"]["backup_operation_id"] == operation and resumed["snapshot_id"] != interrupted, resumed
+            stop_workspace_service(source_workspace_service)
+            print(f"PASS S3: interrupted upload ({interrupted[:8]}) stayed unpublished, and the same operation resumed", flush=True)
 
         # =====================================================================
         # GATE 6: Simulated 18h container destruction and cross-host restore
@@ -1759,12 +1795,16 @@ def main():
         bridge_2 = root / "bridge2"
         env_2 = make_workspace_env(root, "ws2", bin_dir, herdr_bin, restic_bin, rclone_bin, sqlite3_bin, bridge_2)
         env_2.update(s3_env)
+        # S3 published a newer checkpoint in the replay test. Restore the
+        # checkpoint that had been visible at the time of interruption.
+        restore_selection = ["--snapshot", snap_final_clean] if args.s3_endpoint else []
 
         dry_xhost = json.loads(
             run_cmd(
                 [
                     harbor_bin,
                     "restore",
+                    *restore_selection,
                     "--repo",
                     cloud_repo,
                     "--rclone-config",
@@ -1788,6 +1828,7 @@ def main():
                 [
                     harbor_bin,
                     "restore",
+                    *restore_selection,
                     "--repo",
                     cloud_repo,
                     "--rclone-config",
@@ -1817,6 +1858,8 @@ def main():
         assert b2_cfg["write_authorized"] is False and b2_cfg["schedule_minutes"] == 0, b2_cfg
 
         # Single-writer guard: accidental `ah backup now` MUST fail until `--allow-new-writer` is passed.
+        if args.s3_endpoint:
+            target_workspace_service = start_workspace_service(harbor_bin, env_2, main_project, bridge_2)
         blocked_write = run_cmd([harbor_bin, "backup", "now", "--json"], env_2, main_project, check=False, timeout=60)
         assert blocked_write.returncode != 0, "backup now must fail on restored host while write_authorized=false"
         assert "allow-new-writer" in (blocked_write.stderr + blocked_write.stdout).lower(), (
@@ -1939,7 +1982,7 @@ def main():
 
         # Explicitly claim write ownership via `--allow-new-writer`.
         if args.s3_endpoint:
-            claimed = first_durable_backup(harbor_bin, env_2, main_project, bridge_2)
+            claimed = first_durable_backup(harbor_bin, env_2, main_project)
         else:
             claimed = json.loads(
                 run_cmd([harbor_bin, "backup", "now", "--allow-new-writer", "--json"], env_2, main_project, timeout=120).stdout
@@ -2012,6 +2055,8 @@ def main():
 
         print("PASS backup_e2e_linux all 6 acceptance gates complete", flush=True)
     finally:
+        stop_workspace_service(source_workspace_service)
+        stop_workspace_service(target_workspace_service)
         # Clean up strictly fixture-owned Herdr workspace, PTY process, loopback servers, and temp dir.
         if ssd_recorded_socket[0] is not None and ssd_env is not None and ssd_bridge is not None and harbor_bin is not None:
             try:

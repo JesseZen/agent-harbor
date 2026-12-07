@@ -10,10 +10,14 @@ on:
         description: Include a native Intel macOS package
         type: boolean
         default: false
+      promote_tag:
+        description: Verify and promote an already published tag without building a new release
+        type: string
+        default: ''
 permissions:
   contents: read
 concurrency:
-  group: ${{ inputs.publish && 'release-publish' || format('release-preview-{0}', github.ref) }}
+  group: ${{ (inputs.publish || inputs.promote_tag != '') && 'release-publish' || format('release-preview-{0}', github.ref) }}
   cancel-in-progress: false
 jobs:
   plan:
@@ -25,34 +29,61 @@ jobs:
       actions: read
       checks: read
     outputs:
-      tag: ${{ steps.plan.outputs.tag }}
+      tag: ${{ steps.existing.outputs.tag || steps.plan.outputs.tag }}
+      macos_intel: ${{ steps.existing.outputs.macos_intel || inputs.macos_intel }}
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
         with:
           fetch-depth: 0
           persist-credentials: false
       - name: Require passing CI on the selected main commit
-        if: inputs.publish
+        if: inputs.publish || inputs.promote_tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
+          PROMOTE_TAG: ${{ inputs.promote_tag }}
+          PUBLISH: ${{ inputs.publish }}
         run: |
           if [ "$GITHUB_REF" != refs/heads/main ]; then
-            echo 'Select main when publishing a release.' >&2
+            echo 'Select main when publishing or promoting a release.' >&2
+            exit 1
+          fi
+          if [ "$PUBLISH" = true ] && [ -n "$PROMOTE_TAG" ]; then
+            echo 'Choose publish or promote an existing release.' >&2
             exit 1
           fi
           sh distribution/release/wait-for-ci.sh main "$GITHUB_SHA" push
+      - name: Resolve the already published release
+        if: inputs.promote_tag != ''
+        id: existing
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.promote_tag }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v0\.1\.0-dev\.[0-9]+$ ]]; then
+            printf 'Invalid development release tag: %s\n' "$RELEASE_TAG" >&2
+            exit 1
+          fi
+          git merge-base --is-ancestor "$RELEASE_TAG^{commit}" "$GITHUB_SHA"
+          release=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,assets)
+          jq -e '.isPrerelease and (.isDraft | not)' <<< "$release" > /dev/null
+          intel=$(jq -r --arg asset "agent-harbor-$RELEASE_TAG-darwin-amd64.tar.gz" 'any(.assets[]; .name == $asset)' <<< "$release")
+          printf 'tag=%s\nmacos_intel=%s\n' "$RELEASE_TAG" "$intel" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        if: inputs.promote_tag == ''
         with:
           node-version: '24'
           package-manager-cache: false
       - name: Calculate version and release notes
         id: plan
+        if: inputs.promote_tag == ''
         env:
           PUBLISH_RELEASE: ${{ inputs.publish }}
         run: |
           npm ci --prefix distribution/release --ignore-scripts --legacy-peer-deps --no-audit
           node distribution/release/plan.mjs "$RUNNER_TEMP/release-notes.md"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: inputs.promote_tag == ''
         with:
           name: release-notes
           path: ${{ runner.temp }}/release-notes.md
@@ -61,6 +92,7 @@ jobs:
   herdr:
     name: Find or build the pinned Herdr
     needs: plan
+    if: inputs.promote_tag == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 115
     steps:
@@ -83,7 +115,7 @@ jobs:
       fail-fast: false
       matrix: &release_targets
         include: >-
-          ${{ fromJSON(inputs.macos_intel
+          ${{ fromJSON(needs.plan.outputs.macos_intel == 'true'
           && '[{"os":"ubuntu-24.04","target":"linux-amd64"},{"os":"ubuntu-24.04-arm","target":"linux-arm64"},{"os":"macos-15","target":"darwin-arm64"},{"os":"macos-15-intel","target":"darwin-amd64"}]'
           || '[{"os":"ubuntu-24.04","target":"linux-amd64"},{"os":"ubuntu-24.04-arm","target":"linux-arm64"},{"os":"macos-15","target":"darwin-arm64"}]') }}
     runs-on: ${{ matrix.os }}
@@ -128,7 +160,7 @@ jobs:
           path: dist/*-${{ matrix.target }}.tar.gz
           if-no-files-found: error
   publish:
-    if: inputs.publish && github.ref == 'refs/heads/main'
+    if: inputs.publish && inputs.promote_tag == '' && github.ref == 'refs/heads/main'
     needs: [plan, build]
     runs-on: ubuntu-24.04
     env:
@@ -159,6 +191,7 @@ jobs:
         run: sh distribution/release/publish.sh
   verify-public-install:
     needs: [plan, publish]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (inputs.promote_tag != '' || needs.publish.result == 'success') }}
     runs-on: ${{ matrix.os }}
     env:
       RELEASE_TAG: ${{ needs.plan.outputs.tag }}
@@ -200,6 +233,7 @@ jobs:
       actions: write
       checks: read
       contents: write
+      statuses: write
     env:
       GH_TOKEN: ${{ github.token }}
       RELEASE_TAG: ${{ needs.plan.outputs.tag }}
@@ -209,4 +243,4 @@ jobs:
           ref: main
           fetch-depth: 0
       - name: Verify and advance the channel on main
-        run: sh distribution/release/promote.sh
+        run: sh distribution/release/promote.sh main

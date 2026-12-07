@@ -74,13 +74,22 @@ The release job builds and tests every selected platform before tagging the
 tested commit. It publishes `SHA256SUMS`, `install.sh`, `agent-harbor.rb` and the
 archives as a GitHub prerelease. It verifies public installs by version on the
 selected runners before it advances both the Homebrew formula and
-`distribution/latest`. The promotion job uses a temporary branch to pass the
-same `Harbor CI` check as product changes, then fast-forwards `main`.
+`distribution/latest`. The promotion job tests its generated commit on a
+temporary branch. It records the passing result as a `Harbor CI` commit status
+on that exact SHA, with a link to the test run. GitHub evaluates this status
+when the job fast-forwards the protected `main` branch.
 
 If a public install or channel promotion fails, re-run the failed jobs on the
-original workflow. If `main` advanced while the generated channel commit was
-being checked, retry the promotion so it can test a commit on the current
-`main`. Keep published tags attached to their original commits.
+original workflow. To resume with the current workflow, enter the already
+published tag in `promote_tag` and leave `publish` unchecked:
+
+```sh
+gh workflow run release.yml --ref main -f promote_tag=v0.1.0-dev.33
+```
+
+This verifies the existing public packages and promotes the default channel
+using the current `main`. Keep published tags attached to their original
+commits.
 
 The online installer verifies the selected release's checksum file over HTTPS.
 This detects corrupt or mismatched downloads; it is not an independent signature.

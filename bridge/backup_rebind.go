@@ -318,7 +318,7 @@ func restoreClientKey(profileID, environmentID string) string {
 	return profileID + "/" + environmentID
 }
 
-func (r *restoreRebind) write(root, next string, opts restoreOptions, result *restoreResult, now time.Time) error {
+func (r *restoreRebind) write(root, next string, opts restoreOptions, result *restoreResult, projects workspaceProjectBindings, now time.Time) error {
 	r.registry.WorkspaceID = result.TargetWorkspaceID
 	clients := map[string]profileClientHome{}
 	isolated := map[string]bool{}
@@ -371,6 +371,9 @@ func (r *restoreRebind) write(root, next string, opts restoreOptions, result *re
 			return errors.New("snapshot has an invalid or duplicate session ID")
 		}
 		seen[s.ID] = true
+		if expected := r.manifest.ProjectBindings.projectID(s.WorkingDirectory); s.ProjectID != expected {
+			return fmt.Errorf("snapshot session %s has an invalid project binding", s.ID)
+		}
 		var c profileClientHome
 		var private bool
 		if s.Profile != nil {
@@ -384,6 +387,7 @@ func (r *restoreRebind) write(root, next string, opts restoreOptions, result *re
 		if err := rebindRestoredSession(s, c, private, configDir, mappings, now, result); err != nil {
 			return fmt.Errorf("rebind session %s: %w", s.ID, err)
 		}
+		s.ProjectID = projects.projectID(s.WorkingDirectory)
 	}
 	result.ReboundProfiles, result.RestoredSessions = len(r.registry.Profiles), len(r.sessions)
 	if err := writeRestoreJSON(filepath.Join(next, "profiles.json"), r.registry); err != nil {

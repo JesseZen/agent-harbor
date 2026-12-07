@@ -2102,7 +2102,7 @@ def main():
         if args.s3_endpoint:
             mapped_workspace = (mapped_harbor, bridge_3)
             mapped_operation = "0123456789abcdef0123456789abcdef"
-            mapped_args.extend(["--operation-id", mapped_operation])
+            mapped_args.extend(["--operation-id", mapped_operation, "--save-password"])
             mapped_res = restore_after_service_loss(mapped_args, mapped_harbor, bridge_3, env_3, root, restic_bin, mapped_operation)
             mapped_status = json.loads(run_cmd([mapped_harbor, "workspace", "restore-status", mapped_operation], env_3, root).stdout)
             assert mapped_status["phase"] == "committed" and mapped_status["attempt"] == 2, mapped_status
@@ -2123,6 +2123,13 @@ def main():
         b3_profiles = json.loads(run_cmd([ws3_bin_dir / "agent-harbor", "profiles", "list"], env_3, mapped_project).stdout)
         b3_prof = next(p for p in b3_profiles if p["id"] == profile_id)
         assert b3_prof["workspace_id"] == remote_ws_id, b3_prof
+        if args.s3_endpoint:
+            project_id = final_clean["manifest"]["project_bindings"][str(main_project)]
+            moved_backup = first_durable_backup(mapped_harbor, env_3, mapped_project)
+            assert moved_backup["manifest"]["project_bindings"][str(mapped_project)] == project_id, moved_backup
+            moved_payload = next(p for p in moved_backup["manifest"]["projects"] if p["original_path"] == str(mapped_project))
+            assert moved_payload["id"] == project_id, moved_payload
+            print("PASS S3: first backup after relocating the project preserved its project ID", flush=True)
         run_cmd([ws3_bin_dir / "agent-harbor", "stop"], env_3, root, check=False, timeout=15)
         print(f"PASS Gate 6c: remote-context WorkspaceID alignment ({remote_ws_id[:8]}) & mapped Claude manual_steps verified", flush=True)
 

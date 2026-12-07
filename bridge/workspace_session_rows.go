@@ -27,8 +27,10 @@ const workspaceSessionTable = `
 `
 
 type workspaceSessionRows struct {
-	records []session
-	extras  map[string]map[string]json.RawMessage
+	records  []session
+	extras   map[string]map[string]json.RawMessage
+	set      string
+	projects workspaceProjectBindings
 }
 
 func openSessionCheckpoint(path string, writable bool) (*sql.DB, error) {

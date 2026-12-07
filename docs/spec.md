@@ -238,6 +238,14 @@ preserves saved order for equal timestamps. Backup checkpoints export the
 selected Session set, preserving its timestamps and excluding local workspace
 operations.
 
+Checkpoints carry project IDs and their source directory bindings even when
+project file backup is disabled. Session records in the checkpoint reference
+the project that contains their working directory. Restore applies the
+reviewed path mapping and publishes the resulting bindings with the restored
+Session set. The next snapshot uses the same project ID at the new path.
+Replacement rollback restores the archived project bindings with its Session
+set.
+
 ### Codex status line
 
 `Status line: Inherit` retains the Profile's native Codex footer or custom

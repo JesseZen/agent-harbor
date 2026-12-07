@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -76,9 +77,9 @@ func backupSecretPaths(root string, cfg backupConfig) backupPaths {
 	return paths
 }
 
-func collectBackupProjects(ctx context.Context, cfg backupConfig, protected backupPaths, sessions []session, m *backupManifest, stage string, overwrites []restoreOverlay) error {
+func collectBackupProjects(ctx context.Context, root string, cfg backupConfig, protected backupPaths, sessions workspaceSessionRows, m *backupManifest, stage string, includeFiles bool, overwrites []restoreOverlay) error {
 	roots := slices.Clone(cfg.ExtraProjectDirs)
-	for _, session := range sessions {
+	for _, session := range sessions.records {
 		if session.WorkingDirectory != "" {
 			roots = append(roots, session.WorkingDirectory)
 		}
@@ -111,6 +112,7 @@ func collectBackupProjects(ctx context.Context, cfg backupConfig, protected back
 		broad.add(path)
 	}
 	var visited backupPaths
+	bindings, newBindings := make(workspaceProjectBindings), make(workspaceProjectBindings)
 	for _, path := range slices.Compact(roots) {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -126,49 +128,87 @@ func collectBackupProjects(ctx context.Context, cfg backupConfig, protected back
 		case visited.contains(path):
 			continue
 		default:
-			dir, _, _, err := openVerifiedDirectory(path, false)
-			if err != nil {
+			if err := restoreCheckPath(path); err != nil {
 				reason = "project must be an accessible absolute directory without symlink components"
-			} else {
-				dir.Close()
 			}
 		}
 		if reason != "" {
-			m.SkippedProjects = append(m.SkippedProjects, backupSkippedProject{Path: path, Reason: reason})
+			if includeFiles {
+				m.SkippedProjects = append(m.SkippedProjects, backupSkippedProject{Path: path, Reason: reason})
+			}
 			continue
 		}
 
 		visited = append(visited, path)
-		digest := sha256.Sum256([]byte(path))
-		project := backupProjectManifest{ID: fmt.Sprintf("%x", digest[:16]), OriginalPath: path}
-		if gitInfo, err := os.Lstat(filepath.Join(path, ".git")); err == nil &&
-			!excluded.contains(filepath.Join(path, ".git")) && (gitInfo.IsDir() || gitInfo.Mode().IsRegular()) {
-			project.LinkedGitWorktree = gitInfo.Mode().IsRegular()
-			if project.LinkedGitWorktree {
-				m.Warnings = append(m.Warnings, fmt.Sprintf("%s is a linked Git worktree; its external Git metadata is outside the backup", path))
+		id := sessions.projects[path]
+		if id == "" {
+			if sessions.set == "" {
+				// Workspaces still using the JSON Session store have no
+				// project table. The checkpoint carries its IDs on restore.
+				digest := sha256.Sum256([]byte(m.SourceWorkspaceID + "\x00" + path))
+				id = fmt.Sprintf("%x", digest[:16])
+			} else {
+				var err error
+				id, err = opaqueProfileID()
+				if err != nil {
+					return err
+				}
+				newBindings[path] = id
 			}
-			project.GitHead = backupGitHead(ctx, path)
 		}
-		dest := filepath.Join(stage, project.ID)
-		if err := os.MkdirAll(dest, 0700); err != nil {
-			return err
+		bindings[path] = id
+		if !includeFiles {
+			continue
 		}
-		walker := backupProjectWalker{ctx: ctx, cfg: cfg, protected: protected, excluded: excluded, stage: dest, project: &project,
-			requiredFiles: requiredFiles, requiredDirs: requiredDirs}
 		dir, _, _, err := openVerifiedDirectory(path, false)
 		if err != nil {
-			return err
+			m.SkippedProjects = append(m.SkippedProjects, backupSkippedProject{Path: path,
+				Reason: "project must be an accessible absolute directory without symlink components"})
+			continue
 		}
-		err = walker.walk(dir, backupProjectRules{})
+		err = stageBackupProject(ctx, cfg, protected, excluded, m, stage, path, id, dir, requiredFiles, requiredDirs)
 		dir.Close()
 		if err != nil {
 			return err
 		}
-		m.Projects = append(m.Projects, project)
 	}
 	if len(requiredFiles) != 0 {
 		return fmt.Errorf("cannot back up project file before overwrite: %s", slices.Sorted(maps.Keys(requiredFiles))[0])
 	}
+	if len(bindings) != 0 {
+		m.ProjectBindings = bindings
+	}
+	if err := validateWorkspaceProjectBindings(*m); err != nil {
+		return err
+	}
+	if len(newBindings) != 0 {
+		return writeWorkspaceState(root, func(tx *sql.Tx) error {
+			return saveWorkspaceProjectBindings(tx, sessions.set, newBindings)
+		})
+	}
+	return nil
+}
+
+func stageBackupProject(ctx context.Context, cfg backupConfig, protected, excluded backupPaths, m *backupManifest, stage, path, id string, dir *os.File, requiredFiles, requiredDirs map[string]bool) error {
+	project := backupProjectManifest{ID: id, OriginalPath: path}
+	if gitInfo, err := os.Lstat(filepath.Join(path, ".git")); err == nil &&
+		!excluded.contains(filepath.Join(path, ".git")) && (gitInfo.IsDir() || gitInfo.Mode().IsRegular()) {
+		project.LinkedGitWorktree = gitInfo.Mode().IsRegular()
+		if project.LinkedGitWorktree {
+			m.Warnings = append(m.Warnings, fmt.Sprintf("%s is a linked Git worktree; its external Git metadata is outside the backup", path))
+		}
+		project.GitHead = backupGitHead(ctx, path)
+	}
+	dest := filepath.Join(stage, project.ID)
+	if err := os.MkdirAll(dest, 0700); err != nil {
+		return err
+	}
+	walker := backupProjectWalker{ctx: ctx, cfg: cfg, protected: protected, excluded: excluded, stage: dest, project: &project,
+		requiredFiles: requiredFiles, requiredDirs: requiredDirs}
+	if err := walker.walk(dir, backupProjectRules{}); err != nil {
+		return err
+	}
+	m.Projects = append(m.Projects, project)
 	return nil
 }
 

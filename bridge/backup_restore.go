@@ -167,6 +167,9 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	if err != nil {
 		return result, err
 	}
+	if _, err := restoreWorkspaceProjectBindings(manifest, result.Projects, opts.MapDirs); err != nil {
+		return result, err
+	}
 	if opts.DryRun {
 		for _, project := range result.Projects {
 			if project.ExistingNonEmpty && !opts.HarborOnly && !project.WillWrite {
@@ -309,6 +312,10 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	if result.Projects, err = planReviewedRestoreProjects(opts, manifest, protected); err != nil {
 		return result, err
 	}
+	projectBindings, err := restoreWorkspaceProjectBindings(manifest, result.Projects, opts.MapDirs)
+	if err != nil {
+		return result, err
+	}
 	if err := stageRestoreBackupConfig(root, next, opts, local, target, &result); err != nil {
 		return result, err
 	}
@@ -318,7 +325,7 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		return result, err
 	}
 	if target.mode == restoreReplace {
-		if err := rebind.write(root, next, opts, &result, time.Now().UTC()); err != nil {
+		if err := rebind.write(root, next, opts, &result, projectBindings, time.Now().UTC()); err != nil {
 			return result, err
 		}
 	}
@@ -424,7 +431,7 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		if err := refreshReboundProjectIdentities(next); err != nil {
 			return result, err
 		}
-	} else if err := rebind.write(root, next, opts, &result, time.Now().UTC()); err != nil {
+	} else if err := rebind.write(root, next, opts, &result, projectBindings, time.Now().UTC()); err != nil {
 		return result, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -435,7 +442,7 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		return result, sessionSetErr
 	}
 	if target.mode == restoreCrossHost || sessionSetErr == nil {
-		if err := stageRestoreSessionSet(ctx, root, next); err != nil {
+		if err := stageRestoreSessionSet(ctx, root, next, projectBindings); err != nil {
 			return result, err
 		}
 	}
@@ -623,7 +630,7 @@ func validateRestoreManifest(m backupManifest, id string) error {
 		m.StageHarborPath != backupStageHarborDir(m.SourceBridgeHome) {
 		return errors.New("invalid or unsupported Harbor snapshot manifest")
 	}
-	return nil
+	return validateWorkspaceProjectBindings(m)
 }
 
 func cleanRestorePath(path string) bool {

@@ -284,15 +284,20 @@ func TestWorkspaceV3ReadsBeforeRestoreBindingMigration(t *testing.T) {
 }
 
 func TestWorkspaceLiveSessionRestoreSelectorPreservesPreviousRecords(t *testing.T) {
-	root := filepath.Join(backupTestDir(t), "workspace")
+	base := backupTestDir(t)
+	root := filepath.Join(base, "workspace")
 	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", root)
 	if err := ensureHome(root); err != nil {
 		t.Fatal(err)
 	}
 	id := strings.Repeat("a", 32)
+	projectID := strings.Repeat("b", 32)
+	beforeProject := filepath.Join(base, "before-project")
+	afterProject := filepath.Join(base, "after-project")
 	records := workspaceSessionRows{
-		records: []session{{ID: id, Version: 3, Name: "before"}},
-		extras:  map[string]map[string]json.RawMessage{id: {"future_field": json.RawMessage(`"keep"`)}},
+		records:  []session{{ID: id, Version: 3, Name: "before"}},
+		extras:   map[string]map[string]json.RawMessage{id: {"future_field": json.RawMessage(`"keep"`)}},
+		projects: workspaceProjectBindings{beforeProject: projectID},
 	}
 	if err := records.install(root, root); err != nil {
 		t.Fatal(err)
@@ -304,6 +309,7 @@ func TestWorkspaceLiveSessionRestoreSelectorPreservesPreviousRecords(t *testing.
 		}
 	}
 	records.records[0].Name = "after"
+	records.projects = workspaceProjectBindings{afterProject: projectID}
 	if err := records.install(root, next); err != nil {
 		t.Fatal(err)
 	}
@@ -329,5 +335,23 @@ func TestWorkspaceLiveSessionRestoreSelectorPreservesPreviousRecords(t *testing.
 	exported, err := exportLiveSessions(root, set)
 	if err != nil || string(exported.extras[id]["future_field"]) != `"keep"` {
 		t.Fatalf("mutation lost a forward-compatible Session field: %+v / %v", exported, err)
+	}
+	if exported.projects[afterProject] != projectID || exported.projects[beforeProject] != "" {
+		t.Fatalf("switch did not select the restored project bindings: %v", exported.projects)
+	}
+	archiveSet, err := readSessionSet(prev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rebindArchivedProfiles(root, prev, profileRegistry{}, &restoreResult{}); err != nil {
+		t.Fatal(err)
+	}
+	cloneSet, err := readSessionSet(prev)
+	if err != nil || cloneSet == archiveSet {
+		t.Fatalf("replacement rollback did not clone the archived set: %s / %v", cloneSet, err)
+	}
+	bindings, err := loadWorkspaceProjectBindings(root, cloneSet)
+	if err != nil || len(bindings) != 1 || bindings[beforeProject] != projectID {
+		t.Fatalf("replacement rollback lost the archived project binding: %v / %v", bindings, err)
 	}
 }

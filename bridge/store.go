@@ -76,6 +76,7 @@ type session struct {
 	LastExitCode         *int                `json:"last_exit_code,omitempty"`
 	Overrides            []sessionOverride   `json:"overrides,omitempty"`
 	ID                   string              `json:"id"`
+	ProjectID            string              `json:"project_id,omitempty"`
 	WorkingDirectory     string              `json:"working_directory"`
 	CLI                  string              `json:"cli"`
 	Mode                 string              `json:"mode"`

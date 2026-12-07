@@ -12,7 +12,7 @@ import (
 	_ "github.com/ncruces/go-sqlite3/driver"
 )
 
-const workspaceStateSchemaVersion = 4
+const workspaceStateSchemaVersion = 5
 
 func workspaceStatePath(root string) string {
 	return filepath.Join(root, "runtime", "workspace.sqlite")
@@ -192,6 +192,17 @@ const workspaceRestoreBindingSchema = `
 	PRAGMA user_version = 4;
 `
 
+const workspaceProjectBindingSchema = `
+	CREATE TABLE project_bindings (
+		session_set TEXT NOT NULL REFERENCES session_sets(id) ON DELETE CASCADE,
+		directory TEXT NOT NULL,
+		project_id TEXT NOT NULL CHECK (length(project_id) = 32 AND project_id NOT GLOB '*[^0-9a-f]*'),
+		PRIMARY KEY (session_set, directory),
+		UNIQUE (session_set, project_id)
+	) STRICT;
+	PRAGMA user_version = 5;
+`
+
 func workspaceStateVersion(tx *sql.Tx) (int, error) {
 	var version int
 	err := tx.QueryRow("PRAGMA user_version").Scan(&version)
@@ -239,6 +250,11 @@ func writeWorkspaceState(root string, apply func(*sql.Tx) error) error {
 	}
 	if version < 4 {
 		if _, err := tx.Exec(workspaceRestoreBindingSchema); err != nil {
+			return err
+		}
+	}
+	if version < 5 {
+		if _, err := tx.Exec(workspaceProjectBindingSchema); err != nil {
 			return err
 		}
 	}

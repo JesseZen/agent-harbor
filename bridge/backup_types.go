@@ -183,6 +183,7 @@ type backupManifest struct {
 	Profiles               []backupProfileSummary         `json:"profiles"`
 	SessionStore           string                         `json:"session_store,omitempty"`
 	SessionsCount          int                            `json:"sessions_count"`
+	ProjectBindings        workspaceProjectBindings       `json:"project_bindings,omitempty"`
 	Projects               []backupProjectManifest        `json:"projects,omitempty"`
 	SkippedProjects        []backupSkippedProject         `json:"skipped_projects,omitempty"`
 	ExistingClients        []backupExistingClientManifest `json:"existing_clients,omitempty"`

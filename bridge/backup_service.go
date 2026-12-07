@@ -1058,7 +1058,7 @@ func decodeBackupManifest(out io.Reader, path, workspace string) (backupManifest
 		workspace != "" && m.SourceWorkspaceID != workspace {
 		return m, errors.New("invalid Harbor backup manifest version, paths or workspace identity")
 	}
-	return m, nil
+	return m, validateWorkspaceProjectBindings(m)
 }
 
 func (r backupRestic) dumpManifest(ctx context.Context, id, path, workspace string) (m backupManifest, err error) {

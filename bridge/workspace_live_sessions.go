@@ -202,7 +202,11 @@ func exportLiveSessions(root, set string) (workspaceSessionRows, error) {
 	if err != nil {
 		return workspaceSessionRows{}, err
 	}
-	sessions := workspaceSessionRows{records: records, extras: make(map[string]map[string]json.RawMessage)}
+	projects, err := loadWorkspaceProjectBindings(root, set)
+	if err != nil {
+		return workspaceSessionRows{}, err
+	}
+	sessions := workspaceSessionRows{records: records, extras: make(map[string]map[string]json.RawMessage), set: set, projects: projects}
 	for id, row := range raw {
 		fields, err := decodeSessionExtras([]byte(row.record))
 		if err != nil {
@@ -215,7 +219,7 @@ func exportLiveSessions(root, set string) (workspaceSessionRows, error) {
 	return sessions, nil
 }
 
-func stageRestoreSessionSet(ctx context.Context, root, next string) error {
+func stageRestoreSessionSet(ctx context.Context, root, next string, projects workspaceProjectBindings) error {
 	sessions, err := (backupStager{ctx: ctx, root: next}).captureSessionRows()
 	if err != nil {
 		return err
@@ -223,6 +227,7 @@ func stageRestoreSessionSet(ctx context.Context, root, next string) error {
 	if err := pruneUnreferencedSessionSets(root); err != nil {
 		return err
 	}
+	sessions.projects = projects
 	if err := sessions.install(root, next); err != nil {
 		return err
 	}
@@ -507,7 +512,10 @@ func (s workspaceSessionRows) install(root, selectorDir string) error {
 		if _, err := tx.Exec("INSERT INTO session_sets(id) VALUES (?)", set); err != nil {
 			return err
 		}
-		return applyLiveSessionRows(tx, set, s.records, s.extras, nil)
+		if err := applyLiveSessionRows(tx, set, s.records, s.extras, nil); err != nil {
+			return err
+		}
+		return saveWorkspaceProjectBindings(tx, set, s.projects)
 	}); err != nil {
 		return err
 	}

@@ -166,9 +166,6 @@ func stageBackup(ctx context.Context, root string, cfg backupConfig, opts backup
 	if err != nil {
 		return cleanup, err
 	}
-	if err := writeSessionCheckpoint(ctx, filepath.Join(s.stage, "state", sessionCheckpointPath), sessions); err != nil {
-		return cleanup, fmt.Errorf("write workspace session checkpoint: %w", err)
-	}
 	m.SessionStore, m.SessionsCount = sessionCheckpointFormat, len(sessions.records)
 
 	if s.secrets.contains(filepath.Join(root, "profiles.json")) {
@@ -223,10 +220,15 @@ func stageBackup(ctx context.Context, root string, cfg backupConfig, opts backup
 		}
 	}
 
-	if cfg.IncludeProjects || opts.forceProjects {
-		if err := collectBackupProjects(ctx, cfg, s.protected, sessions.records, m, filepath.Join(base, "projects"), opts.projectOverlays); err != nil {
-			return cleanup, err
-		}
+	if err := collectBackupProjects(ctx, root, cfg, s.protected, sessions, m, filepath.Join(base, "projects"), cfg.IncludeProjects || opts.forceProjects, opts.projectOverlays); err != nil {
+		return cleanup, err
+	}
+	for i := range sessions.records {
+		record := &sessions.records[i]
+		record.ProjectID = m.ProjectBindings.projectID(record.WorkingDirectory)
+	}
+	if err := writeSessionCheckpoint(ctx, filepath.Join(s.stage, "state", sessionCheckpointPath), sessions); err != nil {
+		return cleanup, fmt.Errorf("write workspace session checkpoint: %w", err)
 	}
 	if err := writeBackupStageJSON(filepath.Join(s.stage, "manifest.json"), m); err != nil {
 		return cleanup, err

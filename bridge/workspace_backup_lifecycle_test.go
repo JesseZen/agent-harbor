@@ -181,3 +181,46 @@ func TestWorkspacePreUpdateBackupBindsPolicyAndRepository(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkspaceBackupRequestAuthorityMatrix(t *testing.T) {
+	now := time.Now()
+	deadlines := []struct {
+		ms        int64
+		validStop bool
+	}{
+		{0, false},
+		{-1, false},
+		{now.Add(-time.Second).UnixMilli(), true},
+		{now.Add(time.Second).UnixMilli(), true},
+		{now.Add(time.Minute).UnixMilli(), false},
+	}
+	for _, trigger := range []string{"", backupTriggerStop, backupTriggerPreUpdate, backupTriggerSchedule, backupTriggerPreRollback} {
+		for _, repository := range []string{"", "s3:https://localhost/fixture/checkpoints"} {
+			for _, deadline := range deadlines {
+				for mask := range 16 {
+					request := workspaceBackupRequest{
+						Trigger: trigger, Repository: repository, StopDeadlineMS: deadline.ms,
+						AllowNewWriter: mask&1 != 0, Prune: mask&2 != 0,
+					}
+					if mask&4 != 0 {
+						request.Tags = []string{"fixture"}
+					}
+					if mask&8 != 0 {
+						request.WriterReview = &backupWriterReview{}
+					}
+					// Lifecycle callers cannot claim writes, change retention,
+					// or submit an internal schedule or pre-rollback trigger.
+					want := trigger == "" && repository == "" && deadline.ms == 0
+					if repository != "" && mask == 0 {
+						want = trigger == backupTriggerStop && deadline.validStop ||
+							trigger == backupTriggerPreUpdate && deadline.ms == 0
+					}
+					if err := validateLifecycleBackupRequest(request); (err == nil) != want {
+						t.Fatalf("trigger=%q repository=%q deadline=%d options=%04b: error=%v, want accepted=%v",
+							trigger, repository, deadline.ms, mask, err, want)
+					}
+				}
+			}
+		}
+	}
+}

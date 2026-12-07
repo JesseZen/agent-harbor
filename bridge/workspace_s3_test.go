@@ -369,6 +369,15 @@ func verifyWorkspaceLifecycleBackupHooks(t *testing.T, ctx context.Context, root
 		t.Fatal(err)
 	}
 	for _, original := range originals {
+		if original.request.Trigger == backupTriggerStop {
+			// Simulate loss after the local publication grant but before a
+			// receipt reached S3. The test repository belongs to this fixture.
+			if _, err := r.s3Receipts.client.DeleteObject(ctx, &s3.DeleteObjectInput{
+				Bucket: aws.String(r.s3Receipts.target.bucket), Key: aws.String(r.s3Receipts.receiptKey(original.Result.SnapshotID)),
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if err := writeWorkspaceState(root, func(tx *sql.Tx) error {
 			if original.request.Trigger == backupTriggerStop {
 				_, err := tx.Exec(`UPDATE backup_jobs SET phase = 'running',

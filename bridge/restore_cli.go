@@ -157,10 +157,11 @@ func runWorkspaceRestore(ctx context.Context, opts restoreOptions, operation str
 					return restoreResult{}, errors.New("workspace restore returned a different operation")
 				}
 				req.SnapshotID, req.ExpectedProjectTargets = job.Request.SnapshotID, job.Request.ExpectedProjectTargets
+				req.ExpectedWorkspaceID = job.Request.ExpectedWorkspaceID
 				if err := matchFreshRestoreRequest(*job.Request, req); err != nil {
 					return restoreResult{}, err
 				}
-				return waitWorkspaceRestore(ctx, job)
+				return waitWorkspaceRestore(ctx, job, req)
 			}
 			if !errors.Is(err, errRestoreOperationNotFound) {
 				return restoreResult{}, err
@@ -190,6 +191,7 @@ func runWorkspaceRestore(ctx context.Context, opts restoreOptions, operation str
 	}
 	req.SnapshotID = preview.SnapshotID
 	req.ExpectedProjectTargets = append([]restoreProjectPlan{}, preview.Projects...)
+	req.ExpectedWorkspaceID = &preview.TargetWorkspaceID
 	if err := ensureHomeForOpen(root, true); err != nil {
 		return restoreResult{}, err
 	}
@@ -197,13 +199,26 @@ func runWorkspaceRestore(ctx context.Context, opts restoreOptions, operation str
 	if err != nil {
 		return restoreResult{}, fmt.Errorf("restore operation %s: %w", req.OperationID, err)
 	}
-	return waitWorkspaceRestore(ctx, job)
+	return waitWorkspaceRestore(ctx, job, req)
 }
 
-func waitWorkspaceRestore(ctx context.Context, job freshRestoreJobStatus) (restoreResult, error) {
+func waitWorkspaceRestore(ctx context.Context, job freshRestoreJobStatus, req freshRestoreRequest) (restoreResult, error) {
 	ticker := time.NewTicker(350 * time.Millisecond)
 	defer ticker.Stop()
-	for job.running() {
+	for job.pending() {
+		if job.AwaitingCredentials {
+			if req.PasswordFile == "" && len(req.PasswordFromStdin) == 0 {
+				return restoreResult{}, fmt.Errorf("restore operation %s needs repository credentials to resume", job.JobID)
+			}
+			next, err := submitWorkspaceRestore(ctx, req)
+			if err != nil {
+				return restoreResult{}, fmt.Errorf("resuming restore operation %s: %w", job.JobID, err)
+			}
+			job = next
+			if !job.pending() {
+				break
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return restoreResult{}, fmt.Errorf("waiting for restore operation %s: %w", job.JobID, ctx.Err())

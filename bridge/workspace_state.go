@@ -12,7 +12,7 @@ import (
 	_ "github.com/ncruces/go-sqlite3/driver"
 )
 
-const workspaceStateSchemaVersion = 3
+const workspaceStateSchemaVersion = 4
 
 func workspaceStatePath(root string) string {
 	return filepath.Join(root, "runtime", "workspace.sqlite")
@@ -184,6 +184,14 @@ const workspaceLiveSessionSchema = `
 	PRAGMA user_version = 3;
 `
 
+const workspaceRestoreBindingSchema = `
+	ALTER TABLE restore_jobs ADD COLUMN target_workspace_id TEXT NOT NULL DEFAULT '';
+	ALTER TABLE restore_jobs ADD COLUMN prepared_workspace_id TEXT NOT NULL DEFAULT '';
+	ALTER TABLE restore_jobs ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE restore_jobs ADD COLUMN needs_caller_s3_environment INTEGER NOT NULL DEFAULT 0;
+	PRAGMA user_version = 4;
+`
+
 func workspaceStateVersion(tx *sql.Tx) (int, error) {
 	var version int
 	err := tx.QueryRow("PRAGMA user_version").Scan(&version)
@@ -226,6 +234,11 @@ func writeWorkspaceState(root string, apply func(*sql.Tx) error) error {
 	}
 	if version < 3 {
 		if _, err := tx.Exec(workspaceLiveSessionSchema); err != nil {
+			return err
+		}
+	}
+	if version < 4 {
+		if _, err := tx.Exec(workspaceRestoreBindingSchema); err != nil {
 			return err
 		}
 	}

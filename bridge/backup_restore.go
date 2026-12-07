@@ -115,6 +115,9 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		if !target.freshShell || target.mode != restoreCrossHost {
 			return result, errFreshRestoreTarget
 		}
+		if opts.freshTargetWorkspaceID != "" && target.workspaceID != opts.freshPreparedWorkspaceID {
+			return result, errors.New("restore workspace identity changed after submission; review the target again")
+		}
 		result.Repository, result.SourceHostname = opts.Repository, manifest.Hostname
 		result.HasSavedCredentials = manifest.IncludeCredentials
 	}
@@ -196,7 +199,9 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 			return result, errors.New("restore target changed while planning; review it again")
 		}
 		target = current
-		if target.workspaceID == "" {
+		if opts.freshTargetWorkspaceID != "" {
+			target.workspaceID = opts.freshTargetWorkspaceID
+		} else if target.workspaceID == "" {
 			target.workspaceID, err = opaqueProfileID()
 			if err != nil {
 				return result, err
@@ -261,6 +266,9 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	}
 	extract, next := filepath.Join(tx.stage, "extract"), tx.next
 	if tx.fresh {
+		// A restic child can outlive a killed worker. Each attempt extracts
+		// into its own directory so a late write cannot reach the new payload.
+		extract = filepath.Join(tx.stage, fmt.Sprintf("extract-%s-%d", opts.freshJobID, opts.freshAttempt))
 		if err := advanceFreshRestoreJob(root, opts.freshJobID, freshRestoreExtracting); err != nil {
 			return result, err
 		}

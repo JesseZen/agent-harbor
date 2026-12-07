@@ -136,6 +136,40 @@ func firstRunTestText(t *testing.T, m harborModel, values ...string) {
 	}
 }
 
+func TestAppFirstRunResumesInterruptedRestoreWithPassword(t *testing.T) {
+	service := newFirstRunTestService()
+	model := newHarborPopupModel(service, false)
+	defer model.cancelRefresh()
+	model.width, model.height, model.screen = 46, 15, firstRunProgressScreen
+	req := freshRestoreRequest{
+		OperationID: strings.Repeat("1", 32), Repository: firstRunFixtureRepo,
+		SnapshotID: restoreFixtureSnapshot, OverwriteProjects: true,
+	}
+	model.firstRun = &firstRunUIState{
+		job: freshRestoreJobStatus{JobID: req.OperationID, Phase: freshRestoreInterrupted, AwaitingCredentials: true, Request: &req},
+	}
+	firstRunTestText(t, model, "Resume restore")
+	model, _ = firstRunTestKey(model, "r")
+	if model.screen != firstRunRepoScreen || model.firstRun.form.focus != initFieldPassword {
+		t.Fatal("resume did not focus the repository password")
+	}
+	model.firstRun.form.passwordInput.SetValue(firstRunFixtureSecret)
+	firstRunTestText(t, model, "Password", "Resume restore")
+	if strings.Contains(model.View().Content, firstRunFixtureSecret) {
+		t.Fatal("resume displayed an unmasked password")
+	}
+	model, cmd := firstRunTestKey(model, "enter")
+	if model.screen != firstRunProgressScreen {
+		t.Fatal("did not resubmit the paused restore")
+	}
+	_, _ = firstRunTestApply(t, model, cmd)
+	if len(service.starts) != 1 || service.starts[0].OperationID != req.OperationID ||
+		service.starts[0].SnapshotID != req.SnapshotID || !service.starts[0].OverwriteProjects ||
+		string(service.starts[0].PasswordFromStdin) != firstRunFixtureSecret || len(service.previews) != 0 {
+		t.Fatal("resume did not submit the original approved request")
+	}
+}
+
 func firstRunTestReceipt(req freshRestoreRequest) freshRestoreJobStatus {
 	plan := firstRunFixturePreview(req).restoreResult
 	plan.DryRun = false

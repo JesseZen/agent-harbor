@@ -612,15 +612,63 @@ def stop_bootstrapped_workspace_service(harbor, bridge):
             return
         pid, uid, _ = struct.unpack("3i", probe.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
     assert uid == os.getuid(), "unexpected workspace service user"
+    stop_owned_restore_process(harbor, bridge, pid, ["_workspace-service"], signal.SIGTERM)
+
+
+def stop_owned_restore_process(harbor, bridge, pid, argv, sig):
     with contextlib.closing(os.fdopen(os.pidfd_open(pid), "rb")) as peer:
         process = pathlib.Path(f"/proc/{pid}")
-        assert (process / "exe").resolve(strict=True) == harbor, "unexpected workspace service executable"
-        assert (process / "cmdline").read_bytes().split(b"\x00")[1:2] == [b"_workspace-service"]
+        assert (process / "exe").resolve(strict=True) == harbor, "unexpected workspace executable"
+        assert (process / "cmdline").read_bytes().split(b"\x00")[1:-1] == [os.fsencode(arg) for arg in argv]
         assert os.fsencode(f"AGENT_HARBOR_BRIDGE_HOME={bridge}") in (process / "environ").read_bytes().split(b"\x00")
-        signal.pidfd_send_signal(peer.fileno(), signal.SIGTERM)
+        signal.pidfd_send_signal(peer.fileno(), sig)
         exiting = select.poll()
         exiting.register(peer, select.POLLIN)
-        assert exiting.poll(10000), "owned workspace service did not exit"
+        assert exiting.poll(10000), "owned workspace process did not exit"
+
+
+def restore_after_service_loss(command, harbor, bridge, environment, fixture, restic, operation):
+    marker = fixture / "cold-restore-worker"
+    resume = fixture / "release-cold-restore"
+    shim = fixture / "pause-cold-restore"
+    os.mkfifo(resume, 0o600)
+    write_private_file(shim, (
+        "#!/bin/sh\n"
+        f"if [ \"${{AH_MANAGED_STARTED_AT:-}}\" = 'fresh-restore:{operation}' ] && [ \"$3\" = restore ]; then\n"
+        f"  {shlex.quote(str(restic))} \"$@\" || exit $?\n"
+        f"  printf '%s\n' \"$PPID\" > {shlex.quote(str(marker))}\n"
+        f"  read -r _ < {shlex.quote(str(resume))}\n"
+        "  exit 0\n"
+        "fi\n"
+        f"exec {shlex.quote(str(restic))} \"$@\"\n"
+    ), mode=0o700)
+    server = start_workspace_service(harbor, dict(environment, AGENT_HARBOR_RESTIC_BIN=str(shim)), fixture, bridge)
+    try:
+        with os.fdopen(os.open(resume, os.O_RDWR), "w", buffering=1) as gate, subprocess.Popen(
+            command, env=environment, cwd=fixture, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        ) as cli:
+            try:
+                deadline = time.monotonic() + 60
+                while cli.poll() is None and time.monotonic() < deadline:
+                    pid = marker.read_text().strip() if marker.exists() else ""
+                    if pid.isdecimal():
+                        server.kill()
+                        assert server.wait(timeout=10) == -signal.SIGKILL
+                        stop_owned_restore_process(harbor, bridge, int(pid), ["_fresh-restore-worker", operation], signal.SIGKILL)
+                        gate.write("release\n")
+                        stdout, stderr = cli.communicate(timeout=90)
+                        assert cli.returncode == 0, stderr
+                        return json.loads(stdout)
+                    time.sleep(0.05)
+                raise RuntimeError(f"restore did not reach the extraction boundary (exit={cli.poll()})")
+            finally:
+                if cli.poll() is None:
+                    cli.kill()
+                    cli.wait(timeout=10)
+                if marker.exists():
+                    gate.write("release\n")
+    finally:
+        stop_workspace_service(server)
 
 
 def interrupt_before_publication(harbor, restic, env, project, fixture, bridge):
@@ -831,7 +879,7 @@ def main():
     harbor_bin = None
     source_workspace_service = None
     target_workspace_service = None
-    mapped_workspace_service = None
+    mapped_workspace = None
     bridge_2 = None
 
     try:
@@ -1849,7 +1897,24 @@ def main():
         restore_operation = "fedcba9876543210fedcba9876543210"
         if args.s3_endpoint:
             restore_args.extend(["--operation-id", restore_operation])
-        xhost_res = json.loads(run_cmd(restore_args, env_2, root, timeout=120).stdout)
+            crash_marker = root / "restore-worker-interrupted"
+            restore_shim = root / "restic-interrupt-restore"
+            write_private_file(restore_shim, (
+                "#!/bin/sh\n"
+                "case ${AH_MANAGED_STARTED_AT:-} in\n"
+                "  fresh-restore:*)\n"
+                f"    if [ \"$3\" = restore ] && (set -C; : > {shlex.quote(str(crash_marker))}) 2>/dev/null; then\n"
+                f"      {shlex.quote(str(restic_bin))} \"$@\" || exit $?\n"
+                "      kill -KILL \"$PPID\"\n"
+                "      exit 0\n"
+                "    fi ;;\n"
+                "esac\n"
+                f"exec {shlex.quote(str(restic_bin))} \"$@\"\n"
+            ), mode=0o700)
+            restore_env = dict(env_2, AGENT_HARBOR_RESTIC_BIN=str(restore_shim))
+        else:
+            restore_env = env_2
+        xhost_res = json.loads(run_cmd(restore_args, restore_env, root, timeout=120).stdout)
         assert xhost_res["mode"] == "cross_host_restore", xhost_res
         assert xhost_res["snapshot_id"] == snap_final_clean, xhost_res
         target_ws_id = xhost_res["target_workspace_id"]
@@ -1872,6 +1937,7 @@ def main():
             replay_env = dict(env_2, AGENT_HARBOR_RESTIC_BIN=str(root / "absent-restic"))
             status = json.loads(run_cmd([harbor_bin, "workspace", "restore-status", restore_operation], replay_env, root).stdout)
             assert status["phase"] == "committed" and status["result"] == xhost_res, status
+            assert status["target_workspace_id"] == target_ws_id and status["attempt"] == 2 and crash_marker.exists(), status
             assert json.loads(run_cmd(restore_args, replay_env, root).stdout) == xhost_res
             conflict = run_cmd([*restore_args, "--harbor-only"], replay_env, root, check=False)
             assert conflict.returncode != 0 and "already belongs to a different request" in conflict.stderr, conflict
@@ -2028,33 +2094,22 @@ def main():
         remote_ws_id = remote_prep["id"]
         assert remote_ws_id and len(remote_ws_id) == 32, remote_prep
         assert (bridge_3 / "remote-context.json").is_file(), "remote prepare did not write remote-context.json"
-        if args.s3_endpoint:
-            mapped_workspace_service = start_workspace_service(ws3_bin_dir / "agent-harbor", env_3, root, bridge_3)
-
         mapped_project = root / "project-alpha-relocated"
-        mapped_res = json.loads(
-            run_cmd(
-                [
-                    ws3_bin_dir / "agent-harbor",
-                    "restore",
-                    "--snapshot",
-                    snap_final_clean,
-                    "--repo",
-                    cloud_repo,
-                    "--rclone-config",
-                    str(cloud_rclone_conf),
-                    "--password-file",
-                    str(cloud_pw_file),
-                    "--map-dir",
-                    f"{main_project}={mapped_project}",
-                    "--yes",
-                    "--json",
-                ],
-                env_3,
-                root,
-                timeout=120,
-            ).stdout
-        )
+        mapped_harbor = ws3_bin_dir / "agent-harbor"
+        mapped_args = [mapped_harbor, "restore", "--snapshot", snap_final_clean, "--repo", cloud_repo,
+                       "--rclone-config", str(cloud_rclone_conf), "--password-file", str(cloud_pw_file),
+                       "--map-dir", f"{main_project}={mapped_project}", "--yes", "--json"]
+        if args.s3_endpoint:
+            mapped_workspace = (mapped_harbor, bridge_3)
+            mapped_operation = "0123456789abcdef0123456789abcdef"
+            mapped_args.extend(["--operation-id", mapped_operation])
+            mapped_res = restore_after_service_loss(mapped_args, mapped_harbor, bridge_3, env_3, root, restic_bin, mapped_operation)
+            mapped_status = json.loads(run_cmd([mapped_harbor, "workspace", "restore-status", mapped_operation], env_3, root).stdout)
+            assert mapped_status["phase"] == "committed" and mapped_status["attempt"] == 2, mapped_status
+            assert mapped_status["target_workspace_id"] == remote_ws_id and mapped_status["result"] == mapped_res, mapped_status
+            print("PASS S3: CLI resupplied credentials after losing both the service and the restore worker", flush=True)
+        else:
+            mapped_res = json.loads(run_cmd(mapped_args, env_3, root, timeout=120).stdout)
         assert mapped_res["mode"] == "cross_host_restore", mapped_res
         assert mapped_res["target_workspace_id"] == remote_ws_id, (
             f"expected target_workspace_id to align with remote-context.json ({remote_ws_id}), got {mapped_res}"
@@ -2075,7 +2130,8 @@ def main():
     finally:
         stop_workspace_service(source_workspace_service)
         stop_workspace_service(target_workspace_service)
-        stop_workspace_service(mapped_workspace_service)
+        if mapped_workspace is not None:
+            stop_bootstrapped_workspace_service(*mapped_workspace)
         if bridge_2 is not None and args.s3_endpoint:
             stop_bootstrapped_workspace_service(harbor_bin, bridge_2)
         # Clean up strictly fixture-owned Herdr workspace, PTY process, loopback servers, and temp dir.

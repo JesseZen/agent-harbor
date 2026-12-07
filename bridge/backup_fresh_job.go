@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 )
 
 var (
@@ -21,11 +23,16 @@ var (
 
 type freshRestoreJob struct {
 	freshRestoreJobStatus
-	Request freshRestoreRequest `json:"request"`
+	Request                  freshRestoreRequest `json:"request"`
+	preparedWorkspaceID      string
+	needsCallerS3Environment bool
 }
+
+const maxFreshRestoreAttempts = 2
 
 func (j freshRestoreJob) status() freshRestoreJobStatus {
 	status := j.freshRestoreJobStatus
+	status.AwaitingCredentials = status.Phase == freshRestoreInterrupted && !j.hasInput(freshRestoreWorkerInput{})
 	if status.JobID != "" {
 		status.Request = &j.Request
 	}
@@ -52,15 +59,10 @@ func lockFreshRestoreWorker(root string) (*os.File, error) {
 }
 
 func readFreshRestoreJob(root string) (freshRestoreJob, error) {
-	var job freshRestoreJob
-	err := readWorkspaceState(root, func(tx *sql.Tx) error {
-		var err error
-		job, err = loadFreshRestoreJob(tx.QueryRow(`
-			SELECT j.id, j.phase, j.request, j.result, j.error FROM restore_jobs AS j
-			JOIN first_run ON first_run.job_id = j.id WHERE first_run.singleton = 1
-		`))
-		return err
-	})
+	_, job, err := readFirstRunRestore(root)
+	if err == nil && job.JobID == "" {
+		err = sql.ErrNoRows
+	}
 	return job, err
 }
 
@@ -74,9 +76,7 @@ func readFirstRunRestore(root string) (firstRunRecord, freshRestoreJob, error) {
 		if err != nil || record.JobID == "" {
 			return err
 		}
-		job, err = loadFreshRestoreJob(tx.QueryRow(`
-			SELECT id, phase, request, result, error FROM restore_jobs WHERE id = ?
-		`, record.JobID))
+		job, err = queryFreshRestoreJob(tx, record.JobID)
 		if err == nil && (record.State == firstRunRestored) != (job.Phase == freshRestoreCommitted) {
 			return errors.New("first-run restore receipt does not match the workspace state")
 		}
@@ -88,10 +88,23 @@ func readFirstRunRestore(root string) (firstRunRecord, freshRestoreJob, error) {
 	return record, job, err
 }
 
+func queryFreshRestoreJob(tx *sql.Tx, id string) (freshRestoreJob, error) {
+	version, err := workspaceStateVersion(tx)
+	if err != nil {
+		return freshRestoreJob{}, err
+	}
+	fields := "'', '', 0, 0"
+	if version >= 4 {
+		fields = "target_workspace_id, prepared_workspace_id, attempts, needs_caller_s3_environment"
+	}
+	return loadFreshRestoreJob(tx.QueryRow("SELECT id, phase, request, result, error, "+fields+" FROM restore_jobs WHERE id = ?", id))
+}
+
 func loadFreshRestoreJob(row *sql.Row) (freshRestoreJob, error) {
 	var job freshRestoreJob
 	var request, result []byte
-	if err := row.Scan(&job.JobID, &job.Phase, &request, &result, &job.Error); err != nil {
+	if err := row.Scan(&job.JobID, &job.Phase, &request, &result, &job.Error, &job.TargetWorkspaceID, &job.preparedWorkspaceID,
+		&job.Attempt, &job.needsCallerS3Environment); err != nil {
 		return job, err
 	}
 	if err := json.Unmarshal(request, &job.Request); err != nil {
@@ -103,11 +116,20 @@ func loadFreshRestoreJob(row *sql.Row) (freshRestoreJob, error) {
 		}
 	}
 	if !validID(job.JobID) || !validRestoreSnapshotID(job.Request.SnapshotID) ||
-		!job.running() && job.Phase != freshRestoreCommitted && job.Phase != freshRestoreFailed ||
-		job.Phase == freshRestoreCommitted && (job.Result == nil || job.Result.SnapshotID != job.Request.SnapshotID) {
+		job.TargetWorkspaceID != "" && !validID(job.TargetWorkspaceID) ||
+		job.preparedWorkspaceID != "" && job.preparedWorkspaceID != job.TargetWorkspaceID ||
+		job.Attempt < 0 || job.Attempt > maxFreshRestoreAttempts || job.Attempt > 0 && job.TargetWorkspaceID == "" ||
+		job.Phase == freshRestoreInterrupted && (job.Attempt == 0 || job.Attempt >= maxFreshRestoreAttempts) ||
+		!job.pending() && job.Phase != freshRestoreCommitted && job.Phase != freshRestoreFailed ||
+		job.Phase == freshRestoreCommitted && (job.Result == nil || !job.matchesResult(job.Result)) {
 		return freshRestoreJob{}, errors.New("invalid first-run restore job")
 	}
 	return job, nil
+}
+
+func (j freshRestoreJob) matchesResult(result *restoreResult) bool {
+	return result.SnapshotID == j.Request.SnapshotID &&
+		(j.TargetWorkspaceID == "" || result.TargetWorkspaceID == j.TargetWorkspaceID)
 }
 
 func insertFreshRestoreJob(tx *sql.Tx, job freshRestoreJob) error {
@@ -115,8 +137,9 @@ func insertFreshRestoreJob(tx *sql.Tx, job freshRestoreJob) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec("INSERT INTO restore_jobs (id, phase, request) VALUES (?, ?, ?)",
-		job.JobID, job.Phase, request)
+	_, err = tx.Exec(`INSERT INTO restore_jobs (id, phase, request, target_workspace_id, prepared_workspace_id, attempts, needs_caller_s3_environment)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`, job.JobID, job.Phase, request, job.TargetWorkspaceID, job.preparedWorkspaceID,
+		job.Attempt, job.needsCallerS3Environment)
 	return err
 }
 
@@ -130,9 +153,9 @@ func updateFreshRestoreJob(tx *sql.Tx, job freshRestoreJob) error {
 		}
 	}
 	changed, err := tx.Exec(`
-		UPDATE restore_jobs SET phase = ?, result = ?, error = ?
+		UPDATE restore_jobs SET phase = ?, result = ?, error = ?, attempts = ?
 		WHERE id = (SELECT job_id FROM first_run WHERE singleton = 1) AND id = ?
-	`, job.Phase, result, job.Error, job.JobID)
+	`, job.Phase, result, job.Error, job.Attempt, job.JobID)
 	if err != nil {
 		return err
 	}
@@ -154,15 +177,28 @@ func advanceFreshRestoreJob(root, id, phase string) error {
 	if err != nil {
 		return err
 	}
-	if job.JobID != id || !job.running() {
+	if job.JobID != id || !validFreshRestoreAdvance(job.Phase, phase) {
 		return errors.New("first-run restore phase does not match the running job")
 	}
 	job.Phase = phase
 	return writeFreshRestoreJob(root, job)
 }
 
-// Replaying an operation never starts a second worker. The password belongs to
-// the first submission and is deliberately excluded from the persisted request.
+func validFreshRestoreAdvance(from, to string) bool {
+	switch to {
+	case freshRestoreExtracting:
+		return from == freshRestoreChecking
+	case freshRestoreRestoringProjects:
+		return from == freshRestoreExtracting
+	case freshRestoreSwitching:
+		return from == freshRestoreExtracting || from == freshRestoreRestoringProjects
+	default:
+		return false
+	}
+}
+
+// The operation ID is bound to the original request. Credentials can be
+// resupplied when a later service process needs to relaunch the job.
 func replayFreshRestore(root string, req freshRestoreRequest) (freshRestoreJobStatus, bool, error) {
 	if req.OperationID == "" {
 		return freshRestoreJobStatus{}, false, nil
@@ -206,24 +242,27 @@ func (harborService) StartFreshRestore(req freshRestoreRequest) (freshRestoreJob
 	if err := restoreCheckPath(root); err != nil {
 		return freshRestoreJobStatus{}, err
 	}
-	if replay, found, err := replayFreshRestore(root, req); found || err != nil {
+	replay, found, err := replayFreshRestore(root, req)
+	if err != nil || found && !replay.pending() {
 		return replay, err
 	}
-	if err := validateRestoreOptions(req.options(false)); err != nil {
-		return freshRestoreJobStatus{}, err
-	}
-	if err := checkBackupRepository(req.Repository); err != nil {
-		return freshRestoreJobStatus{}, err
-	}
-	if req.PasswordFile == "" && len(req.PasswordFromStdin) == 0 {
-		return freshRestoreJobStatus{}, errors.New("first-run restore requires a repository password")
-	}
-	record, err := readFirstRun(root)
-	if err != nil {
-		return freshRestoreJobStatus{}, err
-	}
-	if record.State != firstRunPending {
-		return freshRestoreJobStatus{}, errFreshRestoreTarget
+	if !found {
+		if err := validateRestoreOptions(req.options(false)); err != nil {
+			return freshRestoreJobStatus{}, err
+		}
+		if err := checkBackupRepository(req.Repository); err != nil {
+			return freshRestoreJobStatus{}, err
+		}
+		if req.PasswordFile == "" && len(req.PasswordFromStdin) == 0 {
+			return freshRestoreJobStatus{}, errors.New("first-run restore requires a repository password")
+		}
+		record, err := readFirstRun(root)
+		if err != nil {
+			return freshRestoreJobStatus{}, err
+		}
+		if record.State != firstRunPending {
+			return freshRestoreJobStatus{}, errFreshRestoreTarget
+		}
 	}
 	lease, err := lockFreshRestoreWorker(root)
 	if err != nil {
@@ -235,12 +274,16 @@ func (harborService) StartFreshRestore(req freshRestoreRequest) (freshRestoreJob
 		return freshRestoreJobStatus{}, err
 	}
 	defer lease.Close()
-	if replay, found, err := replayFreshRestore(root, req); found || err != nil {
-		return replay, err
-	}
-	record, _, err = recoverFreshRestore(root, nil)
+	record, previous, err := recoverFreshRestore(root, nil)
 	if err != nil {
 		return freshRestoreJobStatus{}, err
+	}
+	input := freshRestoreWorkerInput{Password: req.PasswordFromStdin, S3Environment: req.s3Environment}
+	if replay, found, err := replayFreshRestore(root, req); found || err != nil {
+		if err == nil && replay.Phase == freshRestoreInterrupted && previous.JobID == replay.JobID {
+			return restartFreshRestore(root, previous, lease, input)
+		}
+		return replay, err
 	}
 	target, err := classifyRestoreTarget(root, backupManifest{}, nil)
 	if err != nil {
@@ -248,6 +291,16 @@ func (harborService) StartFreshRestore(req freshRestoreRequest) (freshRestoreJob
 	}
 	if record.State != firstRunPending || !target.freshShell {
 		return freshRestoreJobStatus{}, errFreshRestoreTarget
+	}
+	if req.ExpectedWorkspaceID != nil && *req.ExpectedWorkspaceID != target.workspaceID {
+		return freshRestoreJobStatus{}, errors.New("restore workspace identity changed after preview; review the target again")
+	}
+	workspaceID := target.workspaceID
+	if workspaceID == "" {
+		workspaceID, err = opaqueProfileID()
+		if err != nil {
+			return freshRestoreJobStatus{}, err
+		}
 	}
 	id := req.OperationID
 	if id == "" {
@@ -257,12 +310,20 @@ func (harborService) StartFreshRestore(req freshRestoreRequest) (freshRestoreJob
 		}
 		req.OperationID = id
 	}
-	input := freshRestoreWorkerInput{Password: req.PasswordFromStdin, S3Environment: req.s3Environment}
 	req.PasswordFromStdin = nil
 	req.s3Environment = nil
-	job := freshRestoreJob{freshRestoreJobStatus: freshRestoreJobStatus{JobID: id, Phase: freshRestoreChecking}, Request: req}
+	job := freshRestoreJob{
+		freshRestoreJobStatus: freshRestoreJobStatus{JobID: id, Phase: freshRestoreChecking, TargetWorkspaceID: workspaceID, Attempt: 1},
+		Request:               req, preparedWorkspaceID: target.workspaceID, needsCallerS3Environment: input.S3Environment != nil,
+	}
 	record.JobID = id
 	if err := writeWorkspaceState(root, func(tx *sql.Tx) error {
+		if previous.Phase == freshRestoreInterrupted {
+			previous.Phase, previous.Error = freshRestoreFailed, "A new restore superseded this operation."
+			if err := updateFreshRestoreJob(tx, previous); err != nil {
+				return err
+			}
+		}
 		if err := insertFreshRestoreJob(tx, job); err != nil {
 			return err
 		}
@@ -270,11 +331,7 @@ func (harborService) StartFreshRestore(req freshRestoreRequest) (freshRestoreJob
 	}); err != nil {
 		return freshRestoreJobStatus{}, err
 	}
-	if err := launchFreshRestoreProcess(root, id, lease, input); err != nil {
-		job.Phase, job.Error = freshRestoreFailed, err.Error()
-		return job.status(), errors.Join(err, writeFreshRestoreJob(root, job))
-	}
-	return job.status(), nil
+	return launchFreshRestoreAttempt(root, job, lease, input)
 }
 
 type freshRestoreWorkerInput struct {
@@ -282,18 +339,75 @@ type freshRestoreWorkerInput struct {
 	S3Environment map[string]string
 }
 
-func launchFreshRestoreProcess(root, id string, lease *os.File, input freshRestoreWorkerInput) error {
+func (j freshRestoreJob) hasInput(input freshRestoreWorkerInput) bool {
+	return (j.Request.PasswordFile != "" || len(input.Password) != 0) &&
+		(!j.needsCallerS3Environment || input.S3Environment != nil)
+}
+
+func (j freshRestoreJob) validateInput(input freshRestoreWorkerInput) error {
+	if !j.hasInput(input) || !validWorkspaceS3Environment(input.S3Environment) {
+		return errors.New("first-run restore worker did not receive the required repository credentials")
+	}
+	if j.Request.PasswordFile != "" && len(input.Password) != 0 {
+		return errors.New("choose either a password file or password from stdin")
+	}
+	return nil
+}
+
+func restartFreshRestore(root string, job freshRestoreJob, lease *os.File, input freshRestoreWorkerInput) (freshRestoreJobStatus, error) {
+	if job.Phase != freshRestoreInterrupted || !job.hasInput(input) {
+		return job.status(), nil
+	}
+	if err := job.validateInput(input); err != nil {
+		return job.status(), err
+	}
+	job.Phase, job.Error = freshRestoreChecking, ""
+	job.Attempt++
+	if err := writeFreshRestoreJob(root, job); err != nil {
+		return freshRestoreJobStatus{}, err
+	}
+	return launchFreshRestoreAttempt(root, job, lease, input)
+}
+
+func launchFreshRestoreAttempt(root string, job freshRestoreJob, lease *os.File, input freshRestoreWorkerInput) (freshRestoreJobStatus, error) {
+	done, err := launchFreshRestoreProcess(root, job.JobID, lease, input)
+	if done == nil {
+		job.Phase, job.Error = freshRestoreFailed, err.Error()
+		return job.status(), errors.Join(err, writeFreshRestoreJob(root, job))
+	}
+	// The HTTP handler clears its input on return. Keep a private copy for
+	// the lifetime of this worker so a supervised retry can use its credentials.
+	input.Password = bytes.Clone(input.Password)
+	input.S3Environment = maps.Clone(input.S3Environment)
+	go func() {
+		defer clear(input.Password)
+		<-done
+		for {
+			current, err := resumeFreshRestore(root, job.JobID, input)
+			if !errors.Is(err, errFreshRestoreBusy) || current.JobID != job.JobID || current.Attempt != job.Attempt || !current.pending() {
+				return
+			}
+			// A status reader can reconcile the job while holding the lease.
+			// Keep the credentials until that reader releases it.
+			time.Sleep(30 * time.Millisecond)
+		}
+	}()
+	return job.status(), err
+}
+
+func launchFreshRestoreProcess(root, id string, lease *os.File, input freshRestoreWorkerInput) (<-chan struct{}, error) {
 	reader, writer, err := os.Pipe()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer reader.Close()
 	defer writer.Close()
-	if err := launchDetachedRestoreProcess(root, "_fresh-restore-worker", "fresh-restore:"+id, id, lease, reader); err != nil {
-		return err
+	done, err := startDetachedRestoreProcess(root, "_fresh-restore-worker", "fresh-restore:"+id, id, lease, reader)
+	if err != nil {
+		return nil, err
 	}
 	_ = reader.Close()
-	return json.NewEncoder(writer).Encode(input)
+	return done, json.NewEncoder(writer).Encode(input)
 }
 
 func runFreshRestoreWorker(args []string) error {
@@ -323,8 +437,8 @@ func runFreshRestoreWorker(args []string) error {
 	var input freshRestoreWorkerInput
 	runErr := json.NewDecoder(io.LimitReader(os.Stdin, workspaceRequestLimit)).Decode(&input)
 	defer func() { clear(input.Password) }()
-	if runErr == nil && len(input.Password) == 0 && job.Request.PasswordFile == "" {
-		runErr = errors.New("first-run restore worker did not receive a repository password")
+	if runErr == nil {
+		runErr = job.validateInput(input)
 	}
 	if runErr == nil {
 		opts := job.Request.options(false)
@@ -333,6 +447,9 @@ func runFreshRestoreWorker(args []string) error {
 		}
 		opts.s3Environment = input.S3Environment
 		opts.freshJobID = job.JobID
+		opts.freshTargetWorkspaceID = job.TargetWorkspaceID
+		opts.freshPreparedWorkspaceID = job.preparedWorkspaceID
+		opts.freshAttempt = job.Attempt
 		_, runErr = (harborService{}).RestoreWorkspace(ctx, opts)
 	}
 	if runErr != nil {
@@ -345,9 +462,7 @@ func findFreshRestoreJob(root, id string) (freshRestoreJob, error) {
 	var job freshRestoreJob
 	err := readWorkspaceState(root, func(tx *sql.Tx) error {
 		var err error
-		job, err = loadFreshRestoreJob(tx.QueryRow(`
-			SELECT id, phase, request, result, error FROM restore_jobs WHERE id = ?
-		`, id))
+		job, err = queryFreshRestoreJob(tx, id)
 		return err
 	})
 	return job, err
@@ -365,7 +480,7 @@ func (h harborService) FreshRestoreOperationStatus(id string) (freshRestoreJobSt
 	if os.IsNotExist(err) || errors.Is(err, sql.ErrNoRows) {
 		return freshRestoreJobStatus{}, errRestoreOperationNotFound
 	}
-	if err != nil || !job.running() {
+	if err != nil || !job.pending() {
 		return job.status(), err
 	}
 	// Reconcile the filesystem journal if this is still the active operation.
@@ -382,24 +497,47 @@ func (harborService) FreshRestoreStatus() (freshRestoreJobStatus, error) {
 	if err != nil {
 		return freshRestoreJobStatus{}, err
 	}
-	record, err := readFirstRun(root)
-	if err != nil || record.JobID == "" {
+	return resumeFreshRestore(root, "", freshRestoreWorkerInput{})
+}
+
+func resumeFreshRestore(root, id string, input freshRestoreWorkerInput) (freshRestoreJobStatus, error) {
+	_, job, err := readFirstRunRestore(root)
+	if err != nil || job.JobID == "" || id != "" && job.JobID != id {
 		return freshRestoreJobStatus{}, err
 	}
+	if !job.pending() && id != "" {
+		return job.status(), nil
+	}
 	lease, err := lockFreshRestoreWorker(root)
-	var job freshRestoreJob
 	if errors.Is(err, errFreshRestoreBusy) {
 		_, job, err = readFirstRunRestore(root)
-	} else if err != nil {
-		return freshRestoreJobStatus{}, err
-	} else {
-		defer lease.Close()
-		_, job, err = recoverFreshRestore(root, nil)
+		if err == nil && id != "" {
+			err = errFreshRestoreBusy
+		}
+		return job.status(), err
 	}
 	if err != nil {
 		return freshRestoreJobStatus{}, err
 	}
-	return job.status(), nil
+	defer lease.Close()
+	_, job, err = recoverFreshRestore(root, nil)
+	if err != nil || id != "" && job.JobID != id {
+		return freshRestoreJobStatus{}, err
+	}
+	return restartFreshRestore(root, job, lease, input)
+}
+
+func resumeOrphanedFreshRestore(ctx context.Context, root string) {
+	for ctx.Err() == nil {
+		job, err := resumeFreshRestore(root, "", freshRestoreWorkerInput{})
+		if err != nil || !job.running() {
+			return
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
 }
 
 // The caller holds the worker lease. A surviving committed journal takes
@@ -427,14 +565,25 @@ func recoverFreshRestore(root string, cause error) (firstRunRecord, freshRestore
 	} else if !os.IsNotExist(err) {
 		return record, job, err
 	}
-	if job.running() {
-		job.Phase, job.Error = freshRestoreFailed, "First-run restore stopped before committing. Preview the restore again to retry."
-		if cause != nil {
-			job.Error = cause.Error()
-		}
+	if job.recordWorkerExit(cause) {
 		err = writeFreshRestoreJob(root, job)
 	}
 	return record, job, err
+}
+
+func (j *freshRestoreJob) recordWorkerExit(cause error) bool {
+	if !j.running() {
+		return false
+	}
+	switch {
+	case cause != nil:
+		j.Phase, j.Error = freshRestoreFailed, cause.Error()
+	case j.Attempt > 0 && j.Attempt < maxFreshRestoreAttempts:
+		j.Phase, j.Error = freshRestoreInterrupted, ""
+	default:
+		j.Phase, j.Error = freshRestoreFailed, "First-run restore stopped before committing. Preview the restore again to retry."
+	}
+	return true
 }
 
 func recoverFreshRestoreStage(root, stage, jobID string) error {
@@ -468,11 +617,14 @@ func publishFreshRestoreReceipt(root, id string, result *restoreResult) error {
 	if err != nil {
 		return err
 	}
-	if record.JobID != id || job.JobID != id || result.SnapshotID != job.Request.SnapshotID {
+	if record.JobID != id || job.JobID != id || !job.matchesResult(result) {
 		return errors.New("first-run restore receipt does not match the submitted job")
 	}
 	if record.State == firstRunRestored {
 		return nil
+	}
+	if job.Phase != freshRestoreSwitching {
+		return errors.New("first-run restore cannot publish a receipt before switching workspace state")
 	}
 	job.Phase, job.Result, job.Error = freshRestoreCommitted, result, ""
 	record.State = firstRunRestored

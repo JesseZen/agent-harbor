@@ -142,7 +142,7 @@ func (harborService) FirstRunStatus() (firstRunStatus, error) {
 	if err := checkRestoreOwnershipMarker(root); err != nil {
 		return status, err
 	}
-	status.RestoreRunning = job.running()
+	status.RestoreRunning = job.pending()
 	if status.RestoreRunning {
 		status.ShowWelcome = true
 		return status, nil
@@ -165,7 +165,7 @@ func (harborService) CompleteFirstRunFresh() error {
 		return err
 	}
 	defer lease.Close()
-	record, _, err = recoverFreshRestore(root, nil)
+	record, job, err := recoverFreshRestore(root, nil)
 	if err != nil {
 		return err
 	}
@@ -173,6 +173,15 @@ func (harborService) CompleteFirstRunFresh() error {
 	case firstRunFresh:
 		return nil
 	case firstRunPending:
+		if job.Phase == freshRestoreInterrupted {
+			job.Phase, job.Error = freshRestoreFailed, "The workspace was opened without completing this restore."
+			return writeWorkspaceState(root, func(tx *sql.Tx) error {
+				if err := updateFreshRestoreJob(tx, job); err != nil {
+					return err
+				}
+				return saveFirstRun(tx, firstRunRecord{State: firstRunFresh})
+			})
+		}
 		return writeFirstRun(root, firstRunRecord{State: firstRunFresh})
 	default:
 		return fmt.Errorf("first run already completed with restore job %s", record.JobID)

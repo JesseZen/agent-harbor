@@ -117,21 +117,22 @@ func startBackupReplaceJob(request backupReplaceRequest) (backupReplaceJob, erro
 }
 
 func launchBackupReplaceProcess(root, jobID string, lock *os.File) error {
-	return launchDetachedRestoreProcess(root, "_backup-replace-worker", "backup-replace:"+jobID, jobID, lock, nil)
+	_, err := startDetachedRestoreProcess(root, "_backup-replace-worker", "backup-replace:"+jobID, jobID, lock, nil)
+	return err
 }
 
-func launchDetachedRestoreProcess(root, command, token, jobID string, lock, input *os.File) error {
+func startDetachedRestoreProcess(root, command, token, jobID string, lock, input *os.File) (<-chan struct{}, error) {
 	bin, err := os.Executable()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	bin, err = filepath.EvalSymlinks(bin)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	devNull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer devNull.Close()
 	cmd := detachedRestoreCommand(bin, command, jobID)
@@ -146,10 +147,14 @@ func launchDetachedRestoreProcess(root, command, token, jobID string, lock, inpu
 	cmd.ExtraFiles = []*os.File{lock}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
-		return err
+		return nil, err
 	}
-	go func() { _ = cmd.Wait() }()
-	return nil
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
+	return done, nil
 }
 
 func runBackupReplaceWorker(args []string) error {

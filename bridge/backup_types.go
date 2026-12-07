@@ -324,6 +324,9 @@ type restoreOptions struct {
 	backendProtected          backupPaths
 	freshJobID                string
 	expectedFreshProjects     []restoreProjectPlan
+	freshTargetWorkspaceID    string
+	freshPreparedWorkspaceID  string
+	freshAttempt              int
 	s3Environment             map[string]string
 }
 
@@ -370,6 +373,7 @@ type freshRestoreRequest struct {
 	OverwriteShared        bool                 `json:"overwrite_shared,omitempty"`
 	StopRunning            bool                 `json:"stop_running,omitempty"`
 	ExpectedProjectTargets []restoreProjectPlan `json:"expected_project_targets"`
+	ExpectedWorkspaceID    *string              `json:"expected_workspace_id,omitempty"`
 	s3Environment          map[string]string
 }
 
@@ -379,11 +383,14 @@ type freshRestorePreview struct {
 }
 
 type freshRestoreJobStatus struct {
-	JobID   string               `json:"job_id"`
-	Phase   string               `json:"phase"`
-	Error   string               `json:"error,omitempty"`
-	Result  *restoreResult       `json:"result,omitempty"`
-	Request *freshRestoreRequest `json:"-"`
+	JobID               string               `json:"job_id"`
+	Phase               string               `json:"phase"`
+	TargetWorkspaceID   string               `json:"target_workspace_id,omitempty"`
+	Attempt             int                  `json:"attempt,omitempty"`
+	AwaitingCredentials bool                 `json:"awaiting_credentials,omitempty"`
+	Error               string               `json:"error,omitempty"`
+	Result              *restoreResult       `json:"result,omitempty"`
+	Request             *freshRestoreRequest `json:"-"`
 }
 
 const (
@@ -391,6 +398,7 @@ const (
 	freshRestoreExtracting        = "extracting"
 	freshRestoreRestoringProjects = "restoring_projects"
 	freshRestoreSwitching         = "switching"
+	freshRestoreInterrupted       = "interrupted"
 	freshRestoreCommitted         = "committed"
 	freshRestoreFailed            = "failed"
 )
@@ -401,6 +409,10 @@ func (s freshRestoreJobStatus) running() bool {
 		return true
 	}
 	return false
+}
+
+func (s freshRestoreJobStatus) pending() bool {
+	return s.running() || s.Phase == freshRestoreInterrupted
 }
 
 type restoreStopSession struct {

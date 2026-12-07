@@ -455,7 +455,7 @@ func (t *restoreTransaction) recoverFreshJournal(ctx context.Context, journal re
 	if journal.FreshResult == nil || journal.JobID != jobID {
 		return errors.New("first-run restore journal does not match the submitted job")
 	}
-	record, err := readFirstRun(t.root)
+	record, job, err := readFirstRunRestore(t.root)
 	if err != nil {
 		return err
 	}
@@ -464,7 +464,8 @@ func (t *restoreTransaction) recoverFreshJournal(ctx context.Context, journal re
 		return err
 	}
 	if record.JobID != jobID || remote.ID != "" && remote.ID != journal.TargetWorkspaceID ||
-		journal.Phase == "switching" && record.State != firstRunPending {
+		journal.Phase == "switching" && record.State != firstRunPending ||
+		job.TargetWorkspaceID != "" && (!job.matchesResult(journal.FreshResult) || remote.ID != job.preparedWorkspaceID) {
 		return errors.New("workspace identity changed during the first-run restore")
 	}
 	if journal.Phase == freshRestoreCommitted {

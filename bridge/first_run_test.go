@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -300,6 +301,12 @@ func TestFreshRestoreWorkerProcess(t *testing.T) {
 		if err := writeRestoreJSON(filepath.Join(base, "extract-phase.json"), job); err != nil {
 			return backupManifest{}, "", err
 		}
+		if os.Getenv("FRESH_TEST_CRASH") == "switching-once" && job.Attempt == 2 {
+			content, err := os.ReadFile(filepath.Join(base, "workspace", "README"))
+			if err != nil || string(content) != "before restore" {
+				return backupManifest{}, "", errors.New("retry began before restoring the project preimage")
+			}
+		}
 		return extract(ctx, snapshot, target, opts)
 	}
 	write := updateReplaceRestoreJournal
@@ -322,11 +329,12 @@ func TestFreshRestoreWorkerProcess(t *testing.T) {
 	}
 	restoreReplaceRename = func(from, to string) error {
 		err := os.Rename(from, to)
-		if err == nil && os.Getenv("FRESH_TEST_CRASH") == "switching" && to == filepath.Join(root, "profiles.json") {
-			if job, err := readFreshRestoreJob(root); err == nil {
+		if err == nil && to == filepath.Join(root, "profiles.json") {
+			mode := os.Getenv("FRESH_TEST_CRASH")
+			if job, err := readFreshRestoreJob(root); err == nil && (mode == "switching" || mode == "switching-once" && job.Attempt == 1) {
 				_ = os.WriteFile(filepath.Join(base, "swap-phase"), []byte(job.Phase), 0600)
+				os.Exit(92)
 			}
-			os.Exit(92)
 		}
 		return err
 	}
@@ -430,8 +438,9 @@ func TestFreshRestoreProjectsAndReadOnlyPreview(t *testing.T) {
 			case "occupied":
 				backupFixtureWrite(t, project, "occupied")
 			}
-			if job, err := h.StartFreshRestore(req); err != nil || job.Phase != freshRestoreChecking {
-				t.Fatalf("start: %+v / %v", job, err)
+			started, err := h.StartFreshRestore(req)
+			if err != nil || started.Phase != freshRestoreChecking || !validID(started.TargetWorkspaceID) {
+				t.Fatalf("start: %+v / %v", started, err)
 			}
 			if choice == "sibling" {
 				freshTestWait(t, func(s freshRestoreJobStatus) bool {
@@ -454,7 +463,8 @@ func TestFreshRestoreProjectsAndReadOnlyPreview(t *testing.T) {
 				freshTestAbsent(t, backupConfigPath(root), backupRepoKeyPath(root), filepath.Join(root, "profiles.json"))
 				return
 			}
-			if job.Phase != freshRestoreCommitted || job.Result.RestoredSessions != 1 || job.Result.Projects[0] != preview.Projects[0] {
+			if job.Phase != freshRestoreCommitted || job.Result.TargetWorkspaceID != started.TargetWorkspaceID ||
+				job.Result.RestoredSessions != 1 || job.Result.Projects[0] != preview.Projects[0] {
 				t.Fatalf("committed receipt: %+v", job)
 			}
 			if !req.HarborOnly && backupFixtureMustRead(t, filepath.Join(project, "README")) != "from snapshot" {
@@ -476,9 +486,14 @@ func TestFreshRestoreProjectsAndReadOnlyPreview(t *testing.T) {
 
 func startWorkspaceRestoreTestService(t *testing.T, root string) string {
 	t.Helper()
+	return startWorkspaceRestoreTestAPI(t, root, harborService{})
+}
+
+func startWorkspaceRestoreTestAPI(t *testing.T, root string, service workspaceRestoreService) string {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- serveWorkspace(ctx, root, harborService{}) }()
+	go func() { done <- serveWorkspace(ctx, root, service) }()
 	t.Cleanup(func() {
 		cancel()
 		if err := <-done; err != nil {
@@ -527,6 +542,7 @@ func TestFreshRestoreDetachedCrashAndReceipt(t *testing.T) {
 		t.Fatalf("prepared remote preview: %+v / %v", preview, err)
 	}
 	req.ExpectedProjectTargets = preview.Projects
+	req.ExpectedWorkspaceID = &preview.TargetWorkspaceID
 	req.OperationID = strings.Repeat("1", 32)
 	socket := startWorkspaceRestoreTestService(t, root)
 	start := func(req freshRestoreRequest) (freshRestoreJobStatus, error) {
@@ -536,9 +552,15 @@ func TestFreshRestoreDetachedCrashAndReceipt(t *testing.T) {
 	}
 	t.Setenv("FRESH_TEST_PAUSE", "1")
 	t.Setenv("FRESH_TEST_CRASH", "switching")
+	stale := req
+	changedWorkspaceID := restoreFixtureWorkspace
+	stale.ExpectedWorkspaceID = &changedWorkspaceID
+	if _, err := start(stale); err == nil || !strings.Contains(err.Error(), "identity changed after preview") {
+		t.Fatalf("accepted a different target workspace: %v", err)
+	}
 	first, err := start(req)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || first.TargetWorkspaceID != remote.ID {
+		t.Fatalf("prepared workspace binding: %+v / %v", first, err)
 	}
 	freshTestWait(t, func(s freshRestoreJobStatus) bool { return s.Phase == freshRestoreRestoringProjects })
 	if status, err := h.FirstRunStatus(); err != nil || !status.ShowWelcome || !status.RestoreRunning || !status.Restic.Available || !status.Rclone.Available {
@@ -693,6 +715,143 @@ func TestFreshRestoreCLIRejoinsStoredLatestWithoutReadingRepository(t *testing.T
 	}
 }
 
+func TestFreshRestoreWorkerRestartsWithPinnedTarget(t *testing.T) {
+	base, root, _ := backupRestoreFixture(t)
+	if err := ensureHomeForOpen(root, true); err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(base, "workspace")
+	readme := filepath.Join(project, "README")
+	backupFixtureWrite(t, readme, "before restore")
+	manifest := backupFixtureManifest(filepath.Join(base, "source"))
+	manifest.SessionsCount = 1
+	manifest.Projects = []backupProjectManifest{{ID: "workspace", OriginalPath: project, FileCount: 1}}
+	req := freshTestRepository(t, base, manifest)
+	req.OperationID, req.OverwriteProjects = strings.Repeat("1", 32), true
+	service := harborService{}
+	preview, err := service.PreviewFreshRestore(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.ExpectedProjectTargets, req.ExpectedWorkspaceID = preview.Projects, &preview.TargetWorkspaceID
+	t.Setenv("FRESH_TEST_CRASH", "switching-once")
+	started, err := service.StartFreshRestore(req)
+	if err != nil || started.Attempt != 1 || !validID(started.TargetWorkspaceID) {
+		t.Fatalf("submit first attempt: %+v / %v", started, err)
+	}
+	final := freshTestWait(t, func(s freshRestoreJobStatus) bool {
+		return s.Phase == freshRestoreCommitted || s.Phase == freshRestoreFailed
+	})
+	if final.Phase != freshRestoreCommitted || final.Attempt != 2 || final.JobID != started.JobID ||
+		final.Result.TargetWorkspaceID != started.TargetWorkspaceID || final.Result.SnapshotID != req.SnapshotID {
+		t.Fatalf("supervisor did not resume the bound operation: %+v", final)
+	}
+	if got := backupFixtureMustRead(t, readme); got != "from snapshot" {
+		t.Fatalf("retry did not apply the checkpoint: %q", got)
+	}
+}
+
+type freshRestoreContendedSubmission struct {
+	harborService
+	root string
+	once sync.Once
+}
+
+func (s *freshRestoreContendedSubmission) StartFreshRestore(req freshRestoreRequest) (freshRestoreJobStatus, error) {
+	var lease *os.File
+	var err error
+	s.once.Do(func() { lease, err = lockFreshRestoreWorker(s.root) })
+	if err != nil {
+		return freshRestoreJobStatus{}, err
+	}
+	if lease != nil {
+		defer lease.Close()
+	}
+	return s.harborService.StartFreshRestore(req)
+}
+
+func TestFreshRestoreColdServiceReconcilesPendingAttempt(t *testing.T) {
+	for _, fromStdin := range []bool{false, true} {
+		name := "durable password file"
+		if fromStdin {
+			name = "transient password"
+		}
+		t.Run(name, func(t *testing.T) {
+			base, root, _ := backupRestoreFixture(t)
+			if err := ensureHomeForOpen(root, true); err != nil {
+				t.Fatal(err)
+			}
+			manifest := backupFixtureManifest(filepath.Join(base, "source"))
+			manifest.SessionsCount = 1
+			manifest.Projects = []backupProjectManifest{{ID: "workspace", OriginalPath: filepath.Join(base, "workspace"), FileCount: 1}}
+			req := freshTestRepository(t, base, manifest)
+			req.OperationID, req.HarborOnly = restoreFixtureWorkspace, true
+			preview, err := (harborService{}).PreviewFreshRestore(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.ExpectedProjectTargets = preview.Projects
+			input := req.PasswordFromStdin
+			req.PasswordFromStdin = nil
+			if !fromStdin {
+				req.PasswordFile = filepath.Join(base, "password")
+			}
+			id := strings.Repeat("f", 32)
+			if err := writeWorkspaceState(root, func(tx *sql.Tx) error {
+				job := freshRestoreJob{
+					freshRestoreJobStatus: freshRestoreJobStatus{
+						JobID: req.OperationID, Phase: freshRestoreExtracting, TargetWorkspaceID: id, Attempt: 1,
+					},
+					Request: req,
+				}
+				if err := insertFreshRestoreJob(tx, job); err != nil {
+					return err
+				}
+				return saveFirstRun(tx, firstRunRecord{State: firstRunPending, JobID: req.OperationID})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var service workspaceRestoreService = harborService{}
+			if fromStdin {
+				service = &freshRestoreContendedSubmission{root: root}
+			}
+			startWorkspaceRestoreTestAPI(t, root, service)
+			if fromStdin {
+				waiting := freshTestWait(t, func(s freshRestoreJobStatus) bool {
+					return s.Phase == freshRestoreInterrupted
+				})
+				if !waiting.AwaitingCredentials || waiting.Attempt != 1 || waiting.TargetWorkspaceID != id {
+					t.Fatalf("interrupted operation did not wait for its password: %+v", waiting)
+				}
+				// A status reader can still hold the lease after marking an attempt interrupted.
+				lease, err := lockFreshRestoreWorker(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				busy, err := resumeFreshRestore(root, req.OperationID, freshRestoreWorkerInput{Password: input})
+				_ = lease.Close()
+				if !errors.Is(err, errFreshRestoreBusy) || busy.JobID != req.OperationID || busy.Phase != freshRestoreInterrupted {
+					t.Fatalf("supervised resume lost its retry after lease contention: %+v / %v", busy, err)
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				req.PasswordFromStdin = input
+				result, err := waitWorkspaceRestore(ctx, waiting, req)
+				if err != nil || result.TargetWorkspaceID != id || result.SnapshotID != req.SnapshotID {
+					t.Fatalf("CLI did not retry credential delivery after lease contention: %+v / %v", result, err)
+				}
+			}
+			final := freshTestWait(t, func(s freshRestoreJobStatus) bool {
+				return s.Phase == freshRestoreCommitted || s.Phase == freshRestoreFailed
+			})
+			if final.Phase != freshRestoreCommitted || final.Attempt != 2 || final.JobID != req.OperationID ||
+				final.Result.TargetWorkspaceID != id || final.Result.SnapshotID != req.SnapshotID {
+				t.Fatalf("cold service did not complete the original operation: %+v", final)
+			}
+		})
+	}
+}
+
 func FuzzRestoreOperationBinding(f *testing.F) {
 	f.Add(uint8(0), []byte("new repository password"))
 	f.Add(uint8(1), []byte{})
@@ -725,8 +884,12 @@ func FuzzRestoreOperationBinding(f *testing.F) {
 		if changes&32 != 0 {
 			submitted.ExpectedProjectTargets = []restoreProjectPlan{{TargetPath: "/new/project", WillWrite: false}}
 		}
-		if err := matchFreshRestoreRequest(stored, submitted); (err == nil) != (changes&63 == 0) {
-			t.Fatalf("incorrect binding decision for mask %d: %v", changes&63, err)
+		if changes&64 != 0 {
+			differentWorkspace := strings.Repeat("a", 32)
+			submitted.ExpectedWorkspaceID = &differentWorkspace
+		}
+		if err := matchFreshRestoreRequest(stored, submitted); (err == nil) != (changes&127 == 0) {
+			t.Fatalf("incorrect binding decision for mask %d: %v", changes&127, err)
 		}
 		data, err := json.Marshal(submitted)
 		if err != nil {
@@ -741,4 +904,58 @@ func FuzzRestoreOperationBinding(f *testing.F) {
 			t.Fatal("restore operation metadata contains credentials")
 		}
 	})
+}
+
+func FuzzFreshRestoreWorkerExit(f *testing.F) {
+	f.Add(uint8(0), uint8(1), false)
+	f.Add(uint8(1), uint8(2), false)
+	f.Add(uint8(3), uint8(1), true)
+	f.Add(uint8(5), uint8(1), false)
+	f.Fuzz(func(t *testing.T, selector, attempt uint8, applicationFailure bool) {
+		phases := [...]string{freshRestoreChecking, freshRestoreExtracting, freshRestoreRestoringProjects,
+			freshRestoreSwitching, freshRestoreInterrupted, freshRestoreCommitted, freshRestoreFailed}
+		phaseIndex := int(selector) % len(phases)
+		before := freshRestoreJobStatus{
+			JobID: restoreFixtureWorkspace, TargetWorkspaceID: strings.Repeat("f", 32),
+			Phase: phases[phaseIndex], Attempt: int(attempt % uint8(maxFreshRestoreAttempts+1)),
+		}
+		job := freshRestoreJob{freshRestoreJobStatus: before, Request: freshRestoreRequest{SnapshotID: restoreFixtureSnapshot}}
+		var cause error
+		if applicationFailure {
+			cause = errors.New("project targets changed")
+		}
+		changed := job.recordWorkerExit(cause)
+		if phaseIndex >= 4 {
+			if changed || job.freshRestoreJobStatus != before {
+				t.Fatal("a worker exit modified an inactive operation")
+			}
+			return
+		}
+		wantPhase := freshRestoreFailed
+		if !applicationFailure && before.Attempt > 0 && before.Attempt < maxFreshRestoreAttempts {
+			wantPhase = freshRestoreInterrupted
+		}
+		if !changed || job.Phase != wantPhase || job.Attempt != before.Attempt ||
+			job.JobID != before.JobID || job.TargetWorkspaceID != before.TargetWorkspaceID || job.Request.SnapshotID != restoreFixtureSnapshot {
+			t.Fatalf("worker exit violated restore invariants: before %+v, after %+v", before, job)
+		}
+	})
+}
+
+func TestFreshRestoreWorkerPhasesOnlyAdvanceInOrder(t *testing.T) {
+	phases := []string{freshRestoreChecking, freshRestoreExtracting, freshRestoreRestoringProjects,
+		freshRestoreSwitching, freshRestoreInterrupted, freshRestoreCommitted, freshRestoreFailed}
+	edges := map[[2]string]bool{
+		{freshRestoreChecking, freshRestoreExtracting}:          true,
+		{freshRestoreExtracting, freshRestoreRestoringProjects}: true,
+		{freshRestoreExtracting, freshRestoreSwitching}:         true,
+		{freshRestoreRestoringProjects, freshRestoreSwitching}:  true,
+	}
+	for _, from := range phases {
+		for _, to := range phases {
+			if got, want := validFreshRestoreAdvance(from, to), edges[[2]string{from, to}]; got != want {
+				t.Errorf("advance from %s to %s = %t, want %t", from, to, got, want)
+			}
+		}
+	}
 }

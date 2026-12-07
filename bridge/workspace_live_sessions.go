@@ -323,7 +323,7 @@ func getLiveSession(root, set, id string) (session, error) {
 	if err != nil {
 		return session{}, err
 	}
-	if version != workspaceStateSchemaVersion {
+	if version < 3 || version > workspaceStateSchemaVersion {
 		return session{}, errors.New("unsupported workspace session database schema version")
 	}
 	if !data.Valid {

@@ -229,6 +229,60 @@ func TestWorkspaceSessionSchemaUpgradePreservesOperationHistory(t *testing.T) {
 	}
 }
 
+func TestWorkspaceV3ReadsBeforeRestoreBindingMigration(t *testing.T) {
+	root := filepath.Join(backupTestDir(t), "workspace")
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", root)
+	if err := ensureHome(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := verifyWorkspaceStateFile(root, true); err != nil {
+		t.Fatal(err)
+	}
+	db, err := openWorkspaceState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "11111111111111111111111111111111"
+	configure := func() error {
+		if _, err := db.Exec(workspaceStateSchema + workspaceBackupJobSchema + workspaceLiveSessionSchema); err != nil {
+			return err
+		}
+		for _, query := range []string{
+			"INSERT INTO session_sets (id) VALUES (?1)",
+			"INSERT INTO live_sessions (session_set, id, position, record) VALUES (?1, ?1, 0, json_object('id', ?1, 'version', 3))",
+			"INSERT INTO first_run VALUES (1, 'restored', 0, ?1)",
+		} {
+			if _, err := db.Exec(query, id); err != nil {
+				return err
+			}
+		}
+		_, err := db.Exec(`INSERT INTO restore_jobs (id, phase, request, result)
+			VALUES (?1, 'committed', CAST(json_object('snapshot_id', ?2) AS BLOB), CAST(json_object('snapshot_id', ?2) AS BLOB))`, id, restoreFixtureSnapshot)
+		return err
+	}
+	if err := errors.Join(configure(), db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeStateFile(filepath.Join(root, sessionSetPath), []byte(id+"\n")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := getSession(id); err != nil || got.ID != id {
+		t.Fatalf("read v3 Session: %+v / %v", got, err)
+	}
+	if got, err := (harborService{}).FirstRunStatus(); err != nil || got.JobID != id || !got.ReceiptUnseen {
+		t.Fatalf("read v3 restore receipt: %+v / %v", got, err)
+	}
+	if err := readWorkspaceState(root, func(tx *sql.Tx) error {
+		version, err := workspaceStateVersion(tx)
+		if err != nil || version != 3 {
+			t.Fatalf("read migrated the workspace: %d / %v", version, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestWorkspaceLiveSessionRestoreSelectorPreservesPreviousRecords(t *testing.T) {
 	root := filepath.Join(backupTestDir(t), "workspace")
 	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", root)

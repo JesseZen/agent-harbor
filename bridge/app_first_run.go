@@ -177,6 +177,16 @@ func (m harborModel) connectFirstRunRepo() (harborModel, tea.Cmd) {
 	if w.loading {
 		return m, nil
 	}
+	if w.job.AwaitingCredentials && w.job.Request != nil {
+		req := *w.job.Request
+		value := w.form.passwordInput.Value()
+		if value == "" {
+			w.message = "Enter the repository password to resume this restore."
+			return m, nil
+		}
+		req.PasswordFromStdin = []byte(value)
+		return m.submitFirstRunRestore(req)
+	}
 	req := w.request()
 	switch {
 	case req.Repository == "":
@@ -338,7 +348,13 @@ func (m harborModel) startFirstRunRestore() (harborModel, tea.Cmd) {
 	req := w.projectRequest()
 	req.OperationID = id
 	req.SnapshotID, req.ExpectedProjectTargets = w.plan.SnapshotID, w.plan.Projects
-	w.job = freshRestoreJobStatus{JobID: id, Phase: freshRestoreChecking}
+	req.ExpectedWorkspaceID = &w.plan.TargetWorkspaceID
+	return m.submitFirstRunRestore(req)
+}
+
+func (m harborModel) submitFirstRunRestore(req freshRestoreRequest) (harborModel, tea.Cmd) {
+	w := m.firstRun
+	w.job = freshRestoreJobStatus{JobID: req.OperationID, Phase: freshRestoreChecking}
 	w.generation++
 	gen := w.generation
 	w.submitting, w.message = true, ""
@@ -382,6 +398,18 @@ func (m harborModel) pollFirstRunRestore(delay time.Duration) tea.Cmd {
 
 func (m harborModel) retryFirstRunRestore() (harborModel, tea.Cmd) {
 	w := m.firstRun
+	if w.job.AwaitingCredentials && w.job.Request != nil {
+		req := *w.job.Request
+		if req.PasswordFile != "" {
+			return m.submitFirstRunRestore(req)
+		}
+		if value := w.form.passwordInput.Value(); value != "" {
+			req.PasswordFromStdin = []byte(value)
+			return m.submitFirstRunRestore(req)
+		}
+		m, _ = m.enterFirstRunRepo()
+		return m.focusFirstRunField(initFieldPassword)
+	}
 	if len(w.snapshots) > 0 {
 		m.screen, m.scroll = firstRunSnapshotScreen, 0
 		w.strategy = firstRunKeep
@@ -598,7 +626,7 @@ func (m harborModel) firstRunReply(msg tea.Msg) (harborModel, tea.Cmd) {
 				w.canTakeOver = req.SavePassword || req.PasswordFile != ""
 			}
 			return m, m.loadFirstRunBackupOverview()
-		case w.job.Phase == freshRestoreFailed:
+		case w.job.Phase == freshRestoreFailed || w.job.AwaitingCredentials:
 			if w.message == "" {
 				w.message = w.job.Error
 			}
@@ -713,7 +741,7 @@ func (m harborModel) updateFirstRun(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 	w := m.firstRun
-	spin := w.loading || m.screen == firstRunProgressScreen && w.job.Phase != freshRestoreFailed
+	spin := w.loading || m.screen == firstRunProgressScreen && w.job.Phase != freshRestoreFailed && !w.job.AwaitingCredentials
 	cmd = tea.Batch(cmd, w.spinner.sync(spin))
 	return m, cmd
 }
@@ -764,6 +792,12 @@ func (m harborModel) firstRunKey(key tea.KeyPressMsg) (harborModel, tea.Cmd) {
 	case firstRunRepoScreen:
 		if w.loading {
 			break
+		}
+		if w.job.AwaitingCredentials {
+			if k == "enter" || k == "ctrl+s" {
+				return m.connectFirstRunRepo()
+			}
+			return m.updateFirstRunField(key)
 		}
 		switch k {
 		case "ctrl+s":
@@ -831,7 +865,7 @@ func (m harborModel) firstRunKey(key tea.KeyPressMsg) (harborModel, tea.Cmd) {
 			return m.previewFirstRun(firstRunRepoReview)
 		}
 	case firstRunProgressScreen:
-		if w.job.Phase == freshRestoreFailed {
+		if w.job.Phase == freshRestoreFailed || w.job.AwaitingCredentials {
 			switch k {
 			case "r":
 				return m.retryFirstRunRestore()
@@ -950,6 +984,9 @@ func (m harborModel) requestFirstRunExit(target string) (harborModel, tea.Cmd) {
 	case firstRunRepoScreen:
 		dirty = w.savePassword || w.form.repoInput.Value() != "" || w.form.passwordInput.Value() != "" ||
 			w.form.passwordFileInput.Value() != "" || w.form.rcloneConfigInput.Value() != ""
+		if w.job.AwaitingCredentials {
+			dirty = w.form.passwordInput.Value() != ""
+		}
 	case firstRunSnapshotScreen:
 		dirty = w.strategy != firstRunKeep || w.confirmOverwrite
 	}
@@ -996,6 +1033,9 @@ func (m harborModel) backFirstRun() (harborModel, tea.Cmd) {
 		w.generation++
 		w.loading, w.message = false, ""
 		m.screen, m.scroll = firstRunWelcomeScreen, 0
+		if w.job.AwaitingCredentials {
+			m.screen = firstRunProgressScreen
+		}
 	case firstRunSnapshotScreen:
 		return m.enterFirstRunRepo()
 	case firstRunProgressScreen:

@@ -53,10 +53,14 @@ func (m harborModel) firstRunFooter() uiPage {
 		add("esc", "Close")
 	case firstRunRepoScreen:
 		if !w.loading {
-			primary("ctrl+s", "Connect & list", "")
+			if w.job.AwaitingCredentials {
+				primary("enter", "Resume restore", "")
+			} else {
+				primary("ctrl+s", "Connect & list", "")
+				footer.Hint = "↑↓/Tab fields"
+			}
 		}
 		add("esc", "Back")
-		footer.Hint = "↑↓/Tab fields"
 	case firstRunSnapshotScreen:
 		restoreKey := "enter"
 		switch {
@@ -89,7 +93,10 @@ func (m harborModel) firstRunFooter() uiPage {
 			footer.Hint = "↑↓ browse"
 		}
 	case firstRunProgressScreen:
-		if w.job.Phase == freshRestoreFailed {
+		if w.job.AwaitingCredentials {
+			primary("r", "Resume restore", "")
+			add("esc", "Close")
+		} else if w.job.Phase == freshRestoreFailed {
 			primary("r", "Retry", "")
 			add("esc", "Back to Snapshot")
 			add("q", "Close")
@@ -313,6 +320,9 @@ func (m harborModel) firstRunRepoContent(left, right *uiPage, split bool) int {
 		{"Password file (optional)", "/path/to/0600-password-file", w.form.passwordFileInput},
 		{"Rclone config (optional)", "/path/to/rclone.conf", w.form.rcloneConfigInput},
 	} {
+		if w.job.AwaitingCredentials && i != initFieldPassword {
+			continue
+		}
 		y := len(left.Lines)
 		selected := w.form.focus == i && !w.loading
 		role := "text"
@@ -334,6 +344,13 @@ func (m harborModel) firstRunRepoContent(left, right *uiPage, split bool) int {
 			left.hit("first-run-field:"+strconv.Itoa(i), 1, y, width, len(left.Lines)-y)
 		}
 		left.line("")
+	}
+	if w.job.AwaitingCredentials {
+		if req := w.job.Request; req != nil {
+			firstRunKV(right, "Repository", req.Repository, 12, "value")
+		}
+		uiWrapRoleLines(left, w.message, "warn")
+		return focus
 	}
 	saveIndex, saveLabel := 0, "Off"
 	if w.savePassword {
@@ -536,6 +553,10 @@ func firstRunProjectLines(p *uiPage, projects []restoreProjectPlan, conflict, re
 
 func (m harborModel) firstRunProgressContent(left, right *uiPage) {
 	w := m.firstRun
+	if w.job.AwaitingCredentials {
+		uiWrapRoleLines(left, "Repository credentials are needed to resume this restore.", "warn")
+		return
+	}
 	if w.job.Phase == "" {
 		label := "Checking restore status…"
 		if w.status.ReceiptUnseen {

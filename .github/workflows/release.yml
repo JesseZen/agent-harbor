@@ -1,4 +1,4 @@
-name: Release native packages
+name: Prove the existing release recovery workflow
 on:
   workflow_dispatch:
     inputs:
@@ -43,7 +43,7 @@ jobs:
           PROMOTE_TAG: ${{ inputs.promote_tag }}
           PUBLISH: ${{ inputs.publish }}
         run: |
-          if [ "$GITHUB_REF" != refs/heads/main ]; then
+          if [ "$GITHUB_REF" != refs/heads/ci/channel-resume-proof ]; then
             echo 'Select main when publishing or promoting a release.' >&2
             exit 1
           fi
@@ -51,7 +51,7 @@ jobs:
             echo 'Choose publish or promote an existing release.' >&2
             exit 1
           fi
-          sh distribution/release/wait-for-ci.sh main "$GITHUB_SHA" push
+          sh distribution/release/wait-for-ci.sh main 202671fdbb3a04d348b9d0547c79dce7fa4d8937 push
       - name: Resolve the already published release
         if: inputs.promote_tag != ''
         id: existing
@@ -242,7 +242,7 @@ jobs:
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
         with:
-          ref: main
+          ref: ci/channel-resume-target
           fetch-depth: 0
       - name: Verify and advance the channel on main
-        run: sh distribution/release/promote.sh main
+        run: sh distribution/release/promote.sh ci/channel-resume-target

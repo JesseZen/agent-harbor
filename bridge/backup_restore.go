@@ -88,6 +88,7 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	list := backupListOptions{
 		Repository: opts.Repository, PasswordFile: opts.PasswordFile, PasswordFromStdin: opts.PasswordFromStdin,
 		RcloneConfig: opts.RcloneConfig, OCITokenFile: opts.OCITokenFile,
+		s3Environment: opts.s3Environment,
 	}
 	manifest, id, err := restoreReadManifestHook(ctx, opts.Snapshot, list)
 	if err != nil {
@@ -434,7 +435,7 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		return result, tx.switchState()
 	}
 	if tx.fresh {
-		tx.journal.FreshResult = freshRestoreReceipt(result)
+		tx.journal.FreshResult = &result
 		if err := advanceFreshRestoreJob(root, opts.freshJobID, freshRestoreSwitching); err != nil {
 			return result, err
 		}
@@ -446,7 +447,6 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 			before := len(result.Warnings)
 			rebind.installHooks(ctx, root, &result)
 			if len(result.Warnings) != before {
-				tx.journal.FreshResult = freshRestoreReceipt(result)
 				if err := updateReplaceRestoreJournal(tx.stage, tx.journal); err != nil {
 					return result, err
 				}

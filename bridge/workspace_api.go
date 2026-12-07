@@ -26,8 +26,9 @@ const workspaceRequestLimit = 4 << 20
 var errWorkspaceDelivery = errors.New("workspace response was interrupted")
 
 type workspaceRestoreSubmission struct {
-	Request  freshRestoreRequest `json:"request"`
-	Password []byte              `json:"password,omitempty"`
+	Request       freshRestoreRequest `json:"request"`
+	Password      []byte              `json:"password,omitempty"`
+	S3Environment map[string]string   `json:"s3_environment"`
 }
 
 type workspaceRestoreResponse struct {
@@ -35,6 +36,7 @@ type workspaceRestoreResponse struct {
 	Request *freshRestoreRequest  `json:"request,omitempty"`
 	Error   string                `json:"error,omitempty"`
 	Busy    bool                  `json:"busy,omitempty"`
+	Missing bool                  `json:"missing,omitempty"`
 }
 
 func workspaceServiceSocket(root string) (string, error) {
@@ -63,6 +65,7 @@ func workspaceRestoreHandler(service workspaceRestoreService) *http.ServeMux {
 		if err != nil {
 			response.Error = err.Error()
 			response.Busy = errors.Is(err, errFreshRestoreBusy)
+			response.Missing = errors.Is(err, errRestoreOperationNotFound)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(response)
@@ -90,6 +93,11 @@ func workspaceRestoreHandler(service workspaceRestoreService) *http.ServeMux {
 			return
 		}
 		body.Request.PasswordFromStdin = body.Password
+		if !validWorkspaceS3Environment(body.S3Environment) {
+			reply(w, freshRestoreJobStatus{}, errors.New("invalid workspace restore S3 environment"))
+			return
+		}
+		body.Request.s3Environment = body.S3Environment
 		job, err := service.StartFreshRestore(body.Request)
 		reply(w, job, err)
 	})
@@ -274,7 +282,7 @@ func callWorkspaceEndpoint(ctx context.Context, socket, path, operationID string
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("workspace service returned HTTP %d", resp.StatusCode)
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, workspaceRequestLimit)).Decode(result); err != nil {
+	if err := json.NewDecoder(resp.Body).Decode(result); err != nil {
 		return errors.Join(errWorkspaceDelivery, err)
 	}
 	return nil
@@ -293,6 +301,9 @@ func callWorkspaceRestore(ctx context.Context, socket, operationID string, submi
 	if result.Busy {
 		return result.Job, errFreshRestoreBusy
 	}
+	if result.Missing {
+		return result.Job, errRestoreOperationNotFound
+	}
 	if result.Error != "" {
 		return result.Job, errors.New(result.Error)
 	}
@@ -302,7 +313,7 @@ func callWorkspaceRestore(ctx context.Context, socket, operationID string, submi
 type workspaceAppService struct{ harborService }
 
 func (workspaceAppService) StartFreshRestore(req freshRestoreRequest) (freshRestoreJobStatus, error) {
-	return requestWorkspaceRestore("", &workspaceRestoreSubmission{Request: req, Password: req.PasswordFromStdin})
+	return submitWorkspaceRestore(context.Background(), req)
 }
 
 func (workspaceAppService) FreshRestoreStatus() (freshRestoreJobStatus, error) {
@@ -310,17 +321,33 @@ func (workspaceAppService) FreshRestoreStatus() (freshRestoreJobStatus, error) {
 }
 
 func requestWorkspaceRestore(operationID string, submission *workspaceRestoreSubmission) (freshRestoreJobStatus, error) {
+	return requestWorkspaceRestoreContext(context.Background(), operationID, submission)
+}
+
+func submitWorkspaceRestore(ctx context.Context, req freshRestoreRequest) (freshRestoreJobStatus, error) {
+	submission := workspaceRestoreSubmission{Request: req, Password: req.PasswordFromStdin}
+	if _, scoped, err := parseWorkspaceS3(req.Repository); err == nil && scoped {
+		submission.S3Environment = readWorkspaceS3Environment()
+	}
+	job, err := requestWorkspaceRestoreContext(ctx, "", &submission)
+	if errors.Is(err, errWorkspaceDelivery) && ctx.Err() == nil {
+		return requestWorkspaceRestoreContext(ctx, "", &submission)
+	}
+	return job, err
+}
+
+func requestWorkspaceRestoreContext(ctx context.Context, operationID string, submission *workspaceRestoreSubmission) (freshRestoreJobStatus, error) {
 	root, err := bridgeHome()
 	if err != nil {
 		return freshRestoreJobStatus{}, err
 	}
-	start, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	start, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	socket, err := connectWorkspaceService(start, root)
 	if err != nil {
 		return freshRestoreJobStatus{}, err
 	}
-	request, cancelRequest := context.WithTimeout(context.Background(), 15*time.Second)
+	request, cancelRequest := context.WithTimeout(ctx, 15*time.Second)
 	defer cancelRequest()
 	return callWorkspaceRestore(request, socket, operationID, submission)
 }

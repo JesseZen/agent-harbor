@@ -184,7 +184,7 @@ func (t *restoreTransaction) prepareSwitch(result restoreResult, jobID string, p
 		Phase: "switching", TargetWorkspaceID: result.TargetWorkspaceID,
 	}
 	if t.fresh {
-		journal.FreshResult = freshRestoreReceipt(result)
+		journal.FreshResult = &result
 	} else {
 		if err := restoreCheckPath(filepath.Join(t.root, replaceArchivesRel)); err != nil {
 			return err

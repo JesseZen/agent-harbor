@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 )
 
 func restoreCommand(args []string) error {
@@ -49,6 +50,7 @@ func runRestoreCommand(args []string, stdin io.Reader, stdout io.Writer) error {
 	flags.BoolVar(&opts.SkipPreSnapshot, "skip-pre-snapshot", false, "skip the safety snapshot before same-workspace rollback")
 	flags.BoolVar(&opts.DryRun, "dry-run", false, "read the manifest and preview the restore without extracting files")
 	flags.BoolVar(&opts.Confirmed, "yes", false, "confirm the restore and any requested overwrites")
+	operation := flags.String("operation-id", "", "Submit or rejoin a cross-host restore with this operation ID")
 	jsonOutput := flags.Bool("json", false, "print the restore result as JSON")
 	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
 		fmt.Fprintln(stdout, "Usage: ah restore [options]")
@@ -60,6 +62,9 @@ func runRestoreCommand(args []string, stdin io.Reader, stdout io.Writer) error {
 	}
 	if flags.NArg() != 0 {
 		return errors.New("usage: ah restore [options]; see ah restore --help")
+	}
+	if *operation != "" && (!validID(*operation) || opts.DryRun || !opts.Confirmed) {
+		return errors.New("--operation-id requires 32 lowercase hexadecimal characters and a confirmed restore")
 	}
 	if *passwordStdin {
 		if opts.PasswordFile != "" {
@@ -78,7 +83,7 @@ func runRestoreCommand(args []string, stdin io.Reader, stdout io.Writer) error {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-	result, err := (harborService{}).RestoreWorkspace(ctx, opts)
+	result, err := runWorkspaceRestore(ctx, opts, *operation)
 	if err != nil {
 		return err
 	}
@@ -108,6 +113,118 @@ func runRestoreCommand(args []string, stdin io.Reader, stdout io.Writer) error {
 		fmt.Fprintf(stdout, "Manual step: %s\n", step)
 	}
 	return nil
+}
+
+func runWorkspaceRestore(ctx context.Context, opts restoreOptions, operation string) (restoreResult, error) {
+	service := harborService{}
+	if opts.DryRun || !opts.Confirmed {
+		return service.RestoreWorkspace(ctx, opts)
+	}
+	_, isolated, err := parseWorkspaceS3(opts.Repository)
+	if err != nil {
+		return restoreResult{}, err
+	}
+	if !isolated {
+		if operation != "" {
+			return restoreResult{}, errors.New("--operation-id requires a cross-host restore from an isolated S3 repository")
+		}
+		return service.RestoreWorkspace(ctx, opts)
+	}
+	root, err := bridgeHome()
+	if err != nil {
+		return restoreResult{}, err
+	}
+	if err := restoreCheckPath(root); err != nil {
+		return restoreResult{}, err
+	}
+	req := freshRestoreRequest{
+		OperationID: operation, SnapshotSelector: strings.ToLower(opts.Snapshot), Repository: opts.Repository,
+		PasswordFile: opts.PasswordFile, PasswordFromStdin: opts.PasswordFromStdin, SavePassword: opts.SavePassword,
+		RcloneConfig: opts.RcloneConfig, OCITokenFile: opts.OCITokenFile, SaveOCITokenFile: opts.SaveOCITokenFile,
+		MapDirs: opts.MapDirs, ProjectsRoot: opts.ProjectsRoot, HarborOnly: opts.HarborOnly,
+		OverwriteProjects: opts.OverwriteProjects, OverwriteShared: opts.OverwriteShared, StopRunning: opts.StopRunning,
+	}
+	if req.PasswordFile == "" && len(req.PasswordFromStdin) == 0 {
+		req.PasswordFile = backupPasswordPath(root, "")
+	}
+	if operation != "" {
+		// A replay must use the persisted snapshot and plan, even if the
+		// repository is unavailable or "latest" now points elsewhere.
+		if _, err := os.Lstat(workspaceStatePath(root)); err == nil {
+			job, err := requestWorkspaceRestoreContext(ctx, operation, nil)
+			if err == nil {
+				if job.JobID != operation || job.Request == nil {
+					return restoreResult{}, errors.New("workspace restore returned a different operation")
+				}
+				req.SnapshotID, req.ExpectedProjectTargets = job.Request.SnapshotID, job.Request.ExpectedProjectTargets
+				if err := matchFreshRestoreRequest(*job.Request, req); err != nil {
+					return restoreResult{}, err
+				}
+				return waitWorkspaceRestore(ctx, job)
+			}
+			if !errors.Is(err, errRestoreOperationNotFound) {
+				return restoreResult{}, err
+			}
+		} else if !os.IsNotExist(err) {
+			return restoreResult{}, err
+		}
+	}
+	previewOpts := opts
+	previewOpts.DryRun = true
+	preview, err := service.RestoreWorkspace(ctx, previewOpts)
+	if err != nil {
+		return restoreResult{}, err
+	}
+	if preview.Mode != restoreCrossHost {
+		if operation != "" {
+			return restoreResult{}, errors.New("--operation-id requires a cross-host restore")
+		}
+		opts.Snapshot = preview.SnapshotID
+		return service.RestoreWorkspace(ctx, opts)
+	}
+	if operation == "" {
+		req.OperationID, err = opaqueProfileID()
+		if err != nil {
+			return restoreResult{}, err
+		}
+	}
+	req.SnapshotID = preview.SnapshotID
+	req.ExpectedProjectTargets = append([]restoreProjectPlan{}, preview.Projects...)
+	if err := ensureHomeForOpen(root, true); err != nil {
+		return restoreResult{}, err
+	}
+	job, err := submitWorkspaceRestore(ctx, req)
+	if err != nil {
+		return restoreResult{}, fmt.Errorf("restore operation %s: %w", req.OperationID, err)
+	}
+	return waitWorkspaceRestore(ctx, job)
+}
+
+func waitWorkspaceRestore(ctx context.Context, job freshRestoreJobStatus) (restoreResult, error) {
+	ticker := time.NewTicker(350 * time.Millisecond)
+	defer ticker.Stop()
+	for job.running() {
+		select {
+		case <-ctx.Done():
+			return restoreResult{}, fmt.Errorf("waiting for restore operation %s: %w", job.JobID, ctx.Err())
+		case <-ticker.C:
+		}
+		next, err := requestWorkspaceRestoreContext(ctx, job.JobID, nil)
+		if errors.Is(err, errWorkspaceDelivery) && ctx.Err() == nil {
+			continue
+		}
+		if err != nil {
+			return restoreResult{}, fmt.Errorf("reading restore operation %s: %w", job.JobID, err)
+		}
+		job = next
+	}
+	if job.Phase == freshRestoreCommitted && job.Result != nil {
+		return *job.Result, nil
+	}
+	if job.Error != "" {
+		return restoreResult{}, fmt.Errorf("restore operation %s: %s", job.JobID, job.Error)
+	}
+	return restoreResult{}, errors.New("workspace restore finished without a receipt")
 }
 
 func backupDaemonCommand(args []string) error {

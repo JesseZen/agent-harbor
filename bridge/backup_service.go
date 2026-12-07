@@ -854,7 +854,7 @@ func backupReader(opts backupListOptions) (backupRestic, error) {
 	if name, _, _ := parseBackupPluginRepository(cfg.Repository); name == "oci" && opts.OCITokenFile != "" {
 		values["OCI_TOKEN_FILE"] = opts.OCITokenFile
 	}
-	return newBackupResticWithBackendEnv(root, cfg, opts.PasswordFromStdin, values)
+	return newBackupResticWithEnv(root, cfg, opts.PasswordFromStdin, values, opts.s3Environment)
 }
 
 func selectBackupReadConfig(cfg backupConfig, opts backupListOptions) backupConfig {
@@ -906,7 +906,9 @@ func (r freshRestoreRequest) options(dryRun bool) restoreOptions {
 		PasswordFromStdin: r.PasswordFromStdin, SavePassword: r.SavePassword,
 		RcloneConfig: r.RcloneConfig, OCITokenFile: r.OCITokenFile, SaveOCITokenFile: r.SaveOCITokenFile,
 		MapDirs: r.MapDirs, HarborOnly: r.HarborOnly, OverwriteProjects: r.OverwriteProjects,
+		ProjectsRoot: r.ProjectsRoot, OverwriteShared: r.OverwriteShared, StopRunning: r.StopRunning,
 		RequireCrossHost: true, DryRun: dryRun, Confirmed: !dryRun, expectedFreshProjects: r.ExpectedProjectTargets,
+		s3Environment: r.s3Environment,
 	}
 }
 

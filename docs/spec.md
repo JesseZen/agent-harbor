@@ -212,8 +212,11 @@ switch must be rolled back or published. The committed receipt and restored
 workspace state become visible in one transaction. First-run restore submissions
 and status use a workspace-owned Unix socket. Use
 `ah workspace restore-status [OPERATION_ID]` to read task status locally or
-with `--machine`. Repository passwords entered for the task are held in memory
-and passed to its worker on stdin.
+with `--machine`. A confirmed `ah restore` from an isolated S3 repository
+into a fresh workspace submits to the same service. Use `--operation-id ID`
+to rejoin the original CLI restore. The original full snapshot ID is kept
+even when the caller used `latest`. Repository passwords and caller S3
+environment credentials are held in memory and passed to the worker on stdin.
 
 New workspaces and cross-host restores store their live Session records in the
 same SQLite database as the workspace operations. A restore stages rebound

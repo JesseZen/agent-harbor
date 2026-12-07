@@ -14,8 +14,9 @@ import (
 )
 
 var (
-	errFreshRestoreBusy   = errors.New("a first-run restore is already running")
-	errFreshRestoreTarget = errors.New("first-run restore requires an empty pending Harbor workspace")
+	errFreshRestoreBusy         = errors.New("a first-run restore is already running")
+	errFreshRestoreTarget       = errors.New("first-run restore requires an empty pending Harbor workspace")
+	errRestoreOperationNotFound = errors.New("restore operation was not found")
 )
 
 type freshRestoreJob struct {
@@ -173,18 +174,25 @@ func replayFreshRestore(root string, req freshRestoreRequest) (freshRestoreJobSt
 	if err != nil {
 		return freshRestoreJobStatus{}, false, err
 	}
-	saved, err := json.Marshal(job.Request)
-	if err != nil {
+	if err := matchFreshRestoreRequest(job.Request, req); err != nil {
 		return freshRestoreJobStatus{}, false, err
-	}
-	incoming, err := json.Marshal(req)
-	if err != nil {
-		return freshRestoreJobStatus{}, false, err
-	}
-	if !bytes.Equal(saved, incoming) {
-		return freshRestoreJobStatus{}, false, errors.New("restore operation ID already belongs to a different request")
 	}
 	return job.status(), true, nil
+}
+
+func matchFreshRestoreRequest(stored, submitted freshRestoreRequest) error {
+	saved, err := json.Marshal(stored)
+	if err != nil {
+		return err
+	}
+	incoming, err := json.Marshal(submitted)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(saved, incoming) {
+		return errors.New("restore operation ID already belongs to a different request")
+	}
+	return nil
 }
 
 func (harborService) StartFreshRestore(req freshRestoreRequest) (freshRestoreJobStatus, error) {
@@ -249,8 +257,9 @@ func (harborService) StartFreshRestore(req freshRestoreRequest) (freshRestoreJob
 		}
 		req.OperationID = id
 	}
-	password := req.PasswordFromStdin
+	input := freshRestoreWorkerInput{Password: req.PasswordFromStdin, S3Environment: req.s3Environment}
 	req.PasswordFromStdin = nil
+	req.s3Environment = nil
 	job := freshRestoreJob{freshRestoreJobStatus: freshRestoreJobStatus{JobID: id, Phase: freshRestoreChecking}, Request: req}
 	record.JobID = id
 	if err := writeWorkspaceState(root, func(tx *sql.Tx) error {
@@ -261,14 +270,19 @@ func (harborService) StartFreshRestore(req freshRestoreRequest) (freshRestoreJob
 	}); err != nil {
 		return freshRestoreJobStatus{}, err
 	}
-	if err := launchFreshRestoreProcess(root, id, lease, password); err != nil {
+	if err := launchFreshRestoreProcess(root, id, lease, input); err != nil {
 		job.Phase, job.Error = freshRestoreFailed, err.Error()
 		return job.status(), errors.Join(err, writeFreshRestoreJob(root, job))
 	}
 	return job.status(), nil
 }
 
-func launchFreshRestoreProcess(root, id string, lease *os.File, password []byte) error {
+type freshRestoreWorkerInput struct {
+	Password      []byte
+	S3Environment map[string]string
+}
+
+func launchFreshRestoreProcess(root, id string, lease *os.File, input freshRestoreWorkerInput) error {
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		return err
@@ -279,8 +293,7 @@ func launchFreshRestoreProcess(root, id string, lease *os.File, password []byte)
 		return err
 	}
 	_ = reader.Close()
-	_, err = writer.Write(password)
-	return err
+	return json.NewEncoder(writer).Encode(input)
 }
 
 func runFreshRestoreWorker(args []string) error {
@@ -307,16 +320,18 @@ func runFreshRestoreWorker(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	defer stop()
-	password, runErr := io.ReadAll(io.LimitReader(os.Stdin, 4097))
-	defer clear(password)
-	if runErr == nil && len(password) == 0 && job.Request.PasswordFile == "" {
+	var input freshRestoreWorkerInput
+	runErr := json.NewDecoder(io.LimitReader(os.Stdin, workspaceRequestLimit)).Decode(&input)
+	defer func() { clear(input.Password) }()
+	if runErr == nil && len(input.Password) == 0 && job.Request.PasswordFile == "" {
 		runErr = errors.New("first-run restore worker did not receive a repository password")
 	}
 	if runErr == nil {
 		opts := job.Request.options(false)
-		if len(password) != 0 {
-			opts.PasswordFromStdin = password
+		if len(input.Password) != 0 {
+			opts.PasswordFromStdin = input.Password
 		}
+		opts.s3Environment = input.S3Environment
 		opts.freshJobID = job.JobID
 		_, runErr = (harborService{}).RestoreWorkspace(ctx, opts)
 	}
@@ -348,7 +363,7 @@ func (h harborService) FreshRestoreOperationStatus(id string) (freshRestoreJobSt
 	}
 	job, err := findFreshRestoreJob(root, id)
 	if os.IsNotExist(err) || errors.Is(err, sql.ErrNoRows) {
-		return freshRestoreJobStatus{}, errors.New("restore operation was not found")
+		return freshRestoreJobStatus{}, errRestoreOperationNotFound
 	}
 	if err != nil || !job.running() {
 		return job.status(), err
@@ -442,11 +457,6 @@ func recoverFreshRestoreStage(root, stage, jobID string) error {
 		return err
 	}
 	return tx.recoverFreshJournal(context.Background(), journal, jobID)
-}
-
-func freshRestoreReceipt(result restoreResult) *restoreResult {
-	result.Manifest = nil
-	return &result
 }
 
 func publishFreshRestoreReceipt(root, id string, result *restoreResult) error {

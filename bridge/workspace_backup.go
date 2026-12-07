@@ -28,6 +28,25 @@ type workspaceBackupRequest struct {
 
 var workspaceS3EnvironmentKeys = [...]string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_DEFAULT_REGION", "AWS_SESSION_TOKEN", "AWS_REGION"}
 
+func readWorkspaceS3Environment() map[string]string {
+	env := make(map[string]string)
+	for _, key := range workspaceS3EnvironmentKeys {
+		if value, present := os.LookupEnv(key); present {
+			env[key] = value
+		}
+	}
+	return env
+}
+
+func validWorkspaceS3Environment(env map[string]string) bool {
+	for key, value := range env {
+		if !slices.Contains(workspaceS3EnvironmentKeys[:], key) || strings.ContainsAny(value, "\r\n\x00") {
+			return false
+		}
+	}
+	return true
+}
+
 func workspaceS3EnvironmentRequired(key string) bool {
 	return key == "AWS_ACCESS_KEY_ID" || key == "AWS_SECRET_ACCESS_KEY" || key == "AWS_DEFAULT_REGION"
 }
@@ -380,11 +399,9 @@ func (q *workspaceBackupQueue) register(mux *http.ServeMux, root string, wake ch
 			reply(w, workspaceBackupJob{}, errors.New("invalid workspace backup request"))
 			return
 		}
-		for key, value := range request.Environment {
-			if !slices.Contains(workspaceS3EnvironmentKeys[:], key) || strings.ContainsAny(value, "\r\n\x00") {
-				reply(w, workspaceBackupJob{}, errors.New("invalid workspace backup S3 environment"))
-				return
-			}
+		if !validWorkspaceS3Environment(request.Environment) {
+			reply(w, workspaceBackupJob{}, errors.New("invalid workspace backup S3 environment"))
+			return
 		}
 		q.mu.Lock()
 		job, err := submitWorkspaceBackup(root, request)
@@ -419,13 +436,7 @@ func callWorkspaceBackup(ctx context.Context, endpoint, operation string, submit
 	}
 	var payload any
 	if submitted != nil {
-		env := make(map[string]string)
-		for _, key := range workspaceS3EnvironmentKeys {
-			if value, present := os.LookupEnv(key); present {
-				env[key] = value
-			}
-		}
-		payload = workspaceBackupSubmission{workspaceBackupRequest: *submitted, Environment: env}
+		payload = workspaceBackupSubmission{workspaceBackupRequest: *submitted, Environment: readWorkspaceS3Environment()}
 	}
 	request, cancelRequest := context.WithTimeout(ctx, 15*time.Second)
 	defer cancelRequest()

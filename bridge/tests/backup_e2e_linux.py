@@ -13,6 +13,7 @@ import pathlib
 import platform
 import pty
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -605,6 +606,23 @@ def start_workspace_service(harbor, env, project, bridge):
         raise
 
 
+def stop_bootstrapped_workspace_service(harbor, bridge):
+    with socket.socket(socket.AF_UNIX) as probe:
+        if probe.connect_ex(str(bridge / "runtime/workspace.sock")) != 0:
+            return
+        pid, uid, _ = struct.unpack("3i", probe.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+    assert uid == os.getuid(), "unexpected workspace service user"
+    with contextlib.closing(os.fdopen(os.pidfd_open(pid), "rb")) as peer:
+        process = pathlib.Path(f"/proc/{pid}")
+        assert (process / "exe").resolve(strict=True) == harbor, "unexpected workspace service executable"
+        assert (process / "cmdline").read_bytes().split(b"\x00")[1:2] == [b"_workspace-service"]
+        assert os.fsencode(f"AGENT_HARBOR_BRIDGE_HOME={bridge}") in (process / "environ").read_bytes().split(b"\x00")
+        signal.pidfd_send_signal(peer.fileno(), signal.SIGTERM)
+        exiting = select.poll()
+        exiting.register(peer, select.POLLIN)
+        assert exiting.poll(10000), "owned workspace service did not exit"
+
+
 def interrupt_before_publication(harbor, restic, env, project, fixture, bridge):
     marker = fixture / "unpublished-snapshot-id"
     resume = fixture / "release-restic-dump"
@@ -813,6 +831,8 @@ def main():
     harbor_bin = None
     source_workspace_service = None
     target_workspace_service = None
+    mapped_workspace_service = None
+    bridge_2 = None
 
     try:
         bin_dir = root / "bin"
@@ -1823,27 +1843,13 @@ def main():
         assert dry_xhost["snapshot_id"] == snap_final_clean, dry_xhost
         assert not (bridge_2 / "sessions.json").exists() and not main_project.exists()
 
-        xhost_res = json.loads(
-            run_cmd(
-                [
-                    harbor_bin,
-                    "restore",
-                    *restore_selection,
-                    "--repo",
-                    cloud_repo,
-                    "--rclone-config",
-                    str(cloud_rclone_conf),
-                    "--password-file",
-                    str(cloud_pw_file),
-                    "--save-password",
-                    "--yes",
-                    "--json",
-                ],
-                env_2,
-                root,
-                timeout=120,
-            ).stdout
-        )
+        restore_args = [harbor_bin, "restore", *restore_selection, "--repo", cloud_repo,
+                        "--rclone-config", str(cloud_rclone_conf), "--password-file", str(cloud_pw_file),
+                        "--save-password", "--yes", "--json"]
+        restore_operation = "fedcba9876543210fedcba9876543210"
+        if args.s3_endpoint:
+            restore_args.extend(["--operation-id", restore_operation])
+        xhost_res = json.loads(run_cmd(restore_args, env_2, root, timeout=120).stdout)
         assert xhost_res["mode"] == "cross_host_restore", xhost_res
         assert xhost_res["snapshot_id"] == snap_final_clean, xhost_res
         target_ws_id = xhost_res["target_workspace_id"]
@@ -1859,7 +1865,17 @@ def main():
 
         # Single-writer guard: accidental `ah backup now` MUST fail until `--allow-new-writer` is passed.
         if args.s3_endpoint:
+            stop_bootstrapped_workspace_service(harbor_bin, bridge_2)
             target_workspace_service = start_workspace_service(harbor_bin, env_2, main_project, bridge_2)
+            # The replacement service starts with invalid credentials, and the
+            # replay caller cannot start restic. The recorded result is enough.
+            replay_env = dict(env_2, AGENT_HARBOR_RESTIC_BIN=str(root / "absent-restic"))
+            status = json.loads(run_cmd([harbor_bin, "workspace", "restore-status", restore_operation], replay_env, root).stdout)
+            assert status["phase"] == "committed" and status["result"] == xhost_res, status
+            assert json.loads(run_cmd(restore_args, replay_env, root).stdout) == xhost_res
+            conflict = run_cmd([*restore_args, "--harbor-only"], replay_env, root, check=False)
+            assert conflict.returncode != 0 and "already belongs to a different request" in conflict.stderr, conflict
+            print("PASS S3: CLI restore receipt recovered after restarting the workspace service", flush=True)
         blocked_write = run_cmd([harbor_bin, "backup", "now", "--json"], env_2, main_project, check=False, timeout=60)
         assert blocked_write.returncode != 0, "backup now must fail on restored host while write_authorized=false"
         assert "allow-new-writer" in (blocked_write.stderr + blocked_write.stdout).lower(), (
@@ -2012,6 +2028,8 @@ def main():
         remote_ws_id = remote_prep["id"]
         assert remote_ws_id and len(remote_ws_id) == 32, remote_prep
         assert (bridge_3 / "remote-context.json").is_file(), "remote prepare did not write remote-context.json"
+        if args.s3_endpoint:
+            mapped_workspace_service = start_workspace_service(ws3_bin_dir / "agent-harbor", env_3, root, bridge_3)
 
         mapped_project = root / "project-alpha-relocated"
         mapped_res = json.loads(
@@ -2057,6 +2075,9 @@ def main():
     finally:
         stop_workspace_service(source_workspace_service)
         stop_workspace_service(target_workspace_service)
+        stop_workspace_service(mapped_workspace_service)
+        if bridge_2 is not None and args.s3_endpoint:
+            stop_bootstrapped_workspace_service(harbor_bin, bridge_2)
         # Clean up strictly fixture-owned Herdr workspace, PTY process, loopback servers, and temp dir.
         if ssd_recorded_socket[0] is not None and ssd_env is not None and ssd_bridge is not None and harbor_bin is not None:
             try:

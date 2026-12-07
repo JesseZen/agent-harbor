@@ -270,6 +270,7 @@ type backupListOptions struct {
 	IncludeIncomplete bool
 	WorkspaceHistory  bool
 	noLock            bool
+	s3Environment     map[string]string
 }
 
 type backupPruneOptions struct {
@@ -323,6 +324,7 @@ type restoreOptions struct {
 	backendProtected          backupPaths
 	freshJobID                string
 	expectedFreshProjects     []restoreProjectPlan
+	s3Environment             map[string]string
 }
 
 type restoreResult struct {
@@ -353,6 +355,7 @@ type restoreResult struct {
 type freshRestoreRequest struct {
 	OperationID            string               `json:"operation_id,omitempty"`
 	SnapshotID             string               `json:"snapshot_id"`
+	SnapshotSelector       string               `json:"snapshot_selector,omitempty"`
 	Repository             string               `json:"repository"`
 	PasswordFile           string               `json:"password_file,omitempty"`
 	PasswordFromStdin      []byte               `json:"-"`
@@ -361,9 +364,13 @@ type freshRestoreRequest struct {
 	OCITokenFile           string               `json:"oci_token_file,omitempty"`
 	SaveOCITokenFile       bool                 `json:"save_oci_token_file,omitempty"`
 	MapDirs                map[string]string    `json:"map_dirs,omitempty"`
+	ProjectsRoot           string               `json:"projects_root,omitempty"`
 	HarborOnly             bool                 `json:"harbor_only,omitempty"`
 	OverwriteProjects      bool                 `json:"overwrite_projects,omitempty"`
+	OverwriteShared        bool                 `json:"overwrite_shared,omitempty"`
+	StopRunning            bool                 `json:"stop_running,omitempty"`
 	ExpectedProjectTargets []restoreProjectPlan `json:"expected_project_targets"`
+	s3Environment          map[string]string
 }
 
 type freshRestorePreview struct {

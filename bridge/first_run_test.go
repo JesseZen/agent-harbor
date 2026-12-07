@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -641,4 +643,102 @@ func TestFreshRestoreDetachedCrashAndReceipt(t *testing.T) {
 		t.Fatalf("read receipt lost its result: %+v / %v", status, err)
 	}
 	freshTestAbsent(t, discard)
+}
+
+func TestFreshRestoreCLIRejoinsStoredLatestWithoutReadingRepository(t *testing.T) {
+	base, root, _ := backupRestoreFixture(t)
+	if err := ensureHomeForOpen(root, true); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := scopedS3Repository("s3:https://example.invalid/bucket/checkpoints", restoreFixtureWorkspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := strings.Repeat("1", 32)
+	password := filepath.Join(base, "unavailable-password-file")
+	job := freshRestoreJob{
+		freshRestoreJobStatus: freshRestoreJobStatus{
+			JobID: id, Phase: freshRestoreCommitted,
+			Result: &restoreResult{Mode: restoreCrossHost, SnapshotID: restoreFixtureSnapshot, TargetBridgeHome: root},
+		},
+		Request: freshRestoreRequest{
+			OperationID: id, SnapshotID: restoreFixtureSnapshot, SnapshotSelector: "latest", Repository: repo,
+			PasswordFile: password, HarborOnly: true, ExpectedProjectTargets: []restoreProjectPlan{},
+		},
+	}
+	if err := writeWorkspaceState(root, func(tx *sql.Tx) error {
+		if err := insertFreshRestoreJob(tx, job); err != nil {
+			return err
+		}
+		if err := saveFirstRun(tx, firstRunRecord{State: firstRunRestored, JobID: id}); err != nil {
+			return err
+		}
+		return updateFreshRestoreJob(tx, job)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	startWorkspaceRestoreTestService(t, root)
+	args := []string{"--operation-id", id, "--repo", repo, "--password-file", password, "--harbor-only", "--yes", "--json"}
+	var output bytes.Buffer
+	if err := runRestoreCommand(args, strings.NewReader(""), &output); err != nil {
+		t.Fatal(err)
+	}
+	var result restoreResult
+	if err := json.Unmarshal(output.Bytes(), &result); err != nil || result.SnapshotID != restoreFixtureSnapshot {
+		t.Fatalf("CLI did not return the recorded recovery point: %+v / %v", result, err)
+	}
+	if err := runRestoreCommand(append(args, "--snapshot", restoreFixtureSnapshot), strings.NewReader(""), io.Discard); err == nil ||
+		!strings.Contains(err.Error(), "already belongs to a different request") {
+		t.Fatalf("CLI accepted a different snapshot selector: %v", err)
+	}
+}
+
+func FuzzRestoreOperationBinding(f *testing.F) {
+	f.Add(uint8(0), []byte("new repository password"))
+	f.Add(uint8(1), []byte{})
+	f.Add(uint8(62), []byte("new secret"))
+	f.Fuzz(func(t *testing.T, changes uint8, secret []byte) {
+		stored := freshRestoreRequest{
+			OperationID: strings.Repeat("1", 32), SnapshotID: restoreFixtureSnapshot,
+			SnapshotSelector: "latest", Repository: "s3:https://example.invalid/checkpoints",
+			MapDirs:                map[string]string{"/old/project": "/new/project"},
+			ExpectedProjectTargets: []restoreProjectPlan{{TargetPath: "/new/project", WillWrite: true}},
+		}
+		submitted := stored
+		submitted.PasswordFromStdin = secret
+		submitted.s3Environment = map[string]string{"AWS_SECRET_ACCESS_KEY": string(secret)}
+		if changes&1 != 0 {
+			submitted.SnapshotSelector = restoreFixtureSnapshot
+		}
+		if changes&2 != 0 {
+			submitted.SnapshotID = restoreFixturePreSnapshot
+		}
+		if changes&4 != 0 {
+			submitted.Repository += "-changed"
+		}
+		if changes&8 != 0 {
+			submitted.MapDirs = map[string]string{"/old/project": "/new/elsewhere"}
+		}
+		if changes&16 != 0 {
+			submitted.OverwriteShared = true
+		}
+		if changes&32 != 0 {
+			submitted.ExpectedProjectTargets = []restoreProjectPlan{{TargetPath: "/new/project", WillWrite: false}}
+		}
+		if err := matchFreshRestoreRequest(stored, submitted); (err == nil) != (changes&63 == 0) {
+			t.Fatalf("incorrect binding decision for mask %d: %v", changes&63, err)
+		}
+		data, err := json.Marshal(submitted)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var persisted freshRestoreRequest
+		if err := json.Unmarshal(data, &persisted); err != nil {
+			t.Fatal(err)
+		}
+		if persisted.PasswordFromStdin != nil || persisted.s3Environment != nil ||
+			bytes.Contains(data, []byte("AWS_SECRET_ACCESS_KEY")) || bytes.Contains(data, []byte("PasswordFromStdin")) {
+			t.Fatal("restore operation metadata contains credentials")
+		}
+	})
 }

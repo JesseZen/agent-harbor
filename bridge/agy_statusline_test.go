@@ -28,6 +28,56 @@ func i64ptr(v int64) *int64     { return &v }
 func intptr(v int) *int         { return &v }
 func boolptr(v bool) *bool      { return &v }
 
+func TestAGYStatusLineOutputRate(t *testing.T) {
+	root := t.TempDir()
+	args := []string{"--state-dir", root, "--workspace", "local", "--session", "session", "--run", "run"}
+	start := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	model := &agyStatusLineModel{ID: "gemini", DisplayName: "Gemini"}
+	for _, step := range []struct {
+		second       int
+		state        string
+		conversation string
+		total        *int64
+		wantTPS      int64
+	}{
+		{0, "idle", "a", i64ptr(0), 0},
+		{2, "working", "a", i64ptr(0), 0},
+		{4, "working", "a", i64ptr(40), 20},
+		{5, "tool_use", "a", i64ptr(40), 20},
+		{15, "working", "a", i64ptr(40), 20},
+		{17, "idle", "a", i64ptr(100), 20},
+		{19, "idle", "a", i64ptr(100), 20},
+		{20, "working", "a", i64ptr(100), 20},
+		{22, "idle", "a", i64ptr(130), 15},
+		{23, "idle", "b", i64ptr(130), 0},
+		{24, "working", "b", i64ptr(130), 0},
+		{25, "working", "b", i64ptr(150), 20},
+		{26, "working", "b", i64ptr(110), 0},
+		{27, "working", "b", i64ptr(120), 10},
+		{28, "working", "b", nil, 0},
+		{29, "idle", "b", i64ptr(150), 0},
+	} {
+		body, err := json.Marshal(agyStatusLineInput{
+			ConversationID: step.conversation, AgentState: step.state, Model: model,
+			ContextWindow: &agyStatusLineContext{TotalOutputTokens: step.total}, TerminalWidth: 60,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		now := start.Add(time.Duration(step.second) * time.Second)
+		if err := runAGYStatusLine(t.Context(), args, bytes.NewReader(body), &out, nil, func() time.Time { return now }); err != nil {
+			t.Fatal(err)
+		}
+		footer := ansi.Strip(out.String())
+		want := formatCompactTokenCount(step.wantTPS) + " TPS"
+		if step.wantTPS == 0 && strings.Contains(footer, " TPS") ||
+			step.wantTPS > 0 && !strings.Contains(footer, want) {
+			t.Fatalf("at %ds: expected TPS %d, got %q", step.second, step.wantTPS, footer)
+		}
+	}
+}
+
 func TestAGYStatusLineCacheHitRateEdgeCases(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

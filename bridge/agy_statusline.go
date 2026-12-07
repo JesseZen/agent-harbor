@@ -93,7 +93,7 @@ type agyStatusLineModel struct {
 
 type agyStatusLineContext struct {
 	TotalInputTokens    int64                      `json:"total_input_tokens"`
-	TotalOutputTokens   int64                      `json:"total_output_tokens"`
+	TotalOutputTokens   *int64                     `json:"total_output_tokens"`
 	ContextWindowSize   int64                      `json:"context_window_size"`
 	UsedPercentage      *float64                   `json:"used_percentage"`
 	RemainingPercentage *float64                   `json:"remaining_percentage"`
@@ -122,9 +122,15 @@ type agyContextSnapshot struct {
 	RemainingPercentage *float64 `json:"remaining_percentage,omitempty"`
 	ContextWindowSize   int64    `json:"context_window_size,omitempty"`
 	TotalInputTokens    int64    `json:"total_input_tokens,omitempty"`
-	TotalOutputTokens   int64    `json:"total_output_tokens,omitempty"`
+	TotalOutputTokens   *int64   `json:"total_output_tokens,omitempty"`
 	Exceeds200kTokens   *bool    `json:"exceeds_200k_tokens,omitempty"`
 	AutoCompactOverride string   `json:"auto_compact_override,omitempty"`
+}
+
+type agyOutputRate struct {
+	ActiveTime time.Duration `json:"active_time_ns,omitempty"`
+	TurnTokens int64         `json:"turn_tokens,omitempty"`
+	TPS        int64         `json:"tps,omitempty"`
 }
 
 type agyCacheSnapshot struct {
@@ -164,6 +170,7 @@ type agyStatusSnapshot struct {
 	TaskCount           int                       `json:"task_count,omitempty"`
 	Model               *agyStatusLineModel       `json:"model,omitempty"`
 	Context             *agyContextSnapshot       `json:"context,omitempty"`
+	OutputRate          agyOutputRate             `json:"output_rate,omitzero"`
 	Cache               agyCacheSnapshot          `json:"cache"`
 	Quota               map[string]agyQuotaBucket `json:"quota,omitempty"`
 	Email               string                    `json:"email,omitempty"`
@@ -402,7 +409,7 @@ func buildAGYStatusSnapshotWithPrev(workspaceID, sessionID, runToken string, in 
 			if in.ContextWindow.TotalInputTokens >= 0 {
 				ctxSnap.TotalInputTokens = in.ContextWindow.TotalInputTokens
 			}
-			if in.ContextWindow.TotalOutputTokens >= 0 {
+			if in.ContextWindow.TotalOutputTokens != nil && *in.ContextWindow.TotalOutputTokens >= 0 {
 				ctxSnap.TotalOutputTokens = in.ContextWindow.TotalOutputTokens
 			}
 		}
@@ -415,6 +422,7 @@ func buildAGYStatusSnapshotWithPrev(workspaceID, sessionID, runToken string, in 
 		}
 		snap.Context = ctxSnap
 	}
+	snap.OutputRate = measureAGYOutputRate(snap, prev)
 	if len(in.Quota) > 0 {
 		quota := make(map[string]agyQuotaBucket, len(in.Quota))
 		for key, bucket := range in.Quota {
@@ -447,6 +455,35 @@ func buildAGYStatusSnapshotWithPrev(workspaceID, sessionID, runToken string, in 
 		}
 	}
 	return snap
+}
+
+func measureAGYOutputRate(snap agyStatusSnapshot, prev *agyStatusSnapshot) agyOutputRate {
+	if prev == nil || snap.ConversationID == "" || snap.ConversationID != prev.ConversationID ||
+		snap.Model == nil || prev.Model == nil || *snap.Model != *prev.Model ||
+		snap.Context == nil || prev.Context == nil ||
+		snap.Context.TotalOutputTokens == nil || prev.Context.TotalOutputTokens == nil {
+		return agyOutputRate{}
+	}
+	delta := *snap.Context.TotalOutputTokens - *prev.Context.TotalOutputTokens
+	if delta < 0 {
+		return agyOutputRate{}
+	}
+
+	rate := prev.OutputRate
+	// AGY calls the footer on state changes. Count time until the next sample
+	// only when the previous sample was working, including the final update.
+	if prev.AgentState == "working" {
+		rate.ActiveTime += max(0, snap.UpdatedAt.Sub(prev.UpdatedAt))
+	}
+	if delta > 0 && rate.ActiveTime > 0 {
+		rate.TurnTokens += delta
+		seconds := max(time.Second, rate.ActiveTime).Seconds()
+		rate.TPS = max(1, int64(math.Round(float64(rate.TurnTokens)/seconds)))
+	}
+	if !isBusyAGYAgentState(snap.AgentState) {
+		rate.ActiveTime, rate.TurnTokens = 0, 0
+	}
+	return rate
 }
 
 func clampFloat(v, minV, maxV float64) float64 {
@@ -1470,6 +1507,9 @@ func renderAGYStatusLine(snap agyStatusSnapshot, terminalWidth int, noColor, asc
 		segments = append(segments, agyPaintRGB(agyRGBLabel, "cache ", noColor)+agyPaintRGB(agyRGBSep, unknownDash, noColor))
 	} else {
 		segments = append(segments, agyPaintRGB(agyRGBLabel, "cache ", noColor)+agyPaintRGB(agyRGBCache, cacheSummary, noColor))
+	}
+	if snap.OutputRate.TPS > 0 {
+		segments = append(segments, agyPaintRGB(agyRGBActivity, formatCompactTokenCount(snap.OutputRate.TPS)+" TPS", noColor))
 	}
 
 	// 7. Active model's Quota (`gemini 5h 96% / 7d 92%` + any credit/extra buckets)

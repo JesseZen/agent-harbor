@@ -8,6 +8,28 @@ import (
 	"time"
 )
 
+func BenchmarkRestoreMappedPath(b *testing.B) {
+	const projects = 2000
+	mappings := make(map[string]string, projects)
+	paths := make([]string, projects)
+	for index := range paths {
+		source := fmt.Sprintf("/source/project-%d", index)
+		mappings[source] = fmt.Sprintf("/target/project-%d", index)
+		paths[index] = filepath.Join(source, "nested", "work")
+	}
+	for _, implementation := range []struct {
+		name    string
+		mapPath func(string, map[string]string) (string, bool)
+	}{{"scan", scanRestorePathMapping}, {"ancestors", resolveRestorePathMapping}} {
+		b.Run(implementation.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; b.Loop(); i++ {
+				implementation.mapPath(paths[i%len(paths)], mappings)
+			}
+		})
+	}
+}
+
 func workspaceBenchmarkRecords(root string, count int) []session {
 	now := time.Unix(1730000000, 0).UTC()
 	sessions := make([]session, count)

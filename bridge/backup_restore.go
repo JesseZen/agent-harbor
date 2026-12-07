@@ -1014,17 +1014,28 @@ func restoreCanonicalPrefix(path string) string {
 }
 
 func restoreMappedPath(path string, mappings map[string]string) string {
-	var match, target string
-	for from, to := range mappings {
-		if len(from) > len(match) && restoreContains(from, path) {
-			match, target = from, to
+	mapped, _ := resolveRestorePathMapping(path, mappings)
+	return mapped
+}
+
+// Reviewed source paths are clean and absolute. Walking ancestors finds the
+// most specific mapping without scanning the unrelated project bindings.
+func resolveRestorePathMapping(path string, mappings map[string]string) (string, bool) {
+	if len(mappings) != 0 {
+		clean := filepath.Clean(path)
+		for from := clean; ; {
+			if target, exists := mappings[from]; exists {
+				rel, _ := filepath.Rel(from, clean)
+				return filepath.Join(target, rel), true
+			}
+			parent := filepath.Dir(from)
+			if parent == from {
+				break
+			}
+			from = parent
 		}
 	}
-	if match == "" {
-		return path
-	}
-	rel, _ := filepath.Rel(match, path)
-	return filepath.Join(target, rel)
+	return path, false
 }
 
 func planRestoreProjects(opts restoreOptions, m backupManifest, protected []string) ([]restoreProjectPlan, error) {
@@ -1036,11 +1047,7 @@ func planRestoreProjects(opts restoreOptions, m backupManifest, protected []stri
 			return nil, fmt.Errorf("invalid or duplicate project source: %q", p.OriginalPath)
 		}
 		seen[p.OriginalPath] = true
-		target := restoreMappedPath(p.OriginalPath, opts.MapDirs)
-		explicit := false
-		for source := range opts.MapDirs {
-			explicit = explicit || restoreContains(source, p.OriginalPath)
-		}
+		target, explicit := resolveRestorePathMapping(p.OriginalPath, opts.MapDirs)
 		if !explicit && opts.ProjectsRoot != "" {
 			target = filepath.Join(opts.ProjectsRoot, filepath.Base(p.OriginalPath))
 		}

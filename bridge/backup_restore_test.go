@@ -19,6 +19,43 @@ const restoreFixtureSnapshot = "0123456789abcdef0123456789abcdef0123456789abcdef
 const restoreFixturePreSnapshot = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
 const restoreFixtureWorkspace = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
+func scanRestorePathMapping(path string, mappings map[string]string) (string, bool) {
+	var match, target string
+	for from, to := range mappings {
+		if len(from) > len(match) && restoreContains(from, path) {
+			match, target = from, to
+		}
+	}
+	if match == "" {
+		return path, false
+	}
+	rel, _ := filepath.Rel(match, path)
+	return filepath.Join(target, rel), true
+}
+
+func FuzzRestorePathMappingMatchesScan(f *testing.F) {
+	f.Add(uint16(10), uint16(10), "src/nested/file", true)
+	f.Add(uint16(1), uint16(10), "../shared", false)
+	f.Add(uint16(10), uint16(1), "", false)
+	f.Fuzz(func(t *testing.T, name, destination uint16, tail string, mapParent bool) {
+		if len(tail) > 512 {
+			return
+		}
+		root := fmt.Sprintf("/work/project-%d", name)
+		target := fmt.Sprintf("/move/project-%d", destination)
+		mappings := map[string]string{root: target, filepath.Join(root, "src"): filepath.Join(target, "sources")}
+		if mapParent {
+			mappings["/work"] = "/moved"
+		}
+		path := root + "/" + tail
+		want, wantMapped := scanRestorePathMapping(path, mappings)
+		got, mapped := resolveRestorePathMapping(path, mappings)
+		if got != want || mapped != wantMapped {
+			t.Fatalf("mapping %q = %q/%v, want %q/%v", path, got, mapped, want, wantMapped)
+		}
+	})
+}
+
 func backupRestoreFixture(t *testing.T) (base, root, home string) {
 	t.Helper()
 	base = t.TempDir()

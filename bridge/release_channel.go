@@ -102,12 +102,11 @@ func (n harborReleaseNotice) details(current string) string {
 }
 
 func harborVersionCommand(args []string) error {
-	switch {
-	case len(args) == 0:
+	if len(args) == 0 || args[0] != "--check" {
 		fmt.Println("agent-harbor-bridge " + version)
 		return nil
-	case len(args) == 1 && args[0] == "--check":
-	default:
+	}
+	if len(args) != 1 {
 		return errors.New("usage: version [--check]")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)

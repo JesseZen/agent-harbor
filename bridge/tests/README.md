@@ -387,6 +387,23 @@ pane's foreground group.
 
 ## Interactive TUI walkthrough
 
+From the repository root, run `./bridge/dev-run.sh` for an empty UI preview,
+`./bridge/dev-run.sh --demo` for the synthetic walkthrough, or
+`./bridge/dev-run.sh --mock /path/to/mock.json` for a custom preview. The script
+uses temporary HOME and Harbor state and runs the test binary with its fake
+application service. Example fixture:
+
+```json
+{
+  "sessions": [
+    {"name": "Review a patch", "client": "codex", "status": "Not started"}
+  ],
+  "codex_accounts": [
+    {"email": "preview@example.test", "plan": "Plus", "http_status": 401}
+  ]
+}
+```
+
 The opt-in walkthrough runs the production Harbor TUI with synthetic accounts,
 sessions, Profiles and gateways. Build it from `bridge/` using
 `GOWORK=off go test -c -o /path/to/isolated/walkthrough.test`. Run the compiled

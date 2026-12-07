@@ -62,4 +62,4 @@ chmod 0755 "$staged"
 mv -f "$staged" "$destination"
 staged=
 printf 'Installed %s\n' "$destination"
-printf '%s\n' 'Restart the development Herdr client with ./bridge/dev-run.sh to load the updated client UI.'
+printf '%s\n' 'Restart the development Herdr client with ./bridge/dev-run.sh --workspace to load the updated client UI.'

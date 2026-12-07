@@ -55,22 +55,33 @@ and reuses Go's build and module caches. GitHub Actions runs the full Go suite
 and the scheduled live upgrade checks. See [development checks](bridge/tests/README.md#development-checks).
 Product runtime and packaging require Herdr, Magpie and a supported native client.
 
-Run `./bridge/dev-run.sh` to build Harbor and open a development workspace.
+Run `./bridge/dev-run.sh` for an empty interactive UI preview. `--demo` loads
+sample data, and `--mock FILE` loads synthetic Sessions and Codex accounts from
+a JSON file. The preview uses a temporary environment and a test-only service.
+See [the walkthrough guide](bridge/tests/README.md#interactive-tui-walkthrough)
+for the fixture format.
+
+Run `./bridge/dev-run.sh --workspace` for a real development workspace.
 On first use, the developer scripts copy the active official package into a
 separate directory for the current Git worktree. Each worktree has its own
 package and Harbor state under
 `${XDG_STATE_HOME:-$HOME/.local/state}/agent-harbor-dev`.
-With no arguments, `dev-run.sh` refreshes opted-in Codex session names before
-opening Harbor. Running pane observers keep their current code.
+Opening the development workspace refreshes opted-in Codex session names.
+Running pane observers keep their current code. To use a prepared development
+package and its workspace, set `AGENT_HARBOR_DEV_COMPANION_DIR` and
+`AGENT_HARBOR_BRIDGE_HOME`.
 
 Run `./bridge/dev-herdr.sh` or `./bridge/dev-magpie.sh` to rebuild a companion
 with the pinned upstream source and Harbor patches in the same development
 package. Build caches are under `${XDG_CACHE_HOME:-$HOME/.cache}/agent-harbor`.
 Restart the development client or gateway to load its new executable.
 
-To use a prepared development package, set `AGENT_HARBOR_DEV_COMPANION_DIR`
-to its directory and set `AGENT_HARBOR_BRIDGE_HOME` to its separate workspace
-state for `dev-run.sh`.
+Run `./bridge/dev-run-live.sh` to replace the active official installation's
+Harbor binary with a local build. It prints the destination and requires an
+interactive `y` before building or changing the installation. New Harbor
+processes use that binary with your regular workspace and accounts. Return to
+the saved release binary with `./bridge/dev-run-live.sh --restore` before
+reinstalling the same release.
 
 Start here when working on the project:
 

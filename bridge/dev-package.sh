@@ -5,6 +5,23 @@ dev_fail() {
   exit 1
 }
 
+dev_active_release() {
+  install_root=${AGENT_HARBOR_INSTALL_ROOT:-"$HOME/.local/share/agent-harbor"}
+  install_root=$(CDPATH='' cd -- "$install_root" 2>/dev/null && pwd -P) || return 1
+  [ ! -L "$install_root/.agent-harbor-distribution" ] &&
+    [ "$(cat "$install_root/.agent-harbor-distribution" 2>/dev/null)" = agent-harbor-distribution-v1 ] &&
+    [ -L "$install_root/current" ] || return 1
+  release_dir=$(CDPATH='' cd -- "$install_root/current" 2>/dev/null && pwd -P) || return 1
+  [ "${release_dir%/*}" = "$install_root/releases" ] &&
+    [ ! -L "$release_dir/.agent-harbor-package" ] &&
+    [ "$(cat "$release_dir/.agent-harbor-package" 2>/dev/null)" = agent-harbor-package-v1 ]
+}
+
+dev_build_harbor() (
+  cd "$bridge_root"
+  GOWORK=off CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "-X main.version=dev-local" -o "$1" .
+)
+
 dev_seed_executable() (
   source=$1
   destination=$2
@@ -36,11 +53,8 @@ dev_prepare_package() {
     for name in agent-harbor herdr magpie; do
       if [ ! -e "$companion_dir/$name" ] && [ ! -L "$companion_dir/$name" ]; then
         if [ -z "$release_dir" ]; then
-          install_root=${AGENT_HARBOR_INSTALL_ROOT:-"$HOME/.local/share/agent-harbor"}
-          release_dir=$(CDPATH='' cd -- "$install_root/current" 2>/dev/null && pwd -P) ||
+          dev_active_release ||
             dev_fail "Install Agent Harbor with the official script to seed this worktree, or set AGENT_HARBOR_DEV_COMPANION_DIR."
-          [ -f "$release_dir/.agent-harbor-package" ] ||
-            dev_fail "Missing official Harbor package at $release_dir"
         fi
         if [ ! -f "$release_dir/$name" ] || [ ! -x "$release_dir/$name" ] || [ -L "$release_dir/$name" ]; then
           dev_fail "Expected a regular executable at $release_dir/$name"

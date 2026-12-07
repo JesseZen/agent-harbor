@@ -598,8 +598,22 @@ func backupRunLocked(ctx context.Context, root string, opts backupRunOptions) (r
 	if err != nil {
 		return result, err
 	}
-	if _, err := r.dumpManifest(ctx, summary.ID, manifestPath, manifest.SourceWorkspaceID); err != nil {
+	stored, err := r.dumpManifest(ctx, summary.ID, manifestPath, manifest.SourceWorkspaceID)
+	if err != nil {
 		return result, err
+	}
+	// Compare the serialized manifests so omitted empty fields have the same
+	// representation in the staged record and the decoded repository copy.
+	stagedJSON, err := json.Marshal(manifest)
+	if err != nil {
+		return result, err
+	}
+	storedJSON, err := json.Marshal(stored)
+	if err != nil {
+		return result, err
+	}
+	if !bytes.Equal(stagedJSON, storedJSON) {
+		return result, errors.New("uploaded workspace manifest differs from the staged checkpoint")
 	}
 	if err := r.run(ctx, nil, "tag", "--add", backupTagComplete, "--remove", backupTagPending, summary.ID); err != nil {
 		return result, err

@@ -591,7 +591,11 @@ case "$cmd" in
     ;;
   dump)
     [ "$2" = "$FAKE_STAGE/manifest.json" ]
-    cat "$FAKE_STATE/manifest.json"
+    if [ "${CHANGED_CHECKPOINT_MANIFEST:-0}" = 1 ]; then
+      sed 's/"sessions_count": [0-9]*/"sessions_count": 17/' "$FAKE_STATE/manifest.json"
+    else
+      cat "$FAKE_STATE/manifest.json"
+    fi
     ;;
   tag)
     [ "$*" = "--add harbor-complete --remove harbor-pending $FAKE_PENDING" ]
@@ -627,10 +631,16 @@ esac
 	if res, err := service.BackupRun(ctx, backupRunOptions{}); err == nil || res.SnapshotID != "" || !strings.Contains(err.Error(), "staged 1") {
 		t.Fatalf("backup without expected project file: %+v, %v", res, err)
 	}
+	t.Setenv("MISSING_PROJECT", "0")
+	t.Setenv("CHANGED_CHECKPOINT_MANIFEST", "1")
+	if res, err := service.BackupRun(ctx, backupRunOptions{}); err == nil || res.SnapshotID != "" ||
+		!strings.Contains(err.Error(), "manifest differs") {
+		t.Fatalf("backup with a different manifest: %+v, %v", res, err)
+	}
+	t.Setenv("CHANGED_CHECKPOINT_MANIFEST", "0")
 	if _, err := os.Stat(filepath.Join(dir, "child", "tagged")); !os.IsNotExist(err) {
 		t.Fatalf("incomplete backup was tagged: %v", err)
 	}
-	t.Setenv("MISSING_PROJECT", "0")
 	res, err := service.BackupRun(ctx, backupRunOptions{ExtraTags: []string{"fixture"}})
 	if err != nil || res.SnapshotID != complete || res.BytesAdded != 9 || res.FilesTotal != 7 {
 		t.Fatalf("completed backup: %+v, %v", res, err)

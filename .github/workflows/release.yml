@@ -236,7 +236,7 @@ jobs:
     name: Verify the default installer
     needs: [plan, promote]
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 10
     env:
       RELEASE_TAG: ${{ needs.plan.outputs.tag }}
     steps:
@@ -247,10 +247,9 @@ jobs:
           mkdir -p "$HOME"
           export PATH="$HOME/.local/bin:$PATH"
           channel="https://raw.githubusercontent.com/$GITHUB_REPOSITORY/release-channel/latest"
-          for attempt in {1..16}; do
-            published=$(curl -fsSL --max-time 10 "$channel" || true)
-            if [ "$published" = "$RELEASE_TAG" ]; then break; fi
-            if [ "$attempt" = 16 ]; then
+          deadline=$((SECONDS + 360))
+          until published=$(curl -fsSL --max-time 10 "$channel") && [ "$published" = "$RELEASE_TAG" ]; do
+            if (( SECONDS >= deadline )); then
               printf 'Expected the default channel to publish %s, got %s\n' "$RELEASE_TAG" "$published" >&2
               exit 1
             fi
@@ -258,6 +257,18 @@ jobs:
           done
           curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/main/distribution/install.sh" -o "$RUNNER_TEMP/install-harbor.sh"
           sh "$RUNNER_TEMP/install-harbor.sh"
-          test "$(ah version)" = "agent-harbor-bridge $RELEASE_TAG"
-          ah version --check | grep -Fx "Latest verified release $RELEASE_TAG"
+          installed=$(ah version)
+          printf '%s\n' "$installed"
+          test "$installed" = "agent-harbor-bridge $RELEASE_TAG"
+
+          # The installer and the Go version check can reach different GitHub cache entries.
+          until reported=$(ah version --check) && grep -Fxq "Latest verified release $RELEASE_TAG" <<< "$reported"; do
+            printf '%s\n' "$reported"
+            if (( SECONDS >= deadline )); then
+              printf 'Version check did not observe the default release %s.\n' "$RELEASE_TAG" >&2
+              exit 1
+            fi
+            sleep 10
+          done
+          printf '%s\n' "$reported"
           ah uninstall

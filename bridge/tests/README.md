@@ -335,24 +335,18 @@ popup returns to Sessions with the exited record available.
 
 ## Live popup upgrade
 
-Build the candidate in an isolated Go environment. Run the two package paths
-sequentially with the same old dev.8 package executables and native Codex.
+Build the candidate in an isolated Go environment and extract the checksum-verified
+dev.8 archive into a temporary directory for the previous package executables.
 
 ```sh
-for method in script homebrew; do
-  python3 bridge/tests/popup_upgrade.py --method "$method" \
-    --old-libexec /opt/homebrew/opt/agent-harbor/libexec \
-    --binary CANDIDATE_HARBOR --codex NATIVE_CODEX || break
-done
+python3 bridge/tests/popup_upgrade.py --old-package PREVIOUS_PACKAGE_DIR \
+  --binary CANDIDATE_HARBOR --codex NATIVE_CODEX
 ```
 
-The script gate serves checksum-verified release archives on a temporary port
-and runs the production installer and `ah update`. It injects a partial reload
+The gate serves checksum-verified archives on a temporary port and installs
+and updates through the production scripts. It injects a partial reload
 acknowledgment and blocks the plugin registry write, verifying rollback after
-each fault. The optional `homebrew` fixture exercises local development paths
-with a synthetic `Cellar` and `opt` layout. It runs outside the installed tap.
-
-Both package paths exercise the old popup, new popup,
+each fault. The gate also checks the old and new popups,
 custom shortcuts, unchanged Herdr/Codex PIDs, pane and unsent draft, and a new
 managed Codex launch. The runner reserves `127.0.0.1:3425` exclusively and exits
 77 if it cannot bind. Run it apart from other fixtures using port 3425. It uses

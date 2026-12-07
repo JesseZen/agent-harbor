@@ -14,7 +14,6 @@ type packageEntry struct {
 	selector string
 	versions string
 	suffix   string
-	marker   bool
 }
 
 var packageVersionName = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
@@ -51,15 +50,10 @@ func packageEntryLayout(executable string) packageEntry {
 	dir := filepath.Dir(executable)
 	versions := filepath.Dir(dir)
 	root := filepath.Dir(versions)
-	switch {
-	case filepath.Base(versions) == "releases" && regularContent(filepath.Join(root, ".agent-harbor-distribution"), "agent-harbor-distribution-v1\n"):
-		return packageEntry{filepath.Join(root, "current", "agent-harbor"), versions, "agent-harbor", true}
-	case filepath.Base(dir) == "libexec" && filepath.Base(root) == "agent-harbor" && filepath.Base(filepath.Dir(root)) == "Cellar":
-		prefix := filepath.Dir(filepath.Dir(root))
-		return packageEntry{filepath.Join(prefix, "opt", "agent-harbor", "libexec", "agent-harbor"), root, filepath.Join("libexec", "agent-harbor"), false}
-	default:
+	if filepath.Base(versions) != "releases" || !regularContent(filepath.Join(root, ".agent-harbor-distribution"), "agent-harbor-distribution-v1\n") {
 		return packageEntry{}
 	}
+	return packageEntry{filepath.Join(root, "current", "agent-harbor"), versions, "agent-harbor"}
 }
 
 // Direct package commands bypass the workspace launcher. Commands validate
@@ -81,10 +75,10 @@ func normalizeHerdrBinPath() {
 func packagedHerdr(executable string) (packageEntry, string) {
 	entry := packageEntryLayout(executable)
 	dir := filepath.Dir(executable)
-	if !entry.ownsVersion(executable) || entry.marker && !hasPackageMarker(dir) {
+	if !entry.ownsVersion(executable) || !hasPackageMarker(dir) {
 		return packageEntry{}, ""
 	}
-	entry.suffix = filepath.Join(filepath.Dir(entry.suffix), "herdr")
+	entry.suffix = "herdr"
 	return entry, filepath.Join(dir, "herdr")
 }
 
@@ -97,9 +91,6 @@ func packagedHerdrReplacement(executable, inherited string) string {
 	// below it may already have been removed by package cleanup.
 	old := entry
 	old.versions = filepath.Dir(filepath.Dir(inherited))
-	if filepath.Dir(entry.suffix) == "libexec" {
-		old.versions = filepath.Dir(old.versions)
-	}
 	if !old.ownsVersion(inherited) || !samePackageDirectory(old.versions, entry.versions) ||
 		samePackageDirectory(filepath.Dir(inherited), filepath.Dir(sibling)) {
 		return ""
@@ -165,17 +156,14 @@ func hasPackageMarker(dir string) bool {
 
 func (p packageEntry) verify(executable string) error {
 	selectorDir := filepath.Dir(p.selector)
-	if !p.marker {
-		selectorDir = filepath.Dir(selectorDir)
-	}
 	if _, err := os.Readlink(selectorDir); err != nil {
-		return errors.New("package current or opt must be an installation symlink")
+		return errors.New("package current must be an installation symlink")
 	}
 	selectedDir, err := filepath.EvalSymlinks(selectorDir)
 	if err != nil || filepath.Dir(selectedDir) != p.versions || !p.ownsVersion(executable) || executable != filepath.Join(selectedDir, p.suffix) {
-		return errors.New("package current or opt does not select this Harbor installation")
+		return errors.New("package current does not select this Harbor installation")
 	}
-	if p.marker && !hasPackageMarker(selectedDir) {
+	if !hasPackageMarker(selectedDir) {
 		return errors.New("package current lacks the Harbor package ownership marker")
 	}
 	leafDir := filepath.Dir(executable)
@@ -275,15 +263,9 @@ func (p packageEntry) previousWorkspaceScript() string {
 
 func (p packageEntry) workspaceScriptWithCompanions(companions string) string {
 	selector := filepath.Dir(p.selector)
-	herdrSuffix := filepath.Join(filepath.Dir(p.suffix), "herdr")
-	checks := `test ! -L "$release/libexec" || fail`
-	if p.marker {
-		root := filepath.Dir(p.versions)
-		checks = fmt.Sprintf(`test ! -L %s && test "$(/bin/cat %s)" = agent-harbor-distribution-v1 || fail
+	root := filepath.Dir(p.versions)
+	checks := fmt.Sprintf(`test ! -L %s && test "$(/bin/cat %s)" = agent-harbor-distribution-v1 || fail
 test ! -L "$release/.agent-harbor-package" && test "$(/bin/cat "$release/.agent-harbor-package")" = agent-harbor-package-v1 || fail`, shellQuote(filepath.Join(root, ".agent-harbor-distribution")), shellQuote(filepath.Join(root, ".agent-harbor-distribution")))
-	} else {
-		selector = filepath.Dir(selector)
-	}
 	return fmt.Sprintf(`#!/bin/sh
 fail() { printf 'agent-harbor: workspace package selector is invalid\n' >&2; exit 1; }
 selector=%s
@@ -299,12 +281,12 @@ for name in %s; do
     test -f "${bin%%/*}/$name" && test -x "${bin%%/*}/$name" && test ! -L "${bin%%/*}/$name" || fail
 done
 case "${HERDR_BIN_PATH:-}" in
-    "$versions"/*/%s) HERDR_BIN_PATH="${bin%%/*}/herdr"; export HERDR_BIN_PATH;;
+    "$versions"/*/'herdr') HERDR_BIN_PATH="${bin%%/*}/herdr"; export HERDR_BIN_PATH;;
 esac
 if test "${1:-}" = _workspace-herdr; then
     shift
     exec "${bin%%/*}/herdr" "$@"
 fi
 exec "$bin" "$@"
-`, shellQuote(selector), shellQuote(p.versions), checks, shellQuote(p.suffix), companions, shellQuote(herdrSuffix))
+`, shellQuote(selector), shellQuote(p.versions), checks, shellQuote(p.suffix), companions)
 }

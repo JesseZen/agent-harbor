@@ -23,7 +23,6 @@ func TestRemoteSetupServiceValidationParity(t *testing.T) {
 		{name: "relative state directory", change: func(r *remoteSetupRequest) { r.StateDir = "state" }, wantError: "remote state directory must be an absolute path"},
 		{name: "relative prefix", change: func(r *remoteSetupRequest) { r.Prefix = "packages/harbor" }, wantError: "install prefix must be an absolute path"},
 		{name: "relative bin directory", change: func(r *remoteSetupRequest) { r.BinDir = "bin" }, wantError: "bin directory must be an absolute path"},
-		{name: "invalid release tag", change: func(r *remoteSetupRequest) { r.Version = "../latest" }, wantError: "invalid release tag"},
 		{name: "unsupported Harbor mode", change: func(r *remoteSetupRequest) { r.HarborMode = remoteInstallCNMirror }, wantError: "unsupported Harbor install mode"},
 		{
 			name:      "missing existing binary path",

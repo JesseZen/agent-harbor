@@ -17,7 +17,7 @@ func TestPublishedHarborNotice(t *testing.T) {
 		want string
 		fail bool
 	}{
-		{"required", `{"schema":1,"notices":{"v0.1.0-dev.34":{"level":"required","message":"Installation bug","upgrade_to":"v0.1.0-dev.35"}}}`, "ah update --version v0.1.0-dev.35", false},
+		{"required", `{"schema":1,"notices":{"v0.1.0-dev.34":{"level":"required","message":"Installation bug","upgrade_to":"v0.1.0-dev.35"}}}`, "Upgrade to v0.1.0-dev.35 or newer with ah update.", false},
 		{"advisory", `{"schema":1,"notices":{"v0.1.0-dev.34":{"level":"advisory","message":"Report slow launches"}}}`, "Version notice", false},
 		{"different release", `{"schema":1,"notices":{"v0.1.0-dev.3":{"level":"advisory","message":"Report slow launches"}}}`, "", false},
 		{"empty", `{"schema":1,"notices":{}}`, "", false},

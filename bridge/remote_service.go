@@ -86,7 +86,6 @@ type remoteSetupRequest struct {
 	StateDir    string
 	Prefix      string
 	BinDir      string
-	Version     string
 	Native      bool
 	Probe       *remoteProbeResult
 	Checkpoints remoteSetupCheckpoints
@@ -105,11 +104,6 @@ func validateRemoteSetupRequest(req remoteSetupRequest) error {
 	}
 	if req.BinDir != "" && !validRemotePath(req.BinDir) {
 		return errors.New("bin directory must be an absolute path")
-	}
-	if req.Version != "" {
-		if err := validateReleaseTag(req.Version); err != nil {
-			return err
-		}
 	}
 	switch req.HarborMode {
 	case "", remoteInstallNone, remoteInstallRemote, remoteInstallLocalUpload, remoteInstallAuto:
@@ -337,7 +331,7 @@ func remoteSetupCheckpointKey(req remoteSetupRequest) string {
 	// CLI selection and source can change independently of the saved workspace.
 	return fmt.Sprintf("%q", []string{
 		req.Target, req.Port, strings.TrimSpace(req.Name), req.StateDir,
-		string(req.HarborMode), strings.TrimSpace(req.Binary), req.Version,
+		string(req.HarborMode), strings.TrimSpace(req.Binary),
 		req.Prefix, req.BinDir, strconv.FormatBool(req.Native),
 	})
 }

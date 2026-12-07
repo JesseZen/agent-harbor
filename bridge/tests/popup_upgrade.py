@@ -73,7 +73,7 @@ def make_archives(root, source, installed, candidate):
 
 def exercise(args, root):
     root = canonical_pwd(root)
-    installed = args.old_libexec.resolve()
+    installed = args.old_package.resolve()
     candidate = args.binary.resolve()
     source = Path(__file__).resolve().parents[2]
     env = {"PATH": f"{root}/tools:/usr/bin:/bin:/usr/sbin:/sbin", "TERM": "xterm-256color",
@@ -112,52 +112,31 @@ def exercise(args, root):
             raise RuntimeError(f"{argv} failed: {result.stdout}{result.stderr}")
         return result
 
-    downloads = None
-    if args.method == "script":
-        dist = make_archives(root, source, installed, candidate)
+    dist = make_archives(root, source, installed, candidate)
 
-        class DownloadHandler(http.server.SimpleHTTPRequestHandler):
-            def __init__(self, *items, **kwargs):
-                super().__init__(*items, directory=dist, **kwargs)
+    class DownloadHandler(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *items, **kwargs):
+            super().__init__(*items, directory=dist, **kwargs)
 
-            def copyfile(self, source, outputfile):
-                try:
-                    super().copyfile(source, outputfile)
-                except (BrokenPipeError, ConnectionResetError):
-                    pass
-
-            def log_message(self, *_):
+        def copyfile(self, source, outputfile):
+            try:
+                super().copyfile(source, outputfile)
+            except (BrokenPipeError, ConnectionResetError):
                 pass
 
-        downloads = http.server.ThreadingHTTPServer(("127.0.0.1", 0), DownloadHandler)
-        threading.Thread(target=downloads.serve_forever, daemon=True).start()
-        download_base = f"http://127.0.0.1:{downloads.server_port}"
-    if args.method == "script":
-        env["AGENT_HARBOR_DOWNLOAD_BASE"] = download_base
-        env["AGENT_HARBOR_INSTALL_ROOT"] = str(root / "installation")
-        env["AGENT_HARBOR_BIN_DIR"] = str(root / "commands")
-        old_bin = root / "installation/releases/v0.1.0-dev.8/agent-harbor"
-        new_bin = root / "installation/releases/v0.1.0-popup-test/agent-harbor"
-        ah = root / "commands/ah"
-        run(["/bin/sh", installed / "manage.sh", "install", "--version", "v0.1.0-dev.8"])
-    else:
-        cellar = root / "Cellar/agent-harbor"
-        old_bin = cellar / "0.1.0-dev.8/libexec/agent-harbor"
-        new_bin = cellar / "0.1.0-popup-test/libexec/agent-harbor"
-        for binary, source_bin in [(old_bin, installed / "agent-harbor"), (new_bin, candidate)]:
-            binary.parent.mkdir(parents=True)
-            companions = ("herdr", "magpie", "codex-auth") if binary == old_bin and (installed / "codex-auth").is_file() else ("herdr", "magpie")
-            for name, executable in [("agent-harbor", source_bin), *[(n, installed / n) for n in companions]]:
-                target = binary.parent / name
-                try:
-                    os.link(executable, target)
-                except OSError:
-                    shutil.copy2(executable, target)
-        selector = root / "opt/agent-harbor"
-        selector.parent.mkdir()
-        selector.symlink_to(old_bin.parent.parent)
-        ah = root / "tools/ah"
-        ah.symlink_to(selector / "libexec/agent-harbor")
+        def log_message(self, *_):
+            pass
+
+    downloads = http.server.ThreadingHTTPServer(("127.0.0.1", 0), DownloadHandler)
+    threading.Thread(target=downloads.serve_forever, daemon=True).start()
+    download_base = f"http://127.0.0.1:{downloads.server_port}"
+    env["AGENT_HARBOR_DOWNLOAD_BASE"] = download_base
+    env["AGENT_HARBOR_INSTALL_ROOT"] = str(root / "installation")
+    env["AGENT_HARBOR_BIN_DIR"] = str(root / "commands")
+    old_bin = root / "installation/releases/v0.1.0-dev.8/agent-harbor"
+    new_bin = root / "installation/releases/v0.1.0-popup-test/agent-harbor"
+    ah = root / "commands/ah"
+    run(["/bin/sh", installed / "manage.sh", "install", "--version", "v0.1.0-dev.8"])
 
     tmux = shutil.which("tmux")
     assert tmux, "tmux is required"
@@ -250,7 +229,7 @@ def exercise(args, root):
         executable = root / "tools/codex"
         owned_herdr("pane", "run", pane_id, f"cd {shlex.quote(str(project))} && exec {shlex.quote(str(executable))} --no-daemon")
         visible("Ask Codex")
-        draft = f"UNSENT_HARBOR_{args.method.upper()}_DRAFT"
+        draft = "UNSENT_HARBOR_SCRIPT_DRAFT"
         tm("send-keys", "-t", "fixture:0.0", "-l", draft)
         visible_draft(draft)
         old_herdr_pid = own_pid(f"{old_bin.parent}/herdr --session agent-harbor server")
@@ -263,19 +242,14 @@ def exercise(args, root):
         visible("Search sessions")
         old_popup_pid = own_pid(f"{old_bin} _app")
 
-        if args.method == "script":
-            if (old_bin.parent / "codex-auth").is_file():
-                refused = run([ah, "update", "--version", "v0.1.0-popup-test"], check=False)
-                assert refused.returncode and "missing regular file: codex-auth" in refused.stderr, refused.stderr
-                assert ah.resolve() == old_bin
-            run(["/bin/sh", source / "distribution/install.sh", "update", "--version", "v0.1.0-popup-test"])
-            assert ah.resolve() == new_bin
-        else:
-            next_selector = selector.with_name("next")
-            next_selector.symlink_to(new_bin.parent.parent)
-            next_selector.replace(selector)
-            shutil.rmtree(old_bin.parent.parent)
-            assert not old_bin.exists()
+        if (old_bin.parent / "codex-auth").is_file():
+            refused = run([ah, "update", "--version", "v0.1.0-popup-test"], check=False)
+            assert refused.returncode and "missing regular file: codex-auth" in refused.stderr, refused.stderr
+            assert ah.resolve() == old_bin
+        (dist / "latest").write_text("v0.1.0-popup-test\n")
+        env["AGENT_HARBOR_CHANNEL_URL"] = f"{download_base}/latest"
+        run(["/bin/sh", source / "distribution/install.sh", "update"])
+        assert ah.resolve() == new_bin
 
         def migrate(expect_error=None):
             process = subprocess.Popen([ah], env=env, cwd=project, stdin=subprocess.DEVNULL,
@@ -291,39 +265,38 @@ def exercise(args, root):
                     process.kill()
                     process.wait()
 
-        if args.method == "script":
-            herdr = new_bin.parent / "herdr"
-            real_herdr = herdr.with_name("herdr-real")
-            herdr.rename(real_herdr)
-            reload_fault = root / "reload-fault"
-            reload_fault.touch()
-            herdr.write_text(f'''#!/bin/sh
+        herdr = new_bin.parent / "herdr"
+        real_herdr = herdr.with_name("herdr-real")
+        herdr.rename(real_herdr)
+        reload_fault = root / "reload-fault"
+        reload_fault.touch()
+        herdr.write_text(f'''#!/bin/sh
 case "$*" in
-    *'server reload-config')
-        if test -f {shlex.quote(str(reload_fault))}; then
-            /bin/rm {shlex.quote(str(reload_fault))}
-            {shlex.quote(str(real_herdr))} "$@" >/dev/null || exit 1
-            printf '%s\\n' '{{"result":{{"type":"config_reload","status":"partial"}}}}'
-            exit 0
-        fi;;
+*'server reload-config')
+    if test -f {shlex.quote(str(reload_fault))}; then
+        /bin/rm {shlex.quote(str(reload_fault))}
+        {shlex.quote(str(real_herdr))} "$@" >/dev/null || exit 1
+        printf '%s\\n' '{{"result":{{"type":"config_reload","status":"partial"}}}}'
+        exit 0
+    fi;;
 esac
 exec {shlex.quote(str(real_herdr))} "$@"
 ''')
-            herdr.chmod(0o700)
-            migrate("previous configuration and registration restored")
-            assert not reload_fault.exists()
-            assert [file.read_bytes() for file in (config, manifest, shortcuts)] == old_files
-            assert plugin_command() == str(old_bin)
-            real_herdr.replace(herdr)
-            registry, = (workspace / "herdr/config").glob("*/plugins.json")
-            prior_registry = registry.read_bytes()
-            blocker = registry.with_suffix(".json.tmp")
-            blocker.mkdir()
-            migrate("previous configuration and registration restored")
-            assert [file.read_bytes() for file in (config, manifest, shortcuts)] == old_files
-            assert plugin_command() == str(old_bin)
-            assert registry.read_bytes() == prior_registry
-            blocker.rmdir()
+        herdr.chmod(0o700)
+        migrate("previous configuration and registration restored")
+        assert not reload_fault.exists()
+        assert [file.read_bytes() for file in (config, manifest, shortcuts)] == old_files
+        assert plugin_command() == str(old_bin)
+        real_herdr.replace(herdr)
+        registry, = (workspace / "herdr/config").glob("*/plugins.json")
+        prior_registry = registry.read_bytes()
+        blocker = registry.with_suffix(".json.tmp")
+        blocker.mkdir()
+        migrate("previous configuration and registration restored")
+        assert [file.read_bytes() for file in (config, manifest, shortcuts)] == old_files
+        assert plugin_command() == str(old_bin)
+        assert registry.read_bytes() == prior_registry
+        blocker.rmdir()
 
         migrate()
         assert not (new_bin.parent / "codex-auth").exists()
@@ -386,7 +359,7 @@ exec {shlex.quote(str(real_herdr))} "$@"
         assert own_pid(f"{old_bin.parent}/herdr --session agent-harbor server") == old_herdr_pid
         stop_owned_herdr()
         wait_for(lambda: old_herdr_pid not in processes(f"{old_bin.parent}/herdr --session agent-harbor server"), "owned Herdr stop")
-        print(json.dumps({"method": args.method, "old": run([installed / "agent-harbor", "version"]).stdout.strip(),
+        print(json.dumps({"old": run([installed / "agent-harbor", "version"]).stdout.strip(),
                           "new": run([ah, "version"]).stdout.strip(), "herdr": run([installed / "herdr", "--version"]).stdout.strip(),
                           "codex": run([executable, "--version"]).stdout.strip(), "herdr_pid": old_herdr_pid,
                           "codex_pid": codex_pid, "old_popup_pid": old_popup_pid, "new_popup_pid": new_popup_pid}))
@@ -406,15 +379,13 @@ exec {shlex.quote(str(real_herdr))} "$@"
             tm("kill-server", check=False)
             if socket_alias.is_symlink() and socket_alias.readlink() == config_dir:
                 socket_alias.unlink()
-            if downloads:
-                downloads.shutdown()
-                downloads.server_close()
+            downloads.shutdown()
+            downloads.server_close()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--method", choices=("script", "homebrew"), required=True)
-    parser.add_argument("--old-libexec", type=Path, required=True)
+    parser.add_argument("--old-package", type=Path, required=True)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--codex", type=Path, required=True)
     args = parser.parse_args()

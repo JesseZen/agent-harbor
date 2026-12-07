@@ -216,14 +216,14 @@ jobs:
         shell: bash
         run: |
           fixture="$RUNNER_TEMP/upgrade-fixtures"
-          { time python3 -B bridge/tests/popup_upgrade.py --method script \
-            --old-libexec "$fixture/previous" --binary "$fixture/agent-harbor" \
+          { time python3 -B bridge/tests/popup_upgrade.py \
+            --old-package "$fixture/previous" --binary "$fixture/agent-harbor" \
             --codex "$fixture/codex/codex"; } 2>&1 | tee "$RUNNER_TEMP/live-upgrade.log"
       - name: Exercise client callbacks and remote wrapper after package cleanup
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          { time sh bridge/test-local.sh '^Test(AGYStatusLineCommandSurvivesHomebrewUpgrade|CodexStatusLineAndAGYContextHookFollowPackageUpgrade|RemoteBridgeFollowsBundledPackageUpgrade)$'; } \
+          { time sh bridge/test-local.sh '^Test(AGYStatusLineCommandSurvivesScriptUpgrade|CodexStatusLineAndAGYContextHookFollowPackageUpgrade|RemoteBridgeFollowsBundledPackageUpgrade)$'; } \
             2>&1 | tee "$RUNNER_TEMP/upgrade-callbacks.log"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always() && !cancelled()

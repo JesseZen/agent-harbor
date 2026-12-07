@@ -183,7 +183,8 @@ jobs:
       - name: Prepare checksums and installer
         run: |
           cp distribution/install.sh dist/install.sh
-          (cd dist && sha256sum *.tar.gz install.sh > SHA256SUMS)
+          printf '%s\n' "$RELEASE_TAG" > dist/VERSION
+          (cd dist && sha256sum *.tar.gz install.sh VERSION > SHA256SUMS)
       - name: Publish development candidate
         env:
           GH_TOKEN: ${{ github.token }}
@@ -204,12 +205,13 @@ jobs:
           export HOME="$RUNNER_TEMP/published-home"
           mkdir -p "$HOME"
           export PATH="$HOME/.local/bin:$PATH"
-          curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/install.sh" -o "$RUNNER_TEMP/install-harbor.sh"
-          sh "$RUNNER_TEMP/install-harbor.sh" --version "$RELEASE_TAG"
+          release_url="https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG"
+          curl -fsSL "$release_url/install.sh" -o "$RUNNER_TEMP/install-harbor.sh"
+          AGENT_HARBOR_CHANNEL_URL="$release_url/VERSION" sh "$RUNNER_TEMP/install-harbor.sh"
           test "$(ah version)" = "agent-harbor-bridge $RELEASE_TAG"
           test "$(agent-harbor version)" = "agent-harbor-bridge $RELEASE_TAG"
           ah version --check | grep '^Latest verified release '
-          ah update --version "$RELEASE_TAG"
+          AGENT_HARBOR_CHANNEL_URL="$release_url/VERSION" ah update
           ah uninstall
           test ! -e "$HOME/.local/bin/ah"
   promote:
@@ -230,3 +232,32 @@ jobs:
           persist-credentials: false
       - name: Advance the independent release channel
         run: sh distribution/release/promote.sh
+  verify-default-install:
+    name: Verify the default installer
+    needs: [plan, promote]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      - name: Install from the public default channel
+        shell: bash
+        run: |
+          export HOME="$RUNNER_TEMP/default-install-home"
+          mkdir -p "$HOME"
+          export PATH="$HOME/.local/bin:$PATH"
+          channel="https://raw.githubusercontent.com/$GITHUB_REPOSITORY/release-channel/latest"
+          for attempt in {1..16}; do
+            published=$(curl -fsSL --max-time 10 "$channel" || true)
+            if [ "$published" = "$RELEASE_TAG" ]; then break; fi
+            if [ "$attempt" = 16 ]; then
+              printf 'Expected the default channel to publish %s, got %s\n' "$RELEASE_TAG" "$published" >&2
+              exit 1
+            fi
+            sleep 10
+          done
+          curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/main/distribution/install.sh" -o "$RUNNER_TEMP/install-harbor.sh"
+          sh "$RUNNER_TEMP/install-harbor.sh"
+          test "$(ah version)" = "agent-harbor-bridge $RELEASE_TAG"
+          ah version --check | grep -Fx "Latest verified release $RELEASE_TAG"
+          ah uninstall

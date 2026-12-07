@@ -11,14 +11,14 @@ Herdr is licensed under Apache-2.0; its license and bundled dependency notices a
 Packaged workspaces use a private launcher for the Harbor, Settings and Magpie
 shortcuts, the status command, plugin pane entrypoints, client status lines,
 and the Harbor executable passed to client hooks. The launcher verifies
-the script installation's `current` or the formula's `opt` and uses the matching
+the script installation's `current` selector and uses the matching
 bundled executables. If a live server passes the former bundled Herdr executable
 path to a new plugin pane, the launcher selects the verified current companion
 in that installation and keeps the existing server socket.
 
 On the first `ah` after upgrading a legacy workspace, Harbor recognizes its
 generated config and manifest from the installation layout and saved shortcuts.
-An old Homebrew executable can already have been removed. Under the workspace
+Under the workspace
 open lock, Harbor checks and hot-reloads the config and requires an online
 `plugin.link` acknowledgment from the owned socket. The rollback journal lets a
 later `ah` retry restoration after an interrupted upgrade. The current config,

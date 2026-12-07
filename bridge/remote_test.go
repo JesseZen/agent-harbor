@@ -61,7 +61,7 @@ func TestRemoteBridgeFollowsBundledPackageUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pkg := newHomebrewUpgradeFixture(t, b.root, func(version string) string {
+	pkg := newScriptUpgradeFixture(t, b.root, func(version string) string {
 		return "#!/bin/sh\nexport HARBOR_PACKAGE_VERSION=" + version + "\nexec " + shellQuote(testBinary) + " -test.run=^TestBridgeProcess$ -- \"$@\"\n"
 	})
 	writeExecScript(t, filepath.Join(filepath.Dir(pkg.oldBin), "herdr"), remoteFixtureHerdr)
@@ -288,12 +288,12 @@ fi
 test "$AGENT_HARBOR_BRIDGE_HOME" = `+shellQuote(state)+`
 test "$CODEX_HOME" = `+shellQuote(filepath.Join(b.root, "codex"))+`
 test "$XDG_STATE_HOME" = `+shellQuote(filepath.Join(state, "herdr", "state"))+`
-test "$#" -eq 5
+test "$#" -eq 3
 test "$1" = update
-test "$2" = --version
-test "$4" = --prefix
-test "$5" = `+shellQuote(prefix)+`
-case "$3" in
+test "$2" = --prefix
+test "$3" = `+shellQuote(prefix)+`
+mode=$(cat "$HOME/update-mode" 2>/dev/null || printf next)
+case "$mode" in
     hold-stderr)
         sleep 30 >/dev/null &
         exit 0
@@ -305,9 +305,9 @@ case "$3" in
         exec sleep 30
         ;;
 esac
-test "$3" = next
-rm "$5/current"
-ln -s releases/next "$5/current"
+test "$mode" = next
+rm "$3/current"
+ln -s releases/next "$3/current"
 printf 'updated fixture\n'
 printf 'update diagnostic\n' >&2
 `)
@@ -342,7 +342,7 @@ printf 'update diagnostic\n' >&2
 		}
 		return stdout.String(), stderr.String(), err
 	}
-	if out, stderr, err := run(`["update","--version","next","--skip-backup"]`); err != nil || out != "updated fixture\n" || stderr != "update diagnostic\n" {
+	if out, stderr, err := run(`["update","--skip-backup"]`); err != nil || out != "updated fixture\n" || stderr != "update diagnostic\n" {
 		t.Fatalf("remote update: %q %q %v", out, stderr, err)
 	}
 	if got, err := filepath.EvalSymlinks(filepath.Join(current, "agent-harbor")); err != nil || got != next {
@@ -363,7 +363,10 @@ printf 'update diagnostic\n' >&2
 	t.Run("inherited stderr", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
-		cmd := command(ctx, `["update","--version","hold-stderr","--skip-backup"]`)
+		if err := os.WriteFile(filepath.Join(b.root, "update-mode"), []byte("hold-stderr"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := command(ctx, `["update","--skip-backup"]`)
 		var wire, stderr bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &wire, &stderr
 		startRemoteCLIFixtureProcess(t, cmd)
@@ -375,7 +378,10 @@ printf 'update diagnostic\n' >&2
 	t.Run("broken stdout reaps child", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
-		cmd := command(ctx, `["update","--version","broken-stdout","--skip-backup"]`)
+		if err := os.WriteFile(filepath.Join(b.root, "update-mode"), []byte("broken-stdout"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := command(ctx, `["update","--skip-backup"]`)
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 		pipe, err := cmd.StdoutPipe()

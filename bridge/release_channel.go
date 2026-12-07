@@ -96,7 +96,7 @@ func (n harborReleaseNotice) title() string {
 func (n harborReleaseNotice) details(current string) string {
 	message := fmt.Sprintf("%s for %s. %s", n.title(), current, n.Message)
 	if n.UpgradeTo != "" {
-		message += "\nRun ah update --version " + n.UpgradeTo
+		message += "\nUpgrade to " + n.UpgradeTo + " or newer with ah update."
 	}
 	return message
 }

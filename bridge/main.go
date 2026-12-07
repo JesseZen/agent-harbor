@@ -239,7 +239,7 @@ func run(args []string) error {
 		}
 		return appService.Start(sessionApproval{Session: s, Observation: &view.Runtime, Confirmed: true})
 	case "help", "--help", "-h":
-		fmt.Println("  update [--version TAG] [--skip-backup] | uninstall  manage a script installation (ah is an alias)")
+		fmt.Println("  update [--skip-backup] | uninstall  manage a script installation (ah is an alias)")
 		fmt.Println("  version [--check]  show the installed version and optionally check online notices")
 		fmt.Println("  --machine <NAME_OR_ID> COMMAND  run a supported CLI command on one saved remote machine")
 		fmt.Println("agent-harbor-bridge: open, stop, settings, settings-recover, create, start, sessions, show, context, edit, bind, verify, reassociate, resume, stop-session, rename, remove, focus, route, new, models, race, magpie, profiles, accounts, cli, backup, restore, ext, skill")

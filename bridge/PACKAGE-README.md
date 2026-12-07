@@ -2,7 +2,7 @@
 
 This package is an experimental contraction build. Herdr's recovery query and Magpie's caller-only mode are local contribution candidates, not accepted or released upstream. Install only into a new empty dedicated prefix; the installer refuses populated prefixes and existing PATH links. Do not replace a supported installation.
 
-The previous supported workflow is not included in this public snapshot. This snapshot publishes development candidates through GitHub Releases and Homebrew; see the [installation guide](../README.md#install-and-update).
+The previous supported workflow is not included in this public snapshot. This snapshot publishes development candidates through GitHub Releases; see the [installation guide](../README.md#install-and-update).
 
 Provide a native executable named for the client on PATH. Harbor does not inspect npm/vendor layouts or execute wrappers to discover versions. Install the supported native client binary explicitly. Identity is observed from Herdr; recovery requires its query plus explicit uncertainty approval. Legacy IDs retain their original provenance and require review/reassociation, never automatic official trust. Harbor does not scan client histories or private writer locks, and does not delete conversation histories.
 

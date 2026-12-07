@@ -7,13 +7,12 @@ operation=install
 case "${1:-}" in install|update|uninstall) operation=$1; shift ;; esac
 prefix=${AGENT_HARBOR_INSTALL_ROOT:-"$HOME/.local/share/agent-harbor"}
 bin_dir=${AGENT_HARBOR_BIN_DIR:-"$HOME/.local/bin"}
-release=${AGENT_HARBOR_VERSION:-}
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --prefix) [ "$#" -ge 2 ] || fail 'missing prefix'; prefix=$2; shift 2 ;;
     --bin-dir) [ "$#" -ge 2 ] || fail 'missing bin directory'; bin_dir=$2; shift 2 ;;
-    --version) [ "$#" -ge 2 ] || fail 'missing version'; release=$2; shift 2 ;;
-    *) fail 'Usage: install.sh [install|update|uninstall] [--version TAG] [--prefix PATH] [--bin-dir PATH]' ;;
+    --version) fail 'version selection is unavailable; the installer uses the current verified release' ;;
+    *) fail 'Usage: install.sh [install|update|uninstall] [--prefix PATH] [--bin-dir PATH]' ;;
   esac
 done
 for path in "$prefix" "$bin_dir"; do
@@ -52,6 +51,7 @@ if [ "$operation" = uninstall ]; then
   exit
 fi
 [ "$operation" != update ] || "$owned" || fail 'update requires an owned installation'
+[ -z "${AGENT_HARBOR_VERSION:-}" ] || fail 'AGENT_HARBOR_VERSION is unavailable; the installer uses the current verified release'
 for name in ah agent-harbor; do
   link=$bin_dir/$name
   if [ -e "$link" ] || [ -L "$link" ]; then
@@ -70,16 +70,14 @@ stage=$(mktemp -d "$prefix/.download.XXXXXX")
 cleanup() { rm -rf "$stage"; rmdir "$prefix/.install-lock"; }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
-if [ -z "$release" ]; then
-  fetch "$raw" "$stage/latest" || fail 'could not read the Agent Harbor release channel; check your connection and try again'
-  release=$(cat "$stage/latest")
-fi
+fetch "$raw" "$stage/latest" || fail 'could not read the Agent Harbor release channel; check your connection and try again'
+release=$(cat "$stage/latest")
 case "$release" in ''|*[!a-zA-Z0-9._-]*|.|..) fail 'invalid release tag' ;; esac
 asset=agent-harbor-$release-$platform-$arch.tar.gz
 fetch "$base/$release/SHA256SUMS" "$stage/SHA256SUMS"
 expected=$(awk -v name="$asset" '$2 == name {print $1}' "$stage/SHA256SUMS")
 case "$expected" in
-  '') fail "release $release has no package for $platform-$arch; use --version TAG with a release that includes this architecture" ;;
+  '') fail "current release $release has no package for $platform-$arch" ;;
   *[!a-f0-9]*) fail 'invalid checksum' ;;
 esac
 [ "${#expected}" = 64 ] || fail 'invalid checksum length'

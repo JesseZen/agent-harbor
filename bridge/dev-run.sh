@@ -4,15 +4,8 @@ set -eu
 bridge_root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 companion_dir=${AGENT_HARBOR_DEV_COMPANION_DIR:-}
 
-if [ -z "$companion_dir" ] && command -v brew >/dev/null 2>&1; then
-  package_prefix=$(brew --prefix agent-harbor 2>/dev/null || true)
-  if [ -n "$package_prefix" ]; then
-    companion_dir="$package_prefix/libexec"
-  fi
-fi
-
 [ -n "$companion_dir" ] || {
-  printf '%s\n' 'Set AGENT_HARBOR_DEV_COMPANION_DIR to a directory containing herdr and magpie.' >&2
+  printf '%s\n' 'Set AGENT_HARBOR_DEV_COMPANION_DIR to a development package directory containing herdr and magpie.' >&2
   exit 1
 }
 

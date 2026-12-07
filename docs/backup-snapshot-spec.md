@@ -189,8 +189,8 @@ type backupConfig struct {
 ### 4.2 自动守护与钩子执行顺序
 1. **`_backup-daemon`**：当 `backup.json` 存在、`WriteAuthorized == true` 且 `ScheduleMinutes >= 5` 时，`prepareHerdr` 自动确保单实例守护进程运行；`ah stop` 安全终止自有守护进程。CLI 的 `backup init`、`backup config` 与 `backup now --allow-new-writer` 在释放备份锁后同步守护进程，启动失败时输出告警。
 2. **`ah stop` / `ah stop-session`**：当 `AGENT_HARBOR_SUPPRESS_BACKUP_HOOK != "1"`、`backup.json` 存在、`WriteAuthorized == true` 且 `AutoOnStop == true` 时，以非阻塞锁与 30s 超时 best-effort 执行一次 `trigger:stop` 快照，任何跳过或失败均不阻塞停机或改变退出码。
-3. **`ah update [--version TAG] [--skip-backup]`**：
-   - **严格先校验安装归属**：先在 `distributionCommand` 中解析并剥离 `--skip-backup`，**先完成 `.agent-harbor-distribution` 脚本安装校验**（Homebrew 或开发构建直接走原有提示返回，绝不误触发备份！）；
+3. **`ah update [--skip-backup]`**：
+   - **严格先校验安装归属**：先在 `distributionCommand` 中解析并剥离 `--skip-backup`，**先完成 `.agent-harbor-distribution` 脚本安装校验**（其他安装来源或开发构建会先报错）；
    - 确认属于受支持的脚本安装后，若 `backup.json` 存在、`WriteAuthorized == true`、`AutoPreUpdate == true` 且未传 `--skip-backup`，执行同步 `trigger:pre-update` 快照；成功取得 `harbor-complete` 后再调用 `manage.sh update ...`，失败则阻断升级并提示修复或显式传 `--skip-backup`。
 
 ### 4.3 TUI 交互入口（`Settings → Environment & Profiles → Snapshots & backup`）

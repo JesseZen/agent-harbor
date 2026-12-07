@@ -85,7 +85,7 @@ func TestDownloadHarborReleaseLocallyVerifiesAndCaches(t *testing.T) {
 	t.Setenv("AGENT_HARBOR_CHANNEL_URL", srv.URL+"/latest")
 	t.Setenv("AGENT_HARBOR_DOWNLOAD_BASE", srv.URL+"/releases")
 
-	p1, s1, tag1, err := downloadHarborReleaseLocally(context.Background(), "linux", "amd64", "")
+	p1, s1, tag1, err := downloadHarborReleaseLocally(context.Background(), "linux", "amd64")
 	if err != nil {
 		t.Fatalf("first download failed: %v", err)
 	}
@@ -94,7 +94,7 @@ func TestDownloadHarborReleaseLocallyVerifiesAndCaches(t *testing.T) {
 	}
 
 	// Second call must reuse verified cache without downloading again.
-	p2, s2, tag2, err := downloadHarborReleaseLocally(context.Background(), "linux", "amd64", "")
+	p2, s2, tag2, err := downloadHarborReleaseLocally(context.Background(), "linux", "amd64")
 	if err != nil {
 		t.Fatalf("cached download failed: %v", err)
 	}
@@ -110,6 +110,10 @@ func TestDownloadHarborReleaseLocallyRejectsBadChecksumAndUnexpectedEntries(t *t
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/latest-v1":
+			_, _ = fmt.Fprintln(w, "v1")
+		case "/latest-v2":
+			_, _ = fmt.Fprintln(w, "v2")
 		case "/releases/v1/SHA256SUMS":
 			_, _ = fmt.Fprintf(w, "%s  agent-harbor-v1-linux-amd64.tar.gz\n", strings.Repeat("a", 64))
 		case "/releases/v1/agent-harbor-v1-linux-amd64.tar.gz":
@@ -127,10 +131,12 @@ func TestDownloadHarborReleaseLocallyRejectsBadChecksumAndUnexpectedEntries(t *t
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("AGENT_HARBOR_DOWNLOAD_BASE", srv.URL+"/releases")
 
-	if _, _, _, err := downloadHarborReleaseLocally(context.Background(), "linux", "amd64", "v1"); err == nil || !strings.Contains(err.Error(), "SHA-256 mismatch") {
+	t.Setenv("AGENT_HARBOR_CHANNEL_URL", srv.URL+"/latest-v1")
+	if _, _, _, err := downloadHarborReleaseLocally(context.Background(), "linux", "amd64"); err == nil || !strings.Contains(err.Error(), "SHA-256 mismatch") {
 		t.Fatalf("expected checksum mismatch, got: %v", err)
 	}
-	if _, _, _, err := downloadHarborReleaseLocally(context.Background(), "linux", "amd64", "v2"); err == nil || !strings.Contains(err.Error(), "unsafe archive path") {
+	t.Setenv("AGENT_HARBOR_CHANNEL_URL", srv.URL+"/latest-v2")
+	if _, _, _, err := downloadHarborReleaseLocally(context.Background(), "linux", "amd64"); err == nil || !strings.Contains(err.Error(), "unsafe archive path") {
 		t.Fatalf("expected unsafe path rejection, got: %v", err)
 	}
 }
@@ -1032,7 +1038,6 @@ func TestRunRemoteSetupPartialCLIFailureAndMirrorRetry(t *testing.T) {
 		{"Name", func(r *remoteSetupRequest) { r.Name = "Another machine" }},
 		{"StateDir", func(r *remoteSetupRequest) { r.StateDir = "/srv/another-state" }},
 		{"Binary", func(r *remoteSetupRequest) { r.Binary = "/srv/other-harbor" }},
-		{"Version", func(r *remoteSetupRequest) { r.Version = "v0.1.0-dev.16" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			changed := req

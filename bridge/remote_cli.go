@@ -229,9 +229,15 @@ func validateRemoteCLI(args []string) (rewriteJSON bool, err error) {
 				return false, errors.New("cli --state is unavailable via --machine")
 			}
 		}
+	case "update":
+		for _, arg := range args[1:] {
+			if flag, _, _ := strings.Cut(arg, "="); flag == "--version" {
+				return false, errors.New("version selection is unavailable; ah update uses the current verified release")
+			}
+		}
 	case "version", "--version", "sessions", "show", "context", "edit", "stop-session",
 		"rename", "remove", "route", "verify", "bind", "reassociate", "profiles", "models",
-		"accounts", "ext", "extensions", "update":
+		"accounts", "ext", "extensions":
 	default:
 		return false, fmt.Errorf("Harbor subcommand %q is unavailable via --machine", args[0])
 	}

@@ -59,9 +59,11 @@ gh workflow run release.yml --ref main -f publish=true -f macos_intel=true
 The semantic-release plugins generate notes from the last verified release to
 the selected commit. Harbor increments `v0.1.0-dev.N` past reserved tags. The
 workflow tests every selected package, tags the tested commit, and uploads the
-archives, `SHA256SUMS` and `install.sh` to GitHub Releases. After public install
-checks pass, it updates `latest` on the independent `release-channel` branch.
-That file is the default for the installer, `ah update` and remote installs.
+archives, `SHA256SUMS`, `VERSION`, and `install.sh` to GitHub Releases. After
+the public package checks pass, it updates `latest` on the independent
+`release-channel` branch. The installer, `ah update`, and remote installs
+follow that file. The workflow checks the public default installer again
+after promotion.
 
 If publishing succeeds and public verification or promotion fails, re-run the
 failed jobs or resume the same public release with the current workflow. Keep
@@ -114,8 +116,9 @@ version. The workspace launcher follows the script installation's verified
 not stop running processes.
 
 The official script is the development installer. Use `ah update` and
-`ah uninstall` to manage its packages. `--version TAG` selects an exact GitHub
-release. The installer reports when a release lacks your architecture.
+`ah uninstall` to manage its packages. Installation and updates follow the verified
+release in the development channel. The installer reports when that release
+lacks your architecture.
 The binaries are not Apple Developer ID signed/notarized. Linux Herdr is a native
 glibc build requiring glibc 2.39 or newer. Real client/account/recovery acceptance
 is separate from native packaging and install/update/uninstall tests.

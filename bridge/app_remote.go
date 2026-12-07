@@ -58,10 +58,9 @@ type appRemoteSetupEvent struct {
 type remoteWizardField string
 
 const (
-	remoteFieldName    remoteWizardField = "name"
-	remoteFieldState   remoteWizardField = "state"
-	remoteFieldBinary  remoteWizardField = "binary"
-	remoteFieldVersion remoteWizardField = "version"
+	remoteFieldName   remoteWizardField = "name"
+	remoteFieldState  remoteWizardField = "state"
+	remoteFieldBinary remoteWizardField = "binary"
 )
 
 type remoteWizardState struct {
@@ -85,7 +84,6 @@ type remoteWizardState struct {
 	moreCLIsOpen  bool
 	customBinary  string
 	stateDir      string
-	releaseTag    string
 	advancedOpen  bool
 	checkCursor   int
 	editingField  remoteWizardField
@@ -738,15 +736,6 @@ func (m harborModel) wizardCheckOptions() []wizardCheckOption {
 				Field: remoteFieldState,
 				Drill: true,
 			},
-			wizardCheckOption{
-				ID:    "adv:version",
-				Group: "advanced",
-				Kind:  "advanced",
-				Label: "Release tag",
-				Value: orPlaceholder(w.releaseTag, "Latest channel"),
-				Field: remoteFieldVersion,
-				Drill: true,
-			},
 		)
 	}
 	return opts
@@ -828,8 +817,6 @@ func (m *harborModel) startRemoteFieldEdit(field remoteWizardField) {
 		w.editInput.SetValue(w.stateDir)
 	case remoteFieldBinary:
 		w.editInput.SetValue(w.customBinary)
-	case remoteFieldVersion:
-		w.editInput.SetValue(w.releaseTag)
 	}
 	w.editInput.CursorEnd()
 	w.editInput.Focus()
@@ -867,14 +854,6 @@ func (m *harborModel) commitRemoteFieldEdit() bool {
 			w.harborMode = remoteInstallNone
 			w.harborCustom = true
 		}
-	case remoteFieldVersion:
-		if val != "" {
-			if err := validateReleaseTag(val); err != nil {
-				m.remote.notice = err.Error()
-				return false
-			}
-		}
-		w.releaseTag = val
 	}
 	m.remote.notice = ""
 	w.editingField = ""
@@ -911,12 +890,6 @@ func (m *harborModel) beginWizardSetup() tea.Cmd {
 		m.remote.notice = "State directory must be an absolute path."
 		return nil
 	}
-	if w.releaseTag != "" {
-		if err := validateReleaseTag(w.releaseTag); err != nil {
-			m.remote.notice = err.Error()
-			return nil
-		}
-	}
 
 	req := withRemoteSetupCheckpoints(remoteSetupRequest{
 		Name:       name,
@@ -926,7 +899,6 @@ func (m *harborModel) beginWizardSetup() tea.Cmd {
 		CLISource:  w.effectiveCLISource(),
 		Binary:     binary,
 		StateDir:   strings.TrimSpace(w.stateDir),
-		Version:    strings.TrimSpace(w.releaseTag),
 		Native:     true,
 		Probe:      w.probe,
 	}, w.checkpoints)

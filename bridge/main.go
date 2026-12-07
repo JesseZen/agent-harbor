@@ -254,7 +254,7 @@ func run(args []string) error {
 		fmt.Println("  context [--json] [SESSION_ID]  inspect context usage and compaction headroom")
 		fmt.Println("  backup init|status|config|now|snapshots|prune|daemon  encrypted workspace snapshots")
 		fmt.Println("  restore [--snapshot ID] [--dry-run] [--yes]  rollback or rebind from a snapshot")
-		fmt.Println("  workspace restore-status [OPERATION_ID]    inspect a first-run restore task")
+		fmt.Println("  workspace restore-status|backup-status [OPERATION_ID]  inspect a workspace task")
 		fmt.Println("  magpie status|bind|start|stop|manage|web|use  verified Magpie instances")
 		fmt.Println("  race [status|stop] [--target ID | --instance ID] [--model ID] [--port N] [--no-open]")
 		fmt.Println("  profiles list|new|existing|select|rename|default|review  client environments")

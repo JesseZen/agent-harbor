@@ -465,6 +465,9 @@ func backupRunLocked(ctx context.Context, root string, opts backupRunOptions) (r
 	if err != nil {
 		return result, err
 	}
+	if opts.operationID != "" && (!validID(opts.operationID) || opts.operationRepo != cfg.Repository) {
+		return result, errors.New("backup operation repository changed or operation ID is invalid")
+	}
 	if opts.Trigger == "" {
 		opts.Trigger = backupTriggerManual
 	}
@@ -566,8 +569,16 @@ func backupRunLocked(ctx context.Context, root string, opts backupRunOptions) (r
 			return result, err
 		}
 	}
+	if opts.operationCandidate != nil {
+		if err := r.publishWorkspaceBackupCandidate(ctx, opts.operationID, *opts.operationCandidate); err != nil {
+			return result, err
+		}
+		result = *opts.operationCandidate
+		runErr = finishBackupRun(ctx, root, cfg, r, opts, &result)
+		return result, runErr
+	}
 	manifest := backupManifest{
-		Version: backupManifestVersion, CreatedAt: started, Trigger: opts.Trigger,
+		Version: backupManifestVersion, CreatedAt: started, Trigger: opts.Trigger, BackupOperationID: opts.operationID,
 		IncludeCredentials: cfg.IncludeCredentials, IncludeProjects: cfg.IncludeProjects || opts.forceProjects,
 		IncludeSharedSkills: cfg.IncludeSharedSkills, IncludeExistingClients: cfg.IncludeExistingClients,
 	}
@@ -647,18 +658,19 @@ func backupRunLocked(ctx context.Context, root string, opts backupRunOptions) (r
 	}
 	// Compare the serialized manifests so omitted empty fields have the same
 	// representation in the staged record and the decoded repository copy.
-	stagedJSON, err := json.Marshal(manifest)
+	stagedJSON, err := verifiedBackupManifestJSON(manifest, stored)
 	if err != nil {
 		return result, err
-	}
-	storedJSON, err := json.Marshal(stored)
-	if err != nil {
-		return result, err
-	}
-	if !bytes.Equal(stagedJSON, storedJSON) {
-		return result, errors.New("uploaded workspace manifest differs from the staged checkpoint")
 	}
 	if r.s3Receipts != nil {
+		if opts.operationID != "" {
+			candidate := result
+			candidate.SnapshotID, candidate.ShortID = summary.ID, summary.ID[:8]
+			candidate.BytesAdded, candidate.FilesTotal, candidate.Manifest = summary.BytesAdded, summary.FilesProcessed, &manifest
+			if err := saveWorkspaceBackupCandidate(root, opts.operationID, candidate); err != nil {
+				return result, err
+			}
+		}
 		receipt := r.s3Receipts.receipt(summary.ID, manifest, stagedJSON)
 		if err := r.s3Receipts.publish(ctx, receipt); err != nil {
 			return result, err
@@ -685,23 +697,46 @@ func backupRunLocked(ctx context.Context, root string, opts backupRunOptions) (r
 		}
 	}
 	result.BytesAdded, result.FilesTotal, result.Manifest = summary.BytesAdded, summary.FilesProcessed, &manifest
-	if !cfg.WriteAuthorized || cfg.WriterWorkspaceID != manifest.SourceWorkspaceID {
-		cfg, _ = authorizeBackupWriter(cfg, manifest.SourceWorkspaceID, true)
+	runErr = finishBackupRun(ctx, root, cfg, r, opts, &result)
+	return result, runErr
+}
+
+func verifiedBackupManifestJSON(staged, stored backupManifest) ([]byte, error) {
+	stagedJSON, err := json.Marshal(staged)
+	if err != nil {
+		return nil, err
+	}
+	storedJSON, err := json.Marshal(stored)
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(stagedJSON, storedJSON) {
+		return nil, errors.New("uploaded workspace manifest differs from the staged checkpoint")
+	}
+	return stagedJSON, nil
+}
+
+func finishBackupRun(ctx context.Context, root string, cfg backupConfig, r backupRestic, opts backupRunOptions, result *backupRunResult) error {
+	workspace := result.Manifest.SourceWorkspaceID
+	if !cfg.WriteAuthorized || cfg.WriterWorkspaceID != workspace {
+		var err error
+		cfg, err = authorizeBackupWriter(cfg, workspace, true)
+		if err != nil {
+			return err
+		}
 		if err := writeBackupConfig(root, cfg); err != nil {
-			return result, err
+			return err
 		}
 	}
 	if opts.Prune {
 		if err := verifyBackupTarget(cfg); err != nil {
-			return result, err
+			return err
 		}
-		pruned, err := r.prune(ctx, cfg.Retention, manifest.SourceWorkspaceID, false)
+		pruned, err := r.prune(ctx, cfg.Retention, workspace, false)
 		result.PrunedCount = pruned.RemovedCount
-		if err != nil {
-			return result, err
-		}
+		return err
 	}
-	return result, nil
+	return nil
 }
 
 type resticBackupSnapshot struct {
@@ -1012,7 +1047,8 @@ func decodeBackupManifest(out io.Reader, path, workspace string) (backupManifest
 	if err := decoder.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
 		return m, errors.New("invalid data after Harbor backup manifest")
 	}
-	if m.Version != backupManifestVersion || !validSessionCheckpointManifest(m) || !filepath.IsAbs(m.SourceBridgeHome) ||
+	if m.Version != backupManifestVersion || !validSessionCheckpointManifest(m) ||
+		m.BackupOperationID != "" && !validID(m.BackupOperationID) || !filepath.IsAbs(m.SourceBridgeHome) ||
 		filepath.Clean(m.SourceBridgeHome) != m.SourceBridgeHome ||
 		m.StageHarborPath != backupStageHarborDir(m.SourceBridgeHome) ||
 		filepath.Join(m.StageHarborPath, "manifest.json") != path || !validID(m.SourceWorkspaceID) ||

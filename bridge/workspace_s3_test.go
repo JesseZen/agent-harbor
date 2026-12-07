@@ -2,7 +2,11 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -45,6 +49,46 @@ func TestWorkspaceS3RetentionUsesPublishedPeriods(t *testing.T) {
 	retention := backupRetention{KeepLast: 1, KeepHourly: 2, KeepDaily: 2, KeepWeekly: 1}
 	if got := expiredWorkspaceCheckpoints(snapshots, retention, now); !slices.Equal(got, []string{"same-period", "expired"}) {
 		t.Fatalf("unexpected expiration plan: %v", got)
+	}
+}
+
+func TestWorkspaceS3PublicationDistinguishesConflictFromUnknownOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		want   error
+	}{
+		{name: "response unreadable", status: http.StatusServiceUnavailable, want: errWorkspaceS3PublicationUnconfirmed},
+		{name: "ambiguous precondition", status: http.StatusNotFound, want: errWorkspaceS3PublicationUnconfirmed},
+		{name: "conflicting record", status: http.StatusOK, want: errWorkspaceS3ReceiptConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPut {
+					if r.Header.Get("If-None-Match") != "*" {
+						t.Error("S3 publication was not conditional")
+					}
+					w.WriteHeader(http.StatusPreconditionFailed)
+					return
+				}
+				w.WriteHeader(tc.status)
+				if tc.status == http.StatusOK {
+					_, _ = w.Write([]byte(`{"version":1,"manifest_sha256":"conflicting"}`))
+				}
+			}))
+			defer server.Close()
+			env := []string{"AWS_DEFAULT_REGION=us-east-1", "AWS_ACCESS_KEY_ID=fixture", "AWS_SECRET_ACCESS_KEY=fixture-secret"}
+			r, err := openWorkspaceS3Receipts(workspaceS3Target{endpoint: server.URL, bucket: "fixture"}, env)
+			if err != nil {
+				t.Fatal(err)
+			}
+			clientOptions := r.client.Options()
+			clientOptions.Retryer = aws.NopRetryer{}
+			r.client = s3.New(clientOptions)
+			if err := r.publish(t.Context(), workspaceS3Receipt{Version: 1, SnapshotID: restoreFixtureSnapshot}); !errors.Is(err, tc.want) {
+				t.Fatalf("publication = %v, want %v", err, tc.want)
+			}
+		})
 	}
 }
 
@@ -190,9 +234,79 @@ func TestWorkspaceS3NativeCheckpointHandoff(t *testing.T) {
 		t.Fatalf("workspace history after retention: %+v, %v", history, err)
 	}
 
+	verifyWorkspaceBackupServiceReplay(t, ctx, newRoot, b.Repository)
+
 	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", root)
 	listed, err = service.BackupSnapshots(ctx, backupListOptions{})
 	if err != nil || !slices.EqualFunc(listed, []string{first.SnapshotID}, func(snapshot backupSnapshot, id string) bool { return snapshot.ID == id }) {
 		t.Fatalf("destination changed source visibility: %+v, %v", listed, err)
+	}
+}
+
+func verifyWorkspaceBackupServiceReplay(t *testing.T, ctx context.Context, root, repository string) {
+	t.Helper()
+	request := workspaceBackupRequest{OperationID: "0123456789abcdef0123456789abcdef", Tags: []string{"replay-fixture"}}
+	var original backupRunResult
+	if !t.Run("durable backup", func(t *testing.T) {
+		startWorkspaceRestoreTestService(t, root)
+		job, err := requestWorkspaceBackup(ctx, "", &request)
+		if err != nil || job.OperationID != request.OperationID || job.Repository != repository {
+			t.Fatalf("submit durable backup: %+v, %v", job, err)
+		}
+		job, err = waitWorkspaceBackup(ctx, job)
+		if err != nil || job.Phase != "completed" || job.Result == nil || job.Result.Manifest == nil ||
+			!validRestoreSnapshotID(job.Result.SnapshotID) || job.Result.Manifest.BackupOperationID != request.OperationID {
+			t.Fatalf("completed durable backup: %+v, %v", job, err)
+		}
+		original = *job.Result
+	}) {
+		t.FailNow()
+	}
+	r, err := backupReader(backupListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := r.snapshots(ctx, backupListOptions{IncludeIncomplete: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, completed := range []bool{false, true} {
+		name := "restart before publication"
+		if completed {
+			name = "restart after publication"
+		} else if _, err := r.s3Receipts.client.DeleteObject(ctx, &s3.DeleteObjectInput{
+			Bucket: aws.String(r.s3Receipts.target.bucket), Key: aws.String(r.s3Receipts.receiptKey(original.SnapshotID)),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// Restore the persisted pre-publication row, as if the service exited
+		// before committing its terminal task state.
+		if err := writeWorkspaceState(root, func(tx *sql.Tx) error {
+			_, err := tx.Exec("UPDATE backup_jobs SET phase = 'running' WHERE id = ?", request.OperationID)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Run(name, func(t *testing.T) {
+			startWorkspaceRestoreTestService(t, root)
+			job, err := requestWorkspaceBackup(ctx, "", &request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			job, err = waitWorkspaceBackup(ctx, job)
+			if err != nil || job.Result == nil || job.Result.SnapshotID != original.SnapshotID ||
+				job.Result.FilesTotal != original.FilesTotal || job.Result.BytesAdded != original.BytesAdded {
+				t.Fatalf("restarted operation lost its original upload/result: %+v, %v", job, err)
+			}
+			conflict := request
+			conflict.Tags = []string{"different"}
+			if _, err := requestWorkspaceBackup(ctx, "", &conflict); err == nil || !strings.Contains(err.Error(), "already bound") {
+				t.Fatalf("conflicting submission: %v", err)
+			}
+			after, err := r.snapshots(ctx, backupListOptions{IncludeIncomplete: true})
+			if err != nil || len(after) != len(before) {
+				t.Fatalf("replayed operation uploaded again: %+v, %v", after, err)
+			}
+		})
 	}
 }

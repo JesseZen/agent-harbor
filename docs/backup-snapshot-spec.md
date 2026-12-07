@@ -188,7 +188,7 @@ type backupConfig struct {
 - `ah backup init --repo <URI> [--isolated-s3] [--password-file PATH | --password-stdin] [--rclone-config PATH] [--schedule MINUTES] [--include-credentials] [--include-projects=true|false] [--allow-new-writer] [--json]`
 - `ah backup status [--json]`
 - `ah backup config [--schedule MIN] [--auto-on-stop=true|false] [--auto-pre-update=true|false] [--include-credentials=true|false] [--include-projects=true|false] [--include-shared-skills=true|false] [--include-existing-clients=true|false] [--respect-gitignore=true|false] [--max-file-size-mb N] [--add-project DIR] [--remove-project DIR] [--exclude-project DIR] [--unexclude-project DIR] [--keep-last N] [--keep-hourly N] [--keep-daily N] [--keep-weekly N] [--json]`
-- `ah backup now [--tag TAG] [--prune] [--allow-new-writer] [--json]`（别名 `ah backup run`）
+- `ah backup now [--tag TAG] [--prune] [--allow-new-writer] [--operation-id ID [--detach]] [--json]`（别名 `ah backup run`）。隔离 S3 仓库支持持久手动任务。`ID` 为 32 位小写十六进制，重复提交相同参数可继续查看同一任务。服务在发布前记录核验后的上传，重启后继续处理同一快照。`ah workspace backup-status [ID]` 查询任务。
 - `ah backup snapshots [--repo URI] [--password-file PATH | --password-stdin] [--rclone-config PATH] [--limit N] [--all-raw | --workspace-history] [--json]`。默认仅列已发布快照。`--all-raw` 同时列原始快照供排障。
 - `ah backup prune [--dry-run] [--allow-new-writer] [--json]`
 - `ah backup daemon <start|stop|status> [--json]`（及内部 `_backup-daemon`）

@@ -75,13 +75,25 @@ const workspaceStateSchema = `
 		receipt_seen INTEGER NOT NULL CHECK (receipt_seen IN (0, 1)),
 		job_id TEXT NOT NULL
 	) STRICT;
-	PRAGMA user_version = 1;
+`
+
+const workspaceBackupJobSchema = `
+	CREATE TABLE backup_jobs (
+		id TEXT PRIMARY KEY,
+		phase TEXT NOT NULL CHECK (phase IN ('queued', 'running', 'completed', 'failed')),
+		repository TEXT NOT NULL,
+		request BLOB NOT NULL,
+		result BLOB,
+		error TEXT NOT NULL DEFAULT ''
+	) STRICT;
+	CREATE INDEX backup_jobs_phase ON backup_jobs(phase);
+	PRAGMA user_version = 2;
 `
 
 func workspaceStateVersion(tx *sql.Tx) (int, error) {
 	var version int
 	err := tx.QueryRow("PRAGMA user_version").Scan(&version)
-	if err == nil && version != 0 && version != 1 {
+	if err == nil && (version < 0 || version > 2) {
 		err = errors.New("unsupported workspace database schema version")
 	}
 	return version, err
@@ -104,6 +116,11 @@ func writeWorkspaceState(root string, apply func(*sql.Tx) error) error {
 	}
 	if version == 0 {
 		if _, err := tx.Exec(workspaceStateSchema); err != nil {
+			return err
+		}
+	}
+	if version < 2 {
+		if _, err := tx.Exec(workspaceBackupJobSchema); err != nil {
 			return err
 		}
 	}

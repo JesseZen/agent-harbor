@@ -170,6 +170,7 @@ type backupManifest struct {
 	SourceBridgeHome       string                         `json:"source_bridge_home"`
 	SourceHomeDir          string                         `json:"source_home_dir,omitempty"`
 	SourceWorkspaceID      string                         `json:"source_workspace_id"`
+	BackupOperationID      string                         `json:"backup_operation_id,omitempty"`
 	LogicalWorkspaceID     string                         `json:"logical_workspace_id,omitempty"`
 	ParentCheckpoint       *workspaceCheckpointRef        `json:"parent_checkpoint,omitempty"`
 	IncludeCredentials     bool                           `json:"include_credentials"`
@@ -227,14 +228,17 @@ func (e *backupWriterReviewRequired) Error() string { return errBackupWriteNotAl
 func (e *backupWriterReviewRequired) Unwrap() error { return errBackupWriteNotAllowed }
 
 type backupRunOptions struct {
-	Trigger         string
-	ExtraTags       []string
-	Prune           bool
-	AllowNewWriter  bool
-	NonBlocking     bool
-	forceProjects   bool
-	projectOverlays []restoreOverlay
-	writerReview    *backupWriterReview
+	Trigger            string
+	ExtraTags          []string
+	Prune              bool
+	AllowNewWriter     bool
+	NonBlocking        bool
+	forceProjects      bool
+	projectOverlays    []restoreOverlay
+	writerReview       *backupWriterReview
+	operationID        string
+	operationRepo      string
+	operationCandidate *backupRunResult
 }
 
 type backupRunResult struct {

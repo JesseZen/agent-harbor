@@ -20,6 +20,18 @@ import (
 
 const workspaceS3Marker = ".harbor-workspaces"
 
+var errWorkspaceS3PublicationUnconfirmed = errors.New("could not create or confirm the isolated S3 completion record")
+var errWorkspaceS3ReceiptConflict = errors.New("isolated S3 completion record does not match the checkpoint manifest")
+var errWorkspaceS3ReceiptMissing = errors.New("isolated S3 completion record does not exist")
+
+func workspaceS3HTTPStatus(err error) int {
+	var status interface{ HTTPStatusCode() int }
+	if errors.As(err, &status) {
+		return status.HTTPStatusCode()
+	}
+	return 0
+}
+
 type workspaceCheckpointRef struct {
 	InstanceID string `json:"instance_id"`
 	SnapshotID string `json:"snapshot_id"`
@@ -187,13 +199,21 @@ func (r *workspaceS3Receipts) publish(ctx context.Context, receipt workspaceS3Re
 		return nil
 	}
 	// A retry or a lost response must prove the existing object matches, never replace it.
-	if err := r.verify(ctx, receipt); err == nil {
+	verifyErr := r.verify(ctx, receipt)
+	if verifyErr == nil {
 		return nil
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	return errors.New("could not create or confirm the isolated S3 completion record")
+	if errors.Is(verifyErr, errWorkspaceS3ReceiptConflict) {
+		return verifyErr
+	}
+	switch status := workspaceS3HTTPStatus(putErr); status {
+	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
+		return fmt.Errorf("isolated S3 rejected the completion record (HTTP %d)", status)
+	}
+	return errWorkspaceS3PublicationUnconfirmed
 }
 
 func (r *workspaceS3Receipts) verify(ctx context.Context, receipt workspaceS3Receipt) error {
@@ -204,17 +224,30 @@ func (r *workspaceS3Receipts) verify(ctx context.Context, receipt workspaceS3Rec
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return errors.New("could not read the isolated S3 completion record")
+		switch status := workspaceS3HTTPStatus(err); status {
+		case http.StatusNotFound:
+			return errWorkspaceS3ReceiptMissing
+		case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden:
+			return fmt.Errorf("could not read the isolated S3 completion record (HTTP %d)", status)
+		default:
+			return errWorkspaceS3PublicationUnconfirmed
+		}
 	}
 	defer out.Body.Close()
 	const max = 4096
 	data, err := io.ReadAll(io.LimitReader(out.Body, max+1))
-	if err != nil || len(data) > max {
-		return errors.New("invalid isolated S3 completion record size")
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errWorkspaceS3PublicationUnconfirmed
+	}
+	if len(data) > max {
+		return fmt.Errorf("%w: invalid record size", errWorkspaceS3ReceiptConflict)
 	}
 	var stored workspaceS3Receipt
 	if err := json.Unmarshal(data, &stored); err != nil {
-		return errors.New("invalid isolated S3 completion record")
+		return fmt.Errorf("%w: invalid record JSON", errWorkspaceS3ReceiptConflict)
 	}
 	actual, err := json.Marshal(stored)
 	if err != nil {
@@ -225,7 +258,7 @@ func (r *workspaceS3Receipts) verify(ctx context.Context, receipt workspaceS3Rec
 		return err
 	}
 	if !bytes.Equal(actual, expected) {
-		return errors.New("isolated S3 completion record does not match the checkpoint manifest")
+		return errWorkspaceS3ReceiptConflict
 	}
 	return nil
 }

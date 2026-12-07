@@ -160,10 +160,40 @@ func backupCommand(args []string) error {
 		flags.Var(&tags, "tag", "Add a snapshot tag (repeatable)")
 		prune := flags.Bool("prune", false, "Apply retention after the snapshot completes")
 		allow := flags.Bool("allow-new-writer", false, "Authorize this workspace to write to the repository")
+		operation := flags.String("operation-id", "", "Run or rejoin a durable isolated S3 backup operation")
+		detach := flags.Bool("detach", false, "Return the durable operation without waiting for the backup")
 		run = func() (any, string, error) {
-			result, err := service.BackupRun(ctx, backupRunOptions{
-				Trigger: backupTriggerManual, ExtraTags: tags, Prune: *prune, AllowNewWriter: *allow,
-			})
+			var result backupRunResult
+			var err error
+			if *operation != "" || *detach {
+				if !validID(*operation) {
+					return nil, "", errors.New("durable backup requires --operation-id with 32 lowercase hexadecimal characters")
+				}
+				job, err := requestWorkspaceBackup(ctx, "", &workspaceBackupRequest{
+					OperationID: *operation, Tags: tags, Prune: *prune, AllowNewWriter: *allow,
+				})
+				if err != nil {
+					return nil, "", err
+				}
+				if *detach {
+					return job, fmt.Sprintf("Backup operation %s (%s)\n", job.OperationID, job.Phase), nil
+				}
+				job, err = waitWorkspaceBackup(ctx, job)
+				if job.Result == nil {
+					if err == nil {
+						err = errors.New("workspace backup finished without a result")
+					}
+					return nil, "", err
+				}
+				result = *job.Result
+				if err != nil {
+					return result, "", err
+				}
+			} else {
+				result, err = service.BackupRun(ctx, backupRunOptions{
+					Trigger: backupTriggerManual, ExtraTags: tags, Prune: *prune, AllowNewWriter: *allow,
+				})
+			}
 			if *allow && result.SnapshotID != "" {
 				if root, rootErr := bridgeHome(); rootErr == nil {
 					if cfg, cfgErr := backupConfigRequired(root); cfgErr == nil {

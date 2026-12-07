@@ -236,8 +236,8 @@ func validateRemoteCLI(args []string) (rewriteJSON bool, err error) {
 			}
 		}
 	case "workspace":
-		if len(args) < 2 || args[1] != "restore-status" {
-			return false, errors.New("only workspace restore-status is available via --machine")
+		if len(args) < 2 || args[1] != "restore-status" && args[1] != "backup-status" {
+			return false, errors.New("only workspace restore-status and backup-status are available via --machine")
 		}
 	case "version", "--version", "sessions", "show", "context", "edit", "stop-session",
 		"rename", "remove", "route", "verify", "bind", "reassociate", "profiles", "models",

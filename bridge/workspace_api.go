@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -55,7 +56,7 @@ type workspaceRestoreService interface {
 	FreshRestoreOperationStatus(string) (freshRestoreJobStatus, error)
 }
 
-func workspaceRestoreHandler(service workspaceRestoreService) http.Handler {
+func workspaceRestoreHandler(service workspaceRestoreService) *http.ServeMux {
 	mux := http.NewServeMux()
 	reply := func(w http.ResponseWriter, job freshRestoreJobStatus, err error) {
 		response := workspaceRestoreResponse{Job: job, Request: job.Request}
@@ -123,6 +124,9 @@ func serveWorkspace(ctx context.Context, root string, service workspaceRestoreSe
 		return err
 	}
 	defer lease.Close()
+	if err := writeWorkspaceState(root, func(*sql.Tx) error { return nil }); err != nil {
+		return err
+	}
 	path, err := workspaceServiceSocket(root)
 	if err != nil {
 		return err
@@ -145,8 +149,21 @@ func serveWorkspace(ctx context.Context, root string, service workspaceRestoreSe
 	if err := os.Chmod(path, 0600); err != nil {
 		return err
 	}
+	mux := workspaceRestoreHandler(service)
+	wake := make(chan struct{}, 1)
+	registerWorkspaceBackupRoute(mux, root, wake)
+	workerContext, cancelWorker := context.WithCancel(ctx)
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		drainWorkspaceBackups(workerContext, root, wake)
+	}()
+	defer func() {
+		cancelWorker()
+		<-workerDone
+	}()
 	server := &http.Server{
-		Handler:           workspaceRestoreHandler(service),
+		Handler:           mux,
 		ReadTimeout:       10 * time.Second,
 		ReadHeaderTimeout: 3 * time.Second,
 		WriteTimeout:      15 * time.Second,
@@ -225,7 +242,7 @@ func connectWorkspaceService(ctx context.Context, root string) (string, error) {
 	}
 }
 
-func callWorkspaceRestore(ctx context.Context, socket, operationID string, submission *workspaceRestoreSubmission) (freshRestoreJobStatus, error) {
+func callWorkspaceEndpoint(ctx context.Context, socket, path, operationID string, submission, result any) error {
 	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 	}}
@@ -235,30 +252,41 @@ func callWorkspaceRestore(ctx context.Context, socket, operationID string, submi
 	if submission != nil {
 		data, err := json.Marshal(submission)
 		if err != nil {
-			return freshRestoreJobStatus{}, err
+			return err
 		}
 		defer clear(data)
 		method, body = http.MethodPost, bytes.NewReader(data)
 	}
-	endpoint := url.URL{Scheme: "http", Host: "workspace", Path: workspaceRestoreEndpoint}
+	endpoint := url.URL{Scheme: "http", Host: "workspace", Path: path}
 	if operationID != "" {
 		endpoint.RawQuery = url.Values{"operation": {operationID}}.Encode()
 	}
 	req, err := http.NewRequestWithContext(ctx, method, endpoint.String(), body)
 	if err != nil {
-		return freshRestoreJobStatus{}, err
+		return err
 	}
 	resp, err := transport.RoundTrip(req)
 	if err != nil {
-		return freshRestoreJobStatus{}, errors.Join(errWorkspaceDelivery, err)
+		return errors.Join(errWorkspaceDelivery, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return freshRestoreJobStatus{}, fmt.Errorf("workspace service returned HTTP %d", resp.StatusCode)
+		return fmt.Errorf("workspace service returned HTTP %d", resp.StatusCode)
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, workspaceRequestLimit)).Decode(result); err != nil {
+		return errors.Join(errWorkspaceDelivery, err)
+	}
+	return nil
+}
+
+func callWorkspaceRestore(ctx context.Context, socket, operationID string, submission *workspaceRestoreSubmission) (freshRestoreJobStatus, error) {
+	var payload any
+	if submission != nil {
+		payload = submission
 	}
 	var result workspaceRestoreResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, workspaceRequestLimit)).Decode(&result); err != nil {
-		return freshRestoreJobStatus{}, errors.Join(errWorkspaceDelivery, err)
+	if err := callWorkspaceEndpoint(ctx, socket, workspaceRestoreEndpoint, operationID, payload, &result); err != nil {
+		return freshRestoreJobStatus{}, err
 	}
 	result.Job.Request = result.Request
 	if result.Busy {
@@ -297,16 +325,25 @@ func requestWorkspaceRestore(operationID string, submission *workspaceRestoreSub
 }
 
 func workspaceCommand(args []string, output io.Writer) error {
-	const usage = "usage: workspace restore-status [OPERATION_ID]"
-	if len(args) < 1 || args[0] != "restore-status" || len(args) > 2 {
+	const usage = "usage: workspace restore-status|backup-status [OPERATION_ID]"
+	if len(args) < 1 || args[0] != "restore-status" && args[0] != "backup-status" || len(args) > 2 {
 		return errors.New(usage)
 	}
 	var id string
 	if len(args) == 2 {
 		id = args[1]
 		if !validID(id) {
-			return errors.New("invalid restore operation ID")
+			return errors.New("invalid workspace operation ID")
 		}
+	}
+	if args[0] == "backup-status" {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		job, err := requestWorkspaceBackup(ctx, id, nil)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(output).Encode(job)
 	}
 	job, err := requestWorkspaceRestore(id, nil)
 	if err != nil {

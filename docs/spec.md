@@ -190,6 +190,14 @@ source checkpoint as its parent and saves a separate repository for the new
 instance. The receipt confirms workspace restore before offering a first backup
 to that repository. Its schedule remains Manual until explicitly changed.
 
+`ah backup now --operation-id ID` submits a durable manual backup for an
+isolated S3 repository. `--detach` returns its task immediately. The workspace
+service binds the ID to the original request and repository, and records the
+verified upload before publishing it. Reusing the ID with the same request
+returns the existing task. If the service restarts after recording the upload,
+it verifies or publishes that same snapshot. `ah workspace backup-status [ID]`
+reads the task locally or via `ah --machine`.
+
 First-run restore records the operation and selected workspace state in the same
 local SQLite transaction. Resubmitting the same operation ID and restore options
 returns the existing task. A different request with an already-used ID is

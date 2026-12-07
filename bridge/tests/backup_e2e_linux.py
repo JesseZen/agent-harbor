@@ -15,6 +15,7 @@ import re
 import shlex
 import shutil
 import signal
+import socket
 import sqlite3
 import stat
 import struct
@@ -608,6 +609,37 @@ def interrupt_before_publication(harbor, restic, env, project, fixture):
                 proc.kill()
                 proc.wait(timeout=10)
             gate.write("release\n")
+
+
+def first_durable_backup(harbor, env, project, bridge):
+    operation = "0123456789abcdef0123456789abcdef"
+    command = [harbor, "backup", "now", "--allow-new-writer", "--operation-id", operation, "--json"]
+    service = subprocess.Popen([harbor, "_workspace-service"], env=env, cwd=project, stdin=subprocess.DEVNULL)
+    try:
+        path = bridge / "runtime/workspace.sock"
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and service.poll() is None:
+            with socket.socket(socket.AF_UNIX) as probe:
+                if probe.connect_ex(str(path)) == 0:
+                    break
+            time.sleep(0.05)
+        else:
+            raise RuntimeError("isolated workspace service did not become ready")
+        submitted = json.loads(run_cmd([*command, "--detach"], env, project).stdout)
+        assert submitted["operation_id"] == operation and submitted["phase"] in ("queued", "running"), submitted
+        completed = json.loads(run_cmd(command, env, project, timeout=120).stdout)
+        status = json.loads(run_cmd([harbor, "workspace", "backup-status", operation], env, project).stdout)
+        assert status["phase"] == "completed" and status["result"] == completed, status
+        assert completed["manifest"]["backup_operation_id"] == operation, completed
+        return completed
+    finally:
+        if service.poll() is None:
+            service.terminate()
+            try:
+                service.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                service.kill()
+                service.wait(timeout=5)
 
 
 def restic_env(base_env: dict[str, str], pw_file: pathlib.Path, rclone_conf: pathlib.Path | None = None) -> dict[str, str]:
@@ -1903,9 +1935,12 @@ def main():
         assert any(p["id"] == agy_profile_id and p["workspace_id"] == target_ws_id for p in b2_profiles), b2_profiles
 
         # Explicitly claim write ownership via `--allow-new-writer`.
-        claimed = json.loads(
-            run_cmd([harbor_bin, "backup", "now", "--allow-new-writer", "--json"], env_2, main_project, timeout=120).stdout
-        )
+        if args.s3_endpoint:
+            claimed = first_durable_backup(harbor_bin, env_2, main_project, bridge_2)
+        else:
+            claimed = json.loads(
+                run_cmd([harbor_bin, "backup", "now", "--allow-new-writer", "--json"], env_2, main_project, timeout=120).stdout
+            )
         assert len(claimed["snapshot_id"]) == 64
         b2_cfg_after = json.loads((bridge_2 / "backup/backup.json").read_text(encoding="utf-8"))
         assert b2_cfg_after["write_authorized"] is True and b2_cfg_after["writer_workspace_id"] == target_ws_id

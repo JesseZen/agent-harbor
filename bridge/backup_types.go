@@ -175,6 +175,7 @@ type backupManifest struct {
 	SharedSkillsIncluded   bool                           `json:"shared_skills_included,omitempty"`
 	ManagedMagpie          *backupManagedMagpie           `json:"managed_magpie,omitempty"`
 	Profiles               []backupProfileSummary         `json:"profiles"`
+	SessionStore           string                         `json:"session_store,omitempty"`
 	SessionsCount          int                            `json:"sessions_count"`
 	Projects               []backupProjectManifest        `json:"projects,omitempty"`
 	SkippedProjects        []backupSkippedProject         `json:"skipped_projects,omitempty"`

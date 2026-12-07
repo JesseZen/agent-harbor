@@ -66,7 +66,19 @@ func stageRestoreState(ctx context.Context, payload, next string, m backupManife
 			return err
 		}
 	}
+	if m.SessionStore == sessionCheckpointFormat {
+		sessions, err := readSessionCheckpoint(ctx, filepath.Join(payload, "state", sessionCheckpointPath), m.SessionsCount)
+		if err != nil {
+			return fmt.Errorf("read workspace session checkpoint: %w", err)
+		}
+		if err := writeRestoreSessions(filepath.Join(next, "sessions.json"), sessions.records, sessions.extras); err != nil {
+			return err
+		}
+	}
 	for _, rel := range restoreStatePaths {
+		if m.SessionStore == sessionCheckpointFormat && isLegacySessionStatePath(rel) {
+			continue
+		}
 		if keepCLIClients && rel == restoreCLIClientsPath {
 			continue
 		}
@@ -150,15 +162,14 @@ func stageBackup(ctx context.Context, root string, cfg backupConfig, opts backup
 	m.Hostname, _ = os.Hostname()
 	m.Profiles = []backupProfileSummary{}
 
-	// The session sample is the only work performed under sessions.lock.
-	if err := s.stageSessions(); err != nil {
+	sessions, err := s.stageSessions()
+	if err != nil {
 		return cleanup, err
 	}
-	var sessions []session
-	if err := readBackupStageJSON(filepath.Join(s.stage, "state", "sessions.json"), &sessions); err != nil && !os.IsNotExist(err) {
-		return cleanup, fmt.Errorf("read staged sessions: %w", err)
+	if err := writeSessionCheckpoint(ctx, filepath.Join(s.stage, "state", sessionCheckpointPath), sessions); err != nil {
+		return cleanup, fmt.Errorf("write workspace session checkpoint: %w", err)
 	}
-	m.SessionsCount = len(sessions)
+	m.SessionStore, m.SessionsCount = sessionCheckpointFormat, len(sessions.records)
 
 	if s.secrets.contains(filepath.Join(root, "profiles.json")) {
 		return cleanup, errors.New("profiles.json overlaps a protected backup path")
@@ -213,7 +224,7 @@ func stageBackup(ctx context.Context, root string, cfg backupConfig, opts backup
 	}
 
 	if cfg.IncludeProjects || opts.forceProjects {
-		if err := collectBackupProjects(ctx, cfg, s.protected, sessions, m, filepath.Join(base, "projects"), opts.projectOverlays); err != nil {
+		if err := collectBackupProjects(ctx, cfg, s.protected, sessions.records, m, filepath.Join(base, "projects"), opts.projectOverlays); err != nil {
 			return cleanup, err
 		}
 	}
@@ -265,10 +276,19 @@ func readBackupProfiles(root string) (backupProfileRegistry, error) {
 	return r, nil
 }
 
-func (s backupStager) stageSessions() error {
+func isLegacySessionStatePath(name string) bool {
+	switch name {
+	case "sessions.json", "session_organization.json", "session_responses.json":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s backupStager) stageSessions() (workspaceSessionRows, error) {
 	lock, err := os.OpenFile(filepath.Join(s.root, "sessions.lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
-		return err
+		return workspaceSessionRows{}, err
 	}
 	defer lock.Close()
 	if err := waitBackupLock(s.ctx, func() error {
@@ -278,13 +298,57 @@ func (s backupStager) stageSessions() error {
 		}
 		return err
 	}); err != nil {
-		return err
+		return workspaceSessionRows{}, err
 	}
-	for _, name := range []string{"sessions.json", "session_organization.json", "session_responses.json"} {
-		if _, err := s.copyFile(filepath.Join(s.root, name), filepath.Join(s.stage, "state", name), false); err != nil {
-			return err
+	sessions, err := s.captureSessionRows()
+	if err != nil {
+		return workspaceSessionRows{}, err
+	}
+	return sessions, s.stageSessionPreviews()
+}
+
+func (s backupStager) captureSessionRows() (workspaceSessionRows, error) {
+	sessions := workspaceSessionRows{}
+	path := filepath.Join(s.root, "sessions.json")
+	if s.secrets.contains(path) {
+		return sessions, errors.New("session state overlaps a protected backup path")
+	}
+	f, err := openBackupRegular(path)
+	if os.IsNotExist(err) {
+		return sessions, nil
+	}
+	if err != nil {
+		return sessions, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(backupContextReader{ctx: s.ctx, Reader: f})
+	if err != nil {
+		return sessions, err
+	}
+	if err := json.Unmarshal(data, &sessions.records); err != nil || sessions.records == nil {
+		return sessions, errors.New("invalid session state in workspace checkpoint")
+	}
+	sessions.extras = extractUnknownSessionFields(data, sessions.records)
+	orgPath := filepath.Join(s.root, "session_organization.json")
+	if !s.secrets.contains(orgPath) {
+		var org sessionOrgFile
+		if err := readBackupStageJSON(orgPath, &org); err != nil && !os.IsNotExist(err) {
+			return sessions, err
 		}
+		applySessionOrg(sessions.records, org)
 	}
+	formatsPath := filepath.Join(s.root, "session_responses.json")
+	if !s.secrets.contains(formatsPath) {
+		var formats sessionResponsesFormats
+		if err := readBackupStageJSON(formatsPath, &formats); err != nil && !os.IsNotExist(err) {
+			return sessions, err
+		}
+		formats.restore(sessions.records)
+	}
+	return sessions, nil
+}
+
+func (s backupStager) stageSessionPreviews() error {
 	previews := filepath.Join(s.root, "stopped-previews")
 	if s.secrets.contains(previews) {
 		return nil

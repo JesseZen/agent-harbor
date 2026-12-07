@@ -914,7 +914,7 @@ func decodeBackupManifest(out io.Reader, path, workspace string) (backupManifest
 	if err := decoder.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
 		return m, errors.New("invalid data after Harbor backup manifest")
 	}
-	if m.Version != backupManifestVersion || !filepath.IsAbs(m.SourceBridgeHome) ||
+	if m.Version != backupManifestVersion || !validSessionCheckpointManifest(m) || !filepath.IsAbs(m.SourceBridgeHome) ||
 		filepath.Clean(m.SourceBridgeHome) != m.SourceBridgeHome ||
 		m.StageHarborPath != backupStageHarborDir(m.SourceBridgeHome) ||
 		filepath.Join(m.StageHarborPath, "manifest.json") != path || !validID(m.SourceWorkspaceID) ||

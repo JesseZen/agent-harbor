@@ -164,7 +164,7 @@ func TestBackupCoreProjectAndProfileStaging(t *testing.T) {
 	backupTestWrite(t, filepath.Join(root, "magpie", "instance.json"), `{"address":"http://127.0.0.1:3425","codex_caller_only":true,"pid":54321}`, 0600)
 	backupTestWrite(t, filepath.Join(root, "magpie", "bin", "data", "config.json"), "{}", 0600)
 	backupTestWrite(t, filepath.Join(dir, "home", ".agents", "skills", "test", "SKILL.md"), "shared", 0600)
-	backupTestWrite(t, filepath.Join(root, "sessions.json"), fmt.Sprintf(`[{"working_directory":%q}]`, project), 0600)
+	backupTestWrite(t, filepath.Join(root, "sessions.json"), fmt.Sprintf(`[{"id":%q,"working_directory":%q}]`, restoreFixtureWorkspace, project), 0600)
 
 	m := backupManifest{}
 	cleanup, err := stageBackup(context.Background(), root, cfg, backupRunOptions{}, &m)

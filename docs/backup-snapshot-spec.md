@@ -94,7 +94,7 @@ type backupConfig struct {
 ### 2.3 锁顺序、宿主路径凭据隔离与快照完整性标记
 1. **严格无死锁锁顺序**：
    - 外层互斥：`backup/backup.lock`（`stop` 钩子使用非阻塞 `LOCK_EX|LOCK_NB`，拿不到立即静默跳过，绝不死锁）。
-   - 采样 Harbor 会话状态时：短暂获取 `sessions.lock`，在锁内仅将 `sessions.json`、`session_organization.json`、`session_responses.json` 及匹配的 `stopped-previews/*.json` 读入内存/拷入 `<stage>/harbor/state/`，**立即释放 `sessions.lock`**，随后再采集 `profiles.json`、各 Profile 目录与 Magpie 状态（**严禁在持有 `sessions.lock` 期间调用 `WithProfileClient` 或执行外部子进程/网络 I/O**）。
+   - 采样 Harbor 会话状态时：短暂获取 `sessions.lock`，在锁内合并会话记录、Pin、Archive 和 Responses 设置，并采集匹配的 `stopped-previews/*.json`。释放 `sessions.lock` 后，将已采集的会话记录写入 `<stage>/harbor/state/workspace.sqlite`，随后再采集 `profiles.json`、各 Profile 目录与 Magpie 状态（**严禁在持有 `sessions.lock` 期间调用 `WithProfileClient` 或执行外部子进程/网络 I/O**）。
 2. **全源统一的受保护路径强排除（Protected Paths — 优先级高于一切白名单）**：
    - 在任何目录遍历（含项目源码遍历与 `.harbor-backup-include` 白名单）生效**之前**，先计算规范绝对受保护路径集合，命中其自身或子孙路径一律强制跳过，防止项目内嵌套密钥或客户端目录被意外上传：
      - `<bridgeHome>` 及其全部子路径；
@@ -102,7 +102,7 @@ type backupConfig struct {
      - 当前生效的 `PasswordFile`、`RcloneConfig`、`backup/repo.key`、`backup/backend.env`；
      - `profiles.json` 中注册的所有客户端根目录（`Home`、`SQLite`、`Runtime`，它们仅由各自受控 Profile 采集器按凭据策略处理）。AGY 只保护 `$HOME/.gemini/antigravity-cli` 与 `$HOME/.gemini/config`。
 3. **Harbor 状态、Magpie 与 Profile 采集规则**：
-   - **Harbor 核心状态（`<stage>/harbor/state/`）**：`sessions.json`、`session_organization.json`、`session_responses.json`、`profiles.json`、`magpie.json`、`shortcuts.json`、`workspace-hooks.json`、`cli-clients.json`、`stopped-previews/*.json`、`model-race/` 静态结果 JSON、`backup/backup.json`。始终排除 `herdr/`、`remote-context.json`、`runtime/`、`cli-bin/`、`cli-jobs/`、`cli-update-cache.json`、`shortcuts.pending`、`*.lock`、`*.sock`、`*.pid`。
+   - **Harbor 核心状态（`<stage>/harbor/state/`）**：`workspace.sqlite`（清单标记 `session_store: sqlite-v1`，每行一条会话记录，恢复时核对会话 ID 和总数）、`profiles.json`、`magpie.json`、`shortcuts.json`、`workspace-hooks.json`、`cli-clients.json`、`stopped-previews/*.json`、`model-race/` 静态结果 JSON、`backup/backup.json`。始终排除 `herdr/`、`remote-context.json`、`runtime/`、`cli-bin/`、`cli-jobs/`、`cli-update-cache.json`、`shortcuts.pending`、`*.lock`、`*.sock`、`*.pid`。
    - **托管 Magpie 元数据与数据**：
      - 无论 `include_credentials` 取值如何，若存在 `magpie/instance.json`，从中提取**不含进程所有权**的持久化运行偏好（`address`、`web_address`、`codex_caller_only`）记入 `manifest.json` 的 `managed_magpie` 字段；
      - `include_credentials == false`（默认）：不采集 `magpie/bin/data/`、`magpie/home/`、`magpie/web.key`；

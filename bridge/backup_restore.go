@@ -596,7 +596,7 @@ func validateRestoreManifest(m backupManifest, id string) error {
 	if !validRestoreSnapshotID(id) {
 		return errors.New("restore requires a complete snapshot with a full ID")
 	}
-	if m.Version != backupManifestVersion || !validID(m.SourceWorkspaceID) ||
+	if m.Version != backupManifestVersion || !validSessionCheckpointManifest(m) || !validID(m.SourceWorkspaceID) ||
 		!cleanRestorePath(m.SourceBridgeHome) || m.SourceBridgeHome == "/" ||
 		m.StageHarborPath != backupStageHarborDir(m.SourceBridgeHome) {
 		return errors.New("invalid or unsupported Harbor snapshot manifest")

@@ -351,31 +351,29 @@ func stageBackupProjectFile(ctx context.Context, dir *os.File, source, target st
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() || !os.SameFile(approved, info) {
+	if !info.Mode().IsRegular() || !os.SameFile(approved, info) || !sameBackupProjectFile(approved, info) {
 		return fmt.Errorf("project file changed while staging: %s", source)
 	}
 	if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
 		return err
 	}
-	if err := os.Link(source, target); err == nil {
-		linked, err := os.Lstat(target)
-		if err != nil {
-			return err
-		}
-		if linked.Mode().IsRegular() && os.SameFile(info, linked) {
-			return nil
-		}
-		if err := os.Remove(target); err != nil {
-			return err
-		}
-	}
-	// Cross-volume links and replacements of the live pathname both fall
-	// back to the descriptor opened from the verified directory.
-	out, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, info.Mode().Perm())
+	// The stage must own its bytes while restic reads it, even when the live
+	// project and stage share a filesystem.
+	out, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(out, backupContextReader{ctx: ctx, Reader: f})
+	_, err = io.CopyN(out, backupContextReader{ctx: ctx, Reader: f}, info.Size())
+	if errors.Is(err, io.EOF) {
+		err = fmt.Errorf("project file changed while staging: %s", source)
+	}
+	if err == nil {
+		after, statErr := f.Stat()
+		err = statErr
+		if err == nil && !sameBackupProjectFile(info, after) {
+			err = fmt.Errorf("project file changed while staging: %s", source)
+		}
+	}
 	if err == nil {
 		err = out.Chmod(info.Mode().Perm())
 	}
@@ -386,6 +384,10 @@ func stageBackupProjectFile(ctx context.Context, dir *os.File, source, target st
 		return err
 	}
 	return os.Chtimes(target, info.ModTime(), info.ModTime())
+}
+
+func sameBackupProjectFile(before, after os.FileInfo) bool {
+	return before.Size() == after.Size() && before.Mode() == after.Mode() && before.ModTime().Equal(after.ModTime())
 }
 
 func readBackupProjectLink(dir *os.File, path string) (string, error) {

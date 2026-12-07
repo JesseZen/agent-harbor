@@ -118,7 +118,7 @@ type backupConfig struct {
    - 收集 `sessions.json` 中受管会话的 `WorkingDirectory` 与 `ExtraProjectDirs`，剔除 `ExcludedProjectDirs`，拦截危险宽泛根（`/`、`$HOME`、`/Users`、`/home`、`/tmp`、`/private/tmp`、`/var`、`/etc`、`/usr`、`/opt`、`/Volumes`、`/mnt` 及任何包含受保护路径的祖先目录，记入 `skipped_projects`），并归并父子嵌套项目根。
    - 检测 Git 链接工作树（`.git` 为普通文件而非目录）：正常备份工作树源码文件，并在 `manifest.projects[i].linked_git_worktree = true` 及告警中明确提示外部主仓库 `.git/worktrees/...` 元数据不在该目录内。
    - 遍历项目时排除默认构建目录（`node_modules`、`.venv`、`venv`、`__pycache__`、`target`、`dist`、`build`、`.next`、`.nuxt`、`turbo`、`.cache`、`.gradle`、`.terraform`、`.tox`、`pytest_cache`、`mypy_cache`）及 `.gitignore` / `.harbor-backup-ignore` 匹配项（始终遍历 `.git/` 本身，其中的路径仍应用 `.harbor-backup-ignore`；`.harbor-backup-include` 可显式放行 `.env` 等非受保护常规文件），跳过超过 `MaxFileSizeMB` 的大文件并记入 `skipped_large_files`。
-   - 将通过过滤的常规文件和已验证的内部相对符号链接存入 `<stage>/projects/<project_id>/`。常规文件优先使用与已验证源文件指向相同 inode 的硬链接，其余从已打开的文件描述符复制。Restic 以 `<stage>` 为唯一源根。空目录仍由 `manifest.projects[i].empty_dirs` 记录并按需恢复。
+   - 将通过过滤的常规文件和已验证的内部相对符号链接存入 `<stage>/projects/<project_id>/`。从已验证的文件描述符复制常规文件，检查大小、修改时间和权限在复制期间保持一致。复制完成后，源文件的原地编辑不会改变暂存内容。Restic 以 `<stage>` 为唯一源根。空目录由 `manifest.projects[i].empty_dirs` 记录并按需恢复。
 5. **快照两阶段完成标记与 `forget` 分组规则**：
    - 执行 `restic backup` 时初始打标签 `--tag agent-harbor --tag harbor-pending --tag trigger:<trigger> --tag ws:<workspace_id>`；
    - **仅当 `restic backup` 退出码严格为 `0`**（退出码 `1` 或部分读取失败的退出码 `3` 均视为未完成，绝不打完成标！）且解析返回 `snapshot_id` 并通过 `restic ls --json` 核验 `<stage_harbor_path>/manifest.json` 与各项目暂存文件数后，才调用 `restic tag --add harbor-complete --remove harbor-pending <snapshot_id>` 发布为有效还原点！

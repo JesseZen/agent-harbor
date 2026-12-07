@@ -81,6 +81,33 @@ func backupTestWorkspaceSetup(t *testing.T) (string, string, backupConfig) {
 	return dir, root, cfg
 }
 
+func TestBackupCoreProjectStagePreservesBytesAfterSourceEdit(t *testing.T) {
+	root := backupTestDir(t)
+	source := filepath.Join(root, "source.txt")
+	target := filepath.Join(root, "stage", "source.txt")
+	backupTestWrite(t, source, "staged\n", 0640)
+	dir, err := os.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	info, err := os.Lstat(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stageBackupProjectFile(t.Context(), dir, source, target, info); err != nil {
+		t.Fatal(err)
+	}
+	backupTestWrite(t, source, "edited\n", 0640)
+	if got := string(backupTestRead(t, target)); got != "staged\n" {
+		t.Fatalf("source edit changed the staged checkpoint to %q", got)
+	}
+	staged, err := os.Stat(target)
+	if err != nil || staged.Mode().Perm() != info.Mode().Perm() || !staged.ModTime().Equal(info.ModTime()) {
+		t.Fatalf("stage did not preserve permissions and modification time: %v, %v", staged, err)
+	}
+}
+
 func TestBackupCoreProjectAndProfileStaging(t *testing.T) {
 	dir, root, cfg := backupTestWorkspaceSetup(t)
 	project := filepath.Join(dir, "source")

@@ -30,14 +30,12 @@ Scheduled and manual upgrade runs default to ARM64 for macOS. To include an
 Intel macOS run, pass `-f macos_intel=true` when dispatching `suite=upgrade` or
 `suite=all`.
 
-The live upgrade jobs run in parallel. Linux exercises the production script
-installer and macOS exercises the Homebrew `Cellar` and `opt` layout with a
-removed old keg. Both drive real Herdr, tmux and native Codex. The macOS job
-also runs the package cleanup regressions for AGY and Codex callbacks and the
-remote wrapper. The workflow pins the previous Harbor and native Codex fixture
-hashes. Download the run's log artifacts for elapsed times, versions and any
-upgrade failure screen. Real Homebrew lifecycle, signed-in AGY and the
-two-host SSH fixture have separate acceptance instructions below.
+The live upgrade jobs run the official script installer on Linux and macOS.
+Both drive real Herdr, tmux and native Codex. The macOS job also runs the package
+cleanup regressions for AGY and Codex callbacks and the remote wrapper. The
+workflow pins the previous Harbor and native Codex fixture hashes. Download the
+run's log artifacts for elapsed times, versions and any upgrade failure screen.
+Signed-in AGY and the two-host SSH fixture have separate acceptance below.
 
 ## Snapshots, cloud backup & cross-host restore
 
@@ -337,30 +335,18 @@ popup returns to Sessions with the exited record available.
 
 ## Live popup upgrade
 
-Build the candidate in an isolated Go environment. Run the two package paths
-sequentially with the same old dev.8 package executables and native Codex.
+Build the candidate in an isolated Go environment and extract the checksum-verified
+dev.8 archive into a temporary directory for the previous package executables.
 
 ```sh
-for method in script homebrew; do
-  python3 bridge/tests/popup_upgrade.py --method "$method" \
-    --old-libexec /opt/homebrew/opt/agent-harbor/libexec \
-    --binary CANDIDATE_HARBOR --codex NATIVE_CODEX || break
-done
+python3 bridge/tests/popup_upgrade.py --old-package PREVIOUS_PACKAGE_DIR \
+  --binary CANDIDATE_HARBOR --codex NATIVE_CODEX
 ```
 
-The script gate serves checksum-verified release archives on a temporary port
-and runs the production installer and `ah update`. It injects a partial reload
+The gate serves checksum-verified archives on a temporary port and installs
+and updates through the production scripts. It injects a partial reload
 acknowledgment and blocks the plugin registry write, verifying rollback after
-each fault. The default Homebrew gate reproduces the formula's Cellar and `opt`
-layout with real dev.8 binaries and removes the fixture's old keg. To run the
-actual `brew install`, `brew upgrade` and `brew cleanup` commands, also pass
-`--brew FIXTURE_PREFIX/bin/brew`. Use a fresh, working Homebrew clone in a
-writable directory outside `/tmp` on macOS. Give its prefix a file named
-`.harbor-brew-fixture` containing `agent-harbor-brew-fixture-v1` and a final
-newline. The fixture checks the prefix and uses a local tap generated from the
-release formula template and two checksum-verified loopback archives.
-
-Both package paths exercise the old popup, new popup,
+each fault. The gate also checks the old and new popups,
 custom shortcuts, unchanged Herdr/Codex PIDs, pane and unsent draft, and a new
 managed Codex launch. The runner reserves `127.0.0.1:3425` exclusively and exits
 77 if it cannot bind. Run it apart from other fixtures using port 3425. It uses

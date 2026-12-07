@@ -75,8 +75,7 @@ try:
     sums=server_root/'v0.1.0-dev.2/SHA256SUMS';saved=sums.read_text()
     sums.write_text(saved.replace(f'-{platform_name}-{arch}.tar.gz', '-other-target.tar.gz'))
     unavailable=run('update',ok=False)
-    assert f'release v0.1.0-dev.2 has no package for {platform_name}-{arch}' in unavailable.stderr
-    assert '--version TAG' in unavailable.stderr
+    assert f'current release v0.1.0-dev.2 has no package for {platform_name}-{arch}' in unavailable.stderr
     assert (prefix/'current').readlink()==pathlib.Path('releases/v0.1.0-dev.1')
     sums.write_text(saved.replace(saved[:64],'0'*64))
     assert notice not in run('update',ok=False).stdout
@@ -91,10 +90,9 @@ try:
     assert (bin_dir/'ah').resolve()==prefix/'releases/v0.1.0-dev.2/agent-harbor'
     assert not ((bin_dir/'ah').resolve().parent/'codex-auth').exists()
     assert (prefix/'releases/v0.1.0-dev.1/agent-harbor').exists(),'removed running version'
-    without_notice=run('update','--version','v0.1.0-dev.1').stdout
-    assert 'After upgrading:' not in without_notice and notice not in without_notice
-    assert release_url+'v0.1.0-dev.1' in without_notice
-    run('update')
+    refused=run('update','--version','v0.1.0-dev.1',ok=False)
+    assert 'version selection is unavailable' in refused.stderr
+    assert (bin_dir/'ah').resolve()==prefix/'releases/v0.1.0-dev.2/agent-harbor'
     (prefix/'releases/v0.1.0-dev.1/added.txt').write_text('keep')
     (bin_dir/'ah').unlink();(bin_dir/'ah').write_text('replacement command')
     if len(sys.argv)>1:
@@ -107,6 +105,7 @@ try:
     assert state.read_text()=='synthetic account and conversation'
     run('uninstall',ok=False)
     (bin_dir/'ah').unlink()
+    (server_root/'latest').write_text('v0.1.0-dev.1\n')
     assert notice not in run('install').stdout
     assert (bin_dir/'agent-harbor').exists()
     run('uninstall')

@@ -57,6 +57,10 @@ func (m harborModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if tick, ok := msg.(motionTick); ok {
 		return m.motionFrame(tick)
 	}
+	if notice, ok := msg.(appReleaseNotice); ok {
+		m.releaseNotice = notice.notice
+		return m, nil
+	}
 	if m.inFirstRun() {
 		return m.updateFirstRun(msg)
 	}

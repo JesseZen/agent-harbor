@@ -1111,6 +1111,10 @@ func (m harborModel) sessionsLayout() uiPage {
 		p.scrollRail(top, bodyH, totalLines, scrollTop)
 	}
 	notice, noticeRole := m.notice, "value"
+	if notice == "" && m.releaseNotice != nil {
+		notice = m.releaseNotice.title() + " · ! details · ctrl+g dismiss"
+		noticeRole = "warn"
+	}
 	if notice == "" {
 		notice = m.discoveryNotice
 		if notice != "" {

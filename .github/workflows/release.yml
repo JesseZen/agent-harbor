@@ -180,11 +180,11 @@ jobs:
         with:
           name: release-notes
           path: ${{ runner.temp }}
-      - name: Prepare checksums and Homebrew formula
+      - name: Prepare checksums and installer
         run: |
           cp distribution/install.sh dist/install.sh
-          (cd dist && sha256sum *.tar.gz install.sh > SHA256SUMS)
-          python3 distribution/homebrew.py "$RELEASE_TAG" dist/SHA256SUMS > dist/agent-harbor.rb
+          printf '%s\n' "$RELEASE_TAG" > dist/VERSION
+          (cd dist && sha256sum *.tar.gz install.sh VERSION > SHA256SUMS)
       - name: Publish development candidate
         env:
           GH_TOKEN: ${{ github.token }}
@@ -205,44 +205,59 @@ jobs:
           export HOME="$RUNNER_TEMP/published-home"
           mkdir -p "$HOME"
           export PATH="$HOME/.local/bin:$PATH"
-          curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/install.sh" -o "$RUNNER_TEMP/install-harbor.sh"
-          sh "$RUNNER_TEMP/install-harbor.sh" --version "$RELEASE_TAG"
+          release_url="https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG"
+          curl -fsSL "$release_url/install.sh" -o "$RUNNER_TEMP/install-harbor.sh"
+          AGENT_HARBOR_CHANNEL_URL="$release_url/VERSION" sh "$RUNNER_TEMP/install-harbor.sh"
           test "$(ah version)" = "agent-harbor-bridge $RELEASE_TAG"
           test "$(agent-harbor version)" = "agent-harbor-bridge $RELEASE_TAG"
-          ah update --version "$RELEASE_TAG"
+          ah version --check | grep '^Latest verified release '
+          AGENT_HARBOR_CHANNEL_URL="$release_url/VERSION" ah update
           ah uninstall
           test ! -e "$HOME/.local/bin/ah"
-      - name: Verify Homebrew installation
-        if: runner.os == 'macOS'
-        run: |
-          tap=jessezen/agent-harbor
-          brew tap "$tap" "https://github.com/$GITHUB_REPOSITORY"
-          curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/agent-harbor.rb" \
-            -o "$(brew --repository "$tap")/Formula/agent-harbor.rb"
-          brew install "$tap/agent-harbor"
-          brew test "$tap/agent-harbor"
-          test "$(ah version)" = "agent-harbor-bridge $RELEASE_TAG"
-          brew uninstall "$tap/agent-harbor"
-
   promote:
     name: Advance the default install channel
     needs: [plan, verify-public-install]
     # Resuming a published release deliberately skips the upstream build and publish jobs.
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.verify-public-install.result == 'success' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 5
     permissions:
-      actions: write
-      checks: read
       contents: write
-      statuses: write
     env:
       GH_TOKEN: ${{ github.token }}
       RELEASE_TAG: ${{ needs.plan.outputs.tag }}
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
         with:
-          ref: main
-          fetch-depth: 0
-      - name: Verify and advance the channel on main
-        run: sh distribution/release/promote.sh main
+          persist-credentials: false
+      - name: Advance the independent release channel
+        run: sh distribution/release/promote.sh
+  verify-default-install:
+    name: Verify the default installer
+    needs: [plan, promote]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      - name: Install from the public default channel
+        shell: bash
+        run: |
+          export HOME="$RUNNER_TEMP/default-install-home"
+          mkdir -p "$HOME"
+          export PATH="$HOME/.local/bin:$PATH"
+          channel="https://raw.githubusercontent.com/$GITHUB_REPOSITORY/release-channel/latest"
+          for attempt in {1..16}; do
+            published=$(curl -fsSL --max-time 10 "$channel" || true)
+            if [ "$published" = "$RELEASE_TAG" ]; then break; fi
+            if [ "$attempt" = 16 ]; then
+              printf 'Expected the default channel to publish %s, got %s\n' "$RELEASE_TAG" "$published" >&2
+              exit 1
+            fi
+            sleep 10
+          done
+          curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/main/distribution/install.sh" -o "$RUNNER_TEMP/install-harbor.sh"
+          sh "$RUNNER_TEMP/install-harbor.sh"
+          test "$(ah version)" = "agent-harbor-bridge $RELEASE_TAG"
+          ah version --check | grep -Fx "Latest verified release $RELEASE_TAG"
+          ah uninstall

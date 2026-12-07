@@ -13,41 +13,44 @@ import (
 	"testing"
 )
 
-type homebrewUpgradeFixture struct {
+type scriptUpgradeFixture struct {
 	oldBin, newBin, selector string
 }
 
-func newHomebrewUpgradeFixture(t *testing.T, root string, harborScript func(string) string) homebrewUpgradeFixture {
+func newScriptUpgradeFixture(t *testing.T, root string, harborScript func(string) string) scriptUpgradeFixture {
 	t.Helper()
 	root, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	prefix := filepath.Join(root, "test's Homebrew")
-	versions := filepath.Join(prefix, "Cellar", "agent-harbor")
-	selector := filepath.Join(prefix, "opt", "agent-harbor")
+	prefix := filepath.Join(root, "test's installation")
+	versions := filepath.Join(prefix, "releases")
+	selector := filepath.Join(prefix, "current")
 	for _, version := range []string{"old", "new"} {
-		dir := filepath.Join(versions, version, "libexec")
+		dir := filepath.Join(versions, version)
 		writeExecScript(t, filepath.Join(dir, "agent-harbor"), harborScript(version))
+		if err := os.WriteFile(filepath.Join(dir, ".agent-harbor-package"), []byte("agent-harbor-package-v1\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
 		for _, companion := range []string{"herdr", "magpie"} {
 			writeExecScript(t, filepath.Join(dir, companion), "#!/bin/sh\nexit 1\n")
 		}
 	}
-	if err := os.MkdirAll(filepath.Dir(selector), 0700); err != nil {
+	if err := os.WriteFile(filepath.Join(prefix, ".agent-harbor-distribution"), []byte("agent-harbor-distribution-v1\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	oldRelease := filepath.Join(versions, "old")
 	if err := os.Symlink(oldRelease, selector); err != nil {
 		t.Fatal(err)
 	}
-	return homebrewUpgradeFixture{
-		oldBin:   filepath.Join(oldRelease, "libexec", "agent-harbor"),
-		newBin:   filepath.Join(versions, "new", "libexec", "agent-harbor"),
+	return scriptUpgradeFixture{
+		oldBin:   filepath.Join(oldRelease, "agent-harbor"),
+		newBin:   filepath.Join(versions, "new", "agent-harbor"),
 		selector: selector,
 	}
 }
 
-func (f homebrewUpgradeFixture) installLauncher(t *testing.T, state string) {
+func (f scriptUpgradeFixture) installLauncher(t *testing.T, state string) {
 	t.Helper()
 	entry, err := packageEntryFor(f.oldBin)
 	if err != nil {
@@ -58,16 +61,16 @@ func (f homebrewUpgradeFixture) installLauncher(t *testing.T, state string) {
 	}
 }
 
-func (f homebrewUpgradeFixture) upgrade(t *testing.T) {
+func (f scriptUpgradeFixture) upgrade(t *testing.T) {
 	t.Helper()
 	nextSelector := f.selector + ".next"
-	if err := os.Symlink(filepath.Dir(filepath.Dir(f.newBin)), nextSelector); err != nil {
+	if err := os.Symlink(filepath.Dir(f.newBin), nextSelector); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Rename(nextSelector, f.selector); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.RemoveAll(filepath.Dir(filepath.Dir(f.oldBin))); err != nil {
+	if err := os.RemoveAll(filepath.Dir(f.oldBin)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -75,7 +78,7 @@ func (f homebrewUpgradeFixture) upgrade(t *testing.T) {
 func TestCodexStatusLineAndAGYContextHookFollowPackageUpgrade(t *testing.T) {
 	root := t.TempDir()
 	state := filepath.Join(root, "workspace")
-	pkg := newHomebrewUpgradeFixture(t, root, func(version string) string {
+	pkg := newScriptUpgradeFixture(t, root, func(version string) string {
 		return "#!/bin/sh\nprintf '%s\\n' " + version + " \"$@\"\n"
 	})
 	pkg.installLauncher(t, state)
@@ -133,110 +136,97 @@ func TestCodexStatusLineAndAGYContextHookFollowPackageUpgrade(t *testing.T) {
 }
 
 func TestWorkspacePackageEntryFollowsVerifiedRelease(t *testing.T) {
-	for _, method := range []string{"script", "homebrew"} {
-		t.Run(method, func(t *testing.T) {
-			root, err := filepath.EvalSymlinks(t.TempDir())
-			if err != nil {
-				t.Fatal(err)
-			}
-			install := filepath.Join(root, "test's install")
-			versions, selector, suffix := filepath.Join(install, "releases"), filepath.Join(install, "current"), "agent-harbor"
-			if method == "homebrew" {
-				versions = filepath.Join(install, "Cellar", "agent-harbor")
-				selector = filepath.Join(install, "opt", "agent-harbor")
-				suffix = filepath.Join("libexec", suffix)
-			}
-			write := func(path, content string, mode os.FileMode) {
-				t.Helper()
-				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(path, []byte(content), mode); err != nil {
-					t.Fatal(err)
-				}
-			}
-			for _, version := range []string{"old", "new"} {
-				executable := filepath.Join(versions, version, suffix)
-				write(executable, "#!/bin/sh\nprintf '%s|%s|%s' "+version+" \"$HERDR_BIN_PATH\" \"$1\"\n", 0700)
-				for _, dependency := range []string{"herdr", "magpie"} {
-					write(filepath.Join(filepath.Dir(executable), dependency), "fixture", 0700)
-				}
-				if method == "script" {
-					write(filepath.Join(versions, version, ".agent-harbor-package"), "agent-harbor-package-v1\n", 0600)
-				}
-			}
-			if method == "script" {
-				write(filepath.Join(install, ".agent-harbor-distribution"), "agent-harbor-distribution-v1\n", 0600)
-			}
-			if err := os.MkdirAll(filepath.Dir(selector), 0700); err != nil {
-				t.Fatal(err)
-			}
-			selectRelease := func(path string) {
-				t.Helper()
-				if err := os.Remove(selector); err != nil && !os.IsNotExist(err) {
-					t.Fatal(err)
-				}
-				if err := os.Symlink(path, selector); err != nil {
-					t.Fatal(err)
-				}
-			}
-			selectRelease(filepath.Join(versions, "old"))
-			old := filepath.Join(versions, "old", suffix)
-			next := filepath.Join(versions, "new", suffix)
-			entry, err := packageEntryFor(old)
-			if err != nil || entry.selector == "" {
-				t.Fatal(entry, err)
-			}
-			workspace := workspacePackageEntry(filepath.Join(root, "workspace"))
-			if err := entry.installWorkspaceEntry(workspace); err != nil {
-				t.Fatal(err)
-			}
-			// The shipped launcher differs from the current one by the codex-auth check.
-			legacy := strings.Replace(entry.workspaceScript(), "for name in agent-harbor herdr magpie; do", "for name in agent-harbor herdr magpie codex-auth; do", 1)
-			write(workspace, legacy, 0700)
-			before, err := os.Lstat(workspace)
-			if err != nil {
-				t.Fatal(err)
-			}
-			selectRelease(filepath.Join(versions, "new"))
-			if err := os.Remove(old); err != nil {
-				t.Fatal(err)
-			}
-			if newEntry, err := packageEntryFor(next); err != nil || newEntry != entry || !newEntry.ownsVersion(old) {
-				t.Fatal(newEntry, err)
-			}
-			files := workspacePopupFiles(filepath.Join(root, "workspace"))
-			shortcuts := defaultShortcuts()
-			write(files.config, configWithShortcuts(workspace, shortcuts), 0600)
-			write(files.manifest, herdrManifest(workspace), 0600)
-			if err := files.prepare(filepath.Join(root, "workspace"), nil, entry, next, shortcuts, true); err != nil {
-				t.Fatal(err)
-			}
-			if got, err := os.ReadFile(workspace); err != nil || string(got) != entry.workspaceScript() || strings.Contains(string(got), "codex-auth") {
-				t.Fatalf("upgraded launcher = %q, %v", got, err)
-			}
-			if info, err := os.Lstat(workspace); err != nil || info.Mode() != 0700 || os.SameFile(before, info) {
-				t.Fatalf("launcher was not atomically replaced with a mode-0700 file: %v, %v", info, err)
-			}
-			check := func(herdr, want string) {
-				t.Helper()
-				cmd := exec.Command(workspace, "_pane")
-				cmd.Env = []string{"PATH=/nonexistent", "HERDR_BIN_PATH=" + herdr}
-				out, err := cmd.CombinedOutput()
-				if err != nil || string(out) != "new|"+want+"|_pane" {
-					t.Fatalf("entry output %q: %v", out, err)
-				}
-			}
-			check(filepath.Join(filepath.Dir(old), "herdr"), filepath.Join(filepath.Dir(next), "herdr"))
-			check("/opt/operator/herdr", "/opt/operator/herdr")
-			selectRelease(filepath.Join(root, "foreign"))
-			if _, err := packageEntryFor(next); err == nil {
-				t.Fatal("accepted foreign package selector")
-			}
-			if out, err := exec.Command(workspace, "_app").CombinedOutput(); err == nil || !strings.Contains(string(out), "selector is invalid") {
-				t.Fatalf("launcher followed foreign selector: %q, %v", out, err)
-			}
-		})
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	install := filepath.Join(root, "test's install")
+	versions, selector, suffix := filepath.Join(install, "releases"), filepath.Join(install, "current"), "agent-harbor"
+	write := func(path, content string, mode os.FileMode) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, version := range []string{"old", "new"} {
+		executable := filepath.Join(versions, version, suffix)
+		write(executable, "#!/bin/sh\nprintf '%s|%s|%s' "+version+" \"$HERDR_BIN_PATH\" \"$1\"\n", 0700)
+		for _, dependency := range []string{"herdr", "magpie"} {
+			write(filepath.Join(filepath.Dir(executable), dependency), "fixture", 0700)
+		}
+		write(filepath.Join(versions, version, ".agent-harbor-package"), "agent-harbor-package-v1\n", 0600)
+	}
+	write(filepath.Join(install, ".agent-harbor-distribution"), "agent-harbor-distribution-v1\n", 0600)
+	if err := os.MkdirAll(filepath.Dir(selector), 0700); err != nil {
+		t.Fatal(err)
+	}
+	selectRelease := func(path string) {
+		t.Helper()
+		if err := os.Remove(selector); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(path, selector); err != nil {
+			t.Fatal(err)
+		}
+	}
+	selectRelease(filepath.Join(versions, "old"))
+	old := filepath.Join(versions, "old", suffix)
+	next := filepath.Join(versions, "new", suffix)
+	entry, err := packageEntryFor(old)
+	if err != nil || entry.selector == "" {
+		t.Fatal(entry, err)
+	}
+	workspace := workspacePackageEntry(filepath.Join(root, "workspace"))
+	if err := entry.installWorkspaceEntry(workspace); err != nil {
+		t.Fatal(err)
+	}
+	// The shipped launcher differs from the current one by the codex-auth check.
+	legacy := strings.Replace(entry.workspaceScript(), "for name in agent-harbor herdr magpie; do", "for name in agent-harbor herdr magpie codex-auth; do", 1)
+	write(workspace, legacy, 0700)
+	before, err := os.Lstat(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selectRelease(filepath.Join(versions, "new"))
+	if err := os.Remove(old); err != nil {
+		t.Fatal(err)
+	}
+	if newEntry, err := packageEntryFor(next); err != nil || newEntry != entry || !newEntry.ownsVersion(old) {
+		t.Fatal(newEntry, err)
+	}
+	files := workspacePopupFiles(filepath.Join(root, "workspace"))
+	shortcuts := defaultShortcuts()
+	write(files.config, configWithShortcuts(workspace, shortcuts), 0600)
+	write(files.manifest, herdrManifest(workspace), 0600)
+	if err := files.prepare(filepath.Join(root, "workspace"), nil, entry, next, shortcuts, true); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(workspace); err != nil || string(got) != entry.workspaceScript() || strings.Contains(string(got), "codex-auth") {
+		t.Fatalf("upgraded launcher = %q, %v", got, err)
+	}
+	if info, err := os.Lstat(workspace); err != nil || info.Mode() != 0700 || os.SameFile(before, info) {
+		t.Fatalf("launcher was not atomically replaced with a mode-0700 file: %v, %v", info, err)
+	}
+	check := func(herdr, want string) {
+		t.Helper()
+		cmd := exec.Command(workspace, "_pane")
+		cmd.Env = []string{"PATH=/nonexistent", "HERDR_BIN_PATH=" + herdr}
+		out, err := cmd.CombinedOutput()
+		if err != nil || string(out) != "new|"+want+"|_pane" {
+			t.Fatalf("entry output %q: %v", out, err)
+		}
+	}
+	check(filepath.Join(filepath.Dir(old), "herdr"), filepath.Join(filepath.Dir(next), "herdr"))
+	check("/opt/operator/herdr", "/opt/operator/herdr")
+	selectRelease(filepath.Join(root, "foreign"))
+	if _, err := packageEntryFor(next); err == nil {
+		t.Fatal("accepted foreign package selector")
+	}
+	if out, err := exec.Command(workspace, "_app").CombinedOutput(); err == nil || !strings.Contains(string(out), "selector is invalid") {
+		t.Fatalf("launcher followed foreign selector: %q, %v", out, err)
 	}
 }
 
@@ -246,7 +236,6 @@ func TestWorkspacePackageEntryRejectsUnownedOrUnsafeLaunchers(t *testing.T) {
 		selector: filepath.Join(root, "install", "current", "agent-harbor"),
 		versions: filepath.Join(root, "install", "releases"),
 		suffix:   "agent-harbor",
-		marker:   true,
 	}
 	otherVersions, otherSelector := entry, entry
 	otherVersions.versions = filepath.Join(root, "other-install", "releases")
@@ -313,7 +302,7 @@ func TestSettingsSaveUpgradesWorkspacePackageEntry(t *testing.T) {
 	root := t.TempDir()
 	state := filepath.Join(root, "workspace")
 	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", state)
-	pkg := newHomebrewUpgradeFixture(t, root, func(string) string { return "#!/bin/sh\nexit 0\n" })
+	pkg := newScriptUpgradeFixture(t, root, func(string) string { return "#!/bin/sh\nexit 0\n" })
 	pkg.upgrade(t)
 	t.Setenv("AGENT_HARBOR_DEV_IDENTITY_EXECUTABLE", pkg.newBin)
 	writeExecScript(t, filepath.Join(filepath.Dir(pkg.newBin), "herdr"), `#!/bin/sh
@@ -377,24 +366,18 @@ func TestNewPaneNormalizesPackagedHerdrBinPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, method := range []string{"homebrew", "script"} {
-		t.Run(method, func(t *testing.T) {
-			b := newTestBridge(t)
-			root, err := filepath.EvalSymlinks(b.root)
-			if err != nil {
-				t.Fatal(err)
-			}
-			install := filepath.Join(root, "install")
-			versions, suffix := filepath.Join(install, "releases"), "herdr"
-			if method == "homebrew" {
-				versions = filepath.Join(install, "Cellar", "agent-harbor")
-				suffix = filepath.Join("libexec", "herdr")
-			}
-			old := filepath.Join(versions, "old", suffix)
-			current := filepath.Join(versions, "new", suffix)
-			calls := filepath.Join(root, "herdr-calls")
-			writeExecScript(t, old, "#!/bin/sh\nexit 99\n")
-			writeExecScript(t, current, fmt.Sprintf(`#!/bin/sh
+	b := newTestBridge(t)
+	root, err := filepath.EvalSymlinks(b.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	install := filepath.Join(root, "install")
+	versions, suffix := filepath.Join(install, "releases"), "herdr"
+	old := filepath.Join(versions, "old", suffix)
+	current := filepath.Join(versions, "new", suffix)
+	calls := filepath.Join(root, "herdr-calls")
+	writeExecScript(t, old, "#!/bin/sh\nexit 99\n")
+	writeExecScript(t, current, fmt.Sprintf(`#!/bin/sh
 printf '%%s\n' "$1 $2 $3" >> %s
 case "$1 $2 $3" in
   "integration status ") printf 'codex: current (v10)\n';;
@@ -403,141 +386,137 @@ case "$1 $2 $3" in
   *) exit 99;;
 esac
 `, shellQuote(calls)))
-			harbor := filepath.Join(filepath.Dir(current), "agent-harbor")
-			if err := os.WriteFile(harbor, binary, 0700); err != nil {
-				t.Fatal(err)
-			}
-			linkTarget := harbor
-			if method == "script" {
-				for path, marker := range map[string]string{
-					filepath.Join(install, ".agent-harbor-distribution"):         "agent-harbor-distribution-v1\n",
-					filepath.Join(filepath.Dir(harbor), ".agent-harbor-package"): "agent-harbor-package-v1\n",
-				} {
-					if err := os.WriteFile(path, []byte(marker), 0600); err != nil {
-						t.Fatal(err)
-					}
-				}
-				selector := filepath.Join(install, "current")
-				if err := os.Symlink("releases/new", selector); err != nil {
-					t.Fatal(err)
-				}
-				linkTarget = filepath.Join(selector, "agent-harbor")
-			}
-			alias := filepath.Join(root, "bin", "ah")
-			if err := os.Symlink(linkTarget, alias); err != nil {
-				t.Fatal(err)
-			}
-			if got := packagedHerdrReplacement(harbor, old); got != current {
-				t.Fatalf("retained old Herdr = %q; want %q", got, current)
-			}
-			external := filepath.Join(root, "operator", "herdr")
-			writeExecScript(t, external, "#!/bin/sh\nexit 99\n")
-			if err := os.Remove(old); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Symlink(external, old); err != nil {
-				t.Fatal(err)
-			}
-			if got := packagedHerdrReplacement(harbor, old); got != "" {
-				t.Fatalf("old path pointing outside the package was rewritten to %q", got)
-			}
-			if err := os.RemoveAll(filepath.Join(versions, "old")); err != nil {
-				t.Fatal(err)
-			}
-			versionsAlias := filepath.Join(root, "aliased-versions")
-			if err := os.Symlink(versions, versionsAlias); err != nil {
-				t.Fatal(err)
-			}
-			oldAlias := filepath.Join(versionsAlias, "old", suffix)
-			t.Run("case-insensitive-root", func(t *testing.T) {
-				alternateRoot := filepath.Join(filepath.Dir(versions), strings.ToUpper(filepath.Base(versions)))
-				if _, err := os.Stat(alternateRoot); os.IsNotExist(err) {
-					t.Skip("fixture volume is case-sensitive")
-				} else if err != nil {
-					t.Fatal(err)
-				}
-				if got := packagedHerdrReplacement(harbor, filepath.Join(alternateRoot, "old", suffix)); got != current {
-					t.Fatalf("alternate casing of the versions root = %q; want %q", got, current)
-				}
-			})
+	harbor := filepath.Join(filepath.Dir(current), "agent-harbor")
+	if err := os.WriteFile(harbor, binary, 0700); err != nil {
+		t.Fatal(err)
+	}
+	linkTarget := harbor
+	for path, marker := range map[string]string{
+		filepath.Join(install, ".agent-harbor-distribution"):         "agent-harbor-distribution-v1\n",
+		filepath.Join(filepath.Dir(harbor), ".agent-harbor-package"): "agent-harbor-package-v1\n",
+	} {
+		if err := os.WriteFile(path, []byte(marker), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	selector := filepath.Join(install, "current")
+	if err := os.Symlink("releases/new", selector); err != nil {
+		t.Fatal(err)
+	}
+	linkTarget = filepath.Join(selector, "agent-harbor")
+	alias := filepath.Join(root, "bin", "ah")
+	if err := os.Symlink(linkTarget, alias); err != nil {
+		t.Fatal(err)
+	}
+	if got := packagedHerdrReplacement(harbor, old); got != current {
+		t.Fatalf("retained old Herdr = %q; want %q", got, current)
+	}
+	external := filepath.Join(root, "operator", "herdr")
+	writeExecScript(t, external, "#!/bin/sh\nexit 99\n")
+	if err := os.Remove(old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(external, old); err != nil {
+		t.Fatal(err)
+	}
+	if got := packagedHerdrReplacement(harbor, old); got != "" {
+		t.Fatalf("old path pointing outside the package was rewritten to %q", got)
+	}
+	if err := os.RemoveAll(filepath.Join(versions, "old")); err != nil {
+		t.Fatal(err)
+	}
+	versionsAlias := filepath.Join(root, "aliased-versions")
+	if err := os.Symlink(versions, versionsAlias); err != nil {
+		t.Fatal(err)
+	}
+	oldAlias := filepath.Join(versionsAlias, "old", suffix)
+	t.Run("case-insensitive-root", func(t *testing.T) {
+		alternateRoot := filepath.Join(filepath.Dir(versions), strings.ToUpper(filepath.Base(versions)))
+		if _, err := os.Stat(alternateRoot); os.IsNotExist(err) {
+			t.Skip("fixture volume is case-sensitive")
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if got := packagedHerdrReplacement(harbor, filepath.Join(alternateRoot, "old", suffix)); got != current {
+			t.Fatalf("alternate casing of the versions root = %q; want %q", got, current)
+		}
+	})
 
-			state := filepath.Join(b.root, "bridge")
-			if err := ensureHome(state); err != nil {
-				t.Fatal(err)
-			}
-			srv := startFakeHerdrServer(t, state)
-			srv.setPane("w1:p9", true)
-			if err := writeNativeClientFixture(filepath.Join(root, "bin", "codex"), []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
-				t.Fatal(err)
-			}
-			b.env = append(b.env, "HERDR_SOCKET_PATH="+srv.socket, "HERDR_PANE_ID=w1:p1")
-			launch := func(herdr string) (string, error) {
-				cmd := exec.Command(alias, "-test.run=^TestBridgeProcess$", "--", "new", "--pane", "--dir", b.project,
-					"--client", "codex", "--connection", "local", "--placement", "split", "--json")
-				cmd.Env = append(append([]string(nil), b.env...), "HERDR_BIN_PATH="+herdr)
-				out, err := cmd.CombinedOutput()
-				return string(out), err
-			}
-			out, err := launch(oldAlias)
-			var pane newSessionOutput
-			if err != nil || json.Unmarshal([]byte(out), &pane) != nil || pane.PaneID != "w1:p9" {
-				t.Fatalf("new --pane with removed release: %s, %v", out, err)
-			}
-			logged, err := os.ReadFile(calls)
-			if err != nil || !strings.Contains(string(logged), "integration status \nplugin pane open\n") {
-				t.Fatalf("current bundled Herdr did not inspect recovery and open the pane: %q, %v", logged, err)
-			}
+	state := filepath.Join(b.root, "bridge")
+	if err := ensureHome(state); err != nil {
+		t.Fatal(err)
+	}
+	srv := startFakeHerdrServer(t, state)
+	srv.setPane("w1:p9", true)
+	if err := writeNativeClientFixture(filepath.Join(root, "bin", "codex"), []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	b.env = append(b.env, "HERDR_SOCKET_PATH="+srv.socket, "HERDR_PANE_ID=w1:p1")
+	launch := func(herdr string) (string, error) {
+		cmd := exec.Command(alias, "-test.run=^TestBridgeProcess$", "--", "new", "--pane", "--dir", b.project,
+			"--client", "codex", "--connection", "local", "--placement", "split", "--json")
+		cmd.Env = append(append([]string(nil), b.env...), "HERDR_BIN_PATH="+herdr)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	out, err := launch(oldAlias)
+	var pane newSessionOutput
+	if err != nil || json.Unmarshal([]byte(out), &pane) != nil || pane.PaneID != "w1:p9" {
+		t.Fatalf("new --pane with removed release: %s, %v", out, err)
+	}
+	logged, err := os.ReadFile(calls)
+	if err != nil || !strings.Contains(string(logged), "integration status \nplugin pane open\n") {
+		t.Fatalf("current bundled Herdr did not inspect recovery and open the pane: %q, %v", logged, err)
+	}
 
-			custom := filepath.Join(root, "operator", "herdr")
-			if err := os.Remove(custom); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Symlink(current, custom); err != nil {
-				t.Fatal(err)
-			}
-			if got := packagedHerdrReplacement(harbor, custom); got != "" {
-				t.Fatalf("custom Herdr path was rewritten to %q", got)
-			}
-			decoyCall := filepath.Join(root, "path-herdr-called")
-			writeExecScript(t, filepath.Join(root, "bin", "herdr"), "#!/bin/sh\n: > "+shellQuote(decoyCall)+"\n")
-			if err := os.Remove(custom); err != nil {
-				t.Fatal(err)
-			}
-			out, err = launch(custom)
-			if err == nil || !strings.Contains(out, "HERDR_BIN_PATH") || !strings.Contains(out, custom) || !strings.Contains(out, "no such file or directory") {
-				t.Fatalf("missing custom HERDR_BIN_PATH: %s, %v", out, err)
-			}
-			if err := os.WriteFile(custom, nil, 0600); err != nil {
-				t.Fatal(err)
-			}
-			if err := validateHerdrBinPath(custom); !errors.Is(err, os.ErrPermission) {
-				t.Fatalf("non-executable custom Herdr: %v; want permission denied", err)
-			}
-			if _, err := os.Stat(decoyCall); !os.IsNotExist(err) {
-				t.Fatalf("Herdr from PATH was invoked or could not be checked: %v", err)
-			}
-			if err := os.Remove(current); err != nil {
-				t.Fatal(err)
-			}
-			if got := packagedHerdrReplacement(harbor, oldAlias); got != "" {
-				t.Fatalf("missing bundled companion was selected: %q", got)
-			}
-			if err := os.Symlink(filepath.Join(root, "bin", "herdr"), current); err != nil {
-				t.Fatal(err)
-			}
-			if got := packagedHerdrReplacement(harbor, oldAlias); got != "" {
-				t.Fatalf("symlinked bundled companion was selected: %q", got)
-			}
-			for _, path := range []string{current, filepath.Join(versionsAlias, "new", suffix)} {
-				out, err := launch(path)
-				if err == nil || !strings.Contains(out, path) || !strings.Contains(out, "bundled Herdr must be a regular file") {
-					t.Fatalf("symlinked current HERDR_BIN_PATH: %s, %v", out, err)
-				}
-			}
-			if _, err := os.Stat(decoyCall); !os.IsNotExist(err) {
-				t.Fatalf("symlink target was invoked or could not be checked: %v", err)
-			}
-		})
+	custom := filepath.Join(root, "operator", "herdr")
+	if err := os.Remove(custom); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(current, custom); err != nil {
+		t.Fatal(err)
+	}
+	if got := packagedHerdrReplacement(harbor, custom); got != "" {
+		t.Fatalf("custom Herdr path was rewritten to %q", got)
+	}
+	decoyCall := filepath.Join(root, "path-herdr-called")
+	writeExecScript(t, filepath.Join(root, "bin", "herdr"), "#!/bin/sh\n: > "+shellQuote(decoyCall)+"\n")
+	if err := os.Remove(custom); err != nil {
+		t.Fatal(err)
+	}
+	out, err = launch(custom)
+	if err == nil || !strings.Contains(out, "HERDR_BIN_PATH") || !strings.Contains(out, custom) || !strings.Contains(out, "no such file or directory") {
+		t.Fatalf("missing custom HERDR_BIN_PATH: %s, %v", out, err)
+	}
+	if err := os.WriteFile(custom, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateHerdrBinPath(custom); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("non-executable custom Herdr: %v; want permission denied", err)
+	}
+	if _, err := os.Stat(decoyCall); !os.IsNotExist(err) {
+		t.Fatalf("Herdr from PATH was invoked or could not be checked: %v", err)
+	}
+	if err := os.Remove(current); err != nil {
+		t.Fatal(err)
+	}
+	if got := packagedHerdrReplacement(harbor, oldAlias); got != "" {
+		t.Fatalf("missing bundled companion was selected: %q", got)
+	}
+	if err := os.Symlink(filepath.Join(root, "bin", "herdr"), current); err != nil {
+		t.Fatal(err)
+	}
+	if got := packagedHerdrReplacement(harbor, oldAlias); got != "" {
+		t.Fatalf("symlinked bundled companion was selected: %q", got)
+	}
+	for _, path := range []string{current, filepath.Join(versionsAlias, "new", suffix)} {
+		out, err := launch(path)
+		if err == nil || !strings.Contains(out, path) || !strings.Contains(out, "bundled Herdr must be a regular file") {
+			t.Fatalf("symlinked current HERDR_BIN_PATH: %s, %v", out, err)
+		}
+	}
+	if _, err := os.Stat(decoyCall); !os.IsNotExist(err) {
+		t.Fatalf("symlink target was invoked or could not be checked: %v", err)
 	}
 }
 
@@ -608,7 +587,7 @@ func TestCommandsIgnoreUnusedHerdrBinPath(t *testing.T) {
 
 func TestGeneratedPopupConfigRequiresExactOwnership(t *testing.T) {
 	shortcuts := shortcutPreferences{Harbor: "prefix+t", Settings: "ctrl+g", Magpie: "prefix+f"}
-	bin := "/uninstalled/homebrew's keg/libexec/agent-harbor"
+	bin := "/uninstalled/operator's package/agent-harbor"
 	config := configWithShortcuts(bin, shortcuts)
 	if got := generatedConfigExecutable(config, shortcuts); got != bin {
 		t.Fatalf("generated config resolves to %q", got)

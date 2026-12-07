@@ -105,7 +105,6 @@ func TestBundledAgentHarborSkillStructureAndSubagentRoutingRule(t *testing.T) {
 		"`machine` (the immutable machine ID)",
 		"`--recovery-setup prepare|skip`",
 		"applies to script installations",
-		"`brew upgrade agent-harbor` on the server",
 	} {
 		if !strings.Contains(remoteGuide, want) {
 			t.Errorf("remote pane guide missing %q", want)
@@ -124,7 +123,6 @@ func TestRemoteWorkspaceCLIDocumentation(t *testing.T) {
 		"`machine` (the immutable machine ID)",
 		"`--recovery-setup prepare|skip`",
 		"applies to script installations",
-		"`brew upgrade agent-harbor` on the server",
 		`"$herdr_bin" --machine "$machine" agent read "$pane_id"`,
 		"saved `remote_executable`",
 		"`_harbor-cli`",

@@ -31,7 +31,8 @@ ah update
 
 Add the PATH setting to your shell profile for future terminals. The installer
 needs curl and tar; it does not need Go, Rust, Node or sudo. It supports
-`--version TAG`, `--prefix ABSOLUTE_PATH` and `--bin-dir ABSOLUTE_PATH`.
+`--prefix ABSOLUTE_PATH` and `--bin-dir ABSOLUTE_PATH`. Installation, updates,
+and remote setup use the same verified release from the development channel.
 Both command names must be free on first install. The default prefix is
 `~/.local/share/agent-harbor`; commands go in `~/.local/bin`.
 Updates retain previous executables. Run `ah` after updating to migrate a
@@ -41,18 +42,9 @@ you want to replace its running Herdr server. Uninstall keeps accounts,
 conversations, configuration, package ownership metadata, licenses and added
 files. Reinstall uses the same retained client data.
 
-Homebrew (macOS or Linux):
-
-```sh
-brew tap jessezen/agent-harbor https://github.com/JesseZen/agent-harbor
-brew install jessezen/agent-harbor/agent-harbor
-brew upgrade agent-harbor
-# brew uninstall agent-harbor
-```
-
-Use one installation method per machine. Homebrew manages its own updates and
-uninstall; script lifecycle commands only manage script installations. npm is
-not required or published. See [release maintenance](distribution/README.md).
+Run `ah version --check` to see the latest verified version and any notice for
+your installed version. The Sessions popup also shows matching release notices.
+See [release maintenance](distribution/README.md).
 
 ## Code and testing
 
@@ -63,24 +55,18 @@ and reuses Go's build and module caches. GitHub Actions runs the full Go suite
 and the scheduled live upgrade checks. See [development checks](bridge/tests/README.md#development-checks).
 Product runtime and packaging require Herdr, Magpie and a supported native client.
 
-For rapid local TUI validation on the development machine, run
-`./bridge/dev-run.sh`. It builds only the host's Harbor binary and atomically
-replaces the Homebrew `libexec/agent-harbor`, reusing the installed Herdr and
-Magpie companions. On Apple Silicon this is a native arm64 build
-and normally takes a few seconds. `brew upgrade` or `brew reinstall` restores
-the released binary. Set `AGENT_HARBOR_DEV_COMPANION_DIR` when the companions
-are not installed through Homebrew. The command uses the existing Harbor state,
-so close the production workspace before testing changes that affect its
-running sessions; already-running Herdr panes keep their current process. It
-refreshes opted-in Codex names once before opening Harbor, but their running
-pane observers do not hot-update; ongoing changes need a pane opened after the
-update.
+For rapid local TUI validation, set `AGENT_HARBOR_DEV_COMPANION_DIR` to the
+directory of a disposable development package containing `agent-harbor`,
+`herdr`, and `magpie`. Run `./bridge/dev-run.sh` to build and atomically replace
+its Harbor binary. Give it a separate `AGENT_HARBOR_BRIDGE_HOME` to protect
+your usual workspaces. With no arguments it refreshes opted-in Codex session
+names before opening Harbor. Running pane observers keep their current code.
 
-Run `./bridge/dev-magpie.sh` to build the pinned Magpie source with the current
-Harbor patches and replace the Homebrew `libexec/magpie` companion. It uses the
-same `AGENT_HARBOR_DEV_COMPANION_DIR` override and caches the upstream source
-under `${XDG_CACHE_HOME:-$HOME/.cache}/agent-harbor`. An already-running managed
-gateway picks up the companion when you run `ah magpie stop && ah magpie start`.
+Run `./bridge/dev-herdr.sh` or `./bridge/dev-magpie.sh` to rebuild a companion
+with the pinned upstream source and Harbor patches in the same development
+package directory. Source is cached under
+`${XDG_CACHE_HOME:-$HOME/.cache}/agent-harbor`. Restart the development client or
+gateway to load its new executable.
 
 Start here when working on the project:
 

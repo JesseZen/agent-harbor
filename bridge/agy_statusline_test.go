@@ -1105,12 +1105,12 @@ func TestAGYCreateAutoNameFlagsAndLaunchSettingsInjection(t *testing.T) {
 	}
 }
 
-func TestAGYStatusLineCommandSurvivesHomebrewUpgrade(t *testing.T) {
+func TestAGYStatusLineCommandSurvivesScriptUpgrade(t *testing.T) {
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	pkg := newHomebrewUpgradeFixture(t, root, func(version string) string {
+	pkg := newScriptUpgradeFixture(t, root, func(version string) string {
 		return "#!/bin/sh\nIFS= read -r payload\nprintf '%s\\n' " + version + " \"$@\" \"$payload\"\n"
 	})
 	state := filepath.Join(root, "test's workspace")

@@ -5,7 +5,7 @@ import { generateNotes } from '@semantic-release/release-notes-generator';
 
 const developmentTag = /^v0\.1\.0-dev\.(\d+)$/;
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
-const previousTag = readFileSync('distribution/latest', 'utf8').trim();
+const previousTag = git('show', 'refs/remotes/origin/release-channel:latest');
 if (!developmentTag.test(previousTag)) {
   throw new Error(`Unexpected default release tag: ${previousTag}`);
 }

@@ -556,20 +556,17 @@ func TestUpdateHerdrNotificationPreferencesPreservesShortcutsAndReloads(t *testi
 }
 
 func findRealHerdr095() string {
-	candidates := []string{
-		"/opt/homebrew/opt/agent-harbor/libexec/herdr",
+	packageDir := os.Getenv("AGENT_HARBOR_DEV_COMPANION_DIR")
+	if !filepath.IsAbs(packageDir) {
+		return ""
 	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		candidates = append(candidates, filepath.Join(home, ".local", "state", "agent-harbor-bridge", "herdr", "bin", "herdr"))
+	candidate := filepath.Join(packageDir, "herdr")
+	if info, err := os.Lstat(candidate); err != nil || !info.Mode().IsRegular() {
+		return ""
 	}
-	for _, candidate := range candidates {
-		if _, err := os.Stat(candidate); err != nil {
-			continue
-		}
-		out, err := exec.Command(candidate, "--version").Output()
-		if err == nil && strings.TrimSpace(string(out)) == "herdr 0.9.5" {
-			return candidate
-		}
+	out, err := exec.Command(candidate, "--version").Output()
+	if err == nil && strings.TrimSpace(string(out)) == "herdr 0.9.5" {
+		return candidate
 	}
 	return ""
 }

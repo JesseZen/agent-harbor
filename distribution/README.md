@@ -43,53 +43,64 @@ missing lock or mismatched Magpie asset fails the release.
 
 ## Harbor releases
 
-Use small pull requests with Conventional Commit titles. The `Harbor CI` check
-requires Go tests, lint and vulnerability checks. Make `Harbor CI` a required
-status check from GitHub Actions on `main`. Keep up-to-date checks enabled.
-The installer channel workflow also tests its generated commit before pushing
-it to `main`.
-
-When an upgrade needs user action, put a short English message in
-`upgrade-notes.txt`. The package README, GitHub Release and Homebrew caveats all
-use this file. Clear the file when the next release has no upgrade step.
-
-Preview packages on a pushed branch, or publish the selected `main` commit:
+Use small pull requests with Conventional Commit titles. `main` requires the
+GitHub Actions `Harbor CI` check, which includes Go tests, lint and vulnerability
+scans. Release jobs read the tested `main` commit and never write to it.
 
 ```sh
-# Preview only. This uploads workflow artifacts.
+# Preview packages on a pushed branch.
 gh workflow run release.yml --ref my-branch
-# Publish a prerelease after passing checks on this exact main commit.
+# Package and publish the current main commit after its CI passes.
 gh workflow run release.yml --ref main -f publish=true
-# Add the Intel macOS package to the same release.
+# Include Intel macOS when that native archive is needed.
 gh workflow run release.yml --ref main -f publish=true -f macos_intel=true
 ```
 
-The semantic-release commit analyzer checks for releasable changes since the
-last promoted version. Its release-notes generator writes the GitHub Release
-body from those commits. Harbor advances its existing `v0.1.0-dev.N` sequence
-past every reserved tag, including tags from failed releases. Preview runs
-can build docs-only changes. Publication requires a releasable commit.
+The semantic-release plugins generate notes from the last verified release to
+the selected commit. Harbor increments `v0.1.0-dev.N` past reserved tags. The
+workflow tests every selected package, tags the tested commit, and uploads the
+archives, `SHA256SUMS`, `VERSION`, and `install.sh` to GitHub Releases. After
+the public package checks pass, it updates `latest` on the independent
+`release-channel` branch. The installer, `ah update`, and remote installs
+follow that file. The workflow checks the public default installer again
+after promotion.
 
-The release job builds and tests every selected platform before tagging the
-tested commit. It publishes `SHA256SUMS`, `install.sh`, `agent-harbor.rb` and the
-archives as a GitHub prerelease. It verifies public installs by version on the
-selected runners before it advances both the Homebrew formula and
-`distribution/latest`. The promotion job tests its generated commit on a
-temporary branch. It records the passing result as a `Harbor CI` commit status
-on that exact SHA, with a link to the test run. GitHub evaluates this status
-when the job fast-forwards the protected `main` branch.
-
-If a public install or channel promotion fails, re-run the failed jobs on the
-original workflow. To resume with the current workflow, enter the already
-published tag in `promote_tag` and leave `publish` unchecked:
+If publishing succeeds and public verification or promotion fails, re-run the
+failed jobs or resume the same public release with the current workflow. Keep
+published tags attached to their original commits.
 
 ```sh
-gh workflow run release.yml --ref main -f promote_tag=v0.1.0-dev.33
+gh workflow run release.yml --ref main -f promote_tag=v0.1.0-dev.34
 ```
 
-This verifies the existing public packages and promotes the default channel
-using the current `main`. Keep published tags attached to their original
-commits.
+When a source change requires an extra step after upgrading, put the instruction
+in `upgrade-notes.txt` so it travels with the package and release notes.
+
+### Version notices
+
+Edit [notices.json](https://github.com/JesseZen/agent-harbor/blob/release-channel/notices.json)
+on `release-channel` to send a message to one or more installed versions. No
+new build is required. Use one entry per exact release tag. `required` shows
+“Upgrade required” and needs a newer published `upgrade_to` tag. `advisory`
+shows a version notice and accepts an optional `upgrade_to`.
+
+```json
+{
+  "schema": 1,
+  "notices": {
+    "v0.1.0-dev.34": {
+      "level": "required",
+      "message": "This build has a remote install bug. Upgrade before installing on a remote machine.",
+      "upgrade_to": "v0.1.0-dev.35"
+    }
+  }
+}
+```
+
+Sessions checks the feed in the background when the popup opens. `!` opens the
+reason and update command. `ah version --check` reads the same notice and shows
+the latest verified version. Clearing a notice on the branch clears it for
+future checks. Announcements never install packages by themselves.
 
 The online installer verifies the selected release's checksum file over HTTPS.
 This detects corrupt or mismatched downloads; it is not an independent signature.
@@ -104,16 +115,10 @@ version. The workspace launcher follows the script installation's verified
 `current` selector. Old versions remain installed until uninstall. Uninstall does
 not stop running processes.
 
-Homebrew uses a formula in this repository's `Formula/` directory and downloads
-the same archives. The formula shows Intel macOS as available when the selected
-release includes an Intel archive. Explicit `--version TAG` can select an older archive. Its package installer
-handles any legacy account companion included in that archive. The shared `distribution/latest` advances to
-each new release. Its default installer reports when that release lacks the
-machine's archive. Homebrew's lifecycle belongs to brew. Homebrew workspaces follow
-the same formula's `opt` selector. Migration recognizes its generated
-configuration after Homebrew cleans up the old keg. An explicit workspace
-restart is still required to replace the running Herdr server. No npm wrapper
-is published.
+The official script is the development installer. Use `ah update` and
+`ah uninstall` to manage its packages. Installation and updates follow the verified
+release in the development channel. The installer reports when that release
+lacks your architecture.
 The binaries are not Apple Developer ID signed/notarized. Linux Herdr is a native
 glibc build requiring glibc 2.39 or newer. Real client/account/recovery acceptance
 is separate from native packaging and install/update/uninstall tests.

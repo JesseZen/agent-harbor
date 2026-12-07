@@ -802,7 +802,7 @@ func TestDistributionBackupCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	prefix := filepath.Join(dir, "prefix")
-	testBinary := filepath.Join(prefix, "versions", "fixture", "agent-harbor")
+	testBinary := filepath.Join(prefix, "releases", "fixture", "agent-harbor")
 	if err := os.MkdirAll(filepath.Dir(testBinary), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -832,23 +832,29 @@ func TestDistributionBackupCommand(t *testing.T) {
 		out, err := exec.Command(testBinary, append([]string{"-test.run", "^TestDistributionBackupCommand$", "--"}, args...)...).CombinedOutput()
 		return string(out), err
 	}
-	if out, err := run("update", "--skip-backup"); err == nil || !strings.Contains(out, "not a script installation") {
+	if out, err := run("update", "--skip-backup"); err == nil || !strings.Contains(out, "requires an installation managed by the official Agent Harbor script") {
 		t.Fatalf("non-script installation: %s, %v", out, err)
 	}
 	if _, err := os.Stat(backupStatusPath(root)); !os.IsNotExist(err) {
 		t.Fatalf("unsupported install triggered a backup: %v", err)
 	}
 	backupTestWrite(t, filepath.Join(prefix, ".agent-harbor-distribution"), "agent-harbor-distribution-v1\n", 0600)
-	if out, err := run("update", "--version", "fixture"); err == nil || !strings.Contains(out, "retry with --skip-backup") {
+	if out, err := run("update", "--version", "fixture"); err == nil || !strings.Contains(out, "version selection is unavailable") {
+		t.Fatalf("update accepted a manually selected version: %s, %v", out, err)
+	}
+	if _, err := os.Stat(backupStatusPath(root)); !os.IsNotExist(err) {
+		t.Fatalf("invalid update arguments triggered a backup: %v", err)
+	}
+	if out, err := run("update"); err == nil || !strings.Contains(out, "retry with --skip-backup") {
 		t.Fatalf("failed automatic backup did not block update: %s, %v", out, err)
 	}
 	if _, err := os.Stat(trace); !os.IsNotExist(err) {
 		t.Fatalf("failed backup reached manage.sh: %v", err)
 	}
-	if out, err := run("update", "--version", "fixture", "--skip-backup"); err != nil {
+	if out, err := run("update", "--skip-backup"); err != nil {
 		t.Fatalf("explicit bypass: %s, %v", out, err)
 	}
-	if got := string(backupTestRead(t, trace)); got != "update\n--version\nfixture\n--prefix\n"+prefix+"\n" {
+	if got := string(backupTestRead(t, trace)); got != "update\n--prefix\n"+prefix+"\n" {
 		t.Fatalf("unexpected manage.sh arguments: %q", got)
 	}
 	if out, err := run("uninstall", "--skip-backup"); err == nil || !strings.Contains(out, "usage:") {

@@ -90,7 +90,7 @@ func TestHerdrShortcutsConfigGenerationValidationAndReassignment(t *testing.T) {
 	}
 
 	// If native Herdr binary is available, verify herdr config check accepts it.
-	if herdrBin, err := exec.LookPath("/opt/homebrew/opt/agent-harbor/libexec/herdr"); err == nil {
+	if herdrBin := findRealHerdr095(); herdrBin != "" {
 		cfgPath := filepath.Join(t.TempDir(), "herdr.toml")
 		if err := os.WriteFile(cfgPath, []byte(cfg), 0600); err != nil {
 			t.Fatal(err)

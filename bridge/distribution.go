@@ -9,7 +9,7 @@ import (
 )
 
 func distributionCommand(args []string) error {
-	usage := errors.New("usage: update [--version TAG] [--skip-backup] | uninstall")
+	usage := errors.New("usage: update [--skip-backup] | uninstall")
 	if len(args) == 0 {
 		return usage
 	}
@@ -24,10 +24,10 @@ func distributionCommand(args []string) error {
 	root := filepath.Dir(filepath.Dir(filepath.Dir(executable)))
 	marker, err := os.ReadFile(filepath.Join(root, ".agent-harbor-distribution"))
 	if err != nil || string(marker) != "agent-harbor-distribution-v1\n" {
-		return errors.New("this executable is not a script installation; for Homebrew use brew upgrade agent-harbor or brew uninstall agent-harbor")
+		return errors.New("this command requires an installation managed by the official Agent Harbor script")
 	}
 	command := []string{filepath.Join(root, "manage.sh"), args[0]}
-	skipBackup, haveVersion := false, false
+	skipBackup := false
 	switch args[0] {
 	case "update":
 		for args = args[1:]; len(args) > 0; args = args[1:] {
@@ -38,12 +38,7 @@ func distributionCommand(args []string) error {
 				}
 				skipBackup = true
 			case "--version":
-				if haveVersion || len(args) < 2 || args[1] == "" || args[1] == "--skip-backup" {
-					return usage
-				}
-				haveVersion = true
-				command = append(command, args[:2]...)
-				args = args[1:]
+				return errors.New("version selection is unavailable; ah update uses the current verified release")
 			default:
 				return usage
 			}

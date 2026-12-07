@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	defaultHarborChannelURL    = "https://raw.githubusercontent.com/JesseZen/agent-harbor/main/distribution/latest"
+	defaultHarborChannelURL    = harborReleaseChannelBase + "/latest"
 	defaultHarborDownloadBase  = "https://github.com/JesseZen/agent-harbor/releases/download"
 	defaultHarborInstallScript = "https://raw.githubusercontent.com/JesseZen/agent-harbor/main/distribution/install.sh"
 	remoteMaxDownloadBytes     = 512 << 20
@@ -945,22 +945,15 @@ func validateHarborReleaseArchive(archivePath string) error {
 
 // Download, verify SHA-256, and validate entry allowlist for a remote Harbor
 // release tarball into the local package cache.
-func downloadHarborReleaseLocally(ctx context.Context, targetOS, targetArch, releaseTag string) (archivePath, sha256Hex, resolvedTag string, err error) {
+func downloadHarborReleaseLocally(ctx context.Context, targetOS, targetArch string) (archivePath, sha256Hex, resolvedTag string, err error) {
 	if targetOS != "linux" && targetOS != "darwin" {
 		return "", "", "", fmt.Errorf("unsupported platform OS %q", targetOS)
 	}
 	if targetArch != "amd64" && targetArch != "arm64" {
 		return "", "", "", fmt.Errorf("unsupported platform arch %q", targetArch)
 	}
-	tag := strings.TrimSpace(releaseTag)
-	if tag == "" {
-		raw, fetchErr := httpGetBounded(ctx, harborChannelURL(), 4096)
-		if fetchErr != nil {
-			return "", "", "", fmt.Errorf("failed to resolve latest Harbor release: %w", fetchErr)
-		}
-		tag = strings.TrimSpace(string(raw))
-	}
-	if err := validateReleaseTag(tag); err != nil {
+	tag, err := latestHarborRelease(ctx)
+	if err != nil {
 		return "", "", "", err
 	}
 
@@ -1049,22 +1042,12 @@ func downloadHarborReleaseLocally(ctx context.Context, targetOS, targetArch, rel
 }
 
 // Install Harbor directly on the remote host via the official distribution/install.sh.
-func installHarborRemoteDirect(ctx context.Context, target, prefix, binDir, releaseTag string) (string, error) {
-	p, _, err := installHarborRemoteDirectDetailed(ctx, target, prefix, binDir, releaseTag)
-	return p, err
-}
-
-func installHarborRemoteDirectDetailed(ctx context.Context, target, prefix, binDir, releaseTag string) (string, string, error) {
+func installHarborRemoteDirectDetailed(ctx context.Context, target, prefix, binDir string) (string, string, error) {
 	if prefix != "" && !validRemotePath(prefix) {
 		return "", "", errors.New("install prefix must be an absolute path")
 	}
 	if binDir != "" && !validRemotePath(binDir) {
 		return "", "", errors.New("bin directory must be an absolute path")
-	}
-	if releaseTag != "" {
-		if err := validateReleaseTag(releaseTag); err != nil {
-			return "", "", err
-		}
 	}
 
 	var installArgs []string
@@ -1074,9 +1057,6 @@ func installHarborRemoteDirectDetailed(ctx context.Context, target, prefix, binD
 	}
 	if binDir != "" {
 		installArgs = append(installArgs, "--bin-dir", shellQuote(binDir))
-	}
-	if releaseTag != "" {
-		installArgs = append(installArgs, "--version", shellQuote(releaseTag))
 	}
 
 	var envExports []string
@@ -1128,19 +1108,14 @@ printf '%%s\n' %s
 
 // Upload a locally downloaded & verified Harbor release tarball over SSH and
 // install it with the exact distribution/install.sh directory layout.
-func installHarborLocalUpload(ctx context.Context, target, targetOS, targetArch, prefix, binDir, releaseTag string) (string, error) {
-	p, _, err := installHarborLocalUploadDetailed(ctx, target, targetOS, targetArch, prefix, binDir, releaseTag)
-	return p, err
-}
-
-func installHarborLocalUploadDetailed(ctx context.Context, target, targetOS, targetArch, prefix, binDir, releaseTag string) (string, string, error) {
+func installHarborLocalUploadDetailed(ctx context.Context, target, targetOS, targetArch, prefix, binDir string) (string, string, error) {
 	if prefix != "" && !validRemotePath(prefix) {
 		return "", "", errors.New("install prefix must be an absolute path")
 	}
 	if binDir != "" && !validRemotePath(binDir) {
 		return "", "", errors.New("bin directory must be an absolute path")
 	}
-	archivePath, expectedSHA, resolvedTag, err := downloadHarborReleaseLocally(ctx, targetOS, targetArch, releaseTag)
+	archivePath, expectedSHA, resolvedTag, err := downloadHarborReleaseLocally(ctx, targetOS, targetArch)
 	if err != nil {
 		return "", err.Error(), err
 	}
@@ -1519,9 +1494,9 @@ func executeRemoteSetup(ctx context.Context, req remoteSetupRequest, run *remote
 			}
 			var fullLog string
 			if harborMode == remoteInstallRemote {
-				binary, fullLog, err = installHarborRemoteDirectDetailed(ctx, parsed.Target, req.Prefix, req.BinDir, req.Version)
+				binary, fullLog, err = installHarborRemoteDirectDetailed(ctx, parsed.Target, req.Prefix, req.BinDir)
 			} else {
-				binary, fullLog, err = installHarborLocalUploadDetailed(ctx, parsed.Target, probe.OS, probe.Arch, req.Prefix, req.BinDir, req.Version)
+				binary, fullLog, err = installHarborLocalUploadDetailed(ctx, parsed.Target, probe.OS, probe.Arch, req.Prefix, req.BinDir)
 			}
 			if err != nil {
 				return remoteSetupFailure(err, fullLog)

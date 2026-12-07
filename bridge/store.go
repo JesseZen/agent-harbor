@@ -223,7 +223,6 @@ func withSessions(update func([]session) ([]session, error)) error {
 		if sessions == nil {
 			return errors.New("invalid session state: expected an array")
 		}
-		unknownFields = extractUnknownSessionFields(data, sessions)
 	}
 	org, err := readSessionOrg(root)
 	if err != nil {
@@ -255,6 +254,7 @@ func withSessions(update func([]session) ([]session, error)) error {
 	}
 	// Persist migrations while holding the same lock, including read-only calls.
 	if migrated {
+		unknownFields = extractUnknownSessionFields(data, sessions)
 		encoded, err := marshalSessionsPreservingUnknown(sessions, unknownFields)
 		if err != nil {
 			return err
@@ -271,6 +271,11 @@ func withSessions(update func([]session) ([]session, error)) error {
 	}
 	if next == nil {
 		return formats.save(formatsPath, before)
+	}
+	if !migrated {
+		// The raw fields only matter when publishing a replacement record. Use
+		// the original order and IDs, even when the callback reordered its slice.
+		unknownFields = extractUnknownSessionFields(data, before)
 	}
 	data, err = marshalSessionsPreservingUnknown(next, unknownFields)
 	if err != nil {

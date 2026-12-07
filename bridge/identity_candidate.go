@@ -89,8 +89,9 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 	var conflictWarning string
 	var agyCapture agyIdentityCapture
 	finalReadUnresolved := false
-	update := func(ref *herdrIdentity, state string) error {
-		return withSessions(func(all []session) ([]session, error) {
+	update := func(ref *herdrIdentity, state string) (session, error) {
+		var nameCandidate session
+		err := withSessions(func(all []session) ([]session, error) {
 			for i := range all {
 				s := &all[i]
 				if s.ID != id {
@@ -99,6 +100,9 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 				if s.RunToken != token {
 					return nil, nil
 				} // a newer run or explicit choice owns the record
+				if !finishing && state != "pending" && (s.AutoNameSync || s.AutoNamePending) {
+					defer func() { nameCandidate = *s }()
+				}
 				before, _ := json.Marshal(*s)
 				commit := func() ([]session, error) {
 					after, _ := json.Marshal(*s)
@@ -331,6 +335,7 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 			}
 			return nil, nil
 		})
+		return nameCandidate, err
 	}
 	var captureErr error
 	var hookTracker workspaceHookTracker
@@ -365,18 +370,21 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 			finalReadUnresolved = true
 			state = "observation_unavailable"
 		}
-		if err := update(ref, state); err != nil {
-			captureErr = err
+		nameCandidate, updateErr := update(ref, state)
+		if updateErr != nil {
+			captureErr = updateErr
 		}
 		if !finishing && err == nil {
-			captureAutomaticSessionName(id, token)
+			if updateErr == nil && nameCandidate.ID != "" {
+				syncAutomaticSessionName(nameCandidate)
+			}
 			observeWorkspaceHooksSample(&hookTracker, id, token, client, socket, pane)
 		}
 	}
 	activate := func() {
 		active = true
 		if !skipIdentity {
-			captureErr = update(initial, "pending")
+			_, captureErr = update(initial, "pending")
 		}
 		if !validContext {
 			close(done)

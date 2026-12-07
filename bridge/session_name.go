@@ -105,9 +105,17 @@ func codexNameForPane(names map[string]string, ref *herdrIdentity, title string)
 // restart/resume preserve both automatic and later manual choices.
 func captureAutomaticSessionName(id, token string) {
 	s, err := getSession(id)
-	if err != nil || !(s.AutoNameSync || s.AutoNamePending) || s.RunToken != token {
+	if err != nil || s.RunToken != token {
 		return
 	}
+	syncAutomaticSessionName(s)
+}
+
+func syncAutomaticSessionName(s session) {
+	if !(s.AutoNameSync || s.AutoNamePending) {
+		return
+	}
+	id, token := s.ID, s.RunToken
 	if s.CLI == agyClient {
 		captureAutomaticAGYSessionName(s, id, token)
 		return

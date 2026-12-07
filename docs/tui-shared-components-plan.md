@@ -1,10 +1,10 @@
 # Harbor TUI 共享组件重构计划
 
-**Bubbles 做基础组件，Glyph 按需拿成品源码。** 沿用 Bubble Tea v1、Lip Gloss 和 Harbor 的 `uiPage`。从已经成熟的页面提取布局和控件，再分批用它们改善旧页面。后续页面应能通过传入数据、状态和动作组合已有组件。 [TUI 一致性规范](agents/tui.md) · [UI 和业务层协作](agents/tui-development.md)
+**Bubbles 做基础组件，Glyph 按需拿成品源码。** 沿用 Bubble Tea v2、Bubbles v2、Lip Gloss v2 和 Harbor 的 `uiPage`。当前依赖版本见 [`bridge/go.mod`](../bridge/go.mod)。从已经成熟的页面提取布局和控件，再分批用它们改善旧页面。后续页面应能通过传入数据、状态和动作组合已有组件。 [TUI 一致性规范](agents/tui.md) · [UI 和业务层协作](agents/tui-development.md)
 
 ## 组件来源
 
-- **Bubbles**。现有搜索和编辑已使用 `textinput`。等待状态使用共享 `uiSpinner`，Accounts 是第一个调用方。普通可搜索列表、可滚动详情和进度条优先评估 `list`、`viewport` 和 `progress`，通过 Harbor 的共享层统一样式和交互。 [等待组件](../bridge/app_ui_spinner.go) · [Bubbles v1.0.0 预览](https://github.com/charmbracelet/bubbles/blob/v1.0.0/README.md)
+- **Bubbles**。现有搜索和编辑已使用 `textinput`。等待状态使用共享 `uiSpinner`，Accounts 是第一个调用方。普通可搜索列表、可滚动详情和进度条优先评估 `list`、`viewport` 和 `progress`，通过 Harbor 的共享层统一样式和交互。 [等待组件](../bridge/app_ui_spinner.go) · [Bubbles v2](https://github.com/charmbracelet/bubbles/blob/v2.2.2/README.md)
 - **Glyph**。从 Gallery 选适用的组件，按需引入 Go 源码和相关测试。统一适配 Harbor 的配色、焦点、快捷键、鼠标和窄屏布局，保留采用版本或提交和许可证。Remote 的 CLI 勾选列表是 `multi-select` 的首个适配候选。 [Glyph Gallery](https://truffleagent.com/glyph/) · [多选组件源码](https://github.com/truffle-dev/glyph/tree/main/components/multi-select)
 - **Harbor 现有控件**。以 `New session`、`Options` 为布局和交互样板，复用 `uiPage`、`controlRow`、`groupBand`、`choiceRow`、固定底栏和滚动条。`choiceRow` 已用于恢复目标选择和备份回滚确认。 [共享控件](../bridge/app_ui.go) · [当前视觉走查](ui-visual-review.md)
 

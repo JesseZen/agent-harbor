@@ -29,7 +29,9 @@ func (f *walkthroughService) ProfileEnvironment(b profileBinding) (appEnvironmen
 	return appEnvironment{
 		Profile: &b, Directory: "/projects/harbor", CodexVersion: "codex-cli 0.169.0",
 		DefaultInstance: managedInstanceID, LastConnection: lastConnection,
-		Projects: []string{"/projects/docs", "/projects/港口"},
+		AGYVersion: "1.5.19",
+		Clients:    []clientCapability{{Target: agyIntegrationTarget, Label: agyLabel, Command: agyClient, Available: true}},
+		Projects:   []string{"/projects/docs", "/projects/港口"},
 	}, nil
 }
 

@@ -470,21 +470,58 @@ func (p *uiPage) fieldLine(id, icon, label, value, mark string, labelStyle, valu
 	p.hit(id, 1, y, p.Width-2, 1)
 }
 
+// renderStepperButtons supplies the shared arrows, including the space between
+// each arrow and the value. Callers own the value layout and click actions.
+func renderStepperButtons(focused bool, style lipgloss.Style) (left, right string) {
+	left, right = "‹ ", " ›"
+	if focused {
+		left, right = "◀ ", " ▶"
+	}
+	if asciiUI() {
+		left, right = "< ", " >"
+	}
+	return paint(style, left), paint(style, right)
+}
+
+func stepperValueWidth(value string, choices []string) int {
+	width := ansi.StringWidth(cleanUI(value))
+	for _, choice := range choices {
+		width = max(width, ansi.StringWidth(cleanUI(choice)))
+	}
+	return width
+}
+
+// stepperValue draws a centered value and registers the three targets at their
+// rendered cell positions. The caller reserves width for the widest choice.
+func (p *uiPage) stepperValue(id string, x, y, width int, value, left, right string, style lipgloss.Style) string {
+	value = ansi.Truncate(cleanUI(value), width, "…")
+	padding := max(0, width-ansi.StringWidth(value))
+	leftW, rightW := ansi.StringWidth(left), ansi.StringWidth(right)
+	if id != "" {
+		p.hit(id+":prev", x, y, leftW, 1)
+		p.hit(id, x+leftW, y, width, 1)
+		p.hit(id+":next", x+leftW+width, y, rightW, 1)
+	}
+	centered := strings.Repeat(" ", padding/2) + value + strings.Repeat(" ", padding-padding/2)
+	return left + paint(style, centered) + right
+}
+
 type uiControlRow struct {
-	ID         string
-	Label      string
-	Value      string
-	Segments   []string
-	SegmentIdx int
-	Cursor     bool
-	Selected   bool
-	Hovered    bool
-	ReadOnly   bool
-	Modified   bool
-	Applied    bool
-	ActivePane bool
-	Stepper    bool
-	Drill      bool
+	ID          string
+	Label       string
+	Value       string
+	Segments    []string
+	SegmentIdx  int
+	SingleValue bool
+	Cursor      bool
+	Selected    bool
+	Hovered     bool
+	ReadOnly    bool
+	Modified    bool
+	Applied     bool
+	ActivePane  bool
+	Stepper     bool
+	Drill       bool
 }
 
 func (p uiPage) controlColumn() int {
@@ -555,19 +592,26 @@ func (p *uiPage) controlRow(r uiControlRow) {
 
 	leftPart := paint(styleFor(labelRole, focused), keyStr)
 
-	// Segmented stepper (e.g. ◀ [Codex] · Antigravity ▶) when choices fit cleanly.
-	if r.Stepper && !r.ReadOnly && len(r.Segments) >= 2 && avail >= 12 {
-		lArrow, rArrow, sep := "‹ ", " ›", " · "
+	stepper := r.Stepper && !r.ReadOnly && avail >= 6
+	var lArrow, rArrow string
+	var lw, rw int
+	if stepper {
 		arrowRole := "border"
 		if focused {
-			lArrow, rArrow = "◀ ", " ▶"
 			arrowRole = "brand"
 		}
+		lArrow, rArrow = renderStepperButtons(focused, styleFor(arrowRole, focused))
+		lw, rw = ansi.StringWidth(lArrow), ansi.StringWidth(rArrow)
+	}
+
+	// Segmented stepper (e.g. ◀ [Codex] · Antigravity ▶) when choices fit cleanly.
+	if stepper && !r.SingleValue && len(r.Segments) >= 2 && avail >= 12 {
+		sep := " · "
 		if asciiUI() {
-			lArrow, rArrow, sep = "< ", " >", " / "
+			sep = " / "
 		}
 		plainParts := make([]string, len(r.Segments))
-		totalSegW := ansi.StringWidth(lArrow) + ansi.StringWidth(rArrow)
+		totalSegW := lw + rw
 		for i, seg := range r.Segments {
 			s := cleanUI(seg)
 			if i == r.SegmentIdx {
@@ -584,10 +628,10 @@ func (p *uiPage) controlRow(r uiControlRow) {
 			x := 1 + keyW
 			if r.ID != "" {
 				p.hit(r.ID, 1, y, keyW, 1)
-				p.hit(r.ID+":prev", x, y, ansi.StringWidth(lArrow), 1)
+				p.hit(r.ID+":prev", x, y, lw, 1)
 			}
-			b.WriteString(paint(styleFor(arrowRole, focused), lArrow))
-			x += ansi.StringWidth(lArrow)
+			b.WriteString(lArrow)
+			x += lw
 			for i, part := range plainParts {
 				if i > 0 {
 					b.WriteString(paint(styleFor("muted", false), sep))
@@ -610,10 +654,10 @@ func (p *uiPage) controlRow(r uiControlRow) {
 				x += pw
 			}
 			if r.ID != "" {
-				p.hit(r.ID+":next", x, y, ansi.StringWidth(rArrow), 1)
+				p.hit(r.ID+":next", x, y, rw, 1)
 			}
-			b.WriteString(paint(styleFor(arrowRole, focused), rArrow))
-			x += ansi.StringWidth(rArrow)
+			b.WriteString(rArrow)
+			x += rw
 			trail := max(0, lineW-(x-1))
 			if trail > 0 {
 				if r.ID != "" {
@@ -626,48 +670,14 @@ func (p *uiPage) controlRow(r uiControlRow) {
 		}
 	}
 
-	if r.Stepper && !r.ReadOnly && avail >= 6 {
-		lArrow, rArrow := "‹ ", " ›"
-		arrowRole := "border"
-		if focused {
-			lArrow, rArrow = "◀ ", " ▶"
-			arrowRole = "brand"
-		}
-		if asciiUI() {
-			lArrow, rArrow = "< ", " >"
-		}
-		innerAvail := max(1, avail-ansi.StringWidth(lArrow)-ansi.StringWidth(rArrow))
-		val := ansi.Truncate(cleanUI(r.Value), innerAvail, "…")
-		valW := ansi.StringWidth(val)
-		slotW := valW
-		if len(r.Segments) > 0 {
-			maxSegW := 0
-			for _, seg := range r.Segments {
-				maxSegW = max(maxSegW, ansi.StringWidth(cleanUI(seg)))
-			}
-			slotW = min(innerAvail, max(valW, maxSegW))
-		}
+	if stepper {
+		slotW := min(max(1, avail-lw-rw), stepperValueWidth(r.Value, r.Segments))
 		x := 1 + keyW
-		lw := ansi.StringWidth(lArrow)
-		rw := ansi.StringWidth(rArrow)
 		trail := max(0, avail-lw-slotW-rw)
-		if r.ID != "" {
-			p.hit(r.ID+":prev", x, y, lw, 1)
-			p.hit(r.ID, 1, y, keyW, 1)
-			p.hit(r.ID, x+lw, y, slotW, 1)
-			p.hit(r.ID+":next", x+lw+slotW, y, rw, 1)
-			if trail > 0 {
-				p.hit(r.ID, x+lw+slotW+rw, y, trail, 1)
-			}
-		}
-		padLeft := (slotW - valW) / 2
-		padRight := slotW - valW - padLeft
-		centered := strings.Repeat(" ", padLeft) + val + strings.Repeat(" ", padRight)
-		rightPart := paint(styleFor(arrowRole, focused), lArrow) +
-			paint(styleFor(valRole, focused), centered) +
-			paint(styleFor(arrowRole, focused), rArrow) +
-			paint(styleFor("muted", false), strings.Repeat(" ", trail))
-		p.line(leftPart + rightPart)
+		p.hit(r.ID, 1, y, keyW, 1)
+		rightPart := p.stepperValue(r.ID, x, y, slotW, r.Value, lArrow, rArrow, styleFor(valRole, focused))
+		p.hit(r.ID, x+lw+slotW+rw, y, trail, 1)
+		p.line(leftPart + rightPart + paint(styleFor("muted", false), strings.Repeat(" ", trail)))
 		return
 	}
 

@@ -76,9 +76,10 @@ func layoutInlineChoiceBar(bar uiInlineChoiceBar, maxWidth int) (string, string,
 		selectedIdx = 0
 	}
 
-	leftArrow, rightArrow, sep, windowEllipsis, truncEllipsis := "◀", "▶", " · ", "…", "…"
+	leftButton, rightButton := renderStepperButtons(true, fg("brand"))
+	sep, windowEllipsis, truncEllipsis := " · ", "…", "…"
 	if asciiUI() {
-		leftArrow, rightArrow, sep, windowEllipsis, truncEllipsis = "<", ">", " / ", "...", "."
+		sep, windowEllipsis, truncEllipsis = " / ", "...", "."
 	}
 
 	labelText := cleanUI(strings.TrimSpace(bar.Label))
@@ -88,12 +89,9 @@ func layoutInlineChoiceBar(bar uiInlineChoiceBar, maxWidth int) (string, string,
 	var prefixStyled string
 	prefixLeadW := 0
 	if labelText != "" {
-		prefixStyled = paint(fg("label").Bold(true), labelText) + "  " + paint(fg("brand"), leftArrow) + " "
+		prefixStyled = paint(fg("label").Bold(true), labelText) + "  "
 		prefixLeadW = ansi.StringWidth(labelText) + 2
-	} else {
-		prefixStyled = paint(fg("brand"), leftArrow) + " "
 	}
-	suffixStyled := " " + paint(fg("brand"), rightArrow)
 
 	cleanedChoices := make([]string, len(bar.Choices))
 	for i, ch := range bar.Choices {
@@ -117,11 +115,11 @@ func layoutInlineChoiceBar(bar uiInlineChoiceBar, maxWidth int) (string, string,
 		parts := make([]string, 0, hi-lo+3)
 		var hits []uiRect
 		x := 1 + prefixLeadW
-		leftW := ansi.StringWidth(leftArrow)
+		leftW := ansi.StringWidth(leftButton)
 		if bar.ID != "" {
-			hits = append(hits, uiRect{X: x, Y: 0, W: leftW, H: 1, ID: bar.ID + ":prev"})
+			hits = append(hits, uiRect{X: x, Y: 0, W: leftW - 1, H: 1, ID: bar.ID + ":prev"})
 		}
-		x += leftW + 1 // leftArrow + " "
+		x += leftW
 		sepW := ansi.StringWidth(sep)
 
 		appendToken := func(plain, styled, hitID string) {
@@ -152,11 +150,11 @@ func layoutInlineChoiceBar(bar uiInlineChoiceBar, maxWidth int) (string, string,
 		}
 
 		x++ // space before rightArrow
-		rightW := ansi.StringWidth(rightArrow)
+		rightW := ansi.StringWidth(rightButton) - 1
 		if bar.ID != "" {
 			hits = append(hits, uiRect{X: x, Y: 0, W: rightW, H: 1, ID: bar.ID + ":next"})
 		}
-		joined := prefixStyled + strings.Join(parts, paint(fg("muted"), sep)) + suffixStyled
+		joined := prefixStyled + leftButton + strings.Join(parts, paint(fg("muted"), sep)) + rightButton
 		return joined, hits
 	}
 

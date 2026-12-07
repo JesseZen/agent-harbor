@@ -894,7 +894,7 @@ func (m harborModel) renderNewFormLeftColumn(page *uiPage, bodyH int, split bool
 
 	readyClients := m.stepperCreationClients()
 	clientSegs := make([]string, len(readyClients))
-	clientSegIdx := 0
+	clientSegIdx := -1
 	valAvail := max(8, page.Width-2-page.controlColumn()-3)
 	for i, c := range readyClients {
 		kind := c.clientKind()
@@ -907,6 +907,9 @@ func (m harborModel) renderNewFormLeftColumn(page *uiPage, bodyH int, split bool
 			}
 		} else if kind == "claude" && len(readyClients) == 3 {
 			lbl = "Claude"
+		}
+		if len(readyClients) > 3 {
+			lbl = newSessionClientDisplayLabel(kind)
 		}
 		clientSegs[i] = lbl
 		if kind == m.selectedClient() {
@@ -966,9 +969,11 @@ func (m harborModel) renderNewFormLeftColumn(page *uiPage, bodyH int, split bool
 			row.Applied = true
 			if len(readyClients) >= 2 {
 				row.Stepper = true
-				if len(readyClients) <= 3 {
-					row.Segments = clientSegs
-					row.SegmentIdx = clientSegIdx
+				row.Segments = clientSegs
+				row.SegmentIdx = clientSegIdx
+				row.SingleValue = len(readyClients) > 3
+				if clientSegIdx >= 0 {
+					row.Value = clientSegs[clientSegIdx]
 				}
 			} else {
 				row.Drill = true

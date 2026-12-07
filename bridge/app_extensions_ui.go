@@ -1306,44 +1306,57 @@ func (m harborModel) renderExtScopeBar(p *uiPage) {
 	wide := p.Width >= 90
 
 	if wide {
-		envVal := cleanUI(m.extScopeEnvLabel(m.ext.scope, false))
-		projVal := cleanUI(m.extScopeProjectLabel(m.ext.scope.ProjectDir, false))
-		envSegPlain := fmt.Sprintf("Env: ‹ %s ›", envVal)
-		projSegPlain := fmt.Sprintf("Project: ‹ %s ›", projVal)
-		hintPlain := "(e env · w dir)"
-
-		envStyle := fg("text").Bold(true)
-		if m.extHovered("ext:env") {
-			envStyle = envStyle.Underline(true)
+		envValue := m.extScopeEnvLabel(m.ext.scope, false)
+		projectValue := m.extScopeProjectLabel(m.ext.scope.ProjectDir, false)
+		scopes := m.extAvailableScopes()
+		envChoices := make([]string, 0, len(scopes))
+		for _, scope := range scopes {
+			envChoices = append(envChoices, m.extScopeEnvLabel(scope, false))
 		}
-		projStyle := fg("value")
+		dirs := m.extKnownProjectDirs()
+		projectChoices := []string{m.extScopeProjectLabel("", false)}
+		for _, dir := range dirs {
+			projectChoices = append(projectChoices, m.extScopeProjectLabel(dir, false))
+		}
+
+		envLabel, projectLabel, gap := "Env: ", "Project: ", "   "
+		envLeft, envRight := renderStepperButtons(false, fg("brand"))
+		projectLeft, projectRight := renderStepperButtons(false, fg("section"))
+		chromeW := ansi.StringWidth(envLabel + projectLabel + gap + envLeft + envRight + projectLeft + projectRight)
+		valueBudget := maxW - chromeW
+		projectW := stepperValueWidth(projectValue, projectChoices)
+		envW := min(stepperValueWidth(envValue, envChoices), valueBudget-min(projectW, valueBudget/2))
+		projectW = min(projectW, valueBudget-envW)
+
+		render := func(id, label, value, left, right string, x, width int, enabled bool, style lipgloss.Style) string {
+			if m.extHoveredPrefix(id) {
+				style = style.Underline(true)
+			}
+			labelW := ansi.StringWidth(label)
+			p.hit(id, x, y, labelW, 1)
+			stepperID := id
+			if !enabled {
+				stepperID = ""
+				left = strings.Repeat(" ", ansi.StringWidth(left))
+				right = strings.Repeat(" ", ansi.StringWidth(right))
+				p.hit(id, x+labelW, y, ansi.StringWidth(left+right)+width, 1)
+			}
+			return paint(fg("muted"), label) + p.stepperValue(stepperID, x+labelW, y, width, value, left, right, style)
+		}
+
+		env := render("ext:env", envLabel, envValue, envLeft, envRight, 1, envW, len(scopes) > 1, fg("text").Bold(true))
+		projectStyle := fg("value")
 		if m.ext.scope.ProjectDir != "" {
-			projStyle = fg("text")
+			projectStyle = fg("text")
 		}
-		if m.extHovered("ext:project") {
-			projStyle = projStyle.Underline(true)
-		}
-
-		envStr := paint(fg("muted"), "Env: ") + paint(fg("brand"), "‹ ") + paint(envStyle, envVal) + paint(fg("brand"), " ›")
-		projStr := paint(fg("muted"), "Project: ") + paint(fg("section"), "‹ ") + paint(projStyle, projVal) + paint(fg("section"), " ›")
-		leftStr := envStr + "   " + projStr
-		leftW := ansi.StringWidth(envSegPlain) + 3 + ansi.StringWidth(projSegPlain)
-
-		xEnv := 1
-		wEnv := ansi.StringWidth(envSegPlain)
-		xProj := xEnv + wEnv + 3
-		wProj := ansi.StringWidth(projSegPlain)
-
-		line := leftStr
-		if leftW+2+ansi.StringWidth(hintPlain) <= maxW {
-			pad := strings.Repeat(" ", maxW-leftW-ansi.StringWidth(hintPlain))
-			line = leftStr + pad + paint(fg("muted"), hintPlain)
+		xProject := 1 + ansi.StringWidth(env+gap)
+		project := render("ext:project", projectLabel, projectValue, projectLeft, projectRight, xProject, projectW, len(dirs) > 0, projectStyle)
+		line := env + gap + project
+		hint := "(e env · w dir)"
+		if remaining := maxW - ansi.StringWidth(line+hint); remaining >= 2 {
+			line += strings.Repeat(" ", remaining) + paint(fg("muted"), hint)
 		}
 		p.line(line)
-		p.hit("ext:env", xEnv, y, min(wEnv, maxW), 1)
-		if xProj < 1+maxW {
-			p.hit("ext:project", xProj, y, min(wProj, max(0, 1+maxW-xProj)), 1)
-		}
 		return
 	}
 
@@ -3553,21 +3566,44 @@ func (m harborModel) extensionsActivate(id string) (tea.Model, tea.Cmd, bool) {
 		m.scroll = 0
 		return m, m.loadProfiles(), true
 
-	case "ext:env":
+	case "ext:env", "ext:env:prev", "ext:env:next":
 		scopes := m.extAvailableScopes()
+		if len(scopes) < 2 {
+			return m, nil, true
+		}
+		delta := 1
+		if id == "ext:env:prev" {
+			delta = -1
+		}
 		curNoProj := scope
 		curNoProj.ProjectDir = ""
 		curKey := normalizeExtensionScope(curNoProj).scopeKey()
 		idx := 0
 		for i, sc := range scopes {
 			if sc.scopeKey() == curKey {
-				idx = (i + 1) % len(scopes)
+				idx = (i + len(scopes) + delta) % len(scopes)
 				break
 			}
 		}
 		next := scopes[idx]
 		next.ProjectDir = scope.ProjectDir
 		return m, m.switchExtensionScope(next), true
+
+	case "ext:project:prev", "ext:project:next":
+		dirs := m.extKnownProjectDirs()
+		if len(dirs) == 0 {
+			return m, nil, true
+		}
+		// Keep the cycle order independent of the directory currently selected.
+		slices.Sort(dirs)
+		choices := append([]string{""}, dirs...)
+		idx := max(0, slices.Index(choices, scope.ProjectDir))
+		delta := 1
+		if id == "ext:project:prev" {
+			delta = -1
+		}
+		scope.ProjectDir = choices[(idx+len(choices)+delta)%len(choices)]
+		return m, m.switchExtensionScope(scope), true
 
 	case "ext:project":
 		known := m.extKnownProjectDirs()

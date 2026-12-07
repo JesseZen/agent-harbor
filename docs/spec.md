@@ -181,6 +181,14 @@ authorization suspended until an explicit takeover in Settings or
 `ah backup now --allow-new-writer`). See the
 [Transport Plugin spec](backup-transport-plugin-spec.md).
 
+First-run restore records the operation and selected workspace state in the same
+local SQLite transaction. Resubmitting the same operation ID and restore options
+returns the existing task. A different request with an already-used ID is
+rejected. The recovery journal determines whether an interrupted filesystem
+switch must be rolled back or published. The committed receipt and restored
+workspace state become visible in one transaction. Repository passwords entered
+for the task are held in memory and passed to its worker on stdin.
+
 ### Codex status line
 
 `Status line: Inherit` retains the Profile's native Codex footer or custom

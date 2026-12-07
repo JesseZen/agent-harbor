@@ -2,8 +2,8 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -86,11 +86,11 @@ func TestFirstRunStartupAndLegacyWorkspace(t *testing.T) {
 				t.Fatalf("short workspace ID: %+v", status)
 			}
 			if legacy {
-				freshTestAbsent(t, filepath.Join(root, firstRunFile))
+				freshTestAbsent(t, workspaceStatePath(root))
 				return
 			}
-			freshTestAbsent(t, filepath.Join(root, "profiles.json"), backupRootDir(root), filepath.Join(root, "runtime"))
-			if stat, err := os.Stat(filepath.Join(root, firstRunFile)); err != nil || stat.Mode().Perm() != 0600 || status.State != firstRunPending {
+			freshTestAbsent(t, filepath.Join(root, "profiles.json"), backupRootDir(root), freshRestoreStageDir(root))
+			if stat, err := os.Stat(workspaceStatePath(root)); err != nil || stat.Mode().Perm() != 0600 || status.State != firstRunPending {
 				t.Fatalf("pending file: %v, %+v, %v", stat, status, err)
 			}
 			if err := h.CompleteFirstRunFresh(); err != nil {
@@ -141,38 +141,44 @@ func TestFreshRestoreReceiptPublicationGate(t *testing.T) {
 	}
 	id := restoreFixtureWorkspace
 	job := freshRestoreJob{
-		freshRestoreJobStatus: freshRestoreJobStatus{JobID: id, Phase: freshRestoreCommitted,
-			Result: &restoreResult{SnapshotID: restoreFixtureSnapshot}},
-		Request: freshRestoreRequest{SnapshotID: restoreFixtureSnapshot},
+		freshRestoreJobStatus: freshRestoreJobStatus{JobID: id, Phase: freshRestoreSwitching},
+		Request:               freshRestoreRequest{SnapshotID: restoreFixtureSnapshot},
 	}
-	backupFixtureJSON(t, freshRestoreJobPath(root), job)
-	for _, held := range []bool{false, true} {
-		t.Run(fmt.Sprint(held), func(t *testing.T) {
-			if held {
-				lease, err := lockFreshRestoreWorker(root)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer lease.Close()
-			}
-			backupFixtureJSON(t, filepath.Join(root, firstRunFile), firstRunRecord{State: firstRunPending, JobID: id})
-			got, err := (harborService{}).FreshRestoreStatus()
-			if err != nil || got.Phase != freshRestoreSwitching || got.Result != nil {
-				t.Fatalf("unpublished receipt visible: %+v / %v", got, err)
-			}
-			if held {
-				backupFixtureJSON(t, filepath.Join(root, firstRunFile), firstRunRecord{State: firstRunRestored, JobID: strings.Repeat("b", 32)})
-				got, err = (harborService{}).FreshRestoreStatus()
-				if err != nil || got.Phase != freshRestoreSwitching || got.Result != nil {
-					t.Fatalf("receipt visible for a different job: %+v / %v", got, err)
-				}
-			}
-			backupFixtureJSON(t, filepath.Join(root, firstRunFile), firstRunRecord{State: firstRunRestored, JobID: id})
-			got, err = (harborService{}).FreshRestoreStatus()
-			if err != nil || got.Phase != freshRestoreCommitted || got.Result == nil {
-				t.Fatalf("published receipt missing: %+v / %v", got, err)
-			}
-		})
+	err := writeWorkspaceState(root, func(tx *sql.Tx) error {
+		if err := insertFreshRestoreJob(tx, job); err != nil {
+			return err
+		}
+		if err := saveFirstRun(tx, firstRunRecord{State: firstRunPending, JobID: id}); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`
+			CREATE TRIGGER fail_publication BEFORE UPDATE ON first_run
+			WHEN NEW.state = 'restored' BEGIN SELECT RAISE(ABORT, 'test fail publication'); END
+		`)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := &restoreResult{SnapshotID: restoreFixtureSnapshot}
+	if err := publishFreshRestoreReceipt(root, id, result); err == nil {
+		t.Fatal("receipt survived a failed workspace commit")
+	}
+	if got, err := readFreshRestoreJob(root); err != nil || got.Phase != freshRestoreSwitching || got.Result != nil {
+		t.Fatalf("receipt became visible before workspace commit: %+v / %v", got, err)
+	}
+	if err := writeWorkspaceState(root, func(tx *sql.Tx) error {
+		_, err := tx.Exec("DROP TRIGGER fail_publication")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishFreshRestoreReceipt(root, id, result); err != nil {
+		t.Fatal(err)
+	}
+	got, err := (harborService{}).FreshRestoreStatus()
+	if err != nil || got.Phase != freshRestoreCommitted || got.Result == nil || got.Result.SnapshotID != result.SnapshotID {
+		t.Fatalf("committed receipt missing: %+v / %v", got, err)
 	}
 }
 
@@ -217,7 +223,9 @@ func TestFreshRestoreTargetGuards(t *testing.T) {
 			if name == "unfinished replace" && backupFixtureMustRead(t, restoreReplaceJournalFile(backupRestoreStageDir(root))) != "unfinished replacement" {
 				t.Fatal("preview modified interrupted replacement staging")
 			}
-			freshTestAbsent(t, freshRestoreJobPath(root))
+			if _, err := readFreshRestoreJob(root); !errors.Is(err, sql.ErrNoRows) {
+				t.Fatalf("preview created a restore job: %v", err)
+			}
 		})
 	}
 }
@@ -255,7 +263,6 @@ case "$3" in
   restore)
     test "$4" = "$FRESH_TEST_SNAPSHOT"
     test "$5" = --target
-    cp "$AGENT_HARBOR_BRIDGE_HOME/runtime/fresh-restore-job.json" "$FRESH_TEST_BASE/extract-phase.json"
     mkdir -p "$6$FRESH_TEST_STAGE"
     cp -R "$FRESH_TEST_BASE/payload/." "$6$FRESH_TEST_STAGE"
     cp -R "$FRESH_TEST_BASE/projects" "$6${FRESH_TEST_STAGE%/*}"
@@ -281,6 +288,17 @@ func TestFreshRestoreWorkerProcess(t *testing.T) {
 		os.Exit(98)
 	}
 	root, _ := bridgeHome()
+	extract := restoreExtractSnapshotHook
+	restoreExtractSnapshotHook = func(ctx context.Context, snapshot, target string, opts backupListOptions) (backupManifest, string, error) {
+		job, err := readFreshRestoreJob(root)
+		if err != nil {
+			return backupManifest{}, "", err
+		}
+		if err := writeRestoreJSON(filepath.Join(base, "extract-phase.json"), job); err != nil {
+			return backupManifest{}, "", err
+		}
+		return extract(ctx, snapshot, target, opts)
+	}
 	write := updateReplaceRestoreJournal
 	updateReplaceRestoreJournal = func(stage string, journal restoreReplaceJournal) error {
 		if err := write(stage, journal); err != nil {
@@ -399,7 +417,10 @@ func TestFreshRestoreProjectsAndReadOnlyPreview(t *testing.T) {
 				t.Fatalf("reviewed project: %+v / %v", preview, err)
 			}
 			req.ExpectedProjectTargets = preview.Projects
-			freshTestAbsent(t, backupRootDir(root), filepath.Join(root, "profiles.json"), filepath.Join(root, "runtime"))
+			freshTestAbsent(t, backupRootDir(root), filepath.Join(root, "profiles.json"), freshRestoreStageDir(root), freshRestoreJobLockPath(root))
+			if _, err := readFreshRestoreJob(root); !errors.Is(err, sql.ErrNoRows) {
+				t.Fatalf("preview persisted a job: %v", err)
+			}
 			switch choice {
 			case "became non-empty":
 				backupFixtureWrite(t, filepath.Join(project, "README"), "after preview")
@@ -477,6 +498,7 @@ func TestFreshRestoreDetachedCrashAndReceipt(t *testing.T) {
 		t.Fatalf("prepared remote preview: %+v / %v", preview, err)
 	}
 	req.ExpectedProjectTargets = preview.Projects
+	req.OperationID = strings.Repeat("1", 32)
 	t.Setenv("FRESH_TEST_PAUSE", "1")
 	t.Setenv("FRESH_TEST_CRASH", "switching")
 	first, err := h.StartFreshRestore(req)
@@ -487,13 +509,24 @@ func TestFreshRestoreDetachedCrashAndReceipt(t *testing.T) {
 	if status, err := h.FirstRunStatus(); err != nil || !status.ShowWelcome || !status.RestoreRunning || !status.Restic.Available || !status.Rclone.Available {
 		t.Fatalf("running first-run status: %+v / %v", status, err)
 	}
-	if _, err := h.StartFreshRestore(req); !errors.Is(err, errFreshRestoreBusy) {
+	replay := req
+	replay.PasswordFromStdin = nil
+	if duplicate, err := h.StartFreshRestore(replay); err != nil || duplicate.JobID != first.JobID || duplicate.Phase != freshRestoreRestoringProjects {
+		t.Fatalf("duplicate submission did not read the running task: %+v / %v", duplicate, err)
+	}
+	other := req
+	other.OperationID = strings.Repeat("2", 32)
+	if _, err := h.StartFreshRestore(other); !errors.Is(err, errFreshRestoreBusy) {
 		t.Fatalf("overlapping worker: %v", err)
+	}
+	replay.Repository += "-different"
+	if _, err := h.StartFreshRestore(replay); err == nil || !strings.Contains(err.Error(), "already belongs") {
+		t.Fatalf("operation ID reused for a different request: %v", err)
 	}
 	if err := h.CompleteFirstRunFresh(); !errors.Is(err, errFreshRestoreBusy) {
 		t.Fatalf("fresh completion during restore: %v", err)
 	}
-	if disk := backupFixtureMustRead(t, freshRestoreJobPath(root)); strings.Contains(disk, strings.TrimSpace(string(req.PasswordFromStdin))) {
+	if disk := backupFixtureMustRead(t, workspaceStatePath(root)); strings.Contains(disk, strings.TrimSpace(string(req.PasswordFromStdin))) {
 		t.Fatal("repository password appeared in job metadata")
 	}
 	backupFixtureWrite(t, filepath.Join(base, "release"), "")
@@ -513,11 +546,22 @@ func TestFreshRestoreDetachedCrashAndReceipt(t *testing.T) {
 
 	t.Setenv("FRESH_TEST_PAUSE", "0")
 	t.Setenv("FRESH_TEST_CRASH", "committed")
+	firstRequest := req
+	req.OperationID = other.OperationID
 	second, err := h.StartFreshRestore(req)
 	if err != nil || second.JobID == first.JobID {
 		t.Fatalf("retry start: %+v / %v", second, err)
 	}
 	job := freshTestWait(t, func(s freshRestoreJobStatus) bool { return s.Phase == freshRestoreCommitted })
+	for _, previous := range []struct {
+		req   freshRestoreRequest
+		phase string
+	}{{firstRequest, freshRestoreFailed}, {req, freshRestoreCommitted}} {
+		previous.req.PasswordFromStdin = nil
+		if replayed, err := h.StartFreshRestore(previous.req); err != nil || replayed.JobID != previous.req.OperationID || replayed.Phase != previous.phase {
+			t.Fatalf("terminal task replay: %+v / %v", replayed, err)
+		}
+	}
 	r := job.Result
 	if job.JobID != second.JobID || r == nil || r.Repository != req.Repository || r.SnapshotID != restoreFixtureSnapshot ||
 		r.SourceHostname != m.Hostname || !r.HasSavedCredentials || r.RestoredSessions != 1 || r.ReboundProfiles != 1 || r.TargetWorkspaceID != remote.ID ||

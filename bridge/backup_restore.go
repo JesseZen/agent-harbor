@@ -696,7 +696,7 @@ func classifyRestoreTargetMode(root string, m backupManifest, setup map[string]b
 		}
 	}
 	t.workspaceID = remote.ID
-	if t.initial[firstRunFile] {
+	if t.initial["runtime"] {
 		first, err := readFirstRun(root)
 		if err != nil {
 			return t, err

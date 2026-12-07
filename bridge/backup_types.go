@@ -336,6 +336,7 @@ type restoreResult struct {
 }
 
 type freshRestoreRequest struct {
+	OperationID            string               `json:"operation_id,omitempty"`
 	SnapshotID             string               `json:"snapshot_id"`
 	Repository             string               `json:"repository"`
 	PasswordFile           string               `json:"password_file,omitempty"`

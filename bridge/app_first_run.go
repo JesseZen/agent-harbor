@@ -324,9 +324,15 @@ func (m harborModel) startFirstRunRestore() (harborModel, tea.Cmd) {
 	if w.restoreDisabled() != "" {
 		return m, nil
 	}
+	id, err := opaqueProfileID()
+	if err != nil {
+		w.message = err.Error()
+		return m, nil
+	}
 	req := w.projectRequest()
+	req.OperationID = id
 	req.SnapshotID, req.ExpectedProjectTargets = w.plan.SnapshotID, w.plan.Projects
-	w.job = freshRestoreJobStatus{Phase: freshRestoreChecking}
+	w.job = freshRestoreJobStatus{JobID: id, Phase: freshRestoreChecking}
 	w.generation++
 	gen := w.generation
 	w.submitting, w.message = true, ""

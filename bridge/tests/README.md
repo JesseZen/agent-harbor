@@ -385,6 +385,46 @@ and mismatched events, pending startup identity, and passive observations. The
 real gate also verifies Herdr rejects a report sent from a process outside the
 pane's foreground group.
 
+## Developer scripts
+
+Both `./bridge/dev-run.sh --help` and `./bridge/dev-run-live.sh --help` work
+without an installed package or a build. Verify that they and
+`./bridge/dev-run.sh --workspace-path` work with an empty temporary HOME and
+create no state. Check shell syntax before trying the runtime paths.
+
+```sh
+sh -n bridge/dev-run.sh &&
+sh -n bridge/dev-run-live.sh &&
+sh -n bridge/dev-package.sh
+```
+
+`./bridge/dev-run.sh --workspace` keeps state between runs. To clear the
+default development workspace, use the same worktree and shell environment
+as when it was opened. Stop the development workspace if it is running, then
+review the path before deleting it.
+
+```sh
+./bridge/dev-run.sh --workspace-path
+./bridge/dev-run.sh --workspace stop
+```
+
+If you started a managed Magpie from that workspace, stop it with
+`./bridge/dev-run.sh --workspace magpie stop` before deleting the state.
+Remove only the printed `state` directory after the workspace stops. The
+sibling `package` directory can be reused. If you supply a development
+package with `AGENT_HARBOR_DEV_COMPANION_DIR`, use the separate
+`AGENT_HARBOR_BRIDGE_HOME` configured for that package.
+
+For live-script testing, use a disposable official installation in a
+canonical temporary directory. Pass its prefix and bin directory to
+`distribution/install.sh` independently of your regular installation.
+Save a copy of its active `agent-harbor` binary and export
+`AGENT_HARBOR_INSTALL_ROOT` with that disposable prefix. Verify that piped
+input, Enter, and `n` leave the binary byte-for-byte identical. In a terminal,
+enter `y` and verify the disposable binary reports `dev-local`. Run
+`./bridge/dev-run-live.sh --restore`, enter `y`, and compare the file with the
+original copy using `cmp`. Use the same fixture prefix for every step.
+
 ## Interactive TUI walkthrough
 
 From the repository root, run `./bridge/dev-run.sh` for an empty UI preview,
@@ -410,19 +450,23 @@ sessions, Profiles and gateways. Build it from `bridge/` using
 binary in a terminal with the isolated environment described below and
 `HARBOR_TUI_WALKTHROUGH=1`, passing `-test.run='^TestTUIWalkthrough$'`.
 
-1. From Sessions, press `l` or Right to enter Connections, then repeat for
-   Accounts. Use `h` or Left to go back. Try Tab and Shift+Tab on each page.
-2. Accounts starts with cached quota. Wait four seconds for the refreshed
+1. In an empty preview, use Right to reach Accounts and check that it asks
+   for a Profile. For the custom fixture above, check that the sample Session
+   appears and Accounts displays the synthetic `HTTP 401`. Press Ctrl+C to
+   exit each preview.
+2. In the demo, use Right to reach Accounts through Extensions and Connections.
+   Use Left to go back. Try Tab and Shift+Tab on each page.
+3. Accounts starts with cached quota. Wait four seconds for the refreshed
    numbers. Leave Accounts, return, or press `r` to repeat the refresh. Click
    the backup account once to move `>`, then again to open Details.
-3. From Sessions, press `n`. Connection starts at Magpie. Open Connection,
+4. From Sessions, press `n`. Connection starts at Magpie. Open Connection,
    choose Native, cancel the form, and open another form to see Native recalled.
    To switch back, choose Magpie, then select an instance and model before
    cancelling and reopening.
-4. Hover a session row and compare its tint to the current cursor row. Click
+5. Hover a session row and compare its tint to the current cursor row. Click
    twice on the unfocused row to see the two steps. Esc cancels the review.
    Try the same focus-then-edit gesture on a Settings field.
-5. Press `?` for the page shortcuts. In Sessions search or a text editor,
+6. Press `?` for the page shortcuts. In Sessions search or a text editor,
    type `hjkl` to verify the text stays in the field.
 
 ## Accounts popup

@@ -5,7 +5,23 @@ bridge_root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 . "$bridge_root/dev-package.sh"
 
 case "${1:-}" in
-  -h|--help) printf '%s\n' 'Usage: dev-run-live.sh [--restore]'; exit 0 ;;
+  -h|--help)
+    cat <<'EOF'
+Usage: dev-run-live.sh [--restore]
+
+  No arguments    Build and replace the active official installation's ah.
+  --restore       Restore the saved release binary for the active package.
+  -h, --help      Show this help.
+
+Both operations show the target and require a lowercase y in a terminal.
+New Harbor processes use that binary with the installation's normal data.
+Reopen the popup to see the change.
+
+To test replacements and restore, point AGENT_HARBOR_INSTALL_ROOT at a
+disposable script installation. See bridge/tests/README.md for the checks.
+EOF
+    exit 0
+    ;;
   ""|--restore) [ "$#" -le 1 ] || dev_fail 'Usage: dev-run-live.sh [--restore]' ;;
   *) dev_fail 'Usage: dev-run-live.sh [--restore]' ;;
 esac

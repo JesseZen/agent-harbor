@@ -5,7 +5,32 @@ bridge_root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 . "$bridge_root/dev-package.sh"
 case "${1:-}" in
   -h|--help)
-    printf '%s\n' 'Usage: dev-run.sh [--demo | --mock FILE | --workspace [HARBOR_ARGS...]]'
+    cat <<'EOF'
+Usage: dev-run.sh [--demo | --mock FILE | --workspace [HARBOR_ARGS...] | --workspace-path]
+
+  No arguments        Open an empty UI preview. Its temporary files are removed on exit.
+  --demo              Preview sample Sessions and Accounts. Use Ctrl+C to quit.
+  --mock FILE         Preview synthetic data from a JSON fixture.
+  --workspace [ARGS]  Run a real development workspace with persistent state.
+  --workspace-path    Print the default workspace state path for this worktree.
+  -h, --help          Show this help.
+
+To clear the default workspace, run dev-run.sh --workspace stop if it is
+running. If you started a managed Magpie there, run
+dev-run.sh --workspace magpie stop too. Review the path from --workspace-path,
+then remove that state directory. The sibling package can be reused.
+For a custom package, use its explicitly configured AGENT_HARBOR_BRIDGE_HOME.
+
+For preview checks and the mock JSON format, see bridge/tests/README.md.
+EOF
+    exit 0
+    ;;
+  --workspace-path)
+    [ "$#" -eq 1 ] || dev_fail 'Usage: dev-run.sh --workspace-path'
+    [ -z "${AGENT_HARBOR_DEV_COMPANION_DIR:-}" ] ||
+      dev_fail 'For a custom package, check the AGENT_HARBOR_BRIDGE_HOME used to launch it.'
+    dev_worktree_root
+    printf '%s\n' "$dev_root/state"
     exit 0
     ;;
   --workspace) shift ;;

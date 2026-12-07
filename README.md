@@ -66,6 +66,9 @@ On first use, the developer scripts copy the active official package into a
 separate directory for the current Git worktree. Each worktree has its own
 package and Harbor state under
 `${XDG_STATE_HOME:-$HOME/.local/state}/agent-harbor-dev`.
+Use `--workspace-path` to find that state directory. See the
+[developer script guide](bridge/tests/README.md#developer-scripts) for
+cleanup and testing both scripts.
 Opening the development workspace refreshes opted-in Codex session names.
 Running pane observers keep their current code. To use a prepared development
 package and its workspace, set `AGENT_HARBOR_DEV_COMPANION_DIR` and

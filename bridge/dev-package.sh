@@ -33,10 +33,14 @@ dev_seed_executable() (
   ln "$staged" "$destination" 2>/dev/null || [ -e "$destination" ]
 )
 
-dev_prepare_package() {
+dev_worktree_root() {
   digest=$(printf '%s' "$bridge_root" | git hash-object --stdin)
   dev_id=$(printf '%.16s' "$digest")
   dev_root=${XDG_STATE_HOME:-"$HOME/.local/state"}/agent-harbor-dev/$dev_id
+}
+
+dev_prepare_package() {
+  dev_worktree_root
   companion_dir=${AGENT_HARBOR_DEV_COMPANION_DIR:-"$dev_root/package"}
 
   if [ -z "${AGENT_HARBOR_DEV_COMPANION_DIR:-}" ]; then

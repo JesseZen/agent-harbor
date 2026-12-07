@@ -227,6 +227,8 @@ jobs:
   promote:
     name: Advance the default install channel
     needs: [plan, verify-public-install]
+    # Resuming a published release deliberately skips the upstream build and publish jobs.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.verify-public-install.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

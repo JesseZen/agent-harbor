@@ -192,9 +192,10 @@ func (m harborModel) connectFirstRunRepo() (harborModel, tea.Cmd) {
 			defer clear(req.PasswordFromStdin)
 			ctx, cancel := context.WithTimeout(m.refreshContext, 30*time.Second)
 			defer cancel()
+			_, scoped, _ := parseWorkspaceS3(req.Repository)
 			snapshots, err := m.service.BackupSnapshots(ctx, backupListOptions{
 				Repository: req.Repository, PasswordFile: req.PasswordFile, PasswordFromStdin: req.PasswordFromStdin,
-				RcloneConfig: req.RcloneConfig, noLock: true,
+				RcloneConfig: req.RcloneConfig, WorkspaceHistory: scoped, noLock: true,
 			})
 			return firstRunSnapshotsMsg{gen, snapshots, err}
 		}
@@ -234,7 +235,11 @@ func (w firstRunUIState) restoreDisabled() string {
 
 func (w firstRunUIState) projectRequest() freshRestoreRequest {
 	req := w.request()
-	req.SnapshotID = w.snapshots[w.selected].ID
+	snapshot := w.snapshots[w.selected]
+	req.SnapshotID = snapshot.ID
+	if snapshot.Repository != "" {
+		req.Repository = snapshot.Repository
+	}
 	if w.conflicts() {
 		switch w.strategy {
 		case firstRunKeep:
@@ -824,6 +829,11 @@ func (m harborModel) firstRunKey(key tea.KeyPressMsg) (harborModel, tea.Cmd) {
 		m.scroll = firstRunDocumentScroll(m.scroll, k, m.firstRunPage().MaxScroll)
 	case firstRunTakeoverScreen:
 		switch k {
+		case "enter":
+			if !w.loading && !w.writing {
+				m.screen, m.scroll = firstRunReceiptScreen, 0
+				return m.leaveFirstRunWorkspace()
+			}
 		case "y":
 			return m.confirmFirstRunWriter()
 		case "r":

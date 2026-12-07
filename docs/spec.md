@@ -184,8 +184,9 @@ authorization suspended until confirmation in the restore receipt, Settings or
 `ah backup init --isolated-s3` creates a native restic repository scoped to the
 current workspace instance. Harbor publishes a completed checkpoint by creating
 a conditional S3 completion record after verifying the uploaded manifest.
-`ah backup snapshots --workspace-history` lists published checkpoints across
-instances and identifies each source repository. A cross-host restore keeps the
+The first-run snapshot picker and `ah backup snapshots --workspace-history` list
+published checkpoints across instances under the same logical workspace and
+identify each source repository. A cross-host restore keeps the
 source checkpoint as its parent and saves a separate repository for the new
 instance. The receipt confirms workspace restore before offering a first backup
 to that repository. Its schedule remains Manual until explicitly changed.

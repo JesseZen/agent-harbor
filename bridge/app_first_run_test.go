@@ -462,6 +462,63 @@ func TestAppFirstRunShowsIsolatedBackupDestination(t *testing.T) {
 	}
 }
 
+func TestAppFirstRunOpensRestoredWorkspaceAfterBackupLock(t *testing.T) {
+	s := newFirstRunTestService()
+	s.FirstRun.State, s.FirstRun.ReceiptUnseen = firstRunRestored, true
+	s.FreshJob = firstRunTestReceipt(freshRestoreRequest{Repository: firstRunFixtureRepo, SnapshotID: restoreFixtureSnapshot, SavePassword: true})
+	ctrl := &fakeBackupUIController{
+		overview:     backupOverview{Config: &backupConfig{Repository: firstRunFixtureRepo}, HasManagedRepoKey: true},
+		snapshotsErr: backupResticError{operation: "snapshots", code: 11},
+	}
+	m, cmd := firstRunTestOpening(t, s)
+	m.firstRun.backup = ctrl
+	m, cmd = firstRunTestApply(t, m, cmd)
+	m, _ = firstRunTestApply(t, m, cmd)
+	m, cmd = firstRunTestKey(m, "b")
+	m, _ = firstRunTestApply(t, m, cmd)
+	firstRunTestText(t, m, "Workspace restored", "restic repository is locked (exit 11)", "Open workspace")
+	m, cmd = firstRunTestKey(m, "enter")
+	m, _ = firstRunTestApply(t, m, cmd)
+	if m.screen != "sessions" || s.FirstRun.ReceiptUnseen || ctrl.runCalls != 0 {
+		t.Fatal("repository lock kept the restored workspace closed")
+	}
+}
+
+func TestAppFirstRunRestoresSelectedWorkspaceHistoryRepository(t *testing.T) {
+	seed, err := scopedS3Repository("s3:https://fixture.local/bucket", restoreFixtureWorkspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, _, err := parseWorkspaceS3(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target.instanceID = strings.Repeat("e", 32)
+	source := target.repository()
+	s := newFirstRunTestService()
+	snapshot := s.Snapshots[0]
+	snapshot.Repository = source
+	s.Snapshots = []backupSnapshot{snapshot}
+	m, _ := firstRunTestOpening(t, s)
+	m, _ = m.enterFirstRunRepo()
+	m.firstRun.form.repoInput.SetValue(seed)
+	m.firstRun.form.passwordInput.SetValue(firstRunFixtureSecret)
+	m, cmd := m.connectFirstRunRepo()
+	m, cmd = firstRunTestApply(t, m, cmd)
+	m, _ = firstRunTestApply(t, m, cmd)
+	if len(s.lists) != 1 || !s.lists[0].WorkspaceHistory || s.lists[0].Repository != seed {
+		t.Fatalf("did not request workspace history from entry repository: %+v", s.lists)
+	}
+	if len(s.previews) != 1 || s.previews[0].Repository != source || s.previews[0].SnapshotID != snapshot.ID {
+		t.Fatalf("preview used the wrong source: %+v", s.previews)
+	}
+	m, cmd = m.startFirstRunRestore()
+	_ = firstRunTestReply(t, cmd)
+	if len(s.starts) != 1 || s.starts[0].Repository != source || s.starts[0].SnapshotID != snapshot.ID {
+		t.Fatalf("restore used the wrong source: %+v", s.starts)
+	}
+}
+
 func TestAppFirstRunFailureAndResumableProgress(t *testing.T) {
 	s := newFirstRunTestService()
 	s.FirstRun.RestoreRunning = true

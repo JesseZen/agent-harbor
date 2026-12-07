@@ -116,6 +116,9 @@ func (m harborModel) firstRunFooter() uiPage {
 			if w.writer == nil && !w.loading {
 				primary("r", "Refresh review", "")
 			}
+			if !w.loading {
+				add("enter", "Open workspace")
+			}
 			add("esc", "Back")
 		}
 	}
@@ -211,7 +214,7 @@ func (m harborModel) firstRunBody(left, right *uiPage, split bool, body int) int
 	case firstRunReceiptScreen:
 		m.firstRunReceiptContent(left, right, split)
 	case firstRunTakeoverScreen:
-		m.firstRunTakeoverContent(left, right, split)
+		m.firstRunTakeoverContent(left, right)
 	}
 	return 0
 }
@@ -299,7 +302,7 @@ func (m harborModel) firstRunRepoContent(left, right *uiPage, split bool) int {
 		label, placeholder string
 		input              textinput.Model
 	}{
-		{"Repository URI", "rclone:remote:harbor, oci://..., or /path/to/repo", w.form.repoInput},
+		{"Repository URI", "s3:https://..., oci://..., or /path/to/repo", w.form.repoInput},
 		{"Password", "Repository password (or use password file below)", w.form.passwordInput},
 		{"Password file (optional)", "/path/to/0600-password-file", w.form.passwordFileInput},
 		{"Rclone config (optional)", "/path/to/rclone.conf", w.form.rcloneConfigInput},
@@ -351,7 +354,7 @@ func (m harborModel) firstRunRepoContent(left, right *uiPage, split bool) int {
 		uiWrapRoleLines(right, "Step 1 only reads your repository. Nothing is written until you confirm in Step 2.", "muted")
 	}
 	if w.savePassword {
-		uiWrapRoleLines(right, "Saves password to private 0600 backup/repo.key after restore so you can take over backups.", "muted")
+		uiWrapRoleLines(right, "Saves the repository password to private 0600 backup/repo.key after restore.", "muted")
 	}
 	return focus
 }
@@ -449,6 +452,9 @@ func (m harborModel) firstRunRestoreSummary(p *uiPage) {
 		firstRunKV(p, "Snapshot", preview.ShortID+" · "+snap.Time.Local().Format("2006-01-02 15:04"), 14, "value")
 		firstRunKV(p, "From", fmt.Sprintf("%s (ws:%s)", orUnknown(host), workspace), 14, "value")
 		firstRunKV(p, "Contents", fmt.Sprintf("%d sessions · %d profiles · %d projects", preview.RestoredSessions, preview.ReboundProfiles, len(preview.Projects)), 14, "value")
+		if snap.Repository != "" {
+			firstRunKV(p, "Repository", snap.Repository, 14, "value")
+		}
 		credentials, role := "Not included (sign in after restore)", "muted"
 		if preview.HasSavedCredentials {
 			credentials, role = "Enabled in snapshot (encrypted)", "warn"
@@ -643,7 +649,7 @@ func (m harborModel) firstRunReceiptContent(left, right *uiPage, split bool) {
 	}
 }
 
-func (m harborModel) firstRunTakeoverContent(left, right *uiPage, split bool) {
+func (m harborModel) firstRunTakeoverContent(left, right *uiPage) {
 	w := m.firstRun
 	title := "Take over backup writes"
 	note, noteRole := "Stop backups on the old workspace before continuing. Schedule stays Manual until changed in Settings.", "warn"
@@ -651,6 +657,7 @@ func (m harborModel) firstRunTakeoverContent(left, right *uiPage, split bool) {
 		title = "First backup for this workspace"
 		note, noteRole = "Schedule stays Manual until changed in Settings.", "muted"
 	}
+	left.line(paint(fg("ok").Bold(true), "✓ Workspace restored"))
 	uiNarrowGroupBand(left, title, "")
 	if w.writing {
 		uiWrapRoleLines(left, w.spinner.label("Running backup snapshot…"), "brand")
@@ -665,9 +672,6 @@ func (m harborModel) firstRunTakeoverContent(left, right *uiPage, split bool) {
 		role = "warn"
 	}
 	uiWrapRoleLines(left, w.message, role)
-	if !split {
-		right.line("")
-	}
 	firstRunKV(right, "Repository", firstRunBackupRepository(w.job.Result), 16, "value")
 	if w.writer != nil {
 		latest := w.writer.Latest

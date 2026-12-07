@@ -414,6 +414,9 @@ func (m settingsModel) attachBackupMainFooter(p *uiPage) {
 	backupLabel := "Backup now"
 	if m.backup.writerPending() {
 		backupLabel = "Take over & back up"
+		if _, scoped, _ := parseWorkspaceS3(m.backup.savedCfg.Repository); scoped {
+			backupLabel = "Start first backup"
+		}
 	}
 	actions = append(actions, uiAction{ID: "backup:now", Key: "b", Label: backupLabel, Primary: !m.backup.hasUnsaved() && m.backup.cursor < backupConfigRowCount})
 	if m.backup.cursor >= backupConfigRowCount && len(m.backup.snapshots) > 0 {
@@ -557,7 +560,12 @@ func (m settingsModel) backupInitContent() uiPage {
 func (m settingsModel) backupWriterContent() uiPage {
 	writer := m.backup.writer
 	p := newUIPage(m.width, m.height)
-	p.line(paint(fg("brand"), "Take over backup writes"))
+	_, scoped, _ := parseWorkspaceS3(writer.repository)
+	title, confirm := "Take over backup writes", "Take over & back up"
+	if scoped {
+		title, confirm = "First backup for this workspace", "Start first backup"
+	}
+	p.line(paint(fg("brand"), title))
 	p.PinnedTop = 1
 	height := p.Height
 	p.Height = max(height, 10000)
@@ -579,10 +587,14 @@ func (m settingsModel) backupWriterContent() uiPage {
 			uiReadOnlyKV(&p, "Latest backup", "", column)
 			uiWrapRoleLines(&p, label, "value")
 		}
-		uiWrapRoleLines(&p, "Stop backups on the old workspace before continuing.", "warn")
-		confirm := "Take over & back up"
+		if !scoped {
+			uiWrapRoleLines(&p, "Stop backups on the old workspace before continuing.", "warn")
+		}
 		if writer.returnMode == backupModeInit {
 			confirm = "Take over writes"
+			if scoped {
+				confirm = "Enable backup writes"
+			}
 			uiWrapRoleLines(&p, "To recover old sessions, run ah restore first.", "muted")
 		}
 		if writer.message != "" {

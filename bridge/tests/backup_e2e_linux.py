@@ -1916,6 +1916,7 @@ def main():
         # =====================================================================
         # GATE 6: Simulated 18h container destruction and cross-host restore
         # =====================================================================
+        stop_bootstrapped_workspace_service(harbor_bin, bridge_1)
         shutil.rmtree(bridge_1)
         shutil.rmtree(main_project)
         shutil.rmtree(nested_secret_proj)

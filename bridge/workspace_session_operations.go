@@ -20,14 +20,15 @@ import (
 const workspaceSessionOperationEndpoint = "/v1/session-operation"
 
 type workspaceSessionOperation struct {
-	ID          string              `json:"operation_id"`
-	SessionID   string              `json:"session_id"`
-	Action      string              `json:"action"`
-	Expected    *session            `json:"expected,omitempty"`
-	HerdrSocket string              `json:"herdr_socket,omitempty"`
-	Creation    *sessionCreation    `json:"creation,omitempty"`
-	Rename      *workspaceRename    `json:"rename,omitempty"`
-	Options     *sessionOptionsEdit `json:"options,omitempty"`
+	ID            string                  `json:"operation_id"`
+	SessionID     string                  `json:"session_id"`
+	Action        string                  `json:"action"`
+	Expected      *session                `json:"expected,omitempty"`
+	HerdrSocket   string                  `json:"herdr_socket,omitempty"`
+	Creation      *sessionCreation        `json:"creation,omitempty"`
+	Rename        *workspaceRename        `json:"rename,omitempty"`
+	Options       *sessionOptionsEdit     `json:"options,omitempty"`
+	Reassociation *workspaceReassociation `json:"reassociation,omitempty"`
 }
 
 type workspaceSessionOperationReply struct {
@@ -66,6 +67,13 @@ func (op workspaceSessionOperation) fingerprint() (string, error) {
 			op.Options.client() != op.Expected.CLI || op.Options.client() == "" {
 			return "", errors.New("options require one client and its reviewed session")
 		}
+	case "reassociate":
+		if op.Reassociation == nil || op.Expected == nil || op.Expected.ID != op.SessionID {
+			return "", errors.New("reassociation requires the reviewed session and decision")
+		}
+		if err := validateReassociationIntent(op.Reassociation.approval(*op.Expected), op.Reassociation.Reference, op.Reassociation.Reason); err != nil {
+			return "", err
+		}
 	case "pin", "unpin":
 		if op.Expected != nil || op.HerdrSocket != "" {
 			return "", errors.New("pin changes do not take runtime evidence")
@@ -82,6 +90,9 @@ func (op workspaceSessionOperation) fingerprint() (string, error) {
 	}
 	if op.Action != "options" && op.Options != nil {
 		return "", errors.New("only an options edit takes client options")
+	}
+	if op.Action != "reassociate" && op.Reassociation != nil {
+		return "", errors.New("only a reassociation takes a conversation decision")
 	}
 	if op.Expected != nil {
 		expected := sessionComparisonValue(*op.Expected)
@@ -155,12 +166,14 @@ func readSessionOperation(tx *sql.Tx, op workspaceSessionOperation, digest strin
 	if saved != digest {
 		return false, nil, errors.New("session operation ID belongs to a different request")
 	}
-	if op.Creation == nil {
+	if op.Creation == nil && op.Reassociation == nil {
 		return true, nil, nil
 	}
 	var result session
-	if err := json.Unmarshal(data, &result); err != nil || !validID(result.ID) || result.Version != 2 {
-		return false, nil, errors.New("invalid session creation receipt")
+	if err := json.Unmarshal(data, &result); err != nil || !validID(result.ID) ||
+		op.Creation != nil && result.Version != 2 ||
+		op.Reassociation != nil && (result.ID != op.SessionID || len(result.Reassociations) == 0) {
+		return false, nil, errors.New("invalid session operation receipt")
 	}
 	return true, &result, nil
 }
@@ -168,6 +181,9 @@ func readSessionOperation(tx *sql.Tx, op workspaceSessionOperation, digest strin
 func applyWorkspaceSessionOperation(ctx context.Context, root string, op workspaceSessionOperation, digest string) (*session, error) {
 	if op.Creation != nil {
 		return commitWorkspaceSessionCreation(root, op, digest)
+	}
+	if op.Reassociation != nil {
+		return commitWorkspaceReassociation(ctx, root, op, digest)
 	}
 	replayed, err := sessionOperationCommitted(root, op, digest)
 	if err != nil || replayed {

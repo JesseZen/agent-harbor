@@ -76,7 +76,7 @@ func TestRepeatedReviewHasBoundedIncrementAndPreservesHistory(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err = h.Reassociate(sessionApproval{Session: v.session, Confirmed: i%2 == 1}, ref, "review original intent"); err != nil {
+		if _, err = h.Reassociate(sessionApproval{Session: v.session, Confirmed: i%2 == 1}, ref, "review original intent"); err != nil {
 			t.Fatal(err)
 		}
 		v, err = h.Get(s.ID)
@@ -246,7 +246,7 @@ func TestReviewPreservesExistingNestedAudit(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(b.root, "bridge/sessions.json"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.Reassociate(sessionApproval{Session: s, Confirmed: true}, ref, "review original intent"); err != nil {
+	if _, err := h.Reassociate(sessionApproval{Session: s, Confirmed: true}, ref, "review original intent"); err != nil {
 		t.Fatal(err)
 	}
 	v, err := h.Get(s.ID)

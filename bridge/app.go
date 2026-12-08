@@ -1660,7 +1660,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					if err != nil {
 						e = err
 					} else {
-						e = m.service.Reassociate(a, ref, "Explicitly reviewed the saved conversation reference and connection in Harbor")
+						_, e = m.service.Reassociate(a, ref, "Explicitly reviewed the saved conversation reference and connection in Harbor")
 					}
 				case "resume", "start", "query-resume":
 					e = m.service.Open(a)

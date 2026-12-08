@@ -18,6 +18,12 @@ already carries an unresolved conflict, Harbor keeps the saved target unchanged
 and requires explicit review. Unverified or ambiguous runs remain separate from
 saved records.
 
+The popup and CLI submit a reassociation decision through the Workspace
+service. It rechecks the stopped Session and any competing Conversation
+claims, then commits the reviewed record, original evidence and operation
+result together. Repeating the same operation ID reads the recorded decision.
+A manually reviewed reference retains its manual provenance.
+
 Use documented upstream integration interfaces. Unsupported operations must be presented clearly. Keep user credentials and conversations out of logs and test fixtures.
 
 Before a managed Codex launch, Harbor checks Herdr's identity integration in the

@@ -206,7 +206,11 @@ type recoveryOpenError struct {
 func (e *recoveryOpenError) Error() string { return e.err.Error() }
 func (e *recoveryOpenError) Unwrap() error { return e.err }
 
-func (h harborService) Open(a sessionApproval) (err error) {
+func (h harborService) Open(a sessionApproval) error {
+	return h.open(a, h.Reassociate)
+}
+
+func (h harborService) open(a sessionApproval, reassociate func(sessionApproval, herdrIdentity, string) (session, error)) (err error) {
 	reviewed := false
 	defer func() {
 		if err != nil && reviewed {
@@ -249,7 +253,7 @@ func (h harborService) Open(a sessionApproval) (err error) {
 		if checkErr != nil {
 			return checkErr
 		}
-		updated, reviewErr := reassociateRecord(a, ref, "Confirmed the saved conversation and connection in the recovery action")
+		updated, reviewErr := reassociate(a, ref, "Confirmed the saved conversation and connection in the recovery action")
 		if reviewErr != nil {
 			return reviewErr
 		}

@@ -91,7 +91,7 @@ type applicationService interface {
 	ProfileSessions(profileClientRequest) ([]session, error)
 	WithProfileClient(context.Context, profileClientRequest, profileClientOperation, func(profileClientScope) error) error
 	ValidateProfileResult(profileBinding, profileBinding) error
-	Reassociate(sessionApproval, herdrIdentity, string) error
+	Reassociate(sessionApproval, herdrIdentity, string) (session, error)
 	PreviousPane(session) (previousPane, error)
 	ViewPreviousPane(previousPane) error
 	ClosePreviousPane(previousPane) error

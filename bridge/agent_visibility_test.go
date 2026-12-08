@@ -100,7 +100,7 @@ func TestExternalAgentActionsAreReadOnly(t *testing.T) {
 		"history": func() error { return h.DeleteHistory(a, "yes") }, "bind": func() error { return h.Bind(s.ID, "other") },
 		"verify":      func() error { return h.Verify(s, "other", "/project") },
 		"route":       func() error { _, e := h.ObservedRoute(s.ID); return e },
-		"reassociate": func() error { return h.Reassociate(a, herdrIdentity{}, "review") },
+		"reassociate": func() error { _, err := h.Reassociate(a, herdrIdentity{}, "review"); return err },
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := action(); err == nil {

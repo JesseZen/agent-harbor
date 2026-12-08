@@ -373,8 +373,8 @@ func (f *fakeApplicationService) RecoveryMetadata(s session) (map[string]string,
 	return nil, "", nil
 }
 
-func (f *fakeApplicationService) Reassociate(a sessionApproval, r herdrIdentity, reason string) error {
-	return f.call("reassociate")
+func (f *fakeApplicationService) Reassociate(a sessionApproval, r herdrIdentity, reason string) (session, error) {
+	return a.Session, f.call("reassociate")
 }
 
 func (f *fakeApplicationService) FocusObserved(v sessionView) error { return f.Focus(v.ID) }

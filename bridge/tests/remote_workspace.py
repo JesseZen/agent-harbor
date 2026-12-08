@@ -184,12 +184,16 @@ def main():
         records = wait(lambda: server('snapshot')['records'], 'remote session record')
         record = records[0]
         assert record['working_directory'] == str(remote / 'project'), record
+        assert record.get('project_id'), 'popup created a Session without a project binding'
         pid = record['process_group']
         assert pid > 1
+        started = wait(lambda: (launch := server('snapshot')['launch']) and
+                       launch['phase'] == 'completed' and launch, 'remote launch receipt')
+        assert started['session_id'] == record['id']
+        assert started['pane']['pane_id'] == record['herdr_pane']
         original_process = server('snapshot')['processes'][str(pid)]
         assert original_process['group'] == pid
-        local_records = root / 'harbor/sessions.json'
-        assert not local_records.exists() or json.loads(local_records.read_text()) == []
+        assert json.loads(run([binary, 'sessions', '--json', '--all', '--full']).stdout) == []
         text('AH_REMOTE_OVERNIGHT')
         contains('AH_REMOTE_OVERNIGHT')
         time.sleep(.5)  # Separate pasted text from the submit key across SSH.
@@ -220,6 +224,11 @@ def main():
         again = reconnected['records'][0]
         assert reconnected['processes'][str(pid)] == original_process
         assert again['process_group'] == pid and again.get('conversation', {}).get('reference') == reference
+        joined = json.loads(run([binary, '--machine', profile_id, 'workspace', 'launch-status', started['operation_id']]).stdout)
+        assert joined == started, (started, joined)
+        via_cli = json.loads(run([binary, '--machine', profile_id, 'sessions', '--all', '--json', '--full']).stdout)
+        assert [(row['id'], row['project_id'], row['conversation']['reference']) for row in via_cli] == [
+            (record['id'], record['project_id'], reference)]
         # Keep the old saved path and prove that a changed workspace cannot be targeted.
         server('replace-identity')
         failed = run([binary, 'remote', 'status', profile_id, '--json'], check=False)
@@ -228,6 +237,7 @@ def main():
         server('restore-identity')
         summary = {'native_remote_popup': True, 'real_native_codex': True,
                    'same_process_after_disconnect': True, 'same_conversation_after_reconnect': True,
+                   'same_project_and_launch_receipt_via_ssh': True,
                    'workspace_replacement_rejected': True, 'local_sessions_untouched': True,
                    'physical_mac_sleep_tested': False}
         (root / 'results.json').write_text(json.dumps(summary, indent=2))

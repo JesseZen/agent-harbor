@@ -208,9 +208,16 @@ func (s *fakeHerdrServer) handle(conn net.Conn) {
 	case "pane.get":
 		paneID, _ := req.Params["pane_id"].(string)
 		if s.panes[paneID] {
+			pane := map[string]any{"pane_id": paneID, "terminal_id": "term-1"}
+			for _, agent := range s.agents {
+				if agent.Pane == paneID && agent.Reference != nil {
+					pane["agent_session"] = agent.Reference
+					break
+				}
+			}
 			_ = json.NewEncoder(conn).Encode(map[string]any{
 				"id":     req.ID,
-				"result": map[string]any{"pane": map[string]any{"pane_id": paneID, "terminal_id": "term-1"}},
+				"result": map[string]any{"pane": pane},
 			})
 		} else {
 			_ = json.NewEncoder(conn).Encode(map[string]any{

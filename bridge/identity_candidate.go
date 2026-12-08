@@ -65,24 +65,32 @@ func activeDuplicateConversation(all []session, self session, ref herdrIdentity)
 // Within a verified foreground run, a clean in-window switch
 // to another valid Conversation automatically updates the recovery target while
 // preserving transition history, unless another active session owns it.
+type paneIdentityReader func(context.Context, string, string, string) (*herdrIdentity, error)
+
+var readRunPaneIdentity paneIdentityReader = paneIdentity
+
 func candidateIdentityCapture(id, token, client string, startup *conversationEvidence, skipIdentity bool) (func(), func() error) {
-	herdr, pane, socket := os.Getenv("HERDR_BIN_PATH"), os.Getenv("HERDR_PANE_ID"), os.Getenv("HERDR_SOCKET_PATH")
+	return candidateIdentityCaptureWithReader(id, token, client, startup, skipIdentity, readRunPaneIdentity)
+}
+
+func candidateIdentityCaptureWithReader(id, token, client string, startup *conversationEvidence, skipIdentity bool, read paneIdentityReader) (func(), func() error) {
+	pane, socket := os.Getenv("HERDR_PANE_ID"), os.Getenv("HERDR_SOCKET_PATH")
 	socketID := socketIdentity(socket)
 	warning := "Conversation identity not reported; inspect this Profile's client integration and hook trust."
 
-	validContext := herdr != "" && pane != "" && socketID != "" && os.Getenv("HERDR_PLUGIN_ID") == "agent-harbor.bridge" && (os.Getenv("HERDR_PLUGIN_ENTRYPOINT_ID") == client || os.Getenv("HERDR_PLUGIN_ENTRYPOINT_ID") == "session")
+	validContext := pane != "" && socketID != "" && os.Getenv("HERDR_PLUGIN_ID") == "agent-harbor.bridge" && (os.Getenv("HERDR_PLUGIN_ENTRYPOINT_ID") == client || os.Getenv("HERDR_PLUGIN_ENTRYPOINT_ID") == "session")
 	if !validContext {
 		warning = "Official identity observation unavailable: missing managed pane/socket context; reopen in managed Herdr and review recovery."
 	}
 	var initial *herdrIdentity
 	var initialErr error
 	if validContext && !skipIdentity {
-		initial, initialErr = paneIdentity(context.Background(), herdr, pane)
+		initial, initialErr = read(context.Background(), socket, pane, socketID)
 	}
 	// Initial nonempty identity may be stale or merely agent.start launch arguments.
 	// Keep it visible but do not convert it into verified observation.
 	baselineUnknown := initialErr != nil || initial != nil
-	blocked := initial != nil
+	blocked := initial != nil || errors.Is(initialErr, errPaneAssociation)
 	observedThisRun, conflictObservedThisRun, finishing := false, false, false
 	baselineConfirmedThisRun := false
 	var conflictRef *herdrIdentity
@@ -344,7 +352,7 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 	active := false
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	sample := func() {
+	sample := func(ctx context.Context) {
 		if skipIdentity {
 			if socketIdentity(socket) == socketID {
 				observeWorkspaceHooksSample(&hookTracker, id, token, client, socket, pane)
@@ -354,8 +362,11 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 		var ref *herdrIdentity
 		var err error
 		for attempt := 0; attempt < 3; attempt++ {
-			ref, err = paneIdentity(context.Background(), herdr, pane)
-			if err == nil {
+			ref, err = read(ctx, socket, pane, socketID)
+			if ctx.Err() != nil {
+				return
+			}
+			if err == nil || errors.Is(err, errPaneAssociation) {
 				break
 			}
 		}
@@ -407,7 +418,7 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 				case <-ctx.Done():
 					return
 				case <-ticker.C:
-					sample()
+					sample(ctx)
 				}
 			}
 		}()
@@ -429,7 +440,7 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 		finishing = true
 		// A bounded final window catches short sessions and slightly late hook reports.
 		for attempt := 0; attempt < 3; attempt++ {
-			sample()
+			sample(context.Background())
 			if attempt < 2 {
 				time.Sleep(150 * time.Millisecond)
 			}

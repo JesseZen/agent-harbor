@@ -90,6 +90,10 @@ func agentRPC(socket, method string, params map[string]any, result any) error {
 	return agentRPCContext(context.Background(), socket, method, params, result)
 }
 func agentRPCContext(ctx context.Context, socket, method string, params map[string]any, result any) error {
+	return callHerdrRPC(ctx, socket, method, params, result, false)
+}
+
+func callHerdrRPC(ctx context.Context, socket, method string, params map[string]any, result any, requireReplyID bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	c, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", socket)
@@ -144,6 +148,9 @@ func agentRPCContext(ctx context.Context, socket, method string, params map[stri
 				return errPaneNotFound
 			}
 		}
+	}
+	if requireReplyID && response.ID != "harbor-agents" {
+		return errors.New(agentDiscoveryWarning)
 	}
 	if len(response.Result) == 0 || string(response.Result) == "null" || len(response.Error) > 0 && string(response.Error) != "null" {
 		return errors.New(agentDiscoveryWarning)

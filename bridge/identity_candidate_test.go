@@ -2,7 +2,9 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"os/exec"
@@ -12,6 +14,61 @@ import (
 	"testing"
 	"time"
 )
+
+// Older state-machine fixtures script the CLI envelope. The production
+// transport is exercised separately by the owned socket fixtures.
+func fixturePaneIdentity(ctx context.Context, _, pane, _ string) (*herdrIdentity, error) {
+	request, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(request, os.Getenv("HERDR_BIN_PATH"), "pane", "get", pane).Output()
+	if err != nil {
+		return nil, err
+	}
+	var response struct {
+		Result struct {
+			Pane struct {
+				ID       string         `json:"pane_id"`
+				Identity *herdrIdentity `json:"agent_session"`
+			} `json:"pane"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(out, &response); err != nil {
+		return nil, err
+	}
+	if response.Result.Pane.ID != "" && response.Result.Pane.ID != pane {
+		return nil, errPaneAssociation
+	}
+	return response.Result.Pane.Identity, nil
+}
+
+func TestPaneIdentityChecksOwnedSocketInstance(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "workspace")
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", root)
+	server := startFakeHerdrServer(t, root)
+	id := socketIdentity(server.socket)
+	got, err := paneIdentity(t.Context(), server.socket, "w1:p1", id)
+	if err != nil || got != nil {
+		t.Fatalf("empty native reference should establish the pane baseline: %v / %v", got, err)
+	}
+	if _, err := paneIdentity(t.Context(), server.socket, "wrong-pane", id); !errors.Is(err, errPaneNotFound) {
+		t.Fatalf("missing pane was treated as an empty native reference: %v", err)
+	}
+	foreign := startFakeHerdrServer(t, filepath.Join(t.TempDir(), "foreign"))
+	if _, err := paneIdentity(t.Context(), foreign.socket, "w1:p1", socketIdentity(foreign.socket)); err == nil {
+		t.Fatal("foreign Herdr socket was accepted")
+	}
+	if err := os.Rename(server.socket, server.socket+".old"); err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := net.Listen("unix", server.socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replacement.Close()
+	if _, err := paneIdentity(t.Context(), server.socket, "w1:p1", id); !errors.Is(err, errPaneAssociation) {
+		t.Fatalf("socket replacement did not invalidate old evidence: %v", err)
+	}
+}
 
 func TestCandidateShortSessionUsesOfficialFinalReport(t *testing.T) {
 	b := newTestBridge(t)

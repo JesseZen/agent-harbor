@@ -1271,7 +1271,7 @@ func TestClaudeCandidateIdentityStateMachine(t *testing.T) {
 			}
 
 			warmFixtureExecutable(t, f.herdr, "pane", "get", s.HerdrPane)
-			activate, finish := candidateIdentityCapture(s.ID, s.RunToken, claudeClient, initial, false)
+			activate, finish := candidateIdentityCaptureWithReader(s.ID, s.RunToken, claudeClient, initial, false, fixturePaneIdentity)
 			activate()
 			defer func() {
 				if finish != nil {

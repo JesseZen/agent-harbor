@@ -58,6 +58,7 @@ func TestBridgeProcess(t *testing.T) {
 	if os.Getenv("BRIDGE_TEST_ONBOARDING") != "1" {
 		onboardingAppService = &fakeOnboardingService{report: onboardingReport{Ready: true}}
 	}
+	readRunPaneIdentity = fixturePaneIdentity
 	os.Exit(main1(os.Args[3:]))
 }
 

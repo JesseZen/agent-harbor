@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1044,30 +1043,15 @@ func TestIdentityCandidateSkipsDiskWriteWhenUnchanged(t *testing.T) {
 	t.Setenv("HERDR_PLUGIN_ID", "agent-harbor.bridge")
 	t.Setenv("HERDR_PLUGIN_ENTRYPOINT_ID", "codex")
 
-	sockBase := "/private/tmp"
-	if _, err := os.Stat(sockBase); err != nil {
-		sockBase = ""
-	}
-	sockDir, err := os.MkdirTemp(sockBase, "hs-")
-	if err != nil {
+	if err := ensureHome(bridgeDir); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
-	sockPath := filepath.Join(sockDir, "h.sock")
-	// Create a fake unix socket file so socketIdentity returns a stable dev:ino.
-	ln, err := net.Listen("unix", sockPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
+	herdr := startFakeHerdrServer(t, bridgeDir)
+	sockPath := herdr.socket
 	t.Setenv("HERDR_SOCKET_PATH", sockPath)
-
+	t.Setenv("HERDR_PANE_ID", "w1:p1")
+	t.Setenv("HERDR_BIN_PATH", filepath.Join(root, "no-herdr-executable"))
 	convID := "12345678-1234-7123-8123-1234567890ab"
-	fakeHerdr := filepath.Join(root, "fake-herdr")
-	script := fmt.Sprintf("#!/bin/sh\ncat <<'EOF'\n{\"pane\":{\"agent_session\":{\"source\":\"herdr:codex\",\"agent\":\"codex\",\"kind\":\"id\",\"value\":\"%s\"}}}\nEOF\n", convID)
-	if err := os.WriteFile(fakeHerdr, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
 
 	id := "dddddddddddddddddddddddddddddd04"
 	if err := withSessions(func([]session) ([]session, error) {
@@ -1081,7 +1065,7 @@ func TestIdentityCandidateSkipsDiskWriteWhenUnchanged(t *testing.T) {
 			Recovery:            "ready",
 			Started:             true,
 			RunToken:            "tok-steady",
-			HerdrPane:           "p1",
+			HerdrPane:           "w1:p1",
 			HerdrSocket:         sockPath,
 			HerdrSocketIdentity: socketIdentity(sockPath),
 		}}, nil
@@ -1089,28 +1073,14 @@ func TestIdentityCandidateSkipsDiskWriteWhenUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Start identity capture when initial report is empty (so first 1s tick captures convID,
-	// and subsequent ticks observe the same convID without rewriting the database).
-	stateFile := filepath.Join(root, "herdr-calls")
-	scriptWithFirstEmpty := fmt.Sprintf(`#!/bin/sh
-if [ ! -f %q ]; then
-  touch %q
-  echo '{"result":{"pane":{}}}'
-  exit 0
-fi
-cat <<'EOF'
-{"result":{"pane":{"agent_session":{"source":"herdr:codex","agent":"codex","kind":"id","value":"%s"}}}}
-EOF
-`, stateFile, stateFile, convID)
-	if err := os.WriteFile(fakeHerdr, []byte(scriptWithFirstEmpty), 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	t.Setenv("HERDR_BIN_PATH", fakeHerdr)
-	t.Setenv("HERDR_PANE_ID", "p1")
+	// The initial pane has no reference. The first periodic read sees the
+	// same official identity that subsequent observations will return.
 	activate, finish := candidateIdentityCapture(id, "tok-steady", "codex", nil, false)
 	activate()
 	defer func() { _ = finish() }()
+	herdr.setAgents([]herdrAgent{{Pane: "w1:p1", Reference: &herdrIdentity{
+		Source: "herdr:codex", Agent: "codex", Kind: "id", Value: convID,
+	}}})
 
 	// Wait for the first 1s tick to observe convID and persist it.
 	sessionsPath := workspaceStatePath(bridgeDir)

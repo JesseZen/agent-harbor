@@ -80,7 +80,7 @@ type backupConfig struct {
 1. **可执行文件探测与显式绑定**（校验常规可执行文件而非目录）：
    - `restic`：`AGENT_HARBOR_RESTIC_BIN` → `<bridgeHome>/cli-bin/restic/restic` → Harbor 同级目录 `restic` → `PATH`。
    - `rclone`（当 `repository` 以 `rclone:` 开头时必需）：`AGENT_HARBOR_RCLONE_BIN` → `<bridgeHome>/cli-bin/rclone/rclone` → Harbor 同级目录 `rclone` → `PATH`。调用 `restic` 时通过 `-o rclone.program=<resolved_rclone_path>` 显式指定可执行路径（即使覆盖二进制文件名不是 `rclone` 也能生效）。
-   - SQLite 快照默认使用 Harbor 内置的 SQLite。显式设置 `AGENT_HARBOR_SQLITE3_BIN` 时，快照使用指定的 `sqlite3`。恢复时修正 Codex 的 rollout 路径仍可从 `PATH` 查找 `sqlite3`。
+   - SQLite 快照和恢复时的 Codex rollout 路径更新使用 Harbor 内置的 SQLite。显式设置 `AGENT_HARBOR_SQLITE3_BIN` 时，快照使用指定的 `sqlite3`。
 2. **仓库定位符与口令防泄漏红线**：
    - **拒绝含凭据的仓库字符串**：禁止 URL userinfo（如 `sftp://user:pass@...`、`rest:https://user:pass@...`）及带内联配置参数的 `rclone:` 连接串（如 `rclone::s3,access_key_id=...:` 或含空白/控制字符）；`rclone:` 仅接受规范 `<remote_name>:<path>`（`remote_name` 仅含字母、数字、`_`、`-`），所有后端密钥通过 `RcloneConfig` 或 `backup/backend.env` 提供。
    - **FD 校验派生私有口令副本**：打开口令源文件（`PasswordFile` 或 `backup/repo.key`）时使用 `O_RDONLY|O_NOFOLLOW|O_NONBLOCK` 校验已打开描述符为常规文件、`perm & 0077 == 0`、大小 `1..4096` 字节且去除首尾 `\r\n` 后非空；从该已校验 FD 读出内容写入单次运行独占的 `0600` 临时文件，传给 `restic` 的子进程环境**清除继承的 `RESTIC_PASSWORD`、`RESTIC_PASSWORD_COMMAND`、`RESTIC_PASSWORD_FILE`、`RESTIC_REPOSITORY`、`RESTIC_REPOSITORY_FILE`** 后，显式注入该临时 `RESTIC_PASSWORD_FILE` 并在命令结束后立即删除临时文件（杜绝源路径在子进程重开前被替换的 TOCTOU）。

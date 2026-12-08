@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -201,6 +202,38 @@ func FuzzBackupRestoreClaudeTranscriptFollowsReviewedProject(f *testing.F) {
 			t.Fatal("restored transcript accepted an unrelated directory")
 		}
 	})
+}
+
+func TestBackupRestoreRebindsCodexRolloutPathsWithBundledSQLite(t *testing.T) {
+	dir := backupTestDir(t)
+	t.Setenv("AGENT_HARBOR_SQLITE3_BIN", filepath.Join(dir, "no-external-sqlite"))
+	oldHome, newHome := filepath.Join(dir, "原 Profile's home"), filepath.Join(dir, "新 Profile's home")
+	suffix := filepath.Join("sessions", "rollout.jsonl")
+	oldRollout := filepath.Join(oldHome, suffix)
+	unrelated := filepath.Join(oldHome+"-other", suffix)
+	source := filepath.Join(dir, "state_5.sqlite")
+	db, err := sql.Open("sqlite3", source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("CREATE TABLE threads (id INTEGER PRIMARY KEY, rollout_path TEXT)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO threads VALUES (1, ?), (2, ?)", oldRollout, unrelated); err != nil {
+		t.Fatal(err)
+	}
+	var result restoreResult
+	rebindCodexSQLiteRolloutPaths(dir, oldHome, newHome, &result)
+	if len(result.Warnings) != 0 {
+		t.Fatalf("rebind returned warnings: %v", result.Warnings)
+	}
+	for index, want := range []string{filepath.Join(newHome, suffix), unrelated} {
+		var got string
+		if err := db.QueryRow("SELECT rollout_path FROM threads WHERE id = ?", index+1).Scan(&got); err != nil || got != want {
+			t.Fatalf("rollout %d = %q, want %q: %v", index+1, got, want, err)
+		}
+	}
 }
 
 func backupReplaceFixture(t *testing.T, base, root string) (backupManifest, string, string, []profile, session) {

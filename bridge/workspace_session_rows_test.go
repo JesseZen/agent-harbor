@@ -97,10 +97,21 @@ func TestBackupWorkspaceSessionCheckpoint(t *testing.T) {
 	freshTestAbsent(t, filepath.Join(next, "sessions.json"), filepath.Join(next, "session_organization.json"), filepath.Join(next, "session_responses.json"))
 }
 
-func TestBackupRestoreReplaceSQLiteCheckpointKeepsReboundSessionsInMemory(t *testing.T) {
+func FuzzBackupRestoreReplaceSQLiteCheckpointPreflightsSessionVersion(f *testing.F) {
+	f.Add(0)
+	f.Add(3)
+	f.Add(4)
+	f.Fuzz(func(t *testing.T, version int) {
+		testBackupRestoreReplaceSQLiteCheckpoint(t, version)
+	})
+}
+
+func testBackupRestoreReplaceSQLiteCheckpoint(t *testing.T, version int) {
+	t.Helper()
 	base, root, _ := backupRestoreFixture(t)
 	manifest, repo, target, profiles, saved := backupReplaceFixture(t, base, root)
 	manifest.SessionStore = sessionCheckpointFormat
+	saved.Version = version
 	backupFixtureHooks(t, manifest, func(_, payload string) {
 		backupFixtureStage(t, payload, repo, profiles, nil)
 		backupFixtureWrite(t, filepath.Join(payload, "profiles", profiles[0].ID, "codex", "history"), "saved history")
@@ -114,8 +125,13 @@ func TestBackupRestoreReplaceSQLiteCheckpointKeepsReboundSessionsInMemory(t *tes
 	stopSessions, stopReviewed := restoreStopSessionsHook, restoreStopReviewedHook
 	t.Cleanup(func() { restoreStopSessionsHook, restoreStopReviewedHook = stopSessions, stopReviewed })
 	reviewed := false
-	restoreStopSessionsHook = func(harborService, context.Context, string) ([]restoreStopSession, error) { return nil, nil }
-	restoreStopReviewedHook = func(harborService, context.Context, string, []string, bool) error {
+	restoreStopSessionsHook = func(harborService, context.Context, string) ([]restoreStopSession, error) {
+		return []restoreStopSession{{ID: saved.ID, Name: "current session", Client: "codex", State: "Working"}}, nil
+	}
+	restoreStopReviewedHook = func(_ harborService, _ context.Context, _ string, ids []string, _ bool) error {
+		if len(ids) != 1 || ids[0] != saved.ID {
+			t.Fatalf("unexpected stop request: %v", ids)
+		}
 		next := filepath.Join(backupRestoreStageDir(root), "next")
 		freshTestAbsent(t, filepath.Join(next, "sessions.json"), filepath.Join(root, sessionSetPath))
 		registry, err := readRestoreRegistry(next)
@@ -127,8 +143,18 @@ func TestBackupRestoreReplaceSQLiteCheckpointKeepsReboundSessionsInMemory(t *tes
 	}
 	result, err := (harborService{}).RestoreWorkspace(t.Context(), restoreOptions{
 		Snapshot: restoreFixtureSnapshot, Confirmed: true, ReplaceCurrentWorkspace: true, ExpectedTargetWorkspaceID: target,
-		StopRunning: true, ExpectedStopSessionIDs: []string{}, SkipPreSnapshot: true,
+		StopRunning: true, ExpectedStopSessionIDs: []string{saved.ID}, SkipPreSnapshot: true,
 	})
+	if version > 3 {
+		if err == nil || !strings.Contains(err.Error(), "session state version is newer than this Harbor") || reviewed {
+			t.Fatalf("replacement stopped current Sessions for an unsupported record: stopped=%v / %v", reviewed, err)
+		}
+		freshTestAbsent(t, filepath.Join(root, sessionSetPath))
+		if backupFixtureMustRead(t, filepath.Join(root, "sessions.json")) != "[]\n" {
+			t.Fatal("replacement changed the current Sessions after rejecting the checkpoint")
+		}
+		return
+	}
 	if err != nil || !reviewed || result.Mode != restoreReplace || result.RestoredSessions != 1 {
 		t.Fatalf("replace from the SQLite checkpoint: %+v / %v", result, err)
 	}

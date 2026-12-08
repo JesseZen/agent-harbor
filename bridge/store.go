@@ -339,9 +339,18 @@ func updateLegacySessions(root string, update func([]session) ([]session, error)
 	return pruneRemovedSessionOrg(root, before, next)
 }
 
+const newestSessionRecordVersion = 3
+
+func checkSessionRecordVersion(version int) error {
+	if version > newestSessionRecordVersion {
+		return fmt.Errorf("session state version is newer than this Harbor (found %d, supports up to %d)", version, newestSessionRecordVersion)
+	}
+	return nil
+}
+
 func normalizeSessionVersion(s *session) error {
-	if s.Version > 3 {
-		return errors.New("session state version is newer than this Harbor")
+	if err := checkSessionRecordVersion(s.Version); err != nil {
+		return err
 	}
 	if s.Version >= 2 {
 		return nil

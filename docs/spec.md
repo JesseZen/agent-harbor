@@ -311,6 +311,8 @@ receipt and prompts for a masked repository password if the task requires it.
 Replacing the current workspace and restoring a replacement archive also
 use the workspace restore service. The task is bound to the reviewed
 repository, workspace, snapshot, project destinations and sessions to stop.
+Replacement checks that it can read each Session record version before
+stopping the reviewed Sessions.
 The current WorkspaceID is preserved and scheduled writes are suspended.
 The prior state becomes a local archive, and the service retains its
 journal until the receipt is saved in SQLite. Use

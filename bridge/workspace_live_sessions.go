@@ -190,7 +190,7 @@ func decodeLiveSession(id, data string) (session, error) {
 	if err := json.Unmarshal([]byte(data), &s); err != nil || s.ID != id || !validID(id) {
 		return session{}, errors.New("invalid workspace session row")
 	}
-	if s.Version < 2 || s.Version > 3 {
+	if s.Version < 2 || s.Version > newestSessionRecordVersion {
 		return session{}, errors.New("unsupported workspace session record version")
 	}
 	return s, nil

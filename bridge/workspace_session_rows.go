@@ -126,6 +126,9 @@ func readSessionCheckpoint(ctx context.Context, path string, expected int) (work
 		if err := json.Unmarshal(raw, &record); err != nil || record.ID != id {
 			return workspaceSessionRows{}, errors.New("workspace session row does not match its session ID")
 		}
+		if err := checkSessionRecordVersion(record.Version); err != nil {
+			return workspaceSessionRows{}, fmt.Errorf("session %s: %w", id, err)
+		}
 		sessions.records = append(sessions.records, record)
 		fields, err := decodeSessionExtras(raw)
 		if err != nil {

@@ -321,6 +321,11 @@ func readRestoreRebind(ctx context.Context, payload, next string, m backupManife
 	if len(r.rows.records) != m.SessionsCount {
 		return r, errors.New("session count differs from the snapshot manifest")
 	}
+	for _, record := range r.rows.records {
+		if err := checkSessionRecordVersion(record.Version); err != nil {
+			return r, fmt.Errorf("session %s: %w", record.ID, err)
+		}
+	}
 	return r, nil
 }
 

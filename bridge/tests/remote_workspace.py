@@ -174,7 +174,8 @@ def main():
         (root / 'remote-popup-160.ansi').write_text(tm('capture-pane', '-e', '-p', '-t', 'native:0.0'))
         key('n')
         contains('New session')
-        key('Enter')
+        contains('Create')
+        key('C-s')
         wait(lambda: 'Ask Codex' in screen() or 'Hooks need review' in screen(), 'remote Codex startup')
         # Codex can briefly render its prompt before showing first-run hook trust.
         time.sleep(2)

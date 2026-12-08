@@ -58,27 +58,86 @@ func TestBackupWorkspaceSessionCheckpoint(t *testing.T) {
 	backupFixtureWrite(t, filepath.Join(state, "sessions.json"), "ignored stale JSON")
 	backupFixtureWrite(t, filepath.Join(state, "session_organization.json"), "ignored stale sidecar")
 	backupFixtureWrite(t, filepath.Join(state, "session_responses.json"), "ignored stale sidecar")
+	backupFixtureJSON(t, filepath.Join(state, "profiles.json"), profileRegistry{
+		Version: 1, WorkspaceID: backupTestWorkspace, Profiles: []profile{},
+	})
 	next := filepath.Join(base, "next")
 	if err := os.Mkdir(next, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := stageRestoreState(context.Background(), filepath.Dir(state), next,
-		backupManifest{SessionStore: sessionCheckpointFormat, SessionsCount: 1}, false); err != nil {
+	manifest := backupManifest{SourceWorkspaceID: backupTestWorkspace, SessionStore: sessionCheckpointFormat, SessionsCount: 1}
+	payload := filepath.Dir(state)
+	if err := stageRestoreState(t.Context(), payload, next, manifest, false); err != nil {
 		t.Fatal(err)
 	}
-	restored := backupFixtureMustRead(t, filepath.Join(next, "sessions.json"))
-	var records []session
-	if err := json.Unmarshal([]byte(restored), &records); err != nil || len(records) != 1 {
-		t.Fatalf("invalid staged restore sessions: %v / %v", records, err)
+	freshTestAbsent(t, filepath.Join(next, "sessions.json"))
+	rebind, err := readRestoreRebind(t.Context(), payload, next, manifest)
+	if err != nil {
+		t.Fatal(err)
 	}
-	got := records[0]
+	if err := stageRestoreSessionSet(root, next, rebind.rows); err != nil {
+		t.Fatal(err)
+	}
+	set, err := readSessionSet(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := exportLiveSessions(root, set)
+	if err != nil || len(restored.records) != 1 {
+		t.Fatalf("invalid staged restore sessions: %v / %v", restored.records, err)
+	}
+	got := restored.records[0]
 	if got.ID != id || got.CodexSessionID != saved.CodexSessionID || !got.Pinned || !got.Archived ||
+		!got.CreatedAt.Equal(saved.CreatedAt) ||
 		got.MetadataUpdatedAt == nil || !got.MetadataUpdatedAt.Equal(metadataAt) ||
 		got.ResponsesFormat != "json" || got.ResponsesLiteModel != "fixture-model" ||
-		!json.Valid(extractUnknownSessionFields([]byte(restored), records)[id]["future_field"]) {
+		string(restored.extras[id]["future_field"]) != string(extra) {
 		t.Fatalf("workspace checkpoint omitted saved session data: %+v", got)
 	}
-	freshTestAbsent(t, filepath.Join(next, "session_organization.json"), filepath.Join(next, "session_responses.json"))
+	freshTestAbsent(t, filepath.Join(next, "sessions.json"), filepath.Join(next, "session_organization.json"), filepath.Join(next, "session_responses.json"))
+}
+
+func TestBackupRestoreReplaceSQLiteCheckpointKeepsReboundSessionsInMemory(t *testing.T) {
+	base, root, _ := backupRestoreFixture(t)
+	manifest, repo, target, profiles, saved := backupReplaceFixture(t, base, root)
+	manifest.SessionStore = sessionCheckpointFormat
+	backupFixtureHooks(t, manifest, func(_, payload string) {
+		backupFixtureStage(t, payload, repo, profiles, nil)
+		backupFixtureWrite(t, filepath.Join(payload, "profiles", profiles[0].ID, "codex", "history"), "saved history")
+		backupFixtureWrite(t, filepath.Join(payload, "profiles", profiles[0].ID, "sqlite", "index"), "saved index")
+		rows := workspaceSessionRows{records: []session{saved}}
+		if err := writeSessionCheckpoint(t.Context(), filepath.Join(payload, "state", sessionCheckpointPath), rows); err != nil {
+			t.Fatal(err)
+		}
+		backupFixtureWrite(t, filepath.Join(payload, "state", "sessions.json"), "ignored legacy Session state")
+	})
+	stopSessions, stopReviewed := restoreStopSessionsHook, restoreStopReviewedHook
+	t.Cleanup(func() { restoreStopSessionsHook, restoreStopReviewedHook = stopSessions, stopReviewed })
+	reviewed := false
+	restoreStopSessionsHook = func(harborService, context.Context, string) ([]restoreStopSession, error) { return nil, nil }
+	restoreStopReviewedHook = func(harborService, context.Context, string, []string, bool) error {
+		next := filepath.Join(backupRestoreStageDir(root), "next")
+		freshTestAbsent(t, filepath.Join(next, "sessions.json"), filepath.Join(root, sessionSetPath))
+		registry, err := readRestoreRegistry(next)
+		if err != nil || registry.WorkspaceID != target {
+			t.Fatalf("replacement stopped before staging its Profile registry: %q / %v", registry.WorkspaceID, err)
+		}
+		reviewed = true
+		return nil
+	}
+	result, err := (harborService{}).RestoreWorkspace(t.Context(), restoreOptions{
+		Snapshot: restoreFixtureSnapshot, Confirmed: true, ReplaceCurrentWorkspace: true, ExpectedTargetWorkspaceID: target,
+		StopRunning: true, ExpectedStopSessionIDs: []string{}, SkipPreSnapshot: true,
+	})
+	if err != nil || !reviewed || result.Mode != restoreReplace || result.RestoredSessions != 1 {
+		t.Fatalf("replace from the SQLite checkpoint: %+v / %v", result, err)
+	}
+	restored, err := getSession(saved.ID)
+	if err != nil || restored.Profile == nil || restored.Profile.WorkspaceID != target ||
+		restored.CodexSessionID != saved.CodexSessionID || restored.RunnerPID != 0 || restored.ProcessGroup != 0 {
+		t.Fatalf("replacement lost Session bindings or published its old process: %+v / %v", restored, err)
+	}
+	freshTestAbsent(t, filepath.Join(root, "sessions.json"))
 }
 
 func TestBackupWorkspaceProjectIdentitySurvivesMetadataOnlyRestore(t *testing.T) {

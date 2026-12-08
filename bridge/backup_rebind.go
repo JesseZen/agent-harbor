@@ -261,8 +261,7 @@ func writeRestoreFile(ctx context.Context, path string, out *os.File, root *os.R
 type restoreRebind struct {
 	manifest backupManifest
 	registry profileRegistry
-	sessions []session
-	extras   map[string]map[string]json.RawMessage
+	rows     workspaceSessionRows
 	existing map[string]restoredClientPath
 }
 
@@ -271,8 +270,8 @@ type restoredClientPath struct {
 	sourceHome   string
 }
 
-func readRestoreRebind(next string, m backupManifest) (restoreRebind, error) {
-	r := restoreRebind{manifest: m, sessions: []session{}, existing: map[string]restoredClientPath{}}
+func readRestoreRebind(ctx context.Context, payload, next string, m backupManifest) (restoreRebind, error) {
+	r := restoreRebind{manifest: m, existing: map[string]restoredClientPath{}}
 	var err error
 	r.registry, err = readRestoreRegistry(next)
 	if err != nil {
@@ -301,17 +300,25 @@ func readRestoreRebind(next string, m backupManifest) (restoreRebind, error) {
 	if r.registry.SelectedID != "" && !profiles[r.registry.SelectedID] {
 		return r, ErrProfileIdentity
 	}
+	if m.SessionStore == sessionCheckpointFormat {
+		r.rows, err = readSessionCheckpoint(ctx, filepath.Join(payload, "state", sessionCheckpointPath), m.SessionsCount)
+		if err != nil {
+			return r, fmt.Errorf("read workspace session checkpoint: %w", err)
+		}
+		return r, nil
+	}
+	r.rows.records = []session{}
 	path := filepath.Join(next, "sessions.json")
 	data, err := os.ReadFile(path)
 	if err == nil {
-		if err := json.Unmarshal(data, &r.sessions); err != nil || r.sessions == nil {
+		if err := json.Unmarshal(data, &r.rows.records); err != nil || r.rows.records == nil {
 			return r, errors.New("invalid sessions.json in snapshot")
 		}
-		r.extras = extractUnknownSessionFields(data, r.sessions)
+		r.rows.extras = extractUnknownSessionFields(data, r.rows.records)
 	} else if !os.IsNotExist(err) {
 		return r, err
 	}
-	if len(r.sessions) != m.SessionsCount {
+	if len(r.rows.records) != m.SessionsCount {
 		return r, errors.New("session count differs from the snapshot manifest")
 	}
 	return r, nil
@@ -370,8 +377,8 @@ func (r *restoreRebind) write(root, next string, opts restoreOptions, result *re
 	sourceProjects := r.manifest.ProjectBindings.rootsByID()
 	targetProjects := projects.rootsByID()
 	seen := map[string]bool{}
-	for i := range r.sessions {
-		s := &r.sessions[i]
+	for i := range r.rows.records {
+		s := &r.rows.records[i]
 		if !validID(s.ID) || seen[s.ID] {
 			return errors.New("snapshot has an invalid or duplicate session ID")
 		}
@@ -416,11 +423,18 @@ func (r *restoreRebind) write(root, next string, opts restoreOptions, result *re
 			}
 		}
 	}
-	result.ReboundProfiles, result.RestoredSessions = len(r.registry.Profiles), len(r.sessions)
+	result.ReboundProfiles, result.RestoredSessions = len(r.registry.Profiles), len(r.rows.records)
 	if err := writeRestoreJSON(filepath.Join(next, "profiles.json"), r.registry); err != nil {
 		return err
 	}
-	return writeRestoreSessions(filepath.Join(next, "sessions.json"), r.sessions, r.extras)
+	return r.writeLegacySessions(next)
+}
+
+func (r *restoreRebind) writeLegacySessions(next string) error {
+	if r.manifest.SessionStore == sessionCheckpointFormat {
+		return nil
+	}
+	return writeRestoreSessions(filepath.Join(next, "sessions.json"), r.rows.records, r.rows.extras)
 }
 
 func writeRestoreSessions(path string, sessions []session, extras map[string]map[string]json.RawMessage) error {
@@ -880,35 +894,25 @@ func restoredClientVerified(c profileClientHome, staged bool) bool {
 	return c.HomeIdentity != ""
 }
 
-func refreshReboundProjectIdentities(next string) error {
-	path := filepath.Join(next, "sessions.json")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	var sessions []session
-	if err := json.Unmarshal(data, &sessions); err != nil {
-		return err
-	}
-	extras := extractUnknownSessionFields(data, sessions)
-	registry, err := readRestoreRegistry(next)
-	if err != nil {
-		return err
-	}
+func (r *restoreRebind) refreshProjectIdentities(next string) error {
 	clients := map[string]profileClientHome{}
-	isolated := map[string]bool{}
-	for _, profile := range registry.Profiles {
-		isolated[profile.ID] = profile.Kind == profileIsolated
+	for _, profile := range r.registry.Profiles {
+		if profile.Kind != profileIsolated {
+			continue
+		}
 		for _, client := range profile.Clients {
 			clients[restoreClientKey(profile.ID, client.ID)] = client
 		}
 	}
-	for i := range sessions {
-		session := &sessions[i]
-		if session.Profile == nil || !isolated[session.Profile.ProfileID] {
+	for i := range r.rows.records {
+		session := &r.rows.records[i]
+		if session.Profile == nil {
 			continue
 		}
-		client := clients[restoreClientKey(session.Profile.ProfileID, session.Profile.EnvironmentID)]
+		client, ok := clients[restoreClientKey(session.Profile.ProfileID, session.Profile.EnvironmentID)]
+		if !ok {
+			continue
+		}
 		projectID, err := observedDirectoryIdentity(session.WorkingDirectory)
 		if err != nil {
 			continue
@@ -926,7 +930,7 @@ func refreshReboundProjectIdentities(next string) error {
 			}
 		}
 	}
-	return writeRestoreSessions(path, sessions, extras)
+	return r.writeLegacySessions(next)
 }
 
 func (r restoreRebind) installHooks(ctx context.Context, root string, result *restoreResult) {

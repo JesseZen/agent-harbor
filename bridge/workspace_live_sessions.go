@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -219,15 +218,10 @@ func exportLiveSessions(root, set string) (workspaceSessionRows, error) {
 	return sessions, nil
 }
 
-func stageRestoreSessionSet(ctx context.Context, root, next string, projects workspaceProjectBindings) error {
-	sessions, err := (backupStager{ctx: ctx, root: next}).captureSessionRows()
-	if err != nil {
-		return err
-	}
+func stageRestoreSessionSet(root, next string, sessions workspaceSessionRows) error {
 	if err := pruneUnreferencedSessionSets(root); err != nil {
 		return err
 	}
-	sessions.projects = projects
 	if err := sessions.install(root, next); err != nil {
 		return err
 	}

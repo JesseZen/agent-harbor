@@ -319,9 +319,10 @@ journal until the receipt is saved in SQLite. Use
 to submit or rejoin restoration of a replacement archive.
 
 New workspaces and cross-host restores store their live Session records in the
-same SQLite database as the workspace operations. A restore stages rebound
-Sessions in a new set. The filesystem switch selects that set with its Profile
-registry, so a failed switch can restore the previous selection without
+same SQLite database as the workspace operations. When restoring a SQLite
+checkpoint, Harbor reads its Session rows, reapplies their bindings in memory
+and stages them directly in a new set. The filesystem switch selects that set
+with its Profile registry, so a failed switch can restore the previous selection without
 replacing the operation history. A replacement rollback copies the archived
 Session set before making it active again. New Session changes, including Pin
 and Archive, commit together. Workspaces using the previous JSON store

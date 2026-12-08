@@ -359,7 +359,7 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		return result, err
 	}
 
-	rebind, err = readRestoreRebind(next, manifest)
+	rebind, err = readRestoreRebind(ctx, payload, next, manifest)
 	if err != nil {
 		return result, err
 	}
@@ -495,7 +495,7 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		}
 	}
 	if target.mode == restoreReplace {
-		if err := refreshReboundProjectIdentities(next); err != nil {
+		if err := rebind.refreshProjectIdentities(next); err != nil {
 			return result, err
 		}
 	} else if err := rebind.write(root, next, opts, &result, projectBindings, time.Now().UTC()); err != nil {
@@ -510,7 +510,15 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	}
 	useSessionSet := manifest.SessionStore == sessionCheckpointFormat || target.mode == restoreCrossHost || sessionSetErr == nil
 	if useSessionSet {
-		if err := stageRestoreSessionSet(ctx, root, next, projectBindings); err != nil {
+		rows := rebind.rows
+		if manifest.SessionStore != sessionCheckpointFormat {
+			rows, err = (backupStager{ctx: ctx, root: next}).captureSessionRows()
+			if err != nil {
+				return result, err
+			}
+		}
+		rows.projects = projectBindings
+		if err := stageRestoreSessionSet(root, next, rows); err != nil {
 			return result, err
 		}
 	}

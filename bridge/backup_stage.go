@@ -70,15 +70,6 @@ func stageRestoreState(ctx context.Context, payload, next string, m backupManife
 			return err
 		}
 	}
-	if m.SessionStore == sessionCheckpointFormat {
-		sessions, err := readSessionCheckpoint(ctx, filepath.Join(payload, "state", sessionCheckpointPath), m.SessionsCount)
-		if err != nil {
-			return fmt.Errorf("read workspace session checkpoint: %w", err)
-		}
-		if err := writeRestoreSessions(filepath.Join(next, "sessions.json"), sessions.records, sessions.extras); err != nil {
-			return err
-		}
-	}
 	for _, rel := range restoreStatePaths {
 		if m.SessionStore == sessionCheckpointFormat && isLegacySessionStatePath(rel) {
 			continue

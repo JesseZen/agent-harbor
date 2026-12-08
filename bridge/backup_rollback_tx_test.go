@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math/bits"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -238,5 +240,78 @@ func TestBackupRestoreRollbackRefusesUnjournaledPreviousState(t *testing.T) {
 	}
 	if got := backupFixtureMustRead(t, state); got != "previous registry" {
 		t.Fatalf("recovery modified the unexplained state: %q", got)
+	}
+}
+
+func TestBackupRestoreRollbackReplaysEveryStateRenamePrefix(t *testing.T) {
+	paths := []string{sessionSetPath, "backup/backup.json"}
+	// Each path can exist before the switch, after it, on both sides, or
+	// on neither side. Exercise an interruption before and after every move.
+	for mask := range 1 << (2 * len(paths)) {
+		has := func(path, side int) bool { return mask&(1<<(2*path+side)) != 0 }
+		for cut := range bits.OnesCount(uint(mask)) + 1 {
+			t.Run(fmt.Sprintf("%04b/%d", mask, cut), func(t *testing.T) {
+				base := t.TempDir()
+				root, next, prev := filepath.Join(base, "live"), filepath.Join(base, "next"), filepath.Join(base, "prev")
+				backupFixtureWrite(t, filepath.Join(root, "unrelated"), "keep")
+				for _, dir := range []string{next, prev} {
+					if err := os.Mkdir(dir, 0700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for i, path := range paths {
+					if has(i, 0) {
+						backupFixtureWrite(t, filepath.Join(root, path), "before")
+					}
+					if has(i, 1) {
+						backupFixtureWrite(t, filepath.Join(next, path), "snapshot")
+					}
+				}
+				inventory, err := restoreStateInventory(root, paths)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if cut > 0 {
+					killed := errors.New("fixture interrupt after rename")
+					func() {
+						defer func() {
+							if r := recover(); r != nil && r != killed {
+								panic(r)
+							}
+						}()
+						count := 0
+						_, err := swapRestorePaths(root, next, prev, inventory, func(from, to string) error {
+							if err := os.Rename(from, to); err != nil {
+								return err
+							}
+							count++
+							if count == cut {
+								panic(killed)
+							}
+							return nil
+						})
+						t.Fatalf("switch did not reach rename %d: %v", cut, err)
+					}()
+				}
+				for range 2 {
+					err := recoverRestorePreimages(context.Background(), root, prev, base, restoreReplaceJournal{
+						restoreReplaceMetadata: restoreReplaceMetadata{Paths: inventory},
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					for i, path := range paths {
+						live := filepath.Join(root, path)
+						if data, err := os.ReadFile(live); has(i, 0) && (err != nil || string(data) != "before") ||
+							!has(i, 0) && !os.IsNotExist(err) {
+							t.Fatalf("previous state for %s was not recovered: %q / %v", path, data, err)
+						}
+					}
+				}
+				if got := backupFixtureMustRead(t, filepath.Join(root, "unrelated")); got != "keep" {
+					t.Fatalf("unrelated state was changed: %q", got)
+				}
+			})
+		}
 	}
 }

@@ -245,7 +245,8 @@ Same-host rollback saves the affected project files and records which workspace
 files are live before changing either. If interrupted before commit, opening
 the workspace or restarting its service restores those files and the previous
 Session selection. If interrupted after commit, recovery keeps the restored
-workspace and finishes cleaning up the staging files.
+workspace and finishes cleaning up the staging files. A staging cleanup error
+after completing the state switch is a warning when opening the workspace.
 
 New workspaces and cross-host restores store their live Session records in the
 same SQLite database as the workspace operations. A restore stages rebound

@@ -8,6 +8,10 @@ import (
 	"path/filepath"
 )
 
+type rollbackCleanupError struct{ error }
+
+func (e rollbackCleanupError) Unwrap() error { return e.error }
+
 func rollbackStageDir(root string) string {
 	return filepath.Join(backupRootDir(root), "rollback-stage")
 }
@@ -36,12 +40,15 @@ func recoverRollbackStageIfPresent(ctx context.Context, root string) error {
 	if err := restoreCheckPath(tx.prev); err != nil {
 		return err
 	}
-	if err := cleanRetiredRestoreStage(stage); err != nil {
-		return err
-	}
 	if _, err := os.Lstat(stage); os.IsNotExist(err) {
+		if err := cleanRetiredRestoreStage(stage); err != nil {
+			return rollbackCleanupError{err}
+		}
 		return nil
 	} else if err != nil {
+		return err
+	}
+	if err := cleanRetiredRestoreStage(stage); err != nil {
 		return err
 	}
 	var journal restoreReplaceJournal
@@ -52,7 +59,10 @@ func recoverRollbackStageIfPresent(ctx context.Context, root string) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.recoverRollbackJournal(ctx, journal)
+	committed, err := tx.recoverRollbackJournal(ctx, journal)
+	if committed && err != nil {
+		return rollbackCleanupError{err}
+	}
 	return err
 }
 

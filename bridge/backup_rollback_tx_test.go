@@ -14,6 +14,8 @@ import (
 
 const rollbackCrashPoint = "AH_TEST_ROLLBACK_CRASH_POINT"
 const rollbackTestSessionID = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+const rollbackTestOldProjectID = "cccccccccccccccccccccccccccccccc"
+const rollbackTestSnapshotProjectID = "dddddddddddddddddddddddddddddddd"
 
 func TestBackupRestoreRollbackProcessCrash(t *testing.T) {
 	if point := os.Getenv(rollbackCrashPoint); point != "" {
@@ -38,9 +40,12 @@ func TestBackupRestoreRollbackProcessCrash(t *testing.T) {
 			backupFixtureWrite(t, filepath.Join(root, "shortcuts.json"), "before")
 			backupFixtureWrite(t, filepath.Join(project, "file"), "before")
 			backupFixtureWrite(t, filepath.Join(project, "untouched"), "external")
-			records := workspaceSessionRows{records: []session{{
-				ID: rollbackTestSessionID, Version: 3, Name: "before", WorkingDirectory: project,
-			}}}
+			records := workspaceSessionRows{
+				records: []session{{
+					ID: rollbackTestSessionID, Version: 3, Name: "before", WorkingDirectory: project, ProjectID: rollbackTestOldProjectID,
+				}},
+				projects: workspaceProjectBindings{project: rollbackTestOldProjectID},
+			}
 			if err := records.install(root, root); err != nil {
 				t.Fatal(err)
 			}
@@ -98,7 +103,8 @@ func TestBackupRestoreRollbackProcessCrash(t *testing.T) {
 				}
 				err := recoverRollbackStageIfPresent(ctx, root)
 				syncRestoreDirectory = syncDir
-				if !errors.Is(err, injected) {
+				var cleanup rollbackCleanupError
+				if !errors.Is(err, injected) || !errors.As(err, &cleanup) {
 					t.Fatalf("expected the retirement sync interruption: %v", err)
 				}
 				prior, err := readSessionSet(filepath.Join(stage+".discard", "prev"))
@@ -112,8 +118,10 @@ func TestBackupRestoreRollbackProcessCrash(t *testing.T) {
 				}
 			}
 			want := "before"
+			projectID := rollbackTestOldProjectID
 			if point == "committed" {
 				want = "snapshot"
+				projectID = rollbackTestSnapshotProjectID
 				if got := backupFixtureMustRead(t, filepath.Join(project, "new", "file")); got != want {
 					t.Fatalf("committed project file lost: %q", got)
 				}
@@ -124,8 +132,11 @@ func TestBackupRestoreRollbackProcessCrash(t *testing.T) {
 			if err != nil || (set == oldSet) != (point != "committed") {
 				t.Fatalf("recovered wrong Session selector: %q (previous %q) / %v", set, oldSet, err)
 			}
-			if s, err := getSession(rollbackTestSessionID); err != nil || s.Name != want {
+			if s, err := getSession(rollbackTestSessionID); err != nil || s.Name != want || s.ProjectID != projectID {
 				t.Fatalf("wrong Session after recovery: %+v / %v", s, err)
+			}
+			if bindings, err := loadWorkspaceProjectBindings(root, set); err != nil || bindings[project] != projectID {
+				t.Fatalf("wrong project binding after recovery: %+v / %v", bindings, err)
 			}
 			if _, err := readRestoreRegistry(root); err != nil {
 				t.Fatalf("Profile registry missing after recovery: %v", err)
@@ -163,8 +174,9 @@ func runRollbackCrashFixture(t *testing.T, point string) {
 		t.Fatal("kill did not stop the rollback process")
 	}
 	m := backupFixtureManifest(root)
-	m.SessionsCount = 1
-	m.Projects = []backupProjectManifest{{ID: "project", OriginalPath: project, FileCount: 2}}
+	m.SessionStore, m.SessionsCount = sessionCheckpointFormat, 1
+	m.ProjectBindings = workspaceProjectBindings{project: rollbackTestSnapshotProjectID}
+	m.Projects = []backupProjectManifest{{ID: rollbackTestSnapshotProjectID, OriginalPath: project, FileCount: 2}}
 	backupFixtureHooks(t, m, func(extract, payload string) {
 		if !strings.HasPrefix(filepath.Base(extract), "extract-") {
 			t.Fatalf("rollback reused an extraction directory: %s", extract)
@@ -173,9 +185,13 @@ func runRollbackCrashFixture(t *testing.T, point string) {
 			backupFixtureWrite(t, filepath.Join(extract, "partial"), "extracted bytes")
 			kill()
 		}
-		backupFixtureStage(t, payload, repo, nil, []session{{
-			ID: rollbackTestSessionID, Version: 3, Name: "snapshot", WorkingDirectory: project,
-		}})
+		backupFixtureStage(t, payload, repo, nil, nil)
+		rows := workspaceSessionRows{records: []session{{
+			ID: rollbackTestSessionID, Version: 3, Name: "snapshot", WorkingDirectory: project, ProjectID: rollbackTestSnapshotProjectID,
+		}}}
+		if err := writeSessionCheckpoint(context.Background(), filepath.Join(payload, "state", sessionCheckpointPath), rows); err != nil {
+			t.Fatal(err)
+		}
 		backupFixtureWrite(t, filepath.Join(payload, "state", "shortcuts.json"), "snapshot")
 		source := restoreExtractedPath(extract, project)
 		backupFixtureWrite(t, filepath.Join(source, "file"), "snapshot")

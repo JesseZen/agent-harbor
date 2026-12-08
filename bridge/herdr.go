@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,7 +28,11 @@ func openHerdrMode(attach bool) error {
 		return err
 	}
 	if err := recoverRollbackStageIfPresent(context.Background(), root); err != nil {
-		return err
+		var cleanup rollbackCleanupError
+		if !errors.As(err, &cleanup) {
+			return err
+		}
+		log.Printf("warning: could not clean up completed rollback staging: %v", err)
 	}
 	if err := ensureHomeForOpen(root, attach); err != nil {
 		return err

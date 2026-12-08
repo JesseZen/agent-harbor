@@ -166,6 +166,9 @@ def main():
         open_client()
         choose_remote()
         key('C-b', 'a')
+        wait(lambda: 'Start fresh' in screen() or 'Search sessions' in screen(), 'remote Harbor popup')
+        if 'Start fresh' in screen():
+            key('Enter')
         contains('Search sessions')
         (root / 'remote-popup.txt').write_text(screen())
         (root / 'remote-popup-160.ansi').write_text(tm('capture-pane', '-e', '-p', '-t', 'native:0.0'))

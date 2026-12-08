@@ -12,7 +12,7 @@ import (
 	_ "github.com/ncruces/go-sqlite3/driver"
 )
 
-const workspaceStateSchemaVersion = 8
+const workspaceStateSchemaVersion = 9
 
 func workspaceStatePath(root string) string {
 	return filepath.Join(root, "runtime", "workspace.sqlite")
@@ -230,6 +230,22 @@ const workspaceSessionOperationSchema = `
 	PRAGMA user_version = 8;
 `
 
+const workspaceConversationClaimSchema = `
+	CREATE INDEX live_sessions_conversation ON live_sessions(
+		session_set, json_extract(record, '$.cli'), json_extract(record, '$.conversation.reference.value')
+	);
+	CREATE INDEX live_sessions_foreground_conversation ON live_sessions(
+		session_set, json_extract(record, '$.cli'), json_extract(record, '$.conversation.live_reference.value')
+	) WHERE json_extract(record, '$.conversation.live_reference.value') IS NOT NULL;
+	CREATE INDEX live_sessions_observed_conversation ON live_sessions(
+		session_set, json_extract(record, '$.cli'), json_extract(record, '$.conversation.observed_reference.value')
+	) WHERE json_extract(record, '$.conversation.observed_reference.value') IS NOT NULL;
+	CREATE INDEX live_sessions_codex_conversation ON live_sessions(
+		session_set, json_extract(record, '$.cli'), json_extract(record, '$.codex_session_id')
+	) WHERE json_extract(record, '$.codex_session_id') IS NOT NULL;
+	PRAGMA user_version = 9;
+`
+
 func workspaceStateVersion(tx *sql.Tx) (int, error) {
 	var version int
 	err := tx.QueryRow("PRAGMA user_version").Scan(&version)
@@ -297,6 +313,11 @@ func writeWorkspaceState(root string, apply func(*sql.Tx) error) error {
 	}
 	if version < 8 {
 		if _, err := tx.Exec(workspaceSessionOperationSchema); err != nil {
+			return err
+		}
+	}
+	if version < 9 {
+		if _, err := tx.Exec(workspaceConversationClaimSchema); err != nil {
 			return err
 		}
 	}

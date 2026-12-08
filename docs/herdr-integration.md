@@ -33,6 +33,10 @@ the owned socket instance around each read. An empty identity can establish
 an initial baseline only after a successful read of that pane. A new socket
 instance or a different pane requires recovery review. The runner still
 makes bounded final reads to catch a report as the client exits.
+In SQLite workspaces each sample loads the current Session and records that
+could claim the same Conversation. The duplicate check still considers the
+complete reference, Profile and active run. An unchanged sample skips the
+database write.
 
 Managed Codex startup checks `integration status` and the hooks setting using the
 Session's resolved Profile environment and project directory. It installs the

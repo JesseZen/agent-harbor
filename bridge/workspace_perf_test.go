@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -167,6 +168,81 @@ func BenchmarkCheckpointSessionIndexedLookup(b *testing.B) {
 		var record session
 		if err := json.Unmarshal(data, &record); err != nil || record.ID != target {
 			b.Fatalf("load indexed session %s: %+v / %v", target, record, err)
+		}
+	}
+}
+
+func BenchmarkWorkspaceIdentitySample(b *testing.B) {
+	for _, indexed := range []bool{false, true} {
+		for _, changed := range []bool{false, true} {
+			name := "full-scan"
+			if indexed {
+				name = "indexed"
+			}
+			outcome := "unchanged"
+			if changed {
+				outcome = "changed"
+			}
+			b.Run(outcome+"/"+name, func(b *testing.B) {
+				base, err := filepath.EvalSymlinks(b.TempDir())
+				if err != nil {
+					b.Fatal(err)
+				}
+				root := filepath.Join(base, "workspace")
+				b.Setenv("AGENT_HARBOR_BRIDGE_HOME", root)
+				records := workspaceBenchmarkRecords(root, 2000)
+				target := records[len(records)-1]
+				ref := herdrIdentity{Source: "herdr:codex", Agent: "codex", Kind: "id", Value: target.CodexSessionID}
+				records[0].CodexSessionID, records[0].ProcessGroup = ref.Value, 1
+				if err := withSessions(func([]session) ([]session, error) { return records, nil }); err != nil {
+					b.Fatal(err)
+				}
+				update := func(s *session, owners []session) {
+					if !activeDuplicateConversation(owners, *s, ref) {
+						b.Fatal("fixture lost the duplicate owner")
+					}
+					if changed {
+						if s.NotifyWarning == "" {
+							s.NotifyWarning = "fixture changed"
+						} else {
+							s.NotifyWarning = ""
+						}
+					}
+				}
+				fullScan := func() error {
+					return withSessions(func(all []session) ([]session, error) {
+						for i := range all {
+							if all[i].ID != target.ID {
+								continue
+							}
+							before, err := json.Marshal(all[i])
+							if err != nil {
+								return nil, err
+							}
+							update(&all[i], all)
+							after, err := json.Marshal(all[i])
+							if err != nil || bytes.Equal(before, after) {
+								return nil, err
+							}
+							return all, nil
+						}
+						return nil, errSessionNotFound
+					})
+				}
+				sample := fullScan
+				if indexed {
+					sample = func() error { return updateSessionIdentity(target.ID, &ref, nil, update) }
+				}
+				if err := sample(); err != nil {
+					b.Fatal(err)
+				}
+				b.ReportAllocs()
+				for b.Loop() {
+					if err := sample(); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
 		}
 	}
 }

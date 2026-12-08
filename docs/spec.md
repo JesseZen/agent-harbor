@@ -24,6 +24,14 @@ claims, then commits the reviewed record, original evidence and operation
 result together. Repeating the same operation ID reads the recorded decision.
 A manually reviewed reference retains its manual provenance.
 
+Managed pane starts and resumes have a Workspace operation ID. The service
+records the reviewed Session and Herdr socket before requesting a pane. The
+pane's runner commits its startup receipt with the new run. On restart the
+service can finish from that receipt. An unconfirmed pane request requires
+review before another launch. `ah workspace launch-status [OPERATION_ID]`
+reads the operation locally or via `--machine`. Startup and a verified client
+Conversation report remain separate milestones.
+
 Use documented upstream integration interfaces. Unsupported operations must be presented clearly. Keep user credentials and conversations out of logs and test fixtures.
 
 Before a managed Codex launch, Harbor checks Herdr's identity integration in the

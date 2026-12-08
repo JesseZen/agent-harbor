@@ -29,6 +29,7 @@ type paneLaunchOptions struct {
 }
 
 type paneLaunchResult struct {
+	OperationID      string `json:"operation_id,omitempty"`
 	PaneID           string `json:"pane_id"`
 	TabID            string `json:"tab_id"`
 	HerdrBin         string `json:"herdr_bin,omitempty"`
@@ -39,10 +40,11 @@ type paneLaunchResult struct {
 }
 
 type managedHerdrCLI struct {
-	Binary  string
-	Env     []string
-	Socket  string
-	Wrapper string
+	Binary     string
+	Env        []string
+	Socket     string
+	Wrapper    string
+	gatewayKey string
 }
 
 func normalizePaneLaunchOptions(opts paneLaunchOptions) (paneLaunchOptions, error) {
@@ -155,7 +157,7 @@ func requestHerdrSessionPane(ctx context.Context, s session, cli managedHerdrCLI
 		ctx = sigCtx
 
 		var id string
-		id, stagedPath, err = stageClaudeMagpieKey(s)
+		id, stagedPath, err = stageClaudeMagpieKeyFor(s, cli.gatewayKey)
 		if err != nil {
 			return nil, err
 		}
@@ -420,6 +422,9 @@ func openManagedSessionPane(s session, cli managedHerdrCLI, opts paneLaunchOptio
 }
 
 func openManagedSessionPaneWithAction(s session, cli managedHerdrCLI, opts paneLaunchOptions, action launchKind, override string, selection *codexSelection, recovery *recoveryApproval) (paneLaunchResult, error) {
+	if _, workspace := appService.(workspaceAppService); workspace {
+		return submitWorkspacePaneLaunch(s, cli, opts, action, override, selection, recovery)
+	}
 	return openManagedSessionPaneFrom(context.Background(), s, cli, opts, action, override, selection, recovery, "")
 }
 
@@ -431,7 +436,7 @@ func openManagedSessionPaneFrom(ctx context.Context, s session, cli managedHerdr
 	if action == launchKind("query") {
 		checkKind = resumeConversation
 	}
-	if err := checkSessionSelection(s, checkKind, override, selection, ""); err != nil {
+	if err := checkSessionSelection(s, checkKind, override, selection, cli.gatewayKey); err != nil {
 		return paneLaunchResult{}, err
 	}
 	entrypoint := "codex"
@@ -450,7 +455,7 @@ func openManagedSessionPaneFrom(ctx context.Context, s session, cli managedHerdr
 		"--env", "AGENT_HARBOR_BRIDGE_OVERRIDE=" + override,
 	}
 	if operation != "" {
-		args = append(args, "--env", workspaceReconfigureLaunchEnv+"="+operation)
+		args = append(args, "--env", workspacePaneLaunchEnv+"="+operation)
 	}
 	if selection != nil {
 		data, err := json.Marshal(selection)
@@ -464,8 +469,11 @@ func openManagedSessionPaneFrom(ctx context.Context, s session, cli managedHerdr
 		timeout = min(timeout, opts.WaitTimeout)
 	}
 	signalCtx, startCtx, cancelStart := paneStartupContextFrom(ctx, s, timeout)
+	if operation != "" && !harborStatusLineSelected(s) {
+		startCtx, cancelStart = context.WithTimeout(signalCtx, timeout)
+	}
 	defer cancelStart()
-	resultPath, resultArgs, err := preparePaneLaunchResult(startCtx, recovery, opts.Wait || harborStatusLineSelected(s))
+	resultPath, resultArgs, err := preparePaneLaunchResult(startCtx, recovery, operation != "" || opts.Wait || harborStatusLineSelected(s))
 	if err != nil {
 		return paneLaunchResult{}, err
 	}
@@ -510,7 +518,7 @@ func openManagedSessionPaneFrom(ctx context.Context, s session, cli managedHerdr
 	if opts.Placement == "tab" {
 		closeWorkspacePlaceholderTab(cli.Socket, placeholderTabID, tabID)
 	}
-	if recovery != nil || harborStatusLineSelected(s) {
+	if operation != "" || recovery != nil || harborStatusLineSelected(s) {
 		if err := awaitPaneLaunch(startCtx, resultPath); err != nil {
 			return paneLaunchResult{}, err
 		}

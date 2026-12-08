@@ -23,9 +23,9 @@ func launchWithPlan(s session, kind launchKind, overrideReason string, query *re
 }
 func launchWithSelection(s session, kind launchKind, overrideReason string, query *resumeCommandPlan, selection *codexSelection, gatewayKey string) error {
 	resultPath := recoveryHandshakePath()
-	operation := os.Getenv(workspaceReconfigureLaunchEnv)
-	if operation != "" && (!validID(operation) || kind != resumeConversation) {
-		return errors.New("invalid reconfiguration launch reservation")
+	operation := os.Getenv(workspacePaneLaunchEnv)
+	if operation != "" && !validID(operation) {
+		return errors.New("invalid workspace launch reservation")
 	}
 	var confirmation paneLaunchConfirmation
 	if operation != "" || harborStatusLineSelected(s) {
@@ -255,14 +255,14 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 		return err
 	}
 	if operation != "" {
-		plan.Token, plan.Operation = operation, operation
+		plan.Token, plan.Operation = workspaceLaunchRunToken(operation), operation
 	}
 	sessionIDEnv := s.ID
 	runTokenEnv := plan.Token
 	envUpdates := map[string]*string{
-		"AGENT_HARBOR_SESSION_ID":     &sessionIDEnv,
-		"AH_SESSION_RUN_TOKEN":        &runTokenEnv,
-		workspaceReconfigureLaunchEnv: nil,
+		"AGENT_HARBOR_SESSION_ID": &sessionIDEnv,
+		"AH_SESSION_RUN_TOKEN":    &runTokenEnv,
+		workspacePaneLaunchEnv:    nil,
 	}
 	if ahBin, binErr := resolveHarborCallbackExecutable(); binErr == nil && ahBin != "" {
 		envUpdates["AGENT_HARBOR_BIN"] = &ahBin
@@ -455,7 +455,7 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 	var restore func()
 	if err = confirmation.check(); err == nil {
 		if plan.Operation != "" {
-			err = authorizeWorkspaceSessionLaunch(s, plan.Operation)
+			err = authorizeWorkspaceSessionLaunch(s, plan.Operation, kind)
 		}
 		if err == nil {
 			restore, err = startSessionClient(cmd)
@@ -497,7 +497,7 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 		return nil
 	}
 	if plan.Operation != "" {
-		err = commitWorkspaceReconfigureLaunch(s, plan.Operation, updateStarted)
+		err = commitWorkspacePaneLaunch(s, plan.Operation, kind, updateStarted)
 	} else {
 		var root string
 		root, err = bridgeHome()

@@ -164,6 +164,18 @@ func openQueryPane(s session, override string, selection *codexSelection) error 
 	return openPaneOptions(s, launchKind("query"), override, selection, nil)
 }
 func openPaneOptions(s session, action launchKind, override string, selection *codexSelection, recovery *recoveryApproval) error {
+	if _, workspace := appService.(workspaceAppService); workspace {
+		cli, err := resolveManagedHerdrCLI()
+		if err != nil {
+			return err
+		}
+		deferFocus := os.Getenv("HERDR_SOCKET_PATH") == cli.Socket && os.Getenv("HERDR_BIN_PATH") != ""
+		pane, err := openManagedSessionPaneWithAction(s, cli, paneLaunchOptions{NoFocus: deferFocus}, action, override, selection, recovery)
+		if err != nil || !deferFocus {
+			return err
+		}
+		return schedulePopupTabFocus(pane.TabID)
+	}
 	if err := waitForLaunchState(s); err != nil {
 		return err
 	}
@@ -226,11 +238,15 @@ func openPaneOptions(s session, action launchKind, override string, selection *c
 			return errors.New("session opened, but its pane name could not be set")
 		}
 	}
+	return schedulePopupTabFocus(opened.TabID)
+}
+
+func schedulePopupTabFocus(tabID string) error {
 	bin, err := resolvedExecutable()
 	if err != nil {
 		return err
 	}
-	helper := exec.Command(bin, "_focus", strconv.Itoa(os.Getpid()), opened.TabID)
+	helper := exec.Command(bin, "_focus", strconv.Itoa(os.Getpid()), tabID)
 	helper.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := helper.Start(); err != nil {
 		return fmt.Errorf("session opened but could not focus its tab: %w", err)

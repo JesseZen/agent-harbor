@@ -221,6 +221,7 @@ func TestRemoteCLIWorkspaceBackupAndRestore(t *testing.T) {
 		{[]string{"backup", "replace-rollback", "--job-id", "fixture"}, false},
 		{[]string{"workspace", "restore-status"}, false},
 		{[]string{"workspace", "stop-status", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}, false},
+		{[]string{"workspace", "launch-status", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}, false},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			args := append([]string{"--machine", f.machine.Label}, tc.args...)

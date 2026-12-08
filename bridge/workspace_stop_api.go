@@ -16,12 +16,14 @@ import (
 )
 
 const workspaceSessionStopEndpoint = "/v1/session-stop"
+const workspaceSessionLaunchEndpoint = "/v1/session-launch"
 
 const (
 	stopSessionKind      = "stop"
 	stopRemoveKind       = "stop-and-remove"
 	stopKeepPaneKind     = "stop-keep-pane"
 	reconfigureKind      = "reconfigure"
+	paneLaunchKind       = "launch"
 	stopQueued           = "queued"
 	stopDispatching      = "dispatching"
 	stopWaitingExit      = "waiting_exit"
@@ -29,7 +31,7 @@ const (
 	stopClosing          = "closing"
 	reconfigureApplying  = "applying_options"
 	reconfigurePreparing = "preparing_resume"
-	reconfigureOpening   = "opening_pane"
+	paneOpening          = "opening_pane"
 	stopCompleted        = "completed"
 	stopFailed           = "failed"
 )
@@ -43,6 +45,7 @@ type workspaceStopRequest struct {
 	HerdrSocket string                `json:"herdr_socket,omitempty"`
 	Kind        string                `json:"kind"`
 	Reconfigure *workspaceReconfigure `json:"reconfigure,omitempty"`
+	Launch      *workspacePaneLaunch  `json:"launch,omitempty"`
 }
 
 type workspaceReconfigure struct {
@@ -59,6 +62,7 @@ type workspaceStopStatus struct {
 	CreatedAt time.Time                 `json:"created_at"`
 	Error     string                    `json:"error,omitempty"`
 	Result    *sessionReconfigureResult `json:"result,omitempty"`
+	Pane      *paneLaunchResult         `json:"pane,omitempty"`
 }
 
 type workspaceStopJob struct {
@@ -76,29 +80,18 @@ type workspaceStopReply struct {
 }
 
 func (req workspaceStopRequest) fingerprint() (string, error) {
-	if !validID(req.ID) || !validID(req.Session.ID) || req.Session.RunToken == "" || req.Session.ProcessGroup <= 1 || req.Session.Archived {
-		return "", errors.New("a stop operation requires a reviewed active Session and run")
+	if !validID(req.ID) || !validID(req.Session.ID) || req.Session.Archived {
+		return "", errors.New("a Session operation requires a reviewed Session")
 	}
-	switch req.Kind {
-	case stopSessionKind, stopRemoveKind, stopKeepPaneKind, reconfigureKind:
-	default:
-		return "", errors.New("unknown Session stop action")
-	}
-	if req.Kind == reconfigureKind {
-		edit := req.Reconfigure
-		if edit == nil || edit.Options.client() == "" || edit.Options.client() != req.Session.CLI || req.Observation == nil ||
-			req.HerdrSocket != req.Session.HerdrSocket || req.Session.HerdrPane == "" {
-			return "", errors.New("reconfiguration requires the reviewed Session, terminal and client options")
+	if req.Kind == paneLaunchKind {
+		if req.Launch == nil || req.Reconfigure != nil || req.HerdrSocket == "" {
+			return "", errors.New("launch requires the reviewed Session and managed Herdr workspace")
 		}
-		if opts, err := normalizePaneLaunchOptions(edit.PaneOpts); err != nil || opts != edit.PaneOpts {
-			return "", errors.New("invalid reviewed reconfiguration pane options")
+		if err := req.Launch.validate(req.Session); err != nil {
+			return "", err
 		}
-	} else if req.Reconfigure != nil {
-		return "", errors.New("only reconfiguration takes Session options")
-	}
-	if req.Kind != stopKeepPaneKind && req.Session.HerdrPane != "" &&
-		(req.Observation == nil || req.Observation.Terminal == "" || req.Observation.Instance != req.Session.HerdrSocketIdentity) {
-		return "", errors.New("review the terminal identity before authorizing its close")
+	} else if err := req.validateStop(); err != nil {
+		return "", err
 	}
 	req.Session = sessionComparisonValue(req.Session)
 	raw, err := json.Marshal(req)
@@ -109,13 +102,45 @@ func (req workspaceStopRequest) fingerprint() (string, error) {
 	return hex.EncodeToString(digest[:]), nil
 }
 
+func (req workspaceStopRequest) validateStop() error {
+	if req.Session.RunToken == "" || req.Session.ProcessGroup <= 1 || req.Launch != nil {
+		return errors.New("a stop operation requires a reviewed active Session and run")
+	}
+	switch req.Kind {
+	case stopSessionKind, stopRemoveKind, stopKeepPaneKind, reconfigureKind:
+	default:
+		return errors.New("unknown Session stop action")
+	}
+	if req.Kind == reconfigureKind {
+		edit := req.Reconfigure
+		if edit == nil || edit.Options.client() == "" || edit.Options.client() != req.Session.CLI || req.Observation == nil ||
+			req.HerdrSocket != req.Session.HerdrSocket || req.Session.HerdrPane == "" {
+			return errors.New("reconfiguration requires the reviewed Session, terminal and client options")
+		}
+		if opts, err := normalizePaneLaunchOptions(edit.PaneOpts); err != nil || opts != edit.PaneOpts {
+			return errors.New("invalid reviewed reconfiguration pane options")
+		}
+	} else if req.Reconfigure != nil {
+		return errors.New("only reconfiguration takes Session options")
+	}
+	if req.Kind != stopKeepPaneKind && req.Session.HerdrPane != "" &&
+		(req.Observation == nil || req.Observation.Terminal == "" || req.Observation.Instance != req.Session.HerdrSocketIdentity) {
+		return errors.New("review the terminal identity before authorizing its close")
+	}
+	return nil
+}
+
 func registerWorkspaceStops(mux *http.ServeMux, root string, wake chan struct{}) {
-	mux.HandleFunc("POST "+workspaceSessionStopEndpoint, func(w http.ResponseWriter, r *http.Request) {
+	submit := func(w http.ResponseWriter, r *http.Request) {
 		var req workspaceStopRequest
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, workspaceRequestLimit))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&req); err != nil || dec.Decode(new(json.RawMessage)) != io.EOF {
 			http.Error(w, "invalid Session stop request", http.StatusBadRequest)
+			return
+		}
+		if (r.URL.Path == workspaceSessionLaunchEndpoint) != (req.Kind == paneLaunchKind) {
+			http.Error(w, "incorrect endpoint for this Session operation", http.StatusBadRequest)
 			return
 		}
 		job, err := enqueueWorkspaceStop(root, req)
@@ -126,16 +151,21 @@ func registerWorkspaceStops(mux *http.ServeMux, root string, wake chan struct{})
 			}
 		}
 		writeWorkspaceStopReply(w, job, err)
-	})
-	mux.HandleFunc("GET "+workspaceSessionStopEndpoint, func(w http.ResponseWriter, r *http.Request) {
+	}
+	status := func(w http.ResponseWriter, r *http.Request) {
 		id := r.URL.Query().Get("operation")
 		if id != "" && !validID(id) {
 			http.Error(w, "invalid Session stop operation ID", http.StatusBadRequest)
 			return
 		}
-		job, err := readWorkspaceStop(root, id)
+		launch := r.URL.Path == workspaceSessionLaunchEndpoint
+		job, err := readWorkspaceSessionJob(root, id, &launch)
 		writeWorkspaceStopReply(w, job.workspaceStopStatus, err)
-	})
+	}
+	for _, route := range []string{workspaceSessionStopEndpoint, workspaceSessionLaunchEndpoint} {
+		mux.HandleFunc("POST "+route, submit)
+		mux.HandleFunc("GET "+route, status)
+	}
 }
 
 func writeWorkspaceStopReply(w http.ResponseWriter, job workspaceStopStatus, err error) {
@@ -201,7 +231,7 @@ func enqueueWorkspaceStop(root string, req workspaceStopRequest) (workspaceStopS
 				return err
 			}
 			if !sameSession(current, req.Session) {
-				return errors.New("session changed; review it again before stopping")
+				return errors.New("Session changed. Review the operation again")
 			}
 			now := time.Now().UTC().Truncate(time.Millisecond)
 			_, err = tx.Exec(`INSERT INTO session_stop_jobs (id, session_set, session_id, request, request_hash, phase, created_ms)
@@ -219,20 +249,33 @@ func enqueueWorkspaceStop(root string, req workspaceStopRequest) (workspaceStopS
 }
 
 func readWorkspaceStop(root, id string) (workspaceStopJob, error) {
+	return readWorkspaceSessionJob(root, id, nil)
+}
+
+func readWorkspaceSessionJob(root, id string, launch *bool) (workspaceStopJob, error) {
 	var job workspaceStopJob
 	err := readWorkspaceState(root, func(tx *sql.Tx) error {
 		var err error
-		job, err = queryWorkspaceStop(tx, id)
+		job, err = queryWorkspaceSessionJob(tx, id, launch)
 		return err
 	})
 	return job, err
 }
 
 func queryWorkspaceStop(tx *sql.Tx, id string) (workspaceStopJob, error) {
+	return queryWorkspaceSessionJob(tx, id, nil)
+}
+
+func queryWorkspaceSessionJob(tx *sql.Tx, id string, launch *bool) (workspaceStopJob, error) {
 	query := "SELECT id, session_set, session_id, request, phase, deadline_ms, created_ms, error, saved_session, launched_pane FROM session_stop_jobs"
 	var row *sql.Row
 	if id == "" {
-		row = tx.QueryRow(query + " ORDER BY created_ms DESC, rowid DESC LIMIT 1")
+		if launch == nil {
+			row = tx.QueryRow(query + " ORDER BY created_ms DESC, rowid DESC LIMIT 1")
+		} else {
+			row = tx.QueryRow(query+` WHERE (json_extract(CAST(request AS TEXT), '$.kind') = 'launch') = ?
+				ORDER BY created_ms DESC, rowid DESC LIMIT 1`, *launch)
+		}
 	} else {
 		row = tx.QueryRow(query+" WHERE id = ?", id)
 	}
@@ -250,6 +293,12 @@ func queryWorkspaceStop(tx *sql.Tx, id string) (workspaceStopJob, error) {
 		return job, errors.New("invalid stored Session stop request")
 	}
 	job.Kind = job.request.Kind
+	if launch != nil && *launch != (job.Kind == paneLaunchKind) {
+		return workspaceStopJob{}, errWorkspaceStopMissing
+	}
+	if job.Kind == paneLaunchKind && job.request.Launch == nil {
+		return job, errors.New("launch is missing its reviewed options")
+	}
 	if job.Kind == reconfigureKind && job.request.Reconfigure == nil {
 		return job, errors.New("reconfiguration is missing its reviewed options")
 	}
@@ -263,7 +312,7 @@ func queryWorkspaceStop(tx *sql.Tx, id string) (workspaceStopJob, error) {
 			return job, errors.New("invalid stored reconfiguration pane")
 		}
 	}
-	if job.Kind == reconfigureKind && (job.Phase == reconfigurePreparing || job.Phase == reconfigureOpening) && job.saved == nil {
+	if (job.Phase == reconfigurePreparing || job.Phase == paneOpening) && job.saved == nil {
 		return job, errors.New("reconfiguration is missing its saved Session")
 	}
 	if job.Kind == reconfigureKind && job.Phase == stopCompleted {
@@ -271,6 +320,12 @@ func queryWorkspaceStop(tx *sql.Tx, id string) (workspaceStopJob, error) {
 			return job, errors.New("reconfiguration completion is missing its Session or pane")
 		}
 		job.Result = &sessionReconfigureResult{Session: *job.saved, Restarted: true, Pane: *job.pane}
+	}
+	if job.Kind == paneLaunchKind && job.Phase == stopCompleted {
+		if job.pane == nil {
+			return job, errors.New("launch completion is missing its pane")
+		}
+		job.Pane = job.pane
 	}
 	job.CreatedAt = time.UnixMilli(created).UTC()
 	if deadline != 0 {
@@ -280,6 +335,10 @@ func queryWorkspaceStop(tx *sql.Tx, id string) (workspaceStopJob, error) {
 }
 
 func requestWorkspaceStop(ctx context.Context, id string, req *workspaceStopRequest) (workspaceStopStatus, error) {
+	return requestWorkspaceSessionJob(ctx, workspaceSessionStopEndpoint, id, req)
+}
+
+func requestWorkspaceSessionJob(ctx context.Context, endpoint, id string, req *workspaceStopRequest) (workspaceStopStatus, error) {
 	root, err := bridgeHome()
 	if err != nil {
 		return workspaceStopStatus{}, err
@@ -297,7 +356,7 @@ func requestWorkspaceStop(ctx context.Context, id string, req *workspaceStopRequ
 	call, cancelCall := context.WithTimeout(ctx, 5*time.Second)
 	defer cancelCall()
 	var reply workspaceStopReply
-	if err := callWorkspaceEndpoint(call, socket, workspaceSessionStopEndpoint, id, payload, &reply); err != nil {
+	if err := callWorkspaceEndpoint(call, socket, endpoint, id, payload, &reply); err != nil {
 		return workspaceStopStatus{}, err
 	}
 	if reply.Error != "" {
@@ -337,11 +396,15 @@ func submitWorkspaceStop(approval sessionApproval, kind string) error {
 
 func waitForWorkspaceSessionJob(req workspaceStopRequest, timeout time.Duration) (workspaceStopStatus, error) {
 	id := req.ID
+	endpoint, statusCommand := workspaceSessionStopEndpoint, "stop-status"
+	if req.Kind == paneLaunchKind {
+		endpoint, statusCommand = workspaceSessionLaunchEndpoint, "launch-status"
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	job, err := requestWorkspaceStop(ctx, id, &req)
+	job, err := requestWorkspaceSessionJob(ctx, endpoint, id, &req)
 	if errors.Is(err, errWorkspaceDelivery) && ctx.Err() == nil {
-		job, err = requestWorkspaceStop(ctx, id, &req)
+		job, err = requestWorkspaceSessionJob(ctx, endpoint, id, &req)
 	}
 	for err == nil {
 		switch job.Phase {
@@ -353,13 +416,13 @@ func waitForWorkspaceSessionJob(req workspaceStopRequest, timeout time.Duration)
 		if !waitWorkspaceStop(ctx, 150*time.Millisecond) {
 			break
 		}
-		job, err = requestWorkspaceStop(ctx, id, nil)
+		job, err = requestWorkspaceSessionJob(ctx, endpoint, id, nil)
 		if errors.Is(err, errWorkspaceDelivery) && ctx.Err() == nil {
-			job, err = requestWorkspaceStop(ctx, id, nil)
+			job, err = requestWorkspaceSessionJob(ctx, endpoint, id, nil)
 		}
 	}
 	if err == nil {
 		err = ctx.Err()
 	}
-	return job, fmt.Errorf("Session operation %s. Check with ah workspace stop-status %s. %w", id, id, err)
+	return job, fmt.Errorf("Session operation %s. Check with ah workspace %s %s. %w", id, statusCommand, id, err)
 }

@@ -273,7 +273,11 @@ func claudeMagpieRuntime(s session, e profileClientEnvironment) (string, error) 
 
 // The pane receives the local marker or a random ID for a one-use key file.
 func stageClaudeMagpieKey(s session) (id, stagedPath string, err error) {
-	key := claudeMagpieGatewayToken("")
+	return stageClaudeMagpieKeyFor(s, "")
+}
+
+func stageClaudeMagpieKeyFor(s session, supplied string) (id, stagedPath string, err error) {
+	key := claudeMagpieGatewayToken(supplied)
 	if key == claudeMagpieLocalToken {
 		return claudeMagpieLocalToken, "", nil
 	}

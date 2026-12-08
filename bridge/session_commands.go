@@ -25,6 +25,7 @@ func (f *repeatableFlag) Set(value string) error {
 }
 
 type newSessionOutput struct {
+	OperationID            string          `json:"operation_id,omitempty"`
 	SessionID              string          `json:"session_id"`
 	Name                   string          `json:"name"`
 	ParentSessionID        string          `json:"parent_session_id,omitempty"`
@@ -78,6 +79,7 @@ func sessionConversationID(s session) string {
 
 func buildSessionPaneOutput(s session, res paneLaunchResult, selection *codexSelection) newSessionOutput {
 	out := newSessionOutput{
+		OperationID:      res.OperationID,
 		SessionID:        s.ID,
 		Name:             s.Name,
 		ParentSessionID:  s.ParentID,

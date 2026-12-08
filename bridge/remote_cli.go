@@ -243,8 +243,8 @@ func validateRemoteCLI(args []string) (rewriteJSON bool, err error) {
 			return false, errors.New("backup init, status, now, snapshots and replace-rollback are available via --machine")
 		}
 	case "workspace":
-		if len(args) < 2 || !slices.Contains([]string{"restore-status", "backup-status", "stop-status"}, args[1]) {
-			return false, errors.New("workspace restore-status, backup-status and stop-status are available via --machine")
+		if len(args) < 2 || !slices.Contains([]string{"restore-status", "backup-status", "stop-status", "launch-status"}, args[1]) {
+			return false, errors.New("workspace restore-status, backup-status, stop-status and launch-status are available via --machine")
 		}
 	case "version", "--version", "sessions", "show", "context", "edit", "stop-session",
 		"rename", "remove", "route", "verify", "bind", "reassociate", "profiles", "models",

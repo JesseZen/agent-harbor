@@ -80,7 +80,12 @@ func processWorkspaceStop(ctx context.Context, root, id string, effects *workspa
 		case stopCompleted, stopFailed:
 			return nil
 		case stopQueued:
-			err := dispatchWorkspaceStop(ctx, root, job)
+			var err error
+			if job.Kind == paneLaunchKind {
+				err = prepareWorkspacePaneLaunch(ctx, root, job)
+			} else {
+				err = dispatchWorkspaceStop(ctx, root, job)
+			}
 			if err != nil && ctx.Err() == nil {
 				// Once dispatching is durable, only observation may finish
 				// the stop. An interrupted dispatch must never be sent again.
@@ -110,8 +115,12 @@ func processWorkspaceStop(ctx context.Context, root, id string, effects *workspa
 				}
 				return failWorkspaceStop(root, job, fmt.Errorf("client stopped. %w", err))
 			}
-		case reconfigureApplying, reconfigurePreparing, reconfigureOpening:
+		case reconfigureApplying, reconfigurePreparing:
 			if err := advanceWorkspaceReconfigure(ctx, root, job, effects); err != nil {
+				return err
+			}
+		case paneOpening:
+			if err := reconcileWorkspacePaneLaunch(ctx, root, job); err != nil {
 				return err
 			}
 		default:

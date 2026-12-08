@@ -3,16 +3,12 @@ package main
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"strings"
-	"syscall"
 	"time"
 )
-
-const workspaceReconfigureLaunchEnv = "AGENT_HARBOR_BRIDGE_RECONFIGURE_OPERATION"
 
 func reviewWorkspaceReconfigureActivity(job workspaceStopJob, view sessionView) error {
 	switch view.Runtime.Activity {
@@ -84,8 +80,6 @@ func advanceWorkspaceReconfigure(ctx context.Context, root string, job workspace
 		if err != nil {
 			err = fmt.Errorf("Session stopped and options saved. Preparing the new run: %w", err)
 		}
-	case reconfigureOpening:
-		return reconcileWorkspaceReconfigureLaunch(ctx, root, job)
 	}
 	if err != nil && ctx.Err() == nil {
 		return failWorkspaceStop(root, job, err)
@@ -118,7 +112,7 @@ func applyWorkspaceReconfigureOptions(ctx context.Context, root string, job work
 		if err != nil {
 			return err
 		}
-		return saveWorkspaceReconfigureSession(tx, job, saved, reconfigurePreparing, time.Now().Add(30*time.Second))
+		return saveWorkspaceLaunchSession(tx, job, saved, reconfigurePreparing, time.Now().Add(30*time.Second))
 	})
 	if errors.Is(err, errSessionOptionsSavedPending) {
 		// The Session and preparing phase committed before Profile projection.
@@ -168,210 +162,8 @@ func prepareWorkspaceReconfigureLaunch(ctx context.Context, root string, job wor
 	if err := checkReconfigureRun(job.request.Session, approved); err != nil {
 		return err
 	}
-	opts := job.request.Reconfigure.PaneOpts
-	deadline := time.Now().Add(paneLaunchConfirmationTimeout + 5*time.Second)
-	if opts.Wait {
-		deadline = deadline.Add(opts.WaitTimeout)
-	}
-	live, err := withLiveSessionSet(root, syscall.LOCK_EX, func(set string) error {
-		if set != job.set || ctx.Err() != nil {
-			return errStopRunChanged
-		}
-		return writeWorkspaceState(root, func(tx *sql.Tx) error {
-			s, err := queryLiveSession(tx, set, job.SessionID)
-			if err != nil {
-				return err
-			}
-			if !sameSession(s, approved) {
-				return errStopRunChanged
-			}
-			return saveWorkspaceReconfigureSession(tx, job, approved, reconfigureOpening, deadline)
-		})
+	return dispatchWorkspacePaneLaunch(ctx, root, job, approved, cli, workspacePaneLaunch{
+		Action: launchKind("query"), Options: job.request.Reconfigure.PaneOpts,
+		Selection: selection, Recovery: recovery,
 	})
-	if err != nil {
-		return err
-	}
-	if !live {
-		return errStopRunChanged
-	}
-	job.Phase, job.deadline, job.saved = reconfigureOpening, deadline, &approved
-	launch, cancel := context.WithDeadline(ctx, deadline)
-	defer cancel()
-	pane, err := openManagedSessionPaneFrom(launch, approved, cli, opts, launchKind("query"), "", selection, recovery, job.ID)
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if err != nil {
-		// An IPC error can follow the pane creation. Leave the reservation
-		// pending for the runner's acknowledgement and retain the error.
-		return writeWorkspaceState(root, func(tx *sql.Tx) error {
-			return transitionWorkspaceStop(tx, job, reconfigureOpening, deadline, err.Error())
-		})
-	}
-	return finishWorkspaceReconfigure(root, job, pane)
-}
-
-func saveWorkspaceReconfigureSession(tx *sql.Tx, job workspaceStopJob, s session, phase string, deadline time.Time) error {
-	raw, err := json.Marshal(s)
-	if err != nil {
-		return err
-	}
-	if _, err := tx.Exec("UPDATE session_stop_jobs SET saved_session = ? WHERE id = ?", raw, job.ID); err != nil {
-		return err
-	}
-	return transitionWorkspaceStop(tx, job, phase, deadline, "")
-}
-
-func reconcileWorkspaceReconfigureLaunch(ctx context.Context, root string, job workspaceStopJob) error {
-	if job.pane == nil {
-		if time.Now().Before(job.deadline) {
-			waitWorkspaceStop(ctx, 150*time.Millisecond)
-			return ctx.Err()
-		}
-		err := "Session stopped and options saved. The new run did not confirm startup. Review the Session before launching again."
-		if job.Error != "" {
-			err += " " + job.Error
-		}
-		return finishWorkspaceReconfigureTimeout(root, job, err)
-	}
-	pane := *job.pane
-	if job.request.Reconfigure.PaneOpts.Wait {
-		if socketIdentity(job.request.HerdrSocket) != job.saved.HerdrSocketIdentity {
-			return failWorkspaceStop(root, job, errors.New("options saved and launch confirmed. The reviewed Herdr workspace changed before readiness was observed"))
-		}
-		wait, cancel := context.WithDeadline(ctx, job.deadline)
-		defer cancel()
-		ready, err := waitForOpenedPaneReady(wait, job.request.HerdrSocket, job.SessionID, pane.PaneID, job.request.Session.CLI, "")
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if err != nil {
-			return failWorkspaceStop(root, job, fmt.Errorf("options saved and pane %s opened. Waiting for readiness: %w", pane.PaneID, err))
-		}
-		pane.Ready, pane.AgentStatus, pane.InteractiveReady, pane.Warning = ready.Ready, ready.AgentStatus, ready.InteractiveReady, ready.Warning
-	}
-	if job.Error != "" {
-		pane.Warning = strings.TrimSpace(pane.Warning + " " + job.Error)
-	}
-	return finishWorkspaceReconfigure(root, job, pane)
-}
-
-func finishWorkspaceReconfigureTimeout(root string, job workspaceStopJob, message string) error {
-	return writeWorkspaceState(root, func(tx *sql.Tx) error {
-		fresh, err := queryWorkspaceStop(tx, job.ID)
-		if err != nil || fresh.pane != nil {
-			return err
-		}
-		return transitionWorkspaceStop(tx, job, stopFailed, time.Time{}, message)
-	})
-}
-
-func finishWorkspaceReconfigure(root string, job workspaceStopJob, pane paneLaunchResult) error {
-	return writeWorkspaceState(root, func(tx *sql.Tx) error {
-		fresh, err := queryWorkspaceStop(tx, job.ID)
-		if err != nil {
-			return err
-		}
-		if fresh.pane != nil && (fresh.pane.PaneID != pane.PaneID || fresh.pane.TabID != pane.TabID) {
-			return errors.New("Herdr returned a different pane from the confirmed run")
-		}
-		if err := saveWorkspaceReconfigurePane(tx, job.ID, pane); err != nil {
-			return err
-		}
-		return transitionWorkspaceStop(tx, job, stopCompleted, time.Time{}, "")
-	})
-}
-
-func saveWorkspaceReconfigurePane(tx *sql.Tx, id string, pane paneLaunchResult) error {
-	data, err := json.Marshal(pane)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec("UPDATE session_stop_jobs SET launched_pane = ? WHERE id = ?", data, id)
-	return err
-}
-
-// Called under the Session-store lock, before the runner reserves the run.
-func authorizeWorkspaceSessionLaunch(s session, operation string) error {
-	root, err := bridgeHome()
-	if err != nil {
-		return err
-	}
-	set, err := readSessionSet(root)
-	if os.IsNotExist(err) && operation == "" {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	return readWorkspaceState(root, func(tx *sql.Tx) error {
-		if operation == "" {
-			var active string
-			err := tx.QueryRow(`SELECT id FROM session_stop_jobs WHERE session_set = ? AND session_id = ?
-				AND phase NOT IN ('completed', 'failed') AND json_extract(CAST(request AS TEXT), '$.kind') = 'reconfigure'`, set, s.ID).Scan(&active)
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			return fmt.Errorf("this Session is being reconfigured. Check with ah workspace stop-status %s", active)
-		}
-		job, err := queryWorkspaceStop(tx, operation)
-		if err != nil {
-			return err
-		}
-		if !job.permitsReconfigureLaunch(set, s) {
-			return errors.New("the reconfiguration reservation expired or belongs to another Session or terminal")
-		}
-		return nil
-	})
-}
-
-func (job workspaceStopJob) permitsReconfigureLaunch(set string, expected session) bool {
-	return job.Kind == reconfigureKind && job.Phase == reconfigureOpening && job.set == set &&
-		job.saved != nil && sameSession(*job.saved, expected) && time.Now().Before(job.deadline) &&
-		os.Getenv("HERDR_PLUGIN_ID") == "agent-harbor.bridge" &&
-		os.Getenv("HERDR_SOCKET_PATH") == expected.HerdrSocket && socketIdentity(expected.HerdrSocket) == expected.HerdrSocketIdentity &&
-		os.Getenv("HERDR_PANE_ID") != "" && os.Getenv("HERDR_TAB_ID") != ""
-}
-
-func commitWorkspaceReconfigureLaunch(expected session, operation string, start func(*session) error) error {
-	root, err := bridgeHome()
-	if err != nil {
-		return err
-	}
-	live, err := withLiveSessionSet(root, syscall.LOCK_EX, func(set string) error {
-		return writeWorkspaceState(root, func(tx *sql.Tx) error {
-			job, err := queryWorkspaceStop(tx, operation)
-			if err != nil {
-				return err
-			}
-			if !job.permitsReconfigureLaunch(set, expected) || job.pane != nil {
-				return errStopRunChanged
-			}
-			var pane paneLaunchResult
-			if err := editLiveSessionInTx(tx, set, expected.ID, func(current *session) error {
-				if current.RunToken != operation || current.ProcessGroup != 0 {
-					return errStopRunChanged
-				}
-				if err := start(current); err != nil {
-					return err
-				}
-				if current.ProcessGroup <= 1 || current.HerdrPane == "" || current.HerdrTab == "" ||
-					current.HerdrSocket != expected.HerdrSocket || current.HerdrSocketIdentity != expected.HerdrSocketIdentity {
-					return errStopRunChanged
-				}
-				pane = paneLaunchResult{PaneID: current.HerdrPane, TabID: current.HerdrTab}
-				return nil
-			}); err != nil {
-				return err
-			}
-			return saveWorkspaceReconfigurePane(tx, job.ID, pane)
-		})
-	})
-	if err == nil && !live {
-		return errStopRunChanged
-	}
-	return err
 }

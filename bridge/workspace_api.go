@@ -424,8 +424,8 @@ func requestWorkspaceRestoreContext(ctx context.Context, operationID string, sub
 }
 
 func workspaceCommand(args []string, output io.Writer) error {
-	const usage = "usage: workspace restore-status|backup-status|stop-status [OPERATION_ID]"
-	if len(args) < 1 || args[0] != "restore-status" && args[0] != "backup-status" && args[0] != "stop-status" || len(args) > 2 {
+	const usage = "usage: workspace restore-status|backup-status|stop-status|launch-status [OPERATION_ID]"
+	if len(args) < 1 || args[0] != "restore-status" && args[0] != "backup-status" && args[0] != "stop-status" && args[0] != "launch-status" || len(args) > 2 {
 		return errors.New(usage)
 	}
 	var id string
@@ -435,10 +435,14 @@ func workspaceCommand(args []string, output io.Writer) error {
 			return errors.New("invalid workspace operation ID")
 		}
 	}
-	if args[0] == "stop-status" {
+	if args[0] == "stop-status" || args[0] == "launch-status" {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		job, err := requestWorkspaceStop(ctx, id, nil)
+		endpoint := workspaceSessionStopEndpoint
+		if args[0] == "launch-status" {
+			endpoint = workspaceSessionLaunchEndpoint
+		}
+		job, err := requestWorkspaceSessionJob(ctx, endpoint, id, nil)
 		if err != nil {
 			return err
 		}

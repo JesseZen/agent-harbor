@@ -51,7 +51,7 @@ func TestWorkspaceReconfigureAfterOpeningInterruption(t *testing.T) {
 			root, job, original := workspaceReconfigureStoppedFixture(t)
 			deadline := time.Now().Add(time.Minute)
 			if err := writeWorkspaceState(root, func(tx *sql.Tx) error {
-				return saveWorkspaceReconfigureSession(tx, job, original, reconfigureOpening, deadline)
+				return saveWorkspaceLaunchSession(tx, job, original, paneOpening, deadline)
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -59,18 +59,18 @@ func TestWorkspaceReconfigureAfterOpeningInterruption(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := authorizeWorkspaceSessionLaunch(original, ""); err == nil {
+			if err := authorizeWorkspaceSessionLaunch(original, "", resumeConversation); err == nil {
 				t.Fatal("ordinary launch bypassed the active reconfiguration")
 			}
 			t.Setenv("HERDR_PLUGIN_ID", "agent-harbor.bridge")
 			t.Setenv("HERDR_PANE_ID", "w1:p2")
 			t.Setenv("HERDR_TAB_ID", "w1:t2")
-			if err := authorizeWorkspaceSessionLaunch(original, job.ID); err != nil {
+			if err := authorizeWorkspaceSessionLaunch(original, job.ID, resumeConversation); err != nil {
 				t.Fatal(err)
 			}
 			if confirmed {
 				reserved := original
-				reserved.RunToken = job.ID
+				reserved.RunToken = workspaceLaunchRunToken(job.ID)
 				if err := changeSessionRecord(reserved.ID, func(session) (*session, error) { return &reserved, nil }); err != nil {
 					t.Fatal(err)
 				}
@@ -86,7 +86,7 @@ func TestWorkspaceReconfigureAfterOpeningInterruption(t *testing.T) {
 				}); err != nil {
 					t.Fatal(err)
 				}
-				if err := commitWorkspaceReconfigureLaunch(original, job.ID, start); err == nil ||
+				if err := commitWorkspacePaneLaunch(original, job.ID, resumeConversation, start); err == nil ||
 					!strings.Contains(err.Error(), "injected launch receipt failure") {
 					t.Fatalf("launch receipt failure was lost: %v", err)
 				}
@@ -99,14 +99,14 @@ func TestWorkspaceReconfigureAfterOpeningInterruption(t *testing.T) {
 				}); err != nil {
 					t.Fatal(err)
 				}
-				if err := commitWorkspaceReconfigureLaunch(original, job.ID, start); err != nil {
+				if err := commitWorkspacePaneLaunch(original, job.ID, resumeConversation, start); err != nil {
 					t.Fatal(err)
 				}
 				// A stale observer cannot discard the runner's durable acknowledgement.
-				if err := finishWorkspaceReconfigureTimeout(root, job, "unknown"); err != nil {
+				if err := finishWorkspacePaneLaunchTimeout(root, job, "unknown"); err != nil {
 					t.Fatal(err)
 				}
-			} else if err := setWorkspaceStopPhase(root, job, reconfigureOpening, time.Now().Add(-time.Second)); err != nil {
+			} else if err := setWorkspaceStopPhase(root, job, paneOpening, time.Now().Add(-time.Second)); err != nil {
 				t.Fatal(err)
 			}
 			startWorkspaceRestoreTestAPI(t, root, harborService{})
@@ -119,7 +119,7 @@ func TestWorkspaceReconfigureAfterOpeningInterruption(t *testing.T) {
 				if status.Phase != stopFailed || !strings.Contains(status.Error, "did not confirm startup") {
 					t.Fatalf("service restart did not report the uncertain launch: %+v", status)
 				}
-				if err := authorizeWorkspaceSessionLaunch(original, job.ID); err == nil {
+				if err := authorizeWorkspaceSessionLaunch(original, job.ID, resumeConversation); err == nil {
 					t.Fatal("an interrupted pane request could still start a client")
 				}
 			}

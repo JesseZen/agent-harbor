@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -162,26 +163,32 @@ func stageBackup(ctx context.Context, root string, cfg backupConfig, opts backup
 	m.Hostname, _ = os.Hostname()
 	m.Profiles = []backupProfileSummary{}
 
+	registryPath := filepath.Join(root, "profiles.json")
+	if s.secrets.contains(registryPath) {
+		return cleanup, errors.New("profiles.json overlaps a protected backup path")
+	}
+	registryFile, err := openBackupRegular(registryPath)
+	if err != nil {
+		return cleanup, err
+	}
+	defer registryFile.Close()
+	registry, err := readBackupProfileRegistry(registryFile)
+	if err != nil {
+		return cleanup, err
+	}
 	sessions, err := s.stageSessions()
 	if err != nil {
 		return cleanup, err
 	}
 	m.SessionStore, m.SessionsCount = sessionCheckpointFormat, len(sessions.records)
 
-	if s.secrets.contains(filepath.Join(root, "profiles.json")) {
-		return cleanup, errors.New("profiles.json overlaps a protected backup path")
-	}
-	registry, err := readBackupProfiles(root)
-	if err != nil {
-		return cleanup, err
-	}
 	cfg, err = authorizeBackupWriter(cfg, registry.WorkspaceID, opts.AllowNewWriter)
 	if err != nil {
 		return cleanup, err
 	}
 	m.SourceWorkspaceID = registry.WorkspaceID
 	// Keep the staged registry and the protected-path inventory from the same
-	// atomic read, even when a Profile is added during the backup.
+	// read and check that the registry still matches after collecting Profiles.
 	if err := writeBackupStageJSON(filepath.Join(s.stage, "state", "profiles.json"), registry.raw); err != nil {
 		return cleanup, err
 	}
@@ -208,6 +215,13 @@ func stageBackup(ctx context.Context, root string, cfg backupConfig, opts backup
 	s.sqlite = backupTool(root, "sqlite3", false)
 	if err := s.stageProfiles(registry.Profiles, m); err != nil {
 		return cleanup, err
+	}
+	after, err := readBackupProfiles(root)
+	if err != nil {
+		return cleanup, err
+	}
+	if !os.SameFile(registry.info, after.info) || !bytes.Equal(registry.raw, after.raw) {
+		return cleanup, errors.New("workspace Profiles changed during checkpoint capture; retry the backup")
 	}
 	if err := s.stageMagpie(m); err != nil {
 		return cleanup, err
@@ -265,7 +279,8 @@ func readBackupStageJSON(path string, value any) error {
 
 type backupProfileRegistry struct {
 	profileRegistry
-	raw json.RawMessage
+	raw  json.RawMessage
+	info os.FileInfo
 }
 
 func readBackupProfiles(root string) (backupProfileRegistry, error) {
@@ -274,7 +289,16 @@ func readBackupProfiles(root string) (backupProfileRegistry, error) {
 		return backupProfileRegistry{}, err
 	}
 	defer f.Close()
+	return readBackupProfileRegistry(f)
+}
+
+func readBackupProfileRegistry(f *os.File) (backupProfileRegistry, error) {
 	var r backupProfileRegistry
+	var err error
+	r.info, err = f.Stat()
+	if err != nil {
+		return r, err
+	}
 	r.raw, err = io.ReadAll(f)
 	if err != nil {
 		return r, err

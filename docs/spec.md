@@ -289,6 +289,10 @@ client option changes record a separate metadata edit time. Repeating an
 unchanged edit preserves that timestamp. Backup checkpoints export the selected
 Session set, preserving its timestamps and excluding local workspace operations.
 
+Checkpoint staging verifies that the Profile registry stays consistent from
+Session capture through Profile data collection. A concurrent registry change
+leaves the backup unpublished.
+
 Checkpoints carry project IDs and their source directory bindings even when
 project file backup is disabled. Session records in the checkpoint reference
 the project that contains their working directory. Restore applies the

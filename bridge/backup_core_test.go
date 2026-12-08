@@ -108,6 +108,49 @@ func TestBackupCoreProjectStagePreservesBytesAfterSourceEdit(t *testing.T) {
 	}
 }
 
+func TestBackupCoreProfileChangesPreventMixedCheckpoint(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		changed bool
+	}{
+		{"edited registry", true},
+		{"same bytes in a new registry file", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, root, cfg := backupTestWorkspaceSetup(t)
+			home := filepath.Join(root, "profiles", backupTestProfile, "codex")
+			before := profile{ID: backupTestProfile, Name: "before", Kind: profileIsolated, Clients: []profileClientHome{
+				{ID: backupTestEnvironment, Client: "codex", Home: home},
+			}}
+			backupTestRegistry(t, root, []profile{before})
+			backupTestWrite(t, filepath.Join(home, "state.sqlite"), "fixture database", 0600)
+			after := before
+			if tc.changed {
+				after.Name = "after"
+			}
+			raw, err := json.Marshal(profileRegistry{Version: 1, WorkspaceID: backupTestWorkspace, Profiles: []profile{after}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			updatedPath := filepath.Join(root, "profiles.fixture-next")
+			backupTestWrite(t, updatedPath, string(raw), 0600)
+			sqlite := filepath.Join(dir, "sqlite3-fixture")
+			writeExecScript(t, sqlite, "#!/bin/sh\nexec /bin/mv "+shellQuote(updatedPath)+" "+shellQuote(filepath.Join(root, "profiles.json"))+"\n")
+			t.Setenv("AGENT_HARBOR_SQLITE3_BIN", sqlite)
+
+			var manifest backupManifest
+			cleanup, err := stageBackup(t.Context(), root, cfg, backupRunOptions{}, &manifest)
+			defer cleanup()
+			if err == nil || !strings.Contains(err.Error(), "Profiles changed during checkpoint capture") {
+				t.Fatalf("staging accepted changed Profile metadata: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(backupStageHarborDir(root), "manifest.json")); !os.IsNotExist(err) {
+				t.Fatalf("a mixed checkpoint produced a manifest: %v", err)
+			}
+		})
+	}
+}
+
 func TestBackupCoreProjectAndProfileStaging(t *testing.T) {
 	dir, root, cfg := backupTestWorkspaceSetup(t)
 	project := filepath.Join(dir, "source")

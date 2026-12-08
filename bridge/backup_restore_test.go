@@ -152,45 +152,55 @@ func backupFixtureMustRead(t *testing.T, path string) string {
 	return string(data)
 }
 
-func TestBackupRestoreClaudeTranscriptFollowsReviewedProject(t *testing.T) {
-	base, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	old, first, second := filepath.Join(base, "old"), filepath.Join(base, "first"), filepath.Join(base, "second")
-	home := filepath.Join(base, "profile")
-	const id = "01912345-6789-7abc-8def-0123456789ab"
-	const otherID = "01912345-6789-7abc-8def-0123456789ac"
-	path := filepath.Join(home, "projects", "fixture", id+".jsonl")
-	oldLine := fmt.Sprintf("{\"cwd\":%q}\n", old)
-	backupFixtureWrite(t, path, oldLine)
-	s := session{CLI: claudeClient, WorkingDirectory: first,
-		Conversation: &conversationEvidence{Reference: herdrIdentity{Source: "herdr:claude", Agent: claudeClient, Kind: "id", Value: id}}}
-	if err := restoreClaudeTranscriptProject(&s, old, ""); err == nil || s.ClaudeTranscriptProject != nil {
-		t.Fatal("restore accepted a relocated transcript missing from the checkpoint")
-	}
-	if err := restoreClaudeTranscriptProject(&s, old, home); err != nil {
-		t.Fatal(err)
-	}
-	if got := backupFixtureMustRead(t, path); got != oldLine {
-		t.Fatalf("restore rewrote the source transcript: %s", got)
-	}
-	backupFixtureWrite(t, path, oldLine+fmt.Sprintf("{\"cwd\":%q}\n", first))
-	s.WorkingDirectory = second
-	if err := restoreClaudeTranscriptProject(&s, first, home); err != nil {
-		t.Fatal(err)
-	}
-	previous := s.claudeTranscriptPreviousProjects(second, id)
-	if err := checkClaudeTranscript(home, second, id, previous...); err != nil {
-		t.Fatal(err)
-	}
-	if s.claudeTranscriptPreviousProjects(second, otherID) != nil || s.claudeTranscriptPreviousProjects(first, id) != nil {
-		t.Fatal("reviewed directory mapping authorized a different transcript or destination")
-	}
-	backupFixtureWrite(t, path, oldLine+fmt.Sprintf("{\"cwd\":%q}\n", filepath.Join(base, "unreviewed")))
-	if err := checkClaudeTranscript(home, second, id, previous...); err == nil {
-		t.Fatal("restored transcript accepted an unrelated directory")
-	}
+func FuzzBackupRestoreClaudeTranscriptFollowsReviewedProject(f *testing.F) {
+	f.Add([]byte{1, 2})
+	f.Add([]byte{1, 2, 0, 0, 2})
+	f.Fuzz(func(t *testing.T, moves []byte) {
+		base, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		home := filepath.Join(base, "profile")
+		unreviewed := filepath.Join(base, "unreviewed")
+		const id = "01912345-6789-7abc-8def-0123456789ab"
+		const otherID = "01912345-6789-7abc-8def-0123456789ac"
+		path := filepath.Join(home, "projects", "fixture", id+".jsonl")
+		s := session{CLI: claudeClient, WorkingDirectory: filepath.Join(base, "project-0"),
+			Conversation: &conversationEvidence{Reference: herdrIdentity{Source: "herdr:claude", Agent: claudeClient, Kind: "id", Value: id}}}
+		transcript := fmt.Sprintf("{\"cwd\":%q}\n", s.WorkingDirectory)
+		backupFixtureWrite(t, path, transcript)
+		if err := restoreClaudeTranscriptProject(&s, s.WorkingDirectory, ""); err == nil || s.ClaudeTranscriptProject != nil {
+			t.Fatal("restore accepted a transcript missing from the checkpoint")
+		}
+		// Keep generated lines within Harbor's transcript header check.
+		for _, move := range moves[:min(len(moves), 16)] {
+			old, destination := s.WorkingDirectory, filepath.Join(base, fmt.Sprintf("project-%d", move))
+			if old == destination {
+				continue
+			}
+			s.WorkingDirectory = destination
+			if err := restoreClaudeTranscriptProject(&s, old, home); err != nil {
+				t.Fatal(err)
+			}
+			if got := backupFixtureMustRead(t, path); got != transcript {
+				t.Fatal("restore rewrote the source transcript")
+			}
+			previous := s.claudeTranscriptPreviousProjects(destination, id)
+			if err := checkClaudeTranscript(home, destination, id, previous...); err != nil {
+				t.Fatal(err)
+			}
+			if s.claudeTranscriptPreviousProjects(destination, otherID) != nil || s.claudeTranscriptPreviousProjects(old, id) != nil {
+				t.Fatal("reviewed mapping authorized a different transcript or destination")
+			}
+			transcript += fmt.Sprintf("{\"cwd\":%q}\n", destination)
+			backupFixtureWrite(t, path, transcript)
+		}
+		backupFixtureWrite(t, path, transcript+fmt.Sprintf("{\"cwd\":%q}\n", unreviewed))
+		previous := s.claudeTranscriptPreviousProjects(s.WorkingDirectory, id)
+		if err := checkClaudeTranscript(home, s.WorkingDirectory, id, previous...); err == nil {
+			t.Fatal("restored transcript accepted an unrelated directory")
+		}
+	})
 }
 
 func backupReplaceFixture(t *testing.T, base, root string) (backupManifest, string, string, []profile, session) {

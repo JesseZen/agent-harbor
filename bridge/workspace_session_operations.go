@@ -20,23 +20,33 @@ import (
 const workspaceSessionOperationEndpoint = "/v1/session-operation"
 
 type workspaceSessionOperation struct {
-	ID          string   `json:"operation_id"`
-	SessionID   string   `json:"session_id"`
-	Action      string   `json:"action"`
-	Expected    *session `json:"expected,omitempty"`
-	HerdrSocket string   `json:"herdr_socket,omitempty"`
+	ID          string           `json:"operation_id"`
+	SessionID   string           `json:"session_id"`
+	Action      string           `json:"action"`
+	Expected    *session         `json:"expected,omitempty"`
+	HerdrSocket string           `json:"herdr_socket,omitempty"`
+	Creation    *sessionCreation `json:"creation,omitempty"`
 }
 
 type workspaceSessionOperationReply struct {
-	ID    string `json:"operation_id"`
-	Error string `json:"error,omitempty"`
+	ID      string   `json:"operation_id"`
+	Error   string   `json:"error,omitempty"`
+	Session *session `json:"session,omitempty"`
 }
 
 func (op workspaceSessionOperation) fingerprint() (string, error) {
-	if !validID(op.ID) || !validID(op.SessionID) {
-		return "", errors.New("invalid session or operation ID")
+	if !validID(op.ID) {
+		return "", errors.New("invalid session operation ID")
+	}
+	if op.Action == "create" {
+		if op.Creation == nil || op.SessionID != "" || op.Expected != nil || op.HerdrSocket != "" {
+			return "", errors.New("session creation requires a draft and no existing session")
+		}
+	} else if !validID(op.SessionID) || op.Creation != nil {
+		return "", errors.New("session change requires an existing session ID")
 	}
 	switch op.Action {
+	case "create":
 	case "pin", "unpin":
 		if op.Expected != nil || op.HerdrSocket != "" {
 			return "", errors.New("pin changes do not take runtime evidence")
@@ -70,14 +80,16 @@ func registerWorkspaceSessionOperations(mux *http.ServeMux, lifetime context.Con
 			http.Error(w, "invalid workspace session operation", http.StatusBadRequest)
 			return
 		}
+		reply := workspaceSessionOperationReply{ID: op.ID}
 		digest, err := op.fingerprint()
 		if err == nil {
-			_, err, _ = pending.Do(op.ID+":"+digest, func() (any, error) {
+			var result any
+			result, err, _ = pending.Do(op.ID+":"+digest, func() (any, error) {
 				ctx := context.WithValue(lifetime, workspaceSessionRuntimeKey{}, workspaceSessionRuntime{path: op.HerdrSocket})
-				return nil, applyWorkspaceSessionOperation(ctx, root, *op, digest)
+				return applyWorkspaceSessionOperation(ctx, root, *op, digest)
 			})
+			reply.Session, _ = result.(*session)
 		}
-		reply := workspaceSessionOperationReply{ID: op.ID}
 		if err != nil {
 			reply.Error = err.Error()
 		}
@@ -86,43 +98,57 @@ func registerWorkspaceSessionOperations(mux *http.ServeMux, lifetime context.Con
 	})
 }
 
-func readSessionOperation(tx *sql.Tx, id, digest string) (bool, error) {
+func readSessionOperation(tx *sql.Tx, op workspaceSessionOperation, digest string) (bool, *session, error) {
 	var saved string
-	err := tx.QueryRow("SELECT request_hash FROM session_operations WHERE id = ?", id).Scan(&saved)
+	var data []byte
+	err := tx.QueryRow("SELECT request_hash, result FROM session_operations WHERE id = ?", op.ID).Scan(&saved, &data)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return false, nil, nil
 	}
-	if err == nil && saved != digest {
-		err = errors.New("session operation ID belongs to a different request")
+	if err != nil {
+		return false, nil, err
 	}
-	return err == nil, err
+	if saved != digest {
+		return false, nil, errors.New("session operation ID belongs to a different request")
+	}
+	if op.Creation == nil {
+		return true, nil, nil
+	}
+	var result session
+	if err := json.Unmarshal(data, &result); err != nil || !validID(result.ID) || result.Version != 2 {
+		return false, nil, errors.New("invalid session creation receipt")
+	}
+	return true, &result, nil
 }
 
-func applyWorkspaceSessionOperation(ctx context.Context, root string, op workspaceSessionOperation, digest string) error {
+func applyWorkspaceSessionOperation(ctx context.Context, root string, op workspaceSessionOperation, digest string) (*session, error) {
+	if op.Creation != nil {
+		return commitWorkspaceSessionCreation(root, op, digest)
+	}
 	var replayed bool
 	err := readWorkspaceState(root, func(tx *sql.Tx) error {
 		var err error
-		replayed, err = readSessionOperation(tx, op.ID, digest)
+		replayed, _, err = readSessionOperation(tx, op, digest)
 		return err
 	})
 	if err != nil || replayed {
-		return err
+		return nil, err
 	}
 	if op.Expected != nil {
 		lock, err := lockSession(op.SessionID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		defer lock.Close()
 		if op.Action == "archive" {
 			if err := reviewSessionArchive(ctx, *op.Expected); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
 	live, err := withLiveSessionSet(root, syscall.LOCK_EX, func(set string) error {
 		return writeWorkspaceState(root, func(tx *sql.Tx) error {
-			if replayed, err := readSessionOperation(tx, op.ID, digest); err != nil || replayed {
+			if replayed, _, err := readSessionOperation(tx, op, digest); err != nil || replayed {
 				return err
 			}
 			edit := trackSessionMetadataChange(func(s *session) error {
@@ -140,36 +166,40 @@ func applyWorkspaceSessionOperation(ctx context.Context, root string, op workspa
 		})
 	})
 	if !live && err == nil {
-		return errors.New("session organization requires a SQLite workspace")
+		return nil, errors.New("session organization requires a SQLite workspace")
 	}
-	return err
+	return nil, err
 }
 
-func submitWorkspaceSessionOperation(op workspaceSessionOperation) error {
+func submitWorkspaceSessionOperation(op workspaceSessionOperation) (workspaceSessionOperationReply, error) {
+	var reply workspaceSessionOperationReply
 	var err error
 	op.ID, err = opaqueProfileID()
 	if err != nil {
-		return err
+		return reply, err
 	}
 	root, err := bridgeHome()
 	if err != nil {
-		return err
+		return reply, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	call := func() error {
+		reply = workspaceSessionOperationReply{}
 		start, cancelStart := context.WithTimeout(ctx, 5*time.Second)
 		defer cancelStart()
 		socket, err := connectWorkspaceService(start, root)
 		if err != nil {
 			return err
 		}
-		var reply workspaceSessionOperationReply
-		if err := callWorkspaceEndpoint(ctx, socket, workspaceSessionOperationEndpoint, "", op, &reply); err != nil {
+		attempt, cancelAttempt := context.WithTimeout(ctx, 7*time.Second)
+		defer cancelAttempt()
+		if err := callWorkspaceEndpoint(attempt, socket, workspaceSessionOperationEndpoint, "", op, &reply); err != nil {
 			return err
 		}
 		if reply.ID != op.ID {
-			return errors.New("workspace service returned a different session operation")
+			reply = workspaceSessionOperationReply{}
+			return errors.Join(errWorkspaceDelivery, errors.New("workspace service returned a different session operation"))
 		}
 		if reply.Error != "" {
 			return errors.New(reply.Error)
@@ -177,13 +207,17 @@ func submitWorkspaceSessionOperation(op workspaceSessionOperation) error {
 		return nil
 	}
 	err = call()
-	if errors.Is(err, errWorkspaceDelivery) && ctx.Err() == nil {
-		err = call()
+	if !errors.Is(err, errWorkspaceDelivery) {
+		return reply, err
 	}
-	if errors.Is(err, errWorkspaceDelivery) {
-		return fmt.Errorf("session operation %s: %w", op.ID, err)
+	if ctx.Err() == nil {
+		retryErr := call()
+		if retryErr == nil || (reply.ID == op.ID && !errors.Is(retryErr, errWorkspaceDelivery)) {
+			return reply, retryErr
+		}
+		err = errors.Join(err, retryErr)
 	}
-	return err
+	return reply, fmt.Errorf("session operation %s: %w", op.ID, err)
 }
 
 func (workspaceAppService) SetPinned(expected sessionView, pinned bool) error {
@@ -194,21 +228,24 @@ func (workspaceAppService) SetPinned(expected sessionView, pinned bool) error {
 	if pinned {
 		action = "pin"
 	}
-	return submitWorkspaceSessionOperation(workspaceSessionOperation{SessionID: expected.ID, Action: action})
+	_, err := submitWorkspaceSessionOperation(workspaceSessionOperation{SessionID: expected.ID, Action: action})
+	return err
 }
 
 func (workspaceAppService) Archive(expected sessionView) error {
 	if expected.External {
 		return errors.New("external sessions cannot be archived")
 	}
-	return submitWorkspaceSessionOperation(workspaceSessionOperation{
+	_, err := submitWorkspaceSessionOperation(workspaceSessionOperation{
 		SessionID: expected.ID, Action: "archive", Expected: &expected.session, HerdrSocket: os.Getenv("HERDR_SOCKET_PATH"),
 	})
+	return err
 }
 
 func (workspaceAppService) Unarchive(expected sessionView) error {
 	if expected.External {
 		return errors.New("external sessions cannot be unarchived")
 	}
-	return submitWorkspaceSessionOperation(workspaceSessionOperation{SessionID: expected.ID, Action: "unarchive", Expected: &expected.session})
+	_, err := submitWorkspaceSessionOperation(workspaceSessionOperation{SessionID: expected.ID, Action: "unarchive", Expected: &expected.session})
+	return err
 }

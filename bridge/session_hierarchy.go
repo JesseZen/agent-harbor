@@ -58,7 +58,37 @@ func effectiveRootID(p session) string {
 	return p.ID
 }
 
-func resolveSessionParentLocked(root string, all []session, d sessionDraft) (string, string, error) {
+type sessionParentOrigin struct {
+	SessionID      string `json:"session_id,omitempty"`
+	Pane           string `json:"pane,omitempty"`
+	Socket         string `json:"socket,omitempty"`
+	SocketIdentity string `json:"socket_identity,omitempty"`
+}
+
+func currentSessionParentOrigin(d sessionDraft) sessionParentOrigin {
+	if d.Standalone || !d.InheritParent || strings.TrimSpace(d.ParentID) != "" {
+		return sessionParentOrigin{}
+	}
+	id := strings.TrimSpace(os.Getenv("AGENT_HARBOR_SESSION_ID"))
+	if id == "" {
+		id = strings.TrimSpace(os.Getenv("AGENT_HARBOR_BRIDGE_SESSION"))
+	}
+	if validID(id) {
+		return sessionParentOrigin{SessionID: id}
+	}
+	pane := strings.TrimSpace(os.Getenv("HERDR_PANE_ID"))
+	socket := strings.TrimSpace(os.Getenv("HERDR_SOCKET_PATH"))
+	root, err := bridgeHome()
+	if err != nil || pane == "" || socket == "" || !managedSocket(root, socket) {
+		return sessionParentOrigin{}
+	}
+	if identity := socketIdentity(socket); identity != "" {
+		return sessionParentOrigin{Pane: pane, Socket: socket, SocketIdentity: identity}
+	}
+	return sessionParentOrigin{}
+}
+
+func resolveSessionParentLocked(root string, all []session, d sessionDraft, origin sessionParentOrigin) (string, string, error) {
 	explicit := strings.TrimSpace(d.ParentID)
 	if d.Standalone && explicit != "" {
 		return "", "", errors.New("--parent and --standalone cannot be used together")
@@ -80,13 +110,9 @@ func resolveSessionParentLocked(root string, all []session, d sessionDraft) (str
 	if d.Standalone || !d.InheritParent {
 		return "", "", nil
 	}
-	envID := strings.TrimSpace(os.Getenv("AGENT_HARBOR_SESSION_ID"))
-	if envID == "" {
-		envID = strings.TrimSpace(os.Getenv("AGENT_HARBOR_BRIDGE_SESSION"))
-	}
-	if validID(envID) {
+	if validID(origin.SessionID) {
 		for _, s := range all {
-			if s.ID == envID {
+			if s.ID == origin.SessionID {
 				if s.Archived {
 					return "", "", nil
 				}
@@ -95,21 +121,14 @@ func resolveSessionParentLocked(root string, all []session, d sessionDraft) (str
 		}
 		return "", "", nil
 	}
-	// Fallback for already-running panes launched before AGENT_HARBOR_SESSION_ID existed:
-	// require managed socket identity AND an active managed run so stopped sessions in a
-	// reused pane are never misattributed as parent.
-	pane := strings.TrimSpace(os.Getenv("HERDR_PANE_ID"))
-	sock := strings.TrimSpace(os.Getenv("HERDR_SOCKET_PATH"))
-	if pane == "" || sock == "" || !managedSocket(root, sock) {
-		return "", "", nil
-	}
-	sockID := socketIdentity(sock)
-	if sockID == "" {
+	// A pane can be reused. Require the same managed socket and an active run.
+	if origin.Pane == "" || origin.SocketIdentity == "" || !managedSocket(root, origin.Socket) ||
+		socketIdentity(origin.Socket) != origin.SocketIdentity {
 		return "", "", nil
 	}
 	var matches []session
 	for _, s := range all {
-		if s.Archived || s.HerdrPane != pane || s.HerdrSocket != sock || s.HerdrSocketIdentity != sockID || s.RunToken == "" {
+		if s.Archived || s.HerdrPane != origin.Pane || s.HerdrSocket != origin.Socket || s.HerdrSocketIdentity != origin.SocketIdentity || s.RunToken == "" {
 			continue
 		}
 		// Require an active process group bound to this pane (do not accept

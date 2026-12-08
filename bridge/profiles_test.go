@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -107,12 +108,17 @@ func TestProfileContractExistingAndLegacy(t *testing.T) {
 		t.Fatalf("existing: %+v %v", env, err)
 	}
 	a := mustProfile(t, h, "A")
-	records := []session{{Version: 2, ID: "old", CLI: "codex", CodexHome: dir}, {Version: 2, ID: "bound", CLI: "codex", Profile: &req.Binding}, {Version: 2, ID: "other", CLI: "codex", Profile: ptrProfileBinding(bindingFor(a))}}
+	boundID := strings.Repeat("b", 32)
+	records := []session{
+		{Version: 2, ID: strings.Repeat("a", 32), CLI: "codex", CodexHome: dir},
+		{Version: 2, ID: boundID, CLI: "codex", Profile: &req.Binding},
+		{Version: 2, ID: strings.Repeat("c", 32), CLI: "codex", Profile: ptrProfileBinding(bindingFor(a))},
+	}
 	if err := withSessions(func([]session) ([]session, error) { return records, nil }); err != nil {
 		t.Fatal(err)
 	}
 	scoped, err := h.ProfileSessions(req)
-	if err != nil || len(scoped) != 1 || scoped[0].ID != "bound" {
+	if err != nil || len(scoped) != 1 || scoped[0].ID != boundID {
 		t.Fatalf("scope: %+v %v", scoped, err)
 	}
 	var roundTrip []session

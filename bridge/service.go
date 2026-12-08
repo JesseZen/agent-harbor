@@ -743,20 +743,28 @@ func (h harborService) provisionClaudeDraft(d sessionDraft) (sessionDraft, error
 	return d, ErrProfileIdentity
 }
 func (h harborService) Create(d sessionDraft) (session, error) {
+	creation, err := h.prepareSessionCreation(d)
+	if err != nil {
+		return session{}, err
+	}
+	return saveSessionCreationDirect(creation)
+}
+
+func (h harborService) prepareSessionCreation(d sessionDraft) (sessionCreation, error) {
 	if d.Client == agyIntegrationTarget {
-		return session{}, errors.New("use canonical client kind \"agy\" instead of \"antigravity_cli\"")
+		return sessionCreation{}, errors.New("use canonical client kind \"agy\" instead of \"antigravity_cli\"")
 	}
 	if d.Client != "" && d.Client != "codex" && d.Client != claudeClient && d.Connection == "magpie" {
 		if d.Client == agyClient {
-			return session{}, errors.New("Antigravity CLI sessions support Native connection only; Magpie routing is disabled")
+			return sessionCreation{}, errors.New("Antigravity CLI sessions support Native connection only; Magpie routing is disabled")
 		}
-		return session{}, errors.New("additional client Magpie isolation unproven; choose native configuration")
+		return sessionCreation{}, errors.New("additional client Magpie isolation unproven; choose native configuration")
 	}
 	if d.Profile == nil {
 		if d.Client == agyClient || d.Client == claudeClient {
 			b, err := h.ensureNativeClientBinding(d.Client)
 			if err != nil {
-				return session{}, err
+				return sessionCreation{}, err
 			}
 			d.Profile = &b
 		} else {
@@ -766,7 +774,7 @@ func (h harborService) Create(d sessionDraft) (session, error) {
 			}
 			p, err := h.EnsureProfiles()
 			if err != nil {
-				return session{}, err
+				return sessionCreation{}, err
 			}
 			b, err := bindingOf(p, client)
 			if err != nil && client == "codex" {
@@ -777,35 +785,33 @@ func (h harborService) Create(d sessionDraft) (session, error) {
 				}
 			}
 			if err != nil {
-				return session{}, err
+				return sessionCreation{}, err
 			}
 			d.Profile = &b
 		}
 	}
 	d, err := h.Draft(d)
 	if err != nil {
-		return session{}, err
+		return sessionCreation{}, err
 	}
-	address := ""
 	var selected *magpieInstance
 	if d.Connection == "magpie" {
 		registry, err := loadMagpieRegistry()
 		if err != nil {
-			return session{}, err
+			return sessionCreation{}, err
 		}
 		instance, ok := registry.find(d.Instance)
 		if !ok {
-			return session{}, errors.New("Magpie instance not found")
+			return sessionCreation{}, errors.New("Magpie instance not found")
 		}
-		address = instance.Address
 		if d.ResponsesLiteModel != "" {
-			if err := requireMagpieResponsesLite(address, d.ResponsesLiteModel); err != nil {
-				return session{}, err
+			if err := requireMagpieResponsesLite(instance.Address, d.ResponsesLiteModel); err != nil {
+				return sessionCreation{}, err
 			}
 		}
 		selected = &instance
 	}
-	return createSessionIntent(d, address, selected)
+	return prepareSessionIntent(d, selected)
 }
 func (harborService) Start(a sessionApproval) error {
 	if !a.Confirmed {

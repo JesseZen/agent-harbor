@@ -290,6 +290,12 @@ Session set before making it active again. New Session changes, including Pin
 and Archive, commit together. Workspaces using the previous JSON store
 continue to support running writers from earlier releases.
 
+The New Session popup and `ah new` use the workspace service to create a
+Session. The service commits the new record and creation receipt in the same
+SQLite transaction before the caller launches the client. If the response is
+interrupted, retrying that operation returns the original receipt without
+creating a second record. The same operation ID cannot submit a changed draft.
+
 Live Session lookups use the Session ID index. The recent list sorts by last
 recorded activity, falls back to creation time when activity is unknown, and
 preserves saved order for equal timestamps. For managed Codex runs, Harbor

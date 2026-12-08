@@ -19,6 +19,13 @@ func main() {
 }
 
 func main1(args []string) int {
+	if len(args) > 0 && args[0] == attachedClientCommand {
+		if err := runAttachedClient(args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
+	}
 	normalizeHerdrBinPath()
 	if len(args) > 0 && args[0] == "_backup-plugin-oci" {
 		return ociplugin.RunCLI(args[1:], os.Stdin, os.Stdout, os.Stderr)

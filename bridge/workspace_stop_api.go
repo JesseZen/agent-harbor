@@ -36,16 +36,17 @@ const (
 	stopFailed           = "failed"
 )
 
-var errWorkspaceStopMissing = errors.New("session stop operation not found")
+var errWorkspaceStopMissing = errors.New("Session operation not found")
 
 type workspaceStopRequest struct {
-	ID          string                `json:"operation_id"`
-	Session     session               `json:"session"`
-	Observation *runtimeObservation   `json:"observation,omitempty"`
-	HerdrSocket string                `json:"herdr_socket,omitempty"`
-	Kind        string                `json:"kind"`
-	Reconfigure *workspaceReconfigure `json:"reconfigure,omitempty"`
-	Launch      *workspacePaneLaunch  `json:"launch,omitempty"`
+	ID          string                   `json:"operation_id"`
+	Session     session                  `json:"session"`
+	Observation *runtimeObservation      `json:"observation,omitempty"`
+	HerdrSocket string                   `json:"herdr_socket,omitempty"`
+	Kind        string                   `json:"kind"`
+	Reconfigure *workspaceReconfigure    `json:"reconfigure,omitempty"`
+	Launch      *workspacePaneLaunch     `json:"launch,omitempty"`
+	Attached    *workspaceAttachedLaunch `json:"attached,omitempty"`
 }
 
 type workspaceReconfigure struct {
@@ -63,6 +64,7 @@ type workspaceStopStatus struct {
 	Error     string                    `json:"error,omitempty"`
 	Result    *sessionReconfigureResult `json:"result,omitempty"`
 	Pane      *paneLaunchResult         `json:"pane,omitempty"`
+	Attached  *workspaceAttachedRun     `json:"attached,omitempty"`
 }
 
 type workspaceStopJob struct {
@@ -84,10 +86,7 @@ func (req workspaceStopRequest) fingerprint() (string, error) {
 		return "", errors.New("a Session operation requires a reviewed Session")
 	}
 	if req.Kind == paneLaunchKind {
-		if req.Launch == nil || req.Reconfigure != nil || req.HerdrSocket == "" {
-			return "", errors.New("launch requires the reviewed Session and managed Herdr workspace")
-		}
-		if err := req.Launch.validate(req.Session); err != nil {
+		if err := req.validateLaunch(); err != nil {
 			return "", err
 		}
 	} else if err := req.validateStop(); err != nil {
@@ -103,7 +102,7 @@ func (req workspaceStopRequest) fingerprint() (string, error) {
 }
 
 func (req workspaceStopRequest) validateStop() error {
-	if req.Session.RunToken == "" || req.Session.ProcessGroup <= 1 || req.Launch != nil {
+	if req.Session.RunToken == "" || req.Session.ProcessGroup <= 1 || req.Launch != nil || req.Attached != nil {
 		return errors.New("a stop operation requires a reviewed active Session and run")
 	}
 	switch req.Kind {
@@ -221,7 +220,7 @@ func enqueueWorkspaceStop(root string, req workspaceStopRequest) (workspaceStopS
 			err := tx.QueryRow(`SELECT id FROM session_stop_jobs
 				WHERE session_id = ? AND phase NOT IN ('completed', 'failed')`, req.Session.ID).Scan(&active)
 			if err == nil {
-				return fmt.Errorf("this Session already has stop operation %s", active)
+				return fmt.Errorf("this Session already has active operation %s", active)
 			}
 			if !errors.Is(err, sql.ErrNoRows) {
 				return err
@@ -234,8 +233,12 @@ func enqueueWorkspaceStop(root string, req workspaceStopRequest) (workspaceStopS
 				return errors.New("Session changed. Review the operation again")
 			}
 			now := time.Now().UTC().Truncate(time.Millisecond)
-			_, err = tx.Exec(`INSERT INTO session_stop_jobs (id, session_set, session_id, request, request_hash, phase, created_ms)
-				VALUES (?, ?, ?, ?, ?, ?, ?)`, req.ID, set, req.Session.ID, raw, digest, stopQueued, now.UnixMilli())
+			var deadline int64
+			if req.Attached != nil {
+				deadline = now.Add(attachedLaunchTimeout).UnixMilli()
+			}
+			_, err = tx.Exec(`INSERT INTO session_stop_jobs (id, session_set, session_id, request, request_hash, phase, created_ms, deadline_ms)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, req.ID, set, req.Session.ID, raw, digest, stopQueued, now.UnixMilli(), deadline)
 			if err == nil {
 				status = workspaceStopStatus{ID: req.ID, SessionID: req.Session.ID, Kind: req.Kind, Phase: stopQueued, CreatedAt: now}
 			}
@@ -243,7 +246,7 @@ func enqueueWorkspaceStop(root string, req workspaceStopRequest) (workspaceStopS
 		})
 	})
 	if err == nil && !live {
-		err = errors.New("stopping a Session through the workspace service requires SQLite")
+		err = errors.New("Session operations require a SQLite workspace")
 	}
 	return status, err
 }
@@ -296,7 +299,7 @@ func queryWorkspaceSessionJob(tx *sql.Tx, id string, launch *bool) (workspaceSto
 	if launch != nil && *launch != (job.Kind == paneLaunchKind) {
 		return workspaceStopJob{}, errWorkspaceStopMissing
 	}
-	if job.Kind == paneLaunchKind && job.request.Launch == nil {
+	if job.Kind == paneLaunchKind && (job.request.Launch == nil) == (job.request.Attached == nil) {
 		return job, errors.New("launch is missing its reviewed options")
 	}
 	if job.Kind == reconfigureKind && job.request.Reconfigure == nil {
@@ -322,10 +325,18 @@ func queryWorkspaceSessionJob(tx *sql.Tx, id string, launch *bool) (workspaceSto
 		job.Result = &sessionReconfigureResult{Session: *job.saved, Restarted: true, Pane: *job.pane}
 	}
 	if job.Kind == paneLaunchKind && job.Phase == stopCompleted {
-		if job.pane == nil {
+		switch {
+		case job.request.Attached != nil:
+			if job.saved == nil || job.saved.ProcessGroup <= 1 || job.saved.RunnerPID != job.request.Attached.RunnerPID ||
+				job.saved.RunToken != workspaceLaunchRunToken(job.ID) {
+				return job, errors.New("attached launch completion is missing its run")
+			}
+			job.Attached = &workspaceAttachedRun{RunnerPID: job.saved.RunnerPID, ProcessGroup: job.saved.ProcessGroup}
+		case job.pane == nil:
 			return job, errors.New("launch completion is missing its pane")
+		default:
+			job.Pane = job.pane
 		}
-		job.Pane = job.pane
 	}
 	job.CreatedAt = time.UnixMilli(created).UTC()
 	if deadline != 0 {
@@ -363,7 +374,7 @@ func requestWorkspaceSessionJob(ctx context.Context, endpoint, id string, req *w
 		return workspaceStopStatus{}, errors.New(reply.Error)
 	}
 	if !validID(reply.Job.ID) || id != "" && reply.Job.ID != id {
-		return workspaceStopStatus{}, errors.New("workspace service returned a different stop operation")
+		return workspaceStopStatus{}, errors.New("workspace service returned a different Session operation")
 	}
 	return reply.Job, nil
 }

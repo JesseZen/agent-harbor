@@ -813,7 +813,13 @@ func (h harborService) prepareSessionCreation(d sessionDraft) (sessionCreation, 
 	}
 	return prepareSessionIntent(d, selected)
 }
-func (harborService) Start(a sessionApproval) error {
+func (h harborService) Start(a sessionApproval) error {
+	return h.start(a, false)
+}
+func (h workspaceAppService) Start(a sessionApproval) error {
+	return h.start(a, true)
+}
+func (harborService) start(a sessionApproval, workspace bool) error {
 	if !a.Confirmed {
 		return errors.New("start cancelled")
 	}
@@ -826,9 +832,15 @@ func (harborService) Start(a sessionApproval) error {
 	if a.Session.CodexSessionID != "" || a.Session.Conversation != nil || len(a.Session.Reassociations) > 0 {
 		return errors.New("existing conversation intent; use reassociate to review legacy identity, then resume")
 	}
-	return launchWithSelection(a.Session, newConversation, a.OverrideReason, nil, nil, a.claudeGatewayKey)
+	return launchSession(a.Session, newConversation, a.OverrideReason, nil, nil, a.claudeGatewayKey, workspace)
 }
-func (harborService) Resume(a sessionApproval) error {
+func (h harborService) Resume(a sessionApproval) error {
+	return h.resume(a, false)
+}
+func (h workspaceAppService) Resume(a sessionApproval) error {
+	return h.resume(a, true)
+}
+func (harborService) resume(a sessionApproval, workspace bool) error {
 	if !a.Confirmed {
 		return errors.New("recovery cancelled")
 	}
@@ -839,9 +851,9 @@ func (harborService) Resume(a sessionApproval) error {
 		return err
 	}
 	if a.DevelopmentQuery || a.Session.Conversation != nil && a.Session.Conversation.Provenance == "reviewed-compatibility" {
-		return launchQuery(a)
+		return launchQuery(a, workspace)
 	}
-	return launchWithSelection(a.Session, resumeConversation, a.OverrideReason, nil, nil, a.claudeGatewayKey)
+	return launchSession(a.Session, resumeConversation, a.OverrideReason, nil, nil, a.claudeGatewayKey, workspace)
 }
 func (h harborService) Rename(id, name string) error {
 	v, _, err := currentRuntime(id)

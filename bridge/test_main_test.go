@@ -13,6 +13,9 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == attachedClientCommand {
+		os.Exit(main1(os.Args[1:]))
+	}
 	if pidFile := os.Getenv("AH_MANAGED_READY_FIXTURE"); pidFile != "" {
 		if len(os.Args) > 1 && os.Args[1] == "serve" {
 			if err := os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {

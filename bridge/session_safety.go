@@ -88,42 +88,47 @@ func beginRun(expected session, kind launchKind, plan runPlan) error {
 			if all[i].ID != expected.ID {
 				continue
 			}
-			s := &all[i]
-			if !sameSession(*s, expected) {
-				return nil, errors.New("session changed; review its details again")
-			}
-			if s.Archived {
-				return nil, errors.New("session is archived; unarchive it before starting or resuming")
-			}
-			if processGroupActive(s.ProcessGroup) {
-				return nil, errors.New("a previous session process is still running or closing")
-			}
-			if kind == newConversation && s.Started {
-				return nil, errors.New("session was already started; use explicit recovery")
-			}
-			if kind == resumeConversation && s.Recovery != "ready" {
-				return nil, errors.New("session identity needs verification before recovery")
-			}
-			for _, other := range all {
-				if kind == resumeConversation && other.ID != s.ID && ((s.CodexSessionID != "" && other.CodexSessionID == s.CodexSessionID) || (s.Conversation != nil && other.Conversation != nil && s.Conversation.Reference == other.Conversation.Reference)) && (processGroupActive(other.ProcessGroup) || sessionLaunchPending(other)) {
-					return nil, errors.New("this conversation is still running in another session")
-				}
-			}
-			s.Started, s.ProcessGroup = true, 0
-			s.StopRequested = false
-			now := time.Now().UTC()
-			s.LastStartedAt = &now
-			s.RunToken, s.CodexHome = plan.Token, plan.Home
-			if s.Conversation != nil {
-				s.Conversation.LiveReference = nil
-			}
-			if s.CodexSessionID != "" {
-				s.Recovery = "needs_review"
-			}
-			return all, nil
+			return all, applySessionRun(&all[i], expected, kind, plan, all)
 		}
 		return nil, errors.New("session not found")
 	})
+}
+
+func applySessionRun(s *session, expected session, kind launchKind, plan runPlan, claimants []session) error {
+	if !sameSession(*s, expected) {
+		return errors.New("session changed; review its details again")
+	}
+	if s.Archived {
+		return errors.New("session is archived; unarchive it before starting or resuming")
+	}
+	if processGroupActive(s.ProcessGroup) {
+		return errors.New("a previous session process is still running or closing")
+	}
+	if kind == newConversation && s.Started {
+		return errors.New("session was already started; use explicit recovery")
+	}
+	if kind == resumeConversation {
+		if s.Recovery != "ready" {
+			return errors.New("session identity needs verification before recovery")
+		}
+		for _, other := range claimants {
+			if other.ID != s.ID && ((s.CodexSessionID != "" && other.CodexSessionID == s.CodexSessionID) ||
+				(s.Conversation != nil && other.Conversation != nil && s.Conversation.Reference == other.Conversation.Reference)) &&
+				(processGroupActive(other.ProcessGroup) || sessionLaunchPending(other)) {
+				return errors.New("this conversation is still running in another session")
+			}
+		}
+	}
+	now := time.Now().UTC()
+	s.Started, s.ProcessGroup, s.StopRequested = true, 0, false
+	s.LastStartedAt, s.RunToken, s.CodexHome = &now, plan.Token, plan.Home
+	if s.Conversation != nil {
+		s.Conversation.LiveReference = nil
+	}
+	if s.CodexSessionID != "" {
+		s.Recovery = "needs_review"
+	}
+	return nil
 }
 
 // The client never started or was reaped before startup could be confirmed.

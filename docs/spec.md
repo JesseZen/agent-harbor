@@ -32,6 +32,12 @@ review before another launch. `ah workspace launch-status [OPERATION_ID]`
 reads the operation locally or via `--machine`. Startup and a verified client
 Conversation report remain separate milestones.
 
+When a launch uses the caller's terminal, the workspace service reserves it
+for that runner. The client receives the caller's terminal after Harbor
+commits the process group and launch receipt together. If the caller exits
+before committing, the waiting process exits without executing the client.
+`ah workspace launch-status` returns the saved run for an attached launch.
+
 Use documented upstream integration interfaces. Unsupported operations must be presented clearly. Keep user credentials and conversations out of logs and test fixtures.
 
 Before a managed Codex launch, Harbor checks Herdr's identity integration in the

@@ -80,6 +80,12 @@ func processWorkspaceStop(ctx context.Context, root, id string, effects *workspa
 		case stopCompleted, stopFailed:
 			return nil
 		case stopQueued:
+			if job.request.Attached != nil {
+				if err := reconcileWorkspaceAttachedLaunch(ctx, root, job); err != nil {
+					return err
+				}
+				continue
+			}
 			var err error
 			if job.Kind == paneLaunchKind {
 				err = prepareWorkspacePaneLaunch(ctx, root, job)

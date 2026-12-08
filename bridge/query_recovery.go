@@ -167,7 +167,7 @@ func queryResume(s session) (*resumeCommandPlan, error) {
 	}
 	return &plan, nil
 }
-func launchQuery(a sessionApproval) error {
+func launchQuery(a sessionApproval, workspace bool) error {
 	if err := queryReferenceCheck(a.Session); err != nil {
 		return err
 	}
@@ -196,5 +196,5 @@ func launchQuery(a sessionApproval) error {
 	if err != nil {
 		return err
 	}
-	return launchWithSelection(a.Session, resumeConversation, a.OverrideReason, plan, a.MagpieSelection, a.claudeGatewayKey)
+	return launchSession(a.Session, resumeConversation, a.OverrideReason, plan, a.MagpieSelection, a.claudeGatewayKey, workspace)
 }

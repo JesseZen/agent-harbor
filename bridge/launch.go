@@ -22,6 +22,9 @@ func launchWithPlan(s session, kind launchKind, overrideReason string, query *re
 	return launchWithSelection(s, kind, overrideReason, query, nil, "")
 }
 func launchWithSelection(s session, kind launchKind, overrideReason string, query *resumeCommandPlan, selection *codexSelection, gatewayKey string) error {
+	return launchSession(s, kind, overrideReason, query, selection, gatewayKey, false)
+}
+func launchSession(s session, kind launchKind, overrideReason string, query *resumeCommandPlan, selection *codexSelection, gatewayKey string, workspace bool) error {
 	resultPath := recoveryHandshakePath()
 	operation := os.Getenv(workspacePaneLaunchEnv)
 	if operation != "" && !validID(operation) {
@@ -254,6 +257,13 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 	if err != nil {
 		return err
 	}
+	attached := workspace && operation == "" && confirmation.path == "" && resultPath == ""
+	if attached {
+		operation, err = opaqueProfileID()
+		if err != nil {
+			return err
+		}
+	}
 	if operation != "" {
 		plan.Token, plan.Operation = workspaceLaunchRunToken(operation), operation
 	}
@@ -429,7 +439,11 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 	if err := confirmation.check(); err != nil {
 		return err
 	}
-	if err := beginRun(s, kind, plan); err != nil {
+	if attached {
+		if err := reserveWorkspaceAttachedLaunch(s, kind, plan.Operation); err != nil {
+			return err
+		}
+	} else if err := beginRun(s, kind, plan); err != nil {
 		return err
 	}
 	version := slArgs.version
@@ -453,15 +467,21 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 		}
 	}()
 	var restore func()
+	var gate *os.File
 	if err = confirmation.check(); err == nil {
-		if plan.Operation != "" {
+		if plan.Operation != "" && !attached {
 			err = authorizeWorkspaceSessionLaunch(s, plan.Operation, kind)
 		}
-		if err == nil {
+		if err == nil && attached {
+			restore, gate, err = startAttachedSessionClient(cmd)
+		} else if err == nil {
 			restore, err = startSessionClient(cmd)
 		}
 	}
 	if err != nil {
+		if attached {
+			return finishFailedWorkspaceAttachedLaunch(plan.Operation, err)
+		}
 		if rollbackErr := undoFailedStart(s, plan, nil); rollbackErr != nil {
 			return errors.Join(err, fmt.Errorf("could not restore session state: %w", rollbackErr))
 		}
@@ -496,7 +516,9 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 		started = *current
 		return nil
 	}
-	if plan.Operation != "" {
+	if attached {
+		err = commitWorkspaceAttachedLaunch(s, kind, plan, updateStarted)
+	} else if plan.Operation != "" {
 		err = commitWorkspacePaneLaunch(s, plan.Operation, kind, updateStarted)
 	} else {
 		var root string
@@ -506,12 +528,22 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 		}
 	}
 	if err != nil {
+		if gate != nil {
+			gate.Close()
+		}
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		_ = cmd.Wait()
 		restore()
+		if attached {
+			return finishFailedWorkspaceAttachedLaunch(plan.Operation, err)
+		}
 		return errors.Join(err, undoFailedStart(s, plan, nil))
 	}
-	if plan.Operation != "" {
+	var releaseErr error
+	if attached {
+		_, releaseErr = gate.Write([]byte{1})
+		gate.Close()
+	} else if plan.Operation != "" {
 		_ = confirmation.report(nil)
 	} else if confirmation.path != "" {
 		if err := confirmStartedPane(confirmation, cmd, restore, func() error {
@@ -537,7 +569,7 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 			fmt.Fprintln(os.Stderr, "Harbor could not update the sidebar connection label; inspect session details.")
 		}
 	}
-	err = cmd.Wait()
+	err = errors.Join(releaseErr, cmd.Wait())
 	restore()
 	{
 		if captureErr := finishCapture(); captureErr != nil {

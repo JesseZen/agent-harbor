@@ -235,55 +235,81 @@ func TestBackupCoreAGYConversationWALPreventsMixedCheckpoint(t *testing.T) {
 	}
 }
 
-func TestBackupCoreAGYClosedWALDatabase(t *testing.T) {
-	dir, root, cfg := backupTestWorkspaceSetup(t)
-	t.Setenv("AGENT_HARBOR_SQLITE3_BIN", "")
-	cfg.IncludeExistingClients = true
-	home := filepath.Join(dir, "agy-home")
-	database := filepath.Join(home, ".gemini", "antigravity-cli", "conversations", "fixture.db")
-	if err := os.MkdirAll(filepath.Dir(database), 0700); err != nil {
-		t.Fatal(err)
-	}
-	writer, err := sql.Open("sqlite3", database)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, initErr := writer.Exec(`PRAGMA journal_mode=WAL; CREATE TABLE history(value); INSERT INTO history VALUES ('saved turn');`)
-	if err := errors.Join(initErr, writer.Close()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(database + "-wal"); !os.IsNotExist(err) {
-		t.Fatalf("fixture must begin without a WAL file: %v", err)
-	}
-	original := backupTestRead(t, database)
-	identity, err := profileDirectory(home, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	backupTestRegistry(t, root, []profile{{ID: backupTestProfile, Kind: profileExisting, Clients: []profileClientHome{{
-		ID: backupTestEnvironment, Client: agyClient, Home: home, HomeIdentity: identity,
-	}}}})
-	var manifest backupManifest
-	cleanup, err := stageBackup(t.Context(), root, cfg, backupRunOptions{}, &manifest)
-	defer cleanup()
-	if err != nil || len(manifest.ExistingClients) != 1 || manifest.ExistingClients[0].Incomplete {
-		t.Fatalf("stage a closed Antigravity database: %v / %v", manifest.ExistingClients, err)
-	}
-	if !bytes.Equal(backupTestRead(t, database), original) {
-		t.Fatal("backup changed the original database bytes")
-	}
-	dest := filepath.Join(manifest.StageHarborPath, manifest.ExistingClients[0].StageRelPath,
-		"home", ".gemini", "antigravity-cli", "conversations", "fixture.db")
-	uri := url.URL{Scheme: "file", Path: dest, RawQuery: "immutable=1"}
-	copy, err := sql.Open("sqlite3", uri.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer copy.Close()
-	var value string
-	if err := copy.QueryRow("SELECT value FROM history").Scan(&value); err != nil || value != "saved turn" {
-		t.Fatalf("read saved turn from checkpoint: %q / %v", value, err)
-	}
+func FuzzBackupCoreAGYDatabaseKeepsCommittedTurns(f *testing.F) {
+	f.Add([]byte("saved turn"), false)
+	f.Add([]byte("活跃会话's turn"), true)
+	f.Fuzz(func(t *testing.T, turn []byte, liveWriter bool) {
+		dir, root, cfg := backupTestWorkspaceSetup(t)
+		t.Setenv("AGENT_HARBOR_SQLITE3_BIN", "")
+		cfg.IncludeExistingClients = true
+		home := filepath.Join(dir, "agy-home")
+		database := filepath.Join(home, ".gemini", "antigravity-cli", "conversations", "fixture.db")
+		if err := os.MkdirAll(filepath.Dir(database), 0700); err != nil {
+			t.Fatal(err)
+		}
+		writer, err := sql.Open("sqlite3", database)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer writer.Close()
+		if _, err := writer.Exec(`PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE history(value);`); err != nil {
+			t.Fatal(err)
+		}
+		committed := string(turn[:min(len(turn), 4096)])
+		if _, err := writer.Exec(`INSERT INTO history VALUES (?)`, committed); err != nil {
+			t.Fatal(err)
+		}
+		if liveWriter {
+			tx, err := writer.BeginTx(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if _, err := tx.Exec(`INSERT INTO history VALUES ('uncommitted turn')`); err != nil {
+				t.Fatal(err)
+			}
+			if info, err := os.Stat(database + "-wal"); err != nil || info.Size() == 0 {
+				t.Fatalf("live fixture requires a nonempty WAL: %v", err)
+			}
+		} else {
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(database + "-wal"); !os.IsNotExist(err) {
+				t.Fatalf("closed fixture must begin without a WAL: %v", err)
+			}
+		}
+		original := backupTestRead(t, database)
+		identity, err := profileDirectory(home, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		backupTestRegistry(t, root, []profile{{ID: backupTestProfile, Kind: profileExisting, Clients: []profileClientHome{{
+			ID: backupTestEnvironment, Client: agyClient, Home: home, HomeIdentity: identity,
+		}}}})
+		var manifest backupManifest
+		cleanup, err := stageBackup(t.Context(), root, cfg, backupRunOptions{}, &manifest)
+		defer cleanup()
+		if err != nil || len(manifest.ExistingClients) != 1 || manifest.ExistingClients[0].Incomplete {
+			t.Fatalf("stage an Antigravity database: %v / %v", manifest.ExistingClients, err)
+		}
+		if !bytes.Equal(backupTestRead(t, database), original) {
+			t.Fatal("backup changed the original database bytes")
+		}
+		dest := filepath.Join(manifest.StageHarborPath, manifest.ExistingClients[0].StageRelPath,
+			"home", ".gemini", "antigravity-cli", "conversations", "fixture.db")
+		uri := url.URL{Scheme: "file", Path: dest, RawQuery: "immutable=1"}
+		copy, err := sql.Open("sqlite3", uri.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer copy.Close()
+		var rows int
+		var value string
+		if err := copy.QueryRow("SELECT count(*), min(value) FROM history").Scan(&rows, &value); err != nil || rows != 1 || value != committed {
+			t.Fatalf("checkpoint rows: %d, saved turn: %q, wanted: %q, error: %v", rows, value, committed, err)
+		}
+	})
 }
 
 func TestBackupCoreProjectAndProfileStaging(t *testing.T) {

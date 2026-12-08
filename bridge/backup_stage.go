@@ -465,31 +465,40 @@ func (s backupStager) stageProfiles(profiles []profile, m *backupManifest) error
 			return errors.New("invalid Profile ID in backup workspace")
 		}
 		summary := backupProfileSummary{ID: p.ID, Name: p.Name, Kind: p.Kind, Clients: []string{}}
-		var allowed []string
 		for _, client := range p.Clients {
 			summary.Clients = append(summary.Clients, client.Client)
-			allowed = append(allowed, client.Home, client.SQLite)
 		}
 		m.Profiles = append(m.Profiles, summary)
-		if p.Kind == profileIsolated {
-			source := filepath.Join(s.root, "profiles", p.ID)
-			paths := s.controlledPaths(allowed...)
-			if !s.cfg.IncludeCredentials {
-				paths.add(filepath.Join(source, "codex", "accounts"))
-			}
-			ok, err := s.copyTree(source, filepath.Join(s.stage, "profiles", p.ID), paths, true, false)
-			if err != nil {
-				return err
-			}
-			if !ok {
-				return fmt.Errorf("isolated Profile %s directory is unavailable", p.ID)
-			}
+		if err := s.stageConsistentProfile(p, m); err != nil {
+			return err
 		}
-		if p.Kind == profileExisting && s.cfg.IncludeExistingClients {
-			for _, client := range p.Clients {
-				if err := s.stageExistingClient(p.ID, client, m); err != nil {
-					return err
-				}
+	}
+	return nil
+}
+
+func (s backupStager) stageProfilePayload(p profile, m *backupManifest) error {
+	if p.Kind == profileIsolated {
+		var allowed []string
+		for _, client := range p.Clients {
+			allowed = append(allowed, client.Home, client.SQLite)
+		}
+		source := filepath.Join(s.root, "profiles", p.ID)
+		paths := s.controlledPaths(allowed...)
+		if !s.cfg.IncludeCredentials {
+			paths.add(filepath.Join(source, "codex", "accounts"))
+		}
+		ok, err := s.copyTree(source, filepath.Join(s.stage, "profiles", p.ID), paths, true, false)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("isolated Profile %s directory is unavailable", p.ID)
+		}
+	}
+	if p.Kind == profileExisting && s.cfg.IncludeExistingClients {
+		for _, client := range p.Clients {
+			if err := s.stageExistingClient(p.ID, client, m); err != nil {
+				return err
 			}
 		}
 	}

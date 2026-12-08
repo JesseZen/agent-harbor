@@ -151,6 +151,57 @@ func TestBackupCoreProfileChangesPreventMixedCheckpoint(t *testing.T) {
 	}
 }
 
+func TestBackupCoreNativeHistoryChangesDoNotPublishMixedCheckpoint(t *testing.T) {
+	for _, always := range []bool{false, true} {
+		name := "retry captures a stable Profile"
+		if always {
+			name = "continuing writes reject the checkpoint"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir, root, cfg := backupTestWorkspaceSetup(t)
+			profileRoot := filepath.Join(root, "profiles", backupTestProfile)
+			home, db := filepath.Join(profileRoot, "codex"), filepath.Join(profileRoot, "sqlite")
+			transcript := filepath.Join(home, "sessions", "rollout-fixture.jsonl")
+			const first, next = "{\"type\":\"first\"}\n", "{\"type\":\"next\"}\n"
+			backupTestWrite(t, transcript, first, 0600)
+			backupTestWrite(t, filepath.Join(db, "state_5.sqlite"), "fixture database", 0600)
+			backupTestRegistry(t, root, []profile{{ID: backupTestProfile, Kind: profileIsolated, Clients: []profileClientHome{{
+				ID: backupTestEnvironment, Client: "codex", Home: home, SQLite: db,
+			}}}})
+			marker := filepath.Join(dir, "once")
+			mutate := "printf '%s' " + shellQuote(next) + " >> " + shellQuote(transcript) + "\n"
+			if !always {
+				mutate = "if [ ! -e " + shellQuote(marker) + " ]; then\n" + mutate + ": > " + shellQuote(marker) + "\nfi\n"
+			}
+			sqlite := filepath.Join(dir, "sqlite3-fixture")
+			writeExecScript(t, sqlite, "#!/bin/sh\n"+mutate)
+			t.Setenv("AGENT_HARBOR_SQLITE3_BIN", sqlite)
+			var manifest backupManifest
+			cleanup, err := stageBackup(t.Context(), root, cfg, backupRunOptions{}, &manifest)
+			defer cleanup()
+			if always {
+				if err == nil || !strings.Contains(err.Error(), "native conversation history changed") {
+					t.Fatalf("mixed native history was accepted: %v", err)
+				}
+				if _, err := os.Stat(filepath.Join(manifest.StageHarborPath, "manifest.json")); !os.IsNotExist(err) {
+					t.Fatalf("a mixed checkpoint has a staged manifest: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			relative, err := filepath.Rel(root, transcript)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := string(backupTestRead(t, filepath.Join(manifest.StageHarborPath, relative))); got != first+next {
+				t.Fatalf("retry staged stale history: %q", got)
+			}
+		})
+	}
+}
+
 func TestBackupCoreProjectAndProfileStaging(t *testing.T) {
 	dir, root, cfg := backupTestWorkspaceSetup(t)
 	project := filepath.Join(dir, "source")

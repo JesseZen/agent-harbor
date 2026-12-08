@@ -508,7 +508,8 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	if sessionSetErr != nil && !os.IsNotExist(sessionSetErr) {
 		return result, sessionSetErr
 	}
-	if target.mode == restoreCrossHost || sessionSetErr == nil {
+	useSessionSet := manifest.SessionStore == sessionCheckpointFormat || target.mode == restoreCrossHost || sessionSetErr == nil
+	if useSessionSet {
 		if err := stageRestoreSessionSet(ctx, root, next, projectBindings); err != nil {
 			return result, err
 		}
@@ -546,7 +547,7 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		}
 		return result, nil
 	}
-	if target.mode == restoreCrossHost || sessionSetErr == nil {
+	if useSessionSet {
 		if err := writeStateFile(filepath.Join(tx.stage, sessionSwitchPending), nil); err != nil {
 			return result, err
 		}

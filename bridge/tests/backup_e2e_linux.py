@@ -1884,10 +1884,12 @@ def main():
         # Verify directory identities pass `ah profiles list` and `ah sessions --json`.
         profiles_after_rb = json.loads(run_cmd([harbor_bin, "profiles", "list"], env_1, main_project).stdout)
         assert isinstance(profiles_after_rb, list) and any(p["id"] == profile_id for p in profiles_after_rb), profiles_after_rb
-        sessions_after_rb = json.loads(run_cmd([harbor_bin, "sessions", "--json"], env_1, main_project).stdout)
+        sessions_after_rb = json.loads(run_cmd([harbor_bin, "sessions", "--json", "--full"], env_1, main_project).stdout)
         rb_by_id = {s["id"]: s for s in sessions_after_rb}
         assert set(rb_by_id.keys()) == {codex_sess_id, claude_sess_id, magpie_sess_id}, rb_by_id
         assert rb_by_id[codex_sess_id]["name"] == "E2E Codex Local"
+        assert (bridge_1 / "session-set").exists() and not (bridge_1 / "sessions.json").exists()
+        assert rb_by_id[codex_sess_id]["project_id"] == run_with_creds["manifest"]["project_bindings"][str(main_project)]
         print(f"PASS Gate 5: Same-host Time Machine rollback verified (pre-rollback={pre_rb_id[:8]})", flush=True)
 
         # Publish a clean post-rollback snapshot as the source recovery point.

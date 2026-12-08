@@ -167,6 +167,7 @@ func serveWorkspace(ctx context.Context, root string, service workspaceRestoreSe
 	}
 	mux := workspaceRestoreHandler(service)
 	registerWorkspaceSessionQueries(mux, ctx)
+	registerWorkspaceSessionOperations(mux, ctx, root)
 	wake := make(chan struct{}, 1)
 	scheduleChanged := make(chan struct{}, 1)
 	backups := workspaceBackupQueue{environment: make(map[string]map[string]string)}

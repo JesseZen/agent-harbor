@@ -16,7 +16,11 @@ const (
 )
 
 func currentRuntime(id string) (sessionView, []sessionView, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+	return currentRuntimeContext(context.Background(), id)
+}
+
+func currentRuntimeContext(ctx context.Context, id string) (sessionView, []sessionView, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 	defer cancel()
 	views, err := (harborService{}).ListContext(ctx)
 	if err != nil {

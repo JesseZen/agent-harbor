@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -68,7 +69,11 @@ func editSessionRecord(root, id string, edit func(*session) error) error {
 
 // Manual metadata edits preserve the independent conversation and lifecycle times.
 func editSessionMetadata(root, id string, edit func(*session) error) error {
-	return editSessionRecord(root, id, func(s *session) error {
+	return editSessionRecord(root, id, trackSessionMetadataChange(edit))
+}
+
+func trackSessionMetadataChange(edit func(*session) error) func(*session) error {
+	return func(s *session) error {
 		before := *s
 		if err := edit(s); err != nil {
 			return err
@@ -80,7 +85,7 @@ func editSessionMetadata(root, id string, edit func(*session) error) error {
 			}
 		}
 		return nil
-	})
+	}
 }
 
 func validateSessionName(name string) error {
@@ -215,28 +220,29 @@ func (harborService) Archive(expected sessionView) error {
 		return err
 	}
 	defer lock.Close()
-	current, _, err := currentRuntime(expected.ID)
+	if err := reviewSessionArchive(context.Background(), expected.session); err != nil {
+		return err
+	}
+	return editSessionMetadata(root, expected.ID, func(s *session) error {
+		if err := setSessionArchived(s, expected.session, true); err != nil {
+			return err
+		}
+		return saveSessionOrganization(root, s)
+	})
+}
+
+func reviewSessionArchive(ctx context.Context, expected session) error {
+	current, _, err := currentRuntimeContext(ctx, expected.ID)
 	if err != nil {
 		return err
 	}
-	if !sameSession(current.session, expected.session) {
+	if !sameSession(current.session, expected) {
 		return errors.New("session changed; refresh and try again")
 	}
 	if reason := archiveBlockReason(current); reason != "" {
 		return errors.New(reason)
 	}
-	now := time.Now().UTC().Truncate(time.Millisecond)
-	return editSessionMetadata(root, expected.ID, func(s *session) error {
-		if !sameSession(*s, expected.session) {
-			return errors.New("session changed; refresh and try again")
-		}
-		if processGroupActive(s.ProcessGroup) {
-			return errors.New("session is still running; stop it before archiving")
-		}
-		s.Archived = true
-		s.ArchivedAt = &now
-		return saveSessionOrganization(root, s)
-	})
+	return nil
 }
 
 func (harborService) Unarchive(expected sessionView) error {
@@ -256,16 +262,30 @@ func (harborService) Unarchive(expected sessionView) error {
 	}
 	defer lock.Close()
 	return editSessionMetadata(root, expected.ID, func(s *session) error {
-		if !sameSession(*s, expected.session) {
-			return errors.New("session changed; refresh and try again")
+		if err := setSessionArchived(s, expected.session, false); err != nil {
+			return err
 		}
+		return saveSessionOrganization(root, s)
+	})
+}
+
+func setSessionArchived(s *session, expected session, archived bool) error {
+	if !sameSession(*s, expected) {
+		return errors.New("session changed; refresh and try again")
+	}
+	if !archived {
 		if !s.Archived {
 			return errors.New("session is not archived")
 		}
-		s.Archived = false
-		s.ArchivedAt = nil
-		return saveSessionOrganization(root, s)
-	})
+		s.Archived, s.ArchivedAt = false, nil
+		return nil
+	}
+	if processGroupActive(s.ProcessGroup) {
+		return errors.New("session is still running; stop it before archiving")
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	s.Archived, s.ArchivedAt = true, &now
+	return nil
 }
 
 func saveSessionOrganization(root string, s *session) error {

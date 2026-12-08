@@ -491,15 +491,22 @@ func startWorkspaceRestoreTestService(t *testing.T, root string) string {
 
 func startWorkspaceRestoreTestAPI(t *testing.T, root string, service workspaceRestoreService) string {
 	t.Helper()
+	socket, _ := startWorkspaceTestAPIWithStop(t, root, service)
+	return socket
+}
+
+func startWorkspaceTestAPIWithStop(t *testing.T, root string, service workspaceRestoreService) (string, func()) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- serveWorkspace(ctx, root, service) }()
-	t.Cleanup(func() {
+	stop := sync.OnceFunc(func() {
 		cancel()
 		if err := <-done; err != nil {
 			t.Errorf("workspace service exit: %v", err)
 		}
 	})
+	t.Cleanup(stop)
 	socket, err := workspaceServiceSocket(root)
 	if err != nil {
 		t.Fatal(err)
@@ -508,11 +515,11 @@ func startWorkspaceRestoreTestAPI(t *testing.T, root string, service workspaceRe
 		conn, err := net.DialTimeout("unix", socket, 100*time.Millisecond)
 		if err == nil {
 			conn.Close()
-			return socket
+			return socket, stop
 		}
 	}
 	t.Fatal("workspace service did not start")
-	return ""
+	return "", stop
 }
 
 func TestFreshRestoreDetachedCrashAndReceipt(t *testing.T) {

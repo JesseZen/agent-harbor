@@ -120,6 +120,12 @@ When a user actively stops a managed session (`Stop process` / `stop-session`, a
 
 Within `Active` (observed ordinary `Idle`/`Done`) and `Stopped` (ordinary confirmed-exited or never-started), unpinned non-attention records fold past 5 visible items behind `▸ Show N more` (`Enter` expands in place to `▾ Show less`; `z` collapses from deep inside an expanded group and returns focus to the action row). Pinned, attention-needing, and currently selected records are never auto-folded; External and Archived do not fold; search matches across folded records and refreshes preserve expansion and selection.
 
+Pin, unpin, archive and unarchive in a SQLite workspace are submitted to the
+workspace service. The Session edit and its operation receipt commit together.
+A retry with the same operation ID returns the existing success, even after
+a service restart. Reusing that ID for a different edit is rejected. Archive
+still checks the latest Herdr state and the reviewed Session before committing.
+
 Sessions lists and details, `ah sessions`, and `ah show` query the workspace
 service on its private socket. The same commands run against the selected
 workspace over SSH. The service validates the requested Herdr socket against

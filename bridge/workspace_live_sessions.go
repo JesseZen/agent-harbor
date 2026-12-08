@@ -414,35 +414,39 @@ func liveSessionActivityTimestamp(s session) any {
 
 func editLiveSessionRecord(root, set, id string, edit func(*session) error) error {
 	return writeWorkspaceState(root, func(tx *sql.Tx) error {
-		record, err := queryLiveSessionRecord(tx, set, id)
-		if err != nil {
-			return err
-		}
-		s, err := decodeLiveSession(id, record)
-		if err != nil {
-			return err
-		}
-		if err := edit(&s); err != nil {
-			return err
-		}
-		if s.ID != id {
-			return errors.New("session edits cannot change the session ID")
-		}
-		if err := normalizeSessionVersion(&s); err != nil {
-			return err
-		}
-		fields, err := decodeSessionExtras([]byte(record))
-		if err != nil {
-			return err
-		}
-		data, err := marshalSessionRecord(s, fields)
-		if err != nil || string(data) == record {
-			return err
-		}
-		_, err = tx.Exec("UPDATE live_sessions SET created_at = ?, last_activity_at = ?, record = ? WHERE session_set = ? AND id = ?",
-			liveSessionTimestamp(s.CreatedAt), liveSessionActivityTimestamp(s), string(data), set, id)
-		return err
+		return editLiveSessionInTx(tx, set, id, edit)
 	})
+}
+
+func editLiveSessionInTx(tx *sql.Tx, set, id string, edit func(*session) error) error {
+	record, err := queryLiveSessionRecord(tx, set, id)
+	if err != nil {
+		return err
+	}
+	s, err := decodeLiveSession(id, record)
+	if err != nil {
+		return err
+	}
+	if err := edit(&s); err != nil {
+		return err
+	}
+	if s.ID != id {
+		return errors.New("session edits cannot change the session ID")
+	}
+	if err := normalizeSessionVersion(&s); err != nil {
+		return err
+	}
+	fields, err := decodeSessionExtras([]byte(record))
+	if err != nil {
+		return err
+	}
+	data, err := marshalSessionRecord(s, fields)
+	if err != nil || string(data) == record {
+		return err
+	}
+	_, err = tx.Exec("UPDATE live_sessions SET created_at = ?, last_activity_at = ?, record = ? WHERE session_set = ? AND id = ?",
+		liveSessionTimestamp(s.CreatedAt), liveSessionActivityTimestamp(s), string(data), set, id)
+	return err
 }
 
 func applyLiveSessionRows(tx *sql.Tx, set string, records []session, extras map[string]map[string]json.RawMessage, old map[string]liveSessionRow) error {

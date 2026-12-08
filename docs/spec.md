@@ -280,7 +280,11 @@ continue to support running writers from earlier releases.
 
 Live Session lookups use the Session ID index. The recent list sorts by last
 recorded activity, falls back to creation time when activity is unknown, and
-preserves saved order for equal timestamps. Explicit name, pin, archive and
+preserves saved order for equal timestamps. For managed Codex runs, Harbor
+records the timestamp of a complete user-message event in the confirmed
+conversation for the current run. Forked and child rollouts can contain
+inherited events and are excluded from this activity observation. Changing
+conversations records a transition in its own history. Explicit name, pin, archive and
 client option changes record a separate metadata edit time. Repeating an
 unchanged edit preserves that timestamp. Backup checkpoints export the selected
 Session set, preserving its timestamps and excluding local workspace operations.

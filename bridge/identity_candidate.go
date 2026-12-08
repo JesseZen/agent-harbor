@@ -89,6 +89,8 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 	var conflictWarning string
 	var agyCapture agyIdentityCapture
 	finalReadUnresolved := false
+	var codexActivity codexActivityObserver
+	var activityCandidate session
 	update := func(ref *herdrIdentity, state string) (session, error) {
 		var nameCandidate session
 		err := withSessions(func(all []session) ([]session, error) {
@@ -296,6 +298,7 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 					s.Conversation.SocketIdentity = socketID
 					if s.CLI == "codex" && ref.Kind == "id" {
 						s.CodexSessionID = ref.Value
+						activityCandidate = *s
 					}
 					s.ConversationIDSource = "herdr-hook"
 					if !finishing || !agyApplyFinishingMismatch(s, agySnap) {
@@ -307,7 +310,6 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 						s.ReportedCodexID = ""
 						s.CandidateIDs = nil
 						s.Candidates = nil
-						s.LastActivityAt = &now
 						if startup != nil {
 							copy := *s.Conversation
 							startup = &copy
@@ -370,9 +372,15 @@ func candidateIdentityCapture(id, token, client string, startup *conversationEvi
 			finalReadUnresolved = true
 			state = "observation_unavailable"
 		}
+		activityCandidate = session{}
 		nameCandidate, updateErr := update(ref, state)
 		if updateErr != nil {
 			captureErr = updateErr
+		} else if activityCandidate.ID != "" {
+			at := codexActivity.latest(activityCandidate, time.Now())
+			if err := recordCodexUserActivity(activityCandidate, at); err != nil {
+				captureErr = err
+			}
 		}
 		if !finishing && err == nil {
 			if updateErr == nil && nameCandidate.ID != "" {

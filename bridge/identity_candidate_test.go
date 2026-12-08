@@ -222,9 +222,26 @@ func TestCandidateVerifiedInWindowSwitchFollowsAndRecordsHistory(t *testing.T) {
 	if len(gotB.Conversation.History) != 1 || gotB.Conversation.History[0].From.Value != idA || gotB.Conversation.History[0].To.Value != idB {
 		t.Fatalf("switch A->B history missing: %+v", gotB.Conversation.History)
 	}
+	if gotB.LastActivityAt != nil {
+		t.Fatal("changing the conversation incorrectly counted as a user message")
+	}
+	activityAt := time.Now().UTC()
+	rollout := filepath.Join(gotB.CodexHome, "sessions", "rollout-fixture-"+idB+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(rollout), 0700); err != nil {
+		t.Fatal(err)
+	}
+	lines := `{"type":"session_meta","payload":{"id":"` + idB + `"}}` + "\n" +
+		`{"type":"event_msg","timestamp":"` + activityAt.Format(time.RFC3339Nano) + `","payload":{"type":"user_message"}}` + "\n"
+	if err := os.WriteFile(rollout, []byte(lines), 0600); err != nil {
+		t.Fatal(err)
+	}
+	wait(func(s session) bool { return s.LastActivityAt != nil && s.LastActivityAt.Equal(activityAt) })
 
 	writeReport(idC)
 	gotC := wait(func(s session) bool { return s.CodexSessionID == idC && s.Recovery == "ready" })
+	if gotC.LastActivityAt == nil || !gotC.LastActivityAt.Equal(activityAt) || gotC.MetadataUpdatedAt != nil {
+		t.Fatal("a conversation switch replaced the previous user activity or edited metadata")
+	}
 	if len(gotC.Conversation.History) != 2 || gotC.Conversation.History[1].From.Value != idB || gotC.Conversation.History[1].To.Value != idC {
 		t.Fatalf("switch B->C history missing: %+v", gotC.Conversation.History)
 	}

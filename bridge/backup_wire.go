@@ -183,20 +183,12 @@ func (harborBackupUIController) PreviewReplace(ctx context.Context, snapshotID, 
 	})
 }
 
-func (harborBackupUIController) StartReplace(_ context.Context, request backupReplaceRequest) (backupReplaceJob, error) {
-	return startBackupReplaceJob(request)
+func (harborBackupUIController) StartReplace(ctx context.Context, request backupReplaceRequest) (backupReplaceJob, error) {
+	return submitBackupReplacement(ctx, request)
 }
 
 func (harborBackupUIController) ReplaceJob(ctx context.Context, jobID string) (backupReplaceJob, error) {
-	root, err := bridgeHome()
-	if err != nil {
-		return backupReplaceJob{}, err
-	}
-	job, err := readBackupReplaceJob(root, jobID)
-	if err != nil {
-		return job, err
-	}
-	return backupReplaceJobStatus(ctx, root, job)
+	return workspaceReplacementStatus(ctx, jobID)
 }
 
 var backupDaemonStartForConfig = startBackupDaemon

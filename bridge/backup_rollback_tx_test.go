@@ -105,7 +105,7 @@ func TestBackupRestoreRollbackProcessCrash(t *testing.T) {
 				}
 				err := recoverRollbackStageIfPresent(ctx, root)
 				syncRestoreDirectory = syncDir
-				var cleanup rollbackCleanupError
+				var cleanup restoreCleanupError
 				if !errors.Is(err, injected) || !errors.As(err, &cleanup) {
 					t.Fatalf("expected the retirement sync interruption: %v", err)
 				}

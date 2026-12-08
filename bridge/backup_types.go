@@ -360,28 +360,29 @@ type restoreResult struct {
 }
 
 type freshRestoreRequest struct {
-	OperationID              string               `json:"operation_id,omitempty"`
-	Mode                     string               `json:"mode,omitempty"`
-	SnapshotID               string               `json:"snapshot_id"`
-	SnapshotSelector         string               `json:"snapshot_selector,omitempty"`
-	Repository               string               `json:"repository"`
-	PasswordFile             string               `json:"password_file,omitempty"`
-	PasswordFromStdin        []byte               `json:"-"`
-	SavePassword             bool                 `json:"save_password,omitempty"`
-	RcloneConfig             string               `json:"rclone_config,omitempty"`
-	OCITokenFile             string               `json:"oci_token_file,omitempty"`
-	SaveOCITokenFile         bool                 `json:"save_oci_token_file,omitempty"`
-	MapDirs                  map[string]string    `json:"map_dirs,omitempty"`
-	ProjectsRoot             string               `json:"projects_root,omitempty"`
-	HarborOnly               bool                 `json:"harbor_only,omitempty"`
-	OverwriteProjects        bool                 `json:"overwrite_projects,omitempty"`
-	OverwriteShared          bool                 `json:"overwrite_shared,omitempty"`
-	StopRunning              bool                 `json:"stop_running,omitempty"`
-	SkipPreSnapshot          bool                 `json:"skip_pre_snapshot,omitempty"`
-	ConfiguredRepository     bool                 `json:"configured_repository,omitempty"`
-	RollbackBackupRepository string               `json:"rollback_backup_repository,omitempty"`
-	ExpectedProjectTargets   []restoreProjectPlan `json:"expected_project_targets"`
-	ExpectedWorkspaceID      *string              `json:"expected_workspace_id,omitempty"`
+	OperationID              string                `json:"operation_id,omitempty"`
+	Mode                     string                `json:"mode,omitempty"`
+	Replacement              *backupReplaceRequest `json:"replacement,omitempty"`
+	SnapshotID               string                `json:"snapshot_id"`
+	SnapshotSelector         string                `json:"snapshot_selector,omitempty"`
+	Repository               string                `json:"repository"`
+	PasswordFile             string                `json:"password_file,omitempty"`
+	PasswordFromStdin        []byte                `json:"-"`
+	SavePassword             bool                  `json:"save_password,omitempty"`
+	RcloneConfig             string                `json:"rclone_config,omitempty"`
+	OCITokenFile             string                `json:"oci_token_file,omitempty"`
+	SaveOCITokenFile         bool                  `json:"save_oci_token_file,omitempty"`
+	MapDirs                  map[string]string     `json:"map_dirs,omitempty"`
+	ProjectsRoot             string                `json:"projects_root,omitempty"`
+	HarborOnly               bool                  `json:"harbor_only,omitempty"`
+	OverwriteProjects        bool                  `json:"overwrite_projects,omitempty"`
+	OverwriteShared          bool                  `json:"overwrite_shared,omitempty"`
+	StopRunning              bool                  `json:"stop_running,omitempty"`
+	SkipPreSnapshot          bool                  `json:"skip_pre_snapshot,omitempty"`
+	ConfiguredRepository     bool                  `json:"configured_repository,omitempty"`
+	RollbackBackupRepository string                `json:"rollback_backup_repository,omitempty"`
+	ExpectedProjectTargets   []restoreProjectPlan  `json:"expected_project_targets"`
+	ExpectedWorkspaceID      *string               `json:"expected_workspace_id,omitempty"`
 	s3Environment            map[string]string
 }
 
@@ -398,6 +399,8 @@ type freshRestoreJobStatus struct {
 	AwaitingCredentials bool                 `json:"awaiting_credentials,omitempty"`
 	Error               string               `json:"error,omitempty"`
 	Result              *restoreResult       `json:"result,omitempty"`
+	StartedAt           time.Time            `json:"started_at,omitzero"`
+	FinishedAt          *time.Time           `json:"finished_at,omitempty"`
 	Request             *freshRestoreRequest `json:"-"`
 }
 
@@ -435,11 +438,12 @@ type backupReplaceRequest struct {
 	RollbackArchiveJobID   string            `json:"rollback_archive_job_id,omitempty"`
 	SnapshotID             string            `json:"snapshot_id"`
 	TargetWorkspaceID      string            `json:"target_workspace_id"`
+	Repository             string            `json:"repository"`
 	RestoreProjects        bool              `json:"restore_projects,omitempty"`
 	OverwriteProjects      bool              `json:"overwrite_projects,omitempty"`
 	ExpectedStopSessionIDs []string          `json:"expected_stop_session_ids"`
 	StopManagedMagpie      bool              `json:"stop_managed_magpie,omitempty"`
-	ProjectTargets         map[string]string `json:"project_targets,omitempty"`
+	ProjectTargets         map[string]string `json:"project_targets"`
 }
 
 type backupReplaceJob struct {
@@ -455,7 +459,6 @@ const (
 	backupReplaceJobRunning   = "running"
 	backupReplaceJobSucceeded = "succeeded"
 	backupReplaceJobFailed    = "failed"
-	backupReplaceJobRecovered = "recovered"
 )
 
 // backupUIController decouples the Settings › Snapshots & backup TUI model from

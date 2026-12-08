@@ -27,12 +27,14 @@ func openHerdrMode(attach bool) error {
 	if err != nil {
 		return err
 	}
-	if err := recoverRollbackStageIfPresent(context.Background(), root); err != nil {
-		var cleanup rollbackCleanupError
-		if !errors.As(err, &cleanup) {
-			return err
+	for _, recoverStage := range []func(context.Context, string) error{recoverRollbackStageIfPresent, recoverWorkspaceReplacementStage} {
+		if err := recoverStage(context.Background(), root); err != nil {
+			var cleanup restoreCleanupError
+			if !errors.As(err, &cleanup) {
+				return err
+			}
+			log.Printf("warning: could not clean up completed restore staging: %v", err)
 		}
-		log.Printf("warning: could not clean up completed rollback staging: %v", err)
 	}
 	if err := ensureHomeForOpen(root, attach); err != nil {
 		return err

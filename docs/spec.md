@@ -254,6 +254,16 @@ completed result until the service saves the receipt to SQLite. Restarting
 the service and resupplying temporary credentials can resume an interrupted
 rollback after its previous state has been recovered.
 
+Replacing the current workspace and restoring a replacement archive also
+use the workspace restore service. The task is bound to the reviewed
+repository, workspace, snapshot, project destinations and sessions to stop.
+The current WorkspaceID is preserved and scheduled writes are suspended.
+The prior state becomes a local archive, and the service retains its
+journal until the receipt is saved in SQLite. Use
+`ah workspace restore-status OPERATION_ID` to read either task and
+`ah backup replace-rollback --job-id JOB_ID --operation-id ID --yes`
+to submit or rejoin restoration of a replacement archive.
+
 New workspaces and cross-host restores store their live Session records in the
 same SQLite database as the workspace operations. A restore stages rebound
 Sessions in a new set. The filesystem switch selects that set with its Profile

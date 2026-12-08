@@ -3,12 +3,14 @@
 
 import argparse
 import getpass
+import hashlib
 import json
 import os
 import pathlib
 import re
 import shlex
 import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -902,6 +904,7 @@ def main():
 
     recorded_herdr_socket = (None, None)
     recorded_tmux_socket = (None, None)
+    workspace_service = None
 
     def run(cmd, check=True, timeout=30, env_overrides=None):
         res = subprocess.run(
@@ -1314,6 +1317,17 @@ def main():
         print("PASS foreign repository takeover at four sizes, cancel, and review after a new snapshot", flush=True)
 
         # Replacing the workspace through the popup suspends the writer.
+        workspace_service = subprocess.Popen(
+            [harbor_bin, "_workspace-service"], env=env, cwd=project_dir, stdin=subprocess.DEVNULL,
+        )
+        service_socket = bridge_home / "runtime/workspace.sock"
+        if len(os.fsencode(service_socket)) >= 104:
+            digest = hashlib.sha256(os.fsencode(bridge_home)).hexdigest()[:32]
+            service_socket = pathlib.Path("/tmp").resolve() / f"ah-{os.getuid()}" / f"workspace-{digest}.sock"
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline and not service_socket.is_socket() and workspace_service.poll() is None:
+            time.sleep(0.05)
+        assert workspace_service.poll() is None and service_socket.is_socket(), "isolated workspace service did not start"
         tm("resize-window", "-t", "app:0", "-x", "160", "-y", "45")
         wait_text("2 snapshots")
         keys(*(["Down"] * 6))
@@ -1324,6 +1338,16 @@ def main():
         wait_text("Sessions to stop: none")
         keys("Enter")
         wait_text("Workspace replaced", timeout=60.0)
+        db_path = bridge_home / "runtime/workspace.sqlite"
+        with sqlite3.connect(db_path) as db:
+            (replacement_id,) = db.execute(
+                "SELECT id FROM restore_jobs WHERE json_extract(CAST(request AS TEXT), '$.mode') = ? AND phase = ?",
+                ("replace_current_workspace", "committed"),
+            ).fetchone()
+        replacement = json.loads(run([harbor_bin, "workspace", "restore-status", replacement_id]).stdout)
+        old_state = pathlib.Path(replacement["result"]["old_state_archive"])
+        assert old_state.is_relative_to(bridge_home) and (old_state / "state/profiles.json").exists()
+        assert not (bridge_home / "backup/replace-jobs").exists()
         assert not json.loads(cfg_path.read_bytes())["write_authorized"]
         wait_text("Take over & back up")
         keys("b")
@@ -1342,8 +1366,32 @@ def main():
         assert snapshots[0]["workspace_id"] == cfg["writer_workspace_id"], snapshots[0]
         print("PASS workspace replacement pauses writes and takeover creates a snapshot after a fresh confirmation", flush=True)
 
+        rollback_id = "1234567890abcdef1234567890abcdef"
+        command = [harbor_bin, "backup", "replace-rollback", "--job-id", replacement_id, "--operation-id", rollback_id, "--yes", "--json"]
+        rollback = json.loads(run(command).stdout)
+        assert rollback["request"]["job_id"] == rollback_id
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            receipt = json.loads(run([harbor_bin, "workspace", "restore-status", rollback_id]).stdout)
+            if receipt["phase"] not in ("checking", "extracting", "restoring_projects", "switching"):
+                break
+            time.sleep(0.1)
+        assert receipt["phase"] == "committed", receipt
+        assert receipt["result"]["target_workspace_id"] == replacement["result"]["target_workspace_id"]
+        assert not json.loads(cfg_path.read_bytes())["write_authorized"]
+        replay = json.loads(run(command).stdout)
+        assert replay["status"] == "succeeded" and replay["result"] == receipt["result"], replay
+        print("PASS replaced workspace archive restored and replayed through the shared SQLite operation API", flush=True)
+
         print("PASS backup_popup 4-size acceptance complete", flush=True)
     finally:
+        if workspace_service is not None and workspace_service.poll() is None:
+            workspace_service.terminate()
+            try:
+                workspace_service.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                workspace_service.kill()
+                workspace_service.wait(timeout=5)
         # Verify Herdr socket ownership strictly inside fixture root before stopping.
         try:
             sock_path, sock_id = recorded_herdr_socket

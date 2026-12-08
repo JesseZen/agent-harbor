@@ -164,8 +164,6 @@ func run(args []string) error {
 		return runRaceWebDaemon(args[1:])
 	case "_backup-daemon":
 		return runBackupDaemonWorker(args[1:])
-	case "_backup-replace-worker":
-		return runBackupReplaceWorker(args[1:])
 	case "workspace":
 		return workspaceCommand(args[1:], os.Stdout)
 	case "_workspace-service":

@@ -4,24 +4,28 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 )
 
-type rollbackCleanupError struct{ error }
+type restoreCleanupError struct{ error }
 
-func (e rollbackCleanupError) Unwrap() error { return e.error }
+func (e restoreCleanupError) Unwrap() error { return e.error }
 
 func rollbackStageDir(root string) string {
 	return filepath.Join(backupRootDir(root), "rollback-stage")
 }
 
-func restoreStageDirs(root string) [3]string {
-	return [3]string{backupRestoreStageDir(root), freshRestoreStageDir(root), rollbackStageDir(root)}
+func restoreStageDirs(root string) [4]string {
+	return [4]string{backupRestoreStageDir(root), freshRestoreStageDir(root), rollbackStageDir(root), replacementOperationStageDir(root)}
 }
 
 func recoverRollbackStageIfPresent(ctx context.Context, root string) error {
-	stage := rollbackStageDir(root)
+	return recoverWorkspaceRestoreStage(ctx, root, rollbackStageDir(root))
+}
+
+func recoverWorkspaceRestoreStage(ctx context.Context, root, stage string) error {
 	if _, err := os.Lstat(stage); os.IsNotExist(err) {
 		if _, err := os.Lstat(stage + ".discard"); os.IsNotExist(err) {
 			return nil
@@ -42,7 +46,7 @@ func recoverRollbackStageIfPresent(ctx context.Context, root string) error {
 	}
 	if _, err := os.Lstat(stage); os.IsNotExist(err) {
 		if err := cleanRetiredRestoreStage(stage); err != nil {
-			return rollbackCleanupError{err}
+			return restoreCleanupError{err}
 		}
 		return nil
 	} else if err != nil {
@@ -59,9 +63,21 @@ func recoverRollbackStageIfPresent(ctx context.Context, root string) error {
 	if err != nil {
 		return err
 	}
-	committed, err := tx.recoverRollbackJournal(ctx, journal)
+	var committed bool
+	if stage == replacementOperationStageDir(root) {
+		var archive string
+		archive, err = tx.recoverReplaceJournal(ctx, journal, true)
+		committed = archive != ""
+		if committed {
+			if pruneErr := pruneReplaceArchives(root, archive); pruneErr != nil {
+				log.Printf("warning: prune replacement archives: %v", pruneErr)
+			}
+		}
+	} else {
+		committed, err = tx.recoverRollbackJournal(ctx, journal)
+	}
 	if committed && err != nil {
-		return rollbackCleanupError{err}
+		return restoreCleanupError{err}
 	}
 	return err
 }

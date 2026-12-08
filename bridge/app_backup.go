@@ -1555,6 +1555,7 @@ func (m settingsModel) triggerBackupExecuteReplace() (settingsModel, tea.Cmd) {
 	}
 	request := backupReplaceRequest{
 		SnapshotID: rb.preview.SnapshotID, TargetWorkspaceID: rb.targetWorkspaceID,
+		Repository:      rb.preview.Repository,
 		RestoreProjects: rb.projectMode == 1, OverwriteProjects: rb.projectMode == 2,
 		ExpectedStopSessionIDs: restoreSessionIDs(rb.preview.StopSessions), StopManagedMagpie: rb.preview.StopManagedMagpie,
 	}
@@ -1609,8 +1610,6 @@ func replacementNotice(job backupReplaceJob) (string, bool) {
 			message += fmt.Sprintf(" Review %d client or connection item(s) before resuming.", len(job.Result.ManualSteps))
 		}
 		return message, false
-	case backupReplaceJobRecovered:
-		return job.Error, true
 	default:
 		if job.Error == "" {
 			job.Error = "replacement failed"

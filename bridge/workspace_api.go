@@ -172,9 +172,12 @@ func serveWorkspace(ctx context.Context, root string, service workspaceRestoreSe
 		defer close(restoreDone)
 		for {
 			err := recoverRollbackStageIfPresent(workerContext, root)
+			if err == nil {
+				err = recoverWorkspaceReplacementStage(workerContext, root)
+			}
 			if !errors.Is(err, errBackupBusy) {
 				if err != nil && workerContext.Err() == nil {
-					log.Printf("recover same-host rollback: %v", err)
+					log.Printf("recover workspace restore: %v", err)
 				}
 				break
 			}
@@ -184,12 +187,12 @@ func serveWorkspace(ctx context.Context, root string, service workspaceRestoreSe
 			case <-time.After(200 * time.Millisecond):
 			}
 		}
-		active, err := activeWorkspaceRollback(root)
+		active, err := latestWorkspaceRestore(root, "", true)
 		if err == nil && active.JobID != "" {
-			_, err = resumeWorkspaceRollback(root, active.JobID, freshRestoreWorkerInput{})
+			_, err = resumeWorkspaceRestore(root, active.JobID, freshRestoreWorkerInput{})
 		}
 		if err != nil && !errors.Is(err, errFreshRestoreBusy) && workerContext.Err() == nil {
-			log.Printf("resume same-host rollback: %v", err)
+			log.Printf("resume workspace restore: %v", err)
 		}
 		resumeOrphanedFreshRestore(workerContext, root)
 	}()
@@ -362,7 +365,8 @@ func requestWorkspaceRestore(operationID string, submission *workspaceRestoreSub
 
 func submitWorkspaceRestore(ctx context.Context, req freshRestoreRequest) (freshRestoreJobStatus, error) {
 	submission := workspaceRestoreSubmission{Request: req, Password: req.PasswordFromStdin}
-	if _, scoped, err := parseWorkspaceS3(req.Repository); err == nil && scoped {
+	archive := req.Replacement != nil && req.Replacement.RollbackArchiveJobID != ""
+	if _, scoped, err := parseWorkspaceS3(req.Repository); err == nil && scoped && !archive {
 		submission.S3Environment = readWorkspaceS3Environment()
 	}
 	job, err := requestWorkspaceRestoreContext(ctx, "", &submission)

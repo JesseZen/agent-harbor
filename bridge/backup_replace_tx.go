@@ -41,6 +41,7 @@ type restoreReplaceJournal struct {
 	FreshResult                 *restoreResult `json:"fresh_result,omitempty"`
 	Rollback                    bool           `json:"rollback,omitempty"`
 	RollbackResult              *restoreResult `json:"rollback_result,omitempty"`
+	ReplacementResult           *restoreResult `json:"replacement_result,omitempty"`
 }
 
 type restoreReplaceJournalEntry struct {
@@ -81,6 +82,7 @@ type restoreTransaction struct {
 	projectDirs                        map[string]bool
 	fresh                              bool
 	rollbackID                         string
+	replacementID                      string
 }
 
 func (t *restoreTransaction) lockParent(nonBlocking bool) error {
@@ -146,6 +148,11 @@ func (t *restoreTransaction) createStage() error {
 		t.stage = freshRestoreStageDir(t.root)
 	} else if t.rollbackID != "" {
 		t.stage = rollbackStageDir(t.root)
+		if err := cleanRetiredRestoreStage(t.stage); err != nil {
+			return err
+		}
+	} else if t.replacementID != "" {
+		t.stage = replacementOperationStageDir(t.root)
 		if err := cleanRetiredRestoreStage(t.stage); err != nil {
 			return err
 		}
@@ -292,7 +299,7 @@ func (t *restoreTransaction) finish(ctx context.Context, result *restoreResult, 
 	}
 	if !t.keepStage {
 		remove := os.RemoveAll
-		if t.fresh || t.rollbackID != "" {
+		if t.fresh || t.rollbackID != "" || t.replacementID != "" {
 			remove = discardRestoreStage
 		}
 		if err := remove(t.stage); err != nil {
@@ -368,7 +375,7 @@ func archiveReplacedState(root, stage, prev string, journal restoreReplaceJourna
 }
 
 func (t *restoreTransaction) recoverInterruptedReplace(ctx context.Context, retrySync bool) (string, error) {
-	stage := backupRestoreStageDir(t.root)
+	stage := t.replacementStage()
 	if err := restoreCheckPath(stage); err != nil {
 		return "", err
 	}
@@ -382,14 +389,25 @@ func (t *restoreTransaction) recoverInterruptedReplace(ctx context.Context, retr
 	return t.recoverReplaceJournal(ctx, journal, retrySync)
 }
 
+func (t *restoreTransaction) replacementStage() string {
+	if t.stage != "" {
+		return t.stage
+	}
+	return backupRestoreStageDir(t.root)
+}
+
 func (t *restoreTransaction) recoverReplaceJournal(ctx context.Context, journal restoreReplaceJournal, retrySync bool) (string, error) {
 	root := t.root
-	stage := backupRestoreStageDir(root)
+	stage := t.replacementStage()
+	durable := stage == replacementOperationStageDir(root)
 	if journal.FreshResult != nil || journal.Rollback {
 		return "", errors.New("unexpected restore journal in replacement staging")
 	}
 	if err := validateReplaceRestoreJournal(journal); err != nil {
 		return "", err
+	}
+	if journal.ReplacementResult != nil && !durable || durable && journal.Phase != "switching" && journal.ReplacementResult == nil {
+		return "", errors.New("unexpected replacement receipt in restore staging")
 	}
 	if journal.Phase != "switching" {
 		if retrySync {
@@ -405,10 +423,26 @@ func (t *restoreTransaction) recoverReplaceJournal(ctx context.Context, journal 
 			return "", err
 		}
 		if err != nil {
+			if durable {
+				return "", fmt.Errorf("replacement archive finalization needs recovery at %s: %w", stage, err)
+			}
 			return archive, fmt.Errorf("replacement archive finalization needs recovery at %s: %w", stage, err)
+		}
+		if durable {
+			if err := verifyInterruptedReplaceTarget(root, root, journal.TargetWorkspaceID); err != nil {
+				return "", err
+			}
+			result := *journal.ReplacementResult
+			result.OldStateArchive = archive
+			if err := publishWorkspaceRestoreReceipt(root, journal.JobID, restoreReplace, &result); err != nil {
+				return "", err
+			}
 		}
 		if err := cleanupReplaceProjectScratch(journal, nil); err != nil {
 			log.Printf("warning: remove replacement project staging: %v", err)
+		}
+		if durable {
+			return archive, discardRestoreStage(stage)
 		}
 		return archive, os.RemoveAll(stage)
 	}
@@ -425,7 +459,11 @@ func (t *restoreTransaction) recoverReplaceJournal(ctx context.Context, journal 
 	if err := recoverRestorePreimages(ctx, root, prev, preimages, journal); err != nil {
 		return "", err
 	}
-	if err := os.RemoveAll(stage); err != nil {
+	remove := os.RemoveAll
+	if durable {
+		remove = discardRestoreStage
+	}
+	if err := remove(stage); err != nil {
 		return "", err
 	}
 	if err := os.RemoveAll(filepath.Join(root, journal.ArchiveRel)); err != nil {
@@ -648,6 +686,13 @@ func validateReplaceRestoreJournal(journal restoreReplaceJournal) error {
 		}
 	} else if journal.SourceWorkspaceID == journal.TargetWorkspaceID || !validReplaceArchivePath(".", journal.ArchiveRel) {
 		return errors.New("invalid replace restore journal")
+	}
+	if result := journal.ReplacementResult; result != nil &&
+		(journal.Rollback || journal.FreshResult != nil || journal.Phase == "switching" ||
+			!validID(journal.JobID) || result.DryRun || result.Mode != restoreReplace ||
+			result.SnapshotID != journal.SnapshotID || result.SourceWorkspaceID != journal.SourceWorkspaceID ||
+			result.TargetWorkspaceID != journal.TargetWorkspaceID || result.OldStateArchive != "") {
+		return errors.New("invalid durable replacement receipt")
 	}
 	seen := map[string]bool{}
 	for _, item := range journal.Paths {

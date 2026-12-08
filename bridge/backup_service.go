@@ -904,16 +904,24 @@ func (harborService) BackupSnapshots(ctx context.Context, opts backupListOptions
 }
 
 func (r freshRestoreRequest) options(dryRun bool) restoreOptions {
-	return restoreOptions{
+	opts := restoreOptions{
 		Snapshot: r.SnapshotID, Repository: r.Repository, PasswordFile: r.PasswordFile,
 		PasswordFromStdin: r.PasswordFromStdin, SavePassword: r.SavePassword,
 		RcloneConfig: r.RcloneConfig, OCITokenFile: r.OCITokenFile, SaveOCITokenFile: r.SaveOCITokenFile,
 		MapDirs: r.MapDirs, HarborOnly: r.HarborOnly, OverwriteProjects: r.OverwriteProjects,
 		ProjectsRoot: r.ProjectsRoot, OverwriteShared: r.OverwriteShared, StopRunning: r.StopRunning,
-		RequireCrossHost: r.Mode != restoreRollback, DryRun: dryRun, Confirmed: !dryRun, expectedFreshProjects: r.ExpectedProjectTargets,
+		RequireCrossHost: r.Mode == "", DryRun: dryRun, Confirmed: !dryRun, expectedFreshProjects: r.ExpectedProjectTargets,
 		SkipPreSnapshot: r.SkipPreSnapshot, rollbackBackupRepository: r.RollbackBackupRepository,
 		s3Environment: r.s3Environment,
 	}
+	if replacement := r.Replacement; replacement != nil {
+		opts.ReplaceCurrentWorkspace, opts.StopRunning = true, true
+		opts.ExpectedTargetWorkspaceID, opts.ReplacementJobID = replacement.TargetWorkspaceID, replacement.JobID
+		opts.ExpectedStopSessionIDs, opts.ExpectedStopManagedMagpie = replacement.ExpectedStopSessionIDs, replacement.StopManagedMagpie
+		opts.RestoreProjectsToNewDirs, opts.OverwriteProjects = replacement.RestoreProjects, replacement.OverwriteProjects
+		opts.MapDirs, opts.ExpectedProjectTargets = replacement.ProjectTargets, replacement.ProjectTargets
+	}
+	return opts
 }
 
 func (h harborService) PreviewFreshRestore(req freshRestoreRequest) (freshRestorePreview, error) {

@@ -97,15 +97,28 @@ func queryFreshRestoreJob(tx *sql.Tx, id string) (freshRestoreJob, error) {
 	if version >= 4 {
 		fields = "target_workspace_id, prepared_workspace_id, attempts, needs_caller_s3_environment"
 	}
+	if version >= 7 {
+		fields += ", started_at_ms, finished_at_ms"
+	} else {
+		fields += ", 0, 0"
+	}
 	return loadFreshRestoreJob(tx.QueryRow("SELECT id, phase, request, result, error, "+fields+" FROM restore_jobs WHERE id = ?", id))
 }
 
 func loadFreshRestoreJob(row *sql.Row) (freshRestoreJob, error) {
 	var job freshRestoreJob
 	var request, result []byte
+	var started, finished int64
 	if err := row.Scan(&job.JobID, &job.Phase, &request, &result, &job.Error, &job.TargetWorkspaceID, &job.preparedWorkspaceID,
-		&job.Attempt, &job.needsCallerS3Environment); err != nil {
+		&job.Attempt, &job.needsCallerS3Environment, &started, &finished); err != nil {
 		return job, err
+	}
+	if started != 0 {
+		job.StartedAt = time.UnixMilli(started).UTC()
+	}
+	if finished != 0 {
+		at := time.UnixMilli(finished).UTC()
+		job.FinishedAt = &at
 	}
 	if err := json.Unmarshal(request, &job.Request); err != nil {
 		return job, err
@@ -116,14 +129,19 @@ func loadFreshRestoreJob(row *sql.Row) (freshRestoreJob, error) {
 		}
 	}
 	if !validID(job.JobID) || !validRestoreSnapshotID(job.Request.SnapshotID) ||
-		job.Request.Mode != "" && job.Request.Mode != restoreRollback ||
+		job.Request.Mode != "" && job.Request.Mode != restoreRollback && job.Request.Mode != restoreReplace ||
+		(job.Request.Mode == restoreReplace) != (job.Request.Replacement != nil) ||
+		job.Request.Replacement != nil && (job.Request.Replacement.JobID != job.JobID ||
+			job.Request.Replacement.TargetWorkspaceID != job.TargetWorkspaceID ||
+			job.Request.Replacement.SnapshotID != job.Request.SnapshotID ||
+			job.Request.Replacement.Repository != job.Request.Repository) ||
 		job.TargetWorkspaceID != "" && !validID(job.TargetWorkspaceID) ||
 		job.preparedWorkspaceID != "" && job.preparedWorkspaceID != job.TargetWorkspaceID ||
 		job.Attempt < 0 || job.Attempt > maxFreshRestoreAttempts || job.Attempt > 0 && job.TargetWorkspaceID == "" ||
 		job.Phase == freshRestoreInterrupted && (job.Attempt == 0 || job.Attempt >= maxFreshRestoreAttempts) ||
 		!job.pending() && job.Phase != freshRestoreCommitted && job.Phase != freshRestoreFailed ||
 		job.Phase == freshRestoreCommitted && (job.Result == nil || !job.matchesResult(job.Result)) {
-		return freshRestoreJob{}, errors.New("invalid first-run restore job")
+		return freshRestoreJob{}, errors.New("invalid workspace restore job")
 	}
 	return job, nil
 }
@@ -131,6 +149,9 @@ func loadFreshRestoreJob(row *sql.Row) (freshRestoreJob, error) {
 func (j freshRestoreJob) matchesResult(result *restoreResult) bool {
 	if j.Request.Mode == restoreRollback && (result.Mode != restoreRollback ||
 		result.SourceWorkspaceID != j.TargetWorkspaceID || result.Repository != j.Request.Repository) {
+		return false
+	}
+	if j.Request.Mode == restoreReplace && (result.Mode != restoreReplace || result.Repository != j.Request.Repository) {
 		return false
 	}
 	return result.SnapshotID == j.Request.SnapshotID &&
@@ -142,9 +163,13 @@ func insertFreshRestoreJob(tx *sql.Tx, job freshRestoreJob) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(`INSERT INTO restore_jobs (id, phase, request, target_workspace_id, prepared_workspace_id, attempts, needs_caller_s3_environment)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`, job.JobID, job.Phase, request, job.TargetWorkspaceID, job.preparedWorkspaceID,
-		job.Attempt, job.needsCallerS3Environment)
+	started := job.StartedAt
+	if started.IsZero() {
+		started = time.Now()
+	}
+	_, err = tx.Exec(`INSERT INTO restore_jobs (id, phase, request, target_workspace_id, prepared_workspace_id, attempts,
+		needs_caller_s3_environment, started_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, job.JobID, job.Phase, request,
+		job.TargetWorkspaceID, job.preparedWorkspaceID, job.Attempt, job.needsCallerS3Environment, started.UnixMilli())
 	return err
 }
 
@@ -157,12 +182,17 @@ func updateFreshRestoreJob(tx *sql.Tx, job freshRestoreJob) error {
 			return err
 		}
 	}
-	scope := "id = (SELECT job_id FROM first_run WHERE singleton = 1)"
-	if job.Request.Mode == restoreRollback {
-		scope = "json_extract(request, '$.mode') = 'rollback'"
+	finished := int64(0)
+	if !job.pending() {
+		finished = time.Now().UnixMilli()
+		if job.FinishedAt != nil {
+			finished = job.FinishedAt.UnixMilli()
+		}
 	}
-	changed, err := tx.Exec("UPDATE restore_jobs SET phase = ?, result = ?, error = ?, attempts = ? WHERE id = ? AND "+scope,
-		job.Phase, result, job.Error, job.Attempt, job.JobID)
+	changed, err := tx.Exec(`UPDATE restore_jobs SET phase = ?, result = ?, error = ?, attempts = ?, finished_at_ms = ?
+		WHERE id = ? AND COALESCE(json_extract(request, '$.mode'), '') = ?
+		AND (? != '' OR id = (SELECT job_id FROM first_run WHERE singleton = 1))`,
+		job.Phase, result, job.Error, job.Attempt, finished, job.JobID, job.Request.Mode, job.Request.Mode)
 	if err != nil {
 		return err
 	}
@@ -251,6 +281,9 @@ func (harborService) StartFreshRestore(req freshRestoreRequest) (freshRestoreJob
 	}
 	if req.Mode == restoreRollback {
 		return startWorkspaceRollback(root, req)
+	}
+	if req.Mode == restoreReplace {
+		return startWorkspaceReplacement(root, req)
 	}
 	if req.Mode != "" {
 		return freshRestoreJobStatus{}, errors.New("unsupported workspace restore mode")
@@ -353,6 +386,9 @@ type freshRestoreWorkerInput struct {
 }
 
 func (j freshRestoreJob) hasInput(input freshRestoreWorkerInput) bool {
+	if j.Request.Replacement != nil && j.Request.Replacement.RollbackArchiveJobID != "" {
+		return true
+	}
 	return (j.Request.PasswordFile != "" || len(input.Password) != 0) &&
 		(!j.needsCallerS3Environment || input.S3Environment != nil)
 }
@@ -396,8 +432,8 @@ func launchFreshRestoreAttempt(root string, job freshRestoreJob, lease *os.File,
 		defer clear(input.Password)
 		<-done
 		resume := resumeFreshRestore
-		if job.Request.Mode == restoreRollback {
-			resume = resumeWorkspaceRollback
+		if job.Request.Mode != "" {
+			resume = resumeWorkspaceRestore
 		}
 		for {
 			current, err := resume(root, job.JobID, input)
@@ -472,11 +508,21 @@ func runFreshRestoreWorker(args []string) error {
 		opts.freshTargetWorkspaceID = job.TargetWorkspaceID
 		opts.freshPreparedWorkspaceID = job.preparedWorkspaceID
 		opts.freshAttempt = job.Attempt
-		_, runErr = (harborService{}).RestoreWorkspace(ctx, opts)
+		if replacement := job.Request.Replacement; replacement != nil && replacement.RollbackArchiveJobID != "" {
+			_, runErr = (harborService{}).restoreReplacementArchive(ctx, replacement.RollbackArchiveJobID, job.JobID,
+				replacement.TargetWorkspaceID, replacement.ExpectedStopSessionIDs, replacement.StopManagedMagpie, true, &job)
+		} else {
+			_, runErr = (harborService{}).RestoreWorkspace(ctx, opts)
+		}
+	}
+	if runErr == nil && job.Request.Mode == restoreReplace {
+		if cfg, ok, readErr := readBackupConfig(root); readErr == nil && ok {
+			_ = syncBackupDaemonForConfig(cfg)
+		}
 	}
 	if runErr != nil {
-		if job.Request.Mode == restoreRollback {
-			_, err = reconcileWorkspaceRollback(root, job.JobID, runErr)
+		if job.Request.Mode != "" {
+			_, err = reconcileWorkspaceRestore(root, job.JobID, runErr)
 			return err
 		}
 		_, _, err = recoverFreshRestore(root, runErr)
@@ -509,8 +555,8 @@ func (h harborService) FreshRestoreOperationStatus(id string) (freshRestoreJobSt
 	if err != nil || !job.pending() {
 		return job.status(), err
 	}
-	if job.Request.Mode == restoreRollback {
-		status, err := resumeWorkspaceRollback(root, id, freshRestoreWorkerInput{})
+	if job.Request.Mode != "" {
+		status, err := resumeWorkspaceRestore(root, id, freshRestoreWorkerInput{})
 		if errors.Is(err, errFreshRestoreBusy) {
 			err = nil
 		}

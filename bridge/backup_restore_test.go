@@ -537,10 +537,7 @@ func TestBackupRestoreReplaceCurrentWorkspacePreservesIdentityAndArchive(t *test
 		t.Fatalf("previous state was not retained for rollback: %+v, %v", oldProfiles, err)
 	}
 	jobID := strings.Repeat("9", 32)
-	if err := os.MkdirAll(backupReplaceJobsDir(root), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeBackupReplaceJob(root, backupReplaceJob{Request: backupReplaceRequest{JobID: jobID, SnapshotID: restoreFixtureSnapshot, TargetWorkspaceID: targetWorkspace},
+	if err := saveBackupReplaceFixture(root, backupReplaceJob{Request: backupReplaceRequest{JobID: jobID, SnapshotID: restoreFixtureSnapshot, TargetWorkspaceID: targetWorkspace},
 		Status: backupReplaceJobSucceeded, Result: &result}); err != nil {
 		t.Fatal(err)
 	}
@@ -1703,6 +1700,9 @@ func TestBackupRestoreReplaceCrashBatchJournal(t *testing.T) {
 				t.Fatal(err)
 			}
 			tx := restoreTransaction{root: root}
+			if point == "before batch" {
+				tx.replacementID = strings.Repeat("c", 32)
+			}
 			if err := os.MkdirAll(backupRootDir(root), 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -1820,11 +1820,8 @@ func TestBackupRestoreReplaceCrashBatchJournal(t *testing.T) {
 				if _, err := os.Lstat(restoreReplaceJournalFile(tx.stage)); !os.IsNotExist(err) || writes != 0 {
 					t.Fatalf("staging a preimage prematurely published the journal: %v, writes=%d", err, writes)
 				}
-				job := backupReplaceJob{Request: backupReplaceRequest{JobID: strings.Repeat("c", 32),
-					SnapshotID: result.SnapshotID, TargetWorkspaceID: result.TargetWorkspaceID}, Status: backupReplaceJobRunning}
-				backupFixtureJSON(t, backupReplaceJobPath(root, job.Request.JobID), job)
-				if recovered, err := reconcileInterruptedBackupReplace(context.Background(), root, job); err != nil || recovered.Status != backupReplaceJobRecovered {
-					t.Fatalf("recover stage before journal: %+v / %v", recovered, err)
+				if err := recoverWorkspaceReplacementStage(context.Background(), root); err != nil {
+					t.Fatalf("recover stage before journal: %v", err)
 				}
 			} else if err := recoverReplaceRestoreStageIfPresent(context.Background(), root); err != nil {
 				t.Fatalf("recover: %v", err)

@@ -242,9 +242,30 @@ func backupCommand(args []string) error {
 	case "replace-rollback":
 		jobID := flags.String("job-id", "", "Completed replacement job ID whose prior-state archive should be restored")
 		yes := flags.Bool("yes", false, "Confirm stopping reviewed sessions and restoring the archive")
+		operation := flags.String("operation-id", "", "Submit or rejoin the archive restore with this operation ID")
 		run = func() (any, string, error) {
 			if *jobID == "" {
 				return nil, "", errors.New("--job-id is required")
+			}
+			if *operation != "" {
+				if !*yes || !validID(*operation) {
+					return nil, "", errors.New("--operation-id requires 32 lowercase hexadecimal characters and --yes")
+				}
+				root, err := bridgeHome()
+				if err != nil {
+					return nil, "", err
+				}
+				existing, err := readBackupReplaceJob(root, *operation)
+				if err == nil {
+					if existing.Request.RollbackArchiveJobID != *jobID {
+						return nil, "", errors.New("restore operation ID already belongs to a different request")
+					}
+					job, err := workspaceReplacementStatus(ctx, *operation)
+					return job, fmt.Sprintf("Workspace rollback job %s is %s.\n", *operation, job.Status), err
+				}
+				if !errors.Is(err, errRestoreOperationNotFound) {
+					return nil, "", err
+				}
 			}
 			plan, err := service.RestoreReplacementArchive(ctx, *jobID, "", "", nil, false, false)
 			if err != nil {
@@ -253,10 +274,11 @@ func backupCommand(args []string) error {
 			if !*yes {
 				return plan, formatReplacementRollbackPreview(plan) + "Pass --yes to start this server-side rollback.\n", nil
 			}
-			request := backupReplaceRequest{RollbackArchiveJobID: *jobID, SnapshotID: plan.SnapshotID,
+			request := backupReplaceRequest{JobID: *operation, RollbackArchiveJobID: *jobID, SnapshotID: plan.SnapshotID,
+				Repository:        plan.Repository,
 				TargetWorkspaceID: plan.TargetWorkspaceID, ExpectedStopSessionIDs: restoreSessionIDs(plan.StopSessions),
 				StopManagedMagpie: plan.StopManagedMagpie}
-			rollbackJob, err := startBackupReplaceJob(request)
+			rollbackJob, err := submitBackupReplacement(ctx, request)
 			if err != nil {
 				return rollbackJob, "", err
 			}

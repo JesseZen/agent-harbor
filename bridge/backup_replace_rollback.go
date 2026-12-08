@@ -48,6 +48,10 @@ func formatReplacementRollbackPreview(result restoreResult) string {
 }
 
 func (h harborService) RestoreReplacementArchive(ctx context.Context, jobID, rollbackJobID, targetWorkspaceID string, expectedSessions []string, expectedMagpie, confirmed bool) (result restoreResult, err error) {
+	return h.restoreReplacementArchive(ctx, jobID, rollbackJobID, targetWorkspaceID, expectedSessions, expectedMagpie, confirmed, nil)
+}
+
+func (h harborService) restoreReplacementArchive(ctx context.Context, jobID, rollbackJobID, targetWorkspaceID string, expectedSessions []string, expectedMagpie, confirmed bool, operation *freshRestoreJob) (result restoreResult, err error) {
 	root, err := bridgeHome()
 	if err != nil {
 		return restoreResult{}, err
@@ -62,6 +66,17 @@ func (h harborService) RestoreReplacementArchive(ctx context.Context, jobID, rol
 			return result, err
 		}
 		defer tx.release()
+		if operation != nil {
+			for _, stage := range restoreStageDirs(root) {
+				if _, err := os.Lstat(stage); !os.IsNotExist(err) {
+					if err != nil {
+						return result, err
+					}
+					return result, errors.New("an interrupted restore needs recovery before restoring an archive")
+				}
+			}
+			tx.replacementID = operation.JobID
+		}
 	}
 	archive, archiveRoot, err := replacementArchiveForJob(root, jobID)
 	if err != nil {
@@ -78,9 +93,13 @@ func (h harborService) RestoreReplacementArchive(ctx context.Context, jobID, rol
 	if target.workspaceID != targetWorkspaceID || archive.WorkspaceID != targetWorkspaceID {
 		return result, errors.New("current workspace identity changed; review the rollback again")
 	}
+	local, err := backupConfigRequired(root)
+	if err != nil {
+		return result, err
+	}
 	result = restoreResult{Mode: restoreReplace, SnapshotID: archive.SnapshotID,
 		ShortID: shortBackupID("", archive.SnapshotID), SourceWorkspaceID: archive.SourceWorkspaceID,
-		TargetWorkspaceID: targetWorkspaceID, TargetBridgeHome: root,
+		TargetWorkspaceID: targetWorkspaceID, TargetBridgeHome: root, Repository: local.Repository,
 		ManualSteps: archive.ManualSteps, Warnings: archive.Warnings, Projects: summarizeArchivedProjects(archive.ProjectFiles)}
 	if err := h.reviewReplacementStop(ctx, root, &result, expectedSessions, expectedMagpie, confirmed); err != nil || !confirmed {
 		return result, err
@@ -88,12 +107,13 @@ func (h harborService) RestoreReplacementArchive(ctx context.Context, jobID, rol
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
-	local, ok, err := readBackupConfig(root)
-	if err != nil {
-		return result, err
-	}
-	if !ok {
-		return result, errBackupNotConfigured
+	if operation != nil {
+		if result.SnapshotID != operation.Request.SnapshotID || local.Repository != operation.Request.Repository {
+			return result, errors.New("the reviewed replacement archive or backup repository changed")
+		}
+		if err := advanceFreshRestoreJob(root, operation.JobID, freshRestoreExtracting); err != nil {
+			return result, err
+		}
 	}
 	if err := tx.createStage(); err != nil {
 		return result, err
@@ -162,6 +182,12 @@ func (h harborService) RestoreReplacementArchive(ctx context.Context, jobID, rol
 	if err := applyReplacementArchiveProjects(ctx, projectStage, rollbackArchive.ProjectFiles,
 		tx.journal.ProjectDirectories, tx.journal.ProjectDirectoriesToRestore, tx.projectDirs, false); err != nil {
 		return result, err
+	}
+	if operation != nil {
+		tx.journal.ReplacementResult = replacementReceipt(result)
+		if err := advanceFreshRestoreJob(root, operation.JobID, freshRestoreSwitching); err != nil {
+			return result, err
+		}
 	}
 	return result, tx.switchState()
 }

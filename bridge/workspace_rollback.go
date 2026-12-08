@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"os"
+	"time"
 )
 
 func startWorkspaceRollback(root string, req freshRestoreRequest) (freshRestoreJobStatus, error) {
@@ -25,6 +26,10 @@ func startWorkspaceRollback(root string, req freshRestoreRequest) (freshRestoreJ
 	if req.PasswordFile == "" && len(req.PasswordFromStdin) == 0 {
 		return freshRestoreJobStatus{}, errors.New("rollback requires a repository password")
 	}
+	return startWorkspaceRestore(root, req)
+}
+
+func startWorkspaceRestore(root string, req freshRestoreRequest) (freshRestoreJobStatus, error) {
 	lease, err := lockFreshRestoreWorker(root)
 	if errors.Is(err, errFreshRestoreBusy) {
 		if replay, found, replayErr := replayFreshRestore(root, req); found || replayErr != nil {
@@ -35,12 +40,12 @@ func startWorkspaceRollback(root string, req freshRestoreRequest) (freshRestoreJ
 		return freshRestoreJobStatus{}, err
 	}
 	defer lease.Close()
-	active, err := activeWorkspaceRollback(root)
+	active, err := latestWorkspaceRestore(root, "", true)
 	if err != nil {
 		return freshRestoreJobStatus{}, err
 	}
 	if active.JobID != "" {
-		active, err = reconcileWorkspaceRollback(root, active.JobID, nil)
+		active, err = reconcileWorkspaceRestore(root, active.JobID, nil)
 		if err != nil {
 			return freshRestoreJobStatus{}, err
 		}
@@ -57,19 +62,34 @@ func startWorkspaceRollback(root string, req freshRestoreRequest) (freshRestoreJ
 		return freshRestoreJobStatus{}, err
 	}
 	if registry.WorkspaceID != *req.ExpectedWorkspaceID {
-		return freshRestoreJobStatus{}, errors.New("workspace no longer matches the reviewed rollback target")
+		return freshRestoreJobStatus{}, errors.New("workspace no longer matches the reviewed restore target")
+	}
+	if replacement := req.Replacement; replacement != nil && replacement.RollbackArchiveJobID != "" {
+		unlock, err := acquireBackupLock(root, false)
+		if err != nil {
+			return freshRestoreJobStatus{}, err
+		}
+		defer unlock()
+		archive, _, err := replacementArchiveForJob(root, replacement.RollbackArchiveJobID)
+		if err != nil {
+			return freshRestoreJobStatus{}, err
+		}
+		if archive.SnapshotID != req.SnapshotID || archive.WorkspaceID != registry.WorkspaceID {
+			return freshRestoreJobStatus{}, errors.New("rollback archive does not match the reviewed workspace")
+		}
 	}
 	req.PasswordFromStdin = nil
 	req.s3Environment = nil
 	job := freshRestoreJob{
 		freshRestoreJobStatus: freshRestoreJobStatus{
 			JobID: req.OperationID, Phase: freshRestoreChecking, TargetWorkspaceID: registry.WorkspaceID, Attempt: 1,
+			StartedAt: time.Now().UTC().Truncate(time.Millisecond),
 		},
 		Request: req, needsCallerS3Environment: input.S3Environment != nil,
 	}
 	if err := writeWorkspaceState(root, func(tx *sql.Tx) error {
 		if active.Phase == freshRestoreInterrupted {
-			active.Phase, active.Error = freshRestoreFailed, "A new rollback superseded this operation."
+			active.Phase, active.Error = freshRestoreFailed, "A new workspace restore superseded this operation."
 			if err := updateFreshRestoreJob(tx, active); err != nil {
 				return err
 			}
@@ -81,14 +101,15 @@ func startWorkspaceRollback(root string, req freshRestoreRequest) (freshRestoreJ
 	return launchFreshRestoreAttempt(root, job, lease, input)
 }
 
-func activeWorkspaceRollback(root string) (freshRestoreJob, error) {
+func latestWorkspaceRestore(root, mode string, pending bool) (freshRestoreJob, error) {
 	var job freshRestoreJob
 	err := readWorkspaceState(root, func(tx *sql.Tx) error {
 		var id string
 		err := tx.QueryRow(`
-			SELECT id FROM restore_jobs WHERE json_extract(request, '$.mode') = ?
-			AND phase NOT IN (?, ?) ORDER BY rowid DESC LIMIT 1
-		`, restoreRollback, freshRestoreCommitted, freshRestoreFailed).Scan(&id)
+			SELECT id FROM restore_jobs WHERE json_extract(request, '$.mode') IN (?, ?)
+			AND (? = '' OR json_extract(request, '$.mode') = ?)
+			AND (NOT ? OR phase NOT IN (?, ?)) ORDER BY rowid DESC LIMIT 1
+		`, restoreRollback, restoreReplace, mode, mode, pending, freshRestoreCommitted, freshRestoreFailed).Scan(&id)
 		if err != nil {
 			return err
 		}
@@ -101,7 +122,7 @@ func activeWorkspaceRollback(root string) (freshRestoreJob, error) {
 	return job, err
 }
 
-func resumeWorkspaceRollback(root, id string, input freshRestoreWorkerInput) (freshRestoreJobStatus, error) {
+func resumeWorkspaceRestore(root, id string, input freshRestoreWorkerInput) (freshRestoreJobStatus, error) {
 	job, err := findFreshRestoreJob(root, id)
 	if err != nil || !job.pending() {
 		return job.status(), err
@@ -111,7 +132,7 @@ func resumeWorkspaceRollback(root, id string, input freshRestoreWorkerInput) (fr
 		return job.status(), err
 	}
 	defer lease.Close()
-	job, err = reconcileWorkspaceRollback(root, id, nil)
+	job, err = reconcileWorkspaceRestore(root, id, nil)
 	if errors.Is(err, errBackupBusy) {
 		return job.status(), errFreshRestoreBusy
 	}
@@ -123,16 +144,22 @@ func resumeWorkspaceRollback(root, id string, input freshRestoreWorkerInput) (fr
 
 // The caller holds the worker lease. The journal can publish the receipt
 // before we decide whether an unfinished operation needs another attempt.
-func reconcileWorkspaceRollback(root, id string, cause error) (freshRestoreJob, error) {
-	if err := recoverRollbackStageIfPresent(context.Background(), root); err != nil {
-		var cleanup rollbackCleanupError
+func reconcileWorkspaceRestore(root, id string, cause error) (freshRestoreJob, error) {
+	job, err := findFreshRestoreJob(root, id)
+	if err != nil {
+		return job, err
+	}
+	recoverStage := recoverRollbackStageIfPresent
+	if job.Request.Mode == restoreReplace {
+		recoverStage = recoverWorkspaceReplacementStage
+	}
+	if err := recoverStage(context.Background(), root); err != nil {
+		var cleanup restoreCleanupError
 		if !errors.As(err, &cleanup) {
-			job, readErr := findFreshRestoreJob(root, id)
-			return job, errors.Join(err, readErr)
+			return job, err
 		}
 	}
-	var job freshRestoreJob
-	err := writeWorkspaceState(root, func(tx *sql.Tx) error {
+	err = writeWorkspaceState(root, func(tx *sql.Tx) error {
 		var err error
 		job, err = queryFreshRestoreJob(tx, id)
 		if err == nil && job.recordWorkerExit(cause) {
@@ -144,19 +171,23 @@ func reconcileWorkspaceRollback(root, id string, cause error) (freshRestoreJob, 
 }
 
 func publishRollbackRestoreReceipt(root, id string, result *restoreResult) error {
+	return publishWorkspaceRestoreReceipt(root, id, restoreRollback, result)
+}
+
+func publishWorkspaceRestoreReceipt(root, id, mode string, result *restoreResult) error {
 	return writeWorkspaceState(root, func(tx *sql.Tx) error {
 		job, err := queryFreshRestoreJob(tx, id)
 		if err != nil {
 			return err
 		}
-		if job.Request.Mode != restoreRollback || !job.matchesResult(result) {
-			return errors.New("rollback receipt does not match the submitted operation")
+		if job.Request.Mode != mode || !job.matchesResult(result) {
+			return errors.New("restore receipt does not match the submitted operation")
 		}
 		if job.Phase == freshRestoreCommitted {
 			return nil
 		}
 		if job.Phase != freshRestoreSwitching {
-			return errors.New("rollback cannot publish a receipt before switching workspace state")
+			return errors.New("restore cannot publish a receipt before switching workspace state")
 		}
 		job.Phase, job.Result, job.Error = freshRestoreCommitted, result, ""
 		return updateFreshRestoreJob(tx, job)

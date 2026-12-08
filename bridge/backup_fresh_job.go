@@ -551,7 +551,7 @@ func recoverFreshRestore(root string, cause error) (firstRunRecord, freshRestore
 	if err := restoreCheckPath(stage); err != nil {
 		return record, job, err
 	}
-	if err := os.RemoveAll(stage + ".discard"); err != nil {
+	if err := cleanRetiredRestoreStage(stage); err != nil {
 		return record, job, err
 	}
 	if _, err := os.Lstat(stage); err == nil {
@@ -596,11 +596,7 @@ func recoverFreshRestoreStage(root, stage, jobID string) error {
 	var journal restoreReplaceJournal
 	err := readRestoreJSON(restoreReplaceJournalFile(stage), &journal)
 	if os.IsNotExist(err) {
-		entries, err := os.ReadDir(tx.prev)
-		if len(entries) != 0 || err != nil && !os.IsNotExist(err) {
-			return errors.New("first-run restore staging contains previous state without a journal")
-		}
-		return discardRestoreStage(stage)
+		return discardUnswitchedRestoreStage(stage, tx.prev)
 	}
 	if err != nil {
 		return err

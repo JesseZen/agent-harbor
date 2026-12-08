@@ -47,11 +47,7 @@ func recoverRollbackStageIfPresent(ctx context.Context, root string) error {
 	var journal restoreReplaceJournal
 	err := readRestoreJSON(restoreReplaceJournalFile(stage), &journal)
 	if os.IsNotExist(err) {
-		entries, err := os.ReadDir(tx.prev)
-		if len(entries) != 0 || err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("rollback staging at %s contains previous state without a journal", stage)
-		}
-		return discardRestoreStage(stage)
+		return discardUnswitchedRestoreStage(stage, tx.prev)
 	}
 	if err != nil {
 		return err
@@ -97,18 +93,8 @@ func (t *restoreTransaction) recoverRollbackJournal(ctx context.Context, journal
 		}
 		return true, discardRestoreStage(t.stage)
 	}
-	if t.unlockCommit == nil {
-		var err error
-		t.unlockCommit, err = lockRestoreCommit(ctx, t.root)
-		if err != nil {
-			return false, err
-		}
-		if err := verifyInterruptedReplaceTarget(t.root, t.prev, journal.TargetWorkspaceID); err != nil {
-			return false, err
-		}
-		if err := checkRestoreQuiescent(ctx, t.root, t.prev); err != nil {
-			return false, err
-		}
+	if err := t.lockPreimageReplay(ctx, t.prev, journal.TargetWorkspaceID); err != nil {
+		return false, err
 	}
 	if err := recoverRestorePreimages(ctx, t.root, t.prev, t.stage, journal); err != nil {
 		return false, err

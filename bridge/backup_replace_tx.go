@@ -412,18 +412,8 @@ func (t *restoreTransaction) recoverReplaceJournal(ctx context.Context, journal 
 		return archive, os.RemoveAll(stage)
 	}
 	prev := filepath.Join(stage, "prev")
-	if t.unlockCommit == nil {
-		var err error
-		t.unlockCommit, err = lockRestoreCommit(ctx, root)
-		if err != nil {
-			return "", err
-		}
-		if err := verifyInterruptedReplaceTarget(root, prev, journal.TargetWorkspaceID); err != nil {
-			return "", err
-		}
-		if err := checkRestoreQuiescent(ctx, root, prev); err != nil {
-			return "", err
-		}
+	if err := t.lockPreimageReplay(ctx, prev, journal.TargetWorkspaceID); err != nil {
+		return "", err
 	}
 	preimages := filepath.Join(root, journal.ArchiveRel)
 	if _, err := os.Lstat(filepath.Join(stage, "projects")); err == nil {
@@ -492,24 +482,42 @@ func (t *restoreTransaction) recoverFreshJournal(ctx context.Context, journal re
 			return err
 		}
 	} else {
-		if t.unlockCommit == nil {
-			if err := restoreCheckPath(t.prev); err != nil {
-				return err
-			}
-			var err error
-			t.unlockCommit, err = lockRestoreCommit(ctx, t.root)
-			if err != nil {
-				return err
-			}
-			if err := checkRestoreQuiescent(ctx, t.root, t.prev); err != nil {
-				return err
-			}
+		if err := t.lockPreimageReplay(ctx, t.prev, ""); err != nil {
+			return err
 		}
 		if err := recoverRestorePreimages(ctx, t.root, t.prev, t.stage, journal); err != nil {
 			return err
 		}
 	}
 	return discardRestoreStage(t.stage)
+}
+
+func (t *restoreTransaction) lockPreimageReplay(ctx context.Context, prev, workspaceID string) error {
+	if t.unlockCommit != nil {
+		return nil
+	}
+	if err := restoreCheckPath(prev); err != nil {
+		return err
+	}
+	var err error
+	t.unlockCommit, err = lockRestoreCommit(ctx, t.root)
+	if err != nil {
+		return err
+	}
+	if workspaceID != "" {
+		if err := verifyInterruptedReplaceTarget(t.root, prev, workspaceID); err != nil {
+			return err
+		}
+	}
+	return checkRestoreQuiescent(ctx, t.root, prev)
+}
+
+func discardUnswitchedRestoreStage(stage, prev string) error {
+	entries, err := os.ReadDir(prev)
+	if len(entries) != 0 || err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("restore staging at %s contains previous state without a journal", stage)
+	}
+	return discardRestoreStage(stage)
 }
 
 // Retire the journal before recursive cleanup so another interruption cannot

@@ -86,6 +86,25 @@ func TestBackupRestoreRollbackProcessCrash(t *testing.T) {
 				if err != nil || journal.Phase != point {
 					t.Fatalf("rollback interrupted before commit: %+v / %v", journal, err)
 				}
+				// If retirement cannot be synced, the previous files must still be
+				// intact in the retired directory. Reopening should only remove it.
+				injected := errors.New("interrupted journal retirement")
+				syncDir := syncRestoreDirectory
+				syncRestoreDirectory = func(dir string) error {
+					if dir == filepath.Dir(stage) {
+						return injected
+					}
+					return syncDir(dir)
+				}
+				err := recoverRollbackStageIfPresent(ctx, root)
+				syncRestoreDirectory = syncDir
+				if !errors.Is(err, injected) {
+					t.Fatalf("expected the retirement sync interruption: %v", err)
+				}
+				prior, err := readSessionSet(filepath.Join(stage+".discard", "prev"))
+				if err != nil || prior != oldSet {
+					t.Fatalf("preimages disappeared before retirement was durable: %q / %v", prior, err)
+				}
 			}
 			for range 2 {
 				if err := recoverRollbackStageIfPresent(ctx, root); err != nil {

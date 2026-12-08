@@ -443,15 +443,6 @@ func (h harborService) approveEnterRecovery(a sessionApproval) (session, error) 
 	if sameSession(s, updated) {
 		return s, nil
 	}
-	encoded, err := json.MarshalIndent([]session{updated}, "", "  ")
-	if err != nil {
-		return s, err
-	}
-	var persisted []session
-	if err := json.Unmarshal(encoded, &persisted); err != nil {
-		return s, err
-	}
-	updated = persisted[0]
 	if err := changeSessionRecord(s.ID, func(current session) (*session, error) {
 		if !sameSession(current, s) || processGroupActive(current.ProcessGroup) {
 			return nil, errRecoveryStale

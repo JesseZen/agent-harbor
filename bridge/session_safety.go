@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -60,7 +62,18 @@ func sessionComparisonValue(s session) session {
 }
 
 func sameSession(a, b session) bool {
-	return reflect.DeepEqual(sessionComparisonValue(a), sessionComparisonValue(b))
+	a, b = sessionComparisonValue(a), sessionComparisonValue(b)
+	if reflect.DeepEqual(a, b) {
+		return true
+	}
+	// A reassociation includes raw JSON. The SQLite store and the workspace
+	// protocol compact it, while other readers can preserve its indentation.
+	left, err := json.Marshal(a)
+	if err != nil {
+		return false
+	}
+	right, err := json.Marshal(b)
+	return err == nil && bytes.Equal(left, right)
 }
 
 func beginRun(expected session, kind launchKind, plan runPlan) error {

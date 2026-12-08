@@ -148,7 +148,7 @@ func resolveCodexAccountBinding(profileID, sessionID string, allowDefault bool) 
 		}
 	}
 	// 2. Read-only lookup of the workspace's selected/existing Codex Profile (never provision via EnsureProfiles).
-	if _, isReal := appService.(harborService); isReal {
+	if hasHarborBackend(appService) {
 		var resolved *profileBinding
 		_ = withProfiles(false, func(r *profileRegistry) (bool, error) {
 			if r.SelectedID != "" {

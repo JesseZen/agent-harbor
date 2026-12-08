@@ -272,7 +272,9 @@ func runSessionsCommand(args []string, stdout io.Writer) error {
 		sessions []sessionView
 		err      error
 	)
-	if real, ok := appService.(harborService); ok {
+	if real, ok := appService.(interface {
+		listFiltered(context.Context, sessionListFilter) ([]sessionView, error)
+	}); ok {
 		sessions, err = real.listFiltered(context.Background(), filter)
 	} else {
 		sessions, err = listFilteredFallback(filter)
@@ -377,7 +379,11 @@ func runShowCommand(args []string, stdout io.Writer) error {
 	if !validID(id) && !strings.HasPrefix(id, "external:") {
 		return errors.New("invalid session ID")
 	}
-	view, err := appService.Get(id)
+	read := appService.Get
+	if workspace, ok := appService.(workspaceAppService); ok {
+		read = workspace.sessionForShow
+	}
+	view, err := read(id)
 	if err != nil {
 		return err
 	}

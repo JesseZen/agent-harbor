@@ -257,12 +257,16 @@ func verifiedForegroundRun(ctx context.Context, socket, identity string, agent h
 	return match
 }
 
-func herdrAgentSnapshot(ctx context.Context) (socket, identity string, agents []herdrAgent, err error) {
-	socket, err = agentDiscoverySocket()
+func herdrAgentSnapshot(ctx context.Context) (string, string, []herdrAgent, error) {
+	socket, observer, err := sessionDiscoverySocket(ctx)
 	if err != nil || socket == "" {
 		return "", "", nil, err
 	}
-	identity, agents, err = herdrAgentSnapshotOnSocket(ctx, socket)
+	snapshot := herdrAgentSnapshotOnSocket
+	if observer != nil {
+		snapshot = observer.snapshot
+	}
+	identity, agents, err := snapshot(ctx, socket)
 	if err != nil {
 		return "", "", nil, err
 	}

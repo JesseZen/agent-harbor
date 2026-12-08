@@ -138,6 +138,15 @@ type harborService struct{}
 
 var appService applicationService = harborService{}
 
+func hasHarborBackend(service applicationService) bool {
+	switch service.(type) {
+	case harborService, workspaceAppService:
+		return true
+	default:
+		return false
+	}
+}
+
 func deriveSession(s session) sessionView {
 	v := sessionView{session: s, WriterLockCheck: "not inspected; explicitly review external writer uncertainty"}
 	if s.CLI == claudeClient {

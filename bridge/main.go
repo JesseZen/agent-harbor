@@ -13,7 +13,10 @@ import (
 
 var version = "dev-development-candidate"
 
-func main() { os.Exit(main1(os.Args[1:])) }
+func main() {
+	appService = workspaceAppService{}
+	os.Exit(main1(os.Args[1:]))
+}
 
 func main1(args []string) int {
 	normalizeHerdrBinPath()

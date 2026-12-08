@@ -576,7 +576,7 @@ func runContextCommand(args []string, stdout io.Writer) error {
 		view sessionView
 		err  error
 	)
-	if _, isReal := appService.(harborService); isReal {
+	if hasHarborBackend(appService) {
 		view, err = loadSingleSessionViewForContext(targetID)
 	} else {
 		view, err = appService.Get(targetID)

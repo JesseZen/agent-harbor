@@ -203,17 +203,7 @@ func reassociateRecord(a sessionApproval, ref herdrIdentity, reason string) (ses
 			s.Candidates = nil
 			s.IdentityWarning = "Manually reviewed compatibility reference; upstream identity remains unproven. Inspect 'ah show' and review conversation, login and connection before resuming."
 		}
-		// Match the persisted representation, including the indented raw JSON
-		// audit snapshot. Otherwise DeepEqual mistakes serialization for an edit.
-		encoded, err := json.MarshalIndent([]session{s}, "", "  ")
-		if err != nil {
-			return nil, err
-		}
-		var persisted []session
-		if err := json.Unmarshal(encoded, &persisted); err != nil {
-			return nil, err
-		}
-		reviewed = persisted[0]
+		reviewed = s
 		all[idx] = reviewed
 		return all, nil
 	})

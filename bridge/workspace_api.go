@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -169,6 +170,20 @@ func serveWorkspace(ctx context.Context, root string, service workspaceRestoreSe
 	scheduleDone := make(chan struct{})
 	go func() {
 		defer close(restoreDone)
+		for {
+			err := recoverRollbackStageIfPresent(workerContext, root)
+			if !errors.Is(err, errBackupBusy) {
+				if err != nil && workerContext.Err() == nil {
+					log.Printf("recover same-host rollback: %v", err)
+				}
+				break
+			}
+			select {
+			case <-workerContext.Done():
+				return
+			case <-time.After(200 * time.Millisecond):
+			}
+		}
 		resumeOrphanedFreshRestore(workerContext, root)
 	}()
 	go func() {

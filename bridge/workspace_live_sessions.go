@@ -39,7 +39,7 @@ func readSessionSet(root string) (string, error) {
 // The commit lock excludes an in-progress switch. A journal can survive a
 // killed worker, so readers must also honor it before interpreting the selector.
 func checkSessionRestoreAccess(root string) error {
-	for _, stage := range []string{backupRestoreStageDir(root), freshRestoreStageDir(root)} {
+	for _, stage := range restoreStageDirs(root) {
 		var journal restoreReplaceJournal
 		err := readRestoreJSON(restoreReplaceJournalFile(stage), &journal)
 		if os.IsNotExist(err) {
@@ -249,7 +249,7 @@ func pruneUnreferencedSessionSets(root string) error {
 		return err
 	}
 	directories := []string{root}
-	for _, stage := range []string{backupRestoreStageDir(root), freshRestoreStageDir(root)} {
+	for _, stage := range restoreStageDirs(root) {
 		directories = append(directories, filepath.Join(stage, "next"), filepath.Join(stage, "prev"))
 	}
 	archiveRoot := filepath.Join(root, replaceArchivesRel)

@@ -65,6 +65,9 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		return result, err
 	}
 	if !opts.DryRun && !opts.RequireCrossHost {
+		if err := recoverRollbackStageIfPresent(ctx, root); err != nil {
+			return result, err
+		}
 		if _, err := os.Lstat(freshRestoreStageDir(root)); !os.IsNotExist(err) {
 			if err != nil {
 				return result, err
@@ -193,6 +196,19 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		return result, err
 	}
 	defer tx.closeParent()
+	// Another rollback may have been interrupted while this request was planning.
+	if _, err := os.Lstat(rollbackStageDir(root)); !os.IsNotExist(err) {
+		if err != nil {
+			return result, err
+		}
+		return result, errors.New("an interrupted rollback needs recovery before restoring again")
+	}
+	if target.mode == restoreRollback {
+		tx.rollbackID, err = opaqueProfileID()
+		if err != nil {
+			return result, err
+		}
+	}
 	if target.mode != restoreReplace {
 		current, err := classifyRestoreTarget(root, manifest, nil)
 		if err != nil {
@@ -268,6 +284,9 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		}
 	}
 	extract, next := filepath.Join(tx.stage, "extract"), tx.next
+	if tx.rollbackID != "" {
+		extract = filepath.Join(tx.stage, "extract-"+tx.rollbackID)
+	}
 	if tx.fresh {
 		// A restic child can outlive a killed worker. Each attempt extracts
 		// into its own directory so a late write cannot reach the new payload.
@@ -393,7 +412,7 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 			return result, err
 		}
 	}
-	journaled := target.mode == restoreReplace || tx.fresh
+	journaled := target.mode != restoreCrossHost || tx.fresh
 	if journaled {
 		paths, err := stagedRestoreSwapPaths(next, manifest, opts.SavePassword, preserveCredentials, keepCLIClients)
 		if err != nil {
@@ -402,6 +421,8 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		jobID := opts.ReplacementJobID
 		if tx.fresh {
 			jobID = opts.freshJobID
+		} else if tx.rollbackID != "" {
+			jobID = tx.rollbackID
 		}
 		if err := tx.prepareSwitch(result, jobID, paths); err != nil {
 			return result, err
@@ -446,7 +467,7 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 			return result, err
 		}
 	}
-	if target.mode == restoreReplace {
+	if target.mode != restoreCrossHost {
 		return result, tx.switchState()
 	}
 	if tx.fresh {

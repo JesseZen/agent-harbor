@@ -600,7 +600,7 @@ func recoverFreshRestoreStage(root, stage, jobID string) error {
 		if len(entries) != 0 || err != nil && !os.IsNotExist(err) {
 			return errors.New("first-run restore staging contains previous state without a journal")
 		}
-		return discardFreshRestoreStage(stage)
+		return discardRestoreStage(stage)
 	}
 	if err != nil {
 		return err

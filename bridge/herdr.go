@@ -26,6 +26,9 @@ func openHerdrMode(attach bool) error {
 	if err != nil {
 		return err
 	}
+	if err := recoverRollbackStageIfPresent(context.Background(), root); err != nil {
+		return err
+	}
 	if err := ensureHomeForOpen(root, attach); err != nil {
 		return err
 	}

@@ -1843,22 +1843,42 @@ def main():
         write_private_file(main_project / ".env", "CORRUPTED_DOTENV=1\n", mode=0o600)
         assert (main_project / "node_modules/keep.txt").read_text(encoding="utf-8") == "KEEP_NODE_MODULES\n"
 
-        rollback_res = json.loads(
-            run_cmd(
-                [
-                    harbor_bin,
-                    "restore",
-                    "--snapshot",
-                    snap_with_creds,
-                    "--overwrite-projects",
-                    "--yes",
-                    "--json",
-                ],
-                env_1,
-                main_project,
-                timeout=120,
-            ).stdout
-        )
+        rollback_args = [
+            harbor_bin, "restore", "--snapshot", snap_with_creds, "--overwrite-projects", "--yes", "--json",
+        ]
+        if args.s3_endpoint:
+            stop_workspace_service(source_workspace_service)
+            rollback_shim = root / "restic-interrupt-rollback"
+            write_private_file(rollback_shim, (
+                "#!/bin/sh\n"
+                "if [ \"$3\" = restore ]; then\n"
+                f"  {shlex.quote(str(restic_bin))} \"$@\" || exit $?\n"
+                "  kill -KILL \"$PPID\"\n"
+                "  exit 0\n"
+                "fi\n"
+                f"exec {shlex.quote(str(restic_bin))} \"$@\"\n"
+            ), mode=0o700)
+            interrupted = run_cmd(
+                rollback_args, dict(env_1, AGENT_HARBOR_RESTIC_BIN=str(rollback_shim)),
+                main_project, check=False, timeout=120,
+            )
+            assert interrupted.returncode == -signal.SIGKILL, (interrupted.stdout, interrupted.stderr)
+            rollback_stage = bridge_1 / "backup/rollback-stage"
+            assert len(list(rollback_stage.glob("extract-*"))) == 1
+            assert (main_project / ".env").read_text() == "CORRUPTED_DOTENV=1\n"
+            assert not (main_project / "src/main.txt").exists()
+            source_workspace_service = start_workspace_service(harbor_bin, env_1, main_project, bridge_1)
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and (
+                rollback_stage.exists() or rollback_stage.with_suffix(".discard").exists()
+            ):
+                time.sleep(0.05)
+            assert not rollback_stage.exists() and not rollback_stage.with_suffix(".discard").exists()
+            assert (main_project / ".env").read_text() == "CORRUPTED_DOTENV=1\n"
+            assert json.loads((bridge_1 / "sessions.json").read_text()) == mutated_sessions
+            print("PASS Gate 5: Workspace service recovered an interrupted restic extraction", flush=True)
+
+        rollback_res = json.loads(run_cmd(rollback_args, env_1, main_project, timeout=120).stdout)
         assert rollback_res["mode"] == "rollback", rollback_res
         assert rollback_res["dry_run"] is False, rollback_res
         assert rollback_res["write_authorized"] is True, rollback_res

@@ -241,6 +241,12 @@ the task and provide them to continue restoring the reviewed checkpoint.
 Repository passwords and caller S3 environment credentials are held in
 memory and passed to the worker on stdin.
 
+Same-host rollback saves the affected project files and records which workspace
+files are live before changing either. If interrupted before commit, opening
+the workspace or restarting its service restores those files and the previous
+Session selection. If interrupted after commit, recovery keeps the restored
+workspace and finishes cleaning up the staging files.
+
 New workspaces and cross-host restores store their live Session records in the
 same SQLite database as the workspace operations. A restore stages rebound
 Sessions in a new set. The filesystem switch selects that set with its Profile

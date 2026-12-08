@@ -434,7 +434,7 @@ func TestBackupRestoreRollbackSafetySnapshot(t *testing.T) {
 	if err != nil || !ok || !saved.WriteAuthorized || saved.ScheduleMinutes != cfg.ScheduleMinutes || saved.Repository != cfg.Repository {
 		t.Fatalf("rollback configuration: %#v, %v", saved, err)
 	}
-	if _, err := os.Stat(backupRestoreStageDir(root)); !os.IsNotExist(err) {
+	if _, err := os.Stat(rollbackStageDir(root)); !os.IsNotExist(err) {
 		t.Fatalf("rollback staging remained: %v", err)
 	}
 }
@@ -876,7 +876,7 @@ func TestBackupRestoreRollbackRejectsProjectChangesAfterSafetySnapshotStarts(t *
 			if entries, err := os.ReadDir(project); err != nil || len(entries) != 2 {
 				t.Errorf("project journal cleanup: %v, %v", entries, err)
 			}
-			if _, err := os.Lstat(backupRestoreStageDir(root)); !os.IsNotExist(err) {
+			if _, err := os.Lstat(rollbackStageDir(root)); !os.IsNotExist(err) {
 				t.Errorf("restore staging cleanup: %v", err)
 			}
 		})

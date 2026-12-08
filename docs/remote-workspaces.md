@@ -80,9 +80,12 @@ proof that a task is currently running.
 
 Use the saved label or profile ID with the leading `--machine` flag to run
 Harbor CLI commands on one server. Paths and session IDs belong to that server.
-Commands receive EOF on stdin, so supply explicit confirmation flags when
-required. New and resumed sessions require `--pane`. If a new session needs a
-recovery hook choice, pass `--recovery-setup prepare|skip`.
+Supply explicit confirmation flags when required. New and resumed sessions
+require `--pane`. If a new session needs a recovery hook choice, pass
+`--recovery-setup prepare|skip`. Most commands receive EOF on stdin. The
+`restore`, `backup init` and `backup snapshots` commands can read a repository
+password through SSH using `--password-stdin`. Their repository password
+files and S3 credentials come from the selected server when configured there.
 
 ```sh
 ah --machine Build sessions --running --json
@@ -91,7 +94,17 @@ ah --machine Build context --json "$session_id"
 ah --machine Build new --pane --dir /srv/project --placement tab --no-focus --wait --json
 ah --machine Build stop-session --yes "$session_id"
 ah --machine Build update
+ah --machine Build backup snapshots --workspace-history
+ah --machine Build backup now --detach --json
+ah --machine Build workspace backup-status
+ah --machine Build restore --dry-run --snapshot SNAPSHOT_ID
+ah --machine Build workspace restore-status
 ```
+
+A confirmed isolated S3 restore and detached backup use the selected server's
+durable workspace service. Use the operation ID to query the same task after
+disconnecting. The same backup CLI also supports `backup init`,
+`backup status` and `backup replace-rollback` over SSH.
 
 The remote `update` command applies to script installations. Run the official
 installer on the server to set one up.

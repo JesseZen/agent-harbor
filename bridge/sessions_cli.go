@@ -30,32 +30,34 @@ const showUsageText = `usage: show [--json] SESSION_ID
   -h, --help   show this help`
 
 type sessionSummary struct {
-	ID               string     `json:"id"`
-	Name             string     `json:"name"`
-	CLI              string     `json:"cli"`
-	Mode             string     `json:"mode"`
-	Profile          string     `json:"profile,omitempty"`
-	ProfileID        string     `json:"profile_id,omitempty"`
-	WorkingDirectory string     `json:"working_directory"`
-	ParentID         string     `json:"parent_session_id,omitempty"`
-	RootID           string     `json:"root_session_id,omitempty"`
-	Role             string     `json:"role,omitempty"`
-	Running          bool       `json:"running"`
-	External         bool       `json:"external,omitempty"`
-	Archived         bool       `json:"archived,omitempty"`
-	Status           string     `json:"status"`
-	AgentStatus      string     `json:"agent_status,omitempty"`
-	Health           string     `json:"health"`
-	Reason           string     `json:"reason,omitempty"`
-	DiscoveryWarning string     `json:"discovery_warning,omitempty"`
-	HerdrPane        string     `json:"herdr_pane,omitempty"`
-	HerdrTab         string     `json:"herdr_tab,omitempty"`
-	ConversationID   string     `json:"conversation_id,omitempty"`
-	ConflictingID    string     `json:"conflicting_id,omitempty"`
-	Model            string     `json:"model,omitempty"`
-	QuotaExhausted   bool       `json:"quota_exhausted,omitempty"`
-	Rem5h            *float64   `json:"rem_5h,omitempty"`
-	LastActivityAt   *time.Time `json:"last_activity_at,omitempty"`
+	ID                string     `json:"id"`
+	Name              string     `json:"name"`
+	CLI               string     `json:"cli"`
+	Mode              string     `json:"mode"`
+	Profile           string     `json:"profile,omitempty"`
+	ProfileID         string     `json:"profile_id,omitempty"`
+	WorkingDirectory  string     `json:"working_directory"`
+	ParentID          string     `json:"parent_session_id,omitempty"`
+	RootID            string     `json:"root_session_id,omitempty"`
+	Role              string     `json:"role,omitempty"`
+	Running           bool       `json:"running"`
+	External          bool       `json:"external,omitempty"`
+	Archived          bool       `json:"archived,omitempty"`
+	Status            string     `json:"status"`
+	AgentStatus       string     `json:"agent_status,omitempty"`
+	Health            string     `json:"health"`
+	Reason            string     `json:"reason,omitempty"`
+	DiscoveryWarning  string     `json:"discovery_warning,omitempty"`
+	HerdrPane         string     `json:"herdr_pane,omitempty"`
+	HerdrTab          string     `json:"herdr_tab,omitempty"`
+	ConversationID    string     `json:"conversation_id,omitempty"`
+	ConflictingID     string     `json:"conflicting_id,omitempty"`
+	Model             string     `json:"model,omitempty"`
+	QuotaExhausted    bool       `json:"quota_exhausted,omitempty"`
+	Rem5h             *float64   `json:"rem_5h,omitempty"`
+	CreatedAt         time.Time  `json:"created_at,omitzero"`
+	LastActivityAt    *time.Time `json:"last_activity_at,omitempty"`
+	MetadataUpdatedAt *time.Time `json:"metadata_updated_at,omitempty"`
 }
 
 func sessionDisplayModel(v sessionView) string {
@@ -136,32 +138,34 @@ func buildSessionSummary(v sessionView) sessionSummary {
 		prof = profileLabel(v.Profile)
 	}
 	return sessionSummary{
-		ID:               v.ID,
-		Name:             v.Name,
-		CLI:              v.CLI,
-		Mode:             v.Mode,
-		Profile:          prof,
-		ProfileID:        profileID,
-		WorkingDirectory: v.WorkingDirectory,
-		ParentID:         v.ParentID,
-		RootID:           v.RootID,
-		Role:             v.Role,
-		Running:          v.Running,
-		External:         v.External,
-		Archived:         v.Archived,
-		Status:           v.Status,
-		AgentStatus:      v.Runtime.Activity,
-		Health:           health,
-		Reason:           v.Reason,
-		DiscoveryWarning: v.DiscoveryWarning,
-		HerdrPane:        sessionDisplayPane(v),
-		HerdrTab:         v.HerdrTab,
-		ConversationID:   sessionConversationID(v.session),
-		ConflictingID:    conflictID,
-		Model:            sessionDisplayModel(v),
-		QuotaExhausted:   exhausted,
-		Rem5h:            rem5h,
-		LastActivityAt:   v.LastActivityAt,
+		ID:                v.ID,
+		Name:              v.Name,
+		CLI:               v.CLI,
+		Mode:              v.Mode,
+		Profile:           prof,
+		ProfileID:         profileID,
+		WorkingDirectory:  v.WorkingDirectory,
+		ParentID:          v.ParentID,
+		RootID:            v.RootID,
+		Role:              v.Role,
+		Running:           v.Running,
+		External:          v.External,
+		Archived:          v.Archived,
+		Status:            v.Status,
+		AgentStatus:       v.Runtime.Activity,
+		Health:            health,
+		Reason:            v.Reason,
+		DiscoveryWarning:  v.DiscoveryWarning,
+		HerdrPane:         sessionDisplayPane(v),
+		HerdrTab:          v.HerdrTab,
+		ConversationID:    sessionConversationID(v.session),
+		ConflictingID:     conflictID,
+		Model:             sessionDisplayModel(v),
+		QuotaExhausted:    exhausted,
+		Rem5h:             rem5h,
+		CreatedAt:         v.CreatedAt,
+		LastActivityAt:    v.LastActivityAt,
+		MetadataUpdatedAt: v.MetadataUpdatedAt,
 	}
 }
 

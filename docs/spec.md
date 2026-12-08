@@ -230,7 +230,9 @@ switch must be rolled back or published. The committed receipt and restored
 workspace state become visible in one transaction. First-run restore submissions
 and status use a workspace-owned Unix socket. Use
 `ah workspace restore-status [OPERATION_ID]` to read task status locally or
-with `--machine`. A confirmed `ah restore` from an isolated S3 repository
+with `--machine`. Without an ID, the command returns the latest restore
+operation across first-run restore, rollback and replacement. With an ID, it
+returns that operation even if a newer one exists. A confirmed `ah restore` from an isolated S3 repository
 into a fresh workspace submits to the same service. Use `--operation-id ID`
 to rejoin the original CLI restore. Harbor records the full snapshot ID and
 target workspace ID before starting the worker, even when the caller used
@@ -252,7 +254,10 @@ as a workspace restore operation. The same operation ID rejoins the reviewed
 snapshot, target workspace and project decisions. Its journal retains the
 completed result until the service saves the receipt to SQLite. Restarting
 the service and resupplying temporary credentials can resume an interrupted
-rollback after its previous state has been recovered.
+rollback after its previous state has been recovered. Settings exposes the
+rollback through `u Rollback status` after reopening the backup page. The task
+continues while the page is closed. The status page shows progress or the saved
+receipt and prompts for a masked repository password if the task requires it.
 
 Replacing the current workspace and restoring a replacement archive also
 use the workspace restore service. The task is bound to the reviewed
@@ -275,9 +280,10 @@ continue to support running writers from earlier releases.
 
 Live Session lookups use the Session ID index. The recent list sorts by last
 recorded activity, falls back to creation time when activity is unknown, and
-preserves saved order for equal timestamps. Backup checkpoints export the
-selected Session set, preserving its timestamps and excluding local workspace
-operations.
+preserves saved order for equal timestamps. Explicit name, pin, archive and
+client option changes record a separate metadata edit time. Repeating an
+unchanged edit preserves that timestamp. Backup checkpoints export the selected
+Session set, preserving its timestamps and excluding local workspace operations.
 
 Checkpoints carry project IDs and their source directory bindings even when
 project file backup is disabled. Session records in the checkpoint reference

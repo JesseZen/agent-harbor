@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -162,5 +164,102 @@ func TestWorkspaceRollbackKeepsSettingsReview(t *testing.T) {
 	}
 	if got := backupFixtureMustRead(t, created); got != "keep" {
 		t.Fatalf("stale review changed user data: %q", got)
+	}
+}
+
+type rollbackResumeTestService struct {
+	harborService
+	expected freshRestoreJob
+	received chan bool
+}
+
+func (s rollbackResumeTestService) StartFreshRestore(req freshRestoreRequest) (freshRestoreJobStatus, error) {
+	if err := matchFreshRestoreRequest(s.expected.Request, req); err != nil {
+		return freshRestoreJobStatus{}, err
+	}
+	s.received <- string(req.PasswordFromStdin) == "fixture-password" &&
+		req.s3Environment["AWS_ACCESS_KEY_ID"] == "fixture-key" &&
+		req.s3Environment["AWS_SECRET_ACCESS_KEY"] == "fixture-secret"
+	job := s.expected
+	job.Phase, job.Attempt = freshRestoreChecking, 2
+	return job.status(), nil
+}
+
+func TestWorkspaceRollbackLatestAndResumeOverSocket(t *testing.T) {
+	root, oldRollback := workspaceRollbackJobFixture(t, freshRestoreInterrupted)
+	firstID := strings.Repeat("a", 32)
+	first := freshRestoreJob{
+		freshRestoreJobStatus: freshRestoreJobStatus{
+			JobID: firstID, Phase: freshRestoreCommitted,
+			Result: &restoreResult{SnapshotID: restoreFixtureSnapshot},
+		},
+		Request: freshRestoreRequest{OperationID: firstID, SnapshotID: restoreFixtureSnapshot},
+	}
+	job := oldRollback
+	job.JobID = strings.Repeat("c", 32)
+	job.Request.OperationID = job.JobID
+	job.Request.StopRunning = true
+	if err := writeWorkspaceState(root, func(tx *sql.Tx) error {
+		pending := first
+		pending.Phase, pending.Result = freshRestoreSwitching, nil
+		if err := insertFreshRestoreJob(tx, pending); err != nil {
+			return err
+		}
+		if err := saveFirstRun(tx, firstRunRecord{State: firstRunRestored, JobID: firstID}); err != nil {
+			return err
+		}
+		if err := updateFreshRestoreJob(tx, first); err != nil {
+			return err
+		}
+		return insertFreshRestoreJob(tx, job)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AWS_ACCESS_KEY_ID", "fixture-key")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "fixture-secret")
+	svc := rollbackResumeTestService{expected: job, received: make(chan bool, 1)}
+	socket := startWorkspaceRestoreTestAPI(t, root, svc)
+	ctx := context.Background()
+	for _, tc := range []struct{ query, id, mode string }{
+		{"", firstID, restoreCrossHost},
+		{latestWorkspaceRestoreQuery, job.JobID, restoreRollback},
+		{oldRollback.JobID, oldRollback.JobID, restoreRollback},
+	} {
+		got, err := callWorkspaceRestore(ctx, socket, tc.query, nil)
+		if err != nil || got.JobID != tc.id || got.Mode != tc.mode ||
+			got.AwaitingCredentials != (tc.mode == restoreRollback) {
+			t.Fatalf("status query %q: %+v / %v", tc.query, got, err)
+		}
+	}
+	var out bytes.Buffer
+	if err := workspaceCommand([]string{"restore-status"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	var latest freshRestoreJobStatus
+	if err := json.Unmarshal(out.Bytes(), &latest); err != nil || latest.JobID != job.JobID || latest.Mode != restoreRollback {
+		t.Fatalf("CLI did not discover the latest rollback: %+v / %v", latest, err)
+	}
+	controller := harborBackupUIController{}
+	if _, err := controller.ResumeRollback(ctx, job.JobID, nil); err == nil {
+		t.Fatal("resume accepted missing password")
+	}
+	got, err := controller.ResumeRollback(ctx, job.JobID, []byte("fixture-password"))
+	if err != nil || got.JobID != job.JobID || got.Attempt != 2 || got.AwaitingCredentials {
+		t.Fatalf("did not resume the reviewed rollback: %+v / %v", got, err)
+	}
+	select {
+	case ok := <-svc.received:
+		if !ok {
+			t.Fatal("socket submission did not deliver caller credentials")
+		}
+	default:
+		t.Fatal("resume did not submit over the workspace socket")
+	}
+	stored, err := findFreshRestoreJob(root, job.JobID)
+	if err != nil || len(stored.Request.PasswordFromStdin) != 0 || stored.Request.s3Environment != nil {
+		t.Fatal("saved operation had temporary credentials")
+	}
+	if got.Request == nil || len(got.Request.PasswordFromStdin) != 0 || got.Request.s3Environment != nil {
+		t.Fatal("operation status exposed temporary credentials")
 	}
 }

@@ -106,10 +106,10 @@ func latestWorkspaceRestore(root, mode string, pending bool) (freshRestoreJob, e
 	err := readWorkspaceState(root, func(tx *sql.Tx) error {
 		var id string
 		err := tx.QueryRow(`
-			SELECT id FROM restore_jobs WHERE json_extract(request, '$.mode') IN (?, ?)
-			AND (? = '' OR json_extract(request, '$.mode') = ?)
-			AND (NOT ? OR phase NOT IN (?, ?)) ORDER BY rowid DESC LIMIT 1
-		`, restoreRollback, restoreReplace, mode, mode, pending, freshRestoreCommitted, freshRestoreFailed).Scan(&id)
+			SELECT id FROM restore_jobs WHERE (? = '' OR json_extract(request, '$.mode') = ?)
+			AND (NOT ? OR (json_extract(request, '$.mode') IN (?, ?) AND phase NOT IN (?, ?)))
+			ORDER BY rowid DESC LIMIT 1
+		`, mode, mode, pending, restoreRollback, restoreReplace, freshRestoreCommitted, freshRestoreFailed).Scan(&id)
 		if err != nil {
 			return err
 		}

@@ -131,6 +131,10 @@ macOS arm64 隔离 Herdr 0.9.5 / tmux 3.6b 使用原生 Codex 0.174.0、Magpie �
 
 Go mock 覆盖取消、未知/同工作区快照隐藏入口、超过三项的完整停止清单滚动、连接/Conversation 身份保留、相同目录不同 WorkspaceID、预览后目标和停止清单变化、默认新目录、覆盖二次确认、状态切换注入故障回退、detached job 持久结果与旧状态/项目文件回退，以及八种视口 × 彩色/`NO_COLOR`/ASCII。macOS arm64 隔离 Herdr 弹窗验证了本地快照原地替换及后续写入接手。真实客户端、远端入口重连和旧会话打开待验证。
 
+### 同机回滚任务重连
+
+原生隔离 S3 的同机回滚提交后可关闭设置页。重开备份页按 `u` 查看任务进度或完成结果，需要凭据时显示遮罩输入。继续执行沿用保存的任务 ID 和已复核的快照与路径。Go 回归覆盖重新打开、粘贴、过期回复、Unix socket 查询和临时凭据传递。真实弹窗和跨机验收待跑。
+
 ## 冲突恢复目标选择与 `Sessions` 停机冲突提示（2026-12-01）
 
 已实现（`bridge/app_ui.go`、`bridge/app_enter_recovery.go`、`bridge/app_review_ui.go`、`bridge/sessions_presentation.go`、`bridge/app_sessions_ui.go`、`bridge/app_view.go`、`bridge/enter_recovery_test.go`、`bridge/tests/query_recovery_real.py`）：

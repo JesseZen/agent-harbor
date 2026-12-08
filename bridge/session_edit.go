@@ -297,24 +297,26 @@ func (h harborService) SaveSessionCodexUpdate(expected sessionView, update codex
 				return err
 			}
 		}
-		return withSessions(func(records []session) ([]session, error) {
-			for index := range records {
-				if records[index].ID == expected.ID && sameSession(records[index], expected.session) {
-					records[index].CodexOptions = resolved.options.saved()
-					if resolved.modelChanged {
-						records[index].MagpieModel = resolved.model
-						if joinedCodex(records[index]) {
-							records[index].MagpieModelOverride = resolved.model != codexDefaultModel
-						}
-					}
-					if resolved.responsesChanged {
-						records[index].ResponsesFormat = resolved.responsesFormat
-						records[index].ResponsesLiteModel = resolved.responsesLiteModel
-					}
-					return records, nil
+		root, err := bridgeHome()
+		if err != nil {
+			return err
+		}
+		return editSessionMetadata(root, expected.ID, func(s *session) error {
+			if !sameSession(*s, expected.session) {
+				return errors.New("session changed; review it again")
+			}
+			s.CodexOptions = resolved.options.saved()
+			if resolved.modelChanged {
+				s.MagpieModel = resolved.model
+				if joinedCodex(*s) {
+					s.MagpieModelOverride = resolved.model != codexDefaultModel
 				}
 			}
-			return nil, errors.New("session changed; review it again")
+			if resolved.responsesChanged {
+				s.ResponsesFormat = resolved.responsesFormat
+				s.ResponsesLiteModel = resolved.responsesLiteModel
+			}
+			return nil
 		})
 	})
 }
@@ -359,13 +361,17 @@ func (h harborService) SaveSessionClaudeModel(expected sessionView, model string
 	if err := validateLaunchState(expected.session); err != nil {
 		return err
 	}
-	return changeSessionRecordLocked(expected.ID, func(current session) (*session, error) {
-		if !sameSession(current, expected.session) {
-			return nil, errors.New("session changed; review it again")
+	root, err := bridgeHome()
+	if err != nil {
+		return err
+	}
+	return editSessionMetadata(root, expected.ID, func(current *session) error {
+		if !sameSession(*current, expected.session) {
+			return errors.New("session changed; review it again")
 		}
-		evidence, err := claudeMagpieConnectionEvidence(current)
+		evidence, err := claudeMagpieConnectionEvidence(*current)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		updatedEvidence := *current.ClaudeEnvironment
 		updatedEvidence.AuthMethod = evidence.AuthMethod
@@ -375,7 +381,7 @@ func (h harborService) SaveSessionClaudeModel(expected sessionView, model string
 		current.ClaudeEnvironment = &updatedEvidence
 		current.MagpieModel = model
 		current.MagpieModelOverride = true
-		return &current, nil
+		return nil
 	})
 }
 

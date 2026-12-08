@@ -61,6 +61,7 @@ type session struct {
 	IdentityWarning      string              `json:"identity_warning,omitempty"`
 	NotifyWarning        string              `json:"notify_warning,omitempty"`
 	LastActivityAt       *time.Time          `json:"last_activity_at,omitempty"`
+	MetadataUpdatedAt    *time.Time          `json:"metadata_updated_at,omitempty"`
 	Version              int                 `json:"version"` // Session record format, independent of the database schema.
 	Name                 string              `json:"name"`
 	AutoNamePending      bool                `json:"auto_name_pending,omitempty"`

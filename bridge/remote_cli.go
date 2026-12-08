@@ -142,6 +142,9 @@ func remoteCLI(args []string) error {
 	cmd := remoteSSH(ctx, machine.Target, machine.RemoteExecutable, "_harbor-cli", base64.RawURLEncoding.EncodeToString(payload))
 	cmd.Args = slices.Insert(cmd.Args, 1, "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4")
 	cmd.WaitDelay = 2 * time.Second
+	if remoteBackupReadsStdin(args) {
+		cmd.Stdin = os.Stdin
+	}
 	var stdout bytes.Buffer
 	var stderr remoteStderr
 	var stdoutTarget io.Writer = os.Stdout
@@ -235,17 +238,26 @@ func validateRemoteCLI(args []string) (rewriteJSON bool, err error) {
 				return false, errors.New("version selection is unavailable; ah update uses the current verified release")
 			}
 		}
+	case "backup":
+		if len(args) < 2 || !slices.Contains([]string{"init", "status", "now", "run", "snapshots", "replace-rollback"}, args[1]) {
+			return false, errors.New("backup init, status, now, snapshots and replace-rollback are available via --machine")
+		}
 	case "workspace":
 		if len(args) < 2 || args[1] != "restore-status" && args[1] != "backup-status" {
 			return false, errors.New("only workspace restore-status and backup-status are available via --machine")
 		}
 	case "version", "--version", "sessions", "show", "context", "edit", "stop-session",
 		"rename", "remove", "route", "verify", "bind", "reassociate", "profiles", "models",
-		"accounts", "ext", "extensions":
+		"accounts", "ext", "extensions", "restore":
 	default:
 		return false, fmt.Errorf("Harbor subcommand %q is unavailable via --machine", args[0])
 	}
 	return false, nil
+}
+
+// Only these commands can read a repository password from their input.
+func remoteBackupReadsStdin(args []string) bool {
+	return args[0] == "restore" || args[0] == "backup" && (args[1] == "init" || args[1] == "snapshots")
 }
 
 func remotePaneFlags(args []string) (bool, error) {

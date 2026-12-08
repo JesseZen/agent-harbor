@@ -179,6 +179,11 @@ func (h harborService) restoreReplacementArchive(ctx context.Context, jobID, rol
 	if err := tx.archiveRollbackProjects(ctx, archive); err != nil {
 		return result, err
 	}
+	if operation != nil && len(rollbackArchive.ProjectFiles)+len(tx.journal.ProjectDirectories)+len(tx.journal.ProjectDirectoriesToRestore) != 0 {
+		if err := advanceFreshRestoreJob(root, operation.JobID, freshRestoreRestoringProjects); err != nil {
+			return result, err
+		}
+	}
 	if err := applyReplacementArchiveProjects(ctx, projectStage, rollbackArchive.ProjectFiles,
 		tx.journal.ProjectDirectories, tx.journal.ProjectDirectoriesToRestore, tx.projectDirs, false); err != nil {
 		return result, err

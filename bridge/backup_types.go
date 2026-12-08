@@ -105,19 +105,20 @@ type backupDaemonStatus struct {
 }
 
 type backupOverview struct {
-	Configured        bool                `json:"configured"`
-	BridgeHome        string              `json:"bridge_home"`
-	WorkspaceID       string              `json:"workspace_id,omitempty"`
-	Config            *backupConfig       `json:"config,omitempty"`
-	HasManagedRepoKey bool                `json:"has_managed_repo_key"`
-	BackendEnvKeys    []string            `json:"backend_env_keys,omitempty"`
-	RepositoryReady   bool                `json:"repository_ready"`
-	RepositoryNotice  string              `json:"repository_notice,omitempty"`
-	Status            backupStatus        `json:"status"`
-	Daemon            backupDaemonStatus  `json:"daemon"`
-	Tools             []backupToolStatus  `json:"tools"`
-	ActiveBackup      *workspaceBackupJob `json:"active_backup,omitempty"`
-	LatestReplacement *backupReplaceJob   `json:"latest_replacement,omitempty"`
+	Configured        bool                   `json:"configured"`
+	BridgeHome        string                 `json:"bridge_home"`
+	WorkspaceID       string                 `json:"workspace_id,omitempty"`
+	Config            *backupConfig          `json:"config,omitempty"`
+	HasManagedRepoKey bool                   `json:"has_managed_repo_key"`
+	BackendEnvKeys    []string               `json:"backend_env_keys,omitempty"`
+	RepositoryReady   bool                   `json:"repository_ready"`
+	RepositoryNotice  string                 `json:"repository_notice,omitempty"`
+	Status            backupStatus           `json:"status"`
+	Daemon            backupDaemonStatus     `json:"daemon"`
+	Tools             []backupToolStatus     `json:"tools"`
+	ActiveBackup      *workspaceBackupJob    `json:"active_backup,omitempty"`
+	LatestReplacement *backupReplaceJob      `json:"latest_replacement,omitempty"`
+	LatestRollback    *freshRestoreJobStatus `json:"latest_rollback,omitempty"`
 }
 
 type backupManagedMagpie struct {
@@ -393,6 +394,7 @@ type freshRestorePreview struct {
 
 type freshRestoreJobStatus struct {
 	JobID               string               `json:"job_id"`
+	Mode                string               `json:"mode,omitempty"`
 	Phase               string               `json:"phase"`
 	TargetWorkspaceID   string               `json:"target_workspace_id,omitempty"`
 	Attempt             int                  `json:"attempt,omitempty"`
@@ -472,7 +474,9 @@ type backupUIController interface {
 	ResumeBackup(ctx context.Context, operationID string) (backupRunResult, error)
 	ListSnapshots(ctx context.Context, opts backupListOptions) ([]backupSnapshot, error)
 	PreviewRestore(ctx context.Context, snapshotID string, overwriteProjects bool) (restoreResult, error)
-	ExecuteRollback(ctx context.Context, review restoreResult, overwriteProjects, stopRunning bool) (restoreResult, error)
+	ExecuteRollback(ctx context.Context, review restoreResult, overwriteProjects, stopRunning bool) (freshRestoreJobStatus, error)
+	RollbackTask(ctx context.Context, operationID string) (freshRestoreJobStatus, error)
+	ResumeRollback(ctx context.Context, operationID string, password []byte) (freshRestoreJobStatus, error)
 	PreviewReplace(ctx context.Context, snapshotID, targetWorkspaceID string, restoreProjects, overwriteProjects bool) (restoreResult, error)
 	StartReplace(ctx context.Context, request backupReplaceRequest) (backupReplaceJob, error)
 	ReplaceJob(ctx context.Context, jobID string) (backupReplaceJob, error)

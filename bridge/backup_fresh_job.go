@@ -35,6 +35,10 @@ func (j freshRestoreJob) status() freshRestoreJobStatus {
 	status.AwaitingCredentials = status.Phase == freshRestoreInterrupted && !j.hasInput(freshRestoreWorkerInput{})
 	if status.JobID != "" {
 		status.Request = &j.Request
+		status.Mode = j.Request.Mode
+		if status.Mode == "" {
+			status.Mode = restoreCrossHost
+		}
 	}
 	return status
 }
@@ -577,6 +581,18 @@ func (harborService) FreshRestoreStatus() (freshRestoreJobStatus, error) {
 		return freshRestoreJobStatus{}, err
 	}
 	return resumeFreshRestore(root, "", freshRestoreWorkerInput{})
+}
+
+func (h harborService) LatestRestoreStatus() (freshRestoreJobStatus, error) {
+	root, err := bridgeHome()
+	if err != nil {
+		return freshRestoreJobStatus{}, err
+	}
+	job, err := latestWorkspaceRestore(root, "", false)
+	if err != nil || !job.pending() {
+		return job.status(), err
+	}
+	return h.FreshRestoreOperationStatus(job.JobID)
 }
 
 func resumeFreshRestore(root, id string, input freshRestoreWorkerInput) (freshRestoreJobStatus, error) {

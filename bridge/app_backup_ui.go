@@ -23,6 +23,8 @@ func (m settingsModel) backupContent() uiPage {
 		return m.backupWriterContent()
 	case backupModeRollback:
 		return m.backupRollbackContent()
+	case backupModeRollbackTask:
+		return m.backupRollbackTaskContent()
 	case backupModeReplace:
 		return m.backupReplaceContent()
 	default:
@@ -36,6 +38,8 @@ func (m settingsModel) backupActiveHitID() string {
 		return "backup:init:" + strconv.Itoa(m.backup.initForm.focus)
 	case backupModeWriter:
 		return ""
+	case backupModeRollbackTask:
+		return "backup:rollback-password"
 	case backupModeRollback:
 		switch m.backup.rollback.cursor {
 		case 0:
@@ -411,6 +415,9 @@ func (m settingsModel) attachBackupMainFooter(p *uiPage) {
 	if m.backup.hasUnsaved() {
 		actions = append(actions, uiAction{ID: "backup:save", Key: "Ctrl+S", Label: "Save", Primary: true})
 	}
+	if job := m.backup.overview.LatestRollback; job != nil {
+		actions = append(actions, uiAction{ID: "backup:rollback-status", Key: "u", Label: "Rollback status", Primary: job.pending() && !m.backup.hasUnsaved()})
+	}
 	backupLabel := "Backup now"
 	if job := m.backup.overview.ActiveBackup; job != nil {
 		backupLabel = backupTaskAction(*job)
@@ -556,6 +563,52 @@ func (m settingsModel) backupInitContent() uiPage {
 		}, "")
 		p.Hint = "↵ initialize · ↑↓/⇥ fields"
 	}
+	return p
+}
+
+func (m settingsModel) backupRollbackTaskContent() uiPage {
+	p := newUIPage(m.width, m.height)
+	p.line(paint(fg("brand"), "⚓ Settings › Rollback status"))
+	p.PinnedTop = 1
+	task := m.backup.rollbackTask
+	job := task.job
+	if job.pending() {
+		phase := rollbackTaskPhase(job)
+		role := "brand"
+		if task.resuming {
+			phase = "Resuming rollback…"
+		} else if job.AwaitingCredentials {
+			role = "warn"
+		}
+		uiWrapRoleLines(&p, phase, role)
+		if job.Request != nil {
+			uiWrapRoleLines(&p, "Snapshot "+shortBackupID("", job.Request.SnapshotID), "muted")
+		}
+		if rollbackPasswordRequired(job) && !task.resuming {
+			p.FieldColumn = 23
+			p.inlineInputRow("backup:rollback-password", "Repository password", task.password, "Password", m.hover == "backup:rollback-password")
+		}
+	} else {
+		message, failed := rollbackTaskOutcome(job)
+		role := "ok"
+		if failed {
+			role = "bad"
+		}
+		uiWrapRoleLines(&p, message, role)
+		if job.Result != nil {
+			for _, warning := range job.Result.Warnings {
+				uiWrapRoleLines(&p, warning, "warn")
+			}
+		}
+	}
+	if task.err != "" {
+		uiWrapRoleLines(&p, task.err, "warn")
+	}
+	actions := []uiAction{{ID: "backup:back", Key: "Esc", Label: "Back"}}
+	if job.AwaitingCredentials && !task.resuming {
+		actions = append([]uiAction{{ID: "backup:rollback-resume", Key: "Enter", Label: "Resume rollback", Primary: true}}, actions...)
+	}
+	p.shortcuts(actions, "")
 	return p
 }
 

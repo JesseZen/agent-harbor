@@ -33,8 +33,10 @@ printf '%s\n' "$@" > "$HOME/ssh-args"
 for command do :; done
 eval "set -- $command"
 printf '%s\n' "$@" > "$HOME/remote-args"
-if IFS= read -r line || test -n "$line"; then
-    echo "unexpected SSH stdin: $line" >&2
+if test -f "$HOME/capture-ssh-stdin"; then
+    cat > "$HOME/ssh-stdin"
+elif IFS= read -r line || test -n "$line"; then
+    echo "unexpected SSH stdin" >&2
     exit 81
 fi
 cat "$HOME/remote-stdout"
@@ -201,6 +203,51 @@ func TestRemoteCLIPreflight(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(f.root, "ssh-args")); !os.IsNotExist(err) {
 		t.Fatalf("preflight contacted SSH: %v", err)
+	}
+}
+
+func TestRemoteCLIWorkspaceBackupAndRestore(t *testing.T) {
+	f := newRemoteCLIFixture(t)
+	f.write("capture-ssh-stdin", "")
+	f.reply(framedRemoteCLIOutput("ok\n", ""), "", 0)
+	for _, tc := range []struct {
+		args  []string
+		stdin bool
+	}{
+		{[]string{"backup", "init", "--password-stdin"}, true},
+		{[]string{"backup", "snapshots", "--password-stdin"}, true},
+		{[]string{"restore", "--dry-run", "--password-stdin"}, true},
+		{[]string{"backup", "now", "--detach"}, false},
+		{[]string{"backup", "replace-rollback", "--job-id", "fixture"}, false},
+		{[]string{"workspace", "restore-status"}, false},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			args := append([]string{"--machine", f.machine.Label}, tc.args...)
+			if code, out, stderr := f.run(args...); code != 0 || out != "ok\n" || stderr != "" {
+				t.Fatalf("could not forward %q: %d %q %q", tc.args, code, out, stderr)
+			}
+			data, err := os.ReadFile(filepath.Join(f.root, "ssh-stdin"))
+			if err != nil || (len(data) != 0) != tc.stdin {
+				t.Fatal("unexpected SSH stdin behavior")
+			}
+			wire, err := os.ReadFile(filepath.Join(f.root, "remote-args"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			forwarded := strings.Split(strings.TrimSuffix(string(wire), "\n"), "\n")
+			if len(forwarded) != 3 {
+				t.Fatalf("unexpected remote arguments: %d", len(forwarded))
+			}
+			encoded, err := base64.RawURLEncoding.DecodeString(forwarded[2])
+			var got []string
+			if err != nil || json.Unmarshal(encoded, &got) != nil || !slices.Equal(got, tc.args) {
+				t.Fatal("remote invocation did not preserve the exact request")
+			}
+		})
+	}
+	if code, _, stderr := f.run("--machine", f.machine.Label, "backup", "prune"); code != 1 ||
+		!strings.Contains(stderr, "are available via --machine") {
+		t.Fatal("an unsupported backup command was accepted")
 	}
 }
 

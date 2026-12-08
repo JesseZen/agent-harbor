@@ -102,8 +102,16 @@ func (localReadOnlyBackupUIController) PreviewRestore(_ context.Context, _ strin
 	return restoreResult{}, errBackupEngineNotWired
 }
 
-func (localReadOnlyBackupUIController) ExecuteRollback(_ context.Context, _ restoreResult, _, _ bool) (restoreResult, error) {
-	return restoreResult{}, errBackupEngineNotWired
+func (localReadOnlyBackupUIController) ExecuteRollback(_ context.Context, _ restoreResult, _, _ bool) (freshRestoreJobStatus, error) {
+	return freshRestoreJobStatus{}, errBackupEngineNotWired
+}
+
+func (localReadOnlyBackupUIController) RollbackTask(_ context.Context, _ string) (freshRestoreJobStatus, error) {
+	return freshRestoreJobStatus{}, errBackupEngineNotWired
+}
+
+func (localReadOnlyBackupUIController) ResumeRollback(_ context.Context, _ string, _ []byte) (freshRestoreJobStatus, error) {
+	return freshRestoreJobStatus{}, errBackupEngineNotWired
 }
 
 func (localReadOnlyBackupUIController) PreviewReplace(_ context.Context, _ string, _ string, _, _ bool) (restoreResult, error) {
@@ -142,6 +150,9 @@ func readLocalBackupSummary() string {
 }
 
 func formatBackupOverviewSummary(ov backupOverview) string {
+	if job := ov.LatestRollback; job != nil && job.pending() {
+		return rollbackTaskPhase(*job)
+	}
 	if !ov.Configured || ov.Config == nil {
 		return "Not configured"
 	}
@@ -192,11 +203,12 @@ func formatBackupSummary(cfg *backupConfig, st backupStatus, repoReady bool, rep
 }
 
 const (
-	backupModeMain     = "main"
-	backupModeInit     = "init"
-	backupModeWriter   = "writer"
-	backupModeRollback = "rollback"
-	backupModeReplace  = "replace"
+	backupModeMain         = "main"
+	backupModeInit         = "init"
+	backupModeWriter       = "writer"
+	backupModeRollback     = "rollback"
+	backupModeRollbackTask = "rollback-task"
+	backupModeReplace      = "replace"
 )
 
 const (
@@ -367,6 +379,7 @@ type backupSettingsState struct {
 	initForm         backupInitForm
 	writer           backupWriterState
 	rollback         backupRollbackState
+	rollbackTask     backupRollbackTaskState
 	mainScroll       int
 }
 
@@ -512,10 +525,10 @@ type backupPreviewDoneMsg struct {
 	err    error
 }
 
-type backupRollbackDoneMsg struct {
-	gen    uint64
-	result restoreResult
-	err    error
+type backupRollbackStartedMsg struct {
+	gen uint64
+	job freshRestoreJobStatus
+	err error
 }
 
 type backupReplaceStartedMsg struct {
@@ -541,7 +554,8 @@ func isBackupAsyncMsg(msg tea.Msg) bool {
 		backupTaskMsg,
 		backupWriterPreviewDoneMsg,
 		backupPreviewDoneMsg,
-		backupRollbackDoneMsg,
+		backupRollbackStartedMsg,
+		backupRollbackTaskMsg,
 		backupReplaceStartedMsg,
 		backupReplaceJobMsg:
 		return true
@@ -551,7 +565,9 @@ func isBackupAsyncMsg(msg tea.Msg) bool {
 }
 
 func (m settingsModel) backupCapturesKeys() bool {
-	return m.backupOpen && !m.help && !m.details && m.backup.mode == backupModeInit && m.backup.initForm.focus != initFieldIncludeCreds
+	return m.backupOpen && !m.help && !m.details &&
+		(m.backup.mode == backupModeInit && m.backup.initForm.focus != initFieldIncludeCreds ||
+			m.backup.mode == backupModeRollbackTask && m.backup.rollbackTask.job.AwaitingCredentials)
 }
 
 func (m settingsModel) backupCapturesTab() bool {
@@ -634,19 +650,23 @@ func (m settingsModel) handleBackupMsg(msg tea.Msg) (settingsModel, tea.Cmd) {
 			m.backup.draftCfg = defaultBackupConfig()
 		}
 		m.backup.clampMainCursor()
+		var polls []tea.Cmd
+		if job := m.trackedRollbackTask(); job != nil && job.pending() {
+			polls = append(polls, m.pollRollbackTask(job.JobID))
+		}
 		if job := v.overview.LatestReplacement; job != nil {
 			if m.backup.notice == "" || job.Status == backupReplaceJobRunning {
 				m.backup.notice, m.backup.noticeErr = replacementNotice(*job)
 			}
 			if job.Status == backupReplaceJobRunning {
 				m.backup.rollback.replaceJobID = job.Request.JobID
-				return m, m.pollBackupReplaceJob(job.Request.JobID, m.backup.gen)
+				polls = append(polls, m.pollBackupReplaceJob(job.Request.JobID, m.backup.gen))
 			}
 		}
 		if job := v.overview.ActiveBackup; job != nil {
-			return m, m.pollBackupTask(job.OperationID, v.gen)
+			polls = append(polls, m.pollBackupTask(job.OperationID, v.gen))
 		}
-		return m, nil
+		return m, tea.Batch(polls...)
 
 	case backupTaskMsg:
 		active := m.backup.overview.ActiveBackup
@@ -827,7 +847,7 @@ func (m settingsModel) handleBackupMsg(msg tea.Msg) (settingsModel, tea.Cmd) {
 		m.backup.rollback.previewErr = ""
 		return m, nil
 
-	case backupRollbackDoneMsg:
+	case backupRollbackStartedMsg:
 		if v.gen != m.backup.gen {
 			return m, nil
 		}
@@ -837,16 +857,19 @@ func (m settingsModel) handleBackupMsg(msg tea.Msg) (settingsModel, tea.Cmd) {
 			m.backup.rollback.errMsg = v.err.Error()
 			return m, nil
 		}
+		if v.job.JobID != "" {
+			m.backup.overview.LatestRollback = &v.job
+			m.backupSummary = formatBackupOverviewSummary(m.backup.overview)
+			next, focus := m.openRollbackTask(v.job)
+			return next, tea.Batch(focus, next.pollRollbackTask(v.job.JobID))
+		}
 		m.backup.mode = backupModeMain
 		m.scroll = m.backup.mainScroll
-		id := shortBackupID(v.result.ShortID, v.result.SnapshotID)
-		msgText := fmt.Sprintf("Restored snapshot %s.", id)
-		if v.result.PreRollbackSnapshot != "" {
-			msgText = fmt.Sprintf("Restored snapshot %s (safety snapshot %s).", id, shortBackupID("", v.result.PreRollbackSnapshot))
-		}
-		m.backup.notice = msgText
-		m.backup.noticeErr = false
+		m.backup.notice, m.backup.noticeErr = rollbackTaskOutcome(v.job)
 		return m.startBackupRefresh(true)
+
+	case backupRollbackTaskMsg:
+		return m.handleRollbackTask(v)
 
 	case backupReplaceStartedMsg:
 		if v.gen != m.backup.gen {
@@ -904,6 +927,8 @@ func (m settingsModel) updateBackupSubpage(v tea.KeyPressMsg) (settingsModel, te
 		return m.updateBackupWriterKey(v)
 	case backupModeRollback:
 		return m.updateBackupRollbackKey(v)
+	case backupModeRollbackTask:
+		return m.updateRollbackTask(v)
 	case backupModeReplace:
 		return m.updateBackupReplaceKey(v)
 	default:
@@ -989,6 +1014,10 @@ func (m settingsModel) updateBackupMainKey(v tea.KeyPressMsg) (settingsModel, te
 		return m.startBackupRefresh(false)
 	case "b":
 		return m.triggerBackupRunNow()
+	case "u":
+		if job := m.backup.overview.LatestRollback; job != nil {
+			return m.openRollbackTask(*job)
+		}
 	case "ctrl+s":
 		return m.triggerBackupSaveConfig()
 	case "enter":
@@ -1530,8 +1559,8 @@ func (m settingsModel) triggerBackupExecuteRollback() (settingsModel, tea.Cmd) {
 	return m, func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
-		res, err := ctrl.ExecuteRollback(ctx, review, overwrite, stopRunning)
-		return backupRollbackDoneMsg{gen: gen, result: res, err: err}
+		job, err := ctrl.ExecuteRollback(ctx, review, overwrite, stopRunning)
+		return backupRollbackStartedMsg{gen: gen, job: job, err: err}
 	}
 }
 
@@ -1629,6 +1658,10 @@ func (m settingsModel) updateBackupMouse(target string) (settingsModel, tea.Cmd)
 		return m.updateBackupSubpage(uiKey("ctrl+s"))
 	case "backup:now":
 		return m.updateBackupSubpage(uiKey("b"))
+	case "backup:rollback-status":
+		return m.updateBackupMainKey(uiKey("u"))
+	case "backup:rollback-resume":
+		return m.updateRollbackTask(uiKey("enter"))
 	case "backup:config":
 		return m.updateBackupSubpage(uiKey("c"))
 	case "backup:refresh":

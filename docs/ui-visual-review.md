@@ -81,6 +81,10 @@ CNB 定向复看覆盖 Snapshots & backup、恢复与移除、Sessions、Extensi
 
 Go 渲染回归覆盖外层及 Herdr 内层八种尺寸（`160×45`、`105×33`、`100×30`、`57×21`、`80×24`、`41×16`、`60×24`、`46×15`）及彩色、`NO_COLOR`、ASCII。macOS arm64 在 `160×45` 的隔离 Herdr / tmux 弹窗完成原地替换。本页脱敏 ANSI 捕获和 Unicode 15 PNG 目检待补。
 
+### Rollback status
+
+状态页使用单列、固定标题与底栏。等待凭据时显示遮罩输入和继续动作，运行中显示当前阶段，完成后显示快照结果。Go 渲染回归覆盖 `105×33`、`57×21`、`41×16` 和 `46×15`。真实弹窗视觉验收待跑。
+
 ## 冲突恢复目标选择与 `Sessions` 停机冲突提示（2026-12-01）
 
 `Choose recovery target` 接入 `bridge/app_ui.go` 新增的共享单选控件 `choiceRow`，延续 Harbor 深灰底色、`> ` + `brand` 光标、`selBg` 鼠标悬停与固定两行底栏：未选态以 `  ○ [1]` / `  ○ [2]` 与 `warn` 顶部提示明确区分于静态说明，选定后切换为同高度 `section` 提示与 `> ● [1]` / `> ● [2]`（ASCII 退化 `  ( )` / `> (*)`，禁用态退化 `  ×` / `  (x)` + `unavailable` 且隐藏角标），切换选项时行位置零跳动。候选项以 `shortConversationID`、时间戳和（Codex/AGY）标题横向串联并按单元格宽度无折行截断，右侧热区止于滚动条列之前。高度 `>= 16` 时使用 `groupBand("Session", "")` 将交互选择区与只读 `Profile`/`Project`/`Client`/`Connection` 字段清晰区隔，`44×12` 与 `60×24`（内层 `46×15`）紧凑高度省略横条确保双候选与底栏完整可见。`Sessions` 宽屏右栏对可二选一的停机冲突在告警行下以单行 `value` 色展示 `Press Enter to choose which conversation to resume.`（最小分栏右宽 54 列内不截断，搜索焦态自动隐藏）。

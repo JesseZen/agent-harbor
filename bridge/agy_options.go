@@ -894,14 +894,16 @@ func (h harborService) SaveSessionAGYOptions(expected sessionView, options agyOp
 		if err := validateLaunchState(expected.session); err != nil {
 			return err
 		}
-		return withSessions(func(records []session) ([]session, error) {
-			for index := range records {
-				if records[index].ID == expected.ID && sameSession(records[index], expected.session) {
-					records[index].AGYOptions = options.saved()
-					return records, nil
-				}
+		root, err := bridgeHome()
+		if err != nil {
+			return err
+		}
+		return editSessionMetadata(root, expected.ID, func(s *session) error {
+			if !sameSession(*s, expected.session) {
+				return errors.New("session changed; review it again")
 			}
-			return nil, errors.New("session changed; review it again")
+			s.AGYOptions = options.saved()
+			return nil
 		})
 	})
 }

@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"reflect"
 	"strings"
 	"syscall"
 	"time"
@@ -65,6 +66,23 @@ func editSessionRecord(root, id string, edit func(*session) error) error {
 	})
 }
 
+// Manual metadata edits preserve the independent conversation and lifecycle times.
+func editSessionMetadata(root, id string, edit func(*session) error) error {
+	return editSessionRecord(root, id, func(s *session) error {
+		before := *s
+		if err := edit(s); err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(before, *s) {
+			now := time.Now().UTC()
+			if s.MetadataUpdatedAt == nil || now.After(*s.MetadataUpdatedAt) {
+				s.MetadataUpdatedAt = &now
+			}
+		}
+		return nil
+	})
+}
+
 func validateSessionName(name string) error {
 	name = strings.TrimSpace(name)
 	if name == "" || !utf8.ValidString(name) || utf8.RuneCountInString(name) > 80 || strings.IndexFunc(name, unicode.IsControl) >= 0 {
@@ -81,7 +99,7 @@ func renameSession(id, name string) error {
 	if err != nil {
 		return err
 	}
-	return editSessionRecord(root, id, func(s *session) error {
+	return editSessionMetadata(root, id, func(s *session) error {
 		setSessionName(s, name)
 		return nil
 	})
@@ -95,7 +113,7 @@ func renameSessionReviewed(expected session, name string) error {
 	if err != nil {
 		return err
 	}
-	return editSessionRecord(root, expected.ID, func(s *session) error {
+	return editSessionMetadata(root, expected.ID, func(s *session) error {
 		if !sameSession(*s, expected) {
 			return errors.New("session changed; review again")
 		}
@@ -173,7 +191,7 @@ func (harborService) SetPinned(expected sessionView, pinned bool) error {
 	if err != nil {
 		return err
 	}
-	return editSessionRecord(root, expected.ID, func(s *session) error {
+	return editSessionMetadata(root, expected.ID, func(s *session) error {
 		s.Pinned = pinned
 		return saveSessionOrganization(root, s)
 	})
@@ -208,7 +226,7 @@ func (harborService) Archive(expected sessionView) error {
 		return errors.New(reason)
 	}
 	now := time.Now().UTC().Truncate(time.Millisecond)
-	return editSessionRecord(root, expected.ID, func(s *session) error {
+	return editSessionMetadata(root, expected.ID, func(s *session) error {
 		if !sameSession(*s, expected.session) {
 			return errors.New("session changed; refresh and try again")
 		}
@@ -237,7 +255,7 @@ func (harborService) Unarchive(expected sessionView) error {
 		return err
 	}
 	defer lock.Close()
-	return editSessionRecord(root, expected.ID, func(s *session) error {
+	return editSessionMetadata(root, expected.ID, func(s *session) error {
 		if !sameSession(*s, expected.session) {
 			return errors.New("session changed; refresh and try again")
 		}

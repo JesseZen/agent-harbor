@@ -23,6 +23,7 @@ import (
 )
 
 const workspaceRestoreEndpoint = "/v1/restore"
+const latestWorkspaceRestoreQuery = "latest"
 const workspaceRequestLimit = 4 << 20
 
 var errWorkspaceDelivery = errors.New("workspace response was interrupted")
@@ -58,6 +59,7 @@ type workspaceRestoreService interface {
 	StartFreshRestore(freshRestoreRequest) (freshRestoreJobStatus, error)
 	FreshRestoreStatus() (freshRestoreJobStatus, error)
 	FreshRestoreOperationStatus(string) (freshRestoreJobStatus, error)
+	LatestRestoreStatus() (freshRestoreJobStatus, error)
 }
 
 func workspaceRestoreHandler(service workspaceRestoreService) *http.ServeMux {
@@ -73,12 +75,16 @@ func workspaceRestoreHandler(service workspaceRestoreService) *http.ServeMux {
 		_ = json.NewEncoder(w).Encode(response)
 	}
 	mux.HandleFunc("GET "+workspaceRestoreEndpoint, func(w http.ResponseWriter, r *http.Request) {
-		if id := r.URL.Query().Get("operation"); id != "" {
-			job, err := service.FreshRestoreOperationStatus(id)
-			reply(w, job, err)
-			return
+		var job freshRestoreJobStatus
+		var err error
+		switch id := r.URL.Query().Get("operation"); id {
+		case "":
+			job, err = service.FreshRestoreStatus()
+		case latestWorkspaceRestoreQuery:
+			job, err = service.LatestRestoreStatus()
+		default:
+			job, err = service.FreshRestoreOperationStatus(id)
 		}
-		job, err := service.FreshRestoreStatus()
 		reply(w, job, err)
 	})
 	mux.HandleFunc("POST "+workspaceRestoreEndpoint, func(w http.ResponseWriter, r *http.Request) {
@@ -413,6 +419,9 @@ func workspaceCommand(args []string, output io.Writer) error {
 			return err
 		}
 		return json.NewEncoder(output).Encode(job)
+	}
+	if id == "" {
+		id = latestWorkspaceRestoreQuery
 	}
 	job, err := requestWorkspaceRestore(id, nil)
 	if err != nil {

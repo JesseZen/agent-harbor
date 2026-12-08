@@ -18,10 +18,12 @@ func TestBackupWorkspaceSessionCheckpoint(t *testing.T) {
 	}
 	id := strings.Repeat("1", 32)
 	extra := json.RawMessage(`{"retained":true}`)
+	metadataAt := time.Unix(1760001000, 0).UTC()
 	saved := session{
 		ID: id, Version: 3, Name: "follow up", CLI: "codex", Mode: "magpie",
-		CodexSessionID: "a1d31338-0829-4fa5-a384-847e7b0dcb72",
-		CreatedAt:      time.Unix(1760000000, 0).UTC(),
+		CodexSessionID:    "a1d31338-0829-4fa5-a384-847e7b0dcb72",
+		CreatedAt:         time.Unix(1760000000, 0).UTC(),
+		MetadataUpdatedAt: &metadataAt,
 	}
 	if err := writeRestoreSessions(filepath.Join(root, "sessions.json"), []session{saved},
 		map[string]map[string]json.RawMessage{id: {"future_field": extra}}); err != nil {
@@ -71,6 +73,7 @@ func TestBackupWorkspaceSessionCheckpoint(t *testing.T) {
 	}
 	got := records[0]
 	if got.ID != id || got.CodexSessionID != saved.CodexSessionID || !got.Pinned || !got.Archived ||
+		got.MetadataUpdatedAt == nil || !got.MetadataUpdatedAt.Equal(metadataAt) ||
 		got.ResponsesFormat != "json" || got.ResponsesLiteModel != "fixture-model" ||
 		!json.Valid(extractUnknownSessionFields([]byte(restored), records)[id]["future_field"]) {
 		t.Fatalf("workspace checkpoint omitted saved session data: %+v", got)

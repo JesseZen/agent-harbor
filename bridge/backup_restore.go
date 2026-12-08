@@ -446,10 +446,10 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		if _, err := planReviewedRestoreProjects(opts, manifest, currentProtected); err != nil {
 			return result, err
 		}
-		if len(overlays) != 0 {
-			if err := advanceFreshRestoreJob(root, opts.freshJobID, freshRestoreRestoringProjects); err != nil {
-				return result, err
-			}
+	}
+	if opts.freshJobID != "" && len(overlays) != 0 {
+		if err := advanceFreshRestoreJob(root, opts.freshJobID, freshRestoreRestoringProjects); err != nil {
+			return result, err
 		}
 	}
 

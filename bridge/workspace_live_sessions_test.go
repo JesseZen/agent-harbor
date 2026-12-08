@@ -129,6 +129,44 @@ func TestWorkspaceLiveSessionEditChangesOnlyTheTargetRow(t *testing.T) {
 	}
 }
 
+func TestWorkspaceLiveSessionMetadataClock(t *testing.T) {
+	root := filepath.Join(backupTestDir(t), "workspace")
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", root)
+	created := time.Unix(1750000000, 0).UTC()
+	activeAt := created.Add(time.Hour)
+	saved := session{
+		ID: strings.Repeat("a", 32), Version: 3, Name: "original",
+		CreatedAt: created, LastActivityAt: &activeAt,
+	}
+	if err := withSessions(func([]session) ([]session, error) { return []session{saved}, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := renameSession(saved.ID, "renamed"); err != nil {
+		t.Fatal(err)
+	}
+	renamed, err := getSession(saved.ID)
+	if err != nil || renamed.MetadataUpdatedAt == nil || !renamed.CreatedAt.Equal(created) ||
+		renamed.LastActivityAt == nil || !renamed.LastActivityAt.Equal(activeAt) {
+		t.Fatalf("manual edit mixed independent clocks: %+v / %v", renamed, err)
+	}
+	if err := renameSession(saved.ID, "renamed"); err != nil {
+		t.Fatal(err)
+	}
+	noOp, err := getSession(saved.ID)
+	if err != nil || noOp.MetadataUpdatedAt == nil || !noOp.MetadataUpdatedAt.Equal(*renamed.MetadataUpdatedAt) {
+		t.Fatalf("repeating the same edit advanced metadata time: %+v / %v", noOp, err)
+	}
+	if err := (harborService{}).SetPinned(sessionView{session: noOp}, true); err != nil {
+		t.Fatal(err)
+	}
+	pinned, err := getSession(saved.ID)
+	if err != nil || !pinned.Pinned || pinned.MetadataUpdatedAt == nil ||
+		pinned.MetadataUpdatedAt.Before(*renamed.MetadataUpdatedAt) || pinned.LastActivityAt == nil ||
+		!pinned.LastActivityAt.Equal(activeAt) {
+		t.Fatalf("pin did not preserve conversation activity independently: %+v / %v", pinned, err)
+	}
+}
+
 func TestWorkspaceLiveSessionEditWaitsForBackupWriter(t *testing.T) {
 	root := filepath.Join(backupTestDir(t), "workspace")
 	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", root)

@@ -375,6 +375,9 @@ func (m settingsModel) update(msg tea.Msg) (settingsModel, tea.Cmd) {
 		if m.backupOpen && m.backup.mode == backupModeInit {
 			return m.updateBackupInitKey(v)
 		}
+		if m.backupOpen && m.backup.mode == backupModeRollbackTask {
+			return m.updateRollbackTask(v)
+		}
 		if m.bindingsOpen && m.editing {
 			return m.updateBindings(v)
 		}
@@ -394,6 +397,7 @@ func (m settingsModel) update(msg tea.Msg) (settingsModel, tea.Cmd) {
 		}
 		key := v.String()
 		if key == "ctrl+c" {
+			m.backup.rollbackTask.password.SetValue("")
 			m.closed = true
 			return m, tea.Quit
 		}
@@ -777,6 +781,7 @@ func (m settingsModel) closeFromHeader() (settingsModel, tea.Cmd) {
 	if m.backup.busy {
 		return m, nil
 	}
+	m.backup.rollbackTask.password.SetValue("")
 	if m.backupOpen && m.backup.hasUnsaved() && !m.backup.unsavedWarn {
 		m.details, m.help = false, false
 		m.backup.mode = backupModeMain

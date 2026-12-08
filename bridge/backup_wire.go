@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 )
 
 func init() {
@@ -44,6 +45,14 @@ func (harborBackupUIController) Overview(ctx context.Context) (backupOverview, e
 	ov, err := (harborService{}).BackupOverview(ctx)
 	if err != nil {
 		return ov, err
+	}
+	if _, err := os.Stat(workspaceStatePath(ov.BridgeHome)); err == nil {
+		latest, err := requestWorkspaceRestoreContext(ctx, latestWorkspaceRestoreQuery, nil)
+		if err != nil {
+			ov.RepositoryNotice = err.Error()
+		} else if latest.Mode == restoreRollback {
+			ov.LatestRollback = &latest
+		}
 	}
 	job, jobErr := latestBackupReplaceJob(ctx, ov.BridgeHome)
 	if jobErr != nil {
@@ -154,26 +163,77 @@ func (harborBackupUIController) PreviewRestore(ctx context.Context, snapshotID s
 	})
 }
 
-func (harborBackupUIController) ExecuteRollback(ctx context.Context, review restoreResult, overwriteProjects, stopRunning bool) (restoreResult, error) {
-	res, err := runWorkspaceRestore(ctx, restoreOptions{
+func (harborBackupUIController) ExecuteRollback(ctx context.Context, review restoreResult, overwriteProjects, stopRunning bool) (freshRestoreJobStatus, error) {
+	root, err := bridgeHome()
+	if err != nil {
+		return freshRestoreJobStatus{}, err
+	}
+	cfg, _, err := readBackupConfig(root)
+	if err != nil {
+		return freshRestoreJobStatus{}, err
+	}
+	_, scoped, err := parseWorkspaceS3(cfg.Repository)
+	if err != nil {
+		return freshRestoreJobStatus{}, err
+	}
+	if scoped {
+		if review.Mode != restoreRollback || review.Repository != cfg.Repository {
+			return freshRestoreJobStatus{}, errors.New("workspace or repository changed after preview; preview the rollback again")
+		}
+		id, err := opaqueProfileID()
+		if err != nil {
+			return freshRestoreJobStatus{}, err
+		}
+		req := freshRestoreRequest{
+			OperationID: id, Mode: restoreRollback, SnapshotID: review.SnapshotID,
+			Repository: review.Repository, PasswordFile: backupPasswordPath(root, cfg.PasswordFile),
+			ConfiguredRepository: true, RollbackBackupRepository: cfg.Repository,
+			ExpectedWorkspaceID: &review.TargetWorkspaceID, ExpectedProjectTargets: append([]restoreProjectPlan{}, review.Projects...),
+			HarborOnly: !overwriteProjects, OverwriteProjects: overwriteProjects, StopRunning: stopRunning,
+		}
+		return submitWorkspaceRestore(ctx, req)
+	}
+	res, err := (harborService{}).RestoreWorkspace(ctx, restoreOptions{
 		Snapshot:          review.SnapshotID,
 		HarborOnly:        !overwriteProjects,
 		OverwriteProjects: overwriteProjects,
 		StopRunning:       stopRunning,
 		Confirmed:         true,
 		reviewedRollback:  &review,
-	}, "")
+	})
 	if err != nil {
-		return restoreResult{}, err
+		return freshRestoreJobStatus{}, err
 	}
-	if root, rootErr := bridgeHome(); rootErr == nil {
-		if cfg, ok, cfgErr := readBackupConfig(root); cfgErr == nil && ok {
-			if err := syncBackupDaemonForConfig(cfg); err != nil {
-				res.Warnings = append(res.Warnings, err.Error())
-			}
+	if cfg, ok, cfgErr := readBackupConfig(root); cfgErr == nil && ok {
+		if err := syncBackupDaemonForConfig(cfg); err != nil {
+			res.Warnings = append(res.Warnings, err.Error())
 		}
 	}
-	return res, nil
+	return freshRestoreJobStatus{Mode: restoreRollback, Phase: freshRestoreCommitted, Result: &res}, nil
+}
+
+func (harborBackupUIController) RollbackTask(ctx context.Context, id string) (freshRestoreJobStatus, error) {
+	job, err := requestWorkspaceRestoreContext(ctx, id, nil)
+	if err != nil {
+		return job, err
+	}
+	if job.JobID != id || job.Mode != restoreRollback || job.Request == nil {
+		return freshRestoreJobStatus{}, errors.New("operation is not the requested rollback")
+	}
+	return job, nil
+}
+
+func (s harborBackupUIController) ResumeRollback(ctx context.Context, id string, password []byte) (freshRestoreJobStatus, error) {
+	job, err := s.RollbackTask(ctx, id)
+	if err != nil || !job.AwaitingCredentials {
+		return job, err
+	}
+	req := *job.Request
+	if req.PasswordFile == "" && len(password) == 0 {
+		return job, errors.New("enter the repository password to resume rollback")
+	}
+	req.PasswordFromStdin = password
+	return submitWorkspaceRestore(ctx, req)
 }
 
 func (harborBackupUIController) PreviewReplace(ctx context.Context, snapshotID, targetWorkspaceID string, restoreProjects, overwriteProjects bool) (restoreResult, error) {

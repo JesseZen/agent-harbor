@@ -184,6 +184,13 @@ func serveWorkspace(ctx context.Context, root string, service workspaceRestoreSe
 			case <-time.After(200 * time.Millisecond):
 			}
 		}
+		active, err := activeWorkspaceRollback(root)
+		if err == nil && active.JobID != "" {
+			_, err = resumeWorkspaceRollback(root, active.JobID, freshRestoreWorkerInput{})
+		}
+		if err != nil && !errors.Is(err, errFreshRestoreBusy) && workerContext.Err() == nil {
+			log.Printf("resume same-host rollback: %v", err)
+		}
 		resumeOrphanedFreshRestore(workerContext, root)
 	}()
 	go func() {

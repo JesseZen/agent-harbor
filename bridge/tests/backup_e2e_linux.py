@@ -628,9 +628,9 @@ def stop_owned_restore_process(harbor, bridge, pid, argv, sig):
 
 
 def restore_after_service_loss(command, harbor, bridge, environment, fixture, restic, operation):
-    marker = fixture / "cold-restore-worker"
-    resume = fixture / "release-cold-restore"
-    shim = fixture / "pause-cold-restore"
+    marker = fixture / f"cold-restore-worker-{operation}"
+    resume = fixture / f"release-cold-restore-{operation}"
+    shim = fixture / f"pause-cold-restore-{operation}"
     os.mkfifo(resume, 0o600)
     write_private_file(shim, (
         "#!/bin/sh\n"
@@ -1848,37 +1848,23 @@ def main():
         ]
         if args.s3_endpoint:
             stop_workspace_service(source_workspace_service)
-            rollback_shim = root / "restic-interrupt-rollback"
-            write_private_file(rollback_shim, (
-                "#!/bin/sh\n"
-                "if [ \"$3\" = restore ]; then\n"
-                f"  {shlex.quote(str(restic_bin))} \"$@\" || exit $?\n"
-                "  kill -KILL \"$PPID\"\n"
-                "  exit 0\n"
-                "fi\n"
-                f"exec {shlex.quote(str(restic_bin))} \"$@\"\n"
-            ), mode=0o700)
-            interrupted = run_cmd(
-                rollback_args, dict(env_1, AGENT_HARBOR_RESTIC_BIN=str(rollback_shim)),
-                main_project, check=False, timeout=120,
+            operation = "acbdacbdacbdacbdacbdacbdacbdacbd"
+            rollback_args.extend(["--operation-id", operation])
+            rollback_res = restore_after_service_loss(
+                rollback_args, harbor_bin, bridge_1, env_1, root, restic_bin, operation,
             )
-            assert interrupted.returncode == -signal.SIGKILL, (interrupted.stdout, interrupted.stderr)
-            rollback_stage = bridge_1 / "backup/rollback-stage"
-            assert len(list(rollback_stage.glob("extract-*"))) == 1
-            assert (main_project / ".env").read_text() == "CORRUPTED_DOTENV=1\n"
-            assert not (main_project / "src/main.txt").exists()
+            stop_bootstrapped_workspace_service(harbor_bin, bridge_1)
             source_workspace_service = start_workspace_service(harbor_bin, env_1, main_project, bridge_1)
-            deadline = time.monotonic() + 5
-            while time.monotonic() < deadline and (
-                rollback_stage.exists() or rollback_stage.with_suffix(".discard").exists()
-            ):
-                time.sleep(0.05)
-            assert not rollback_stage.exists() and not rollback_stage.with_suffix(".discard").exists()
-            assert (main_project / ".env").read_text() == "CORRUPTED_DOTENV=1\n"
-            assert json.loads((bridge_1 / "sessions.json").read_text()) == mutated_sessions
-            print("PASS Gate 5: Workspace service recovered an interrupted restic extraction", flush=True)
-
-        rollback_res = json.loads(run_cmd(rollback_args, env_1, main_project, timeout=120).stdout)
+            receipt = json.loads(run_cmd(
+                [harbor_bin, "workspace", "restore-status", operation], env_1, main_project,
+            ).stdout)
+            assert receipt["attempt"] == 2 and receipt["job_id"] == operation and receipt["result"] == rollback_res, receipt
+            replay = run_cmd(rollback_args, dict(env_1, AGENT_HARBOR_RESTIC_BIN=str(root / "missing-restic")), main_project)
+            assert json.loads(replay.stdout) == rollback_res
+            assert not (bridge_1 / "backup/rollback-stage").exists()
+            print("PASS Gate 5: rollback resumed after losing its service and worker and replayed the original receipt", flush=True)
+        else:
+            rollback_res = json.loads(run_cmd(rollback_args, env_1, main_project, timeout=120).stdout)
         assert rollback_res["mode"] == "rollback", rollback_res
         assert rollback_res["dry_run"] is False, rollback_res
         assert rollback_res["write_authorized"] is True, rollback_res

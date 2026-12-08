@@ -50,7 +50,7 @@ func runRestoreCommand(args []string, stdin io.Reader, stdout io.Writer) error {
 	flags.BoolVar(&opts.SkipPreSnapshot, "skip-pre-snapshot", false, "skip the safety snapshot before same-workspace rollback")
 	flags.BoolVar(&opts.DryRun, "dry-run", false, "read the manifest and preview the restore without extracting files")
 	flags.BoolVar(&opts.Confirmed, "yes", false, "confirm the restore and any requested overwrites")
-	operation := flags.String("operation-id", "", "Submit or rejoin a cross-host restore with this operation ID")
+	operation := flags.String("operation-id", "", "Submit or rejoin an isolated S3 restore with this operation ID")
 	jsonOutput := flags.Bool("json", false, "print the restore result as JSON")
 	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
 		fmt.Fprintln(stdout, "Usage: ah restore [options]")
@@ -120,16 +120,6 @@ func runWorkspaceRestore(ctx context.Context, opts restoreOptions, operation str
 	if opts.DryRun || !opts.Confirmed {
 		return service.RestoreWorkspace(ctx, opts)
 	}
-	_, isolated, err := parseWorkspaceS3(opts.Repository)
-	if err != nil {
-		return restoreResult{}, err
-	}
-	if !isolated {
-		if operation != "" {
-			return restoreResult{}, errors.New("--operation-id requires a cross-host restore from an isolated S3 repository")
-		}
-		return service.RestoreWorkspace(ctx, opts)
-	}
 	root, err := bridgeHome()
 	if err != nil {
 		return restoreResult{}, err
@@ -143,9 +133,7 @@ func runWorkspaceRestore(ctx context.Context, opts restoreOptions, operation str
 		RcloneConfig: opts.RcloneConfig, OCITokenFile: opts.OCITokenFile, SaveOCITokenFile: opts.SaveOCITokenFile,
 		MapDirs: opts.MapDirs, ProjectsRoot: opts.ProjectsRoot, HarborOnly: opts.HarborOnly,
 		OverwriteProjects: opts.OverwriteProjects, OverwriteShared: opts.OverwriteShared, StopRunning: opts.StopRunning,
-	}
-	if req.PasswordFile == "" && len(req.PasswordFromStdin) == 0 {
-		req.PasswordFile = backupPasswordPath(root, "")
+		SkipPreSnapshot: opts.SkipPreSnapshot, ConfiguredRepository: opts.Repository == "",
 	}
 	if operation != "" {
 		// A replay must use the persisted snapshot and plan, even if the
@@ -158,6 +146,13 @@ func runWorkspaceRestore(ctx context.Context, opts restoreOptions, operation str
 				}
 				req.SnapshotID, req.ExpectedProjectTargets = job.Request.SnapshotID, job.Request.ExpectedProjectTargets
 				req.ExpectedWorkspaceID = job.Request.ExpectedWorkspaceID
+				req.Mode, req.RollbackBackupRepository = job.Request.Mode, job.Request.RollbackBackupRepository
+				if req.ConfiguredRepository {
+					req.Repository = job.Request.Repository
+				}
+				if req.PasswordFile == "" && len(req.PasswordFromStdin) == 0 {
+					req.PasswordFile = job.Request.PasswordFile
+				}
 				if err := matchFreshRestoreRequest(*job.Request, req); err != nil {
 					return restoreResult{}, err
 				}
@@ -170,18 +165,39 @@ func runWorkspaceRestore(ctx context.Context, opts restoreOptions, operation str
 			return restoreResult{}, err
 		}
 	}
+	cfg, _, err := readBackupConfig(root)
+	if err != nil {
+		return restoreResult{}, err
+	}
+	if req.ConfiguredRepository {
+		req.Repository = cfg.Repository
+	}
+	if _, isolated, err := parseWorkspaceS3(req.Repository); err != nil || !isolated {
+		if err != nil {
+			return restoreResult{}, err
+		}
+		if operation != "" {
+			return restoreResult{}, errors.New("--operation-id requires an isolated S3 repository")
+		}
+		return service.RestoreWorkspace(ctx, opts)
+	}
+	if req.PasswordFile == "" && len(req.PasswordFromStdin) == 0 {
+		selected := selectBackupReadConfig(cfg, backupListOptions{Repository: req.Repository})
+		req.PasswordFile = backupPasswordPath(root, selected.PasswordFile)
+	}
+	if err := recoverRollbackStageIfPresent(ctx, root); err != nil {
+		return restoreResult{}, err
+	}
 	previewOpts := opts
+	previewOpts.Repository = req.Repository
 	previewOpts.DryRun = true
 	preview, err := service.RestoreWorkspace(ctx, previewOpts)
 	if err != nil {
 		return restoreResult{}, err
 	}
-	if preview.Mode != restoreCrossHost {
-		if operation != "" {
-			return restoreResult{}, errors.New("--operation-id requires a cross-host restore")
-		}
-		opts.Snapshot = preview.SnapshotID
-		return service.RestoreWorkspace(ctx, opts)
+	if preview.Mode == restoreRollback {
+		req.Mode = restoreRollback
+		req.RollbackBackupRepository = cfg.Repository
 	}
 	if operation == "" {
 		req.OperationID, err = opaqueProfileID()
@@ -192,8 +208,10 @@ func runWorkspaceRestore(ctx context.Context, opts restoreOptions, operation str
 	req.SnapshotID = preview.SnapshotID
 	req.ExpectedProjectTargets = append([]restoreProjectPlan{}, preview.Projects...)
 	req.ExpectedWorkspaceID = &preview.TargetWorkspaceID
-	if err := ensureHomeForOpen(root, true); err != nil {
-		return restoreResult{}, err
+	if req.Mode == "" {
+		if err := ensureHomeForOpen(root, true); err != nil {
+			return restoreResult{}, err
+		}
 	}
 	job, err := submitWorkspaceRestore(ctx, req)
 	if err != nil {

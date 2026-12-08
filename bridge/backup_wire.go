@@ -16,7 +16,10 @@ func init() {
 		if err != nil {
 			return backupRunResult{}, err
 		}
-		run := backupRunOptions{Trigger: backupTriggerPreRollback, forceProjects: opts.OverwriteProjects && !opts.HarborOnly}
+		run := backupRunOptions{
+			Trigger: backupTriggerPreRollback, forceProjects: opts.OverwriteProjects && !opts.HarborOnly,
+			s3Environment: opts.s3Environment,
+		}
 		if run.forceProjects {
 			run.projectOverlays = projects
 		}
@@ -152,13 +155,13 @@ func (harborBackupUIController) PreviewRestore(ctx context.Context, snapshotID s
 }
 
 func (harborBackupUIController) ExecuteRollback(ctx context.Context, snapshotID string, overwriteProjects, stopRunning bool) (restoreResult, error) {
-	res, err := (harborService{}).RestoreWorkspace(ctx, restoreOptions{
+	res, err := runWorkspaceRestore(ctx, restoreOptions{
 		Snapshot:          snapshotID,
 		HarborOnly:        !overwriteProjects,
 		OverwriteProjects: overwriteProjects,
 		StopRunning:       stopRunning,
 		Confirmed:         true,
-	})
+	}, "")
 	if err != nil {
 		return restoreResult{}, err
 	}

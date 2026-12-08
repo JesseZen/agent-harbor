@@ -77,7 +77,7 @@ func readFirstRunRestore(root string) (firstRunRecord, freshRestoreJob, error) {
 			return err
 		}
 		job, err = queryFreshRestoreJob(tx, record.JobID)
-		if err == nil && (record.State == firstRunRestored) != (job.Phase == freshRestoreCommitted) {
+		if err == nil && (job.Request.Mode != "" || (record.State == firstRunRestored) != (job.Phase == freshRestoreCommitted)) {
 			return errors.New("first-run restore receipt does not match the workspace state")
 		}
 		return err
@@ -116,6 +116,7 @@ func loadFreshRestoreJob(row *sql.Row) (freshRestoreJob, error) {
 		}
 	}
 	if !validID(job.JobID) || !validRestoreSnapshotID(job.Request.SnapshotID) ||
+		job.Request.Mode != "" && job.Request.Mode != restoreRollback ||
 		job.TargetWorkspaceID != "" && !validID(job.TargetWorkspaceID) ||
 		job.preparedWorkspaceID != "" && job.preparedWorkspaceID != job.TargetWorkspaceID ||
 		job.Attempt < 0 || job.Attempt > maxFreshRestoreAttempts || job.Attempt > 0 && job.TargetWorkspaceID == "" ||
@@ -128,6 +129,10 @@ func loadFreshRestoreJob(row *sql.Row) (freshRestoreJob, error) {
 }
 
 func (j freshRestoreJob) matchesResult(result *restoreResult) bool {
+	if j.Request.Mode == restoreRollback && (result.Mode != restoreRollback ||
+		result.SourceWorkspaceID != j.TargetWorkspaceID || result.Repository != j.Request.Repository) {
+		return false
+	}
 	return result.SnapshotID == j.Request.SnapshotID &&
 		(j.TargetWorkspaceID == "" || result.TargetWorkspaceID == j.TargetWorkspaceID)
 }
@@ -152,16 +157,18 @@ func updateFreshRestoreJob(tx *sql.Tx, job freshRestoreJob) error {
 			return err
 		}
 	}
-	changed, err := tx.Exec(`
-		UPDATE restore_jobs SET phase = ?, result = ?, error = ?, attempts = ?
-		WHERE id = (SELECT job_id FROM first_run WHERE singleton = 1) AND id = ?
-	`, job.Phase, result, job.Error, job.Attempt, job.JobID)
+	scope := "id = (SELECT job_id FROM first_run WHERE singleton = 1)"
+	if job.Request.Mode == restoreRollback {
+		scope = "json_extract(request, '$.mode') = 'rollback'"
+	}
+	changed, err := tx.Exec("UPDATE restore_jobs SET phase = ?, result = ?, error = ?, attempts = ? WHERE id = ? AND "+scope,
+		job.Phase, result, job.Error, job.Attempt, job.JobID)
 	if err != nil {
 		return err
 	}
 	count, err := changed.RowsAffected()
 	if err == nil && count != 1 {
-		return errors.New("first-run restore job is no longer current")
+		return errors.New("restore job is no longer current")
 	}
 	return err
 }
@@ -173,7 +180,7 @@ func writeFreshRestoreJob(root string, job freshRestoreJob) error {
 }
 
 func advanceFreshRestoreJob(root, id, phase string) error {
-	job, err := readFreshRestoreJob(root)
+	job, err := findFreshRestoreJob(root, id)
 	if err != nil {
 		return err
 	}
@@ -241,6 +248,12 @@ func (harborService) StartFreshRestore(req freshRestoreRequest) (freshRestoreJob
 	}
 	if err := restoreCheckPath(root); err != nil {
 		return freshRestoreJobStatus{}, err
+	}
+	if req.Mode == restoreRollback {
+		return startWorkspaceRollback(root, req)
+	}
+	if req.Mode != "" {
+		return freshRestoreJobStatus{}, errors.New("unsupported workspace restore mode")
 	}
 	replay, found, err := replayFreshRestore(root, req)
 	if err != nil || found && !replay.pending() {
@@ -382,8 +395,12 @@ func launchFreshRestoreAttempt(root string, job freshRestoreJob, lease *os.File,
 	go func() {
 		defer clear(input.Password)
 		<-done
+		resume := resumeFreshRestore
+		if job.Request.Mode == restoreRollback {
+			resume = resumeWorkspaceRollback
+		}
 		for {
-			current, err := resumeFreshRestore(root, job.JobID, input)
+			current, err := resume(root, job.JobID, input)
 			if !errors.Is(err, errFreshRestoreBusy) || current.JobID != job.JobID || current.Attempt != job.Attempt || !current.pending() {
 				return
 			}
@@ -421,16 +438,21 @@ func runFreshRestoreWorker(args []string) error {
 	lease := os.NewFile(detachedRestoreWorkerLockFD, "first-run restore lease")
 	syscall.CloseOnExec(detachedRestoreWorkerLockFD)
 	defer lease.Close()
-	job, err := readFreshRestoreJob(root)
+	job, err := findFreshRestoreJob(root, args[0])
 	if err != nil {
 		return err
 	}
-	record, err := readFirstRun(root)
-	if err != nil {
-		return err
+	if job.Request.Mode == "" {
+		record, err := readFirstRun(root)
+		if err != nil {
+			return err
+		}
+		if record.State != firstRunPending || record.JobID != job.JobID {
+			return errors.New("first-run restore worker job identity did not match")
+		}
 	}
-	if record.State != firstRunPending || record.JobID != args[0] || job.JobID != args[0] || job.Phase != freshRestoreChecking {
-		return errors.New("first-run restore worker job identity did not match")
+	if job.JobID != args[0] || job.Phase != freshRestoreChecking {
+		return errors.New("restore worker job identity did not match")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	defer stop()
@@ -453,6 +475,10 @@ func runFreshRestoreWorker(args []string) error {
 		_, runErr = (harborService{}).RestoreWorkspace(ctx, opts)
 	}
 	if runErr != nil {
+		if job.Request.Mode == restoreRollback {
+			_, err = reconcileWorkspaceRollback(root, job.JobID, runErr)
+			return err
+		}
 		_, _, err = recoverFreshRestore(root, runErr)
 	}
 	return err
@@ -482,6 +508,13 @@ func (h harborService) FreshRestoreOperationStatus(id string) (freshRestoreJobSt
 	}
 	if err != nil || !job.pending() {
 		return job.status(), err
+	}
+	if job.Request.Mode == restoreRollback {
+		status, err := resumeWorkspaceRollback(root, id, freshRestoreWorkerInput{})
+		if errors.Is(err, errFreshRestoreBusy) {
+			err = nil
+		}
+		return status, err
 	}
 	// Reconcile the filesystem journal if this is still the active operation.
 	active, err := h.FreshRestoreStatus()
@@ -581,7 +614,7 @@ func (j *freshRestoreJob) recordWorkerExit(cause error) bool {
 	case j.Attempt > 0 && j.Attempt < maxFreshRestoreAttempts:
 		j.Phase, j.Error = freshRestoreInterrupted, ""
 	default:
-		j.Phase, j.Error = freshRestoreFailed, "First-run restore stopped before committing. Preview the restore again to retry."
+		j.Phase, j.Error = freshRestoreFailed, "Restore stopped before committing. Preview the restore again to retry."
 	}
 	return true
 }

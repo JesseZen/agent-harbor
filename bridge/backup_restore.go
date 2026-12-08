@@ -100,8 +100,8 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	if err := validateRestoreManifest(manifest, id); err != nil {
 		return result, err
 	}
-	if opts.RequireCrossHost && !opts.DryRun && id != opts.Snapshot {
-		return result, errors.New("snapshot changed after preview; preview the first-run restore again")
+	if opts.freshJobID != "" && id != opts.Snapshot {
+		return result, errors.New("snapshot changed after preview; preview the restore again")
 	}
 	result = restoreResult{
 		DryRun: opts.DryRun, SnapshotID: id, ShortID: id[:8], SourceWorkspaceID: manifest.SourceWorkspaceID,
@@ -123,6 +123,12 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		}
 		result.Repository, result.SourceHostname = opts.Repository, manifest.Hostname
 		result.HasSavedCredentials = manifest.IncludeCredentials
+	}
+	if opts.freshJobID != "" && !opts.RequireCrossHost {
+		if target.mode != restoreRollback || target.workspaceID != opts.freshTargetWorkspaceID {
+			return result, errors.New("workspace no longer matches the reviewed rollback target")
+		}
+		result.Repository = opts.Repository
 	}
 	if opts.ReplaceCurrentWorkspace && (!validID(opts.ExpectedTargetWorkspaceID) || opts.ExpectedTargetWorkspaceID != target.workspaceID) {
 		return result, errors.New("current workspace identity changed; review the replacement again")
@@ -204,9 +210,12 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		return result, errors.New("an interrupted rollback needs recovery before restoring again")
 	}
 	if target.mode == restoreRollback {
-		tx.rollbackID, err = opaqueProfileID()
-		if err != nil {
-			return result, err
+		tx.rollbackID = opts.freshJobID
+		if tx.rollbackID == "" {
+			tx.rollbackID, err = opaqueProfileID()
+			if err != nil {
+				return result, err
+			}
 		}
 	}
 	if target.mode != restoreReplace {
@@ -247,6 +256,10 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	if err != nil {
 		return result, err
 	}
+	if opts.freshJobID != "" && target.mode == restoreRollback && !opts.SkipPreSnapshot &&
+		local.Repository != opts.rollbackBackupRepository {
+		return result, errors.New("backup repository changed after rollback preview")
+	}
 	opts.backendProtected, err = restoreBackendProtectedPaths(root, home, local, opts, manifest, target)
 	if err != nil {
 		return result, err
@@ -285,12 +298,14 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	}
 	extract, next := filepath.Join(tx.stage, "extract"), tx.next
 	if tx.rollbackID != "" {
-		extract = filepath.Join(tx.stage, "extract-"+tx.rollbackID)
+		extract = filepath.Join(tx.stage, fmt.Sprintf("extract-%s-%d", tx.rollbackID, opts.freshAttempt))
 	}
 	if tx.fresh {
 		// A restic child can outlive a killed worker. Each attempt extracts
 		// into its own directory so a late write cannot reach the new payload.
 		extract = filepath.Join(tx.stage, fmt.Sprintf("extract-%s-%d", opts.freshJobID, opts.freshAttempt))
+	}
+	if opts.freshJobID != "" {
 		if err := advanceFreshRestoreJob(root, opts.freshJobID, freshRestoreExtracting); err != nil {
 			return result, err
 		}
@@ -468,6 +483,12 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		}
 	}
 	if target.mode != restoreCrossHost {
+		if target.mode == restoreRollback && opts.freshJobID != "" {
+			tx.journal.RollbackResult = &result
+			if err := advanceFreshRestoreJob(root, opts.freshJobID, freshRestoreSwitching); err != nil {
+				return result, err
+			}
+		}
 		return result, tx.switchState()
 	}
 	if tx.fresh {
@@ -502,8 +523,12 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 
 func planReviewedRestoreProjects(opts restoreOptions, m backupManifest, protected []string) ([]restoreProjectPlan, error) {
 	projects, err := planRestoreProjects(opts, m, protected)
-	if opts.RequireCrossHost && !opts.DryRun && (err != nil || !slices.Equal(projects, opts.expectedFreshProjects)) {
-		return nil, errors.Join(errors.New("project restore targets changed after preview; preview the first-run restore again"), err)
+	if (opts.RequireCrossHost || opts.freshJobID != "") && !opts.DryRun && (err != nil || !slices.Equal(projects, opts.expectedFreshProjects)) {
+		correct := "project restore targets changed after preview; preview the rollback again"
+		if opts.RequireCrossHost {
+			correct = "project restore targets changed after preview; preview the first-run restore again"
+		}
+		return nil, errors.Join(errors.New(correct), err)
 	}
 	if err != nil {
 		return nil, err

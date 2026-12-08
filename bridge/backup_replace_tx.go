@@ -40,6 +40,7 @@ type restoreReplaceJournal struct {
 	ProjectDirectoriesToRestore []string       `json:"project_directories_to_restore,omitempty"`
 	FreshResult                 *restoreResult `json:"fresh_result,omitempty"`
 	Rollback                    bool           `json:"rollback,omitempty"`
+	RollbackResult              *restoreResult `json:"rollback_result,omitempty"`
 }
 
 type restoreReplaceJournalEntry struct {
@@ -631,6 +632,14 @@ func validateReplaceRestoreJournal(journal restoreReplaceJournal) error {
 			journal.Phase == "archived" || journal.SourceWorkspaceID != journal.TargetWorkspaceID {
 			return errors.New("invalid same-host rollback journal")
 		}
+		if result := journal.RollbackResult; result != nil &&
+			(journal.Phase != "committed" || result.DryRun || result.Mode != restoreRollback ||
+				result.SnapshotID != journal.SnapshotID || result.SourceWorkspaceID != journal.SourceWorkspaceID ||
+				result.TargetWorkspaceID != journal.TargetWorkspaceID) {
+			return errors.New("invalid same-host rollback receipt")
+		}
+	} else if journal.RollbackResult != nil {
+		return errors.New("rollback receipt requires a same-host rollback journal")
 	} else if result := journal.FreshResult; result != nil {
 		if !validID(journal.JobID) || journal.ArchiveRel != "" || journal.Phase == "archived" ||
 			result.DryRun || result.Mode != restoreCrossHost || result.SnapshotID != journal.SnapshotID ||

@@ -94,6 +94,11 @@ func (t *restoreTransaction) recoverRollbackJournal(ctx context.Context, journal
 		if err := syncRestoreDirectory(t.stage); err != nil {
 			return false, err
 		}
+		if journal.RollbackResult != nil {
+			if err := publishRollbackRestoreReceipt(t.root, journal.JobID, journal.RollbackResult); err != nil {
+				return false, err
+			}
+		}
 		dirs := map[string]bool{}
 		if err := cleanupReplaceProjectScratch(journal, dirs); err != nil {
 			return true, err

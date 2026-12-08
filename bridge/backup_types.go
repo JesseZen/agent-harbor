@@ -329,6 +329,7 @@ type restoreOptions struct {
 	freshTargetWorkspaceID    string
 	freshPreparedWorkspaceID  string
 	freshAttempt              int
+	rollbackBackupRepository  string
 	s3Environment             map[string]string
 }
 
@@ -358,25 +359,29 @@ type restoreResult struct {
 }
 
 type freshRestoreRequest struct {
-	OperationID            string               `json:"operation_id,omitempty"`
-	SnapshotID             string               `json:"snapshot_id"`
-	SnapshotSelector       string               `json:"snapshot_selector,omitempty"`
-	Repository             string               `json:"repository"`
-	PasswordFile           string               `json:"password_file,omitempty"`
-	PasswordFromStdin      []byte               `json:"-"`
-	SavePassword           bool                 `json:"save_password,omitempty"`
-	RcloneConfig           string               `json:"rclone_config,omitempty"`
-	OCITokenFile           string               `json:"oci_token_file,omitempty"`
-	SaveOCITokenFile       bool                 `json:"save_oci_token_file,omitempty"`
-	MapDirs                map[string]string    `json:"map_dirs,omitempty"`
-	ProjectsRoot           string               `json:"projects_root,omitempty"`
-	HarborOnly             bool                 `json:"harbor_only,omitempty"`
-	OverwriteProjects      bool                 `json:"overwrite_projects,omitempty"`
-	OverwriteShared        bool                 `json:"overwrite_shared,omitempty"`
-	StopRunning            bool                 `json:"stop_running,omitempty"`
-	ExpectedProjectTargets []restoreProjectPlan `json:"expected_project_targets"`
-	ExpectedWorkspaceID    *string              `json:"expected_workspace_id,omitempty"`
-	s3Environment          map[string]string
+	OperationID              string               `json:"operation_id,omitempty"`
+	Mode                     string               `json:"mode,omitempty"`
+	SnapshotID               string               `json:"snapshot_id"`
+	SnapshotSelector         string               `json:"snapshot_selector,omitempty"`
+	Repository               string               `json:"repository"`
+	PasswordFile             string               `json:"password_file,omitempty"`
+	PasswordFromStdin        []byte               `json:"-"`
+	SavePassword             bool                 `json:"save_password,omitempty"`
+	RcloneConfig             string               `json:"rclone_config,omitempty"`
+	OCITokenFile             string               `json:"oci_token_file,omitempty"`
+	SaveOCITokenFile         bool                 `json:"save_oci_token_file,omitempty"`
+	MapDirs                  map[string]string    `json:"map_dirs,omitempty"`
+	ProjectsRoot             string               `json:"projects_root,omitempty"`
+	HarborOnly               bool                 `json:"harbor_only,omitempty"`
+	OverwriteProjects        bool                 `json:"overwrite_projects,omitempty"`
+	OverwriteShared          bool                 `json:"overwrite_shared,omitempty"`
+	StopRunning              bool                 `json:"stop_running,omitempty"`
+	SkipPreSnapshot          bool                 `json:"skip_pre_snapshot,omitempty"`
+	ConfiguredRepository     bool                 `json:"configured_repository,omitempty"`
+	RollbackBackupRepository string               `json:"rollback_backup_repository,omitempty"`
+	ExpectedProjectTargets   []restoreProjectPlan `json:"expected_project_targets"`
+	ExpectedWorkspaceID      *string              `json:"expected_workspace_id,omitempty"`
+	s3Environment            map[string]string
 }
 
 type freshRestorePreview struct {

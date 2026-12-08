@@ -247,6 +247,12 @@ the workspace or restarting its service restores those files and the previous
 Session selection. If interrupted after commit, recovery keeps the restored
 workspace and finishes cleaning up the staging files. A staging cleanup error
 after completing the state switch is a warning when opening the workspace.
+With isolated S3, a confirmed same-host rollback from the CLI or Settings runs
+as a workspace restore operation. The same operation ID rejoins the reviewed
+snapshot, target workspace and project decisions. Its journal retains the
+completed result until the service saves the receipt to SQLite. Restarting
+the service and resupplying temporary credentials can resume an interrupted
+rollback after its previous state has been recovered.
 
 New workspaces and cross-host restores store their live Session records in the
 same SQLite database as the workspace operations. A restore stages rebound

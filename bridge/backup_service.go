@@ -910,7 +910,8 @@ func (r freshRestoreRequest) options(dryRun bool) restoreOptions {
 		RcloneConfig: r.RcloneConfig, OCITokenFile: r.OCITokenFile, SaveOCITokenFile: r.SaveOCITokenFile,
 		MapDirs: r.MapDirs, HarborOnly: r.HarborOnly, OverwriteProjects: r.OverwriteProjects,
 		ProjectsRoot: r.ProjectsRoot, OverwriteShared: r.OverwriteShared, StopRunning: r.StopRunning,
-		RequireCrossHost: true, DryRun: dryRun, Confirmed: !dryRun, expectedFreshProjects: r.ExpectedProjectTargets,
+		RequireCrossHost: r.Mode != restoreRollback, DryRun: dryRun, Confirmed: !dryRun, expectedFreshProjects: r.ExpectedProjectTargets,
+		SkipPreSnapshot: r.SkipPreSnapshot, rollbackBackupRepository: r.RollbackBackupRepository,
 		s3Environment: r.s3Environment,
 	}
 }

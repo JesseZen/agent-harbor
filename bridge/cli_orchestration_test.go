@@ -911,6 +911,20 @@ func TestAccountsCLIListUsageMergeAndSwitchGuards(t *testing.T) {
 	}
 }
 
+func shortHerdrTestRoot(t *testing.T, prefix string) string {
+	t.Helper()
+	parent, err := filepath.EvalSymlinks("/tmp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.MkdirTemp(parent, prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
+	return root
+}
+
 func TestCloseStoppedPaneBoundedTeardownRaceAndTerminalReuseGuard(t *testing.T) {
 	b := newTestBridge(t)
 	for _, e := range b.env {
@@ -933,11 +947,7 @@ func TestCloseStoppedPaneBoundedTeardownRaceAndTerminalReuseGuard(t *testing.T) 
 	})) string {
 		t.Helper()
 		// Keep unix socket path short (< 104 bytes on macOS).
-		shortRoot, err := os.MkdirTemp("/tmp", "ahsp-")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { os.RemoveAll(shortRoot) })
+		shortRoot := shortHerdrTestRoot(t, "ahsp-")
 		t.Setenv("AGENT_HARBOR_BRIDGE_HOME", shortRoot)
 		sockDir := filepath.Join(shortRoot, "herdr")
 		if err := os.MkdirAll(sockDir, 0700); err != nil {
@@ -1120,11 +1130,7 @@ func TestReassociateShortcutsRejectMalformedCodexObservedAndConflictingKeepSaved
 }
 
 func TestCloseStoppedPaneReusedTerminalNeverClosedWhenPreviousPaneSucceeds(t *testing.T) {
-	shortRoot, err := os.MkdirTemp("/tmp", "ahreuse-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(shortRoot) })
+	shortRoot := shortHerdrTestRoot(t, "ahreuse-")
 	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", shortRoot)
 	if err := withSessions(func(all []session) ([]session, error) { return all, nil }); err != nil {
 		t.Fatal(err)
@@ -1223,11 +1229,7 @@ esac
 }
 
 func TestCheckManagedSessionsIdleReportsBusyRosterAlongsideUnverifiedWindow(t *testing.T) {
-	shortRoot, err := os.MkdirTemp("/tmp", "ahidle-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(shortRoot) })
+	shortRoot := shortHerdrTestRoot(t, "ahidle-")
 	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", shortRoot)
 	if err := withSessions(func(all []session) ([]session, error) { return all, nil }); err != nil {
 		t.Fatal(err)
@@ -1307,11 +1309,7 @@ func TestCheckManagedSessionsIdleReportsBusyRosterAlongsideUnverifiedWindow(t *t
 }
 
 func TestGetPopulatesRuntimeInstanceForNeverStartedSessionWithLiveHerdr(t *testing.T) {
-	shortRoot, err := os.MkdirTemp("/tmp", "ahget-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(shortRoot) })
+	shortRoot := shortHerdrTestRoot(t, "ahget-")
 	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", shortRoot)
 	if err := withSessions(func(all []session) ([]session, error) { return all, nil }); err != nil {
 		t.Fatal(err)
@@ -1405,11 +1403,7 @@ func TestCloseStoppedPaneReplacementThenDisappearanceAndStalledRPC(t *testing.T)
 	}()
 
 	t.Run("replacement terminal observed in failed PreviousPane then disappears still fails", func(t *testing.T) {
-		shortRoot, err := os.MkdirTemp("/tmp", "ahrepdis-")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { os.RemoveAll(shortRoot) })
+		shortRoot := shortHerdrTestRoot(t, "ahrepdis-")
 		t.Setenv("AGENT_HARBOR_BRIDGE_HOME", shortRoot)
 		if err := withSessions(func(all []session) ([]session, error) { return all, nil }); err != nil {
 			t.Fatal(err)
@@ -1497,11 +1491,7 @@ esac
 	})
 
 	t.Run("stalled pane.get RPC is bounded by shared deadline", func(t *testing.T) {
-		shortRoot, err := os.MkdirTemp("/tmp", "ahstall-")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { os.RemoveAll(shortRoot) })
+		shortRoot := shortHerdrTestRoot(t, "ahstall-")
 		t.Setenv("AGENT_HARBOR_BRIDGE_HOME", shortRoot)
 		if err := withSessions(func(all []session) ([]session, error) { return all, nil }); err != nil {
 			t.Fatal(err)

@@ -100,6 +100,7 @@ type fakeHerdrServer struct {
 	integrations    []clientCapability
 	panes           map[string]bool
 	transientErrors int
+	rename          func(string, map[string]any) bool
 	ln              net.Listener
 }
 
@@ -187,6 +188,15 @@ func (s *fakeHerdrServer) handle(conn net.Conn) {
 		return
 	}
 	switch req.Method {
+	case "agent.rename", "pane.rename", "tab.rename":
+		if s.rename == nil {
+			return
+		}
+		reply := map[string]any{"id": req.ID, "result": map[string]any{}}
+		if !s.rename(req.Method, req.Params) {
+			reply = map[string]any{"id": req.ID, "error": map[string]any{"code": "internal_busy"}}
+		}
+		_ = json.NewEncoder(conn).Encode(reply)
 	case "agent.list":
 		agents := s.agents
 		if agents == nil {

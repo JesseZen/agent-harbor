@@ -155,6 +155,10 @@ foreground run before updating only the display. Without a hook report, title
 matching also requires a verified owned foreground run. Display naming never
 supplies Conversation/recovery identity.
 Later manual renaming remains available and disables automatic synchronization.
+The popup and `ah rename` save the reviewed name and any pending Herdr label
+updates through the workspace service. A label failure reports that the name
+was saved and the labels are pending. The service retries while the same
+verified terminal still owns the Session and checks pending updates on restart.
 Older records retain their names. Other clients keep the project/connection
 fallback until their title capability is verified. Display naming never changes
 Conversation identity or recovery target. See [Herdr integration](herdr-integration.md).

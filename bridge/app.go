@@ -1011,7 +1011,9 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.notice = "Action completed"
 		if msg.err != nil {
 			m.notice = msg.err.Error()
-			m.screen = "error"
+			if !errors.Is(msg.err, errSessionLabelsPending) {
+				m.screen = "error"
+			}
 		} else if m.action == "remove" || m.action == stopAndRemoveAction {
 			if m.action == stopAndRemoveAction {
 				m.notice = "Stopped and removed " + m.reviewed.Name + "."

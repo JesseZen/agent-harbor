@@ -74,7 +74,7 @@ func TestWorkspaceSessionCreationReplaysOriginalResult(t *testing.T) {
 	}
 	stop()
 	socket = startWorkspaceRestoreTestAPI(t, root, harborService{})
-	reply := postWorkspaceCreation(t, socket, op)
+	reply := postWorkspaceSessionOperation(t, socket, op)
 	if reply.Session == nil || !sameSession(*reply.Session, child) {
 		t.Fatalf("replay lost the original result: %+v", reply)
 	}
@@ -85,7 +85,7 @@ func TestWorkspaceSessionCreationReplaysOriginalResult(t *testing.T) {
 	if err := removeSession(changed); err != nil {
 		t.Fatal(err)
 	}
-	reply = postWorkspaceCreation(t, socket, op)
+	reply = postWorkspaceSessionOperation(t, socket, op)
 	if reply.Session == nil || !sameSession(*reply.Session, child) {
 		t.Fatalf("replay after removal lost the original result: %+v", reply)
 	}
@@ -93,7 +93,7 @@ func TestWorkspaceSessionCreationReplaysOriginalResult(t *testing.T) {
 		t.Fatalf("replay recreated the removed session: %v", err)
 	}
 	op.Creation.Draft.Name = "Different intent"
-	if reply := postWorkspaceCreation(t, socket, op); !strings.Contains(reply.Error, "different request") {
+	if reply := postWorkspaceSessionOperation(t, socket, op); !strings.Contains(reply.Error, "different request") {
 		t.Fatalf("operation ID accepted a different draft: %+v", reply)
 	}
 }
@@ -118,7 +118,7 @@ func TestWorkspaceSessionCreationCommitsWithReceipt(t *testing.T) {
 	}
 	sqlite(`CREATE TRIGGER fail_creation_receipt BEFORE INSERT ON session_operations
 		BEGIN SELECT RAISE(ABORT, 'fixture creation receipt failure'); END`)
-	reply := postWorkspaceCreation(t, socket, op)
+	reply := postWorkspaceSessionOperation(t, socket, op)
 	if reply.Session != nil || !strings.Contains(reply.Error, "fixture creation receipt failure") {
 		t.Fatalf("creation receipt failure was hidden: %+v", reply)
 	}
@@ -126,7 +126,7 @@ func TestWorkspaceSessionCreationCommitsWithReceipt(t *testing.T) {
 		t.Fatalf("creation survived a failed receipt: %d sessions / %v", len(rows), err)
 	}
 	sqlite("DROP TRIGGER fail_creation_receipt")
-	reply = postWorkspaceCreation(t, socket, op)
+	reply = postWorkspaceSessionOperation(t, socket, op)
 	if reply.Error != "" || reply.Session == nil || reply.Session.ParentID != "" || !reply.Session.AutoNamePending {
 		t.Fatalf("failed creation could not be retried: %+v", reply)
 	}
@@ -144,11 +144,11 @@ func TestWorkspaceSessionCreationCommitsWithReceipt(t *testing.T) {
 	if err := os.Mkdir(project, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if replay := postWorkspaceCreation(t, socket, op); replay.Session == nil || !sameSession(*reply.Session, *replay.Session) {
+	if replay := postWorkspaceSessionOperation(t, socket, op); replay.Session == nil || !sameSession(*reply.Session, *replay.Session) {
 		t.Fatalf("project replacement blocked replay of a committed creation: %+v", replay)
 	}
 	op.ID = strings.Repeat("a", 32)
-	if reply := postWorkspaceCreation(t, socket, op); !strings.Contains(reply.Error, "working directory changed") {
+	if reply := postWorkspaceSessionOperation(t, socket, op); !strings.Contains(reply.Error, "working directory changed") {
 		t.Fatalf("creation accepted a replaced project: %+v", reply)
 	}
 	if current, err := readSessionSet(root); err != nil || current != set {
@@ -229,7 +229,7 @@ func TestWorkspaceSessionCreationKeepsClaudeCallerEvidence(t *testing.T) {
 	op := workspaceCreationFixture(t, service, strings.Repeat("a", 32), draft)
 	t.Setenv("ANTHROPIC_API_KEY", "")
 	t.Setenv("PATH", filepath.Join(f.root, "absent-bin"))
-	reply := postWorkspaceCreation(t, socket, op)
+	reply := postWorkspaceSessionOperation(t, socket, op)
 	saved := reply.Session
 	if reply.Error != "" || saved == nil || saved.ClaudeEnvironment == nil ||
 		saved.ClaudeEnvironment.Executable != filepath.Join(f.bin, "claude") ||
@@ -283,7 +283,7 @@ func workspaceCreationFixture(t *testing.T, service workspaceAppService, id stri
 	return workspaceSessionOperation{ID: id, Action: "create", Creation: &creation}
 }
 
-func postWorkspaceCreation(t *testing.T, socket string, op workspaceSessionOperation) workspaceSessionOperationReply {
+func postWorkspaceSessionOperation(t *testing.T, socket string, op workspaceSessionOperation) workspaceSessionOperationReply {
 	t.Helper()
 	var reply workspaceSessionOperationReply
 	if err := callWorkspaceEndpoint(t.Context(), socket, workspaceSessionOperationEndpoint, "", op, &reply); err != nil {

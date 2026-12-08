@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -223,15 +224,19 @@ func (m harborModel) secondaryPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 		if m.screen != "busy" || m.action != "rename" || result.generation != m.generation || result.target != m.reviewed.ID {
 			return m, nil, true
 		}
-		if result.err != nil {
+		if result.err != nil && !errors.Is(result.err, errSessionLabelsPending) {
 			m.screen = "rename"
 			m.notice = result.err.Error()
 			return m, nil, true
 		}
 		m.screen = "sessions"
 		m.uiFocus = "list"
-		m.notice = "Action completed"
-		next, cmd := m.requestRefresh()
+		if result.err == nil {
+			m.notice = "Action completed"
+		} else {
+			m.notice = result.err.Error()
+		}
+		next, cmd := m.forceRefresh()
 		return next, cmd, true
 	}
 	if _, delta, wheel := wheelDelta(msg); wheel {

@@ -77,6 +77,12 @@ func TestSecondaryRenameOwnsTextAndLateResult(t *testing.T) {
 	if failed.screen != "rename" || failed.input.Value() != m.input.Value() || !strings.Contains(failed.View().Content, "fixture rename failure") {
 		t.Fatal("failed edit lost")
 	}
+	response.err = errSessionLabelsPending
+	next, refresh := m.Update(response)
+	pending := next.(harborModel)
+	if pending.screen != "sessions" || pending.notice != errSessionLabelsPending.Error() || refresh == nil {
+		t.Fatal("saved rename did not return to Sessions and surface the pending labels")
+	}
 	m.screen = "sessions"
 	next, _ = m.Update(response)
 	if next.(harborModel).screen != "sessions" {

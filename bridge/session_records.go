@@ -118,13 +118,17 @@ func renameSessionReviewed(expected session, name string) error {
 	if err != nil {
 		return err
 	}
-	return editSessionMetadata(root, expected.ID, func(s *session) error {
+	return editSessionMetadata(root, expected.ID, reviewedSessionRename(expected, name))
+}
+
+func reviewedSessionRename(expected session, name string) func(*session) error {
+	return func(s *session) error {
 		if !sameSession(*s, expected) {
 			return errors.New("session changed; review again")
 		}
 		setSessionName(s, name)
 		return nil
-	})
+	}
 }
 
 func setSessionName(s *session, name string) {

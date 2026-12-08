@@ -26,12 +26,14 @@ type workspaceSessionOperation struct {
 	Expected    *session         `json:"expected,omitempty"`
 	HerdrSocket string           `json:"herdr_socket,omitempty"`
 	Creation    *sessionCreation `json:"creation,omitempty"`
+	Rename      *workspaceRename `json:"rename,omitempty"`
 }
 
 type workspaceSessionOperationReply struct {
-	ID      string   `json:"operation_id"`
-	Error   string   `json:"error,omitempty"`
-	Session *session `json:"session,omitempty"`
+	ID            string   `json:"operation_id"`
+	Error         string   `json:"error,omitempty"`
+	Session       *session `json:"session,omitempty"`
+	LabelsPending bool     `json:"labels_pending,omitempty"`
 }
 
 func (op workspaceSessionOperation) fingerprint() (string, error) {
@@ -47,6 +49,13 @@ func (op workspaceSessionOperation) fingerprint() (string, error) {
 	}
 	switch op.Action {
 	case "create":
+	case "rename":
+		if op.Rename == nil || op.Expected == nil || op.Expected.ID != op.SessionID {
+			return "", errors.New("rename requires a name and the reviewed session")
+		}
+		if err := validateSessionName(op.Rename.Name); err != nil {
+			return "", err
+		}
 	case "pin", "unpin":
 		if op.Expected != nil || op.HerdrSocket != "" {
 			return "", errors.New("pin changes do not take runtime evidence")
@@ -57,6 +66,9 @@ func (op workspaceSessionOperation) fingerprint() (string, error) {
 		}
 	default:
 		return "", errors.New("unknown session operation")
+	}
+	if op.Action != "rename" && op.Rename != nil {
+		return "", errors.New("only a rename operation takes a name")
 	}
 	if op.Expected != nil {
 		expected := sessionComparisonValue(*op.Expected)
@@ -70,8 +82,9 @@ func (op workspaceSessionOperation) fingerprint() (string, error) {
 	return hex.EncodeToString(digest[:]), nil
 }
 
-func registerWorkspaceSessionOperations(mux *http.ServeMux, lifetime context.Context, root string) {
+func registerWorkspaceSessionOperations(mux *http.ServeMux, lifetime context.Context, root string) *workspaceSessionLabels {
 	var pending singleflight.Group
+	labels := &workspaceSessionLabels{wake: make(chan struct{}, 1)}
 	mux.HandleFunc("POST "+workspaceSessionOperationEndpoint, func(w http.ResponseWriter, r *http.Request) {
 		var op *workspaceSessionOperation
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, workspaceRequestLimit))
@@ -86,16 +99,21 @@ func registerWorkspaceSessionOperations(mux *http.ServeMux, lifetime context.Con
 			var result any
 			result, err, _ = pending.Do(op.ID+":"+digest, func() (any, error) {
 				ctx := context.WithValue(lifetime, workspaceSessionRuntimeKey{}, workspaceSessionRuntime{path: op.HerdrSocket})
+				if op.Rename != nil {
+					return nil, labels.rename(ctx, root, *op, digest)
+				}
 				return applyWorkspaceSessionOperation(ctx, root, *op, digest)
 			})
 			reply.Session, _ = result.(*session)
 		}
 		if err != nil {
 			reply.Error = err.Error()
+			reply.LabelsPending = errors.Is(err, errSessionLabelsPending)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(reply)
 	})
+	return labels
 }
 
 func readSessionOperation(tx *sql.Tx, op workspaceSessionOperation, digest string) (bool, *session, error) {
@@ -202,6 +220,9 @@ func submitWorkspaceSessionOperation(op workspaceSessionOperation) (workspaceSes
 			return errors.Join(errWorkspaceDelivery, errors.New("workspace service returned a different session operation"))
 		}
 		if reply.Error != "" {
+			if reply.LabelsPending {
+				return sessionLabelsPendingError(reply.Error)
+			}
 			return errors.New(reply.Error)
 		}
 		return nil

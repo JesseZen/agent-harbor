@@ -44,19 +44,26 @@ func validateApprovalRuntimeWithView(a sessionApproval) (sessionView, error) {
 	if err != nil {
 		return sessionView{}, err
 	}
-	if !sameSession(v.session, a.Session) {
-		return sessionView{}, errors.New("session changed; review it again")
-	}
-	if a.Observation != nil && !sameRuntimeTargetForView(v, *a.Observation, v.Runtime) {
-		return sessionView{}, errors.New("runtime target changed; refresh and confirm again")
-	}
-	if v.External {
-		return sessionView{}, errors.New("unmanaged agent is read-only")
-	}
-	if v.DiscoveryWarning != "" && a.Session.HerdrSocket != "" {
-		return sessionView{}, errors.New(v.DiscoveryWarning)
+	if err := checkApprovalRuntimeView(a, v); err != nil {
+		return sessionView{}, err
 	}
 	return v, nil
+}
+
+func checkApprovalRuntimeView(a sessionApproval, v sessionView) error {
+	if !sameSession(v.session, a.Session) {
+		return errors.New("session changed; review it again")
+	}
+	if a.Observation != nil && !sameRuntimeTargetForView(v, *a.Observation, v.Runtime) {
+		return errors.New("runtime target changed; refresh and confirm again")
+	}
+	if v.External {
+		return errors.New("unmanaged agent is read-only")
+	}
+	if v.DiscoveryWarning != "" && a.Session.HerdrSocket != "" {
+		return errors.New(v.DiscoveryWarning)
+	}
+	return nil
 }
 func validateApprovalRuntime(a sessionApproval) error {
 	_, err := validateApprovalRuntimeWithView(a)

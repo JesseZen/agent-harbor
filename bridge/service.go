@@ -858,21 +858,35 @@ func (h harborService) RenameObserved(expected sessionView, name string) error {
 	if err := renameSessionReviewed(expected.session, name); err != nil {
 		return err
 	}
-	if current.Runtime.Presence != "observed" || (!current.Runtime.Associated && !current.Runtime.RunVerified) {
+	if !hasRenameLabelTarget(current) {
 		return nil
 	}
-	if current.Runtime.RunVerified && conversationAssociationWarningWithAGYStatus(current.session, current.Runtime.Reference, current.AGYStatus) != "" {
-		return nil
+	return updateSessionHerdrLabels(context.Background(), current, strings.TrimSpace(name))
+}
+
+func hasRenameLabelTarget(current sessionView) bool {
+	return current.Runtime.Presence == "observed" && (current.Runtime.Associated || current.Runtime.RunVerified) &&
+		(!current.Runtime.RunVerified || conversationAssociationWarningWithAGYStatus(current.session, current.Runtime.Reference, current.AGYStatus) == "")
+}
+
+func updateSessionHerdrLabels(ctx context.Context, current sessionView, name string) error {
+	for _, call := range []struct {
+		method string
+		params map[string]any
+	}{
+		{"agent.rename", map[string]any{"target": current.HerdrPane, "name": agentName(name, current.ID)}},
+		{"pane.rename", map[string]any{"pane_id": current.HerdrPane, "label": name}},
+		{"tab.rename", map[string]any{"tab_id": current.HerdrTab, "label": herdrTabLabel(name)}},
+	} {
+		if current.Runtime.Instance == "" || socketIdentity(current.HerdrSocket) != current.Runtime.Instance {
+			return errors.New("Herdr workspace changed during label update")
+		}
+		var result map[string]any
+		if err := agentRPCContext(ctx, current.HerdrSocket, call.method, call.params, &result); err != nil {
+			return fmt.Errorf("%s failed: %w", call.method, err)
+		}
 	}
-	// The public agent target accepts pane IDs; the terminal identity was checked above.
-	var result map[string]any
-	if err := agentRPC(current.HerdrSocket, "agent.rename", map[string]any{"target": current.HerdrPane, "name": agentName(name, current.ID)}, &result); err != nil {
-		return err
-	}
-	if err := agentRPC(current.HerdrSocket, "pane.rename", map[string]any{"pane_id": current.HerdrPane, "label": strings.TrimSpace(name)}, &result); err != nil {
-		return err
-	}
-	return agentRPC(current.HerdrSocket, "tab.rename", map[string]any{"tab_id": current.HerdrTab, "label": herdrTabLabel(name)}, &result)
+	return nil
 }
 
 func (harborService) Remove(a sessionApproval) error {

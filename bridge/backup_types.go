@@ -330,6 +330,7 @@ type restoreOptions struct {
 	freshPreparedWorkspaceID  string
 	freshAttempt              int
 	rollbackBackupRepository  string
+	reviewedRollback          *restoreResult
 	s3Environment             map[string]string
 }
 
@@ -468,7 +469,7 @@ type backupUIController interface {
 	ResumeBackup(ctx context.Context, operationID string) (backupRunResult, error)
 	ListSnapshots(ctx context.Context, opts backupListOptions) ([]backupSnapshot, error)
 	PreviewRestore(ctx context.Context, snapshotID string, overwriteProjects bool) (restoreResult, error)
-	ExecuteRollback(ctx context.Context, snapshotID string, overwriteProjects, stopRunning bool) (restoreResult, error)
+	ExecuteRollback(ctx context.Context, review restoreResult, overwriteProjects, stopRunning bool) (restoreResult, error)
 	PreviewReplace(ctx context.Context, snapshotID, targetWorkspaceID string, restoreProjects, overwriteProjects bool) (restoreResult, error)
 	StartReplace(ctx context.Context, request backupReplaceRequest) (backupReplaceJob, error)
 	ReplaceJob(ctx context.Context, jobID string) (backupReplaceJob, error)

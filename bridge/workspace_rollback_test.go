@@ -131,3 +131,36 @@ func TestWorkspaceRollbackKeepsCommittedJournalWithoutReceipt(t *testing.T) {
 		t.Fatalf("unpublished committed journal was retired: %v", err)
 	}
 }
+
+func TestWorkspaceRollbackKeepsSettingsReview(t *testing.T) {
+	base, root, home := backupRestoreFixture(t)
+	if err := ensureHome(root); err != nil {
+		t.Fatal(err)
+	}
+	backupFixtureJSON(t, filepath.Join(root, "profiles.json"), profileRegistry{
+		Version: 1, WorkspaceID: restoreFixtureWorkspace, Profiles: []profile{},
+	})
+	cfg := defaultBackupConfig()
+	cfg.Repository = filepath.Join(base, "repo")
+	if err := writeBackupConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(home, "project")
+	manifest := backupFixtureManifest(root)
+	manifest.Projects = []backupProjectManifest{{ID: "project", OriginalPath: project, FileCount: 1}}
+	backupFixtureHooks(t, manifest, nil)
+	controller := harborBackupUIController{}
+	review, err := controller.PreviewRestore(context.Background(), restoreFixtureSnapshot, true)
+	if err != nil || review.Repository != cfg.Repository || len(review.Projects) != 1 || !review.Projects[0].WillWrite {
+		t.Fatalf("unexpected Settings preview: %+v / %v", review, err)
+	}
+	created := filepath.Join(project, "created-after-review")
+	backupFixtureWrite(t, created, "keep")
+	if _, err := controller.ExecuteRollback(context.Background(), review, true, false); err == nil ||
+		!strings.Contains(err.Error(), "project restore targets changed after preview") {
+		t.Fatalf("Settings accepted a project changed after review: %v", err)
+	}
+	if got := backupFixtureMustRead(t, created); got != "keep" {
+		t.Fatalf("stale review changed user data: %q", got)
+	}
+}

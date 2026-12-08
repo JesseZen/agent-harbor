@@ -190,20 +190,20 @@ func (f *fakeBackupUIController) PreviewRestore(_ context.Context, snapshotID st
 	return res, nil
 }
 
-func (f *fakeBackupUIController) ExecuteRollback(_ context.Context, snapshotID string, overwriteProjects, stopRunning bool) (restoreResult, error) {
+func (f *fakeBackupUIController) ExecuteRollback(_ context.Context, review restoreResult, overwriteProjects, stopRunning bool) (restoreResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.rollbackCalls = append(f.rollbackCalls, struct {
 		snapshotID        string
 		overwriteProjects bool
 		stopRunning       bool
-	}{snapshotID, overwriteProjects, stopRunning})
+	}{review.SnapshotID, overwriteProjects, stopRunning})
 	if f.rollbackErr != nil {
 		return restoreResult{}, f.rollbackErr
 	}
 	res := f.rollbackRes
 	if res.SnapshotID == "" {
-		res.SnapshotID = snapshotID
+		res.SnapshotID = review.SnapshotID
 	}
 	return res, nil
 }

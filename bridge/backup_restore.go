@@ -128,7 +128,6 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		if target.mode != restoreRollback || target.workspaceID != opts.freshTargetWorkspaceID {
 			return result, errors.New("workspace no longer matches the reviewed rollback target")
 		}
-		result.Repository = opts.Repository
 	}
 	if opts.ReplaceCurrentWorkspace && (!validID(opts.ExpectedTargetWorkspaceID) || opts.ExpectedTargetWorkspaceID != target.workspaceID) {
 		return result, errors.New("current workspace identity changed; review the replacement again")
@@ -136,6 +135,17 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	local, err := restoreLocalBackupConfig(root, target.mode, opts)
 	if err != nil {
 		return result, err
+	}
+	if target.mode == restoreRollback && result.Repository == "" {
+		result.Repository = opts.Repository
+		if result.Repository == "" {
+			result.Repository = local.Repository
+		}
+	}
+	if review := opts.reviewedRollback; review != nil &&
+		(target.mode != restoreRollback || review.SnapshotID != id ||
+			review.TargetWorkspaceID != target.workspaceID || review.Repository != result.Repository) {
+		return result, errors.New("workspace or repository changed after preview; preview the rollback again")
 	}
 	env, err := userEnvironment()
 	if err != nil {
@@ -258,6 +268,9 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	}
 	if opts.freshJobID != "" && target.mode == restoreRollback && !opts.SkipPreSnapshot &&
 		local.Repository != opts.rollbackBackupRepository {
+		return result, errors.New("backup repository changed after rollback preview")
+	}
+	if review := opts.reviewedRollback; review != nil && opts.Repository == "" && local.Repository != review.Repository {
 		return result, errors.New("backup repository changed after rollback preview")
 	}
 	opts.backendProtected, err = restoreBackendProtectedPaths(root, home, local, opts, manifest, target)
@@ -523,6 +536,9 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 
 func planReviewedRestoreProjects(opts restoreOptions, m backupManifest, protected []string) ([]restoreProjectPlan, error) {
 	projects, err := planRestoreProjects(opts, m, protected)
+	if review := opts.reviewedRollback; review != nil && (err != nil || !slices.Equal(projects, review.Projects)) {
+		return nil, errors.Join(errors.New("project restore targets changed after preview; preview the rollback again"), err)
+	}
 	if (opts.RequireCrossHost || opts.freshJobID != "") && !opts.DryRun && (err != nil || !slices.Equal(projects, opts.expectedFreshProjects)) {
 		correct := "project restore targets changed after preview; preview the rollback again"
 		if opts.RequireCrossHost {

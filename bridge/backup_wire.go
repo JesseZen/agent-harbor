@@ -154,13 +154,14 @@ func (harborBackupUIController) PreviewRestore(ctx context.Context, snapshotID s
 	})
 }
 
-func (harborBackupUIController) ExecuteRollback(ctx context.Context, snapshotID string, overwriteProjects, stopRunning bool) (restoreResult, error) {
+func (harborBackupUIController) ExecuteRollback(ctx context.Context, review restoreResult, overwriteProjects, stopRunning bool) (restoreResult, error) {
 	res, err := runWorkspaceRestore(ctx, restoreOptions{
-		Snapshot:          snapshotID,
+		Snapshot:          review.SnapshotID,
 		HarborOnly:        !overwriteProjects,
 		OverwriteProjects: overwriteProjects,
 		StopRunning:       stopRunning,
 		Confirmed:         true,
+		reviewedRollback:  &review,
 	}, "")
 	if err != nil {
 		return restoreResult{}, err

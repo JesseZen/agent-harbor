@@ -102,7 +102,7 @@ func (localReadOnlyBackupUIController) PreviewRestore(_ context.Context, _ strin
 	return restoreResult{}, errBackupEngineNotWired
 }
 
-func (localReadOnlyBackupUIController) ExecuteRollback(_ context.Context, _ string, _, _ bool) (restoreResult, error) {
+func (localReadOnlyBackupUIController) ExecuteRollback(_ context.Context, _ restoreResult, _, _ bool) (restoreResult, error) {
 	return restoreResult{}, errBackupEngineNotWired
 }
 
@@ -1519,7 +1519,7 @@ func (m settingsModel) triggerBackupExecuteRollback() (settingsModel, tea.Cmd) {
 		m.backup.rollback.errMsg = "Wait for snapshot preview to finish before rolling back."
 		return m, nil
 	}
-	snapID := m.backup.rollback.preview.SnapshotID
+	review := *m.backup.rollback.preview
 	overwrite := m.backup.rollback.overwriteProjects
 	stopRunning := m.backup.rollback.stopRunning
 	m.backup.rollback.errMsg = ""
@@ -1530,7 +1530,7 @@ func (m settingsModel) triggerBackupExecuteRollback() (settingsModel, tea.Cmd) {
 	return m, func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
-		res, err := ctrl.ExecuteRollback(ctx, snapID, overwrite, stopRunning)
+		res, err := ctrl.ExecuteRollback(ctx, review, overwrite, stopRunning)
 		return backupRollbackDoneMsg{gen: gen, result: res, err: err}
 	}
 }

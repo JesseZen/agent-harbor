@@ -152,6 +152,47 @@ func backupFixtureMustRead(t *testing.T, path string) string {
 	return string(data)
 }
 
+func TestBackupRestoreClaudeTranscriptFollowsReviewedProject(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, first, second := filepath.Join(base, "old"), filepath.Join(base, "first"), filepath.Join(base, "second")
+	home := filepath.Join(base, "profile")
+	const id = "01912345-6789-7abc-8def-0123456789ab"
+	const otherID = "01912345-6789-7abc-8def-0123456789ac"
+	path := filepath.Join(home, "projects", "fixture", id+".jsonl")
+	oldLine := fmt.Sprintf("{\"cwd\":%q}\n", old)
+	backupFixtureWrite(t, path, oldLine)
+	s := session{CLI: claudeClient, WorkingDirectory: first,
+		Conversation: &conversationEvidence{Reference: herdrIdentity{Source: "herdr:claude", Agent: claudeClient, Kind: "id", Value: id}}}
+	if err := restoreClaudeTranscriptProject(&s, old, ""); err == nil || s.ClaudeTranscriptProject != nil {
+		t.Fatal("restore accepted a relocated transcript missing from the checkpoint")
+	}
+	if err := restoreClaudeTranscriptProject(&s, old, home); err != nil {
+		t.Fatal(err)
+	}
+	if got := backupFixtureMustRead(t, path); got != oldLine {
+		t.Fatalf("restore rewrote the source transcript: %s", got)
+	}
+	backupFixtureWrite(t, path, oldLine+fmt.Sprintf("{\"cwd\":%q}\n", first))
+	s.WorkingDirectory = second
+	if err := restoreClaudeTranscriptProject(&s, first, home); err != nil {
+		t.Fatal(err)
+	}
+	previous := s.claudeTranscriptPreviousProjects(second, id)
+	if err := checkClaudeTranscript(home, second, id, previous...); err != nil {
+		t.Fatal(err)
+	}
+	if s.claudeTranscriptPreviousProjects(second, otherID) != nil || s.claudeTranscriptPreviousProjects(first, id) != nil {
+		t.Fatal("reviewed directory mapping authorized a different transcript or destination")
+	}
+	backupFixtureWrite(t, path, oldLine+fmt.Sprintf("{\"cwd\":%q}\n", filepath.Join(base, "unreviewed")))
+	if err := checkClaudeTranscript(home, second, id, previous...); err == nil {
+		t.Fatal("restored transcript accepted an unrelated directory")
+	}
+}
+
 func backupReplaceFixture(t *testing.T, base, root string) (backupManifest, string, string, []profile, session) {
 	t.Helper()
 	const currentWorkspace = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -1418,7 +1459,8 @@ func TestBackupRebindRestoresProjectProfilesAndConnections(t *testing.T) {
 		clEnv.ProjectIdentity != projectID || clEnv.AuthMethod != "oauth" || clEnv.BaseURL != "https://fixture.invalid" {
 		t.Fatalf("incorrect rebound Claude evidence: %#v", clEnv)
 	}
-	if !strings.Contains(strings.Join(result.ManualSteps, "\n"), "Restore the original project path") ||
+	if gotClaude.ClaudeTranscriptProject != nil ||
+		!strings.Contains(strings.Join(result.ManualSteps, "\n"), "the snapshot did not supply the original Profile transcript and Conversation ID") ||
 		!strings.Contains(strings.Join(result.Warnings, "\n"), "sqlite_home") ||
 		!strings.Contains(strings.Join(result.Warnings, "\n"), "log_dir") ||
 		!strings.Contains(strings.Join(result.Warnings, "\n"), "Could not refresh Herdr codex hooks") {

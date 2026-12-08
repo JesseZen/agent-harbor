@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -266,6 +267,7 @@ type restoreRebind struct {
 
 type restoredClientPath struct {
 	home, sqlite string
+	sourceHome   string
 }
 
 func readRestoreRebind(next string, m backupManifest) (restoreRebind, error) {
@@ -389,8 +391,22 @@ func (r *restoreRebind) write(root, next string, opts restoreOptions, result *re
 			c = clients[restoreClientKey(s.Profile.ProfileID, s.Profile.EnvironmentID)]
 			private = isolated[s.Profile.ProfileID]
 		}
+		oldDirectory := s.WorkingDirectory
 		if err := rebindRestoredSession(s, c, private, configDir, mappings, now, result); err != nil {
 			return fmt.Errorf("rebind session %s: %w", s.ID, err)
+		}
+		if s.CLI == claudeClient && s.ClaudeEnvironment != nil && oldDirectory != s.WorkingDirectory {
+			var historyHome string
+			if c.Client == claudeClient && c.HomeIdentity != "" {
+				if private {
+					historyHome = filepath.Join(next, "profiles", s.Profile.ProfileID, "claude")
+				} else {
+					historyHome = r.existing[restoreClientKey(s.Profile.ProfileID, s.Profile.EnvironmentID)].sourceHome
+				}
+			}
+			if err := restoreClaudeTranscriptProject(s, oldDirectory, historyHome); err != nil {
+				result.ManualSteps = append(result.ManualSteps, fmt.Sprintf("Claude session %s moved to %s. Review the original transcript before resuming: %v", s.ID, s.WorkingDirectory, err))
+			}
 		}
 		if s.ProjectID != "" {
 			parent := targetProjects[s.ProjectID]
@@ -816,9 +832,6 @@ func rebindRestoredSession(s *session, c profileClientHome, private bool, magpie
 		s.InstanceSnapshot.ConfigDir = magpieConfig
 	}
 	if s.ClaudeEnvironment != nil {
-		if old != s.WorkingDirectory {
-			result.ManualSteps = append(result.ManualSteps, fmt.Sprintf("Claude session %s moved from %s to %s. Restore the original project path or review the transcript before resuming.", s.ID, old, s.WorkingDirectory))
-		}
 		s.ClaudeEnvironment.ConfigIdentity, s.ClaudeEnvironment.ProjectIdentity = "", ""
 		if c.Client == claudeClient {
 			s.ClaudeEnvironment.ConfigDir = c.Home
@@ -839,6 +852,20 @@ func rebindRestoredSession(s *session, c profileClientHome, private bool, magpie
 		}
 	}
 	s.Overrides = append(s.Overrides, sessionOverride{At: now, Reason: "restored Harbor snapshot " + result.ShortID})
+	return nil
+}
+
+func restoreClaudeTranscriptProject(s *session, oldDirectory, historyHome string) error {
+	if historyHome == "" || s.Conversation == nil || !validClientReference(claudeClient, s.Conversation.Reference) {
+		return errors.New("the snapshot did not supply the original Profile transcript and Conversation ID")
+	}
+	id := s.Conversation.Reference.Value
+	previous := s.claudeTranscriptPreviousProjects(oldDirectory, id)
+	if err := checkClaudeTranscript(historyHome, oldDirectory, id, previous...); err != nil {
+		return err
+	}
+	previous = slices.DeleteFunc(slices.Clone(previous), func(path string) bool { return path == s.WorkingDirectory })
+	s.ClaudeTranscriptProject = &claudeTranscriptProject{ConversationID: id, Directory: s.WorkingDirectory, Previous: append(previous, oldDirectory)}
 	return nil
 }
 
@@ -1224,7 +1251,7 @@ func planRestoreOverlays(extract, payload, home string, opts restoreOptions, loc
 			continue
 		}
 		key := restoreClientKey(entry.ProfileID, entry.EnvironmentID)
-		dest := restoredClientPath{home: restoreMappedPath(match.Home, opts.MapDirs)}
+		dest := restoredClientPath{home: restoreMappedPath(match.Home, opts.MapDirs), sourceHome: filepath.Join(payload, sourceRel, "home")}
 		if match.SQLite != "" {
 			dest.sqlite = restoreMappedPath(match.SQLite, opts.MapDirs)
 		}

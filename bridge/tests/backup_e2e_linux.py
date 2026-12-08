@@ -2208,9 +2208,23 @@ def main():
         assert mapped_res["write_authorized"] is False, mapped_res
         assert (mapped_project / "src/main.txt").read_text(encoding="utf-8") == "ORIGINAL_MAIN_V1\n"
         manual_steps = mapped_res.get("manual_steps") or []
-        assert any(claude_sess_id in step and str(mapped_project) in step for step in manual_steps), (
-            f"expected Claude mapped-path warning in manual_steps, got: {manual_steps}"
-        )
+        assert not any(claude_sess_id in step and str(mapped_project) in step for step in manual_steps), manual_steps
+        mapped_claude = json.loads(run_cmd([mapped_harbor, "show", claude_sess_id, "--json"], env_3, mapped_project).stdout)
+        assert mapped_claude["claude_transcript_project"] == {
+            "conversation_id": claude_uuid, "directory": str(mapped_project), "previous": [str(main_project)],
+        }, mapped_claude["claude_transcript_project"]
+        if claude_bin is not None:
+            obs_before = len(claude_mock.observed)
+            moved_environment = isolated_client_env(
+                env_3, CLAUDE_CONFIG_DIR=str(bridge_3 / "profiles" / profile_id / "claude"),
+                ANTHROPIC_API_KEY=claude_mock.key, ANTHROPIC_BASE_URL=claude_mock.url,
+            )
+            moved_turn = run_cmd([claude_bin, "-p", "--output-format", "json", "--resume", claude_uuid, CLAUDE_TURN2],
+                                 moved_environment, mapped_project)
+            moved_result = json.loads(moved_turn.stdout.strip().splitlines()[-1])
+            assert moved_result["session_id"] == claude_uuid and not moved_result.get("is_error"), moved_result.get("is_error")
+            assert any(CLAUDE_TURN1 in req and CLAUDE_TURN2 in req for req in claude_mock.observed[obs_before:])
+            print("PASS mapped Claude project: original UUID and history reached the loopback provider", flush=True)
         b3_profiles = json.loads(run_cmd([ws3_bin_dir / "agent-harbor", "profiles", "list"], env_3, mapped_project).stdout)
         b3_prof = next(p for p in b3_profiles if p["id"] == profile_id)
         assert b3_prof["workspace_id"] == remote_ws_id, b3_prof

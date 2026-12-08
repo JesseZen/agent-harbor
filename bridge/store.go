@@ -43,8 +43,9 @@ type session struct {
 	RunnerPID            int                       `json:"runner_pid,omitempty"`
 	Ended                *endedEvidence            `json:"ended_evidence,omitempty"`
 
-	Reassociations []reassociationDecision `json:"reassociations,omitempty"`
-	Conversation   *conversationEvidence   `json:"conversation,omitempty"`
+	Reassociations          []reassociationDecision  `json:"reassociations,omitempty"`
+	Conversation            *conversationEvidence    `json:"conversation,omitempty"`
+	ClaudeTranscriptProject *claudeTranscriptProject `json:"claude_transcript_project,omitempty"`
 
 	HerdrAgentName       string              `json:"herdr_agent_name,omitempty"`
 	Candidates           []candidateEvidence `json:"candidate_evidence,omitempty"`

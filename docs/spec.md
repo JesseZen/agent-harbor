@@ -107,6 +107,12 @@ its transition to Details. See the
 [Claude Code specification](claude-code-spec.md) and the
 [acceptance fixtures](../bridge/tests/README.md#claude-code-stage-1).
 
+When the reviewed restore maps a Claude project's directory, Harbor verifies
+the original transcript in the restored Profile. It records the directory
+mapping for that Conversation UUID. Claude resumes the same transcript from
+the new project directory, keeping the history entries that refer to the
+previous directory. A missing or mismatched transcript requires review.
+
 Claude Magpie recovery also verifies the recorded gateway identity, isolation
 and saved model. The review shows the instance, model, Profile config directory
 and exact recovery UUID. A blocked review offers Recheck after the gateway has

@@ -414,7 +414,12 @@ func (h harborService) finishReconfigureSession(req sessionReconfigureRequest) (
 	}
 	// Stop the running client without closing its pane yet so we save options
 	// first (avoiding losing edits if closing the pane terminates the caller).
-	if err := h.stop(approval, false); err != nil {
+	if _, service := appService.(workspaceAppService); service {
+		err = submitWorkspaceStop(approval, stopKeepPaneKind)
+	} else {
+		err = h.stop(approval, false)
+	}
+	if err != nil {
 		return sessionReconfigureResult{}, fmt.Errorf("could not stop session before applying options: %w", err)
 	}
 	deadline := time.Now().Add(launchStateRetryWindow)
@@ -436,6 +441,9 @@ func (h harborService) finishReconfigureSession(req sessionReconfigureRequest) (
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+	if err := checkReconfigureRun(req.Expected.session, stoppedView.session); err != nil {
+		return sessionReconfigureResult{}, err
+	}
 	switch stoppedView.CLI {
 	case "codex":
 		if err := editor.SaveSessionCodexUpdate(stoppedView, *req.Codex); err != nil {
@@ -446,10 +454,6 @@ func (h harborService) finishReconfigureSession(req sessionReconfigureRequest) (
 			return sessionReconfigureResult{}, fmt.Errorf("session stopped, but saving options failed: %w", err)
 		}
 	case claudeClient:
-		if stoppedView.Conversation == nil || stoppedView.Conversation.Reference != req.Expected.Conversation.Reference ||
-			recoveryConflict(stoppedView.session) || queryReferenceCheck(stoppedView.session) != nil {
-			return sessionReconfigureResult{}, errors.New("Claude conversation changed while stopping; review its recovery target")
-		}
 		for {
 			err := editor.SaveSessionClaudeModel(stoppedView, req.ClaudeModel)
 			if err == nil {
@@ -472,6 +476,9 @@ func (h harborService) finishReconfigureSession(req sessionReconfigureRequest) (
 	if err != nil {
 		return sessionReconfigureResult{}, fmt.Errorf("options saved and session stopped, but resuming failed: %w; resume manually in Harbor", err)
 	}
+	if err := checkReconfigureRun(req.Expected.session, approved); err != nil {
+		return sessionReconfigureResult{}, err
+	}
 	paneRes, err := openManagedSessionPaneWithAction(approved, cli, req.PaneOpts, launchKind("query"), "", selection, recovery)
 	if err != nil {
 		return sessionReconfigureResult{}, fmt.Errorf("options saved and session stopped, but opening the resumed pane failed: %w; resume manually in Harbor", err)
@@ -481,4 +488,19 @@ func (h harborService) finishReconfigureSession(req sessionReconfigureRequest) (
 		Restarted: true,
 		Pane:      paneRes,
 	}, nil
+}
+
+func checkReconfigureRun(reviewed, stopped session) error {
+	if stopped.RunToken != reviewed.RunToken || stopped.CLI != reviewed.CLI ||
+		!sameProfileBinding(stopped.Profile, reviewed.Profile) || stopped.WorkingDirectory != reviewed.WorkingDirectory ||
+		stopped.Mode != reviewed.Mode || stopped.InstanceID != reviewed.InstanceID || stopped.MagpieURL != reviewed.MagpieURL ||
+		stopped.CodexConnection != reviewed.CodexConnection {
+		return errors.New("Session run or connection changed while reconfiguring. Review before resuming.")
+	}
+	if reviewed.Conversation == nil || stopped.Conversation == nil ||
+		!sameConversationTarget(stopped.Conversation.Reference, reviewed.Conversation.Reference) ||
+		recoveryConflict(stopped) || queryReferenceCheck(stopped) != nil {
+		return errors.New("Conversation changed while reconfiguring. Review its recovery target before resuming.")
+	}
+	return nil
 }

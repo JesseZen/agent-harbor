@@ -73,7 +73,7 @@ func (labels *workspaceSessionEffects) rename(ctx context.Context, root string, 
 		return err
 	}
 	if !saved {
-		view, err := sessionRenameView(ctx, op.SessionID)
+		view, err := workspaceSessionActionView(ctx, op.SessionID)
 		if err != nil {
 			return err
 		}
@@ -91,7 +91,7 @@ func (labels *workspaceSessionEffects) rename(ctx context.Context, root string, 
 	return nil
 }
 
-func sessionRenameView(ctx context.Context, id string) (sessionView, error) {
+func workspaceSessionActionView(ctx context.Context, id string) (sessionView, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 	defer cancel()
 	return (harborService{}).get(ctx, id, true)
@@ -146,7 +146,7 @@ func (labels *workspaceSessionEffects) apply(ctx context.Context, root, operatio
 	}
 	if target.matches(current) && managedSocket(root, target.Socket) && socketIdentity(target.Socket) == target.Observation.Instance {
 		ctx := context.WithValue(ctx, workspaceSessionRuntimeKey{}, workspaceSessionRuntime{path: target.Socket})
-		v, err := sessionRenameView(ctx, id)
+		v, err := workspaceSessionActionView(ctx, id)
 		if err != nil {
 			return err
 		}

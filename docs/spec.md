@@ -118,6 +118,13 @@ Sessions also supports Pin/Unpin (`P`), Archive/Unarchive (`A`, `g` Archived vie
 
 When a user actively stops a managed session (`Stop process` / `stop-session`, after stop authorization checks and with ownership re-verified before sending `SIGTERM`) or stops the managed Herdr workspace (`ah stop`, under a shared total time budget), Harbor attempts one visible-screen capture via `pane.read` and stores a sanitized copy per managed session in the workspace server's private Harbor state directory (`stopped-previews/<session_id>.json`, mode `0600`, attributed to the session, run token, socket, pane, tab, terminal, client and Profile). Blank, oversized, unverified, timed-out or unwritable captures never block stopping or alter stop/recovery authorization; live popup upgrades do not capture; External agents are never saved; snapshot text stays out of `sessions.json`, logs and exports. On wide Sessions layouts, selecting a matching stopped session renders that snapshot in the preview pane with a subtle `Last screen · HH:MM` divider label (with date across days) without background polling, falling back to `Terminal stopped` when no matching snapshot exists; narrow layouts perform no preview reads. Record deletion stages and commits snapshot removal together with `sessions.json` so partial failures preserve consistency, and starting a new run clears the prior snapshot and rejects stale run tokens.
 
+The workspace service persists an approved stop before sending the signal.
+It can continue waiting for the original run's exit after restart. If it
+cannot confirm whether dispatch took place, it checks the saved exit evidence
+and reports uncertainty while the run remains active. It sends at most one
+signal for each stop operation. `ah workspace stop-status [OPERATION_ID]`
+returns the saved state, including after the popup or SSH connection closes.
+
 Within `Active` (observed ordinary `Idle`/`Done`) and `Stopped` (ordinary confirmed-exited or never-started), unpinned non-attention records fold past 5 visible items behind `▸ Show N more` (`Enter` expands in place to `▾ Show less`; `z` collapses from deep inside an expanded group and returns focus to the action row). Pinned, attention-needing, and currently selected records are never auto-folded; External and Archived do not fold; search matches across folded records and refreshes preserve expansion and selection.
 
 Pin, unpin, archive and unarchive in a SQLite workspace are submitted to the

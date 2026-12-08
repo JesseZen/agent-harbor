@@ -1,0 +1,311 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"syscall"
+	"time"
+)
+
+const workspaceSessionStopEndpoint = "/v1/session-stop"
+
+const (
+	stopSessionKind  = "stop"
+	stopRemoveKind   = "stop-and-remove"
+	stopKeepPaneKind = "stop-keep-pane"
+	stopQueued       = "queued"
+	stopDispatching  = "dispatching"
+	stopWaitingExit  = "waiting_exit"
+	stopObserving    = "observing"
+	stopClosing      = "closing"
+	stopCompleted    = "completed"
+	stopFailed       = "failed"
+)
+
+var errWorkspaceStopMissing = errors.New("session stop operation not found")
+
+type workspaceStopRequest struct {
+	ID          string              `json:"operation_id"`
+	Session     session             `json:"session"`
+	Observation *runtimeObservation `json:"observation,omitempty"`
+	HerdrSocket string              `json:"herdr_socket,omitempty"`
+	Kind        string              `json:"kind"`
+}
+
+type workspaceStopStatus struct {
+	ID        string    `json:"operation_id"`
+	SessionID string    `json:"session_id"`
+	Kind      string    `json:"kind"`
+	Phase     string    `json:"phase"`
+	CreatedAt time.Time `json:"created_at"`
+	Error     string    `json:"error,omitempty"`
+}
+
+type workspaceStopJob struct {
+	workspaceStopStatus
+	set      string
+	request  workspaceStopRequest
+	deadline time.Time
+}
+
+type workspaceStopReply struct {
+	Job   workspaceStopStatus `json:"job"`
+	Error string              `json:"error,omitempty"`
+}
+
+func (req workspaceStopRequest) fingerprint() (string, error) {
+	if !validID(req.ID) || !validID(req.Session.ID) || req.Session.RunToken == "" || req.Session.ProcessGroup <= 1 || req.Session.Archived {
+		return "", errors.New("a stop operation requires a reviewed active Session and run")
+	}
+	switch req.Kind {
+	case stopSessionKind, stopRemoveKind, stopKeepPaneKind:
+	default:
+		return "", errors.New("unknown Session stop action")
+	}
+	if req.Kind != stopKeepPaneKind && req.Session.HerdrPane != "" &&
+		(req.Observation == nil || req.Observation.Terminal == "" || req.Observation.Instance != req.Session.HerdrSocketIdentity) {
+		return "", errors.New("review the terminal identity before authorizing its close")
+	}
+	req.Session = sessionComparisonValue(req.Session)
+	raw, err := json.Marshal(req)
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256(raw)
+	return hex.EncodeToString(digest[:]), nil
+}
+
+func registerWorkspaceStops(mux *http.ServeMux, root string, wake chan struct{}) {
+	mux.HandleFunc("POST "+workspaceSessionStopEndpoint, func(w http.ResponseWriter, r *http.Request) {
+		var req workspaceStopRequest
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, workspaceRequestLimit))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil || dec.Decode(new(json.RawMessage)) != io.EOF {
+			http.Error(w, "invalid Session stop request", http.StatusBadRequest)
+			return
+		}
+		job, err := enqueueWorkspaceStop(root, req)
+		if err == nil {
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+		}
+		writeWorkspaceStopReply(w, job, err)
+	})
+	mux.HandleFunc("GET "+workspaceSessionStopEndpoint, func(w http.ResponseWriter, r *http.Request) {
+		id := r.URL.Query().Get("operation")
+		if id != "" && !validID(id) {
+			http.Error(w, "invalid Session stop operation ID", http.StatusBadRequest)
+			return
+		}
+		job, err := readWorkspaceStop(root, id)
+		writeWorkspaceStopReply(w, job.workspaceStopStatus, err)
+	})
+}
+
+func writeWorkspaceStopReply(w http.ResponseWriter, job workspaceStopStatus, err error) {
+	reply := workspaceStopReply{Job: job}
+	if err != nil {
+		reply.Error = err.Error()
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(reply)
+}
+
+func enqueueWorkspaceStop(root string, req workspaceStopRequest) (workspaceStopStatus, error) {
+	digest, err := req.fingerprint()
+	if err != nil {
+		return workspaceStopStatus{}, err
+	}
+	var status workspaceStopStatus
+	check := func(tx *sql.Tx) (bool, error) {
+		var saved string
+		err := tx.QueryRow("SELECT request_hash FROM session_stop_jobs WHERE id = ?", req.ID).Scan(&saved)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if saved != digest {
+			return false, errors.New("stop operation ID belongs to a different request")
+		}
+		job, err := queryWorkspaceStop(tx, req.ID)
+		status = job.workspaceStopStatus
+		return err == nil, err
+	}
+	var found bool
+	err = readWorkspaceState(root, func(tx *sql.Tx) error {
+		var err error
+		found, err = check(tx)
+		return err
+	})
+	if err != nil || found {
+		return status, err
+	}
+	raw, err := json.Marshal(req)
+	if err != nil {
+		return status, err
+	}
+	live, err := withLiveSessionSet(root, syscall.LOCK_EX, func(set string) error {
+		return writeWorkspaceState(root, func(tx *sql.Tx) error {
+			if found, err := check(tx); err != nil || found {
+				return err
+			}
+			var active string
+			err := tx.QueryRow(`SELECT id FROM session_stop_jobs
+				WHERE session_id = ? AND phase NOT IN ('completed', 'failed')`, req.Session.ID).Scan(&active)
+			if err == nil {
+				return fmt.Errorf("this Session already has stop operation %s", active)
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			current, err := queryLiveSession(tx, set, req.Session.ID)
+			if err != nil {
+				return err
+			}
+			if !sameSession(current, req.Session) {
+				return errors.New("session changed; review it again before stopping")
+			}
+			now := time.Now().UTC().Truncate(time.Millisecond)
+			_, err = tx.Exec(`INSERT INTO session_stop_jobs (id, session_set, session_id, request, request_hash, phase, created_ms)
+				VALUES (?, ?, ?, ?, ?, ?, ?)`, req.ID, set, req.Session.ID, raw, digest, stopQueued, now.UnixMilli())
+			if err == nil {
+				status = workspaceStopStatus{ID: req.ID, SessionID: req.Session.ID, Kind: req.Kind, Phase: stopQueued, CreatedAt: now}
+			}
+			return err
+		})
+	})
+	if err == nil && !live {
+		err = errors.New("stopping a Session through the workspace service requires SQLite")
+	}
+	return status, err
+}
+
+func readWorkspaceStop(root, id string) (workspaceStopJob, error) {
+	var job workspaceStopJob
+	err := readWorkspaceState(root, func(tx *sql.Tx) error {
+		var err error
+		job, err = queryWorkspaceStop(tx, id)
+		return err
+	})
+	return job, err
+}
+
+func queryWorkspaceStop(tx *sql.Tx, id string) (workspaceStopJob, error) {
+	query := "SELECT id, session_set, session_id, request, phase, deadline_ms, created_ms, error FROM session_stop_jobs"
+	var row *sql.Row
+	if id == "" {
+		row = tx.QueryRow(query + " ORDER BY created_ms DESC, rowid DESC LIMIT 1")
+	} else {
+		row = tx.QueryRow(query+" WHERE id = ?", id)
+	}
+	var job workspaceStopJob
+	var data []byte
+	var deadline, created int64
+	err := row.Scan(&job.ID, &job.set, &job.SessionID, &data, &job.Phase, &deadline, &created, &job.Error)
+	if errors.Is(err, sql.ErrNoRows) {
+		return job, errWorkspaceStopMissing
+	}
+	if err != nil {
+		return job, err
+	}
+	if err := json.Unmarshal(data, &job.request); err != nil || job.request.ID != job.ID || job.request.Session.ID != job.SessionID {
+		return job, errors.New("invalid stored Session stop request")
+	}
+	job.Kind = job.request.Kind
+	job.CreatedAt = time.UnixMilli(created).UTC()
+	if deadline != 0 {
+		job.deadline = time.UnixMilli(deadline).UTC()
+	}
+	return job, nil
+}
+
+func requestWorkspaceStop(ctx context.Context, id string, req *workspaceStopRequest) (workspaceStopStatus, error) {
+	root, err := bridgeHome()
+	if err != nil {
+		return workspaceStopStatus{}, err
+	}
+	connect, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	socket, err := connectWorkspaceService(connect, root)
+	if err != nil {
+		return workspaceStopStatus{}, err
+	}
+	var payload any
+	if req != nil {
+		payload = req
+	}
+	call, cancelCall := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelCall()
+	var reply workspaceStopReply
+	if err := callWorkspaceEndpoint(call, socket, workspaceSessionStopEndpoint, id, payload, &reply); err != nil {
+		return workspaceStopStatus{}, err
+	}
+	if reply.Error != "" {
+		return workspaceStopStatus{}, errors.New(reply.Error)
+	}
+	if !validID(reply.Job.ID) || id != "" && reply.Job.ID != id {
+		return workspaceStopStatus{}, errors.New("workspace service returned a different stop operation")
+	}
+	return reply.Job, nil
+}
+
+func (workspaceAppService) Stop(approval sessionApproval) error {
+	if err := submitWorkspaceStop(approval, stopSessionKind); err != nil {
+		return err
+	}
+	maybeRunStopBackupHook()
+	return nil
+}
+
+func (workspaceAppService) StopAndRemove(approval sessionApproval) error {
+	return submitWorkspaceStop(approval, stopRemoveKind)
+}
+
+func submitWorkspaceStop(approval sessionApproval, kind string) error {
+	if !approval.Confirmed {
+		return errors.New("stop cancelled; the conversation stays resumable")
+	}
+	id, err := opaqueProfileID()
+	if err != nil {
+		return err
+	}
+	req := workspaceStopRequest{ID: id, Kind: kind, Session: approval.Session, Observation: approval.Observation,
+		HerdrSocket: os.Getenv("HERDR_SOCKET_PATH")}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
+	defer cancel()
+	job, err := requestWorkspaceStop(ctx, id, &req)
+	if errors.Is(err, errWorkspaceDelivery) && ctx.Err() == nil {
+		job, err = requestWorkspaceStop(ctx, id, &req)
+	}
+	for err == nil {
+		switch job.Phase {
+		case stopCompleted:
+			return nil
+		case stopFailed:
+			return fmt.Errorf("%s (stop operation %s)", job.Error, id)
+		}
+		if !waitWorkspaceStop(ctx, 150*time.Millisecond) {
+			break
+		}
+		job, err = requestWorkspaceStop(ctx, id, nil)
+		if errors.Is(err, errWorkspaceDelivery) && ctx.Err() == nil {
+			job, err = requestWorkspaceStop(ctx, id, nil)
+		}
+	}
+	if err == nil {
+		err = ctx.Err()
+	}
+	return fmt.Errorf("stop operation %s. Check with ah workspace stop-status %s. %w", id, id, err)
+}

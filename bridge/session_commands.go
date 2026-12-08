@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -865,7 +866,7 @@ func stopSessionCommand(args []string) error {
 	if *jsonOutput && !*yes {
 		return errors.New("stopping a session requires explicit confirmation; pass --yes")
 	}
-	view, err := appService.Get(flags.Arg(0))
+	view, err := appService.GetContext(context.Background(), flags.Arg(0))
 	if err != nil {
 		return err
 	}

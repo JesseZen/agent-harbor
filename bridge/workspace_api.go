@@ -169,7 +169,9 @@ func serveWorkspace(ctx context.Context, root string, service workspaceRestoreSe
 	effects := registerWorkspaceSessionOperations(mux, ctx, root)
 	registerWorkspaceSessionQueries(mux, ctx, effects.signal)
 	wake := make(chan struct{}, 1)
+	stopWake := make(chan struct{}, 1)
 	scheduleChanged := make(chan struct{}, 1)
+	registerWorkspaceStops(mux, root, stopWake)
 	backups := workspaceBackupQueue{environment: make(map[string]map[string]string)}
 	backups.register(mux, root, wake)
 	backups.registerSchedule(mux, root, scheduleChanged, wake)
@@ -178,6 +180,7 @@ func serveWorkspace(ctx context.Context, root string, service workspaceRestoreSe
 	restoreDone := make(chan struct{})
 	scheduleDone := make(chan struct{})
 	labelsDone := make(chan struct{})
+	stopsDone := make(chan struct{})
 	go func() {
 		defer close(restoreDone)
 		for {
@@ -215,6 +218,14 @@ func serveWorkspace(ctx context.Context, root string, service workspaceRestoreSe
 		}
 	}()
 	go func() {
+		defer close(stopsDone)
+		select {
+		case <-workerContext.Done():
+		case <-restoreDone:
+			watchWorkspaceStops(workerContext, root, stopWake)
+		}
+	}()
+	go func() {
 		defer close(workerDone)
 		backups.drain(workerContext, root, wake)
 	}()
@@ -228,6 +239,7 @@ func serveWorkspace(ctx context.Context, root string, service workspaceRestoreSe
 		<-restoreDone
 		<-scheduleDone
 		<-labelsDone
+		<-stopsDone
 	}()
 	server := &http.Server{
 		Handler:           mux,
@@ -412,8 +424,8 @@ func requestWorkspaceRestoreContext(ctx context.Context, operationID string, sub
 }
 
 func workspaceCommand(args []string, output io.Writer) error {
-	const usage = "usage: workspace restore-status|backup-status [OPERATION_ID]"
-	if len(args) < 1 || args[0] != "restore-status" && args[0] != "backup-status" || len(args) > 2 {
+	const usage = "usage: workspace restore-status|backup-status|stop-status [OPERATION_ID]"
+	if len(args) < 1 || args[0] != "restore-status" && args[0] != "backup-status" && args[0] != "stop-status" || len(args) > 2 {
 		return errors.New(usage)
 	}
 	var id string
@@ -422,6 +434,15 @@ func workspaceCommand(args []string, output io.Writer) error {
 		if !validID(id) {
 			return errors.New("invalid workspace operation ID")
 		}
+	}
+	if args[0] == "stop-status" {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		job, err := requestWorkspaceStop(ctx, id, nil)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(output).Encode(job)
 	}
 	if args[0] == "backup-status" {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)

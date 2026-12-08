@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"math/bits"
 	"os"
 	"os/exec"
@@ -243,75 +242,94 @@ func TestBackupRestoreRollbackRefusesUnjournaledPreviousState(t *testing.T) {
 	}
 }
 
-func TestBackupRestoreRollbackReplaysEveryStateRenamePrefix(t *testing.T) {
-	paths := []string{sessionSetPath, "backup/backup.json"}
-	// Each path can exist before the switch, after it, on both sides, or
-	// on neither side. Exercise an interruption before and after every move.
-	for mask := range 1 << (2 * len(paths)) {
-		has := func(path, side int) bool { return mask&(1<<(2*path+side)) != 0 }
-		for cut := range bits.OnesCount(uint(mask)) + 1 {
-			t.Run(fmt.Sprintf("%04b/%d", mask, cut), func(t *testing.T) {
-				base := t.TempDir()
-				root, next, prev := filepath.Join(base, "live"), filepath.Join(base, "next"), filepath.Join(base, "prev")
-				backupFixtureWrite(t, filepath.Join(root, "unrelated"), "keep")
-				for _, dir := range []string{next, prev} {
-					if err := os.Mkdir(dir, 0700); err != nil {
-						t.Fatal(err)
-					}
-				}
-				for i, path := range paths {
-					if has(i, 0) {
-						backupFixtureWrite(t, filepath.Join(root, path), "before")
-					}
-					if has(i, 1) {
-						backupFixtureWrite(t, filepath.Join(next, path), "snapshot")
-					}
-				}
-				inventory, err := restoreStateInventory(root, paths)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if cut > 0 {
-					killed := errors.New("fixture interrupt after rename")
-					func() {
-						defer func() {
-							if r := recover(); r != nil && r != killed {
-								panic(r)
-							}
-						}()
-						count := 0
-						_, err := swapRestorePaths(root, next, prev, inventory, func(from, to string) error {
-							if err := os.Rename(from, to); err != nil {
-								return err
-							}
-							count++
-							if count == cut {
-								panic(killed)
-							}
-							return nil
-						})
-						t.Fatalf("switch did not reach rename %d: %v", cut, err)
-					}()
-				}
-				for range 2 {
-					err := recoverRestorePreimages(context.Background(), root, prev, base, restoreReplaceJournal{
-						restoreReplaceMetadata: restoreReplaceMetadata{Paths: inventory},
-					})
-					if err != nil {
-						t.Fatal(err)
-					}
-					for i, path := range paths {
-						live := filepath.Join(root, path)
-						if data, err := os.ReadFile(live); has(i, 0) && (err != nil || string(data) != "before") ||
-							!has(i, 0) && !os.IsNotExist(err) {
-							t.Fatalf("previous state for %s was not recovered: %q / %v", path, data, err)
-						}
-					}
-				}
-				if got := backupFixtureMustRead(t, filepath.Join(root, "unrelated")); got != "keep" {
-					t.Fatalf("unrelated state was changed: %q", got)
-				}
-			})
+func FuzzBackupRestoreRollbackReplaysEveryStateRenamePrefix(f *testing.F) {
+	// Cover every presence combination and interrupted rename prefix both
+	// with and without the Profile directory in the transaction.
+	for _, pathCount := range []int{2, 3} {
+		for mask := range uint8(1 << (2 * pathCount)) {
+			for cut := range bits.OnesCount8(mask) + 1 {
+				f.Add(mask, uint8(cut), pathCount == 3)
+			}
 		}
 	}
+	f.Fuzz(func(t *testing.T, mask, cut uint8, withProfiles bool) {
+		paths := []string{sessionSetPath, "backup/backup.json"}
+		if withProfiles {
+			paths = append(paths, "profiles")
+		}
+		mask &= (1 << (2 * len(paths))) - 1
+		cut %= uint8(bits.OnesCount8(mask) + 1)
+		has := func(path, side int) bool { return mask&(1<<(2*path+side)) != 0 }
+		base := t.TempDir()
+		root, next, prev := filepath.Join(base, "live"), filepath.Join(base, "next"), filepath.Join(base, "prev")
+		unrelated := filepath.Join(root, "backup", "unrelated")
+		backupFixtureWrite(t, unrelated, "keep")
+		for _, dir := range []string{next, prev} {
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i, path := range paths {
+			before, after := filepath.Join(root, path), filepath.Join(next, path)
+			if path == "profiles" {
+				before, after = filepath.Join(before, "old", "config"), filepath.Join(after, "new", "config")
+			}
+			if has(i, 0) {
+				backupFixtureWrite(t, before, "before")
+			}
+			if has(i, 1) {
+				backupFixtureWrite(t, after, "snapshot")
+			}
+		}
+		inventory, err := restoreStateInventory(root, paths)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cut > 0 {
+			killed := errors.New("fixture interrupt after rename")
+			func() {
+				defer func() {
+					if r := recover(); r != nil && r != killed {
+						panic(r)
+					}
+				}()
+				count := 0
+				_, err := swapRestorePaths(root, next, prev, inventory, func(from, to string) error {
+					if err := os.Rename(from, to); err != nil {
+						return err
+					}
+					count++
+					if count == int(cut) {
+						panic(killed)
+					}
+					return nil
+				})
+				t.Fatalf("switch did not reach rename %d: %v", cut, err)
+			}()
+		}
+		for range 2 {
+			if err := recoverRestorePreimages(t.Context(), root, prev, base, restoreReplaceJournal{
+				restoreReplaceMetadata: restoreReplaceMetadata{Paths: inventory},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			for i, path := range paths {
+				live := filepath.Join(root, path)
+				if !has(i, 0) {
+					freshTestAbsent(t, live)
+					continue
+				}
+				if path == "profiles" {
+					freshTestAbsent(t, filepath.Join(live, "new"))
+					live = filepath.Join(live, "old", "config")
+				}
+				if got := backupFixtureMustRead(t, live); got != "before" {
+					t.Fatalf("previous state for %s was not recovered: %q", path, got)
+				}
+			}
+		}
+		if got := backupFixtureMustRead(t, unrelated); got != "keep" {
+			t.Fatalf("unrelated state was changed: %q", got)
+		}
+	})
 }

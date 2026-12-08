@@ -421,6 +421,15 @@ and `--restart --yes` idle-session stop/apply/resume flow with `--json` output,
 refusing `Working` and `Blocked` sessions non-interactively while keeping
 Profile, connection mode, and Magpie instance boundaries fixed. Missing path or
 model evidence is not silently replaced.
+
+The popup and `ah edit` save stopped-session options through the workspace
+service. It validates the stopped run and commits the edit with its receipt.
+When a Codex API-only model edit also updates a session-owned profile file, the
+portable Session carries the pending update until the file is durable. A pending
+update prevents recovery from reading the previous model. The service retries
+after restart and reports a change to the file's model or reasoning effort
+before applying an older edit. A fresh explicit model edit can supersede a
+pending edit after such a conflict.
 Harbor passes explicit Sandbox and Approval overrides to the private Codex App
 Server and supplies them to its connected `--remote` TUI through a session-owned
 Codex profile (`--profile agent-harbor-<session>`), instead of CLI permission

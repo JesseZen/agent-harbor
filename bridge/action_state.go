@@ -70,7 +70,14 @@ func validateApprovalRuntime(a sessionApproval) error {
 	return err
 }
 func validateLaunchState(s session) error {
-	v, all, err := currentRuntime(s.ID)
+	if s.CodexProfileSync != nil {
+		return errCodexProfileSyncPending
+	}
+	return validateStoppedSessionContext(context.Background(), s)
+}
+
+func validateStoppedSessionContext(ctx context.Context, s session) error {
+	v, all, err := currentRuntimeContext(ctx, s.ID)
 	if err != nil {
 		return err
 	}

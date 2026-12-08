@@ -20,20 +20,25 @@ import (
 const workspaceSessionOperationEndpoint = "/v1/session-operation"
 
 type workspaceSessionOperation struct {
-	ID          string           `json:"operation_id"`
-	SessionID   string           `json:"session_id"`
-	Action      string           `json:"action"`
-	Expected    *session         `json:"expected,omitempty"`
-	HerdrSocket string           `json:"herdr_socket,omitempty"`
-	Creation    *sessionCreation `json:"creation,omitempty"`
-	Rename      *workspaceRename `json:"rename,omitempty"`
+	ID          string              `json:"operation_id"`
+	SessionID   string              `json:"session_id"`
+	Action      string              `json:"action"`
+	Expected    *session            `json:"expected,omitempty"`
+	HerdrSocket string              `json:"herdr_socket,omitempty"`
+	Creation    *sessionCreation    `json:"creation,omitempty"`
+	Rename      *workspaceRename    `json:"rename,omitempty"`
+	Options     *sessionOptionsEdit `json:"options,omitempty"`
 }
 
 type workspaceSessionOperationReply struct {
-	ID            string   `json:"operation_id"`
-	Error         string   `json:"error,omitempty"`
-	Session       *session `json:"session,omitempty"`
-	LabelsPending bool     `json:"labels_pending,omitempty"`
+	ID             string   `json:"operation_id"`
+	Error          string   `json:"error,omitempty"`
+	Session        *session `json:"session,omitempty"`
+	LabelsPending  bool     `json:"labels_pending,omitempty"`
+	OptionsPending bool     `json:"options_pending,omitempty"`
+	SessionBusy    bool     `json:"session_busy,omitempty"`
+	OptionField    string   `json:"option_field,omitempty"`
+	OptionReason   string   `json:"option_reason,omitempty"`
 }
 
 func (op workspaceSessionOperation) fingerprint() (string, error) {
@@ -56,6 +61,11 @@ func (op workspaceSessionOperation) fingerprint() (string, error) {
 		if err := validateSessionName(op.Rename.Name); err != nil {
 			return "", err
 		}
+	case "options":
+		if op.Options == nil || op.Expected == nil || op.Expected.ID != op.SessionID ||
+			op.Options.client() != op.Expected.CLI || op.Options.client() == "" {
+			return "", errors.New("options require one client and its reviewed session")
+		}
 	case "pin", "unpin":
 		if op.Expected != nil || op.HerdrSocket != "" {
 			return "", errors.New("pin changes do not take runtime evidence")
@@ -70,6 +80,9 @@ func (op workspaceSessionOperation) fingerprint() (string, error) {
 	if op.Action != "rename" && op.Rename != nil {
 		return "", errors.New("only a rename operation takes a name")
 	}
+	if op.Action != "options" && op.Options != nil {
+		return "", errors.New("only an options edit takes client options")
+	}
 	if op.Expected != nil {
 		expected := sessionComparisonValue(*op.Expected)
 		op.Expected = &expected
@@ -82,9 +95,9 @@ func (op workspaceSessionOperation) fingerprint() (string, error) {
 	return hex.EncodeToString(digest[:]), nil
 }
 
-func registerWorkspaceSessionOperations(mux *http.ServeMux, lifetime context.Context, root string) *workspaceSessionLabels {
+func registerWorkspaceSessionOperations(mux *http.ServeMux, lifetime context.Context, root string) *workspaceSessionEffects {
 	var pending singleflight.Group
-	labels := &workspaceSessionLabels{wake: make(chan struct{}, 1)}
+	effects := &workspaceSessionEffects{wake: make(chan struct{}, 1)}
 	mux.HandleFunc("POST "+workspaceSessionOperationEndpoint, func(w http.ResponseWriter, r *http.Request) {
 		var op *workspaceSessionOperation
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, workspaceRequestLimit))
@@ -100,7 +113,10 @@ func registerWorkspaceSessionOperations(mux *http.ServeMux, lifetime context.Con
 			result, err, _ = pending.Do(op.ID+":"+digest, func() (any, error) {
 				ctx := context.WithValue(lifetime, workspaceSessionRuntimeKey{}, workspaceSessionRuntime{path: op.HerdrSocket})
 				if op.Rename != nil {
-					return nil, labels.rename(ctx, root, *op, digest)
+					return nil, effects.rename(ctx, root, *op, digest)
+				}
+				if op.Options != nil {
+					return nil, effects.editOptions(ctx, root, *op, digest)
 				}
 				return applyWorkspaceSessionOperation(ctx, root, *op, digest)
 			})
@@ -109,11 +125,21 @@ func registerWorkspaceSessionOperations(mux *http.ServeMux, lifetime context.Con
 		if err != nil {
 			reply.Error = err.Error()
 			reply.LabelsPending = errors.Is(err, errSessionLabelsPending)
+			reply.OptionsPending = errors.Is(err, errSessionOptionsSavedPending)
+			reply.SessionBusy = errors.Is(err, errSessionLockBusy)
+			var codex *codexOptionError
+			var agy *agyOptionError
+			switch {
+			case errors.As(err, &codex):
+				reply.OptionField, reply.OptionReason = codex.field, codex.reason
+			case errors.As(err, &agy):
+				reply.OptionField, reply.OptionReason = agy.field, agy.reason
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(reply)
 	})
-	return labels
+	return effects
 }
 
 func readSessionOperation(tx *sql.Tx, op workspaceSessionOperation, digest string) (bool, *session, error) {
@@ -143,12 +169,7 @@ func applyWorkspaceSessionOperation(ctx context.Context, root string, op workspa
 	if op.Creation != nil {
 		return commitWorkspaceSessionCreation(root, op, digest)
 	}
-	var replayed bool
-	err := readWorkspaceState(root, func(tx *sql.Tx) error {
-		var err error
-		replayed, _, err = readSessionOperation(tx, op, digest)
-		return err
-	})
+	replayed, err := sessionOperationCommitted(root, op, digest)
 	if err != nil || replayed {
 		return nil, err
 	}
@@ -164,29 +185,47 @@ func applyWorkspaceSessionOperation(ctx context.Context, root string, op workspa
 			}
 		}
 	}
+	return nil, commitWorkspaceSessionMetadata(root, op, digest, func(s *session) error {
+		if op.Expected != nil {
+			return setSessionArchived(s, *op.Expected, op.Action == "archive")
+		}
+		s.Pinned = op.Action == "pin"
+		return nil
+	}, nil)
+}
+
+func sessionOperationCommitted(root string, op workspaceSessionOperation, digest string) (bool, error) {
+	var committed bool
+	err := readWorkspaceState(root, func(tx *sql.Tx) error {
+		var err error
+		committed, _, err = readSessionOperation(tx, op, digest)
+		return err
+	})
+	return committed, err
+}
+
+func commitWorkspaceSessionMetadata(root string, op workspaceSessionOperation, digest string, edit func(*session) error, recordEffect func(*sql.Tx, string) error) error {
 	live, err := withLiveSessionSet(root, syscall.LOCK_EX, func(set string) error {
 		return writeWorkspaceState(root, func(tx *sql.Tx) error {
-			if replayed, _, err := readSessionOperation(tx, op, digest); err != nil || replayed {
+			if committed, _, err := readSessionOperation(tx, op, digest); err != nil || committed {
 				return err
 			}
-			edit := trackSessionMetadataChange(func(s *session) error {
-				if op.Expected != nil {
-					return setSessionArchived(s, *op.Expected, op.Action == "archive")
-				}
-				s.Pinned = op.Action == "pin"
-				return nil
-			})
-			if err := editLiveSessionInTx(tx, set, op.SessionID, edit); err != nil {
+			if err := editLiveSessionInTx(tx, set, op.SessionID, trackSessionMetadataChange(edit)); err != nil {
 				return err
 			}
-			_, err := tx.Exec("INSERT INTO session_operations (id, request_hash) VALUES (?, ?)", op.ID, digest)
-			return err
+			if _, err := tx.Exec("INSERT INTO session_operations (id, request_hash) VALUES (?, ?)", op.ID, digest); err != nil {
+				return err
+			}
+			if recordEffect != nil {
+				return recordEffect(tx, set)
+			}
+			return nil
 		})
 	})
 	if !live && err == nil {
-		return nil, errors.New("session organization requires a SQLite workspace")
+		return errors.New("session changes require a SQLite workspace")
 	}
-	return nil, err
+	return err
 }
 
 func submitWorkspaceSessionOperation(op workspaceSessionOperation) (workspaceSessionOperationReply, error) {
@@ -222,6 +261,20 @@ func submitWorkspaceSessionOperation(op workspaceSessionOperation) (workspaceSes
 		if reply.Error != "" {
 			if reply.LabelsPending {
 				return sessionLabelsPendingError(reply.Error)
+			}
+			if reply.OptionsPending {
+				return codexProfileSyncError(reply.Error)
+			}
+			if reply.SessionBusy {
+				return errSessionLockBusy
+			}
+			if op.Options != nil && reply.OptionField != "" {
+				switch op.Options.client() {
+				case "codex":
+					return &codexOptionError{reply.OptionField, reply.OptionReason}
+				case agyClient:
+					return &agyOptionError{reply.OptionField, reply.OptionReason}
+				}
 			}
 			return errors.New(reply.Error)
 		}

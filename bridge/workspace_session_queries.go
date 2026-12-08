@@ -94,7 +94,7 @@ func sessionDiscoverySocket(ctx context.Context) (string, *workspaceSessionObser
 	return runtime.path, runtime.observer, nil
 }
 
-func registerWorkspaceSessionQueries(mux *http.ServeMux, lifetime context.Context) {
+func registerWorkspaceSessionQueries(mux *http.ServeMux, lifetime context.Context, signalEffects func()) {
 	observer := &workspaceSessionObserver{lifetime: lifetime}
 	mux.HandleFunc("POST "+workspaceSessionQueryEndpoint, func(w http.ResponseWriter, r *http.Request) {
 		var query workspaceSessionQuery
@@ -105,6 +105,15 @@ func registerWorkspaceSessionQueries(mux *http.ServeMux, lifetime context.Contex
 			return
 		}
 		reply := readWorkspaceSessions(r.Context(), query, observer)
+		if reply.View != nil && reply.View.CodexProfileSync != nil {
+			signalEffects()
+		}
+		for _, view := range reply.Views {
+			if view.CodexProfileSync != nil {
+				signalEffects()
+				break
+			}
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(reply)
 	})

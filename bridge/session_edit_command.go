@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -153,7 +154,7 @@ func editSessionCommand(args []string) error {
 	}
 
 	sessionID := flags.Arg(0)
-	view, err := appService.Get(sessionID)
+	view, err := appService.GetContext(context.Background(), sessionID)
 	if err != nil {
 		return err
 	}
@@ -432,7 +433,10 @@ func editSessionCommand(args []string) error {
 		return printEditSessionOutput(res.Session, true, res.Pane, *jsonOutput)
 	}
 
-	service := harborService{}
+	service, ok := appService.(sessionOptionsEditor)
+	if !ok {
+		return errors.New("session options are unavailable")
+	}
 	switch view.CLI {
 	case "codex":
 		err = service.SaveSessionCodexUpdate(view, *codexUpdate)
@@ -444,7 +448,7 @@ func editSessionCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	updated, err := appService.Get(view.ID)
+	updated, err := appService.GetContext(context.Background(), view.ID)
 	if err != nil {
 		return err
 	}

@@ -176,6 +176,14 @@ func stageBackup(ctx context.Context, root string, cfg backupConfig, opts backup
 	if err != nil {
 		return cleanup, err
 	}
+	profileSyncLock, err := openCodexProfileSyncLock(root)
+	if err != nil {
+		return cleanup, err
+	}
+	defer profileSyncLock.Close()
+	if err := waitProfileFlock(ctx, profileSyncLock, syscall.LOCK_SH); err != nil {
+		return cleanup, err
+	}
 	sessions, err := s.stageSessions()
 	if err != nil {
 		return cleanup, err
@@ -216,6 +224,7 @@ func stageBackup(ctx context.Context, root string, cfg backupConfig, opts backup
 	if err := s.stageProfiles(registry.Profiles, m); err != nil {
 		return cleanup, err
 	}
+	profileSyncLock.Close()
 	after, err := readBackupProfiles(root)
 	if err != nil {
 		return cleanup, err

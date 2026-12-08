@@ -139,6 +139,10 @@ func updateMagpieCodexProfileModel(id, model, effort string, createIfMissing boo
 	if err != nil {
 		return errors.New("Codex profile is unavailable or not owned by this session; review the conflict")
 	}
+	return writePrivate(path, renderCodexProfileModel(existing, marker, model, effort))
+}
+
+func renderCodexProfileModel(existing []byte, marker, model, effort string) []byte {
 	var preserved []string
 	inTable := false
 	for _, line := range strings.Split(strings.TrimRight(string(existing), "\n"), "\n") {
@@ -163,8 +167,10 @@ func updateMagpieCodexProfileModel(id, model, effort string, createIfMissing boo
 	if effort != "" {
 		lines = append(lines, "model_reasoning_effort = "+strconv.Quote(effort))
 	}
-	lines = append(lines, preserved...)
-	return writePrivate(path, []byte(strings.Join(lines, "\n")+"\n"))
+	if len(existing) != 0 {
+		lines = append(lines, preserved...)
+	}
+	return []byte(strings.Join(lines, "\n") + "\n")
 }
 
 // Copy Magpie's own Codex-format catalog unchanged. A CLI catalog override is

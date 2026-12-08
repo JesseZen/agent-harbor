@@ -268,6 +268,19 @@ func TestWorkspaceSessionCreationKeepsAGYOptions(t *testing.T) {
 		got.AGYOptions == nil || got.AGYOptions.Model != "gemini-3-pro" || got.AGYOptions.Mode != "accept-edits" {
 		t.Fatalf("creation lost Antigravity evidence or options: %+v / %v", got, err)
 	}
+	view, err := service.GetContext(t.Context(), got.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.SaveSessionAGYOptions(view, agyOptions{Model: "gemini-3-pro", Mode: "plan"}); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := getSession(got.ID)
+	if err != nil || updated.AGYOptions == nil || updated.AGYOptions.Mode != "plan" ||
+		updated.AGYEnvironment == nil || *updated.AGYEnvironment != *got.AGYEnvironment ||
+		!sameProfileBinding(updated.Profile, got.Profile) {
+		t.Fatalf("AGY edit did not preserve the prepared environment: %+v / %v", updated, err)
+	}
 }
 
 func workspaceCreationFixture(t *testing.T, service workspaceAppService, id string, draft sessionDraft) workspaceSessionOperation {

@@ -39,9 +39,9 @@ func (err sessionLabelsPendingError) Is(target error) bool {
 
 // Herdr labels are projections of the stored name. Serialize their writes so
 // a replay cannot overwrite labels already applied by a later rename.
-type workspaceSessionLabels struct {
-	sync.Mutex
-	wake chan struct{}
+type workspaceSessionEffects struct {
+	labelLock sync.Mutex
+	wake      chan struct{}
 }
 
 func (h workspaceAppService) Rename(id, name string) error {
@@ -67,13 +67,8 @@ func (workspaceAppService) RenameObserved(expected sessionView, name string) err
 	return err
 }
 
-func (labels *workspaceSessionLabels) rename(ctx context.Context, root string, op workspaceSessionOperation, digest string) error {
-	var saved bool
-	err := readWorkspaceState(root, func(tx *sql.Tx) error {
-		var err error
-		saved, _, err = readSessionOperation(tx, op, digest)
-		return err
-	})
+func (labels *workspaceSessionEffects) rename(ctx context.Context, root string, op workspaceSessionOperation, digest string) error {
+	saved, err := sessionOperationCommitted(root, op, digest)
 	if err != nil {
 		return err
 	}
@@ -90,10 +85,7 @@ func (labels *workspaceSessionLabels) rename(ctx context.Context, root string, o
 		}
 	}
 	if err := labels.apply(ctx, root, op.ID); err != nil {
-		select {
-		case labels.wake <- struct{}{}:
-		default:
-		}
+		labels.signal()
 		return sessionLabelsPendingError(fmt.Sprintf("%s %v", errSessionLabelsPending, err))
 	}
 	return nil
@@ -106,47 +98,32 @@ func sessionRenameView(ctx context.Context, id string) (sessionView, error) {
 }
 
 func saveWorkspaceRename(root string, op workspaceSessionOperation, digest string, view sessionView) error {
-	live, err := withLiveSessionSet(root, syscall.LOCK_EX, func(set string) error {
-		return writeWorkspaceState(root, func(tx *sql.Tx) error {
-			if saved, _, err := readSessionOperation(tx, op, digest); err != nil || saved {
-				return err
-			}
-			edit := trackSessionMetadataChange(reviewedSessionRename(*op.Expected, op.Rename.Name))
-			if err := editLiveSessionInTx(tx, set, op.SessionID, edit); err != nil {
-				return err
-			}
-			if _, err := tx.Exec("INSERT INTO session_operations (id, request_hash) VALUES (?, ?)", op.ID, digest); err != nil {
-				return err
-			}
-			if !hasRenameLabelTarget(view) {
-				_, err := tx.Exec("DELETE FROM session_label_updates WHERE session_set = ? AND session_id = ?", set, op.SessionID)
-				return err
-			}
-			target, err := json.Marshal(workspaceLabelTarget{
-				Name: strings.TrimSpace(op.Rename.Name), Socket: view.HerdrSocket, Pane: view.HerdrPane, Tab: view.HerdrTab,
-				RunToken: view.RunToken, Group: view.ProcessGroup, Observation: view.Runtime,
-			})
-			if err != nil {
-				return err
-			}
-			_, err = tx.Exec(`
-				INSERT INTO session_label_updates (session_set, session_id, operation_id, target)
-				VALUES (?, ?, ?, ?)
-				ON CONFLICT (session_set, session_id) DO UPDATE
-				SET operation_id = excluded.operation_id, target = excluded.target
-			`, set, op.SessionID, op.ID, target)
+	edit := reviewedSessionRename(*op.Expected, op.Rename.Name)
+	return commitWorkspaceSessionMetadata(root, op, digest, edit, func(tx *sql.Tx, set string) error {
+		if !hasRenameLabelTarget(view) {
+			_, err := tx.Exec("DELETE FROM session_label_updates WHERE session_set = ? AND session_id = ?", set, op.SessionID)
 			return err
+		}
+		target, err := json.Marshal(workspaceLabelTarget{
+			Name: strings.TrimSpace(op.Rename.Name), Socket: view.HerdrSocket, Pane: view.HerdrPane, Tab: view.HerdrTab,
+			RunToken: view.RunToken, Group: view.ProcessGroup, Observation: view.Runtime,
 		})
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(`
+			INSERT INTO session_label_updates (session_set, session_id, operation_id, target)
+			VALUES (?, ?, ?, ?)
+			ON CONFLICT (session_set, session_id) DO UPDATE
+			SET operation_id = excluded.operation_id, target = excluded.target
+		`, set, op.SessionID, op.ID, target)
+		return err
 	})
-	if !live && err == nil {
-		return errors.New("session rename requires a SQLite workspace")
-	}
-	return err
 }
 
-func (labels *workspaceSessionLabels) apply(ctx context.Context, root, operation string) error {
-	labels.Lock()
-	defer labels.Unlock()
+func (labels *workspaceSessionEffects) apply(ctx context.Context, root, operation string) error {
+	labels.labelLock.Lock()
+	defer labels.labelLock.Unlock()
 	var set, id string
 	var data []byte
 	err := readWorkspaceState(root, func(tx *sql.Tx) error {
@@ -222,13 +199,22 @@ func labelUpdateSession(root, set, id string) (session, error) {
 	return s, err
 }
 
-func (labels *workspaceSessionLabels) watch(ctx context.Context, root string) {
+func (effects *workspaceSessionEffects) signal() {
+	select {
+	case effects.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (effects *workspaceSessionEffects) watch(ctx context.Context, root string) {
 	for {
-		if !labels.reconcile(ctx, root) {
+		labelsRetry := effects.reconcile(ctx, root)
+		profileRetry := reconcileCodexProfileSync(ctx, root)
+		if !labelsRetry && !profileRetry {
 			select {
 			case <-ctx.Done():
 				return
-			case <-labels.wake:
+			case <-effects.wake:
 			}
 		}
 		timer := time.NewTimer(5 * time.Second)
@@ -241,7 +227,7 @@ func (labels *workspaceSessionLabels) watch(ctx context.Context, root string) {
 	}
 }
 
-func (labels *workspaceSessionLabels) reconcile(ctx context.Context, root string) (retry bool) {
+func (labels *workspaceSessionEffects) reconcile(ctx context.Context, root string) (retry bool) {
 	var operations []string
 	if err := readWorkspaceState(root, func(tx *sql.Tx) error {
 		rows, err := tx.Query("SELECT operation_id FROM session_label_updates")

@@ -88,6 +88,7 @@ type session struct {
 	ResponsesLiteModel   string              `json:"responses_lite_model,omitempty"`
 	MagpieModel          string              `json:"magpie_model,omitempty"`
 	MagpieModelOverride  bool                `json:"magpie_model_override,omitempty"`
+	CodexProfileSync     *codexProfileSync   `json:"codex_profile_sync,omitempty"`
 	CodexSessionID       string              `json:"codex_session_id,omitempty"`
 	ReportedCodexID      string              `json:"reported_codex_session_id,omitempty"`
 	Recovery             string              `json:"recovery"`
@@ -375,7 +376,11 @@ func writeStateFile(path string, data []byte) error {
 	if err := os.Rename(f.Name(), path); err != nil {
 		return err
 	}
-	dir, err := os.Open(filepath.Dir(path))
+	return syncStateDirectory(filepath.Dir(path))
+}
+
+func syncStateDirectory(path string) error {
+	dir, err := os.Open(path)
 	if err != nil {
 		return err
 	}

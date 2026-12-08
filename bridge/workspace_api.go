@@ -166,8 +166,8 @@ func serveWorkspace(ctx context.Context, root string, service workspaceRestoreSe
 		return err
 	}
 	mux := workspaceRestoreHandler(service)
-	registerWorkspaceSessionQueries(mux, ctx)
-	labels := registerWorkspaceSessionOperations(mux, ctx, root)
+	effects := registerWorkspaceSessionOperations(mux, ctx, root)
+	registerWorkspaceSessionQueries(mux, ctx, effects.signal)
 	wake := make(chan struct{}, 1)
 	scheduleChanged := make(chan struct{}, 1)
 	backups := workspaceBackupQueue{environment: make(map[string]map[string]string)}
@@ -211,7 +211,7 @@ func serveWorkspace(ctx context.Context, root string, service workspaceRestoreSe
 		select {
 		case <-workerContext.Done():
 		case <-restoreDone:
-			labels.watch(workerContext, root)
+			effects.watch(workerContext, root)
 		}
 	}()
 	go func() {

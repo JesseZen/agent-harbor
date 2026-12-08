@@ -23,8 +23,12 @@ func launchWithPlan(s session, kind launchKind, overrideReason string, query *re
 }
 func launchWithSelection(s session, kind launchKind, overrideReason string, query *resumeCommandPlan, selection *codexSelection, gatewayKey string) error {
 	resultPath := recoveryHandshakePath()
+	operation := os.Getenv(workspaceReconfigureLaunchEnv)
+	if operation != "" && (!validID(operation) || kind != resumeConversation) {
+		return errors.New("invalid reconfiguration launch reservation")
+	}
 	var confirmation paneLaunchConfirmation
-	if harborStatusLineSelected(s) {
+	if operation != "" || harborStatusLineSelected(s) {
 		var err error
 		confirmation, err = paneLaunchConfirmationFromEnv()
 		if err != nil {
@@ -250,11 +254,15 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 	if err != nil {
 		return err
 	}
+	if operation != "" {
+		plan.Token, plan.Operation = operation, operation
+	}
 	sessionIDEnv := s.ID
 	runTokenEnv := plan.Token
 	envUpdates := map[string]*string{
-		"AGENT_HARBOR_SESSION_ID": &sessionIDEnv,
-		"AH_SESSION_RUN_TOKEN":    &runTokenEnv,
+		"AGENT_HARBOR_SESSION_ID":     &sessionIDEnv,
+		"AH_SESSION_RUN_TOKEN":        &runTokenEnv,
+		workspaceReconfigureLaunchEnv: nil,
 	}
 	if ahBin, binErr := resolveHarborCallbackExecutable(); binErr == nil && ahBin != "" {
 		envUpdates["AGENT_HARBOR_BIN"] = &ahBin
@@ -446,7 +454,12 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 	}()
 	var restore func()
 	if err = confirmation.check(); err == nil {
-		restore, err = startSessionClient(cmd)
+		if plan.Operation != "" {
+			err = authorizeWorkspaceSessionLaunch(s, plan.Operation)
+		}
+		if err == nil {
+			restore, err = startSessionClient(cmd)
+		}
 	}
 	if err != nil {
 		if rollbackErr := undoFailedStart(s, plan, nil); rollbackErr != nil {
@@ -455,45 +468,52 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 		return fmt.Errorf("client could not start; retry this session: %w", err)
 	}
 	var started session
-	if err := withSessions(func(all []session) ([]session, error) {
-		for i := range all {
-			if all[i].ID == s.ID && all[i].RunToken == plan.Token {
-				now := time.Now().UTC()
-				all[i].ProcessGroup = cmd.Process.Pid
-				all[i].RunnerPID = os.Getpid()
-				all[i].LastStartedAt = &now
-				all[i].CLIVersion = version
-				if claudeEvidence != nil {
-					all[i].ClaudeEnvironment = claudeEvidence
-				}
-				all[i].HerdrPane = os.Getenv("HERDR_PANE_ID")
-				all[i].HerdrTab = os.Getenv("HERDR_TAB_ID")
-				all[i].HerdrSocket = os.Getenv("HERDR_SOCKET_PATH")
-				all[i].HerdrSocketIdentity = socketIdentity(all[i].HerdrSocket)
-				all[i].CodexServerPID, all[i].CodexServerSocket, all[i].CodexServerSocketID = 0, "", ""
-				if accountServer != nil {
-					all[i].CodexServerPID = accountServer.cmd.Process.Pid
-					all[i].CodexServerSocket = accountServer.socket
-					all[i].CodexServerSocketID = accountServer.socketID
-				}
-				if kind == resumeConversation && s.Mode == "magpie" && selection != nil {
-					all[i].MagpieModel = selection.Model
-				}
-				if overrideReason != "" {
-					all[i].Overrides = append(all[i].Overrides, sessionOverride{At: now, Reason: overrideReason})
-				}
-				started = all[i]
-				return all, nil
-			}
+	updateStarted := func(current *session) error {
+		if current.RunToken != plan.Token {
+			return errors.New("session changed during launch")
 		}
-		return nil, errors.New("session changed during launch")
-	}); err != nil {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+		now := time.Now().UTC()
+		current.ProcessGroup, current.RunnerPID = cmd.Process.Pid, os.Getpid()
+		current.LastStartedAt, current.CLIVersion = &now, version
+		if claudeEvidence != nil {
+			current.ClaudeEnvironment = claudeEvidence
+		}
+		current.HerdrPane, current.HerdrTab = os.Getenv("HERDR_PANE_ID"), os.Getenv("HERDR_TAB_ID")
+		current.HerdrSocket = os.Getenv("HERDR_SOCKET_PATH")
+		current.HerdrSocketIdentity = socketIdentity(current.HerdrSocket)
+		current.CodexServerPID, current.CodexServerSocket, current.CodexServerSocketID = 0, "", ""
+		if accountServer != nil {
+			current.CodexServerPID = accountServer.cmd.Process.Pid
+			current.CodexServerSocket = accountServer.socket
+			current.CodexServerSocketID = accountServer.socketID
+		}
+		if kind == resumeConversation && s.Mode == "magpie" && selection != nil {
+			current.MagpieModel = selection.Model
+		}
+		if overrideReason != "" {
+			current.Overrides = append(current.Overrides, sessionOverride{At: now, Reason: overrideReason})
+		}
+		started = *current
+		return nil
+	}
+	if plan.Operation != "" {
+		err = commitWorkspaceReconfigureLaunch(s, plan.Operation, updateStarted)
+	} else {
+		var root string
+		root, err = bridgeHome()
+		if err == nil {
+			err = editSessionRecord(root, s.ID, updateStarted)
+		}
+	}
+	if err != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		_ = cmd.Wait()
 		restore()
-		return err
+		return errors.Join(err, undoFailedStart(s, plan, nil))
 	}
-	if confirmation.path != "" {
+	if plan.Operation != "" {
+		_ = confirmation.report(nil)
+	} else if confirmation.path != "" {
 		if err := confirmStartedPane(confirmation, cmd, restore, func() error {
 			return undoFailedStart(s, plan, &started)
 		}); err != nil {

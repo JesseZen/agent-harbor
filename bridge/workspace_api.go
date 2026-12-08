@@ -222,7 +222,7 @@ func serveWorkspace(ctx context.Context, root string, service workspaceRestoreSe
 		select {
 		case <-workerContext.Done():
 		case <-restoreDone:
-			watchWorkspaceStops(workerContext, root, stopWake)
+			watchWorkspaceStops(workerContext, root, stopWake, effects)
 		}
 	}()
 	go func() {

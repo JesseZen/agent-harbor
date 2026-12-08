@@ -426,7 +426,7 @@ func editSessionCommand(args []string) error {
 				return errors.New("restart cancelled")
 			}
 		}
-		res, err := (harborService{}).ReconfigureRunningSession(req)
+		res, err := (workspaceAppService{}).ReconfigureRunningSession(req)
 		if err != nil {
 			return err
 		}

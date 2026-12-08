@@ -81,6 +81,9 @@ func beginRun(expected session, kind launchKind, plan runPlan) error {
 		return ErrProfileIdentity
 	}
 	return withSessions(func(all []session) ([]session, error) {
+		if err := authorizeWorkspaceSessionLaunch(expected, plan.Operation); err != nil {
+			return nil, err
+		}
 		for i := range all {
 			if all[i].ID != expected.ID {
 				continue

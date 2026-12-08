@@ -1,16 +1,11 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"os/exec"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -297,6 +292,10 @@ func (h harborService) SaveSessionClaudeModel(expected sessionView, model string
 }
 
 func (h harborService) preflightRunningReconfigure(req sessionReconfigureRequest) error {
+	return h.preflightReconfigure(context.Background(), req)
+}
+
+func (h harborService) preflightReconfigure(ctx context.Context, req sessionReconfigureRequest) error {
 	v := req.Expected
 	if !isSessionObservedRunning(v) {
 		return errors.New("session is not running; edit it directly without --restart")
@@ -313,7 +312,7 @@ func (h harborService) preflightRunningReconfigure(req sessionReconfigureRequest
 	if err := verifyStopProcess(v.session); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	switch v.CLI {
 	case "codex":
@@ -334,7 +333,7 @@ func (h harborService) preflightRunningReconfigure(req sessionReconfigureRequest
 		if err := validateClaudeSessionModel(ctx, v.session, req.ClaudeModel); err != nil {
 			return err
 		}
-		current, _, err := currentRuntime(v.ID)
+		current, _, err := currentRuntimeContext(ctx, v.ID)
 		if err != nil {
 			return err
 		}
@@ -348,146 +347,10 @@ func (h harborService) preflightRunningReconfigure(req sessionReconfigureRequest
 	default:
 		return fmt.Errorf("reconfiguring session options is not supported for %s", v.CLI)
 	}
-	if _, err := resolveManagedHerdrCLI(); err != nil {
+	if _, err := resolveManagedHerdrCLIContext(ctx); err != nil {
 		return err
 	}
 	return nil
-}
-
-func (h harborService) ReconfigureRunningSession(req sessionReconfigureRequest) (sessionReconfigureResult, error) {
-	opts, err := normalizePaneLaunchOptions(req.PaneOpts)
-	if err != nil {
-		return sessionReconfigureResult{}, err
-	}
-	req.PaneOpts = opts
-	if err := h.preflightRunningReconfigure(req); err != nil {
-		return sessionReconfigureResult{}, err
-	}
-	executable, err := os.Executable()
-	if err != nil {
-		return sessionReconfigureResult{}, err
-	}
-	input, err := json.Marshal(req)
-	if err != nil {
-		return sessionReconfigureResult{}, err
-	}
-	worker := exec.Command(executable, "_reconfigure-session")
-	worker.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	worker.Stdin = bytes.NewReader(input)
-	var stdout, stderr bytes.Buffer
-	worker.Stdout = &stdout
-	worker.Stderr = &stderr
-	if err := worker.Run(); err != nil {
-		if message := strings.TrimSpace(stderr.String()); message != "" {
-			return sessionReconfigureResult{}, errors.New(message)
-		}
-		return sessionReconfigureResult{}, fmt.Errorf("reconfigure worker: %w", err)
-	}
-	var result sessionReconfigureResult
-	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
-		return sessionReconfigureResult{}, fmt.Errorf("invalid reconfigure result: %w", err)
-	}
-	return result, nil
-}
-
-func (h harborService) finishReconfigureSession(req sessionReconfigureRequest) (sessionReconfigureResult, error) {
-	editor, ok := appService.(sessionOptionsEditor)
-	if !ok {
-		return sessionReconfigureResult{}, errors.New("session options are unavailable")
-	}
-	opts, err := normalizePaneLaunchOptions(req.PaneOpts)
-	if err != nil {
-		return sessionReconfigureResult{}, err
-	}
-	req.PaneOpts = opts
-	if err := h.preflightRunningReconfigure(req); err != nil {
-		return sessionReconfigureResult{}, err
-	}
-	cli, err := resolveManagedHerdrCLI()
-	if err != nil {
-		return sessionReconfigureResult{}, err
-	}
-	approval := sessionApproval{
-		Session:     req.Expected.session,
-		Observation: &req.Expected.Runtime,
-		Confirmed:   true,
-	}
-	// Stop the running client without closing its pane yet so we save options
-	// first (avoiding losing edits if closing the pane terminates the caller).
-	if _, service := appService.(workspaceAppService); service {
-		err = submitWorkspaceStop(approval, stopKeepPaneKind)
-	} else {
-		err = h.stop(approval, false)
-	}
-	if err != nil {
-		return sessionReconfigureResult{}, fmt.Errorf("could not stop session before applying options: %w", err)
-	}
-	deadline := time.Now().Add(launchStateRetryWindow)
-	var stoppedView sessionView
-	for {
-		v, getErr := h.Get(req.Expected.ID)
-		if getErr != nil {
-			return sessionReconfigureResult{}, fmt.Errorf("session stopped, but record lookup failed: %w", getErr)
-		}
-		if v.RunToken != req.Expected.RunToken {
-			return sessionReconfigureResult{}, errors.New("session started another run while stopping; review it again")
-		}
-		if !v.Running && v.Runtime.Presence != "observed" && !processGroupActive(v.ProcessGroup) && !sessionLaunchPending(v.session) {
-			stoppedView = v
-			break
-		}
-		if !time.Now().Before(deadline) {
-			return sessionReconfigureResult{}, errors.New("session stopped, but final exit state is still settling; edit and resume manually")
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if err := checkReconfigureRun(req.Expected.session, stoppedView.session); err != nil {
-		return sessionReconfigureResult{}, err
-	}
-	switch stoppedView.CLI {
-	case "codex":
-		if err := editor.SaveSessionCodexUpdate(stoppedView, *req.Codex); err != nil {
-			return sessionReconfigureResult{}, fmt.Errorf("session stopped, but saving options failed: %w", err)
-		}
-	case agyClient:
-		if err := editor.SaveSessionAGYOptions(stoppedView, *req.AGY); err != nil {
-			return sessionReconfigureResult{}, fmt.Errorf("session stopped, but saving options failed: %w", err)
-		}
-	case claudeClient:
-		for {
-			err := editor.SaveSessionClaudeModel(stoppedView, req.ClaudeModel)
-			if err == nil {
-				break
-			}
-			if !errors.Is(err, errSessionLockBusy) || !time.Now().Before(deadline) {
-				return sessionReconfigureResult{}, fmt.Errorf("session stopped, but saving the model failed: %w", err)
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
-	default:
-		return sessionReconfigureResult{}, fmt.Errorf("unsupported client %q", stoppedView.CLI)
-	}
-	// Close the old stopped pane (best-effort if already closed by Herdr on exit)
-	// before opening the resumed pane.
-	if updatedRecord, recErr := getSession(req.Expected.ID); recErr == nil && updatedRecord.HerdrPane != "" {
-		_ = h.closeStoppedPane(updatedRecord, &req.Expected.Runtime, true)
-	}
-	approved, selection, recovery, err := prepareManagedPaneResume(req.Expected.ID, cli, nil, nil, "")
-	if err != nil {
-		return sessionReconfigureResult{}, fmt.Errorf("options saved and session stopped, but resuming failed: %w; resume manually in Harbor", err)
-	}
-	if err := checkReconfigureRun(req.Expected.session, approved); err != nil {
-		return sessionReconfigureResult{}, err
-	}
-	paneRes, err := openManagedSessionPaneWithAction(approved, cli, req.PaneOpts, launchKind("query"), "", selection, recovery)
-	if err != nil {
-		return sessionReconfigureResult{}, fmt.Errorf("options saved and session stopped, but opening the resumed pane failed: %w; resume manually in Harbor", err)
-	}
-	return sessionReconfigureResult{
-		Session:   approved,
-		Restarted: true,
-		Pane:      paneRes,
-	}, nil
 }
 
 func checkReconfigureRun(reviewed, stopped session) error {

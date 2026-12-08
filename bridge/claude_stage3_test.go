@@ -882,7 +882,7 @@ func assertClaudeStage3Edited(t *testing.T, original, updated session, model str
 func TestClaudeStage3EditRestartRunning(t *testing.T) {
 	goBin, err := exec.LookPath("go")
 	if err != nil {
-		t.Skip("Go toolchain required to exercise the detached CLI worker")
+		t.Skip("Go toolchain required to exercise the workspace CLI")
 	}
 	binary := filepath.Join(tempRoot(t), "ah")
 	if out, err := exec.Command(goBin, "build", "-o", binary, ".").CombinedOutput(); err != nil {
@@ -920,6 +920,7 @@ func TestClaudeStage3EditRestartRunning(t *testing.T) {
 	go func() {
 		_ = client.Wait()
 		server.setAgents(nil)
+		server.setPane(s.HerdrPane, false)
 		waited <- changeSessionRecord(s.ID, func(current session) (*session, error) {
 			now := time.Now().UTC()
 			current.ProcessGroup, current.LastExitAt, current.StopRequested = 0, &now, false
@@ -962,6 +963,7 @@ func TestClaudeStage3EditRestartRunning(t *testing.T) {
 	}
 	agent.Activity = "idle"
 	server.setAgents([]herdrAgent{agent})
+	_, stop := startWorkspaceTestAPIWithStop(t, f.state, f.service)
 	cmd := exec.Command(binary, "edit", "--model", claudeStage3OtherModel, "--restart", "--yes", "--json", s.ID)
 	out, err := cmd.CombinedOutput()
 	var output editSessionOutput
@@ -974,4 +976,22 @@ func TestClaudeStage3EditRestartRunning(t *testing.T) {
 		t.Fatalf("old process did not exit: %v", err)
 	}
 	assertClaudeStage3Edited(t, s, updated, claudeStage3OtherModel)
+	job, err := readWorkspaceStop(f.state, "")
+	if err != nil || job.Kind != reconfigureKind || job.Phase != stopCompleted || job.Result == nil ||
+		job.Result.Pane.PaneID != output.PaneID || job.Result.Session.MagpieModel != claudeStage3OtherModel {
+		t.Fatalf("edit did not commit the operation result: %+v / %v", job.workspaceStopStatus, err)
+	}
+	stop()
+	startWorkspaceRestoreTestAPI(t, f.state, f.service)
+	replayed, err := requestWorkspaceStop(t.Context(), job.ID, &job.request)
+	if err != nil || !reflect.DeepEqual(replayed, job.workspaceStopStatus) {
+		t.Fatalf("workspace restart changed the original result: %+v / %v", replayed, err)
+	}
+	different := *job.request.Reconfigure
+	different.Options.ClaudeModel = claudeStage3FirstModel
+	job.request.Reconfigure = &different
+	if _, err := requestWorkspaceStop(t.Context(), job.ID, &job.request); err == nil ||
+		!strings.Contains(err.Error(), "different request") {
+		t.Fatalf("changed options reused the same operation: %v", err)
+	}
 }

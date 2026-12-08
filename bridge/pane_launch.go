@@ -87,18 +87,22 @@ func normalizePaneLaunchOptions(opts paneLaunchOptions) (paneLaunchOptions, erro
 }
 
 func resolveManagedHerdrCLI() (managedHerdrCLI, error) {
+	return resolveManagedHerdrCLIContext(context.Background())
+}
+
+func resolveManagedHerdrCLIContext(ctx context.Context) (managedHerdrCLI, error) {
 	root, err := bridgeHome()
 	if err != nil {
 		return managedHerdrCLI{}, err
 	}
-	socket, err := agentDiscoverySocket()
+	socket, _, err := sessionDiscoverySocket(ctx)
 	if err != nil {
 		return managedHerdrCLI{}, err
 	}
 	if socket == "" || !managedSocket(root, socket) {
 		return managedHerdrCLI{}, errors.New("managed Herdr workspace is not running; open Harbor first with 'ah'")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	if _, _, err := herdrAgentSnapshotOnSocket(ctx, socket); err != nil {
 		return managedHerdrCLI{}, errors.New("managed Herdr workspace is unreachable; open Harbor first with 'ah'")
@@ -366,7 +370,10 @@ func preparePaneLaunchResult(ctx context.Context, recovery *recoveryApproval, ne
 }
 
 func paneStartupContext(s session, timeout time.Duration) (context.Context, context.Context, func()) {
-	ctx := context.Background()
+	return paneStartupContextFrom(context.Background(), s, timeout)
+}
+
+func paneStartupContextFrom(ctx context.Context, s session, timeout time.Duration) (context.Context, context.Context, func()) {
 	if !harborStatusLineSelected(s) {
 		return ctx, ctx, func() {}
 	}
@@ -413,7 +420,11 @@ func openManagedSessionPane(s session, cli managedHerdrCLI, opts paneLaunchOptio
 }
 
 func openManagedSessionPaneWithAction(s session, cli managedHerdrCLI, opts paneLaunchOptions, action launchKind, override string, selection *codexSelection, recovery *recoveryApproval) (paneLaunchResult, error) {
-	if err := waitForLaunchState(s); err != nil {
+	return openManagedSessionPaneFrom(context.Background(), s, cli, opts, action, override, selection, recovery, "")
+}
+
+func openManagedSessionPaneFrom(ctx context.Context, s session, cli managedHerdrCLI, opts paneLaunchOptions, action launchKind, override string, selection *codexSelection, recovery *recoveryApproval, operation string) (paneLaunchResult, error) {
+	if err := waitForLaunchStateFrom(ctx, s); err != nil {
 		return paneLaunchResult{}, err
 	}
 	checkKind := action
@@ -438,6 +449,9 @@ func openManagedSessionPaneWithAction(s session, cli managedHerdrCLI, opts paneL
 		"--env", "AGENT_HARBOR_BRIDGE_EXPECTED=" + sessionStamp(s),
 		"--env", "AGENT_HARBOR_BRIDGE_OVERRIDE=" + override,
 	}
+	if operation != "" {
+		args = append(args, "--env", workspaceReconfigureLaunchEnv+"="+operation)
+	}
 	if selection != nil {
 		data, err := json.Marshal(selection)
 		if err != nil || len(data) > 4096 {
@@ -449,7 +463,7 @@ func openManagedSessionPaneWithAction(s session, cli managedHerdrCLI, opts paneL
 	if opts.Wait && opts.WaitTimeout > 0 {
 		timeout = min(timeout, opts.WaitTimeout)
 	}
-	signalCtx, startCtx, cancelStart := paneStartupContext(s, timeout)
+	signalCtx, startCtx, cancelStart := paneStartupContextFrom(ctx, s, timeout)
 	defer cancelStart()
 	resultPath, resultArgs, err := preparePaneLaunchResult(startCtx, recovery, opts.Wait || harborStatusLineSelected(s))
 	if err != nil {
@@ -472,7 +486,7 @@ func openManagedSessionPaneWithAction(s session, cli managedHerdrCLI, opts paneL
 	if opts.Placement == "split" {
 		args = append(args, "--direction", opts.Direction)
 		target := opts.TargetPane
-		if target == "" && os.Getenv("HERDR_PANE_ID") != "" && os.Getenv("HERDR_SOCKET_PATH") == cli.Socket {
+		if target == "" && operation == "" && os.Getenv("HERDR_PANE_ID") != "" && os.Getenv("HERDR_SOCKET_PATH") == cli.Socket {
 			target = os.Getenv("HERDR_PANE_ID")
 		}
 		if target != "" {
@@ -531,11 +545,19 @@ func openManagedSessionPaneWithAction(s session, cli managedHerdrCLI, opts paneL
 }
 
 func prepareManagedPaneResume(sessionID string, cli managedHerdrCLI, reviewedSession *session, reviewedSelection *codexSelection, reviewedFingerprint string) (session, *codexSelection, *recoveryApproval, error) {
+	return prepareManagedPaneResumeContext(context.Background(), sessionID, cli, reviewedSession, reviewedSelection, reviewedFingerprint)
+}
+
+func prepareManagedPaneResumeContext(ctx context.Context, sessionID string, cli managedHerdrCLI, reviewedSession *session, reviewedSelection *codexSelection, reviewedFingerprint string) (session, *codexSelection, *recoveryApproval, error) {
 	deadline := time.Now().Add(launchStateRetryWindow)
 	var view sessionView
 	var err error
 	for {
-		view, err = appService.Get(sessionID)
+		if _, fixedSocket := ctx.Value(workspaceSessionRuntimeKey{}).(workspaceSessionRuntime); fixedSocket {
+			view, err = workspaceSessionActionView(ctx, sessionID)
+		} else {
+			view, err = appService.GetContext(ctx, sessionID)
+		}
 		if err != nil {
 			return session{}, nil, nil, err
 		}
@@ -649,7 +671,7 @@ func prepareManagedPaneResume(sessionID string, cli managedHerdrCLI, reviewedSes
 		Shell:       pane,
 		Fingerprint: fingerprint,
 	}
-	approved, err := (harborService{}).approveEnterRecovery(sessionApproval{
+	approved, err := (harborService{}).approveEnterRecoveryContext(ctx, sessionApproval{
 		Session:                  s,
 		MagpieSelection:          selection,
 		Observation:              &view.Runtime,

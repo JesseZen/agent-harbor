@@ -102,7 +102,14 @@ func validateStoppedSessionContext(ctx context.Context, s session) error {
 }
 
 func waitForLaunchState(s session) error {
-	return waitForLaunchStateFn(func() error { return validateLaunchState(s) }, launchStateRetryWindow)
+	return waitForLaunchStateFrom(context.Background(), s)
+}
+
+func waitForLaunchStateFrom(ctx context.Context, s session) error {
+	if s.CodexProfileSync != nil {
+		return errCodexProfileSyncPending
+	}
+	return waitForLaunchStateFn(func() error { return validateStoppedSessionContext(ctx, s) }, launchStateRetryWindow)
 }
 
 func waitForLaunchStateFn(validate func() error, window time.Duration) error {

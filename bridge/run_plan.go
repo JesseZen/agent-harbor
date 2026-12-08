@@ -8,6 +8,7 @@ type runPlan struct {
 	SessionID string          `json:"session_id"`
 	Token     string          `json:"token"`
 	Home      string          `json:"home"`
+	Operation string          `json:"-"`
 }
 
 func environmentValue(env []string, key string) string {

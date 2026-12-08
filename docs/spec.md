@@ -421,13 +421,21 @@ format within the same recorded Magpie instance; for Antigravity, switches model
 and launch options) for its next launch without changing the Conversation,
 Profile, or connection. Editing a running session requires explicit confirmation
 to stop the process, save the updated options, and resume the same unambiguous
-Conversation via a detached worker (`Stop, apply & resume`), surfacing an amber
+Conversation via the workspace service (`Stop, apply & resume`), surfacing an amber
 interruption warning when `Working` and refusing `Blocked`, conflicted, or
 unverified sessions. The `ah edit` CLI provides the same stopped-session edit
 and `--restart --yes` idle-session stop/apply/resume flow with `--json` output,
 refusing `Working` and `Blocked` sessions non-interactively while keeping
 Profile, connection mode, and Magpie instance boundaries fixed. Missing path or
 model evidence is not silently replaced.
+
+The server records the reviewed run, target options and launch request under
+one operation ID. It commits the options and the next phase together after
+the previous run's exit is confirmed. On restart it continues the saved phase
+or reconciles the pane acknowledged by the new runner. An interrupted pane
+request without confirmation reports the uncertainty and requires review
+before another launch. `ah workspace stop-status [OPERATION_ID]` exposes the
+operation progress and its saved result locally and through `--machine`.
 
 The popup and `ah edit` save stopped-session options through the workspace
 service. It validates the stopped run and commits the edit with its receipt.

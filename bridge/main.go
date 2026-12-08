@@ -35,23 +35,6 @@ func main1(args []string) int {
 		}
 		return 0
 	}
-	if len(args) == 1 && args[0] == "_reconfigure-session" {
-		var req sessionReconfigureRequest
-		if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil {
-			fmt.Fprintln(os.Stderr, "invalid reconfigure request")
-			return 1
-		}
-		res, err := (harborService{}).finishReconfigureSession(req)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		if err := json.NewEncoder(os.Stdout).Encode(res); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		return 0
-	}
 	if err := run(args); err != nil {
 		var remoteExit remoteExitError
 		if errors.As(err, &remoteExit) {
@@ -255,7 +238,7 @@ func run(args []string) error {
 		fmt.Println("  context [--json] [SESSION_ID]  inspect context usage and compaction headroom")
 		fmt.Println("  backup init|status|config|now|snapshots|prune|daemon  encrypted workspace snapshots")
 		fmt.Println("  restore [--snapshot ID] [--dry-run] [--yes]  rollback or rebind from a snapshot")
-		fmt.Println("  workspace restore-status|backup-status [OPERATION_ID]  inspect a workspace task")
+		fmt.Println("  workspace restore-status|backup-status|stop-status [OPERATION_ID]  inspect a workspace task")
 		fmt.Println("  magpie status|bind|start|stop|manage|web|use  verified Magpie instances")
 		fmt.Println("  race [status|stop] [--target ID | --instance ID] [--model ID] [--port N] [--no-open]")
 		fmt.Println("  profiles list|new|existing|select|rename|default|review  client environments")

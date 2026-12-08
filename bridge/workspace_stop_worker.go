@@ -12,7 +12,7 @@ import (
 
 var errStopRunChanged = errors.New("the workspace or Session run changed while stopping")
 
-func watchWorkspaceStops(ctx context.Context, root string, wake <-chan struct{}) {
+func watchWorkspaceStops(ctx context.Context, root string, wake <-chan struct{}, effects *workspaceSessionEffects) {
 	const workers = 4
 	active := make(map[string]bool)
 	finished := make(chan string)
@@ -51,7 +51,7 @@ func watchWorkspaceStops(ctx context.Context, root string, wake <-chan struct{})
 			}
 			active[id] = true
 			running.Go(func() {
-				if err := processWorkspaceStop(ctx, root, id); err != nil {
+				if err := processWorkspaceStop(ctx, root, id, effects); err != nil {
 					_ = waitWorkspaceStop(ctx, 500*time.Millisecond)
 				}
 				select {
@@ -70,7 +70,7 @@ func watchWorkspaceStops(ctx context.Context, root string, wake <-chan struct{})
 	}
 }
 
-func processWorkspaceStop(ctx context.Context, root, id string) error {
+func processWorkspaceStop(ctx context.Context, root, id string, effects *workspaceSessionEffects) error {
 	for ctx.Err() == nil {
 		job, err := readWorkspaceStop(root, id)
 		if err != nil {
@@ -110,6 +110,10 @@ func processWorkspaceStop(ctx context.Context, root, id string) error {
 				}
 				return failWorkspaceStop(root, job, fmt.Errorf("client stopped. %w", err))
 			}
+		case reconfigureApplying, reconfigurePreparing, reconfigureOpening:
+			if err := advanceWorkspaceReconfigure(ctx, root, job, effects); err != nil {
+				return err
+			}
 		default:
 			return errors.New("invalid Session stop phase")
 		}
@@ -120,21 +124,42 @@ func processWorkspaceStop(ctx context.Context, root, id string) error {
 func dispatchWorkspaceStop(ctx context.Context, root string, job workspaceStopJob) error {
 	expected := job.request.Session
 	ctx = context.WithValue(ctx, workspaceSessionRuntimeKey{}, workspaceSessionRuntime{path: job.request.HerdrSocket})
+	approval := sessionApproval{Session: expected, Observation: job.request.Observation}
 	view, err := workspaceSessionActionView(ctx, expected.ID)
 	if err != nil {
 		return err
 	}
-	if err := checkApprovalRuntimeView(sessionApproval{Session: expected, Observation: job.request.Observation}, view); err != nil {
+	if err := checkApprovalRuntimeView(approval, view); err != nil {
 		return err
 	}
-	if job.request.Kind == stopKeepPaneKind && (view.Runtime.Activity == "blocked" ||
-		view.Runtime.Activity == "working" && (job.request.Observation == nil || job.request.Observation.Activity != "working")) {
-		return errors.New("Session activity changed. Review it before stopping for reconfiguration.")
+	if job.Kind == reconfigureKind {
+		edit := job.request.Reconfigure
+		if err := reviewWorkspaceReconfigureActivity(job, view); err != nil {
+			return err
+		}
+		if err := (harborService{}).preflightReconfigure(ctx, sessionReconfigureRequest{
+			Expected: view, Codex: edit.Options.Codex, AGY: edit.Options.AGY,
+			ClaudeModel: edit.Options.ClaudeModel, AllowWorking: edit.AllowWorking, PaneOpts: edit.PaneOpts,
+		}); err != nil {
+			return err
+		}
 	}
 	if err := verifyStopProcess(view.session); err != nil {
 		return err
 	}
 	captureStoppedPreviewForSession(ctx, view.session)
+	if job.Kind == reconfigureKind {
+		fresh, err := workspaceSessionActionView(ctx, expected.ID)
+		if err != nil {
+			return err
+		}
+		if err := checkApprovalRuntimeView(approval, fresh); err != nil {
+			return err
+		}
+		if err := reviewWorkspaceReconfigureActivity(job, fresh); err != nil {
+			return err
+		}
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -245,6 +270,9 @@ func finishWorkspaceStop(root string, job workspaceStopJob) error {
 	}
 	if !stopExitRecorded(s) {
 		return errors.New("final Session exit changed before closing the terminal")
+	}
+	if job.Kind == reconfigureKind {
+		return setWorkspaceStopPhase(root, job, reconfigureApplying, time.Now().Add(25*time.Second))
 	}
 	if s.HerdrPane != "" && job.Kind != stopKeepPaneKind {
 		if err := (harborService{}).closeStoppedPane(s, job.request.Observation, job.Kind == stopSessionKind); err != nil {

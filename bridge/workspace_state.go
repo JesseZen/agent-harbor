@@ -12,7 +12,7 @@ import (
 	_ "github.com/ncruces/go-sqlite3/driver"
 )
 
-const workspaceStateSchemaVersion = 12
+const workspaceStateSchemaVersion = 13
 
 func workspaceStatePath(root string) string {
 	return filepath.Join(root, "runtime", "workspace.sqlite")
@@ -278,6 +278,29 @@ const workspaceSessionStopSchema = `
 	PRAGMA user_version = 12;
 `
 
+const workspaceSessionReconfigureSchema = `
+	ALTER TABLE session_stop_jobs RENAME TO previous_session_stop_jobs;
+	DROP INDEX one_active_session_stop;
+	CREATE TABLE session_stop_jobs (
+		id TEXT PRIMARY KEY NOT NULL,
+		session_set TEXT NOT NULL,
+		session_id TEXT NOT NULL,
+		request BLOB NOT NULL,
+		request_hash TEXT NOT NULL,
+		phase TEXT NOT NULL CHECK (phase IN ('queued', 'dispatching', 'waiting_exit', 'observing', 'closing', 'applying_options', 'preparing_resume', 'opening_pane', 'completed', 'failed')),
+		deadline_ms INTEGER NOT NULL DEFAULT 0,
+		created_ms INTEGER NOT NULL,
+		error TEXT NOT NULL DEFAULT '',
+		saved_session BLOB,
+		launched_pane BLOB
+	) STRICT;
+	INSERT INTO session_stop_jobs (id, session_set, session_id, request, request_hash, phase, deadline_ms, created_ms, error)
+		SELECT id, session_set, session_id, request, request_hash, phase, deadline_ms, created_ms, error FROM previous_session_stop_jobs;
+	DROP TABLE previous_session_stop_jobs;
+	CREATE UNIQUE INDEX one_active_session_stop ON session_stop_jobs(session_id) WHERE phase NOT IN ('completed', 'failed');
+	PRAGMA user_version = 13;
+`
+
 func workspaceStateVersion(tx *sql.Tx) (int, error) {
 	var version int
 	err := tx.QueryRow("PRAGMA user_version").Scan(&version)
@@ -365,6 +388,11 @@ func writeWorkspaceState(root string, apply func(*sql.Tx) error) error {
 	}
 	if version < 12 {
 		if _, err := tx.Exec(workspaceSessionStopSchema); err != nil {
+			return err
+		}
+	}
+	if version < 13 {
+		if _, err := tx.Exec(workspaceSessionReconfigureSchema); err != nil {
 			return err
 		}
 	}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -43,6 +44,10 @@ func submitSessionOptions(expected sessionView, edit sessionOptionsEdit) error {
 }
 
 func (effects *workspaceSessionEffects) editOptions(ctx context.Context, root string, op workspaceSessionOperation, digest string) error {
+	return effects.editOptionsAndRecord(ctx, root, op, digest, nil)
+}
+
+func (effects *workspaceSessionEffects) editOptionsAndRecord(ctx context.Context, root string, op workspaceSessionOperation, digest string, record func(*sql.Tx, string) error) error {
 	committed, err := sessionOperationCommitted(root, op, digest)
 	if err != nil {
 		return err
@@ -64,7 +69,7 @@ func (effects *workspaceSessionEffects) editOptions(ctx context.Context, root st
 		if err != nil {
 			return err
 		}
-		if err := commitWorkspaceSessionOptions(root, op, digest, edit, pending); err != nil || pending == nil {
+		if err := commitWorkspaceSessionOptions(root, op, digest, edit, pending, record); err != nil || pending == nil {
 			return err
 		}
 		return effects.optionsSyncResult(applyCodexProfileSync(root, op.SessionID, op.ID, env))
@@ -79,7 +84,7 @@ func (effects *workspaceSessionEffects) optionsSyncResult(err error) error {
 	return codexProfileSyncError(fmt.Sprintf("%s %v", errSessionOptionsSavedPending, err))
 }
 
-func commitWorkspaceSessionOptions(root string, op workspaceSessionOperation, digest string, edit resolvedSessionOptions, pending *codexProfileSync) error {
+func commitWorkspaceSessionOptions(root string, op workspaceSessionOperation, digest string, edit resolvedSessionOptions, pending *codexProfileSync, record func(*sql.Tx, string) error) error {
 	return commitWorkspaceSessionMetadata(root, op, digest, func(current *session) error {
 		if !sameSession(*current, *op.Expected) {
 			return errors.New("session changed; review it again")
@@ -89,5 +94,5 @@ func commitWorkspaceSessionOptions(root string, op workspaceSessionOperation, di
 		}
 		current.CodexProfileSync = pending
 		return nil
-	}, nil)
+	}, record)
 }

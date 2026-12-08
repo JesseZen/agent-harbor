@@ -517,7 +517,6 @@ def make_workspace_env(
     herdr_bin: pathlib.Path,
     restic_bin: pathlib.Path,
     rclone_bin: pathlib.Path,
-    sqlite3_bin: pathlib.Path,
     bridge_home: pathlib.Path,
 ) -> dict[str, str]:
     sub = root / f"env-{name}"
@@ -531,7 +530,6 @@ def make_workspace_env(
         "AGENT_HARBOR_BRIDGE_HOME": str(bridge_home),
         "AGENT_HARBOR_RESTIC_BIN": str(restic_bin),
         "AGENT_HARBOR_RCLONE_BIN": str(rclone_bin),
-        "AGENT_HARBOR_SQLITE3_BIN": str(sqlite3_bin),
         "DISABLE_AUTOUPDATER": "1",
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
         "DISABLE_TELEMETRY": "1",
@@ -1060,7 +1058,7 @@ def main():
         bridge_1 = root / "bridge1"
         bridge_1.mkdir(mode=0o700)
         write_private_file(bridge_1 / ".agent-harbor-bridge", "agent-harbor-bridge-state-v1\n", mode=0o600)
-        env_1 = make_workspace_env(root, "ws1", bin_dir, herdr_bin, restic_bin, rclone_bin, sqlite3_bin, bridge_1)
+        env_1 = make_workspace_env(root, "ws1", bin_dir, herdr_bin, restic_bin, rclone_bin, bridge_1)
         env_1.update(s3_env)
         ws1_home = pathlib.Path(env_1["HOME"])
 
@@ -1742,7 +1740,7 @@ def main():
             # Ensure isolated onboarding passes for Gate 4's Herdr start when neither codex nor claude was passed.
             write_private_file(ssd_bin_dir / "claude", SYNTHETIC_CLAUDE_SSD_STUB, mode=0o700)
 
-        ssd_env = make_workspace_env(root, "ssd", ssd_bin_dir, ssd_bin_dir / "herdr", restic_bin, rclone_bin, sqlite3_bin, ssd_bridge)
+        ssd_env = make_workspace_env(root, "ssd", ssd_bin_dir, ssd_bin_dir / "herdr", restic_bin, rclone_bin, ssd_bridge)
         ssd_repo = root / "ssd-mount/harbor-ssd-repo"
         ssd_pw = root / "ssd.pw"
         write_private_file(ssd_pw, "harbor-ssd-passphrase-2026\n", mode=0o600)
@@ -1926,7 +1924,7 @@ def main():
         foreign_bridge = root / "foreign-bridge"
         foreign_bridge.mkdir(mode=0o700)
         write_private_file(foreign_bridge / ".agent-harbor-bridge", "agent-harbor-bridge-state-v1\n", mode=0o600)
-        env_foreign = make_workspace_env(root, "foreign", bin_dir, herdr_bin, restic_bin, rclone_bin, sqlite3_bin, foreign_bridge)
+        env_foreign = make_workspace_env(root, "foreign", bin_dir, herdr_bin, restic_bin, rclone_bin, foreign_bridge)
         env_foreign.update(s3_env)
         run_cmd([harbor_bin, "profiles", "new", "ForeignWorkspace"], env_foreign, root)
         foreign_profiles_before = run_cmd([harbor_bin, "profiles", "list"], env_foreign, root).stdout
@@ -1954,7 +1952,7 @@ def main():
 
         # 6b. Cross-host restore into brand-new bridge_2 at canonical project path.
         bridge_2 = root / "bridge2"
-        env_2 = make_workspace_env(root, "ws2", bin_dir, herdr_bin, restic_bin, rclone_bin, sqlite3_bin, bridge_2)
+        env_2 = make_workspace_env(root, "ws2", bin_dir, herdr_bin, restic_bin, rclone_bin, bridge_2)
         env_2.update(s3_env)
         # S3 published a newer checkpoint in the replay test. Restore the
         # checkpoint that had been visible at the time of interruption.
@@ -2179,7 +2177,7 @@ def main():
         # 6c. Prepared remote workspace (`remote-context.json`) WorkspaceID alignment + mapped Claude project manual_steps warning.
         bridge_3 = root / "bridge3"
         ws3_bin_dir = ssd_bin_dir if (codex_bin is None and claude_bin is None) else bin_dir
-        env_3 = make_workspace_env(root, "ws3", ws3_bin_dir, ws3_bin_dir / "herdr", restic_bin, rclone_bin, sqlite3_bin, bridge_3)
+        env_3 = make_workspace_env(root, "ws3", ws3_bin_dir, ws3_bin_dir / "herdr", restic_bin, rclone_bin, bridge_3)
         env_3.update(s3_env)
         remote_prep = json.loads(
             run_cmd([ws3_bin_dir / "agent-harbor", "remote", "prepare", "--state", str(bridge_3), "--native"], env_3, root, timeout=30).stdout

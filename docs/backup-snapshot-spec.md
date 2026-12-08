@@ -80,7 +80,7 @@ type backupConfig struct {
 1. **可执行文件探测与显式绑定**（校验常规可执行文件而非目录）：
    - `restic`：`AGENT_HARBOR_RESTIC_BIN` → `<bridgeHome>/cli-bin/restic/restic` → Harbor 同级目录 `restic` → `PATH`。
    - `rclone`（当 `repository` 以 `rclone:` 开头时必需）：`AGENT_HARBOR_RCLONE_BIN` → `<bridgeHome>/cli-bin/rclone/rclone` → Harbor 同级目录 `rclone` → `PATH`。调用 `restic` 时通过 `-o rclone.program=<resolved_rclone_path>` 显式指定可执行路径（即使覆盖二进制文件名不是 `rclone` 也能生效）。
-   - `sqlite3`：`AGENT_HARBOR_SQLITE3_BIN` → `PATH` 中的 `sqlite3`。
+   - SQLite 快照默认使用 Harbor 内置的 SQLite。显式设置 `AGENT_HARBOR_SQLITE3_BIN` 时，快照使用指定的 `sqlite3`。恢复时修正 Codex 的 rollout 路径仍可从 `PATH` 查找 `sqlite3`。
 2. **仓库定位符与口令防泄漏红线**：
    - **拒绝含凭据的仓库字符串**：禁止 URL userinfo（如 `sftp://user:pass@...`、`rest:https://user:pass@...`）及带内联配置参数的 `rclone:` 连接串（如 `rclone::s3,access_key_id=...:` 或含空白/控制字符）；`rclone:` 仅接受规范 `<remote_name>:<path>`（`remote_name` 仅含字母、数字、`_`、`-`），所有后端密钥通过 `RcloneConfig` 或 `backup/backend.env` 提供。
    - **FD 校验派生私有口令副本**：打开口令源文件（`PasswordFile` 或 `backup/repo.key`）时使用 `O_RDONLY|O_NOFOLLOW|O_NONBLOCK` 校验已打开描述符为常规文件、`perm & 0077 == 0`、大小 `1..4096` 字节且去除首尾 `\r\n` 后非空；从该已校验 FD 读出内容写入单次运行独占的 `0600` 临时文件，传给 `restic` 的子进程环境**清除继承的 `RESTIC_PASSWORD`、`RESTIC_PASSWORD_COMMAND`、`RESTIC_PASSWORD_FILE`、`RESTIC_REPOSITORY`、`RESTIC_REPOSITORY_FILE`** 后，显式注入该临时 `RESTIC_PASSWORD_FILE` 并在命令结束后立即删除临时文件（杜绝源路径在子进程重开前被替换的 TOCTOU）。
@@ -110,10 +110,10 @@ type backupConfig struct {
    - **隔离 Profile（`<bridgeHome>/profiles/<id>/` → `<stage>/harbor/profiles/<id>/`）**：
      - 始终排除 `runtime/`、`claude-runtime/`、socket/FIFO/设备文件、`*.lock`、以及临时 `claude/magpie-settings-*.json`。
      - `include_credentials == false` 时排除 `codex/auth.json`、整个 Codex `accounts/` 目录（含口令备份）、`claude/.credentials.json`、`.credentials*`、`*oauth*`（大小写不敏感文件名匹配）；`include_credentials == true` 时保留。
-     - **SQLite 在线一致性热备（`sqlite3 .backup`）**：对 Profile `sqlite/`（及启用时的外部客户端/Magpie 数据目录）中的所有 SQLite 数据库文件（扩展名 `.sqlite`/`.sqlite3`/`.db` 或头部匹配 `SQLite format 3\x00`），调用 `sqlite3 <src> ".timeout 5000" ".backup '<stage_dest>'"` 使用官方 Online Backup API 生成完整一致的单文件备份，跳过源 `-wal`/`-shm`/`-journal`；若系统缺失 `sqlite3` 可执行文件且存在需备份的 SQLite 数据库，直接报错失败（绝不裸拷无 WAL 合并的残缺库）。
+     - **SQLite 在线一致性热备**：Profile `sqlite/`（及启用时的外部客户端/Magpie 数据目录）中的 SQLite 数据库文件（扩展名 `.sqlite`/`.sqlite3`/`.db` 或头部匹配 `SQLite format 3\x00`）通过 Online Backup API 生成一致的单文件快照，包含 WAL 中已提交的事务。源 `-wal`、`-shm` 和 `-journal` 文件不进入快照。显式选用的 `sqlite3` 无法执行时，备份会显示错误并保持未发布。
    - **可选共享目录（`<stage>/harbor/shared/`）**：
      - `include_shared_skills == true` 时采集真实目录 `$HOME/.agents/skills`；
-     - `include_existing_clients == true` 时严格按 `profiles.json` 中 `existing-environment` **实际注册的 `Home` / `SQLite` 路径**（及 AGY 对应的 `.gemini/antigravity-cli` 与 `.gemini/config`）采集至 `<stage>/harbor/shared/existing/<profile_id>/<client_env_id>/`，同样执行凭据过滤与 `sqlite3 .backup`。采集前核对注册的目录身份，AGY 同时校验用户主目录身份及两个实际根目录。跳过被替换或不匹配的根，记录告警并要求恢复后人工复核。
+     - `include_existing_clients == true` 时严格按 `profiles.json` 中 `existing-environment` **实际注册的 `Home` / `SQLite` 路径**（及 AGY 对应的 `.gemini/antigravity-cli` 与 `.gemini/config`）采集至 `<stage>/harbor/shared/existing/<profile_id>/<client_env_id>/`，同样执行凭据过滤与 SQLite 在线快照。采集前核对注册的目录身份，AGY 同时校验用户主目录身份及两个实际根目录。跳过被替换或不匹配的根，记录告警并要求恢复后人工复核。
 4. **项目源码遍历与精确文件清单契约**：
    - 收集 `sessions.json` 中受管会话的 `WorkingDirectory` 与 `ExtraProjectDirs`，剔除 `ExcludedProjectDirs`，拦截危险宽泛根（`/`、`$HOME`、`/Users`、`/home`、`/tmp`、`/private/tmp`、`/var`、`/etc`、`/usr`、`/opt`、`/Volumes`、`/mnt` 及任何包含受保护路径的祖先目录，记入 `skipped_projects`），并归并父子嵌套项目根。
    - 检测 Git 链接工作树（`.git` 为普通文件而非目录）：正常备份工作树源码文件，并在 `manifest.projects[i].linked_git_worktree = true` 及告警中明确提示外部主仓库 `.git/worktrees/...` 元数据不在该目录内。

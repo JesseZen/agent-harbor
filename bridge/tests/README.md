@@ -66,7 +66,8 @@ pending-preview resizes, foreign repository takeover and write authorization
 after workspace replacement. The takeover cases verify cancellation, a fresh
 review when another snapshot appears, and the first backup after replacement.
 The Linux E2E runner starts a loopback `rclone serve webdav`
-cloud target and verifies live WAL SQLite `.backup` integrity, `include_credentials`
+cloud target and uses the `sqlite3` CLI to verify the live WAL snapshot
+captured by Harbor's built-in SQLite. It also verifies `include_credentials`
 and `$CODEX_HOME/accounts/` + AGY `$HOME` boundaries, `harbor-pending` rejection,
 unmounted removable-drive skipping (`skipped_unmounted`), same-host Time Machine
 rollback (`pre-rollback`), foreign workspace refusal, cross-host cloud restore with

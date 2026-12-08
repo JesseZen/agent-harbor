@@ -9,13 +9,16 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
+	"github.com/ncruces/go-sqlite3"
 	"golang.org/x/sys/unix"
 )
 
@@ -220,7 +223,9 @@ func stageBackup(ctx context.Context, root string, cfg backupConfig, opts backup
 	if _, err := s.copyTree(filepath.Join(root, "model-race"), filepath.Join(s.stage, "state", "model-race"), s.controlledPaths(), false, true); err != nil {
 		return cleanup, err
 	}
-	s.sqlite = backupTool(root, "sqlite3", false)
+	if os.Getenv("AGENT_HARBOR_SQLITE3_BIN") != "" {
+		s.sqlite = backupTool(root, "sqlite3", false)
+	}
 	if err := s.stageProfiles(registry.Profiles, m); err != nil {
 		return cleanup, err
 	}
@@ -817,11 +822,10 @@ func (r backupContextReader) Read(p []byte) (int, error) {
 }
 
 func (s backupStager) copySQLite(source, dest string) error {
-	if !s.sqlite.Available {
+	if s.sqlite.Name != "" && !s.sqlite.Available {
 		return errors.New(s.sqlite.Error + " to back up SQLite databases")
 	}
-	// Precreate with private permissions. SQLite dot commands parse quoted
-	// tokens themselves. A double-quoted token supports literal apostrophes.
+	// Keep the checkpoint private from the moment it is created.
 	f, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err
@@ -829,6 +833,17 @@ func (s backupStager) copySQLite(source, dest string) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
+	if s.sqlite.Name == "" {
+		if err := copySQLiteOnline(s.ctx, source, dest); err != nil {
+			if s.ctx.Err() != nil {
+				return s.ctx.Err()
+			}
+			return fmt.Errorf("SQLite online backup failed for %s: %w", source, err)
+		}
+		return nil
+	}
+
+	// SQLite dot commands parse quoted tokens themselves.
 	target := "'" + dest + "'"
 	if strings.ContainsRune(dest, '\'') {
 		target = "\"" + strings.NewReplacer("\\", "\\\\", "\"", "\\\"", "\n", "\\n", "\r", "\\r", "\t", "\\t").Replace(dest) + "\""
@@ -841,4 +856,28 @@ func (s backupStager) copySQLite(source, dest string) error {
 		return fmt.Errorf("sqlite3 online backup failed for %s", source)
 	}
 	return nil
+}
+
+func copySQLiteOnline(ctx context.Context, source, dest string) (err error) {
+	db, err := sqlite3.OpenFlags(source, sqlite3.OPEN_READONLY|sqlite3.OPEN_NOFOLLOW)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	db.SetInterrupt(ctx)
+	if err := db.BusyTimeout(5 * time.Second); err != nil {
+		return err
+	}
+	target := url.URL{Scheme: "file", Path: dest, RawQuery: "mode=rw"}
+	backup, err := db.BackupInit("main", target.String())
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, backup.Close()) }()
+	for {
+		done, err := backup.Step(256)
+		if done || err != nil {
+			return err
+		}
+	}
 }

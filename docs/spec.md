@@ -351,12 +351,14 @@ Checkpoint staging verifies that the Profile registry stays consistent from
 Session capture through Profile data collection. A concurrent registry change
 leaves the backup unpublished.
 
-For Codex and Claude Profiles included in a checkpoint, Harbor compares the
-native history files before and after capture. This covers Codex rollouts and
-its conversation SQLite databases and write-ahead logs, and Claude transcripts
-and its history index. If they change, Harbor retries that Profile once. If
-they change again, the checkpoint stays unpublished. The checkpoint includes
-history the client has already written to disk.
+For Codex, Claude and explicitly included Antigravity Profiles, Harbor
+compares native history files before and after capture. This covers Codex
+rollouts and conversation databases, Claude transcripts and their history
+index, and Antigravity conversation databases, artifacts and summary index.
+The comparison detects changes to the SQLite write-ahead logs in these
+captures. Harbor retries a changed Profile once. If it changes again, the
+checkpoint stays unpublished. The checkpoint includes history the client has
+already written to disk.
 
 Checkpoints carry project IDs and their source directory bindings even when
 project file backup is disabled. A Session keeps its assigned project ID when

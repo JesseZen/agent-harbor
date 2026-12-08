@@ -7,13 +7,14 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 type nativeHistoryInventory map[string]os.FileInfo
 
 func (inventory nativeHistoryInventory) equal(other nativeHistoryInventory) bool {
 	return maps.EqualFunc(inventory, other, func(a, b os.FileInfo) bool {
-		return os.SameFile(a, b) && a.Size() == b.Size() && a.Mode() == b.Mode() && a.ModTime().Equal(b.ModTime())
+		return os.SameFile(a, b) && a.Mode() == b.Mode() && (a.IsDir() || a.Size() == b.Size() && a.ModTime().Equal(b.ModTime()))
 	})
 }
 
@@ -24,6 +25,7 @@ func (s backupStager) nativeHistoryInventory(p profile) (nativeHistoryInventory,
 	}
 	for _, client := range p.Clients {
 		var paths []string
+		allowed := []string{client.Home, client.SQLite}
 		switch client.Client {
 		case "codex":
 			if s.checkpointClientDirectory(p, client.Home, client.HomeIdentity) {
@@ -41,8 +43,19 @@ func (s backupStager) nativeHistoryInventory(p profile) (nativeHistoryInventory,
 			if s.checkpointClientDirectory(p, client.Home, client.HomeIdentity) {
 				paths = append(paths, filepath.Join(client.Home, "projects"), filepath.Join(client.Home, "history.jsonl"))
 			}
+		case agyClient:
+			if p.Kind == profileExisting && s.checkpointClientDirectory(p, client.Home, client.HomeIdentity) {
+				home := backupClientRoots(client)[0]
+				if _, err := profileDirectory(home, false); err == nil {
+					allowed = []string{home}
+					paths = []string{filepath.Join(home, "conversations"), filepath.Join(home, "brain"), filepath.Join(home, "history.jsonl")}
+					for _, suffix := range []string{"", "-wal", "-journal"} {
+						paths = append(paths, filepath.Join(home, "conversation_summaries.db"+suffix))
+					}
+				}
+			}
 		}
-		protected := s.controlledPaths(client.Home, client.SQLite)
+		protected := s.controlledPaths(allowed...)
 		for _, root := range paths {
 			err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 				if err != nil {
@@ -54,7 +67,10 @@ func (s backupStager) nativeHistoryInventory(p profile) (nativeHistoryInventory,
 				if err := s.ctx.Err(); err != nil {
 					return err
 				}
-				if protected.contains(path) || path != root && omitBackupTreeEntry(d.Name(), s.cfg.IncludeCredentials, true) {
+				// SQLite backups omit the WAL and journal from the payload, but
+				// changes to either can invalidate a multi-file capture.
+				if protected.contains(path) || path != root && (omitBackupTreeEntry(d.Name(), s.cfg.IncludeCredentials, false) ||
+					strings.HasSuffix(strings.ToLower(d.Name()), "-shm")) {
 					if d.IsDir() {
 						return filepath.SkipDir
 					}
@@ -64,6 +80,10 @@ func (s backupStager) nativeHistoryInventory(p profile) (nativeHistoryInventory,
 					info, err := d.Info()
 					if err != nil {
 						return err
+					}
+					if info.Mode().IsRegular() && info.Size() == 0 && strings.HasSuffix(d.Name(), "-wal") {
+						// A read-only SQLite connection can create an empty WAL.
+						return nil
 					}
 					inventory[path] = info
 				}

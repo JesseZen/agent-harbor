@@ -963,6 +963,7 @@ def main():
     source_workspace_service = None
     target_workspace_service = None
     mapped_workspace = None
+    bridge_1 = None
     bridge_2 = None
 
     try:
@@ -2179,19 +2180,19 @@ def main():
         ws3_bin_dir = ssd_bin_dir if (codex_bin is None and claude_bin is None) else bin_dir
         env_3 = make_workspace_env(root, "ws3", ws3_bin_dir, ws3_bin_dir / "herdr", restic_bin, rclone_bin, bridge_3)
         env_3.update(s3_env)
+        mapped_harbor = ws3_bin_dir / "agent-harbor"
+        mapped_workspace = (mapped_harbor, bridge_3)
         remote_prep = json.loads(
-            run_cmd([ws3_bin_dir / "agent-harbor", "remote", "prepare", "--state", str(bridge_3), "--native"], env_3, root, timeout=30).stdout
+            run_cmd([mapped_harbor, "remote", "prepare", "--state", str(bridge_3), "--native"], env_3, root, timeout=30).stdout
         )
         remote_ws_id = remote_prep["id"]
         assert remote_ws_id and len(remote_ws_id) == 32, remote_prep
         assert (bridge_3 / "remote-context.json").is_file(), "remote prepare did not write remote-context.json"
         mapped_project = root / "project-alpha-relocated"
-        mapped_harbor = ws3_bin_dir / "agent-harbor"
         mapped_args = [mapped_harbor, "restore", "--snapshot", snap_final_clean, "--repo", cloud_repo,
                        "--rclone-config", str(cloud_rclone_conf), "--password-file", str(cloud_pw_file),
                        "--map-dir", f"{main_project}={mapped_project}", "--yes", "--json"]
         if args.s3_endpoint:
-            mapped_workspace = (mapped_harbor, bridge_3)
             mapped_operation = "0123456789abcdef0123456789abcdef"
             mapped_args.extend(["--operation-id", mapped_operation, "--save-password"])
             mapped_res = restore_after_service_loss(mapped_args, mapped_harbor, bridge_3, env_3, root, restic_bin, mapped_operation)
@@ -2237,17 +2238,18 @@ def main():
             print("PASS S3: first backup after relocating the project preserved its project ID", flush=True)
             verify_workspace_schedule(mapped_harbor, env_3, mapped_project, bridge_3)
             verify_workspace_update_barrier(mapped_harbor, env_3, mapped_project, bridge_3, root, sqlite3_bin)
-        run_cmd([ws3_bin_dir / "agent-harbor", "stop"], env_3, root, check=False, timeout=15)
+        run_cmd([mapped_harbor, "stop"], env_3, root, check=False, timeout=15)
         print(f"PASS Gate 6c: remote-context WorkspaceID alignment ({remote_ws_id[:8]}) & mapped Claude manual_steps verified", flush=True)
 
         print("PASS backup_e2e_linux all 6 acceptance gates complete", flush=True)
     finally:
         stop_workspace_service(source_workspace_service)
         stop_workspace_service(target_workspace_service)
+        for bridge in (bridge_1, bridge_2):
+            if harbor_bin is not None and bridge is not None:
+                stop_bootstrapped_workspace_service(harbor_bin, bridge)
         if mapped_workspace is not None:
             stop_bootstrapped_workspace_service(*mapped_workspace)
-        if bridge_2 is not None and args.s3_endpoint:
-            stop_bootstrapped_workspace_service(harbor_bin, bridge_2)
         # Clean up strictly fixture-owned Herdr workspace, PTY process, loopback servers, and temp dir.
         if ssd_recorded_socket[0] is not None and ssd_env is not None and ssd_bridge is not None and harbor_bin is not None:
             try:

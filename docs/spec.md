@@ -316,10 +316,13 @@ and Archive, commit together. Workspaces using the previous JSON store
 continue to support running writers from earlier releases.
 
 The New Session popup and `ah new` use the workspace service to create a
-Session. The service commits the new record and creation receipt in the same
-SQLite transaction before the caller launches the client. If the response is
-interrupted, retrying that operation returns the original receipt without
-creating a second record. The same operation ID cannot submit a changed draft.
+Session. The service commits the new record, project binding and creation
+receipt in the same SQLite transaction before the caller launches the client.
+Sessions in a registered project reuse its ID, including when they start in a
+subdirectory. The filesystem root and directories overlapping Harbor's own
+state are outside the project binding scope. If the response is interrupted,
+retrying that operation returns the original receipt without creating a second
+record. The same operation ID cannot submit a changed draft.
 
 Live Session lookups use the Session ID index. The recent list sorts by last
 recorded activity, falls back to creation time when activity is unknown, and
@@ -337,10 +340,11 @@ Session capture through Profile data collection. A concurrent registry change
 leaves the backup unpublished.
 
 Checkpoints carry project IDs and their source directory bindings even when
-project file backup is disabled. Session records in the checkpoint reference
-the project that contains their working directory. Restore applies the
-reviewed path mapping and publishes the resulting bindings with the restored
-Session set. The next snapshot uses the same project ID at the new path.
+project file backup is disabled. A Session keeps its assigned project ID when
+another project is registered above or below its directory. A parent project's
+file payload can cover both bindings. Restore applies the reviewed path mapping,
+preserves nested bindings at the same relative paths, and publishes them with
+the restored Session set. The next snapshot uses the same project ID at the new path.
 Replacement rollback restores the archived project bindings with its Session
 set.
 

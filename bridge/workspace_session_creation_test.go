@@ -29,7 +29,7 @@ func TestWorkspaceSessionCreationReplaysOriginalResult(t *testing.T) {
 	}
 	saved, err := getSession(parent.ID)
 	if err != nil || !sameSession(parent, saved) || parent.CreatedAt.IsZero() ||
-		parent.Started || !parent.RecoverySetupSkipped || parent.Profile == nil || *parent.Profile != binding {
+		parent.Started || !parent.RecoverySetupSkipped || parent.Profile == nil || *parent.Profile != binding || !validID(parent.ProjectID) {
 		t.Fatalf("unexpected creation receipt: %+v, read error: %v", parent, err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "sessions.json")); !os.IsNotExist(err) {
@@ -38,6 +38,10 @@ func TestWorkspaceSessionCreationReplaysOriginalResult(t *testing.T) {
 
 	// A request can arrive twice while the first response is still in flight.
 	draft.Name, draft.InheritParent, draft.Role = "Review", true, "@audit"
+	draft.Directory = filepath.Join(project, "child")
+	if err := os.Mkdir(draft.Directory, 0700); err != nil {
+		t.Fatal(err)
+	}
 	op := workspaceCreationFixture(t, service, strings.Repeat("8", 32), draft)
 	op.Creation.Origin = sessionParentOrigin{SessionID: parent.ID}
 	t.Setenv("AGENT_HARBOR_SESSION_ID", strings.Repeat("f", 32))
@@ -56,7 +60,7 @@ func TestWorkspaceSessionCreationReplaysOriginalResult(t *testing.T) {
 		}
 	}
 	child := *replies[0].Session
-	if child.ParentID != parent.ID || child.RootID != parent.ID || child.Role != "audit" || child.Name != "Review" {
+	if child.ParentID != parent.ID || child.RootID != parent.ID || child.Role != "audit" || child.Name != "Review" || child.ProjectID != parent.ProjectID {
 		t.Fatalf("creation used the wrong lineage or draft: %+v", child)
 	}
 	for _, reply := range replies[1:] {
@@ -125,18 +129,24 @@ func TestWorkspaceSessionCreationCommitsWithReceipt(t *testing.T) {
 	if rows, live, err := readLiveSessionList(root, false); err != nil || !live || len(rows) != 0 {
 		t.Fatalf("creation survived a failed receipt: %d sessions / %v", len(rows), err)
 	}
+	set, err := readSessionSet(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if projects, err := loadWorkspaceProjectBindings(root, set); err != nil || len(projects) != 0 {
+		t.Fatalf("project binding survived a failed receipt: %v / %v", projects, err)
+	}
 	sqlite("DROP TRIGGER fail_creation_receipt")
 	reply = postWorkspaceSessionOperation(t, socket, op)
 	if reply.Error != "" || reply.Session == nil || reply.Session.ParentID != "" || !reply.Session.AutoNamePending {
 		t.Fatalf("failed creation could not be retried: %+v", reply)
 	}
-	set, err := readSessionSet(root)
-	if err != nil {
-		t.Fatal(err)
-	}
 	project, err = filepath.EvalSymlinks(project)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if projects, err := loadWorkspaceProjectBindings(root, set); err != nil || len(projects) != 1 || projects[project] != reply.Session.ProjectID {
+		t.Fatalf("created session and project binding differ: %v / %v", projects, err)
 	}
 	if err := os.Rename(project, project+"-old"); err != nil {
 		t.Fatal(err)

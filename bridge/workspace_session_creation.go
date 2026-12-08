@@ -82,6 +82,12 @@ func commitWorkspaceSessionCreation(root string, op workspaceSessionOperation, d
 		if err != nil {
 			return err
 		}
+		if validWorkspaceProjectPath(root, s.WorkingDirectory) {
+			s.ProjectID, err = ensureWorkspaceProjectID(tx, set, s.WorkingDirectory, true)
+			if err != nil {
+				return err
+			}
+		}
 		data, err := json.Marshal(s)
 		if err != nil {
 			return err

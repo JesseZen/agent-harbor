@@ -79,9 +79,19 @@ func backupSecretPaths(root string, cfg backupConfig) backupPaths {
 
 func collectBackupProjects(ctx context.Context, root string, cfg backupConfig, protected backupPaths, sessions workspaceSessionRows, m *backupManifest, stage string, includeFiles bool, overwrites []restoreOverlay) error {
 	roots := slices.Clone(cfg.ExtraProjectDirs)
+	bindings := make(workspaceProjectBindings)
+	projectRoots := sessions.projects.rootsByID()
 	for _, session := range sessions.records {
-		if session.WorkingDirectory != "" {
-			roots = append(roots, session.WorkingDirectory)
+		path := session.WorkingDirectory
+		if session.ProjectID != "" {
+			path = projectRoots[session.ProjectID]
+			if path == "" || !restoreContains(path, session.WorkingDirectory) {
+				return fmt.Errorf("session %s has an inconsistent workspace project binding", session.ID)
+			}
+			bindings[path] = session.ProjectID
+		}
+		if path != "" {
+			roots = append(roots, path)
 		}
 	}
 	requiredFiles, requiredDirs := map[string]bool{}, map[string]bool{}
@@ -112,7 +122,6 @@ func collectBackupProjects(ctx context.Context, root string, cfg backupConfig, p
 		broad.add(path)
 	}
 	var visited backupPaths
-	bindings, newBindings := make(workspaceProjectBindings), make(workspaceProjectBindings)
 	for _, path := range slices.Compact(roots) {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -148,12 +157,14 @@ func collectBackupProjects(ctx context.Context, root string, cfg backupConfig, p
 				digest := sha256.Sum256([]byte(m.SourceWorkspaceID + "\x00" + path))
 				id = fmt.Sprintf("%x", digest[:16])
 			} else {
-				var err error
-				id, err = opaqueProfileID()
+				err := writeWorkspaceState(root, func(tx *sql.Tx) error {
+					var err error
+					id, err = ensureWorkspaceProjectID(tx, sessions.set, path, false)
+					return err
+				})
 				if err != nil {
 					return err
 				}
-				newBindings[path] = id
 			}
 		}
 		bindings[path] = id
@@ -178,15 +189,7 @@ func collectBackupProjects(ctx context.Context, root string, cfg backupConfig, p
 	if len(bindings) != 0 {
 		m.ProjectBindings = bindings
 	}
-	if err := validateWorkspaceProjectBindings(*m); err != nil {
-		return err
-	}
-	if len(newBindings) != 0 {
-		return writeWorkspaceState(root, func(tx *sql.Tx) error {
-			return saveWorkspaceProjectBindings(tx, sessions.set, newBindings)
-		})
-	}
-	return nil
+	return validateWorkspaceProjectBindings(*m)
 }
 
 func stageBackupProject(ctx context.Context, cfg backupConfig, protected, excluded backupPaths, m *backupManifest, stage, path, id string, dir *os.File, requiredFiles, requiredDirs map[string]bool) error {

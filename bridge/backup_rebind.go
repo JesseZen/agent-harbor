@@ -364,6 +364,8 @@ func (r *restoreRebind) write(root, next string, opts restoreOptions, result *re
 		return err
 	}
 	mappings := restoreSessionMappings(result.Projects, opts.MapDirs)
+	sourceProjects := r.manifest.ProjectBindings.rootsByID()
+	targetProjects := projects.rootsByID()
 	seen := map[string]bool{}
 	for i := range r.sessions {
 		s := &r.sessions[i]
@@ -371,8 +373,11 @@ func (r *restoreRebind) write(root, next string, opts restoreOptions, result *re
 			return errors.New("snapshot has an invalid or duplicate session ID")
 		}
 		seen[s.ID] = true
-		if expected := r.manifest.ProjectBindings.projectID(s.WorkingDirectory); s.ProjectID != expected {
-			return fmt.Errorf("snapshot session %s has an invalid project binding", s.ID)
+		if s.ProjectID != "" {
+			parent := sourceProjects[s.ProjectID]
+			if parent == "" || !restoreContains(parent, s.WorkingDirectory) {
+				return fmt.Errorf("snapshot session %s has an invalid project binding", s.ID)
+			}
 		}
 		var c profileClientHome
 		var private bool
@@ -387,7 +392,12 @@ func (r *restoreRebind) write(root, next string, opts restoreOptions, result *re
 		if err := rebindRestoredSession(s, c, private, configDir, mappings, now, result); err != nil {
 			return fmt.Errorf("rebind session %s: %w", s.ID, err)
 		}
-		s.ProjectID = projects.projectID(s.WorkingDirectory)
+		if s.ProjectID != "" {
+			parent := targetProjects[s.ProjectID]
+			if parent == "" || !restoreContains(parent, s.WorkingDirectory) {
+				return fmt.Errorf("restored session %s is outside its mapped project", s.ID)
+			}
+		}
 	}
 	result.ReboundProfiles, result.RestoredSessions = len(r.registry.Profiles), len(r.sessions)
 	if err := writeRestoreJSON(filepath.Join(next, "profiles.json"), r.registry); err != nil {

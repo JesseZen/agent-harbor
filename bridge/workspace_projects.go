@@ -14,16 +14,45 @@ import (
 type workspaceProjectBindings map[string]string
 
 func (projects workspaceProjectBindings) projectID(directory string) string {
-	for path := directory; ; {
+	return projects[projects.projectRoot(directory)]
+}
+
+func (projects workspaceProjectBindings) projectRoot(directory string) string {
+	for path := directory; ; path = filepath.Dir(path) {
 		if id := projects[path]; id != "" {
-			return id
+			return path
 		}
-		parent := filepath.Dir(path)
-		if parent == path {
+		if filepath.Dir(path) == path {
 			return ""
 		}
-		path = parent
 	}
+}
+
+func (projects workspaceProjectBindings) rootsByID() map[string]string {
+	roots := make(map[string]string, len(projects))
+	for path, id := range projects {
+		roots[id] = path
+	}
+	return roots
+}
+
+func ensureWorkspaceProjectID(tx *sql.Tx, set, directory string, inherit bool) (string, error) {
+	for path := directory; path != "/"; path = filepath.Dir(path) {
+		var id string
+		err := tx.QueryRow("SELECT project_id FROM project_bindings WHERE session_set = ? AND directory = ?", set, path).Scan(&id)
+		if !errors.Is(err, sql.ErrNoRows) {
+			return id, err
+		}
+		if !inherit {
+			break
+		}
+	}
+	id, err := opaqueProfileID()
+	if err != nil {
+		return "", err
+	}
+	_, err = tx.Exec("INSERT INTO project_bindings (session_set, directory, project_id) VALUES (?, ?, ?)", set, directory, id)
+	return id, err
 }
 
 func loadWorkspaceProjectBindings(root, set string) (workspaceProjectBindings, error) {
@@ -74,35 +103,49 @@ func restoreWorkspaceProjectBindings(m backupManifest, plans []restoreProjectPla
 	}
 	mappings := restoreSessionMappings(plans, explicit)
 	projects := make(workspaceProjectBindings, len(source))
-	destinations := make(workspaceProjectBindings, len(source))
+	destinationSources := make(workspaceProjectBindings, len(source))
+	moved := make(map[string]string, len(source))
 	identities := make(map[string]bool, len(source))
 	for path, id := range source {
 		directory := restoreMappedPath(path, mappings)
 		if err := restoreCheckPath(directory); err != nil {
 			return nil, err
 		}
-		key := directory
-		if runtime.GOOS == "darwin" {
-			key = strings.ToLower(key)
-		}
-		if directory == "/" || destinations[key] != "" || identities[id] {
+		key := workspaceProjectPathKey(directory)
+		if directory == "/" || destinationSources[key] != "" || identities[id] {
 			return nil, fmt.Errorf("invalid or duplicate workspace project destination: %s", directory)
 		}
-		destinations[key], identities[id] = id, true
+		destinationSources[key], identities[id] = path, true
+		moved[path] = key
 		projects[directory] = id
 	}
-	for directory := range destinations {
-		if destinations.projectID(filepath.Dir(directory)) != "" {
-			return nil, fmt.Errorf("workspace project destination overlaps another project: %s", directory)
+	for path, directory := range moved {
+		parent := source.projectRoot(filepath.Dir(path))
+		targetParent := destinationSources[destinationSources.projectRoot(filepath.Dir(directory))]
+		// If a parent carries the only copy of the files, a separate mapping
+		// of its child could put the session somewhere those files won't land.
+		if targetParent != parent || parent != "" && directory != filepath.Join(moved[parent], workspaceProjectPathKey(strings.TrimPrefix(path, parent+"/"))) {
+			return nil, fmt.Errorf("workspace project destination changes project nesting: %s", directory)
 		}
 	}
 	return projects, nil
 }
 
+func workspaceProjectPathKey(path string) string {
+	if runtime.GOOS == "darwin" {
+		return strings.ToLower(path)
+	}
+	return path
+}
+
+func validWorkspaceProjectPath(root, path string) bool {
+	return cleanRestorePath(path) && path != "/" && !restoreOverlaps(path, root) && !restoreCaseOverlap(path, root)
+}
+
 func validateWorkspaceProjectBindings(m backupManifest) error {
 	ids := make(map[string]bool, len(m.ProjectBindings))
 	for directory, id := range m.ProjectBindings {
-		if !cleanRestorePath(directory) || directory == "/" || restoreOverlaps(directory, m.SourceBridgeHome) || !validID(id) || ids[id] {
+		if !validWorkspaceProjectPath(m.SourceBridgeHome, directory) || !validID(id) || ids[id] {
 			return errors.New("invalid or duplicate checkpoint project binding")
 		}
 		ids[id] = true

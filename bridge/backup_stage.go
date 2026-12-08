@@ -248,7 +248,9 @@ func stageBackup(ctx context.Context, root string, cfg backupConfig, opts backup
 	}
 	for i := range sessions.records {
 		record := &sessions.records[i]
-		record.ProjectID = m.ProjectBindings.projectID(record.WorkingDirectory)
+		if record.ProjectID == "" {
+			record.ProjectID = m.ProjectBindings.projectID(record.WorkingDirectory)
+		}
 	}
 	if err := writeSessionCheckpoint(ctx, filepath.Join(s.stage, "state", sessionCheckpointPath), sessions); err != nil {
 		return cleanup, fmt.Errorf("write workspace session checkpoint: %w", err)

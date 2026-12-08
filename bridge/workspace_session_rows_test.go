@@ -169,30 +169,103 @@ func TestBackupWorkspaceProjectBindingsRejectIdentityCollisions(t *testing.T) {
 	}
 }
 
+func TestBackupWorkspaceProjectIdentityFromCreation(t *testing.T) {
+	base, source, _ := backupRestoreFixture(t)
+	base, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, moved := filepath.Join(base, "project"), filepath.Join(base, "moved")
+	child := filepath.Join(project, "nested")
+	backupFixtureWrite(t, filepath.Join(child, "work.txt"), "working copy")
+	service := workspaceAppService{}
+	binding := bindingFor(mustProfile(t, service.harborService, "Project identity"))
+	startWorkspaceRestoreTestAPI(t, source, harborService{})
+	draft := sessionDraft{Directory: child, Client: "codex", Connection: "local", Profile: &binding}
+	inner, err := service.Create(draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft.Directory = project
+	outer, err := service.Create(draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !validID(inner.ProjectID) || !validID(outer.ProjectID) || inner.ProjectID == outer.ProjectID {
+		t.Fatalf("invalid project IDs from creation: %q / %q", inner.ProjectID, outer.ProjectID)
+	}
+	cfg := defaultBackupConfig()
+	cfg.Repository, cfg.WriterWorkspaceID = filepath.Join(base, "repo"), binding.WorkspaceID
+	manifest := backupManifest{Version: backupManifestVersion, IncludeProjects: true}
+	cleanup, err := stageBackup(t.Context(), source, cfg, backupRunOptions{}, &manifest)
+	defer cleanup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest.ProjectBindings) != 2 || manifest.ProjectBindings[child] != inner.ProjectID ||
+		manifest.ProjectBindings[project] != outer.ProjectID || len(manifest.Projects) != 1 || manifest.Projects[0].ID != outer.ProjectID {
+		t.Fatalf("checkpoint changed identity or duplicated nested files: %+v / %+v", manifest.ProjectBindings, manifest.Projects)
+	}
+	if _, err := restoreWorkspaceProjectBindings(manifest, nil, map[string]string{project: moved, child: filepath.Join(base, "detached")}); err == nil {
+		t.Fatal("restore accepted a binding split from the directory containing its files")
+	}
+	backupFixtureHooks(t, manifest, func(_, payload string) {
+		if err := os.CopyFS(filepath.Dir(payload), os.DirFS(filepath.Dir(manifest.StageHarborPath))); err != nil {
+			t.Fatal(err)
+		}
+	})
+	target := filepath.Join(base, "target")
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", target)
+	if _, err := (harborService{}).RestoreWorkspace(t.Context(), restoreOptions{
+		Confirmed: true, Snapshot: restoreFixtureSnapshot, Repository: cfg.Repository, MapDirs: map[string]string{project: moved},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, original := range []session{inner, outer} {
+		got, err := getSession(original.ID)
+		directory := restoreMappedPath(original.WorkingDirectory, map[string]string{project: moved})
+		if err != nil || got.ProjectID != original.ProjectID || got.WorkingDirectory != directory {
+			t.Fatalf("restore changed the session's project: %+v / %v", got, err)
+		}
+	}
+	if contents := backupFixtureMustRead(t, filepath.Join(moved, "nested", "work.txt")); contents != "working copy" {
+		t.Fatalf("restored wrong project contents: %q", contents)
+	}
+}
+
 func FuzzWorkspaceProjectBindingsSurviveRemap(f *testing.F) {
 	f.Add(uint32(0), uint32(1), uint8(1))
 	f.Add(uint32(2), uint32(2), uint8(3))
+	f.Add(uint32(2), uint32(2), uint8(128))
+	f.Add(uint32(2), uint32(3), uint8(129))
 	base, err := filepath.EvalSymlinks(f.TempDir())
 	if err != nil {
 		f.Fatal(err)
 	}
 	oldRoot := filepath.Join(base, "source")
-	one, two := filepath.Join(oldRoot, "one"), filepath.Join(oldRoot, "two")
+	one := filepath.Join(oldRoot, "one")
 	first, second := strings.Repeat("a", 32), strings.Repeat("b", 32)
-	manifest := backupManifest{ProjectBindings: workspaceProjectBindings{one: first, two: second}}
 	f.Fuzz(func(t *testing.T, firstDestination, secondDestination uint32, nested uint8) {
+		two := filepath.Join(oldRoot, "two")
 		newOne := filepath.Join(base, fmt.Sprint(firstDestination))
 		newTwo := filepath.Join(base, fmt.Sprint(secondDestination))
+		invalid := newOne == newTwo
+		if nested >= 128 {
+			two = filepath.Join(one, "two")
+			newTwo = filepath.Join(newTwo, "two")
+			invalid = firstDestination != secondDestination
+		}
+		manifest := backupManifest{ProjectBindings: workspaceProjectBindings{one: first, two: second}}
 		projectRoots := map[string]string{one: newOne, two: newTwo}
 		bindings, err := restoreWorkspaceProjectBindings(manifest, nil, projectRoots)
-		if newOne == newTwo {
+		if invalid {
 			if err == nil {
-				t.Fatal("two different projects were bound to one path")
+				t.Fatal("remapping merged or detached project bindings")
 			}
 			return
 		}
 		if err != nil || len(bindings) != 2 {
-			t.Fatalf("remapping disjoint projects: %v / %v", bindings, err)
+			t.Fatalf("remapping projects: %v / %v", bindings, err)
 		}
 		for _, example := range []struct{ old, next, id string }{{one, newOne, first}, {two, newTwo, second}} {
 			subdir := strings.Repeat("child/", int(nested%8))

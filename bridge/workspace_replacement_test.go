@@ -8,6 +8,44 @@ import (
 	"testing"
 )
 
+type replacementCredentialReceiver struct {
+	harborService
+	received chan freshRestoreRequest
+}
+
+func (s replacementCredentialReceiver) StartFreshRestore(req freshRestoreRequest) (freshRestoreJobStatus, error) {
+	s.received <- req
+	return freshRestoreJobStatus{JobID: req.OperationID, Phase: freshRestoreChecking}, nil
+}
+
+func TestWorkspaceReplacementForwardsCallerS3CredentialsOnlyForRemoteRead(t *testing.T) {
+	_, root, _ := backupRestoreFixture(t)
+	if err := ensureHome(root); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AWS_SESSION_TOKEN", "replacement-fixture-session")
+	service := replacementCredentialReceiver{received: make(chan freshRestoreRequest, 2)}
+	startWorkspaceRestoreTestAPI(t, root, service)
+	id := strings.Repeat("a", 32)
+	req := freshRestoreRequest{
+		Mode: restoreReplace, OperationID: id, Repository: "s3:https://localhost/bucket/regular-backup",
+		Replacement: &backupReplaceRequest{JobID: id},
+	}
+	if _, err := submitWorkspaceRestore(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if received := <-service.received; received.s3Environment["AWS_SESSION_TOKEN"] != "replacement-fixture-session" {
+		t.Fatal("replacement on a regular S3 repository lost caller credentials")
+	}
+	req.Replacement.RollbackArchiveJobID = strings.Repeat("b", 32)
+	if _, err := submitWorkspaceRestore(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if received := <-service.received; received.s3Environment != nil {
+		t.Fatal("archive restoration unexpectedly passed remote credentials to the service")
+	}
+}
+
 func TestWorkspaceReplacementRetainsArchiveUntilReceiptCommits(t *testing.T) {
 	base, root, _ := backupRestoreFixture(t)
 	if err := ensureHome(root); err != nil {

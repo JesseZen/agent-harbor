@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -366,7 +367,7 @@ func requestWorkspaceRestore(operationID string, submission *workspaceRestoreSub
 func submitWorkspaceRestore(ctx context.Context, req freshRestoreRequest) (freshRestoreJobStatus, error) {
 	submission := workspaceRestoreSubmission{Request: req, Password: req.PasswordFromStdin}
 	archive := req.Replacement != nil && req.Replacement.RollbackArchiveJobID != ""
-	if _, scoped, err := parseWorkspaceS3(req.Repository); err == nil && scoped && !archive {
+	if strings.HasPrefix(req.Repository, "s3:") && !archive {
 		submission.S3Environment = readWorkspaceS3Environment()
 	}
 	job, err := requestWorkspaceRestoreContext(ctx, "", &submission)

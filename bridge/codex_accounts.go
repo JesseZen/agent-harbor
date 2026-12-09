@@ -75,6 +75,10 @@ func renewProfileCodexLogin(ctx context.Context, scope profileClientScope, resul
 }
 
 func syncRenewedCodexLogin(ctx context.Context, env profileClientEnvironment, key string, result *profileAccountResult, projectDir string) error {
+	return syncVerifiedCodexLogin(ctx, env, key, result, projectDir, nil)
+}
+
+func syncVerifiedCodexLogin(ctx context.Context, env profileClientEnvironment, key string, result *profileAccountResult, projectDir string, pinned *codexAuthFile) error {
 	unlock, err := lockCodexAuthCommit(ctx, env.Home)
 	if err != nil {
 		return err
@@ -93,6 +97,9 @@ func syncRenewedCodexLogin(ctx context.Context, env profileClientEnvironment, ke
 		return err
 	}
 	reg.project(auth, result)
+	if pinned != nil && !pinned.same(auth) {
+		return errCodexSwitchGeneration
+	}
 	if auth.row.Key != key {
 		return errors.New("the current Codex login changed during account verification")
 	}
@@ -164,11 +171,21 @@ func refreshCodexAccountSocket(socket, directory, selected string) (string, erro
 }
 
 func refreshCodexAccountWithCheck(ctx context.Context, socket, directory, selected string, check func() error) (string, error) {
+	var quota accountQuota
+	if err := reloadCodexAccount(ctx, socket, directory, selected, check, &quota); err != nil {
+		return "", err
+	}
+	return quotaSummary(quota, selected), nil
+}
+
+// Account switching does not display quota; skip that optional RPC entirely.
+// Explicit quota queries keep the existing best-effort behavior.
+func reloadCodexAccount(ctx context.Context, socket, directory, selected string, check func() error, quota *accountQuota) error {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	rpc, err := connectCodexRPC(ctx, socket)
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer rpc.conn.CloseNow()
 	var started struct {
@@ -177,28 +194,29 @@ func refreshCodexAccountWithCheck(ctx context.Context, socket, directory, select
 		} `json:"thread"`
 	}
 	if err := rpc.call(ctx, "thread/start", map[string]any{"cwd": directory, "ephemeral": true, "config": map[string]any{"features": map[string]bool{"apps": false}}}, &started); err != nil || started.Thread.ID == "" {
-		return "", errors.New("could not prepare the Codex account refresh")
+		return errors.New("could not prepare the Codex account refresh")
 	}
 	if check != nil {
 		if err := check(); err != nil {
-			return "", err
+			return err
 		}
 	}
 	// Codex 0.169 reloads its own auth during this request. This is not an
 	// upstream guarantee; verify the resulting identity before reporting it.
 	if err := rpc.call(ctx, "app/list", map[string]any{"forceRefetch": true, "threadId": started.Thread.ID}, nil); err != nil {
-		return "", err
+		return err
 	}
 	if err := confirmCodexAccount(ctx, rpc, selected); err != nil {
-		return "", err
+		return err
 	}
-	var quota accountQuota
-	quotaCtx, quotaCancel := context.WithTimeout(ctx, 5*time.Second)
-	defer quotaCancel()
-	if err := rpc.call(quotaCtx, "account/rateLimits/read", map[string]bool{"excludeResetCreditDetails": true}, &quota); err != nil {
-		return "Official quota is currently unavailable.", nil
+	if quota != nil {
+		quotaCtx, quotaCancel := context.WithTimeout(ctx, 5*time.Second)
+		defer quotaCancel()
+		if err := rpc.call(quotaCtx, "account/rateLimits/read", map[string]bool{"excludeResetCreditDetails": true}, quota); err != nil {
+			*quota = accountQuota{}
+		}
 	}
-	return quotaSummary(quota, selected), nil
+	return nil
 }
 
 func confirmCodexAccount(ctx context.Context, rpc *codexRPC, selected string) error {
@@ -212,12 +230,19 @@ func confirmCodexAccount(ctx context.Context, rpc *codexRPC, selected string) er
 	if err := rpc.call(ctx, "accountSession/list", map[string]bool{"refreshWorkspaceMetadata": false}, &state); err != nil {
 		return err
 	}
+	active := ""
 	for _, account := range state.Sessions {
-		if account.Active && account.UserID+"::"+account.WorkspaceID == selected {
-			return nil
+		if account.Active {
+			if active != "" {
+				return errors.New("Codex reported more than one active account")
+			}
+			active = account.UserID + "::" + account.WorkspaceID
 		}
 	}
-	return errors.New("Codex did not confirm the selected account")
+	if active == "" || active != selected {
+		return errors.New("Codex did not confirm the selected account")
+	}
+	return nil
 }
 
 // Kept for source compatibility; mutations require an explicit Profile binding.

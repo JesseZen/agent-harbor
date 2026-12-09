@@ -1,0 +1,160 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"time"
+)
+
+// Only explicit pooled attachments can share an account refresh. PID, socket
+// path, and even device/inode may be reused; never coalesce private/old records.
+func groupCodexRefreshSessions(live []session) [][]session {
+	type bucket struct {
+		profile                         profileBinding
+		pid                             int
+		generation, socket, inode, home string
+	}
+	var groups [][]session
+	index := make(map[bucket]int)
+	for _, s := range live {
+		if s.CodexPoolGeneration != "" && s.CodexServerPID > 1 && s.CodexServerSocketID != "" &&
+			filepath.IsAbs(s.CodexServerSocket) && filepath.IsAbs(s.CodexHome) && s.Profile != nil &&
+			s.Profile.Client == "codex" && s.Profile.ProfileID != "" && s.Profile.WorkspaceID != "" && s.Profile.EnvironmentID != "" {
+			key := bucket{*s.Profile, s.CodexServerPID, s.CodexPoolGeneration, s.CodexServerSocket, s.CodexServerSocketID, s.CodexHome}
+			if i, ok := index[key]; ok {
+				groups[i] = append(groups[i], s)
+				continue
+			}
+			index[key] = len(groups)
+		}
+		groups = append(groups, []session{s})
+	}
+	return groups
+}
+
+func checkCodexRefreshGroup(ctx context.Context, members []session) error {
+	live, err := checkManagedSessionsIdle(ctx, members, "the live account refresh is not confirmed")
+	if err != nil {
+		return err
+	}
+	if len(live) != len(members) || len(members) == 0 {
+		return errors.New("a window closed or changed before its live account refresh was confirmed")
+	}
+	if members[0].CodexPoolGeneration != "" {
+		if verifyCodexPoolMembers(members) {
+			return nil
+		}
+	} else if len(members) == 1 && verifyCodexServer(members[0]) {
+		return nil
+	}
+	return errors.New("the App Server or its attached windows could not be verified; reopen the same Conversation")
+}
+
+func usableCodexSwitchGrant(auth codexAuthFile, selected string) bool {
+	// Leave time for the next bounded App Server call. Opaque access tokens
+	// carry no expiry proof; one server may attempt renewal, not a whole pool.
+	return auth.info != nil && auth.row.Key == selected && auth.row.Expires != nil &&
+		*auth.row.Expires > time.Now().Add(45*time.Second).Unix()
+}
+
+func rotatedCodexSwitchGrant(before, after codexAuthFile) bool {
+	refresh := func(auth codexAuthFile) string {
+		var doc struct {
+			Tokens struct {
+				Refresh string `json:"refresh_token"`
+			}
+		}
+		if json.Unmarshal(auth.data, &doc) != nil {
+			return ""
+		}
+		return doc.Tokens.Refresh
+	}
+	a, b := refresh(before), refresh(after)
+	return before.accessToken != after.accessToken && a != "" && b != "" && a != b
+}
+
+var errCodexSwitchGeneration = errors.New("the selected credential changed or its usable lifetime could not be verified; no further App Server was refreshed")
+
+// Caller holds the Profile launch/mutation lock. Only the first bucket may
+// consume an expiring grant. Every subsequent bucket must see that exact
+// on-disk generation (identity, bytes and inode), not just the same account.
+// check proves all current members idle and attached, refresh calls its guard
+// immediately before mutating the server, and the result is rechecked afterward.
+func switchCodexRefreshGroups(live []session, path, selected string, initial codexAuthFile, check func([]session) error, refresh func(session, func() error) error) ([]accountSessionOutcome, codexAuthFile) {
+	out := make([]accountSessionOutcome, len(live))
+	positions := make(map[string]int, len(live))
+	valid := initial.info != nil && selected != "" && initial.row.Key == selected
+	for i, s := range live {
+		out[i] = accountSessionOutcome{ID: s.ID, Name: s.Name, State: "not confirmed", Detail: "Window or selected login identity is ambiguous."}
+		if _, duplicate := positions[s.ID]; duplicate || s.ID == "" {
+			valid = false
+		}
+		positions[s.ID] = i
+	}
+	if !valid {
+		return out, initial
+	}
+	pinned := initial
+	var stop error
+	for i, members := range groupCodexRefreshSessions(live) {
+		guard := func() error {
+			if err := check(members); err != nil {
+				return err
+			}
+			if pinned.verify(path) != nil || i != 0 && !usableCodexSwitchGrant(pinned, selected) {
+				return errCodexSwitchGeneration
+			}
+			return nil
+		}
+		err := stop
+		if err == nil {
+			err = guard()
+		}
+		if err == nil {
+			err = refresh(members[0], guard)
+		}
+		if err == nil {
+			err = check(members)
+		}
+		if err == nil {
+			after, readErr := readCodexAuthFile(path)
+			switch {
+			case readErr != nil || !usableCodexSwitchGrant(after, selected):
+				err = errCodexSwitchGeneration
+			case pinned.same(after):
+			case i == 0 && !usableCodexSwitchGrant(initial, selected) && rotatedCodexSwitchGrant(initial, after):
+				pinned = after
+			default:
+				err = errCodexSwitchGeneration
+			}
+		}
+		for _, s := range members {
+			o := &out[positions[s.ID]]
+			if err != nil {
+				o.Detail = err.Error()
+			} else {
+				o.State, o.Detail = "switched", "Selected login verified in this window's attached App Server."
+			}
+		}
+		if i == 0 && err != nil {
+			stop = errors.New("the first App Server did not prove the selected login and credential; remaining servers were not refreshed")
+		}
+		if errors.Is(err, errCodexSwitchGeneration) {
+			stop = err
+		}
+	}
+	if pinned.verify(path) != nil {
+		invalidateCodexAdoptions(out)
+	}
+	return out, pinned
+}
+
+func invalidateCodexAdoptions(out []accountSessionOutcome) {
+	for i := range out {
+		if out[i].State == "switched" {
+			out[i].State, out[i].Detail = "not confirmed", errCodexSwitchGeneration.Error()
+		}
+	}
+}

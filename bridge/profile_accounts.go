@@ -503,7 +503,7 @@ func switchProfileCodexLogin(ctx context.Context, scope profileClientScope, req 
 		return errors.New("switch requires one complete account_key")
 	}
 	unchanged, err = commitCodexAccountSwitch(ctx, env, req, selected, mask, projectDir)
-	_, readErr := readProfileAccounts(env, result)
+	initial, readErr := readProfileAccounts(env, result)
 	if err != nil || readErr != nil {
 		return errors.Join(err, readErr)
 	}
@@ -514,16 +514,32 @@ func switchProfileCodexLogin(ctx context.Context, scope profileClientScope, req 
 	if result.State == "expired" && len(live) == 0 {
 		return renewProfileCodexLogin(ctx, scope, result, false, projectDir)
 	}
-	for _, s := range live {
-		result.Sessions = append(result.Sessions, applyRunningCodexLogin(ctx, s, *result))
+	if len(live) == 0 {
+		return nil
 	}
-	if len(live) > 0 {
-		if err := syncRenewedCodexLogin(ctx, env, selected, result, projectDir); err != nil {
-			return err
+	var pinned *codexAuthFile
+	if slices.ContainsFunc(live, func(s session) bool { return s.CodexPoolGeneration != "" }) {
+		var after codexAuthFile
+		result.Sessions, after = switchCodexRefreshGroups(live, filepath.Join(env.Home, "auth.json"), selected, initial,
+			func(group []session) error { return checkCodexRefreshGroup(ctx, group) },
+			func(s session, guard func() error) error {
+				return reloadCodexAccount(ctx, s.CodexServerSocket, s.WorkingDirectory, selected, guard, nil)
+			})
+		pinned = &after
+	} else {
+		for _, s := range live {
+			result.Sessions = append(result.Sessions, applyRunningCodexLogin(ctx, s, *result))
 		}
-		if result.State != "selected" {
-			return errCodexLoginNotRenewed
+	}
+	if err := syncVerifiedCodexLogin(ctx, env, selected, result, projectDir, pinned); err != nil {
+		if pinned != nil {
+			invalidateCodexAdoptions(result.Sessions)
 		}
+		return err
+	}
+	if result.State != "selected" {
+		invalidateCodexAdoptions(result.Sessions)
+		return errCodexLoginNotRenewed
 	}
 	return nil
 }

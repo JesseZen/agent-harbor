@@ -22,12 +22,12 @@ import (
 // exclusive flock is the irreversible, race-free transition to draining.
 type codexPoolMember struct{ Session, Run string }
 type codexPoolOwner struct {
-	Generation, Directory, Socket, SocketID string
-	Keeper, PID                             int
+	Generation, Directory, Socket, SocketID, BinaryID string
+	Keeper, PID                                       int
 }
 type codexPoolKeeperSpec struct {
-	Generation, Directory, Binary, CWD string
-	Settings                           []string
+	Generation, Directory, Binary, CWD, BinaryID string
+	Settings                                     []string
 }
 
 func poolDigestOK(key string) bool {
@@ -38,7 +38,7 @@ func poolGenerationOK(path, gen string) bool {
 	return validID(gen) && filepath.IsAbs(path) && filepath.Base(path) == "generation-"+gen && poolDigestOK(filepath.Base(filepath.Dir(path))) && filepath.Base(filepath.Dir(filepath.Dir(path))) == "codex-pools-v1"
 }
 func (o codexPoolOwner) live() bool {
-	if !poolGenerationOK(o.Directory, o.Generation) || o.Keeper <= 1 || o.PID <= 1 || o.SocketID == "" || codexSocketIdentity(o.Socket) != o.SocketID {
+	if o.BinaryID == "" || !poolGenerationOK(o.Directory, o.Generation) || o.Keeper <= 1 || o.PID <= 1 || o.SocketID == "" || codexSocketIdentity(o.Socket) != o.SocketID {
 		return false
 	}
 	for _, pid := range []int{o.Keeper, o.PID} {
@@ -133,11 +133,26 @@ func runCodexPoolKeeper(args []string) error {
 		return err
 	}
 	defer f.Close()
-	s, err := startCodexServerIn(q.Binary, q.Settings, q.CWD, os.Environ(), q.Directory, true)
+	pinned, err := os.Open(q.Binary)
 	if err != nil {
 		return err
 	}
-	owner := codexPoolOwner{q.Generation, q.Directory, s.socket, s.socketID, os.Getpid(), s.pid}
+	defer pinned.Close()
+	actual, err := poolExecutableFingerprint(pinned)
+	if err != nil || actual != q.BinaryID {
+		return errors.New("Codex binary changed before daemon startup")
+	}
+	s, err := startCodexServerIn(q.Binary, q.Settings, q.CWD, os.Environ(), q.Directory, pinned)
+	if err != nil {
+		return err
+	}
+	native, err := os.Stat(fmt.Sprintf("/proc/%d/exe", s.pid))
+	checked, e := pinned.Stat()
+	if err != nil || e != nil || !os.SameFile(checked, native) {
+		s.Close()
+		return errors.New("Codex daemon does not execute the pinned binary")
+	}
+	owner := codexPoolOwner{q.Generation, q.Directory, s.socket, s.socketID, actual, os.Getpid(), s.pid}
 	if err = json.NewEncoder(os.Stdout).Encode(owner); err != nil {
 		s.Close()
 		return err
@@ -163,7 +178,19 @@ func runCodexPoolKeeper(args []string) error {
 		}
 	}
 }
-func acquireCodexPool(ctx context.Context, root, key, binary, directory string, settings, env []string, member codexPoolMember) (out *ownedCodexServer, err error) {
+func acquireCodexPool(ctx context.Context, root, key, binary, directory string, settings, env []string, member codexPoolMember, expected ...string) (out *ownedCodexServer, err error) {
+	var id string
+	switch len(expected) {
+	case 0:
+		_, id, err = poolBinaryIdentity(binary)
+		if err != nil {
+			return nil, err
+		}
+	case 1:
+		id = expected[0]
+	default:
+		return nil, errors.New("ambiguous pool executable identity")
+	}
 	if !poolDigestOK(key) || member.Session == "" || member.Run == "" || !filepath.IsAbs(root) {
 		return nil, errors.New("invalid Codex pool admission")
 	}
@@ -193,6 +220,16 @@ func acquireCodexPool(ctx context.Context, root, key, binary, directory string, 
 		return nil, err
 	}
 	var lease *os.File
+	if err == nil && o.BinaryID != id {
+		return nil, errors.New("published Codex daemon binary differs from admission")
+	}
+	if err == nil && !o.live() {
+		// Lost permission or missing socket evidence is NOT proof a live generation died.
+		f, e := readProcessFacts(o.PID)
+		if !errors.Is(e, errProcessGone) && (e != nil || f.Variables[codexPoolGenerationEnv] == o.Generation) {
+			return nil, errors.New("cannot safely retire the previous Codex daemon generation")
+		}
+	}
 	if err == nil && o.live() {
 		lease, err = poolSharedLease(o.Directory, false)
 		if err != nil && !errors.Is(err, syscall.EWOULDBLOCK) && !os.IsNotExist(err) {
@@ -220,7 +257,7 @@ func acquireCodexPool(ctx context.Context, root, key, binary, directory string, 
 		if e != nil {
 			return nil, e
 		}
-		o, e = spawnPoolKeeper(ctx, codexPoolKeeperSpec{gen, dir, binary, directory, settings}, env)
+		o, e = spawnPoolKeeper(ctx, codexPoolKeeperSpec{gen, dir, binary, directory, id, settings}, env)
 		if e == nil {
 			e = writeRestoreJSON(filepath.Join(keyDir, "current.json"), o)
 		}

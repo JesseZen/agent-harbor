@@ -124,6 +124,12 @@ func (r *codexPoolRelay) serveTUI(w http.ResponseWriter, req *http.Request) {
 	r.relays.Add(1)
 	r.mu.Unlock()
 	defer r.relays.Done()
+	clientExe, ce := os.Stat("/proc/" + strconv.Itoa(peer) + "/exe")
+	daemonExe, de := os.Stat("/proc/" + strconv.Itoa(r.owner.PID) + "/exe")
+	if ce != nil || de != nil || !os.SameFile(clientExe, daemonExe) {
+		http.Error(w, "Codex executable changed", 403)
+		return
+	}
 	f, e := readProcessFacts(peer)
 	if e != nil || f.Executable != r.binary || f.Variables["AGENT_HARBOR_SESSION_ID"] != r.member.Session || f.Variables["AH_SESSION_RUN_TOKEN"] != r.member.Run ||
 		!r.owner.live() || req.Method != "GET" || !strings.EqualFold(req.Header.Get("Upgrade"), "websocket") {

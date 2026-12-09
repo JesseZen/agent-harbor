@@ -48,16 +48,16 @@ func codexSocketIdentity(path string) string {
 }
 
 func startOwnedCodexServer(binary string, settings []string, directory string, env []string) (*ownedCodexServer, error) {
-	return startCodexServerIn(binary, settings, directory, env, profileSocketParent(env), false)
+	return startCodexServerIn(binary, settings, directory, env, profileSocketParent(env), nil)
 }
 
-func startCodexServerIn(binary string, settings []string, directory string, env []string, parent string, pooled bool) (*ownedCodexServer, error) {
+func startCodexServerIn(binary string, settings []string, directory string, env []string, parent string, pinned *os.File) (*ownedCodexServer, error) {
 	tmp, err := os.MkdirTemp(parent, "ah-codex-")
 	if err != nil {
 		return nil, errors.New("could not create the private Codex App Server directory")
 	}
 	s := &ownedCodexServer{directory: tmp, socket: filepath.Join(tmp, "rpc.sock"), done: make(chan error, 1)}
-	if pooled && len(s.socket) >= 100 {
+	if pinned != nil && len(s.socket) >= 100 {
 		s.socketDir, err = os.Open(tmp)
 		if err != nil {
 			_ = os.RemoveAll(tmp)
@@ -68,7 +68,11 @@ func startCodexServerIn(binary string, settings []string, directory string, env 
 	args := codexDaemonArgs("unix://"+s.socket, settings)
 	s.cmd = exec.Command(binary, args...)
 	s.cmd.Dir, s.cmd.Env = directory, env
-	if pooled {
+	if pinned != nil {
+		// Linux resolves /proc/self/fd/3 after exec.Cmd has installed ExtraFiles.
+		// Replacing the original installation path cannot swap the executable.
+		s.cmd.Path = "/proc/self/fd/3"
+		s.cmd.ExtraFiles = []*os.File{pinned}
 		setPooledChildDeathSignal(s.cmd)
 	}
 	if err := s.cmd.Start(); err != nil {

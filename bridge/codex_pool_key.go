@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 const codexPoolOptIn = "AGENT_HARBOR_EXPERIMENTAL_CODEX_DAEMON_POOL"
@@ -41,6 +42,11 @@ func codexPoolDigest(k codexPoolKey) (string, error) {
 		k.Binary == "" || k.BinaryID == "" || k.WorkingDirectory == "" || k.CodexHome == "" || k.SQLiteHome == "" || k.Route == "" || k.ConfigDigest == "" || k.EnvDigest == "" {
 		return "", errors.New("incomplete Codex pool key")
 	}
+	for _, value := range append([]string{k.Profile.WorkspaceID, k.Profile.ProfileID, k.Profile.EnvironmentID, k.Profile.Client, k.Binary, k.BinaryID, k.WorkingDirectory, k.CodexHome, k.SQLiteHome, k.Route, k.ConfigDigest, k.EnvDigest}, k.Settings...) {
+		if !utf8.ValidString(value) {
+			return "", errors.New("non-UTF-8 Codex pool input")
+		}
+	}
 	return codexPoolHash(k)
 }
 
@@ -54,24 +60,27 @@ func poolBinaryIdentity(binary string) (string, string, error) {
 		return "", "", err
 	}
 	defer f.Close()
+	id, err := poolExecutableFingerprint(f)
+	return path, id, err
+}
+
+// Hash the descriptor, not a second lookup of its filename.
+func poolExecutableFingerprint(f *os.File) (string, error) {
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() {
-		return "", "", errors.New("not a regular Codex binary")
+		return "", errors.New("not a regular Codex binary")
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
-		return "", "", errors.New("unsupported executable identity")
+		return "", errors.New("unsupported executable identity")
 	}
-	// Include content, not just a mutable version string or an update path.
-	hash := sha256.New()
-	if _, err = io.Copy(hash, f); err != nil {
-		return "", "", err
+	h := sha256.New()
+	_, err = io.Copy(h, io.NewSectionReader(f, 0, info.Size()))
+	after, e := f.Stat()
+	if err != nil || e != nil || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) {
+		return "", errors.New("Codex binary changed during fingerprinting")
 	}
-	after, err := os.Stat(path)
-	if err != nil || !os.SameFile(info, after) || info.Size() != after.Size() || !info.ModTime().Equal(after.ModTime()) {
-		return "", "", errors.New("Codex binary changed during fingerprinting")
-	}
-	return path, fmt.Sprintf("%d:%d:%x", st.Dev, st.Ino, hash.Sum(nil)), nil
+	return fmt.Sprintf("%d:%d:%x", st.Dev, st.Ino, h.Sum(nil)), nil
 }
 
 func poolPhysicalDirectory(path string) (string, error) {
@@ -102,7 +111,7 @@ func neutralCodexPoolEnvironment(src []string) ([]string, error) {
 			k == "AGENT_HARBOR_SESSION_ID", k == workspacePaneLaunchEnv, k == primarySelectionSocket, k == "PWD", k == "OLDPWD", k == "SHLVL", k == "_":
 			continue
 		}
-		if seen[k] {
+		if !utf8.ValidString(v) || seen[k] {
 			return nil, errors.New("ambiguous daemon environment")
 		}
 		seen[k] = true
@@ -170,7 +179,7 @@ func codexServerForRun(s session, env profileClientEnvironment, binary string, s
 	reason := ""
 	switch {
 	case runtime.GOOS != "linux":
-		reason = "pool ownership is qualified on Linux only"
+		return nil, fmt.Errorf("%w: %s=1 requires Linux kernel process-ownership and child-death evidence; unset it to use private App Servers on %s", errCodexPool, codexPoolOptIn, runtime.GOOS)
 	case needsThreadProof:
 		reason = "reviewed resume needs private thread ownership"
 	case harborStatusLineSelected(s):
@@ -222,7 +231,7 @@ func codexServerForRun(s session, env profileClientEnvironment, binary string, s
 	if err != nil {
 		return nil, errors.Join(errCodexPool, err)
 	}
-	pooled, err := acquireCodexPool(ctx, env.Runtime, digest, key.Binary, s.WorkingDirectory, settings, daemonEnv, codexPoolMember{s.ID, token})
+	pooled, err := acquireCodexPool(ctx, env.Runtime, digest, key.Binary, s.WorkingDirectory, settings, daemonEnv, codexPoolMember{s.ID, token}, key.BinaryID)
 	if err != nil {
 		return nil, errors.Join(errCodexPool, err)
 	}

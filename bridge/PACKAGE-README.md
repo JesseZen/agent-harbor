@@ -193,6 +193,7 @@ New Native and signed-in Magpie Codex sessions automatically use a private
 official App Server. No configuration or version allowlist is required.
 Independent Magpie API sessions keep their provider and do not participate.
 If the server does not start, Codex still opens with its original settings.
+An [experimental Linux pooling mode](../docs/codex-daemon-pool.md) is opt-in and has stricter admission, failure and recovery rules.
 
 Wait for the Accounts result before sending another prompt. It shows the saved
 Profile login and whether each affected window confirmed the switch. An idle

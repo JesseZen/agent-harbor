@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,6 +38,7 @@ func p3PropDaemon(endpoint string) int {
 		return 2
 	}
 	defer l.Close()
+	var mounted sync.Map
 	e = http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := websocket.Accept(w, r, nil)
 		if err != nil {
@@ -56,8 +58,11 @@ func p3PropDaemon(endpoint string) int {
 			}
 			if len(q.ID) > 0 {
 				result := map[string]any{"pid": os.Getpid()}
-				if q.Method == "thread/read" && q.Params.ThreadID == "sibling-uuid" {
-					result = map[string]any{"thread": map[string]any{"id": "sibling-uuid", "status": map[string]any{"type": "idle"}}}
+				if q.Method == "thread/resume" && q.Params.ThreadID != "" {
+					mounted.Store(q.Params.ThreadID, true)
+				}
+				if _, ok := mounted.Load(q.Params.ThreadID); ok && (q.Method == "thread/read" || q.Method == "thread/resume") {
+					result = map[string]any{"thread": map[string]any{"id": q.Params.ThreadID, "status": map[string]any{"type": "idle"}}}
 				}
 				if wsjson.Write(r.Context(), c, map[string]any{"id": q.ID, "result": result}) != nil {
 					return
@@ -69,6 +74,11 @@ func p3PropDaemon(endpoint string) int {
 		return 1
 	}
 	return 0
+}
+
+func p3PropThread(id string) string {
+	h := sha256.Sum256([]byte(id))
+	return fmt.Sprintf("11111111-1111-4111-8111-%x", h[:6])
 }
 
 // Synthetic TUI runs in a separate process. The kernel peer PID, executable,
@@ -94,6 +104,16 @@ func TestP3PropClient(t *testing.T) {
 	}
 	if e = wsjson.Read(ctx, c, &reply); e != nil {
 		t.Fatal(e)
+	}
+	thread := p3PropThread(os.Getenv("AGENT_HARBOR_SESSION_ID"))
+	if e = wsjson.Write(ctx, c, map[string]any{"id": 2, "method": "thread/resume", "params": map[string]string{"threadId": thread}}); e != nil {
+		t.Fatal(e)
+	}
+	var mounted struct {
+		Result struct{ Thread struct{ ID string } }
+	}
+	if e = wsjson.Read(ctx, c, &mounted); e != nil || mounted.Result.Thread.ID != thread {
+		t.Fatalf("fixture pane did not mount its own thread: %v", e)
 	}
 	fmt.Println("P3-READY", reply.Result.PID)
 	_, _ = io.Copy(io.Discard, os.Stdin)
@@ -214,6 +234,15 @@ func TestP3PoolLeaseInterleavings(t *testing.T) {
 		a := members[i].lease
 		members[i] = p3PropMount(t, bin, env, ids[i], a, profile, root)
 	}
+	// A separate runner process acquires the same key, then exits without
+	// releasing its claim in Go. The gate/lease must be kernel backed.
+	external := exec.CommandContext(ctx, bin, "-test.run=^TestP3ExternalRunnerHelper$")
+	external.Env = append(append([]string(nil), env...), "HARBOR_TEST_P3_RUNNER_ROOT="+root, "HARBOR_TEST_P3_RUNNER_KEY="+key(0))
+	output, exitErr := external.CombinedOutput()
+	var exited *exec.ExitError
+	if !errors.As(exitErr, &exited) || exited.ExitCode() != 68 || strings.TrimSpace(string(output)) != "P3-OTHER "+members[0].lease.poolGeneration+" "+strconv.Itoa(members[0].lease.pid) {
+		t.Fatalf("separate abruptly exiting runner did not share verified owner: %q, %v", output, exitErr)
+	}
 	// Make a real lock deadline compete with healthy existing leases.
 	lock, err := openRestoreLock(filepath.Join(root, "codex-pools-v1", key(0), "gate"), false)
 	if err != nil {
@@ -254,6 +283,7 @@ func TestP3PoolLeaseInterleavings(t *testing.T) {
 		}
 		// A real successful server read coexists with *no* evidence which
 		// window mounted this UUID. The B1 production gate must disagree.
+		sibling := p3PropThread(all[1].ID)
 		rpc, err := connectCodexRPC(ctx, all[0].CodexServerSocket)
 		if err != nil {
 			t.Fatal(err)
@@ -264,12 +294,12 @@ func TestP3PoolLeaseInterleavings(t *testing.T) {
 				Status struct{ Type string }
 			}
 		}
-		err = rpc.call(ctx, "thread/read", map[string]any{"threadId": "sibling-uuid"}, &body)
+		err = rpc.call(ctx, "thread/read", map[string]any{"threadId": sibling}, &body)
 		_ = rpc.conn.CloseNow()
-		if err != nil || body.Thread.ID != "sibling-uuid" || body.Thread.Status.Type != "idle" {
+		if err != nil || body.Thread.ID != sibling || body.Thread.Status.Type != "idle" {
 			t.Fatal("sibling thread was not visible in fixture")
 		}
-		if e := verifyLoadedCodexThread(ctx, all[0], "sibling-uuid"); e == nil {
+		if e := verifyLoadedCodexThread(ctx, all[0], sibling); e == nil {
 			t.Fatal("shared server's idle thread/read falsely proved this pane mounted its sibling UUID")
 		}
 		impostor := all[0]
@@ -369,4 +399,29 @@ func TestP3ReviewedAndStatusLineRemainPrivate(t *testing.T) {
 		ids[srv.pid] = true
 	}
 	t.Log("six simultaneous reviewed/statusline windows remained private with pooling enabled")
+}
+
+// Exercised only as a distinct OS runner. Exit immediately to model a runner
+// crash without invoking Go defers; the parent's test checks surviving peers.
+func TestP3ExternalRunnerHelper(t *testing.T) {
+	root := os.Getenv("HARBOR_TEST_P3_RUNNER_ROOT")
+	if root == "" {
+		t.Skip("subprocess helper")
+	}
+	b, e := os.Executable()
+	if e != nil {
+		t.Fatal(e)
+	}
+	b, e = filepath.EvalSymlinks(b)
+	if e != nil {
+		t.Fatal(e)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	lease, e := acquireCodexPool(ctx, root, os.Getenv("HARBOR_TEST_P3_RUNNER_KEY"), b, root, nil, os.Environ(), codexPoolMember{"external", "abandoned"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	fmt.Println("P3-OTHER", lease.poolGeneration, lease.pid)
+	os.Exit(68)
 }

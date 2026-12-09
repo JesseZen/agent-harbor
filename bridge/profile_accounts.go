@@ -616,9 +616,26 @@ func checkManagedSessionsIdle(ctx context.Context, sessions []session, refusalSu
 		return nil, fmt.Errorf("%s: Herdr activity is unavailable; %s", views[0].Name, refusalSuffix)
 	}
 	observed := make(map[int]herdrAgent)
+	byPane := make(map[string]int, len(views))
+	for i, v := range views {
+		if _, duplicate := byPane[v.HerdrPane]; duplicate {
+			byPane[v.HerdrPane] = -1
+		} else {
+			byPane[v.HerdrPane] = i
+		}
+	}
 	for _, agent := range agents {
-		if index := verifiedForegroundRun(ctx, socket, identity, agent, views); index >= 0 {
-			observed[index] = agent
+		i, ok := byPane[agent.Pane]
+		if !ok {
+			continue
+		}
+		if i == -1 {
+			i = verifiedForegroundRun(ctx, socket, identity, agent, views) // retain ambiguous-record rejection
+		} else if verifiedForegroundRun(ctx, socket, identity, agent, views[i:i+1]) != 0 {
+			continue
+		}
+		if i >= 0 {
+			observed[i] = agent
 		}
 	}
 	var live []session

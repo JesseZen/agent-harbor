@@ -110,3 +110,39 @@ func TestPooledSwitchSkipsUnusedQuotaRPC(t *testing.T) {
 		t.Fatalf("unexpected grouped RPC calls: %v", methods)
 	}
 }
+
+func TestPooledSwitchDoesNotElectAnEndpointlessWindow(t *testing.T) {
+	for _, oldFirst := range []bool{true, false} {
+		path := filepath.Join(t.TempDir(), "auth.json")
+		writeAccountFixture(t, path, codexFixtureCredential("user", "account", "fixture", 4102444800))
+		auth, err := readCodexAuthFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		live := []session{{ID: "old"}, {ID: "pooled", CodexPoolGeneration: "pooled"}}
+		if !oldFirst {
+			slices.Reverse(live)
+		}
+		count := 0
+		out, _ := switchCodexRefreshGroups(live, path, "user::account", auth, func(m []session) error {
+			if m[0].ID == "old" {
+				return checkCodexRefreshGroup(t.Context(), m)
+			}
+			return nil
+		}, func(s session, guard func() error) error {
+			if err := guard(); err != nil {
+				return err
+			}
+			count++
+			return nil
+		})
+		for _, o := range out {
+			if (o.State == "switched") != (o.ID == "pooled") {
+				t.Errorf("old first %t, unexpected %+v", oldFirst, o)
+			}
+		}
+		if count != 1 {
+			t.Errorf("old first %t, refresh calls %d, want one", oldFirst, count)
+		}
+	}
+}

@@ -34,19 +34,41 @@ func groupCodexRefreshSessions(live []session) [][]session {
 	return groups
 }
 
+// A legacy/in-process window without any live account endpoint cannot issue
+// our RPC or consume our leader attempt. It still gets its own explicit result.
+var errNoCodexRefreshEndpoint = errors.New("no live App Server for this window; reopen the same Conversation")
+
 func checkCodexRefreshGroup(ctx context.Context, members []session) error {
-	live, err := checkManagedSessionsIdle(ctx, members, "the live account refresh is not confirmed")
-	if err != nil {
-		return err
+	if len(members) == 0 {
+		return errors.New("missing App Server members")
 	}
-	if len(live) != len(members) || len(members) == 0 {
-		return errors.New("a window closed or changed before its live account refresh was confirmed")
+	s := members[0]
+	if s.CodexPoolGeneration == "" && len(members) == 1 &&
+		(s.CodexServerPID <= 1 || s.CodexServerSocket == "" || s.CodexServerSocketID == "" || !processGroupActive(s.ProcessGroup)) {
+		return errNoCodexRefreshEndpoint
 	}
-	if members[0].CodexPoolGeneration != "" {
+	socket, _, err := sessionDiscoverySocket(ctx)
+	if err != nil || socket == "" {
+		return errors.New("Herdr window activity could not be verified")
+	}
+	instance := socketIdentity(socket)
+	// The initial Profile preflight already enumerated all panes. Do not
+	// enumerate every pane again for every bucket when rechecking a member.
+	for _, member := range members {
+		if instance == "" || socket != member.HerdrSocket || instance != member.HerdrSocketIdentity {
+			return errors.New("the window's Herdr instance changed")
+		}
+		pane, err := readPaneReadySnapshot(ctx, socket, member.HerdrPane)
+		if err != nil || pane.LaunchPending || (pane.Activity != "idle" && pane.Activity != "done") ||
+			verifiedForegroundRun(ctx, socket, instance, pane.herdrAgent, []sessionView{{session: member}}) < 0 {
+			return errors.New("a window is no longer verified idle")
+		}
+	}
+	if s.CodexPoolGeneration != "" {
 		if verifyCodexPoolMembers(members) {
 			return nil
 		}
-	} else if len(members) == 1 && verifyCodexServer(members[0]) {
+	} else if len(members) == 1 && verifyCodexServer(s) {
 		return nil
 	}
 	return errors.New("the App Server or its attached windows could not be verified; reopen the same Conversation")
@@ -97,13 +119,16 @@ func switchCodexRefreshGroups(live []session, path, selected string, initial cod
 		return out, initial
 	}
 	pinned := initial
+	allowRotation := !usableCodexSwitchGrant(initial, selected)
+	leaderPending := true
 	var stop error
-	for i, members := range groupCodexRefreshSessions(live) {
+	for _, members := range groupCodexRefreshSessions(live) {
+		leader := leaderPending
 		guard := func() error {
 			if err := check(members); err != nil {
 				return err
 			}
-			if pinned.verify(path) != nil || i != 0 && !usableCodexSwitchGrant(pinned, selected) {
+			if pinned.verify(path) != nil || !leader && !usableCodexSwitchGrant(pinned, selected) {
 				return errCodexSwitchGeneration
 			}
 			return nil
@@ -112,7 +137,9 @@ func switchCodexRefreshGroups(live []session, path, selected string, initial cod
 		if err == nil {
 			err = guard()
 		}
+		noEndpoint := errors.Is(err, errNoCodexRefreshEndpoint)
 		if err == nil {
+			leaderPending = false // never retry an attempted redemption on another server
 			err = refresh(members[0], guard)
 		}
 		if err == nil {
@@ -124,7 +151,7 @@ func switchCodexRefreshGroups(live []session, path, selected string, initial cod
 			case readErr != nil || !usableCodexSwitchGrant(after, selected):
 				err = errCodexSwitchGeneration
 			case pinned.same(after):
-			case i == 0 && !usableCodexSwitchGrant(initial, selected) && rotatedCodexSwitchGrant(initial, after):
+			case leader && allowRotation && rotatedCodexSwitchGrant(initial, after):
 				pinned = after
 			default:
 				err = errCodexSwitchGeneration
@@ -138,7 +165,7 @@ func switchCodexRefreshGroups(live []session, path, selected string, initial cod
 				o.State, o.Detail = "switched", "Selected login verified in this window's attached App Server."
 			}
 		}
-		if i == 0 && err != nil {
+		if leader && err != nil && !noEndpoint {
 			stop = errors.New("the first App Server did not prove the selected login and credential; remaining servers were not refreshed")
 		}
 		if errors.Is(err, errCodexSwitchGeneration) {

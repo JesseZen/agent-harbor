@@ -13,7 +13,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	if len(os.Args) > 1 && os.Args[1] == attachedClientCommand {
+	if len(os.Args) > 1 && (os.Args[1] == attachedClientCommand || os.Args[1] == "_codex-pool-keeper") {
 		os.Exit(main1(os.Args[1:]))
 	}
 	if pidFile := os.Getenv("AH_MANAGED_READY_FIXTURE"); pidFile != "" {

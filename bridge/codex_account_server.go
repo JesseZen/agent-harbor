@@ -22,12 +22,16 @@ import (
 // Each eligible session owns a private official App Server. Its socket is
 // published only in that run's Harbor record, never in the user's Codex config.
 type ownedCodexServer struct {
-	cmd       *exec.Cmd
-	directory string
-	socket    string
-	socketID  string
-	done      chan error
-	closeOnce sync.Once
+	cmd                                                  *exec.Cmd
+	directory                                            string
+	socket                                               string
+	socketID                                             string
+	done                                                 chan error
+	closeOnce                                            sync.Once
+	pid                                                  int
+	poolGeneration, poolDirectory, poolProbe, poolTarget string
+	member                                               *codexPoolRelay
+	release                                              func()
 }
 
 func codexSocketIdentity(path string) string {
@@ -48,13 +52,17 @@ func startOwnedCodexServer(binary string, settings []string, directory string, e
 		return nil, errors.New("could not create the private Codex App Server directory")
 	}
 	s := &ownedCodexServer{directory: tmp, socket: filepath.Join(tmp, "rpc.sock"), done: make(chan error, 1)}
-	args := append([]string{"app-server", "--listen", "unix://" + s.socket, "-c", "check_for_update_on_startup=false"}, settings...)
+	args := codexDaemonArgs("unix://"+s.socket, settings)
 	s.cmd = exec.Command(binary, args...)
 	s.cmd.Dir, s.cmd.Env = directory, env
+	if environmentValue(env, codexPoolGenerationEnv) != "" {
+		setPooledChildDeathSignal(s.cmd)
+	}
 	if err := s.cmd.Start(); err != nil {
 		_ = os.RemoveAll(tmp)
 		return nil, errors.New("could not start the private Codex App Server")
 	}
+	s.pid = s.cmd.Process.Pid
 	go func() { s.done <- s.cmd.Wait() }()
 	deadline := time.NewTimer(15 * time.Second)
 	defer deadline.Stop()
@@ -86,6 +94,11 @@ func startOwnedCodexServer(binary string, settings []string, directory string, e
 
 func (s *ownedCodexServer) Close() {
 	s.closeOnce.Do(func() {
+		if s.member != nil {
+			s.member.close()
+			s.release()
+			return
+		}
 		_ = s.cmd.Process.Signal(syscall.SIGTERM)
 		select {
 		case <-s.done:
@@ -178,10 +191,26 @@ func (r *codexRPC) call(ctx context.Context, method string, params any, result a
 	}
 }
 
+func codexDaemonArgs(endpoint string, settings []string) []string {
+	return append([]string{"app-server", "--listen", endpoint, "-c", "check_for_update_on_startup=false"}, settings...)
+}
+
+func (s *ownedCodexServer) bindPoolClient(pid int) {
+	if s.member != nil {
+		s.member.bindPID(pid)
+	}
+}
+
 func verifyCodexServer(s session) bool {
 	if s.CodexServerPID <= 1 || s.RunToken == "" || s.CodexServerSocketID == "" || codexSocketIdentity(s.CodexServerSocket) != s.CodexServerSocketID {
 		return false
 	}
 	facts, err := readProcessFacts(s.CodexServerPID)
-	return err == nil && facts.Variables["AH_SESSION_RUN_TOKEN"] == s.RunToken && profileProcessMatches(s, facts)
+	if err != nil || !profileProcessMatches(s, facts) {
+		return false
+	}
+	if s.CodexPoolGeneration != "" {
+		return facts.Variables[codexPoolGenerationEnv] == s.CodexPoolGeneration && verifyCodexPoolRelay(s)
+	}
+	return facts.Variables["AH_SESSION_RUN_TOKEN"] == s.RunToken && facts.Variables[codexPoolGenerationEnv] == ""
 }

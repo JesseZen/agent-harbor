@@ -209,7 +209,7 @@ func launchSession(s session, kind launchKind, overrideReason string, query *res
 	if s.Profile != nil {
 		serverSettings = append(serverSettings, profilePolicyArguments(environment)...)
 	}
-	cmd.Env = append(cmd.Env, "PWD="+s.WorkingDirectory)
+	cmd.Env = replaceEnvironment(cmd.Env, map[string]*string{"PWD": &s.WorkingDirectory})
 	if os.Getenv("HERDR_PLUGIN_ID") == "agent-harbor.bridge" {
 		root, err := bridgeHome()
 		if err != nil {
@@ -430,7 +430,10 @@ func launchSession(s session, kind launchKind, overrideReason string, query *res
 	}
 	var accountServer *ownedCodexServer
 	if ownsAccountServer {
-		accountServer, err = startOwnedCodexServer(binary, serverSettings, s.WorkingDirectory, cmd.Env)
+		accountServer, err = codexServerForRun(s, environment, binary, serverSettings, cmd.Env, plan.Token, needsThreadProof)
+		if errors.Is(err, errCodexPool) {
+			return err
+		}
 		if err != nil {
 			if needsThreadProof {
 				return fmt.Errorf("%w: %v", errCodexWaitThreadProof, err)
@@ -443,7 +446,11 @@ func launchSession(s session, kind launchKind, overrideReason string, query *res
 			defer accountServer.Close()
 			stopSignalWatch := watchCodexServerSignals(accountServer)
 			defer stopSignalWatch()
-			cmd.Args = append([]string{cmd.Path, "--remote", "unix://" + accountServer.socket, "-c", "check_for_update_on_startup=false"}, remoteArgs[1:]...)
+			target := accountServer.socket
+			if accountServer.member != nil {
+				target = accountServer.poolTarget
+			}
+			cmd.Args = append([]string{cmd.Path, "--remote", "unix://" + target, "-c", "check_for_update_on_startup=false"}, remoteArgs[1:]...)
 		}
 	}
 	if err := confirmation.check(); err != nil {
@@ -497,6 +504,9 @@ func launchSession(s session, kind launchKind, overrideReason string, query *res
 		}
 		return fmt.Errorf("client could not start; retry this session: %w", err)
 	}
+	if accountServer != nil {
+		accountServer.bindPoolClient(cmd.Process.Pid)
+	}
 	var started session
 	updateStarted := func(current *session) error {
 		if current.RunToken != plan.Token {
@@ -512,8 +522,10 @@ func launchSession(s session, kind launchKind, overrideReason string, query *res
 		current.HerdrSocket = os.Getenv("HERDR_SOCKET_PATH")
 		current.HerdrSocketIdentity = socketIdentity(current.HerdrSocket)
 		current.CodexServerPID, current.CodexServerSocket, current.CodexServerSocketID = 0, "", ""
+		current.CodexPoolGeneration, current.CodexPoolDirectory, current.CodexPoolProbe = "", "", ""
 		if accountServer != nil {
-			current.CodexServerPID = accountServer.cmd.Process.Pid
+			current.CodexPoolGeneration, current.CodexPoolDirectory, current.CodexPoolProbe = accountServer.poolGeneration, accountServer.poolDirectory, accountServer.poolProbe
+			current.CodexServerPID = accountServer.pid
 			current.CodexServerSocket = accountServer.socket
 			current.CodexServerSocketID = accountServer.socketID
 		}
@@ -601,6 +613,7 @@ func launchSession(s session, kind launchKind, overrideReason string, query *res
 				all[i].LastExitCode = &exitCode
 				all[i].ProcessGroup = 0
 				all[i].CodexServerPID, all[i].CodexServerSocket, all[i].CodexServerSocketID = 0, "", ""
+				all[i].CodexPoolGeneration, all[i].CodexPoolDirectory, all[i].CodexPoolProbe = "", "", ""
 				exitSessionName = all[i].Name
 				exitPaneID = all[i].HerdrPane
 				exitTabID = all[i].HerdrTab

@@ -127,7 +127,9 @@ func (p paneReadySnapshot) readyStatus(client string, receipt paneLaunchResult, 
 // Codex runs SessionStart lazily, so a fresh private server can have the
 // reviewed thread loaded before the Herdr identity hook reports it.
 func verifyLoadedCodexThread(ctx context.Context, run session, thread string) error {
-	if run.CodexServerSocket == "" {
+	// A shared server can report an idle UUID mounted by a sibling. A
+	// reviewed --wait uses a private server; never treat pool visibility as a mount.
+	if run.CodexPoolGeneration != "" || run.CodexServerSocket == "" {
 		return errCodexWaitThreadProof
 	}
 	if !verifyCodexServer(run) {

@@ -833,6 +833,7 @@ func rebindRestoredSession(s *session, c profileClientHome, private bool, magpie
 		s.CodexHome = c.Home
 	}
 	s.RunnerPID, s.ProcessGroup, s.CodexServerPID = 0, 0, 0
+	s.CodexPoolGeneration, s.CodexPoolDirectory, s.CodexPoolProbe = "", "", ""
 	s.HerdrSocket, s.HerdrAgentName, s.CodexServerSocket, s.CodexServerSocketID = "", "", "", ""
 	s.StopRequested, s.Ended = false, nil
 	if s.Started && (s.LastExitAt == nil || s.LastStartedAt != nil && s.LastExitAt.Before(*s.LastStartedAt)) {

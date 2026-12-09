@@ -76,6 +76,8 @@ func run(args []string) error {
 		return remoteCLI(args)
 	}
 	switch args[0] {
+	case "_codex-pool-keeper":
+		return runCodexPoolKeeper(args[1:])
 	case "update", "uninstall":
 		return distributionCommand(args)
 	case "profiles":

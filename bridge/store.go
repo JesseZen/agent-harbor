@@ -55,6 +55,9 @@ type session struct {
 	RunToken             string              `json:"run_token,omitempty"`
 	StopRequested        bool                `json:"stop_requested,omitempty"`
 	CodexHome            string              `json:"codex_home,omitempty"`
+	CodexPoolGeneration  string              `json:"codex_pool_generation,omitempty"`
+	CodexPoolDirectory   string              `json:"codex_pool_directory,omitempty"`
+	CodexPoolProbe       string              `json:"codex_pool_probe,omitempty"`
 	CodexServerPID       int                 `json:"codex_server_pid,omitempty"`
 	CodexServerSocket    string              `json:"codex_server_socket,omitempty"`
 	CodexServerSocketID  string              `json:"codex_server_socket_identity,omitempty"`

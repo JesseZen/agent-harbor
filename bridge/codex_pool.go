@@ -49,6 +49,28 @@ func (o codexPoolOwner) live() bool {
 	}
 	return true
 }
+
+// Checking inode alone does not close the window between a pre-exec hash and
+// Linux's denial of writes to running executables. Check what actually ran,
+// before the keeper publishes the generation to any member.
+func executingPoolImageMatches(pid int, selected *os.File, want string) bool {
+	actual, err := os.Open(fmt.Sprintf("/proc/%d/exe", pid))
+	if err != nil {
+		return false
+	}
+	defer actual.Close()
+	a, err := actual.Stat()
+	if err != nil {
+		return false
+	}
+	b, err := selected.Stat()
+	if err != nil || !os.SameFile(a, b) {
+		return false
+	}
+	sum, err := poolExecutableFingerprint(actual)
+	return err == nil && sum == want
+}
+
 func poolReadOwner(keyDir string) (codexPoolOwner, error) {
 	var o codexPoolOwner
 	data, err := os.ReadFile(filepath.Join(keyDir, "current.json"))
@@ -146,9 +168,7 @@ func runCodexPoolKeeper(args []string) error {
 	if err != nil {
 		return err
 	}
-	native, err := os.Stat(fmt.Sprintf("/proc/%d/exe", s.pid))
-	checked, e := pinned.Stat()
-	if err != nil || e != nil || !os.SameFile(checked, native) {
+	if !executingPoolImageMatches(s.pid, pinned, q.BinaryID) {
 		s.Close()
 		return errors.New("Codex daemon does not execute the pinned binary")
 	}

@@ -233,7 +233,13 @@ func columnHeaderLine(title, suffix string, active bool) string {
 }
 
 // columnHeader appends a pane header line using Harbor's active/inactive style.
+// Unfocused interactive panes (p.Inactive) dim to muted; read-only previews
+// retain section styling.
 func (p *uiPage) columnHeader(title string, active bool) {
+	if !active && p.Inactive {
+		p.line(paint(fg("muted"), cleanUI(title)))
+		return
+	}
 	p.line(columnHeaderLine(title, "", active))
 }
 
@@ -352,6 +358,9 @@ func (page *uiPage) columns(left, right uiPage, opts uiColumnsOptions) uiColumns
 			text := ansi.Truncate(rightLine, rightRailTextW, ellipsis)
 			text += strings.Repeat(" ", max(0, rightRailTextW-ansi.StringWidth(text)))
 			glyph, role := uiColumnScrollGlyph(i-rightWin.pinned, rightWin.bodyAvail, rightWin.bodyTotal, rightWin.start)
+			if right.Inactive && role == "brand" {
+				role = "muted"
+			}
 			rightLine = text + rightRailGap + paint(fg(role), glyph)
 		} else {
 			rightLine = ansi.Truncate(rightLine, rightSlotW, ellipsis)

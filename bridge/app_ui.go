@@ -31,6 +31,7 @@ type uiPage struct {
 	Lines       []string
 	Actions     []uiAction
 	Hint, Focus string
+	Inactive    bool // marks an unfocused interactive pane in a Dual-Pane Workbench
 	chromeReady bool
 	tooSmall    bool
 }
@@ -297,11 +298,11 @@ func (p *uiPage) field(id, icon, label, value string, focused, editable bool) {
 }
 
 type uiRowStyle struct {
-	cursor, selected, hovered, disabled bool
+	cursor, selected, hovered, disabled, inactive bool
 }
 
 func (r uiRowStyle) marker() string {
-	if r.cursor {
+	if r.cursor && !r.inactive {
 		return "> "
 	}
 	return "  "
@@ -310,6 +311,17 @@ func (r uiRowStyle) marker() string {
 func (r uiRowStyle) style(role string) lipgloss.Style {
 	if r.disabled {
 		role = "muted"
+	} else if r.inactive {
+		switch role {
+		case "text":
+			if r.selected {
+				role = "section"
+			} else {
+				role = "muted"
+			}
+		case "value", "label":
+			role = "muted"
+		}
 	} else if role == "text" {
 		switch {
 		case r.selected:
@@ -335,6 +347,9 @@ func (m harborModel) rowStyle(id string, cursor, selected bool) uiRowStyle {
 }
 
 func (p *uiPage) listRow(id, icon, label, value string, row uiRowStyle) {
+	if p.Inactive {
+		row.inactive = true
+	}
 	p.fieldLine(id, icon, label, value, row.marker(), row.style("text"), row.style("value"), false)
 }
 
@@ -537,7 +552,8 @@ func (p *uiPage) controlRow(r uiControlRow) {
 	if p.Width < 90 && p.Width > 16 {
 		lineW = p.Width - 3
 	}
-	focused := r.Cursor && r.ActivePane
+	activePane := r.ActivePane && !p.Inactive
+	focused := r.Cursor && activePane
 	mark := "  "
 	if focused {
 		mark = "> "
@@ -546,7 +562,7 @@ func (p *uiPage) controlRow(r uiControlRow) {
 	switch {
 	case r.ReadOnly:
 		labelRole = "muted"
-	case !r.ActivePane:
+	case !activePane:
 		if r.Selected {
 			labelRole = "section"
 		} else {
@@ -561,7 +577,7 @@ func (p *uiPage) controlRow(r uiControlRow) {
 	switch {
 	case r.ReadOnly:
 		valRole = "muted"
-	case !r.ActivePane:
+	case !activePane:
 		if r.Selected {
 			valRole = "section"
 		} else {
@@ -945,6 +961,9 @@ func (p *uiPage) scrollRail(top, height, total, offset int) {
 		line := ansi.Truncate(p.Lines[top+y], max(1, p.Width-2), "…")
 		line += strings.Repeat(" ", max(0, p.Width-2-ansi.StringWidth(line)))
 		glyph, role := uiScrollGlyph(y >= start && y < start+size)
+		if p.Inactive && role == "brand" {
+			role = "muted"
+		}
 		p.Lines[top+y] = line + paint(fg(role), glyph)
 	}
 }
@@ -974,8 +993,14 @@ func (p *uiPage) groupBand(title, meta string) {
 	right := ansi.Truncate(metaText, max(0, width-ansi.StringWidth(left)-3), "…")
 	padding := max(0, width-ansi.StringWidth(left)-ansi.StringWidth(right)-1)
 	band := lipgloss.Color(harborPalette["button"])
-	p.line(paint(fg("text").Background(band).Bold(true), left) +
-		paint(fg("value").Background(band), strings.Repeat(" ", padding)+right+" "))
+	titleStyle := fg("text").Background(band).Bold(true)
+	metaStyle := fg("value").Background(band)
+	if p.Inactive {
+		titleStyle = fg("muted").Background(band)
+		metaStyle = fg("muted").Background(band)
+	}
+	p.line(paint(titleStyle, left) +
+		paint(metaStyle, strings.Repeat(" ", padding)+right+" "))
 }
 
 // Footer hints remain clickable, but are not keyboard focus targets.

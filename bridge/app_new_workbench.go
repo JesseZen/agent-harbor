@@ -849,6 +849,9 @@ func (m harborModel) newFormWorkbenchPage() uiPage {
 	if layout.Split {
 		p.wheel.rightX = 1 + layout.LeftWidth + uiColumnDividerWidth
 		left, right := layout.newPanes()
+		leftActive := m.formPane != "right"
+		left.Inactive = !leftActive
+		right.Inactive = m.formFieldSupportsRightDrawer(m.formFocus) && leftActive
 		leftFocused := m.renderNewFormLeftColumn(&left, bodyH, true)
 		rightScroll := m.renderNewFormRightColumn(&right, bodyH)
 		res := p.columns(left, right, uiColumnsOptions{
@@ -1107,7 +1110,13 @@ func (m harborModel) renderNewFormLeftColumn(page *uiPage, bodyH int, split bool
 		glyph, role, headline, subline := m.newSessionReadiness()
 		w := max(1, page.Width-2)
 		if len(page.Lines) < bodyH {
-			page.line(paint(fg(role).Bold(true), glyph+" ") + paint(fg("text").Bold(true), ansi.Truncate(headline, max(1, w-2), "…")))
+			glyphStyle := fg(role).Bold(true)
+			headlineStyle := fg("text").Bold(true)
+			if page.Inactive {
+				glyphStyle = fg("muted")
+				headlineStyle = fg("muted")
+			}
+			page.line(paint(glyphStyle, glyph+" ") + paint(headlineStyle, ansi.Truncate(headline, max(1, w-2), "…")))
 		}
 		if subline != "" && len(page.Lines) < bodyH {
 			page.line(paint(fg("muted"), ansi.Truncate("  "+cleanUI(subline), w, "…")))
@@ -1214,7 +1223,11 @@ func (m harborModel) renderRightProjectDrawer(page *uiPage, bodyH int, active bo
 		}
 		sel := rows[cursor]
 		w := max(1, page.Width-2)
-		page.line(paint(fg("value"), ansi.Truncate("Path: "+cleanUI(sel.path), w, "…")))
+		pathRole := "value"
+		if page.Inactive {
+			pathRole = "muted"
+		}
+		page.line(paint(fg(pathRole), ansi.Truncate("Path: "+cleanUI(sel.path), w, "…")))
 		if d.preview != "" && d.previewPath == sel.path {
 			page.line(paint(fg("muted"), ansi.Truncate(cleanUI(d.preview), w, "…")))
 		} else {
@@ -1359,6 +1372,9 @@ func (m harborModel) renderRightClientDrawer(page *uiPage, bodyH int, active boo
 		if len(page.Lines) < bodyH {
 			id := "new-manage-cli"
 			st := fg("brand")
+			if page.Inactive {
+				st = fg("muted")
+			}
 			if m.rowHover == id {
 				st = st.Underline(true)
 			}
@@ -1477,11 +1493,18 @@ func (m harborModel) renderRightConnectionDrawer(page *uiPage, bodyH int, active
 		page.line("")
 		focused := rows[cursor]
 		w := max(1, page.Width-2)
+		addDetailKV := func(label, val string) {
+			if page.Inactive {
+				page.line(paint(fg("muted"), label+strings.Repeat(" ", max(2, 13-ansi.StringWidth(label)))+val))
+				return
+			}
+			page.line(kvw(label, val, 13))
+		}
 		if len(page.Lines) < bodyH {
-			page.line(kvw("Address", ansi.Truncate(orUnknown(focused.Address), max(1, w-14), "…"), 13))
+			addDetailKV("Address", ansi.Truncate(orUnknown(focused.Address), max(1, w-14), "…"))
 		}
 		if focused.ConfigDir != "" && len(page.Lines) < bodyH {
-			page.line(kvw("Config", ansi.Truncate(shortenHomePath(focused.ConfigDir), max(1, w-14), "…"), 13))
+			addDetailKV("Config", ansi.Truncate(shortenHomePath(focused.ConfigDir), max(1, w-14), "…"))
 		}
 		if m.selectedClient() == claudeClient && focused.Detail != "" && m.notice == "" {
 			appendBoundedNote(page, bodyH, focused.Detail)

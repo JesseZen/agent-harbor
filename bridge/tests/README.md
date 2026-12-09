@@ -871,3 +871,16 @@ isolated transport fixture. Authentication remains native OpenSSH; the key is no
 copied into Harbor state. Record whether the server was loopback or a separate
 machine; loopback disconnect evidence does not establish physical sleep or a
 cross-machine network failure.
+
+
+### Codex pooled account switching (Linux, experimental)
+
+From the bridge module, run `go test -race -count=2 -run 'TestP3|FuzzP3'`
+and `python3 tests/formal/p3_model.py`. The properties include OS-level lease
+races and kernel-identified synthetic peers; the [bounded model](formal/README.md)
+states what it does and does not prove. Use a dedicated Profile for real-client
+testing. A native gate must also check separate UUIDs/history, complete
+membership, shared versus distinct generations and the account on each
+member's *next request*, rather than relying only on a successful switch return.
+The [feature guide](../../docs/codex-daemon-pool.md) explains opt-in, fault
+containment and the private path for reviewed waits and status-line callbacks.

@@ -12,6 +12,10 @@ Sharing is deliberately narrow:
   Codex/SQLite directories, native executable content and identity, effective
   configuration and requirements, ordered flags, route, and daemon environment.
   Different projects do not share in this release, even if their visible flags agree.
+  This comparison is conservative: on a fresh 0.174.0 Profile we observed the
+  first TUI persist its screen-reader-detection setting. The next window got a
+  different bucket because the effective configuration really had changed;
+  subsequent equivalent launches shared. Harbor does not alter the setting.
 - Effective `features.hooks=false` must be explicit; a configured notify, hook,
   plugin or MCP integration keeps its run private. Per-window Harbor status lines,
   Magpie and reviewed `resume --wait` always take the private path and explain why.

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -144,5 +145,31 @@ func TestPooledSwitchDoesNotElectAnEndpointlessWindow(t *testing.T) {
 		if count != 1 {
 			t.Errorf("old first %t, refresh calls %d, want one", oldFirst, count)
 		}
+	}
+}
+
+func TestPooledSwitchRequiresNativeIdleNotMissingLaunchPending(t *testing.T) {
+	member := session{HerdrPane: "p", HerdrTab: "t", ProcessGroup: 31}
+	// Real pane.get does not include launch_pending. agent_status may continue
+	// showing idle across a foreground change or while native evidence is late.
+	for _, tc := range []struct {
+		name, program string
+		valid         bool
+	}{
+		{"only general idle", "", false},
+		{"old foreground", `,"codex_program":{"status":"idle","group":30}`, false},
+		{"newly blocked", `,"codex_program":{"status":"blocked","group":31}`, false},
+		{"newly working", `,"codex_program":{"status":"working","group":31}`, false},
+		{"same foreground idle", `,"codex_program":{"status":"idle","group":31}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var pane paneReadySnapshot
+			if err := json.Unmarshal([]byte(`{"pane_id":"p","tab_id":"t","terminal_id":"term","workspace_id":"work","agent":"codex","agent_status":"idle","revision":10`+tc.program+`}`), &pane); err != nil {
+				t.Fatal(err)
+			}
+			if err := checkCodexRefreshPane(pane, member); (err == nil) != tc.valid {
+				t.Fatalf("admitted=%t want=%t (%v)", err == nil, tc.valid, err)
+			}
+		})
 	}
 }

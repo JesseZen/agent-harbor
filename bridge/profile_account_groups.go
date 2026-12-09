@@ -59,8 +59,13 @@ func checkCodexRefreshGroup(ctx context.Context, members []session) error {
 			return errors.New("the window's Herdr instance changed")
 		}
 		pane, err := readPaneReadySnapshot(ctx, socket, member.HerdrPane)
-		if err != nil || pane.LaunchPending || (pane.Activity != "idle" && pane.Activity != "done") ||
-			verifiedForegroundRun(ctx, socket, instance, pane.herdrAgent, []sessionView{{session: member}}) < 0 {
+		if err != nil {
+			return err
+		}
+		if err := checkCodexRefreshPane(pane, member); err != nil {
+			return err
+		}
+		if verifiedForegroundRun(ctx, socket, instance, pane.herdrAgent, []sessionView{{session: member}}) < 0 {
 			return errors.New("a window is no longer verified idle")
 		}
 	}
@@ -72,6 +77,20 @@ func checkCodexRefreshGroup(ctx context.Context, members []session) error {
 		return nil
 	}
 	return errors.New("the App Server or its attached windows could not be verified; reopen the same Conversation")
+}
+
+// Herdr 0.9.5 only projects launch_pending in agent.list. An absent flag on
+// pane.get is not proof: require B1's native idle observation for this exact
+// foreground generation as well as the matching general activity state.
+func checkCodexRefreshPane(pane paneReadySnapshot, member session) error {
+	state, err := pane.readyStatus("codex", paneLaunchResult{PaneID: member.HerdrPane, TabID: member.HerdrTab}, member.ProcessGroup, "")
+	if err != nil {
+		return err
+	}
+	if state != "idle" || pane.Activity != "idle" && pane.Activity != "done" {
+		return errors.New("a window has no current, verified native idle observation")
+	}
+	return nil
 }
 
 func usableCodexSwitchGrant(auth codexAuthFile, selected string) bool {

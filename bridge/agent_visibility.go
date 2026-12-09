@@ -93,12 +93,14 @@ func agentRPCContext(ctx context.Context, socket, method string, params map[stri
 	return callHerdrRPC(ctx, socket, method, params, result, false)
 }
 
+var errHerdrRPCUnavailable = errors.New(agentDiscoveryWarning)
+
 func callHerdrRPC(ctx context.Context, socket, method string, params map[string]any, result any, requireReplyID bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	c, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", socket)
 	if err != nil {
-		return errors.New(agentDiscoveryWarning)
+		return errHerdrRPCUnavailable
 	}
 	defer c.Close()
 	stop := context.AfterFunc(ctx, func() { c.Close() })
@@ -109,7 +111,7 @@ func callHerdrRPC(ctx context.Context, socket, method string, params map[string]
 		c.SetDeadline(time.Now().Add(2 * time.Second))
 	}
 	if json.NewEncoder(c).Encode(map[string]any{"id": "harbor-agents", "method": method, "params": params}) != nil {
-		return errors.New(agentDiscoveryWarning)
+		return errHerdrRPCUnavailable
 	}
 	var response struct {
 		ID     string          `json:"id"`
@@ -138,7 +140,7 @@ func callHerdrRPC(ctx context.Context, socket, method string, params map[string]
 	} else {
 		var body json.RawMessage
 		if json.NewDecoder(io.LimitReader(c, 65537)).Decode(&body) != nil || len(body) > 65536 || json.Unmarshal(body, &response) != nil {
-			return errors.New(agentDiscoveryWarning)
+			return errHerdrRPCUnavailable
 		}
 		if method == "pane.get" && len(response.Error) > 0 && string(response.Error) != "null" {
 			var failure struct {
@@ -150,13 +152,13 @@ func callHerdrRPC(ctx context.Context, socket, method string, params map[string]
 		}
 	}
 	if requireReplyID && response.ID != "harbor-agents" {
-		return errors.New(agentDiscoveryWarning)
+		return errHerdrRPCUnavailable
 	}
 	if len(response.Result) == 0 || string(response.Result) == "null" || len(response.Error) > 0 && string(response.Error) != "null" {
-		return errors.New(agentDiscoveryWarning)
+		return errHerdrRPCUnavailable
 	}
 	if json.Unmarshal(response.Result, result) != nil {
-		return errors.New(agentDiscoveryWarning)
+		return errHerdrRPCUnavailable
 	}
 	return nil
 }

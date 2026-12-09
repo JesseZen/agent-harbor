@@ -72,7 +72,7 @@ func advanceWorkspaceReconfigure(ctx context.Context, root string, job workspace
 			err = fmt.Errorf("Session stopped. Saving the requested options: %w", err)
 		}
 	case reconfigurePreparing:
-		err = prepareWorkspaceReconfigureLaunch(ctx, root, job)
+		err = prepareWorkspaceReconfigureLaunch(ctx, root, job, effects)
 		if errors.Is(err, errSessionOptionsSavedPending) && time.Now().Before(job.deadline) {
 			waitWorkspaceStop(ctx, 200*time.Millisecond)
 			return ctx.Err()
@@ -121,7 +121,7 @@ func applyWorkspaceReconfigureOptions(ctx context.Context, root string, job work
 	return err
 }
 
-func prepareWorkspaceReconfigureLaunch(ctx context.Context, root string, job workspaceStopJob) error {
+func prepareWorkspaceReconfigureLaunch(ctx context.Context, root string, job workspaceStopJob, effects *workspaceSessionEffects) error {
 	current, err := readWorkspaceStopSession(root, job)
 	if err != nil {
 		return err
@@ -165,5 +165,5 @@ func prepareWorkspaceReconfigureLaunch(ctx context.Context, root string, job wor
 	return dispatchWorkspacePaneLaunch(ctx, root, job, approved, cli, workspacePaneLaunch{
 		Action: launchKind("query"), Options: job.request.Reconfigure.PaneOpts,
 		Selection: selection, Recovery: recovery,
-	})
+	}, effects)
 }

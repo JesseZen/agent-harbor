@@ -56,6 +56,7 @@ func processGroupActive(group int) bool {
 func sessionComparisonValue(s session) session {
 	if s.AutoNameSync {
 		s.Name = ""
+		s.NameRevision = 0
 		s.AutoNamePending = false
 	}
 	return s

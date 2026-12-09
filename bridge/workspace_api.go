@@ -171,7 +171,7 @@ func serveWorkspace(ctx context.Context, root string, service workspaceRestoreSe
 	wake := make(chan struct{}, 1)
 	stopWake := make(chan struct{}, 1)
 	scheduleChanged := make(chan struct{}, 1)
-	registerWorkspaceStops(mux, root, stopWake)
+	registerWorkspaceStops(mux, root, stopWake, effects, ctx)
 	backups := workspaceBackupQueue{environment: make(map[string]map[string]string)}
 	backups.register(mux, root, wake)
 	backups.registerSchedule(mux, root, scheduleChanged, wake)

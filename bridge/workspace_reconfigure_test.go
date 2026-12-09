@@ -133,6 +133,10 @@ func workspaceReconfigureStoppedFixture(t *testing.T) (string, workspaceStopJob,
 	_, instance := newClaudeStage3Gateway(t, "")
 	stopped := f.stage3ReadySession(t, instance)
 	server := startFakeHerdrServer(t, f.state)
+	server.setPane("w1:p2", true)
+	server.mu.Lock()
+	server.tabs = map[string]string{"w1:p2": "w1:t2"}
+	server.mu.Unlock()
 	t.Setenv("HERDR_SOCKET_PATH", server.socket)
 	stopped.HerdrSocket, stopped.HerdrSocketIdentity = server.socket, socketIdentity(server.socket)
 	stopped.HerdrPane, stopped.HerdrTab = "w1:p1", "w1:t1"

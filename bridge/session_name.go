@@ -137,9 +137,9 @@ func syncAutomaticSessionName(s session) {
 			}
 			var pane struct {
 				Pane struct {
-					ID        string         `json:"pane_id"`
-					Tab       string         `json:"tab_id"`
-					Label     string         `json:"label"`
+					ID  string `json:"pane_id"`
+					Tab string `json:"tab_id"`
+					paneManualLabels
 					Reference *herdrIdentity `json:"agent_session"`
 					Client    string         `json:"agent"`
 					Terminal  string         `json:"terminal_id"`
@@ -193,7 +193,20 @@ func syncAutomaticSessionName(s session) {
 			if agentRPC(s.HerdrSocket, "tab.get", map[string]any{"tab_id": s.HerdrTab}, &tab) != nil || tab.Tab.ID != s.HerdrTab {
 				return nil, nil
 			}
-			if (pane.Pane.Label != "" && pane.Pane.Label != s.Name && pane.Pane.Label != name) || !herdrTabLabelMatches(tab.Tab.Label, s.Name, name) {
+			paneMatches := pane.Pane.Label == "" || pane.Pane.Label == s.Name || pane.Pane.Label == name
+			tabMatches := herdrTabLabelMatches(tab.Tab.Label, s.Name, name)
+			pending, err := pendingWorkspaceCodexLabels(s, pane.Pane.Terminal)
+			if err != nil {
+				return nil, err
+			}
+			if pending.Launch != nil {
+				initialPane, initialTab := pending.launchLabelsMatch(pane.Pane.paneManualLabels)
+				paneMatches = initialPane || pane.Pane.Label == name
+				if pending.Launch.TabLabel {
+					tabMatches = initialTab || (pane.Pane.TabCustomLabel != nil && *pane.Pane.TabCustomLabel == herdrTabLabel(name))
+				}
+			}
+			if !paneMatches || !tabMatches {
 				// A name set directly in Herdr takes precedence too.
 				all[i].AutoNamePending = false
 				all[i].AutoNameSync = false
@@ -209,6 +222,9 @@ func syncAutomaticSessionName(s session) {
 			}
 			if err := agentRPC(s.HerdrSocket, "tab.rename", map[string]any{"tab_id": s.HerdrTab, "label": tabName}, &result); err != nil {
 				return nil, err
+			}
+			if all[i].Name != name {
+				all[i].NameRevision++
 			}
 			all[i].Name = name
 			all[i].AutoNamePending = false
@@ -611,6 +627,9 @@ func captureAutomaticAGYSessionName(s session, id, token string) {
 			}
 			if err := agentRPC(s.HerdrSocket, "tab.rename", map[string]any{"tab_id": s.HerdrTab, "label": tabName}, &result); err != nil {
 				return nil, err
+			}
+			if all[i].Name != name {
+				all[i].NameRevision++
 			}
 			all[i].Name = name
 			all[i].AutoNamePending = false

@@ -11,7 +11,7 @@ import (
 )
 
 func TestAutomaticSessionNameUsesObservedConversationOnce(t *testing.T) {
-	for _, scenario := range []string{"automatic", "manual-harbor", "manual-herdr", "wrong-conversation", "conflict", "unobserved", "wrong-run", "wrong-home", "unfinished-index", "no-identity", "no-identity-active", "no-identity-wrong-process", "no-identity-unindexed-title", "no-identity-manual"} {
+	for _, scenario := range []string{"automatic", "pending-launch-label", "manual-harbor", "manual-herdr", "wrong-conversation", "conflict", "unobserved", "wrong-run", "wrong-home", "unfinished-index", "no-identity", "no-identity-active", "no-identity-wrong-process", "no-identity-unindexed-title", "no-identity-manual"} {
 		t.Run(scenario, func(t *testing.T) {
 			root := visibilityTestRoot(t)
 			t.Setenv(originalEnvKey, "")
@@ -25,6 +25,10 @@ func TestAutomaticSessionNameUsesObservedConversationOnce(t *testing.T) {
 			}
 			defer listener.Close()
 			s := session{Version: 3, ID: "0123456789abcdef0123456789abcdef", CLI: "codex", Name: "project · local", AutoNamePending: true, AutoNameSync: true, RunToken: "run", CodexHome: os.Getenv("CODEX_HOME"), HerdrPane: "w1:p1", HerdrTab: "w1:t1", HerdrSocket: socket, HerdrSocketIdentity: socketIdentity(socket)}
+			if scenario == "pending-launch-label" {
+				s.RunToken = workspaceLaunchRunToken(strings.Repeat("b", 32))
+				s.ProcessGroup = 42
+			}
 			if scenario == "no-identity-active" {
 				s.AutoNamePending = false
 			}
@@ -43,6 +47,9 @@ func TestAutomaticSessionNameUsesObservedConversationOnce(t *testing.T) {
 			}
 			var mu sync.Mutex
 			paneLabel, tabLabel := s.Name, s.Name
+			if scenario == "pending-launch-label" {
+				paneLabel, tabLabel = "Codex", ""
+			}
 			terminalTitle := "修复登录页面 | project"
 			renamed := 0
 			if scenario == "manual-herdr" || scenario == "no-identity-manual" {
@@ -85,7 +92,7 @@ func TestAutomaticSessionNameUsesObservedConversationOnce(t *testing.T) {
 							if scenario == "no-identity-unindexed-title" {
 								terminalTitle = "Unrelated terminal | project"
 							}
-							result = map[string]any{"pane": map[string]any{"pane_id": s.HerdrPane, "tab_id": s.HerdrTab, "label": paneLabel, "agent_session": observed, "terminal_title_stripped": terminalTitle, "agent": "codex", "terminal_id": "terminal", "workspace_id": "w1"}}
+							result = map[string]any{"pane": map[string]any{"pane_id": s.HerdrPane, "tab_id": s.HerdrTab, "label": paneLabel, "tab_custom_label": tabLabel, "agent_session": observed, "terminal_title_stripped": terminalTitle, "agent": "codex", "terminal_id": "terminal", "workspace_id": "w1"}}
 						case "pane.process_info":
 							group := s.ProcessGroup
 							if scenario == "no-identity-wrong-process" {
@@ -109,6 +116,23 @@ func TestAutomaticSessionNameUsesObservedConversationOnce(t *testing.T) {
 			}()
 			if err := withSessions(func([]session) ([]session, error) { return []session{s}, nil }); err != nil {
 				t.Fatal(err)
+			}
+			if scenario == "pending-launch-label" {
+				set, err := readSessionSet(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				job := workspaceStopJob{
+					workspaceStopStatus: workspaceStopStatus{ID: strings.Repeat("b", 32), SessionID: s.ID},
+					set: set, saved: &s, request: workspaceStopRequest{HerdrSocket: socket,
+						Launch: &workspacePaneLaunch{SocketIdentity: s.HerdrSocketIdentity, Options: paneLaunchOptions{Placement: "tab"}}},
+				}
+				emptyTab := ""
+				pane := paneLaunchResult{PaneID: s.HerdrPane, TabID: s.HerdrTab, TerminalID: "terminal",
+					initialLabels: &paneManualLabels{Label: "Codex", TabCustomLabel: &emptyTab}}
+				if err := stageWorkspaceLaunchLabels(root, job, pane); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if scenario == "manual-harbor" {
 				if err := renameSession(s.ID, "我的名字"); err != nil {
@@ -135,7 +159,7 @@ func TestAutomaticSessionNameUsesObservedConversationOnce(t *testing.T) {
 			mu.Lock()
 			terminalTitle = "Later title | project"
 			mu.Unlock()
-			if scenario == "automatic" || scenario == "no-identity" {
+			if scenario == "automatic" || scenario == "pending-launch-label" || scenario == "no-identity" {
 				captureAutomaticSessionName(s.ID, s.RunToken)
 			} else if scenario == "no-identity-active" {
 				if err := refreshAutomaticSessionNames(); err != nil {
@@ -148,7 +172,7 @@ func TestAutomaticSessionNameUsesObservedConversationOnce(t *testing.T) {
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			if scenario == "automatic" || scenario == "no-identity" || scenario == "no-identity-active" {
+			if scenario == "automatic" || scenario == "pending-launch-label" || scenario == "no-identity" || scenario == "no-identity-active" {
 				if got.Name != "Later title" || got.AutoNamePending || !got.AutoNameSync || paneLabel != got.Name || tabLabel != got.Name || renamed != 4 || (scenario == "automatic" && got.Conversation.Reference != ref) || (scenario == "no-identity" && got.Conversation != nil) {
 					t.Fatalf("title changes did not follow the verified Codex title: %+v labels %q %q writes %d", got, paneLabel, tabLabel, renamed)
 				}

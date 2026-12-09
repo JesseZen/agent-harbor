@@ -165,6 +165,9 @@ func launchSession(s session, kind launchKind, overrideReason string, query *res
 	cmd := exec.Command(binary, args...)
 	cmd.Dir, cmd.Stdin, cmd.Stdout, cmd.Stderr = s.WorkingDirectory, os.Stdin, os.Stdout, os.Stderr
 	cmd.Env = environment.Environment
+	if s.CLI == "codex" && os.Getenv("HERDR_PANE_ID") != "" && os.Getenv("HERDR_PLUGIN_ID") == "agent-harbor.bridge" {
+		cmd.Env = managedCodexTerminalEnvironment(cmd.Env)
+	}
 	if claudeMagpie {
 		cmd.Env = claudeMagpieEnvironment(cmd.Env)
 	}
@@ -178,7 +181,7 @@ func launchSession(s session, kind launchKind, overrideReason string, query *res
 		policy := profilePolicyArguments(environment)
 		cmd.Args = append(append([]string{cmd.Path}, policy...), cmd.Args[1:]...)
 	}
-	ownsAccountServer := !neutral && (s.Mode == "local" || joinedCodex(s))
+	ownsAccountServer := codexUsesOwnedServer(s)
 	remoteArgs := cmd.Args
 	useRemoteProfile := false
 	if s.CodexOptions != nil {
@@ -198,6 +201,10 @@ func launchSession(s session, kind launchKind, overrideReason string, query *res
 		remoteArgs = append(append(append([]string(nil), cmd.Args[:at]...), options.remote...), cmd.Args[at:]...)
 		cmd.Args = append(append(append([]string(nil), cmd.Args[:at]...), options.local...), cmd.Args[at:]...)
 		serverSettings = append(serverSettings, options.server...)
+	}
+	needsThreadProof := os.Getenv(codexPaneWaitProofEnv) == "1" && s.CLI == "codex"
+	if needsThreadProof && !ownsAccountServer {
+		return errCodexWaitThreadProof
 	}
 	if s.Profile != nil {
 		serverSettings = append(serverSettings, profilePolicyArguments(environment)...)
@@ -425,6 +432,9 @@ func launchSession(s session, kind launchKind, overrideReason string, query *res
 	if ownsAccountServer {
 		accountServer, err = startOwnedCodexServer(binary, serverSettings, s.WorkingDirectory, cmd.Env)
 		if err != nil {
+			if needsThreadProof {
+				return fmt.Errorf("%w: %v", errCodexWaitThreadProof, err)
+			}
 			if harborStatusLineSelected(s) {
 				return fmt.Errorf("Harbor status line could not start the selected private Codex App Server: %w", err)
 			}

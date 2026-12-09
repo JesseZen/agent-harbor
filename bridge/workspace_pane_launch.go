@@ -103,7 +103,7 @@ func submitWorkspacePaneLaunch(s session, cli managedHerdrCLI, opts paneLaunchOp
 	return *job.Pane, nil
 }
 
-func prepareWorkspacePaneLaunch(ctx context.Context, root string, job workspaceStopJob) error {
+func prepareWorkspacePaneLaunch(ctx context.Context, root string, job workspaceStopJob, effects *workspaceSessionEffects) error {
 	intent := job.request.Launch
 	ctx = context.WithValue(ctx, workspaceSessionRuntimeKey{}, workspaceSessionRuntime{path: job.request.HerdrSocket})
 	cli, err := resolveManagedHerdrCLIContext(ctx)
@@ -126,7 +126,7 @@ func prepareWorkspacePaneLaunch(ctx context.Context, root string, job workspaceS
 	if err != nil {
 		return err
 	}
-	return dispatchWorkspacePaneLaunch(ctx, root, job, s, cli, *intent)
+	return dispatchWorkspacePaneLaunch(ctx, root, job, s, cli, *intent, effects)
 }
 
 func workspaceLaunchRunToken(operation string) string {
@@ -148,8 +148,11 @@ func (job workspaceStopJob) paneLaunchOptions() paneLaunchOptions {
 	return job.request.Reconfigure.PaneOpts
 }
 
-func dispatchWorkspacePaneLaunch(ctx context.Context, root string, job workspaceStopJob, approved session, cli managedHerdrCLI, launchIntent workspacePaneLaunch) error {
+func dispatchWorkspacePaneLaunch(ctx context.Context, root string, job workspaceStopJob, approved session, cli managedHerdrCLI, launchIntent workspacePaneLaunch, effects *workspaceSessionEffects) error {
 	opts := launchIntent.Options
+	if err := checkCodexPaneWait(ctx, approved, launchIntent.Action, opts); err != nil {
+		return err
+	}
 	deadline := time.Now().Add(paneLaunchConfirmationTimeout + 5*time.Second)
 	if opts.Wait {
 		deadline = deadline.Add(opts.WaitTimeout)
@@ -178,18 +181,35 @@ func dispatchWorkspacePaneLaunch(ctx context.Context, root string, job workspace
 	job.Phase, job.deadline, job.saved = paneOpening, deadline, &approved
 	launch, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	pane, err := openManagedSessionPaneFrom(launch, approved, cli, opts, launchIntent.Action, launchIntent.Override, launchIntent.Selection, launchIntent.Recovery, job.ID)
+	pane, err := openManagedSessionPaneFrom(launch, approved, cli, opts, launchIntent.Action, launchIntent.Override, launchIntent.Selection, launchIntent.Recovery, job.ID, func(opened paneLaunchResult) {
+		// Persist the target before waking the independent label worker.
+		if err := stageWorkspaceLaunchLabels(root, job, opened); err == nil {
+			effects.signal()
+		}
+	})
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	if err != nil {
-		// An IPC error can follow the pane creation. Leave the reservation
-		// pending for the runner's acknowledgement and retain the error.
+		// Only the original runner can confirm an ambiguous open.
 		return writeWorkspaceState(root, func(tx *sql.Tx) error {
-			return transitionWorkspaceStop(tx, job, paneOpening, deadline, err.Error())
+			fresh, readErr := queryWorkspaceStop(tx, job.ID)
+			if readErr != nil {
+				return readErr
+			}
+			return transitionWorkspaceStop(tx, fresh, paneOpening, fresh.deadline, err.Error())
 		})
 	}
-	return finishWorkspacePaneLaunch(root, job, pane)
+	fresh, err := readWorkspaceStop(root, job.ID)
+	if err != nil {
+		return err
+	}
+	if fresh.pane == nil || fresh.pane.PaneID != pane.PaneID || fresh.pane.TabID != pane.TabID ||
+		pane.TerminalID != "" && fresh.pane.TerminalID != pane.TerminalID {
+		return failWorkspaceStop(root, job, errLaunchSessionChanged)
+	}
+	fresh.pane.HerdrBin = pane.HerdrBin
+	return reconcileWorkspacePaneLaunch(ctx, root, fresh, effects)
 }
 
 func saveWorkspaceLaunchSession(tx *sql.Tx, job workspaceStopJob, s session, phase string, deadline time.Time) error {
@@ -203,41 +223,158 @@ func saveWorkspaceLaunchSession(tx *sql.Tx, job workspaceStopJob, s session, pha
 	return transitionWorkspaceStop(tx, job, phase, deadline, "")
 }
 
-func reconcileWorkspacePaneLaunch(ctx context.Context, root string, job workspaceStopJob) error {
+func waitForWorkspacePaneReceipt(ctx context.Context, root string, job workspaceStopJob, events *workspaceJobEvents) (workspaceStopJob, error) {
+	wait, cancel := context.WithDeadline(ctx, job.deadline)
+	defer cancel()
+	// The runner publishes independently of the HTTP delivery. Re-read the
+	// durable acknowledgement if its wakeup was lost during a restart.
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		changed := events.subscribe()
+		fresh, err := readWorkspaceStop(root, job.ID)
+		if err != nil || fresh.pane != nil {
+			return fresh, err
+		}
+		if wait.Err() != nil {
+			if ctx.Err() != nil {
+				return fresh, ctx.Err()
+			}
+			message := "The new run did not confirm startup. Review the Session before launching again."
+			if fresh.Kind == reconfigureKind {
+				message = "Session stopped and options saved. " + message
+			}
+			if fresh.Error != "" {
+				message += " " + fresh.Error
+			}
+			return fresh, finishWorkspacePaneLaunchTimeout(root, fresh, message)
+		}
+		select {
+		case <-changed:
+		case <-ticker.C:
+		case <-wait.Done():
+		}
+	}
+}
+
+func reconcileWorkspacePaneLaunch(ctx context.Context, root string, job workspaceStopJob, effects *workspaceSessionEffects) error {
 	if job.pane == nil {
-		if time.Now().Before(job.deadline) {
-			waitWorkspaceStop(ctx, 150*time.Millisecond)
-			return ctx.Err()
+		confirmed, err := waitForWorkspacePaneReceipt(ctx, root, job, &effects.jobs)
+		if err != nil || confirmed.pane == nil {
+			return err
 		}
-		err := "The new run did not confirm startup. Review the Session before launching again."
-		if job.Kind == reconfigureKind {
-			err = "Session stopped and options saved. " + err
-		}
-		if job.Error != "" {
-			err += " " + job.Error
-		}
-		return finishWorkspacePaneLaunchTimeout(root, job, err)
+		job = confirmed
 	}
 	pane := *job.pane
-	if job.paneLaunchOptions().Wait {
-		if socketIdentity(job.request.HerdrSocket) != job.paneLaunchIdentity() {
-			return failWorkspaceStop(root, job, errors.New("Launch confirmed. The reviewed Herdr workspace changed before readiness was observed"))
+	if pane.HerdrBin == "" && job.saved.CLI != "codex" {
+		// Rejoin legacy label projections using the runner's durable receipt.
+		// Codex projections require the initial labels captured by pane.open.
+		if err := stageWorkspaceLaunchLabels(root, job, pane); err == nil {
+			effects.signal()
 		}
-		wait, cancel := context.WithDeadline(ctx, job.deadline)
-		defer cancel()
-		ready, err := waitForOpenedPaneReady(wait, job.request.HerdrSocket, job.SessionID, pane.PaneID, job.request.Session.CLI, "")
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if err != nil {
-			return failWorkspaceStop(root, job, fmt.Errorf("Pane %s opened. Waiting for readiness: %w", pane.PaneID, err))
-		}
-		pane.Ready, pane.AgentStatus, pane.InteractiveReady, pane.Warning = ready.Ready, ready.AgentStatus, ready.InteractiveReady, ready.Warning
 	}
-	if job.Error != "" {
-		pane.Warning = strings.TrimSpace(pane.Warning + " " + job.Error)
+	pane.Warning = strings.TrimSpace(pane.Warning + " " + job.Error)
+	if !job.paneLaunchOptions().Wait {
+		return finishWorkspacePaneLaunch(root, job, pane)
 	}
-	return finishWorkspacePaneLaunch(root, job, pane)
+	wait, cancel := context.WithDeadline(ctx, job.deadline)
+	defer cancel()
+	action := resumeConversation
+	if job.request.Launch != nil {
+		action = job.request.Launch.Action
+	}
+	thread := codexResumeThread(*job.saved, action)
+	socket, instance := job.request.HerdrSocket, job.paneLaunchIdentity()
+	err := observePaneReadiness(wait, socket, instance, job.saved.CLI, thread, pane, func() (session, error) {
+		s, err := labelUpdateSession(root, job.set, job.SessionID)
+		if err == nil && (!job.matchesPaneRun(s, pane) || !processGroupActive(s.ProcessGroup)) {
+			err = errLaunchSessionChanged
+		}
+		return s, err
+	}, func(result paneLaunchResult, observed paneReadySnapshot) (bool, error) {
+		return commitWorkspacePaneReadiness(wait, root, job, result, observed, thread)
+	})
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		if job.saved.CLI == "codex" && errors.Is(wait.Err(), context.DeadlineExceeded) {
+			err = errors.New("timed out without trusted Codex OSC 7501 readiness evidence for the reviewed run")
+		}
+		return failWorkspaceStop(root, job, fmt.Errorf("Pane %s opened. Waiting for readiness: %w", pane.PaneID, err))
+	}
+	return nil
+}
+
+func (job workspaceStopJob) matchesPaneRun(s session, pane paneLaunchResult) bool {
+	return s.ID == job.SessionID && s.ProcessGroup > 1 && !s.StopRequested && !s.Archived &&
+		s.RunToken == workspaceLaunchRunToken(job.ID) && sameProfileBinding(job.saved.Profile, s.Profile) &&
+		s.HerdrPane == pane.PaneID && s.HerdrTab == pane.TabID &&
+		s.HerdrSocket == job.request.HerdrSocket && s.HerdrSocketIdentity == job.paneLaunchIdentity()
+}
+
+func commitWorkspacePaneReadiness(ctx context.Context, root string, job workspaceStopJob, result paneLaunchResult, observed paneReadySnapshot, thread string) (bool, error) {
+	committed := false
+	live, err := withLiveSessionSet(root, syscall.LOCK_EX, func(set string) error {
+		if set != job.set {
+			return errLaunchSessionChanged
+		}
+		return writeWorkspaceState(root, func(tx *sql.Tx) error {
+			fresh, err := queryWorkspaceStop(tx, job.ID)
+			if err != nil {
+				return err
+			}
+			s, err := queryLiveSession(tx, set, job.SessionID)
+			if err != nil {
+				return err
+			}
+			if fresh.Phase != paneOpening || fresh.pane == nil || !job.matchesPaneRun(s, *fresh.pane) ||
+				fresh.pane.PaneID != result.PaneID || fresh.pane.TabID != result.TabID ||
+				fresh.pane.TerminalID != result.TerminalID || socketIdentity(s.HerdrSocket) != job.paneLaunchIdentity() ||
+				!processGroupActive(s.ProcessGroup) {
+				return errLaunchSessionChanged
+			}
+			if s.CLI == "codex" {
+				if result.TerminalID == "" || thread != "" && codexResumeThread(s, resumeConversation) != thread {
+					return errLaunchSessionChanged
+				}
+				checked, err := readPaneReadySnapshot(ctx, s.HerdrSocket, result.PaneID)
+				if err != nil {
+					return err
+				}
+				status, err := checked.readyStatus(s.CLI, *fresh.pane, s.ProcessGroup, thread)
+				if err != nil {
+					return err
+				}
+				if checked.Revision != observed.Revision || status != result.AgentStatus {
+					return nil
+				}
+				if result.Ready && thread != "" && checked.Reference == nil &&
+					(observed.verifiedServer == "" || observed.verifiedServer != s.CodexServerSocketID || !verifyCodexServer(s)) {
+					return errLaunchSessionChanged
+				}
+				if socketIdentity(s.HerdrSocket) != job.paneLaunchIdentity() || !processGroupActive(s.ProcessGroup) {
+					return errLaunchSessionChanged
+				}
+			}
+			committed = true
+			result.OperationID = job.ID
+			if s.CLI == "codex" && result.Ready {
+				result.Evidence = &paneReadyEvidence{
+					RunToken: s.RunToken, SocketIdentity: s.HerdrSocketIdentity,
+					Revision: observed.Revision, Profile: *s.Profile, ConversationID: thread,
+				}
+			}
+			if err := saveWorkspaceReconfigurePane(tx, job.ID, result); err != nil {
+				return err
+			}
+			return transitionWorkspaceStop(tx, fresh, stopCompleted, time.Time{}, "")
+		})
+	})
+	if err == nil && !live {
+		err = errLaunchSessionChanged
+	}
+	return committed && err == nil, err
 }
 
 func finishWorkspacePaneLaunchTimeout(root string, job workspaceStopJob, message string) error {
@@ -339,6 +476,14 @@ func commitWorkspacePaneLaunch(expected session, operation string, kind launchKi
 	if err != nil {
 		return err
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	socket, paneID, tabID := os.Getenv("HERDR_SOCKET_PATH"), os.Getenv("HERDR_PANE_ID"), os.Getenv("HERDR_TAB_ID")
+	snapshot, err := readPaneReadySnapshot(ctx, socket, paneID)
+	if err != nil || snapshot.Terminal == "" || snapshot.Pane != paneID || snapshot.Tab != tabID {
+		return errors.Join(errLaunchSessionChanged, err)
+	}
+	terminal := snapshot.Terminal
 	live, err := withLiveSessionSet(root, syscall.LOCK_EX, func(set string) error {
 		return writeWorkspaceState(root, func(tx *sql.Tx) error {
 			job, err := queryWorkspaceStop(tx, operation)
@@ -360,16 +505,37 @@ func commitWorkspacePaneLaunch(expected session, operation string, kind launchKi
 					current.HerdrSocket != job.request.HerdrSocket || current.HerdrSocketIdentity != job.paneLaunchIdentity() {
 					return errLaunchSessionChanged
 				}
-				pane = paneLaunchResult{PaneID: current.HerdrPane, TabID: current.HerdrTab}
+				pane = paneLaunchResult{PaneID: current.HerdrPane, TabID: current.HerdrTab, TerminalID: terminal}
 				return nil
 			}); err != nil {
 				return err
 			}
-			return saveWorkspaceReconfigurePane(tx, job.ID, pane)
+			if err := saveWorkspaceReconfigurePane(tx, job.ID, pane); err != nil {
+				return err
+			}
+			if opts := job.paneLaunchOptions(); opts.Wait {
+				if err := transitionWorkspaceStop(tx, job, paneOpening, time.Now().Add(opts.WaitTimeout), job.Error); err != nil {
+					return err
+				}
+			}
+			return nil
 		})
 	})
 	if err == nil && !live {
 		return errLaunchSessionChanged
 	}
+	if err == nil {
+		notifyWorkspacePaneReceipt(root)
+	}
 	return err
+}
+
+func notifyWorkspacePaneReceipt(root string) {
+	socket, err := workspaceServiceSocket(root)
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	_ = callWorkspaceEndpoint(ctx, socket, workspaceSessionLaunchEndpoint+"/changed", "", struct{}{}, new(workspaceStopReply))
 }

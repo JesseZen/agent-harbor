@@ -29,14 +29,22 @@ type paneLaunchOptions struct {
 }
 
 type paneLaunchResult struct {
-	OperationID      string `json:"operation_id,omitempty"`
-	PaneID           string `json:"pane_id"`
-	TabID            string `json:"tab_id"`
-	HerdrBin         string `json:"herdr_bin,omitempty"`
-	Ready            bool   `json:"ready"`
-	AgentStatus      string `json:"agent_status,omitempty"`
-	InteractiveReady bool   `json:"interactive_ready"`
-	Warning          string `json:"warning,omitempty"`
+	OperationID      string             `json:"operation_id,omitempty"`
+	PaneID           string             `json:"pane_id"`
+	TabID            string             `json:"tab_id"`
+	TerminalID       string             `json:"terminal_id,omitempty"`
+	HerdrBin         string             `json:"herdr_bin,omitempty"`
+	Ready            bool               `json:"ready"`
+	AgentStatus      string             `json:"agent_status,omitempty"`
+	InteractiveReady bool               `json:"interactive_ready"`
+	Warning          string             `json:"warning,omitempty"`
+	Evidence         *paneReadyEvidence `json:"evidence,omitempty"`
+	initialLabels    *paneManualLabels
+}
+
+type paneManualLabels struct {
+	Label          string  `json:"label"`
+	TabCustomLabel *string `json:"tab_custom_label"`
 }
 
 type managedHerdrCLI struct {
@@ -208,14 +216,21 @@ func openHerdrSessionPane(ctx context.Context, s session, cli managedHerdrCLI, r
 	var opened struct {
 		Result struct {
 			PluginPane struct {
-				Pane paneLaunchResult `json:"pane"`
+				Pane struct {
+					paneLaunchResult
+					paneManualLabels
+				} `json:"pane"`
 			} `json:"plugin_pane"`
 		} `json:"result"`
 	}
 	if json.Unmarshal(out, &opened) != nil || opened.Result.PluginPane.Pane.TabID == "" {
 		return paneLaunchResult{}, errors.New("Herdr did not return the new session pane")
 	}
-	return opened.Result.PluginPane.Pane, nil
+	pane := opened.Result.PluginPane.Pane
+	if pane.TabCustomLabel != nil {
+		pane.paneLaunchResult.initialLabels = &pane.paneManualLabels
+	}
+	return pane.paneLaunchResult, nil
 }
 
 func prepareCLIRecovery(d *sessionDraft, herdrBin, recoverySetup string, jsonOutput bool) error {
@@ -425,10 +440,15 @@ func openManagedSessionPaneWithAction(s session, cli managedHerdrCLI, opts paneL
 	if _, workspace := appService.(workspaceAppService); workspace {
 		return submitWorkspacePaneLaunch(s, cli, opts, action, override, selection, recovery)
 	}
-	return openManagedSessionPaneFrom(context.Background(), s, cli, opts, action, override, selection, recovery, "")
+	return openManagedSessionPaneFrom(context.Background(), s, cli, opts, action, override, selection, recovery, "", nil)
 }
 
-func openManagedSessionPaneFrom(ctx context.Context, s session, cli managedHerdrCLI, opts paneLaunchOptions, action launchKind, override string, selection *codexSelection, recovery *recoveryApproval, operation string) (paneLaunchResult, error) {
+func openManagedSessionPaneFrom(ctx context.Context, s session, cli managedHerdrCLI, opts paneLaunchOptions, action launchKind, override string, selection *codexSelection, recovery *recoveryApproval, operation string, afterOpen func(paneLaunchResult)) (paneLaunchResult, error) {
+	if operation == "" {
+		if err := checkCodexPaneWait(ctx, s, action, opts); err != nil {
+			return paneLaunchResult{}, err
+		}
+	}
 	if err := waitForLaunchStateFrom(ctx, s); err != nil {
 		return paneLaunchResult{}, err
 	}
@@ -453,6 +473,13 @@ func openManagedSessionPaneFrom(ctx context.Context, s session, cli managedHerdr
 		"--env", "AGENT_HARBOR_BRIDGE_ACTION=" + string(action),
 		"--env", "AGENT_HARBOR_BRIDGE_EXPECTED=" + sessionStamp(s),
 		"--env", "AGENT_HARBOR_BRIDGE_OVERRIDE=" + override,
+	}
+	if s.CLI == "codex" {
+		thread := codexResumeThread(s, action)
+		args = append(args, "--env", codexProgramThreadEnv+"="+thread)
+		if opts.Wait && thread != "" {
+			args = append(args, "--env", codexPaneWaitProofEnv+"=1")
+		}
 	}
 	if operation != "" {
 		args = append(args, "--env", workspacePaneLaunchEnv+"="+operation)
@@ -515,6 +542,10 @@ func openManagedSessionPaneFrom(ctx context.Context, s session, cli managedHerdr
 		return paneLaunchResult{}, errors.New("Herdr did not return the new session pane")
 	}
 	paneID, tabID := opened.PaneID, opened.TabID
+	opened.HerdrBin = cli.Wrapper
+	if afterOpen != nil {
+		afterOpen(opened)
+	}
 	if opts.Placement == "tab" {
 		closeWorkspacePlaceholderTab(cli.Socket, placeholderTabID, tabID)
 	}
@@ -522,6 +553,9 @@ func openManagedSessionPaneFrom(ctx context.Context, s session, cli managedHerdr
 		if err := awaitPaneLaunch(startCtx, resultPath); err != nil {
 			return paneLaunchResult{}, err
 		}
+	}
+	if operation != "" {
+		return opened, nil
 	}
 	if opts.Placement == "tab" {
 		if _, err := runManagedHerdr(cli, "tab", "rename", tabID, herdrTabLabel(s.Name)); err != nil {
@@ -541,7 +575,7 @@ func openManagedSessionPaneFrom(ctx context.Context, s session, cli managedHerdr
 	}
 	ctx, cancel := context.WithTimeout(signalCtx, opts.WaitTimeout)
 	defer cancel()
-	readyRes, err := waitForOpenedPaneReady(ctx, cli.Socket, s.ID, paneID, s.CLI, resultPath)
+	readyRes, err := waitForOpenedPaneReady(ctx, cli.Socket, s.ID, paneID, s.CLI, resultPath, codexResumeThread(s, action))
 	if err != nil {
 		return res, err
 	}
@@ -694,71 +728,33 @@ func prepareManagedPaneResumeContext(ctx context.Context, sessionID string, cli 
 	return approved, selection, recovery, nil
 }
 
-func waitForOpenedPaneReady(ctx context.Context, socket, sessionID, paneID, client, startResultPath string) (paneLaunchResult, error) {
-	ticker := time.NewTicker(150 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		if msg := readPaneStartError(startResultPath); msg != "" {
-			return paneLaunchResult{}, fmt.Errorf("session %s failed to start in pane %s: %s", sessionID, paneID, msg)
-		}
-		if _, agents, err := herdrAgentSnapshotOnSocket(ctx, socket); err == nil {
-			for _, a := range agents {
-				if a.Pane != paneID || a.Client != client {
-					continue
-				}
-				switch a.Activity {
-				case "blocked":
-					return paneLaunchResult{
-						PaneID:           paneID,
-						Ready:            false,
-						AgentStatus:      "blocked",
-						InteractiveReady: a.InteractiveReady,
-						Warning:          "agent is blocked waiting for interactive approval in the pane; inspect with herdr agent read before prompting",
-					}, nil
-				case "idle", "done":
-					if a.LaunchPending {
-						continue
-					}
-					return paneLaunchResult{
-						PaneID:           paneID,
-						Ready:            true,
-						AgentStatus:      a.Activity,
-						InteractiveReady: a.InteractiveReady,
-					}, nil
-				default:
-					if a.InteractiveReady && !a.LaunchPending {
-						status := a.Activity
-						if status == "" {
-							status = "idle"
-						}
-						return paneLaunchResult{
-							PaneID:           paneID,
-							Ready:            true,
-							AgentStatus:      status,
-							InteractiveReady: true,
-						}, nil
-					}
-				}
-			}
-		}
-		var paneInfo struct {
-			Pane struct {
-				ID string `json:"pane_id"`
-			} `json:"pane"`
-		}
-		if err := agentRPCContext(ctx, socket, "pane.get", map[string]any{"pane_id": paneID}, &paneInfo); errors.Is(err, errPaneNotFound) {
-			return paneLaunchResult{}, fmt.Errorf("session pane %s closed before %s became ready (session %s)", paneID, client, sessionID)
-		}
-		if cur, err := getSession(sessionID); err == nil && cur.Started && cur.LastExitAt != nil && cur.ProcessGroup == 0 {
-			return paneLaunchResult{}, fmt.Errorf("session %s exited before %s became ready (pane %s)", sessionID, client, paneID)
-		}
-		select {
-		case <-ctx.Done():
-			if errors.Is(ctx.Err(), context.Canceled) {
-				return paneLaunchResult{}, fmt.Errorf("waiting for %s in pane %s: %w", client, paneID, ctx.Err())
-			}
-			return paneLaunchResult{}, fmt.Errorf("timed out waiting for %s to become ready in pane %s (session %s); inspect with 'herdr pane read %s'", client, paneID, sessionID, paneID)
-		case <-ticker.C:
-		}
+func waitForOpenedPaneReady(ctx context.Context, socket, sessionID, paneID, client, startResultPath, thread string) (paneLaunchResult, error) {
+	var result paneLaunchResult
+	if message := readPaneStartError(startResultPath); message != "" {
+		return result, errors.New(message)
 	}
+	instance := socketIdentity(socket)
+	err := observePaneReadiness(ctx, socket, instance, client, thread, paneLaunchResult{PaneID: paneID}, func() (session, error) {
+		if message := readPaneStartError(startResultPath); message != "" {
+			return session{}, errors.New(message)
+		}
+		run, err := getSession(sessionID)
+		if client != "codex" {
+			return run, nil
+		}
+		if err == nil && (run.HerdrPane != paneID || run.HerdrSocketIdentity != instance || run.ProcessGroup <= 1 || !processGroupActive(run.ProcessGroup)) {
+			err = errLaunchSessionChanged
+		}
+		return run, err
+	}, func(pane paneLaunchResult, _ paneReadySnapshot) (bool, error) {
+		result = pane
+		return true, nil
+	})
+	if err != nil {
+		if client == "codex" && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			err = errors.New("timed out without trusted Codex OSC 7501 readiness evidence")
+		}
+		return result, fmt.Errorf("waiting for %s in pane %s (session %s): %w", client, paneID, sessionID, err)
+	}
+	return result, nil
 }

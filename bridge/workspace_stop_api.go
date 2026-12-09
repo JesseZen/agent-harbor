@@ -11,6 +11,8 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -129,7 +131,33 @@ func (req workspaceStopRequest) validateStop() error {
 	return nil
 }
 
-func registerWorkspaceStops(mux *http.ServeMux, root string, wake chan struct{}) {
+// The SQLite phase is the versioned snapshot. Notifications invalidate it
+// after commit and carry no state across reconnects.
+type workspaceJobEvents struct {
+	mu     sync.Mutex
+	change chan struct{}
+}
+
+func (e *workspaceJobEvents) subscribe() <-chan struct{} {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.change == nil {
+		e.change = make(chan struct{})
+	}
+	return e.change
+}
+
+func (e *workspaceJobEvents) signal() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.change != nil {
+		close(e.change)
+		e.change = nil
+	}
+}
+
+func registerWorkspaceStops(mux *http.ServeMux, root string, wake chan struct{}, effects *workspaceSessionEffects, lifetime context.Context) {
+	events := &effects.jobs
 	submit := func(w http.ResponseWriter, r *http.Request) {
 		var req workspaceStopRequest
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, workspaceRequestLimit))
@@ -151,19 +179,45 @@ func registerWorkspaceStops(mux *http.ServeMux, root string, wake chan struct{})
 		}
 		writeWorkspaceStopReply(w, job, err)
 	}
-	status := func(w http.ResponseWriter, r *http.Request) {
-		id := r.URL.Query().Get("operation")
-		if id != "" && !validID(id) {
-			http.Error(w, "invalid Session stop operation ID", http.StatusBadRequest)
-			return
+	status := func(launch, wait bool) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			id := r.URL.Query().Get("operation")
+			if (wait || id != "") && !validID(id) {
+				http.Error(w, "invalid Session operation ID", http.StatusBadRequest)
+				return
+			}
+			deadline := time.NewTimer(10 * time.Second)
+			defer deadline.Stop()
+			for {
+				changed := events.subscribe()
+				job, err := readWorkspaceSessionJob(root, id, &launch)
+				if !wait || err != nil || job.Phase == stopCompleted || job.Phase == stopFailed {
+					writeWorkspaceStopReply(w, job.workspaceStopStatus, err)
+					return
+				}
+				select {
+				case <-changed:
+				case <-r.Context().Done():
+					return
+				case <-lifetime.Done():
+					return
+				case <-deadline.C:
+					writeWorkspaceStopReply(w, job.workspaceStopStatus, nil)
+					return
+				}
+			}
 		}
-		launch := r.URL.Path == workspaceSessionLaunchEndpoint
-		job, err := readWorkspaceSessionJob(root, id, &launch)
-		writeWorkspaceStopReply(w, job.workspaceStopStatus, err)
 	}
+	mux.HandleFunc("POST "+workspaceSessionLaunchEndpoint+"/changed", func(w http.ResponseWriter, r *http.Request) {
+		events.signal()
+		effects.signal()
+		writeWorkspaceStopReply(w, workspaceStopStatus{}, nil)
+	})
 	for _, route := range []string{workspaceSessionStopEndpoint, workspaceSessionLaunchEndpoint} {
+		launch := route == workspaceSessionLaunchEndpoint
 		mux.HandleFunc("POST "+route, submit)
-		mux.HandleFunc("GET "+route, status)
+		mux.HandleFunc("GET "+route, status(launch, false))
+		mux.HandleFunc("GET "+route+"/wait", status(launch, true))
 	}
 }
 
@@ -364,7 +418,11 @@ func requestWorkspaceSessionJob(ctx context.Context, endpoint, id string, req *w
 	if req != nil {
 		payload = req
 	}
-	call, cancelCall := context.WithTimeout(ctx, 5*time.Second)
+	timeout := 5 * time.Second
+	if strings.HasSuffix(endpoint, "/wait") {
+		timeout = 12 * time.Second
+	}
+	call, cancelCall := context.WithTimeout(ctx, timeout)
 	defer cancelCall()
 	var reply workspaceStopReply
 	if err := callWorkspaceEndpoint(call, socket, endpoint, id, payload, &reply); err != nil {
@@ -424,12 +482,9 @@ func waitForWorkspaceSessionJob(req workspaceStopRequest, timeout time.Duration)
 		case stopFailed:
 			return job, fmt.Errorf("%s (operation %s)", job.Error, id)
 		}
-		if !waitWorkspaceStop(ctx, 150*time.Millisecond) {
-			break
-		}
-		job, err = requestWorkspaceSessionJob(ctx, endpoint, id, nil)
+		job, err = requestWorkspaceSessionJob(ctx, endpoint+"/wait", id, nil)
 		if errors.Is(err, errWorkspaceDelivery) && ctx.Err() == nil {
-			job, err = requestWorkspaceSessionJob(ctx, endpoint, id, nil)
+			job, err = requestWorkspaceSessionJob(ctx, endpoint+"/wait", id, nil)
 		}
 	}
 	if err == nil {

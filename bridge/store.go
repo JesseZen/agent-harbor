@@ -64,6 +64,7 @@ type session struct {
 	MetadataUpdatedAt    *time.Time          `json:"metadata_updated_at,omitempty"`
 	Version              int                 `json:"version"` // Session record format, independent of the database schema.
 	Name                 string              `json:"name"`
+	NameRevision         uint64              `json:"name_revision,omitempty"`
 	AutoNamePending      bool                `json:"auto_name_pending,omitempty"`
 	AutoNameSync         bool                `json:"auto_name_sync,omitempty"`
 	InstanceID           string              `json:"instance_id,omitempty"`

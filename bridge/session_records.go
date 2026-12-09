@@ -132,7 +132,11 @@ func reviewedSessionRename(expected session, name string) func(*session) error {
 }
 
 func setSessionName(s *session, name string) {
-	s.Name = strings.TrimSpace(name)
+	name = strings.TrimSpace(name)
+	if s.Name != name || s.AutoNameSync || s.AutoNamePending {
+		s.NameRevision++
+	}
+	s.Name = name
 	s.AutoNamePending = false
 	s.AutoNameSync = false
 	s.HerdrAgentName = agentName(s.Name, s.ID)

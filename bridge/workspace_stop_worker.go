@@ -51,7 +51,9 @@ func watchWorkspaceStops(ctx context.Context, root string, wake <-chan struct{},
 			}
 			active[id] = true
 			running.Go(func() {
-				if err := processWorkspaceStop(ctx, root, id, effects); err != nil {
+				err := processWorkspaceStop(ctx, root, id, effects)
+				effects.jobs.signal()
+				if err != nil {
 					_ = waitWorkspaceStop(ctx, 500*time.Millisecond)
 				}
 				select {
@@ -88,7 +90,7 @@ func processWorkspaceStop(ctx context.Context, root, id string, effects *workspa
 			}
 			var err error
 			if job.Kind == paneLaunchKind {
-				err = prepareWorkspacePaneLaunch(ctx, root, job)
+				err = prepareWorkspacePaneLaunch(ctx, root, job, effects)
 			} else {
 				err = dispatchWorkspaceStop(ctx, root, job)
 			}
@@ -126,7 +128,7 @@ func processWorkspaceStop(ctx context.Context, root, id string, effects *workspa
 				return err
 			}
 		case paneOpening:
-			if err := reconcileWorkspacePaneLaunch(ctx, root, job); err != nil {
+			if err := reconcileWorkspacePaneLaunch(ctx, root, job, effects); err != nil {
 				return err
 			}
 		default:

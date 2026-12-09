@@ -1,0 +1,1126 @@
+--- a/src/api/schema/panes.rs
++++ b/src/api/schema/panes.rs
+@@ -493,10 +493,20 @@
+         #[serde(default, skip_serializing_if = "Option::is_none")]
+         pub seq: Option<u64> => Field::new(None).input(binding::number("seq", "N")),
+     }
++}
++
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
++pub struct CodexProgramStatus {
++    pub status: AgentStatus,
++    pub group: Option<u32>,
+ }
+ 
+ #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+ pub struct PaneInfo {
++    #[serde(default)]
++    pub codex_program: Option<CodexProgramStatus>,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub tab_custom_label: Option<String>,
+     pub pane_id: String,
+     pub terminal_id: String,
+     pub workspace_id: String,
+--- a/src/api/schema/tests.rs
++++ b/src/api/schema/tests.rs
+@@ -819,6 +819,8 @@
+                 agent_status: AgentStatus::Unknown,
+             },
+             root_pane: PaneInfo {
++                codex_program: None,
++                tab_custom_label: None,
+                 pane_id: "w_1-1".into(),
+                 terminal_id: "term_1".into(),
+                 workspace_id: "w_1".into(),
+@@ -1248,6 +1250,8 @@
+                 agent_status: AgentStatus::Unknown,
+             },
+             root_pane: PaneInfo {
++                codex_program: None,
++                tab_custom_label: None,
+                 pane_id: "w_1-3".into(),
+                 terminal_id: "term_example".into(),
+                 workspace_id: "w_1".into(),
+--- a/src/api/server.rs
++++ b/src/api/server.rs
+@@ -1136,6 +1136,8 @@
+         agent_status: crate::api::schema::AgentStatus,
+     ) -> crate::api::schema::PaneInfo {
+         crate::api::schema::PaneInfo {
++            codex_program: None,
++            tab_custom_label: None,
+             pane_id: pane_id.into(),
+             terminal_id: "term_1".into(),
+             workspace_id: "ws_1".into(),
+--- a/src/api/server/subscription_socket_tests.rs
++++ b/src/api/server/subscription_socket_tests.rs
+@@ -217,6 +217,8 @@
+     let result = match request.request.method {
+         Method::PaneGet(_) => ResponseResult::PaneInfo {
+             pane: PaneInfo {
++                codex_program: None,
++                tab_custom_label: None,
+                 pane_id: "pane_1".into(),
+                 terminal_id: "term_1".into(),
+                 workspace_id: "workspace_1".into(),
+--- a/src/api/subscriptions.rs
++++ b/src/api/subscriptions.rs
+@@ -51,6 +51,10 @@
+     pane_id: String,
+     status_filter: Option<crate::api::schema::AgentStatus>,
+     last_status: Option<crate::api::schema::AgentStatus>,
++    last_codex: Option<(
++        super::schema::CodexProgramStatus,
++        Option<super::schema::AgentSessionInfo>,
++    )>,
+     last_presentation: Option<PanePresentationSnapshot>,
+     last_sequence: u64,
+     initial_event: Option<PaneAgentStatusChangedEvent>,
+@@ -68,6 +72,15 @@
+     title: Option<String>,
+     display_agent: Option<String>,
+     state_labels: std::collections::HashMap<String, String>,
++}
++
++fn codex_subscription_snapshot(
++    pane: &super::schema::PaneInfo,
++) -> Option<(
++    super::schema::CodexProgramStatus,
++    Option<super::schema::AgentSessionInfo>,
++)> {
++    Some((pane.codex_program.clone()?, pane.agent_session.clone()))
+ }
+ 
+ impl PanePresentationSnapshot {
+@@ -211,6 +224,7 @@
+                 let probe = pane_get(format!("{request_id}:sub:{index}:probe"), &pane_id, api_tx)?;
+                 let last_status = probe.agent_status;
+                 let last_presentation = PanePresentationSnapshot::from(&probe);
++                let last_codex = codex_subscription_snapshot(&probe);
+                 let initial_event = agent_status
+                     .is_some_and(|wanted| wanted == probe.agent_status)
+                     .then_some(PaneAgentStatusChangedEvent {
+@@ -228,6 +242,7 @@
+                         pane_id: probe.pane_id,
+                         status_filter: agent_status,
+                         last_status: Some(last_status),
++                        last_codex,
+                         last_presentation: Some(last_presentation),
+                         last_sequence,
+                         initial_event,
+@@ -513,7 +528,10 @@
+             .as_ref()
+             .is_some_and(|previous| previous != &current_presentation);
+         let status_changed = previous_status.is_some_and(|previous| previous != current_status);
+-        if !(status_changed || presentation_changed) {
++        let codex = codex_subscription_snapshot(&pane);
++        let codex_changed = self.last_codex != codex;
++        self.last_codex = codex;
++        if !(status_changed || presentation_changed || codex_changed) {
+             return None;
+         }
+         if self
+@@ -694,6 +712,8 @@
+ 
+     fn pane_info_with_scroll(scroll: Option<PaneScrollInfo>) -> PaneInfo {
+         PaneInfo {
++            codex_program: None,
++            tab_custom_label: None,
+             pane_id: "pane_1".into(),
+             terminal_id: "terminal_1".into(),
+             workspace_id: "workspace_1".into(),
+@@ -810,6 +830,7 @@
+                     pane_id: "pane_1".into(),
+                     status_filter: filtered.then_some(AgentStatus::Working),
+                     last_status: Some(AgentStatus::Working),
++                    last_codex: None,
+                     last_presentation: None,
+                     last_sequence: event_hub.current_sequence(),
+                     initial_event: Some(PaneAgentStatusChangedEvent {
+@@ -900,6 +921,7 @@
+             pane_id: "pane_1".into(),
+             status_filter: None,
+             last_status: Some(AgentStatus::Working),
++            last_codex: None,
+             last_presentation: Some(PanePresentationSnapshot {
+                 title: None,
+                 display_agent: None,
+@@ -937,6 +959,7 @@
+             pane_id: "pane_1".into(),
+             status_filter: Some(AgentStatus::Working),
+             last_status: Some(AgentStatus::Working),
++            last_codex: None,
+             last_presentation: Some(PanePresentationSnapshot {
+                 title: None,
+                 display_agent: None,
+@@ -982,6 +1005,7 @@
+             pane_id: "pane_1".into(),
+             status_filter: Some(AgentStatus::Working),
+             last_status: Some(AgentStatus::Working),
++            last_codex: None,
+             last_presentation: Some(PanePresentationSnapshot {
+                 title: Some("short lived".into()),
+                 display_agent: None,
+--- a/src/app/actions.rs
++++ b/src/app/actions.rs
+@@ -1466,6 +1466,18 @@
+                 })
+                 .into_iter()
+                 .collect(),
++            AppEvent::CodexProgramStatus {
++                pane_id,
++                group,
++                report,
++                thread,
++                observed_at,
++            } => self
++                .update_terminal_state(pane_id, |terminal| {
++                    Some(terminal.apply_codex_program(group, report, &thread, observed_at))
++                })
++                .into_iter()
++                .collect(),
+             AppEvent::StateChanged {
+                 pane_id,
+                 agent,
+@@ -1704,6 +1716,7 @@
+             agent_name_changed,
+             unchanged_change,
+             suppress_acquisition_completion,
++            suppress_codex_completion,
+             completion_reset,
+         ) = {
+             let terminal = self.terminals.get_mut(&terminal_id)?;
+@@ -1711,6 +1724,8 @@
+             let had_completion = terminal.last_agent_completion_seq.is_some() || !previous_seen;
+             let resume_revision = terminal.reported_resume_revision();
+             let mutation = update(terminal);
++            let suppress_codex_completion = terminal.codex_program.is_some()
++                && !std::mem::take(&mut terminal.codex_turn_completed);
+             terminal.reconcile_reported_resume();
+             // Resume-only changes return no mutation but must still be saved.
+             if terminal.reported_resume_revision() != resume_revision {
+@@ -1738,6 +1753,7 @@
+                 agent_name_changed,
+                 unchanged_change,
+                 suppress_acquisition_completion,
++                suppress_codex_completion,
+                 completion_reset,
+             )
+         };
+@@ -1751,6 +1767,7 @@
+         let agent_released = mutation.agent_released;
+         let change = mutation.effective_state_change.or(unchanged_change)?;
+         let suppress_completion = force_suppress_completion
++            || suppress_codex_completion
+             || (change.state == AgentState::Idle && suppress_acquisition_completion);
+         if change.previous_state != change.state {
+             self.next_agent_state_change_seq += 1;
+@@ -3163,6 +3180,89 @@
+             );
+         }
+         app.assert_invariants_for_test();
++    }
++
++    #[test]
++    fn codex_program_completion_requires_a_fresh_turn_in_the_reviewed_thread() {
++        use crate::api::schema::AgentStatus;
++        use crate::pane::CodexReport;
++
++        // Include an old screen Working/title, trust dialog, replay Done,
++        // another thread and a genuine new turn. Only the last can finish.
++        for (reports, actual, expected) in [
++            (vec![CodexReport::Idle], "original", false),
++            (
++                vec![CodexReport::Blocked, CodexReport::Idle],
++                "original",
++                false,
++            ),
++            (vec![CodexReport::Done], "original", false),
++            (
++                vec![CodexReport::Idle, CodexReport::Working, CodexReport::Done],
++                "other",
++                false,
++            ),
++            (
++                vec![CodexReport::Idle, CodexReport::Working, CodexReport::Done],
++                "original",
++                true,
++            ),
++            (
++                vec![
++                    CodexReport::Idle,
++                    CodexReport::Working,
++                    CodexReport::Blocked,
++                    CodexReport::Done,
++                ],
++                "original",
++                true,
++            ),
++        ] {
++            let mut app = app_with_workspaces(&["active", "background"]);
++            app.active = Some(0);
++            let pane_id = app.workspaces[1].tabs[0].root_pane;
++            let terminal_id = app.workspaces[1].panes[&pane_id]
++                .attached_terminal_id
++                .clone();
++            app.handle_app_event(AppEvent::AgentProcessDetected {
++                pane_id,
++                agent: Agent::Codex,
++                observed_at: Instant::now(),
++            });
++            app.handle_app_event(AppEvent::StateChanged {
++                pane_id,
++                agent: Some(Agent::Codex),
++                state: AgentState::Working,
++                visible_blocker: false,
++                visible_working: true,
++                process_exited: false,
++                observed_at: Instant::now(),
++            });
++            app.terminals
++                .get_mut(&terminal_id)
++                .unwrap()
++                .set_persisted_agent_session(crate::agent_resume::PersistedAgentSession {
++                    source: "herdr:codex".into(),
++                    agent: "codex".into(),
++                    session_ref: crate::agent_resume::AgentSessionRef::id(actual).unwrap(),
++                });
++            for report in reports {
++                app.handle_app_event(AppEvent::CodexProgramStatus {
++                    pane_id,
++                    group: Some(42),
++                    report: Some(report),
++                    thread: "original".into(),
++                    observed_at: Instant::now(),
++                });
++            }
++            let terminal = &app.terminals[&terminal_id];
++            assert_eq!(
++                terminal.codex_program.as_ref().unwrap().status,
++                AgentStatus::Idle
++            );
++            assert_eq!(terminal.last_agent_completion_seq.is_some(), expected);
++            assert_eq!(!app.workspaces[1].panes[&pane_id].seen, expected);
++        }
+     }
+ 
+     #[test]
+--- a/src/app/creation.rs
++++ b/src/app/creation.rs
+@@ -338,6 +338,17 @@
+                 .is_some_and(|focused| focused == pane_id);
+         let presentation = terminal.effective_presentation();
+         Some(crate::api::schema::PaneInfo {
++            tab_custom_label: Some(ws.tabs[tab_idx].custom_name.clone().unwrap_or_default()),
++            codex_program: terminal.codex_program.as_ref().and_then(|program| {
++                let runtime = self.state.runtime_for_pane_in_workspace(
++                    &self.terminal_runtimes,
++                    ws_idx,
++                    pane_id,
++                )?;
++                runtime
++                    .validates_codex_status(program)
++                    .then(|| program.clone())
++            }),
+             pane_id: self.public_pane_id(ws_idx, pane_id)?,
+             terminal_id: terminal.id.to_string(),
+             workspace_id: self.public_workspace_id(ws_idx),
+--- a/src/client/shell/tests/mod.rs
++++ b/src/client/shell/tests/mod.rs
+@@ -176,6 +176,8 @@
+ ) -> crate::api::schema::ResponseResult {
+     crate::api::schema::ResponseResult::PaneInfo {
+         pane: crate::api::schema::PaneInfo {
++            codex_program: None,
++            tab_custom_label: None,
+             pane_id: "pane_1".into(),
+             terminal_id: "terminal_1".into(),
+             workspace_id: "ws_1".into(),
+--- a/src/events.rs
++++ b/src/events.rs
+@@ -91,6 +91,14 @@
+     },
+     /// The current Codex input screen is visible during managed startup.
+     CodexPromptObserved { pane_id: PaneId, ready: bool },
++    /// Native report from the detected foreground Codex process.
++    CodexProgramStatus {
++        pane_id: PaneId,
++        group: Option<u32>,
++        report: Option<crate::pane::CodexReport>,
++        thread: std::sync::Arc<str>,
++        observed_at: Instant,
++    },
+     /// Fallback detector state changed in a pane.
+     StateChanged {
+         pane_id: PaneId,
+--- a/src/pane.rs
++++ b/src/pane.rs
+@@ -42,6 +42,7 @@
+     ScreenDetectionPublishInput, AGENT_PENDING_IDLE_RECHECK, AGENT_STARTUP_GRACE_WINDOW,
+ };
+ use self::background_agent::{AgentJobStatus, AgentJobTracker};
++pub(crate) use self::osc::CodexReport;
+ #[cfg(test)]
+ pub(crate) use self::terminal::test_encode_key_for_app;
+ #[cfg(unix)]
+@@ -2723,6 +2724,14 @@
+         let kitty_keyboard_flags = Arc::new(AtomicU16::new(0));
+         let content_write_lock = Arc::new(Mutex::new(()));
+ 
++        // Only dedicated Harbor Codex panes opt into program authority.
++        let codex_thread = cmd
++            .get_env("AH_CODEX_PROGRAM_THREAD")
++            .and_then(|value| value.to_str())
++            .map(Arc::<str>::from);
++        let program_wake = Arc::new(Notify::new());
++        let composer_seen = Arc::new(AtomicBool::new(false));
++
+         let spawned = crate::pty::backend::spawn_with_portable_pty(rows, cols, cmd)
+             .inspect_err(|err| error!(pane = pane_id.raw(), err = %err, "{spawn_error_message}"))?;
+ 
+@@ -2770,6 +2779,9 @@
+ 
+         let io = {
+             let terminal = terminal.clone();
++            let program_wake = codex_thread.as_ref().map(|_| program_wake.clone());
++            let mut previous_program_revision = 0;
++            let composer_seen = composer_seen.clone();
+             let response_writer = response_tx.clone();
+             let render_notify = render_notify.clone();
+             let render_dirty = render_dirty.clone();
+@@ -2793,6 +2805,17 @@
+                 content_seq.fetch_add(1, Ordering::Release);
+                 drop(_content_write_guard);
+                 compression_wake.wake();
++                if let Some(wake) = &program_wake {
++                    let (_, revision, report) = terminal.codex_snapshot();
++                    // Idle can precede the first complete composer frame.
++                    if revision != previous_program_revision
++                        || (report == Some(CodexReport::Idle)
++                            && !composer_seen.load(Ordering::Acquire))
++                    {
++                        wake.notify_one();
++                    }
++                    previous_program_revision = revision;
++                }
+                 publish_terminal_bells(pane_id, result.terminal_bells, &events);
+                 if agent_detection == AgentDetection::Enabled {
+                     observe_detection_content_change(bytes, &detection_content_seq);
+@@ -2888,6 +2911,8 @@
+                 let mut last_detection_text = DetectionTextCache::default();
+                 let mut last_screen_scan_detection_content_seq = None;
+                 let mut agent_startup_grace_until = None;
++                let mut last_program_report = (None, None);
++                let mut codex_composer_seen = false;
+                 let mut pending_idle = PendingIdleConfirmation::default();
+                 let mut last_codex_prompt_ready = false;
+                 let mut last_self_reported_shell_check = None;
+@@ -2911,6 +2936,7 @@
+                     };
+                     tokio::select! {
+                         _ = tokio::time::sleep(tick) => {}
++                        _ = program_wake.notified() => {}
+                         _ = detect_reset.notified() => {
+                             publish_codex_prompt_observation(
+                                 &state_events, pane_id, Some(Agent::Codex), "", None, false,
+@@ -2933,6 +2959,8 @@
+                             last_detection_text.clear();
+                             last_screen_scan_detection_content_seq = None;
+                             agent_startup_grace_until = None;
++                            codex_composer_seen = false;
++                            composer_seen.store(false, Ordering::Release);
+                             pending_idle.clear();
+                             agent_job = AgentJobTracker::default();
+                         }
+@@ -3072,6 +3100,9 @@
+                                 {
+                                     pending_idle.clear();
+                                     last_codex_prompt_ready = false;
++                                    codex_composer_seen = false;
++                                    composer_seen.store(false, Ordering::Release);
++                                    last_program_report = (None, None);
+                                     last_screen_scan_detection_content_seq = None;
+                                     // A replacement agent must not inherit OSC
+                                     // evidence from the previous process; a first
+@@ -3135,6 +3166,56 @@
+                     let process_exited = pending_foreground_shell_clear
+                         && agent.is_some()
+                         && !foreground_shell_exit_reported;
++
++                    if let Some(thread) = &codex_thread {
++                        let group = foreground_pgid.filter(|_| {
++                            agent == Some(Agent::Codex)
++                                && !process_exited
++                                && !agent_job.in_background()
++                        });
++                        let (edges, latest) = group
++                            .map(|group| terminal.drain_codex_edges(group))
++                            .unwrap_or_default();
++                        let trailing = (edges.is_empty()
++                            && matches!(
++                                latest,
++                                Some(CodexReport::Idle | CodexReport::Blocked) | None
++                            ))
++                        .then_some((now, latest));
++                        for (observed_at, report) in edges.into_iter().chain(trailing) {
++                            let report = match report {
++                                Some(CodexReport::Idle) if !codex_composer_seen => {
++                                    let (surface, _) = terminal.detection_text_for_cache();
++                                    codex_composer_seen =
++                                        agent_detection::codex_program_composer_ready(&surface);
++                                    composer_seen.store(codex_composer_seen, Ordering::Release);
++                                    codex_composer_seen.then_some(CodexReport::Idle)
++                                }
++                                Some(CodexReport::Working | CodexReport::Done)
++                                    if !codex_composer_seen =>
++                                {
++                                    None
++                                }
++                                other => other,
++                            };
++                            if (group, report) != last_program_report {
++                                last_program_report = (group, report);
++                                let _ = state_events
++                                    .send(AppEvent::CodexProgramStatus {
++                                        pane_id,
++                                        group,
++                                        report,
++                                        thread: thread.clone(),
++                                        observed_at,
++                                    })
++                                    .await;
++                            }
++                        }
++                        if agent == Some(Agent::Codex) && !process_exited {
++                            // No title or screen-only status can spend this acquisition guard.
++                            continue;
++                        }
++                    }
+ 
+                     // The visible screen belongs to another job while the agent
+                     // waits in the background, so it says nothing about its state.
+@@ -3801,6 +3882,27 @@
+             key,
+             crossterm::event::KeyModifiers::empty(),
+         )))
++    }
++
++    pub(crate) fn validates_codex_status(
++        &self,
++        status: &crate::api::schema::CodexProgramStatus,
++    ) -> bool {
++        use crate::api::schema::AgentStatus;
++        #[cfg(unix)]
++        if status.group.is_none() || status.group != self.io.foreground_process_group_id() {
++            return false;
++        }
++        let (group, _, report) = self.terminal.codex_snapshot();
++        group == status.group
++            && matches!(
++                (status.status, report),
++                (
++                    AgentStatus::Idle,
++                    Some(CodexReport::Idle | CodexReport::Done)
++                ) | (AgentStatus::Working, Some(CodexReport::Working))
++                    | (AgentStatus::Blocked, Some(CodexReport::Blocked))
++            )
+     }
+ 
+     /// Get the current working directory of the child shell process.
+--- a/src/pane/agent_detection.rs
++++ b/src/pane/agent_detection.rs
+@@ -375,6 +375,21 @@
+     recent.contains("›AskCodextodoanything")
+         && !recent.contains("model:loading")
+         && !recent.contains("Resumingsession")
++}
++
++pub(super) fn codex_program_composer_ready(content: &str) -> bool {
++    let lines: Vec<_> = content.lines().rev().take(12).collect();
++    let footer: String = lines
++        .into_iter()
++        .rev()
++        .flat_map(str::chars)
++        .filter(|ch| !ch.is_whitespace())
++        .collect();
++    footer
++        .rsplit_once("›AskCodextodoanything")
++        .is_some_and(|(_, footer)| {
++            !footer.contains("model:loading") && !footer.contains("Resumingsession")
++        })
+ }
+ 
+ pub(super) fn observe_detection_content_change(bytes: &[u8], detection_content_seq: &AtomicU64) {
+@@ -392,6 +407,21 @@
+     use super::*;
+ 
+     #[test]
++    fn codex_program_composer_ignores_history_resume_text() {
++        let history = "A restored assistant message mentions Resuming session";
++        let composer = "› Ask Codex to do anything";
++        assert!(codex_program_composer_ready(&format!(
++            "{history}\n{composer}\nmodel: ready"
++        )));
++        assert!(!codex_program_composer_ready(&format!(
++            "{history}\n{composer}\nmodel: loading"
++        )));
++        assert!(!codex_program_composer_ready(&format!(
++            "{composer}\nResuming session"
++        )));
++    }
++
++    #[test]
+     fn unidentified_text_cache_preserves_text_changes_and_forced_reads() {
+         let sequence = AtomicU64::new(0);
+         let mut cache = DetectionTextCache::default();
+--- a/src/pane/osc.rs
++++ b/src/pane/osc.rs
+@@ -481,7 +481,106 @@
+ /// Maximum retained string length for agent OSC title and progress payloads.
+ /// Title text is untrusted model output; cap it to bound memory and log size.
+ const AGENT_OSC_MAX_CHARS: usize = 256;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum CodexReport {
++    Idle,
++    Working,
++    Blocked,
++    Done,
++}
+ 
++pub(super) type CodexEdge = (std::time::Instant, Option<CodexReport>);
++
++#[derive(Debug, Default)]
++struct CodexOsc {
++    group: Option<u32>,
++    revision: u64,
++    edges: std::collections::VecDeque<CodexEdge>,
++    root: Option<CodexReport>,
++    blockers: u8,
++}
++
++impl CodexOsc {
++    fn status(&self) -> Option<CodexReport> {
++        if self.blockers != 0 {
++            Some(CodexReport::Blocked)
++        } else {
++            self.root
++        }
++    }
++
++    fn retain_group(&mut self, group: Option<u32>) {
++        if self.group != group {
++            self.group = group;
++            self.revision = self.revision.wrapping_add(1);
++            self.root = None;
++            self.blockers = 0;
++            self.edges.clear();
++        }
++    }
++
++    fn observe(&mut self, payload: &[u8], group: u32) {
++        self.retain_group(Some(group));
++        let before = self.status();
++        self.apply(payload);
++        let after = self.status();
++        if before != after {
++            self.revision = self.revision.wrapping_add(1);
++            let observed = std::time::Instant::now();
++            if self.edges.len() == 16 {
++                self.edges.clear();
++                // Drop incomplete turn history before accepting further edges.
++                self.edges.push_back((observed, None));
++            }
++            self.edges.push_back((observed, after));
++        }
++    }
++
++    fn apply(&mut self, payload: &[u8]) {
++        let Ok(payload) = std::str::from_utf8(payload) else {
++            return;
++        };
++        let (mut state, mut app, mut id) = (None, None, None);
++        for (key, value) in payload.split(':').filter_map(|field| field.split_once('=')) {
++            let slot = match key {
++                "state" => &mut state,
++                "app" => &mut app,
++                "id" => &mut id,
++                _ => continue,
++            };
++            if slot.replace(value).is_some() {
++                return;
++            }
++        }
++        if !matches!(app, Some("codex")) && !(state == Some("clear") && app.is_none()) {
++            return;
++        }
++        if let Some(id) = id {
++            let mask = match id {
++                "startup/hooks" => 1,
++                "startup/trust" => 2,
++                "startup/update" => 4,
++                _ => return,
++            };
++            match state {
++                Some("blocked") => self.blockers |= mask,
++                Some("clear") => self.blockers &= !mask,
++                _ => {}
++            }
++            return;
++        }
++        self.root = match state {
++            Some("idle") => Some(CodexReport::Idle),
++            Some("working") => Some(CodexReport::Working),
++            Some("blocked") => Some(CodexReport::Blocked),
++            Some("done") => Some(CodexReport::Done),
++            Some("clear" | "error") => None,
++            _ => return,
++        };
++    }
++}
++
+ /// Always-on tracker that retains the latest OSC 0/2 title and OSC 9 progress
+ /// payload emitted by the child process. Nothing here affects rendering; this
+ /// is pure passive capture for the detection engine (Stage C / Stage D).
+@@ -492,6 +591,7 @@
+ ///   as-is after sanitization. E.g. `"4;3;"` or `"4;0;"`.
+ #[derive(Debug, Default)]
+ pub(super) struct AgentOscStateTracker {
++    codex: CodexOsc,
+     collector: OscStreamCollector,
+     latest_title: Option<String>,
+     terminal_title: Option<String>,
+@@ -499,13 +599,24 @@
+ }
+ 
+ impl AgentOscStateTracker {
++    #[cfg(test)]
+     pub(super) fn observe(&mut self, bytes: &[u8]) -> bool {
++        self.observe_pty(bytes, || Some(42))
++    }
++
++    pub(super) fn observe_pty(
++        &mut self,
++        bytes: &[u8],
++        mut foreground_group: impl FnMut() -> Option<u32>,
++    ) -> bool {
++        let mut group = None;
+         let (collector, latest_title, terminal_title, latest_progress) = (
+             &mut self.collector,
+             &mut self.latest_title,
+             &mut self.terminal_title,
+             &mut self.latest_progress,
+         );
++        let codex = &mut self.codex;
+         let mut terminal_title_changed = false;
+         collector.observe(bytes, |body| {
+             let Some((command, payload)) = parse_agent_osc_body(body) else {
+@@ -519,6 +630,11 @@
+                     *terminal_title = title.clone();
+                     *latest_title = title;
+                 }
++                b"7501" => {
++                    if let Some(pgid) = *group.get_or_insert_with(&mut foreground_group) {
++                        codex.observe(payload, pgid);
++                    }
++                }
+                 b"9" => {
+                     *latest_progress =
+                         Some(sanitize_agent_osc_string(payload, AGENT_OSC_MAX_CHARS));
+@@ -551,6 +667,18 @@
+         self.latest_progress.as_deref().unwrap_or("")
+     }
+ 
++    pub(super) fn codex_snapshot(&self) -> (Option<u32>, u64, Option<CodexReport>) {
++        (self.codex.group, self.codex.revision, self.codex.status())
++    }
++
++    pub(super) fn drain_codex_edges(
++        &mut self,
++        group: u32,
++    ) -> (std::collections::VecDeque<CodexEdge>, Option<CodexReport>) {
++        self.codex.retain_group(Some(group));
++        (std::mem::take(&mut self.codex.edges), self.codex.status())
++    }
++
+     /// Drops the retained title and progress so a new foreground agent cannot
+     /// inherit OSC evidence emitted by a previous process. The in-flight parse
+     /// state is kept: a sequence spanning the agent change finalizes normally
+@@ -1473,5 +1601,83 @@
+ 
+         assert_eq!(pane_default_theme(&pane).background, host_theme.background);
+         assert_eq!(pane_default_theme(&pane).foreground, host_theme.foreground);
++    }
++}
++
++#[cfg(test)]
++mod codex_program_tests {
++    use super::*;
++
++    #[test]
++    fn codex_program_preserves_short_turn_in_one_pty_read() {
++        let mut osc = AgentOscStateTracker::default();
++        let working = b"\x1b]7501;state=working:app=codex\x07";
++        let done = b"\x1b]7501;state=done:app=codex\x07";
++        osc.observe(done);
++        let before = osc.codex_snapshot().1;
++        osc.drain_codex_edges(42);
++        osc.observe(&[working.as_slice(), done.as_slice()].concat());
++        assert!(osc.codex_snapshot().1 > before);
++        let (edges, latest) = osc.drain_codex_edges(42);
++        assert_eq!(
++            edges
++                .into_iter()
++                .map(|(_, report)| report)
++                .collect::<Vec<_>>(),
++            [Some(CodexReport::Working), Some(CodexReport::Done)]
++        );
++        assert_eq!(latest, Some(CodexReport::Done));
++    }
++
++    #[test]
++    fn codex_program_acquisition_discards_old_group_and_keeps_current_blocker() {
++        let mut osc = AgentOscStateTracker::default();
++        osc.observe_pty(b"\x1b]7501;state=idle:app=codex\x07", || Some(41));
++        let (edges, status) = osc.drain_codex_edges(42);
++        assert!(edges.is_empty());
++        assert_eq!(status, None);
++
++        let blocker = b"\x1b]7501;state=blocked:app=codex:id=startup/hooks\x07";
++        osc.observe_pty(blocker, || Some(43));
++        osc.clear_retained();
++        let (edges, status) = osc.drain_codex_edges(43);
++        assert_eq!(
++            edges.front().map(|(_, report)| *report),
++            Some(Some(CodexReport::Blocked))
++        );
++        assert_eq!(status, Some(CodexReport::Blocked));
+     }
++
++    #[test]
++    fn codex_program_scopes_survive_root_and_other_scope_clears() {
++        let mut osc = AgentOscStateTracker::default();
++        for (command, result) in [
++            ("state=idle:app=codex", Some(CodexReport::Idle)),
++            (
++                "state=blocked:app=codex:id=startup/hooks",
++                Some(CodexReport::Blocked),
++            ),
++            (
++                "state=blocked:app=codex:id=startup/trust",
++                Some(CodexReport::Blocked),
++            ),
++            ("state=clear", Some(CodexReport::Blocked)),
++            ("state=clear:id=startup/hooks", Some(CodexReport::Blocked)),
++            ("state=idle:app=codex", Some(CodexReport::Blocked)),
++            ("state=clear:id=startup/trust", Some(CodexReport::Idle)),
++            ("state=done:app=other", Some(CodexReport::Idle)),
++            ("state=clear", None),
++        ] {
++            let sequence = format!("\x1b]7501;{command}\x1b\\");
++            for byte in sequence.as_bytes() {
++                osc.observe(std::slice::from_ref(byte));
++            }
++            assert_eq!(osc.codex_snapshot().2, result, "{command}");
++        }
++        osc.observe(b"\x1b]7501;state=working:app=codex\x07");
++        assert_eq!(osc.codex_snapshot().2, Some(CodexReport::Working));
++        let (edges, status) = osc.drain_codex_edges(43);
++        assert!(edges.is_empty());
++        assert_eq!(status, None);
++    }
+ }
+--- a/src/pane/terminal.rs
++++ b/src/pane/terminal.rs
+@@ -614,6 +614,28 @@
+ 
+     pub fn terminal_title(&self) -> Option<String> {
+         self.ghostty.terminal_title()
++    }
++
++    pub(super) fn codex_snapshot(&self) -> (Option<u32>, u64, Option<super::CodexReport>) {
++        self.ghostty
++            .core
++            .lock()
++            .map(|core| core.agent_osc_state.codex_snapshot())
++            .unwrap_or_default()
++    }
++
++    pub(super) fn drain_codex_edges(
++        &self,
++        group: u32,
++    ) -> (
++        std::collections::VecDeque<super::osc::CodexEdge>,
++        Option<super::CodexReport>,
++    ) {
++        self.ghostty
++            .core
++            .lock()
++            .map(|mut core| core.agent_osc_state.drain_codex_edges(group))
++            .unwrap_or_default()
+     }
+ 
+     pub fn agent_osc_title(&self) -> String {
+@@ -1396,7 +1418,11 @@
+                 "agent OSC evidence observed"
+             );
+         }
+-        let terminal_title_changed = core.agent_osc_state.observe(bytes);
++        let terminal_title_changed = core.agent_osc_state.observe_pty(bytes, || {
++            (shell_pid > 0)
++                .then(|| crate::detect::foreground_process_group_id(shell_pid))
++                .flatten()
++        });
+ 
+         core.kitty_keyboard.observe(bytes);
+         let mut terminal_responses = Vec::new();
+--- a/src/terminal/runtime.rs
++++ b/src/terminal/runtime.rs
+@@ -282,6 +282,13 @@
+         self.0.set_scroll_offset_from_bottom(lines);
+     }
+ 
++    pub(crate) fn validates_codex_status(
++        &self,
++        status: &crate::api::schema::CodexProgramStatus,
++    ) -> bool {
++        self.0.validates_codex_status(status)
++    }
++
+     pub fn scroll_metrics(&self) -> Option<crate::pane::ScrollMetrics> {
+         self.0.scroll_metrics()
+     }
+--- a/src/terminal/state.rs
++++ b/src/terminal/state.rs
+@@ -160,6 +160,10 @@
+     pub respawn_shell_on_exit: bool,
+     recent_agent_process_exit: Option<RecentAgentProcessExit>,
+     agent_process_acquisition_pending: bool,
++    pub(crate) codex_program: Option<crate::api::schema::CodexProgramStatus>,
++    codex_working_thread: Option<String>,
++    codex_thread_binding: Option<(String, Instant)>,
++    pub(crate) codex_turn_completed: bool,
+     pub pending_agent_resume_plan: Option<crate::agent_resume::AgentResumePlan>,
+     pub restore_error: Option<String>,
+ }
+@@ -200,6 +204,10 @@
+             respawn_shell_on_exit: false,
+             recent_agent_process_exit: None,
+             agent_process_acquisition_pending: false,
++            codex_program: None,
++            codex_working_thread: None,
++            codex_thread_binding: None,
++            codex_turn_completed: false,
+             pending_agent_resume_plan: None,
+             restore_error: None,
+         }
+@@ -223,6 +231,9 @@
+             now,
+         );
+         if starts_acquisition {
++            self.codex_program = None;
++            self.codex_working_thread = None;
++            self.codex_thread_binding = None;
+             self.codex_prompt_ready = false;
+             self.agent_process_acquisition_pending = true;
+         }
+@@ -252,6 +263,81 @@
+         self.state = snapshot.authority.state;
+         self.hook_authority = Some(snapshot.authority);
+         self.agent_process_acquisition_pending = snapshot.acquisition_pending;
++    }
++
++    pub(crate) fn apply_codex_program(
++        &mut self,
++        group: Option<u32>,
++        report: Option<crate::pane::CodexReport>,
++        thread: &str,
++        now: Instant,
++    ) -> TerminalStateMutation {
++        use crate::{
++            api::schema::{AgentStatus, CodexProgramStatus},
++            pane::CodexReport,
++        };
++        let current = self.current_session_identity_for_persistence().and_then(
++            |(source, agent, kind, id)| {
++                (source == "herdr:codex"
++                    && agent == "codex"
++                    && kind == crate::agent_resume::AgentSessionRefKind::Id)
++                    .then_some(id)
++            },
++        );
++        if self
++            .codex_program
++            .as_ref()
++            .and_then(|program| program.group)
++            != group
++        {
++            self.codex_working_thread = None;
++            self.codex_thread_binding = None;
++        }
++        if group.is_some() && self.codex_thread_binding.is_none() {
++            self.codex_thread_binding = Some((thread.to_string(), now));
++        }
++        let reviewed = self
++            .codex_thread_binding
++            .as_ref()
++            .map_or(thread, |(id, _)| id);
++        let eligible = group.is_some()
++            && self
++                .codex_thread_binding
++                .as_ref()
++                .is_none_or(|(_, bound_at)| now >= *bound_at)
++            && (reviewed.is_empty() || current.as_deref().is_none_or(|id| id == reviewed));
++        let completed_thread = current.as_deref().unwrap_or_default();
++        self.codex_turn_completed = eligible
++            && report == Some(CodexReport::Done)
++            && (reviewed.is_empty() || completed_thread == reviewed)
++            && self.codex_working_thread.as_deref().is_some_and(|working| {
++                working == completed_thread || (working.is_empty() && reviewed.is_empty())
++            });
++        match report {
++            Some(CodexReport::Working) if eligible => {
++                // SessionStart can arrive after the first native Working.
++                self.codex_working_thread = Some(current.unwrap_or_else(|| reviewed.to_string()));
++            }
++            Some(CodexReport::Blocked) if eligible => {}
++            _ => self.codex_working_thread = None,
++        }
++        let (status, state) = match report {
++            Some(CodexReport::Idle | CodexReport::Done) => (AgentStatus::Idle, AgentState::Idle),
++            Some(CodexReport::Blocked) => (AgentStatus::Blocked, AgentState::Blocked),
++            Some(CodexReport::Working) => (AgentStatus::Working, AgentState::Working),
++            None => (AgentStatus::Unknown, AgentState::Unknown),
++        };
++        self.codex_program = Some(CodexProgramStatus { status, group });
++        self.revision = self.revision.wrapping_add(1);
++        self.set_detected_state_with_screen_signals_at(
++            Some(Agent::Codex),
++            state,
++            state == AgentState::Blocked,
++            false,
++            state == AgentState::Working,
++            false,
++            now,
++        )
+     }
+ 
+     pub(crate) fn finish_agent_process_acquisition(&mut self) -> bool {
+@@ -1599,8 +1685,10 @@
+             &agent_label,
+             session_start_source.as_deref(),
+         );
+-        let replacing_identity_only_session =
+-            crate::detect::session_identity_only_integration(&source, &agent_label)
++        let managed_codex = self.codex_thread_binding.is_some()
++            && (source.as_str(), agent_label.as_str()) == ("herdr:codex", "codex");
++        let replacing_process_bound_session =
++            (managed_codex || crate::detect::session_identity_only_integration(&source, &agent_label))
+                 && session_replacement_allowed
+                 && self.current_session_identity_for_persistence().is_some_and(
+                     |(current_source, current_agent, current_kind, current_value)| {
+@@ -1611,7 +1699,7 @@
+                             && current_value != session_ref.value
+                     },
+                 );
+-        if replacing_identity_only_session && !process_present {
++        if replacing_process_bound_session && !process_present {
+             return None;
+         }
+         let owner_conflicts = self.current_session_owner_conflicts(&source, &agent_label);
+@@ -1679,6 +1767,23 @@
+         self.persisted_agent_session = Some(persisted_session);
+         let current_session = self.current_session_identity_for_persistence();
+         if previous_session.is_some() && previous_session != current_session {
++            if managed_codex && replacing_process_bound_session {
++                if let (
++                    Some((bound, bound_at)),
++                    Some((_, _, _, previous)),
++                    Some((_, _, _, next)),
++                ) = (
++                    &mut self.codex_thread_binding,
++                    &previous_session,
++                    &current_session,
++                ) {
++                    if bound.is_empty() || bound == previous {
++                        *bound = next.clone();
++                        *bound_at = now;
++                        self.codex_working_thread = None;
++                    }
++                }
++            }
+             // Rebinding can expose a cached Working screen; only a fresh report ends acquisition.
+             self.agent_process_acquisition_pending = true;
+         }
+@@ -2325,6 +2430,9 @@
+     }
+ 
+     pub fn clear_agent_runtime_identity_after_respawn(&mut self) {
++        self.codex_program = None;
++        self.codex_working_thread = None;
++        self.codex_thread_binding = None;
+         self.detected_agent = None;
+         self.fallback_state = AgentState::Unknown;
+         self.fallback_visible_blocker = false;
+@@ -2453,7 +2561,61 @@
+ mod tests {
+     use super::*;
+     use crate::detect::AgentDetection;
++
++    #[test]
++    fn codex_program_ordinary_codex_work_clears_acquisition() {
++        let mut terminal = test_terminal();
++        terminal.set_detected_agent_process_at(Agent::Codex, Instant::now());
++        assert!(terminal.agent_process_acquisition_pending);
++        terminal.set_detected_state(Some(Agent::Codex), AgentState::Working);
++        assert!(!terminal.agent_process_acquisition_pending);
++    }
+ 
++    #[test]
++    fn codex_program_hookless_new_turn_requires_same_group() {
++        use crate::pane::CodexReport::{Done, Working};
++        for (group, expected) in [(42, true), (43, false)] {
++            let mut terminal = test_terminal();
++            terminal.set_detected_agent_process_at(Agent::Codex, Instant::now());
++            terminal.apply_codex_program(Some(42), Some(Working), "", Instant::now());
++            terminal.apply_codex_program(Some(group), Some(Done), "", Instant::now());
++            assert_eq!(terminal.codex_turn_completed, expected);
++        }
++    }
++
++    #[test]
++    fn codex_program_trusted_thread_change_requires_new_work() {
++        use crate::pane::CodexReport::{Done, Idle, Working};
++        let mut terminal = test_terminal();
++        let group = Some(42);
++        let report_session = |terminal: &mut TerminalState, id: &str, seq| {
++            terminal
++                .set_agent_session_ref_for_session_start(
++                    "herdr:codex".into(),
++                    "codex".into(),
++                    crate::agent_resume::AgentSessionRef::id(id),
++                    Some(seq),
++                    Some("resume".into()),
++                )
++                .expect("foreground Codex SessionStart")
++        };
++        terminal.set_detected_agent_process_at(Agent::Codex, Instant::now());
++        report_session(&mut terminal, "original", 1);
++        terminal.apply_codex_program(group, Some(Idle), "original", Instant::now());
++        let prior = Instant::now();
++        terminal.apply_codex_program(group, Some(Working), "original", prior);
++
++        assert!(report_session(&mut terminal, "replacement", 2).session_ref_changed);
++        terminal.apply_codex_program(group, Some(Done), "original", Instant::now());
++        assert!(!terminal.codex_turn_completed);
++        terminal.apply_codex_program(group, Some(Working), "original", prior);
++        terminal.apply_codex_program(group, Some(Done), "original", Instant::now());
++        assert!(!terminal.codex_turn_completed);
++        terminal.apply_codex_program(group, Some(Working), "original", Instant::now());
++        terminal.apply_codex_program(group, Some(Done), "original", Instant::now());
++        assert!(terminal.codex_turn_completed);
++    }
++
+     fn test_terminal() -> TerminalState {
+         TerminalState::new(TerminalId::alloc(), "/tmp".into())
+     }

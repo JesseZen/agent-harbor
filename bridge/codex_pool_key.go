@@ -167,6 +167,18 @@ func inspectPoolConfig(call func(string, any, any) error, cwd string) (string, b
 	return poolConfigFingerprint(cfg, req)
 }
 
+// Native hooks/MCP/notify make the run private. Establish that before reading
+// an entire binary for a key that would never be used. Eligible runs hash the
+// descriptor while the pinned native config probe still owns its process.
+func inspectPoolAdmission(call func(string, any, any) error, cwd string, image *os.File) (config, binaryID string, err error) {
+	config, share, err := inspectPoolConfig(call, cwd)
+	if err != nil || !share {
+		return config, "", err
+	}
+	binaryID, err = poolExecutableFingerprint(image)
+	return config, binaryID, err
+}
+
 // The default remains private. These are deliberately documented modes, not
 // silent fallbacks from a failed pool startup. Errors after admission are fatal.
 func codexServerForRun(s session, env profileClientEnvironment, binary string, settings, clientEnv []string, token string, needsThreadProof bool) (*ownedCodexServer, error) {
@@ -208,22 +220,34 @@ func codexServerForRun(s session, env profileClientEnvironment, binary string, s
 			return nil, errors.Join(errCodexPool, err)
 		}
 	}
-	key.Binary, key.BinaryID, err = poolBinaryIdentity(binary)
+	key.Binary, err = filepath.EvalSymlinks(binary)
 	if err != nil {
 		return nil, errors.Join(errCodexPool, err)
 	}
+	if !filepath.IsAbs(key.Binary) {
+		return nil, errors.Join(errCodexPool, errors.New("not an absolute Codex binary"))
+	}
+	image, err := os.Open(key.Binary)
+	if err != nil {
+		return nil, errors.Join(errCodexPool, err)
+	}
+	defer image.Close()
 	probe := env
 	probe.Environment = daemonEnv
-	var share bool
-	err = withCodexAppServerArgs(ctx, key.Binary, probe, s.WorkingDirectory, codexDaemonArgs("stdio://", settings), 12*time.Second, func(rpc *codexConfigPipe) error {
+	err = withCodexAppServerArgs(ctx, key.Binary, probe, s.WorkingDirectory, codexDaemonArgs("stdio://", settings), 12*time.Second, image, func(rpc *codexConfigPipe) error {
 		var e error
-		key.ConfigDigest, share, e = inspectPoolConfig(rpc.call, s.WorkingDirectory)
+		key.ConfigDigest, key.BinaryID, e = inspectPoolAdmission(rpc.call, s.WorkingDirectory, image)
 		return e
 	})
 	if err != nil {
 		return nil, errors.Join(errCodexPool, err)
 	}
-	if !share {
+	still, err := os.Stat(key.Binary)
+	pinned, e := image.Stat()
+	if err != nil || e != nil || !os.SameFile(still, pinned) {
+		return nil, errors.Join(errCodexPool, errors.New("Codex executable changed while checking eligibility"))
+	}
+	if key.BinaryID == "" {
 		fmt.Fprintln(os.Stderr, "Using a private Codex App Server: effective hooks are not explicitly off or callback integrations are configured.")
 		return private()
 	}

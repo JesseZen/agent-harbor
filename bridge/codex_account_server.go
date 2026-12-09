@@ -71,8 +71,7 @@ func startCodexServerIn(binary string, settings []string, directory string, env 
 	if pinned != nil {
 		// Linux resolves /proc/self/fd/3 after exec.Cmd has installed ExtraFiles.
 		// Replacing the original installation path cannot swap the executable.
-		s.cmd.Path = "/proc/self/fd/3"
-		s.cmd.ExtraFiles = []*os.File{pinned}
+		pinPoolExecutable(s.cmd, pinned)
 		setPooledChildDeathSignal(s.cmd)
 	}
 	if err := s.cmd.Start(); err != nil {
@@ -222,6 +221,13 @@ func (r *codexRPC) call(ctx context.Context, method string, params any, result a
 		}
 		return nil
 	}
+}
+
+// Only called for the Linux pool. Both admission probes and the keeper execute
+// the selected native descriptor, not a second lookup of a mutable install path.
+func pinPoolExecutable(cmd *exec.Cmd, f *os.File) {
+	cmd.Path = "/proc/self/fd/3"
+	cmd.ExtraFiles = []*os.File{f}
 }
 
 func codexDaemonArgs(endpoint string, settings []string) []string {

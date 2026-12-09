@@ -104,6 +104,9 @@ func TestMain(m *testing.M) {
 		_, _ = os.Stdin.Read(b[:])
 		os.Exit(0)
 	}
+	if len(os.Args) >= 4 && os.Args[1] == "app-server" && os.Args[2] == "--listen" && os.Getenv("HARBOR_TEST_P3_NATIVE") == "1" {
+		os.Exit(p3PropDaemon(os.Args[3]))
+	}
 	os.Exit(m.Run())
 }
 

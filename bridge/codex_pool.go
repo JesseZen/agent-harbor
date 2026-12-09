@@ -133,7 +133,7 @@ func runCodexPoolKeeper(args []string) error {
 		return err
 	}
 	defer f.Close()
-	s, err := startOwnedCodexServer(q.Binary, q.Settings, q.CWD, os.Environ())
+	s, err := startCodexServerIn(q.Binary, q.Settings, q.CWD, os.Environ(), q.Directory, true)
 	if err != nil {
 		return err
 	}
@@ -147,12 +147,13 @@ func runCodexPoolKeeper(args []string) error {
 	for {
 		select {
 		case <-s.done:
-			_ = os.RemoveAll(s.directory) // only the private directory created by startOwnedCodexServer
+			s.cleanDirectory()
 			return nil
 		case <-ticker.C:
 			e := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 			if e == nil {
 				s.Close()
+				_ = os.RemoveAll(q.Directory) // sealed: no live runner may enter this generation
 				return nil
 			}
 			if !errors.Is(e, syscall.EWOULDBLOCK) {
@@ -203,6 +204,7 @@ func acquireCodexPool(ctx context.Context, root, key, binary, directory string, 
 		}
 	}
 	if lease == nil {
+		reapCodexPoolGenerations(keyDir)
 		gen, e := opaqueProfileID()
 		if e != nil {
 			return nil, e
@@ -302,4 +304,32 @@ func verifyCodexPoolMembers(members []session) bool {
 		delete(want, e.Name())
 	}
 	return len(want) == 0
+}
+
+// Under the key gate, reclaim only our own sealed generation directories.
+// All native sockets, per-run relays and abandoned claims are inside them.
+// Nothing here signals a process or removes a path supplied by a client.
+func reapCodexPoolGenerations(keyDir string) {
+	entries, err := os.ReadDir(keyDir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		dir := filepath.Join(keyDir, entry.Name())
+		gen := strings.TrimPrefix(entry.Name(), "generation-")
+		if !poolGenerationOK(dir, gen) {
+			continue
+		}
+		f, e := openRestoreLock(filepath.Join(dir, "lease"), false)
+		if e != nil {
+			continue
+		}
+		if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil {
+			_ = os.RemoveAll(dir)
+		}
+		f.Close()
+	}
 }

@@ -94,15 +94,18 @@ func neutralCodexPoolEnvironment(src []string) ([]string, error) {
 	seen := map[string]bool{}
 	for _, v := range src {
 		k, _, ok := strings.Cut(v, "=")
-		if !ok || k == "" || seen[k] {
+		if !ok || k == "" {
 			return nil, errors.New("ambiguous daemon environment")
 		}
-		seen[k] = true
 		switch {
 		case strings.HasPrefix(k, "HERDR_"), strings.HasPrefix(k, "AH_SESSION_"), strings.HasPrefix(k, "AH_CODEX_"), strings.HasPrefix(k, "AGENT_HARBOR_BRIDGE_"),
 			k == "AGENT_HARBOR_SESSION_ID", k == workspacePaneLaunchEnv, k == primarySelectionSocket, k == "PWD", k == "OLDPWD", k == "SHLVL", k == "_":
 			continue
 		}
+		if seen[k] {
+			return nil, errors.New("ambiguous daemon environment")
+		}
+		seen[k] = true
 		env = append(env, v)
 	}
 	slices.Sort(env)

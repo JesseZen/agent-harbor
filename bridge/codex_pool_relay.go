@@ -132,7 +132,7 @@ func (r *codexPoolRelay) serveTUI(w http.ResponseWriter, req *http.Request) {
 	}
 	active := false
 	transport := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		path, e := filepath.EvalSymlinks(r.owner.Socket)
+		path, e := codexRPCDialPath(r.owner.Socket)
 		if e != nil {
 			return nil, e
 		}

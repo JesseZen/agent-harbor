@@ -27,6 +27,9 @@ func prepareSessionIntent(d sessionDraft, selected *magpieInstance) (sessionCrea
 	if err := agyOptionsValue(d.AGYOptions).validate(d.Client, true); err != nil {
 		return c, err
 	}
+	if err := claudeOptionsValue(d.ClaudeOptions).validate(d.Client); err != nil {
+		return c, err
+	}
 	var environment profileClientEnvironment
 	if d.Profile != nil {
 		if d.Client != d.Profile.Client {
@@ -71,6 +74,9 @@ func prepareSessionIntent(d sessionDraft, selected *magpieInstance) (sessionCrea
 		if err != nil {
 			return c, err
 		}
+		if _, err := claudeOptionsValue(d.ClaudeOptions).launchArgs(evidence.Executable, d.Directory, environment.Environment); err != nil {
+			return c, err
+		}
 		c.Claude = &evidence
 	}
 	return c, nil
@@ -101,6 +107,10 @@ func (c sessionCreation) newRecord() (session, error) {
 	if err := agyOpts.validate(d.Client, true); err != nil {
 		return session{}, err
 	}
+	claudeOpts := claudeOptionsValue(d.ClaudeOptions)
+	if err := claudeOpts.validate(d.Client); err != nil {
+		return session{}, err
+	}
 	id, err := opaqueProfileID()
 	if err != nil {
 		return session{}, err
@@ -115,7 +125,7 @@ func (c sessionCreation) newRecord() (session, error) {
 		CLI: d.Client, Profile: d.Profile, Mode: d.Connection, MagpieModel: d.Model, Role: role,
 		Recovery: "needs_id", RecoverySetupSkipped: d.RecoveryChoice == "skip",
 		AutoNamePending: autoName, AutoNameSync: autoName, HerdrAgentName: agentName(name, id),
-		CodexOptions: options.saved(), AGYOptions: agyOpts.saved(),
+		CodexOptions: options.saved(), AGYOptions: agyOpts.saved(), ClaudeOptions: claudeOpts.saved(),
 		ClaudeEnvironment: c.Claude, AGYEnvironment: c.AGY,
 	}
 	if c.Instance != nil {

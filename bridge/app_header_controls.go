@@ -258,6 +258,8 @@ func (m harborModel) closePopup() (tea.Model, tea.Cmd) {
 
 func (m harborModel) hasUnsavedOptionsOnClose() bool {
 	switch m.screen {
+	case claudeOptionsScreen:
+		return m.claudeLaunch.value != m.claudeLaunch.initial
 	case codexOptionsScreen:
 		ed := m.codexEditor
 		if ed.mode == "dirs" && !slices.Equal(ed.directoryDraft, ed.value.WritableDirs) {

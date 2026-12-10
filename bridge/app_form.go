@@ -118,6 +118,10 @@ func (m harborModel) updateForm(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmd := m.formInstances(false)
 				return m, cmd
 			case formOptions:
+				if m.selectedClient() == claudeClient {
+					m.openClaudeOptions(nil, "new-form")
+					return m, nil
+				}
 				if m.selectedClient() == "codex" {
 					m.openCodexOptions(codexOptionEditor{returnScreen: "new-form", value: codexOptionsValue(m.draft.CodexOptions)})
 				} else if m.selectedClient() == agyClient {
@@ -332,6 +336,7 @@ func (m *harborModel) setDraftClient(client string) {
 		m.workbenchMagpieGen++
 		m.workbenchMagpieBusy = false
 		m.draft.CodexOptions = nil
+		m.draft.ClaudeOptions = nil
 		m.draft.AGYOptions = nil
 		if client == "codex" {
 			m.draft.CodexOptions = m.environment.CodexOptions.saved()
@@ -427,5 +432,5 @@ func (m *harborModel) setDraftModel(id string) {
 }
 
 func (m harborModel) formFieldVisible(field int) bool {
-	return field != formOptions || m.selectedClient() == "codex" || m.selectedClient() == agyClient
+	return field != formOptions || m.selectedClient() == "codex" || m.selectedClient() == agyClient || m.selectedClient() == claudeClient
 }

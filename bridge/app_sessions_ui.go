@@ -179,6 +179,9 @@ func (m harborModel) sessionActions(more bool) []uiAction {
 				actions = append(actions, uiAction{ID: "action:O", Label: "Options", Key: "O"})
 			}
 		}
+		if claudeMagpieSession(s.session) && canEditClaudeOptions(s) {
+			actions = append(actions, uiAction{ID: "action:L", Label: "Launch options", Key: "L"})
+		}
 		actions = append(actions,
 			uiAction{ID: "action:x", Label: "Remove record", Key: "x"},
 			uiAction{ID: "action:P", Label: pinLabel, Key: "P"},

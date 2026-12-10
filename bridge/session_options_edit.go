@@ -10,6 +10,7 @@ type sessionOptionsEdit struct {
 	Codex                 *codexSessionUpdate `json:"codex,omitempty"`
 	AGY                   *agyOptions         `json:"agy,omitempty"`
 	ClaudeModel           string              `json:"claude_model,omitempty"`
+	ClaudeOptions         *claudeOptions      `json:"claude_options,omitempty"`
 	ReviewedClaudeBinding string              `json:"reviewed_claude_binding,omitempty"`
 }
 
@@ -20,12 +21,13 @@ type sessionOptionsEditor interface {
 }
 
 func (edit sessionOptionsEdit) client() string {
+	claude := edit.ClaudeModel != "" || edit.ClaudeOptions != nil
 	switch {
-	case edit.Codex != nil && edit.AGY == nil && edit.ClaudeModel == "":
+	case edit.Codex != nil && edit.AGY == nil && !claude:
 		return "codex"
-	case edit.AGY != nil && edit.Codex == nil && edit.ClaudeModel == "":
+	case edit.AGY != nil && edit.Codex == nil && !claude:
 		return agyClient
-	case edit.ClaudeModel != "" && edit.Codex == nil && edit.AGY == nil:
+	case claude && edit.Codex == nil && edit.AGY == nil:
 		return claudeClient
 	default:
 		return ""
@@ -35,6 +37,7 @@ func (edit sessionOptionsEdit) client() string {
 type resolvedSessionOptions struct {
 	codex               *resolvedCodexUpdate
 	agy                 *agyOptions
+	claudeOptions       *claudeOptions
 	claudeModel         string
 	claudeStrictBinding string
 }
@@ -50,7 +53,29 @@ func (h harborService) prepareSessionOptions(ctx context.Context, expected sessi
 	case agyClient:
 		return resolvedSessionOptions{agy: edit.AGY}, edit.AGY.validate(agyClient, true)
 	case claudeClient:
-		choice := resolvedSessionOptions{claudeModel: edit.ClaudeModel}
+		choice := resolvedSessionOptions{claudeModel: edit.ClaudeModel, claudeOptions: edit.ClaudeOptions}
+		if err := claudeOptionsValue(edit.ClaudeOptions).validate(expected.CLI); err != nil {
+			return choice, err
+		}
+		if o := claudeOptionsValue(edit.ClaudeOptions); o != (claudeOptions{}) {
+			env, err := sessionClientEnvironment(expected)
+			if err != nil {
+				return choice, err
+			}
+			binary, err := resolveNeutralCLIBinary(claudeClient, claudeClient, env.Environment)
+			if err != nil {
+				return choice, err
+			}
+			if _, err = o.launchArgs(binary, expected.WorkingDirectory, env.Environment); err != nil {
+				return choice, err
+			}
+		}
+		if edit.ClaudeModel == "" {
+			if edit.ReviewedClaudeBinding != "" {
+				return choice, errors.New("cannot change a route binding with launch options")
+			}
+			return choice, nil
+		}
 		if err := validateClaudeSessionModel(ctx, expected, edit.ClaudeModel); err != nil {
 			return choice, err
 		}
@@ -105,6 +130,9 @@ func (edit resolvedSessionOptions) apply(current *session) error {
 		updated.MagpieURL, updated.MagpieModel = evidence.MagpieURL, edit.claudeModel
 		current.ClaudeEnvironment = &updated
 		current.MagpieModel, current.MagpieModelOverride = edit.claudeModel, true
+	}
+	if edit.claudeOptions != nil {
+		current.ClaudeOptions = edit.claudeOptions.saved()
 	}
 	return nil
 }

@@ -72,6 +72,9 @@ func canOpenSessionOptions(v sessionView) bool {
 	if v.External || v.Archived || v.Profile == nil {
 		return false
 	}
+	if canEditClaudeOptions(v) {
+		return true
+	}
 	if claudeMagpieSession(v.session) {
 		return v.Profile.Client == claudeClient
 	}

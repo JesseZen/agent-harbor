@@ -357,6 +357,13 @@ func launchSession(s session, kind launchKind, overrideReason string, query *res
 	}
 	var claudeEvidence *claudeSessionEnvironment
 	if s.CLI == claudeClient {
+		options, err := claudeOptionsValue(s.ClaudeOptions).launchArgs(binary, s.WorkingDirectory, cmd.Env)
+		if err != nil {
+			return err
+		}
+		if len(options) > 0 {
+			cmd.Args = append(append([]string{cmd.Path}, options...), cmd.Args[1:]...)
+		}
 		evidence, err := claudeEvidenceForBinary(s, environment, binary, cmd.Env)
 		if err != nil {
 			return err

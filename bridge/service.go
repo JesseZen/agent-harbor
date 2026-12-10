@@ -32,6 +32,7 @@ type sessionDraft struct {
 	CodexConnection                                      string
 	CodexOptions                                         *codexOptions
 	AGYOptions                                           *agyOptions
+	ClaudeOptions                                        *claudeOptions
 	ResponsesFormat                                      responsesFormat
 	ResponsesLiteModel                                   string
 	ParentID                                             string
@@ -696,6 +697,9 @@ func (h harborService) Draft(d sessionDraft) (sessionDraft, error) {
 	}
 	if d.Connection != "magpie" {
 		d.ResponsesFormat, d.ResponsesLiteModel = "", ""
+	}
+	if err := claudeOptionsValue(d.ClaudeOptions).validate(d.Client); err != nil {
+		return d, err
 	}
 	if err := h.validateDraftCodexOptions(d); err != nil {
 		return d, err

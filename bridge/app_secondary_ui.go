@@ -24,7 +24,7 @@ func (m harborModel) secondaryContent() (string, string, []uiAction, bool) {
 		actions := []uiAction{back}
 		if s, ok := m.selected(); ok {
 			body = m.details(s)
-			if m.notice == codexOptionsSaved || m.notice == agyOptionsSaved || m.notice == sessionReconfiguredNotice || m.notice == claudeModelSavedNotice {
+			if m.notice == codexOptionsSaved || m.notice == agyOptionsSaved || m.notice == sessionReconfiguredNotice || m.notice == claudeModelSavedNotice || m.notice == claudeOptionsSaved {
 				body = cleanUI(m.notice) + "\n\n" + body
 			}
 			if canOpenSessionOptions(s) {
@@ -34,6 +34,11 @@ func (m harborModel) secondaryContent() (string, string, []uiAction, bool) {
 					actions = append(actions, uiAction{ID: "secondary:o", Label: "Antigravity options", Key: "o"})
 				} else if claudeMagpieSession(s.session) {
 					actions = append(actions, uiAction{ID: "secondary:o", Label: "Change model", Key: "o"})
+					if canEditClaudeOptions(s) {
+						actions = append(actions, uiAction{ID: "secondary:L", Label: "Launch options", Key: "L"})
+					}
+				} else if canEditClaudeOptions(s) {
+					actions = append(actions, uiAction{ID: "secondary:o", Label: "Claude options", Key: "o"})
 				}
 			}
 			if claudeMagpieSession(s.session) && m.routeSessionID == s.ID && m.route.Reason != "" {
@@ -297,6 +302,12 @@ func (m harborModel) secondaryPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 		if selected, ok := m.selected(); ok && claudeMagpieSession(selected.session) {
 			return m, m.checkClaudeDetailsGateway(selected), true
 		}
+	}
+	if m.screen == "detail" && key == "L" {
+		if s, ok := m.selected(); ok && canEditClaudeOptions(s) {
+			m.openClaudeOptions(&s, "detail")
+		}
+		return m, nil, true
 	}
 	if m.screen == "detail" && key == "o" {
 		if selected, ok := m.selected(); ok && canOpenSessionOptions(selected) {

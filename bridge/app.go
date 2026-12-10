@@ -238,6 +238,7 @@ type harborModel struct {
 	creationConnections    map[profileBinding]string
 	codexEditor            codexOptionEditor
 	agyEditor              agyOptionEditor
+	claudeLaunch           claudeLaunchEditor
 	agyModels              []agyModelCandidate
 	agyModelsNotice        string
 	agyModelsLoading       bool
@@ -1918,6 +1919,11 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						window = reader.ObservedCodexWindow(s.session)
 					}
 					return appRoute{s.ID, route, err, window}
+				}
+			case "L":
+				if canEditClaudeOptions(s) {
+					m.openClaudeOptions(&s, "sessions")
+					return m, nil
 				}
 			case "O":
 				if canOpenSessionOptions(s) {

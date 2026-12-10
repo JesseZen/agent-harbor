@@ -600,6 +600,7 @@ func (m harborModel) switchDraftCodexProfile(binding profileBinding) (tea.Model,
 		n.draft.ResponsesFormat, n.draft.ResponsesLiteModel = "", ""
 		n.draft.CodexOptions = env.CodexOptions.saved()
 		n.draft.AGYOptions = nil
+		n.draft.ClaudeOptions = nil
 		n.models, n.modelsInstance = models, n.draft.Instance
 		n.notice = ""
 		n.ensureValidFormFocus()
@@ -1818,6 +1819,17 @@ func (m harborModel) optionsDrawerScroll(page *uiPage, bodyH, rightFocused int, 
 
 func (m harborModel) renderRightOptionsDrawer(page *uiPage, bodyH int, active bool) int {
 	page.PinnedTop = 1
+	if m.selectedClient() == claudeClient {
+		page.columnHeader("Claude launch options", active)
+		o := claudeOptionsValue(m.draft.ClaudeOptions)
+		for i := 0; i < 2; i++ {
+			label, v, _ := claudeOptionData(o, i)
+			uiReadOnlyKV(page, label, claudeOptionLabel(v), 16)
+		}
+		page.line("")
+		uiWrapRoleLines(page, "Enter to edit this session’s launch options.", "muted")
+		return 0
+	}
 	rightFocused := 0
 	bandBody := map[int]bool{}
 	markBand := func(title string) {

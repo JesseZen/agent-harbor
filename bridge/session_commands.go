@@ -125,6 +125,10 @@ func buildSessionPaneOutput(s session, res paneLaunchResult, selection *codexSel
 		out.WritableDirs = s.CodexOptions.WritableDirs
 		out.StatusLine = s.CodexOptions.StatusLine
 	}
+	if s.CLI == claudeClient && s.ClaudeOptions != nil {
+		out.ReasoningEffort = s.ClaudeOptions.Effort
+		out.PermissionMode = s.ClaudeOptions.PermissionMode
+	}
 	if s.AGYOptions != nil {
 		if s.AGYOptions.Model != "" {
 			out.Model = s.AGYOptions.Model
@@ -231,8 +235,8 @@ func newSessionCommand(alias string, args []string) error {
 	parentID := flags.String("parent", "", "explicit parent session ID")
 	standalone := flags.Bool("standalone", false, "create a top-level standalone session without inheriting parent")
 	profileID := flags.String("profile", "", "explicit Profile ID")
-	reasoning := flags.String("reasoning", "", "reasoning/effort level (Codex or AGY)")
-	effort := flags.String("effort", "", "reasoning/effort level alias (Codex or AGY)")
+	reasoning := flags.String("reasoning", "", "reasoning/effort level (Codex, AGY, or Claude)")
+	effort := flags.String("effort", "", "reasoning/effort level alias (Codex, AGY, or Claude)")
 	sandbox := flags.String("sandbox", "", "sandbox mode (Codex: read-only|workspace-write|danger-full-access; AGY: inherit|on)")
 	approval := flags.String("approval", "", "Codex approval policy (on-request|never)")
 	serviceTier := flags.String("service-tier", "", "Codex service tier (fast|flex|ultrafast)")
@@ -241,7 +245,7 @@ func newSessionCommand(alias string, args []string) error {
 	postTurnCompact := flags.String("post-turn-compact", "", "Codex post-turn compact threshold percent (0-100)")
 	var addDirs repeatableFlag
 	flags.Var(&addDirs, "add-dir", "additional directory (repeatable; Codex writable dirs or AGY additional dirs)")
-	permissionMode := flags.String("permission-mode", "", "AGY permission mode (accept-edits|auto|plan)")
+	permissionMode := flags.String("permission-mode", "", "permission mode (Claude: manual|plan|inherit; AGY: accept-edits|auto|plan)")
 	skipPermissions := flags.Bool("dangerously-skip-permissions", false, "AGY skip permission approvals (persisted for resume)")
 	skipPermissionsAlias := flags.Bool("skip-permissions", false, "alias for --dangerously-skip-permissions")
 	statusLine := flags.String("status-line", "", "Harbor status line (inherit|harbor; Codex or AGY)")
@@ -257,7 +261,7 @@ func newSessionCommand(alias string, args []string) error {
 	yes := flags.Bool("yes", false, "confirm Magpie auxiliary-routing disclosure non-interactively")
 	jsonOutput := flags.Bool("json", false, "JSON output")
 	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
-		return errors.New("usage: new --dir PATH [--client codex|agy|claude|...] [--connection local|magpie] [--instance ID] [--model ID] [--name NAME] [--role ROLE] [--parent SESSION_ID | --standalone] [--profile ID] [--reasoning|--effort LEVEL] [--sandbox MODE] [--approval on-request|never] [--service-tier TIER] [--context-window TOKENS] [--auto-compact LIMIT] [--post-turn-compact 0-100] [--add-dir PATH]... [--permission-mode accept-edits|auto|plan] [--dangerously-skip-permissions] [--status-line inherit|harbor] [--responses-format automatic|responses|responses-lite] [--recovery-setup prepare|skip] [--pane] [--placement tab|split] [--direction right|down] [--target-pane PANE] [--no-focus] [--wait] [--wait-timeout 30s] [--yes] [--json]")
+		return errors.New("usage: new --dir PATH [--client codex|agy|claude|...] [--connection local|magpie] [--instance ID] [--model ID] [--name NAME] [--role ROLE] [--parent SESSION_ID | --standalone] [--profile ID] [--reasoning|--effort LEVEL] [--sandbox MODE] [--approval on-request|never] [--service-tier TIER] [--context-window TOKENS] [--auto-compact LIMIT] [--post-turn-compact 0-100] [--add-dir PATH]... [--permission-mode MODE] [--dangerously-skip-permissions] [--status-line inherit|harbor] [--responses-format automatic|responses|responses-lite] [--recovery-setup prepare|skip] [--pane] [--placement tab|split] [--direction right|down] [--target-pane PANE] [--no-focus] [--wait] [--wait-timeout 30s] [--yes] [--json]")
 	}
 	setFlags := map[string]bool{}
 	flags.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
@@ -357,7 +361,7 @@ func newSessionCommand(alias string, args []string) error {
 			return errors.New("--model is only supported for Codex with --connection magpie (or for --client agy)")
 		}
 		if permissionModeVal != "" {
-			return errors.New("--permission-mode is only supported for --client agy")
+			return errors.New("--permission-mode is only supported for Claude Code or Antigravity")
 		}
 		if skipPermsVal {
 			return errors.New("--dangerously-skip-permissions is only supported for --client agy")
@@ -438,13 +442,18 @@ func newSessionCommand(alias string, args []string) error {
 			draft.AGYOptions = agyOpts.saved()
 		}
 	case claudeClient:
-		for _, option := range []string{"responses-format", "reasoning", "effort", "sandbox", "approval", "service-tier",
-			"context-window", "auto-compact", "post-turn-compact", "add-dir", "permission-mode",
+		for _, option := range []string{"responses-format", "sandbox", "approval", "service-tier",
+			"context-window", "auto-compact", "post-turn-compact", "add-dir",
 			"dangerously-skip-permissions", "skip-permissions", "status-line"} {
 			if setFlags[option] {
 				return fmt.Errorf("--%s is not supported for --client claude", option)
 			}
 		}
+		co := claudeOptions{Effort: claudeOptionFromFlag(combinedEffort), PermissionMode: claudeOptionFromFlag(permissionModeVal)}
+		if err := co.validate(claudeClient); err != nil {
+			return err
+		}
+		draft.ClaudeOptions = co.saved()
 		if recoveryVal != "" && recoveryVal != "prepare" && recoveryVal != "skip" {
 			return errors.New("invalid --recovery-setup; choose prepare or skip")
 		}

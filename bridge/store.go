@@ -88,6 +88,7 @@ type session struct {
 	CodexConnection      string              `json:"codex_connection,omitempty"`
 	CodexOptions         *codexOptions       `json:"codex_options,omitempty"`
 	AGYOptions           *agyOptions         `json:"agy_options,omitempty"`
+	ClaudeOptions        *claudeOptions      `json:"claude_options,omitempty"`
 	MagpieURL            string              `json:"magpie_url,omitempty"`
 	ResponsesFormat      responsesFormat     `json:"responses_format,omitempty"`
 	ResponsesLiteModel   string              `json:"responses_lite_model,omitempty"`

@@ -975,32 +975,28 @@ func (m harborModel) appendCodexAccountTable(p *uiPage) {
 			identityGap = paint(row.style("value"), " ")
 		}
 		name, marker := codexRosterLabel(identity, workspace, nameWidth), row.marker()
-		// Use the full row when the compact address itself, or even the
-		// first workspace character, would be lost to the quota columns.
-		wideWidth := lineW - ansi.StringWidth(marker+icons)
-		needsRoom := ansi.StringWidth(identity) > nameWidth ||
-			workspace != "" && name == identity
-		if wideWidth > nameWidth && (needsRoom ||
-			p.Width < 50 && row.cursor && name != codexRosterLabel(identity, workspace, wideWidth)) {
-			// Even a domain wider than the whole viewport stays readable.
-			parts := strings.Split(ansi.Hardwrap(identity, wideWidth, true), "\n")
-			appendIdentityLine := func(text, adornment string) {
-				line := paint(row.style(nameRole), marker+text) + adornment
-				p.line(line + row.line("", "value", max(0, lineW-ansi.StringWidth(line))))
-				marker = "  "
+		// Only the cursor opens a preview. The saved/login-selected state
+		// controls the check mark and color, not the height of a row.
+		if row.cursor {
+			fullLabel := identity
+			if workspace != "" {
+				fullLabel += codexRosterWorkspaceSeparator + workspace
 			}
-			for _, part := range parts[:len(parts)-1] {
-				appendIdentityLine(part, "")
+			wideWidth := lineW - ansi.StringWidth(marker+icons)
+			if name != fullLabel && wideWidth > nameWidth {
+				parts := strings.Split(ansi.Wrap(fullLabel, wideWidth, ""), "\n")
+				for i, part := range parts {
+					line := paint(row.style(nameRole), marker+part)
+					if i == len(parts)-1 {
+						line += icons
+					}
+					p.line(line + row.line("", "value", max(0, lineW-ansi.StringWidth(line))))
+					marker = "  "
+				}
+				// Keep Plan and both quotas in their original columns.
+				name = ""
+				icons = row.line("", "value", ansi.StringWidth(icons))
 			}
-			last := parts[len(parts)-1]
-			name = codexRosterLabel(last, workspace, wideWidth)
-			if workspace != "" && name == last {
-				appendIdentityLine(last, "")
-				name = ansi.Truncate(workspace, wideWidth, "…")
-			}
-			appendIdentityLine(name, icons)
-			name, marker = "", "  "
-			icons = paint(row.style("value"), strings.Repeat(" ", ansi.StringWidth(icons)))
 		}
 		p.line(paint(row.style(nameRole), marker+accountTableCell(name, nameWidth)) + icons + identityGap +
 			paint(row.style("value"), accountTableCell(accountPlan(account), planWidth)) + gap +
@@ -1027,15 +1023,16 @@ func codexRosterIdentity(a savedCodexAccount) string {
 	return local[:len(local)-len(rest)] + name[at:]
 }
 
+const codexRosterWorkspaceSeparator = " · "
+
 // Preserve the compact email before allotting terminal cells to the workspace.
 func codexRosterLabel(identity, workspace string, width int) string {
-	const sep = " · "
 	if workspace != "" {
-		remaining := width - ansi.StringWidth(identity+sep)
+		remaining := width - ansi.StringWidth(identity+codexRosterWorkspaceSeparator)
 		if remaining > 0 {
 			part := ansi.Truncate(workspace, remaining, "…")
 			if part != "" && part != "…" {
-				return identity + sep + part
+				return identity + codexRosterWorkspaceSeparator + part
 			}
 		}
 	}

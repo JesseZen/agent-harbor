@@ -12,7 +12,7 @@
 | 编号 | 决策主题 | 已敲定方案 |
 |---|---|---|
 | D1 | 顶层纳管分类 | 二级导航横条固定 5 栏：**`1 Skills` · `2 Hooks` · `3 MCP Servers` · `4 Plugins` · `5 Instructions & Agents`**。`5 Instructions & Agents` 提供浏览、创建和外部编辑。 |
-| D2 | 客户端覆盖边界 | 本期支持 **`Shared (~/.agents)`**、**`Codex`（各隔离/既有 Profile）** 与 **`Antigravity (agy)`（共享环境）**，并支持叠加**项目目录**。**暂不实现 `Claude Code` 适配**（仅在后端接口保留扩展点，避免与并行开发的 Claude worktree 产生冲突）。 |
+| D2 | 客户端覆盖边界 | 本期支持 **`Shared (~/.agents)`**、**`Codex`（各隔离/既有 Profile）** 与 **`Antigravity (agy)`（共享环境）**，并支持叠加**项目目录**。**Claude Code 仅支持 Plugins 分栏**：绑定已注册 Claude Profile 的 user scope，不叠加项目，其余分栏没有 Claude 环境。 |
 | D3 | 作用域与页面布局（方案 A） | 页面顶部放置紧凑「**环境切换（`Env`）+ 项目目录切换（`Project`）**」与「**二级五栏横条**（`Tab`/`Shift+Tab` 或数字 `1`–`5` 切换，保留顶栏 `←→/hl` 给主 Tab）」；下方采用 Harbor 标准**左列表 │ 右实时预览**双栏布局（`<90` 列窄屏自动收为单栏，按 `Enter` 看详情）。全局/Profile 与项目级配置均可读写，新增资产默认落全局，可选落当前项目。 |
 | D4 | `1 Skills` 与内置技能拆分 | 目录搜索走 `skills.sh` JSON 接口；安装/更新/卸载**优先由纯 Go 直接拉取 Git/压缩包并安全落盘**（零 Node 强依赖，后台异步流式反馈，告别 `tea.ExecProcess` 闪退清屏；兼容已有 `skills` CLI）；支持单边全局目录（如仅在 `~/.gemini/config/skills`）一键软链共享至 `~/.agents/skills`。Harbor 内置 `agent-harbor` 技能拆分为**精简主 `SKILL.md` + `references/` 按需子文档**，并在主文件中立死「同客户端优先内置子代理、跨客户端或切异构路由/独立窗格才调 `ah new --pane`」的分流规则。 |
 | D5 | `2 Hooks` 三层能力与 Herdr 分工 | 分为三组：① **Harbor & Herdr 系统桥接（置顶）**：检查并一键修复 Herdr 恢复身份 Hook、Harbor StatusLine 桥接，以及直接对接 **Herdr 原生 `[ui.toast]` 与 `[ui.sound]`** 通知配置（复用其焦点免打扰、`prefix+o` 跳转与 SSH 远端穿透）；② **客户端原生 `hooks.json`**：查看、脚本路径/权限检查、`Space` 开关、`t` 喂合成 JSON 试跑校验输出、内置模板与 `e` 调 `$EDITOR`；③ **Harbor 外层状态脚本钩子**：只负责 Herdr 原生未覆盖的「`Idle` / `Blocked` / `Exited` 自定义脚本 / Webhook 回调」，带焦点与耗时防打扰过滤。 |
@@ -35,7 +35,7 @@
    - MCP 配置右栏预览与 `ah ext list --json` 默认将 `env` 字典的值掩码为 `••••••`（仅展示键名）；日志、测试夹具与外层事件钩子载荷严禁包含 API Key、OAuth Token 或对话正文。
    - 跨 Profile / 跨客户端同步或复制插件与 MCP 时，只重放声明式来源与非敏感参数，严禁拷贝 `auth.json`、系统 Keychain、MCP OAuth 缓存或创建跨隔离根目录的软链。
 4. **并行分支无冲突边界**：
-   - 本期不新增任何 `claude_*.go` 文件，也不修改 `onboarding.go` / `launch.go` 中的 Claude 分支；扩展服务接口按 `clientKind` 分发，未接入客户端返回清晰的 `unsupported` 能力描述。
+   - Plugins 适配不修改 `onboarding.go` / `launch.go` 中的 Claude 分支；扩展服务接口按 `clientKind` 分发，未接入客户端返回清晰的 `unsupported` 能力描述。
 5. **TUI 一致性契约（[agents/tui.md](agents/tui.md)）**：
    - 复用 `uiPage`、`groupBand`、搜索框、比例滚动条与最多两行底栏快捷键；顶栏左右键 `←→ / hl` 始终留给 5 个主 Tab 切换；通过外层 `160×45`、`100×30`、`80×24`、`60×24` 及 `NO_COLOR` / `AGENT_HARBOR_ASCII=1` 实机渲染校验。
 
@@ -61,12 +61,13 @@ type extensionEnvKind string
 const (
 	extEnvShared extensionEnvKind = "shared" // ~/.agents 跨客户端共享池
 	extEnvCodex  extensionEnvKind = "codex"  // 绑定具体 Codex Profile
+	extEnvClaude extensionEnvKind = "claude" // 仅 4 Plugins，绑定具体 Claude Profile
 	extEnvAGY    extensionEnvKind = "agy"    // 绑定共享 Antigravity 环境
 )
 
 type extensionScope struct {
 	EnvKind    extensionEnvKind
-	Binding    *profileBinding // EnvKind == codex 或 agy 时非空
+	Binding    *profileBinding // EnvKind == codex / claude 或 agy 时非空
 	ProjectDir string          // 空字符串表示「纯全局（Global only）」，非空表示叠加该仓库目录
 }
 ```
@@ -74,7 +75,7 @@ type extensionScope struct {
 **默认作用域初始化规则**：
 1. 若从某个已匹配会话的 Herdr pane 打开弹窗：默认选中该会话对应的客户端环境（`Codex · <Profile>` 或 `Antigravity`），并将 `ProjectDir` 设为该会话的 `WorkingDirectory`。
 2. 若无匹配会话：默认选中 `activeProfile` 对应的环境（此时若 `activeProfile` 是 `agy` 也直接正常进入 `Antigravity` 视图，**彻底移除旧版 `errExtensionsCodexOnly` 报错拦截**）；`ProjectDir` 取最近活跃会话目录或留空（纯全局）。
-3. 按 `e` 循环或弹出切换 `Env`（`Shared` / 各 `Codex Profile` / `Antigravity`）；按 `w` 切换 `Project`（`当前项目目录` ↔ `None (Global only)` ↔ 选择其他项目目录，复用项目选择器）。
+3. 按 `e` 切换 `Env`（`Shared` / 各 `Codex Profile` / `Antigravity`；在 Plugins 中也可选各 `Claude Profile`）；按 `w` 切换 `Project`（`当前项目目录` ↔ `None (Global only)` ↔ 选择其他项目目录，复用项目选择器）。
 
 ### 3.2 界面布局（方案 A）与导航键位
 
@@ -261,6 +262,12 @@ bridge/skills/agent-harbor/
 
 ### 4.4 `4 Plugins`：拆包透视、真实目录按需浏览与声明式同步
 
+#### Claude Code：Profile 级原生插件
+
+从 `Extensions → 4 Plugins` 选择 Claude Profile。`e` 可换 Profile；此时没有项目叠加。读写前锁住并校验注册目录，使用空工作目录及 `--setting-sources user`，不直接编辑 Claude 配置。已安装列表显示原生开关、版本、来源、ID 与作用域。按 `d` 浏览已注册市场，`m` 查看市场或添加**可信本地绝对路径**。按 `a` 明确确认要安装的 `name@marketplace`，`Space` 启停，`x` 确认卸载并保留插件数据。内置、非 user、同步来源和 skills-dir 条目只读；不提供 Claude 项目级配置、跨 Profile 同步、市场升级/删除或代确认原生命令。外部插件缓存、种子目录或重定向的注册状态不冒充 Profile 私有空间，转交原生 CLI。旧 CLI 不支持所需 JSON 格式时显示错误，而不是空列表。安装插件可能在后续 Claude 会话执行其代码，必须信任来源。
+
+已验原生契约：[Claude Code 插件管理](https://code.claude.com/docs/en/plugins/install)；2.1.337。只读 CLI：`ah ext list plugins --env 'claude:<Profile ID 或唯一名称>' [--json]`；可用 `ah ext status --env 'claude:<Profile>'` 查询此作用域的数量。
+
 #### 1. 已装插件主列表与右栏「拆包透视」
 - 仅在切入 `4 Plugins` 时按当前 `Env` 懒加载（`Shared` 视图下若当前项目含 `.agents/plugins/` 则展示项目内本地插件包，否则引导选择 `Codex` 或 `Antigravity` 环境）：
   - **Antigravity**：结合 `agy plugin list --json` 与本地扫描 `~/.gemini/config/plugins/*`、`<ProjectDir>/.agents/plugins/*` 及 `~/.gemini/config/config.json` 中的 `plugins.<name>.enabled` 状态。
@@ -315,10 +322,10 @@ ah skill
 ah skill sync [--dir /abs/skills/root] [--project /abs/repo] [--json]
 
 # 新增：查看指定作用域下 Extensions 系统桥接健康度与各栏计数摘要
-ah ext status [--env shared|codex:<profile>|agy] [--project /abs/repo] [--json]
+ah ext status [--env shared|codex:<profile>|claude:<profile>|agy] [--project /abs/repo] [--json]
 
 # 新增：列出指定分栏的脱敏结构化条目
-ah ext list <skills|hooks|mcp|plugins|rules> [--env shared|codex:<profile>|agy] [--project /abs/repo] [--json]
+ah ext list <skills|hooks|mcp|plugins|rules> [--env shared|codex:<profile>|claude:<profile>|agy] [--project /abs/repo] [--json]
 ```
 
 **输出安全契约**：`ah ext list mcp --json` 等所有 CLI 输出统一经过脱敏层，`env` 仅输出键名列表与已配置布尔状态，绝不输出明文密钥值。`ah ext list rules` 输出路径、来源、存在状态和优先级，`ah ext status` 计入已存在的规则与 agents。

@@ -75,6 +75,7 @@ const (
 	extEnvShared extensionEnvKind = "shared"
 	extEnvCodex  extensionEnvKind = "codex"
 	extEnvAGY    extensionEnvKind = "agy"
+	extEnvClaude extensionEnvKind = "claude"
 )
 
 type extensionScope struct {
@@ -118,6 +119,11 @@ func (s extensionScope) EnvLabel(profileName string) string {
 		return "Shared (~/.agents)"
 	case extEnvAGY:
 		return "Antigravity"
+	case extEnvClaude:
+		if strings.TrimSpace(profileName) != "" {
+			return "Claude · " + strings.TrimSpace(profileName)
+		}
+		return "Claude"
 	case extEnvCodex:
 		if strings.TrimSpace(profileName) != "" {
 			return "Codex · " + strings.TrimSpace(profileName)

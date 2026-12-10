@@ -384,6 +384,7 @@ type extensionState struct {
 	marketplacesCursor      int
 	marketplacesVP          extPickerViewport
 	pendingMarketplaceScope extensionScope
+	pendingPluginScopeKey   string
 
 	// Cross-Profile Plugin Sync
 	pluginSyncSources      []profile
@@ -593,6 +594,9 @@ func (m harborModel) extAvailableScopes() []extensionScope {
 	var scopes []extensionScope
 	seen := map[string]bool{}
 	add := func(sc extensionScope) {
+		if sc.EnvKind == extEnvClaude && m.activeExtCategory() != extCatPlugins {
+			return
+		}
 		sc.ProjectDir = ""
 		sc = normalizeExtensionScope(sc)
 		k := sc.scopeKey()
@@ -614,6 +618,10 @@ func (m harborModel) extAvailableScopes() []extensionScope {
 				cp := b
 				add(extensionScope{EnvKind: extEnvCodex, Binding: &cp})
 			}
+			if b, err := bindingOf(p, claudeClient); err == nil {
+				cp := b
+				add(extensionScope{EnvKind: extEnvClaude, Binding: &cp})
+			}
 			if !addedAGY {
 				if b, err := bindingOf(p, agyClient); err == nil {
 					cp := b
@@ -624,7 +632,9 @@ func (m harborModel) extAvailableScopes() []extensionScope {
 		}
 		if m.activeProfile != nil {
 			cp := *m.activeProfile
-			if cp.Client == agyClient {
+			if cp.Client == claudeClient {
+				add(extensionScope{EnvKind: extEnvClaude, Binding: &cp})
+			} else if cp.Client == agyClient {
 				add(extensionScope{EnvKind: extEnvAGY, Binding: &cp})
 			} else if cp.Client == "codex" {
 				add(extensionScope{EnvKind: extEnvCodex, Binding: &cp})
@@ -654,6 +664,15 @@ func (m harborModel) extScopeEnvLabel(sc extensionScope, compact bool) string {
 			return "AGY"
 		}
 		return "Antigravity"
+	case extEnvClaude:
+		name := ""
+		if sc.Binding != nil {
+			name = m.profileShortLabel(sc.Binding)
+		}
+		if compact && name != "" {
+			return "Claude·" + name
+		}
+		return sc.EnvLabel(name)
 	case extEnvCodex:
 		name := ""
 		if sc.Binding != nil {
@@ -781,6 +800,10 @@ func (m *harborModel) syncExtensionsScopeToProfile(b profileBinding) {
 	}
 	next := extensionScope{EnvKind: extEnvShared, ProjectDir: projectDir}
 	switch b.Client {
+	case claudeClient:
+		if m.activeExtCategory() == extCatPlugins {
+			next = extensionScope{EnvKind: extEnvClaude, Binding: &b}
+		}
 	case agyClient:
 		next.EnvKind = extEnvAGY
 		next.Binding = &b
@@ -1010,6 +1033,10 @@ func (m *harborModel) beginCurrentCategoryLoad(force bool) tea.Cmd {
 }
 
 func (m *harborModel) switchExtensionScope(next extensionScope) tea.Cmd {
+	if next.EnvKind == extEnvClaude {
+		next.ProjectDir = ""
+		m.ext.category = extCatPlugins
+	}
 	next = normalizeExtensionScope(next)
 	if m.ext.initialized && m.ext.scope.Equal(next) {
 		return nil
@@ -1050,6 +1077,22 @@ func (m *harborModel) switchExtensionCategory(cat extensionCategory) tea.Cmd {
 		return nil
 	}
 	m.ext.category = cat
+	// Other extension categories retain their original Shared/Codex/AGY
+	// environments. Never send a Claude binding to a legacy adapter.
+	if m.ext.scope.EnvKind == extEnvClaude && cat != extCatPlugins {
+		m.ext.scope = extensionScope{EnvKind: extEnvShared}
+	} else if m.ext.scope.EnvKind == extEnvShared && cat == extCatPlugins {
+		b := m.activeProfile
+		if b == nil {
+			if session, ok := m.selected(); ok && !session.Archived && session.CLI == claudeClient {
+				b = session.Profile
+			}
+		}
+		if b != nil && b.Client == claudeClient {
+			cp := *b
+			m.ext.scope = extensionScope{EnvKind: extEnvClaude, Binding: &cp}
+		}
+	}
 	m.ext.filter = ""
 	m.ext.searching = false
 	m.input.Blur()
@@ -1301,6 +1344,15 @@ func (m harborModel) extensionsTitle() string {
 }
 
 func (m harborModel) renderExtScopeBar(p *uiPage) {
+	if m.ext.scope.EnvKind == extEnvClaude {
+		// A Claude user binding has no project overlay or project hit target.
+		value := cleanUI(m.extScopeEnvLabel(m.ext.scope, p.Width < 90))
+		value = ansi.Truncate(value, max(8, p.Width-28), "…")
+		env := "Env: ‹ " + value + " ›"
+		p.hit("ext:env", 1, len(p.Lines), ansi.StringWidth(env), 1)
+		p.line(paint(fg("brand").Bold(true), env) + paint(fg("muted"), "   Scope: User"))
+		return
+	}
 	y := len(p.Lines)
 	maxW := max(1, p.Width-2)
 	wide := p.Width >= 90
@@ -1543,6 +1595,8 @@ func (m harborModel) extSubpageActions() []uiAction {
 
 	case "extensions-marketplaces":
 		switch m.ext.scope.EnvKind {
+		case extEnvClaude:
+			return []uiAction{{ID: "ext:mkt-add", Key: "a", Label: "Add local source", Primary: true}, {ID: "ext:mkt-refresh", Key: "r", Label: "Refresh"}, {ID: "ext:back", Key: "esc", Label: "Back"}}
 		case extEnvAGY:
 			return []uiAction{
 				{ID: "ext:mkt-validate", Key: "v", Label: "Validate", Primary: true},
@@ -1887,14 +1941,16 @@ func (m harborModel) extMainActions(entry extListEntry, hasSel bool) []uiAction 
 		if m.ext.scope.EnvKind == extEnvCodex && len(m.extCodexProfiles()) > 1 {
 			actions = append(actions, uiAction{ID: "ext:plugin-sync", Key: "y", Label: "Sync Profile"})
 		}
-		if hasSel && entry.plugin.Installed {
+		if hasSel && entry.plugin.Installed && (entry.plugin.Client != claudeClient || entry.plugin.Toggleable) {
 			actions = append(actions, uiAction{ID: "ext:remove", Key: "x", Label: "Remove"})
 		}
 		actions = append(actions,
 			uiAction{ID: "ext:env", Key: "e", Label: "Env"},
-			uiAction{ID: "ext:project", Key: "w", Label: "Dir"},
 			uiAction{ID: "ext:refresh", Key: "r", Label: "Refresh"},
 		)
+		if m.ext.scope.EnvKind != extEnvClaude {
+			actions = append(actions, uiAction{ID: "ext:project", Key: "w", Label: "Dir"})
+		}
 		return actions
 	}
 	return nil
@@ -2238,7 +2294,7 @@ func (m harborModel) extEmptyMessage() string {
 		return "No MCP servers configured. Press a to add."
 	case extCatPlugins:
 		if m.ext.scope.EnvKind == extEnvShared {
-			return "No project plugins in .agents/plugins. Press e to switch to Codex or Antigravity."
+			return "No project plugins in .agents/plugins. Press e to switch to a client Profile."
 		}
 		return "No plugins installed. Press d to discover or a to add."
 	case extCatRules:
@@ -2442,9 +2498,17 @@ func (m harborModel) extensionsAddPage() uiPage {
 	case "plugin":
 		title = "Add Plugin"
 		placeholder = "pluginId, local path, or Git URL"
+		if m.ext.scope.EnvKind == extEnvClaude {
+			placeholder = "trusted-plugin@marketplace"
+			envNote += " · User scope. Plugins may run code on future Claude launches."
+		}
 	case "marketplace":
 		title = "Add Marketplace Source"
 		placeholder = "Git URL or local marketplace path"
+		if m.ext.scope.EnvKind == extEnvClaude {
+			placeholder = "Absolute path to a trusted local marketplace"
+			envNote += " · User scope"
+		}
 	case "agy-validate":
 		title = "Validate Antigravity Plugin / Marketplace"
 		placeholder = "Directory, plugin.json, .zip, marketplace.json, or URL"
@@ -3606,6 +3670,10 @@ func (m harborModel) extensionsActivate(id string) (tea.Model, tea.Cmd, bool) {
 		return m, m.switchExtensionScope(scope), true
 
 	case "ext:project":
+		if scope.EnvKind == extEnvClaude {
+			m.ext.notice = "Claude plugins are managed at Profile (user) scope."
+			return m, nil, true
+		}
 		known := m.extKnownProjectDirs()
 		if len(known) == 0 {
 			m.ext.notice = "No session project directories known; using Global only."
@@ -3812,6 +3880,7 @@ func (m harborModel) extensionsActivate(id string) (tea.Model, tea.Cmd, bool) {
 			return m, nil, true
 		case extCatPlugins:
 			m.ext.addKind = "plugin"
+			m.ext.pendingPluginScopeKey = scopeKey
 			m.input.SetValue("")
 			m.screen = "extensions-add"
 			return m, m.input.Focus(), true
@@ -3898,8 +3967,13 @@ func (m harborModel) extensionsActivate(id string) (tea.Model, tea.Cmd, bool) {
 			m.ext.removeMCP = &cp
 			m.screen = "extensions-remove-confirm"
 		case "plugin":
+			if entry.plugin.Client == claudeClient && !entry.plugin.Toggleable {
+				m.ext.notice = "This Claude plugin is read-only."
+				return m, nil, true
+			}
 			cp := *entry.plugin
 			m.ext.removeKind = "plugin"
+			m.ext.pendingPluginScopeKey = scopeKey
 			m.ext.removePlugin = &cp
 			m.screen = "extensions-remove-confirm"
 		}
@@ -4061,8 +4135,18 @@ func (m harborModel) extensionsAddConfirm(svc extensionsV2Service, scope extensi
 		}, true
 
 	case "plugin":
+		if (scope.EnvKind == extEnvClaude || m.ext.pendingPluginScopeKey != "") && m.ext.pendingPluginScopeKey != scopeKey {
+			m.screen = "extensions"
+			m.input.Blur()
+			m.ext.notice = "Profile changed; plugin installation cancelled."
+			m.ext.noticeWarn = true
+			return m, nil, true
+		}
 		if value == "" {
 			m.ext.notice = "Enter a plugin ID, local path, or Git URL."
+			if scope.EnvKind == extEnvClaude {
+				m.ext.notice = "Enter a trusted plugin ID: name@marketplace."
+			}
 			return m, nil, true
 		}
 		m.screen = "extensions"
@@ -4074,15 +4158,15 @@ func (m harborModel) extensionsAddConfirm(svc extensionsV2Service, scope extensi
 		}, true
 
 	case "marketplace":
-		if scope.EnvKind != extEnvCodex {
+		if scope.EnvKind != extEnvCodex && scope.EnvKind != extEnvClaude {
 			m.screen = "extensions-marketplaces"
 			m.input.Blur()
 			m.ext.pendingMarketplaceScope = extensionScope{}
-			m.ext.notice = "Adding marketplace sources is only supported in a Codex Profile."
+			m.ext.notice = "Select a Codex or Claude Profile to add a marketplace."
 			m.ext.noticeWarn = true
 			return m, nil, true
 		}
-		if m.ext.pendingMarketplaceScope.EnvKind != "" && !normalizeExtensionScope(m.ext.pendingMarketplaceScope).Equal(scope) {
+		if m.ext.pendingMarketplaceScope.EnvKind == "" || !normalizeExtensionScope(m.ext.pendingMarketplaceScope).Equal(scope) {
 			m.screen = "extensions-marketplaces"
 			m.input.Blur()
 			m.ext.pendingMarketplaceScope = extensionScope{}
@@ -4092,6 +4176,9 @@ func (m harborModel) extensionsAddConfirm(svc extensionsV2Service, scope extensi
 		}
 		if value == "" {
 			m.ext.notice = "Enter a Git URL or local marketplace path."
+			if scope.EnvKind == extEnvClaude {
+				m.ext.notice = "Enter an absolute path to a trusted local marketplace."
+			}
 			return m, nil, true
 		}
 		capturedScope := normalizeExtensionScope(scope)
@@ -4220,6 +4307,11 @@ func (m harborModel) extensionsRemoveConfirm(svc extensionsV2Service, scope exte
 		target := *m.ext.removePlugin
 		m.ext.removePlugin = nil
 		m.screen = "extensions"
+		if (target.Client == claudeClient || scope.EnvKind == extEnvClaude || m.ext.pendingPluginScopeKey != "") && m.ext.pendingPluginScopeKey != scopeKey {
+			m.ext.notice = "Profile changed; plugin removal cancelled."
+			m.ext.noticeWarn = true
+			return m, nil, true
+		}
 		arg := target.ID
 		if strings.EqualFold(target.Client, agyClient) && target.Name != "" {
 			arg = target.Name

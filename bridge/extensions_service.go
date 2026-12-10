@@ -192,6 +192,10 @@ func (h harborService) ExtensionScopes(_ context.Context) ([]extensionScope, err
 				Binding: &cp,
 			})
 		}
+		if b, berr := bindingOf(p, claudeClient); berr == nil {
+			cp := b
+			scopes = append(scopes, extensionScope{EnvKind: extEnvClaude, Binding: &cp})
+		}
 		if agyBinding == nil {
 			if b, berr := bindingOf(p, agyClient); berr == nil {
 				cp := b
@@ -229,6 +233,10 @@ func (h harborService) ExtensionScopes(_ context.Context) ([]extensionScope, err
 // skills, hooks, MCP servers, plugins, rules and custom agents for the selected scope.
 func (h harborService) ExtensionStatusSummary(ctx context.Context, scope extensionScope) (extensionStatusSummary, error) {
 	scope = normalizeExtensionScope(scope)
+	if scope.EnvKind == extEnvClaude {
+		snap, err := h.InspectPluginsV2(ctx, scope)
+		return extensionStatusSummary{Scope: scope, PluginCount: len(snap.Plugins), Warnings: []string{"Claude supports the Plugins category only."}}, err
+	}
 	if scope.EnvKind == extEnvCodex {
 		binding, err := requireCodexScopeBinding(scope)
 		if err != nil {
@@ -1443,6 +1451,10 @@ func scanSharedProjectPlugins(projectDir string) []pluginEntry {
 func (h harborService) InspectPluginsV2(ctx context.Context, scope extensionScope) (pluginsSnapshot, error) {
 	scope = normalizeExtensionScope(scope)
 	switch scope.EnvKind {
+	case extEnvClaude:
+		snap := pluginsSnapshot{Scope: scope}
+		err := h.withClaudePlugins(ctx, scope, profileInspect, func(c claudePluginCLI) error { var e error; snap.Plugins, e = c.plugins(ctx); return e })
+		return snap, err
 	case extEnvCodex:
 		binding, err := requireCodexScopeBinding(scope)
 		if err != nil {
@@ -1481,6 +1493,13 @@ func (h harborService) InspectPluginsV2(ctx context.Context, scope extensionScop
 func (h harborService) InspectPluginsCatalogV2(ctx context.Context, scope extensionScope) (pluginCatalogResult, error) {
 	scope = normalizeExtensionScope(scope)
 	switch scope.EnvKind {
+	case extEnvClaude:
+		var res pluginCatalogResult
+		err := h.withClaudePlugins(ctx, scope, profileInspect, func(c claudePluginCLI) error { var e error; res, e = c.catalog(ctx); return e })
+		if err != nil {
+			return pluginCatalogResult{State: pluginCatalogError, Error: err.Error()}, err
+		}
+		return res, nil
 	case extEnvCodex:
 		binding, err := requireCodexScopeBinding(scope)
 		if err != nil {
@@ -1508,18 +1527,23 @@ func (h harborService) InspectPluginsCatalogV2(ctx context.Context, scope extens
 	default:
 		return pluginCatalogResult{
 			State:  pluginCatalogEmpty,
-			Notice: "Select a Codex Profile to browse plugin marketplaces.",
+			Notice: "Select a Codex or Claude Profile to browse plugin marketplaces.",
 		}, nil
 	}
 }
 
 func (h harborService) ListMarketplacesV2(ctx context.Context, scope extensionScope) ([]pluginMarketplaceItem, string, error) {
 	scope = normalizeExtensionScope(scope)
+	if scope.EnvKind == extEnvClaude {
+		var items []pluginMarketplaceItem
+		err := h.withClaudePlugins(ctx, scope, profileInspect, func(c claudePluginCLI) error { var e error; items, e = c.marketplaces(ctx); return e })
+		return items, "", err
+	}
 	if scope.EnvKind == extEnvAGY {
 		return nil, "Antigravity uses CLI plugin tools (validate / link) rather than a Codex marketplace registry.", nil
 	}
 	if scope.EnvKind != extEnvCodex {
-		return nil, "Plugin marketplaces are managed per Codex Profile.", nil
+		return nil, "Plugin marketplaces are managed per Codex or Claude Profile.", nil
 	}
 	binding, err := requireCodexScopeBinding(scope)
 	if err != nil {
@@ -1541,6 +1565,16 @@ func (h harborService) ListMarketplacesV2(ctx context.Context, scope extensionSc
 
 func (h harborService) TogglePluginV2(ctx context.Context, scope extensionScope, entry pluginEntry, enabled bool) (extensionCommandOutcome, error) {
 	scope = normalizeExtensionScope(scope)
+	if scope.EnvKind == extEnvClaude || entry.Client == claudeClient {
+		if scope.EnvKind != extEnvClaude || !claudePluginMutable(entry) {
+			return claudePluginFailure(errors.New("select a user-installed plugin in its Claude Profile"))
+		}
+		action := "disable"
+		if enabled {
+			action = "enable"
+		}
+		return h.claudePluginAction(ctx, scope, action, entry.ID)
+	}
 	if scope.EnvKind == extEnvAGY || strings.EqualFold(entry.Client, agyClient) {
 		runEnv, _, _, agyConfigDir, err := h.resolveNonCodexScopeEnv(scope)
 		if err != nil {
@@ -1562,6 +1596,8 @@ func (h harborService) TogglePluginV2(ctx context.Context, scope extensionScope,
 func (h harborService) RunPluginActionV2(ctx context.Context, scope extensionScope, action, target string) (extensionCommandOutcome, error) {
 	scope = normalizeExtensionScope(scope)
 	switch scope.EnvKind {
+	case extEnvClaude:
+		return h.claudePluginAction(ctx, scope, action, target)
 	case extEnvCodex:
 		binding, err := requireCodexScopeBinding(scope)
 		if err != nil {

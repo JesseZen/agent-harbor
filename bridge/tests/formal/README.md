@@ -2,19 +2,21 @@
 
 Run `python3 -I -B p3_model.py` here (Python 3.10+). The only output is a deterministic JSON report, including a shortest trace for each transition-system failure. Nonzero exit means either an invariant failed, a deliberately broken rule escaped detection, or a required success/failure scenario was unreachable. The model has no dependencies, I/O other than stdout, timers, credentials or Codex process.
 
-This is an exhaustive check of **five finite projections of the design**, not of the product executable or the Cartesian product of every subsystem. The pool, switch and expired-grant projections explore reachable states to a fixed point; the key and B1 projections enumerate finite cases. Bounds and what is *not* proven are part of the result.
+This is an exhaustive check of **six finite projections of the design**, not of the product executable or the Cartesian product of every subsystem. The pool, switch and expired-grant projections explore reachable states to a fixed point; the admission, key and B1 projections enumerate finite cases. Bounds and what is *not* proven are part of the result.
 
 | Projection | Bounds | Strict result | Weakened rules detected |
 | --- | --- | --- | --- |
 | Compatibility | 11 binary dimensions of already-resolved effective launch inputs | 2,048 inputs, no incompatible merge | 11 |
+| Config admission | 20 `features` wire shapes × 16 blocking-integration masks; other launch inputs fixed to eligible | 320 cases, 2 eligible (explicit, unambiguous `false`, no blocking integrations) | 9 |
 | Pool | 2 keys, 2 lifetime allocations total, 2 runner leases, arbitrary order/replay within those bounds | 3,581 states / 13,850 transitions | 7 |
 | B1 reviewed resume | 2 panes intending the same X, 3 possible mounts, reference present/absent, 3 native statuses, 8 independent observation/commit fences | 27,648 concrete cases; 6 valid positives, all private | 10 |
 | Window switch receipt | A0→B1→A2, one outstanding reply, one listener and one runner replacement, timeout | 120 states / 1,076 transitions | 11 |
 | Expired grant | 2 buckets in one profile, one expired grant, distinct provider success and disk persistence, one external-generation class | 18 states / 23 transitions | 4 |
 
-All **43** weakened alternatives have concrete counterexamples. Examples:
+All **52** weakened alternatives have concrete counterexamples. Examples:
 
 * A sibling mounts X; the reviewed pane mounts nothing. Both wanted X. Native idle and a shared server's successful read of X do not establish that the reviewed pane mounted X.
+* An effective hooks value of `null` is not evidence that hooks are disabled. Neither order of duplicate `hooks` members establishes a unique setting. Both first-wins and last-wins accept a configuration the strict rule keeps private.
 * A late retirement check for generation 0 must not kill a replacement generation. One old process can still be draining while the next generation admits: uniqueness is of the **admitting** generation, not of physical process count. A runner killed in a shared bucket must not revoke its sibling's lease.
 * Delayed success for A0 can look valid by account name after switching B1→A2. An expired grant accepted by the provider is not yet the usable credential on disk. Removing leader ordering permits: leader reads expired grant → HTTP 200 → follower reads old grant before persistence → HTTP 401.
 
@@ -22,6 +24,7 @@ All **43** weakened alternatives have concrete counterexamples. Examples:
 
 | Model boundary | Implementation seam and refinement obligation |
 | --- | --- |
+| Config admission before keying | `poolConfigFingerprint` checks the raw `features` object for an unambiguous literal `hooks: false`; `notify`, `hooks`, `mcp_servers` and `plugins` must each be absent, null, an empty list or an empty object. Each integration is one blocked/clear bit **after** classifying its wire shape. Representative malformed/missing/duplicate hook fields (including escape-equivalent members) are explicit. This does not verify the Go decoder, every string spelling, unrelated nested fields, duplicate members in the enclosing RPC envelope or any later change to the native config. `TestP3PoolNeedsExplicitBooleanHooksProperty` and `TestP3PoolRejectsDuplicateHooksProperty` exercise the production gate on wire inputs; neither the model nor those inputs establish that a released Codex emits bad shapes. |
 | Effective input → bucket key | `codex_pool_key.go`: `codexServerForRun`, `poolPhysicalDirectory`, `poolBinaryIdentity`, `inspectPoolConfig`, `codexPoolDigest`. The abstract release/identity dimensions map to the *content* and file identity of the native binary, not an independently trusted version string. Canonical directory + filesystem identity, ordered settings (not a set), actual daemon environment, profile binding and both effective config/requirements matter. The live daemon config is read again before admission. Overpartition or explicit private mode is safe. The model does **not** derive these inputs, hash files, resolve symlinks, model SHA-256 collisions, or freeze future external changes. Exercise these in Go and on the target host. |
 | Reserve → publish → attach → release/drain | `codex_pool.go`: `acquireCodexPool` holds a per-key gate through owner publication; `poolSharedLease` and `runCodexPoolKeeper` use shared/exclusive flock on the **generation's** lease. A reservation abstracts the launcher's bootstrap lease and gate; starting may fail/exit. Generation, owner PID and socket identity must match. `draining` means no new admissions; TERM/KILL and actual exit are separate. The model has no LRU: current policy closes an empty generation. Prove kernel peer credentials, crash cleanup, orphan handling and locking with actual isolated processes, not this output. |
 | Which member did a reply describe? | `codex_pool_relay.go`: `serveTUI`, `verifyCodexPoolRelay`; `verifyCodexPoolMembers` plus `checkCodexRefreshGroup` guard the exact attached member set and the foreground run. A verified active TUI→daemon connection is **not** evidence of a particular mounted conversation. Window activity and successful group auth checks are not proof of status-bar callbacks or a completed next turn. |
@@ -33,4 +36,7 @@ All **43** weakened alternatives have concrete counterexamples. Examples:
 
 Run production-backed property tests on the key, ownership/lease, member-set and disk-rotation paths. A separate isolated native-client experiment must validate repeated same-key launches, distinct configs, rollback/daemon loss, exact original UUID/history and account/credential generation of **each next request**. Measure latency per window separately from a Profile-wide switch return. No fairness, timeout upper bound, macOS pooling, real-account behavior, unbounded proof or speedup is implied by these counts.
 
-For the checked source (SHA-256 `dc242e240b4ef139db2b976725e4f6fe1a68eba42babac0fbb22c34d101dc078`), the CNB Linux/Python 3.12.14 run and an independent replay produced the same JSON SHA-256: `b4aab066f25282be7e34f02f668698688d99aa2c9e728fa51f77a2ed22b748d0`. These hashes are evidence receipts, not an assertion about another revision.
+Receipts (stdout includes the trailing newline):
+
+* **Original five projections / 43 mutants** (`4da8a03c`): source SHA-256 `dc242e240b4ef139db2b976725e4f6fe1a68eba42babac0fbb22c34d101dc078`; CNB Linux/Python 3.12.14 and independent replay returned JSON SHA-256 `b4aab066f25282be7e34f02f668698688d99aa2c9e728fa51f77a2ed22b748d0`.
+* **Six projections / 52 mutants**: source SHA-256 `18a8afce27a58597e582503e895c62933037a2c0360e99465909d53125c1a34b`; Mac arm64/Python 3.15.0 returned JSON SHA-256 `e06b948856e65ac7c1c35f5568989b0d172aab3cb5cc23e6a79298129bfe7dff`. Removing the new `config-admission` projection yields exactly the original five parsed JSON results, including their traces. This receipt is not a Linux product-test run.

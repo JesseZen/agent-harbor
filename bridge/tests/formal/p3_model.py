@@ -49,6 +49,52 @@ def key_model(omit=None):
     return {"effective_inputs": len(seen)}
 
 
+# A projection of poolConfigFingerprint's eligibility gate, BEFORE keying.
+# Unknown is not off. The spec labels are independent of the decoder below;
+# the four integration bits mean nonempty or unsupported shape (i.e. not
+# absent/null/empty list/empty object). Other launch/config gates are fixed.
+PANE_INTEGRATIONS = ("notify", "hooks", "mcp_servers", "plugins")
+
+
+def admission_model(mutant=None):
+    class Object(list):  # retain ordered duplicate JSON members; [] is not {}
+        pass
+    absent = object()
+    features = [(None, "unknown"), ('null', "unknown"), ('false', "unknown"), ('[]', "unknown"),
+                ('{}', "unknown"), ('{"other":false}', "unknown"), ('{"hooks":false}', "off"),
+                ('{"hooks":false,"other":true}', "off"), ('{"hooks":true}', "on"),
+                ('{"hooks":true,"hooks":false}', "unknown"), ('{"hooks":false,"hooks":true}', "unknown"),
+                ('{"hooks":false,"hooks":false}', "unknown"), (r'{"hooks":true,"h\u006foks":false}', "unknown"),
+                ('{"HOOKS":false,"hooks":false}', "unknown")]
+    for value in ('null', '0', '1', '"false"', '[]', '{}'):
+        features.append(('{"hooks":' + value + '}', "unknown"))
+    admitted = 0
+    for wire, expected in features:
+        obj = json.loads(wire, object_pairs_hook=Object) if wire is not None else absent
+        pairs = obj if isinstance(obj, Object) else []
+        hooks = [v for k, v in pairs if k == "hooks"]
+        duplicate = len({k.lower() for k, _ in pairs}) != len(pairs)
+        hook = hooks[0 if mutant == "first-wins" else -1] if hooks else absent
+        # `is False`, not `== False`: in Python, integer zero equals False.
+        disabled = hook is False and (not duplicate or mutant in ("first-wins", "last-wins"))
+        if mutant == "null-as-false" and hook is None:
+            disabled = True
+        if mutant == "discard-type-error" and hook is not absent and hook is not None and not isinstance(hook, bool):
+            disabled = True
+        if mutant == "default-off" and hook is absent:
+            disabled = True
+        for mask in range(1 << len(PANE_INTEGRATIONS)):
+            active = [flag for i, flag in enumerate(PANE_INTEGRATIONS) if mask & (1 << i)]
+            share = disabled and all(mutant == "omit-" + flag for flag in active)
+            if share != (expected == "off" and not active):
+                return {"failure": "pool admission disagrees with explicit hook and integration evidence",
+                        "trace": {"features_wire": wire, "hook_evidence": expected, "blocking_integrations": active,
+                                  "admitted": share}}
+            admitted += share
+    return {"feature_shapes": len(features), "integration_masks": 1 << len(PANE_INTEGRATIONS),
+            "observations": len(features) * (1 << len(PANE_INTEGRATIONS)), "admitted": admitted}
+
+
 # Two compatible/incompatible keys and two distinct allocations total. Slots
 # are *generations*, not PID integers. Death is irreversible; the ID includes
 # the generation even if the OS reuses the same PID or socket pathname.
@@ -281,6 +327,8 @@ def suite():
     grants = lambda m: explore(Grant(0, 0, ("pending", "pending")), lambda s: grant_steps(s, m),
                                grant_violation, grant_milestones)
     specs = {"expired-grant": (grants, ("unordered", "after-leader-denied", "cache-echo", "publish-after-drift")),
+             "config-admission": (admission_model, ("null-as-false", "discard-type-error", "default-off", "first-wins", "last-wins",
+                                                    *("omit-" + flag for flag in PANE_INTEGRATIONS))),
              "key": (key_model, DIMS), "pool": (life, ("race-start", "late-publish", "late-reap",
              "reap-live", "kill-peer", "half-open", "close-by-index")), "B1": (b1_model, ("shared-read", "legacy-idle", *FENCES)),
              "switch": (switch, ("account-name-only", "unfenced-generation", "unfenced-run", "late-reply",

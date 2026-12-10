@@ -14,6 +14,10 @@ Selected candidate flows have been exercised on native Linux amd64 and macOS arm
 
 ## Using the candidate
 
+### Switching Claude without restarting the conversation
+
+For an isolated source-built Linux trial only, set `AGENT_HARBOR_EXPERIMENTAL_CLAUDE_LIVE_ROUTE=1` in the pane launcher environment and use the matching strict-capable Magpie. In Claude, open **/model**, highlight a qualified `provider/model`, press **s**, and wait for Harbor's route confirmation. Enter or typing a model name is not a session-only gesture. A missing strict gateway is an error, not permission to use another upstream. For supported providers, enrollment, cold start and reauthorization, see the [native route experiment](../docs/experiments/claude-native-model-picker.md). Without opting in, keep using the existing Harbor Edit workflow.
+
 ### Remote workspaces
 
 This branch also requires the Herdr remote-executable patch on top of the query

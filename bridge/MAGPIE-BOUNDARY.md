@@ -6,6 +6,8 @@ Harbor records the selected model or group and the instance configuration locati
 
 Magpie may send auxiliary requests containing parts of the conversation to other models or providers. Harbor explains this before first use and retains a reminder. It does not enforce per-session destination authorization inside Magpie. Details distinguish the selected connection from observed main and auxiliary routes, where the pinned Magpie API provides them.
 
+The optional Linux Claude live-picker candidate is a **separate strict Messages lane** within the same configured instance. It supports only individually listed native Anthropic API routes and refuses an unavailable or changed destination rather than falling back. Open `/model`, highlight the qualified route and press `s` for this session. It does not change ordinary Codex or Magpie behavior. See [scope, opt-in, recovery and limitations](../docs/experiments/claude-native-model-picker.md).
+
 Managed Magpie runs with its own home, Codex home and portable configuration, independently of Herdr and management UI. Stop it explicitly with `agent-harbor magpie stop`. External instances remain user-managed; Harbor never stops them. Management opens only against verified instance evidence and a serving gateway. Closing an original external TUI that hosts a gateway can stop that gateway.
 
 Managed Magpie's management UI uses the same isolated client homes even when an older gateway process inherited client-specific paths. External management follows the external instance's environment and warns that Magpie's agent controls may change those clients' settings. Existing native configuration is not rewritten automatically.

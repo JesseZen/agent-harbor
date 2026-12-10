@@ -95,7 +95,7 @@ func applyWorkspaceReconfigureOptions(ctx context.Context, root string, job work
 	if !stopExitRecorded(current) {
 		return errStopRunChanged
 	}
-	if err := checkReconfigureRun(job.request.Session, current); err != nil {
+	if err := checkReconfigureEditBase(job.request.Session, current); err != nil {
 		return err
 	}
 	op := workspaceSessionOperation{ID: job.ID, SessionID: job.SessionID, Action: "options",

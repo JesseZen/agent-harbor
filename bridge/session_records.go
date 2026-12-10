@@ -80,9 +80,12 @@ func trackSessionMetadataChange(edit func(*session) error) func(*session) error 
 		}
 		if !reflect.DeepEqual(before, *s) {
 			now := time.Now().UTC()
-			if s.MetadataUpdatedAt == nil || now.After(*s.MetadataUpdatedAt) {
-				s.MetadataUpdatedAt = &now
+			// A manual edit is a new version even if the wall clock went
+			// backwards or the restored row was written by a faster clock.
+			if prior := before.MetadataUpdatedAt; prior != nil && !now.After(*prior) {
+				now = prior.Add(time.Nanosecond).UTC()
 			}
+			s.MetadataUpdatedAt = &now
 		}
 		return nil
 	}

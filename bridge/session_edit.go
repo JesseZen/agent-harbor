@@ -354,12 +354,11 @@ func (h harborService) preflightReconfigure(ctx context.Context, req sessionReco
 	return nil
 }
 
-func checkReconfigureRun(reviewed, stopped session) error {
-	if stopped.RunToken != reviewed.RunToken || stopped.CLI != reviewed.CLI ||
-		!sameProfileBinding(stopped.Profile, reviewed.Profile) || stopped.WorkingDirectory != reviewed.WorkingDirectory ||
-		stopped.Mode != reviewed.Mode || stopped.InstanceID != reviewed.InstanceID || stopped.MagpieURL != reviewed.MagpieURL ||
-		stopped.CodexConnection != reviewed.CodexConnection {
-		return errors.New("Session run or connection changed while reconfiguring. Review before resuming.")
+// The pre-save check sees the reviewed options; the post-save check must
+// compare current options with the job's own saved row, not its original row.
+func checkReconfigureEditBase(reviewed, stopped session) error {
+	if err := checkReconfigureRun(reviewed, stopped); err != nil {
+		return err
 	}
 	// After stopping, the job reacquires its expected row. A separate stopped
 	// edit may have committed meanwhile (including A -> C -> A). Do not use
@@ -370,6 +369,16 @@ func checkReconfigureRun(reviewed, stopped session) error {
 		!reflect.DeepEqual(reviewed.MetadataUpdatedAt, stopped.MetadataUpdatedAt) ||
 		!reflect.DeepEqual(reviewed.InstanceSnapshot, stopped.InstanceSnapshot)) {
 		return errors.New("Claude model or session options changed during stop; review the saved route before restarting")
+	}
+	return nil
+}
+
+func checkReconfigureRun(reviewed, stopped session) error {
+	if stopped.RunToken != reviewed.RunToken || stopped.CLI != reviewed.CLI ||
+		!sameProfileBinding(stopped.Profile, reviewed.Profile) || stopped.WorkingDirectory != reviewed.WorkingDirectory ||
+		stopped.Mode != reviewed.Mode || stopped.InstanceID != reviewed.InstanceID || stopped.MagpieURL != reviewed.MagpieURL ||
+		stopped.CodexConnection != reviewed.CodexConnection {
+		return errors.New("Session run or connection changed while reconfiguring. Review before resuming.")
 	}
 	if reviewed.Conversation == nil || stopped.Conversation == nil ||
 		!sameConversationTarget(stopped.Conversation.Reference, reviewed.Conversation.Reference) ||

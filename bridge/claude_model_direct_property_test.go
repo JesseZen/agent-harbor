@@ -158,6 +158,13 @@ func TestClaudeDirectModelRejectsSupersededRestart(t *testing.T) {
 	f := newClaudeStageFixture(t)
 	_, instance := newClaudeStage3Gateway(t, "")
 	original := f.stage3ReadySession(t, instance)
+	// A -> C -> A must invalidate an earlier intent even with identical
+	// override bits and a stored timestamp ahead of the local wall clock.
+	future := time.Now().UTC().Add(24 * time.Hour)
+	original.MagpieModelOverride, original.MetadataUpdatedAt = true, &future
+	if err := changeSessionRecord(original.ID, func(session) (*session, error) { return &original, nil }); err != nil {
+		t.Fatal(err)
+	}
 	herdr := startFakeHerdrServer(t, f.state)
 	t.Setenv("HERDR_SOCKET_PATH", herdr.socket)
 	startWorkspaceRestoreTestAPI(t, f.state, harborService{})
@@ -167,7 +174,7 @@ func TestClaudeDirectModelRejectsSupersededRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	original = originalView.session
-	if err := checkReconfigureRun(original, original); err != nil {
+	if err := checkReconfigureEditBase(original, original); err != nil {
 		t.Fatalf("unchanged approved route rejected: %v", err)
 	}
 	if err := service.SaveSessionClaudeModel(originalView, claudeStage3OtherModel); err != nil {
@@ -177,7 +184,7 @@ func TestClaudeDirectModelRejectsSupersededRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := checkReconfigureRun(original, edited.session); err == nil {
+	if err := checkReconfigureEditBase(original, edited.session); err == nil {
 		t.Fatal("a later committed route became the baseline for an older restart")
 	}
 	if err := service.SaveSessionClaudeModel(edited, original.MagpieModel); err != nil {
@@ -187,10 +194,11 @@ func TestClaudeDirectModelRejectsSupersededRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if original.MagpieModel != again.MagpieModel || again.MetadataUpdatedAt == nil {
+	if original.MagpieModel != again.MagpieModel || original.MagpieModelOverride != again.MagpieModelOverride ||
+		again.MetadataUpdatedAt == nil || !again.MetadataUpdatedAt.After(future) {
 		t.Fatal("fixture did not make an actual A -> C -> A change")
 	}
-	if err := checkReconfigureRun(original, again); err == nil {
+	if err := checkReconfigureEditBase(original, again); err == nil {
 		t.Fatal("ABA changed the restart target without fresh review")
 	}
 	// The client quitting and its last-exit bookkeeping must remain legitimate.
@@ -198,7 +206,67 @@ func TestClaudeDirectModelRejectsSupersededRestart(t *testing.T) {
 	later := time.Now().UTC().Add(time.Second)
 	closed.LastExitAt = &later
 	closed.ProcessGroup = 0
-	if err := checkReconfigureRun(original, closed); err != nil {
+	if err := checkReconfigureEditBase(original, closed); err != nil {
 		t.Fatalf("ordinary exit should not stale the user's edit: %v", err)
+	}
+}
+
+// In both transactions the later ordinary stopped edit goes through the
+// production SQLite writer. A stale job neither overrides it nor dispatches
+// a pane from a row superseded after the job's own commit.
+func TestClaudeDirectModelRestartEditInterleavings(t *testing.T) {
+	for _, after := range []bool{false, true} {
+		phase := "before_job_write"
+		if after {
+			phase = "after_job_write"
+		}
+		t.Run(phase, func(t *testing.T) {
+			root, job, original := workspaceReconfigureStoppedFixture(t)
+			effects := &workspaceSessionEffects{wake: make(chan struct{}, 1)}
+			model := claudeStage3OtherModel
+			if after {
+				if err := applyWorkspaceReconfigureOptions(t.Context(), root, job, effects); err != nil {
+					t.Fatal(err)
+				}
+				model = original.MagpieModel
+				var err error
+				job, err = readWorkspaceStop(root, job.ID)
+				if err != nil || job.Phase != reconfigurePreparing || job.saved == nil || job.saved.MagpieModel != claudeStage3OtherModel {
+					t.Fatalf("job did not durably save its own route: %v", err)
+				}
+			}
+			s, err := getSession(original.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			op := workspaceSessionOperation{ID: strings.Repeat("e", 32), SessionID: s.ID, Action: "options",
+				HerdrSocket: job.request.HerdrSocket, Expected: &s, Options: &sessionOptionsEdit{ClaudeModel: model}}
+			digest, err := op.fingerprint()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := effects.editOptions(t.Context(), root, op, digest); err != nil {
+				t.Fatal(err)
+			}
+			later, err := getSession(s.ID)
+			if err != nil || later.MagpieModel != model || later.MetadataUpdatedAt == nil {
+				t.Fatalf("later independent edit did not commit: %v", err)
+			}
+			if after {
+				err = prepareWorkspaceReconfigureLaunch(t.Context(), root, job, effects)
+				if err == nil || !strings.Contains(err.Error(), "saved Session changed") {
+					t.Fatalf("pre-launch missed/stopped for wrong reason after later change: %v", err)
+				}
+			} else {
+				err = applyWorkspaceReconfigureOptions(t.Context(), root, job, effects)
+				if err == nil || !strings.Contains(err.Error(), "changed during stop") {
+					t.Fatalf("pre-apply missed/stopped for wrong reason after later change: %v", err)
+				}
+			}
+			got, err := getSession(s.ID)
+			if err != nil || !sameSession(got, later) {
+				t.Fatalf("stale job changed the later writer's row: %v", err)
+			}
+		})
 	}
 }

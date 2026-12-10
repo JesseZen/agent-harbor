@@ -102,6 +102,7 @@ type fakeHerdrServer struct {
 	tabs            map[string]string
 	program         codexProgramStatus
 	revision        uint64
+	foreground      map[string]int
 	transientErrors int
 	paneGetErrors   int
 	paneLabels      map[string]string
@@ -237,6 +238,13 @@ func (s *fakeHerdrServer) handle(conn net.Conn) {
 			"id":     req.ID,
 			"result": map[string]any{"integrations": items},
 		})
+	case "pane.process_info":
+		paneID, _ := req.Params["pane_id"].(string)
+		if group := s.foreground[paneID]; group != 0 {
+			_ = json.NewEncoder(conn).Encode(map[string]any{"id": req.ID, "result": map[string]any{
+				"process_info": map[string]any{"pane_id": paneID, "foreground_process_group_id": group},
+			}})
+		}
 	case "pane.get":
 		if s.paneRead != nil {
 			s.paneRead()
@@ -256,7 +264,10 @@ func (s *fakeHerdrServer) handle(conn net.Conn) {
 				pane["tab_custom_label"] = s.tabLabels[s.tabs[paneID]]
 			}
 			for _, agent := range s.agents {
-				if agent.Pane == paneID && agent.Reference != nil {
+				if agent.Pane == paneID && (agent.Reference != nil || s.foreground != nil) {
+					if s.foreground != nil {
+						pane["agent_status"], pane["workspace_id"] = agent.Activity, agent.Workspace
+					}
 					pane["agent"] = agent.Client
 					if s.revision != 0 {
 						pane["codex_program"], pane["revision"] = s.program, s.revision

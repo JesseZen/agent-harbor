@@ -366,6 +366,9 @@ func commitWorkspacePaneReadiness(ctx context.Context, root string, job workspac
 					return errLaunchSessionChanged
 				}
 			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			committed = true
 			result.OperationID = job.ID
 			if (s.CLI == "codex" || reviewedClaude) && result.Ready {

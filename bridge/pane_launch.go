@@ -777,6 +777,9 @@ func waitForOpenedPaneReady(ctx context.Context, socket, sessionID string, opene
 				pane.Evidence = &paneReadyEvidence{RunToken: run.RunToken, SocketIdentity: instance, Revision: checked.Revision, Profile: *run.Profile, ConversationID: thread}
 			}
 		}
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
 		result = pane
 		return true, nil
 	})

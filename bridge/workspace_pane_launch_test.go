@@ -185,6 +185,11 @@ func TestWorkspaceReadyReceiptRejectsStaleEvidence(t *testing.T) {
 	server.mu.Lock()
 	server.program.Status = "idle"
 	server.mu.Unlock()
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if committed, err := commitWorkspacePaneReadiness(cancelled, root, job, result, paneReadySnapshot{Revision: 3}, thread); committed || err == nil {
+		t.Fatalf("cancelled waiter published readiness: %t, %v", committed, err)
+	}
 	got, err = commitWorkspacePaneReadiness(t.Context(), root, job, result, paneReadySnapshot{Revision: 3}, thread)
 	if !got || err != nil {
 		t.Fatalf("current observation => %t, %v", got, err)

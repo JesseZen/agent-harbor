@@ -57,10 +57,17 @@ func facetProject(s sessionView) string {
 	return cleanUI(v)
 }
 func facetTrusted(s sessionView) bool {
-	if !validID(s.ID) || s.External || s.DiscoveryWarning != "" || s.IdentityWarning != "" || s.Recovery == "needs_review" || s.StopRequested || retiredCodexIdentity(s.session) || s.Reason == missingConversationRecovery {
+	if !validID(s.ID) || s.External || s.DiscoveryWarning != "" || s.IdentityWarning != "" || s.Recovery == "needs_review" || s.StopRequested || retiredCodexIdentity(s.session) || recoveryConflict(s.session) || agyStatusConversationMismatch(s) != "" || s.Reason == missingConversationRecovery {
 		return false
 	}
-	return !s.Started || (s.Conversation != nil && s.Recovery == "ready" && validClientReference(s.CLI, s.Conversation.Reference) && neutralReferenceCheck(s.session) == nil)
+	if !s.Started && s.Conversation == nil && s.CodexSessionID == "" {
+		return true
+	}
+	if s.Conversation == nil || (s.Started && s.Recovery != "ready") {
+		return false
+	}
+	ref := s.Conversation.Reference
+	return completeRecoveryReference(s.CLI, ref) && validClientReference(s.CLI, ref) && (s.CLI != "codex" || (ref.Kind == "id" && validCodexID(ref.Value))) && queryReferenceCheck(s.session) == nil
 }
 func facetClass(s sessionView) string {
 	if !facetTrusted(s) {

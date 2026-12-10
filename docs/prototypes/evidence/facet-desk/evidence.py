@@ -81,4 +81,3 @@ finally:
  for p in (xt,xv,sl):
   try:closeproc(p)
   except:pass
-

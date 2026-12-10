@@ -34,8 +34,8 @@ func fdSynthetic(gid int) []session {
 			s.Recovery = "ready"
 			uuid := fmt.Sprintf("11111111-2222-4333-8444-%012x", i+1)
 			s.CodexSessionID = uuid
-			s.Conversation = &conversationEvidence{Reference: herdrIdentity{Source: "herdr:codex", Agent: "codex", Kind: "id", Value: uuid}, Status: "observed"}
 			s.RunToken = fmt.Sprintf("active-%d", i)
+			s.Conversation = &conversationEvidence{Reference: herdrIdentity{Source: "herdr:codex", Agent: "codex", Kind: "id", Value: uuid}, Status: "observed", Provenance: "herdr-pane-observation", ObservedAt: at, Pane: "fixture-pane", SocketIdentity: "fixture-socket", RunToken: s.RunToken}
 			s.LastExitAt = nil
 			s.ProcessGroup = gid
 		case 5:

@@ -43,4 +43,3 @@ python3 "$LAB/evidence.py" "$LAB" 57x24
 ```
 
 Requires Xvfb, xterm, tmux, Python 3, libX11, and a monospace font. The harness opens a private X server, private tmux socket and private bridge store, creates 12 fixture records, drives the native executable with keys, records raw terminal cells, and captures the pixels of the xterm window. It does not connect to an agent provider. Helper seeding refuses a non-lab path or a non-empty store. The screenshot helper has no Python module dependencies.
-

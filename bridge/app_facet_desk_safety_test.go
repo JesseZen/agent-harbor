@@ -179,3 +179,44 @@ func TestFacetDeskStockRetiredAndReceipt(t *testing.T) {
 	fdExpect(t, true, strings.Contains(m.facetView(), v.ID))
 	t.Log("stock retired fixture kept with Recovery=ready; exact failed ID available at 57 columns")
 }
+
+func TestFacetDeskOfficialIdentityRechecked(t *testing.T) {
+	fdIsolate(t)
+	fixture := fdSynthetic(0)[3]
+	at := fixture.CreatedAt
+	fixture.ProcessGroup = 0
+	fixture.ID = fdSID(13)
+	fixture.LastExitAt = &at
+	bads := []session{fixture, fixture, fixture}
+	q := *fixture.Conversation
+	q.Status = "conflict"
+	bads[0].Conversation = &q
+	q2 := *fixture.Conversation
+	q2.Pane = ""
+	bads[1].Conversation = &q2
+	q3 := *fixture.Conversation
+	q3.Reference.Value = "not-a-uuid"
+	bads[2].Conversation = &q3
+	bads[2].CodexSessionID = q3.Reference.Value
+	for i := range bads {
+		bads[i].ID = fdSID(13 + i)
+	}
+	if e := withSessions(func(a []session) ([]session, error) { return append(a, bads...), nil }); e != nil {
+		t.Fatal(e)
+	}
+	rows := []sessionView{}
+	for _, s := range bads {
+		v, e := (harborService{}).Get(s.ID)
+		if e != nil {
+			t.Fatal(e)
+		}
+		rows = append(rows, v)
+		fdExpect(t, "ready", v.Recovery)
+		fdExpect(t, false, facetSafe(v))
+	}
+	r := facetRun(harborService{}, rows, "delete", "")().(facetResult)
+	fdExpect(t, 3, len(r.failed))
+	fdExpect(t, 0, len(r.done))
+	fdExpect(t, 15, len(fdState(t)))
+	t.Log("three stored-ready counterexamples: conflict, missing observation, malformed ID; 15/15 retained")
+}

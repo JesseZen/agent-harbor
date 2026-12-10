@@ -339,14 +339,12 @@ func (m *harborModel) moveSessionCursorWithScroll(delta int) {
 	// all other operations below consume a single, unchanging frame.
 	previous := m.sessionFrameGroups
 	defer func() { m.sessionFrameGroups = previous }()
-	groups := m.sessionDisplayGroups()
-	m.sessionFrameGroups = &groups
+	groups := m.bindSessionFrame()
 	g := m.sessionGeometry()
-	old := newSessionListIndex(groups, m.cursor, g.row)
+	old := m.frameIndex(groups, g.row)
 	currentScroll := old.currentScroll(*m, g)
 	var oldID string
-	if m.cursor >= 0 && m.cursor < old.rowCount() {
-		r, _ := sessionRowAt(groups, m.cursor)
+	if r, ok := old.rowAt(m.cursor); ok {
 		oldID = r.RowID()
 	}
 	m.selectionMissing = false
@@ -355,7 +353,7 @@ func (m *harborModel) moveSessionCursorWithScroll(delta int) {
 		m.route = observedRoute{}
 	} else {
 		next := clampScroll(clampScroll(m.cursor, 0, old.rowCount()-1)+delta, 0, old.rowCount()-1)
-		r, _ := sessionRowAt(groups, next)
+		r, _ := old.rowAt(next)
 		id := r.RowID()
 		keep := id
 		if strings.HasPrefix(keep, "toggle:") {
@@ -363,24 +361,27 @@ func (m *harborModel) moveSessionCursorWithScroll(delta int) {
 		}
 		if keep != m.keepSelectedID {
 			m.keepSelectedID = keep
-			if !m.keepIndependentGroups(groups) {
+			if old.shape != nil && !old.shape.admits(keep) || old.shape == nil && !m.keepIndependentGroups(groups) {
 				m.sessionFrameGroups = previous
-				groups = m.sessionDisplayGroups()
-				m.sessionFrameGroups = &groups
+				groups = m.bindSessionFrame()
 			}
 		}
-		m.cursor = sessionFocusPosition(groups, id, m.cursor)
+		if shape := m.currentStructure(); shape != nil {
+			m.cursor = shape.focus(id, m.cursor)
+		} else {
+			m.cursor = sessionFocusPosition(groups, id, m.cursor)
+		}
 		m.route = observedRoute{}
 	}
+	g = m.sessionGeometry()
+	p := m.frameIndex(groups, g.row)
 	var newID string
-	if r, ok := sessionRowAt(groups, m.cursor); ok {
+	if r, ok := p.rowAt(m.cursor); ok {
 		newID = r.RowID()
 	}
 	if newID != oldID {
 		m.detailScroll = 0
 	}
-	g = m.sessionGeometry()
-	p := newSessionListIndex(groups, m.cursor, g.row)
 	limit := max(0, p.total-g.body)
 	itemTop, itemBottom, preferredTop, ok := p.bounds(m.cursor, g.body)
 	if !ok {
@@ -846,8 +847,7 @@ func (m harborModel) renderSessionSecondaryLineIndented(s sessionView, row uiRow
 }
 
 func (m harborModel) sessionsLayout() uiPage {
-	groups := m.sessionDisplayGroups()
-	m.sessionFrameGroups = &groups
+	groups := m.bindSessionFrame()
 	if m.screen == "sessions-more" {
 		p := newUIPage(m.width, m.height)
 		if m.archivedView {
@@ -874,9 +874,14 @@ func (m harborModel) sessionsLayout() uiPage {
 	g := m.sessionsGeometryFor(len(p.Lines), len(footer.Lines))
 	top, bodyH, leftW, split := g.top, g.body, g.left, g.split
 	left := newUIPage(leftW+2, bodyH)
-	plan := newSessionListIndex(groups, m.cursor, g.row)
+	plan := m.frameIndex(groups, g.row)
 	totalLines, scrollTop := plan.total, plan.scroll(m, g)
-	suffixes := m.groupSuffixes(groups)
+	var suffixes map[string]string
+	if plan.shape != nil {
+		suffixes = plan.shape.suffix
+	} else {
+		suffixes = m.groupSuffixes(groups)
+	}
 	if plan.slots == 0 {
 		switch {
 		case m.contentSearchPending():
@@ -1287,6 +1292,7 @@ func (m harborModel) updateSessionsUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 					}
 					for i := range n.sessions {
 						if n.sessions[i].ID == s.ID {
+							n.detachStructureViews()
 							n.sessionSearchCache = &sessionSearchCache{}
 							if updated != nil {
 								n.sessions[i] = *updated
@@ -1338,6 +1344,7 @@ func (m harborModel) updateSessionsUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 					}
 					for i := range n.sessions {
 						if n.sessions[i].ID == s.ID {
+							n.detachStructureViews()
 							n.sessionSearchCache = &sessionSearchCache{}
 							if updated != nil {
 								n.sessions[i] = *updated
@@ -1381,6 +1388,7 @@ func (m harborModel) updateSessionsUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 					}
 					for i := range n.sessions {
 						if n.sessions[i].ID == s.ID {
+							n.detachStructureViews()
 							n.sessionSearchCache = &sessionSearchCache{}
 							if updated != nil {
 								n.sessions[i] = *updated

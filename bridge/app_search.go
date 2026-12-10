@@ -143,6 +143,14 @@ func (m harborModel) searchIDs() ([]string, int) {
 	}
 }
 func (m harborModel) searchSelectedID() string {
+	if m.screen != "magpie" && m.screen != "new-instance" && m.screen != "new-catalog" {
+		if s := m.currentStructure(); s != nil {
+			if row, ok := s.plan(m.sessions, m.cursor, 1).rowAt(m.cursor); ok {
+				return row.RowID()
+			}
+			return ""
+		}
+	}
 	ids, c := m.searchIDs()
 	if c >= 0 && c < len(ids) {
 		return ids[c]
@@ -155,6 +163,10 @@ func (m *harborModel) restoreSearchSelection(id string) {
 			m.keepSelectedID = id
 		} else {
 			m.keepSelectedID = ""
+		}
+		if s := m.currentStructure(); s != nil {
+			m.cursor = s.focus(id, m.cursor)
+			return
 		}
 	}
 	ids, c := m.searchIDs()

@@ -8,12 +8,16 @@ import (
 // sessionListIndex maps physical line offsets to existing semantic group rows.
 // A slot is either a header or a selectable row. In a one-line layout the
 // mapping is identity; a narrow layout needs just one int per slot, never a
-// copied sessionView per off-screen row. No index is retained across events.
+// copied sessionView per off-screen row. A compact structural projection can
+// share immutable prefix and band tables.
 type sessionListIndex struct {
 	groups       []sessionDisplayGroup
 	bands        []int // slot of each group header
 	lines        []int // narrow layout: line at each slot, plus an end sentinel
 	slots, total int
+	shape        *sessionStructure
+	views        []sessionView
+	raiseAfter   int // narrow tree: selected row grows by one after this boundary
 }
 
 func newSessionListIndex(groups []sessionDisplayGroup, cursor, rowHeight int) sessionListIndex {
@@ -48,7 +52,11 @@ func (p sessionListIndex) line(slot int) int {
 	if p.lines == nil {
 		return slot
 	}
-	return p.lines[slot]
+	n := p.lines[slot]
+	if p.raiseAfter > 0 && slot >= p.raiseAfter {
+		n++
+	}
+	return n
 }
 
 func (p sessionListIndex) slotAtLine(line int) int {
@@ -58,7 +66,7 @@ func (p sessionListIndex) slotAtLine(line int) int {
 	if p.lines == nil {
 		return max(0, line)
 	}
-	return sort.Search(p.slots, func(i int) bool { return p.lines[i+1] > line })
+	return sort.Search(p.slots, func(i int) bool { return p.line(i+1) > line })
 }
 
 func (p sessionListIndex) rowCount() int { return p.slots - len(p.groups) }
@@ -69,8 +77,23 @@ func (p sessionListIndex) slotAtRow(row int) int {
 	return row + i
 }
 
+func (p sessionListIndex) groupAtSlot(slot int) int {
+	return sort.Search(len(p.bands), func(i int) bool { return p.bands[i] > slot }) - 1
+}
+func (p sessionListIndex) rowAt(index int) (sessionRow, bool) {
+	if index < 0 || index >= p.rowCount() {
+		return sessionRow{}, false
+	}
+	slot := p.slotAtRow(index)
+	gi := p.groupAtSlot(slot)
+	if p.shape != nil {
+		return p.shape.row(p.views, index, gi), true
+	}
+	return p.groups[gi].Rows[slot-p.bands[gi]-1], true
+}
+
 func (p sessionListIndex) entry(slot int) sessionListEntry {
-	gi := sort.Search(len(p.bands), func(i int) bool { return p.bands[i] > slot }) - 1
+	gi := p.groupAtSlot(slot)
 	group := &p.groups[gi]
 	e := sessionListEntry{top: p.line(slot), height: p.line(slot+1) - p.line(slot), groupID: group.ID}
 	j := slot - p.bands[gi] - 1
@@ -78,7 +101,12 @@ func (p sessionListIndex) entry(slot int) sessionListEntry {
 		e.isHeader, e.title, e.meta = true, group.Title, group.Meta
 		return e
 	}
-	r := &group.Rows[j]
+	var r sessionRow
+	if p.shape != nil {
+		r = p.shape.row(p.views, slot-gi-1, gi)
+	} else {
+		r = group.Rows[j]
+	}
 	e.index, e.firstInGroup, e.groupID = slot-gi-1, j == 0, r.GroupID
 	if r.Kind == sessionRowToggle {
 		e.isToggle, e.title, e.expanded, e.hidden = true, r.GroupTitle, r.Expanded, r.Hidden
@@ -142,6 +170,16 @@ func (p sessionListIndex) currentScroll(m harborModel, g sessionGeometry) int {
 				if !toggle {
 					continue
 				}
+			}
+			if p.shape != nil {
+				key := id
+				if !isSession {
+					key = "toggle:" + id
+				}
+				if idx, found := p.shape.position[key]; found {
+					return clampScroll(p.line(p.slotAtRow(idx))-(hit.Y-g.top), 0, limit)
+				}
+				continue
 			}
 			for gi := range p.groups {
 				for j := range p.groups[gi].Rows {

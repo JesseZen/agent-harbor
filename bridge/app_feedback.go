@@ -76,6 +76,11 @@ func (m harborModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		next, cmd = m.updatePage(msg)
 	}
 	model := next.(harborModel)
+	if model.screen == "sessions" && model.settings == nil && !model.servicePending && !model.suspended {
+		model.prepareStructure()
+	} else {
+		model.sessionStructure = nil
+	}
 	if isMouseMotionMsg(msg) || (isMouseWheelMsg(msg) && (model.screen == "sessions" || model.screen == "extensions")) {
 		// Mouse motion and viewport wheel scrolling never change selection,
 		// activity state, working directory, or preview target; skip heavy
@@ -94,7 +99,7 @@ func (m harborModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // for this synchronous read phase; never retain its session/identity evidence
 // across an Update or use it to suppress polling.
 func (m *harborModel) syncSessionEffects(msg tea.Msg, visible bool) (tea.Cmd, tea.Cmd, tea.Cmd) {
-	if visible && m.grouper == nil && m.sessionFrameGroups == nil {
+	if visible && m.grouper == nil && m.sessionFrameGroups == nil && m.currentStructure() == nil {
 		_, live := m.service.(previewReader)
 		_, stopped := m.service.(stoppedPreviewReader)
 		_, branch := m.service.(sessionBranchReader)

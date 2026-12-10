@@ -28,7 +28,12 @@ func (m *harborModel) syncMotion(visible bool) tea.Cmd {
 	active := false
 	if visible && !colorOff() && !asciiUI() && os.Getenv("AGENT_HARBOR_REDUCED_MOTION") != "1" && m.mayHaveWorkingSession() {
 		geometry := m.sessionGeometry()
-		p := newSessionListIndex(m.sessionDisplayGroups(), m.cursor, geometry.row)
+		var p sessionListIndex
+		if shape := m.currentStructure(); shape != nil {
+			p = shape.plan(m.sessions, m.cursor, geometry.row)
+		} else {
+			p = newSessionListIndex(m.sessionDisplayGroups(), m.cursor, geometry.row)
+		}
 		start := p.scroll(*m, geometry)
 		for i := p.slotAtLine(start); i < p.slots && p.line(i) < start+geometry.body; i++ {
 			entry := p.entry(i)
@@ -64,6 +69,9 @@ func (m *harborModel) syncMotion(visible bool) tea.Cmd {
 // A custom grouper may synthesize rows, so it always takes the precise
 // viewport check. A positive here is only a hint, never proof of visibility.
 func (m harborModel) mayHaveWorkingSession() bool {
+	if s := m.currentStructure(); s != nil {
+		return s.working
+	}
 	if m.sessionFrameGroups != nil {
 		for _, group := range *m.sessionFrameGroups {
 			for i := range group.Rows {

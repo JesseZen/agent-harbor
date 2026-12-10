@@ -133,6 +133,7 @@ type harborModel struct {
 	stopRemoveNextID       string
 	mousePosition          *tea.Mouse
 	sessionFrameGroups     *[]sessionDisplayGroup
+	sessionStructure       *sessionStructure
 	hitCache               *uiHitCache
 	settings               *settingsModel
 	mouseListScreen        string
@@ -389,6 +390,9 @@ func (m harborModel) contentSearchPending() bool {
 }
 
 func (m harborModel) archivedCount() int {
+	if s := m.currentStructure(); s != nil {
+		return s.archivedCount
+	}
 	count := 0
 	for _, s := range m.sessions {
 		if !s.External && s.Archived {
@@ -483,6 +487,9 @@ func (m harborModel) selectedRow() (sessionRow, bool) {
 	if m.selectionMissing {
 		return sessionRow{}, false
 	}
+	if s := m.currentStructure(); s != nil {
+		return s.plan(m.sessions, m.cursor, 1).rowAt(clampScroll(m.cursor, 0, max(0, len(s.rows)-1)))
+	}
 	groups := m.sessionDisplayGroups()
 	if row, ok := sessionRowAt(groups, max(0, m.cursor)); ok {
 		return row, true
@@ -510,7 +517,13 @@ func (m harborModel) currentGroupExpanded() (string, bool) {
 	if !ok || !m.expandedGroups[row.GroupID] {
 		return "", false
 	}
-	for _, g := range m.sessionDisplayGroups() {
+	var groups []sessionDisplayGroup
+	if s := m.currentStructure(); s != nil {
+		groups = s.heads
+	} else {
+		groups = m.sessionDisplayGroups()
+	}
+	for _, g := range groups {
 		if g.ID == row.GroupID && g.Expanded {
 			return row.GroupID, true
 		}
@@ -522,6 +535,10 @@ func (m *harborModel) focusSessionRowID(id string) {
 		m.keepSelectedID = id
 	} else {
 		m.keepSelectedID = ""
+	}
+	if s := m.currentStructure(); s != nil {
+		m.cursor = s.focus(id, m.cursor)
+		return
 	}
 	m.cursor = sessionFocusPosition(m.sessionDisplayGroups(), id, m.cursor)
 }
@@ -568,6 +585,9 @@ func (m *harborModel) collapseCurrentGroup() bool {
 }
 
 func (m harborModel) hasSessionHierarchy() bool {
+	if s := m.currentStructure(); s != nil {
+		return s.hierarchy
+	}
 	if m.archivedView {
 		return false
 	}
@@ -973,6 +993,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.discoveryNotice = ""
 		if msg.err != nil {
 			m.discoveryNotice = msg.err.Error()
+			m.detachStructureViews()
 			for i := range m.sessions {
 				v := &m.sessions[i]
 				v.Running = false
@@ -982,8 +1003,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				v.DiscoveryWarning = msg.err.Error()
 			}
 		} else {
-			m.sessions = msg.sessions
-			m.sessionSearchCache = &sessionSearchCache{}
+			m.ownStructureViews(msg.sessions)
 			m.contentSnapshot = m.contentSnapshot.forViews(m.sessions)
 			content = m.beginSessionContentLoad()
 			for _, s := range msg.sessions {
@@ -1066,6 +1086,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			fallbackID := m.neighborRowIDAfterRemoval(m.reviewed.ID)
 			for i := range m.sessions {
 				if m.sessions[i].ID == m.reviewed.ID {
+					m.detachStructureViews()
 					m.sessions = append(m.sessions[:i], m.sessions[i+1:]...)
 					break
 				}

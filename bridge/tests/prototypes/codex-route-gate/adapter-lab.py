@@ -312,7 +312,7 @@ def permanent_failure(lead,peer):
   nonlocal first
   ss=screen();hs=[z for z in wire if phase in z['markers']]
   if any(z['provider']!='shuaiapi' or z.get('http')!=503 for z in hs):raise Rejected('native guarded challenge left selected provider')
-  has=bool(re.search(r'Selected model is at capacity|API Error:\s*503',ss,re.I))
+  has=bool(re.search(r'Selected model is at capacity|API Error:\s*503|unexpected status 503 Service Unavailable',ss,re.I))
   quiet=not bool(re.search(r'reconnecting|retrying|attempt\s+\d+\s*/\s*\d+|esc\s+to\s+(?:interrupt|cancel)',ss,re.I))
   composed=bool(re.search(r'(?m)^\s*[›❯]\s*(?:Ask Codex|$)',ss))
   if not (has and quiet and composed and hs):first=None;return None

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -76,7 +75,12 @@ func (m harborModel) claudeOptionsPage() (uiPage, bool) {
 	}
 	ed := m.claudeLaunch
 	page := newUIPage(m.width, m.height)
-	page.title("Claude Code · Launch options")
+	title := "Claude Code · Launch options"
+	if m.width < 60 {
+		title = "Launch options"
+	}
+	page.title(title)
+	page.FieldColumn = 18
 	page.PinnedTop = 1
 	scope := "New session"
 	if ed.session != nil {
@@ -190,25 +194,4 @@ func (m harborModel) claudeOptionsInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) 
 		return n, c, true
 	}
 	return m, nil, true
-}
-
-type claudeLaunchOptionsService interface {
-	SaveSessionClaudeOptions(sessionView, claudeOptions) error
-}
-
-func canEditClaudeOptions(v sessionView) bool {
-	return !v.External && !v.Archived && !v.Running && v.CLI == claudeClient && v.Profile != nil && v.Profile.Client == claudeClient &&
-		(v.Runtime.Presence == "not_started" || v.Runtime.Presence == "confirmed_exit" || v.Runtime.Presence == "historical_exit")
-}
-func (workspaceAppService) SaveSessionClaudeOptions(s sessionView, o claudeOptions) error {
-	if !canEditClaudeOptions(s) {
-		return errors.New("only confirmed stopped, Profile-bound Claude sessions can change launch options")
-	}
-	return submitSessionOptions(s, sessionOptionsEdit{ClaudeOptions: &o})
-}
-func (h harborService) SaveSessionClaudeOptions(s sessionView, o claudeOptions) error {
-	if !canEditClaudeOptions(s) {
-		return errors.New("only confirmed stopped, Profile-bound Claude sessions can change launch options")
-	}
-	return h.saveSessionOptionsDirect(s.session, sessionOptionsEdit{ClaudeOptions: &o})
 }

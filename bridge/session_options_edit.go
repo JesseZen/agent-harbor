@@ -21,6 +21,10 @@ type sessionOptionsEditor interface {
 }
 
 func (edit sessionOptionsEdit) client() string {
+	// Model selection is a separate reviewed transaction.
+	if edit.ClaudeModel != "" && edit.ClaudeOptions != nil {
+		return ""
+	}
 	claude := edit.ClaudeModel != "" || edit.ClaudeOptions != nil
 	switch {
 	case edit.Codex != nil && edit.AGY == nil && !claude:
@@ -61,6 +65,9 @@ func (h harborService) prepareSessionOptions(ctx context.Context, expected sessi
 			env, err := sessionClientEnvironment(expected)
 			if err != nil {
 				return choice, err
+			}
+			if claudeMagpieSession(expected) {
+				env.Environment = claudeMagpieEnvironment(env.Environment)
 			}
 			binary, err := resolveNeutralCLIBinary(claudeClient, claudeClient, env.Environment)
 			if err != nil {

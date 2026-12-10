@@ -236,3 +236,51 @@ func TestClaudeOptionsCapturedClientAndReset(t *testing.T) {
 		t.Fatal("reset damaged identity", err)
 	}
 }
+
+func TestClaudeOptionsMagpiePreservesRouteAndResume(t *testing.T) {
+	f := newClaudeStageFixture(t)
+	_, instance := newClaudeStage3Gateway(t, "")
+	s := f.stage3ReadySession(t, instance)
+	// The real Harbor pane launcher constructs the model route and resume argv.
+	// This fixture observes them without using accounts or running a model.
+	path := filepath.Join(f.bin, "claude")
+	writeClaudeFixture(t, path, `#!/bin/sh
+case "$*" in
+  --version) echo '2.1.337 (Claude Code)';exit 0;;
+  'agents --json') echo '[]';exit 0;;
+esac
+[ "$1" = "--settings" ] && [ -f "$2" ] && [ "$3" = "--model" ] || exit 12
+shift 2; printf '%s\n' "$@" > "$HOME/magpie-option-argv"
+`)
+	fixtureClaudeOptionHelp(t, f, claudeFixtureFlags)
+	cli := f.cli(t)
+	opts := claudeOptions{"medium", "manual"}
+	out, err := cli.command("edit", "--effort", "medium", "--permission-mode", "manual", "--json", s.ID)
+	var result editSessionOutput
+	if err != nil || json.Unmarshal([]byte(out), &result) != nil || result.ReasoningEffort != "medium" || result.PermissionMode != "manual" || result.Restarted {
+		t.Fatalf("edit output: %s (%v)", out, err)
+	}
+	after, err := getSession(s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy := after
+	copy.ClaudeOptions = nil
+	copy.MetadataUpdatedAt = s.MetadataUpdatedAt // all durable edits advance this stamp
+	if !sameSession(copy, s) {
+		t.Fatal("changing options unexpectedly modified the recorded route, conversation, profile, or other session state")
+	}
+	cli.env = append(cli.env, "AGENT_HARBOR_BRIDGE_SESSION="+s.ID, "AGENT_HARBOR_BRIDGE_ACTION=query", "AGENT_HARBOR_BRIDGE_EXPECTED="+sessionStamp(after))
+	if out, err := cli.command("_pane"); err != nil {
+		t.Fatal(out, err)
+	}
+	b, err := os.ReadFile(filepath.Join(f.root, "magpie-option-argv"))
+	want := "--model\n" + s.MagpieModel + "\n--effort\nmedium\n--permission-mode\nmanual\n--resume\n" + claudeFixtureA + "\n"
+	if err != nil || string(b) != want {
+		t.Fatalf("incorrect Magpie resume argv: %q %v", b, err)
+	}
+	if (sessionOptionsEdit{ClaudeOptions: &opts, ClaudeModel: "example/model"}).client() != "" {
+		t.Fatal("mixed reviewed model route and launch override edit")
+	}
+	t.Log("Magpie validated settings path + recorded model + launch options + exact resume UUID at child process")
+}

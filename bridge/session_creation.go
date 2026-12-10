@@ -74,7 +74,11 @@ func prepareSessionIntent(d sessionDraft, selected *magpieInstance) (sessionCrea
 		if err != nil {
 			return c, err
 		}
-		if _, err := claudeOptionsValue(d.ClaudeOptions).launchArgs(evidence.Executable, d.Directory, environment.Environment); err != nil {
+		optionEnv := environment.Environment
+		if claudeMagpieSession(s) {
+			optionEnv = claudeMagpieEnvironment(optionEnv)
+		}
+		if _, err := claudeOptionsValue(d.ClaudeOptions).launchArgs(evidence.Executable, d.Directory, optionEnv); err != nil {
 			return c, err
 		}
 		c.Claude = &evidence

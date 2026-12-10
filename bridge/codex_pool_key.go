@@ -127,9 +127,10 @@ func poolConfigFingerprint(read codexConfigRead, requirements json.RawMessage) (
 	}
 	// Never detach pane-scoped integrations from their environment. Unknown
 	// hook defaults are not evidence that hooks are off.
-	features := configValue[map[string]bool](read.Config, "features")
-	hooks, known := features["hooks"]
-	share := known && !hooks
+	// Decoding null or a type mismatch into bool can leave false in the map.
+	// Only the literal on the wire is positive evidence for shared admission.
+	var features map[string]json.RawMessage
+	share := json.Unmarshal(read.Config["features"], &features) == nil && string(features["hooks"]) == "false"
 	for _, key := range []string{"notify", "hooks", "mcp_servers", "plugins"} {
 		if raw := read.Config[key]; len(raw) > 0 {
 			var v any

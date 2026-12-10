@@ -26,8 +26,12 @@ N=50 的组返回中位数从 16.094 s 降至 0.281 s（57.3×），逐窗首请
 - 生产属性 `TestP3PoolNeedsExplicitBooleanHooksProperty` 固定种子，生成
   180 组配置，覆盖 9 种 hooks 类型/缺失值与通知回调。用合成协议输入
   发现错误；不声称官方当前会发出这些反例。
+- 复审又提出了一个合成协议边界：`features` 原始对象中，即便最后一个
+  同名 `hooks` 恰为 `false`，重复成员也不是明确证据。红测试 `98090e6`
+  至修复 `121ac29`；另有 27 种顺序、值和拼写组合。这里验证的是
+  `features` 对象内的重复，不声称拦截整个原生 RPC 的所有重复成员。
 - 复现：在各自 commit 的 `bridge/` 目录执行
-  `go test -v -run '^TestP3PoolNeedsExplicitBooleanHooksProperty$' .`。
+  `go test -v -run '^TestP3Pool(NeedsExplicitBooleanHooks|RejectsDuplicateHooks)Property$' .`。
   Linux 竞态回归见[测试说明](../../bridge/tests/README.md#codex-pooled-account-switching-linux-experimental)。
 
 ## 后续独立议题（不是共享切换已验收功能）

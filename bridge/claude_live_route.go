@@ -30,8 +30,8 @@ var errClaudeRouteBody = errors.New("invalid or ambiguous Claude Messages reques
 var errNoStrictMagpie = errors.New("experimental Claude live routes require a verified Magpie with strict Messages v1 and eligible native Anthropic API models; use Harbor Edit otherwise")
 
 type claudeStrictCatalogRows struct {
-	models []catalogModel
-	tokens map[string]string
+	models           []catalogModel
+	tokens, bindings map[string]string
 }
 
 func validStrictRouteToken(s string) bool {
@@ -81,7 +81,8 @@ func strictClaudeCatalog(ctx context.Context, s session, key string) (claudeStri
 	var catalog struct {
 		Data []struct {
 			catalogModel
-			Token string `json:"harbor_route_token"`
+			Token   string `json:"harbor_route_token"`
+			Binding string `json:"harbor_route_binding"`
 		} `json:"data"`
 	}
 	if !read("/api/hello", 4096, &hello) || hello.Name != "magpie" || !hello.Strict || !hello.Isolated || !hello.NoAccounts ||
@@ -90,12 +91,14 @@ func strictClaudeCatalog(ctx context.Context, s session, key string) (claudeStri
 	}
 	strict := make([]catalogModel, 0, len(catalog.Data))
 	tokens := make(map[string]string, len(catalog.Data))
+	bindings := make(map[string]string, len(catalog.Data))
 	for _, m := range catalog.Data {
-		if !validStrictRouteToken(m.Token) {
+		if !validStrictRouteToken(m.Token) || !validStrictRouteToken(m.Binding) {
 			return claudeStrictCatalogRows{}, errNoStrictMagpie
 		}
 		strict = append(strict, m.catalogModel)
 		tokens[m.ID] = m.Token
+		bindings[m.ID] = m.Binding
 	}
 	_, eligible := claudeMenuRoutes(strict)
 	out := make([]catalogModel, 0, len(eligible))
@@ -105,7 +108,27 @@ func strictClaudeCatalog(ctx context.Context, s session, key string) (claudeStri
 			out = append(out, m)
 		}
 	}
-	return claudeStrictCatalogRows{out, tokens}, nil
+	return claudeStrictCatalogRows{out, tokens, bindings}, nil
+}
+
+// A verified enrollment is sticky across process and gateway restarts. An
+// explicit managed edit can re-review/rebind; losing an environment variable
+// does not let a previously strict session fall back to the ordinary endpoint.
+func wantsStrictClaude(s session, opt string) bool {
+	return claudeMagpieSession(s) && (opt == "1" || s.ClaudeEnvironment != nil && s.ClaudeEnvironment.StrictRouteBinding != "")
+}
+
+func reviewedStrictBinding(s session, selected string, rows claudeStrictCatalogRows, reauthorize bool) (string, error) {
+	_, allowed := claudeMenuRoutes(rows.models)
+	binding := rows.bindings[selected]
+	if !allowed[selected] || !validStrictRouteToken(rows.tokens[selected]) || !validStrictRouteToken(binding) {
+		return "", errNoStrictMagpie
+	}
+	if !reauthorize && s.ClaudeEnvironment != nil && s.ClaudeEnvironment.StrictRouteBinding != "" &&
+		s.ClaudeEnvironment.StrictRouteBinding != binding {
+		return "", errors.New("the saved Claude provider destination changed; review the provider in Magpie and explicitly select its model again with Harbor Edit")
+	}
+	return binding, nil
 }
 
 // Preserve every byte of the caller's fields (including nested model keys,
@@ -113,13 +136,19 @@ func strictClaudeCatalog(ctx context.Context, s session, key string) (claudeStri
 // The caller's model is not a route authority. No lossy map[string]any
 // round trip; duplicate, case-confusable and trailing inputs fail closed.
 func pinClaudeRouteBody(body []byte, route string) ([]byte, error) {
+	out, _, err := pinClaudeRouteIntent(body, route)
+	return out, err
+}
+
+func pinClaudeRouteIntent(body []byte, route string) ([]byte, string, error) {
+	var requested string
 	if len(body) > claudeRouteBodyMax || !utf8.Valid(body) || !safeClaudeMenuID(route) {
-		return nil, errClaudeRouteBody
+		return nil, "", errClaudeRouteBody
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	first, err := dec.Token()
 	if err != nil || first != json.Delim('{') {
-		return nil, errClaudeRouteBody
+		return nil, "", errClaudeRouteBody
 	}
 	start, end := -1, -1
 	seen := map[string]bool{}
@@ -127,41 +156,42 @@ func pinClaudeRouteBody(body []byte, route string) ([]byte, error) {
 		k, err := dec.Token()
 		key, ok := k.(string)
 		if err != nil || !ok || seen[key] || (strings.EqualFold(key, "model") && key != "model") {
-			return nil, errClaudeRouteBody
+			return nil, "", errClaudeRouteBody
 		}
 		seen[key] = true
 		// These are not Anthropic Messages fields. Refuse rather than relay
 		// caller-supplied instructions for other routing/credential layers.
 		switch strings.ToLower(key) {
 		case "provider", "provider_options", "routing", "fallback", "fallbacks", "models", "base_url", "api_base", "api_key":
-			return nil, errClaudeRouteBody
+			return nil, "", errClaudeRouteBody
 		}
 		var value json.RawMessage
 		if err = dec.Decode(&value); err != nil {
-			return nil, errClaudeRouteBody
+			return nil, "", errClaudeRouteBody
 		}
 		if key == "model" {
 			var model string
 			if json.Unmarshal(value, &model) != nil || model == "" || len(model) > 256 {
-				return nil, errClaudeRouteBody
+				return nil, "", errClaudeRouteBody
 			}
+			requested = model
 			end = int(dec.InputOffset())
 			start = end - len(value)
 		}
 	}
 	last, err := dec.Token()
 	if err != nil || last != json.Delim('}') || start < 0 {
-		return nil, errClaudeRouteBody
+		return nil, "", errClaudeRouteBody
 	}
 	if _, err = dec.Token(); err != io.EOF {
-		return nil, errClaudeRouteBody
+		return nil, "", errClaudeRouteBody
 	}
 	name, _ := json.Marshal(route)
 	out := make([]byte, 0, len(body)-(end-start)+len(name))
 	out = append(out, body[:start]...)
 	out = append(out, name...)
 	out = append(out, body[end:]...)
-	return out, nil
+	return out, requested, nil
 }
 
 func claudeGuardTransport() *http.Transport {
@@ -212,7 +242,7 @@ func (h *claudeModelHook) admit(ctx context.Context, pid int, remote string, epo
 		cur.ProcessGroup != pid || !claudeMagpieSession(cur) || cur.ID != h.base.ID || cur.Profile == nil || h.base.Profile == nil || *cur.Profile != *h.base.Profile ||
 		cur.WorkingDirectory != h.base.WorkingDirectory || !sameClaudeModelInstance(cur.InstanceSnapshot, h.base.InstanceSnapshot) ||
 		cur.MagpieURL != h.base.MagpieURL || cur.InstanceID != h.base.InstanceID || cur.MagpieModel != h.active || !h.routes[cur.MagpieModel] ||
-		cur.ClaudeEnvironment == nil || cur.ClaudeEnvironment.MagpieURL != cur.MagpieURL || cur.ClaudeEnvironment.MagpieModel != cur.MagpieModel ||
+		cur.ClaudeEnvironment == nil || cur.ClaudeEnvironment.MagpieURL != cur.MagpieURL || cur.ClaudeEnvironment.MagpieModel != cur.MagpieModel || cur.ClaudeEnvironment.StrictRouteBinding != h.bindings[cur.MagpieModel] ||
 		ctx.Err() != nil {
 		return "", nil, nil, false
 	}
@@ -273,9 +303,22 @@ func (h *claudeModelHook) serveAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer done()
-	payload, err := pinClaudeRouteBody(body, route)
+	payload, requested, err := pinClaudeRouteIntent(body, route)
 	if err != nil {
 		claudeGuardError(w, http.StatusBadRequest)
+		return
+	}
+	// The launch route was configured in the CLI's static helper-model
+	// slots. A stale helper request from an already acknowledged switch may
+	// follow the new route. Never silently retarget an unknown/hidden choice.
+	if requested != route && (requested != h.base.MagpieModel || route == h.base.MagpieModel) {
+		h.mu.Lock()
+		if epoch == h.routeEpoch {
+			h.order.uncertain = true
+			h.breakFlightsLocked()
+		}
+		h.mu.Unlock()
+		claudeGuardError(w, http.StatusConflict)
 		return
 	}
 	up, err := http.NewRequestWithContext(ctx, http.MethodPost, h.base.MagpieURL+claudeStrictMessages, bytes.NewReader(payload))

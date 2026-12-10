@@ -32,9 +32,10 @@ type claudeModelPickerRow struct {
 	Model string `json:"model"`
 }
 type claudeModelHTTPHook struct {
-	Type    string `json:"type"`
-	URL     string `json:"url"`
-	Timeout int    `json:"timeout"`
+	Type      string `json:"type"`
+	URL       string `json:"url"`
+	Timeout   int    `json:"timeout"`
+	OnFailure string `json:"onFailure,omitempty"`
 }
 type claudeModelHookGroup struct {
 	Hooks []claudeModelHTTPHook `json:"hooks"`
@@ -50,6 +51,7 @@ type claudeModelHookSettings struct {
 
 type claudeModelEvent struct {
 	Event     string          `json:"hook_event_name"`
+	PromptID  string          `json:"prompt_id"`
 	UUID      string          `json:"session_id"`
 	Directory string          `json:"cwd"`
 	From      string          `json:"from_model"`
@@ -95,7 +97,7 @@ func (e claudeModelEvent) explicit(allowed map[string]bool) bool {
 		claudeUUID.MatchString(e.UUID) && e.From != e.To && e.Requested == e.To && allowed[e.From] && allowed[e.To]
 }
 
-type claudeModelEdge struct{ uuid, from, to, source string }
+type claudeModelEdge struct{ uuid, from, to, source, action string }
 type claudeModelEpoch struct {
 	observed, metadata                     int64
 	pane, tab, terminal, workspace, socket string
@@ -110,7 +112,7 @@ func modelEpoch(s session, p paneReadySnapshot) claudeModelEpoch {
 }
 
 func (e claudeModelEvent) edge() claudeModelEdge {
-	return claudeModelEdge{e.UUID, e.From, e.To, e.Source}
+	return claudeModelEdge{e.UUID, e.From, e.To, e.Source, e.PromptID}
 }
 
 // The upstream event has no sequence number. A single matching Pre/Post pair
@@ -118,10 +120,12 @@ func (e claudeModelEvent) edge() claudeModelEdge {
 // edges (including ABA), or exhausting the bounded journal disarm this run.
 // Never guess which of two indistinguishable native notifications came last.
 type claudeModelSwitchOrder struct {
-	pending   *claudeModelEdge
-	epoch     claudeModelEpoch
-	seen      map[claudeModelEdge]bool
-	uncertain bool
+	pending     *claudeModelEdge
+	epoch       claudeModelEpoch
+	seen        map[claudeModelEdge]bool
+	seenActions map[string]bool
+	released    string
+	uncertain   bool
 }
 
 func (o *claudeModelSwitchOrder) advance(e claudeModelEvent, current string, epoch claudeModelEpoch) (write bool, ok bool) {
@@ -130,9 +134,10 @@ func (o *claudeModelSwitchOrder) advance(e claudeModelEvent, current string, epo
 	}
 	if o.seen == nil {
 		o.seen = make(map[claudeModelEdge]bool)
+		o.seenActions = make(map[string]bool)
 	}
 	edge := e.edge()
-	if e.From != current || o.seen[edge] || len(o.seen) >= 128 {
+	if e.From != current || o.seenActions[e.PromptID] || o.seen[edge] || len(o.seen) >= 128 {
 		o.uncertain = true
 		return false, false
 	}
@@ -140,18 +145,38 @@ func (o *claudeModelSwitchOrder) advance(e claudeModelEvent, current string, epo
 	case modelSwitchPre:
 		if o.pending == nil {
 			o.pending = &edge
+			o.released = ""
 			o.epoch = epoch
 			return false, true
 		}
 	case modelSwitchPost:
-		if o.pending != nil && *o.pending == edge && o.epoch == epoch {
+		if o.pending != nil && *o.pending == edge && o.epoch == epoch && e.PromptID == o.released {
 			o.seen[edge] = true
+			if e.PromptID != "" {
+				o.seenActions[e.PromptID] = true
+			}
 			o.pending = nil
 			return true, true
 		}
 	}
 	o.uncertain = true
 	return false, false
+}
+
+// Native prompt_id is an action nonce, not a timestamp. Only an actually
+// released, synchronous Pre callback can authorize its matching Post. Replay
+// of any used nonce fails even with different endpoints or a different source.
+func validClaudeSwitchNonce(id string) bool {
+	return claudeUUID.MatchString(id) && strings.ToLower(id) == id && id[14] == '4' && strings.ContainsRune("89ab", rune(id[19]))
+}
+
+func (o *claudeModelSwitchOrder) releasePre(e claudeModelEvent) bool {
+	if !validClaudeSwitchNonce(e.PromptID) || o.uncertain || o.pending == nil || *o.pending != e.edge() || e.Event != modelSwitchPre || o.released != "" {
+		o.uncertain = true
+		return false
+	}
+	o.released = e.PromptID
+	return true
 }
 
 type claudeModelHook struct {
@@ -161,7 +186,7 @@ type claudeModelHook struct {
 	env                                                   profileClientEnvironment
 	evidence                                              claudeSessionEnvironment
 	routes                                                map[string]bool
-	tokens                                                map[string]string
+	tokens, bindings                                      map[string]string
 	pid                                                   atomic.Int64
 	mu                                                    sync.Mutex
 	order                                                 claudeModelSwitchOrder
@@ -179,8 +204,8 @@ func startClaudeModelHook(s session, env profileClientEnvironment, ce claudeSess
 		return nil, nil, errors.New("experimental Claude native model persistence requires Linux socket ownership evidence; use Harbor model editing instead")
 	}
 	sv := parseSemver(ce.Version)
-	if !sv.valid || sv.String() != ce.Version || compareSemver(sv, parsedSemver{major: 2, minor: 1, patch: 251, valid: true}) < 0 {
-		return nil, nil, errors.New("experimental Claude native model persistence requires Claude Code 2.1.251 or newer")
+	if !sv.valid || sv.String() != ce.Version || compareSemver(sv, parsedSemver{major: 2, minor: 1, patch: 295, valid: true}) < 0 {
+		return nil, nil, errors.New("experimental Claude native model persistence requires Claude Code 2.1.295 or newer (blocking HTTP hooks)")
 	}
 	if s.Profile == nil || s.RecoverySetupSkipped || s.InstanceSnapshot == nil || !claudeMagpieSession(s) {
 		return nil, nil, errors.New("experimental Claude native model persistence requires a Profile-bound Magpie run with Herdr identity observation")
@@ -203,6 +228,9 @@ func startClaudeModelHook(s session, env profileClientEnvironment, ce claudeSess
 	if err != nil {
 		return nil, nil, err
 	}
+	if _, err := reviewedStrictBinding(s, s.MagpieModel, catalog, false); err != nil {
+		return nil, nil, err
+	}
 	rows, allowed := claudeMenuRoutes(catalog.models)
 	if !allowed[s.MagpieModel] || len(rows) > 1024 {
 		return nil, nil, errors.New("native model picker requires an unambiguous, bounded catalog containing the recorded route")
@@ -211,7 +239,7 @@ func startClaudeModelHook(s session, env profileClientEnvironment, ce claudeSess
 	if err != nil {
 		return nil, nil, err
 	}
-	h := &claudeModelHook{root: root, set: set, base: s, env: env, evidence: ce, run: run, executable: executable, routes: allowed, tokens: catalog.tokens, gatewayKey: claudeMagpieGatewayToken(key),
+	h := &claudeModelHook{root: root, set: set, base: s, env: env, evidence: ce, run: run, executable: executable, routes: allowed, tokens: catalog.tokens, bindings: catalog.bindings, gatewayKey: claudeMagpieGatewayToken(key),
 		apiSecret: randomHexToken(32), active: s.MagpieModel, slots: make(chan struct{}, 4), flights: make(map[uint64]context.CancelFunc), transport: claudeGuardTransport(),
 		path: "/harbor/model/" + randomHexToken(16), address: listener.Addr().String(), port: listener.Addr().(*net.TCPAddr).Port, done: make(chan struct{})}
 	h.server = &http.Server{Handler: http.HandlerFunc(h.serve), ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 45 * time.Second, IdleTimeout: 2 * time.Second, MaxHeaderBytes: 16 << 10, ErrorLog: log.New(io.Discard, "", 0)}
@@ -222,8 +250,12 @@ func startClaudeModelHook(s session, env profileClientEnvironment, ce claudeSess
 	ui.ModelPicker.ReplaceBuiltInOptions = true
 	ui.Hooks = make(map[string][]claudeModelHookGroup)
 	for _, event := range []string{modelSwitchPre, modelSwitchPost} {
+		onFailure := ""
+		if event == modelSwitchPre {
+			onFailure = "block"
+		}
 		ui.Hooks[event] = []claudeModelHookGroup{
-			{[]claudeModelHTTPHook{{Type: "http", URL: "http://" + h.address + h.path, Timeout: 6}}},
+			{[]claudeModelHTTPHook{{Type: "http", URL: "http://" + h.address + h.path, Timeout: 6, OnFailure: onFailure}}},
 		}
 	}
 	return h, ui, nil
@@ -264,10 +296,32 @@ func (h *claudeModelHook) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
-	ok := h.ownedEvent(e, func() error { return h.apply(ctx, e, pid, r.RemoteAddr) })
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	explicit := len(e.AgentID) == 0 && len(e.AgentType) == 0 && (e.Source == "picker" || e.Source == "command")
+	ok := !explicit || validClaudeSwitchNonce(e.PromptID)
+	if ok {
+		ok = h.ownedEventLocked(e, func() error { return h.apply(ctx, e, pid, r.RemoteAddr) })
+	} else {
+		h.order.uncertain = true
+		h.breakFlightsLocked()
+	}
 	if !ok {
 		// No event-provided model/path/prompt/secret is reflected or recorded.
-		_, _ = io.WriteString(w, `{"systemMessage":"Harbor could not verify this model selection. Messages are paused. Use Harbor Edit and restart this session."}`)
+		if e.Event == modelSwitchPre {
+			_, _ = io.WriteString(w, `{"decision":"block","reason":"Harbor did not verify the route. Messages are paused; use Harbor Edit and restart."}`)
+		} else {
+			_, _ = io.WriteString(w, `{"systemMessage":"Harbor could not verify this model selection. Messages are paused. Use Harbor Edit and restart this session."}`)
+		}
+		return
+	}
+	if explicit && e.Event == modelSwitchPre {
+		w.Header().Set("Content-Length", "2")
+		_, writeErr := io.WriteString(w, "{}")
+		if writeErr != nil || http.NewResponseController(w).Flush() != nil || ctx.Err() != nil || !h.order.releasePre(e) {
+			h.order.uncertain = true
+			h.breakFlightsLocked()
+		}
 		return
 	}
 	if e.Event == modelSwitchPost && e.explicit(h.routes) {
@@ -281,11 +335,14 @@ func (h *claudeModelHook) serve(w http.ResponseWriter, r *http.Request) {
 // A fully authenticated but unprovable intervening event breaks any pending
 // pair, even if the event fails a cheap gate before reaching the CAS.
 func (h *claudeModelHook) ownedEvent(e claudeModelEvent, dispatch func() error) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.ownedEventLocked(e, dispatch)
+}
+func (h *claudeModelHook) ownedEventLocked(e claudeModelEvent, dispatch func() error) bool {
 	if len(e.AgentID) != 0 || len(e.AgentType) != 0 {
 		return true
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	if e.Source != "picker" && e.Source != "command" {
 		if h.order.pending != nil {
 			h.order.uncertain = true
@@ -318,7 +375,7 @@ func (h *claudeModelHook) matches(s session, pane paneReadySnapshot, e claudeMod
 		s.InstanceID == h.base.InstanceID && s.MagpieURL == h.base.MagpieURL && sameClaudeModelInstance(h.base.InstanceSnapshot, s.InstanceSnapshot) &&
 		s.ClaudeEnvironment != nil && s.ClaudeEnvironment.ConfigDir == h.evidence.ConfigDir && s.ClaudeEnvironment.ConfigIdentity == h.evidence.ConfigIdentity &&
 		s.ClaudeEnvironment.ProjectIdentity == h.evidence.ProjectIdentity && s.ClaudeEnvironment.Executable == h.evidence.Executable && s.ClaudeEnvironment.Version == h.evidence.Version &&
-		s.ClaudeEnvironment.MagpieURL == s.MagpieURL && s.ClaudeEnvironment.MagpieModel == s.MagpieModel &&
+		s.ClaudeEnvironment.MagpieURL == s.MagpieURL && s.ClaudeEnvironment.MagpieModel == s.MagpieModel && s.ClaudeEnvironment.StrictRouteBinding == h.bindings[s.MagpieModel] &&
 		s.HerdrSocket != "" && pane.Reference != nil && c != nil && c.Provenance == "herdr-pane-observation" && !c.ObservedAt.IsZero() && c.ObservedReference != nil && *c.ObservedReference == *pane.Reference && c.ConflictingReference == nil && c.LiveReference != nil && *c.LiveReference == *pane.Reference &&
 		claudeResumeObserved(s, pane, e.UUID)
 }
@@ -362,7 +419,7 @@ func (h *claudeModelHook) apply(ctx context.Context, e claudeModelEvent, pid int
 	h.order.uncertain = true
 	catalog, err := strictClaudeCatalog(ctx, cur, h.gatewayKey)
 	_, nowAllowed := claudeMenuRoutes(catalog.models)
-	if err != nil || !nowAllowed[e.To] || !nowAllowed[e.From] || h.tokens[e.To] != catalog.tokens[e.To] || h.tokens[e.From] != catalog.tokens[e.From] || !claudeHookSocketOwned(pid, remote, h.port) {
+	if err != nil || !nowAllowed[e.To] || !nowAllowed[e.From] || h.bindings[e.To] != catalog.bindings[e.To] || h.bindings[e.From] != catalog.bindings[e.From] || h.tokens[e.To] != catalog.tokens[e.To] || h.tokens[e.From] != catalog.tokens[e.From] || !claudeHookSocketOwned(pid, remote, h.port) {
 		return errUnverifiedModelSwitch
 	}
 	live, err = withLiveSessionSet(h.root, syscall.LOCK_EX, func(set string) error {
@@ -386,7 +443,7 @@ func (h *claudeModelHook) apply(ctx context.Context, e claudeModelEvent, pid int
 					!h.finalObservation(ctx, *s, e, pid, remote) {
 					return errUnverifiedModelSwitch
 				}
-				return trackSessionMetadataChange((resolvedSessionOptions{claudeModel: e.To}).apply)(s)
+				return trackSessionMetadataChange((resolvedSessionOptions{claudeModel: e.To, claudeStrictBinding: h.bindings[e.To]}).apply)(s)
 			})
 		})
 	})

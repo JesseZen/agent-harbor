@@ -423,12 +423,13 @@ func launchSession(s session, kind launchKind, overrideReason string, query *res
 	var modelHook *claudeModelHook
 	if claudeMagpie {
 		var modelUI *claudeModelHookSettings
-		if os.Getenv(claudeModelHookOptIn) == "1" {
+		if wantsStrictClaude(s, os.Getenv(claudeModelHookOptIn)) {
 			modelHook, modelUI, err = startClaudeModelHook(s, environment, *claudeEvidence, plan.Token, gatewayKey)
 			if err != nil {
 				return err
 			}
 			defer modelHook.close()
+			claudeEvidence.StrictRouteBinding = modelHook.bindings[s.MagpieModel]
 			fmt.Fprintln(os.Stderr, "Experimental Harbor session routing: open /model and press s on a provider/model. Wait for Harbor to confirm the route. Enter or /model NAME can also change Claude’s shared Profile default.")
 			cmd.Env = replaceEnvironment(cmd.Env, map[string]*string{"ANTHROPIC_BASE_URL": &modelUI.apiURL, "ANTHROPIC_AUTH_TOKEN": &modelUI.apiSecret})
 		}

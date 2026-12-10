@@ -304,18 +304,19 @@ func checkClaudeProfileClaim(s session, original profile, target string) error {
 }
 
 type claudeSessionEnvironment struct {
-	Executable      string   `json:"executable"`
-	Version         string   `json:"version,omitempty"`
-	ConfigDir       string   `json:"config_dir"`
-	ConfigIdentity  string   `json:"config_identity"`
-	ProjectIdentity string   `json:"project_identity"`
-	AuthMethod      string   `json:"auth_method,omitempty"`
-	APIProvider     string   `json:"api_provider,omitempty"`
-	ConnectionEnv   []string `json:"connection_env,omitempty"`
-	BaseURL         string   `json:"base_url,omitempty"`
-	SettingsDigest  string   `json:"settings_digest,omitempty"`
-	MagpieURL       string   `json:"magpie_url,omitempty"`
-	MagpieModel     string   `json:"magpie_model,omitempty"`
+	Executable         string   `json:"executable"`
+	Version            string   `json:"version,omitempty"`
+	ConfigDir          string   `json:"config_dir"`
+	ConfigIdentity     string   `json:"config_identity"`
+	ProjectIdentity    string   `json:"project_identity"`
+	AuthMethod         string   `json:"auth_method,omitempty"`
+	APIProvider        string   `json:"api_provider,omitempty"`
+	ConnectionEnv      []string `json:"connection_env,omitempty"`
+	BaseURL            string   `json:"base_url,omitempty"`
+	SettingsDigest     string   `json:"settings_digest,omitempty"`
+	MagpieURL          string   `json:"magpie_url,omitempty"`
+	MagpieModel        string   `json:"magpie_model,omitempty"`
+	StrictRouteBinding string   `json:"strict_route_binding,omitempty"` // nonsecret destination evidence; not a second selection
 }
 
 type claudeAccountStatus struct {

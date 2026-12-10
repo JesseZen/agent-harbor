@@ -32,9 +32,10 @@ func (edit sessionOptionsEdit) client() string {
 }
 
 type resolvedSessionOptions struct {
-	codex       *resolvedCodexUpdate
-	agy         *agyOptions
-	claudeModel string
+	codex               *resolvedCodexUpdate
+	agy                 *agyOptions
+	claudeModel         string
+	claudeStrictBinding string
 }
 
 func (h harborService) prepareSessionOptions(ctx context.Context, expected session, edit sessionOptionsEdit) (resolvedSessionOptions, error) {
@@ -48,7 +49,21 @@ func (h harborService) prepareSessionOptions(ctx context.Context, expected sessi
 	case agyClient:
 		return resolvedSessionOptions{agy: edit.AGY}, edit.AGY.validate(agyClient, true)
 	case claudeClient:
-		return resolvedSessionOptions{claudeModel: edit.ClaudeModel}, validateClaudeSessionModel(ctx, expected, edit.ClaudeModel)
+		choice := resolvedSessionOptions{claudeModel: edit.ClaudeModel}
+		if err := validateClaudeSessionModel(ctx, expected, edit.ClaudeModel); err != nil {
+			return choice, err
+		}
+		if wantsStrictClaude(expected, "") {
+			rows, err := strictClaudeCatalog(ctx, expected, "")
+			if err != nil {
+				return choice, err
+			}
+			choice.claudeStrictBinding, err = reviewedStrictBinding(expected, edit.ClaudeModel, rows, true)
+			if err != nil {
+				return choice, err
+			}
+		}
+		return choice, nil
 	default:
 		return resolvedSessionOptions{}, ErrProfileUnsupported
 	}
@@ -84,6 +99,10 @@ func (edit resolvedSessionOptions) apply(current *session) error {
 			return err
 		}
 		updated := *current.ClaudeEnvironment
+		if updated.StrictRouteBinding != "" && !validStrictRouteToken(edit.claudeStrictBinding) {
+			return errNoStrictMagpie
+		}
+		updated.StrictRouteBinding = edit.claudeStrictBinding
 		updated.AuthMethod, updated.BaseURL = evidence.AuthMethod, evidence.BaseURL
 		updated.MagpieURL, updated.MagpieModel = evidence.MagpieURL, edit.claudeModel
 		current.ClaudeEnvironment = &updated

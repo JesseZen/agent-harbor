@@ -419,6 +419,11 @@ func writeClaudeMagpieSettings(s session, e profileClientEnvironment, runToken, 
 			"CLAUDE_CODE_USE_MANTLE":                 "",
 		},
 	}
+	if modelUI != nil {
+		// The native client never gets the Magpie credential in guarded mode.
+		settings.Env["ANTHROPIC_BASE_URL"] = modelUI.apiURL
+		settings.Env["ANTHROPIC_AUTH_TOKEN"] = modelUI.apiSecret
+	}
 	data, err := json.Marshal(settings)
 	if err != nil {
 		return "", err

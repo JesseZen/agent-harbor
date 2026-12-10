@@ -429,7 +429,8 @@ func launchSession(s session, kind launchKind, overrideReason string, query *res
 				return err
 			}
 			defer modelHook.close()
-			fmt.Fprintln(os.Stderr, "Experimental Harbor model mirror: use /model then s to keep the Profile default unchanged. Enter or /model NAME may change that shared default. A live switch changes the main model; other requests may still use the previous provider.")
+			fmt.Fprintln(os.Stderr, "Experimental Harbor session routing: open /model and press s on a provider/model. Wait for Harbor to confirm the route. Enter or /model NAME can also change Claude’s shared Profile default.")
+			cmd.Env = replaceEnvironment(cmd.Env, map[string]*string{"ANTHROPIC_BASE_URL": &modelUI.apiURL, "ANTHROPIC_AUTH_TOKEN": &modelUI.apiSecret})
 		}
 		settingsPath, err := writeClaudeMagpieSettings(s, environment, plan.Token, gatewayKey, modelUI)
 		if err != nil {
@@ -571,6 +572,9 @@ func launchSession(s session, kind launchKind, overrideReason string, query *res
 		}
 		return errors.Join(err, undoFailedStart(s, plan, nil))
 	}
+	if modelHook != nil {
+		modelHook.pid.Store(int64(cmd.Process.Pid))
+	}
 	var releaseErr error
 	if attached {
 		_, releaseErr = gate.Write([]byte{1})
@@ -583,9 +587,6 @@ func launchSession(s session, kind launchKind, overrideReason string, query *res
 		}); err != nil {
 			return err
 		}
-	}
-	if modelHook != nil {
-		modelHook.pid.Store(int64(cmd.Process.Pid))
 	}
 	// Reports need the recorded run and Profile, including the accepted settings.
 	activateCapture()

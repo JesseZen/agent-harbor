@@ -22,7 +22,7 @@ import (
 // Opt-in experiment, not an authorization for arbitrary gateway routes.
 // The only listener is private to one managed launch; idle sessions without
 // this opt-in allocate neither a listener nor a poller.
-const claudeModelHookOptIn = "AGENT_HARBOR_EXPERIMENTAL_CLAUDE_MODEL_HOOK"
+const claudeModelHookOptIn = "AGENT_HARBOR_EXPERIMENTAL_CLAUDE_LIVE_ROUTE"
 const modelSwitchPre = "PreModelSwitch"
 const modelSwitchPost = "PostModelSwitch"
 
@@ -40,7 +40,8 @@ type claudeModelHookGroup struct {
 	Hooks []claudeModelHTTPHook `json:"hooks"`
 }
 type claudeModelHookSettings struct {
-	ModelPicker struct {
+	apiURL, apiSecret string // Never serialized as hook/picker fields.
+	ModelPicker       struct {
 		Options               []claudeModelPickerRow `json:"options"`
 		ReplaceBuiltInOptions bool                   `json:"replaceBuiltInOptions"`
 	} `json:"modelPicker"`
@@ -96,12 +97,16 @@ func (e claudeModelEvent) explicit(allowed map[string]bool) bool {
 
 type claudeModelEdge struct{ uuid, from, to, source string }
 type claudeModelEpoch struct {
-	observed                               int64
+	observed, metadata                     int64
 	pane, tab, terminal, workspace, socket string
 }
 
 func modelEpoch(s session, p paneReadySnapshot) claudeModelEpoch {
-	return claudeModelEpoch{s.Conversation.ObservedAt.UnixNano(), p.Pane, p.Tab, p.Terminal, p.Workspace, s.HerdrSocketIdentity}
+	var metadata int64
+	if s.MetadataUpdatedAt != nil {
+		metadata = s.MetadataUpdatedAt.UnixNano()
+	}
+	return claudeModelEpoch{s.Conversation.ObservedAt.UnixNano(), metadata, p.Pane, p.Tab, p.Terminal, p.Workspace, s.HerdrSocketIdentity}
 }
 
 func (e claudeModelEvent) edge() claudeModelEdge {
@@ -156,9 +161,15 @@ type claudeModelHook struct {
 	env                                                   profileClientEnvironment
 	evidence                                              claudeSessionEnvironment
 	routes                                                map[string]bool
+	tokens                                                map[string]string
 	pid                                                   atomic.Int64
 	mu                                                    sync.Mutex
 	order                                                 claudeModelSwitchOrder
+	apiSecret, active                                     string
+	routeEpoch, nextFlight                                uint64
+	flights                                               map[uint64]context.CancelFunc
+	slots                                                 chan struct{}
+	transport                                             *http.Transport
 	server                                                *http.Server
 	done                                                  chan struct{}
 }
@@ -188,11 +199,11 @@ func startClaudeModelHook(s session, env profileClientEnvironment, ce claudeSess
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	catalog, err := claudeSessionMagpieCatalog(ctx, s, key)
+	catalog, err := strictClaudeCatalog(ctx, s, key)
 	if err != nil {
-		return nil, nil, errors.New("recorded Claude Magpie catalog cannot be verified for the native model picker")
+		return nil, nil, err
 	}
-	rows, allowed := claudeMenuRoutes(catalog)
+	rows, allowed := claudeMenuRoutes(catalog.models)
 	if !allowed[s.MagpieModel] || len(rows) > 1024 {
 		return nil, nil, errors.New("native model picker requires an unambiguous, bounded catalog containing the recorded route")
 	}
@@ -200,12 +211,13 @@ func startClaudeModelHook(s session, env profileClientEnvironment, ce claudeSess
 	if err != nil {
 		return nil, nil, err
 	}
-	h := &claudeModelHook{root: root, set: set, base: s, env: env, evidence: ce, run: run, executable: executable, routes: allowed, gatewayKey: key,
+	h := &claudeModelHook{root: root, set: set, base: s, env: env, evidence: ce, run: run, executable: executable, routes: allowed, tokens: catalog.tokens, gatewayKey: claudeMagpieGatewayToken(key),
+		apiSecret: randomHexToken(32), active: s.MagpieModel, slots: make(chan struct{}, 4), flights: make(map[uint64]context.CancelFunc), transport: claudeGuardTransport(),
 		path: "/harbor/model/" + randomHexToken(16), address: listener.Addr().String(), port: listener.Addr().(*net.TCPAddr).Port, done: make(chan struct{})}
-	h.server = &http.Server{Handler: http.HandlerFunc(h.serve), ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 7 * time.Second, IdleTimeout: 2 * time.Second, MaxHeaderBytes: 8 << 10, ErrorLog: log.New(io.Discard, "", 0)}
+	h.server = &http.Server{Handler: http.HandlerFunc(h.serve), ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 45 * time.Second, IdleTimeout: 2 * time.Second, MaxHeaderBytes: 16 << 10, ErrorLog: log.New(io.Discard, "", 0)}
 	h.server.SetKeepAlivesEnabled(false)
 	go func() { defer close(h.done); _ = h.server.Serve(listener) }()
-	ui := &claudeModelHookSettings{}
+	ui := &claudeModelHookSettings{apiURL: "http://" + h.address, apiSecret: h.apiSecret}
 	ui.ModelPicker.Options = rows
 	ui.ModelPicker.ReplaceBuiltInOptions = true
 	ui.Hooks = make(map[string][]claudeModelHookGroup)
@@ -219,6 +231,10 @@ func startClaudeModelHook(s session, env profileClientEnvironment, ce claudeSess
 
 func (h *claudeModelHook) close() {
 	h.pid.Store(0)
+	h.mu.Lock()
+	h.breakFlightsLocked()
+	h.mu.Unlock()
+	h.transport.CloseIdleConnections()
 	_ = h.server.Close()
 	<-h.done
 	h.mu.Lock()
@@ -226,8 +242,12 @@ func (h *claudeModelHook) close() {
 }
 
 func (h *claudeModelHook) serve(w http.ResponseWriter, r *http.Request) {
+	if r.URL.EscapedPath() != h.path {
+		h.serveAPI(w, r)
+		return
+	}
 	pid := int(h.pid.Load())
-	if r.Method != "POST" || r.Host != h.address || r.URL.Path != h.path || r.URL.RawQuery != "" || !claudeHookSocketOwned(pid, r.RemoteAddr, h.port) {
+	if r.Method != "POST" || r.Host != h.address || r.URL.IsAbs() || r.URL.Path != h.path || r.URL.RawQuery != "" || !claudeHookSocketOwned(pid, r.RemoteAddr, h.port) {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
@@ -235,6 +255,10 @@ func (h *claudeModelHook) serve(w http.ResponseWriter, r *http.Request) {
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 32<<10))
 	var e claudeModelEvent
 	if err != nil || json.Unmarshal(data, &e) != nil {
+		h.mu.Lock()
+		h.order.uncertain = true
+		h.breakFlightsLocked()
+		h.mu.Unlock()
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -243,7 +267,11 @@ func (h *claudeModelHook) serve(w http.ResponseWriter, r *http.Request) {
 	ok := h.ownedEvent(e, func() error { return h.apply(ctx, e, pid, r.RemoteAddr) })
 	if !ok {
 		// No event-provided model/path/prompt/secret is reflected or recorded.
-		_, _ = io.WriteString(w, `{"systemMessage":"Harbor did not save this model selection. Use Harbor Edit to choose the model for the next launch."}`)
+		_, _ = io.WriteString(w, `{"systemMessage":"Harbor could not verify this model selection. Messages are paused. Use Harbor Edit and restart this session."}`)
+		return
+	}
+	if e.Event == modelSwitchPost && e.explicit(h.routes) {
+		_ = json.NewEncoder(w).Encode(map[string]string{"systemMessage": "Harbor session route: " + e.To})
 		return
 	}
 	_, _ = io.WriteString(w, "{}")
@@ -261,14 +289,20 @@ func (h *claudeModelHook) ownedEvent(e claudeModelEvent, dispatch func() error) 
 	if e.Source != "picker" && e.Source != "command" {
 		if h.order.pending != nil {
 			h.order.uncertain = true
+			h.breakFlightsLocked()
 		}
 		return true
 	}
 	if !e.explicit(h.routes) || e.Directory != h.base.WorkingDirectory || dispatch() != nil {
-		if h.order.pending != nil {
-			h.order.uncertain = true
-		}
+		h.order.uncertain = true
+		h.breakFlightsLocked()
 		return false
+	}
+	// A successful Post is already committed to SQLite inside dispatch().
+	// No competing admission can observe the database/cache gap.
+	h.breakFlightsLocked()
+	if e.Event == modelSwitchPost {
+		h.active = e.To
 	}
 	return true
 }
@@ -326,9 +360,9 @@ func (h *claudeModelHook) apply(ctx context.Context, e claudeModelEvent, pid int
 	// Invalidate until the full post commits. A partial/error/late operation
 	// can never be promoted on a retry by itself.
 	h.order.uncertain = true
-	catalog, err := claudeSessionMagpieCatalog(ctx, cur, h.gatewayKey)
-	_, nowAllowed := claudeMenuRoutes(catalog)
-	if err != nil || !nowAllowed[e.To] || !nowAllowed[e.From] || !claudeHookSocketOwned(pid, remote, h.port) {
+	catalog, err := strictClaudeCatalog(ctx, cur, h.gatewayKey)
+	_, nowAllowed := claudeMenuRoutes(catalog.models)
+	if err != nil || !nowAllowed[e.To] || !nowAllowed[e.From] || h.tokens[e.To] != catalog.tokens[e.To] || h.tokens[e.From] != catalog.tokens[e.From] || !claudeHookSocketOwned(pid, remote, h.port) {
 		return errUnverifiedModelSwitch
 	}
 	live, err = withLiveSessionSet(h.root, syscall.LOCK_EX, func(set string) error {

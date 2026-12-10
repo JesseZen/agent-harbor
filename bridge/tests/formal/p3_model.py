@@ -95,6 +95,46 @@ def admission_model(mutant=None):
             "observations": len(features) * (1 << len(PANE_INTEGRATIONS)), "admitted": admitted}
 
 
+# Both panes passed the original Profile preflight. Model ONE later observation
+# per still-live pane under the credential locks; this does not freeze a pane
+# between its observation and a write, enumerate new launches or model the FS.
+def prewrite_model(mutant=None):
+    general = ("idle", "done", "busy", "launch-pending", "unverified", "closed")
+    native = ("idle", "working", "blocked", "missing", "wrong-pgid", "stale-revision", "launch-pending")
+    checked = writes = 0
+    for action, pooled, private, cancelled in product(("switch", "logout"), general, general, (False, True)):
+        for observation in native if pooled != "closed" else ("not queried",):
+            checked += 1
+            no_veto = {"idle", "done", "closed"}
+            expect = (pooled in no_veto and private in no_veto and not cancelled
+                      and (pooled == "closed" or observation == "idle"))
+            gates = [("fresh general activity", all(v in no_veto for v in
+                      ((pooled,) if mutant == "skip-private" else (pooled, private)))),
+                     ("bound native pooled activity", pooled == "closed" or observation == "idle" or
+                      mutant == "skip-native" or mutant == "accept-stale-pgid" and observation == "wrong-pgid")]
+            if mutant == "preflight-only" or action == "logout" and mutant == "skip-logout-guard":
+                gates = []
+            gates.append(("final cancellation gate", not cancelled or mutant == "ignore-cancel"))
+            trace = ["initial preflight passed", "credential locks held"]
+            wrote = mutant == "write-before-guard"
+            if wrote:
+                trace.append("first durable mutation")
+            for name, passed in gates:
+                trace.append(name + (": pass" if passed else ": veto"))
+                if not passed:
+                    break
+            else:
+                if not wrote:
+                    trace.append("first durable mutation")
+                wrote = True
+            if wrote != expect:
+                return {"failure": "first durable mutation disagrees with observed prewrite evidence",
+                        "trace": {"action": action, "general_pooled": pooled, "general_private": private,
+                                  "native_pooled": observation, "cancelled": cancelled, "events": trace}}
+            writes += wrote
+    return {"observations": checked, "allowed_first_writes": writes, "vetoed_without_write": checked - writes}
+
+
 # Two compatible/incompatible keys and two distinct allocations total. Slots
 # are *generations*, not PID integers. Death is irreversible; the ID includes
 # the generation even if the OS reuses the same PID or socket pathname.
@@ -329,6 +369,8 @@ def suite():
     specs = {"expired-grant": (grants, ("unordered", "after-leader-denied", "cache-echo", "publish-after-drift")),
              "config-admission": (admission_model, ("null-as-false", "discard-type-error", "default-off", "first-wins", "last-wins",
                                                     *("omit-" + flag for flag in PANE_INTEGRATIONS))),
+             "profile-prewrite": (prewrite_model, ("write-before-guard", "preflight-only", "skip-private", "skip-native",
+                                                   "accept-stale-pgid", "ignore-cancel", "skip-logout-guard")),
              "key": (key_model, DIMS), "pool": (life, ("race-start", "late-publish", "late-reap",
              "reap-live", "kill-peer", "half-open", "close-by-index")), "B1": (b1_model, ("shared-read", "legacy-idle", *FENCES)),
              "switch": (switch, ("account-name-only", "unfenced-generation", "unfenced-run", "late-reply",

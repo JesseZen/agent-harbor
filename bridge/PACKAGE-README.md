@@ -158,6 +158,14 @@ changing it. Esc cancels the activity recheck or lock wait before the write begi
 Accounts names that window and leaves the login unchanged. Existing environments
 may also affect external clients sharing that home.
 
+**Codex 0.174.0 / 0.175.0 display caveat:** After a confirmed account switch,
+the current window's `/status` → **Session** can still show the **previous
+email**, even when its plan, quotas and next request use the new login. A
+`switched` result verifies the window's attached App Server, not the text in
+the open TUI. To refresh the displayed email on those versions, finish any
+turn, save any unsent draft, then close and reopen the **same conversation**.
+You do not need to log in again or choose a different workspace.
+
 Press `x` on a saved Codex login or in Details to review **Remove saved
 login**. Inactive logins can be removed even when their quota lookup shows
 HTTP 401. To remove the current login, first log out locally or switch.

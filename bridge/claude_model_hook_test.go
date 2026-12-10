@@ -192,7 +192,7 @@ func TestClaudeModelHookInvalidInterveningEventDisarms(t *testing.T) {
 			saved := modelRouteA
 			deliver := func(e claudeModelEvent) bool {
 				return h.ownedEvent(e, func() error {
-					// Production's early saved-route/owner gate runs before advance.
+					// Simulate a receipt that failed an earlier owner/review gate.
 					if e.From != saved {
 						return errUnverifiedModelSwitch
 					}
@@ -337,5 +337,32 @@ func TestClaudeModelHookCancelledTransactionRollsBack(t *testing.T) {
 	got, err := getLiveSession(root, set, target.ID)
 	if err != nil || got.MagpieModel != modelRouteA {
 		t.Fatalf("cancellation leaked uncommitted state: %v", err)
+	}
+}
+
+// Deliver two complete, genuine pairs out of order, not just a late Post
+// from a pair which was already pending. Catalog, property ownership,
+// immutable run and current user UUID all agree; only From differs.
+func TestClaudeModelHookCompletePairsReorderedWithoutPending(t *testing.T) {
+	h := &claudeModelHook{base: session{WorkingDirectory: "/fixture"}, routes: map[string]bool{modelRouteA: true, modelRouteB: true, modelRouteC: true}}
+	saved := modelRouteA
+	for _, e := range []claudeModelEvent{modelFixtureEvent(modelSwitchPre, modelRouteB, modelRouteC),
+		modelFixtureEvent(modelSwitchPost, modelRouteB, modelRouteC), modelFixtureEvent(modelSwitchPre, modelRouteA, modelRouteB),
+		modelFixtureEvent(modelSwitchPost, modelRouteA, modelRouteB)} {
+		if h.ownedEvent(e, func() error {
+			write, ok := h.order.advance(e, saved, claudeModelEpoch{observed: 1})
+			if write {
+				saved = e.To
+			}
+			if !ok {
+				return errUnverifiedModelSwitch
+			}
+			return nil
+		}) {
+			t.Fatal("reordered pair was accepted")
+		}
+	}
+	if saved != modelRouteA || !h.order.uncertain {
+		t.Fatal("an older complete pair rewound the saved model")
 	}
 }

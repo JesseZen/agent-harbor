@@ -284,7 +284,7 @@ func (h *claudeModelHook) matches(s session, pane paneReadySnapshot, e claudeMod
 		s.InstanceID == h.base.InstanceID && s.MagpieURL == h.base.MagpieURL && sameClaudeModelInstance(h.base.InstanceSnapshot, s.InstanceSnapshot) &&
 		s.ClaudeEnvironment != nil && s.ClaudeEnvironment.ConfigDir == h.evidence.ConfigDir && s.ClaudeEnvironment.ConfigIdentity == h.evidence.ConfigIdentity &&
 		s.ClaudeEnvironment.ProjectIdentity == h.evidence.ProjectIdentity && s.ClaudeEnvironment.Executable == h.evidence.Executable && s.ClaudeEnvironment.Version == h.evidence.Version &&
-		s.ClaudeEnvironment.MagpieURL == s.MagpieURL && s.ClaudeEnvironment.MagpieModel == s.MagpieModel && s.MagpieModel == e.From &&
+		s.ClaudeEnvironment.MagpieURL == s.MagpieURL && s.ClaudeEnvironment.MagpieModel == s.MagpieModel &&
 		s.HerdrSocket != "" && pane.Reference != nil && c != nil && c.Provenance == "herdr-pane-observation" && !c.ObservedAt.IsZero() && c.ObservedReference != nil && *c.ObservedReference == *pane.Reference && c.ConflictingReference == nil && c.LiveReference != nil && *c.LiveReference == *pane.Reference &&
 		claudeResumeObserved(s, pane, e.UUID)
 }
@@ -313,6 +313,9 @@ func (h *claudeModelHook) apply(ctx context.Context, e claudeModelEvent, pid int
 	if err != nil || facts.Executable != h.executable || facts.Variables["AGENT_HARBOR_SESSION_ID"] != cur.ID || facts.Variables["HERDR_PANE_ID"] != cur.HerdrPane || facts.Variables["HERDR_SOCKET_PATH"] != cur.HerdrSocket || !profileProcessMatches(cur, facts) || checkClaudeDirectories(cur, h.env) != nil {
 		return errUnverifiedModelSwitch
 	}
+	// Attribution is established separately from the saved model. Even if
+	// there is no pending edge, a real B->C arriving while saved=A makes a
+	// later-arriving A->B pair ambiguous: never rewind the session to B.
 	write, ok := h.order.advance(e, cur.MagpieModel, modelEpoch(cur, pane))
 	if !ok {
 		return errUnverifiedModelSwitch
@@ -334,7 +337,7 @@ func (h *claudeModelHook) apply(ctx context.Context, e claudeModelEvent, pid int
 		}
 		return writeWorkspaceStateContext(ctx, h.root, func(tx *sql.Tx) error {
 			return editLiveSessionInTx(tx, set, cur.ID, func(s *session) error {
-				if !h.matches(*s, pane, e, pid) || s.HerdrSocket != cur.HerdrSocket || s.HerdrSocketIdentity != cur.HerdrSocketIdentity || s.HerdrPane != cur.HerdrPane {
+				if s.MagpieModel != e.From || !h.matches(*s, pane, e, pid) || s.HerdrSocket != cur.HerdrSocket || s.HerdrSocketIdentity != cur.HerdrSocketIdentity || s.HerdrPane != cur.HerdrPane {
 					return errUnverifiedModelSwitch
 				}
 				owners, er := liveConversationClaimants(tx, set, *s, pane.Reference, nil)

@@ -54,8 +54,10 @@ def step(s, event, weakened=""):
     if kind == "reject":
         # A later authenticated main event whose receipt cannot be proved.
         return replace(s, ambiguous=True) if s.pending and weakened != "intervening" else s
-    if run != s.run or uuid != s.epoch % 2 or old != s.model:
+    if run != s.run or uuid != s.epoch % 2:
         return replace(s, ambiguous=True) if s.pending else s
+    if old != s.model:
+        return replace(s, ambiguous=True) if s.pending or weakened != "unseen_pair" else s
     edge = 2 * uuid + old
     if (s.seen >> edge) & 1 and weakened != "replay":
         return replace(s, ambiguous=True)
@@ -114,7 +116,7 @@ def main():
     states, edges, witness = explore()
     assert witness is None
     counterexamples = {}
-    for weakened in ("unpaired", "epoch", "replay", "intervening"):
+    for weakened in ("unpaired", "epoch", "replay", "intervening", "unseen_pair"):
         _, _, trace = explore(weakened)
         assert trace, weakened
         counterexamples[weakened] = trace

@@ -162,6 +162,13 @@ func codexResumeThread(s session, action launchKind) string {
 	return ""
 }
 
+func paneResumeTarget(s session, action launchKind) string {
+	if s.CLI == claudeClient && action != newConversation && s.Conversation != nil {
+		return s.Conversation.Reference.Value
+	}
+	return codexResumeThread(s, action)
+}
+
 var errPaneReadinessResubscribe = errors.New("Herdr readiness subscription needs a fresh snapshot")
 
 func subscribePaneReadiness(ctx context.Context, socket, pane string) (func() error, func(), error) {
@@ -232,11 +239,16 @@ func observePaneReadiness(ctx context.Context, socket, instance, client, thread 
 }
 
 func observePaneReadinessSubscription(ctx context.Context, socket, instance, client, thread string, receipt paneLaunchResult, current func() (session, error), finish func(paneLaunchResult, paneReadySnapshot) (bool, error)) error {
-	next, closeSubscription, err := subscribePaneReadiness(ctx, socket, receipt.PaneID)
-	if err != nil {
-		return err
+	reviewedClaude := client == claudeClient && thread != ""
+	next := func() error { return waitForClaudeIdentity(ctx) }
+	if !reviewedClaude {
+		event, closeSubscription, err := subscribePaneReadiness(ctx, socket, receipt.PaneID)
+		if err != nil {
+			return err
+		}
+		defer closeSubscription()
+		next = event
 	}
-	defer closeSubscription()
 	for {
 		if identity := socketIdentity(socket); identity != instance {
 			if identity == "" {
@@ -255,7 +267,7 @@ func observePaneReadinessSubscription(ctx context.Context, socket, instance, cli
 		if err != nil {
 			return err
 		}
-		if client != "codex" {
+		if client != "codex" && !reviewedClaude {
 			// InteractiveReady and LaunchPending are agent.list fields in Herdr 0.9.5.
 			_, agents, err := herdrAgentSnapshotOnSocket(ctx, socket)
 			if err != nil {
@@ -270,7 +282,12 @@ func observePaneReadinessSubscription(ctx context.Context, socket, instance, cli
 				}
 			}
 		}
-		status, err := pane.readyStatus(client, receipt, run.ProcessGroup, thread)
+		var status string
+		if reviewedClaude {
+			status, err = claudeResumeStatus(ctx, socket, instance, run, receipt, pane, thread)
+		} else {
+			status, err = pane.readyStatus(client, receipt, run.ProcessGroup, thread)
+		}
 		if err != nil {
 			return err
 		}
@@ -283,7 +300,7 @@ func observePaneReadinessSubscription(ctx context.Context, socket, instance, cli
 		if status != "" {
 			result := receipt
 			result.AgentStatus, result.Ready = status, status != "blocked"
-			result.InteractiveReady = pane.InteractiveReady || client == "codex" && result.Ready
+			result.InteractiveReady = pane.InteractiveReady || (client == "codex" || reviewedClaude) && result.Ready
 			if !result.Ready {
 				result.Warning = "agent is blocked waiting for an interactive response in the pane"
 			}

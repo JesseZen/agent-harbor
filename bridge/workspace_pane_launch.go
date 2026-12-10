@@ -283,7 +283,7 @@ func reconcileWorkspacePaneLaunch(ctx context.Context, root string, job workspac
 	if job.request.Launch != nil {
 		action = job.request.Launch.Action
 	}
-	thread := codexResumeThread(*job.saved, action)
+	thread := paneResumeTarget(*job.saved, action)
 	socket, instance := job.request.HerdrSocket, job.paneLaunchIdentity()
 	err := observePaneReadiness(wait, socket, instance, job.saved.CLI, thread, pane, func() (session, error) {
 		s, err := labelUpdateSession(root, job.set, job.SessionID)
@@ -300,6 +300,9 @@ func reconcileWorkspacePaneLaunch(ctx context.Context, root string, job workspac
 	if err != nil {
 		if job.saved.CLI == "codex" && errors.Is(wait.Err(), context.DeadlineExceeded) {
 			err = errors.New("timed out without trusted Codex OSC 7501 readiness evidence for the reviewed run")
+		}
+		if job.saved.CLI == claudeClient && thread != "" && errors.Is(wait.Err(), context.DeadlineExceeded) {
+			err = errors.New("timed out waiting for Claude to confirm the reviewed conversation in this run")
 		}
 		return failWorkspaceStop(root, job, fmt.Errorf("Pane %s opened. Waiting for readiness: %w", pane.PaneID, err))
 	}
@@ -334,22 +337,28 @@ func commitWorkspacePaneReadiness(ctx context.Context, root string, job workspac
 				!processGroupActive(s.ProcessGroup) {
 				return errLaunchSessionChanged
 			}
-			if s.CLI == "codex" {
-				if result.TerminalID == "" || thread != "" && codexResumeThread(s, resumeConversation) != thread {
+			reviewedClaude := s.CLI == claudeClient && thread != ""
+			if s.CLI == "codex" || reviewedClaude {
+				if result.TerminalID == "" || thread != "" && paneResumeTarget(s, resumeConversation) != thread {
 					return errLaunchSessionChanged
 				}
 				checked, err := readPaneReadySnapshot(ctx, s.HerdrSocket, result.PaneID)
 				if err != nil {
 					return err
 				}
-				status, err := checked.readyStatus(s.CLI, *fresh.pane, s.ProcessGroup, thread)
+				var status string
+				if reviewedClaude {
+					status, err = claudeResumeStatus(ctx, s.HerdrSocket, s.HerdrSocketIdentity, s, *fresh.pane, checked, thread)
+				} else {
+					status, err = checked.readyStatus(s.CLI, *fresh.pane, s.ProcessGroup, thread)
+				}
 				if err != nil {
 					return err
 				}
-				if checked.Revision != observed.Revision || status != result.AgentStatus {
+				if checked.Revision != observed.Revision || status == "" || status != result.AgentStatus || result.Ready != (status != "blocked") {
 					return nil
 				}
-				if result.Ready && thread != "" && checked.Reference == nil &&
+				if s.CLI == "codex" && result.Ready && thread != "" && checked.Reference == nil &&
 					(observed.verifiedServer == "" || observed.verifiedServer != s.CodexServerSocketID || !verifyCodexServer(s)) {
 					return errLaunchSessionChanged
 				}
@@ -359,7 +368,7 @@ func commitWorkspacePaneReadiness(ctx context.Context, root string, job workspac
 			}
 			committed = true
 			result.OperationID = job.ID
-			if s.CLI == "codex" && result.Ready {
+			if (s.CLI == "codex" || reviewedClaude) && result.Ready {
 				result.Evidence = &paneReadyEvidence{
 					RunToken: s.RunToken, SocketIdentity: s.HerdrSocketIdentity,
 					Revision: observed.Revision, Profile: *s.Profile, ConversationID: thread,

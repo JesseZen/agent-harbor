@@ -575,7 +575,7 @@ func openManagedSessionPaneFrom(ctx context.Context, s session, cli managedHerdr
 	}
 	ctx, cancel := context.WithTimeout(signalCtx, opts.WaitTimeout)
 	defer cancel()
-	readyRes, err := waitForOpenedPaneReady(ctx, cli.Socket, s.ID, paneID, s.CLI, resultPath, codexResumeThread(s, action))
+	readyRes, err := waitForOpenedPaneReady(ctx, cli.Socket, s.ID, opened, s.CLI, resultPath, paneResumeTarget(s, action))
 	if err != nil {
 		return res, err
 	}
@@ -583,6 +583,7 @@ func openManagedSessionPaneFrom(ctx context.Context, s session, cli managedHerdr
 	res.AgentStatus = readyRes.AgentStatus
 	res.InteractiveReady = readyRes.InteractiveReady
 	res.Warning = readyRes.Warning
+	res.Evidence = readyRes.Evidence
 	return res, nil
 }
 
@@ -728,31 +729,63 @@ func prepareManagedPaneResumeContext(ctx context.Context, sessionID string, cli 
 	return approved, selection, recovery, nil
 }
 
-func waitForOpenedPaneReady(ctx context.Context, socket, sessionID, paneID, client, startResultPath, thread string) (paneLaunchResult, error) {
+func waitForOpenedPaneReady(ctx context.Context, socket, sessionID string, opened paneLaunchResult, client, startResultPath, thread string) (paneLaunchResult, error) {
 	var result paneLaunchResult
+	paneID := opened.PaneID
 	if message := readPaneStartError(startResultPath); message != "" {
 		return result, errors.New(message)
 	}
 	instance := socketIdentity(socket)
-	err := observePaneReadiness(ctx, socket, instance, client, thread, paneLaunchResult{PaneID: paneID}, func() (session, error) {
+	reviewedClaude := client == claudeClient && thread != ""
+	var firstToken string
+	current := func() (session, error) {
 		if message := readPaneStartError(startResultPath); message != "" {
 			return session{}, errors.New(message)
 		}
 		run, err := getSession(sessionID)
-		if client != "codex" {
+		if client != "codex" && !reviewedClaude {
 			return run, nil
+		}
+		if reviewedClaude && err == nil {
+			if firstToken == "" {
+				firstToken = run.RunToken
+			}
+			if firstToken == "" || run.RunToken != firstToken {
+				err = errLaunchSessionChanged
+			}
 		}
 		if err == nil && (run.HerdrPane != paneID || run.HerdrSocketIdentity != instance || run.ProcessGroup <= 1 || !processGroupActive(run.ProcessGroup)) {
 			err = errLaunchSessionChanged
 		}
 		return run, err
-	}, func(pane paneLaunchResult, _ paneReadySnapshot) (bool, error) {
+	}
+	err := observePaneReadiness(ctx, socket, instance, client, thread, opened, current, func(pane paneLaunchResult, observed paneReadySnapshot) (bool, error) {
+		if reviewedClaude {
+			run, err := current()
+			if err != nil {
+				return false, err
+			}
+			checked, err := readPaneReadySnapshot(ctx, socket, paneID)
+			if err != nil {
+				return false, err
+			}
+			status, err := claudeResumeStatus(ctx, socket, instance, run, pane, checked, thread)
+			if err != nil || status != pane.AgentStatus || checked.Revision != observed.Revision {
+				return false, err
+			}
+			if pane.Ready {
+				pane.Evidence = &paneReadyEvidence{RunToken: run.RunToken, SocketIdentity: instance, Revision: checked.Revision, Profile: *run.Profile, ConversationID: thread}
+			}
+		}
 		result = pane
 		return true, nil
 	})
 	if err != nil {
 		if client == "codex" && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			err = errors.New("timed out without trusted Codex OSC 7501 readiness evidence")
+		}
+		if reviewedClaude && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			err = errors.New("timed out waiting for Claude to confirm the reviewed conversation in this run")
 		}
 		return result, fmt.Errorf("waiting for %s in pane %s (session %s): %w", client, paneID, sessionID, err)
 	}

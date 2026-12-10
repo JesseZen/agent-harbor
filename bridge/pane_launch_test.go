@@ -654,7 +654,7 @@ func TestWaitForOpenedPaneReadyBlockedAndStartError(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	res, err := waitForOpenedPaneReady(ctx, srv.socket, "0123456789abcdef0123456789abcdef", "w1:p5", agyClient, "", "")
+	res, err := waitForOpenedPaneReady(ctx, srv.socket, "0123456789abcdef0123456789abcdef", paneLaunchResult{PaneID: "w1:p5"}, agyClient, "", "")
 	if err != nil {
 		t.Fatalf("blocked should return structured warning, got err: %v", err)
 	}
@@ -691,7 +691,7 @@ func TestWaitForOpenedPaneReadyBlockedAndStartError(t *testing.T) {
 	// Explicit pane_not_found must still report pane closure promptly.
 	srv.setAgents(nil)
 	srv.setPane("w1:p5", false)
-	_, err = waitForOpenedPaneReady(ctx, srv.socket, "0123456789abcdef0123456789abcdef", "w1:p5", agyClient, "", "")
+	_, err = waitForOpenedPaneReady(ctx, srv.socket, "0123456789abcdef0123456789abcdef", paneLaunchResult{PaneID: "w1:p5"}, agyClient, "", "")
 	if err == nil || !strings.Contains(err.Error(), "closed before") {
 		t.Fatalf("expected closed pane error on pane_not_found, got: %v", err)
 	}
@@ -705,7 +705,7 @@ func TestWaitForOpenedPaneReadyBlockedAndStartError(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv.setAgents(nil)
-	_, err = waitForOpenedPaneReady(ctx, srv.socket, "0123456789abcdef0123456789abcdef", "w1:p5", agyClient, startErrFile, "")
+	_, err = waitForOpenedPaneReady(ctx, srv.socket, "0123456789abcdef0123456789abcdef", paneLaunchResult{PaneID: "w1:p5"}, agyClient, startErrFile, "")
 	if err == nil || !strings.Contains(err.Error(), "Magpie catalog unavailable") {
 		t.Fatalf("expected immediate start error, got: %v", err)
 	}
@@ -1199,7 +1199,7 @@ func TestWaitForOpenedPaneReadyHonorsLaunchPendingAndInteractiveReady(t *testing
 	// Must not return ready while launch_pending is still true.
 	shortCtx, shortCancel := context.WithTimeout(context.Background(), 350*time.Millisecond)
 	defer shortCancel()
-	if _, err := waitForOpenedPaneReady(shortCtx, srv.socket, "0123456789abcdef0123456789abcdef", "w1:p8", agyClient, "", ""); err == nil {
+	if _, err := waitForOpenedPaneReady(shortCtx, srv.socket, "0123456789abcdef0123456789abcdef", paneLaunchResult{PaneID: "w1:p8"}, agyClient, "", ""); err == nil {
 		t.Fatal("waitForOpenedPaneReady returned ready while launch_pending=true")
 	}
 
@@ -1214,7 +1214,7 @@ func TestWaitForOpenedPaneReadyHonorsLaunchPendingAndInteractiveReady(t *testing
 	}})
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	res, err := waitForOpenedPaneReady(ctx, srv.socket, "0123456789abcdef0123456789abcdef", "w1:p8", agyClient, "", "")
+	res, err := waitForOpenedPaneReady(ctx, srv.socket, "0123456789abcdef0123456789abcdef", paneLaunchResult{PaneID: "w1:p8"}, agyClient, "", "")
 	if err != nil {
 		t.Fatalf("waitForOpenedPaneReady failed: %v", err)
 	}

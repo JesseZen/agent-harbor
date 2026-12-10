@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -67,17 +68,32 @@ func TestConnectionsSectionKeysRespectFocusAndIdempotence(t *testing.T) {
 	}
 }
 
-func TestCategoryTabsLabelGeometryHoverAndUnownedGutter(t *testing.T) {
-	t.Setenv("NO_COLOR", "")
+// In Harbor even an empty NO_COLOR disables paint. Register cleanup with
+// Setenv before unsetting it so an ambient value (including "") is restored.
+func setNavigationTestColor(t *testing.T, enabled bool) {
+	t.Helper()
 	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("NO_COLOR", "1")
+	if enabled {
+		if err := os.Unsetenv("NO_COLOR"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	old := lipgloss.Writer.Profile
 	lipgloss.Writer.Profile = colorprofile.TrueColor
-	defer func() { lipgloss.Writer.Profile = old }()
+	t.Cleanup(func() { lipgloss.Writer.Profile = old })
+	if colorOff() == enabled {
+		t.Fatalf("terminal color setup: enabled=%t, colorOff=%t", enabled, colorOff())
+	}
+}
+
+func TestCategoryTabsLabelGeometryHoverAndUnownedGutter(t *testing.T) {
+	setNavigationTestColor(t, true)
 	p := newUIPage(100, 8)
 	p.connectionsSubBar("magpie", "conn-sub:remote")
 	line := p.Lines[0]
 	want := paint(fg("brand").Bold(true), "[1 Magpie gateways]") + "  " + paint(fg("text").Underline(true), "2 Remote machines")
-	if !strings.HasPrefix(line, want) {
+	if line == ansi.Strip(line) || !strings.HasPrefix(line, want) {
 		t.Fatalf("secondary label decoration or gutter mismatch: %q", line)
 	}
 	if len(p.Hits) != 2 {
@@ -104,8 +120,8 @@ func TestCategoryTabsLabelGeometryHoverAndUnownedGutter(t *testing.T) {
 }
 
 func TestPrimaryTabSpacingAllWidths(t *testing.T) {
-	for _, noColor := range []string{"", "1"} {
-		t.Setenv("NO_COLOR", noColor)
+	for _, enabled := range []bool{true, false} {
+		setNavigationTestColor(t, enabled)
 		for w := 30; w <= 140; w++ {
 			for _, cur := range mainTabs {
 				p := newUIPage(w, 12)
@@ -129,6 +145,9 @@ func TestPrimaryTabSpacingAllWidths(t *testing.T) {
 					}
 				}
 				for _, s := range p.Lines {
+					if painted := s != ansi.Strip(s); painted != enabled {
+						t.Fatalf("w=%d painted=%t, expected %t", w, painted, enabled)
+					}
 					if ansi.StringWidth(s) > w-2 {
 						t.Fatal(fmt.Sprintf("w=%d overlong %q", w, s))
 					}

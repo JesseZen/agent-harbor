@@ -346,10 +346,10 @@ func (m harborModel) accountDetail(p *uiPage, wrap func(string)) {
 				field("", "Card details unavailable")
 			}
 		}
-		if a.Usage.ResetError != "" {
+		if a.Usage != nil && a.Usage.ResetError != "" {
 			wrapInto(dst, a.Usage.ResetError)
 		}
-		if a.Usage.WorkspaceError != "" {
+		if a.Usage != nil && a.Usage.WorkspaceError != "" {
 			wrapInto(dst, "Workspace name: "+a.Usage.WorkspaceError)
 		}
 		if m.accountResetNotice != "" {
@@ -544,7 +544,7 @@ func (m harborModel) appendAGYAccountSection(p *uiPage, showHeader bool) {
 
 	emailWidth, planWidth, shortWidth, weeklyWidth := accountTableColumns(p.Width)
 	if showHeader {
-		appendAccountTableHeader(p, emailWidth, planWidth, shortWidth, weeklyWidth)
+		appendAccountTableHeader(p, "Email", emailWidth, planWidth, shortWidth, weeklyWidth)
 	}
 
 	row := m.rowStyle(agyAccountRowID, m.uiFocus == agyAccountRowID, true)
@@ -910,8 +910,8 @@ func accountTableColumns(pageWidth int) (emailWidth, planWidth, shortWidth, week
 	return emailWidth, planWidth, shortWidth, weeklyWidth
 }
 
-func appendAccountTableHeader(p *uiPage, emailWidth, planWidth, shortWidth, weeklyWidth int) {
-	p.line("  " + accountTableCell(paint(fg("key"), "Email"), emailWidth) + "  " +
+func appendAccountTableHeader(p *uiPage, identityLabel string, emailWidth, planWidth, shortWidth, weeklyWidth int) {
+	p.line("  " + accountTableCell(paint(fg("key"), identityLabel), emailWidth) + "  " +
 		accountTableCell(paint(fg("key"), "Plan"), planWidth) + "  " +
 		accountTableCell(paint(fg("key"), "5h left"), shortWidth) + "  " + paint(fg("key"), "7d left"))
 }
@@ -920,7 +920,7 @@ func (m harborModel) appendCodexAccountTable(p *uiPage) {
 	snapshot := m.accountSnapshot
 	emailWidth, planWidth, shortWidth, weeklyWidth := accountTableColumns(p.Width)
 	if len(snapshot.Accounts) > 0 {
-		appendAccountTableHeader(p, emailWidth, planWidth, shortWidth, weeklyWidth)
+		appendAccountTableHeader(p, "Account", emailWidth, planWidth, shortWidth, weeklyWidth)
 	}
 	row := m.rowStyle(accountRowPrefix, m.uiFocus == accountRowPrefix, snapshot.State == "signed-out")
 	const noLoginLabel = "Not signed in"
@@ -966,20 +966,80 @@ func (m harborModel) appendCodexAccountTable(p *uiPage) {
 			quota = paint(row.style(role), accountTableCell(status, shortWidth+2+weeklyWidth))
 		}
 		y := len(p.Lines)
-		name, marker := accountName(account), row.marker()
-		if p.Width < 50 && row.cursor && ansi.StringWidth(name) > nameWidth {
-			iconWidth := ansi.StringWidth(icons)
-			p.line(paint(row.style(nameRole), ansi.Truncate(marker+name, lineW-iconWidth, "…")) + icons)
-			name, marker = "", "  "
-			icons = paint(row.style("value"), strings.Repeat(" ", iconWidth))
+		identity, workspace := codexRosterIdentity(account), strings.TrimSpace(cleanUI(account.Workspace))
+		identityGap := gap
+		if ansi.StringWidth(identity) == nameWidth+1 {
+			// Reclaim one of the two gap cells before splitting a row solely
+			// for one character. The Plan and quota origins do not move.
+			nameWidth++
+			identityGap = paint(row.style("value"), " ")
 		}
-		p.line(paint(row.style(nameRole), marker+accountTableCell(name, nameWidth)) + icons + gap +
+		name, marker := codexRosterLabel(identity, workspace, nameWidth), row.marker()
+		// Use the full row when the compact address itself, or even the
+		// first workspace character, would be lost to the quota columns.
+		wideWidth := lineW - ansi.StringWidth(marker+icons)
+		needsRoom := ansi.StringWidth(identity) > nameWidth ||
+			workspace != "" && name == identity
+		if wideWidth > nameWidth && (needsRoom ||
+			p.Width < 50 && row.cursor && name != codexRosterLabel(identity, workspace, wideWidth)) {
+			// Even a domain wider than the whole viewport stays readable.
+			parts := strings.Split(ansi.Hardwrap(identity, wideWidth, true), "\n")
+			appendIdentityLine := func(text, adornment string) {
+				line := paint(row.style(nameRole), marker+text) + adornment
+				p.line(line + row.line("", "value", max(0, lineW-ansi.StringWidth(line))))
+				marker = "  "
+			}
+			for _, part := range parts[:len(parts)-1] {
+				appendIdentityLine(part, "")
+			}
+			last := parts[len(parts)-1]
+			name = codexRosterLabel(last, workspace, wideWidth)
+			if workspace != "" && name == last {
+				appendIdentityLine(last, "")
+				name = ansi.Truncate(workspace, wideWidth, "…")
+			}
+			appendIdentityLine(name, icons)
+			name, marker = "", "  "
+			icons = paint(row.style("value"), strings.Repeat(" ", ansi.StringWidth(icons)))
+		}
+		p.line(paint(row.style(nameRole), marker+accountTableCell(name, nameWidth)) + icons + identityGap +
 			paint(row.style("value"), accountTableCell(accountPlan(account), planWidth)) + gap +
 			quota)
 		if account.Key != "" {
 			p.hit(id, 1, y, lineW, len(p.Lines)-y)
 		}
 	}
+}
+
+// codexRosterIdentity is display-only: selection and details still use the full account key.
+func codexRosterIdentity(a savedCodexAccount) string {
+	name := accountName(a)
+	at := strings.LastIndexByte(name, '@')
+	if at <= 0 || at == len(name)-1 {
+		return name // e.g. an API-key alias rather than an email
+	}
+	local := name[:at]
+	rest := local
+	for n := 0; n < 4 && rest != ""; n++ {
+		cluster, _ := ansi.FirstGraphemeCluster(rest, ansi.GraphemeWidth)
+		rest = rest[len(cluster):]
+	}
+	return local[:len(local)-len(rest)] + name[at:]
+}
+
+// Preserve the compact email before allotting terminal cells to the workspace.
+func codexRosterLabel(identity, workspace string, width int) string {
+	const sep = " · "
+	if workspace != "" {
+		remaining := width - ansi.StringWidth(identity+sep)
+		if remaining > 0 {
+			part := ansi.Truncate(workspace, remaining, "…")
+			if part != "" && part != "…" {
+				return identity + sep + part
+			}
+		}
+	}
+	return ansi.Truncate(identity, width, "…")
 }
 
 func accountName(a savedCodexAccount) string {

@@ -158,8 +158,14 @@ func removeSession(expected session) error {
 }
 
 func removeSessionLocked(expected session) error {
+	return removeSessionLockedVerifying(expected, sameSession)
+}
+
+// The caller owns the record's launch lease. Use the supplied comparator at
+// the persistence boundary, not just on a previously loaded projection.
+func removeSessionLockedVerifying(expected session, matches func(session, session) bool) error {
 	err := changeSessionRecordLocked(expected.ID, func(s session) (*session, error) {
-		if !sameSession(s, expected) {
+		if !matches(s, expected) {
 			return nil, errors.New("session changed; review its details again")
 		}
 		if processGroupActive(s.ProcessGroup) {

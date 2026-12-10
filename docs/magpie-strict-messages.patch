@@ -22,10 +22,10 @@ index bfd5ae5..67d6044 100644
  	mux.HandleFunc("POST /v1/systemone", s.serveSystemOne)
 diff --git a/internal/gateway/harbor_strict.go b/internal/gateway/harbor_strict.go
 new file mode 100644
-index 0000000..d7df0c7
+index 0000000..f83983e
 --- /dev/null
 +++ b/internal/gateway/harbor_strict.go
-@@ -0,0 +1,298 @@
+@@ -0,0 +1,483 @@
 +package gateway
 +
 +// A deliberately separate, opt-in endpoint for a single authenticated Harbor
@@ -50,8 +50,12 @@ index 0000000..d7df0c7
 +	"time"
 +
 +	"github.com/yetone/magpie/internal/access"
++	"github.com/yetone/magpie/internal/gwmw"
++	"github.com/yetone/magpie/internal/middleware"
++	"github.com/yetone/magpie/internal/netproxy"
 +	"github.com/yetone/magpie/internal/plugin"
 +	"github.com/yetone/magpie/internal/provider"
++	"github.com/yetone/magpie/internal/settings"
 +)
 +
 +const harborStrictMessagesPath = "/harbor/strict/v1/messages"
@@ -95,12 +99,104 @@ index 0000000..d7df0c7
 +	return true
 +}
 +
++// Unlike encoding/json's struct/map decoding, a selector must not be
++// last-one-wins. Decode exactly one object and reject any duplicate key at
++// this level, including an equivalent escaped spelling.
++func harborStrictObject(b []byte) (map[string]json.RawMessage, bool) {
++	d := json.NewDecoder(bytes.NewReader(b))
++	first, err := d.Token()
++	if err != nil || first != json.Delim('{') {
++		return nil, false
++	}
++	out := map[string]json.RawMessage{}
++	for d.More() {
++		t, e := d.Token()
++		k, ok := t.(string)
++		if e != nil || !ok {
++			return nil, false
++		}
++		if _, duplicate := out[k]; duplicate {
++			return nil, false
++		}
++		var raw json.RawMessage
++		if d.Decode(&raw) != nil {
++			return nil, false
++		}
++		out[k] = raw
++	}
++	last, err := d.Token()
++	if err != nil || last != json.Delim('}') {
++		return nil, false
++	}
++	_, err = d.Token()
++	return out, err == io.EOF
++}
++
++// A missing optional policy file means an unconfigured store. Never treat an
++// existing unreadable or malformed store as an empty privacy/proxy/plugin
++// policy. A configured plugin is outside this deliberately narrow relay.
++func harborStrictMiddleware() bool {
++	for _, hook := range gwmw.Agents() {
++		// The pinned binary registers this bridge even when it has no
++		// configured middleware. middlewareWanted and the checked plugin
++		// file below reject any actual enabled program. Reject other hooks.
++		if _, idleBridge := hook.(middleware.Chain); !idleBridge {
++			return false
++		}
++	}
++	return true
++}
++
++func harborStrictPolicyFiles() bool {
++	if _, err := settings.LoadChecked(); err != nil {
++		return false
++	}
++	for _, path := range []string{settings.Path(), plugin.ListPath()} {
++		f, err := os.Open(path)
++		if os.IsNotExist(err) {
++			continue
++		}
++		if err != nil {
++			return false
++		}
++		const limit = 8 << 20
++		data, err := io.ReadAll(io.LimitReader(f, limit+1))
++		_ = f.Close()
++		if err != nil || len(data) > limit {
++			return false
++		}
++		obj, ok := harborStrictObject(data)
++		if !ok {
++			return false
++		}
++		if path == plugin.ListPath() {
++			for k := range obj {
++				switch k {
++				case "plugins", "config", "prefer":
++				default:
++					return false
++				}
++			}
++			var cfg plugin.List
++			if json.Unmarshal(data, &cfg) != nil {
++				return false
++			}
++			for _, entry := range cfg.Plugins {
++				if !entry.Off {
++					return false
++				}
++			}
++		}
++	}
++	return true
++}
++
 +// Read the CURRENT file, never its .bak, a discovery cache, a plugin account,
 +// an auto-group, a fallback or a provider's previous name. Unknown policy or
 +// transport settings make the provider ineligible; they must not be bypassed.
 +func harborStrictRoutes(r *http.Request) (map[string]harborStrictRoute, bool) {
 +	who := access.Caller(r.Context())
-+	if !harborStrictCaller(r, who) || redactionWantedFor(r.Context()) || middlewareWanted() || plugin.HasGateway() || provider.DisabledUnknown() {
++	if !harborStrictCaller(r, who) || !harborStrictPolicyFiles() || redactionWantedFor(r.Context()) || middlewareWanted() || !harborStrictMiddleware() || plugin.HasGateway() || provider.DisabledUnknown() {
 +		return nil, false
 +	}
 +	f, err := os.Open(provider.Path())
@@ -110,16 +206,33 @@ index 0000000..d7df0c7
 +	defer f.Close()
 +	const limit = 8 << 20
 +	b, err := io.ReadAll(io.LimitReader(f, limit+1))
-+	var cfg struct{ Providers []json.RawMessage }
-+	if err != nil || len(b) > limit || json.Unmarshal(b, &cfg) != nil {
++	if err != nil || len(b) > limit {
++		return nil, false
++	}
++	disk, ok := harborStrictObject(b)
++	if !ok {
++		return nil, false
++	}
++	// Complete root schema of internal/provider.file at the pinned commit.
++	// The non-provider fields configure unrelated group/auto/presentation
++	// behavior; an unrecognized policy must not be silently bypassed.
++	for k := range disk {
++		switch k {
++		case "providers", "groups", "searches", "noAutoGroups", "autoGroupSkip", "order", "groupOrder", "pluginLeft", "deleted":
++		default:
++			return nil, false
++		}
++	}
++	var providers []json.RawMessage
++	if json.Unmarshal(disk["providers"], &providers) != nil {
 +		return nil, false
 +	}
 +	rows := map[string]harborStrictRoute{}
 +	ids := map[string]int{}
-+	for _, raw := range cfg.Providers {
-+		var fields map[string]json.RawMessage
++	for _, raw := range providers {
++		fields, valid := harborStrictObject(raw)
 +		var p provider.Provider
-+		if json.Unmarshal(raw, &p) != nil || json.Unmarshal(raw, &fields) != nil {
++		if !valid || json.Unmarshal(raw, &p) != nil {
 +			return nil, false
 +		}
 +		ids[p.ID]++
@@ -152,7 +265,7 @@ index 0000000..d7df0c7
 +				badPath = true
 +			}
 +		}
-+		if badPath {
++		if badPath || harborStrictSelf(r, u) || !harborStrictDirect(u) {
 +			continue
 +		}
 +		u.Path = strings.TrimRight(u.Path, "/") + "/v1/messages"
@@ -176,7 +289,66 @@ index 0000000..d7df0c7
 +			delete(rows, k)
 +		}
 +	}
++	if len(rows) > 1024 {
++		return nil, false
++	}
 +	return rows, true
++}
++
++// A strict relay must not silently evade the user's normal global proxy.
++// Local loopback is direct in netproxy.Func too. Reject explicit proxy
++// choices for other origins rather than opening an SSH/named proxy.
++// Do not give this gateway a regular Messages request disguised as a
++// vendor. Check known HTTP listener addresses; cannot know the behavior of
++// a reverse proxy or arbitrary downstream service at an independently named origin.
++func harborStrictSelf(r *http.Request, u *url.URL) bool {
++	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
++	port := u.Port()
++	if port == "" {
++		if u.Scheme == "https" {
++			port = "443"
++		} else {
++			port = "80"
++		}
++	}
++	loop := func(h string) bool { return h == "localhost" || net.ParseIP(h).IsLoopback() }
++	addrs := []string{r.Host, Addr()}
++	if a, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok {
++		addrs = append(addrs, a.String())
++	}
++	for _, a := range addrs {
++		if a == "" {
++			continue
++		}
++		h, p, err := net.SplitHostPort(a)
++		if err != nil {
++			h = strings.Trim(a, "[]")
++			p = "80"
++			if r.TLS != nil {
++				p = "443"
++			}
++		}
++		h = strings.ToLower(strings.TrimSuffix(h, "."))
++		if p == port && (h == host || loop(h) && loop(host) || (h == "" || net.ParseIP(h).IsUnspecified()) && loop(host)) {
++			return true
++		}
++	}
++	return false
++}
++
++func harborStrictDirect(u *url.URL) bool {
++	if ip := net.ParseIP(u.Hostname()); ip != nil && ip.IsLoopback() {
++		return true
++	}
++	switch strings.TrimSpace(settings.Shared().Proxy) {
++	case "direct":
++		return true
++	case "":
++		proxy, err := netproxy.For(u)
++		return err == nil && proxy == nil
++	default:
++		return false
++	}
 +}
 +
 +func harborStrictCaller(r *http.Request, who access.Identity) bool {
@@ -239,9 +411,9 @@ index 0000000..d7df0c7
 +	if !ok {
 +		return
 +	}
-+	var obj map[string]json.RawMessage
++	obj, valid := harborStrictObject(data)
 +	var id string
-+	if json.Unmarshal(data, &obj) != nil || json.Unmarshal(obj["model"], &id) != nil || id == "" {
++	if !valid || json.Unmarshal(obj["model"], &id) != nil || id == "" {
 +		fail(400)
 +		return
 +	}
@@ -262,6 +434,19 @@ index 0000000..d7df0c7
 +	if _, held := restedUntil(c); held {
 +		fail(429)
 +		return
++	}
++	// Keep the ordinary local guard against a tool loop, but return a
++	// refusal rather than claiming a provider answered something it never saw.
++	if !settings.Shared().NoLoopGuard && mayLoop(provider.Anthropic, data) {
++		parsed, parseErr := parse(provider.Anthropic, tailOf(provider.Anthropic, data))
++		if parseErr != nil {
++			fail(400)
++			return
++		}
++		if _, loop := toolLoopOf(parsed.Messages); loop {
++			fail(422)
++			return
++		}
 +	}
 +	obj["model"], _ = json.Marshal(p.model)
 +	body, err := json.Marshal(obj)
@@ -326,16 +511,17 @@ index 0000000..d7df0c7
 +}
 diff --git a/internal/gateway/harbor_strict_test.go b/internal/gateway/harbor_strict_test.go
 new file mode 100644
-index 0000000..b2ccf5f
+index 0000000..58a7e3f
 --- /dev/null
 +++ b/internal/gateway/harbor_strict_test.go
-@@ -0,0 +1,209 @@
+@@ -0,0 +1,271 @@
 +package gateway
 +
 +import (
 +	"encoding/json"
 +	"net/http"
 +	"net/http/httptest"
++	"net/url"
 +	"os"
 +	"path/filepath"
 +	"strings"
@@ -344,7 +530,9 @@ index 0000000..b2ccf5f
 +	"time"
 +
 +	"github.com/yetone/magpie/internal/access"
++	"github.com/yetone/magpie/internal/plugin"
 +	"github.com/yetone/magpie/internal/provider"
++	"github.com/yetone/magpie/internal/settings"
 +)
 +
 +func TestHarborStrictExactMessagesAndNoFallback(t *testing.T) {
@@ -539,88 +727,78 @@ index 0000000..b2ccf5f
 +		t.Fatal("valid concrete id refused")
 +	}
 +}
++
++func TestHarborStrictAmbiguousJSON(t *testing.T) {
++	for _, b := range []string{
++		`{"model":"first","model":"second"}`, `{"id":"a","\u0069d":"b"}`,
++		`{"providers":[],"providers":[]}`, `{"model":"x"}{}`, `[]`, `{"a":}`,
++	} {
++		if _, ok := harborStrictObject([]byte(b)); ok {
++			t.Fatal("ambiguous JSON accepted")
++		}
++	}
++	if fields, ok := harborStrictObject([]byte(`{"id":"a","model":"m"}`)); !ok || len(fields) != 2 {
++		t.Fatal("well-formed object refused")
++	}
++}
++
++func TestHarborStrictUnknownPolicyIsNotPermission(t *testing.T) {
++	for _, k := range []string{"HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME"} {
++		t.Setenv(k, t.TempDir())
++	}
++	if !harborStrictPolicyFiles() {
++		t.Fatal("empty disposable settings should be valid")
++	}
++	for _, path := range []string{settings.Path(), plugin.ListPath()} {
++		if e := os.MkdirAll(filepath.Dir(path), 0700); e != nil {
++			t.Fatal(e)
++		}
++		if e := os.WriteFile(path, []byte("{"), 0600); e != nil {
++			t.Fatal(e)
++		}
++		if harborStrictPolicyFiles() {
++			t.Fatal("unparseable policy was treated as absent")
++		}
++		if e := os.WriteFile(path, []byte("{}"), 0600); e != nil {
++			t.Fatal(e)
++		}
++	}
++	if e := os.WriteFile(plugin.ListPath(), []byte(`{"plugins":[{"spec":"fixture","off":false}]}`), 0600); e != nil {
++		t.Fatal(e)
++	}
++	if harborStrictPolicyFiles() {
++		t.Fatal("active custom plugin's policy bypassed")
++	}
++}
++
++func TestHarborStrictRefusesOwnListener(t *testing.T) {
++	r := httptest.NewRequest("POST", "http://127.0.0.1:8123"+harborStrictMessagesPath, nil)
++	for _, tc := range []struct {
++		raw  string
++		self bool
++	}{
++		{"http://127.0.0.1:8123", true}, {"http://127.0.0.2:8123", true}, {"http://[::1]:8123", true}, {"http://localhost:8123", true},
++		{"http://127.0.0.1:8124", false}, {"https://fixture.invalid:8123", false},
++	} {
++		u, err := url.Parse(tc.raw)
++		if err != nil || harborStrictSelf(r, u) != tc.self {
++			t.Fatal("listener origin mismatch")
++		}
++	}
++}
 diff --git a/internal/gateway/key_slots.go b/internal/gateway/key_slots.go
-index 575b75f..e79c77e 100644
+index 575b75f..2b12476 100644
 --- a/internal/gateway/key_slots.go
 +++ b/internal/gateway/key_slots.go
-@@ -47,41 +47,42 @@ const (
+@@ -47,6 +47,8 @@ const (
  // their key's MaxConcurrency, and how; every other route of routes() is in
  // keySlotFree (key_slots_test.go).
  var keySlotRoutes = map[string]keySlotKind{
--	"POST /v1/chat/completions":     keySlotLazy,
--	"POST /chat/completions":        keySlotLazy,
--	"POST /v1/responses":            keySlotLazy,
--	"POST /responses":               keySlotLazy,
--	"POST /v1/responses/compact":    keySlotLazy,
--	"POST /responses/compact":       keySlotLazy,
--	"POST /v1/messages":             keySlotLazy,
--	"POST /messages":                keySlotLazy,
--	"POST /api/chat":                keySlotLazy,
--	"POST /api/generate":            keySlotLazy,
--	"POST /v1beta/models/{call...}": keySlotLazy,
--	CodexPath + "/":                 keySlotLazy,
--	"POST /v1/systemone":            keySlotEager,
--	"POST /v1" + AlphaSearchPath:    keySlotEager,
--	"POST " + AlphaSearchPath:       keySlotEager,
--	"POST /v1/images/generations":   keySlotEager,
--	"POST /images/generations":      keySlotEager,
--	"POST /v1/images/edits":         keySlotEager,
--	"POST /images/edits":            keySlotEager,
--	"POST /v1/embeddings":           keySlotEager,
--	"POST /embeddings":              keySlotEager,
--	"POST /v1/rerank":               keySlotEager,
--	"POST /rerank":                  keySlotEager,
--	"POST /v1/decisions":            keySlotEager,
--	"POST /decisions":               keySlotEager,
--	"POST /v1/audio/transcriptions": keySlotEager,
--	"POST /audio/transcriptions":    keySlotEager,
--	"POST /v1/audio/translations":   keySlotEager,
--	"POST /audio/translations":      keySlotEager,
--	"POST /v1/audio/speech":         keySlotEager,
--	"POST /audio/speech":            keySlotEager,
--	"GET /v1/realtime":              keySlotEager, // a session holds its slot while it lasts
--	"GET /realtime":                 keySlotEager,
--	"POST /v1/videos":               keySlotEager,
--	"POST /videos":                  keySlotEager,
-+	"POST /v1/chat/completions":        keySlotLazy,
-+	"POST /chat/completions":           keySlotLazy,
-+	"POST /v1/responses":               keySlotLazy,
-+	"POST /responses":                  keySlotLazy,
-+	"POST /v1/responses/compact":       keySlotLazy,
-+	"POST /responses/compact":          keySlotLazy,
 +	"POST " + harborStrictMessagesPath: keySlotEager,
-+	"POST /v1/messages":                keySlotLazy,
-+	"POST /messages":                   keySlotLazy,
-+	"POST /api/chat":                   keySlotLazy,
-+	"POST /api/generate":               keySlotLazy,
-+	"POST /v1beta/models/{call...}":    keySlotLazy,
-+	CodexPath + "/":                    keySlotLazy,
-+	"POST /v1/systemone":               keySlotEager,
-+	"POST /v1" + AlphaSearchPath:       keySlotEager,
-+	"POST " + AlphaSearchPath:          keySlotEager,
-+	"POST /v1/images/generations":      keySlotEager,
-+	"POST /images/generations":         keySlotEager,
-+	"POST /v1/images/edits":            keySlotEager,
-+	"POST /images/edits":               keySlotEager,
-+	"POST /v1/embeddings":              keySlotEager,
-+	"POST /embeddings":                 keySlotEager,
-+	"POST /v1/rerank":                  keySlotEager,
-+	"POST /rerank":                     keySlotEager,
-+	"POST /v1/decisions":               keySlotEager,
-+	"POST /decisions":                  keySlotEager,
-+	"POST /v1/audio/transcriptions":    keySlotEager,
-+	"POST /audio/transcriptions":       keySlotEager,
-+	"POST /v1/audio/translations":      keySlotEager,
-+	"POST /audio/translations":         keySlotEager,
-+	"POST /v1/audio/speech":            keySlotEager,
-+	"POST /audio/speech":               keySlotEager,
-+	"GET /v1/realtime":                 keySlotEager, // a session holds its slot while it lasts
-+	"GET /realtime":                    keySlotEager,
-+	"POST /v1/videos":                  keySlotEager,
-+	"POST /videos":                     keySlotEager,
- 	// DeepSeek's chat page: a turn's rounds go through the Messages
- 	// route's tries inside it (chatInner keeps the hold), and its speech
- 	// asks a model before its handler begins (chatpage.go)
++
+ 	"POST /v1/chat/completions":     keySlotLazy,
+ 	"POST /chat/completions":        keySlotLazy,
+ 	"POST /v1/responses":            keySlotLazy,
 diff --git a/internal/gateway/readonly_test.go b/internal/gateway/readonly_test.go
 index 5c8fd5d..e144538 100644
 --- a/internal/gateway/readonly_test.go

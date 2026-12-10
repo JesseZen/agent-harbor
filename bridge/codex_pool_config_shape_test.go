@@ -34,3 +34,20 @@ func TestP3PoolNeedsExplicitBooleanHooksProperty(t *testing.T) {
 	}
 	t.Logf("seed=%d; 180 protocol configurations, 9 hook shapes with/without a notification callback", seed)
 }
+
+// Check both conflicting orders and equal repetitions: a false that happens
+// to be last must not erase evidence of ambiguity in the native response.
+func TestP3PoolRejectsDuplicateHooksProperty(t *testing.T) {
+	for _, second := range []string{"hooks", `h\u006foks`, "HOOKS"} {
+		for _, a := range []string{"true", "false", "null"} {
+			for _, b := range []string{"true", "false", "null"} {
+				features := fmt.Sprintf(`{"hooks":%s,"%s":%s}`, a, second, b)
+				cfg := codexConfigRead{Config: map[string]json.RawMessage{"features": json.RawMessage(features)}}
+				_, share, _ := poolConfigFingerprint(cfg, json.RawMessage(`{"requirements":null}`))
+				if share {
+					t.Fatalf("shared a config with ambiguous hook evidence: %s", features)
+				}
+			}
+		}
+	}
+}

@@ -270,8 +270,21 @@ func (h *claudeModelHook) gateEpoch() (uint64, bool) {
 	return h.routeEpoch, h.pid.Load() > 1 && !h.order.uncertain && h.order.pending == nil
 }
 
+func (h *claudeModelHook) payloadTicket() (uint64, <-chan struct{}, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.epochChanged == nil {
+		h.epochChanged = make(chan struct{})
+	}
+	return h.routeEpoch, h.epochChanged, h.pid.Load() > 1 && !h.order.uncertain && h.order.pending == nil
+}
+
 func (h *claudeModelHook) breakFlightsLocked() {
 	h.routeEpoch++
+	if h.epochChanged != nil {
+		close(h.epochChanged)
+		h.epochChanged = nil
+	}
 	for _, cancel := range h.flights {
 		cancel()
 	}
@@ -333,51 +346,115 @@ func strictClaudeOperation(messages, countReceipt string, count, beta bool) (str
 // Project only the selected provider's verified integer result. No
 // estimate, cross-provider fallback, error text, or unbounded response body.
 type claudeCountProjection struct {
-	Input    int64  `json:"input_tokens"`
-	Original *int64 `json:"original_input_tokens,omitempty"`
+	Input   int64           `json:"input_tokens"`
+	Context json.RawMessage `json:"context_management,omitempty"`
+}
+
+func strictCountFields(body []byte, limit int) (map[string]json.RawMessage, bool) {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	first, err := dec.Token()
+	if err != nil || first != json.Delim('{') {
+		return nil, false
+	}
+	fields := make(map[string]json.RawMessage, limit)
+	for dec.More() {
+		token, err := dec.Token()
+		k, ok := token.(string)
+		if err != nil || !ok || len(fields) >= limit || fields[k] != nil {
+			return nil, false
+		}
+		var raw json.RawMessage
+		if dec.Decode(&raw) != nil {
+			return nil, false
+		}
+		fields[k] = raw
+	}
+	last, err := dec.Token()
+	if err != nil || last != json.Delim('}') {
+		return nil, false
+	}
+	_, err = dec.Token()
+	return fields, err == io.EOF
 }
 
 func strictCountResult(body []byte) (claudeCountProjection, bool) {
 	bad := claudeCountProjection{}
-	if len(body) > 64<<10 || !utf8.Valid(body) {
+	if len(body) > 16<<10 || !utf8.Valid(body) {
 		return bad, false
 	}
-	dec := json.NewDecoder(bytes.NewReader(body))
-	first, err := dec.Token()
-	if err != nil || first != json.Delim('{') {
+	fields, ok := strictCountFields(body, 2)
+	if !ok {
 		return bad, false
 	}
-	var out claudeCountProjection
-	have := false
-	for dec.More() {
-		token, err := dec.Token()
-		k, ok := token.(string)
-		if err != nil || !ok || !(k == "input_tokens" && !have || k == "original_input_tokens" && out.Original == nil) {
-			return bad, false
-		}
-		var raw json.RawMessage
-		if dec.Decode(&raw) != nil {
-			return bad, false
-		}
-		num, err := strconv.ParseInt(string(raw), 10, 64)
-		if err != nil || num < 0 {
-			return bad, false
-		}
-		if k == "input_tokens" {
-			out.Input = num
-			have = true
+	num, err := strconv.ParseInt(string(fields["input_tokens"]), 10, 64)
+	if err != nil || num < 0 {
+		return bad, false
+	}
+	out := claudeCountProjection{Input: num}
+	if raw := fields["context_management"]; raw != nil {
+		if bytes.Equal(raw, []byte("null")) {
+			out.Context = []byte("null")
 		} else {
-			out.Original = &num
+			meta, ok := strictCountFields(raw, 1)
+			if !ok {
+				return bad, false
+			}
+			before, err := strconv.ParseInt(string(meta["original_input_tokens"]), 10, 64)
+			if err != nil || before < 0 {
+				return bad, false
+			}
+			out.Context, _ = json.Marshal(map[string]int64{"original_input_tokens": before})
 		}
-	}
-	last, err := dec.Token()
-	if err != nil || last != json.Delim('}') || !have {
-		return bad, false
-	}
-	if _, err = dec.Token(); err != io.EOF {
+	} else if len(fields) != 1 {
 		return bad, false
 	}
 	return out, true
+}
+
+// Queue authenticated headers, never a waiting request body. An ordinary
+// /context fan-out must not steal the last foreground Messages slot. Changing
+// the selection wakes all old waiters even while upstream responses are held.
+func (h *claudeModelHook) reservePayload(ctx context.Context, count bool, changed <-chan struct{}) (func(), int) {
+	if ctx.Err() != nil {
+		return nil, http.StatusRequestTimeout
+	}
+	if !count {
+		select {
+		case h.slots <- struct{}{}:
+			return func() { <-h.slots }, 0
+		default:
+			return nil, http.StatusTooManyRequests
+		}
+	}
+	select {
+	case h.countQueue <- struct{}{}:
+	default:
+		return nil, http.StatusTooManyRequests
+	}
+	t := time.NewTimer(5 * time.Second)
+	defer t.Stop()
+	wait := func(slots chan struct{}) int {
+		select {
+		case slots <- struct{}{}:
+			return 0
+		case <-changed:
+			return http.StatusConflict
+		case <-ctx.Done():
+			return http.StatusRequestTimeout
+		case <-t.C:
+			return http.StatusTooManyRequests
+		}
+	}
+	if code := wait(h.countParallel); code != 0 {
+		<-h.countQueue
+		return nil, code
+	}
+	if code := wait(h.slots); code != 0 {
+		<-h.countParallel
+		<-h.countQueue
+		return nil, code
+	}
+	return func() { <-h.slots; <-h.countParallel; <-h.countQueue }, 0
 }
 
 func strictCountFailure(w http.ResponseWriter, status int) {
@@ -411,15 +488,18 @@ func (h *claudeModelHook) serveAPI(w http.ResponseWriter, r *http.Request) {
 		claudeGuardError(w, http.StatusUnsupportedMediaType)
 		return
 	}
-	select {
-	case h.slots <- struct{}{}:
-		defer func() { <-h.slots }()
-	default:
-		claudeGuardError(w, http.StatusTooManyRequests)
+	epoch, changed, ok := h.payloadTicket()
+	if !ok {
+		claudeGuardError(w, http.StatusConflict)
 		return
 	}
-	epoch, ok := h.gateEpoch()
-	if !ok {
+	release, status := h.reservePayload(r.Context(), count, changed)
+	if status != 0 {
+		claudeGuardError(w, status)
+		return
+	}
+	defer release()
+	if fresh, ok := h.gateEpoch(); !ok || fresh != epoch {
 		claudeGuardError(w, http.StatusConflict)
 		return
 	}
@@ -490,7 +570,7 @@ func (h *claudeModelHook) serveAPI(w http.ResponseWriter, r *http.Request) {
 			strictCountFailure(w, code)
 			return
 		}
-		b, err := io.ReadAll(io.LimitReader(res.Body, (64<<10)+1))
+		b, err := io.ReadAll(io.LimitReader(res.Body, (16<<10)+1))
 		if err != nil {
 			strictCountFailure(w, http.StatusBadGateway)
 			return

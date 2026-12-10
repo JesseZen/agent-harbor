@@ -21,7 +21,7 @@ build_magpie() (
   cd "$work/source"
   export GIT_INDEX_FILE="$work/index"
   git --git-dir="$source_cache" --work-tree="$work/source" checkout --quiet "$magpie_source" -- .
-  for patch in magpie-caller-only magpie-profile-isolation magpie-responses-lite magpie-antigravity-isolation magpie-caller-websocket; do
+  for patch in magpie-caller-only magpie-profile-isolation magpie-responses-lite magpie-antigravity-isolation magpie-caller-websocket magpie-strict-messages; do
     git --git-dir="$source_cache" --work-tree="$work/source" apply "$repository/docs/$patch.patch"
   done
   GOWORK=off CGO_ENABLED=0 go build -tags nogui -trimpath -buildvcs=false \

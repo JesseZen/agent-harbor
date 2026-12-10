@@ -1,0 +1,636 @@
+diff --git a/internal/gateway/gateway.go b/internal/gateway/gateway.go
+index bfd5ae5..67d6044 100644
+--- a/internal/gateway/gateway.go
++++ b/internal/gateway/gateway.go
+@@ -1136,7 +1136,7 @@ func (s *Server) routes() *routeMux {
+ 	// Claude Desktop's third-party gateway looks for one here before it
+ 	// takes the address
+ 	mux.HandleFunc("GET /api/hello", func(w http.ResponseWriter, r *http.Request) {
+-		writeJSON(w, 200, map[string]any{"name": "magpie", "version": Version, "codex_caller_only": settings.CodexCallerOnly(), "codex_caller_websocket": settings.CodexCallerWebSocket(), "codex_profile_isolation": settings.CodexCallerOnly(), "codex_responses_lite": true, "antigravity_isolation": settings.AntigravityIsolation(), "no_account_discovery": settings.AccountDiscoveryOff()})
++		writeJSON(w, 200, map[string]any{"name": "magpie", "version": Version, "codex_caller_only": settings.CodexCallerOnly(), "codex_caller_websocket": settings.CodexCallerWebSocket(), "codex_profile_isolation": settings.CodexCallerOnly(), "codex_responses_lite": true, "antigravity_isolation": settings.AntigravityIsolation(), "no_account_discovery": settings.AccountDiscoveryOff(), "harbor_strict_messages_v1": true})
+ 	})
+ 	// the Ollama API's model routes, for a client that takes a custom
+ 	// endpoint only as an Ollama server (ollama.go)
+@@ -1223,6 +1223,8 @@ func (s *Server) routes() *routeMux {
+ 	mux.HandleFunc("POST /responses/compact", s.responsesCompact)
+ 	mux.HandleFunc("GET /v1/responses", s.responsesOverHTTP)
+ 	mux.HandleFunc("GET /responses", s.responsesOverHTTP)
++	mux.HandleFunc("POST "+harborStrictMessagesPath, s.harborStrictMessages)
++	mux.HandleFunc("GET "+harborStrictModelsPath, s.harborStrictModels)
+ 	mux.HandleFunc("POST /v1/messages", keepsSignIn(s.handle(provider.Anthropic)))
+ 	mux.HandleFunc("POST /messages", keepsSignIn(s.handle(provider.Anthropic)))
+ 	mux.HandleFunc("POST /v1/systemone", s.serveSystemOne)
+diff --git a/internal/gateway/harbor_strict.go b/internal/gateway/harbor_strict.go
+new file mode 100644
+index 0000000..d7df0c7
+--- /dev/null
++++ b/internal/gateway/harbor_strict.go
+@@ -0,0 +1,298 @@
++package gateway
++
++// A deliberately separate, opt-in endpoint for a single authenticated Harbor
++// request. Never call handle, forward, nativeAny, provider.Resolve, a discovery
++// endpoint or an auxiliary router here. An older Magpie gives this path a 404.
++import (
++	"bytes"
++	"crypto/hmac"
++	"crypto/rand"
++	"crypto/sha256"
++	"encoding/hex"
++	"encoding/json"
++	"io"
++	"net"
++	"net/http"
++	"net/url"
++	"os"
++	"regexp"
++	"sort"
++	"strings"
++	"sync"
++	"time"
++
++	"github.com/yetone/magpie/internal/access"
++	"github.com/yetone/magpie/internal/plugin"
++	"github.com/yetone/magpie/internal/provider"
++)
++
++const harborStrictMessagesPath = "/harbor/strict/v1/messages"
++const harborStrictModelsPath = "/harbor/strict/v1/models"
++const harborStrictTokenHeader = "X-Harbor-Strict-Route"
++
++type harborStrictRoute struct{ id, model, address, key string }
++
++var harborStrictSecret = sync.OnceValue(func() []byte {
++	b := make([]byte, 32)
++	rand.Read(b)
++	return b
++})
++
++// Non-secret evidence a workspace can retain across gateway restarts. Does
++// not authenticate a POST, and does not claim a stable downstream account.
++func (p harborStrictRoute) binding() string {
++	b, _ := json.Marshal([]string{"harbor-strict-binding-v1", p.id, p.model, p.address})
++	sum := sha256.Sum256(b)
++	return hex.EncodeToString(sum[:])
++}
++
++func (p harborStrictRoute) token() string {
++	m := hmac.New(sha256.New, harborStrictSecret())
++	// JSON array encoding is unambiguous even for a user-provided API key.
++	b, _ := json.Marshal([]string{"harbor-strict-messages-v1", p.id, p.model, p.address, p.key})
++	m.Write(b)
++	return hex.EncodeToString(m.Sum(nil))
++}
++
++var harborStrictName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9.+_-]{0,159}$`)
++
++func harborStrictConcrete(s string) bool {
++	if !harborStrictName.MatchString(s) {
++		return false
++	}
++	switch strings.ToLower(s) {
++	case "auto", "automatic", "default", "group", "router", "antigravity":
++		return false
++	}
++	return true
++}
++
++// Read the CURRENT file, never its .bak, a discovery cache, a plugin account,
++// an auto-group, a fallback or a provider's previous name. Unknown policy or
++// transport settings make the provider ineligible; they must not be bypassed.
++func harborStrictRoutes(r *http.Request) (map[string]harborStrictRoute, bool) {
++	who := access.Caller(r.Context())
++	if !harborStrictCaller(r, who) || redactionWantedFor(r.Context()) || middlewareWanted() || plugin.HasGateway() || provider.DisabledUnknown() {
++		return nil, false
++	}
++	f, err := os.Open(provider.Path())
++	if err != nil {
++		return nil, false
++	}
++	defer f.Close()
++	const limit = 8 << 20
++	b, err := io.ReadAll(io.LimitReader(f, limit+1))
++	var cfg struct{ Providers []json.RawMessage }
++	if err != nil || len(b) > limit || json.Unmarshal(b, &cfg) != nil {
++		return nil, false
++	}
++	rows := map[string]harborStrictRoute{}
++	ids := map[string]int{}
++	for _, raw := range cfg.Providers {
++		var fields map[string]json.RawMessage
++		var p provider.Provider
++		if json.Unmarshal(raw, &p) != nil || json.Unmarshal(raw, &fields) != nil {
++			return nil, false
++		}
++		ids[p.ID]++
++		// This endpoint supports only a single, manually configured native
++		// Anthropic API key. Alternatives may be present: we never read or
++		// dispatch them. A disabled provider or non-default behavior that
++		// cannot be honored without ordinary routing must instead be refused.
++		if !harborStrictConcrete(p.ID) || p.ID != strings.ToLower(p.ID) || p.Key == "" || p.Anthropic == "" ||
++			p.Off || p.Hidden || p.Unlisted || p.NoModels || p.IsRemoteMagpie() || p.IsVertex() ||
++			(p.KeyProtocol != "" && p.KeyProtocol != provider.Anthropic) {
++			continue
++		}
++		supported := true
++		for k := range fields {
++			switch k {
++			case "id", "name", "icon", "iconFrom", "key", "keyName", "keyProtocol", "anthropic", "chat", "responses", "baseAPI", "models", "contexts",
++				"catalog", "website", "keysUrl", "fallback", "off", "unlisted", "hidden", "noModels", "family", "was", "gave", "pickedFrom", "delisted", "delistedAt":
++			default:
++				supported = false
++			}
++		}
++		u, err := url.Parse(p.Anthropic)
++		if !supported || err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
++			u.RawPath != "" || strings.Contains(u.Path, "\\") || (u.Scheme != "https" && !(u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback())) {
++			continue
++		}
++		badPath := false
++		for _, part := range strings.Split(u.Path, "/") {
++			if part == "." || part == ".." {
++				badPath = true
++			}
++		}
++		if badPath {
++			continue
++		}
++		u.Path = strings.TrimRight(u.Path, "/") + "/v1/messages"
++		counts := map[string]int{}
++		for _, m := range p.Models {
++			counts[m]++
++		}
++		for _, m := range p.Models {
++			id := p.ID + "/" + m
++			if !harborStrictConcrete(m) || counts[m] != 1 || provider.UpstreamNameAsIn(wiresOf(r.Context()), p.ID, m, p.SentIDAt(m, "")) != m {
++				continue
++			}
++			if _, off := modelOff(p, m, id); off {
++				continue
++			}
++			rows[id] = harborStrictRoute{p.ID, m, u.String(), p.Key}
++		}
++	}
++	for k, p := range rows {
++		if ids[p.id] != 1 {
++			delete(rows, k)
++		}
++	}
++	return rows, true
++}
++
++func harborStrictCaller(r *http.Request, who access.Identity) bool {
++	// Named GW keys are authenticated by the ordinary pairing of lanGuard
++	// and callerGuard. Never broaden one with restrictions/aliases. Local
++	// placeholder access has the same loopback + non-proxied trust boundary.
++	if who.KeyID == "" && (!local(r) || callerKey(r) != "magpie-local") {
++		return false
++	}
++	for p := &who; p != nil; p = p.Issuer {
++		if nativeHeld(*p) || p.ReadOnly || p.Browser || p.Group != "" || len(p.Aliases) > 0 || p.Routing != "" || p.ServiceTier != "" {
++			return false
++		}
++	}
++	return true
++}
++
++func (s *Server) harborStrictModels(w http.ResponseWriter, r *http.Request) {
++	rows, ok := harborStrictRoutes(r)
++	if !ok || r.URL.RawQuery != "" {
++		writeError(w, provider.Anthropic, 403, "strict model list unavailable")
++		return
++	}
++	type entry struct {
++		ID      string `json:"id"`
++		Object  string `json:"object"`
++		Token   string `json:"harbor_route_token"`
++		Binding string `json:"harbor_route_binding"`
++	}
++	out := make([]entry, 0, len(rows))
++	for id, p := range rows {
++		out = append(out, entry{id, "model", p.token(), p.binding()})
++	}
++	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
++	w.Header().Set("Cache-Control", "no-store")
++	writeJSON(w, 200, map[string]any{"object": "list", "data": out})
++}
++
++// No environment proxy, custom dialer, alternate route, plugin, follow-up or
++// redirect. No upstream Location/auth/cookies are exposed for a client retry.
++var harborStrictHTTP = &http.Client{Transport: &http.Transport{Proxy: nil,
++	DialContext:         (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
++	TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 90 * time.Second,
++	IdleConnTimeout: 30 * time.Second, MaxIdleConns: 32, ForceAttemptHTTP2: true},
++	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
++
++func (s *Server) harborStrictMessages(w http.ResponseWriter, r *http.Request) {
++	fail := func(status int) { writeError(w, provider.Anthropic, status, "strict route refused or unavailable") }
++	// Reject unknown endpoints/query flags. Claude's only supported optional
++	// query is its standard messages beta= flag; it cannot select a host.
++	if r.URL.RawQuery != "" && r.URL.RawQuery != "beta=true" {
++		fail(400)
++		return
++	}
++	if !harborStrictCaller(r, access.Caller(r.Context())) {
++		fail(403)
++		return
++	}
++	data, ok := s.readRequestBody(w, r, provider.Anthropic, 16<<20)
++	if !ok {
++		return
++	}
++	var obj map[string]json.RawMessage
++	var id string
++	if json.Unmarshal(data, &obj) != nil || json.Unmarshal(obj["model"], &id) != nil || id == "" {
++		fail(400)
++		return
++	}
++	for k := range obj {
++		if strings.EqualFold(k, "model") && k != "model" {
++			fail(400)
++			return
++		}
++	}
++	rows, ok := harborStrictRoutes(r)
++	p, found := rows[id]
++	tokens := r.Header.Values(harborStrictTokenHeader)
++	if !ok || !found || len(tokens) != 1 || !hmac.Equal([]byte(tokens[0]), []byte(p.token())) {
++		fail(403)
++		return
++	}
++	c := candidate{p: provider.Provider{ID: p.id}, model: p.model, rest: p.id}
++	if _, held := restedUntil(c); held {
++		fail(429)
++		return
++	}
++	obj["model"], _ = json.Marshal(p.model)
++	body, err := json.Marshal(obj)
++	if err != nil {
++		fail(400)
++		return
++	}
++	at := p.address
++	if r.URL.RawQuery != "" {
++		at += "?beta=true"
++	}
++	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, at, bytes.NewReader(body))
++	if err != nil {
++		fail(502)
++		return
++	}
++	req.GetBody = nil
++	req.Header.Set("Content-Type", "application/json")
++	req.Header.Set("X-Api-Key", p.key)
++	for _, k := range []string{"Accept", "Anthropic-Version", "Anthropic-Beta"} {
++		if v := r.Header.Get(k); v != "" {
++			req.Header.Set(k, v)
++		}
++	}
++	if req.Header.Get("Anthropic-Version") == "" {
++		req.Header.Set("Anthropic-Version", "2023-06-01")
++	}
++	res, err := harborStrictHTTP.Do(req)
++	if err != nil {
++		fail(502)
++		return
++	}
++	defer res.Body.Close()
++	if res.StatusCode < 200 || res.StatusCode >= 300 {
++		status := res.StatusCode
++		if status < 400 || status > 599 {
++			status = 502
++		}
++		fail(status)
++		return
++	}
++	for _, h := range []string{"Content-Type", "Cache-Control", "X-Request-Id"} {
++		if v := res.Header.Get(h); v != "" {
++			w.Header().Set(h, v)
++		}
++	}
++	w.WriteHeader(res.StatusCode)
++	rc := http.NewResponseController(w)
++	buf := make([]byte, 32<<10)
++	for {
++		n, e := res.Body.Read(buf)
++		if n > 0 {
++			if _, wr := w.Write(buf[:n]); wr != nil {
++				return
++			}
++			_ = rc.Flush()
++		}
++		if e != nil {
++			return
++		}
++	}
++}
+diff --git a/internal/gateway/harbor_strict_test.go b/internal/gateway/harbor_strict_test.go
+new file mode 100644
+index 0000000..b2ccf5f
+--- /dev/null
++++ b/internal/gateway/harbor_strict_test.go
+@@ -0,0 +1,209 @@
++package gateway
++
++import (
++	"encoding/json"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"strings"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/yetone/magpie/internal/access"
++	"github.com/yetone/magpie/internal/provider"
++)
++
++func TestHarborStrictExactMessagesAndNoFallback(t *testing.T) {
++	for _, k := range []string{"HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR"} {
++		t.Setenv(k, t.TempDir())
++	}
++	t.Setenv("MAGPIE_NO_ACCOUNTS", "1")
++	t.Setenv("MAGPIE_ANTIGRAVITY_ISOLATION", "1")
++	var a, b atomic.Int32
++	var status atomic.Int32
++	const model = "same-claude-model"
++	const content = `{"role":"user","content":"harmless test marker"}`
++	success := func(w http.ResponseWriter) {
++		w.Header().Set("Content-Type", "application/json")
++		w.Write([]byte(`{"id":"m","type":"message","role":"assistant","model":"same-claude-model","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`))
++	}
++	spare := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { b.Add(1); success(w) }))
++	defer spare.Close()
++	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		a.Add(1)
++		if r.URL.Path != "/v1/messages" || r.Header.Get(harborStrictTokenHeader) != "" {
++			t.Error("wrong endpoint or leaked receipt")
++			w.WriteHeader(400)
++			return
++		}
++		var body struct{ Model string }
++		if json.NewDecoder(r.Body).Decode(&body) != nil || body.Model != model {
++			t.Error("not the concrete wire model")
++			w.WriteHeader(400)
++			return
++		}
++		if status.Load() == 307 {
++			w.Header().Set("Location", spare.URL+"/v1/messages")
++			w.WriteHeader(307)
++			return
++		}
++		if status.Load() == 429 {
++			w.Header().Set("Content-Type", "application/json")
++			w.WriteHeader(429)
++			w.Write([]byte(`{"type":"error","error":{"type":"rate_limit_error","message":"rate limit reached"}}`))
++			return
++		}
++		success(w)
++	}))
++	defer primary.Close()
++	pid, qid := "strict-test-a", "strict-test-b"
++	table := func(url, key string, extra bool) {
++		t.Helper()
++		providers := []map[string]any{{"id": pid, "name": "A", "key": key, "anthropic": url, "models": []string{model}, "fallback": []string{qid + "/" + model}}, {"id": qid, "name": "B", "key": "fixture-b", "anthropic": spare.URL, "models": []string{model}}}
++		if extra {
++			providers = append(providers, map[string]any{"id": pid, "name": "unreviewed duplicate id", "key": "x", "anthropic": spare.URL, "models": []string{model}})
++		}
++		bytes, err := json.Marshal(map[string]any{"providers": providers})
++		if err != nil {
++			t.Fatal(err)
++		}
++		if err = os.MkdirAll(filepath.Dir(provider.Path()), 0700); err != nil {
++			t.Fatal(err)
++		}
++		if err = os.WriteFile(provider.Path(), bytes, 0600); err != nil {
++			t.Fatal(err)
++		}
++	}
++	table(primary.URL, "fixture-a", false)
++	h := New().Handler()
++	call := func(method, path, id, token, key string, as *access.Identity) *httptest.ResponseRecorder {
++		t.Helper()
++		body := `{"model":"` + id + `","max_tokens":64,"messages":[` + content + `]}`
++		r := httptest.NewRequest(method, path, strings.NewReader(body))
++		r.RemoteAddr = "127.0.0.1:14433"
++		r.Header.Set("Content-Type", "application/json")
++		r.Header.Set("Anthropic-Version", "2023-06-01")
++		if key != "" {
++			r.Header.Set("Authorization", "Bearer "+key)
++		}
++		if token != "" {
++			r.Header.Set(harborStrictTokenHeader, token)
++		}
++		if as != nil {
++			r = r.WithContext(access.WithIdentity(r.Context(), *as))
++		}
++		w := httptest.NewRecorder()
++		h.ServeHTTP(w, r)
++		return w
++	}
++	type entry struct {
++		ID      string
++		Token   string `json:"harbor_route_token"`
++		Binding string `json:"harbor_route_binding"`
++	}
++	get := func() map[string]entry {
++		w := call("GET", harborStrictModelsPath, "", "", "magpie-local", nil)
++		var doc struct{ Data []entry }
++		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &doc) != nil {
++			t.Fatalf("strict catalog status %d", w.Code)
++		}
++		rows := map[string]entry{}
++		for _, r := range doc.Data {
++			if len(r.Token) != 64 || len(r.Binding) != 64 {
++				t.Fatal("missing route binding")
++			}
++			rows[r.ID] = r
++		}
++		return rows
++	}
++	aID, bID := pid+"/"+model, qid+"/"+model
++	rows := get()
++	if len(rows) != 2 {
++		t.Fatalf("expected two distinct explicit routes, got %d", len(rows))
++	}
++	post := func(id, token string) int {
++		return call("POST", harborStrictMessagesPath, id, token, "magpie-local", nil).Code
++	}
++	for _, p := range []struct {
++		id, token string
++		ok        bool
++	}{{aID, rows[aID].Token, true}, {aID, rows[bID].Token, false}, {bID, rows[aID].Token, false}, {aID, "", false}, {model, rows[aID].Token, false}, {"group/" + model, rows[aID].Token, false}} {
++		if (post(p.id, p.token) == 200) != p.ok {
++			t.Fatal("selector/token admission mismatch")
++		}
++	}
++	if a.Load() != 1 || b.Load() != 0 {
++		t.Fatal("cross-provider positive or denied request reached upstream")
++	}
++	if w := call("POST", harborStrictMessagesPath+"/count_tokens", aID, rows[aID].Token, "magpie-local", nil); w.Code != 404 {
++		t.Fatal("unsupported path unexpectedly served")
++	}
++	for _, who := range []access.Identity{{KeyID: "fixture", ReadOnly: true}, {KeyID: "fixture", Models: []string{aID}}, {KeyID: "fixture", Group: "confined"}} {
++		if w := call("POST", harborStrictMessagesPath, aID, rows[aID].Token, "", &who); w.Code != 403 {
++			t.Fatal("restricted caller was not refused")
++		}
++	}
++	if w := call("POST", harborStrictMessagesPath, aID, rows[aID].Token, "", nil); w.Code != 403 {
++		t.Fatal("anonymous strict request accepted")
++	}
++	for _, code := range []int32{429, 307} {
++		status.Store(code)
++		before := a.Load()
++		rc := post(aID, rows[aID].Token)
++		if rc != int(code) && !(code == 307 && rc == 502) || code == 307 && rc != 502 || a.Load() != before+1 || b.Load() != 0 {
++			t.Fatalf("status %d: strict got %d or made a second dispatch", code, rc)
++		}
++	}
++	// A circuit opened before the dispatch must not send even to the primary.
++	restingUntil.Lock()
++	restingUntil.m[pid] = time.Now().Add(time.Minute)
++	restingUntil.Unlock()
++	before := a.Load()
++	rc := post(aID, rows[aID].Token)
++	restingUntil.Lock()
++	delete(restingUntil.m, pid)
++	restingUntil.Unlock()
++	if rc != 429 || a.Load() != before || b.Load() != 0 {
++		t.Fatal("open circuit did not refuse before dispatch")
++	}
++	// An ordinary Messages request still follows the configured alternative.
++	status.Store(429)
++	before = a.Load()
++	w := call("POST", "/v1/messages", aID, "", "magpie-local", nil)
++	if w.Code != 200 || a.Load() <= before || b.Load() == 0 {
++		t.Fatalf("ordinary fallback control did not cross: status=%d, primary %d, spare %d", w.Code, a.Load()-before, b.Load())
++	}
++	// Rebind, key rotation, rename/removal, and duplicate provider ids invalidate
++	// the old token even when the user-visible provider/model text is identical.
++	beforeB := b.Load()
++	table(spare.URL, "fixture-a", false)
++	if post(aID, rows[aID].Token) == 200 || b.Load() != beforeB {
++		t.Fatal("old origin token admitted")
++	}
++	changed := get()[aID]
++	if changed.Binding == rows[aID].Binding || changed.Token == rows[aID].Token {
++		t.Fatal("origin change not reflected")
++	}
++	table(spare.URL, "rotated-fixture", false)
++	rotated := get()[aID]
++	if rotated.Binding != changed.Binding || rotated.Token == changed.Token || post(aID, changed.Token) == 200 || b.Load() != beforeB {
++		t.Fatal("key rotation or stable no-secret binding failed")
++	}
++	table(spare.URL, "rotated-fixture", true)
++	if _, ok := get()[aID]; ok || post(aID, rotated.Token) == 200 || b.Load() != beforeB {
++		t.Fatal("ambiguous provider id accepted")
++	}
++}
++
++func TestHarborStrictConcreteNames(t *testing.T) {
++	for _, s := range []string{"", "default", "AUTO", "group", "antigravity", "p/other", "a?key=x", "any*", "../x", "needs space"} {
++		if harborStrictConcrete(s) {
++			t.Fatal("nonconcrete choice admitted")
++		}
++	}
++	if !harborStrictConcrete("claude-opus-5-5") {
++		t.Fatal("valid concrete id refused")
++	}
++}
+diff --git a/internal/gateway/key_slots.go b/internal/gateway/key_slots.go
+index 575b75f..e79c77e 100644
+--- a/internal/gateway/key_slots.go
++++ b/internal/gateway/key_slots.go
+@@ -47,41 +47,42 @@ const (
+ // their key's MaxConcurrency, and how; every other route of routes() is in
+ // keySlotFree (key_slots_test.go).
+ var keySlotRoutes = map[string]keySlotKind{
+-	"POST /v1/chat/completions":     keySlotLazy,
+-	"POST /chat/completions":        keySlotLazy,
+-	"POST /v1/responses":            keySlotLazy,
+-	"POST /responses":               keySlotLazy,
+-	"POST /v1/responses/compact":    keySlotLazy,
+-	"POST /responses/compact":       keySlotLazy,
+-	"POST /v1/messages":             keySlotLazy,
+-	"POST /messages":                keySlotLazy,
+-	"POST /api/chat":                keySlotLazy,
+-	"POST /api/generate":            keySlotLazy,
+-	"POST /v1beta/models/{call...}": keySlotLazy,
+-	CodexPath + "/":                 keySlotLazy,
+-	"POST /v1/systemone":            keySlotEager,
+-	"POST /v1" + AlphaSearchPath:    keySlotEager,
+-	"POST " + AlphaSearchPath:       keySlotEager,
+-	"POST /v1/images/generations":   keySlotEager,
+-	"POST /images/generations":      keySlotEager,
+-	"POST /v1/images/edits":         keySlotEager,
+-	"POST /images/edits":            keySlotEager,
+-	"POST /v1/embeddings":           keySlotEager,
+-	"POST /embeddings":              keySlotEager,
+-	"POST /v1/rerank":               keySlotEager,
+-	"POST /rerank":                  keySlotEager,
+-	"POST /v1/decisions":            keySlotEager,
+-	"POST /decisions":               keySlotEager,
+-	"POST /v1/audio/transcriptions": keySlotEager,
+-	"POST /audio/transcriptions":    keySlotEager,
+-	"POST /v1/audio/translations":   keySlotEager,
+-	"POST /audio/translations":      keySlotEager,
+-	"POST /v1/audio/speech":         keySlotEager,
+-	"POST /audio/speech":            keySlotEager,
+-	"GET /v1/realtime":              keySlotEager, // a session holds its slot while it lasts
+-	"GET /realtime":                 keySlotEager,
+-	"POST /v1/videos":               keySlotEager,
+-	"POST /videos":                  keySlotEager,
++	"POST /v1/chat/completions":        keySlotLazy,
++	"POST /chat/completions":           keySlotLazy,
++	"POST /v1/responses":               keySlotLazy,
++	"POST /responses":                  keySlotLazy,
++	"POST /v1/responses/compact":       keySlotLazy,
++	"POST /responses/compact":          keySlotLazy,
++	"POST " + harborStrictMessagesPath: keySlotEager,
++	"POST /v1/messages":                keySlotLazy,
++	"POST /messages":                   keySlotLazy,
++	"POST /api/chat":                   keySlotLazy,
++	"POST /api/generate":               keySlotLazy,
++	"POST /v1beta/models/{call...}":    keySlotLazy,
++	CodexPath + "/":                    keySlotLazy,
++	"POST /v1/systemone":               keySlotEager,
++	"POST /v1" + AlphaSearchPath:       keySlotEager,
++	"POST " + AlphaSearchPath:          keySlotEager,
++	"POST /v1/images/generations":      keySlotEager,
++	"POST /images/generations":         keySlotEager,
++	"POST /v1/images/edits":            keySlotEager,
++	"POST /images/edits":               keySlotEager,
++	"POST /v1/embeddings":              keySlotEager,
++	"POST /embeddings":                 keySlotEager,
++	"POST /v1/rerank":                  keySlotEager,
++	"POST /rerank":                     keySlotEager,
++	"POST /v1/decisions":               keySlotEager,
++	"POST /decisions":                  keySlotEager,
++	"POST /v1/audio/transcriptions":    keySlotEager,
++	"POST /audio/transcriptions":       keySlotEager,
++	"POST /v1/audio/translations":      keySlotEager,
++	"POST /audio/translations":         keySlotEager,
++	"POST /v1/audio/speech":            keySlotEager,
++	"POST /audio/speech":               keySlotEager,
++	"GET /v1/realtime":                 keySlotEager, // a session holds its slot while it lasts
++	"GET /realtime":                    keySlotEager,
++	"POST /v1/videos":                  keySlotEager,
++	"POST /videos":                     keySlotEager,
+ 	// DeepSeek's chat page: a turn's rounds go through the Messages
+ 	// route's tries inside it (chatInner keeps the hold), and its speech
+ 	// asks a model before its handler begins (chatpage.go)
+diff --git a/internal/gateway/readonly_test.go b/internal/gateway/readonly_test.go
+index 5c8fd5d..e144538 100644
+--- a/internal/gateway/readonly_test.go
++++ b/internal/gateway/readonly_test.go
+@@ -49,7 +49,7 @@ var readOnlyRefused = []string{
+ 	"POST /v1/chat/completions", "POST /chat/completions",
+ 	"POST /v1/responses", "POST /responses", "GET /v1/responses", "GET /responses",
+ 	"POST /v1/responses/compact", "POST /responses/compact",
+-	"POST /v1/messages", "POST /messages", "POST /v1/systemone",
++	"POST " + harborStrictMessagesPath, "GET " + harborStrictModelsPath, "POST /v1/messages", "POST /messages", "POST /v1/systemone",
+ 	"POST /v1" + AlphaSearchPath, "POST " + AlphaSearchPath, "POST /v1/messages/count_tokens",
+ 	"POST /v1/images/generations", "POST /images/generations", "POST /v1/images/edits", "POST /images/edits",
+ 	"POST /v1/embeddings", "POST /embeddings", "POST /v1/rerank", "POST /rerank",

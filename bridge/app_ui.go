@@ -797,43 +797,59 @@ func adjacentTab(current, key string) string {
 	return ""
 }
 
+// Primary destinations are padded targets, separated by a real, inert gutter.
 func (p *uiPage) tabs(current, hover, focus string) {
-	x := 1
-	y := len(p.Lines)
-	line := ""
-	for _, a := range mainTabs {
-		label := a.Label
-		if p.Width < 76 {
-			if current != a.ID && focus != a.ID && focus != "nav:"+a.ID {
-				label = strings.Fields(a.Label)[0]
+	available := max(1, p.Width-2)
+	full := 0
+	for _, tab := range mainTabs {
+		full += ansi.StringWidth(tab.Label) + 2
+	}
+	gutter := "  "
+	if full+2*(len(mainTabs)-1) > available {
+		gutter = " "
+	}
+	compact := full+len(mainTabs)-1 > available
+	x, y := 1, len(p.Lines)
+	var line strings.Builder
+	for _, tab := range mainTabs {
+		label := tab.Label
+		focused := focus == tab.ID || focus == "nav:"+tab.ID
+		if compact && current != tab.ID && !focused {
+			label, _, _ = strings.Cut(label, " ")
+		}
+		width := ansi.StringWidth(label) + 2
+		if x > 1 {
+			if x-1+len(gutter)+width > available {
+				p.line(line.String())
+				line.Reset()
+				x, y = 1, len(p.Lines)
+			} else {
+				line.WriteString(gutter)
+				x += len(gutter)
 			}
 		}
-		text := " " + label + " "
-		if current == a.ID && colorOff() {
-			text = "[" + label + "]"
+		left, right := " ", " "
+		style := fg("key")
+		if current == tab.ID {
+			style = fg("ink").Background(lipgloss.Color(harborPalette["section"]))
+			if colorOff() {
+				left, right = "[", "]"
+			}
 		}
-		if focus == a.ID || focus == "nav:"+a.ID {
-			text = "›" + label + "‹"
+		if focused {
+			left, right = "›", "‹"
 		}
-		width := ansi.StringWidth(text)
-		if x+width > p.Width-1 {
-			p.line(line)
-			line = ""
-			x = 1
-			y = len(p.Lines)
+		if hover == tab.ID && current != tab.ID {
+			line.WriteString(paint(style, left) + paint(style.Underline(true), label) + paint(style, right))
+		} else {
+			line.WriteString(paint(style, left+label+right))
 		}
-		st := fg("key")
-		if current == a.ID {
-			st = fg("ink").Background(lipgloss.Color(harborPalette["section"]))
-		} else if hover == a.ID {
-			st = st.Underline(true)
-		}
-		line += paint(st, text)
-		p.hit("nav:"+a.ID, x, y, width, 1)
+		p.hit("nav:"+tab.ID, x, y, min(width, available), 1)
 		x += width
 	}
-	p.line(line)
+	p.line(line.String())
 }
+
 func actionHints(actions []uiAction) string {
 	out := []string{}
 	for _, a := range actions {

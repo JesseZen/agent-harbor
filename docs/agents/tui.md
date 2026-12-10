@@ -60,7 +60,8 @@ Choose the layout from the controls the user needs. A split page must never show
 
 | Input or element | Contract |
 | --- | --- |
-| Main tabs | `Left` / `Right` and `h` / `l` change pages. Keep all five targets visible and expand the current or focused tab's label on narrow screens. Profiles lives in Settings and remains reachable with `p`. |
+| Primary tabs | Give each top-level target one cell of padding on either side. Leave a neutral two-cell gutter between targets (one cell when constrained), never included in the hit region or the fill/underline. Use a filled selection or plain-text brackets. `Left` / `Right` and `h` / `l` change pages. Keep all five targets visible and expand the current or focused tab's label on narrow screens. Profiles lives in Settings and remains reachable with `p`. |
+| Secondary category tabs | Use `uiPage.categoryTabs` as in Extensions and Connections. Number the categories, bracket the active text, and underline **only the visible text** on hover, never the adjacent whitespace. `Tab` / `Shift+Tab` cycle; a number selects directly without changing the main tab or reloading the already active list. Text fields and modals keep their keys. Omit the right-aligned key hint before it would crowd a target. |
 | Row navigation | `Up` / `Down` and `k` / `j` move through active rows, fields or documents. Skip read-only form controls. |
 | `choiceRow` | `1` / `2` / `3` select the corresponding enabled choice and update its preview. `Enter` confirms the current choice. |
 | Mouse rows | The first click on an unfocused row moves the cursor. Clicking the focused row applies it. Stepper arrows, explicit segments and right-pane Options candidates apply directly. |

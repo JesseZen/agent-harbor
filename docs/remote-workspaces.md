@@ -43,8 +43,8 @@ agent-harbor
 ```
 
 You can also manage remote machines directly inside the Harbor popup under
-**Connections → Remote machines** (`m` toggles between Magpie gateways and
-Remote machines): inspect status, reconnect, remove local profiles, or press `a`
+**Connections → Remote machines**. Press `2` to select Remote machines directly,
+`1` for Magpie gateways, or `Tab` / `Shift+Tab` to cycle between them. Here you can inspect status, reconnect, remove local profiles, or press `a`
 to run the 3-step OpenSSH setup wizard (`~/.ssh/config` picker, preflight check
 with `cli status`, optional multi-CLI selection with Official / China mirror /
 local upload, and server download or local-download + SSH upload).

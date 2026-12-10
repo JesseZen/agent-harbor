@@ -127,7 +127,7 @@ func (m harborModel) connectionActions() []uiAction {
 	if m.race.webAccess != nil {
 		a = append(a, uiAction{ID: "race-access:dismiss", Label: "Dismiss link", Key: "esc"})
 	}
-	return append(a, uiAction{ID: "conn:s", Label: "Start Harbor-managed", Key: "s"}, uiAction{ID: "conn:x", Label: "Stop Harbor-managed", Key: "x"}, uiAction{ID: "conn:w", Label: "Harbor-managed web", Key: "w"}, uiAction{ID: "conn:m", Label: "Remote machines", Key: "m"})
+	return append(a, uiAction{ID: "conn:s", Label: "Start Harbor-managed", Key: "s"}, uiAction{ID: "conn:x", Label: "Stop Harbor-managed", Key: "x"}, uiAction{ID: "conn:w", Label: "Harbor-managed web", Key: "w"})
 }
 
 func (m harborModel) connectionPage() (uiPage, bool) {
@@ -267,8 +267,8 @@ func (m harborModel) connectionActivate(id string) (tea.Model, tea.Cmd) {
 	if id == "conn-sub:magpie" {
 		return m, nil
 	}
-	if id == "conn-sub:remote" || id == "conn:m" {
-		cmd := m.openRemoteMachines()
+	if id == "conn-sub:remote" {
+		cmd := m.selectConnectionsSection("remote-list")
 		return m, cmd
 	}
 	if strings.HasPrefix(id, "instance:") {

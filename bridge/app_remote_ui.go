@@ -7,43 +7,17 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// Render the 2-item sub-view bar directly under the main tabs on Connections.
+// Secondary navigation shares the same interaction and rendering as Extensions.
 func (p *uiPage) connectionsSubBar(active, hover string) {
-	magpieLabel, remoteLabel := "Magpie gateways", "Remote machines"
-	if p.Width < 68 {
-		magpieLabel, remoteLabel = "Gateways", "Remote"
+	tabs := []uiCategoryTab{
+		{id: "conn-sub:magpie", label: "1 Magpie gateways", active: active == "magpie", hovered: hover == "conn-sub:magpie"},
+		{id: "conn-sub:remote", label: "2 Remote machines", active: active == "remote", hovered: hover == "conn-sub:remote"},
 	}
-	items := []struct {
-		id, label string
-	}{
-		{"magpie", magpieLabel},
-		{"remote", remoteLabel},
+	gap := "  "
+	if categoryTabsWidth(tabs, gap) > p.Width-2 {
+		tabs[0].label, tabs[1].label, gap = "1 Gateways", "2 Remote", " "
 	}
-	y := len(p.Lines)
-	x := 1
-	line := ""
-	for i, item := range items {
-		if i > 0 {
-			sep := "  "
-			line += sep
-			x += len(sep)
-		}
-		text := " " + item.label + " "
-		if active == item.id && colorOff() {
-			text = "[" + item.label + "]"
-		}
-		st := fg("muted")
-		if active == item.id {
-			st = fg("brand").Bold(true).Underline(true)
-		} else if hover == "conn-sub:"+item.id {
-			st = fg("text").Underline(true)
-		}
-		w := ansi.StringWidth(text)
-		line += paint(st, text)
-		p.hit("conn-sub:"+item.id, x, y, w, 1)
-		x += w
-	}
-	p.line(line)
+	p.categoryTabs(tabs, gap, "(Tab / 1-2)")
 }
 
 func remoteStatusGlyph(status string, enabled bool) (glyph, label, role string) {
@@ -106,10 +80,7 @@ func (m harborModel) remoteListActions() []uiAction {
 			uiAction{ID: "remote-act:d", Label: "Remove", Key: "d"},
 		)
 	}
-	actions = append(actions,
-		uiAction{ID: "remote-act:r", Label: "Refresh", Key: "r"},
-		uiAction{ID: "remote-act:m", Label: "Gateways", Key: "m"},
-	)
+	actions = append(actions, uiAction{ID: "remote-act:r", Label: "Refresh", Key: "r"})
 	return actions
 }
 

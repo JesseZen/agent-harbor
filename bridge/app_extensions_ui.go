@@ -1436,102 +1436,47 @@ func (m harborModel) renderExtScopeBar(p *uiPage) {
 }
 
 func (m harborModel) renderExtCategoryBar(p *uiPage) {
-	y := len(p.Lines)
-	maxW := max(1, p.Width-2)
-	wide := p.Width >= 90
 	active := m.activeExtCategory()
-
-	type catSeg struct {
-		cat   extensionCategory
-		text  string
-		style lipgloss.Style
+	wide := p.Width >= 90
+	start := 1
+	if wide {
+		start = 0
 	}
-	buildSegs := func(mode int) ([]catSeg, string) {
-		gap := "  "
-		if mode > 0 {
-			gap = " "
+	for mode := start; mode <= 3; mode++ {
+		gap := " "
+		if mode == 0 {
+			gap = "  "
 		}
-		segs := make([]catSeg, 0, len(allExtensionCategories))
+		tabs := make([]uiCategoryTab, 0, len(allExtensionCategories))
 		for _, c := range allExtensionCategories {
-			label := c.Label()
-			if mode > 0 {
-				label = c.ShortLabel()
+			label := c.ShortLabel()
+			if mode == 0 {
+				label = c.Label()
 			}
 			text := fmt.Sprintf("%d %s", c.Number(), label)
 			switch mode {
+			case 0:
+				if n, ok := m.extCategoryCount(c); ok {
+					text += fmt.Sprintf(" %d", n)
+				}
 			case 2:
 				text = label
 			case 3:
 				text = fmt.Sprintf("%d %c", c.Number(), label[0])
 			}
-			if mode == 0 {
-				if cnt, ok := m.extCategoryCount(c); ok {
-					text = fmt.Sprintf("%d %s %d", c.Number(), label, cnt)
-				}
-			}
-			if c == active {
-				text = "[" + text + "]"
-			}
-			st := fg("muted")
-			if c == active {
-				st = fg("brand").Bold(true)
-			} else if m.extHovered("ext:cat:" + string(c)) {
-				st = fg("text").Underline(true)
-			}
-			segs = append(segs, catSeg{cat: c, text: text, style: st})
+			id := "ext:cat:" + string(c)
+			tabs = append(tabs, uiCategoryTab{id: id, label: text, active: c == active, hovered: m.extHovered(id)})
 		}
-		return segs, gap
-	}
-
-	mode := 1
-	if wide {
-		mode = 0
-	}
-	segs, gap := buildSegs(mode)
-	totalW := func(ss []catSeg, g string) int {
-		w := 0
-		for i, s := range ss {
-			if i > 0 {
-				w += ansi.StringWidth(g)
-			}
-			w += ansi.StringWidth(s.text)
+		if mode != 3 && categoryTabsWidth(tabs, gap) > p.Width-2 {
+			continue
 		}
-		return w
-	}
-	if totalW(segs, gap) > maxW && mode == 0 {
-		mode = 1
-		segs, gap = buildSegs(1)
-	}
-	if totalW(segs, gap) > maxW {
-		segs, gap = buildSegs(2)
-	}
-	if totalW(segs, gap) > maxW {
-		segs, gap = buildSegs(3)
-	}
-
-	var b strings.Builder
-	x := 1
-	for i, s := range segs {
-		if i > 0 {
-			b.WriteString(gap)
-			x += ansi.StringWidth(gap)
+		hint := ""
+		if wide {
+			hint = "(Tab / 1-5)"
 		}
-		w := ansi.StringWidth(s.text)
-		b.WriteString(paint(s.style, s.text))
-		if x < 1+maxW {
-			p.hit("ext:cat:"+string(s.cat), x, y, min(w, max(0, 1+maxW-x)), 1)
-		}
-		x += w
+		p.categoryTabs(tabs, gap, hint)
+		return
 	}
-	if wide {
-		hint := "(Tab / 1-5)"
-		used := totalW(segs, gap)
-		if used+2+ansi.StringWidth(hint) <= maxW {
-			b.WriteString(strings.Repeat(" ", maxW-used-ansi.StringWidth(hint)))
-			b.WriteString(paint(fg("muted"), hint))
-		}
-	}
-	p.line(b.String())
 }
 
 // --- Actions & Shortcuts ---

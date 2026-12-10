@@ -139,7 +139,7 @@ func (m harborModel) updatePage(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.suspended = true
 			return m, tea.Suspend
 		case "tab", "shift+tab":
-			if m.screen != "new-form" && m.screen != codexOptionsScreen && m.screen != agyOptionsScreen && m.screen != "new-directory" && m.screen != "extensions" && !strings.HasPrefix(m.screen, "extensions-") && m.screen != "cli-clients" {
+			if m.screen != "new-form" && m.screen != codexOptionsScreen && m.screen != agyOptionsScreen && m.screen != "new-directory" && m.screen != "extensions" && !strings.HasPrefix(m.screen, "extensions-") && m.screen != "cli-clients" && !isConnectionsList(m.screen) {
 				return m, nil
 			}
 		}
@@ -318,6 +318,24 @@ func (m harborModel) updateFrame(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return next, cmd
 		}
 		return m.update(msg)
+	}
+	if key, ok := msg.(tea.KeyPressMsg); ok && isConnectionsList(m.screen) && !m.editingText() {
+		target := ""
+		switch key.String() {
+		case "1":
+			target = "magpie"
+		case "2":
+			target = "remote-list"
+		case "tab", "shift+tab":
+			target = "magpie"
+			if m.screen == "magpie" {
+				target = "remote-list"
+			}
+		}
+		if target != "" {
+			cmd := m.selectConnectionsSection(target)
+			return m, cmd
+		}
 	}
 	if key, ok := msg.(tea.KeyPressMsg); ok && !m.editingText() && !m.archivedView {
 		tab := m.screen

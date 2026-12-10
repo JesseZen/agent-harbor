@@ -623,6 +623,8 @@ explicit sign-out. API-only catalogs do not include cached official choices.
 The integrated Profile-bound creation candidate is covered by that maintainer
 acceptance report; per-scenario automated evidence remains separately recorded.
 
+Connections has two secondary tabs: **1 Magpie gateways** and **2 Remote machines**. On either list, use `Tab` / `Shift+Tab` to cycle or `1` / `2` to jump directly. Main-tab navigation stays on Left / Right; text fields keep printable keys.
+
 Connections opens **Models** for a selected, verified Magpie instance. **Race
 (Web)** (`R`) is also available directly from Connections, including when no
 Magpie instance is configured. Opening Race Web from Models (`Enter`) prefills

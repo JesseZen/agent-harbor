@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -22,6 +23,7 @@ import (
 // verified gateway is replaced by an older one, it cannot silently fall back.
 const (
 	claudeStrictMessages = "/harbor/strict/v1/messages"
+	claudeStrictCount    = "/harbor/strict/v1/messages/count_tokens"
 	claudeStrictModels   = "/harbor/strict/v1/models"
 	claudeRouteBodyMax   = 32 << 20
 )
@@ -30,8 +32,8 @@ var errClaudeRouteBody = errors.New("invalid or ambiguous Claude Messages reques
 var errNoStrictMagpie = errors.New("experimental Claude live routes require a verified Magpie with strict Messages v1 and eligible native Anthropic API models; use Harbor Edit otherwise")
 
 type claudeStrictCatalogRows struct {
-	models           []catalogModel
-	tokens, bindings map[string]string
+	models                        []catalogModel
+	tokens, bindings, countTokens map[string]string
 }
 
 func validStrictRouteToken(s string) bool {
@@ -73,16 +75,18 @@ func strictClaudeCatalog(ctx context.Context, s session, key string) (claudeStri
 		return err == nil && int64(len(b)) <= limit && utf8.Valid(b) && json.Unmarshal(b, dst) == nil
 	}
 	var hello struct {
-		Name       string
-		Strict     bool `json:"harbor_strict_messages_v1"`
-		Isolated   bool `json:"antigravity_isolation"`
-		NoAccounts bool `json:"no_account_discovery"`
+		Name        string
+		Strict      bool `json:"harbor_strict_messages_v1"`
+		StrictCount bool `json:"harbor_strict_count_v1"`
+		Isolated    bool `json:"antigravity_isolation"`
+		NoAccounts  bool `json:"no_account_discovery"`
 	}
 	var catalog struct {
 		Data []struct {
 			catalogModel
-			Token   string `json:"harbor_route_token"`
-			Binding string `json:"harbor_route_binding"`
+			Token      string `json:"harbor_route_token"`
+			Binding    string `json:"harbor_route_binding"`
+			CountToken string `json:"harbor_count_token"`
 		} `json:"data"`
 	}
 	if !read("/api/hello", 4096, &hello) || hello.Name != "magpie" || !hello.Strict || !hello.Isolated || !hello.NoAccounts ||
@@ -92,6 +96,7 @@ func strictClaudeCatalog(ctx context.Context, s session, key string) (claudeStri
 	strict := make([]catalogModel, 0, len(catalog.Data))
 	tokens := make(map[string]string, len(catalog.Data))
 	bindings := make(map[string]string, len(catalog.Data))
+	counts := make(map[string]string)
 	for _, m := range catalog.Data {
 		if !validStrictRouteToken(m.Token) || !validStrictRouteToken(m.Binding) {
 			return claudeStrictCatalogRows{}, errNoStrictMagpie
@@ -99,6 +104,9 @@ func strictClaudeCatalog(ctx context.Context, s session, key string) (claudeStri
 		strict = append(strict, m.catalogModel)
 		tokens[m.ID] = m.Token
 		bindings[m.ID] = m.Binding
+		if hello.StrictCount && validStrictRouteToken(m.CountToken) && m.CountToken != m.Token {
+			counts[m.ID] = m.CountToken
+		}
 	}
 	_, eligible := claudeMenuRoutes(strict)
 	out := make([]catalogModel, 0, len(eligible))
@@ -108,7 +116,7 @@ func strictClaudeCatalog(ctx context.Context, s session, key string) (claudeStri
 			out = append(out, m)
 		}
 	}
-	return claudeStrictCatalogRows{out, tokens, bindings}, nil
+	return claudeStrictCatalogRows{models: out, tokens: tokens, bindings: bindings, countTokens: counts}, nil
 }
 
 // A verified enrollment is sticky across process and gateway restarts. An
@@ -305,11 +313,74 @@ func (h *claudeModelHook) admit(ctx context.Context, pid int, remote string, epo
 	return cur.MagpieModel, child, func() { cancel(); h.mu.Lock(); delete(h.flights, id); h.mu.Unlock() }, true
 }
 
+func strictClaudeOperation(messages, countReceipt string, count, beta bool) (string, string, bool) {
+	if !validStrictRouteToken(messages) {
+		return "", "", false
+	}
+	if !count {
+		return claudeStrictMessages, messages, true
+	}
+	if !validStrictRouteToken(countReceipt) || messages == countReceipt {
+		return "", "", false
+	}
+	path := claudeStrictCount
+	if beta {
+		path += "?beta=true"
+	}
+	return path, countReceipt, true
+}
+
+// Project only the selected provider's verified integer result. No
+// estimate, cross-provider fallback, error text, or unbounded response body.
+func strictCountResult(body []byte) (int64, bool) {
+	if len(body) > 64<<10 || !utf8.Valid(body) {
+		return 0, false
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	first, err := dec.Token()
+	if err != nil || first != json.Delim('{') {
+		return 0, false
+	}
+	var n int64
+	found := false
+	for dec.More() {
+		v, err := dec.Token()
+		k, ok := v.(string)
+		if err != nil || !ok || k != "input_tokens" || found {
+			return 0, false
+		}
+		var raw json.RawMessage
+		if dec.Decode(&raw) != nil {
+			return 0, false
+		}
+		num, err := strconv.ParseInt(string(raw), 10, 64)
+		if err != nil || num < 0 {
+			return 0, false
+		}
+		n = num
+		found = true
+	}
+	last, err := dec.Token()
+	if err != nil || last != json.Delim('}') || !found {
+		return 0, false
+	}
+	_, err = dec.Token()
+	return n, err == io.EOF
+}
+
+func strictCountFailure(w http.ResponseWriter, status int) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_, _ = io.WriteString(w, `{"type":"error","error":{"type":"api_error","message":"Token count unavailable from this session's selected provider. Harbor did not estimate or try another route."}}`)
+}
+
 func (h *claudeModelHook) serveAPI(w http.ResponseWriter, r *http.Request) {
-	// No arbitrary endpoint, query, redirect, credential, request class or
-	// header can influence the backend. In particular, count_tokens is not a
-	// "harmless GET": it can carry the complete conversation. Reject it here.
-	if r.Method != http.MethodPost || r.Host != h.address || r.URL.IsAbs() || r.URL.EscapedPath() != "/v1/messages" ||
+	// Count requests can carry the whole conversation; they use the same
+	// cutover fence, not an ordinary /v1 route or a local estimator.
+	path := r.URL.EscapedPath()
+	count := path == "/v1/messages/count_tokens"
+	if r.Method != http.MethodPost || r.Host != h.address || r.URL.IsAbs() || (path != "/v1/messages" && !(count && len(h.countTokens) > 0)) ||
 		(r.URL.RawQuery != "" && r.URL.RawQuery != "beta=true") || r.Header.Get("Content-Encoding") != "" {
 		claudeGuardError(w, http.StatusNotFound)
 		return
@@ -373,7 +444,12 @@ func (h *claudeModelHook) serveAPI(w http.ResponseWriter, r *http.Request) {
 		claudeGuardError(w, http.StatusConflict)
 		return
 	}
-	up, err := http.NewRequestWithContext(ctx, http.MethodPost, h.base.MagpieURL+claudeStrictMessages, bytes.NewReader(payload))
+	target, receipt, eligible := strictClaudeOperation(h.tokens[route], h.countTokens[route], count, r.URL.RawQuery == "beta=true")
+	if !eligible {
+		strictCountFailure(w, http.StatusNotImplemented)
+		return
+	}
+	up, err := http.NewRequestWithContext(ctx, http.MethodPost, h.base.MagpieURL+target, bytes.NewReader(payload))
 	if err != nil {
 		claudeGuardError(w, http.StatusBadGateway)
 		return
@@ -381,7 +457,7 @@ func (h *claudeModelHook) serveAPI(w http.ResponseWriter, r *http.Request) {
 	up.GetBody = nil // No replay, even if an upstream connection goes away.
 	up.Header.Set("Authorization", "Bearer "+h.gatewayKey)
 	up.Header.Set("Content-Type", "application/json")
-	up.Header.Set("X-Harbor-Strict-Route", h.tokens[route])
+	up.Header.Set("X-Harbor-Strict-Route", receipt)
 	for _, name := range []string{"Accept", "Anthropic-Version", "Anthropic-Beta"} {
 		if v := r.Header.Get(name); v != "" {
 			up.Header.Set(name, v)
@@ -393,6 +469,30 @@ func (h *claudeModelHook) serveAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer res.Body.Close()
+	if count {
+		if res.StatusCode != http.StatusOK {
+			code := res.StatusCode
+			if code < 400 || code > 599 {
+				code = http.StatusBadGateway
+			}
+			strictCountFailure(w, code)
+			return
+		}
+		b, err := io.ReadAll(io.LimitReader(res.Body, (64<<10)+1))
+		if err != nil {
+			strictCountFailure(w, http.StatusBadGateway)
+			return
+		}
+		n, ok := strictCountResult(b)
+		if !ok {
+			strictCountFailure(w, http.StatusBadGateway)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(map[string]int64{"input_tokens": n})
+		return
+	}
 	if res.StatusCode >= 300 && res.StatusCode < 400 {
 		claudeGuardError(w, http.StatusBadGateway)
 		return

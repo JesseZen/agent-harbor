@@ -181,7 +181,7 @@ type claudeModelHook struct {
 	env                                                   profileClientEnvironment
 	evidence                                              claudeSessionEnvironment
 	routes                                                map[string]bool
-	tokens, bindings                                      map[string]string
+	tokens, bindings, countTokens                         map[string]string
 	pid                                                   atomic.Int64
 	mu                                                    sync.Mutex
 	order                                                 claudeModelSwitchOrder
@@ -234,7 +234,7 @@ func startClaudeModelHook(s session, env profileClientEnvironment, ce claudeSess
 	if err != nil {
 		return nil, nil, err
 	}
-	h := &claudeModelHook{root: root, set: set, base: s, env: env, evidence: ce, run: run, executable: executable, routes: allowed, tokens: catalog.tokens, bindings: catalog.bindings, gatewayKey: claudeMagpieGatewayToken(key),
+	h := &claudeModelHook{root: root, set: set, base: s, env: env, evidence: ce, run: run, executable: executable, routes: allowed, tokens: catalog.tokens, bindings: catalog.bindings, countTokens: catalog.countTokens, gatewayKey: claudeMagpieGatewayToken(key),
 		apiSecret: randomHexToken(32), active: s.MagpieModel, slots: make(chan struct{}, 4), flights: make(map[uint64]context.CancelFunc), transport: claudeGuardTransport(),
 		path: "/harbor/model/" + randomHexToken(16), address: listener.Addr().String(), port: listener.Addr().(*net.TCPAddr).Port, done: make(chan struct{})}
 	h.server = &http.Server{Handler: http.HandlerFunc(h.serve), ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 45 * time.Second, IdleTimeout: 2 * time.Second, MaxHeaderBytes: 16 << 10, ErrorLog: log.New(io.Discard, "", 0)}

@@ -184,6 +184,18 @@ func claudeSessionMagpieCatalog(ctx context.Context, s session, gatewayKey strin
 }
 
 func checkClaudeMagpieModel(s session, gatewayKey string) error {
+	// Fail at the public preflight, before opening a pane or waiting for
+	// readiness. The private startup check repeats this under its own scope.
+	if wantsStrictClaude(s, os.Getenv(claudeModelHookOptIn)) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		rows, err := strictClaudeCatalog(ctx, s, gatewayKey)
+		if err != nil {
+			return err
+		}
+		_, err = reviewedStrictBinding(s, s.MagpieModel, rows, false)
+		return err
+	}
 	models, err := claudeSessionMagpieCatalog(context.Background(), s, gatewayKey)
 	if err != nil {
 		return err

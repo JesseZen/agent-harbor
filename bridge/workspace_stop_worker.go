@@ -156,7 +156,7 @@ func dispatchWorkspaceStop(ctx context.Context, root string, job workspaceStopJo
 		}
 		if err := (harborService{}).preflightReconfigure(ctx, sessionReconfigureRequest{
 			Expected: view, Codex: edit.Options.Codex, AGY: edit.Options.AGY,
-			ClaudeModel: edit.Options.ClaudeModel, AllowWorking: edit.AllowWorking, PaneOpts: edit.PaneOpts,
+			ClaudeModel: edit.Options.ClaudeModel, ReviewedClaudeBinding: edit.Options.ReviewedClaudeBinding, AllowWorking: edit.AllowWorking, PaneOpts: edit.PaneOpts,
 		}); err != nil {
 			return err
 		}

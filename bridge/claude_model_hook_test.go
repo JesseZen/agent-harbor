@@ -21,7 +21,11 @@ const modelRouteB = "beta/claude-fixture-b"
 const modelRouteC = "beta/claude-fixture-c"
 
 func modelFixtureEvent(event, from, to string) claudeModelEvent {
-	return claudeModelEvent{Event: event, UUID: claudeFixtureA, Directory: "/fixture", From: from, To: to, Requested: to, Source: "picker"}
+	id := guardAction(1)
+	if from != modelRouteA {
+		id = guardAction(2)
+	}
+	return claudeModelEvent{Event: event, PromptID: id, UUID: claudeFixtureA, Directory: "/fixture", From: from, To: to, Requested: to, Source: "picker"}
 }
 
 func TestClaudeModelHookSelectionProperties(t *testing.T) {
@@ -161,6 +165,9 @@ func TestClaudeModelHookBoundedOrder(t *testing.T) {
 			}
 			e := modelFixtureEvent(phase, from, to)
 			write, ok := o.advance(e, saved, claudeModelEpoch{observed: int64(epoch + 1)})
+			if ok && !post && !o.releasePre(e) {
+				t.Fatal("failed to release accepted pre")
+			}
 			wantWrite := false
 			if !conflict {
 				if saved != from || claimed[dir] {
@@ -198,6 +205,9 @@ func TestClaudeModelHookInvalidInterveningEventDisarms(t *testing.T) {
 					}
 					write, ok := h.order.advance(e, saved, claudeModelEpoch{observed: 1})
 					if !ok {
+						return errUnverifiedModelSwitch
+					}
+					if !write && e.Event == modelSwitchPre && !h.order.releasePre(e) {
 						return errUnverifiedModelSwitch
 					}
 					if write {

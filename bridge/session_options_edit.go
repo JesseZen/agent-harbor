@@ -7,9 +7,10 @@ import (
 )
 
 type sessionOptionsEdit struct {
-	Codex       *codexSessionUpdate `json:"codex,omitempty"`
-	AGY         *agyOptions         `json:"agy,omitempty"`
-	ClaudeModel string              `json:"claude_model,omitempty"`
+	Codex                 *codexSessionUpdate `json:"codex,omitempty"`
+	AGY                   *agyOptions         `json:"agy,omitempty"`
+	ClaudeModel           string              `json:"claude_model,omitempty"`
+	ReviewedClaudeBinding string              `json:"reviewed_claude_binding,omitempty"`
 }
 
 type sessionOptionsEditor interface {
@@ -54,11 +55,8 @@ func (h harborService) prepareSessionOptions(ctx context.Context, expected sessi
 			return choice, err
 		}
 		if wantsStrictClaude(expected, "") {
-			rows, err := strictClaudeCatalog(ctx, expected, "")
-			if err != nil {
-				return choice, err
-			}
-			choice.claudeStrictBinding, err = reviewedStrictBinding(expected, edit.ClaudeModel, rows, true)
+			var err error
+			choice.claudeStrictBinding, err = reviewManagedStrictChange(ctx, expected, edit.ClaudeModel, edit.ReviewedClaudeBinding)
 			if err != nil {
 				return choice, err
 			}

@@ -28,12 +28,13 @@ type resolvedCodexUpdate struct {
 }
 
 type sessionReconfigureRequest struct {
-	Expected     sessionView         `json:"expected"`
-	Codex        *codexSessionUpdate `json:"codex,omitempty"`
-	AGY          *agyOptions         `json:"agy,omitempty"`
-	ClaudeModel  string              `json:"claude_model,omitempty"`
-	AllowWorking bool                `json:"allow_working,omitempty"`
-	PaneOpts     paneLaunchOptions   `json:"pane_opts"`
+	Expected              sessionView         `json:"expected"`
+	Codex                 *codexSessionUpdate `json:"codex,omitempty"`
+	AGY                   *agyOptions         `json:"agy,omitempty"`
+	ClaudeModel           string              `json:"claude_model,omitempty"`
+	ReviewedClaudeBinding string              `json:"reviewed_claude_binding,omitempty"`
+	AllowWorking          bool                `json:"allow_working,omitempty"`
+	PaneOpts              paneLaunchOptions   `json:"pane_opts"`
 }
 
 type sessionReconfigureResult struct {
@@ -123,6 +124,12 @@ func (h harborService) sessionMagpieCatalog(s session) ([]catalogModel, error) {
 	if claudeMagpieSession(s) {
 		if err := validateProfileLaunch(s); err != nil {
 			return nil, err
+		}
+		if wantsStrictClaude(s, "") {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			rows, err := strictClaudeCatalog(ctx, s, "")
+			return rows.models, err
 		}
 		return claudeSessionMagpieCatalog(context.Background(), s, "")
 	}
@@ -332,6 +339,9 @@ func (h harborService) preflightReconfigure(ctx context.Context, req sessionReco
 		}
 	case claudeClient:
 		if err := validateClaudeSessionModel(ctx, v.session, req.ClaudeModel); err != nil {
+			return err
+		}
+		if _, err := reviewManagedStrictChange(ctx, v.session, req.ClaudeModel, req.ReviewedClaudeBinding); err != nil {
 			return err
 		}
 		current, _, err := currentRuntimeContext(ctx, v.ID)

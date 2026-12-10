@@ -35,6 +35,14 @@ func (h workspaceAppService) ReconfigureRunningSession(req sessionReconfigureReq
 	if opts.Placement == "split" && opts.TargetPane == "" && os.Getenv("HERDR_SOCKET_PATH") == s.HerdrSocket {
 		opts.TargetPane = os.Getenv("HERDR_PANE_ID")
 	}
+	if wantsStrictClaude(s, "") {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		req.ReviewedClaudeBinding, err = reviewManagedStrictChange(ctx, s, req.ClaudeModel, req.ReviewedClaudeBinding)
+		if err != nil {
+			return sessionReconfigureResult{}, err
+		}
+	}
 	if err := h.preflightRunningReconfigure(req); err != nil {
 		return sessionReconfigureResult{}, err
 	}
@@ -45,7 +53,7 @@ func (h workspaceAppService) ReconfigureRunningSession(req sessionReconfigureReq
 	job, err := waitForWorkspaceSessionJob(workspaceStopRequest{
 		ID: id, Session: s, Observation: &req.Expected.Runtime, Kind: reconfigureKind, HerdrSocket: s.HerdrSocket,
 		Reconfigure: &workspaceReconfigure{
-			Options:  sessionOptionsEdit{Codex: req.Codex, AGY: req.AGY, ClaudeModel: strings.TrimSpace(req.ClaudeModel)},
+			Options:  sessionOptionsEdit{Codex: req.Codex, AGY: req.AGY, ClaudeModel: strings.TrimSpace(req.ClaudeModel), ReviewedClaudeBinding: req.ReviewedClaudeBinding},
 			PaneOpts: opts, AllowWorking: req.AllowWorking,
 		},
 	}, 120*time.Second+opts.WaitTimeout)

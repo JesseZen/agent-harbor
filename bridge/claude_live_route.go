@@ -131,6 +131,27 @@ func reviewedStrictBinding(s session, selected string, rows claudeStrictCatalogR
 	return binding, nil
 }
 
+// Bind the explicit Harbor choice to the registry at submission. Queued
+// restarts revalidate the same nonsecret destination before stopping and again
+// before the write; an equal qualified name is not proof of an unchanged URL.
+func reviewManagedStrictChange(ctx context.Context, s session, model, expected string) (string, error) {
+	if !wantsStrictClaude(s, "") {
+		return "", nil
+	}
+	rows, err := strictClaudeCatalog(ctx, s, "")
+	if err != nil {
+		return "", err
+	}
+	got, err := reviewedStrictBinding(s, model, rows, true)
+	if err != nil {
+		return "", err
+	}
+	if expected != "" && expected != got {
+		return "", errors.New("the reviewed Claude route changed before the edit; select it again")
+	}
+	return got, nil
+}
+
 // Preserve every byte of the caller's fields (including nested model keys,
 // tools, media and numeric precision) except the single top-level model value.
 // The caller's model is not a route authority. No lossy map[string]any
@@ -139,6 +160,10 @@ func pinClaudeRouteBody(body []byte, route string) ([]byte, error) {
 	out, _, err := pinClaudeRouteIntent(body, route)
 	return out, err
 }
+
+type claudeSkipJSON struct{}
+
+func (*claudeSkipJSON) UnmarshalJSON([]byte) error { return nil }
 
 func pinClaudeRouteIntent(body []byte, route string) ([]byte, string, error) {
 	var requested string
@@ -155,7 +180,7 @@ func pinClaudeRouteIntent(body []byte, route string) ([]byte, string, error) {
 	for dec.More() {
 		k, err := dec.Token()
 		key, ok := k.(string)
-		if err != nil || !ok || seen[key] || (strings.EqualFold(key, "model") && key != "model") {
+		if err != nil || !ok || len(key) > 128 || len(seen) >= 256 || seen[key] || (strings.EqualFold(key, "model") && key != "model") {
 			return nil, "", errClaudeRouteBody
 		}
 		seen[key] = true
@@ -164,6 +189,12 @@ func pinClaudeRouteIntent(body []byte, route string) ([]byte, string, error) {
 		switch strings.ToLower(key) {
 		case "provider", "provider_options", "routing", "fallback", "fallbacks", "models", "base_url", "api_base", "api_key":
 			return nil, "", errClaudeRouteBody
+		}
+		if key != "model" {
+			if err = dec.Decode(&claudeSkipJSON{}); err != nil {
+				return nil, "", errClaudeRouteBody
+			}
+			continue
 		}
 		var value json.RawMessage
 		if err = dec.Decode(&value); err != nil {
@@ -186,6 +217,9 @@ func pinClaudeRouteIntent(body []byte, route string) ([]byte, string, error) {
 	if _, err = dec.Token(); err != io.EOF {
 		return nil, "", errClaudeRouteBody
 	}
+	if requested == route {
+		return body, requested, nil
+	}
 	name, _ := json.Marshal(route)
 	out := make([]byte, 0, len(body)-(end-start)+len(name))
 	out = append(out, body[:start]...)
@@ -204,6 +238,22 @@ func claudeGuardError(w http.ResponseWriter, status int) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_, _ = io.WriteString(w, `{"type":"error","error":{"type":"invalid_request_error","message":"Harbor did not forward this request. Check the active session route or use Harbor Edit."}}`)
+}
+
+// Wait only for transient store contention. A failed observation must
+// not strand the HTTP Pre indefinitely or block all future ingress on flock.
+func withClaudeRouteSet(ctx context.Context, root string, mode int, read func(string) error) (bool, error) {
+	for {
+		live, err := withLiveSessionSet(root, mode|syscall.LOCK_NB, read)
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			return live, err
+		}
+		select {
+		case <-ctx.Done():
+			return live, ctx.Err()
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
 }
 
 func (h *claudeModelHook) gateEpoch() (uint64, bool) {
@@ -230,7 +280,9 @@ func (h *claudeModelHook) admit(ctx context.Context, pid int, remote string, epo
 		return "", nil, nil, false
 	}
 	var cur session
-	live, err := withLiveSessionSet(h.root, syscall.LOCK_SH|syscall.LOCK_NB, func(set string) error {
+	obs, finish := context.WithTimeout(ctx, 150*time.Millisecond)
+	defer finish()
+	live, err := withClaudeRouteSet(obs, h.root, syscall.LOCK_SH, func(set string) error {
 		if set != h.set {
 			return errUnverifiedModelSwitch
 		}

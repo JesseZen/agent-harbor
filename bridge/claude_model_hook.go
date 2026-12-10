@@ -116,16 +116,15 @@ func (e claudeModelEvent) edge() claudeModelEdge {
 }
 
 // The upstream event has no sequence number. A single matching Pre/Post pair
-// can advance the saved edge by CAS. Overlap, missing halves, repeated directed
-// edges (including ABA), or exhausting the bounded journal disarm this run.
+// can advance the saved edge by CAS. Overlap, missing halves, repeated action
+// nonces or exhausting the bounded journal disarm the run.
 // Never guess which of two indistinguishable native notifications came last.
 type claudeModelSwitchOrder struct {
-	pending     *claudeModelEdge
-	epoch       claudeModelEpoch
-	seen        map[claudeModelEdge]bool
-	seenActions map[string]bool
-	released    string
-	uncertain   bool
+	pending   *claudeModelEdge
+	epoch     claudeModelEpoch
+	seen      map[string]bool
+	released  string
+	uncertain bool
 }
 
 func (o *claudeModelSwitchOrder) advance(e claudeModelEvent, current string, epoch claudeModelEpoch) (write bool, ok bool) {
@@ -133,11 +132,10 @@ func (o *claudeModelSwitchOrder) advance(e claudeModelEvent, current string, epo
 		return false, false
 	}
 	if o.seen == nil {
-		o.seen = make(map[claudeModelEdge]bool)
-		o.seenActions = make(map[string]bool)
+		o.seen = make(map[string]bool)
 	}
 	edge := e.edge()
-	if e.From != current || o.seenActions[e.PromptID] || o.seen[edge] || len(o.seen) >= 128 {
+	if !validClaudeSwitchNonce(e.PromptID) || e.From != current || o.seen[e.PromptID] || len(o.seen) >= 128 {
 		o.uncertain = true
 		return false, false
 	}
@@ -151,10 +149,7 @@ func (o *claudeModelSwitchOrder) advance(e claudeModelEvent, current string, epo
 		}
 	case modelSwitchPost:
 		if o.pending != nil && *o.pending == edge && o.epoch == epoch && e.PromptID == o.released {
-			o.seen[edge] = true
-			if e.PromptID != "" {
-				o.seenActions[e.PromptID] = true
-			}
+			o.seen[e.PromptID] = true
 			o.pending = nil
 			return true, true
 		}
@@ -385,7 +380,7 @@ func (h *claudeModelHook) apply(ctx context.Context, e claudeModelEvent, pid int
 		return errUnverifiedModelSwitch
 	}
 	var cur session
-	live, err := withLiveSessionSet(h.root, syscall.LOCK_SH, func(set string) error {
+	live, err := withClaudeRouteSet(ctx, h.root, syscall.LOCK_SH, func(set string) error {
 		if set != h.set {
 			return errUnverifiedModelSwitch
 		}
@@ -422,7 +417,7 @@ func (h *claudeModelHook) apply(ctx context.Context, e claudeModelEvent, pid int
 	if err != nil || !nowAllowed[e.To] || !nowAllowed[e.From] || h.bindings[e.To] != catalog.bindings[e.To] || h.bindings[e.From] != catalog.bindings[e.From] || h.tokens[e.To] != catalog.tokens[e.To] || h.tokens[e.From] != catalog.tokens[e.From] || !claudeHookSocketOwned(pid, remote, h.port) {
 		return errUnverifiedModelSwitch
 	}
-	live, err = withLiveSessionSet(h.root, syscall.LOCK_EX, func(set string) error {
+	live, err = withClaudeRouteSet(ctx, h.root, syscall.LOCK_EX, func(set string) error {
 		if set != h.set || ctx.Err() != nil || int(h.pid.Load()) != pid || socketIdentity(cur.HerdrSocket) != cur.HerdrSocketIdentity {
 			return errUnverifiedModelSwitch
 		}

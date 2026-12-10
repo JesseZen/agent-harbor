@@ -32,7 +32,17 @@ func (workspaceAppService) SaveSessionClaudeModel(expected sessionView, model st
 	if expected.External || expected.Archived || isSessionObservedRunning(expected) {
 		return errors.New("only stopped Harbor Claude Magpie sessions can change model")
 	}
-	return submitSessionOptions(expected, sessionOptionsEdit{ClaudeModel: strings.TrimSpace(model)})
+	edit := sessionOptionsEdit{ClaudeModel: strings.TrimSpace(model)}
+	if wantsStrictClaude(expected.session, "") {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		var err error
+		edit.ReviewedClaudeBinding, err = reviewManagedStrictChange(ctx, expected.session, edit.ClaudeModel, "")
+		if err != nil {
+			return err
+		}
+	}
+	return submitSessionOptions(expected, edit)
 }
 
 func submitSessionOptions(expected sessionView, edit sessionOptionsEdit) error {

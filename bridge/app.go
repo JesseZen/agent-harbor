@@ -94,6 +94,7 @@ type appRoute struct {
 
 // harborModel owns interaction only. All product effects cross the service seam.
 type harborModel struct {
+	facets               *facetDesk
 	firstRun             *firstRunUIState
 	preview              previewState
 	previewExpanded      bool
@@ -846,6 +847,19 @@ func (m harborModel) openSettingsModel() settingsModel {
 }
 
 func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if r, ok := msg.(facetResult); ok {
+		return m.facetApplyResult(r)
+	}
+	if k, ok := msg.(tea.KeyPressMsg); ok {
+		if m.screen == "sessions" && m.searchFocus == "" && k.String() == "b" {
+			if m.facets == nil {
+				m.facets = newFacetDesk()
+			}
+			m.screen = "facet-desk"
+			return m, facetLoad
+		}
+	}
+
 	if m.settings != nil && !isRuntimeRefresh(msg) {
 		next, cmd := m.settings.Update(msg)
 		settings := next.(settingsModel)

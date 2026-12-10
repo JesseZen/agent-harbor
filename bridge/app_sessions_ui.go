@@ -75,7 +75,7 @@ func (m harborModel) collapseActionLabel() string {
 func (m harborModel) sessionActions(more bool) []uiAction {
 	if m.archivedView {
 		if !more {
-			actions := []uiAction{{ID: "action:r", Label: "Refresh", Key: "r"}}
+			actions := []uiAction{{ID: "action:r", Label: "Refresh", Key: "r"}, {ID: "action:b", Label: "Facet desk", Key: "b"}}
 			if _, ok := m.selected(); ok {
 				return append([]uiAction{
 					{ID: "action:i", Label: "Details", Key: "enter"},
@@ -98,7 +98,7 @@ func (m harborModel) sessionActions(more bool) []uiAction {
 		return append(actions, uiAction{ID: "back", Label: "Back", Key: "esc"})
 	}
 
-	actions := []uiAction{{ID: "action:n", Label: "New session", Key: "n", Primary: true}, {ID: "action:r", Label: "Refresh", Key: "r"}}
+	actions := []uiAction{{ID: "action:n", Label: "New session", Key: "n", Primary: true}, {ID: "action:r", Label: "Refresh", Key: "r"}, {ID: "action:b", Label: "Facet desk", Key: "b"}}
 	if row, ok := m.selectedRow(); ok && row.Kind == sessionRowToggle {
 		if !more {
 			toggle := []uiAction{{ID: "action:enter", Label: row.ToggleLabel(), Key: "enter", Primary: true}}
@@ -212,13 +212,13 @@ func (m harborModel) sessionsHeader() uiPage {
 	p := newUIPage(m.width, m.height)
 	if m.archivedView {
 		p.title("Archived")
-		p.shortcuts([]uiAction{{ID: "action:r", Label: "Refresh", Key: "r"}}, m.uiFocus)
+		p.shortcuts([]uiAction{{ID: "action:r", Label: "Refresh", Key: "r"}, {ID: "action:b", Label: "Facet desk", Key: "b"}}, m.uiFocus)
 		p.search(m.searchQuery(), "Search archived sessions or content", m.searchFocus == "sessions", m.input)
 		return p
 	}
 	p.line(paint(fg("brand"), m.sessionsTitle()))
 	p.tabs("sessions", m.uiHover, m.uiFocus)
-	p.shortcuts([]uiAction{{ID: "action:n", Label: "New session", Key: "n", Primary: true}, {ID: "action:r", Label: "Refresh", Key: "r"}}, m.uiFocus)
+	p.shortcuts([]uiAction{{ID: "action:n", Label: "New session", Key: "n", Primary: true}, {ID: "action:r", Label: "Refresh", Key: "r"}, {ID: "action:b", Label: "Facet desk", Key: "b"}}, m.uiFocus)
 	p.search(m.searchQuery(), "Search sessions, projects or content", m.searchFocus == "sessions", m.input)
 	return p
 }

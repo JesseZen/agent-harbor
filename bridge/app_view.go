@@ -218,6 +218,9 @@ func (m harborModel) details(s sessionView) string {
 	return strings.Join(lines, "\n")
 }
 func (m harborModel) View() tea.View {
+	if m.screen == "facet-desk" && m.facets != nil {
+		return mouseView(m.facetView())
+	}
 	if m.settings != nil && !m.servicePending {
 		return m.settings.View()
 	}

@@ -182,6 +182,9 @@ func run(args []string) error {
 	case "create", "new":
 		return newSessionCommand(args[0], args[1:])
 	case "sessions":
+		if len(args) == 2 && args[1] == "desk" {
+			return runFacetDesk()
+		}
 		return sessionsCommand(args[1:])
 	case "show":
 		return showCommand(args[1:])

@@ -123,6 +123,26 @@ func isMouseWheelMsg(msg tea.Msg) bool {
 }
 
 func (m harborModel) updatePage(msg tea.Msg) (tea.Model, tea.Cmd) {
+	// The workbench owns focus and printable label/query text (including j/k).
+	if m.screen == "facet-desk" && m.facets != nil {
+		switch k := msg.(type) {
+		case tea.KeyPressMsg:
+			if k.String() == "ctrl+c" {
+				return m.closePopup()
+			}
+			return m.facetKey(k)
+		case tea.PasteMsg:
+			if m.facets.editor != "" {
+				m.facets.appendInput(k.Content)
+			}
+			return m, nil
+		case tea.MouseWheelMsg:
+			return m.facetWheel(k)
+		case tea.MouseClickMsg:
+			return m.facetClick(k)
+		}
+	}
+
 	if !isMouseMotionMsg(msg) {
 		if action, handled := m.confirmModalInput(msg); handled {
 			next, cmd := m.finishNewFormExit(action)

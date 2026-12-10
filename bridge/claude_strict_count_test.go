@@ -41,8 +41,20 @@ func TestClaudeStrictCountNeverEstimate(t *testing.T) {
 		{`{"input_tokens":2} {}`, 0, false}, {`{"input_tokens":null}`, 0, false},
 		{`{"input_tokens":99999999999999999999}`, 0, false},
 	} {
-		if n, ok := strictCountResult([]byte(v.body)); n != v.n || ok != v.ok {
+		if n, ok := strictCountResult([]byte(v.body)); n.Input != v.n || ok != v.ok {
 			t.Fatalf("incorrect result for %q", v.body)
+		}
+	}
+}
+
+func TestClaudeStrictCountPreservesOptionalOriginal(t *testing.T) {
+	n, ok := strictCountResult([]byte(`{"original_input_tokens":50,"input_tokens":37}`))
+	if !ok || n.Input != 37 || n.Original == nil || *n.Original != 50 {
+		t.Fatal("lost authoritative beta count field")
+	}
+	for _, s := range []string{`{"original_input_tokens":45}`, `{"input_tokens":2,"original_input_tokens":2,"original_input_tokens":3}`, `{"input_tokens":1,"original_input_tokens":"2"}`} {
+		if _, ok := strictCountResult([]byte(s)); ok {
+			t.Fatal("ambiguous count result")
 		}
 	}
 }

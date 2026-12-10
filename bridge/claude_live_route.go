@@ -332,40 +332,52 @@ func strictClaudeOperation(messages, countReceipt string, count, beta bool) (str
 
 // Project only the selected provider's verified integer result. No
 // estimate, cross-provider fallback, error text, or unbounded response body.
-func strictCountResult(body []byte) (int64, bool) {
+type claudeCountProjection struct {
+	Input    int64  `json:"input_tokens"`
+	Original *int64 `json:"original_input_tokens,omitempty"`
+}
+
+func strictCountResult(body []byte) (claudeCountProjection, bool) {
+	bad := claudeCountProjection{}
 	if len(body) > 64<<10 || !utf8.Valid(body) {
-		return 0, false
+		return bad, false
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	first, err := dec.Token()
 	if err != nil || first != json.Delim('{') {
-		return 0, false
+		return bad, false
 	}
-	var n int64
-	found := false
+	var out claudeCountProjection
+	have := false
 	for dec.More() {
-		v, err := dec.Token()
-		k, ok := v.(string)
-		if err != nil || !ok || k != "input_tokens" || found {
-			return 0, false
+		token, err := dec.Token()
+		k, ok := token.(string)
+		if err != nil || !ok || !(k == "input_tokens" && !have || k == "original_input_tokens" && out.Original == nil) {
+			return bad, false
 		}
 		var raw json.RawMessage
 		if dec.Decode(&raw) != nil {
-			return 0, false
+			return bad, false
 		}
 		num, err := strconv.ParseInt(string(raw), 10, 64)
 		if err != nil || num < 0 {
-			return 0, false
+			return bad, false
 		}
-		n = num
-		found = true
+		if k == "input_tokens" {
+			out.Input = num
+			have = true
+		} else {
+			out.Original = &num
+		}
 	}
 	last, err := dec.Token()
-	if err != nil || last != json.Delim('}') || !found {
-		return 0, false
+	if err != nil || last != json.Delim('}') || !have {
+		return bad, false
 	}
-	_, err = dec.Token()
-	return n, err == io.EOF
+	if _, err = dec.Token(); err != io.EOF {
+		return bad, false
+	}
+	return out, true
 }
 
 func strictCountFailure(w http.ResponseWriter, status int) {
@@ -490,7 +502,7 @@ func (h *claudeModelHook) serveAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		_ = json.NewEncoder(w).Encode(map[string]int64{"input_tokens": n})
+		_ = json.NewEncoder(w).Encode(n)
 		return
 	}
 	if res.StatusCode >= 300 && res.StatusCode < 400 {

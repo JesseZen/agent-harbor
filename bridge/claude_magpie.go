@@ -380,7 +380,7 @@ func takeClaudeMagpieKey(s session, id string) (string, error) {
 	return string(data), nil
 }
 
-func writeClaudeMagpieSettings(s session, e profileClientEnvironment, runToken, gatewayKey string) (string, error) {
+func writeClaudeMagpieSettings(s session, e profileClientEnvironment, runToken, gatewayKey string, modelUI *claudeModelHookSettings) (string, error) {
 	if token, err := hex.DecodeString(runToken); err != nil || len(token) != 24 {
 		return "", errors.New("invalid Claude Magpie run ID")
 	}
@@ -393,10 +393,12 @@ func writeClaudeMagpieSettings(s session, e profileClientEnvironment, runToken, 
 		return "", err
 	}
 	settings := struct {
+		*claudeModelHookSettings
 		Model string            `json:"model"`
 		Env   map[string]string `json:"env"`
 	}{
-		Model: s.MagpieModel,
+		claudeModelHookSettings: modelUI,
+		Model:                   s.MagpieModel,
 		Env: map[string]string{
 			"ANTHROPIC_BASE_URL":                     address,
 			"ANTHROPIC_AUTH_TOKEN":                   claudeMagpieGatewayToken(gatewayKey),

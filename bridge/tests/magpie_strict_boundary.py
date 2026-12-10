@@ -127,7 +127,7 @@ def run(strict,old):
                 code,_=fetch(port,ROOT+"messages",body,ar["harbor_route_token"])
                 assert code==expected and len(a.calls)==n+1 and not b.calls and a.calls[-1]==("/v1/messages",MODEL,True)
                 report["strict_"+name]={"status":code,"upstream_hits":[1,0],"exact_model":True}
-            for name,path,which,token,expected in (("other_route","messages",body,br["harbor_route_token"],403),("tokens","messages/count_tokens",body,ar["harbor_route_token"],404)):
+            for name,path,which,token,expected in (("other_route","messages",body,br["harbor_route_token"],403),("tokens","messages/count_tokens",body,ar["harbor_route_token"],403 if h.get("harbor_strict_count_v1") else 404)):
                 before=(len(a.calls),len(b.calls))
                 assert fetch(port,ROOT+path,which,token)[0]==expected and (len(a.calls),len(b.calls))==before
                 report["strict_"+name]={"status":expected,"upstream_hits":[0,0]}

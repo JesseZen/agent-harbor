@@ -78,7 +78,7 @@ class Workspace(ProfileWorkspace):
                 "magpie_url", "magpie_model", "magpie_model_override") if k in view}
 
     def resume_command(self, session_id, *, check=True):
-        return self.ah("resume", "--pane", "--yes", "--json", session_id, check=check)
+        return self.ah("resume", "--pane", "--yes", "--wait", "--json", session_id, check=check)
 
 
 class FirstTurns:
@@ -382,6 +382,21 @@ class Session:
         assert record["last_exit_code"] == 0
         assert record["conversation"]["reference"]["value"] == self.uuid
 
+    def stop_for_direct_edit(self, w, binding):
+        # This is Harbor's public, reviewed Stop action. Native /exit is a
+        # separate user gesture and is still exercised by the original suite.
+        receipt = json.loads(w.ah("stop-session", "--yes", "--json", self.id).stdout)
+        assert receipt.get("stopped") and receipt["session_id"] == self.id
+        assert receipt["conversation_id"] == self.uuid
+        def retired():
+            record = w.record(self.id)
+            return record if record.get("last_exit_at") and not record.get("process_group") else None
+
+        record = w.wait(retired, f"{self.label}: stop did not publish exit_at/PGID=0")
+        assert record["conversation"]["reference"]["value"] == self.uuid
+        w.wait(lambda: not list((Path(binding["runtime"]) / self.id).glob("settings-*.json")),
+               f"{self.label}: stopped run still has temporary settings")
+
     def resume(self, w, profile, binding):
         saved = self.saved
         self.opened = json.loads(w.resume_command(saved["id"]).stdout)
@@ -597,12 +612,12 @@ def exercise(args, root):
             pass_check("A1 streamed a built-in Read tool call and returned fixture contents to Sonnet on Magpie A")
 
         for session in sessions:
-            session.exit(w, binding)
+            (session.stop_for_direct_edit if args.direct_models_only else session.exit)(w, binding)
         assert not list(Path(binding["runtime"]).rglob("settings-*.json"))
         check_profile_files()
         w.stop()
         w.start()
-        pass_check("all four Claude sessions exited cleanly, temporary settings were deleted, and Harbor restarted")
+        pass_check("all four Claude sessions stopped, temporary settings were deleted, and Harbor restarted")
 
         gateway_b.stop()
         with socket.socket() as probe:
@@ -640,6 +655,7 @@ def exercise(args, root):
 
         proof = {"scenario": "public ah edit --model on stopped Claude Magpie rows, reopen, exact resume",
                  "claude": version, "magpie": MAGPIE_VERSION, "herdr": "0.9.5",
+                 "stop_path": "ah stop-session --yes" if args.direct_models_only else "native /exit",
                  "same_profile": True, "four_first_streams_overlapped": first_turns.complete,
                  "profile_settings_unchanged": True, "foreign_catalog_edit_rejected_without_write": True,
                  "clients": [{"label": x.label, "session": x.id, "uuid": x.uuid, "instance": x.gateway.instance["id"] if x.gateway else None,
@@ -648,7 +664,7 @@ def exercise(args, root):
                               "first_turn_carried_on_resumed_wire": True} for x in sessions]}
 
         for session in (b1, a1, a2, local):
-            session.exit(w, binding)
+            (session.stop_for_direct_edit if args.direct_models_only else session.exit)(w, binding)
         assert not list(Path(binding["runtime"]).rglob("settings-*.json"))
         assert_routes(sessions, offsets)
         check_profile_files()

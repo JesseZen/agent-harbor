@@ -1,0 +1,574 @@
+{
+  "actual_markers_checked": 24,
+  "bridge_tree": "90b25e023c1cf07e54a1159cdf67a294fdc57bff",
+  "candidate": "6684871cc26bb49d85bbaf7f41331334971dc48f",
+  "cleanup_after_native_runs": "no live processes with dedicated fixture UID at the final check",
+  "four_run_summary_raw_sha256": "9e6b7a056640ceab58b5e4721899c7ecd4fb0ffa4c9238faa6d48f43ead57edd",
+  "harness": {
+    "executed_busy_source_sha256": "f84cbd85c6ccc95b2b157f1ce56fbdd7eb45f64c7d85418a971731c45e32a7ed",
+    "executed_go_fixture_sha256": "1cd869d67a5c9d9f0c7a3846d6bbd3c8e450aa77fb710bcd74117c93fd35c2de",
+    "executed_pair_source_sha256": "44895a89d61f031d89f291d0c79e0b4e3e2b6c40106838b36f038d2ff5bef508",
+    "final_compiled_go_test_driver_sha256": "463eb04b247212b4195ca2bde21892e0d99707b4cd26d0abab9d08868da6010b",
+    "portable_wrapper_sha256": "f67593c159546930e727c3a2c9d25e493d2781800203eda49fdb407aaaa37e30"
+  },
+  "limits": "Two native panes per run; synchronous fake TLS backend, signed-in synthetic credentials, no remote subscription, real model inference, widescale latency SLA, UX, or unbounded proof.",
+  "pooled_median_by_switch_ms": 51.947,
+  "private_median_by_switch_ms": 89.1255,
+  "raw_receipts": [
+    {
+      "directions": "A>B>A",
+      "mode": "pooled",
+      "receipt": "native-pooled-1.jsonl",
+      "sha256": "ba23627f3a020257ec51eafbb97b7813cbde4460f0b7544db01bb38c3a872fc5",
+      "switch_ms": [
+        160.964,
+        49.691
+      ],
+      "synthetic_marker_requests": 6,
+      "windows": 2
+    },
+    {
+      "directions": "A>B>A",
+      "mode": "pooled",
+      "receipt": "native-pooled-2.jsonl",
+      "sha256": "3afc846db57628da55258aaf35996ec24ea13344a36f2ba23106a37644890240",
+      "switch_ms": [
+        55.723,
+        49.76
+      ],
+      "synthetic_marker_requests": 6,
+      "windows": 2
+    },
+    {
+      "directions": "A>B>A",
+      "mode": "pooled",
+      "receipt": "native-pooled-3.jsonl",
+      "sha256": "64d5ef4bf9047406ab1b2d8129e8493fb5b538ffa2937bdc068b68d98611b28d",
+      "switch_ms": [
+        54.134,
+        48.971
+      ],
+      "synthetic_marker_requests": 6,
+      "windows": 2
+    },
+    {
+      "directions": "A>B>A",
+      "mode": "private",
+      "receipt": "native-private-1.jsonl",
+      "sha256": "d619a38acc64247590198f37045312d2679d4071eb57a930d50ed436c71d0030",
+      "switch_ms": [
+        93.18,
+        85.071
+      ],
+      "synthetic_marker_requests": 6,
+      "windows": 2
+    }
+  ],
+  "sanitized_observations": [
+    {
+      "events": [
+        {
+          "kernel_foreground_matches_native": true,
+          "phase": "native_idle",
+          "revision": 4,
+          "status": "idle",
+          "window": "window-1"
+        },
+        {
+          "fixture": "A",
+          "http": 200,
+          "marker": "P3MARK_pair_0_0",
+          "phase": "before",
+          "window": "window-1"
+        },
+        {
+          "kernel_foreground_matches_native": true,
+          "phase": "native_idle",
+          "revision": 3,
+          "status": "idle",
+          "window": "window-2"
+        },
+        {
+          "fixture": "A",
+          "http": 200,
+          "marker": "P3MARK_pair_1_0",
+          "phase": "before",
+          "window": "window-2"
+        },
+        {
+          "elapsed_ns": 160963653,
+          "phase": "production_switch",
+          "state": "selected",
+          "window_outcomes": [
+            "switched",
+            "switched"
+          ]
+        },
+        {
+          "fixture": "B",
+          "http": 200,
+          "marker": "P3MARK_pair_0_1",
+          "phase": "after",
+          "window": "window-1"
+        },
+        {
+          "fixture": "B",
+          "http": 200,
+          "marker": "P3MARK_pair_1_1",
+          "phase": "after",
+          "window": "window-2"
+        },
+        {
+          "elapsed_ns": 49691146,
+          "phase": "production_switch_back",
+          "state": "selected",
+          "window_outcomes": [
+            "switched",
+            "switched"
+          ]
+        },
+        {
+          "fixture": "A",
+          "foreign_history_count": 0,
+          "http": 200,
+          "marker": "P3MARK_pair_0_2",
+          "own_history": [
+            "P3MARK_pair_0_0",
+            "P3MARK_pair_0_1",
+            "P3MARK_pair_0_2"
+          ],
+          "phase": "restored",
+          "window": "window-1"
+        },
+        {
+          "fixture": "A",
+          "foreign_history_count": 0,
+          "http": 200,
+          "marker": "P3MARK_pair_1_2",
+          "own_history": [
+            "P3MARK_pair_1_0",
+            "P3MARK_pair_1_1",
+            "P3MARK_pair_1_2"
+          ],
+          "phase": "restored",
+          "window": "window-2"
+        },
+        {
+          "actual_Herdr": true,
+          "actual_TUIs": 2,
+          "phase": "PASS",
+          "product_entry": "switchProfileCodexLogin",
+          "synthetic_requests": 6
+        }
+      ],
+      "receipt": "native-pooled-1.jsonl",
+      "sha256_of_raw_receipt": "ba23627f3a020257ec51eafbb97b7813cbde4460f0b7544db01bb38c3a872fc5"
+    },
+    {
+      "events": [
+        {
+          "kernel_foreground_matches_native": true,
+          "phase": "native_idle",
+          "revision": 4,
+          "status": "idle",
+          "window": "window-1"
+        },
+        {
+          "fixture": "A",
+          "http": 200,
+          "marker": "P3MARK_pair_0_0",
+          "phase": "before",
+          "window": "window-1"
+        },
+        {
+          "kernel_foreground_matches_native": true,
+          "phase": "native_idle",
+          "revision": 3,
+          "status": "idle",
+          "window": "window-2"
+        },
+        {
+          "fixture": "A",
+          "http": 200,
+          "marker": "P3MARK_pair_1_0",
+          "phase": "before",
+          "window": "window-2"
+        },
+        {
+          "elapsed_ns": 55723422,
+          "phase": "production_switch",
+          "state": "selected",
+          "window_outcomes": [
+            "switched",
+            "switched"
+          ]
+        },
+        {
+          "fixture": "B",
+          "http": 200,
+          "marker": "P3MARK_pair_0_1",
+          "phase": "after",
+          "window": "window-1"
+        },
+        {
+          "fixture": "B",
+          "http": 200,
+          "marker": "P3MARK_pair_1_1",
+          "phase": "after",
+          "window": "window-2"
+        },
+        {
+          "elapsed_ns": 49760224,
+          "phase": "production_switch_back",
+          "state": "selected",
+          "window_outcomes": [
+            "switched",
+            "switched"
+          ]
+        },
+        {
+          "fixture": "A",
+          "foreign_history_count": 0,
+          "http": 200,
+          "marker": "P3MARK_pair_0_2",
+          "own_history": [
+            "P3MARK_pair_0_0",
+            "P3MARK_pair_0_1",
+            "P3MARK_pair_0_2"
+          ],
+          "phase": "restored",
+          "window": "window-1"
+        },
+        {
+          "fixture": "A",
+          "foreign_history_count": 0,
+          "http": 200,
+          "marker": "P3MARK_pair_1_2",
+          "own_history": [
+            "P3MARK_pair_1_0",
+            "P3MARK_pair_1_1",
+            "P3MARK_pair_1_2"
+          ],
+          "phase": "restored",
+          "window": "window-2"
+        },
+        {
+          "actual_Herdr": true,
+          "actual_TUIs": 2,
+          "phase": "PASS",
+          "product_entry": "switchProfileCodexLogin",
+          "synthetic_requests": 6
+        }
+      ],
+      "receipt": "native-pooled-2.jsonl",
+      "sha256_of_raw_receipt": "3afc846db57628da55258aaf35996ec24ea13344a36f2ba23106a37644890240"
+    },
+    {
+      "events": [
+        {
+          "kernel_foreground_matches_native": true,
+          "phase": "native_idle",
+          "revision": 4,
+          "status": "idle",
+          "window": "window-1"
+        },
+        {
+          "fixture": "A",
+          "http": 200,
+          "marker": "P3MARK_pair_0_0",
+          "phase": "before",
+          "window": "window-1"
+        },
+        {
+          "kernel_foreground_matches_native": true,
+          "phase": "native_idle",
+          "revision": 3,
+          "status": "idle",
+          "window": "window-2"
+        },
+        {
+          "fixture": "A",
+          "http": 200,
+          "marker": "P3MARK_pair_1_0",
+          "phase": "before",
+          "window": "window-2"
+        },
+        {
+          "elapsed_ns": 54133605,
+          "phase": "production_switch",
+          "state": "selected",
+          "window_outcomes": [
+            "switched",
+            "switched"
+          ]
+        },
+        {
+          "fixture": "B",
+          "http": 200,
+          "marker": "P3MARK_pair_0_1",
+          "phase": "after",
+          "window": "window-1"
+        },
+        {
+          "fixture": "B",
+          "http": 200,
+          "marker": "P3MARK_pair_1_1",
+          "phase": "after",
+          "window": "window-2"
+        },
+        {
+          "elapsed_ns": 48971000,
+          "phase": "production_switch_back",
+          "state": "selected",
+          "window_outcomes": [
+            "switched",
+            "switched"
+          ]
+        },
+        {
+          "fixture": "A",
+          "foreign_history_count": 0,
+          "http": 200,
+          "marker": "P3MARK_pair_0_2",
+          "own_history": [
+            "P3MARK_pair_0_0",
+            "P3MARK_pair_0_1",
+            "P3MARK_pair_0_2"
+          ],
+          "phase": "restored",
+          "window": "window-1"
+        },
+        {
+          "fixture": "A",
+          "foreign_history_count": 0,
+          "http": 200,
+          "marker": "P3MARK_pair_1_2",
+          "own_history": [
+            "P3MARK_pair_1_0",
+            "P3MARK_pair_1_1",
+            "P3MARK_pair_1_2"
+          ],
+          "phase": "restored",
+          "window": "window-2"
+        },
+        {
+          "actual_Herdr": true,
+          "actual_TUIs": 2,
+          "phase": "PASS",
+          "product_entry": "switchProfileCodexLogin",
+          "synthetic_requests": 6
+        }
+      ],
+      "receipt": "native-pooled-3.jsonl",
+      "sha256_of_raw_receipt": "64d5ef4bf9047406ab1b2d8129e8493fb5b538ffa2937bdc068b68d98611b28d"
+    },
+    {
+      "events": [
+        {
+          "kernel_foreground_matches_native": true,
+          "phase": "native_idle",
+          "revision": 3,
+          "status": "idle",
+          "window": "window-1"
+        },
+        {
+          "fixture": "A",
+          "http": 200,
+          "marker": "P3MARK_pair_0_0",
+          "phase": "before",
+          "window": "window-1"
+        },
+        {
+          "kernel_foreground_matches_native": true,
+          "phase": "native_idle",
+          "revision": 3,
+          "status": "idle",
+          "window": "window-2"
+        },
+        {
+          "fixture": "A",
+          "http": 200,
+          "marker": "P3MARK_pair_1_0",
+          "phase": "before",
+          "window": "window-2"
+        },
+        {
+          "elapsed_ns": 93179767,
+          "phase": "production_switch",
+          "state": "selected",
+          "window_outcomes": [
+            "switched",
+            "switched"
+          ]
+        },
+        {
+          "fixture": "B",
+          "http": 200,
+          "marker": "P3MARK_pair_0_1",
+          "phase": "after",
+          "window": "window-1"
+        },
+        {
+          "fixture": "B",
+          "http": 200,
+          "marker": "P3MARK_pair_1_1",
+          "phase": "after",
+          "window": "window-2"
+        },
+        {
+          "elapsed_ns": 85070743,
+          "phase": "production_switch_back",
+          "state": "selected",
+          "window_outcomes": [
+            "switched",
+            "switched"
+          ]
+        },
+        {
+          "fixture": "A",
+          "foreign_history_count": 0,
+          "http": 200,
+          "marker": "P3MARK_pair_0_2",
+          "own_history": [
+            "P3MARK_pair_0_0",
+            "P3MARK_pair_0_1",
+            "P3MARK_pair_0_2"
+          ],
+          "phase": "restored",
+          "window": "window-1"
+        },
+        {
+          "fixture": "A",
+          "foreign_history_count": 0,
+          "http": 200,
+          "marker": "P3MARK_pair_1_2",
+          "own_history": [
+            "P3MARK_pair_1_0",
+            "P3MARK_pair_1_1",
+            "P3MARK_pair_1_2"
+          ],
+          "phase": "restored",
+          "window": "window-2"
+        },
+        {
+          "actual_Herdr": true,
+          "actual_TUIs": 2,
+          "phase": "PASS",
+          "product_entry": "switchProfileCodexLogin",
+          "synthetic_requests": 6
+        }
+      ],
+      "receipt": "native-private-1.jsonl",
+      "sha256_of_raw_receipt": "d619a38acc64247590198f37045312d2679d4071eb57a930d50ed436c71d0030"
+    },
+    {
+      "events": [
+        {
+          "kernel_foreground_matches_native": true,
+          "phase": "native_idle",
+          "revision": 3,
+          "status": "idle",
+          "window": "window-1"
+        },
+        {
+          "fixture": "A",
+          "http": 200,
+          "marker": "P3MARK_pair_0_0",
+          "phase": "before",
+          "window": "window-1"
+        },
+        {
+          "kernel_foreground_matches_native": true,
+          "phase": "native_idle",
+          "revision": 3,
+          "status": "idle",
+          "window": "window-2"
+        },
+        {
+          "fixture": "A",
+          "http": 200,
+          "marker": "P3MARK_pair_1_0",
+          "phase": "before",
+          "window": "window-2"
+        },
+        {
+          "foreground_verified": true,
+          "phase": "real_busy_before_write",
+          "result_ok": false,
+          "same_auth_bytes": true,
+          "same_auth_inode": true,
+          "status": "working"
+        },
+        {
+          "elapsed_ns": 51125225,
+          "phase": "production_switch",
+          "state": "selected",
+          "window_outcomes": [
+            "switched",
+            "switched"
+          ]
+        },
+        {
+          "fixture": "B",
+          "http": 200,
+          "marker": "P3MARK_pair_0_1",
+          "phase": "after",
+          "window": "window-1"
+        },
+        {
+          "fixture": "B",
+          "http": 200,
+          "marker": "P3MARK_pair_1_1",
+          "phase": "after",
+          "window": "window-2"
+        },
+        {
+          "elapsed_ns": 52172714,
+          "phase": "production_switch_back",
+          "state": "selected",
+          "window_outcomes": [
+            "switched",
+            "switched"
+          ]
+        },
+        {
+          "fixture": "A",
+          "foreign_history_count": 0,
+          "http": 200,
+          "marker": "P3MARK_pair_0_2",
+          "own_history": [
+            "P3MARK_pair_0_0",
+            "P3MARK_pair_0_1",
+            "P3MARK_pair_0_2"
+          ],
+          "phase": "restored",
+          "window": "window-1"
+        },
+        {
+          "fixture": "A",
+          "foreign_history_count": 0,
+          "http": 200,
+          "marker": "P3MARK_pair_1_2",
+          "own_history": [
+            "P3MARK_pair_1_0",
+            "P3MARK_pair_1_1",
+            "P3MARK_pair_1_2"
+          ],
+          "phase": "restored",
+          "window": "window-2"
+        },
+        {
+          "actual_Herdr": true,
+          "actual_TUIs": 2,
+          "phase": "PASS",
+          "product_entry": "switchProfileCodexLogin",
+          "synthetic_requests": 7
+        }
+      ],
+      "receipt": "busy.jsonl",
+      "sha256_of_raw_receipt": "23466834d2ff21c8a7fa2a52b75e77dbff6c6d9fbc0d2fcc3dcacd46ca87799f"
+    }
+  ],
+  "source_blobs_verified": 615,
+  "synthetic_scope": "No external model inference, paid accounts, or authenticator material in these receipts. The real native binaries used only local synthetic identities and a mock TLS endpoint. This is not a Harbor desktop UI, B1 restore, release or full-suite acceptance claim."
+}

@@ -18,9 +18,18 @@ N=50 的组返回中位数从 16.094 s 降至 0.281 s（57.3×），逐窗首请
 **联合原生烟测已越过一个旧门槛。** 在 CNB 的隔离 Linux 环境，真实 Herdr
 承载两个官方 Codex TUI；两窗经同一个 App Server 接入，调用实际
 `switchProfileCodexLogin`，切换前两窗的请求均走合成 A，切换后均走合成 B，
-本地端点共返回 4/4 个 HTTP 200。一次 N=2 切换约 108 ms，无私有对照；
-这验证了这条联合链路，不是 50 窗速度复测、性能分布或公网账户验收。
-这一轮针对旧集成基线，不给后面的代码修订倒签。
+本地端点共返回 4/4 个 HTTP 200。N=2 单次试验中，共享 108 ms，私有
+对照 82.7 ms；并未观察到小规模共享提速。这不是 50 窗速度复测、性能分布
+或公网账户验收。另一轮 A→B→A 的 6/6 个请求还逐窗核对了各自历史。
+这三次针对旧集成基线，不给后面的代码修订倒签。
+
+CNB 根目录 `/workspace/harbor-p3-dot-resume-cnb.UwXFVtCA/` 内的脱敏回执：
+
+| 在 `4da8a03` 上完成的试验 | 文件 | SHA-256 |
+|---|---|---|
+| 两窗共享 A→B | `native-pair-2.jsonl` | `2963b32ac1fbbf20d454aa9a011c113839ea8f13815840453ee497cad4a4079a` |
+| 两窗私有对照 | `native-control.jsonl` | `dc41905ad8d32d339c3acd141f8ab815722e3c80b35af3d8fae81edf243639f6` |
+| 两窗共享 A→B→A，逐窗历史 | `native-back-and-forth.jsonl` | `f7a3c52f283d115c0637899597854c7a87aa2906c791474f4f5e6add9a4c719b` |
 
 ## 准入：不能把类型未知当成 hooks 已关闭
 
@@ -37,6 +46,10 @@ N=50 的组返回中位数从 16.094 s 降至 0.281 s（57.3×），逐窗首请
   同名 `hooks` 恰为 `false`，重复成员也不是明确证据。红测试 `98090e6`
   至修复 `121ac29`；另有 27 种顺序、值和拼写组合。这里验证的是
   `features` 对象内的重复，不声称拦截整个原生 RPC 的所有重复成员。
+- 两条红→绿用例均在 CNB 独立复跑。形式模型 `76d84c3` 新增 320 种
+  准入配置（20 种 features 形状 × 16 类回调组合），检出 9 个刻意弱化
+  的规则；旧 43 个变体也仍有反例。52/52 的含义是有界模型可识别这
+  52 种已知错误，不等于证明 Go 或上游客户端的所有行为。
 - 复现：在各自 commit 的 `bridge/` 目录执行
   `go test -v -run '^TestP3Pool(NeedsExplicitBooleanHooks|RejectsDuplicateHooks)Property$' .`。
   Linux 竞态回归见[测试说明](../../bridge/tests/README.md#codex-pooled-account-switching-linux-experimental)。

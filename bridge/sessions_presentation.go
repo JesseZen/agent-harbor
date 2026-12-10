@@ -28,8 +28,10 @@ func (m *harborModel) syncMotion(visible bool) tea.Cmd {
 	active := false
 	if visible && !colorOff() && !asciiUI() && os.Getenv("AGENT_HARBOR_REDUCED_MOTION") != "1" {
 		geometry := m.sessionGeometry()
-		entries, _, start := m.sessionListPlan(geometry)
-		for _, entry := range entries {
+		p := newSessionListIndex(m.sessionDisplayGroups(), m.cursor, geometry.row)
+		start := p.scroll(*m, geometry)
+		for i := p.slotAtLine(start); i < p.slots && p.line(i) < start+geometry.body; i++ {
+			entry := p.entry(i)
 			if !entry.isHeader && !entry.isToggle && entry.top >= start && entry.top+geometry.row <= start+geometry.body && sessionWord(entry.view) == "Working" {
 				active = true
 				break
@@ -160,14 +162,18 @@ func (m harborModel) sessionIndicator(s sessionView, row uiRowStyle, showWord bo
 	return icon, letters.String()
 }
 
-func (m harborModel) sessionSuffixes(entries []sessionListEntry) map[string]string {
-	groups := make(map[string][]sessionView)
-	for _, entry := range entries {
-		if !entry.isHeader && !entry.isToggle {
-			name := cleanUI(entry.view.Name)
-			groups[name] = append(groups[name], entry.view)
+func (m harborModel) groupSuffixes(bands []sessionDisplayGroup) map[string]string {
+	groups := make(map[string][]*sessionView)
+	for i := range bands {
+		for j := range bands[i].Rows {
+			r := &bands[i].Rows[j]
+			if r.Kind == sessionRowItem {
+				name := cleanUI(r.View.Name)
+				groups[name] = append(groups[name], &r.View)
+			}
 		}
 	}
+
 	result := make(map[string]string)
 	for _, group := range groups {
 		if len(group) < 2 {

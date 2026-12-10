@@ -83,12 +83,21 @@ func (m harborModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return model, cmd
 	}
 	visible := model.screen == "sessions" && model.settings == nil && !model.servicePending && !model.suspended && model.refreshContext != nil && model.refreshContext.Err() == nil
+	// Preview/motion/branch may all inspect the same post-Update semantic rows.
+	// This frame is scoped strictly to that batch: never across a mutation or
+	// into the next Bubble Tea model.
+	previousGroups := model.sessionFrameGroups
+	if visible {
+		groups := model.sessionDisplayGroups()
+		model.sessionFrameGroups = &groups
+	}
 	preview := model.syncPreview(msg, visible)
 	motion := model.syncMotion(visible)
 	branch := model.syncSessionBranch(msg, visible)
 	accountVisible := model.screen == "accounts" && model.settings == nil && !model.suspended
 	accountSpin := model.accountSpinner.sync(accountVisible && model.accountUsagePending)
 	contentSpin := model.contentSpinner.sync(visible && model.contentSearchPending() && len(model.visibleRows()) == 0)
+	model.sessionFrameGroups = previousGroups
 	return model, tea.Batch(cmd, preview, motion, branch, accountSpin, contentSpin)
 }
 

@@ -401,10 +401,19 @@ func (m harborModel) sessionDisplayGroups() []sessionDisplayGroup {
 	if m.sessionFrameGroups != nil {
 		return *m.sessionFrameGroups
 	}
-	scoped := make([]sessionView, 0, len(m.sessions))
-	for _, s := range m.sessions {
-		if s.Archived == m.archivedView && (!m.archivedView || !s.External) {
-			scoped = append(scoped, s)
+	scoped := m.sessions
+	for i := range m.sessions {
+		v := &m.sessions[i]
+		if v.Archived != m.archivedView || (m.archivedView && v.External) {
+			scoped = make([]sessionView, 0, len(m.sessions)-1)
+			scoped = append(scoped, m.sessions[:i]...)
+			for j := i + 1; j < len(m.sessions); j++ {
+				t := &m.sessions[j]
+				if t.Archived == m.archivedView && (!m.archivedView || !t.External) {
+					scoped = append(scoped, *t)
+				}
+			}
+			break
 		}
 	}
 	query := m.filter
@@ -414,6 +423,9 @@ func (m harborModel) sessionDisplayGroups() []sessionDisplayGroup {
 	matches := m.sessionSearchMatches(scoped, query)
 	if !m.archivedView && m.grouper == nil {
 		return buildSessionTreeDisplayGroups(scoped, matches, m.flatSessions, m.expandedGroups, m.nodeCollapsed, m.keepSelectedID)
+	}
+	if m.grouper != nil && !m.archivedView {
+		scoped = append([]sessionView(nil), scoped...)
 	}
 	return buildSessionDisplayGroups(m.grouper, scoped, matches, m.archivedView, m.expandedGroups, m.keepSelectedID)
 }
@@ -442,12 +454,46 @@ func (m harborModel) visible() []sessionView {
 	}
 	return out
 }
-func (m harborModel) selectedRow() (sessionRow, bool) {
-	rows := m.visibleRows()
-	if m.selectionMissing || len(rows) == 0 {
+func sessionRowAt(groups []sessionDisplayGroup, index int) (sessionRow, bool) {
+	if index < 0 {
 		return sessionRow{}, false
 	}
-	return rows[min(max(0, m.cursor), len(rows)-1)], true
+	for i := range groups {
+		if index < len(groups[i].Rows) {
+			return groups[i].Rows[index], true
+		}
+		index -= len(groups[i].Rows)
+	}
+	return sessionRow{}, false
+}
+
+func sessionFocusPosition(groups []sessionDisplayGroup, id string, fallback int) int {
+	n := 0
+	for i := range groups {
+		for j := range groups[i].Rows {
+			if groups[i].Rows[j].RowID() == id {
+				return n + j
+			}
+		}
+		n += len(groups[i].Rows)
+	}
+	return clampScroll(fallback, 0, max(0, n-1))
+}
+func (m harborModel) selectedRow() (sessionRow, bool) {
+	if m.selectionMissing {
+		return sessionRow{}, false
+	}
+	groups := m.sessionDisplayGroups()
+	if row, ok := sessionRowAt(groups, max(0, m.cursor)); ok {
+		return row, true
+	}
+	// Historical selection clamps a high cursor to the last selectable row.
+	for i := len(groups) - 1; i >= 0; i-- {
+		if n := len(groups[i].Rows); n > 0 {
+			return groups[i].Rows[n-1], true
+		}
+	}
+	return sessionRow{}, false
 }
 func (m harborModel) selected() (sessionView, bool) {
 	row, ok := m.selectedRow()
@@ -477,18 +523,7 @@ func (m *harborModel) focusSessionRowID(id string) {
 	} else {
 		m.keepSelectedID = ""
 	}
-	rows := m.visibleRows()
-	if len(rows) == 0 {
-		m.cursor = 0
-		return
-	}
-	for i, r := range rows {
-		if r.RowID() == id {
-			m.cursor = i
-			return
-		}
-	}
-	m.cursor = min(max(0, m.cursor), len(rows)-1)
+	m.cursor = sessionFocusPosition(m.sessionDisplayGroups(), id, m.cursor)
 }
 func (m *harborModel) moveSessionCursor(delta int) {
 	rows := m.visibleRows()
@@ -534,6 +569,16 @@ func (m *harborModel) collapseCurrentGroup() bool {
 
 func (m harborModel) hasSessionHierarchy() bool {
 	if m.archivedView {
+		return false
+	}
+	parented := false
+	for i := range m.sessions {
+		if m.sessions[i].ParentID != "" && !m.sessions[i].Archived && !m.sessions[i].External {
+			parented = true
+			break
+		}
+	}
+	if !parented {
 		return false
 	}
 	ids := make(map[string]bool, len(m.sessions))

@@ -357,6 +357,13 @@ func buildManagedForest(managed []sessionView) []*sessionTreeNode {
 }
 
 func buildSessionTreeDisplayGroups(scoped []sessionView, matches map[string]sessionSearchHit, flatMode bool, expandedGroups map[string]bool, nodeCollapsed map[string]bool, keepSelectedID string) []sessionDisplayGroup {
+	if !flatMode && matches == nil && !slices.ContainsFunc(scoped, func(s sessionView) bool { return !s.External && s.ParentID != "" }) {
+		return parentlessSessionGroups(scoped, expandedGroups, keepSelectedID)
+	}
+	return buildSessionForestGroups(scoped, matches, flatMode, expandedGroups, nodeCollapsed, keepSelectedID)
+}
+
+func buildSessionForestGroups(scoped []sessionView, matches map[string]sessionSearchHit, flatMode bool, expandedGroups map[string]bool, nodeCollapsed map[string]bool, keepSelectedID string) []sessionDisplayGroup {
 	if matches != nil && len(matches) == 0 {
 		return nil
 	}

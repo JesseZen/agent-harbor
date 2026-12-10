@@ -333,191 +333,100 @@ type sessionListEntry struct {
 	firstInGroup bool
 }
 
-func (m harborModel) sessionListPlan(geometry sessionGeometry) ([]sessionListEntry, int, int) {
-	bodyH, rowH := geometry.body, geometry.row
-	groups := m.sessionDisplayGroups()
-	if len(groups) == 0 {
-		return nil, 0, 0
-	}
-	count := len(groups)
-	for _, g := range groups {
-		count += len(g.Rows)
-	}
-	entries := make([]sessionListEntry, 0, count)
-	top, flatIdx := 0, 0
-	for _, g := range groups {
-		entries = append(entries, sessionListEntry{
-			isHeader: true,
-			title:    g.Title,
-			meta:     g.Meta,
-			groupID:  g.ID,
-			top:      top,
-			height:   1,
-		})
-		top++
-		for i, r := range g.Rows {
-			if r.Kind == sessionRowToggle {
-				entries = append(entries, sessionListEntry{
-					isToggle:     true,
-					title:        r.GroupTitle,
-					groupID:      r.GroupID,
-					expanded:     r.Expanded,
-					hidden:       r.Hidden,
-					index:        flatIdx,
-					top:          top,
-					height:       1,
-					firstInGroup: i == 0,
-				})
-				top++
-				flatIdx++
-				continue
-			}
-			height := rowH
-			if r.Tree.Active && flatIdx != m.cursor {
-				height = 1
-			}
-			entries = append(entries, sessionListEntry{
-				height:       height,
-				index:        flatIdx,
-				groupID:      r.GroupID,
-				view:         r.View,
-				tree:         r.Tree,
-				match:        r.Search.Kind,
-				top:          top,
-				firstInGroup: i == 0,
-			})
-			top += height
-			flatIdx++
-		}
-	}
-	totalLines := top
-	maxScroll := max(0, totalLines-bodyH)
-	if m.mouseListScreen == m.screen && m.mouseListStart >= 0 {
-		return entries, totalLines, clampScroll(m.mouseListStart, 0, maxScroll)
-	}
-	_, itemBottom, preferredTop, ok := m.sessionEntryBounds(entries, bodyH)
-	if !ok {
-		return entries, totalLines, 0
-	}
-	scrollTop := 0
-	if itemBottom > bodyH {
-		scrollTop = itemBottom - bodyH
-	}
-	if scrollTop > preferredTop && preferredTop+bodyH >= itemBottom {
-		scrollTop = preferredTop
-	}
-	scrollTop = clampScroll(scrollTop, 0, maxScroll)
-	if rowH == 2 && bodyH >= rowH {
-		for _, entry := range entries {
-			if entry.height == 2 && entry.top+1 == scrollTop && itemBottom <= entry.top+bodyH {
-				scrollTop = entry.top
-				break
-			}
-		}
-	}
-	return entries, totalLines, scrollTop
-}
-
-func (m harborModel) sessionEntryBounds(entries []sessionListEntry, bodyH int) (itemTop, itemBottom, preferredTop int, ok bool) {
-	flatCount := 0
-	for _, e := range entries {
-		if !e.isHeader {
-			flatCount++
-		}
-	}
-	if flatCount == 0 {
-		return 0, 0, 0, false
-	}
-	cursor := clampScroll(m.cursor, 0, flatCount-1)
-	for _, e := range entries {
-		if !e.isHeader && e.index == cursor {
-			h := e.height
-			top := e.top
-			bottom := e.top + h
-			pref := top
-			if e.firstInGroup && bodyH >= h+1 {
-				pref = top - 1
-			}
-			return top, bottom, pref, true
-		}
-	}
-	return 0, 0, 0, false
-}
-
-func (m harborModel) currentSessionScroll(g sessionGeometry, entries []sessionListEntry, totalLines int) int {
-	maxScroll := max(0, totalLines-g.body)
-	if m.mouseListScreen == m.screen && m.mouseListStart >= 0 {
-		return clampScroll(m.mouseListStart, 0, maxScroll)
-	}
-	if hits, ok := m.hitCache.lookup(m.screen, m.width, m.height); ok {
-		for _, hit := range hits {
-			if !strings.HasPrefix(hit.ID, "session:") && !strings.HasPrefix(hit.ID, "toggle:") {
-				continue
-			}
-			for _, e := range entries {
-				if e.isHeader {
-					continue
-				}
-				id := "session:" + e.view.ID
-				if e.isToggle {
-					id = "toggle:" + e.groupID
-				}
-				if id == hit.ID {
-					return clampScroll(e.top-(hit.Y-g.top), 0, maxScroll)
-				}
-			}
-		}
-	}
-	if m.mouseListStart > 0 {
-		return clampScroll(m.mouseListStart, 0, maxScroll)
-	}
-	_, _, scrollTop := m.sessionListPlan(g)
-	return scrollTop
-}
-
 func (m *harborModel) moveSessionCursorWithScroll(delta int) {
+	// The keep-ID may itself change which row is visible in a folded group
+	// or which ancestors are expanded. Rebuild semantic rows at that boundary;
+	// all other operations below consume a single, unchanging frame.
+	previous := m.sessionFrameGroups
+	defer func() { m.sessionFrameGroups = previous }()
+	groups := m.sessionDisplayGroups()
+	m.sessionFrameGroups = &groups
 	g := m.sessionGeometry()
-	entries, totalLines, _ := m.sessionListPlan(g)
-	currentScroll := m.currentSessionScroll(g, entries, totalLines)
-
-	oldID := m.searchSelectedID()
+	old := newSessionListIndex(groups, m.cursor, g.row)
+	currentScroll := old.currentScroll(*m, g)
+	var oldID string
+	if m.cursor >= 0 && m.cursor < old.rowCount() {
+		r, _ := sessionRowAt(groups, m.cursor)
+		oldID = r.RowID()
+	}
 	m.selectionMissing = false
-	m.moveSessionCursor(delta)
-	if m.searchSelectedID() != oldID {
+	if old.rowCount() == 0 {
+		m.cursor, m.keepSelectedID = 0, ""
+		m.route = observedRoute{}
+	} else {
+		next := clampScroll(clampScroll(m.cursor, 0, old.rowCount()-1)+delta, 0, old.rowCount()-1)
+		r, _ := sessionRowAt(groups, next)
+		id := r.RowID()
+		keep := id
+		if strings.HasPrefix(keep, "toggle:") {
+			keep = ""
+		}
+		if keep != m.keepSelectedID {
+			m.keepSelectedID = keep
+			if !m.keepIndependentGroups(groups) {
+				m.sessionFrameGroups = previous
+				groups = m.sessionDisplayGroups()
+				m.sessionFrameGroups = &groups
+			}
+		}
+		m.cursor = sessionFocusPosition(groups, id, m.cursor)
+		m.route = observedRoute{}
+	}
+	var newID string
+	if r, ok := sessionRowAt(groups, m.cursor); ok {
+		newID = r.RowID()
+	}
+	if newID != oldID {
 		m.detailScroll = 0
 	}
-
 	g = m.sessionGeometry()
-	entries, totalLines, _ = m.sessionListPlan(g)
-	maxScroll := max(0, totalLines-g.body)
-	itemTop, itemBottom, preferredTop, ok := m.sessionEntryBounds(entries, g.body)
+	p := newSessionListIndex(groups, m.cursor, g.row)
+	limit := max(0, p.total-g.body)
+	itemTop, itemBottom, preferredTop, ok := p.bounds(m.cursor, g.body)
 	if !ok {
 		m.mouseListStart = 0
 		m.mouseListScreen = ""
 		return
 	}
-	clampedCurrent := clampScroll(currentScroll, 0, maxScroll)
-	nextScroll := clampedCurrent
-	if preferredTop < nextScroll {
-		nextScroll = preferredTop
-	} else if itemBottom > nextScroll+g.body {
+	cur := clampScroll(currentScroll, 0, limit)
+	start := cur
+	if preferredTop < start {
+		start = preferredTop
+	} else if itemBottom > start+g.body {
 		if g.body < itemBottom-itemTop {
-			nextScroll = itemTop
+			start = itemTop
 		} else {
-			nextScroll = itemBottom - g.body
+			start = itemBottom - g.body
 		}
 	}
-	nextScroll = clampScroll(nextScroll, 0, maxScroll)
-	if nextScroll != clampedCurrent && g.row == 2 && g.body >= g.row {
-		for _, entry := range entries {
-			if entry.height == 2 && entry.top+1 == nextScroll && itemBottom <= entry.top+g.body {
-				nextScroll = entry.top
-				break
+	start = clampScroll(start, 0, limit)
+	if start != cur {
+		start = p.align(start, itemBottom, g.body, g.row)
+	}
+	m.mouseListStart, m.mouseListScreen = start, m.screen
+}
+
+func (m harborModel) keepIndependentGroups(groups []sessionDisplayGroup) bool {
+	if m.archivedView {
+		return true
+	}
+	if m.grouper == nil && !m.flatSessions {
+		for i := range m.sessions {
+			if m.sessions[i].ParentID != "" {
+				return false
 			}
 		}
 	}
-	m.mouseListStart = nextScroll
-	m.mouseListScreen = m.screen
+	if strings.TrimSpace(m.filter) != "" {
+		return true
+	}
+	for i := range groups {
+		id := groups[i].ID
+		if (id == "active" || id == "stopped") && !m.expandedGroups[id] {
+			return false
+		}
+	}
+	return true
 }
 
 func sessionProjectShort(dir string) string {
@@ -965,9 +874,10 @@ func (m harborModel) sessionsLayout() uiPage {
 	g := m.sessionsGeometryFor(len(p.Lines), len(footer.Lines))
 	top, bodyH, leftW, split := g.top, g.body, g.left, g.split
 	left := newUIPage(leftW+2, bodyH)
-	entries, totalLines, scrollTop := m.sessionListPlan(g)
-	suffixes := m.sessionSuffixes(entries)
-	if len(entries) == 0 {
+	plan := newSessionListIndex(groups, m.cursor, g.row)
+	totalLines, scrollTop := plan.total, plan.scroll(m, g)
+	suffixes := m.groupSuffixes(groups)
+	if plan.slots == 0 {
 		switch {
 		case m.contentSearchPending():
 			left.emptyState(m.contentSpinner.label("Searching conversation content…"))
@@ -993,11 +903,9 @@ func (m harborModel) sessionsLayout() uiPage {
 		}
 	}
 	bandPage := newUIPage(max(3, leftW+2-railReserve), 10)
-	for _, entry := range entries {
+	for i := plan.slotAtLine(scrollTop); i < plan.slots && plan.line(i) < scrollTop+bodyH; i++ {
+		entry := plan.entry(i)
 		h := entry.height
-		if entry.top+h <= scrollTop || entry.top >= scrollTop+bodyH {
-			continue
-		}
 		for len(left.Lines) < entry.top-scrollTop {
 			left.line("")
 		}

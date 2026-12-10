@@ -373,7 +373,7 @@ func renderUIListRow(it uiListItem, iconSlotW, col, lineW int, query string) str
 		rendered = paint(labelStyle, leftText) + paint(valueStyle, rightText)
 	}
 
-	if query != "" && !it.Row.selected && !it.Row.disabled {
+	if query != "" && !it.Row.selected && !it.Row.disabled && !it.Row.inactive {
 		rendered = highlightSearch(rendered, query)
 	}
 	return rendered
@@ -450,10 +450,14 @@ func (p *uiPage) list(spec uiListSpec) {
 		var line string
 		if row.isGroup {
 			scratch := newUIPage(bandW, 1)
+			scratch.Inactive = p.Inactive
 			scratch.groupBand(row.title, strconv.Itoa(row.count))
 			line = scratch.Lines[0]
 		} else {
 			it := spec.Items[row.itemIdx]
+			if p.Inactive {
+				it.Row.inactive = true
+			}
 			hit := uiRect{ID: it.ID, X: 1, Y: len(p.Lines), W: lineW, H: 1}
 			if spec.Pointer != nil {
 				it.Row.hovered = !it.Row.disabled && it.ID != "" && hit.contains(spec.Pointer.X, spec.Pointer.Y)

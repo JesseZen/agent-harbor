@@ -50,6 +50,8 @@ func (m harborModel) codexOptionsPage() (uiPage, bool) {
 		bodyH := max(1, capacity-1)
 		layout := resolveUIColumnLayout(page.Width, bodyH, optionsColumnsSpec())
 		left, right := layout.newPanes()
+		left.Inactive = editor.mode != ""
+		right.Inactive = editor.mode == ""
 		leftFocused := m.codexOptionOverview(&left, true)
 		rightFocused := m.codexOptionDetail(&right, editor.mode == "")
 		page.columns(left, right, uiColumnsOptions{
@@ -349,6 +351,7 @@ func (m harborModel) codexOptionDetail(page *uiPage, preview bool) int {
 						focused = len(page.Lines)
 					}
 					row := m.rowStyle(id, active, false)
+					row.inactive = page.Inactive
 					page.hit(id, 1, len(page.Lines), page.Width-2, 1)
 					page.line(row.line(row.marker()+cleanUI(directory), "text", page.Width-2))
 				}

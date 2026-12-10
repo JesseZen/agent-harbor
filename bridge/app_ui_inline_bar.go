@@ -25,6 +25,7 @@ type uiInlineChoiceBar struct {
 	Detail      string   // optional secondary description line
 	ShowDetail  *bool    // nil defaults to true when Detail != ""; false hides Detail on short panes
 	Width       int      // optional max width; 0 fits page content width
+	Inactive    bool     // dims controls when rendered inside an unfocused workbench pane
 }
 
 func uiBoolPtr(v bool) *bool { return &v }
@@ -34,6 +35,9 @@ func uiBoolPtr(v bool) *bool { return &v }
 func (p *uiPage) inlineChoiceBar(bar uiInlineChoiceBar) {
 	if len(bar.Choices) <= 1 {
 		return
+	}
+	if p.Inactive {
+		bar.Inactive = true
 	}
 	lineW := max(1, p.Width-2)
 	if p.Width < 90 && p.Width > 16 {
@@ -76,9 +80,15 @@ func layoutInlineChoiceBar(bar uiInlineChoiceBar, maxWidth int) (string, string,
 		selectedIdx = 0
 	}
 
-	leftArrow, rightArrow, sep, windowEllipsis, truncEllipsis := "◀", "▶", " · ", "…", "…"
+	var leftButton, rightButton string
+	if bar.Inactive {
+		leftButton, rightButton = renderStepperButtons(false, fg("border"))
+	} else {
+		leftButton, rightButton = renderStepperButtons(true, fg("brand"))
+	}
+	sep, windowEllipsis, truncEllipsis := " · ", "…", "…"
 	if asciiUI() {
-		leftArrow, rightArrow, sep, windowEllipsis, truncEllipsis = "<", ">", " / ", "...", "."
+		sep, windowEllipsis, truncEllipsis = " / ", "...", "."
 	}
 
 	labelText := cleanUI(strings.TrimSpace(bar.Label))
@@ -88,12 +98,13 @@ func layoutInlineChoiceBar(bar uiInlineChoiceBar, maxWidth int) (string, string,
 	var prefixStyled string
 	prefixLeadW := 0
 	if labelText != "" {
-		prefixStyled = paint(fg("label").Bold(true), labelText) + "  " + paint(fg("brand"), leftArrow) + " "
+		labelStyle := fg("label").Bold(true)
+		if bar.Inactive {
+			labelStyle = fg("muted")
+		}
+		prefixStyled = paint(labelStyle, labelText) + "  "
 		prefixLeadW = ansi.StringWidth(labelText) + 2
-	} else {
-		prefixStyled = paint(fg("brand"), leftArrow) + " "
 	}
-	suffixStyled := " " + paint(fg("brand"), rightArrow)
 
 	cleanedChoices := make([]string, len(bar.Choices))
 	for i, ch := range bar.Choices {
@@ -108,7 +119,11 @@ func layoutInlineChoiceBar(bar uiInlineChoiceBar, maxWidth int) (string, string,
 		label := cleanedChoices[i]
 		if i == selectedIdx {
 			plain = "[" + label + "]"
-			return plain, paint(fg("brand").Bold(true), plain)
+			selStyle := fg("brand").Bold(true)
+			if bar.Inactive {
+				selStyle = fg("section")
+			}
+			return plain, paint(selStyle, plain)
 		}
 		return label, paint(fg("muted"), label)
 	}
@@ -117,11 +132,11 @@ func layoutInlineChoiceBar(bar uiInlineChoiceBar, maxWidth int) (string, string,
 		parts := make([]string, 0, hi-lo+3)
 		var hits []uiRect
 		x := 1 + prefixLeadW
-		leftW := ansi.StringWidth(leftArrow)
+		leftW := ansi.StringWidth(leftButton)
 		if bar.ID != "" {
-			hits = append(hits, uiRect{X: x, Y: 0, W: leftW, H: 1, ID: bar.ID + ":prev"})
+			hits = append(hits, uiRect{X: x, Y: 0, W: leftW - 1, H: 1, ID: bar.ID + ":prev"})
 		}
-		x += leftW + 1 // leftArrow + " "
+		x += leftW
 		sepW := ansi.StringWidth(sep)
 
 		appendToken := func(plain, styled, hitID string) {
@@ -152,11 +167,11 @@ func layoutInlineChoiceBar(bar uiInlineChoiceBar, maxWidth int) (string, string,
 		}
 
 		x++ // space before rightArrow
-		rightW := ansi.StringWidth(rightArrow)
+		rightW := ansi.StringWidth(rightButton) - 1
 		if bar.ID != "" {
 			hits = append(hits, uiRect{X: x, Y: 0, W: rightW, H: 1, ID: bar.ID + ":next"})
 		}
-		joined := prefixStyled + strings.Join(parts, paint(fg("muted"), sep)) + suffixStyled
+		joined := prefixStyled + leftButton + strings.Join(parts, paint(fg("muted"), sep)) + rightButton
 		return joined, hits
 	}
 

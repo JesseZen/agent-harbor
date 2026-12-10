@@ -9,6 +9,7 @@ import http.server
 import json
 import os
 import pathlib
+import re
 import shutil
 import threading
 import time
@@ -422,7 +423,7 @@ def main():
                 # Cycle Env (`e`) until Antigravity is active, then verify Plugins -> Marketplaces hides all 3 Codex-only actions.
                 for _ in range(5):
                     cur = ws.capture()
-                    if "Env: ‹ Antigravity ›" in cur or "Env: < Antigravity >" in cur or "Env: AGY" in cur:
+                    if re.search(r"Env: [‹<] +Antigravity +[›>]|Env: AGY", cur):
                         break
                     ws.keys("e")
                     time.sleep(0.25)

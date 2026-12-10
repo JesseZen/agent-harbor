@@ -80,12 +80,12 @@ type conversationTransition struct {
 	From     herdrIdentity `json:"from"`
 	To       herdrIdentity `json:"to"`
 	At       time.Time     `json:"at"`
-	Source   string        `json:"source"`   // "herdr-hook" | "primary-selection" | "manual"
+	Source   string        `json:"source"`   // "herdr-hook" | "manual"; historical sources are retained
 	RunToken string        `json:"run_token,omitempty"`
 }
 
 type conversationEvidence struct {
-	PrimarySelection  *primarySelectionEvidence `json:"primary_selection,omitempty"`
+	RetiredPrimarySelection json.RawMessage `json:"primary_selection,omitempty"` // historical receipt only
 	ObservedReference *herdrIdentity            `json:"observed_reference,omitempty"`
 	Reference         herdrIdentity             `json:"reference"`
 	Provenance        string                    `json:"provenance"`
@@ -98,7 +98,7 @@ type conversationEvidence struct {
 }
 ```
 
-- **与 `primary_selection.go` 的关系**：当用户启用实验性补丁 `AGENT_HARBOR_EXPERIMENTAL_CODEX_PRIMARY_SELECTION=1` 时，`savePrimarySelection` 同样追加一条 `Source: "primary-selection"` 的 `conversationTransition` 记录到 `Conversation.History`；并且 `observeAfterPrimarySelection` 遇到来自同核实运行的新 hook 时，也遵循相同的自动跟随规则，不再与 stock hook 路径割裂。
+- **旧实验记录**：原始收据随旧记录保留，不作为当前对话证据。没有新的官方 hook 证明时标记未验证；显式选择保存的对话是手动审查，不代表官方验证。
 - **与 `agent_visibility.go` 的配合**：
   - `mergeHerdrAgents` 在 `verifiedForegroundRun` 命中时，若 `agent.Reference != nil` 且与 `s.Conversation.Reference` 不同：
     - 仅当 `s.Conversation.Status == "conflict"` 或触发双活冲突时才设置 `v.Health = "needs_review"`；
@@ -407,7 +407,6 @@ type extensionSnapshot struct {
 |---|---|
 | `bridge/query_recovery.go` | 为 `conversationEvidence` 增加 `History []conversationTransition`（`omitempty`）。 |
 | `bridge/identity_candidate.go` | 重构 `update()`：满足 5 项安全前置条件且无双活冲突时，自动跟随新 hook 上报的合法对话、记录 `History`、保持 `observed`/`ready`；保留双活冲突与遗留旧冲突的拦截。 |
-| `bridge/primary_selection.go` | 与新 `History` 结构统一，避免与自动跟随路径互相标冲突。 |
 | `bridge/agent_visibility.go` | 收敛 `conversationAssociationWarning` 与 `mergeHerdrAgents`，移除外部窗口黄色告警文案（转为结构化低调说明）；避免合法切换瞬态触发假警告。 |
 | `bridge/session_name.go` | 确认 `AutoNameSync` 在对话自动跟随切换到 B 后正确跟随 B 的标题更新并同步 Herdr tab/pane。 |
 | `bridge/session_checks.go`、`bridge/enter_recovery.go` | 保留双活冲突检查与遗留 `conflict` 的显式二选一，精简恢复确认页文案。 |
@@ -467,7 +466,7 @@ type extensionSnapshot struct {
 
 ## 7. 已知限制与后续演进预留
 
-1. **stock Codex 0.169.0 不发消息切对话不可感知**：属于上游客户端行为，不作为本期阻塞；仓库内 `docs/codex-primary-selection.patch` 作为可选实验增强保留。
+1. **stock Codex 0.169.0 不发消息切对话不可感知**：属于上游客户端行为；没有官方报告时标记当前对话未验证，只保留最后确认的恢复目标。
 2. **未来更多 Sessions 分组维度**：Milestone A 落地 `sessionGrouper` 后，后续可在不改列表渲染壳的前提下平滑增加按工作目录、连接、Profile、本地/远端、用户 Tag 的分组切换快捷键。
 3. **未来多 CLI 扩展**：`extensionItem` 与 `skills` CLI 的 `~/.agents/skills/` 模型已天然面向多客户端，后续接入 Claude Code / OpenCode / Pi / Gemini CLI 时只需实现对应客户端的 `extensionProvider` 适配层。
 4. **`skills` CLI 可选伴生捆绑**：本规格预留 `AGENT_HARBOR_SKILLS_BIN` 与 companion 目录探测，未来若上游发布原生单文件二进制或决定单独打包分发，可直接无缝切换。

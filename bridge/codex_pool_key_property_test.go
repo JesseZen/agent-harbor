@@ -84,7 +84,7 @@ func TestP3NeutralDaemonEnvironmentProperty(t *testing.T) {
 	rng := rand.New(rand.NewSource(seed))
 	for i := 0; i < 128; i++ {
 		base := []string{"HOME=/fixture/home", "CODEX_HOME=/fixture/codex", "HTTP_PROXY=http://synthetic.invalid:9"}
-		noise := []string{"AH_SESSION_RUN_TOKEN=x", "HERDR_PANE_ID=x", "PWD=/old", "PWD=/new", "AH_CODEX_WAIT_THREAD=1", "OLDPWD=/old"}
+		noise := []string{"AH_SESSION_RUN_TOKEN=x", "HERDR_PANE_ID=x", "PWD=/old", "PWD=/new", "AH_CODEX_WAIT_THREAD=1", "OLDPWD=/old", retiredCodexSelectionOptInEnv + "=1", retiredCodexSelectionSocketEnv + "=/retired/private.sock"}
 		src := append(slices.Clone(base), noise...)
 		rng.Shuffle(len(src), func(i, j int) { src[i], src[j] = src[j], src[i] })
 		got, err := neutralCodexPoolEnvironment(src)

@@ -153,7 +153,7 @@ ah show [flags] SESSION_ID
 在 `bridge/query_recovery.go` 的 `conversationEvidence` 结构体新增两个可选字段（`omitempty`，保持 `session.Version == 3` 兼容）：
 ```go
 type conversationEvidence struct {
-    PrimarySelection     *primarySelectionEvidence `json:"primary_selection,omitempty"`
+    RetiredPrimarySelection json.RawMessage       `json:"primary_selection,omitempty"` // historical receipt, not evidence
     ObservedReference    *herdrIdentity            `json:"observed_reference,omitempty"`
     ConflictingReference *herdrIdentity            `json:"conflicting_reference,omitempty"`
     LiveReference        *herdrIdentity            `json:"live_reference,omitempty"`
@@ -168,7 +168,7 @@ type conversationEvidence struct {
     History              []conversationTransition  `json:"history,omitempty"`
 }
 ```
-- **写入规则**（`bridge/identity_candidate.go`、`bridge/agy_identity.go`、`bridge/primary_selection.go`）：
+- **写入规则**（`bridge/identity_candidate.go`、`bridge/agy_identity.go`）：
   - 任何分支进入 `status == "conflict"` 时：
     - 写入 `s.Conversation.ConflictingReference = &copied`（冻结触发冲突的引用），并同步保留 `s.Conversation.ObservedReference = &copied` 以兼容旧版读取逻辑与既有测试；
     - 仅在首次进入冲突（`s.Conversation.ConflictAt == nil`）或冲突引用发生变化时将 `s.Conversation.ConflictAt = &now`，避免后续同冲突轮询覆盖首次冲突时间。

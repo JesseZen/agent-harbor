@@ -106,10 +106,6 @@ func candidateIdentityCaptureWithReader(id, token, client string, startup *conve
 			if !finishing && state != "pending" && (s.AutoNameSync || s.AutoNamePending) {
 				defer func() { nameCandidate = *s }()
 			}
-			if s.Conversation != nil && s.Conversation.PrimarySelection != nil && s.Conversation.PrimarySelection.RunToken == token {
-				observeAfterPrimarySelection(s, ref)
-				return
-			}
 			prevWarning := s.IdentityWarning
 			s.IdentityWarning = warning
 			currentSocket := socketIdentity(socket)
@@ -180,7 +176,7 @@ func candidateIdentityCaptureWithReader(id, token, client string, startup *conve
 				// stays quiet and healthy; transport loss or conflicts still gate.
 				// Antigravity requires a fresh same-ID PreInvocation report to
 				// confirm recovery and stays unconfirmed if no prompt ran.
-				if s.CLI == "codex" && startup != nil && !blocked && !finalReadUnresolved && (state == "pending" || state == "missing") && s.Conversation != nil && s.Conversation.Reference == startup.Reference && s.ReportedCodexID == "" {
+				if s.CLI == "codex" && startup != nil && !retiredCodexIdentity(*s) && !blocked && !finalReadUnresolved && (state == "pending" || state == "missing") && s.Conversation != nil && s.Conversation.Reference == startup.Reference && s.ReportedCodexID == "" {
 					s.Conversation.Status = startup.Status
 					s.Recovery = "ready"
 					s.IdentityWarning = ""
@@ -203,7 +199,8 @@ func candidateIdentityCaptureWithReader(id, token, client string, startup *conve
 				return
 			}
 			expected := s.Conversation
-			sameObservation := expected != nil && expected.Status == "observed" && expected.Reference == *ref && expected.RunToken == token && expected.Pane == pane && expected.SocketIdentity == socketID
+			retired := retiredCodexIdentity(*s)
+			sameObservation := !retired && expected != nil && expected.Status == "observed" && expected.Reference == *ref && expected.RunToken == token && expected.Pane == pane && expected.SocketIdentity == socketID
 			differs := (expected != nil && expected.Reference != *ref) || (s.CodexSessionID != "" && (ref.Kind != "id" || ref.Value != s.CodexSessionID))
 			if conflictObservedThisRun && !differs {
 				// Once a differing conversation was observed in this run, a later
@@ -230,7 +227,9 @@ func candidateIdentityCaptureWithReader(id, token, client string, startup *conve
 			duplicateActive := activeDuplicateConversation(owners, *s, *ref)
 			validFollowRef := s.CLI != "codex" || (ref.Kind == "id" && validCodexID(ref.Value))
 			legacyConflict := (expected != nil && expected.Status == "conflict") || s.ReportedCodexID != ""
-			canFollow := s.CLI != agyClient && differs && !baselineUnknown && !blocked && !legacyConflict && validFollowRef && !duplicateActive
+			// Require a fresh stock report of the saved target before an
+			// old experimental receipt can become a baseline for following.
+			canFollow := !retired && s.CLI != agyClient && differs && !baselineUnknown && !blocked && !legacyConflict && validFollowRef && !duplicateActive
 			wrongClaudeStartup := s.CLI == claudeClient && startup != nil && !baselineConfirmedThisRun && *ref != startup.Reference
 			if s.CLI == claudeClient {
 				canFollow = canFollow && baselineConfirmedThisRun && !conflictObservedThisRun
@@ -246,7 +245,8 @@ func candidateIdentityCaptureWithReader(id, token, client string, startup *conve
 				status = "conflict"
 				blocked = true
 				conflictObservedThisRun = true
-			} else if blocked || (s.CLI == agyClient && duplicateActive) {
+			} else if blocked || (s.CLI == agyClient && duplicateActive) ||
+				(retired && (duplicateActive || recoveryConflict(*s) || !validReassociateShortcutReference("codex", *ref))) {
 				status = "initial_unverified"
 				blocked = true
 			}
@@ -274,6 +274,9 @@ func candidateIdentityCaptureWithReader(id, token, client string, startup *conve
 			}
 			s.Conversation.ObservedReference = ref
 			if status == "observed" {
+				if retired {
+					s.Conversation.Provenance = "herdr-pane-observation"
+				}
 				if s.CLI == claudeClient && !baselineUnknown && !blocked && (startup == nil || *ref == startup.Reference) {
 					baselineConfirmedThisRun = true
 				}

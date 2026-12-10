@@ -363,7 +363,7 @@ func mergeHerdrAgentsWithSnapshot(ctx context.Context, views []sessionView, sock
 			// A pane number alone can be reused. Fresh official conversation evidence
 			// must agree with this run before attaching its connection intent.
 			c := v.Conversation
-			if v.HerdrSocket == socket && v.HerdrSocketIdentity == identity && v.HerdrPane == agent.Pane && v.HerdrTab == agent.Tab && v.CLI == agent.Client && v.RunToken != "" && c != nil && c.Status == "observed" && c.RunToken == v.RunToken && c.SocketIdentity == identity && c.Pane == agent.Pane && agent.Reference != nil && c.Reference == *agent.Reference && agent.Terminal != "" && agent.Workspace != "" && processGroupActive(v.ProcessGroup) {
+			if v.HerdrSocket == socket && v.HerdrSocketIdentity == identity && v.HerdrPane == agent.Pane && v.HerdrTab == agent.Tab && v.CLI == agent.Client && v.RunToken != "" && c != nil && c.Status == "observed" && !retiredCodexIdentity(v.session) && c.RunToken == v.RunToken && c.SocketIdentity == identity && c.Pane == agent.Pane && agent.Reference != nil && c.Reference == *agent.Reference && agent.Terminal != "" && agent.Workspace != "" && processGroupActive(v.ProcessGroup) {
 				v.Runtime = agentObservation(agent, at, true)
 				v.Runtime.SnapshotAt = at
 				v.Runtime.Instance = identity

@@ -150,6 +150,10 @@ func hasHarborBackend(service applicationService) bool {
 
 func deriveSession(s session) sessionView {
 	v := sessionView{session: s, WriterLockCheck: "not inspected; explicitly review external writer uncertainty"}
+	if retiredCodexIdentity(s) {
+		v.Reason = retiredCodexIdentityWarning
+		return v
+	}
 	if s.CLI == claudeClient {
 		profiles, _ := (harborService{}).Profiles()
 		if _, legacy := legacyClaudeProfile(s, profiles); legacy {

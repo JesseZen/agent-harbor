@@ -38,7 +38,11 @@ commits the process group and launch receipt together. If the caller exits
 before committing, the waiting process exits without executing the client.
 `ah workspace launch-status` returns the saved run for an attached launch.
 
-Use documented upstream integration interfaces. Unsupported operations must be presented clearly. Keep user credentials and conversations out of logs and test fixtures.
+Use [unmodified agent clients and their companion services](herdr-integration.md#stock-agent-client-boundary)
+through documented commands, protocols and hooks. If the official integration
+does not establish the current conversation, mark it **unverified**; a saved
+reference and manual review are not upstream proof. Present unsupported
+operations clearly. Keep credentials and conversations out of logs and fixtures.
 
 Before a managed Codex launch, Harbor checks Herdr's identity integration in the
 Session's bound Profile environment. An isolated Profile prepares the official

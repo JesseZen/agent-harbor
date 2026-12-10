@@ -28,6 +28,8 @@ type reassociateOutput struct {
 	Warning        string `json:"warning,omitempty"`
 }
 
+const manualReferenceWarning = "Manually reviewed compatibility reference; upstream identity remains unproven. Inspect 'ah show' and review conversation, login and connection before resuming."
+
 const reassociateUsageText = `usage:
   reassociate (--keep-saved | --accept-observed) --reason TEXT [--yes] [--json] SESSION_ID
   reassociate SESSION_ID REFERENCE_JSON REVIEW_REASON`
@@ -41,6 +43,10 @@ func savedReferenceForReview(s session) (herdrIdentity, error) {
 	c := s.Conversation
 	switch c.Status {
 	case "missing", "final_observation_unavailable", "association_lost", "observation_unavailable", "initial_unverified", "pending":
+	case "observed":
+		if !retiredCodexIdentity(s) {
+			return herdrIdentity{}, errors.New("saved identity is already reviewed or has conflicting evidence; inspect session details")
+		}
 	case "invalid_report":
 		if s.CLI != claudeClient {
 			return herdrIdentity{}, errors.New("saved identity is already reviewed or has conflicting evidence; inspect session details")
@@ -176,21 +182,25 @@ func applyReassociation(s *session, a sessionApproval, ref herdrIdentity, reason
 	s.Recovery = "needs_review"
 	s.IdentityWarning = "Reassociation rejected; inspect Herdr identity and use reassociate to review the original conversation and connection."
 	if a.Confirmed {
+		retired := retiredCodexIdentity(*s)
 		s.Version = 3
 		evidence := &conversationEvidence{Reference: ref, Provenance: "reviewed-compatibility", Status: "reviewed"}
-		if s.CLI == claudeClient && s.Conversation != nil {
+		if (s.CLI == claudeClient || retired) && s.Conversation != nil {
 			evidence.History = s.Conversation.History
 		}
 		clearConflictEvidence(evidence)
 		s.Conversation = evidence
 		if s.CLI == "codex" {
 			s.CodexSessionID = ref.Value
+			if retired {
+				s.ConversationIDSource = "manual"
+			}
 		}
 		s.Recovery = "ready"
 		s.ReportedCodexID = ""
 		s.CandidateIDs = nil
 		s.Candidates = nil
-		s.IdentityWarning = "Manually reviewed compatibility reference; upstream identity remains unproven. Inspect 'ah show' and review conversation, login and connection before resuming."
+		s.IdentityWarning = manualReferenceWarning
 	}
 	return nil
 }

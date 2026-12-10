@@ -1051,7 +1051,7 @@ func (m harborModel) sessionsLayout() uiPage {
 					notice = "ID pending. Approve hook if prompted."
 				case missingConversationRecovery:
 					notice = "No ID. Reassociate conversation."
-				case "Conversation identity needs review; inspect session details.":
+				case "Conversation identity needs review; inspect session details.", retiredCodexIdentityWarning:
 					notice = "ID unverified. Press i for details."
 				case "Conversation identity conflicts with the saved record.":
 					if sessionHasRecoverableConflictChoice(s) {

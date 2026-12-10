@@ -385,31 +385,15 @@ caller-only candidate described in [the integration guide](../../docs/magpie-cal
 Report the exact client and dependency versions tested, and distinguish these
 gates from upstream acceptance or release.
 
-## Immediate Codex primary selection
+## Stock-client conversation identity
 
-Build the [Codex and Herdr candidates](../../docs/herdr-integration.md#immediate-codex-primary-selection-candidate)
-and point the fixture at the three native binaries.
-
-```sh
-python3 bridge/tests/primary_selection_real.py --binary HARBOR --herdr HERDR_CANDIDATE --codex CODEX_CANDIDATE
-```
-
-The fixture runs real interactive clients in isolated homes and processes with
-a loopback Responses provider. It saves A, seeds B under the same Profile,
-then reopens A through the Harbor popup. It cancels one `/resume`, selects B
-with the popup closed and checks the durable reference before restarting the
-workspace. It recovers B through Harbor and checks A's history, the original
-Profile and Connection Intent, and that neither switch nor recovery sent a
-model request. `--quick-exit` submits `/exit` as soon as B is visible and
-checks that exit reports leave B in place. `--consecutive` selects C after B in
-the same run, recovers C and selects B in a new run while retaining evidence
-from the previous run. `--subagent` creates a child through the fixture
-provider after recovery and opens its actual thread through `/subagents`.
-Use `--stock` with stock Codex and Herdr to check that the visible selection of
-B leaves the saved reference A. Receiver tests cover duplicated, out-of-order
-and mismatched events, pending startup identity, and passive observations. The
-real gate also verifies Herdr rejects a report sent from a process outside the
-pane's foreground group.
+Use the [unmodified client and official hook](../../docs/herdr-integration.md#stock-agent-client-boundary)
+with the existing [query recovery fixture](#enter-recovery-21-decision-1). A live
+pane, an old experimental receipt, and a manual approval are not substitutes
+for a fresh official conversation report. The Go tests matching
+`TestRetiredCodexIdentity` cover old-record reads and recovery gates, as well as
+fresh stock observations and manual review. Report the exact stock client version
+and distinguish a saved reference from the current verified conversation.
 
 ## Developer scripts
 

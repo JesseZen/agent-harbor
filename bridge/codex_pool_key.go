@@ -108,7 +108,7 @@ func neutralCodexPoolEnvironment(src []string) ([]string, error) {
 		}
 		switch {
 		case strings.HasPrefix(k, "HERDR_"), strings.HasPrefix(k, "AH_SESSION_"), strings.HasPrefix(k, "AH_CODEX_"), strings.HasPrefix(k, "AGENT_HARBOR_BRIDGE_"),
-			k == "AGENT_HARBOR_SESSION_ID", k == workspacePaneLaunchEnv, k == primarySelectionSocket, k == "PWD", k == "OLDPWD", k == "SHLVL", k == "_":
+			k == "AGENT_HARBOR_SESSION_ID", k == workspacePaneLaunchEnv, k == retiredCodexSelectionOptInEnv, k == retiredCodexSelectionSocketEnv, k == "PWD", k == "OLDPWD", k == "SHLVL", k == "_":
 			continue
 		}
 		if !utf8.ValidString(v) || seen[k] {

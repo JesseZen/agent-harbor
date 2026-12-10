@@ -175,7 +175,7 @@ func confirmedCodexThreadID(s session) string {
 }
 
 func loadSessionCodexStatus(s session) *codexStatusSnapshot {
-	if s.CLI != "codex" || s.ID == "" || s.RunToken == "" || recoveryConflict(s) {
+	if s.CLI != "codex" || s.ID == "" || s.RunToken == "" || recoveryConflict(s) || retiredCodexIdentity(s) {
 		return nil
 	}
 	expectedThread := confirmedCodexThreadID(s)

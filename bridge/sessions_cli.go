@@ -282,6 +282,9 @@ func runSessionsCommand(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	for i := range sessions {
+		sessions[i] = presentSessionIdentity(sessions[i])
+	}
 	if jsonOutput {
 		if fullOutput {
 			if sessions == nil {
@@ -387,6 +390,7 @@ func runShowCommand(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	view = presentSessionIdentity(view)
 	if !view.External && view.Reason == "" && (view.Health == "" || view.Health == "not_checked") {
 		view.Health = "ready"
 	}
@@ -394,6 +398,25 @@ func runShowCommand(args []string, stdout io.Writer) error {
 		return json.NewEncoder(stdout).Encode(view)
 	}
 	return writeSessionShowText(stdout, view)
+}
+
+// Project verification for CLI output without changing user history. The
+// workspace service and the TUI still use the original record for approvals.
+func presentSessionIdentity(view sessionView) sessionView {
+	if !retiredCodexIdentity(view.session) {
+		return view
+	}
+	view.Health, view.Recovery, view.Reason = "needs_review", "needs_review", retiredCodexIdentityWarning
+	view.Runtime.Associated = false
+	if view.Conversation != nil {
+		c := *view.Conversation
+		c.Provenance = "retired-experiment"
+		if c.Status == "observed" {
+			c.Status = "initial_unverified"
+		}
+		view.Conversation = &c
+	}
+	return view
 }
 
 func writeSessionShowText(w io.Writer, v sessionView) error {
@@ -447,7 +470,11 @@ func writeSessionShowText(w io.Writer, v sessionView) error {
 		fmt.Fprintf(w, "  Activity     %s\n", v.Runtime.Activity)
 	}
 	if v.Runtime.Reference != nil && v.Runtime.Reference.Value != "" {
-		fmt.Fprintf(w, "  Live ID      %s\n", v.Runtime.Reference.Value)
+		label := "Live ID"
+		if retiredCodexIdentity(v.session) && !v.Runtime.Associated {
+			label = "Reported ID"
+		}
+		fmt.Fprintf(w, "  %-12s %s\n", label, v.Runtime.Reference.Value)
 	}
 	if v.DiscoveryWarning != "" {
 		fmt.Fprintf(w, "  Warning      %s\n", v.DiscoveryWarning)

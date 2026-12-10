@@ -11,7 +11,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func selectionPeerPID(fd int) int {
+func localUnixPeerPID(fd int) int {
 	cred, err := unix.GetsockoptUcred(fd, unix.SOL_SOCKET, unix.SO_PEERCRED)
 	if err != nil || int(cred.Uid) != os.Getuid() {
 		return 0

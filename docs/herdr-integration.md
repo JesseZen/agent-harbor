@@ -54,50 +54,26 @@ the globally newest history entry. Existing conflict, Profile and connection
 checks remain in force. Normal observed identities no longer generate yellow
 reminders in the Sessions list; uncertain observations remain visible in details.
 
-## Immediate Codex primary selection candidate
+## Stock agent client boundary
 
-[The Codex patch](codex-primary-selection.patch) is based on `rust-v0.170.0`
-(`29eb79e9866b3262a777fdf8195c1b9e63684c91`).
-[The Herdr patch](herdr-primary-selection.patch) is based on the 0.9.5 Harbor
-fork at `7a19fabf023d1cf2d23cf58eeeb8028a9f282b61`. Build both in separate
-checkouts and set `AGENT_HARBOR_EXPERIMENTAL_CODEX_PRIMARY_SELECTION=1` for an
-isolated Harbor workspace. The patches are local candidates. With stock Codex and Herdr, Harbor automatically follows verified in-window
-conversation transitions (such as `/resume`, `/agents` or `/new`) once a turn
-triggers an official Herdr hook report on that verified foreground run, while
-retaining transition history in Details and flagging concurrent active writers.
-Without a new hook report (switching and exiting with no prompt), standard
-packages recover the last confirmed conversation and make no claim about
-unreported `/resume` selections. The Codex tag's `Cargo.lock` still lists unpublished workspace
-crates as `0.0.0` after their manifests moved to `0.170.0`. Refresh the lock with
-the pinned Cargo before a `--locked` build and check that the resulting changes
-are workspace version substitutions. The candidate adds no dependencies.
+Agent Harbor integrates with official, unmodified agent clients and their
+companion processes, such as Codex App Server. Harbor may configure and invoke
+these releases through documented commands, protocol methods and hooks. It does
+not patch, fork, rebuild as a replacement, or substitute a client frontend or its
+companion service. Herdr and other terminal multiplexers, and separate gateways
+such as Magpie, are integration infrastructure, not agent clients. Any approved
+changes to them still need their own documented scope and verification.
 
-After the local TUI commits an in-place `/resume` selection, it verifies the
-selected thread is a main conversation and reports the exact old and new IDs
-with a run token and sequence. Herdr uses the socket peer PID to verify the
-pane's foreground process group. Harbor verifies the owned Herdr socket and
-executable, the Codex process, its Profile environment and the active Session
-run. The receiver can use the exact approved startup reference while its
-`SessionStart` hook is pending. Herdr acknowledges the switch after Harbor's
-atomic and synced Session write. The Session retains the original reference
-evidence and connection. The client keeps both conversations' histories.
-
-The internal request is `pane.report_primary_selection` on the local Herdr
-socket. Accepted evidence is stored under `conversation.primary_selection` in
-`sessions.json`. A subsequent passive report for a previously selected ID or an
-empty pane observation leaves the accepted selection in place for that run.
-The record links the previous verified run through `previous_run`, retaining
-its original evidence and accepted references for review. Only the current
-run's `prior_references` are used to recognize stale reports. A different
-unconfirmed reference retains the saved target and requires review. See the
-[isolated real-client gate](../bridge/tests/README.md#immediate-codex-primary-selection).
-
-On 2026-11-19, the Linux amd64 candidates passed the exact no-prompt A→B
-restart and recovery, immediate `/exit`, A→B→C, and real subagent navigation
-gates with an isolated loopback Responses provider. The macOS arm64 stock
-control used native Codex 0.170.0 and Herdr 0.9.5 and retained the saved A after
-Codex displayed B. Patched native macOS, Magpie and remote sessions still need
-their own real-client gates.
+For Codex, a fresh official Herdr hook report in the verified foreground run
+can update the saved recovery target and append a transition to Details.
+A switch without a report is **unverified**: the saved ID is the last confirmed
+target, not proof of what the client is currently displaying. Installation,
+screen text, a title, the newest history entry and a retired experimental receipt
+do not establish the current conversation. Do not silently resume a different
+ID. When the saved target has only a retired receipt, verify it in the official
+client before explicitly reviewing it in Harbor. That choice is a manual review,
+not an upstream observation. Existing receipts remain historical data; a fresh
+matching stock hook can establish new evidence.
 
 ## Session display names
 

@@ -286,9 +286,10 @@ func recoveryTarget(s session, ref herdrIdentity) session {
 	if queryReferenceCheck(s) == nil && !recoveryConflict(s) && s.Conversation.Reference == ref {
 		return s
 	}
+	retired := retiredCodexIdentity(s)
 	s.Version = 3
 	evidence := &conversationEvidence{Reference: ref, Provenance: "reviewed-compatibility", Status: "reviewed"}
-	if s.CLI == claudeClient && s.Conversation != nil {
+	if (s.CLI == claudeClient || retired) && s.Conversation != nil {
 		evidence.History = s.Conversation.History
 	}
 	s.Conversation = evidence
@@ -298,6 +299,9 @@ func recoveryTarget(s session, ref herdrIdentity) session {
 	}
 	s.Recovery = "ready"
 	s.ReportedCodexID, s.IdentityWarning = "", ""
+	if retired {
+		s.IdentityWarning = manualReferenceWarning
+	}
 	s.CandidateIDs, s.Candidates = nil, nil
 	return s
 }

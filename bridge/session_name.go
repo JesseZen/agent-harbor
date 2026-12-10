@@ -124,7 +124,7 @@ func syncAutomaticSessionName(s session) {
 	if len(names) == 0 {
 		return
 	}
-	observed := s.Conversation != nil && s.Conversation.Status == "observed" &&
+	observed := s.Conversation != nil && s.Conversation.Status == "observed" && !retiredCodexIdentity(s) &&
 		s.Conversation.RunToken == token && s.Conversation.Pane == s.HerdrPane &&
 		s.Conversation.SocketIdentity == s.HerdrSocketIdentity && s.Conversation.Reference.Agent == s.CLI && s.Conversation.Reference.Kind == "id"
 	_ = withSessions(func(all []session) ([]session, error) {

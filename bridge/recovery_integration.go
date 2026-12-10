@@ -141,6 +141,9 @@ func sessionAttention(s sessionView) string {
 	if s.External {
 		return ""
 	}
+	if retiredCodexIdentity(s.session) {
+		return retiredCodexIdentityWarning
+	}
 	if s.Runtime.RunVerified && s.Reason != "" {
 		return s.Reason
 	}

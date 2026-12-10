@@ -48,7 +48,7 @@ func poolUnixPeer(c net.Conn) int {
 		return 0
 	}
 	var pid int
-	if raw.Control(func(fd uintptr) { pid = selectionPeerPID(int(fd)) }) != nil {
+	if raw.Control(func(fd uintptr) { pid = localUnixPeerPID(int(fd)) }) != nil {
 		return 0
 	}
 	return pid

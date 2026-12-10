@@ -12,6 +12,13 @@ import (
 
 const originalEnvKey = "AGENT_HARBOR_BRIDGE_USER_PATHS"
 
+// Discard inherited settings from the retired Codex experiment. They no
+// longer activate any behavior and must not enter a child or a pool key.
+const (
+	retiredCodexSelectionOptInEnv  = "AGENT_HARBOR_EXPERIMENTAL_CODEX_PRIMARY_SELECTION"
+	retiredCodexSelectionSocketEnv = "CODEX_TUI_PRIMARY_SELECTION_SOCKET"
+)
+
 var userPathKeys = []string{"HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "CODEX_HOME", "CODEX_SQLITE_HOME", "CLAUDE_CONFIG_DIR", "HERDR_CONFIG_PATH", "AGENT_HARBOR_HERDR_BIN"}
 
 func managedEnvironment(root string) ([]string, string, error) {

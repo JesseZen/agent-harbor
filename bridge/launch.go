@@ -209,7 +209,9 @@ func launchSession(s session, kind launchKind, overrideReason string, query *res
 	if s.Profile != nil {
 		serverSettings = append(serverSettings, profilePolicyArguments(environment)...)
 	}
-	cmd.Env = replaceEnvironment(cmd.Env, map[string]*string{"PWD": &s.WorkingDirectory})
+	cmd.Env = replaceEnvironment(cmd.Env, map[string]*string{
+		"PWD": &s.WorkingDirectory, retiredCodexSelectionOptInEnv: nil, retiredCodexSelectionSocketEnv: nil,
+	})
 	if os.Getenv("HERDR_PLUGIN_ID") == "agent-harbor.bridge" {
 		root, err := bridgeHome()
 		if err != nil {
@@ -322,11 +324,6 @@ func launchSession(s session, kind launchKind, overrideReason string, query *res
 		}
 		cmd.Args = append(append([]string{cmd.Path}, agyArgs...), cmd.Args[1:]...)
 	}
-	stopPrimarySelection, err := observePrimarySelection(s, plan, kind, cmd)
-	if err != nil {
-		return err
-	}
-	defer stopPrimarySelection()
 	if kind == resumeConversation && s.Mode == "magpie" && s.CLI == "codex" && !joinedCodex(s) {
 		if err := verifyCodexSelection(context.Background(), s, selection); err != nil {
 			return err

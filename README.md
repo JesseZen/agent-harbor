@@ -16,6 +16,7 @@ Native packages are published on [GitHub Releases](https://github.com/JesseZen/a
 for macOS arm64 and Linux arm64/amd64. Selected releases may also include a
 macOS Intel package. These development candidates include patched Herdr and
 Magpie. Install the Codex CLI separately (native or official npm installation).
+Harbor uses [unmodified agent clients and their App Servers](docs/herdr-integration.md#stock-agent-client-boundary).
 Linux requires glibc 2.39+ (for example Ubuntu 24.04); Alpine/musl is not supported
 by these packages. macOS packages are not Apple notarized.
 

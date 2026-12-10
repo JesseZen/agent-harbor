@@ -13,7 +13,7 @@ import (
 )
 
 // Synthetic service boundary, real production Update/View. The actual vendor
-// processes and SQLite/PTTY integration are separate gates, not simulated here.
+// processes and SQLite/PTY integration are separate gates, not simulated here.
 type mixedLifecycleReader struct{ fakeApplicationService }
 
 func mixedLiveMarker(v previewTarget) string {
@@ -34,7 +34,7 @@ func mixedLifecycleView(client, id, run, conversation string) sessionView {
 	v.CLI = client
 	v.RunToken = run
 	v.Mode = "local"
-	ref := herdrIdentity{Source: "herdr:" + client, Agent: client, Kind: "session_id", Value: conversation}
+	ref := herdrIdentity{Source: "herdr:" + client, Agent: client, Kind: "id", Value: conversation}
 	v.Runtime.Reference = &ref
 	v.Conversation = &conversationEvidence{Reference: ref, Status: "observed", RunToken: run, SocketIdentity: v.HerdrSocketIdentity, Pane: v.HerdrPane}
 	return v
@@ -81,11 +81,21 @@ func TestMixedClientsLivePreviewLifecycleProperty(t *testing.T) {
 					publish(expect, b)
 				case "new-provider":
 					expect.CLI = pair[1]
+					ref := *a.Runtime.Reference
+					ref.Source = "herdr:" + expect.CLI
+					ref.Agent = expect.CLI
+					expect.Runtime.Reference = &ref
+					ev := *a.Conversation
+					ev.Reference = ref
+					expect.Conversation = &ev
 					publish(expect, b)
 				case "new-conversation":
 					ref := *expect.Runtime.Reference
 					ref.Value = mixedUUID2
 					expect.Runtime.Reference = &ref
+					ev := *a.Conversation
+					ev.Reference = ref
+					expect.Conversation = &ev
 					publish(expect, b)
 				case "reconnect":
 					expect.HerdrSocketIdentity = "replacement-socket"

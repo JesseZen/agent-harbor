@@ -94,7 +94,7 @@ func TestPreviewGenerationAndNarrowLayout(t *testing.T) {
 }
 
 func TestPreviewReadsOnlyVerifiedPane(t *testing.T) {
-	for _, scenario := range []string{"managed", "external", "unverified", "wrong coordinates", "changed terminal", "changed run", "changed profile", "new socket", "disconnected", "oversize", "unsupported", "cancelled"} {
+	for _, scenario := range []string{"managed", "external", "unverified", "wrong coordinates", "changed terminal", "changed run", "changed profile", "workbench trust changed", "new socket", "disconnected", "oversize", "unsupported", "cancelled"} {
 		t.Run(scenario, func(t *testing.T) {
 			path, err := os.MkdirTemp("", "pv-")
 			if err != nil {
@@ -108,6 +108,14 @@ func TestPreviewReadsOnlyVerifiedPane(t *testing.T) {
 			}
 			defer server.Close()
 			view := previewFixture("alpha")
+			strict := scenario == "workbench trust changed"
+			if strict {
+				view.ID = fdSID(731)
+				view.CreatedAt = time.Now().UTC()
+				view.session = workbenchPreviewFixture(view.session, 731)
+				view.session.LastExitAt = nil
+				view.Runtime.RunVerified = true
+			}
 			view.HerdrSocket, view.HerdrSocketIdentity = socketPath, socketIdentity(socketPath)
 			view.Runtime.Instance = view.HerdrSocketIdentity
 			if scenario == "external" || scenario == "unverified" {
@@ -115,6 +123,7 @@ func TestPreviewReadsOnlyVerifiedPane(t *testing.T) {
 				view.External = scenario == "external"
 			}
 			target, reason := targetForPreview(view)
+			target.workbench = strict
 			if scenario == "unverified" {
 				if reason == "" {
 					t.Fatal("allowed unverified target")
@@ -138,7 +147,7 @@ func TestPreviewReadsOnlyVerifiedPane(t *testing.T) {
 					return
 				}
 				requests <- request
-				body := map[string]any{"workspace_id": "workspace", "tab_id": "tab", "pane_id": target.pane, "source": "visible", "format": "ansi", "text": "visible frame", "truncated": false}
+				body := map[string]any{"workspace_id": "workspace", "tab_id": target.tab, "pane_id": target.pane, "source": "visible", "format": "ansi", "text": "visible frame", "truncated": false}
 				switch scenario {
 				case "wrong coordinates":
 					body["tab_id"] = "old tab"
@@ -163,6 +172,8 @@ func TestPreviewReadsOnlyVerifiedPane(t *testing.T) {
 						view.RunToken = "replacement-run"
 					case "changed profile":
 						view.Profile = &profileBinding{ProfileID: "changed"}
+					case "workbench trust changed":
+						view.IdentityWarning = "fixture lost verified identity"
 					case "disconnected":
 						view.DiscoveryWarning = agentDiscoveryWarning
 					case "new socket":
@@ -187,7 +198,7 @@ func TestPreviewReadsOnlyVerifiedPane(t *testing.T) {
 			default:
 				t.Fatal("no pane.read request", err)
 			}
-			want := map[string]error{"wrong coordinates": errPreviewTarget, "changed terminal": errPreviewTarget, "changed run": errPreviewTarget, "changed profile": errPreviewTarget, "new socket": errPreviewTarget, "disconnected": errPreviewRead, "oversize": errPreviewLarge, "unsupported": errPreviewUnsupported, "cancelled": errPreviewRead}[scenario]
+			want := map[string]error{"wrong coordinates": errPreviewTarget, "changed terminal": errPreviewTarget, "changed run": errPreviewTarget, "changed profile": errPreviewTarget, "workbench trust changed": errPreviewTarget, "new socket": errPreviewTarget, "disconnected": errPreviewRead, "oversize": errPreviewLarge, "unsupported": errPreviewUnsupported, "cancelled": errPreviewRead}[scenario]
 			if !errors.Is(err, want) || (want != nil && len(frame.lines) > 0) || (want == nil && (observations != 2 || strings.Join(frame.lines, "") != "visible frame")) {
 				t.Fatalf("frame=%+v err=%v, want %v", frame, err, want)
 			}

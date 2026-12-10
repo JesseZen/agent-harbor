@@ -44,6 +44,7 @@ type stoppedPreviewRecord struct {
 }
 
 type stoppedPreviewTarget struct {
+	workbench      bool
 	id             string
 	run            string
 	client         string
@@ -433,6 +434,9 @@ func reconcileStagedStoppedPreviews(root string, sessions []session) {
 }
 
 func (harborService) ReadStoppedPreview(ctx context.Context, target stoppedPreviewTarget) (previewSnapshot, bool, error) {
+	if target.workbench {
+		return readCurrentStoppedPreview(ctx, target, loadStoppedPreview)
+	}
 	return readCurrentStoppedPreview(ctx, target, loadStoppedPreviewWithStaged)
 }
 
@@ -448,13 +452,25 @@ func readCurrentStoppedPreview(ctx context.Context, target stoppedPreviewTarget,
 		return previewSnapshot{}, false, err
 	}
 	current := func() bool {
-		s, err := getSession(target.id)
-		if err != nil || processGroupActive(s.ProcessGroup) || sessionLaunchPending(s) {
+		var view sessionView
+		if target.workbench {
+			strict, err := (harborService{}).GetContext(ctx, target.id)
+			if err != nil || strict.Runtime.Presence != target.presence || !facetTrusted(strict) {
+				return false
+			}
+			view = strict
+		} else {
+			s, err := getSession(target.id)
+			if err != nil {
+				return false
+			}
+			view = sessionView{session: s, Runtime: runtimeObservation{Presence: target.presence}}
+		}
+		if processGroupActive(view.ProcessGroup) || sessionLaunchPending(view.session) {
 			return false
 		}
-		// Presence is observed externally; this check proves ownership from
-		// stored fields and liveness gates, not a synthetic new Herdr observation.
-		actual, ok := stoppedTargetForPreview(sessionView{session: s, Runtime: runtimeObservation{Presence: target.presence}})
+		actual, ok := stoppedTargetForPreview(view)
+		actual.workbench = target.workbench
 		return ok && actual == target
 	}
 	if !current() {

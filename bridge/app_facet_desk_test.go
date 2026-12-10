@@ -23,9 +23,13 @@ func fdSynthetic(gid int) []session {
 	names := []string{"Release notes", "Release notes", "整理超长中文会话标题：跨项目构建与回归检查", "Build watch", "Detached recorder", "Old draft", "Perf audit", "CI watch", "Bug triage", "Milestone", "Review queue", "Nightly build"}
 	projects := []string{"Atlas", "Beacon", "Cinder", "Atlas", "Beacon", "Cinder", "Atlas", "Beacon", "Cinder", "Atlas", "Beacon", "Cinder"}
 	out := make([]session, 12)
+	projectRoot := "/lab"
+	if root, err := bridgeHome(); err == nil && os.Getenv("AGENT_HARBOR_BRIDGE_HOME") != "" {
+		projectRoot = filepath.Join(filepath.Dir(root), "fixture-projects")
+	}
 	for i := range out {
 		at := time.Date(2026, 1, 5, 12, 0, 0, 0, time.UTC).Add(time.Duration(-i) * time.Minute)
-		s := session{Version: 2, ID: fdSID(i + 1), Name: names[i], CLI: "codex", CreatedAt: at, WorkingDirectory: "/lab/" + projects[i], LastExitAt: &at}
+		s := session{Version: 2, ID: fdSID(i + 1), Name: names[i], CLI: "codex", CreatedAt: at, WorkingDirectory: filepath.Join(projectRoot, projects[i]), Mode: "local", LastExitAt: &at}
 		switch i + 1 {
 		case 4, 8, 12:
 			s.Version = 3
@@ -52,6 +56,15 @@ func fdSynthetic(gid int) []session {
 	return out
 }
 func fdSeed(records []session) error {
+	root, _ := bridgeHome()
+	for _, row := range records {
+		if !strings.HasPrefix(row.WorkingDirectory, filepath.Join(filepath.Dir(root), "fixture-projects")+"/") {
+			return fmt.Errorf("fixture directory is not isolated")
+		}
+		if e := os.MkdirAll(row.WorkingDirectory, 0700); e != nil {
+			return e
+		}
+	}
 	return withSessions(func(old []session) ([]session, error) {
 		if len(old) != 0 {
 			return nil, fmt.Errorf("refusing to replace %d existing sessions", len(old))
@@ -124,7 +137,7 @@ func TestFacetDeskRealStore(t *testing.T) {
 	fdExpect(t, "Release notes", v[1].Name)
 	d.marks[fdSID(1)], d.marks[fdSID(2)] = true, true
 	d.status = "Stopped"
-	d.project = "dir:/lab/Atlas"
+	d.project = facetProjectKey(v[0])
 	d.start("delete", "", d.list(v))
 	fdExpect(t, fdSID(1), fdIDs(d.review))
 	n, _ := m.facetKey(fdKey("enter"))
@@ -175,13 +188,15 @@ func TestFacetDeskStalePartialAndSafety(t *testing.T) {
 	}); e != nil {
 		t.Fatal(e)
 	}
-	r := facetRun(harborService{}, []sessionView{v[0], v[1], v[4], v[3]}, "delete", "")().(facetResult)
-	if len(r.done) != 1 || len(r.failed) != 3 {
+	r := facetRun(harborService{}, []sessionView{v[0], v[1]}, "delete", "")().(facetResult)
+	if len(r.done) != 0 || len(r.failed) != 1 {
 		t.Fatalf("done=%v failed=%v", r.done, r.failed)
 	}
-	fdExpect(t, fdSID(1), r.done[0])
-	fdExpect(t, 11, len(fdState(t)))
-	t.Logf("mixed batch: 1 removed; stale+unverified+live 3 retained: %v", r.failed)
+	fdExpect(t, 12, len(fdState(t)))
+	r = facetRun(harborService{}, []sessionView{v[0], v[4], v[3]}, "delete", "")().(facetResult)
+	fdExpect(t, 0, len(r.done))
+	fdExpect(t, 12, len(fdState(t)))
+	t.Logf("pre-existing stale, unverified and live targets all refused before first removal: %v", r.failed)
 }
 func TestFacetDeskProperties(t *testing.T) {
 	rng := rand.New(rand.NewSource(928541))
@@ -196,7 +211,7 @@ func TestFacetDeskProperties(t *testing.T) {
 				d.marks[v.ID] = true
 			}
 		}
-		d.project = []string{"", "dir:/lab/Atlas", "dir:/lab/Beacon", "dir:/lab/Cinder"}[rng.Intn(4)]
+		d.project = []string{"", facetProjectKey(views[0]), facetProjectKey(views[1]), facetProjectKey(views[2])}[rng.Intn(4)]
 		d.status = []string{"", "Active", "Stopped", "Archived", "Unverified"}[rng.Intn(5)]
 		shown := d.list(views)
 		d.start("delete", "", shown)

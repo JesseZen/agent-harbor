@@ -136,6 +136,7 @@ Start here when working on the project:
 - [Codex and Magpie architecture](docs/magpie-codex-architecture.md) and [coordination spec](docs/magpie-codex-coordination-spec.md): login-preserving integration targets and the boundaries for the development candidate. The Magpie caller-only patch and account refresh are experimental and are not upstream releases.
 - [Profile service contract](docs/profile-contract.md): workspace identity, scoped client environments, shared Magpie boundaries and current acceptance limits.
 - [Herdr integration](docs/herdr-integration.md): the upstream boundary and candidate recovery patch.
+- [Sessions workbench](docs/sessions-workbench.md): layout presets, shared filters and organization, read-only preview and reviewed record removal.
 - [Remote workspaces](docs/remote-workspaces.md): native Herdr machine connections and server-owned Harbor sessions.
 - [Development candidate guide](bridge/PACKAGE-README.md): packaging and usage of the candidate.
 - [Acceptance guide](bridge/tests/README.md): tests and isolated runtime acceptance.

@@ -87,8 +87,8 @@ func TestFacetDeskConcurrentTagsAndActiveMark(t *testing.T) {
 	d.marks[v[0].ID] = true
 	d.marks[v[3].ID] = true
 	d.start("delete", "", v)
-	fdExpect(t, 1, len(d.review))
-	fdExpect(t, 1, d.reviewBlocked)
+	fdExpect(t, 0, len(d.review))
+	fdExpect(t, true, strings.Contains(d.note, "protected"))
 	d.start("tag", "crew", v)
 	fdExpect(t, 2, len(d.review))
 	r := facetRun(harborService{}, v[3:4], "tag", "crew")().(facetResult)
@@ -133,7 +133,11 @@ func TestFacetDeskFiniteScopeModel(t *testing.T) {
 						}
 					}
 				}
-				if got != marks&visible&safe {
+				expected := marks & visible
+				if expected&^safe != 0 {
+					expected = 0
+				}
+				if got != expected {
 					t.Fatal(marks, visible, safe, got)
 				}
 				count++
@@ -141,7 +145,7 @@ func TestFacetDeskFiniteScopeModel(t *testing.T) {
 		}
 	}
 	fdExpect(t, 512, count)
-	t.Log("bounded, exhaustive: all 512 three-record scopes equal M ∩ V ∩ eligible; not a proof of the binary")
+	t.Log("bounded, exhaustive: all 512 scopes equal M ∩ V only if all chosen are eligible; otherwise no review")
 }
 
 func TestFacetDeskStockRetiredAndReceipt(t *testing.T) {
@@ -215,7 +219,7 @@ func TestFacetDeskOfficialIdentityRechecked(t *testing.T) {
 		fdExpect(t, false, facetSafe(v))
 	}
 	r := facetRun(harborService{}, rows, "delete", "")().(facetResult)
-	fdExpect(t, 3, len(r.failed))
+	fdExpect(t, 1, len(r.failed))
 	fdExpect(t, 0, len(r.done))
 	fdExpect(t, 15, len(fdState(t)))
 	t.Log("three stored-ready counterexamples: conflict, missing observation, malformed ID; 15/15 retained")

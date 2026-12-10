@@ -850,17 +850,17 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if r, ok := msg.(facetResult); ok {
 		return m.facetApplyResult(r)
 	}
-	if k, ok := msg.(tea.KeyPressMsg); ok {
-		if m.screen == "sessions" && m.searchFocus == "" && k.String() == "b" {
-			if m.facets == nil {
-				m.facets = newFacetDesk()
-			}
-			m.screen = "facet-desk"
-			return m, facetLoad
-		}
+	if saved, ok := msg.(workbenchLayoutSaved); ok && saved.err == nil && m.facets != nil {
+		m.facets.layout = saved.layout
+		m.facets.prefEpoch++
+		m.facets.previewOverride = nil
+		m.facets.previewOpen = false
 	}
 
 	if m.settings != nil && !isRuntimeRefresh(msg) {
+		if size, ok := msg.(tea.WindowSizeMsg); ok {
+			m.width, m.height = max(20, size.Width), max(10, size.Height)
+		}
 		next, cmd := m.settings.Update(msg)
 		settings := next.(settingsModel)
 		if settings.closed {
@@ -897,6 +897,9 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.settings = &settings
 		return m, cmd
+	}
+	if k, ok := msg.(tea.KeyPressMsg); ok && m.settings == nil && m.screen == "sessions" && m.searchFocus == "" && !m.editingText() && k.String() == "b" {
+		return m.openFacetDesk()
 	}
 	// Help overlays the underlying model; async responses still advance it.
 	if m.screen == "help" {

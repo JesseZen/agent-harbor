@@ -124,7 +124,7 @@ func isMouseWheelMsg(msg tea.Msg) bool {
 
 func (m harborModel) updatePage(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// The workbench owns focus and printable label/query text (including j/k).
-	if m.screen == "facet-desk" && m.facets != nil {
+	if m.settings == nil && m.screen == "facet-desk" && m.facets != nil {
 		switch k := msg.(type) {
 		case tea.KeyPressMsg:
 			if k.String() == "ctrl+c" {

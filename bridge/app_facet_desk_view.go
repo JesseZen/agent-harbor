@@ -45,11 +45,17 @@ func fdCat(s string) string {
 func fdShownTag(tag string) string { return fdColor("section", "#"+cleanUI(tag)) }
 func (d *facetDesk) path(opts []facetOpt) string {
 	v := []string{}
+	if d.activeRule != "" {
+		v = append(v, d.activeRule+" ·")
+	}
 	if d.project != "" {
 		v = append(v, d.projectLabel(opts))
 	}
 	if d.status != "" {
 		v = append(v, d.status)
+	}
+	if d.folder != "" {
+		v = append(v, "Folder: "+workbenchFolderTitle(d.folder))
 	}
 	if d.tag != "" {
 		v = append(v, "#"+d.tag)
@@ -86,7 +92,7 @@ func (d *facetDesk) railLines(opts []facetOpt, w, h int) []string {
 	group := ""
 	for i, o := range opts {
 		if group != o.kind {
-			name := map[string]string{"all": "LIBRARY", "status": "STATUS", "project": "PROJECT", "tag": "YOUR LABELS"}[o.kind]
+			name := map[string]string{"all": "LIBRARY", "status": "STATUS", "project": "PROJECT", "tag": "YOUR LABELS", "folder": "FOLDERS"}[o.kind]
 			entries = append(entries, ent{heading: name, id: -1})
 			group = o.kind
 		}
@@ -116,40 +122,53 @@ func (d *facetDesk) railLines(opts []facetOpt, w, h int) []string {
 	return l
 }
 func (d *facetDesk) resultLines(vis []sessionView, w, h int) []string {
-	l := []string{fdPane(1, "Sessions", len(vis), d.pane == 1, w), fdRule(w)}
-	if len(vis) == 0 {
-		return append(l, "", "  No matches.", "  c  Clear lenses")
+	title := "Sessions"
+	if d.layout == workbenchLayoutInbox {
+		title = "Status lanes"
 	}
-	col := w >= 52
-	step := 2
-	lo, hi := fdWindow(facetClamp(d.at, len(vis)), len(vis), max(1, (h-2)/step))
+	l := []string{fdPane(1, title, len(vis), d.pane == 1, w), fdRule(w)}
+	if len(vis) == 0 {
+		return append(l, "", "  No matches.", "  c Clear lenses")
+	}
+	col := w >= 51
+	rows, focus := d.listLines(vis)
+	lo, hi := fdWindow(focus, len(rows), max(1, h-2))
 	for i := lo; i < hi; i++ {
-		s := vis[i]
-		can := facetTaggable(s)
-		mark := fdMark(d.marks[s.ID])
-		if !can {
+		t := rows[i]
+		if t.row < 0 {
+			l = append(l, fdStrong("section", "  "+strings.ToUpper(t.group)))
+			continue
+		}
+		row := vis[t.row]
+		first := i == 0 || rows[i-1].row != t.row
+		status := fdCat(facetClass(row))
+		if !first {
+			detail := facetProject(row) + " · " + facetID(row.ID)
+			if !col {
+				detail += " · " + ansi.Strip(status)
+			}
+			labels := []string{}
+			for _, tag := range d.tags[row.ID] {
+				labels = append(labels, fdShownTag(tag))
+			}
+			l = append(l, "      "+fdColor("label", detail)+" "+strings.Join(labels, " "))
+			continue
+		}
+		mark := fdMark(d.marks[row.ID])
+		if !facetTaggable(row) {
 			mark = fdColor("muted", " · ")
 		}
-		lead := fdCursor(d.pane == 1 && d.at == i) + mark + " "
-		name := facetTitle(s)
-		if d.pane == 1 && i == d.at {
+		focused := d.pane == 1 && i == focus
+		name := facetTitle(row)
+		if focused {
 			name = fdStrong("text", name)
 		}
-		status := fdCat(facetClass(s))
+		lead := fdCursor(focused) + mark + " "
 		if col {
 			l = append(l, lead+facetFit(name, w-20)+" "+status)
 		} else {
 			l = append(l, lead+facetFit(name, w-6))
 		}
-		detail := facetProject(s) + "  " + facetID(s.ID)
-		if !col {
-			detail += "  " + ansi.Strip(status)
-		}
-		labels := []string{}
-		for _, v := range d.tags[s.ID] {
-			labels = append(labels, fdShownTag(v))
-		}
-		l = append(l, "      "+fdColor("label", detail)+" "+strings.Join(labels, " "))
 	}
 	return l
 }
@@ -176,56 +195,82 @@ func (d *facetDesk) basketLines(all, vis []sessionView, w, h int) []string {
 	return append(l, "", fdColor("muted", "Hidden marks never act."))
 }
 func (d *facetDesk) reviewLines(w, h int) []string {
-	name := map[string]string{"delete": "Remove session records", "tag": "Apply label", "untag": "Remove label"}[d.verb]
-	if d.verb != "delete" {
-		name += "  #" + d.label
+	name := workbenchReviewName(d.verb)
+	if name == "" {
+		name = d.verb
 	}
-	l := []string{fdStrong("warn", "REVIEW  /  VISIBLE MARKS ONLY"), "", fdStrong("text", name), fmt.Sprintf("%d reviewed · %d hidden marks excluded", len(d.review), d.reviewHidden), fmt.Sprintf("%d protected excluded", d.reviewBlocked), ""}
-	lo, hi := fdWindow(d.reviewAt, len(d.review), max(1, (h-10)/2))
-	for i := lo; i < hi; i++ {
-		s := d.review[i]
-		l = append(l, fdCursor(i == d.reviewAt)+fdStrong("text", facetTitle(s))+"  "+fdColor("section", facetProject(s)), "  "+fdColor("label", s.ID))
+	if d.label != "" {
+		name += "  /  " + d.label
+	}
+	warning := "REVIEW ORGANIZATION"
+	if d.verb == "delete" {
+		warning = "REVIEW REMOVAL  /  VISIBLE MARKS ONLY"
+	}
+	l := []string{fdStrong("warn", warning), "", fdStrong("text", cleanUI(name)), fdColor("label", workbenchReviewImpact(d.verb))}
+	if len(d.review) > 0 {
+		l = append(l, fmt.Sprintf("%d reviewed · %d hidden marks excluded", len(d.review), d.reviewHidden))
+	} else if len(d.approval.members) > 0 {
+		l = append(l, fmt.Sprintf("%d exact ID(s) affected", len(d.approval.members)))
+	}
+	if d.reviewBlocked > 0 {
+		l = append(l, fmt.Sprintf("%d protected excluded", d.reviewBlocked))
 	}
 	l = append(l, "")
-	if d.verb == "delete" {
-		l = append(l, "Harbor records only. Client history stays.", fdColor("label", "Each ID checked again; changed rows are skipped."))
+	room := max(1, h-len(l)-3)
+	if len(d.review) > 0 {
+		lo, hi := fdWindow(d.reviewAt, len(d.review), max(1, room/2))
+		for i := lo; i < hi; i++ {
+			row := d.review[i]
+			l = append(l, fdCursor(i == d.reviewAt)+fdStrong("text", facetTitle(row))+"  "+fdColor("section", facetProject(row)), "  "+fdColor("label", row.ID))
+		}
+	} else if len(d.approval.members) > 0 {
+		lo, hi := fdWindow(d.reviewAt, len(d.approval.members), room)
+		for i := lo; i < hi; i++ {
+			l = append(l, fdCursor(i == d.reviewAt)+fdColor("label", d.approval.members[i]))
+		}
 	}
+	l = append(l, "")
 	if d.busy {
-		l = append(l, fdColor("warn", "Applying the reviewed IDs…"))
+		l = append(l, fdColor("warn", "Applying only reviewed scope…"))
 	} else {
-		l = append(l, fdStrong("brand", "Enter / Esc  Cancel")+"     "+fdStrong("warn", "y  Confirm"))
+		l = append(l, fdStrong("brand", "Enter / Esc Cancel")+"   "+fdStrong("warn", "y Confirm"))
 	}
 	return l
 }
 func (m harborModel) facetView() string {
 	d := m.facets
-	ww, hh := max(16, m.width), max(8, m.height)
-	w := ww - 2
+	g := m.workbenchGeometry()
+	w, hh := g.w, g.h
 	all := m.sessions
-	vis := d.list(all)
+	visible := d.list(all)
+	vis := d.present(visible)
 	opts := d.opts(all)
-	inside := len(d.marked(vis))
-	compact := w < 78
-	body := max(2, hh-9)
-	mid := fdStrong("text", "SESSION DESK") + "   " + fdColor("label", "/  Harbor")
-	top := []string{mid, fdColor("label", "Lens  ") + fdStrong("section", d.path(opts)), fdRule(w)}
-	if d.receiptOpen && d.receipt != nil {
+	inside := len(d.marked(visible))
+	top := []string{
+		fdStrong("text", "SESSION DESK") + "   " + fdColor("section", "/ "+d.layoutName()),
+		fdColor("label", "Lens  ") + fdStrong("section", d.path(opts)),
+		fdRule(w),
+	}
+	switch {
+	case d.receiptOpen && d.receipt != nil:
 		r := d.receipt
-		top = append(top, fdStrong("section", "ACTION RECEIPT  /  "+strings.ToUpper(r.verb)), fmt.Sprintf("%d completed · %d skipped", len(r.done), len(r.failed)), "")
+		top = append(top, fdStrong("section", "ACTION RECEIPT  /  "+strings.ToUpper(r.verb)), fmt.Sprintf("%d completed · %d untouched", len(r.done), r.pendingCount()), "")
 		items := []string{}
 		for _, failure := range r.failed {
 			id, msg, ok := strings.Cut(failure, " ")
-			if ok {
-				items = append(items, fdStrong("warn", "SKIPPED  ")+id)
+			if ok && validID(id) {
+				items = append(items, fdStrong("warn", "BLOCKED  ")+id)
 				for _, line := range strings.Split(ansi.Wrap(cleanUI(msg), max(8, w-3), ""), "\n") {
 					items = append(items, "   "+line)
 				}
 			} else {
-				items = append(items, fdColor("warn", failure))
+				for _, line := range strings.Split(ansi.Wrap(cleanUI(failure), max(8, w-2), ""), "\n") {
+					items = append(items, fdColor("warn", line))
+				}
 			}
 		}
 		for _, msg := range r.warnings {
-			items = append(items, fdColor("warn", msg))
+			items = append(items, fdColor("warn", cleanUI(msg)))
 		}
 		for _, id := range r.done {
 			items = append(items, fdColor("brand", "DONE     ")+id)
@@ -233,72 +278,88 @@ func (m harborModel) facetView() string {
 		n := max(1, hh-len(top)-2)
 		at := min(d.receiptAt, max(0, len(items)-n))
 		top = append(top, items[at:min(len(items), at+n)]...)
-		top = append(top, "", fdColor("label", "↑/↓  Scroll     Enter / Esc  Return"))
-	} else if d.review != nil {
-		for _, v := range d.reviewLines(w, hh-5) {
-			top = append(top, v)
+		top = append(top, "", fdColor("label", "↑/↓ Scroll   Enter / Esc Return"))
+	case d.review != nil:
+		if d.verb == "delete" && !m.workbenchDeletionLegible() {
+			top = append(top, fdStrong("warn", "Review paused"), "Resize to 42 × 18.", "Esc cancels. No records changed.")
+		} else {
+			top = append(top, d.reviewLines(w, hh-len(top))...)
 		}
-	} else {
-		if compact {
+	case d.previewOpen:
+		top = append(top, m.previewWorkbenchLines(w, max(1, hh-6), true)...)
+		for len(top) < hh-2 {
+			top = append(top, "")
+		}
+		top = append(top, fdColor("label", "↑/↓ Scroll   Esc Return · preview cannot edit sessions"))
+	case d.dialog.mode != "" && d.editor == "":
+		top = append(top, m.modalWorkbenchLines(w, hh-len(top))...)
+	default:
+		var cols [][]string
+		var widths []int
+		if g.compact {
 			titles := []string{"1 Lenses", "2 Sessions", "3 Basket"}
-			for j := range titles {
-				if j == d.pane {
-					titles[j] = fdStrong("brand", "▸"+titles[j])
+			for i := range titles {
+				if i == d.pane {
+					titles[i] = fdStrong("brand", "▸"+titles[i])
 				} else {
-					titles[j] = fdColor("label", titles[j])
+					titles[i] = fdColor("label", " "+titles[i])
 				}
 			}
 			top = append(top, strings.Join(titles, "   "))
-			body--
-		}
-		cols := [][]string{}
-		widths := []int{}
-		if compact {
 			switch d.pane {
 			case 0:
-				cols = append(cols, d.railLines(opts, w, body))
+				cols = [][]string{d.railLines(opts, w, g.body)}
 			case 1:
-				cols = append(cols, d.resultLines(vis, w, body))
+				cols = [][]string{d.resultLines(vis, w, g.body)}
 			case 2:
-				cols = append(cols, d.basketLines(all, vis, w, body))
+				cols = [][]string{d.basketLines(all, visible, w, g.body)}
 			}
 			widths = []int{w}
 		} else {
-			a := min(24, max(17, w/5))
-			c := min(28, max(19, w/4))
-			b := w - a - c - 6
-			cols = [][]string{d.railLines(opts, a, body), d.resultLines(vis, b, body), d.basketLines(all, vis, c, body)}
-			widths = []int{a, b, c}
-		}
-		for row := 0; row < body; row++ {
-			parts := []string{}
-			for i, c := range cols {
-				s := ""
-				if row < len(c) {
-					s = c[row]
+			right := d.basketLines(all, visible, g.c, g.body)
+			if d.pane != 2 {
+				if m.workbenchSidePreview() {
+					right = m.previewWorkbenchLines(g.c, g.body, false)
+				} else {
+					right = d.workbenchFeaturePane(all, visible, g.c, g.body)
 				}
-				parts = append(parts, facetFit(s, widths[i]))
 			}
-			top = append(top, strings.Join(parts, fdColor("border", " │ ")))
+			cols = [][]string{d.railLines(opts, g.a, g.body), d.resultLines(vis, g.b, g.body), right}
+			widths = []int{g.a, g.b, g.c}
 		}
-		top = append(top, fdRule(w), fdStrong("brand", fmt.Sprintf("%d marked", len(d.marks)))+fdColor("label", fmt.Sprintf("  /  %d visible · %d hidden", inside, len(d.marks)-inside)))
+		for y := 0; y < g.body; y++ {
+			sl := make([]string, len(cols))
+			for i, c := range cols {
+				ss := ""
+				if y < len(c) {
+					ss = c[y]
+				}
+				sl[i] = facetFit(ss, widths[i])
+			}
+			top = append(top, strings.Join(sl, fdColor("border", " │ ")))
+		}
+		top = append(top, fdRule(w), fdStrong("brand", fmt.Sprintf("%d marked", len(d.marks)))+fdColor("label", fmt.Sprintf("  /  %d visible · %d hidden", inside, max(0, len(d.marks)-inside))))
 		if d.editor != "" {
-			n := map[string]string{"find": "Search", "tag": "Add label", "untag": "Remove label"}[d.editor]
-			top = append(top, fdStrong("brand", n+" › ")+d.draft+"▏", fdColor("label", "Enter  Review / apply     Esc  Cancel"))
+			n := map[string]string{"find": "Search", "tag": "Add label", "untag": "Remove label", "rule-create": "Name saved lens", "folder-create": "Name new folder"}[d.editor]
+			top = append(top, fdStrong("brand", n+" › ")+cleanUI(d.draft)+"▏", fdColor("label", "Enter Apply / review   Esc Cancel"))
 		} else {
-			top = append(top, fdColor("text", "Space mark   / search   t/T label   x review"), fdColor("label", "1–3 panes   c clear   r receipt   Esc back"))
+			top = append(top, fdColor("text", "Space mark   x review   / search   t/T tags"),
+				fdColor("label", "l lenses   f folders   w journal   p preview"),
+				fdColor("label", "s Settings   1–3 panes   c clear   ? help"))
 		}
-		if d.note != "" {
-			top = append(top, fdColor("warn", d.note))
+		if d.loading {
+			top = append(top, fdColor("label", "Loading organization data…"))
+		} else if d.note != "" {
+			top = append(top, fdColor("warn", cleanUI(d.note)))
 		}
 	}
-	lines := []string{}
-	for j := 0; j < hh; j++ {
-		s := ""
-		if j < len(top) {
-			s = top[j]
+	lines := make([]string, hh)
+	for i := range lines {
+		ss := ""
+		if i < len(top) {
+			ss = top[i]
 		}
-		lines = append(lines, " "+facetFit(s, w)+" ")
+		lines[i] = " " + facetFit(ss, w) + " "
 	}
 	return strings.Join(lines, "\n")
 }

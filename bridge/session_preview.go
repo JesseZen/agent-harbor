@@ -19,6 +19,7 @@ type previewTarget struct {
 	id, socket, instance, workspace, tab, pane, terminal, client, run string
 	group                                                             int
 	external, associated, verified                                    bool
+	workbench                                                         bool
 	profile                                                           profileBinding
 	reference                                                         herdrIdentity
 }
@@ -103,7 +104,11 @@ func readSessionPreviewWith(ctx context.Context, target previewTarget, observe f
 		if err != nil || view.DiscoveryWarning != "" {
 			return errPreviewRead
 		}
+		if target.workbench && (view.External || !facetTrusted(view)) {
+			return errPreviewTarget
+		}
 		current, reason := targetForPreview(view)
+		current.workbench = target.workbench
 		if reason != "" || current != target || socketIdentity(target.socket) != target.instance {
 			return errPreviewTarget
 		}
@@ -172,7 +177,22 @@ func (m *harborModel) syncPreview(msg tea.Msg, visible bool) tea.Cmd {
 	if visible && (available || stoppedAvailable) && m.discoveryNotice == "" {
 		geometry = m.sessionGeometry()
 	}
-	if geometry.split {
+	if m.workbenchPreviewVisible() && m.discoveryNotice == "" {
+		if selected, ok := m.workbenchPreviewSession(); ok {
+			if available {
+				target, _ = targetForPreview(selected)
+			}
+			if target.id == "" && stoppedAvailable {
+				stoppedTarget, _ = stoppedTargetForPreview(selected)
+			}
+			if target.id != "" {
+				target.workbench = true
+			}
+			if stoppedTarget.id != "" {
+				stoppedTarget.workbench = true
+			}
+		}
+	} else if geometry.split {
 		if selected, ok := m.selected(); ok {
 			if available {
 				target, _ = targetForPreview(selected)
@@ -236,7 +256,7 @@ func (m *harborModel) syncPreview(msg tea.Msg, visible bool) tea.Cmd {
 			}
 		}
 	}
-	if state.offset != 0 {
+	if state.offset != 0 && m.screen != "facet-desk" {
 		if row, ok := m.selectedRow(); ok && row.Kind == sessionRowItem {
 			state.offset = min(state.offset, m.previewScrollLimit(row, geometry))
 		}

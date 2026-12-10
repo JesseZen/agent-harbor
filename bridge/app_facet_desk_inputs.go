@@ -5,8 +5,9 @@ import tea "charm.land/bubbletea/v2"
 func runFacetDesk() error {
 	m := newHarborModel(appService)
 	m.facets = newFacetDesk()
+	m.facets.loading = true
 	m.screen = "facet-desk"
-	m.releaseNoticeCheck = facetLoad
+	m.releaseNoticeCheck = m.facets.loadCmd()
 	defer m.cancelRefresh()
 	p, close := newCoalescedTeaProgram(m)
 	defer close()
@@ -42,92 +43,118 @@ func (m harborModel) facetWheel(msg tea.MouseWheelMsg) (tea.Model, tea.Cmd) {
 	}
 	return m, nil
 }
+func (m harborModel) openFacetDesk() (tea.Model, tea.Cmd) {
+	if m.facets == nil {
+		m.facets = newFacetDesk()
+		if m.archivedView {
+			m.facets.status = "Archived"
+		}
+	}
+	m.screen = "facet-desk"
+	m.facets.loading = true
+	return m, m.facets.loadCmd()
+}
 func (m harborModel) facetClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 	d := m.facets
-	if msg.Button != tea.MouseLeft || d.receiptOpen || d.review != nil || d.busy || d.editor != "" {
+	if msg.Button != tea.MouseLeft || d.receiptOpen || d.review != nil || d.busy || d.editor != "" || d.previewOpen {
 		return m, nil
 	}
-	w := m.width - 2
+	if d.dialog.mode != "" {
+		var items []workbenchPick
+		switch d.dialog.mode {
+		case "rules":
+			items = d.ruleEntries(m.sessions)
+		case "folders":
+			items = d.foldersFor(m.sessions)
+		case "journal":
+			items = d.journalEntries(m.sessions)
+		}
+		g := m.workbenchGeometry()
+		lo, hi := fdWindow(d.dialog.at, len(items), max(1, g.h-3-9))
+		at := lo + msg.Y - 6
+		if at >= lo && at < hi {
+			d.dialog.at = at
+		}
+		return m, nil
+	}
+	g := m.workbenchGeometry()
 	x, y := msg.X-1, msg.Y
-	compact := w < 78
-	origin := 3
-	h := max(2, m.height-9)
 	pane := d.pane
-	if compact {
-		origin++
-		h--
+	if g.compact {
 		if y == 3 {
-			if x < 10 {
+			switch {
+			case x >= 0 && x < 12:
 				d.pane = 0
-			} else if x < 23 {
+			case x < 25:
 				d.pane = 1
-			} else if x < 37 {
+			case x < 36:
 				d.pane = 2
 			}
 			return m, nil
 		}
 	} else {
-		a := min(24, max(17, w/5))
-		c := min(28, max(19, w/4))
-		if x < a {
+		switch {
+		case x < g.a:
 			pane = 0
-		} else if x >= w-c {
+		case x >= g.w-g.c:
 			pane = 2
-		} else {
+		default:
 			pane = 1
 		}
 	}
-	if y < origin || y >= origin+h {
+	if y < g.origin || y >= g.origin+g.body {
 		return m, nil
 	}
+	prev := d.pane
 	d.pane = pane
-	line := y - origin
+	line := y - g.origin
 	switch pane {
 	case 0:
 		opts := d.opts(m.sessions)
 		entries := []int{}
-		g := ""
-		cur := 0
+		group := ""
+		cursor := 0
 		for i, o := range opts {
-			if o.kind != g {
+			if o.kind != group {
 				entries = append(entries, -1)
-				g = o.kind
+				group = o.kind
 			}
 			if i == d.rail {
-				cur = len(entries)
+				cursor = len(entries)
 			}
 			entries = append(entries, i)
 		}
-		lo, hi := fdWindow(cur, len(entries), max(1, h-2))
-		pos := lo + line - 2
-		if pos >= lo && pos < hi && entries[pos] >= 0 {
-			d.rail = entries[pos]
+		lo, hi := fdWindow(cursor, len(entries), max(1, g.body-2))
+		at := lo + line - 2
+		if at >= lo && at < hi && entries[at] >= 0 {
+			d.rail = entries[at]
 			d.apply(opts[d.rail])
 			d.pane = 1
 		}
 	case 1:
-		vis := d.list(m.sessions)
-		lo, hi := fdWindow(facetClamp(d.at, len(vis)), len(vis), max(1, (h-2)/2))
-		if line >= 2 {
-			i := lo + (line-2)/2
-			if i < hi {
-				d.at = i
-				if !compact {
-					x -= min(24, max(17, w/5)) + 3
-				}
-				if x >= 2 && x <= 4 && (line-2)%2 == 0 {
-					return m.facetKey(fdKey(" "))
-				}
+		vis := d.present(d.list(m.sessions))
+		rows, cur := d.listLines(vis)
+		lo, hi := fdWindow(cur, len(rows), max(1, g.body-2))
+		at := lo + line - 2
+		if at >= lo && at < hi && rows[at].row >= 0 {
+			d.at = rows[at].row
+			d.focusID = vis[d.at].ID
+			if !g.compact {
+				x -= g.a + 3
+			}
+			if x >= 2 && x <= 4 && (at == 0 || rows[at-1].row != rows[at].row) {
+				return m.facetKey(fdKey(" "))
 			}
 		}
 	case 2:
-		bs := d.marked(m.sessions)
-		lo, hi := fdWindow(facetClamp(d.tray, len(bs)), len(bs), max(1, (h-7)/2))
-		if line >= 4 {
-			i := lo + (line-4)/2
-			if i < hi {
-				d.tray = i
-			}
+		if !g.compact && prev != 2 && (d.layout == workbenchLayoutLens || d.layout == workbenchLayoutInbox || d.layout == workbenchLayoutJournal || d.previewWanted()) {
+			return m, nil
+		}
+		b := d.marked(m.sessions)
+		lo, hi := fdWindow(facetClamp(d.tray, len(b)), len(b), max(1, (g.body-7)/2))
+		at := lo + (line-4)/2
+		if line >= 4 && at < hi {
+			d.tray = at
 		}
 	}
 	return m, nil

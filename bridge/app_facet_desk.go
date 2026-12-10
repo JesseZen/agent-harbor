@@ -8,6 +8,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -17,6 +18,17 @@ import (
 // Facet desk is a separate Sessions view. Marks live only in memory. Human
 // labels are per-record organization, never a source of record identity.
 type facetDesk struct {
+	layout                                                      workbenchLayout
+	previewOverride                                             *bool
+	previewOpen                                                 bool
+	focusID, folder, activeRule                                 string
+	rules                                                       []workbenchSmartRule
+	folders                                                     workbenchFolders
+	journal                                                     []workbenchIntent
+	approval                                                    workbenchApproval
+	dialog                                                      workbenchDialog
+	loading                                                     bool
+	prefEpoch                                                   uint64
 	pane, at, rail, tray, reviewAt, reviewHidden, reviewBlocked int
 	status, project, tag, query, editor, draft, note            string
 	marks                                                       map[string]bool
@@ -33,15 +45,19 @@ type facetOpt struct {
 	count                int
 }
 type facetResult struct {
-	verb     string
-	done     []string
-	failed   []string
-	warnings []string
-	tags     map[string][]string
+	indices   workbenchIndex
+	notice    string
+	total     int
+	prefEpoch uint64
+	verb      string
+	done      []string
+	failed    []string
+	warnings  []string
+	tags      map[string][]string
 }
 
 func newFacetDesk() *facetDesk {
-	return &facetDesk{pane: 1, marks: map[string]bool{}, tags: map[string][]string{}}
+	return &facetDesk{pane: 1, layout: workbenchLayoutFacet, marks: map[string]bool{}, tags: map[string][]string{}}
 }
 func facetProjectKey(s sessionView) string {
 	if s.ProjectID != "" {
@@ -56,19 +72,7 @@ func facetProject(s sessionView) string {
 	}
 	return cleanUI(v)
 }
-func facetTrusted(s sessionView) bool {
-	if !validID(s.ID) || s.External || s.DiscoveryWarning != "" || s.IdentityWarning != "" || s.Recovery == "needs_review" || s.StopRequested || retiredCodexIdentity(s.session) || recoveryConflict(s.session) || agyStatusConversationMismatch(s) != "" || s.Reason == missingConversationRecovery {
-		return false
-	}
-	if !s.Started && s.Conversation == nil && s.CodexSessionID == "" {
-		return true
-	}
-	if s.Conversation == nil || (s.Started && s.Recovery != "ready") {
-		return false
-	}
-	ref := s.Conversation.Reference
-	return completeRecoveryReference(s.CLI, ref) && validClientReference(s.CLI, ref) && (s.CLI != "codex" || (ref.Kind == "id" && validCodexID(ref.Value))) && queryReferenceCheck(s.session) == nil
-}
+func facetTrusted(s sessionView) bool { return sessionBatchIdentityBlock(s) == "" }
 func facetClass(s sessionView) string {
 	if !facetTrusted(s) {
 		return "Unverified"
@@ -86,7 +90,7 @@ func facetClass(s sessionView) string {
 	return "Unverified"
 }
 func facetTaggable(s sessionView) bool { return facetTrusted(s) }
-func facetSafe(s sessionView) bool     { t := facetClass(s); return t == "Stopped" || t == "Archived" }
+func facetSafe(s sessionView) bool     { return sessionBatchRemoveBlock(s) == "" }
 func facetHas(a []string, k string) bool {
 	for _, v := range a {
 		if v == k {
@@ -109,15 +113,11 @@ func facetID(id string) string {
 }
 func (d *facetDesk) list(all []sessionView) []sessionView {
 	out := make([]sessionView, 0, len(all))
-	q := strings.ToLower(d.query)
-	for _, s := range all {
-		if d.status != "" && d.status != facetClass(s) || d.project != "" && d.project != facetProjectKey(s) || d.tag != "" && !facetHas(d.tags[s.ID], d.tag) {
-			continue
+	rule := d.scope()
+	for _, row := range all {
+		if workbenchRuleMatches(rule, row, d.tags[row.ID], d.folders.ByID[row.ID]) {
+			out = append(out, row)
 		}
-		if q != "" && !strings.Contains(strings.ToLower(s.Name+" "+s.ID+" "+facetProject(s)+" "+strings.Join(d.tags[s.ID], " ")), q) {
-			continue
-		}
-		out = append(out, s)
 	}
 	return out
 }
@@ -161,6 +161,16 @@ func (d *facetDesk) opts(all []sessionView) []facetOpt {
 			f = append(f, facetOpt{v.k, k, display, v.m[k]})
 		}
 	}
+	if len(d.folders.Names) > 0 || d.folder != "" {
+		for i, folder := range d.foldersFor(all) {
+			if i == 0 {
+				continue
+			}
+			var count int
+			fmt.Sscan(folder.summary, &count)
+			f = append(f, facetOpt{"folder", folder.key, folder.label, count})
+		}
+	}
 	return f
 }
 func (d *facetDesk) projectLabel(opts []facetOpt) string {
@@ -174,11 +184,13 @@ func (d *facetDesk) projectLabel(opts []facetOpt) string {
 func (d *facetDesk) optOn(f facetOpt) bool {
 	switch f.kind {
 	case "all":
-		return d.status == "" && d.project == "" && d.tag == "" && d.query == ""
+		return d.status == "" && d.project == "" && d.tag == "" && d.query == "" && d.folder == ""
 	case "status":
 		return d.status == f.value
 	case "project":
 		return d.project == f.value
+	case "folder":
+		return d.folder == f.value
 	default:
 		return d.tag == f.value
 	}
@@ -191,15 +203,17 @@ func (d *facetDesk) apply(f facetOpt) {
 	}
 	switch f.kind {
 	case "all":
-		d.status, d.project, d.tag, d.query = "", "", "", ""
+		d.status, d.project, d.tag, d.query, d.folder = "", "", "", "", ""
 	case "status":
 		d.status = v
 	case "project":
 		d.project = v
 	case "tag":
 		d.tag = v
+	case "folder":
+		d.folder = v
 	}
-	d.at = 0
+	d.at, d.focusID, d.activeRule = 0, "", ""
 }
 func (d *facetDesk) marked(visible []sessionView) []sessionView {
 	var r []sessionView
@@ -334,92 +348,120 @@ func facetEditTags(root string, rows []sessionView, tag string, add bool) (map[s
 	return facetMutateTags(root, func(m map[string][]string) (bool, error) { return facetSetTags(m, rows, tag, add) })
 }
 func facetLoad() tea.Msg {
-	root, e := bridgeHome()
-	if e != nil {
-		return facetResult{verb: "load", failed: []string{e.Error()}}
+	r := facetResult{verb: "load"}
+	root, err := bridgeHome()
+	if err != nil {
+		r.failed = []string{err.Error()}
+		return r
 	}
-	v, e := facetReadTags(root)
-	if e != nil {
-		return facetResult{verb: "load", failed: []string{e.Error()}}
+	addErr := func(area string, e error) {
+		if e != nil {
+			r.failed = append(r.failed, area+": "+e.Error())
+		}
 	}
-	return facetResult{verb: "load", tags: v}
+	layout, e := readWorkbenchLayout(root)
+	addErr("layout", e)
+	r.indices.layout = &layout
+	tags, e := facetReadTags(root)
+	addErr("labels", e)
+	if e == nil {
+		r.tags = tags
+	}
+	folders, e := readWorkbenchFolders(root)
+	addErr("folders", e)
+	if e == nil {
+		r.indices.folders = &folders
+	}
+	rules, e := readWorkbenchSmartRules(root)
+	addErr("lenses", e)
+	if e == nil {
+		r.indices.rules = &rules
+	}
+	journal, e := readWorkbenchJournal(root)
+	addErr("journal", e)
+	if e == nil {
+		r.indices.journal = &journal
+	}
+	return r
+}
+func (d *facetDesk) loadCmd() tea.Cmd {
+	version := d.prefEpoch
+	return func() tea.Msg {
+		r := facetLoad().(facetResult)
+		r.prefEpoch = version
+		return r
+	}
 }
 func (d *facetDesk) start(verb, label string, vis []sessionView) {
 	d.note = ""
-	picked := d.marked(vis)
-	d.reviewHidden = len(d.marks) - len(picked)
-	d.reviewBlocked = 0
-	targets := []sessionView{}
-	ids := map[string]bool{}
-	for _, v := range picked {
-		if ids[v.ID] {
-			d.note = "Duplicate session ID; refresh the list before acting."
+	d.approval = workbenchApproval{scope: d.scope()}
+	d.review = nil
+	d.reviewHidden, d.reviewBlocked = 0, 0
+	if verb == "delete" {
+		// The shared kernel owns both visible scope and safety. No invocation can
+		// bypass proof by switching style, clearing a lens, or staging a journal.
+		plan, err := newSessionBatchReview(vis, d.marks)
+		if err != nil {
+			d.note = err.Error()
 			return
 		}
-		ids[v.ID] = true
-		if (verb == "delete" && !facetSafe(v)) || (verb != "delete" && !facetTaggable(v)) {
-			d.reviewBlocked++
-			continue
+		d.approval.batch = &plan
+		d.review, d.reviewHidden = plan.Rows(), plan.HiddenCount()
+	} else {
+		picked := d.marked(vis)
+		d.reviewHidden = len(d.marks) - len(picked)
+		ids := map[string]bool{}
+		targets := []sessionView{}
+		for _, row := range picked {
+			if ids[row.ID] {
+				d.note = "Duplicate session ID; refresh before acting."
+				return
+			}
+			ids[row.ID] = true
+			if !facetTaggable(row) {
+				d.reviewBlocked++
+				continue
+			}
+			targets = append(targets, row)
 		}
-		targets = append(targets, v)
+		if len(targets) == 0 {
+			d.note = "No actionable visible marks. Hidden and protected rows stay untouched."
+			return
+		}
+		d.review = targets
 	}
-	if len(targets) == 0 {
-		d.note = "No actionable visible marks. Hidden and protected rows stay untouched."
-		return
-	}
-	d.review = append([]sessionView(nil), targets...)
 	d.verb, d.label, d.reviewAt = verb, label, 0
 }
-func facetRun(svc applicationService, rows []sessionView, verb, label string, tagFilter ...string) tea.Cmd {
+
+// Metadata edits validate approved snapshots; they never call Remove.
+func workbenchTag(svc applicationService, rows []sessionView, verb, label string, scope workbenchSmartRule) tea.Cmd {
 	return func() tea.Msg {
-		r := facetResult{verb: verb}
-		ids := map[string]bool{}
-		for _, v := range rows {
-			if !validID(v.ID) || ids[v.ID] {
-				r.failed = []string{"duplicate or invalid reviewed ID; no changes"}
-				return r
-			}
-			ids[v.ID] = true
-		}
-		if verb != "delete" && verb != "tag" && verb != "untag" {
-			r.failed = []string{"unknown operation; no changes"}
+		r := facetResult{verb: verb, total: len(rows)}
+		root, err := bridgeHome()
+		if err != nil {
+			r.failed = []string{err.Error()}
 			return r
 		}
 		for _, seen := range rows {
 			cur, e := svc.Get(seen.ID)
-			if e == nil && ((verb == "delete" && (!facetSafe(seen) || !facetSafe(cur))) || (verb != "delete" && (!facetTaggable(seen) || !facetTaggable(cur))) || !sameSession(seen.session, cur.session) || seen.Name != cur.Name || !sameRuntimeTargetForView(cur, seen.Runtime, cur.Runtime)) {
+			if e == nil && !facetSameOrganization(seen, cur) {
 				e = errors.New("changed or protected; review again")
 			}
-			removed := false
 			if e == nil {
-				root, err := bridgeHome()
-				e = err
+				folders, newErr := readWorkbenchFolders(root)
+				e = newErr
 				if e == nil {
-					tags, err := facetMutateTags(root, func(tags map[string][]string) (bool, error) {
-						if len(tagFilter) > 0 && tagFilter[0] != "" && !facetHas(tags[seen.ID], tagFilter[0]) {
-							return false, errors.New("label membership changed; review again")
+					tags, newErr := facetMutateTags(root, func(labels map[string][]string) (bool, error) {
+						if !workbenchRuleMatches(scope, cur, labels[cur.ID], folders.ByID[cur.ID]) {
+							return false, errors.New("filter membership changed; review again")
 						}
-						if verb == "delete" {
-							o := seen.Runtime
-							if err := svc.Remove(sessionApproval{Session: seen.session, Observation: &o, Confirmed: true}); err != nil {
-								return false, err
-							}
-							removed = true
-							_, old := tags[seen.ID]
-							delete(tags, seen.ID)
-							return old, nil
-						}
-						return facetSetTags(tags, []sessionView{cur}, label, verb == "tag")
+						return facetSetTags(labels, []sessionView{cur}, label, verb == "tag")
 					})
-					e = err
+					e = newErr
 					if tags != nil {
 						r.tags = tags
 					}
 				}
-			}
-			if removed && e != nil {
-				r.warnings = append(r.warnings, facetID(seen.ID)+" removed; label cleanup failed")
-				e = nil
 			}
 			if e != nil {
 				r.failed = append(r.failed, seen.ID+" "+e.Error())
@@ -430,23 +472,52 @@ func facetRun(svc applicationService, rows []sessionView, verb, label string, ta
 		return r
 	}
 }
+
+// Direct callers, including native tests, still go through the same plan.
+func facetRun(svc applicationService, rows []sessionView, verb, label string, tagFilter ...string) tea.Cmd {
+	scope := workbenchSmartRule{}
+	if len(tagFilter) > 0 {
+		scope.Tag = tagFilter[0]
+	}
+	if verb != "delete" {
+		return workbenchTag(svc, rows, verb, label, scope)
+	}
+	marked := map[string]bool{}
+	for _, row := range rows {
+		marked[row.ID] = true
+	}
+	plan, err := newSessionBatchReview(rows, marked)
+	if err != nil {
+		return func() tea.Msg { return facetResult{verb: verb, total: len(rows), failed: []string{err.Error()}} }
+	}
+	return workbenchRemove(svc, plan, scope)
+}
 func (m harborModel) facetApplyResult(r facetResult) (tea.Model, tea.Cmd) {
 	d := m.facets
 	if d == nil {
 		return m, nil
 	}
+	if r.verb == "load" && r.prefEpoch != d.prefEpoch {
+		r.indices.layout = nil
+	}
+	d.snapshotLayout(r.indices)
 	if r.tags != nil {
 		d.tags = r.tags
 	}
 	if r.verb == "load" {
+		d.loading = false
 		if len(r.failed) > 0 {
-			d.note = "Labels unavailable: " + r.failed[0]
+			d.note = "Some organization data unavailable · " + strings.Join(r.failed, "; ")
 		}
 		return m, nil
 	}
 	d.busy = false
-	d.review = nil
-	d.verb = ""
+	if r.verb == "folder-drop" && len(r.failed) == 0 && !slices.Contains(d.folders.Names, d.folder) && d.folder != "" && d.folder != workbenchFolderUnfiled {
+		// Do not silently widen an open lens; a dissolved folder remains
+		// selected at zero results until the user clears it.
+		d.activeRule = ""
+	}
+	d.closeReview()
 	d.receipt = &r
 	d.receiptAt = 0
 	d.receiptOpen = len(r.failed)+len(r.warnings) > 0
@@ -464,14 +535,26 @@ func (m harborModel) facetApplyResult(r facetResult) (tea.Model, tea.Cmd) {
 		}
 		m.sessions = keep
 	}
-	d.note = fmt.Sprintf("%s: %d completed · %d skipped", r.verb, len(r.done), len(r.failed))
+	d.note = fmt.Sprintf("%s: %d completed · %d untouched", r.verb, len(r.done), r.pendingCount())
+	if r.notice != "" {
+		d.note = r.notice
+	}
 	if len(r.failed) > 0 {
 		d.note += " · " + strings.Join(r.failed, "; ")
 	}
 	if len(r.warnings) > 0 {
 		d.note += " · " + strings.Join(r.warnings, "; ")
 	}
+	if r.verb == "delete" && len(r.done) > 0 {
+		return m.forceRefresh()
+	}
 	return m, nil
+}
+func (r facetResult) pendingCount() int {
+	if r.total > 0 {
+		return max(0, r.total-len(r.done))
+	}
+	return len(r.failed)
 }
 func facetClamp(i, n int) int { return max(0, min(i, n-1)) }
 func (m harborModel) facetKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -494,16 +577,30 @@ func (m harborModel) facetKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if d.review != nil {
 		switch key {
 		case "esc", "n", "enter":
-			d.review = nil
-			d.verb = ""
+			d.closeReview()
 			d.note = "Cancelled · nothing changed"
 		case "up", "k":
-			d.reviewAt = facetClamp(d.reviewAt-1, len(d.review))
+			d.reviewAt = facetClamp(d.reviewAt-1, max(len(d.review), len(d.approval.members)))
 		case "down", "j":
-			d.reviewAt = facetClamp(d.reviewAt+1, len(d.review))
+			d.reviewAt = facetClamp(d.reviewAt+1, max(len(d.review), len(d.approval.members)))
 		case "y":
+			if d.verb == "delete" && !m.workbenchDeletionLegible() {
+				return m, nil
+			}
 			d.busy = true
-			return m, facetRun(m.service, append([]sessionView(nil), d.review...), d.verb, d.label, d.tag)
+			rows := append([]sessionView(nil), d.review...)
+			switch d.verb {
+			case "delete":
+				if d.approval.batch == nil {
+					d.busy = false
+					return m, nil
+				}
+				return m, workbenchRemove(m.service, *d.approval.batch, d.approval.scope)
+			case "tag", "untag":
+				return m, workbenchTag(m.service, rows, d.verb, d.label, d.approval.scope)
+			default:
+				return m, m.organizationCommand(d.verb, d.label, d.approval, rows)
+			}
 		}
 		return m, nil
 	}
@@ -513,10 +610,17 @@ func (m harborModel) facetKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			d.editor, d.draft = "", ""
 		case "enter":
 			mode := d.editor
-			if mode == "find" {
-				d.query = d.draft
-				d.at = 0
-			} else {
+			switch mode {
+			case "find":
+				d.query, d.activeRule, d.focusID, d.at = d.draft, "", "", 0
+			case "rule-create", "folder-create":
+				v := strings.TrimSpace(d.draft)
+				if v == "" {
+					d.note = "Enter a name first."
+					return m, nil
+				}
+				d.confirmOrganization(mode, v, workbenchApproval{scope: d.scope()})
+			default:
 				v, e := facetTagValue(d.draft)
 				if e != nil {
 					d.note = e.Error()
@@ -531,32 +635,44 @@ func (m harborModel) facetKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				d.draft = string(r[:len(r)-1])
 			}
 		default:
-			if k.Text != "" && utf8.RuneCountInString(d.draft) < 80 {
+			if k.Text != "" {
 				d.appendInput(k.Text)
 			}
 		}
 		return m, nil
 	}
-	vis := d.list(m.sessions)
-	opts := d.opts(m.sessions)
-	basket := d.marked(m.sessions)
-	d.at = facetClamp(d.at, len(vis))
-	d.rail = facetClamp(d.rail, len(opts))
-	d.tray = facetClamp(d.tray, len(basket))
+	if d.dialog.mode != "" {
+		return m.workbenchModalKeys(key)
+	}
+	if d.previewOpen {
+		switch key {
+		case "esc", "p", "P":
+			d.previewOpen = false
+		case "j", "down":
+			m.preview.offset++
+		case "k", "up":
+			m.preview.offset = max(0, m.preview.offset-1)
+		}
+		return m, nil
+	}
+	visible := d.list(m.sessions)
+	vis := d.present(visible)
+	opts, basket := d.opts(m.sessions), d.marked(m.sessions)
+	d.reanchor(vis)
+	d.rail, d.tray = facetClamp(d.rail, len(opts)), facetClamp(d.tray, len(basket))
 	switch key {
 	case "esc":
 		m.screen = "sessions"
-		return m, nil
+	case "s":
+		settings := m.openSettingsModel()
+		settings.cursor = settingSessionLayout
+		m.settings = &settings
 	case "tab":
 		d.pane = (d.pane + 1) % 3
 	case "shift+tab":
 		d.pane = (d.pane + 2) % 3
-	case "1":
-		d.pane = 0
-	case "2":
-		d.pane = 1
-	case "3":
-		d.pane = 2
+	case "1", "2", "3":
+		d.pane = int(key[0] - '1')
 	case "j", "down", "k", "up", "home", "end", "pgdown", "pgup":
 		idx, n := &d.at, len(vis)
 		if d.pane == 0 {
@@ -581,33 +697,36 @@ func (m harborModel) facetKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			i -= max(1, m.height-12)
 		}
 		*idx = facetClamp(i, n)
+		if d.pane == 1 && n > 0 {
+			d.focusID = vis[d.at].ID
+		}
 	case "enter", "space", " ":
-		if d.pane == 0 && len(opts) > 0 {
+		switch {
+		case d.pane == 0 && len(opts) > 0:
 			d.apply(opts[d.rail])
 			d.pane = 1
 			d.note = ""
-		} else if d.pane == 1 && len(vis) > 0 {
+		case d.pane == 1 && len(vis) > 0:
 			s := vis[d.at]
-			if !facetTaggable(s) {
-				d.note = facetClass(s) + " · protected, not marked"
-				break
-			}
 			if d.marks[s.ID] {
 				delete(d.marks, s.ID)
-			} else {
-				d.marks[s.ID] = true
+				d.note = ""
+				break
 			}
+			if !facetTaggable(s) {
+				d.note = "Protected · cannot mark this identity"
+				break
+			}
+			d.marks[s.ID] = true
 			d.note = ""
-		} else if d.pane == 2 && len(basket) > 0 {
+		case d.pane == 2 && len(basket) > 0:
 			delete(d.marks, basket[d.tray].ID)
 		}
 	case "/":
-		d.editor = "find"
-		d.draft = d.query
-		d.note = ""
+		d.editor, d.draft, d.note = "find", d.query, ""
 	case "c":
 		d.apply(opts[0])
-		d.note = "Filters cleared · basket unchanged"
+		d.note = "Filters cleared · marks unchanged"
 	case "r":
 		if d.receipt != nil {
 			d.receiptAt = 0
@@ -615,19 +734,44 @@ func (m harborModel) facetKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		} else {
 			d.note = "No action receipt yet"
 		}
+	case "R":
+		if !d.loading {
+			d.loading = true
+			return m, d.loadCmd()
+		}
 	case "x":
-		d.start("delete", "", vis)
+		if !d.loading {
+			d.start("delete", "", visible)
+		}
 	case "t", "T":
-		if len(d.marked(vis)) == 0 {
+		if d.loading {
+			break
+		}
+		if len(d.marked(visible)) == 0 {
 			d.note = "Mark at least one visible row first"
 			break
 		}
-		d.editor = "tag"
+		d.editor, d.draft, d.note = "tag", "", ""
 		if key == "T" {
 			d.editor = "untag"
 		}
-		d.draft = ""
-		d.note = ""
+	case "l", "f", "w":
+		mode := map[string]string{"l": "rules", "f": "folders", "w": "journal"}[key]
+		if !d.loading {
+			d.dialog = workbenchDialog{mode: mode}
+			d.note = ""
+		}
+	case "p":
+		if m.width < workbenchPreviewSplit {
+			d.previewOpen = !d.previewOpen
+		} else {
+			v := !d.previewWanted()
+			d.previewOverride = &v
+		}
+	case "P":
+		d.previewOpen = true
+	case "?", ".":
+		d.dialog = workbenchDialog{mode: "help"}
 	}
 	return m, nil
 }

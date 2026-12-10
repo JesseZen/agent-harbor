@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/subtle"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,10 +12,11 @@ import (
 	"net/http"
 	"os"
 	"strconv"
-	"strings"
 	"syscall"
 	"time"
 	"unicode/utf8"
+
+	"github.com/JesseZen/agent-harbor/bridge/internal/routeguard"
 )
 
 // This protocol is deliberately NOT the ordinary gateway route: if the
@@ -37,11 +37,7 @@ type claudeStrictCatalogRows struct {
 }
 
 func validStrictRouteToken(s string) bool {
-	if len(s) != 64 || strings.ToLower(s) != s {
-		return false
-	}
-	_, err := hex.DecodeString(s)
-	return err == nil
+	return routeguard.ValidReceipt(s)
 }
 
 func strictClaudeCatalog(ctx context.Context, s session, key string) (claudeStrictCatalogRows, error) {
@@ -169,71 +165,15 @@ func pinClaudeRouteBody(body []byte, route string) ([]byte, error) {
 	return out, err
 }
 
-type claudeSkipJSON struct{}
-
-func (*claudeSkipJSON) UnmarshalJSON([]byte) error { return nil }
-
 func pinClaudeRouteIntent(body []byte, route string) ([]byte, string, error) {
-	var requested string
-	if len(body) > claudeRouteBodyMax || !utf8.Valid(body) || !safeClaudeMenuID(route) {
+	if !safeClaudeMenuID(route) {
 		return nil, "", errClaudeRouteBody
 	}
-	dec := json.NewDecoder(bytes.NewReader(body))
-	first, err := dec.Token()
-	if err != nil || first != json.Delim('{') {
+	payload, hint, err := routeguard.PinModel(body, route)
+	if err != nil {
 		return nil, "", errClaudeRouteBody
 	}
-	start, end := -1, -1
-	seen := map[string]bool{}
-	for dec.More() {
-		k, err := dec.Token()
-		key, ok := k.(string)
-		if err != nil || !ok || len(key) > 128 || len(seen) >= 256 || seen[key] || (strings.EqualFold(key, "model") && key != "model") {
-			return nil, "", errClaudeRouteBody
-		}
-		seen[key] = true
-		// These are not Anthropic Messages fields. Refuse rather than relay
-		// caller-supplied instructions for other routing/credential layers.
-		switch strings.ToLower(key) {
-		case "provider", "provider_options", "routing", "fallback", "fallbacks", "models", "base_url", "api_base", "api_key":
-			return nil, "", errClaudeRouteBody
-		}
-		if key != "model" {
-			if err = dec.Decode(&claudeSkipJSON{}); err != nil {
-				return nil, "", errClaudeRouteBody
-			}
-			continue
-		}
-		var value json.RawMessage
-		if err = dec.Decode(&value); err != nil {
-			return nil, "", errClaudeRouteBody
-		}
-		if key == "model" {
-			var model string
-			if json.Unmarshal(value, &model) != nil || model == "" || len(model) > 256 {
-				return nil, "", errClaudeRouteBody
-			}
-			requested = model
-			end = int(dec.InputOffset())
-			start = end - len(value)
-		}
-	}
-	last, err := dec.Token()
-	if err != nil || last != json.Delim('}') || start < 0 {
-		return nil, "", errClaudeRouteBody
-	}
-	if _, err = dec.Token(); err != io.EOF {
-		return nil, "", errClaudeRouteBody
-	}
-	if requested == route {
-		return body, requested, nil
-	}
-	name, _ := json.Marshal(route)
-	out := make([]byte, 0, len(body)-(end-start)+len(name))
-	out = append(out, body[:start]...)
-	out = append(out, name...)
-	out = append(out, body[end:]...)
-	return out, requested, nil
+	return payload, hint, nil
 }
 
 func claudeGuardTransport() *http.Transport {
@@ -311,19 +251,25 @@ func (h *claudeModelHook) admit(ctx context.Context, pid int, remote string, epo
 		cur, err = getLiveSession(h.root, set, h.base.ID)
 		return err
 	})
-	if err != nil || !live || !cur.Started || cur.StopRequested || cur.Archived || cur.RunToken != h.run || cur.RunnerPID != os.Getpid() ||
-		cur.ProcessGroup != pid || !claudeMagpieSession(cur) || cur.ID != h.base.ID || cur.Profile == nil || h.base.Profile == nil || *cur.Profile != *h.base.Profile ||
+	if err != nil || !live || !cur.Started || cur.StopRequested || cur.Archived || cur.RunnerPID != os.Getpid() ||
+		cur.ProcessGroup != pid || !claudeMagpieSession(cur) || cur.Profile == nil || h.base.Profile == nil || *cur.Profile != *h.base.Profile ||
 		cur.WorkingDirectory != h.base.WorkingDirectory || !sameClaudeModelInstance(cur.InstanceSnapshot, h.base.InstanceSnapshot) ||
-		cur.MagpieURL != h.base.MagpieURL || cur.InstanceID != h.base.InstanceID || cur.MagpieModel != h.active || !h.routes[cur.MagpieModel] ||
-		cur.ClaudeEnvironment == nil || cur.ClaudeEnvironment.MagpieURL != cur.MagpieURL || cur.ClaudeEnvironment.MagpieModel != cur.MagpieModel || cur.ClaudeEnvironment.StrictRouteBinding != h.bindings[cur.MagpieModel] ||
+		cur.MagpieURL != h.base.MagpieURL || cur.InstanceID != h.base.InstanceID || !h.routes[cur.MagpieModel] ||
+		cur.ClaudeEnvironment == nil || cur.ClaudeEnvironment.MagpieURL != cur.MagpieURL || cur.ClaudeEnvironment.MagpieModel != cur.MagpieModel ||
 		ctx.Err() != nil {
+		return "", nil, nil, false
+	}
+	reviewed := routeguard.Selection{Window: h.base.ID, Run: h.run, Generation: h.routeEpoch, Route: h.active, Binding: h.bindings[h.active]}
+	current := routeguard.Selection{Window: cur.ID, Run: cur.RunToken, Generation: epoch, Route: cur.MagpieModel, Binding: cur.ClaudeEnvironment.StrictRouteBinding}
+	decision, err := routeguard.Authorize(reviewed, current, h.tokens[h.active])
+	if err != nil {
 		return "", nil, nil, false
 	}
 	child, cancel := context.WithCancel(ctx)
 	h.nextFlight++
 	id := h.nextFlight
 	h.flights[id] = cancel
-	return cur.MagpieModel, child, func() { cancel(); h.mu.Lock(); delete(h.flights, id); h.mu.Unlock() }, true
+	return decision.Route, child, func() { cancel(); h.mu.Lock(); delete(h.flights, id); h.mu.Unlock() }, true
 }
 
 func strictClaudeOperation(messages, countReceipt string, count, beta bool) (string, string, bool) {

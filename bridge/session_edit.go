@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -359,6 +360,16 @@ func checkReconfigureRun(reviewed, stopped session) error {
 		stopped.Mode != reviewed.Mode || stopped.InstanceID != reviewed.InstanceID || stopped.MagpieURL != reviewed.MagpieURL ||
 		stopped.CodexConnection != reviewed.CodexConnection {
 		return errors.New("Session run or connection changed while reconfiguring. Review before resuming.")
+	}
+	// After stopping, the job reacquires its expected row. A separate stopped
+	// edit may have committed meanwhile (including A -> C -> A). Do not use
+	// that newer user intent as the baseline for the older restart request.
+	// Exit/hook timestamps are independent of this manual metadata stamp.
+	if claudeMagpieSession(reviewed) && (reviewed.MagpieModel != stopped.MagpieModel ||
+		reviewed.MagpieModelOverride != stopped.MagpieModelOverride ||
+		!reflect.DeepEqual(reviewed.MetadataUpdatedAt, stopped.MetadataUpdatedAt) ||
+		!reflect.DeepEqual(reviewed.InstanceSnapshot, stopped.InstanceSnapshot)) {
+		return errors.New("Claude model or session options changed during stop; review the saved route before restarting")
 	}
 	if reviewed.Conversation == nil || stopped.Conversation == nil ||
 		!sameConversationTarget(stopped.Conversation.Reference, reviewed.Conversation.Reference) ||

@@ -441,7 +441,7 @@ func logOutProfileLocally(ctx context.Context, scope profileClientScope, req cod
 	if err != nil {
 		return fmt.Errorf("prepare the Harbor status line account counters: %w", err)
 	}
-	cleared, unchanged, err := commitCodexLocalLogout(ctx, env, req, result, mask, projectDir)
+	cleared, unchanged, err := commitCodexLocalLogout(ctx, env, req.guardPooledCommit(ctx, live), result, mask, projectDir)
 	defer func() { finish(result.Sessions, unchanged) }()
 	if err != nil {
 		_, readErr := readProfileAccounts(env, result)
@@ -502,7 +502,7 @@ func switchProfileCodexLogin(ctx context.Context, scope profileClientScope, req 
 	if !validSavedAccountKey(selected) {
 		return errors.New("switch requires one complete account_key")
 	}
-	unchanged, err = commitCodexAccountSwitch(ctx, env, req, selected, mask, projectDir)
+	unchanged, err = commitCodexAccountSwitch(ctx, env, req.guardPooledCommit(ctx, live), selected, mask, projectDir)
 	initial, readErr := readProfileAccounts(env, result)
 	if err != nil || readErr != nil {
 		return errors.Join(err, readErr)
@@ -578,6 +578,34 @@ func authorizeCodexLogin(ctx context.Context, env profileClientEnvironment, bind
 	}
 	login.key = auth.row.Key
 	return login, nil
+}
+
+// Recheck pooled windows *under* the credential locks, before even the first
+// roster/snapshot write. General activity can lag the foreground Codex turn.
+// The original callback marks the point after which UI cancellation is too late.
+func (req codexAccountRequest) guardPooledCommit(ctx context.Context, live []session) codexAccountRequest {
+	if !slices.ContainsFunc(live, func(s session) bool { return s.CodexPoolGeneration != "" }) {
+		return req
+	}
+	guarded := req
+	guarded.commit = func() error {
+		// A private sibling shares this Profile's auth.json too. Only native
+		// evidence is pool-specific; recheck general activity for all.
+		current, err := accountIdleSessions(ctx, live) // fresh agent.list includes launch_pending
+		if err != nil {
+			return err
+		}
+		current = slices.DeleteFunc(current, func(s session) bool { return s.CodexPoolGeneration == "" })
+		err = checkCodexRefreshPanes(ctx, current)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			return err
+		}
+		return req.beginCommit(ctx) // cancellation still wins during the probe
+	}
+	return guarded
 }
 
 func accountIdleSessions(ctx context.Context, sessions []session) ([]session, error) {

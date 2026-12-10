@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"time"
 )
@@ -47,27 +48,8 @@ func checkCodexRefreshGroup(ctx context.Context, members []session) error {
 		(s.CodexServerPID <= 1 || s.CodexServerSocket == "" || s.CodexServerSocketID == "" || !processGroupActive(s.ProcessGroup)) {
 		return errNoCodexRefreshEndpoint
 	}
-	socket, _, err := sessionDiscoverySocket(ctx)
-	if err != nil || socket == "" {
-		return errors.New("Herdr window activity could not be verified")
-	}
-	instance := socketIdentity(socket)
-	// The initial Profile preflight already enumerated all panes. Do not
-	// enumerate every pane again for every bucket when rechecking a member.
-	for _, member := range members {
-		if instance == "" || socket != member.HerdrSocket || instance != member.HerdrSocketIdentity {
-			return errors.New("the window's Herdr instance changed")
-		}
-		pane, err := readPaneReadySnapshot(ctx, socket, member.HerdrPane)
-		if err != nil {
-			return err
-		}
-		if err := checkCodexRefreshPane(pane, member); err != nil {
-			return err
-		}
-		if verifiedForegroundRun(ctx, socket, instance, pane.herdrAgent, []sessionView{{session: member}}) < 0 {
-			return errors.New("a window is no longer verified idle")
-		}
+	if err := checkCodexRefreshPanes(ctx, members); err != nil {
+		return err
 	}
 	if s.CodexPoolGeneration != "" {
 		if verifyCodexPoolMembers(members) {
@@ -79,6 +61,37 @@ func checkCodexRefreshGroup(ctx context.Context, members []session) error {
 	return errors.New("the App Server or its attached windows could not be verified; reopen the same Conversation")
 }
 
+// Window activity is independent of endpoint ownership. An idle window may
+// allow saving a Profile change even when its server cannot confirm adoption.
+func checkCodexRefreshPanes(ctx context.Context, members []session) error {
+	if len(members) == 0 {
+		return nil
+	}
+	socket, _, err := sessionDiscoverySocket(ctx)
+	if err != nil || socket == "" {
+		return fmt.Errorf("%s: Herdr window activity could not be verified", members[0].Name)
+	}
+	instance := socketIdentity(socket)
+	// The initial Profile preflight already enumerated all panes. Do not
+	// enumerate every pane again for every bucket when rechecking a member.
+	for _, member := range members {
+		if instance == "" || socket != member.HerdrSocket || instance != member.HerdrSocketIdentity {
+			return fmt.Errorf("%s: the window's Herdr instance changed", member.Name)
+		}
+		pane, err := readPaneReadySnapshot(ctx, socket, member.HerdrPane)
+		if err != nil {
+			return fmt.Errorf("%s: %w", member.Name, err)
+		}
+		if verifiedForegroundRun(ctx, socket, instance, pane.herdrAgent, []sessionView{{session: member}}) < 0 {
+			return fmt.Errorf("%s: the foreground run is no longer verified", member.Name)
+		}
+		if err := checkCodexRefreshPane(pane, member); err != nil {
+			return fmt.Errorf("%s: %w", member.Name, err)
+		}
+	}
+	return nil
+}
+
 // Herdr 0.9.5 only projects launch_pending in agent.list. An absent flag on
 // pane.get is not proof: require B1's native idle observation for this exact
 // foreground generation as well as the matching general activity state.
@@ -87,10 +100,24 @@ func checkCodexRefreshPane(pane paneReadySnapshot, member session) error {
 	if err != nil {
 		return err
 	}
-	if state != "idle" || pane.Activity != "idle" && pane.Activity != "done" {
-		return errors.New("a window has no current, verified native idle observation")
+	if state == "idle" && (pane.Activity == "idle" || pane.Activity == "done") && !pane.LaunchPending {
+		return nil
 	}
-	return nil
+	// readyStatus intentionally withholds "working" from launch-readiness
+	// callers. Here an identified busy turn should defer, not fail as unknown.
+	var native codexProgramStatus
+	busy := pane.Activity
+	if pane.LaunchPending {
+		busy = "starting"
+	} else if pane.Client == "codex" && pane.Terminal != "" && pane.Revision != 0 && member.ProcessGroup > 1 &&
+		json.Unmarshal(pane.Program, &native) == nil && native.Group == member.ProcessGroup &&
+		(native.Status == "working" || native.Status == "blocked") {
+		busy = native.Status
+	}
+	if busy == "working" || busy == "blocked" || busy == "starting" {
+		return &accountTurnPending{name: member.Name, busy: []accountBusySession{{ID: member.ID, Name: member.Name, State: busy}}}
+	}
+	return errors.New("a window has no current, verified native idle observation")
 }
 
 func usableCodexSwitchGrant(auth codexAuthFile, selected string) bool {

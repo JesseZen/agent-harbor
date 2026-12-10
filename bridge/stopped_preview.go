@@ -54,6 +54,7 @@ type stoppedPreviewTarget struct {
 	profileID      string
 	profile        profileBinding
 	conversation   herdrIdentity
+	codexID        string // change witness only, never proof of a conversation or resume target
 	endedTerminal  string
 	endedRun       string
 	processGroup   int
@@ -96,6 +97,9 @@ func stoppedTargetForPreview(view sessionView) (stoppedPreviewTarget, bool) {
 	if view.Profile != nil {
 		target.profileID = view.Profile.ProfileID
 		target.profile = *view.Profile
+	}
+	if view.CLI == "codex" {
+		target.codexID = view.CodexSessionID
 	}
 	if view.Conversation != nil {
 		target.conversation = view.Conversation.Reference

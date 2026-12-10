@@ -1,0 +1,302 @@
+diff --git a/internal/gateway/gateway.go b/internal/gateway/gateway.go
+index 67d6044..9124bf4 100644
+--- a/internal/gateway/gateway.go
++++ b/internal/gateway/gateway.go
+@@ -1136,7 +1136,7 @@ func (s *Server) routes() *routeMux {
+ 	// Claude Desktop's third-party gateway looks for one here before it
+ 	// takes the address
+ 	mux.HandleFunc("GET /api/hello", func(w http.ResponseWriter, r *http.Request) {
+-		writeJSON(w, 200, map[string]any{"name": "magpie", "version": Version, "codex_caller_only": settings.CodexCallerOnly(), "codex_caller_websocket": settings.CodexCallerWebSocket(), "codex_profile_isolation": settings.CodexCallerOnly(), "codex_responses_lite": true, "antigravity_isolation": settings.AntigravityIsolation(), "no_account_discovery": settings.AccountDiscoveryOff(), "harbor_strict_messages_v1": true})
++		writeJSON(w, 200, map[string]any{"name": "magpie", "version": Version, "codex_caller_only": settings.CodexCallerOnly(), "codex_caller_websocket": settings.CodexCallerWebSocket(), "codex_profile_isolation": settings.CodexCallerOnly(), "codex_responses_lite": true, "antigravity_isolation": settings.AntigravityIsolation(), "no_account_discovery": settings.AccountDiscoveryOff(), "harbor_strict_messages_v1": true, "harbor_strict_count_v1": true})
+ 	})
+ 	// the Ollama API's model routes, for a client that takes a custom
+ 	// endpoint only as an Ollama server (ollama.go)
+@@ -1224,6 +1224,7 @@ func (s *Server) routes() *routeMux {
+ 	mux.HandleFunc("GET /v1/responses", s.responsesOverHTTP)
+ 	mux.HandleFunc("GET /responses", s.responsesOverHTTP)
+ 	mux.HandleFunc("POST "+harborStrictMessagesPath, s.harborStrictMessages)
++	mux.HandleFunc("POST "+harborStrictCountPath, s.harborStrictCount)
+ 	mux.HandleFunc("GET "+harborStrictModelsPath, s.harborStrictModels)
+ 	mux.HandleFunc("POST /v1/messages", keepsSignIn(s.handle(provider.Anthropic)))
+ 	mux.HandleFunc("POST /messages", keepsSignIn(s.handle(provider.Anthropic)))
+diff --git a/internal/gateway/harbor_strict.go b/internal/gateway/harbor_strict.go
+index f83983e..5717513 100644
+--- a/internal/gateway/harbor_strict.go
++++ b/internal/gateway/harbor_strict.go
+@@ -5,18 +5,21 @@ package gateway
+ // endpoint or an auxiliary router here. An older Magpie gives this path a 404.
+ import (
+ 	"bytes"
++	"context"
+ 	"crypto/hmac"
+ 	"crypto/rand"
+ 	"crypto/sha256"
+ 	"encoding/hex"
+ 	"encoding/json"
+ 	"io"
++	"mime"
+ 	"net"
+ 	"net/http"
+ 	"net/url"
+ 	"os"
+ 	"regexp"
+ 	"sort"
++	"strconv"
+ 	"strings"
+ 	"sync"
+ 	"time"
+@@ -31,6 +34,7 @@ import (
+ )
+ 
+ const harborStrictMessagesPath = "/harbor/strict/v1/messages"
++const harborStrictCountPath = "/harbor/strict/v1/messages/count_tokens"
+ const harborStrictModelsPath = "/harbor/strict/v1/models"
+ const harborStrictTokenHeader = "X-Harbor-Strict-Route"
+ 
+@@ -50,10 +54,16 @@ func (p harborStrictRoute) binding() string {
+ 	return hex.EncodeToString(sum[:])
+ }
+ 
+-func (p harborStrictRoute) token() string {
++func (p harborStrictRoute) token() string { return p.operationToken(false) }
++
++func (p harborStrictRoute) operationToken(count bool) string {
++	scope := "harbor-strict-messages-v1"
++	if count {
++		scope = "harbor-strict-count-v1"
++	}
+ 	m := hmac.New(sha256.New, harborStrictSecret())
+ 	// JSON array encoding is unambiguous even for a user-provided API key.
+-	b, _ := json.Marshal([]string{"harbor-strict-messages-v1", p.id, p.model, p.address, p.key})
++	b, _ := json.Marshal([]string{scope, p.id, p.model, p.address, p.key})
+ 	m.Write(b)
+ 	return hex.EncodeToString(m.Sum(nil))
+ }
+@@ -345,14 +355,15 @@ func (s *Server) harborStrictModels(w http.ResponseWriter, r *http.Request) {
+ 		return
+ 	}
+ 	type entry struct {
+-		ID      string `json:"id"`
+-		Object  string `json:"object"`
+-		Token   string `json:"harbor_route_token"`
+-		Binding string `json:"harbor_route_binding"`
++		ID         string `json:"id"`
++		Object     string `json:"object"`
++		Token      string `json:"harbor_route_token"`
++		CountToken string `json:"harbor_count_token"`
++		Binding    string `json:"harbor_route_binding"`
+ 	}
+ 	out := make([]entry, 0, len(rows))
+ 	for id, p := range rows {
+-		out = append(out, entry{id, "model", p.token(), p.binding()})
++		out = append(out, entry{ID: id, Object: "model", Token: p.token(), Binding: p.binding(), CountToken: p.operationToken(true)})
+ 	}
+ 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+ 	w.Header().Set("Cache-Control", "no-store")
+@@ -368,6 +379,14 @@ var harborStrictHTTP = &http.Client{Transport: &http.Transport{Proxy: nil,
+ 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+ 
+ func (s *Server) harborStrictMessages(w http.ResponseWriter, r *http.Request) {
++	s.harborStrictCall(w, r, false)
++}
++
++func (s *Server) harborStrictCount(w http.ResponseWriter, r *http.Request) {
++	s.harborStrictCall(w, r, true)
++}
++
++func (s *Server) harborStrictCall(w http.ResponseWriter, r *http.Request, count bool) {
+ 	fail := func(status int) { writeError(w, provider.Anthropic, status, "strict route refused or unavailable") }
+ 	// Reject unknown endpoints/query flags. Claude's only supported optional
+ 	// query is its standard messages beta= flag; it cannot select a host.
+@@ -398,7 +417,7 @@ func (s *Server) harborStrictMessages(w http.ResponseWriter, r *http.Request) {
+ 	rows, ok := harborStrictRoutes(r)
+ 	p, found := rows[id]
+ 	tokens := r.Header.Values(harborStrictTokenHeader)
+-	if !ok || !found || len(tokens) != 1 || !hmac.Equal([]byte(tokens[0]), []byte(p.token())) {
++	if !ok || !found || len(tokens) != 1 || !hmac.Equal([]byte(tokens[0]), []byte(p.operationToken(count))) {
+ 		fail(403)
+ 		return
+ 	}
+@@ -409,7 +428,7 @@ func (s *Server) harborStrictMessages(w http.ResponseWriter, r *http.Request) {
+ 	}
+ 	// Keep the ordinary local guard against a tool loop, but return a
+ 	// refusal rather than claiming a provider answered something it never saw.
+-	if !settings.Shared().NoLoopGuard && mayLoop(provider.Anthropic, data) {
++	if !count && !settings.Shared().NoLoopGuard && mayLoop(provider.Anthropic, data) {
+ 		parsed, parseErr := parse(provider.Anthropic, tailOf(provider.Anthropic, data))
+ 		if parseErr != nil {
+ 			fail(400)
+@@ -427,10 +446,17 @@ func (s *Server) harborStrictMessages(w http.ResponseWriter, r *http.Request) {
+ 		return
+ 	}
+ 	at := p.address
++	ctx := r.Context()
++	if count {
++		at += "/count_tokens"
++		var cancel context.CancelFunc
++		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
++		defer cancel()
++	}
+ 	if r.URL.RawQuery != "" {
+ 		at += "?beta=true"
+ 	}
+-	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, at, bytes.NewReader(body))
++	req, err := http.NewRequestWithContext(ctx, http.MethodPost, at, bytes.NewReader(body))
+ 	if err != nil {
+ 		fail(502)
+ 		return
+@@ -460,6 +486,25 @@ func (s *Server) harborStrictMessages(w http.ResponseWriter, r *http.Request) {
+ 		fail(status)
+ 		return
+ 	}
++	// No fallback or local approximation. Only a successful native integer is
++	// a count, never a Messages reply, an error envelope or an upstream redirect.
++	if count {
++		ct, _, err := mime.ParseMediaType(res.Header.Get("Content-Type"))
++		if err != nil || ct != "application/json" || res.StatusCode != http.StatusOK {
++			fail(502)
++			return
++		}
++		const limit = 16 << 10
++		b, e := io.ReadAll(io.LimitReader(res.Body, limit+1))
++		answer, valid := harborNativeCount(b)
++		if e != nil || len(b) > limit || !valid {
++			fail(502)
++			return
++		}
++		w.Header().Set("Cache-Control", "no-store")
++		writeJSON(w, 200, answer)
++		return
++	}
+ 	for _, h := range []string{"Content-Type", "Cache-Control", "X-Request-Id"} {
+ 		if v := res.Header.Get(h); v != "" {
+ 			w.Header().Set(h, v)
+@@ -481,3 +526,40 @@ func (s *Server) harborStrictMessages(w http.ResponseWriter, r *http.Request) {
+ 		}
+ 	}
+ }
++
++// Anthropic documents input_tokens and (in beta) optional context_management
++// with original_input_tokens. Project only those native fields. Never return an
++// estimate, or treat a Messages completion/error envelope as a number.
++func harborNativeCount(b []byte) (map[string]any, bool) {
++	obj, ok := harborStrictObject(b)
++	if !ok {
++		return nil, false
++	}
++	for k := range obj {
++		if k != "input_tokens" && k != "context_management" {
++			return nil, false
++		}
++	}
++	integer := func(b []byte) (uint64, error) { return strconv.ParseUint(string(bytes.TrimSpace(b)), 10, 63) }
++	n, err := integer(obj["input_tokens"])
++	if err != nil {
++		return nil, false
++	}
++	result := map[string]any{"input_tokens": n}
++	if raw, found := obj["context_management"]; found {
++		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
++			result["context_management"] = nil
++			return result, true
++		}
++		c, ok := harborStrictObject(raw)
++		if !ok || len(c) != 1 {
++			return nil, false
++		}
++		before, err := integer(c["original_input_tokens"])
++		if err != nil {
++			return nil, false
++		}
++		result["context_management"] = map[string]any{"original_input_tokens": before}
++	}
++	return result, true
++}
+diff --git a/internal/gateway/harbor_strict_test.go b/internal/gateway/harbor_strict_test.go
+index 58a7e3f..408a2d8 100644
+--- a/internal/gateway/harbor_strict_test.go
++++ b/internal/gateway/harbor_strict_test.go
+@@ -2,6 +2,7 @@ package gateway
+ 
+ import (
+ 	"encoding/json"
++	"fmt"
+ 	"net/http"
+ 	"net/http/httptest"
+ 	"net/url"
+@@ -10,6 +11,7 @@ import (
+ 	"strings"
+ 	"sync/atomic"
+ 	"testing"
++	"testing/quick"
+ 	"time"
+ 
+ 	"github.com/yetone/magpie/internal/access"
+@@ -140,7 +142,7 @@ func TestHarborStrictExactMessagesAndNoFallback(t *testing.T) {
+ 	if a.Load() != 1 || b.Load() != 0 {
+ 		t.Fatal("cross-provider positive or denied request reached upstream")
+ 	}
+-	if w := call("POST", harborStrictMessagesPath+"/count_tokens", aID, rows[aID].Token, "magpie-local", nil); w.Code != 404 {
++	if w := call("POST", harborStrictMessagesPath+"/unsupported", aID, rows[aID].Token, "magpie-local", nil); w.Code != 404 {
+ 		t.Fatal("unsupported path unexpectedly served")
+ 	}
+ 	for _, who := range []access.Identity{{KeyID: "fixture", ReadOnly: true}, {KeyID: "fixture", Models: []string{aID}}, {KeyID: "fixture", Group: "confined"}} {
+@@ -269,3 +271,33 @@ func TestHarborStrictRefusesOwnListener(t *testing.T) {
+ 		}
+ 	}
+ }
++
++func TestHarborStrictNativeCountProperties(t *testing.T) {
++	accept := func(n, before uint32) bool {
++		doc := []byte(fmt.Sprintf(`{"input_tokens":%d,"context_management":{"original_input_tokens":%d}}`, n, before))
++		got, ok := harborNativeCount(doc)
++		if !ok || got["input_tokens"] != uint64(n) {
++			return false
++		}
++		c, ok := got["context_management"].(map[string]any)
++		return ok && c["original_input_tokens"] == uint64(before)
++	}
++	if err := quick.Check(accept, &quick.Config{MaxCount: 1000}); err != nil {
++		t.Fatal(err)
++	}
++	for _, doc := range []string{`{}`, `{"input_tokens":null}`, `{"input_tokens":"1"}`, `{"input_tokens":1.25}`, `{"input_tokens":-1}`,
++		`{"input_tokens":1,"input_tokens":2}`, `{"input_tokens":2,"error":{}}`, `{"input_tokens":2,"content":[]}`,
++		`{"input_tokens":1,"context_management":{"original_input_tokens":null}}`, `{"input_tokens":1,"context_management":{"a":1}}`,
++		`{"input_tokens":1}{}`, `{"input_tokens":9223372036854775808}`} {
++		if _, ok := harborNativeCount([]byte(doc)); ok {
++			t.Fatal("invalid native count was accepted")
++		}
++	}
++	if x, ok := harborNativeCount([]byte(`{"input_tokens":0,"context_management":null}`)); !ok || x["input_tokens"] != uint64(0) || x["context_management"] != nil {
++		t.Fatal("valid native zero lost")
++	}
++	p := harborStrictRoute{"p", "m", "http://127.0.0.1:11/v1/messages", "fixture"}
++	if p.token() == p.operationToken(true) {
++		t.Fatal("count and communication authorizations coincide")
++	}
++}
+diff --git a/internal/gateway/key_slots.go b/internal/gateway/key_slots.go
+index 2b12476..43ece0d 100644
+--- a/internal/gateway/key_slots.go
++++ b/internal/gateway/key_slots.go
+@@ -48,6 +48,7 @@ const (
+ // keySlotFree (key_slots_test.go).
+ var keySlotRoutes = map[string]keySlotKind{
+ 	"POST " + harborStrictMessagesPath: keySlotEager,
++	"POST " + harborStrictCountPath:    keySlotEager,
+ 
+ 	"POST /v1/chat/completions":     keySlotLazy,
+ 	"POST /chat/completions":        keySlotLazy,
+diff --git a/internal/gateway/readonly_test.go b/internal/gateway/readonly_test.go
+index e144538..4b8e25b 100644
+--- a/internal/gateway/readonly_test.go
++++ b/internal/gateway/readonly_test.go
+@@ -49,7 +49,7 @@ var readOnlyRefused = []string{
+ 	"POST /v1/chat/completions", "POST /chat/completions",
+ 	"POST /v1/responses", "POST /responses", "GET /v1/responses", "GET /responses",
+ 	"POST /v1/responses/compact", "POST /responses/compact",
+-	"POST " + harborStrictMessagesPath, "GET " + harborStrictModelsPath, "POST /v1/messages", "POST /messages", "POST /v1/systemone",
++	"POST " + harborStrictMessagesPath, "GET " + harborStrictModelsPath, "POST " + harborStrictCountPath, "POST /v1/messages", "POST /messages", "POST /v1/systemone",
+ 	"POST /v1" + AlphaSearchPath, "POST " + AlphaSearchPath, "POST /v1/messages/count_tokens",
+ 	"POST /v1/images/generations", "POST /images/generations", "POST /v1/images/edits", "POST /images/edits",
+ 	"POST /v1/embeddings", "POST /embeddings", "POST /v1/rerank", "POST /rerank",

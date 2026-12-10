@@ -420,8 +420,17 @@ func launchSession(s session, kind launchKind, overrideReason string, query *res
 			return fmt.Errorf("Harbor status line could not prepare the isolated Profile MCP stub: %w", err)
 		}
 	}
+	var modelHook *claudeModelHook
 	if claudeMagpie {
-		settingsPath, err := writeClaudeMagpieSettings(s, environment, plan.Token, gatewayKey)
+		var modelUI *claudeModelHookSettings
+		if os.Getenv(claudeModelHookOptIn) == "1" {
+			modelHook, modelUI, err = startClaudeModelHook(s, environment, *claudeEvidence, plan.Token, gatewayKey)
+			if err != nil {
+				return err
+			}
+			defer modelHook.close()
+		}
+		settingsPath, err := writeClaudeMagpieSettings(s, environment, plan.Token, gatewayKey, modelUI)
 		if err != nil {
 			return err
 		}
@@ -574,6 +583,9 @@ func launchSession(s session, kind launchKind, overrideReason string, query *res
 			return err
 		}
 	}
+	if modelHook != nil {
+		modelHook.pid.Store(int64(cmd.Process.Pid))
+	}
 	// Reports need the recorded run and Profile, including the accepted settings.
 	activateCapture()
 	if releaseProfile != nil {
@@ -592,6 +604,9 @@ func launchSession(s session, kind launchKind, overrideReason string, query *res
 		}
 	}
 	err = errors.Join(releaseErr, cmd.Wait())
+	if modelHook != nil {
+		modelHook.pid.Store(0)
+	}
 	restore()
 	{
 		if captureErr := finishCapture(); captureErr != nil {

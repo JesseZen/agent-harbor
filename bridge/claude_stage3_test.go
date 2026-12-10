@@ -378,7 +378,7 @@ func TestClaudeStage3NewSettingsAndCleanup(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			path, err := writeClaudeMagpieSettings(s, e, plan.Token, "")
+			path, err := writeClaudeMagpieSettings(s, e, plan.Token, "", nil)
 			if err != nil || path == firstPath {
 				t.Fatalf("second run settings: %q, %v", path, err)
 			}

@@ -226,3 +226,44 @@ func TestClaudePaneResumeTargetDoesNotOverrideOtherClients(t *testing.T) {
 		t.Fatalf("other client got Claude target %q", v)
 	}
 }
+
+func TestClaudePendingReceiptCannotChangeProvider(t *testing.T) {
+	s, _ := claudeReadyFixture()
+	op := workspaceStopJob{workspaceStopStatus: workspaceStopStatus{ID: "op", SessionID: s.ID}, request: workspaceStopRequest{HerdrSocket: "socket", Launch: &workspacePaneLaunch{SocketIdentity: s.HerdrSocketIdentity}}, saved: &s}
+	run := s
+	run.RunToken, run.HerdrSocket = workspaceLaunchRunToken(op.ID), op.request.HerdrSocket
+	pane := paneLaunchResult{PaneID: run.HerdrPane, TabID: run.HerdrTab}
+	if !op.matchesPaneRun(run, pane) {
+		t.Fatal("valid reservation rejected")
+	}
+	for _, next := range []string{"codex", agyClient, "", "future"} {
+		run.CLI = next
+		if op.matchesPaneRun(run, pane) {
+			t.Fatalf("changed CLI %q bypassed reviewed Claude proof", next)
+		}
+	}
+}
+
+// Metadata-only records are valid for some Claude lifecycles, including a fork.
+// Their optional cwd is not an assertion about history: only an empty file or
+// a non-record is rejected here. Current-run identity is proven separately.
+func TestClaudeRecoveryNeedsATranscriptRecord(t *testing.T) {
+	path := filepath.Join(t.TempDir(), claudeFixtureA+".jsonl")
+	for _, tc := range []struct {
+		body string
+		ok   bool
+	}{
+		{"", false}, {"null\n", false}, {"[]\n", false}, {"not JSON\n", false},
+		{"{}\n", true}, {"{\"type\":\"file-history-snapshot\"}\n", true},
+		{"{\"cwd\":\"/original\"}\n", true}, {"{\"cwd\":\"/moved\"}\n", true},
+		{"{\"cwd\":\"/unreviewed\"}\n", false},
+	} {
+		if err := os.WriteFile(path, []byte(tc.body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		err := checkClaudeTranscriptHeader(path, "/moved", []string{"/original"})
+		if (err == nil) != tc.ok {
+			t.Fatalf("body %q accepted=%t, want %t", tc.body, err == nil, tc.ok)
+		}
+	}
+}

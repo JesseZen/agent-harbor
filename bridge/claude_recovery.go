@@ -392,20 +392,25 @@ func checkClaudeTranscriptHeader(path, project string, previous []string) error 
 	defer file.Close()
 	lines := bufio.NewScanner(io.LimitReader(file, 1<<20))
 	lines.Buffer(nil, 1<<20)
+	seenRecord := false
 	for range 32 {
 		if !lines.Scan() {
 			break
 		}
-		var header struct{ Cwd string }
-		if json.Unmarshal(lines.Bytes(), &header) != nil {
+		var header *struct{ Cwd string }
+		if json.Unmarshal(lines.Bytes(), &header) != nil || header == nil {
 			return errors.New("Claude transcript header is invalid or exceeds the recovery scan limit")
 		}
+		seenRecord = true
 		if header.Cwd != "" && header.Cwd != project && !slices.Contains(previous, header.Cwd) {
 			return errors.New("Claude transcript working directory differs from the recorded project")
 		}
 	}
 	if lines.Err() != nil {
 		return errors.New("Claude transcript header could not be read within the recovery scan limit")
+	}
+	if !seenRecord {
+		return errors.New("Claude transcript is empty; no conversation can be verified")
 	}
 	return nil
 }

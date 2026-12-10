@@ -310,7 +310,7 @@ func reconcileWorkspacePaneLaunch(ctx context.Context, root string, job workspac
 }
 
 func (job workspaceStopJob) matchesPaneRun(s session, pane paneLaunchResult) bool {
-	return s.ID == job.SessionID && s.ProcessGroup > 1 && !s.StopRequested && !s.Archived &&
+	return s.ID == job.SessionID && s.CLI == job.saved.CLI && s.ProcessGroup > 1 && !s.StopRequested && !s.Archived &&
 		s.RunToken == workspaceLaunchRunToken(job.ID) && sameProfileBinding(job.saved.Profile, s.Profile) &&
 		s.HerdrPane == pane.PaneID && s.HerdrTab == pane.TabID &&
 		s.HerdrSocket == job.request.HerdrSocket && s.HerdrSocketIdentity == job.paneLaunchIdentity()

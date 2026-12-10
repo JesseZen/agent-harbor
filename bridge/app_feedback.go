@@ -83,22 +83,28 @@ func (m harborModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return model, cmd
 	}
 	visible := model.screen == "sessions" && model.settings == nil && !model.servicePending && !model.suspended && model.refreshContext != nil && model.refreshContext.Err() == nil
-	// Preview/motion/branch may all inspect the same post-Update semantic rows.
-	// This frame is scoped strictly to that batch: never across a mutation or
-	// into the next Bubble Tea model.
-	previousGroups := model.sessionFrameGroups
-	if visible {
-		groups := model.sessionDisplayGroups()
-		model.sessionFrameGroups = &groups
-	}
-	preview := model.syncPreview(msg, visible)
-	motion := model.syncMotion(visible)
-	branch := model.syncSessionBranch(msg, visible)
+	preview, motion, branch := model.syncSessionEffects(msg, visible)
 	accountVisible := model.screen == "accounts" && model.settings == nil && !model.suspended
 	accountSpin := model.accountSpinner.sync(accountVisible && model.accountUsagePending)
 	contentSpin := model.contentSpinner.sync(visible && model.contentSearchPending() && len(model.visibleRows()) == 0)
-	model.sessionFrameGroups = previousGroups
 	return model, tea.Batch(cmd, preview, motion, branch, accountSpin, contentSpin)
+}
+
+// All three effects observe the same post-dispatch rows. Share grouping only
+// for this synchronous read phase; never retain its session/identity evidence
+// across an Update or use it to suppress polling.
+func (m *harborModel) syncSessionEffects(msg tea.Msg, visible bool) (tea.Cmd, tea.Cmd, tea.Cmd) {
+	if visible && m.grouper == nil && m.sessionFrameGroups == nil {
+		_, live := m.service.(previewReader)
+		_, stopped := m.service.(stoppedPreviewReader)
+		_, branch := m.service.(sessionBranchReader)
+		if live || stopped || branch {
+			groups := m.sessionDisplayGroups()
+			m.sessionFrameGroups = &groups
+			defer func() { m.sessionFrameGroups = nil }()
+		}
+	}
+	return m.syncPreview(msg, visible), m.syncMotion(visible), m.syncSessionBranch(msg, visible)
 }
 
 func isMouseMotionMsg(msg tea.Msg) bool {
@@ -256,6 +262,19 @@ func (m harborModel) updatePage(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return n, cmd
 }
 func (m harborModel) updateFrame(msg tea.Msg) (tea.Model, tea.Cmd) {
+	// These background events cannot move an unfiltered Sessions selection.
+	// Still run the real refresh/content handler, outer effects and fresh View:
+	// timer scheduling, content ownership and clock-dependent labels stay live.
+	if m.screen == "sessions" && m.settings == nil {
+		switch msg.(type) {
+		case appRefreshTick:
+			return m.update(msg)
+		case appContentLoaded:
+			if strings.TrimSpace(m.searchQuery()) == "" {
+				return m.update(msg)
+			}
+		}
+	}
 	switch msg.(type) {
 	case appAccountStatus, appAccountRead, appAccountDone, appAccountRetry:
 		next, cmd, _ := m.accountsPageInput(msg)

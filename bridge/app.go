@@ -934,7 +934,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return n, tea.Batch(cmd, n.refreshTimer())
 	case appContentLoaded:
 		m.contentLoading = false
-		m.contentSnapshot = msg.snapshot.forViews(m.sessions)
+		m.contentSnapshot = msg.snapshot.forViews(m.sessions).reuseEqual(m.contentSnapshot)
 		if m.contentQueued {
 			cmd := m.beginSessionContentLoad()
 			return m, cmd

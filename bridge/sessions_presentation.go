@@ -26,7 +26,7 @@ type motionTick uint64
 
 func (m *harborModel) syncMotion(visible bool) tea.Cmd {
 	active := false
-	if visible && !colorOff() && !asciiUI() && os.Getenv("AGENT_HARBOR_REDUCED_MOTION") != "1" {
+	if visible && !colorOff() && !asciiUI() && os.Getenv("AGENT_HARBOR_REDUCED_MOTION") != "1" && m.mayHaveWorkingSession() {
 		geometry := m.sessionGeometry()
 		p := newSessionListIndex(m.sessionDisplayGroups(), m.cursor, geometry.row)
 		start := p.scroll(*m, geometry)
@@ -58,6 +58,31 @@ func (m *harborModel) syncMotion(visible bool) tea.Cmd {
 	clock.now = clock.start
 	clock.generation++
 	return waitView(clock.ctx, 90*time.Millisecond, motionTick(clock.generation))
+}
+
+// A working row must come from an input row in the built-in grouping.
+// A custom grouper may synthesize rows, so it always takes the precise
+// viewport check. A positive here is only a hint, never proof of visibility.
+func (m harborModel) mayHaveWorkingSession() bool {
+	if m.sessionFrameGroups != nil {
+		for _, group := range *m.sessionFrameGroups {
+			for i := range group.Rows {
+				if group.Rows[i].Kind == sessionRowItem && sessionWord(group.Rows[i].View) == "Working" {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if m.grouper != nil {
+		return true
+	}
+	for i := range m.sessions {
+		if sessionWord(m.sessions[i]) == "Working" {
+			return true
+		}
+	}
+	return false
 }
 
 func (m harborModel) motionFrame(msg motionTick) (tea.Model, tea.Cmd) {

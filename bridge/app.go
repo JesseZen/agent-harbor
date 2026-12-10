@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"strings"
 	"time"
@@ -558,6 +559,7 @@ func (m *harborModel) moveSessionCursor(delta int) {
 	m.route = observedRoute{}
 }
 func (m *harborModel) toggleSessionGroup(groupID string) {
+	m.expandedGroups = maps.Clone(m.expandedGroups)
 	if m.expandedGroups == nil {
 		m.expandedGroups = map[string]bool{}
 	}
@@ -576,6 +578,7 @@ func (m *harborModel) collapseCurrentGroup() bool {
 	if !ok {
 		return false
 	}
+	m.expandedGroups = maps.Clone(m.expandedGroups)
 	delete(m.expandedGroups, groupID)
 	m.mouseListScreen = ""
 	m.selectionMissing = false
@@ -677,6 +680,7 @@ func (m *harborModel) toggleNodeFold(sessionID string) bool {
 		return true
 	}
 	nextCollapsed := !target.Tree.Collapsed
+	m.nodeCollapsed = maps.Clone(m.nodeCollapsed)
 	if m.nodeCollapsed == nil {
 		m.nodeCollapsed = map[string]bool{}
 	}
@@ -752,6 +756,7 @@ func (m *harborModel) toggleAllNodeFolds() bool {
 			break
 		}
 	}
+	m.nodeCollapsed = maps.Clone(m.nodeCollapsed)
 	if m.nodeCollapsed == nil {
 		m.nodeCollapsed = map[string]bool{}
 	}

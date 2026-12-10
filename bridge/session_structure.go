@@ -87,6 +87,17 @@ func (m *harborModel) prepareStructure() *sessionStructure {
 	if m.grouper != nil || m.sessionFrameGroups != nil || len(m.sessions) == 0 {
 		return nil
 	}
+	sources := make(map[string]int, len(m.sessions))
+	for i := range m.sessions {
+		id := m.sessions[i].ID
+		// A duplicated source ID cannot identify which underlying record to
+		// borrow; use the canonical uncompressed path instead.
+		if _, dup := sources[id]; dup || id == "" || strings.HasPrefix(id, "toggle:") {
+			m.sessionStructure = nil
+			return nil
+		}
+		sources[id] = i
+	}
 	unkept := *m
 	unkept.keepSelectedID, unkept.sessionStructure = "", nil
 	groups := unkept.sessionDisplayGroups()
@@ -122,17 +133,6 @@ func (m *harborModel) prepareStructure() *sessionStructure {
 	for i := range m.profiles {
 		p := &m.profiles[i]
 		s.profiles = append(s.profiles, structuralProfile{p.WorkspaceID, p.ID, p.Name})
-	}
-	sources := make(map[string]int, len(m.sessions))
-	for i := range m.sessions {
-		id := m.sessions[i].ID
-		// A duplicated source ID cannot identify which underlying record to
-		// borrow; use the canonical uncompressed path instead.
-		if _, dup := sources[id]; dup || strings.HasPrefix(id, "toggle:") {
-			m.sessionStructure = nil
-			return nil
-		}
-		sources[id] = i
 	}
 	n := 0
 	for i := range groups {

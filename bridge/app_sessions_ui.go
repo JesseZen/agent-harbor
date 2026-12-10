@@ -1293,7 +1293,6 @@ func (m harborModel) updateSessionsUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 					for i := range n.sessions {
 						if n.sessions[i].ID == s.ID {
 							n.detachStructureViews()
-							n.sessionSearchCache = &sessionSearchCache{}
 							if updated != nil {
 								n.sessions[i] = *updated
 							} else {
@@ -1345,7 +1344,6 @@ func (m harborModel) updateSessionsUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 					for i := range n.sessions {
 						if n.sessions[i].ID == s.ID {
 							n.detachStructureViews()
-							n.sessionSearchCache = &sessionSearchCache{}
 							if updated != nil {
 								n.sessions[i] = *updated
 							} else {
@@ -1389,7 +1387,6 @@ func (m harborModel) updateSessionsUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 					for i := range n.sessions {
 						if n.sessions[i].ID == s.ID {
 							n.detachStructureViews()
-							n.sessionSearchCache = &sessionSearchCache{}
 							if updated != nil {
 								n.sessions[i] = *updated
 							} else {

@@ -311,6 +311,12 @@ func workspaceStateVersion(tx *sql.Tx) (int, error) {
 }
 
 func writeWorkspaceState(root string, apply func(*sql.Tx) error) error {
+	return writeWorkspaceStateContext(context.Background(), root, apply)
+}
+
+// A callback's revoked/cancelled request must not commit after waiting for
+// another SQLite writer. Ordinary background services retain the old contract.
+func writeWorkspaceStateContext(ctx context.Context, root string, apply func(*sql.Tx) error) error {
 	if _, err := verifyWorkspaceStateFile(root, true); err != nil {
 		return err
 	}
@@ -322,7 +328,7 @@ func writeWorkspaceState(root string, apply func(*sql.Tx) error) error {
 	// Reserve the SQLite writer before reading the schema or a record.
 	// A deferred transaction can fail immediately when it upgrades a read
 	// while the backup worker or a Session writer is committing.
-	tx, err := db.BeginTx(context.Background(), &sql.TxOptions{Isolation: sql.LevelSerializable})
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
 		return err
 	}

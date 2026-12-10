@@ -36,14 +36,15 @@ type claudeModelHTTPHook struct {
 	URL     string `json:"url"`
 	Timeout int    `json:"timeout"`
 }
+type claudeModelHookGroup struct {
+	Hooks []claudeModelHTTPHook `json:"hooks"`
+}
 type claudeModelHookSettings struct {
 	ModelPicker struct {
 		Options               []claudeModelPickerRow `json:"options"`
 		ReplaceBuiltInOptions bool                   `json:"replaceBuiltInOptions"`
 	} `json:"modelPicker"`
-	Hooks map[string][]struct {
-		Hooks []claudeModelHTTPHook `json:"hooks"`
-	} `json:"hooks"`
+	Hooks map[string][]claudeModelHookGroup `json:"hooks"`
 }
 
 type claudeModelEvent struct {
@@ -94,6 +95,14 @@ func (e claudeModelEvent) explicit(allowed map[string]bool) bool {
 }
 
 type claudeModelEdge struct{ uuid, from, to, source string }
+type claudeModelEpoch struct {
+	observed                               int64
+	pane, tab, terminal, workspace, socket string
+}
+
+func modelEpoch(s session, p paneReadySnapshot) claudeModelEpoch {
+	return claudeModelEpoch{s.Conversation.ObservedAt.UnixNano(), p.Pane, p.Tab, p.Terminal, p.Workspace, s.HerdrSocketIdentity}
+}
 
 func (e claudeModelEvent) edge() claudeModelEdge {
 	return claudeModelEdge{e.UUID, e.From, e.To, e.Source}
@@ -105,11 +114,12 @@ func (e claudeModelEvent) edge() claudeModelEdge {
 // Never guess which of two indistinguishable native notifications came last.
 type claudeModelSwitchOrder struct {
 	pending   *claudeModelEdge
+	epoch     claudeModelEpoch
 	seen      map[claudeModelEdge]bool
 	uncertain bool
 }
 
-func (o *claudeModelSwitchOrder) advance(e claudeModelEvent, current string) (write bool, ok bool) {
+func (o *claudeModelSwitchOrder) advance(e claudeModelEvent, current string, epoch claudeModelEpoch) (write bool, ok bool) {
 	if o.uncertain {
 		return false, false
 	}
@@ -125,10 +135,11 @@ func (o *claudeModelSwitchOrder) advance(e claudeModelEvent, current string) (wr
 	case modelSwitchPre:
 		if o.pending == nil {
 			o.pending = &edge
+			o.epoch = epoch
 			return false, true
 		}
 	case modelSwitchPost:
-		if o.pending != nil && *o.pending == edge {
+		if o.pending != nil && *o.pending == edge && o.epoch == epoch {
 			o.seen[edge] = true
 			o.pending = nil
 			return true, true
@@ -197,20 +208,22 @@ func startClaudeModelHook(s session, env profileClientEnvironment, ce claudeSess
 	ui := &claudeModelHookSettings{}
 	ui.ModelPicker.Options = rows
 	ui.ModelPicker.ReplaceBuiltInOptions = true
-	ui.Hooks = make(map[string][]struct {
-		Hooks []claudeModelHTTPHook `json:"hooks"`
-	})
+	ui.Hooks = make(map[string][]claudeModelHookGroup)
 	for _, event := range []string{modelSwitchPre, modelSwitchPost} {
-		ui.Hooks[event] = []struct {
-			Hooks []claudeModelHTTPHook `json:"hooks"`
-		}{
+		ui.Hooks[event] = []claudeModelHookGroup{
 			{[]claudeModelHTTPHook{{Type: "http", URL: "http://" + h.address + h.path, Timeout: 6}}},
 		}
 	}
 	return h, ui, nil
 }
 
-func (h *claudeModelHook) close() { h.pid.Store(0); _ = h.server.Close(); <-h.done }
+func (h *claudeModelHook) close() {
+	h.pid.Store(0)
+	_ = h.server.Close()
+	<-h.done
+	h.mu.Lock()
+	h.mu.Unlock()
+}
 
 func (h *claudeModelHook) serve(w http.ResponseWriter, r *http.Request) {
 	pid := int(h.pid.Load())
@@ -225,20 +238,39 @@ func (h *claudeModelHook) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	if e.Source != "picker" && e.Source != "command" || len(e.AgentID) != 0 || len(e.AgentType) != 0 {
-		_, _ = io.WriteString(w, "{}")
-		return
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
-	if !e.explicit(h.routes) || e.Directory != h.base.WorkingDirectory || h.apply(ctx, e, pid, r.RemoteAddr) != nil {
+	ok := h.ownedEvent(e, func() error { return h.apply(ctx, e, pid, r.RemoteAddr) })
+	if !ok {
 		// No event-provided model/path/prompt/secret is reflected or recorded.
 		_, _ = io.WriteString(w, `{"systemMessage":"Harbor did not save this model selection. Use Harbor Edit to choose the model for the next launch."}`)
 		return
 	}
 	_, _ = io.WriteString(w, "{}")
+}
+
+// Called only after verifying the remote TCP socket belongs to the main CLI.
+// A fully authenticated but unprovable intervening event breaks any pending
+// pair, even if the event fails a cheap gate before reaching the CAS.
+func (h *claudeModelHook) ownedEvent(e claudeModelEvent, dispatch func() error) bool {
+	if len(e.AgentID) != 0 || len(e.AgentType) != 0 {
+		return true
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if e.Source != "picker" && e.Source != "command" {
+		if h.order.pending != nil {
+			h.order.uncertain = true
+		}
+		return true
+	}
+	if !e.explicit(h.routes) || e.Directory != h.base.WorkingDirectory || dispatch() != nil {
+		if h.order.pending != nil {
+			h.order.uncertain = true
+		}
+		return false
+	}
+	return true
 }
 
 func sameClaudeModelInstance(a, b *magpieInstance) bool {
@@ -247,13 +279,13 @@ func sameClaudeModelInstance(a, b *magpieInstance) bool {
 
 func (h *claudeModelHook) matches(s session, pane paneReadySnapshot, e claudeModelEvent, pid int) bool {
 	c := s.Conversation
-	return pid > 1 && s.ProcessGroup == pid && s.RunnerPID == os.Getpid() && s.RunToken == h.run && s.ID == h.base.ID && claudeMagpieSession(s) && !s.RecoverySetupSkipped &&
+	return pid > 1 && s.Started && s.ReportedCodexID == "" && s.ProcessGroup == pid && s.RunnerPID == os.Getpid() && s.RunToken == h.run && s.ID == h.base.ID && claudeMagpieSession(s) && !s.RecoverySetupSkipped &&
 		s.Profile != nil && h.base.Profile != nil && *s.Profile == *h.base.Profile && s.WorkingDirectory == h.base.WorkingDirectory && e.Directory == s.WorkingDirectory &&
 		s.InstanceID == h.base.InstanceID && s.MagpieURL == h.base.MagpieURL && sameClaudeModelInstance(h.base.InstanceSnapshot, s.InstanceSnapshot) &&
 		s.ClaudeEnvironment != nil && s.ClaudeEnvironment.ConfigDir == h.evidence.ConfigDir && s.ClaudeEnvironment.ConfigIdentity == h.evidence.ConfigIdentity &&
 		s.ClaudeEnvironment.ProjectIdentity == h.evidence.ProjectIdentity && s.ClaudeEnvironment.Executable == h.evidence.Executable && s.ClaudeEnvironment.Version == h.evidence.Version &&
 		s.ClaudeEnvironment.MagpieURL == s.MagpieURL && s.ClaudeEnvironment.MagpieModel == s.MagpieModel && s.MagpieModel == e.From &&
-		s.HerdrSocket != "" && pane.Reference != nil && c != nil && c.Provenance == "herdr-pane-observation" && c.ConflictingReference == nil && c.LiveReference != nil && *c.LiveReference == *pane.Reference &&
+		s.HerdrSocket != "" && pane.Reference != nil && c != nil && c.Provenance == "herdr-pane-observation" && !c.ObservedAt.IsZero() && c.ObservedReference != nil && *c.ObservedReference == *pane.Reference && c.ConflictingReference == nil && c.LiveReference != nil && *c.LiveReference == *pane.Reference &&
 		claudeResumeObserved(s, pane, e.UUID)
 }
 
@@ -281,7 +313,7 @@ func (h *claudeModelHook) apply(ctx context.Context, e claudeModelEvent, pid int
 	if err != nil || facts.Executable != h.executable || facts.Variables["AGENT_HARBOR_SESSION_ID"] != cur.ID || facts.Variables["HERDR_PANE_ID"] != cur.HerdrPane || facts.Variables["HERDR_SOCKET_PATH"] != cur.HerdrSocket || !profileProcessMatches(cur, facts) || checkClaudeDirectories(cur, h.env) != nil {
 		return errUnverifiedModelSwitch
 	}
-	write, ok := h.order.advance(e, cur.MagpieModel)
+	write, ok := h.order.advance(e, cur.MagpieModel, modelEpoch(cur, pane))
 	if !ok {
 		return errUnverifiedModelSwitch
 	}
@@ -296,21 +328,25 @@ func (h *claudeModelHook) apply(ctx context.Context, e claudeModelEvent, pid int
 	if err != nil || !nowAllowed[e.To] || !nowAllowed[e.From] || !claudeHookSocketOwned(pid, remote, h.port) {
 		return errUnverifiedModelSwitch
 	}
-	pane, err = readPaneReadySnapshot(ctx, cur.HerdrSocket, cur.HerdrPane)
-	if err != nil || !h.matches(cur, pane, e, pid) || verifiedForegroundRun(ctx, cur.HerdrSocket, cur.HerdrSocketIdentity, pane.herdrAgent, []sessionView{{session: cur}}) != 0 {
-		return errUnverifiedModelSwitch
-	}
 	live, err = withLiveSessionSet(h.root, syscall.LOCK_EX, func(set string) error {
 		if set != h.set || ctx.Err() != nil || int(h.pid.Load()) != pid || socketIdentity(cur.HerdrSocket) != cur.HerdrSocketIdentity {
 			return errUnverifiedModelSwitch
 		}
-		return writeWorkspaceState(h.root, func(tx *sql.Tx) error {
+		return writeWorkspaceStateContext(ctx, h.root, func(tx *sql.Tx) error {
 			return editLiveSessionInTx(tx, set, cur.ID, func(s *session) error {
 				if !h.matches(*s, pane, e, pid) || s.HerdrSocket != cur.HerdrSocket || s.HerdrSocketIdentity != cur.HerdrSocketIdentity || s.HerdrPane != cur.HerdrPane {
 					return errUnverifiedModelSwitch
 				}
 				owners, er := liveConversationClaimants(tx, set, *s, pane.Reference, nil)
-				if er != nil || activeDuplicateConversation(owners, *s, *pane.Reference) {
+				var competing bool
+				if er == nil {
+					er = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM live_sessions WHERE session_set=? AND id<>? AND
+					coalesce(json_extract(record,'$.archived'),0)=0 AND json_extract(record,'$.process_group')=?
+					AND json_extract(record,'$.herdr_socket_identity')=? AND json_extract(record,'$.herdr_pane')=?)`,
+						set, s.ID, pid, s.HerdrSocketIdentity, s.HerdrPane).Scan(&competing)
+				}
+				if er != nil || competing || activeDuplicateConversation(owners, *s, *pane.Reference) || h.order.epoch != modelEpoch(*s, pane) ||
+					!h.finalObservation(ctx, *s, e, pid, remote) {
 					return errUnverifiedModelSwitch
 				}
 				return trackSessionMetadataChange((resolvedSessionOptions{claudeModel: e.To}).apply)(s)
@@ -322,4 +358,19 @@ func (h *claudeModelHook) apply(ctx context.Context, e claudeModelEvent, pid int
 	}
 	h.order.uncertain = false
 	return nil
+}
+
+// This is deliberately sampled evidence, not continuous tracking or an upstream
+// commit protocol. Refresh it after the SQLite writer is ours. Only bounded,
+// local Herdr queries are made with the writer held; no gateway/network catalog.
+func (h *claudeModelHook) finalObservation(ctx context.Context, s session, e claudeModelEvent, pid int, remote string) bool {
+	if ctx.Err() != nil || int(h.pid.Load()) != pid || socketIdentity(s.HerdrSocket) != s.HerdrSocketIdentity {
+		return false
+	}
+	local, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancel()
+	p, err := readPaneReadySnapshot(local, s.HerdrSocket, s.HerdrPane)
+	return err == nil && h.matches(s, p, e, pid) && modelEpoch(s, p) == h.order.epoch &&
+		verifiedForegroundRun(local, s.HerdrSocket, s.HerdrSocketIdentity, p.herdrAgent, []sessionView{{session: s}}) == 0 &&
+		claudeHookSocketOwned(pid, remote, h.port) && int(h.pid.Load()) == pid && local.Err() == nil
 }

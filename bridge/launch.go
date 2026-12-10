@@ -429,6 +429,7 @@ func launchSession(s session, kind launchKind, overrideReason string, query *res
 				return err
 			}
 			defer modelHook.close()
+			fmt.Fprintln(os.Stderr, "Experimental Harbor model mirror: use /model then s to keep the Profile default unchanged. Enter or /model NAME may change that shared default. A live switch changes the main model; other requests may still use the previous provider.")
 		}
 		settingsPath, err := writeClaudeMagpieSettings(s, environment, plan.Token, gatewayKey, modelUI)
 		if err != nil {

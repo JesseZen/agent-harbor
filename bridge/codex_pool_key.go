@@ -130,7 +130,8 @@ func poolConfigFingerprint(read codexConfigRead, requirements json.RawMessage) (
 	// Decoding null or a type mismatch into bool can leave false in the map.
 	// Only the literal on the wire is positive evidence for shared admission.
 	var features map[string]json.RawMessage
-	share := json.Unmarshal(read.Config["features"], &features) == nil && string(features["hooks"]) == "false"
+	rawFeatures := read.Config["features"]
+	share := json.Unmarshal(rawFeatures, &features) == nil && string(features["hooks"]) == "false" && checkCodexJSON(rawFeatures) == nil
 	for _, key := range []string{"notify", "hooks", "mcp_servers", "plugins"} {
 		if raw := read.Config[key]; len(raw) > 0 {
 			var v any

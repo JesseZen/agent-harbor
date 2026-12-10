@@ -98,7 +98,7 @@ func exactListCharsOnly(matcher string) bool {
 	for _, char := range matcher {
 		switch {
 		case 'A' <= char && char <= 'Z', 'a' <= char && char <= 'z', '0' <= char && char <= '9':
-		case char == '_', char == ',', char == ' ':
+		case char == '_', char == '-', char == ',', char == '|', char == ' ':
 		default:
 			return false
 		}
@@ -130,9 +130,9 @@ func claudeIntegrationReady(herdr, dir string, env []string) (bool, error) {
 		matcher := group.Matcher
 		switch {
 		case matcher == "" || matcher == "*":
-		case strings.Contains(matcher, ",") && exactListCharsOnly(matcher):
+		case exactListCharsOnly(matcher):
 			tokens := make(map[string]bool)
-			for _, token := range strings.Split(matcher, ",") {
+			for _, token := range strings.FieldsFunc(matcher, func(r rune) bool { return r == ',' || r == '|' }) {
 				tokens[strings.TrimSpace(token)] = true
 			}
 			if !tokens["startup"] || !tokens["resume"] || !tokens["clear"] {

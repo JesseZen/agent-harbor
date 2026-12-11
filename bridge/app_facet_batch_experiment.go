@@ -19,6 +19,8 @@ type facetBatchUI struct {
 	rangeAdded            map[string]bool
 	hoverID               string
 	hoverX, hoverY        int
+	finderID              uint64
+	finder                *facetFinderGesture
 }
 type facetBatchScope struct {
 	layout                                    workbenchLayout
@@ -47,6 +49,7 @@ func (d *facetDesk) setBatchAnchor(rows []sessionView, i int) {
 	}
 }
 func (d *facetDesk) toggleBatch(rows []sessionView) {
+	d.discardFinder("")
 	d.batch.enabled = !d.batch.enabled
 	if d.batch.enabled {
 		d.pane = 1
@@ -137,7 +140,7 @@ func (m harborModel) facetRowTarget(rows []sessionView, x, y int) facetRowTarget
 		return facetRowTarget{at: -1}
 	}
 	if d.isBatchLayout() {
-		lo, hi := fdWindow(2*d.anchored(rows), 2*len(rows), max(1, g.body-2))
+		lo, hi := d.facetFinderWindow(2*d.anchored(rows), 2*len(rows), max(1, g.body-2))
 		i := lo + y - g.origin - 2
 		if i < lo || i >= hi {
 			return facetRowTarget{at: -1}
@@ -164,6 +167,9 @@ func (m harborModel) facetHover(msg tea.MouseMotionMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	rows := d.present(d.list(m.sessions))
+	if d.batch.finder != nil {
+		return m.facetFinderMotion(rows, msg)
+	}
 	hit := m.facetRowTarget(rows, msg.X, msg.Y)
 	if hit.at >= 0 {
 		b.hoverID, b.hoverX, b.hoverY = rows[hit.at].ID, msg.X, msg.Y
@@ -191,17 +197,23 @@ func (m harborModel) facetBatchClick(rows []sessionView, h facetRowTarget, mod t
 	if !d.batch.enabled {
 		return m, nil
 	}
-	switch mod & (tea.ModShift | tea.ModAlt | tea.ModCtrl | tea.ModSuper | tea.ModMeta | tea.ModHyper) {
+	switch mod & facetFinderModMask {
 	case tea.ModShift:
 		d.markBatchRange(rows, h.at)
-	case tea.ModSuper, tea.ModAlt:
+	case tea.ModSuper, tea.ModAlt, tea.ModCtrl:
 		d.markBatchOne(rows, h.at)
 	case 0:
 		if h.checkbox {
 			d.markBatchOne(rows, h.at)
-		} else {
+		} else if facetTaggable(rows[h.at]) {
+			// Finder's plain click selects the one record. A checkbox is never this
+			// action, and an ineligible body click only moves focus.
+			clear(d.marks)
+			d.marks[rows[h.at].ID] = true
 			d.setBatchAnchor(rows, h.at)
 			d.note = ""
+		} else {
+			d.note = "Protected · selection unchanged"
 		}
 	}
 	return m, nil
@@ -232,10 +244,11 @@ func facetBatchGlyph(marked, disabled bool) string {
 		if mono {
 			return "[x]"
 		}
+		role := "section"
 		if disabled {
-			return fdStrong("warn", " ✓ ")
+			role = "warn"
 		}
-		return fdStrong("section", " ✓ ")
+		return fdStrong(role, " "+facetFinderTextGlyph("☑︎", "✓")+" ")
 	}
 	if disabled {
 		return fdColor("label", " - ")
@@ -243,7 +256,13 @@ func facetBatchGlyph(marked, disabled bool) string {
 	if mono {
 		return "[ ]"
 	}
-	return fdColor("label", " □ ")
+	return fdColor("label", " "+facetFinderTextGlyph("▢", "□")+" ")
+}
+func facetFinderTextGlyph(preferred, fallback string) string {
+	if ansi.StringWidth(preferred) != 1 {
+		return fallback
+	}
+	return preferred
 }
 func facetBatchNotice(note string) []string {
 	if id, why, ok := strings.Cut(note, ": "); ok && validID(id) {
@@ -256,7 +275,7 @@ func facetBatchSurface(s string, w int, marked, hover bool) string {
 		return s
 	}
 	bg := facetMarkedTint
-	if hover {
+	if hover && !marked {
 		bg = facetHoverGray
 	}
 	base := "\x1b[" + terminalColorSequence(bg, true) + "m"

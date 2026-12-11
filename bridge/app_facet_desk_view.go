@@ -134,7 +134,7 @@ func (d *facetDesk) resultLines(vis []sessionView, w, h int, hoverID string) []s
 	experimental := d.isBatchLayout()
 	batch := experimental && d.batch.enabled
 	rows, focus := d.listLines(vis)
-	lo, hi := fdWindow(focus, len(rows), max(1, h-2))
+	lo, hi := d.facetFinderWindow(focus, len(rows), max(1, h-2))
 	for i := lo; i < hi; i++ {
 		t := rows[i]
 		if t.row < 0 {
@@ -175,6 +175,9 @@ func (d *facetDesk) resultLines(vis []sessionView, w, h int, hoverID string) []s
 			continue
 		}
 		marked := batch && d.marks[row.ID]
+		if batch && d.batch.finder != nil && d.batch.finder.dragged && d.batch.finder.span[row.ID] {
+			marked = true
+		}
 		hover := hoverID == row.ID
 		if !first {
 			detail := facetProject(row) + " · " + facetID(row.ID)
@@ -379,7 +382,11 @@ func (m harborModel) facetView() string {
 		top = append(top, fdRule(w))
 		if d.isBatchLayout() {
 			if d.batch.enabled {
-				top = append(top, batchMarkStatus(len(d.marks), inside, w))
+				if preview := d.facetFinderPreviewStats(); preview != "" {
+					top = append(top, fdStrong("section", preview))
+				} else {
+					top = append(top, batchMarkStatus(len(d.marks), inside, w))
+				}
 			} else {
 				top = append(top, fdStrong("brand", "b")+" "+fdColor("label", "Batch selection"))
 			}
@@ -392,8 +399,8 @@ func (m harborModel) facetView() string {
 		} else if d.isBatchLayout() {
 			if d.batch.enabled {
 				top = append(top, fdColor("text", "Space toggle   Shift+↑↓ range   x review"),
-					fdColor("label", "b/Esc exit batch   / search   t/T tags"),
-					fdColor("label", "1–3 panes   c clear   ? help"))
+					fdColor("label", "Drag to add a range   b/Esc exit batch"),
+					fdColor("label", "/ search   t/T tags   1–3 panes   ? help"))
 			} else {
 				top = append(top, fdColor("text", "Enter open   / search   p preview"),
 					fdColor("label", "l lenses   f folders   w journal"),

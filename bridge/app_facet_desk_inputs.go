@@ -32,6 +32,10 @@ func fdKey(s string) tea.KeyPressMsg {
 	return tea.KeyPressMsg{}
 }
 func (m harborModel) facetWheel(msg tea.MouseWheelMsg) (tea.Model, tea.Cmd) {
+	if m.facetFinderActive() {
+		m.facets.discardFinder("Drag canceled · viewport changed")
+		return m, nil
+	}
 	if m.facets.editor != "" || m.facets.busy {
 		return m, nil
 	}
@@ -56,6 +60,9 @@ func (m harborModel) openFacetDesk() (tea.Model, tea.Cmd) {
 }
 func (m harborModel) facetClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 	d := m.facets
+	if d.batch.finder != nil {
+		d.discardFinder("Drag canceled · new pointer press")
+	}
 	if msg.Button != tea.MouseLeft || d.receiptOpen || d.review != nil || d.busy || d.editor != "" || d.previewOpen {
 		return m, nil
 	}
@@ -134,7 +141,12 @@ func (m harborModel) facetClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 	case 1:
 		vis := d.present(d.list(m.sessions))
 		if d.isBatchLayout() {
-			return m.facetBatchClick(vis, m.facetRowTarget(vis, msg.X, msg.Y), msg.Mod)
+			hit := m.facetRowTarget(vis, msg.X, msg.Y)
+			if d.batch.enabled && hit.at >= 0 {
+				d.newFinderGesture(vis, hit, g, msg)
+				return m, nil
+			}
+			return m.facetBatchClick(vis, hit, msg.Mod)
 		}
 		rows, cur := d.listLines(vis)
 		lo, hi := fdWindow(cur, len(rows), max(1, g.body-2))

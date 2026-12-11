@@ -25,6 +25,12 @@ type mouseBeforeMsg struct {
 	next  tea.Msg
 }
 
+// Facet Finder preserves the most recent held position before a release;
+// other screens keep their existing hover coalescing behavior.
+type facetFinderBeforeRelease struct {
+	motion  tea.MouseMotionMsg
+	release tea.MouseReleaseMsg
+}
 type mouseFrameWake uint64
 
 type mousePage struct {
@@ -108,6 +114,12 @@ func (c *mouseCoalescer) Filter(model tea.Model, msg tea.Msg) tea.Msg {
 		return c.takeFrame()
 	case tea.KeyMsg:
 		return c.before(msg)
+	case tea.BlurMsg:
+		if c.page.screen == "facet-desk" {
+			c.resetFrame()
+			c.lastFrame = time.Time{}
+		}
+		return msg
 	case tea.WindowSizeMsg, tea.ResumeMsg, tea.SuspendMsg, tea.QuitMsg, tea.InterruptMsg:
 		c.resetFrame()
 		c.lastFrame = time.Time{}
@@ -157,6 +169,9 @@ func (c *mouseCoalescer) Filter(model tea.Model, msg tea.Msg) tea.Msg {
 func (c *mouseCoalescer) before(next tea.Msg) tea.Msg {
 	wheel := c.wheel
 	wheel.pointer = c.pointer
+	if release, ok := next.(tea.MouseReleaseMsg); ok && release.Button == tea.MouseLeft && c.page.screen == "facet-desk" && c.pointer != nil && c.pointer.Button == tea.MouseLeft {
+		next = facetFinderBeforeRelease{tea.MouseMotionMsg(*c.pointer), release}
+	}
 	c.resetFrame()
 	c.lastFrame = time.Time{}
 	if wheel.steps != 0 {

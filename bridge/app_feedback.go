@@ -46,6 +46,14 @@ func (m harborModel) editingText() bool {
 
 // Normalize page boundaries even when a specialized input handler returns early.
 func (m harborModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if pointer, ok := msg.(facetFinderBeforeRelease); ok {
+		if !m.facetFinderActive() {
+			return m.Update(pointer.release)
+		}
+		next, cmd := m.Update(pointer.motion)
+		next, release := next.Update(pointer.release)
+		return next, tea.Batch(cmd, release)
+	}
 	if before, ok := msg.(mouseBeforeMsg); ok {
 		next, wheelCmd := m.Update(before.wheel)
 		next, cmd := next.Update(before.next)
@@ -76,6 +84,18 @@ func (m harborModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		next, cmd = m.updatePage(msg)
 	}
 	model := next.(harborModel)
+	if model.facetFinderActive() {
+		_, changed := msg.(appLoaded)
+		_, reloaded := msg.(facetResult)
+		if model.screen != "facet-desk" || model.settings != nil {
+			model.facets.discardFinder("Drag canceled · focus changed")
+		} else if changed || reloaded {
+			rows := model.facets.present(model.facets.list(model.sessions))
+			if !model.facetFinderProjectionCurrent(model.facets.batch.finder, rows) {
+				model.facets.discardFinder("Drag canceled · view changed")
+			}
+		}
+	}
 	if model.screen == "sessions" && model.facets != nil && model.facets.batch.singleReturn {
 		model.facets.batch.singleReturn = false
 		model.screen = "facet-desk"
@@ -135,6 +155,13 @@ func (m harborModel) updatePage(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.settings == nil && m.screen == "facet-desk" && m.facets != nil {
 		switch k := msg.(type) {
 		case tea.KeyPressMsg:
+			if m.facetFinderActive() {
+				m.facets.discardFinder("Drag canceled · selection unchanged")
+				switch k.String() {
+				case "esc", "x", "t", "T", "enter", " ", "space":
+					return m, nil
+				}
+			}
 			if k.String() == "ctrl+c" {
 				return m.closePopup()
 			}
@@ -148,6 +175,20 @@ func (m harborModel) updatePage(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.facetWheel(k)
 		case tea.MouseClickMsg:
 			return m.facetClick(k)
+		case tea.MouseReleaseMsg:
+			if m.facets.isBatchLayout() {
+				return m.facetFinderRelease(k)
+			}
+		case facetFinderTick:
+			return m.facetFinderScroll(k)
+		case tea.BlurMsg:
+			m.facets.discardFinder("Drag canceled · terminal focus lost")
+			m.facets.batch.hoverID = ""
+			return m, nil
+		case tea.WindowSizeMsg:
+			if m.facetFinderActive() && (k.Width != m.width || k.Height != m.height) {
+				m.facets.discardFinder("Drag canceled · window resized")
+			}
 		case tea.MouseMotionMsg:
 			if m.facets.isBatchLayout() {
 				return m.facetHover(k)

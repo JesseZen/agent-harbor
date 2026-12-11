@@ -222,7 +222,9 @@ func (m harborModel) View() tea.View {
 		return m.settings.View()
 	}
 	if m.screen == "facet-desk" && m.facets != nil {
-		return mouseView(m.facetView())
+		view := mouseView(m.facetView())
+		view.ReportFocus = m.facets.isBatchLayout() && m.facets.batch.enabled
+		return view
 	}
 	out, ok := m.hitCache.takeView(m.screen, m.width, m.height, m.rowHover, m.uiHover)
 	if !ok {

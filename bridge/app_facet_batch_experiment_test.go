@@ -114,21 +114,33 @@ func TestFacetBatchMouseFocusHoverAndLegacyEnter(t *testing.T) {
 	d.batch.singleReturn = false
 	n, _ = m.Update(fdKey("b"))
 	m = n.(harborModel)
-	n, _ = m.Update(target(3, 4, 0))
+	press := target(3, 4, 0)
+	n, _ = m.Update(press)
+	m = n.(harborModel)
+	if len(d.marks) != 0 {
+		t.Fatal("press committed prematurely")
+	}
+	n, _ = m.Update(tea.MouseReleaseMsg(press))
 	m = n.(harborModel)
 	if !d.marks[m.sessions[1].ID] {
 		t.Fatal(d.marks)
 	}
 	// The Super application branch is tested here, not claimed as a protocol capability.
-	n, _ = m.Update(target(8, 5, tea.ModSuper))
+	press = target(8, 5, tea.ModSuper)
+	n, _ = m.Update(press)
+	m = n.(harborModel)
+	n, _ = m.Update(tea.MouseReleaseMsg(press))
 	m = n.(harborModel)
 	if len(d.marks) != 0 {
 		t.Fatal(d.marks)
 	}
-	n, _ = m.Update(target(8, 5, tea.ModCtrl))
+	press = target(8, 5, tea.ModCtrl)
+	n, _ = m.Update(press)
 	m = n.(harborModel)
-	if len(d.marks) != 0 {
-		t.Fatal("Ctrl must not silently toggle")
+	n, _ = m.Update(tea.MouseReleaseMsg(press))
+	m = n.(harborModel)
+	if !d.marks[m.sessions[1].ID] {
+		t.Fatal("explicitly forwarded Ctrl should toggle")
 	}
 	n, _ = m.Update(fdKey("esc"))
 	if z := n.(harborModel); z.screen != "facet-desk" || d.batch.enabled || len(d.marks) != 0 {

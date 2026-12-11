@@ -96,6 +96,7 @@ type appRoute struct {
 type harborModel struct {
 	facets               *facetDesk
 	home                 *sessionsHomeState
+	footerPulse          uiFooterPulse
 	firstRun             *firstRunUIState
 	preview              previewState
 	previewExpanded      bool

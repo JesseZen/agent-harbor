@@ -31,6 +31,7 @@ type uiPage struct {
 	Lines       []string
 	Actions     []uiAction
 	Hint, Focus string
+	Pressed     string
 	Inactive    bool // marks an unfocused interactive pane in a Dual-Pane Workbench
 	chromeReady bool
 	tooSmall    bool
@@ -124,6 +125,12 @@ func (p uiPage) dockFooter(footer uiPage, height, scroll int) uiPage {
 	out.scrollRail(pinned, bodyAvail, len(bodyLines), start)
 	offset := len(out.Lines)
 	out.Lines = append(out.Lines, footer.Lines...)
+	for _, binding := range footer.footer {
+		binding.Y += offset
+		if binding.Y+binding.H <= height {
+			out.footer = append(out.footer, binding)
+		}
+	}
 	for _, r := range footer.Hits {
 		r.Y += offset
 		if r.Y+r.H <= height {
@@ -179,7 +186,8 @@ func (p uiPage) shortcutBar() uiPage {
 			line = ""
 		}
 	}
-	appendHint := func(key, label, id, disabled string, focused bool) {
+	appendHint := func(key, label, id, disabled string) {
+		binding := key
 		key = keyLabel(key)
 		label = cleanUI(label)
 		if disabled != "" {
@@ -191,7 +199,18 @@ func (p uiPage) shortcutBar() uiPage {
 		}
 		text := paint(fg("muted"), label)
 		if key != "" {
-			text = paint(fg(role).Bold(true), key) + " " + text
+			if id != "" && id == p.Pressed && disabled == "" {
+				if colorOff() {
+					// Replace the existing spacer, so NO_COLOR never shifts a key
+					// or reflows the footer, and no color escape is necessary.
+					text = key + "*" + label
+				} else {
+					active := fg("ink").Background(lipgloss.Color(harborPalette["section"]))
+					text = paint(active.Bold(true), key+" "+label)
+				}
+			} else {
+				text = paint(fg(role).Bold(true), key) + " " + text
+			}
 		}
 		if line != "" && ansi.StringWidth(line)+2+ansi.StringWidth(text) > p.Width-2 {
 			flush()
@@ -211,6 +230,9 @@ func (p uiPage) shortcutBar() uiPage {
 			}
 			if id != "" && disabled == "" {
 				bar.hit(id, x, y, ansi.StringWidth(part), 1)
+				if len(parts) == 1 {
+					bar.footer = append(bar.footer, uiFooterHit{uiRect{x, y, ansi.StringWidth(part), 1, id}, binding})
+				}
 			}
 		}
 	}
@@ -220,7 +242,7 @@ func (p uiPage) shortcutBar() uiPage {
 			if reason != "" && !a.ShowDisabledReason {
 				reason = "unavailable"
 			}
-			appendHint(a.Key, a.Label, a.ID, reason, p.Focus == a.ID)
+			appendHint(a.Key, a.Label, a.ID, reason)
 		}
 	}
 	for _, hint := range strings.Split(p.Hint, " · ") {
@@ -228,7 +250,7 @@ func (p uiPage) shortcutBar() uiPage {
 			continue
 		}
 		key, label := splitHint(hint)
-		appendHint(key, label, "", "", false)
+		appendHint(key, label, "", "")
 	}
 	flush()
 	if len(bar.Lines) > 2 {
@@ -249,6 +271,13 @@ func (p uiPage) shortcutBar() uiPage {
 			}
 		}
 		bar.Hits = hits
+		bindings := bar.footer[:0]
+		for _, binding := range bar.footer {
+			if binding.Y == 0 || binding.Y == 1 && binding.X+binding.W <= end {
+				bindings = append(bindings, binding)
+			}
+		}
+		bar.footer = bindings
 	}
 	return bar
 }
@@ -300,11 +329,18 @@ func (p *uiPage) field(id, icon, label, value string, focused, editable bool) {
 type uiRowStyle struct {
 	cursor, selected, hovered, disabled, inactive bool
 	surface                                       string
+	retained                                      bool
 }
 
 func (r uiRowStyle) marker() string {
 	if r.cursor && !r.inactive {
 		return "> "
+	}
+	if r.retained && !r.inactive {
+		if asciiUI() {
+			return ": "
+		}
+		return "› "
 	}
 	return "  "
 }
@@ -525,21 +561,22 @@ func (p *uiPage) stepperValue(id string, x, y, width int, value, left, right str
 }
 
 type uiControlRow struct {
-	ID          string
-	Label       string
-	Value       string
-	Segments    []string
-	SegmentIdx  int
-	SingleValue bool
-	Cursor      bool
-	Selected    bool
-	Hovered     bool
-	ReadOnly    bool
-	Modified    bool
-	Applied     bool
-	ActivePane  bool
-	Stepper     bool
-	Drill       bool
+	ID           string
+	Label        string
+	Value        string
+	Segments     []string
+	SegmentIdx   int
+	SingleValue  bool
+	Cursor       bool
+	Selected     bool
+	Hovered      bool
+	ReadOnly     bool
+	Modified     bool
+	Applied      bool
+	ActivePane   bool
+	Stepper      bool
+	StepperWidth int // optional shared slot width for aligned single-value rows
+	Drill        bool
 }
 
 func (p uiPage) controlColumn() int {
@@ -690,7 +727,7 @@ func (p *uiPage) controlRow(r uiControlRow) {
 	}
 
 	if stepper {
-		slotW := min(max(1, avail-lw-rw), stepperValueWidth(r.Value, r.Segments))
+		slotW := min(max(1, avail-lw-rw), max(r.StepperWidth, stepperValueWidth(r.Value, r.Segments)))
 		x := 1 + keyW
 		trail := max(0, avail-lw-slotW-rw)
 		p.hit(r.ID, 1, y, keyW, 1)

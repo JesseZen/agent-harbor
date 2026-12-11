@@ -58,7 +58,10 @@ func TestSessionsHomeComposesComponentsWithoutChangingRoster(t *testing.T) {
 		if !o.onSessionsHome() {
 			t.Fatalf("%s changed route to %s", key, o.screen)
 		}
-		if key != "/" && !o.homeBlocking() {
+		if key == "T" && (o.home.tagBar == nil || o.homeBlocking()) {
+			t.Fatal("Tags must open inline, not as a drawer")
+		}
+		if key != "/" && key != "T" && !o.homeBlocking() {
 			t.Fatalf("%s was not available with components hidden", key)
 		}
 		o = homeTestKey(o, "esc")

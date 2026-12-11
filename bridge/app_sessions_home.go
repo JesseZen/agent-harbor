@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -23,7 +25,7 @@ type sessionsHomeState struct {
 	prefsReady   bool
 	settings     *sessionsHomeEditor
 	peek         string // temporary rail, right or preview; never saved
-	tagID        string
+	tagBar       *homeTagBar
 	revision     uint64
 	loadingLabel string
 	railCache    sessionsHomeFacetCache
@@ -269,36 +271,33 @@ func (m harborModel) homeScopeText() string {
 	return strings.Join(parts, " · ")
 }
 
-func (e *sessionsHomeEditor) change(direction int) {
-	vis := []sessionsHomeVisibility{homeExpanded, homeCollapsed, homeHidden}
-	advance := func(v sessionsHomeVisibility) sessionsHomeVisibility {
-		for i, option := range vis {
-			if v == option {
-				return vis[(i+direction+len(vis))%len(vis)]
-			}
-		}
-		return homeExpanded
+func (e *sessionsHomeEditor) values() [5]string {
+	search := "on demand"
+	if e.draft.Search {
+		search = "pinned"
 	}
+	return [5]string{string(e.draft.Left), string(e.draft.Right), search, string(e.draft.LeftPanel), string(e.draft.Panel)}
+}
+
+func (e *sessionsHomeEditor) change(direction int) {
+	choices := homeLayoutChoices()
+	if e.row < 0 || e.row >= len(choices) {
+		return
+	}
+	opts := choices[e.row]
+	at := max(0, slices.Index(opts, e.values()[e.row]))
+	next := opts[(at+direction+len(opts))%len(opts)]
 	switch e.row {
 	case 0:
-		e.draft.Left = advance(e.draft.Left)
+		e.draft.Left = sessionsHomeVisibility(next)
 	case 1:
-		e.draft.Right = advance(e.draft.Right)
+		e.draft.Right = sessionsHomeVisibility(next)
 	case 2:
-		e.draft.Search = !e.draft.Search
-	case 3, 4:
-		panels := []sessionsHomeComponent{homePanelFacets, homeRightContext, homeRightPreview, homeRightBasket, homePanelRules, homePanelFolders, homePanelJournal}
-		p := &e.draft.LeftPanel
-		if e.row == 4 {
-			p = &e.draft.Panel
-			panels = append(panels, homeRightPreset)
-		}
-		for i, option := range panels {
-			if *p == option {
-				*p = panels[(i+direction+len(panels))%len(panels)]
-				break
-			}
-		}
+		e.draft.Search = next == "pinned"
+	case 3:
+		e.draft.LeftPanel = sessionsHomeComponent(next)
+	case 4:
+		e.draft.Panel = sessionsHomeComponent(next)
 	}
 	e.err = ""
 }
@@ -342,26 +341,74 @@ func (m harborModel) homeLayoutInput(key string) (tea.Model, tea.Cmd) {
 func (m harborModel) homeLayoutPage() uiPage {
 	p := newUIPage(m.width, m.height)
 	p.title("Sessions · Layout")
-	p.line("Choose what stays visible. Hidden panels still have shortcuts.")
 	p.line("")
 	e := m.home.settings
-	values := []string{string(e.draft.Left), string(e.draft.Right), map[bool]string{true: "pinned", false: "on demand"}[e.draft.Search], string(e.draft.LeftPanel), string(e.draft.Panel)}
-	for i, label := range []string{"Left pane", "Right pane", "Search bar", "Left content", "Right content"} {
-		p.hit(fmt.Sprintf("home-layout:%d", i), 1, len(p.Lines), max(1, m.width-2), 1)
-		p.line(fdCursor(e.row == i) + facetFit(label, min(22, max(13, m.width/2))) + " ‹ " + fdStrong("section", values[i]) + " ›")
+	choices := homeLayoutChoices()
+	values := e.values()
+	slot := 0
+	for i := range choices {
+		slot = max(slot, stepperValueWidth(values[i], choices[i]))
 	}
-	p.line("")
-	p.line(fdColor("label", "1 Left   3 Right   F Filters   p Preview   / Search"))
-	p.line(fdColor("label", "l Saved lenses   f Folders   w Journal   T Tags"))
+	for i, label := range []string{"Left pane", "Right pane", "Search bar", "Left content", "Right content"} {
+		id := fmt.Sprintf("home-layout:%d", i)
+		p.controlRow(uiControlRow{ID: id, Label: label, Value: values[i], Segments: choices[i], SingleValue: true,
+			Stepper: true, StepperWidth: slot, Cursor: e.row == i, ActivePane: true, Hovered: m.uiHover == id, ReadOnly: e.saving})
+	}
 	if e.err != "" {
 		p.line(fdColor("warn", cleanUI(e.err)))
 	} else if e.saving {
 		p.line("Saving this layout…")
-	} else {
-		p.line(fdColor("label", "Narrow windows open panels on demand."))
 	}
-	p.Hint = "↑↓ Row · ←→ Change · Enter Save · Ctrl+R Defaults · Esc Cancel"
+	if !e.saving {
+		p.shortcuts([]uiAction{
+			{ID: "home-layout-save", Key: "enter", Label: "Save", Primary: true},
+			{ID: "home-layout-defaults", Key: "ctrl+r", Label: "Defaults"},
+			{ID: "home-layout-back", Key: "esc", Label: "Cancel"},
+		}, "")
+		p.Hint = "↑↓ Row · ←→ Change"
+	}
 	return p.finish(0)
+}
+
+func homeLayoutChoices() [5][]string {
+	vis := []string{string(homeExpanded), string(homeCollapsed), string(homeHidden)}
+	content := []string{string(homePanelFacets), string(homeRightContext), string(homeRightPreview), string(homeRightBasket), string(homePanelRules), string(homePanelFolders), string(homePanelJournal)}
+	right := append(append([]string{}, content...), string(homeRightPreset))
+	return [5][]string{vis, vis, {"pinned", "on demand"}, content, right}
+}
+
+func (m harborModel) homeLayoutClick(target string) (tea.Model, tea.Cmd) {
+	switch target {
+	case "home-layout-save":
+		return m.homeLayoutInput("enter")
+	case "home-layout-defaults":
+		return m.homeLayoutInput("ctrl+r")
+	case "home-layout-back":
+		return m.homeLayoutInput("esc")
+	}
+	part, ok := strings.CutPrefix(target, "home-layout:")
+	if !ok {
+		return m, nil
+	}
+	raw, arrow, _ := strings.Cut(part, ":")
+	i, err := strconv.Atoi(raw)
+	if err != nil || i < 0 || i >= len(homeLayoutChoices()) {
+		return m, nil
+	}
+	e := m.home.settings
+	same := e.row == i
+	e.row = i
+	switch arrow {
+	case "prev":
+		e.change(-1)
+	case "next":
+		e.change(1)
+	case "":
+		if same {
+			e.change(1)
+		}
+	}
+	return m, nil
 }
 
 func (m *harborModel) openHomePeek(kind string) {
@@ -375,7 +422,7 @@ func (m *harborModel) restoreHomePeek() {
 	from := m.home.peekFrom
 	m.home.peek, m.facets.pane = "", 1
 	g := m.sessionGeometry()
-	if (from == 0 && g.rail >= homeRailMin) || (from == 2 && g.right >= homeRightMin) {
+	if m.homePanelFocusAvailable(g, from) {
 		m.facets.pane = from
 	}
 }
@@ -404,12 +451,6 @@ func (m harborModel) homeOrganizationKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd)
 			}
 		}
 	}
-	if k.String() == "enter" && d.editor != "" && m.home.tagID != "" {
-		return m.homeSingleTagReview(k)
-	}
-	if k.String() == "esc" && d.editor != "" && m.home.tagID != "" {
-		m.home.tagID = ""
-	}
 	n, cmd := m.facetKey(k)
 	out := n.(harborModel)
 	if d.scope() == before && d.focusID != previousID && d.focusID != "" {
@@ -424,25 +465,6 @@ func (m harborModel) homeOrganizationKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd)
 		out.homeRefocus()
 	}
 	return out.homeScopesChanged(before, previousID), cmd
-}
-
-func (m harborModel) homeSingleTagReview(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	d := m.facets
-	s, ok := m.selected()
-	if !ok || s.ID != m.home.tagID || !facetTaggable(s) {
-		d.editor, d.draft, m.home.tagID = "", "", ""
-		d.note = "Selection changed · reopen Tags to continue"
-		return m, nil
-	}
-	label, err := facetTagValue(d.draft)
-	if err != nil {
-		d.note = err.Error()
-		return m, nil
-	}
-	d.confirmOrganization(d.editor, label, workbenchApproval{scope: d.scope()})
-	d.review = []sessionView{s}
-	d.editor, d.draft, m.home.tagID = "", "", ""
-	return m, nil
 }
 
 func (m harborModel) homeRailKey(key string) (tea.Model, tea.Cmd, bool) {
@@ -488,6 +510,9 @@ func (m harborModel) homeSurfaceInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		return m, nil, false
 	}
 	d, h := m.facets, m.home
+	if h.tagBar != nil {
+		return m.homeTagInput(msg)
+	}
 	key, isKey := msg.(tea.KeyPressMsg)
 	if h.settings != nil {
 		if isKey && key.String() == "ctrl+c" && !h.settings.saving {
@@ -499,15 +524,17 @@ func (m harborModel) homeSurfaceInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			return n, cmd, true
 		}
 		if click, ok := msg.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft && !h.settings.saving {
-			page := m.homeLayoutPage()
-			for i := 0; i < 5; i++ {
-				if page.uiPageState.target(click.X, click.Y) != fmt.Sprintf("home-layout:%d", i) {
-					continue
-				}
-				h.settings.row = i
-				if click.X > min(22, max(13, m.width/2)) {
-					h.settings.change(1)
-				}
+			target := m.cachedHitTarget(click.X, click.Y)
+			n, cmd := m.homeLayoutClick(target)
+			return n, cmd, true
+		}
+		if motion, ok := msg.(tea.MouseMotionMsg); ok {
+			target := m.cachedHitTarget(motion.X, motion.Y)
+			if field, found := strings.CutPrefix(target, "home-layout:"); found {
+				row, _, _ := strings.Cut(field, ":")
+				m.uiHover = "home-layout:" + row
+			} else {
+				m.uiHover = ""
 			}
 			return m, nil, true
 		}
@@ -520,7 +547,7 @@ func (m harborModel) homeSurfaceInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			case "ctrl+c":
 				if !d.busy {
 					if d.editor != "" {
-						d.editor, d.draft, h.tagID = "", "", ""
+						d.editor, d.draft = "", ""
 					} else if d.review != nil {
 						d.closeReview()
 					} else {
@@ -528,20 +555,7 @@ func (m harborModel) homeSurfaceInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 					}
 				}
 				return m, nil, true
-			case "a", "d", "enter", " ":
-				if d.dialog.mode == "tags" && d.editor == "" && d.review == nil && d.dialog.mode != "" {
-					s, ok := m.selected()
-					if !ok || !facetTaggable(s) {
-						d.note = "Focused session is not verified"
-						return m, nil, true
-					}
-					h.tagID = s.ID
-					d.editor, d.draft = "tag", ""
-					if key.String() == "d" {
-						d.editor = "untag"
-					}
-					return m, nil, true
-				}
+
 			}
 			n, cmd := m.homeOrganizationKey(key)
 			return n, cmd, true
@@ -553,6 +567,10 @@ func (m harborModel) homeSurfaceInput(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 			return m, nil, true
 		}
 		if click, ok := msg.(tea.MouseClickMsg); ok {
+			if m.homeJournalOpen() {
+				n, cmd := m.homeJournalClick(click)
+				return n, cmd, true
+			}
 			n, cmd := m.facetClick(click)
 			return n, cmd, true
 		}
@@ -778,10 +796,10 @@ func (m harborModel) homeKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
 	case "tab", "shift+tab":
 		g := m.sessionGeometry()
 		panes := []byte{'2'}
-		if g.rail >= 17 {
+		if m.homePanelFocusAvailable(g, 0) {
 			panes = append([]byte{'1'}, panes...)
 		}
-		if g.right >= 22 {
+		if m.homePanelFocusAvailable(g, 2) {
 			panes = append(panes, '3')
 		}
 		from, delta := byte('1'+d.pane), 1
@@ -846,29 +864,19 @@ func (m harborModel) homeKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
 			d.status, d.activeRule = "", ""
 		}
 	case "T":
-		if !d.batch.enabled {
-			if s, ok := m.selected(); ok && !d.loading && facetTaggable(s) {
-				d.dialog = workbenchDialog{mode: "tags"}
-			} else {
-				d.note = "Focus a verified session to edit tags"
-			}
-			return m, nil, true
-		}
-		fallthrough
-	case "x", "t":
+		mode := homeFilterTag
 		if d.batch.enabled {
-			rows := m.homeVisibleRecords()
+			mode = homeRemoveTag
+		}
+		return m.openHomeTagBar(mode)
+	case "t":
+		if d.batch.enabled {
+			return m.openHomeTagBar(homeAddTag)
+		}
+	case "x":
+		if d.batch.enabled {
 			if !d.loading {
-				if key == "x" {
-					d.start("delete", "", rows)
-				} else if len(d.marked(rows)) == 0 {
-					d.note = "Mark at least one visible row first"
-				} else {
-					d.editor, d.draft, d.note = "tag", "", ""
-					if key == "T" {
-						d.editor = "untag"
-					}
-				}
+				d.start("delete", "", m.homeVisibleRecords())
 			}
 			return m, nil, true
 		}
@@ -952,15 +960,20 @@ func (m harborModel) homeFocus(which byte) (tea.Model, tea.Cmd, bool) {
 	switch which {
 	case '1':
 		d.pane, h.peek = 0, ""
-		if g.rail < 17 {
+		if g.rail < homeRailMin {
 			h.peek = "left"
+		} else if !m.homePanelFocusAvailable(g, 0) {
+			d.pane = 1
 		}
 	case '2':
 		d.pane, h.peek = 1, ""
+		m.mouseListScreen = ""
 	case '3':
 		d.pane, h.peek = 2, ""
-		if g.right < 22 {
+		if g.right < homeRightMin {
 			h.peek = "right"
+		} else if !m.homePanelFocusAvailable(g, 2) {
+			d.pane = 1
 		}
 	}
 	m.uiFocus = "list"
@@ -1049,4 +1062,32 @@ func (m harborModel) sessionsBatchActionLabel() string {
 		return "Batch"
 	}
 	return "Facet desk"
+}
+
+func (m harborModel) homePanelFocusAvailable(g sessionGeometry, pane int) bool {
+	switch pane {
+	case 0:
+		return g.rail >= homeRailMin && m.homeLeftContent() != "context"
+	case 2:
+		return g.right >= homeRightMin && m.homeRightContent() != "context"
+	default:
+		return true
+	}
+}
+
+func (m harborModel) homeContextGeometry(g sessionGeometry) sessionGeometry {
+	if !m.onSessionsHome() {
+		return g
+	}
+	isContext := func(kind string) bool { return kind == "context" || kind == "preview" }
+	g.body = max(1, g.body-2)
+	if g.right >= homeRightMin && isContext(m.homeRightContent()) {
+		return g
+	}
+	if g.rail >= homeRightMin && isContext(m.homeLeftContent()) {
+		g.right, g.split = g.rail, true
+		return g
+	}
+	g.split = false
+	return g
 }

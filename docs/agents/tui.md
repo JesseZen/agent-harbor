@@ -69,10 +69,18 @@ Choose the layout from the controls the user needs. A split page must never show
 | `Tab` / `Shift+Tab` | Never focus footer actions. Follow the chosen layout. Inside a form, move among its interactive fields where supported. In Choose project, switch between the search and list. |
 | Search and edit | Use the shared search box with a muted idle border, pale purple focus border, `⌕`, gray in-field placeholder and real input cursor. Text fields own ordinary characters. Typing replaces the placeholder and clearing restores it. Use shared `⎋` and `↵` labels while dispatching the actual keys. |
 | Footer | Dock at most two lines at the bottom. Keep each key with its action, show only applicable hints and use `...` for overflow. Omitted hints remain available by key. Base body capacity on the displayed footer. |
+| Activation feedback | A visible, enabled shared footer action may flash on its actual key or click. Dispatch first; only the paint expires asynchronously. Never wait, keep a stale frame, move hit targets, or replay an action. Cancel the previous pulse on repeat, resize or change of surface. Provide same-width non-color feedback. |
 | Feedback and content | Show each condition once. Use one muted line for an empty state. Keep actionable consequences with the decision, key instructions in the footer, technical evidence in Details and general usage in Help. Unavailable actions must never duplicate an existing explanation. Preserve error evidence across Details and Help. |
 | `Esc`, back and confirmation | Follow the [searchable list](#searchable-lists) and [window-level Back](#window-level-back) rules. Preserve visible Enter targets, the caller's context and safe confirmation defaults. Derive dangerous confirmations from product semantics and preserve Profile, Conversation and connection requirements. |
 | Unsaved changes / exit confirmation | Use a centered `uiConfirmModal` over the current page when returning or exiting would discard edits. Apply it after window controls so row 0, including `←` and `✕`, dims with the page. Disable all underlying hit targets and give the modal exclusive keyboard and mouse input. Default to keeping edits and preserve the caller's focus on cancel. Reserve full-page `secondaryDocument` for standalone content. |
 | Scroll | Show a proportional right-edge rail only on overflow. Reserve its cell and the narrow-layout safety margin, keep the rail out of the footer and clamp offsets on content or size changes. |
+
+### Sessions and other page-local tools
+
+- A compact **top utility bar** is an explicit exception for controls that act on the current page's panel, layout or search, like the Plugins filter/stepper controls. Keep Sessions' `1 Left`, `3 Right`, `= Layout` and on-demand `/ Search` together at the top. Do not duplicate those controls in the same page footer or copy unrelated global bindings into a settings page body.
+- Keep Journal commands in the shared docked footer, including when the list is empty. Show the applicable actions; teach how to add the first item in the empty state, not by moving commands into the list. `w` opens Journal; `j` stays row navigation.
+- Use the same search field in its current location for inline refinements such as Tags; visibly name the mode and keep the earlier ordinary query on cancel. Editing must not dispatch printable shortcut keys; changes that write tags still require a separate review.
+- The last selected session remains visibly marked while another pane has real keyboard focus. Show a quieter retained marker, not a second active caret. Static inspectors must not steal focus from the list.
 
 ### Searchable lists
 

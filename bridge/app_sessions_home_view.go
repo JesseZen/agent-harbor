@@ -247,19 +247,8 @@ func (m harborModel) homeOverlayLayout() uiPage {
 			}
 			p.Hint = "Enter Review · Esc Cancel"
 			return p.finish(0)
-		case d.dialog.mode == "tags":
-			p.line(fdStrong("section", "SESSION TAGS"))
-			if s, ok := m.selected(); ok {
-				p.line(fdStrong("text", facetTitle(s)) + fdColor("label", " · "+facetProject(s)+" · "+facetID(s.ID)))
-				for _, tag := range d.tags[s.ID] {
-					p.line("  " + fdShownTag(tag))
-				}
-				if len(d.tags[s.ID]) == 0 {
-					p.line(fdColor("label", "No tags on this session."))
-				}
-			}
-			p.Hint = "a Add label · d Remove label · Esc Return"
-			return p.finish(0)
+		case m.homeJournalOpen():
+			return m.homeJournalLayout(p)
 		default:
 			for _, line := range m.modalWorkbenchLines(w, h-3) {
 				p.line(line)

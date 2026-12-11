@@ -22,7 +22,7 @@ func textInputKey(msg tea.Msg) (string, bool) {
 
 // Text fields own printable input, including the details shortcut.
 func (m harborModel) editingText() bool {
-	if m.onSessionsHome() && m.facets.editor != "" {
+	if m.onSessionsHome() && (m.facets.editor != "" || m.home.tagBar != nil) {
 		return true
 	}
 	if m.codexEditorText() || m.agyEditorText() || m.remoteEditingText() || m.newFormEditingText() || m.modelRaceEditingText() {
@@ -49,6 +49,13 @@ func (m harborModel) editingText() bool {
 
 // Normalize page boundaries even when a specialized input handler returns early.
 func (m harborModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if ended, ok := msg.(uiFooterPulseEnded); ok {
+		if uint64(ended) == m.footerPulse.generation && m.footerPulse.id != "" {
+			m.clearFooterPulse()
+			m.hitCache.discardReadyView()
+		}
+		return m, nil
+	}
 	if pointer, ok := msg.(facetFinderBeforeRelease); ok {
 		if !m.facetFinderActive() {
 			return m.Update(pointer.release)
@@ -81,6 +88,18 @@ func (m harborModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmd := tea.Batch(m.accountSpinner.update(tick), m.contentSpinner.update(tick))
 		return m, cmd
 	}
+	source := m.footerSurface()
+	action := ""
+	if source.kind != "" {
+		switch msg.(type) {
+		case tea.KeyPressMsg, tea.MouseClickMsg:
+			// Never rebuild the page to paint feedback. A missing frame is not
+			// permission to infer an active button or postpone the actual action.
+			if page, ok := m.hitCache.lookupPage(m.screen, m.width, m.height); ok {
+				action = page.footerActivation(msg)
+			}
+		}
+	}
 	var next tea.Model = m
 	var cmd tea.Cmd
 	switch msg.(type) {
@@ -89,6 +108,7 @@ func (m harborModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		next, cmd = m.updatePage(msg)
 	}
 	model := next.(harborModel)
+	feedback := model.syncFooterPulse(source, action)
 	if model.facetFinderActive() {
 		_, changed := msg.(appLoaded)
 		_, reloaded := msg.(facetResult)
@@ -118,9 +138,8 @@ func (m harborModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if model.screen != m.screen {
 			model.home.peek, model.facets.pane = "", 1
 		}
-		if _, resized := msg.(tea.WindowSizeMsg); resized && model.home.peek == "" && model.facets.pane != 1 {
-			g := model.sessionGeometry()
-			if model.facets.pane == 0 && g.rail < homeRailMin || model.facets.pane == 2 && g.right < homeRightMin {
+		if model.home.peek == "" && model.facets.pane != 1 && !isMouseMotionMsg(msg) {
+			if !model.homePanelFocusAvailable(model.sessionGeometry(), model.facets.pane) {
 				model.facets.pane = 1
 			}
 		}
@@ -142,7 +161,7 @@ func (m harborModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	accountVisible := model.screen == "accounts" && model.settings == nil && !model.suspended
 	accountSpin := model.accountSpinner.sync(accountVisible && model.accountUsagePending)
 	contentSpin := model.contentSpinner.sync(visible && model.contentSearchPending() && len(model.visibleRows()) == 0)
-	return model, tea.Batch(cmd, homeInit, preview, motion, branch, accountSpin, contentSpin)
+	return model, tea.Batch(cmd, feedback, homeInit, preview, motion, branch, accountSpin, contentSpin)
 }
 
 // All three effects observe the same post-dispatch rows. Share grouping only

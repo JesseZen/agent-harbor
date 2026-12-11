@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -210,6 +211,7 @@ func (m harborModel) sessionsTitle() string {
 }
 func (m harborModel) sessionsHeader() uiPage {
 	p := newUIPage(m.width, m.height)
+	p.Pressed = m.pressedFooterAction()
 	if m.sessionsHome() {
 		p.line(paint(fg("brand"), m.sessionsTitle()))
 		p.tabs("sessions", m.uiHover, m.uiFocus)
@@ -218,7 +220,9 @@ func (m harborModel) sessionsHeader() uiPage {
 		}
 		p.shortcuts([]uiAction{{ID: "action:r", Label: "Refresh", Key: "r"}, {ID: "home:batch", Label: "Batch", Key: "b"}}, m.uiFocus)
 		m.homeHeaderBar(&p)
-		if m.home.prefs.Search || m.searchFocus == "sessions" {
+		if m.home.tagBar != nil {
+			m.renderHomeTagBar(&p)
+		} else if m.home.prefs.Search || m.searchFocus == "sessions" {
 			p.search(m.searchQuery(), "Search sessions, projects or content", m.searchFocus == "sessions", m.input)
 		}
 		return p
@@ -236,15 +240,25 @@ func (m harborModel) sessionsHeader() uiPage {
 	return p
 }
 func (m harborModel) sessionsFooter(p *uiPage) {
+	if m.onSessionsHome() && m.home.tagBar != nil {
+		m.homeTagFooter(p)
+		return
+	}
 	if m.onSessionsHome() && m.facets.pane != 1 && m.searchFocus != "sessions" {
 		p.Actions = nil
 		p.shortcut(uiAction{ID: "action:2", Label: "Sessions", Key: "2"}, false)
-		p.Hint = "↑↓ Browse panel · Enter Apply / Open · 2 Sessions · p Preview · = Layout"
+		p.Hint = "↑↓ Browse panel · Enter Apply / Open · 2 Sessions · p Preview"
 		return
 	}
 	if m.onSessionsHome() && m.facets.batch.enabled && m.searchFocus != "sessions" {
 		p.Actions = nil
-		p.shortcuts([]uiAction{{ID: "action:x", Label: "Review visible", Key: "x"}, {ID: "action:t", Label: "Tags", Key: "t"}, {ID: "home:batch", Label: "Exit batch", Key: "b"}}, m.uiFocus)
+		p.shortcuts([]uiAction{
+			{ID: "action:x", Label: "Review visible", Key: "x"},
+			{ID: "action:t", Label: "Add tag", Key: "t"},
+			{ID: "action:T", Label: "Remove tag", Key: "T"},
+			{ID: "action:w", Label: "Journal", Key: "w"},
+			{ID: "home:batch", Label: "Exit batch", Key: "b"},
+		}, m.uiFocus)
 		p.Hint = "Space Mark · Shift+↑↓ Range · drag Preview · p Preview · ? Help"
 		return
 	}
@@ -266,6 +280,9 @@ func (m harborModel) sessionsFooter(p *uiPage) {
 			p.shortcut(uiAction{ID: "action:esc", Label: "Back", Key: "esc"}, m.uiFocus == "action:esc")
 		}
 		p.Hint = m.sessionsHint()
+		if m.onSessionsHome() {
+			m.addHomeOrganizationActions(p)
+		}
 		return
 	}
 	if row, ok := m.selectedRow(); ok {
@@ -313,8 +330,26 @@ func (m harborModel) sessionsFooter(p *uiPage) {
 	}
 	p.Hint = m.sessionsHint()
 	if m.onSessionsHome() {
-		p.Hint = "p Preview · F Filters · l Lenses · f Folders · T Tags · w Journal · = Layout · ? Help"
+		m.addHomeOrganizationActions(p)
+		p.Hint = "p Preview · F Filters · l Lenses · f Folders · ? Help"
 	}
+}
+
+func (m harborModel) addHomeOrganizationActions(p *uiPage) {
+	// Keep the plain single-record actions in front, while reserving space for
+	// Tags and Journal before long contextual actions can push them off-screen.
+	insert := len(p.Actions)
+	for i, a := range p.Actions {
+		if a.ID == "more" {
+			insert = i
+			break
+		}
+	}
+	actions := []uiAction{
+		{ID: "action:T", Key: "T", Label: "Tags"},
+		{ID: "action:w", Key: "w", Label: "Journal"},
+	}
+	p.Actions = slices.Insert(p.Actions, insert, actions...)
 }
 
 type sessionGeometry struct {
@@ -483,7 +518,11 @@ func sessionProjectShort(dir string) string {
 const osPathSep = filepath.Separator
 
 func renderTreePrefix(meta sessionTreeMeta, row uiRowStyle) (string, int) {
-	marker := paint(row.style("text"), row.marker())
+	role := "text"
+	if row.retained {
+		role = "label"
+	}
+	marker := paint(row.style(role), row.marker())
 	if !meta.Active {
 		return marker, 2
 	}
@@ -1195,6 +1234,7 @@ func (m harborModel) sessionsLayout() uiPage {
 }
 func (m harborModel) sessionViewportRowStyle(hits []uiRect, top, center int, id, foldID string, index int) uiRowStyle {
 	row := m.rowStyle(id, m.sessionCursorAt(index), false)
+	row.retained = m.onSessionsHome() && !row.cursor && index == m.cursor && !m.selectionMissing
 	if m.mousePosition == nil {
 		row.hovered = row.hovered || foldID != "" && m.rowHover == foldID
 		return row
@@ -1524,8 +1564,8 @@ func (m harborModel) updateSessionsUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 				})
 			case "o":
 				if row, ok := m.selectedRow(); ok && row.Kind == sessionRowItem {
-					geometry := m.sessionGeometry()
-					if m.previewExpanded {
+					geometry := m.homeContextGeometry(m.sessionGeometry())
+					if m.previewExpanded && geometry.split {
 						m.previewExpanded = false
 						return m, nil, true
 					}
@@ -1602,7 +1642,7 @@ func (m harborModel) updateSessionsUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 }
 
 func (m harborModel) sessionCursorAt(index int) bool {
-	return index == m.cursor && !m.selectionMissing && (!m.onSessionsHome() || m.facets.pane == 1) && (m.searchFocus == "sessions" || m.uiFocus == "" || m.uiFocus == "list")
+	return index == m.cursor && !m.selectionMissing && (!m.onSessionsHome() || m.facets.pane == 1 && m.home.tagBar == nil) && (m.searchFocus == "sessions" || m.uiFocus == "" || m.uiFocus == "list")
 }
 
 func (m harborModel) sessionsHelp() string {

@@ -204,7 +204,7 @@ func (m *harborModel) syncPreview(msg tea.Msg, visible bool) tea.Cmd {
 	}
 	if m.onSessionsHome() {
 		switch {
-		case !visible || m.discoveryNotice != "" || !m.home.prefsReady || m.homeOrgModal() || m.home.settings != nil || m.searchFocus == "sessions":
+		case !visible || m.discoveryNotice != "" || !m.home.prefsReady || m.homeOrgModal() || m.home.settings != nil || m.home.tagBar != nil || m.searchFocus == "sessions":
 			geometry.split = false
 		case m.home.peek != "" && m.homeActiveComponent() == "preview":
 			geometry = sessionGeometry{right: max(1, m.width-2), body: max(4, m.height-6), split: true}

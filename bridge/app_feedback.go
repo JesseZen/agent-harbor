@@ -22,6 +22,9 @@ func textInputKey(msg tea.Msg) (string, bool) {
 
 // Text fields own printable input, including the details shortcut.
 func (m harborModel) editingText() bool {
+	if m.onSessionsHome() && m.facets.editor != "" {
+		return true
+	}
 	if m.codexEditorText() || m.agyEditorText() || m.remoteEditingText() || m.newFormEditingText() || m.modelRaceEditingText() {
 		return true
 	}
@@ -70,7 +73,9 @@ func (m harborModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if m.inFirstRun() {
-		return m.updateFirstRun(msg)
+		next, cmd := m.updateFirstRun(msg)
+		n := next.(harborModel)
+		return n, tea.Batch(cmd, n.beginSessionsHome())
 	}
 	if tick, ok := msg.(uiSpinnerTick); ok {
 		cmd := tea.Batch(m.accountSpinner.update(tick), m.contentSpinner.update(tick))
@@ -87,10 +92,11 @@ func (m harborModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if model.facetFinderActive() {
 		_, changed := msg.(appLoaded)
 		_, reloaded := msg.(facetResult)
-		if model.screen != "facet-desk" || model.settings != nil {
+		_, content := msg.(appContentLoaded)
+		if (model.screen != "facet-desk" && !model.onSessionsHome()) || model.settings != nil || model.onSessionsHome() && model.homeBlocking() {
 			model.facets.discardFinder("Drag canceled · focus changed")
-		} else if changed || reloaded {
-			rows := model.facets.present(model.facets.list(model.sessions))
+		} else if changed || reloaded || content {
+			rows := model.workbenchVisibleRecords()
 			if !model.facetFinderProjectionCurrent(model.facets.batch.finder, rows) {
 				model.facets.discardFinder("Drag canceled · view changed")
 			}
@@ -103,6 +109,22 @@ func (m harborModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			model.facets.note = model.notice
 			model.notice = ""
 		}
+	}
+	homeInit := model.beginSessionsHome()
+	if model.onSessionsHome() {
+		if _, ok := msg.(facetResult); ok {
+			model.home.revision++
+		}
+		if model.screen != m.screen {
+			model.home.peek, model.facets.pane = "", 1
+		}
+		if _, resized := msg.(tea.WindowSizeMsg); resized && model.home.peek == "" && model.facets.pane != 1 {
+			g := model.sessionGeometry()
+			if model.facets.pane == 0 && g.rail < homeRailMin || model.facets.pane == 2 && g.right < homeRightMin {
+				model.facets.pane = 1
+			}
+		}
+		model.syncHomeFocus()
 	}
 	if model.screen == "sessions" && model.settings == nil && !model.servicePending && !model.suspended {
 		model.prepareStructure()
@@ -120,7 +142,7 @@ func (m harborModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	accountVisible := model.screen == "accounts" && model.settings == nil && !model.suspended
 	accountSpin := model.accountSpinner.sync(accountVisible && model.accountUsagePending)
 	contentSpin := model.contentSpinner.sync(visible && model.contentSearchPending() && len(model.visibleRows()) == 0)
-	return model, tea.Batch(cmd, preview, motion, branch, accountSpin, contentSpin)
+	return model, tea.Batch(cmd, homeInit, preview, motion, branch, accountSpin, contentSpin)
 }
 
 // All three effects observe the same post-dispatch rows. Share grouping only
@@ -151,6 +173,38 @@ func isMouseWheelMsg(msg tea.Msg) bool {
 }
 
 func (m harborModel) updatePage(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if m.sessionsHome() {
+		switch v := msg.(type) {
+		case sessionsHomePrefsLoaded:
+			m.home.prefsReady = true
+			m.home.prefs = v.prefs
+			if v.err != nil {
+				m.home.loadingLabel = v.err.Error()
+				m.facets.note = m.home.loadingLabel
+			}
+			return m, nil
+		case sessionsHomePrefsSaved:
+			if e := m.home.settings; e != nil && e.saving {
+				e.saving = false
+				if v.err != nil {
+					e.err = v.err.Error()
+					return m, nil
+				}
+				m.home.prefs, m.home.settings, m.home.loadingLabel = v.prefs, nil, ""
+				m.facets.note = "Sessions layout saved"
+				m.mouseListScreen = ""
+				m.invalidateHitCache()
+			}
+			return m, nil
+		}
+	}
+	if n, cmd, handled := m.homeSurfaceInput(msg); handled {
+		next := n.(harborModel)
+		if !isMouseMotionMsg(msg) {
+			next.invalidateHitCache()
+		}
+		return next, cmd
+	}
 	// The workbench owns focus and printable label/query text (including j/k).
 	if m.settings == nil && m.screen == "facet-desk" && m.facets != nil {
 		switch k := msg.(type) {

@@ -19,6 +19,7 @@ import (
 // labels are per-record organization, never a source of record identity.
 type facetDesk struct {
 	batch                                                       facetBatchUI
+	homeBound                                                   bool
 	layout                                                      workbenchLayout
 	previewOverride                                             *bool
 	previewOpen                                                 bool
@@ -620,14 +621,14 @@ func (m harborModel) facetKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 					d.note = "Enter a name first."
 					return m, nil
 				}
-				d.confirmOrganization(mode, v, workbenchApproval{scope: d.scope()})
+				d.confirmOrganization(mode, v, workbenchApproval{scope: m.workbenchSavedRuleScope()})
 			default:
 				v, e := facetTagValue(d.draft)
 				if e != nil {
 					d.note = e.Error()
 					return m, nil
 				}
-				d.start(mode, v, d.list(m.sessions))
+				d.start(mode, v, m.workbenchVisibleRecords())
 			}
 			d.editor, d.draft = "", ""
 		case "backspace":

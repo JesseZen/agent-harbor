@@ -232,7 +232,9 @@ func (m harborModel) View() tea.View {
 		out = page.view()
 		m.hitCache.publish(m.screen, m.width, m.height, page.uiPageState, uiFrame{view: out, rowHover: m.rowHover, uiHover: m.uiHover})
 	}
-	return mouseView(out)
+	view := mouseView(out)
+	view.ReportFocus = m.onSessionsHome() && m.facets.batch.enabled
+	return view
 }
 
 func mouseView(out string) tea.View {

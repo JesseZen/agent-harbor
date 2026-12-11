@@ -82,6 +82,12 @@ func fdPane(i int, name string, n int, active bool, w int) string {
 	return fdStrong("text", line)
 }
 func (d *facetDesk) railLines(opts []facetOpt, w, h int) []string {
+	lines, _ := d.facetRailPresentation(opts, w, h)
+	return lines
+}
+
+func (d *facetDesk) facetRailPresentation(opts []facetOpt, w, h int) ([]string, []int) {
+	index := []int{-1, -1}
 	l := []string{fdPane(0, "Lenses", len(opts), d.pane == 0, w), fdRule(w)}
 	type ent struct {
 		heading string
@@ -103,6 +109,7 @@ func (d *facetDesk) railLines(opts []facetOpt, w, h int) []string {
 	}
 	lo, hi := fdWindow(cur, len(entries), max(1, h-2))
 	for _, e := range entries[lo:hi] {
+		index = append(index, e.id)
 		if e.id < 0 {
 			l = append(l, fdColor("muted", e.heading))
 			continue
@@ -119,7 +126,7 @@ func (d *facetDesk) railLines(opts []facetOpt, w, h int) []string {
 		right := fmt.Sprint(o.count)
 		l = append(l, fdCursor(d.pane == 0 && e.id == d.rail)+bullet+facetFit(name, max(0, w-5-len(right)))+" "+fdColor("label", right))
 	}
-	return l
+	return l, index
 }
 func (d *facetDesk) resultLines(vis []sessionView, w, h int, hoverID string) []string {
 	title := "Sessions"

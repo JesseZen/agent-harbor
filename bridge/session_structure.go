@@ -12,6 +12,8 @@ import (
 type sessionStructure struct {
 	first              *sessionView
 	count              int
+	homeRevision       uint64
+	homeScope          workbenchSmartRule
 	search             *sessionSearchCache
 	content            *sessionContentSnapshot
 	query, forced      string
@@ -66,6 +68,7 @@ func (m harborModel) currentStructure() *sessionStructure {
 	s := m.sessionStructure
 	if s == nil || m.sessionFrameGroups != nil || m.grouper != nil ||
 		s.first != firstStructureView(m.sessions) || s.count != len(m.sessions) || s.search != m.sessionSearchCache ||
+		(m.sessionsHome() && (s.homeRevision != m.home.revision || s.homeScope != m.facets.scope())) ||
 		s.query != m.structureQuery() || s.flat != m.flatSessions || s.archived != m.archivedView ||
 		(strings.TrimSpace(s.query) != "" && s.content != m.contentSnapshot) || !s.admits(m.keepSelectedID) ||
 		!maps.Equal(s.expanded, m.expandedGroups) || !maps.Equal(s.folds, m.nodeCollapsed) || len(s.profiles) != len(m.profiles) {
@@ -126,6 +129,9 @@ func (m *harborModel) prepareStructure() *sessionStructure {
 		expanded: maps.Clone(m.expandedGroups), folds: maps.Clone(m.nodeCollapsed),
 		heads: make([]sessionDisplayGroup, len(groups)), bands: make([]int, len(groups)),
 		hierarchy: unkept.hasSessionHierarchy(), archivedCount: unkept.archivedCount(),
+	}
+	if m.sessionsHome() {
+		s.homeRevision, s.homeScope = m.home.revision, m.facets.scope()
 	}
 	if strings.TrimSpace(s.query) != "" {
 		s.content = m.contentSnapshot

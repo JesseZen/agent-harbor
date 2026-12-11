@@ -107,7 +107,11 @@ func (d *facetDesk) ruleEntries(all []sessionView) []workbenchPick {
 				n++
 			}
 		}
-		out = append(out, workbenchPick{r.Name, cleanUI(r.Name), fmt.Sprintf("%d match", n)})
+		summary := fmt.Sprintf("%d match", n)
+		if r.Search != "" {
+			summary = "/ " + cleanUI(r.Search)
+		}
+		out = append(out, workbenchPick{r.Name, cleanUI(r.Name), summary})
 	}
 	return out
 }
@@ -222,10 +226,19 @@ func (m harborModel) workbenchModalKeys(key string) (tea.Model, tea.Cmd) {
 			if key == "d" {
 				verb = "rule-drop"
 			}
-			d.confirmOrganization(verb, rule.Name, workbenchApproval{rule: rule, scope: d.scope()})
+			d.confirmOrganization(verb, rule.Name, workbenchApproval{rule: rule, scope: m.workbenchSavedRuleScope()})
 		case "enter":
 			if len(choices) != 0 {
-				d.useRule(d.rules[d.dialog.at])
+				rule := d.rules[d.dialog.at]
+				if rule.Search != "" && !m.onSessionsHome() {
+					d.note = "This lens uses Sessions content search. Open Sessions home to apply it."
+					break
+				}
+				d.useRule(rule)
+				if m.onSessionsHome() {
+					m.archivedView = rule.Status == "Archived"
+					m.setSearchQuery(rule.Search)
+				}
 				d.dialog, d.note, d.pane = workbenchDialog{}, "Saved lens applied · marks unchanged", 1
 			}
 		}
@@ -240,7 +253,7 @@ func (m harborModel) workbenchModalKeys(key string) (tea.Model, tea.Cmd) {
 			}
 		case "m":
 			if chosen.key != "" {
-				d.startFoldersMove(chosen.key, d.list(m.sessions))
+				d.startFoldersMove(chosen.key, m.workbenchVisibleRecords())
 			} else {
 				d.note = "Choose a named folder or Unfiled as the destination."
 			}
@@ -263,14 +276,14 @@ func (m harborModel) workbenchModalKeys(key string) (tea.Model, tea.Cmd) {
 				d.note = "Enter batch mode to save marked sessions"
 				break
 			}
-			d.start("journal-add", "", d.list(m.sessions))
+			d.start("journal-add", "", m.workbenchVisibleRecords())
 		case "d":
 			if chosen.key != "" {
 				d.confirmOrganization("journal-drop", chosen.label, workbenchApproval{members: []string{chosen.key}})
 			}
 		case "enter", "space", " ":
 			index := -1
-			for i, row := range d.present(d.list(m.sessions)) {
+			for i, row := range m.workbenchVisibleRecords() {
 				if row.ID == chosen.key && facetTaggable(row) {
 					index = i
 					if key != "enter" && (!d.isBatchLayout() || d.batch.enabled) {
@@ -470,4 +483,15 @@ func workbenchRemove(svc applicationService, plan sessionBatchReview, scope work
 		r.total = len(plan.Rows())
 		return r
 	}
+}
+
+func (m harborModel) workbenchSavedRuleScope() workbenchSmartRule {
+	scope := m.facets.scope()
+	if m.onSessionsHome() {
+		scope.Search = m.searchQuery()
+		if m.archivedView {
+			scope.Status = "Archived"
+		}
+	}
+	return scope
 }

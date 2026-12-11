@@ -28,7 +28,7 @@ type facetBatchScope struct {
 }
 
 func (d *facetDesk) isBatchLayout() bool {
-	return d.layout == workbenchLayoutFacet || d.layout == workbenchLayoutFacetPreview
+	return d.homeBound || d.layout == workbenchLayoutFacet || d.layout == workbenchLayoutFacetPreview
 }
 func (d *facetDesk) batchScopeKey() facetBatchScope {
 	return facetBatchScope{d.layout, d.project, d.status, d.tag, d.query, d.folder, d.activeRule}
@@ -127,6 +127,16 @@ type facetRowTarget struct {
 // Use the same display line packing as resultLines: it includes both the
 // title and secondary line and any group headings. Gutter cells are inert.
 func (m harborModel) facetRowTarget(rows []sessionView, x, y int) facetRowTarget {
+	if m.onSessionsHome() {
+		target := m.cachedHitTarget(x, y)
+		switch {
+		case strings.HasPrefix(target, "home-check:"):
+			return facetRowTarget{homeFindRecord(rows, strings.TrimPrefix(target, "home-check:")), true}
+		case strings.HasPrefix(target, "session:"):
+			return facetRowTarget{at: homeFindRecord(rows, strings.TrimPrefix(target, "session:"))}
+		}
+		return facetRowTarget{at: -1}
+	}
 	d, g := m.facets, m.workbenchGeometry()
 	origin, w := 1, g.w
 	if g.compact {
@@ -194,6 +204,10 @@ func (m harborModel) facetBatchClick(rows []sessionView, h facetRowTarget, mod t
 		return m, nil
 	}
 	d.pane, d.at, d.focusID = 1, h.at, rows[h.at].ID
+	if m.onSessionsHome() {
+		m.focusSessionRowID(d.focusID)
+		m.uiFocus = "list"
+	}
 	if !d.batch.enabled {
 		return m, nil
 	}

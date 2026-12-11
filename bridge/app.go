@@ -95,6 +95,7 @@ type appRoute struct {
 // harborModel owns interaction only. All product effects cross the service seam.
 type harborModel struct {
 	facets               *facetDesk
+	home                 *sessionsHomeState
 	firstRun             *firstRunUIState
 	preview              previewState
 	previewExpanded      bool
@@ -282,6 +283,7 @@ func newHarborModel(s applicationService) harborModel {
 }
 func newMagpieModel(s applicationService) harborModel {
 	m := newHarborModel(s)
+	m.enableSessionsHome()
 	m.refreshing = false
 	m.screen = "magpie-context-loading"
 	return m
@@ -428,6 +430,7 @@ func (m harborModel) sessionDisplayGroups() []sessionDisplayGroup {
 		query = m.archivedFilter
 	}
 	matches := m.sessionSearchMatches(scoped, query)
+	scoped = m.homeFilterRows(scoped)
 	if !m.archivedView && m.grouper == nil {
 		return buildSessionTreeDisplayGroups(scoped, matches, m.flatSessions, m.expandedGroups, m.nodeCollapsed, m.keepSelectedID)
 	}
@@ -898,7 +901,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.settings = &settings
 		return m, cmd
 	}
-	if k, ok := msg.(tea.KeyPressMsg); ok && m.settings == nil && m.screen == "sessions" && m.searchFocus == "" && !m.editingText() && k.String() == "b" {
+	if k, ok := msg.(tea.KeyPressMsg); ok && m.settings == nil && m.screen == "sessions" && m.searchFocus == "" && !m.sessionsHome() && !m.editingText() && k.String() == "b" {
 		return m.openFacetDesk()
 	}
 	// Help overlays the underlying model; async responses still advance it.
@@ -1982,6 +1985,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 func newHarborPopupModel(service applicationService, newSession bool) harborModel {
 	m := newHarborModel(service)
+	m.enableSessionsHome()
 	if newSession {
 		m.newOnOpen = true
 		m.screen = "new-project-loading"

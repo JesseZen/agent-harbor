@@ -115,7 +115,7 @@ func (c *mouseCoalescer) Filter(model tea.Model, msg tea.Msg) tea.Msg {
 	case tea.KeyMsg:
 		return c.before(msg)
 	case tea.BlurMsg:
-		if c.page.screen == "facet-desk" {
+		if c.page.screen == "facet-desk" || c.page.screen == "sessions" {
 			c.resetFrame()
 			c.lastFrame = time.Time{}
 		}
@@ -169,7 +169,7 @@ func (c *mouseCoalescer) Filter(model tea.Model, msg tea.Msg) tea.Msg {
 func (c *mouseCoalescer) before(next tea.Msg) tea.Msg {
 	wheel := c.wheel
 	wheel.pointer = c.pointer
-	if release, ok := next.(tea.MouseReleaseMsg); ok && release.Button == tea.MouseLeft && c.page.screen == "facet-desk" && c.pointer != nil && c.pointer.Button == tea.MouseLeft {
+	if release, ok := next.(tea.MouseReleaseMsg); ok && release.Button == tea.MouseLeft && (c.page.screen == "facet-desk" || c.page.screen == "sessions") && c.pointer != nil && c.pointer.Button == tea.MouseLeft {
 		next = facetFinderBeforeRelease{tea.MouseMotionMsg(*c.pointer), release}
 	}
 	c.resetFrame()

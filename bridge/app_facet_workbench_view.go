@@ -59,6 +59,10 @@ type workbenchGeometry struct {
 }
 
 func (m harborModel) workbenchGeometry() workbenchGeometry {
+	if m.onSessionsHome() {
+		g := m.sessionGeometry()
+		return workbenchGeometry{w: m.width - 2, h: m.height, a: g.centerX() - 1, b: g.left, c: g.right, body: g.body + 2, origin: g.top - 2}
+	}
 	w, h := max(16, m.width)-2, max(8, m.height)
 	g := workbenchGeometry{w: w, h: h, body: max(2, h-10), origin: 3, compact: w < 78}
 	if g.compact {

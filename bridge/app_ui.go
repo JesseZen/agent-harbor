@@ -299,6 +299,7 @@ func (p *uiPage) field(id, icon, label, value string, focused, editable bool) {
 
 type uiRowStyle struct {
 	cursor, selected, hovered, disabled, inactive bool
+	surface                                       string
 }
 
 func (r uiRowStyle) marker() string {
@@ -331,7 +332,9 @@ func (r uiRowStyle) style(role string) lipgloss.Style {
 		}
 	}
 	style := fg(role)
-	if r.hovered {
+	if r.surface != "" {
+		style = style.Background(lipgloss.Color(r.surface))
+	} else if r.hovered {
 		style = style.Background(lipgloss.Color(harborPalette["selBg"]))
 	}
 	return style

@@ -22,6 +22,7 @@ import (
 type workbenchSmartRule struct {
 	Name    string `json:"name"`
 	Query   string `json:"query,omitempty"`
+	Search  string `json:"session_search,omitempty"`
 	Status  string `json:"status,omitempty"`
 	Project string `json:"project,omitempty"`
 	Tag     string `json:"tag,omitempty"`
@@ -56,6 +57,9 @@ func normalizeWorkbenchSmartRule(r workbenchSmartRule) (workbenchSmartRule, erro
 	if !validText(r.Query, 80) {
 		return r, errors.New("smart lens query must be 0–80 characters on one line")
 	}
+	if !validText(r.Search, sessionSearchCharLimit) {
+		return r, errors.New("saved Sessions search must fit on one line")
+	}
 	if !validText(r.Project, 4096) {
 		return r, errors.New("invalid smart lens project key")
 	}
@@ -64,6 +68,7 @@ func normalizeWorkbenchSmartRule(r workbenchSmartRule) (workbenchSmartRule, erro
 	}
 	r.Name = strings.TrimSpace(r.Name)
 	r.Query = strings.TrimSpace(r.Query)
+	r.Search = strings.TrimSpace(r.Search)
 	switch r.Status {
 	case "", "Active", "Stopped", "Archived", "Unverified":
 	default:

@@ -183,7 +183,7 @@ func run(args []string) error {
 		return newSessionCommand(args[0], args[1:])
 	case "sessions":
 		if len(args) == 2 && args[1] == "desk" {
-			return runFacetDesk()
+			return runHarborApp(false)
 		}
 		return sessionsCommand(args[1:])
 	case "show":

@@ -82,6 +82,9 @@ func (d *facetDesk) newFinderGesture(rows []sessionView, h facetRowTarget, g wor
 }
 func (m harborModel) facetFinderBounds() (x0, x1, y0, y1 int) {
 	g := m.workbenchGeometry()
+	if m.onSessionsHome() {
+		return g.a + 1, g.a + 1 + g.b, g.origin + 2, g.origin + g.body
+	}
 	x0, x1 = 1, 1+g.w
 	if !g.compact {
 		x0 = g.a + 4
@@ -115,7 +118,22 @@ func (m harborModel) facetFinderEndPointer(rows []sessionView, p *facetFinderGes
 	if x < x0 || x >= x1 || y < y0-1 || y > y1 {
 		return -1
 	}
-	return m.facetRowTarget(rows, x, max(y0, min(y1-1, y))).at
+	clamped := max(y0, min(y1-1, y))
+	if target := m.facetRowTarget(rows, x, clamped).at; target >= 0 || !m.onSessionsHome() {
+		return target
+	}
+	// A group heading can sit at a viewport edge. It is not a selectable
+	// record; take its nearest displayed neighbour only for drag preview.
+	for delta := 1; delta < y1-y0; delta++ {
+		for _, candidate := range []int{clamped - delta, clamped + delta} {
+			if candidate >= y0 && candidate < y1 {
+				if target := m.facetRowTarget(rows, x, candidate).at; target >= 0 {
+					return target
+				}
+			}
+		}
+	}
+	return -1
 }
 func facetFinderTimer(p *facetFinderGesture) tea.Cmd {
 	id, e := p.id, p.edgeEpoch
@@ -126,10 +144,15 @@ func (m harborModel) facetFinderEdge(p *facetFinderGesture, x, y int, rows []ses
 	dir := 0
 	cap := max(1, p.geometry.body-2)
 	if p.dragged && x >= x0 && x < x1 {
-		if (y == y0 || y == y0-1) && p.low > 0 {
+		up, down := p.low > 0, p.low < max(0, 2*len(rows)-cap)
+		if m.onSessionsHome() {
+			page := m.mousePageState()
+			up, down = page.ListStart > 0, page.ListStart < page.MaxScroll
+		}
+		if (y == y0 || y == y0-1) && up {
 			dir = -1
 		}
-		if (y == y1-1 || y == y1) && p.low < max(0, 2*len(rows)-cap) {
+		if (y == y1-1 || y == y1) && down {
 			dir = 1
 		}
 	}
@@ -185,14 +208,22 @@ func (m harborModel) facetFinderScroll(t facetFinderTick) (tea.Model, tea.Cmd) {
 	if p == nil || p.id != t.id || p.edgeEpoch != t.edgeEpoch || p.edge == 0 || !p.dragged {
 		return m, nil
 	}
-	rows := d.present(d.list(m.sessions))
+	rows := m.workbenchVisibleRecords()
 	if !m.facetFinderProjectionCurrent(p, rows) {
 		d.discardFinder("Drag canceled · view changed")
 		return m, nil
 	}
 	cap := max(1, p.geometry.body-2)
 	old := p.low
-	p.low = max(0, min(max(0, len(rows)*2-cap), p.low+2*p.edge))
+	if m.onSessionsHome() {
+		page := m.mousePageState()
+		old = page.ListStart
+		p.low = clampScroll(old, 2*p.edge, page.MaxScroll)
+		m.pinList(p.low)
+		m.invalidateHitCache()
+	} else {
+		p.low = max(0, min(max(0, len(rows)*2-cap), p.low+2*p.edge))
+	}
 	to := m.facetFinderEndPointer(rows, p, p.pointerX, p.pointerY)
 	if to < 0 || !m.facetFinderProjectSpan(rows, p, to) {
 		d.discardFinder("Drag canceled · pointer left the list")
@@ -210,7 +241,7 @@ func (m harborModel) facetFinderRelease(msg tea.MouseReleaseMsg) (tea.Model, tea
 	if p == nil || msg.Button != tea.MouseLeft {
 		return m, nil
 	}
-	rows := d.present(d.list(m.sessions))
+	rows := m.workbenchVisibleRecords()
 	if !m.facetFinderProjectionCurrent(p, rows) {
 		d.discardFinder("Drag canceled · view changed")
 		return m, nil
@@ -232,6 +263,10 @@ func (m harborModel) facetFinderRelease(msg tea.MouseReleaseMsg) (tea.Model, tea
 			d.marks[id] = true
 		}
 		d.pane, d.at, d.focusID = 1, dst.at, rows[dst.at].ID
+		if m.onSessionsHome() {
+			m.focusSessionRowID(d.focusID)
+			m.uiFocus = "list"
+		}
 		d.setBatchAnchor(rows, p.start)
 		d.discardFinder("")
 		d.note = ""

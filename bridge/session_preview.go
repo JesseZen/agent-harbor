@@ -53,6 +53,31 @@ func targetForPreview(view sessionView) (previewTarget, string) {
 	return target, ""
 }
 
+// Keep the native verified-terminal preview for External sessions without
+// inferring a conversation. For managed Sessions, preserve Facet's additional
+// official-identity check before and after a read.
+func (m harborModel) presentationPreviewTarget(view sessionView) (previewTarget, string) {
+	if m.onSessionsHome() && !view.External && !facetTrusted(view) {
+		return previewTarget{}, "Session identity unverified · no preview"
+	}
+	target, why := targetForPreview(view)
+	if target.id != "" && m.onSessionsHome() && !view.External {
+		target.workbench = true
+	}
+	return target, why
+}
+
+func (m harborModel) presentationStoppedTarget(view sessionView) (stoppedPreviewTarget, bool) {
+	if m.onSessionsHome() && !facetTrusted(view) {
+		return stoppedPreviewTarget{}, false
+	}
+	target, ok := stoppedTargetForPreview(view)
+	if ok && m.onSessionsHome() {
+		target.workbench = true
+	}
+	return target, ok
+}
+
 type previewSnapshot struct {
 	lines      []string
 	truncated  bool
@@ -177,6 +202,20 @@ func (m *harborModel) syncPreview(msg tea.Msg, visible bool) tea.Cmd {
 	if visible && (available || stoppedAvailable) && m.discoveryNotice == "" {
 		geometry = m.sessionGeometry()
 	}
+	if m.onSessionsHome() {
+		switch {
+		case !visible || m.discoveryNotice != "" || !m.home.prefsReady || m.homeOrgModal() || m.home.settings != nil || m.searchFocus == "sessions":
+			geometry.split = false
+		case m.home.peek != "" && m.homeActiveComponent() == "preview":
+			geometry = sessionGeometry{right: max(1, m.width-2), body: max(4, m.height-6), split: true}
+		case m.home.peek == "" && geometry.right >= homeRightMin && m.homeRightContent() == "preview":
+			geometry.body = max(4, geometry.body-2)
+		case m.home.peek == "" && geometry.rail >= homeRightMin && m.homeLeftContent() == "preview":
+			geometry.right, geometry.body, geometry.split = geometry.rail, max(4, geometry.body-2), true
+		default:
+			geometry.split = false
+		}
+	}
 	if m.workbenchPreviewVisible() && m.discoveryNotice == "" {
 		if selected, ok := m.workbenchPreviewSession(); ok {
 			if available {
@@ -195,10 +234,10 @@ func (m *harborModel) syncPreview(msg tea.Msg, visible bool) tea.Cmd {
 	} else if geometry.split {
 		if selected, ok := m.selected(); ok {
 			if available {
-				target, _ = targetForPreview(selected)
+				target, _ = m.presentationPreviewTarget(selected)
 			}
 			if target.id == "" && stoppedAvailable {
-				stoppedTarget, _ = stoppedTargetForPreview(selected)
+				stoppedTarget, _ = m.presentationStoppedTarget(selected)
 			}
 		}
 	}

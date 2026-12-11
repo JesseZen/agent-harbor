@@ -690,7 +690,7 @@ func (m harborModel) previewPane(row sessionRow, g sessionGeometry) ([]string, i
 	lines := m.previewPaneHeader(row, g)
 	height := g.body - len(lines) - 1
 	view := row.View
-	target, reason := targetForPreview(view)
+	target, reason := m.presentationPreviewTarget(view)
 	screen := m.preview.frame
 	showingStopped := false
 	if reason == "" {
@@ -704,7 +704,7 @@ func (m harborModel) previewPane(row sessionRow, g sessionGeometry) ([]string, i
 				reason = "Loading terminal…"
 			}
 		}
-	} else if stoppedTarget, ok := stoppedTargetForPreview(view); ok && m.preview.stoppedTarget == stoppedTarget && len(screen.lines) > 0 && !screen.capturedAt.IsZero() {
+	} else if stoppedTarget, ok := m.presentationStoppedTarget(view); ok && m.preview.stoppedTarget == stoppedTarget && len(screen.lines) > 0 && !screen.capturedAt.IsZero() {
 		reason = ""
 		showingStopped = true
 	}

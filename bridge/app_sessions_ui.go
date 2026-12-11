@@ -75,7 +75,7 @@ func (m harborModel) collapseActionLabel() string {
 func (m harborModel) sessionActions(more bool) []uiAction {
 	if m.archivedView {
 		if !more {
-			actions := []uiAction{{ID: "action:r", Label: "Refresh", Key: "r"}, {ID: "action:b", Label: "Facet desk", Key: "b"}}
+			actions := []uiAction{{ID: "action:r", Label: "Refresh", Key: "r"}, {ID: "action:b", Label: m.sessionsBatchActionLabel(), Key: "b"}}
 			if _, ok := m.selected(); ok {
 				return append([]uiAction{
 					{ID: "action:i", Label: "Details", Key: "enter"},
@@ -98,7 +98,7 @@ func (m harborModel) sessionActions(more bool) []uiAction {
 		return append(actions, uiAction{ID: "back", Label: "Back", Key: "esc"})
 	}
 
-	actions := []uiAction{{ID: "action:n", Label: "New session", Key: "n", Primary: true}, {ID: "action:r", Label: "Refresh", Key: "r"}, {ID: "action:b", Label: "Facet desk", Key: "b"}}
+	actions := []uiAction{{ID: "action:n", Label: "New session", Key: "n", Primary: true}, {ID: "action:r", Label: "Refresh", Key: "r"}, {ID: "action:b", Label: m.sessionsBatchActionLabel(), Key: "b"}}
 	if row, ok := m.selectedRow(); ok && row.Kind == sessionRowToggle {
 		if !more {
 			toggle := []uiAction{{ID: "action:enter", Label: row.ToggleLabel(), Key: "enter", Primary: true}}
@@ -210,19 +210,44 @@ func (m harborModel) sessionsTitle() string {
 }
 func (m harborModel) sessionsHeader() uiPage {
 	p := newUIPage(m.width, m.height)
+	if m.sessionsHome() {
+		p.line(paint(fg("brand"), m.sessionsTitle()))
+		p.tabs("sessions", m.uiHover, m.uiFocus)
+		if !m.archivedView {
+			p.shortcut(uiAction{ID: "action:n", Label: "New session", Key: "n", Primary: true}, m.uiFocus == "action:n")
+		}
+		p.shortcuts([]uiAction{{ID: "action:r", Label: "Refresh", Key: "r"}, {ID: "home:batch", Label: "Batch", Key: "b"}}, m.uiFocus)
+		m.homeHeaderBar(&p)
+		if m.home.prefs.Search || m.searchFocus == "sessions" {
+			p.search(m.searchQuery(), "Search sessions, projects or content", m.searchFocus == "sessions", m.input)
+		}
+		return p
+	}
 	if m.archivedView {
 		p.title("Archived")
-		p.shortcuts([]uiAction{{ID: "action:r", Label: "Refresh", Key: "r"}, {ID: "action:b", Label: "Facet desk", Key: "b"}}, m.uiFocus)
+		p.shortcuts([]uiAction{{ID: "action:r", Label: "Refresh", Key: "r"}, {ID: "action:b", Label: m.sessionsBatchActionLabel(), Key: "b"}}, m.uiFocus)
 		p.search(m.searchQuery(), "Search archived sessions or content", m.searchFocus == "sessions", m.input)
 		return p
 	}
 	p.line(paint(fg("brand"), m.sessionsTitle()))
 	p.tabs("sessions", m.uiHover, m.uiFocus)
-	p.shortcuts([]uiAction{{ID: "action:n", Label: "New session", Key: "n", Primary: true}, {ID: "action:r", Label: "Refresh", Key: "r"}, {ID: "action:b", Label: "Facet desk", Key: "b"}}, m.uiFocus)
+	p.shortcuts([]uiAction{{ID: "action:n", Label: "New session", Key: "n", Primary: true}, {ID: "action:r", Label: "Refresh", Key: "r"}, {ID: "action:b", Label: m.sessionsBatchActionLabel(), Key: "b"}}, m.uiFocus)
 	p.search(m.searchQuery(), "Search sessions, projects or content", m.searchFocus == "sessions", m.input)
 	return p
 }
 func (m harborModel) sessionsFooter(p *uiPage) {
+	if m.onSessionsHome() && m.facets.pane != 1 && m.searchFocus != "sessions" {
+		p.Actions = nil
+		p.shortcut(uiAction{ID: "action:2", Label: "Sessions", Key: "2"}, false)
+		p.Hint = "↑↓ Browse panel · Enter Apply / Open · 2 Sessions · p Preview · = Layout"
+		return
+	}
+	if m.onSessionsHome() && m.facets.batch.enabled && m.searchFocus != "sessions" {
+		p.Actions = nil
+		p.shortcuts([]uiAction{{ID: "action:x", Label: "Review visible", Key: "x"}, {ID: "action:t", Label: "Tags", Key: "t"}, {ID: "home:batch", Label: "Exit batch", Key: "b"}}, m.uiFocus)
+		p.Hint = "Space Mark · Shift+↑↓ Range · drag Preview · p Preview · ? Help"
+		return
+	}
 	if m.searchFocus == "sessions" {
 		p.Actions = nil
 		p.Hint = m.sessionsHint()
@@ -287,11 +312,14 @@ func (m harborModel) sessionsFooter(p *uiPage) {
 		p.shortcut(uiAction{ID: "action:g", Label: m.archivedActionLabel(), Key: "g"}, m.uiFocus == "action:g")
 	}
 	p.Hint = m.sessionsHint()
+	if m.onSessionsHome() {
+		p.Hint = "p Preview · F Filters · l Lenses · f Folders · T Tags · w Journal · = Layout · ? Help"
+	}
 }
 
 type sessionGeometry struct {
-	body, top, left, right, row int
-	split                       bool
+	body, top, left, right, row, rail int
+	split                             bool
 }
 
 const sessionsSplitWidth = 90
@@ -316,6 +344,13 @@ func (m harborModel) sessionGeometry() sessionGeometry {
 func (m harborModel) sessionsGeometryFor(top, footerHeight int) sessionGeometry {
 	body := m.height - top - footerHeight - 1
 	g := sessionColumns(max(1, m.width-2), max(1, body))
+	if m.sessionsHome() {
+		prefs := m.home.prefs
+		if !m.home.prefsReady {
+			prefs.Right = homeHidden
+		}
+		g = homeSessionColumns(max(1, m.width-2), max(1, body), prefs)
+	}
 	g.top = top
 	return g
 }
@@ -850,6 +885,9 @@ func (m harborModel) renderSessionSecondaryLineIndented(s sessionView, row uiRow
 }
 
 func (m harborModel) sessionsLayout() uiPage {
+	if m.onSessionsHome() && m.homeBlocking() {
+		return m.homeOverlayLayout()
+	}
 	groups := m.bindSessionFrame()
 	if m.screen == "sessions-more" {
 		p := newUIPage(m.width, m.height)
@@ -877,6 +915,9 @@ func (m harborModel) sessionsLayout() uiPage {
 	g := m.sessionsGeometryFor(len(p.Lines), len(footer.Lines))
 	top, bodyH, leftW, split := g.top, g.body, g.left, g.split
 	left := newUIPage(leftW+2, bodyH)
+	home := m.onSessionsHome()
+	center := g.centerX()
+	batched := home && m.facets.batch.enabled
 	plan := m.frameIndex(groups, g.row)
 	totalLines, scrollTop := plan.total, plan.scroll(m, g)
 	var suffixes map[string]string
@@ -901,7 +942,7 @@ func (m harborModel) sessionsLayout() uiPage {
 	}
 	railReserve := 0
 	if totalLines > bodyH {
-		if split {
+		if split || g.rail > 0 || g.right > 0 {
 			railReserve = 1
 			if uiColumnNeedsRailGap(p.Width, leftW) {
 				railReserve = 2
@@ -920,7 +961,11 @@ func (m harborModel) sessionsLayout() uiPage {
 		if entry.isHeader {
 			if entry.top >= scrollTop && len(left.Lines) < bodyH {
 				bandPage.Lines = nil
-				bandPage.groupBand(entry.title, entry.meta)
+				title := entry.title
+				if home && entry.groupID == "stopped" {
+					title = "Stopped / unobserved"
+				}
+				bandPage.groupBand(title, entry.meta)
 				left.line(bandPage.Lines[0])
 			}
 			continue
@@ -932,7 +977,7 @@ func (m harborModel) sessionsLayout() uiPage {
 				lineW := max(1, leftW-railReserve)
 				firstHit := len(left.Hits)
 				left.hit(id, 1, y, lineW, 1)
-				row := m.sessionViewportRowStyle(left.Hits[firstHit:], top, id, "", entry.index)
+				row := m.sessionViewportRowStyle(left.Hits[firstHit:], top, center, id, "", entry.index)
 				left.line(m.renderSessionToggleLine(entry, row, lineW))
 			}
 			continue
@@ -946,6 +991,10 @@ func (m harborModel) sessionsLayout() uiPage {
 		foldID := "fold:" + s.ID
 		y := len(left.Lines)
 		lineW := max(1, leftW-railReserve)
+		gutter := 0
+		if batched && lineW > 4 {
+			gutter = 3
+		}
 		primary := entry.top >= scrollTop && y < bodyH
 		rendered := 0
 		if primary {
@@ -957,7 +1006,10 @@ func (m harborModel) sessionsLayout() uiPage {
 		}
 		firstHit := len(left.Hits)
 		if rendered > 0 {
-			if primary && entry.tree.Active && entry.tree.HasChildren {
+			if primary && gutter > 0 {
+				left.hit("home-check:"+s.ID, 1, y, gutter, 1)
+			}
+			if primary && gutter == 0 && entry.tree.Active && entry.tree.HasChildren {
 				foldOffset, foldW := treeFoldHitSpan(entry.tree)
 				if foldOffset < lineW {
 					if foldOffset > 0 {
@@ -979,27 +1031,56 @@ func (m harborModel) sessionsLayout() uiPage {
 				left.hit(id, 1, y, lineW, rendered)
 			}
 		}
-		row := m.sessionViewportRowStyle(left.Hits[firstHit:], top, id, foldID, entry.index)
+		row := m.sessionViewportRowStyle(left.Hits[firstHit:], top, center, id, foldID, entry.index)
+		var checked, padding string
+		if gutter > 0 {
+			marked := m.facets.marks[s.ID]
+			if g := m.facets.batch.finder; g != nil && g.dragged && g.span[s.ID] {
+				marked = true
+			}
+			row.selected = marked
+			switch {
+			case marked:
+				row.surface = facetMarkedTint
+			case row.hovered:
+				row.surface = facetHoverGray
+			}
+			checked = facetBatchGlyph(marked, !facetTaggable(s) || entry.match == sessionSearchAncestor)
+			padding = paint(row.style("label"), "   ")
+		}
 		if primary {
-			left.line(m.renderSessionPrimaryLine(entry, row, lineW, split, suffixes[s.ID]))
+			line := checked + m.renderSessionPrimaryLine(entry, row, lineW-gutter, split, suffixes[s.ID])
+			if row.surface != "" {
+				line = facetBatchSurface(line, lineW, row.selected, row.hovered)
+			}
+			left.line(line)
 		}
 		if secondary {
-			left.line(m.renderSessionSecondaryLineForEntry(entry, row, lineW))
+			left.line(padding + m.renderSessionSecondaryLineForEntry(entry, row, lineW-gutter))
 		}
 	}
 	for len(left.Lines) < bodyH {
 		left.line("")
 	}
-	if split {
+	if split || g.rail > 0 || g.right > 0 {
 		left.Width--
 		left.scrollRail(0, bodyH, totalLines, scrollTop)
 	}
 	for _, r := range left.Hits {
-		p.hit(r.ID, r.X, r.Y+top, r.W, r.H)
+		p.hit(r.ID, r.X+center-1, r.Y+top, r.W, r.H)
 	}
 	var right []string
-	wheel := uiWheelLayout{body: uiRect{X: 1, Y: top, W: m.width - 2, H: bodyH}, listStep: g.row}
-	if split {
+	wheel := uiWheelLayout{body: uiRect{X: center, Y: top, W: leftW, H: bodyH}, listStep: g.row}
+	var rail []string
+	if home {
+		rail, _ = m.homePanelLines(m.homeLeftContent(), 1, g.rail, bodyH, &p, 1, top)
+		right, wheel.detailMax = m.homeRightLines(g, &p)
+		if g.right > 0 {
+			wheel.body.W = m.width - center - 1
+			wheel.leftEnd, wheel.rightX = center+g.left, center+g.left+homePaneGap
+		}
+	} else if split {
+		wheel.body.W = m.width - 2
 		wheel.leftEnd, wheel.rightX = g.left+1, g.left+3
 		if row, ok := m.selectedRow(); ok {
 			if row.Kind == sessionRowToggle {
@@ -1014,7 +1095,24 @@ func (m harborModel) sessionsLayout() uiPage {
 		if i < len(left.Lines) {
 			l = left.Lines[i]
 		}
-		if split {
+		if home {
+			if g.rail > 0 {
+				r := ""
+				if i < len(rail) {
+					r = rail[i]
+				}
+				l = facetFit(r, g.rail) + fdColor("border", " │ ") + facetFit(l, leftW)
+			} else if g.right > 0 {
+				l = facetFit(l, leftW)
+			}
+			if g.right > 0 {
+				r := ""
+				if i < len(right) {
+					r = right[i]
+				}
+				l += fdColor("border", " │ ") + facetFit(r, g.right)
+			}
+		} else if split {
 			l = chromeText(l)
 			l += strings.Repeat(" ", max(0, leftW-ansi.StringWidth(l)))
 			if i < len(right) {
@@ -1023,10 +1121,22 @@ func (m harborModel) sessionsLayout() uiPage {
 		}
 		p.line(l)
 	}
-	if !split && totalLines > bodyH {
+	if !split && g.rail == 0 && g.right == 0 && totalLines > bodyH {
 		p.scrollRail(top, bodyH, totalLines, scrollTop)
 	}
 	notice, noticeRole := m.notice, "value"
+	if home && m.facets.batch.enabled {
+		d := m.facets
+		if preview := d.facetFinderPreviewStats(); preview != "" {
+			notice = preview
+		} else if d.note == "" {
+			inside := len(d.marked(m.homeVisibleRecords()))
+			notice = fmt.Sprintf("Batch · %d marked · %d visible · %d hidden", len(d.marks), inside, max(0, len(d.marks)-inside))
+		}
+	}
+	if home && m.facets.note != "" && (notice == "" || m.facets.batch.enabled && !m.facetFinderActive()) {
+		notice = m.facets.note
+	}
 	if notice == "" && m.releaseNotice != nil {
 		notice = m.releaseNotice.title() + " · ! details · ctrl+g dismiss"
 		noticeRole = "warn"
@@ -1072,7 +1182,7 @@ func (m harborModel) sessionsLayout() uiPage {
 	page := p.dockFooter(footer, m.height, 0)
 	page.ListStart, page.MaxScroll = scrollTop, max(0, totalLines-bodyH)
 	page.wheel = wheel
-	page.pointerHover = uiRect{X: 1, Y: top, W: max(1, leftW-railReserve), H: bodyH}
+	page.pointerHover = uiRect{X: center, Y: top, W: max(1, leftW-railReserve), H: bodyH}
 	if split {
 		for index := range page.Lines {
 			if index < top || index >= top+bodyH {
@@ -1083,7 +1193,7 @@ func (m harborModel) sessionsLayout() uiPage {
 	}
 	return page
 }
-func (m harborModel) sessionViewportRowStyle(hits []uiRect, top int, id, foldID string, index int) uiRowStyle {
+func (m harborModel) sessionViewportRowStyle(hits []uiRect, top, center int, id, foldID string, index int) uiRowStyle {
 	row := m.rowStyle(id, m.sessionCursorAt(index), false)
 	if m.mousePosition == nil {
 		row.hovered = row.hovered || foldID != "" && m.rowHover == foldID
@@ -1091,7 +1201,7 @@ func (m harborModel) sessionViewportRowStyle(hits []uiRect, top int, id, foldID 
 	}
 	row.hovered = false
 	for _, hit := range hits {
-		if hit.contains(m.mousePosition.X, m.mousePosition.Y-top) {
+		if hit.contains(m.mousePosition.X-center+1, m.mousePosition.Y-top) {
 			row.hovered = true
 			break
 		}
@@ -1107,6 +1217,9 @@ func (m harborModel) activateSessions(id string) (tea.Model, tea.Cmd) {
 	}
 	if strings.HasPrefix(id, "nav:") {
 		nav := strings.TrimPrefix(id, "nav:")
+		if m.sessionsHome() && m.facets.status == "Archived" {
+			m.facets.status, m.facets.activeRule = "", ""
+		}
 		m.archivedView = false
 		m.profileReturn = ""
 		m.scroll = 0
@@ -1127,6 +1240,9 @@ func (m harborModel) activateSessions(id string) (tea.Model, tea.Cmd) {
 		m.screen = "sessions"
 		switch nav {
 		case "profiles":
+			if m.sessionsHome() {
+				return m.updatePage(tea.KeyPressMsg{Code: 'p', Mod: tea.ModCtrl})
+			}
 			return m.updatePage(uiKey("p"))
 		case "settings":
 			return m.updatePage(uiKey(","))
@@ -1486,13 +1602,16 @@ func (m harborModel) updateSessionsUI(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 }
 
 func (m harborModel) sessionCursorAt(index int) bool {
-	return index == m.cursor && !m.selectionMissing && (m.searchFocus == "sessions" || m.uiFocus == "" || m.uiFocus == "list")
+	return index == m.cursor && !m.selectionMissing && (!m.onSessionsHome() || m.facets.pane == 1) && (m.searchFocus == "sessions" || m.uiFocus == "" || m.uiFocus == "list")
 }
 
 func (m harborModel) sessionsHelp() string {
 	lines := []string{"🚢 Sessions", "", "↑↓/jk select · ←→/hl tabs · / search", ""}
 	seen := map[string]bool{}
 	actions := append(m.sessionActions(false), m.sessionActions(true)...)
+	if m.sessionsHome() {
+		lines = append(lines, "1 Left · 2 Sessions · 3 Right · = Layout", "p Preview · F Filters · l Saved lenses · f Folders · w Journal · T Tags · B Basket", "b Batch · Space Mark · Shift+↑↓ Range · drag to preview", "x Review only visible marks when in batch · Ctrl+R Receipt", "Ctrl+P Profiles · ←→ tabs · C Clear filters", "")
+	}
 	if !m.archivedView {
 		actions = append(actions,
 			uiAction{ID: "pin", Key: "P", Label: "Pin / Unpin"},

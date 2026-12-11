@@ -2,18 +2,6 @@ package main
 
 import tea "charm.land/bubbletea/v2"
 
-func runFacetDesk() error {
-	m := newHarborModel(appService)
-	m.facets = newFacetDesk()
-	m.facets.loading = true
-	m.screen = "facet-desk"
-	m.releaseNoticeCheck = m.facets.loadCmd()
-	defer m.cancelRefresh()
-	p, close := newCoalescedTeaProgram(m)
-	defer close()
-	_, err := p.Run()
-	return err
-}
 func fdKey(s string) tea.KeyPressMsg {
 	switch s {
 	case "up":

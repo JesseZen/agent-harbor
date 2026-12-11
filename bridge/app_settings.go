@@ -1238,6 +1238,7 @@ func runSettingsApp() error {
 	settings := result.(settingsModel)
 	if settings.nav != "" {
 		m := newHarborModel(appService)
+		m.enableSessionsHome()
 		defer m.cancelRefresh()
 		m.screen = settings.nav
 		if m.screen == "profiles" {

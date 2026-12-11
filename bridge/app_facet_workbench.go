@@ -143,6 +143,10 @@ func (d *facetDesk) snapshotLayout(meta workbenchIndex) {
 }
 
 func (d *facetDesk) startFoldersMove(to string, vis []sessionView) {
+	if d.isBatchLayout() && !d.batch.enabled {
+		d.note = "Enter batch mode to file marked sessions"
+		return
+	}
 	if to == workbenchFolderUnfiled {
 		to = ""
 	}
@@ -255,6 +259,10 @@ func (m harborModel) workbenchModalKeys(key string) (tea.Model, tea.Cmd) {
 	case "journal":
 		switch key {
 		case "a":
+			if d.isBatchLayout() && !d.batch.enabled {
+				d.note = "Enter batch mode to save marked sessions"
+				break
+			}
 			d.start("journal-add", "", d.list(m.sessions))
 		case "d":
 			if chosen.key != "" {
@@ -265,7 +273,7 @@ func (m harborModel) workbenchModalKeys(key string) (tea.Model, tea.Cmd) {
 			for i, row := range d.present(d.list(m.sessions)) {
 				if row.ID == chosen.key && facetTaggable(row) {
 					index = i
-					if key != "enter" {
+					if key != "enter" && (!d.isBatchLayout() || d.batch.enabled) {
 						if d.marks[row.ID] {
 							delete(d.marks, row.ID)
 						} else {

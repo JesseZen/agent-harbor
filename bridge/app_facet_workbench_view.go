@@ -205,6 +205,19 @@ func (m harborModel) modalWorkbenchLines(w, h int) []string {
 		keys, empty = "Enter jump   Space mark in view   a add   d remove", "Nothing saved. Use a to save visible marks for later."
 		items = d.journalEntries(m.sessions)
 	default:
+		if d.isBatchLayout() {
+			return []string{fdStrong("section", "FACET DESK · KEYBOARD & MOUSE"), "",
+				"b          Batch mode; b/Esc leave without changes",
+				"Enter      Open focused session outside batch",
+				"Click      Focus the row; click its box to toggle",
+				"Space      Toggle the focused row in batch",
+				"Shift+↑↓   Select range; hidden rows never enter",
+				"Shift-click if your terminal forwards Shift",
+				"Alt-click  Toggle in xterm; Cmd depends on terminal",
+				"x          Inspect exact visible marks before removal",
+				"l / f / w  Lenses / folders / journal",
+				"s Settings   / search   p preview   Esc Return"}
+		}
 		return []string{fdStrong("section", "SESSIONS WORKBENCH"), "", "1–3 / Tab    Focus lenses, sessions, basket", "Space        Mark by stable ID (cursor is not a mark)", "x            Review the visible marked records", "l / f / w    Smart lenses / folders / work journal", "s            Settings · choose a layout", "p            Toggle focused read-only preview", "P            Open focused read-only preview", "R            Reload organization data", "Esc          Return"}
 	}
 	lines := []string{fdStrong("section", title), fdColor("label", sub), fdRule(w)}
@@ -237,7 +250,10 @@ func (d *facetDesk) listLines(rows []sessionView) (lines []workbenchListLine, fo
 	prev := ""
 	at := d.anchored(rows)
 	for i, row := range rows {
-		group := facetClass(row)
+		group := ""
+		if d.layout == workbenchLayoutInbox {
+			group = facetClass(row)
+		}
 		if d.layout == workbenchLayoutInbox && group != prev {
 			lines = append(lines, workbenchListLine{row: -1, group: group})
 		}

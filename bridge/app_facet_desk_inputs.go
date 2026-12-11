@@ -133,6 +133,9 @@ func (m harborModel) facetClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 		}
 	case 1:
 		vis := d.present(d.list(m.sessions))
+		if d.isBatchLayout() {
+			return m.facetBatchClick(vis, m.facetRowTarget(vis, msg.X, msg.Y), msg.Mod)
+		}
 		rows, cur := d.listLines(vis)
 		lo, hi := fdWindow(cur, len(rows), max(1, g.body-2))
 		at := lo + line - 2
@@ -147,6 +150,9 @@ func (m harborModel) facetClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case 2:
+		if d.isBatchLayout() && !d.batch.enabled {
+			return m, nil
+		}
 		if !g.compact && prev != 2 && (d.layout == workbenchLayoutLens || d.layout == workbenchLayoutInbox || d.layout == workbenchLayoutJournal || d.previewWanted()) {
 			return m, nil
 		}

@@ -76,6 +76,14 @@ func (m harborModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		next, cmd = m.updatePage(msg)
 	}
 	model := next.(harborModel)
+	if model.screen == "sessions" && model.facets != nil && model.facets.batch.singleReturn {
+		model.facets.batch.singleReturn = false
+		model.screen = "facet-desk"
+		if model.notice != "" {
+			model.facets.note = model.notice
+			model.notice = ""
+		}
+	}
 	if model.screen == "sessions" && model.settings == nil && !model.servicePending && !model.suspended {
 		model.prepareStructure()
 	} else {
@@ -140,6 +148,10 @@ func (m harborModel) updatePage(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.facetWheel(k)
 		case tea.MouseClickMsg:
 			return m.facetClick(k)
+		case tea.MouseMotionMsg:
+			if m.facets.isBatchLayout() {
+				return m.facetHover(k)
+			}
 		}
 	}
 

@@ -121,7 +121,7 @@ func (d *facetDesk) railLines(opts []facetOpt, w, h int) []string {
 	}
 	return l
 }
-func (d *facetDesk) resultLines(vis []sessionView, w, h int) []string {
+func (d *facetDesk) resultLines(vis []sessionView, w, h int, hoverID string) []string {
 	title := "Sessions"
 	if d.layout == workbenchLayoutInbox {
 		title = "Status lanes"
@@ -131,6 +131,8 @@ func (d *facetDesk) resultLines(vis []sessionView, w, h int) []string {
 		return append(l, "", "  No matches.", "  c Clear lenses")
 	}
 	col := w >= 51
+	experimental := d.isBatchLayout()
+	batch := experimental && d.batch.enabled
 	rows, focus := d.listLines(vis)
 	lo, hi := fdWindow(focus, len(rows), max(1, h-2))
 	for i := lo; i < hi; i++ {
@@ -140,39 +142,74 @@ func (d *facetDesk) resultLines(vis []sessionView, w, h int) []string {
 			continue
 		}
 		row := vis[t.row]
+		focused := d.pane == 1 && i == focus
 		first := i == 0 || rows[i-1].row != t.row
 		status := fdCat(facetClass(row))
+		if !experimental {
+			if !first {
+				detail := facetProject(row) + " · " + facetID(row.ID)
+				if !col {
+					detail += " · " + ansi.Strip(status)
+				}
+				var labels []string
+				for _, tag := range d.tags[row.ID] {
+					labels = append(labels, fdShownTag(tag))
+				}
+				l = append(l, "      "+fdColor("label", detail)+" "+strings.Join(labels, " "))
+				continue
+			}
+			mark := fdMark(d.marks[row.ID])
+			if !facetTaggable(row) {
+				mark = fdColor("muted", " · ")
+			}
+			name := facetTitle(row)
+			if focused {
+				name = fdStrong("text", name)
+			}
+			lead := fdCursor(focused) + mark + " "
+			if col {
+				l = append(l, lead+facetFit(name, w-20)+" "+status)
+			} else {
+				l = append(l, lead+facetFit(name, w-6))
+			}
+			continue
+		}
+		marked := batch && d.marks[row.ID]
+		hover := hoverID == row.ID
 		if !first {
 			detail := facetProject(row) + " · " + facetID(row.ID)
 			if !col {
 				detail += " · " + ansi.Strip(status)
 			}
-			labels := []string{}
+			var labels []string
 			for _, tag := range d.tags[row.ID] {
 				labels = append(labels, fdShownTag(tag))
 			}
-			l = append(l, "      "+fdColor("label", detail)+" "+strings.Join(labels, " "))
+			indent := 2
+			if batch {
+				indent = 6
+			}
+			l = append(l, facetBatchSurface(strings.Repeat(" ", indent)+facetBatchSecondary(detail, marked || hover)+" "+strings.Join(labels, " "), w, marked, hover))
 			continue
 		}
-		mark := fdMark(d.marks[row.ID])
-		if !facetTaggable(row) {
-			mark = fdColor("muted", " · ")
+		lead := facetBatchCursor(focused)
+		if batch {
+			lead += facetBatchGlyph(marked, !facetTaggable(row)) + " "
 		}
-		focused := d.pane == 1 && i == focus
-		name := facetTitle(row)
-		if focused {
-			name = fdStrong("text", name)
-		}
-		lead := fdCursor(focused) + mark + " "
+		name := facetBatchName(facetTitle(row), marked, focused)
+		available := w - ansi.StringWidth(lead)
+		line := lead + facetFit(name, available)
 		if col {
-			l = append(l, lead+facetFit(name, w-20)+" "+status)
-		} else {
-			l = append(l, lead+facetFit(name, w-6))
+			line = lead + facetFit(name, available-14) + " " + status
 		}
+		l = append(l, facetBatchSurface(line, w, marked, hover))
 	}
 	return l
 }
 func (d *facetDesk) basketLines(all, vis []sessionView, w, h int) []string {
+	if d.isBatchLayout() && !d.batch.enabled {
+		return []string{fdPane(2, "Basket", 0, d.pane == 2, w), fdRule(w), fdColor("label", "Selection is off."), "", fdStrong("brand", "b") + fdColor("label", "  Enter batch mode")}
+	}
 	picked := d.marked(all)
 	visible := d.marked(vis)
 	vset := map[string]bool{}
@@ -244,6 +281,7 @@ func (m harborModel) facetView() string {
 	all := m.sessions
 	visible := d.list(all)
 	vis := d.present(visible)
+	hoverID := m.facetHoverID(vis)
 	opts := d.opts(all)
 	inside := len(d.marked(visible))
 	top := []string{
@@ -310,7 +348,7 @@ func (m harborModel) facetView() string {
 			case 0:
 				cols = [][]string{d.railLines(opts, w, g.body)}
 			case 1:
-				cols = [][]string{d.resultLines(vis, w, g.body)}
+				cols = [][]string{d.resultLines(vis, w, g.body, hoverID)}
 			case 2:
 				cols = [][]string{d.basketLines(all, visible, w, g.body)}
 			}
@@ -324,7 +362,7 @@ func (m harborModel) facetView() string {
 					right = d.workbenchFeaturePane(all, visible, g.c, g.body)
 				}
 			}
-			cols = [][]string{d.railLines(opts, g.a, g.body), d.resultLines(vis, g.b, g.body), right}
+			cols = [][]string{d.railLines(opts, g.a, g.body), d.resultLines(vis, g.b, g.body, hoverID), right}
 			widths = []int{g.a, g.b, g.c}
 		}
 		for y := 0; y < g.body; y++ {
@@ -338,10 +376,29 @@ func (m harborModel) facetView() string {
 			}
 			top = append(top, strings.Join(sl, fdColor("border", " │ ")))
 		}
-		top = append(top, fdRule(w), fdStrong("brand", fmt.Sprintf("%d marked", len(d.marks)))+fdColor("label", fmt.Sprintf("  /  %d visible · %d hidden", inside, max(0, len(d.marks)-inside))))
+		top = append(top, fdRule(w))
+		if d.isBatchLayout() {
+			if d.batch.enabled {
+				top = append(top, batchMarkStatus(len(d.marks), inside, w))
+			} else {
+				top = append(top, fdStrong("brand", "b")+" "+fdColor("label", "Batch selection"))
+			}
+		} else {
+			top = append(top, fdStrong("brand", fmt.Sprintf("%d marked", len(d.marks)))+fdColor("label", fmt.Sprintf("  /  %d visible · %d hidden", inside, max(0, len(d.marks)-inside))))
+		}
 		if d.editor != "" {
 			n := map[string]string{"find": "Search", "tag": "Add label", "untag": "Remove label", "rule-create": "Name saved lens", "folder-create": "Name new folder"}[d.editor]
 			top = append(top, fdStrong("brand", n+" › ")+cleanUI(d.draft)+"▏", fdColor("label", "Enter Apply / review   Esc Cancel"))
+		} else if d.isBatchLayout() {
+			if d.batch.enabled {
+				top = append(top, fdColor("text", "Space toggle   Shift+↑↓ range   x review"),
+					fdColor("label", "b/Esc exit batch   / search   t/T tags"),
+					fdColor("label", "1–3 panes   c clear   ? help"))
+			} else {
+				top = append(top, fdColor("text", "Enter open   / search   p preview"),
+					fdColor("label", "l lenses   f folders   w journal"),
+					fdColor("label", "s Settings   1–3 panes   c clear   ? help"))
+			}
 		} else {
 			top = append(top, fdColor("text", "Space mark   x review   / search   t/T tags"),
 				fdColor("label", "l lenses   f folders   w journal   p preview"),
@@ -350,7 +407,11 @@ func (m harborModel) facetView() string {
 		if d.loading {
 			top = append(top, fdColor("label", "Loading organization data…"))
 		} else if d.note != "" {
-			top = append(top, fdColor("warn", cleanUI(d.note)))
+			if d.isBatchLayout() && d.batch.enabled {
+				top = append(top, facetBatchNotice(d.note)...)
+			} else {
+				top = append(top, fdColor("warn", cleanUI(d.note)))
+			}
 		}
 	}
 	lines := make([]string, hh)

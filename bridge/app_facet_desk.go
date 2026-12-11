@@ -18,6 +18,7 @@ import (
 // Facet desk is a separate Sessions view. Marks live only in memory. Human
 // labels are per-record organization, never a source of record identity.
 type facetDesk struct {
+	batch                                                       facetBatchUI
 	layout                                                      workbenchLayout
 	previewOverride                                             *bool
 	previewOpen                                                 bool
@@ -658,10 +659,23 @@ func (m harborModel) facetKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	visible := d.list(m.sessions)
 	vis := d.present(visible)
 	opts, basket := d.opts(m.sessions), d.marked(m.sessions)
+	batchLayout := d.isBatchLayout()
+	if batchLayout && !d.batch.enabled {
+		basket = nil
+	}
 	d.reanchor(vis)
 	d.rail, d.tray = facetClamp(d.rail, len(opts)), facetClamp(d.tray, len(basket))
 	switch key {
+	case "b":
+		if batchLayout {
+			d.toggleBatch(vis)
+		}
 	case "esc":
+		if batchLayout && d.batch.enabled {
+			d.toggleBatch(vis)
+			return m, nil
+		}
+		d.batch.hoverID = ""
 		m.screen = "sessions"
 	case "s":
 		settings := m.openSettingsModel()
@@ -673,6 +687,16 @@ func (m harborModel) facetKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		d.pane = (d.pane + 2) % 3
 	case "1", "2", "3":
 		d.pane = int(key[0] - '1')
+	case "shift+up", "shift+down":
+		if batchLayout && d.batch.enabled && d.pane == 1 && len(vis) > 0 {
+			delta := 1
+			if key == "shift+up" {
+				delta = -1
+			}
+			to := facetClamp(d.at+delta, len(vis))
+			d.at, d.focusID = to, vis[to].ID
+			d.markBatchRange(vis, to)
+		}
 	case "j", "down", "k", "up", "home", "end", "pgdown", "pgup":
 		idx, n := &d.at, len(vis)
 		if d.pane == 0 {
@@ -699,6 +723,9 @@ func (m harborModel) facetKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		*idx = facetClamp(i, n)
 		if d.pane == 1 && n > 0 {
 			d.focusID = vis[d.at].ID
+			if batchLayout && d.batch.enabled {
+				d.setBatchAnchor(vis, d.at)
+			}
 		}
 	case "enter", "space", " ":
 		switch {
@@ -708,6 +735,19 @@ func (m harborModel) facetKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			d.note = ""
 		case d.pane == 1 && len(vis) > 0:
 			s := vis[d.at]
+			if batchLayout {
+				if !d.batch.enabled {
+					if key == "enter" && !d.loading {
+						return m.inspectFacetRow(s)
+					}
+					return m, nil
+				}
+				if key == "enter" {
+					return m, nil
+				}
+				d.markBatchOne(vis, d.at)
+				return m, nil
+			}
 			if d.marks[s.ID] {
 				delete(d.marks, s.ID)
 				d.note = ""
@@ -726,7 +766,11 @@ func (m harborModel) facetKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		d.editor, d.draft, d.note = "find", d.query, ""
 	case "c":
 		d.apply(opts[0])
-		d.note = "Filters cleared · marks unchanged"
+		if batchLayout && !d.batch.enabled {
+			d.note = "Filters cleared"
+		} else {
+			d.note = "Filters cleared · marks unchanged"
+		}
 	case "r":
 		if d.receipt != nil {
 			d.receiptAt = 0
@@ -740,10 +784,18 @@ func (m harborModel) facetKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, d.loadCmd()
 		}
 	case "x":
+		if batchLayout && !d.batch.enabled {
+			d.note = "Press b to enter batch mode first"
+			break
+		}
 		if !d.loading {
 			d.start("delete", "", visible)
 		}
 	case "t", "T":
+		if batchLayout && !d.batch.enabled {
+			d.note = "Press b to enter batch mode first"
+			break
+		}
 		if d.loading {
 			break
 		}

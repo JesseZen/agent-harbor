@@ -880,30 +880,7 @@ func (h harborService) SaveSessionAGYOptions(expected sessionView, options agyOp
 	if !canEditAGYOptions(expected) {
 		return errors.New("only stopped, Profile-bound Antigravity sessions can change options")
 	}
-	if err := options.validate(expected.CLI, true); err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	return h.WithProfileClient(ctx, profileClientRequest{*expected.Profile}, profileConfig, func(profileClientScope) error {
-		lock, err := lockSession(expected.ID)
-		if err != nil {
-			return err
-		}
-		defer lock.Close()
-		if err := validateLaunchState(expected.session); err != nil {
-			return err
-		}
-		return withSessions(func(records []session) ([]session, error) {
-			for index := range records {
-				if records[index].ID == expected.ID && sameSession(records[index], expected.session) {
-					records[index].AGYOptions = options.saved()
-					return records, nil
-				}
-			}
-			return nil, errors.New("session changed; review it again")
-		})
-	})
+	return h.saveSessionOptionsDirect(expected.session, sessionOptionsEdit{AGY: &options})
 }
 
 func formatAGYObservedModelMode(snap *agyStatusSnapshot) string {

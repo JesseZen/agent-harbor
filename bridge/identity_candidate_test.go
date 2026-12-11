@@ -2,7 +2,9 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"os/exec"
@@ -12,6 +14,61 @@ import (
 	"testing"
 	"time"
 )
+
+// Older state-machine fixtures script the CLI envelope. The production
+// transport is exercised separately by the owned socket fixtures.
+func fixturePaneIdentity(ctx context.Context, _, pane, _ string) (*herdrIdentity, error) {
+	request, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(request, os.Getenv("HERDR_BIN_PATH"), "pane", "get", pane).Output()
+	if err != nil {
+		return nil, err
+	}
+	var response struct {
+		Result struct {
+			Pane struct {
+				ID       string         `json:"pane_id"`
+				Identity *herdrIdentity `json:"agent_session"`
+			} `json:"pane"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(out, &response); err != nil {
+		return nil, err
+	}
+	if response.Result.Pane.ID != "" && response.Result.Pane.ID != pane {
+		return nil, errPaneAssociation
+	}
+	return response.Result.Pane.Identity, nil
+}
+
+func TestPaneIdentityChecksOwnedSocketInstance(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "workspace")
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", root)
+	server := startFakeHerdrServer(t, root)
+	id := socketIdentity(server.socket)
+	got, err := paneIdentity(t.Context(), server.socket, "w1:p1", id)
+	if err != nil || got != nil {
+		t.Fatalf("empty native reference should establish the pane baseline: %v / %v", got, err)
+	}
+	if _, err := paneIdentity(t.Context(), server.socket, "wrong-pane", id); !errors.Is(err, errPaneNotFound) {
+		t.Fatalf("missing pane was treated as an empty native reference: %v", err)
+	}
+	foreign := startFakeHerdrServer(t, filepath.Join(t.TempDir(), "foreign"))
+	if _, err := paneIdentity(t.Context(), foreign.socket, "w1:p1", socketIdentity(foreign.socket)); err == nil {
+		t.Fatal("foreign Herdr socket was accepted")
+	}
+	if err := os.Rename(server.socket, server.socket+".old"); err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := net.Listen("unix", server.socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replacement.Close()
+	if _, err := paneIdentity(t.Context(), server.socket, "w1:p1", id); !errors.Is(err, errPaneAssociation) {
+		t.Fatalf("socket replacement did not invalidate old evidence: %v", err)
+	}
+}
 
 func TestCandidateShortSessionUsesOfficialFinalReport(t *testing.T) {
 	b := newTestBridge(t)
@@ -222,9 +279,26 @@ func TestCandidateVerifiedInWindowSwitchFollowsAndRecordsHistory(t *testing.T) {
 	if len(gotB.Conversation.History) != 1 || gotB.Conversation.History[0].From.Value != idA || gotB.Conversation.History[0].To.Value != idB {
 		t.Fatalf("switch A->B history missing: %+v", gotB.Conversation.History)
 	}
+	if gotB.LastActivityAt != nil {
+		t.Fatal("changing the conversation incorrectly counted as a user message")
+	}
+	activityAt := time.Now().UTC()
+	rollout := filepath.Join(gotB.CodexHome, "sessions", "rollout-fixture-"+idB+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(rollout), 0700); err != nil {
+		t.Fatal(err)
+	}
+	lines := `{"type":"session_meta","payload":{"id":"` + idB + `"}}` + "\n" +
+		`{"type":"event_msg","timestamp":"` + activityAt.Format(time.RFC3339Nano) + `","payload":{"type":"user_message"}}` + "\n"
+	if err := os.WriteFile(rollout, []byte(lines), 0600); err != nil {
+		t.Fatal(err)
+	}
+	wait(func(s session) bool { return s.LastActivityAt != nil && s.LastActivityAt.Equal(activityAt) })
 
 	writeReport(idC)
 	gotC := wait(func(s session) bool { return s.CodexSessionID == idC && s.Recovery == "ready" })
+	if gotC.LastActivityAt == nil || !gotC.LastActivityAt.Equal(activityAt) || gotC.MetadataUpdatedAt != nil {
+		t.Fatal("a conversation switch replaced the previous user activity or edited metadata")
+	}
 	if len(gotC.Conversation.History) != 2 || gotC.Conversation.History[1].From.Value != idB || gotC.Conversation.History[1].To.Value != idC {
 		t.Fatalf("switch B->C history missing: %+v", gotC.Conversation.History)
 	}
@@ -243,6 +317,7 @@ func TestCandidateVerifiedInWindowSwitchFollowsAndRecordsHistory(t *testing.T) {
 
 func TestCandidateDuplicateActiveConversationMarksConflict(t *testing.T) {
 	b := newTestBridge(t)
+	seedLegacySessionStore(t, filepath.Join(b.root, "bridge"))
 	if out, err := b.command("sessions"); err != nil {
 		t.Fatal(out, err)
 	}
@@ -306,6 +381,7 @@ func TestCandidateDuplicateActiveConversationMarksConflict(t *testing.T) {
 
 func TestCandidateStopWaitsForFinalExitBookkeeping(t *testing.T) {
 	b := newTestBridge(t)
+	seedLegacySessionStore(t, filepath.Join(b.root, "bridge"))
 	if out, err := b.command("sessions"); err != nil {
 		t.Fatal(out, err)
 	}
@@ -440,6 +516,7 @@ else echo '{"result":{"pane":{}}}'; fi
 
 func TestCandidateRepeatedOfficialObservationPreservesStopApproval(t *testing.T) {
 	b := newTestBridge(t)
+	seedLegacySessionStore(t, filepath.Join(b.root, "bridge"))
 	if out, err := b.command("sessions"); err != nil {
 		t.Fatal(out, err)
 	}
@@ -522,6 +599,7 @@ esac
 
 func TestCandidateResumePreservesVerifiedIdentityWithoutHookReport(t *testing.T) {
 	b := newTestBridge(t)
+	seedLegacySessionStore(t, filepath.Join(b.root, "bridge"))
 	if out, err := b.command("sessions"); err != nil {
 		t.Fatal(out, err)
 	}

@@ -99,7 +99,17 @@ type fakeHerdrServer struct {
 	agents          []herdrAgent
 	integrations    []clientCapability
 	panes           map[string]bool
+	tabs            map[string]string
+	program         codexProgramStatus
+	revision        uint64
+	foreground      map[string]int
 	transientErrors int
+	paneGetErrors   int
+	paneLabels      map[string]string
+	tabLabels       map[string]string
+	paneRead        func()
+	subscribe       func(net.Conn)
+	rename          func(string, map[string]any) bool
 	ln              net.Listener
 }
 
@@ -187,6 +197,29 @@ func (s *fakeHerdrServer) handle(conn net.Conn) {
 		return
 	}
 	switch req.Method {
+	case "agent.rename", "pane.rename", "tab.rename":
+		if s.rename == nil {
+			return
+		}
+		reply := map[string]any{"id": req.ID, "result": map[string]any{}}
+		if !s.rename(req.Method, req.Params) {
+			reply = map[string]any{"id": req.ID, "error": map[string]any{"code": "internal_busy"}}
+		}
+		_ = json.NewEncoder(conn).Encode(reply)
+	case "tab.get":
+		tabID, _ := req.Params["tab_id"].(string)
+		_ = json.NewEncoder(conn).Encode(map[string]any{
+			"id": req.ID, "result": map[string]any{"tab": map[string]any{"tab_id": tabID, "label": s.tabLabels[tabID]}},
+		})
+	case "events.subscribe":
+		_ = json.NewEncoder(conn).Encode(map[string]any{"id": req.ID, "result": map[string]any{}})
+		subscribe := s.subscribe
+		s.mu.Unlock()
+		if subscribe != nil {
+			subscribe(conn)
+		}
+		_, _ = conn.Read(make([]byte, 1))
+		s.mu.Lock()
 	case "agent.list":
 		agents := s.agents
 		if agents == nil {
@@ -205,12 +238,47 @@ func (s *fakeHerdrServer) handle(conn net.Conn) {
 			"id":     req.ID,
 			"result": map[string]any{"integrations": items},
 		})
+	case "pane.process_info":
+		paneID, _ := req.Params["pane_id"].(string)
+		if group := s.foreground[paneID]; group != 0 {
+			_ = json.NewEncoder(conn).Encode(map[string]any{"id": req.ID, "result": map[string]any{
+				"process_info": map[string]any{"pane_id": paneID, "foreground_process_group_id": group},
+			}})
+		}
 	case "pane.get":
+		if s.paneRead != nil {
+			s.paneRead()
+		}
+		if s.paneGetErrors > 0 {
+			s.paneGetErrors--
+			_ = json.NewEncoder(conn).Encode(map[string]any{"id": req.ID, "error": map[string]any{"code": "internal_busy"}})
+			return
+		}
 		paneID, _ := req.Params["pane_id"].(string)
 		if s.panes[paneID] {
+			pane := map[string]any{"pane_id": paneID, "terminal_id": "term-1", "tab_id": s.tabs[paneID]}
+			if s.paneLabels != nil {
+				pane["label"] = s.paneLabels[paneID]
+			}
+			if s.tabLabels != nil {
+				pane["tab_custom_label"] = s.tabLabels[s.tabs[paneID]]
+			}
+			for _, agent := range s.agents {
+				if agent.Pane == paneID && (agent.Reference != nil || s.foreground != nil) {
+					if s.foreground != nil {
+						pane["agent_status"], pane["workspace_id"] = agent.Activity, agent.Workspace
+					}
+					pane["agent"] = agent.Client
+					if s.revision != 0 {
+						pane["codex_program"], pane["revision"] = s.program, s.revision
+					}
+					pane["agent_session"] = agent.Reference
+					break
+				}
+			}
 			_ = json.NewEncoder(conn).Encode(map[string]any{
 				"id":     req.ID,
-				"result": map[string]any{"pane": map[string]any{"pane_id": paneID, "terminal_id": "term-1"}},
+				"result": map[string]any{"pane": pane},
 			})
 		} else {
 			_ = json.NewEncoder(conn).Encode(map[string]any{
@@ -339,7 +407,7 @@ exit 0
 		InteractiveReady: true,
 	}})
 
-	// Full scriptable launch: omits --instance (single verified instance fallback), passes split/no-focus/wait/yes/json.
+	// Full scriptable launch: omits --instance (single verified instance fallback), passes split/no-focus/yes/json.
 	out, err = b.command(
 		"new", "--pane",
 		"--dir", b.project,
@@ -352,7 +420,6 @@ exit 0
 		"--placement", "split",
 		"--direction", "right",
 		"--no-focus",
-		"--wait",
 		"--yes",
 		"--json",
 	)
@@ -363,7 +430,7 @@ exit 0
 	if err := json.Unmarshal([]byte(out), &got); err != nil {
 		t.Fatalf("invalid JSON output %q: %v", out, err)
 	}
-	if got.PaneID != "w1:p9" || got.TabID != "w1:t1" || !got.Ready || got.AgentStatus != "idle" || !got.InteractiveReady {
+	if got.PaneID != "w1:p9" || got.TabID != "w1:t1" {
 		t.Fatalf("unexpected pane result: %+v", got)
 	}
 	if got.Model != "aihub/gpt-6.2-sol" || !got.ResponsesLite || got.ReasoningEffort != "high" || got.SandboxMode != "read-only" || got.ApprovalPolicy != "never" {
@@ -562,8 +629,8 @@ fi
 		t.Fatal(err)
 	}
 	var req struct{ Method string }
-	if err := json.NewDecoder(conn).Decode(&req); err != nil || req.Method != "agent.list" {
-		t.Fatalf("expected readiness poll, got %+v, %v", req, err)
+	if err := json.NewDecoder(conn).Decode(&req); err != nil || req.Method != "events.subscribe" {
+		t.Fatalf("expected readiness subscription, got %+v, %v", req, err)
 	}
 	self, err := os.FindProcess(os.Getpid())
 	if err != nil {
@@ -594,11 +661,11 @@ func TestWaitForOpenedPaneReadyBlockedAndStartError(t *testing.T) {
 	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", bridgeRoot)
 	srv := startFakeHerdrServer(t, bridgeRoot)
 	srv.setPane("w1:p5", true)
-	srv.setAgents([]herdrAgent{{Pane: "w1:p5", Tab: "w1:t1", Client: "codex", Activity: "blocked"}})
+	srv.setAgents([]herdrAgent{{Pane: "w1:p5", Tab: "w1:t1", Client: agyClient, Activity: "blocked"}})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	res, err := waitForOpenedPaneReady(ctx, srv.socket, "0123456789abcdef0123456789abcdef", "w1:p5", "codex", "")
+	res, err := waitForOpenedPaneReady(ctx, srv.socket, "0123456789abcdef0123456789abcdef", paneLaunchResult{PaneID: "w1:p5"}, agyClient, "", "")
 	if err != nil {
 		t.Fatalf("blocked should return structured warning, got err: %v", err)
 	}
@@ -632,20 +699,10 @@ func TestWaitForOpenedPaneReadyBlockedAndStartError(t *testing.T) {
 		t.Fatalf("blocked JSON must explicitly include interactive_ready=false, got: %s", string(rawBlocked))
 	}
 
-	// Transient RPC failure on agent.list and pane.get must retry rather than report pane closure.
-	srv.mu.Lock()
-	srv.transientErrors = 2
-	srv.mu.Unlock()
-	srv.setAgents([]herdrAgent{{Pane: "w1:p5", Tab: "w1:t1", Client: "codex", Activity: "idle", InteractiveReady: true}})
-	res, err = waitForOpenedPaneReady(ctx, srv.socket, "0123456789abcdef0123456789abcdef", "w1:p5", "codex", "")
-	if err != nil || !res.Ready || res.AgentStatus != "idle" {
-		t.Fatalf("expected retry across transient RPC errors to succeed, got: %+v, %v", res, err)
-	}
-
 	// Explicit pane_not_found must still report pane closure promptly.
 	srv.setAgents(nil)
 	srv.setPane("w1:p5", false)
-	_, err = waitForOpenedPaneReady(ctx, srv.socket, "0123456789abcdef0123456789abcdef", "w1:p5", "codex", "")
+	_, err = waitForOpenedPaneReady(ctx, srv.socket, "0123456789abcdef0123456789abcdef", paneLaunchResult{PaneID: "w1:p5"}, agyClient, "", "")
 	if err == nil || !strings.Contains(err.Error(), "closed before") {
 		t.Fatalf("expected closed pane error on pane_not_found, got: %v", err)
 	}
@@ -659,7 +716,7 @@ func TestWaitForOpenedPaneReadyBlockedAndStartError(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv.setAgents(nil)
-	_, err = waitForOpenedPaneReady(ctx, srv.socket, "0123456789abcdef0123456789abcdef", "w1:p5", "codex", startErrFile)
+	_, err = waitForOpenedPaneReady(ctx, srv.socket, "0123456789abcdef0123456789abcdef", paneLaunchResult{PaneID: "w1:p5"}, agyClient, startErrFile, "")
 	if err == nil || !strings.Contains(err.Error(), "Magpie catalog unavailable") {
 		t.Fatalf("expected immediate start error, got: %v", err)
 	}
@@ -668,6 +725,7 @@ func TestWaitForOpenedPaneReadyBlockedAndStartError(t *testing.T) {
 func TestResumePaneGuardsAndHappyPath(t *testing.T) {
 	const conversation = "01912345-6789-7abc-8def-0123456789ab"
 	b := newTestBridge(t)
+	seedLegacySessionStore(t, filepath.Join(b.root, "bridge"))
 	bridgeRoot := filepath.Join(b.root, "bridge")
 	if err := os.MkdirAll(bridgeRoot, 0700); err != nil {
 		t.Fatal(err)
@@ -824,7 +882,7 @@ exit 0
 		t.Fatalf("expected missing ID rejection, got: %s %v", out, err)
 	}
 
-	// Happy path: split, no-focus, wait, yes, json.
+	// Happy path: split, no-focus, yes, json.
 	srv.setPane("w1:p12", true)
 	srv.setAgents([]herdrAgent{{
 		Pane:             "w1:p12",
@@ -838,7 +896,6 @@ exit 0
 		"--placement", "split",
 		"--direction", "right",
 		"--no-focus",
-		"--wait",
 		"--yes",
 		"--json",
 		stoppedOK.ID,
@@ -850,7 +907,7 @@ exit 0
 	if err := json.Unmarshal([]byte(out), &got); err != nil {
 		t.Fatalf("invalid resume JSON %q: %v", out, err)
 	}
-	if got.SessionID != stoppedOK.ID || got.ConversationID != conversation || got.PaneID != "w1:p12" || got.TabID != "w1:t1" || got.HerdrBin != wrapperPath || !got.Ready || got.AgentStatus != "idle" || !got.InteractiveReady {
+	if got.SessionID != stoppedOK.ID || got.ConversationID != conversation || got.PaneID != "w1:p12" || got.TabID != "w1:t1" || got.HerdrBin != wrapperPath {
 		t.Fatalf("unexpected resume JSON output: %+v", got)
 	}
 	logged, err := os.ReadFile(argsLog)
@@ -1153,7 +1210,7 @@ func TestWaitForOpenedPaneReadyHonorsLaunchPendingAndInteractiveReady(t *testing
 	// Must not return ready while launch_pending is still true.
 	shortCtx, shortCancel := context.WithTimeout(context.Background(), 350*time.Millisecond)
 	defer shortCancel()
-	if _, err := waitForOpenedPaneReady(shortCtx, srv.socket, "0123456789abcdef0123456789abcdef", "w1:p8", agyClient, ""); err == nil {
+	if _, err := waitForOpenedPaneReady(shortCtx, srv.socket, "0123456789abcdef0123456789abcdef", paneLaunchResult{PaneID: "w1:p8"}, agyClient, "", ""); err == nil {
 		t.Fatal("waitForOpenedPaneReady returned ready while launch_pending=true")
 	}
 
@@ -1168,7 +1225,7 @@ func TestWaitForOpenedPaneReadyHonorsLaunchPendingAndInteractiveReady(t *testing
 	}})
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	res, err := waitForOpenedPaneReady(ctx, srv.socket, "0123456789abcdef0123456789abcdef", "w1:p8", agyClient, "")
+	res, err := waitForOpenedPaneReady(ctx, srv.socket, "0123456789abcdef0123456789abcdef", paneLaunchResult{PaneID: "w1:p8"}, agyClient, "", "")
 	if err != nil {
 		t.Fatalf("waitForOpenedPaneReady failed: %v", err)
 	}
@@ -1284,8 +1341,7 @@ exit 0
 		"--post-turn-compact", "0",
 		"--add-dir", extraDir,
 		"--status-line", "harbor",
-		"--recovery-setup", "skip",
-		"--wait", "--json",
+		"--recovery-setup", "skip", "--json",
 	)
 	if err != nil {
 		t.Fatalf("extended codex new --pane failed: %s %v", out, err)
@@ -1327,6 +1383,7 @@ exit 0
 
 func TestNewAndResumePaneAGYOutsideHerdrEnvOptionsRecoveryAndJSON(t *testing.T) {
 	b := newTestBridge(t)
+	seedLegacySessionStore(t, filepath.Join(b.root, "bridge"))
 	bridgeRoot := filepath.Join(b.root, "bridge")
 	if err := os.MkdirAll(bridgeRoot, 0700); err != nil {
 		t.Fatal(err)

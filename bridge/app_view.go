@@ -68,6 +68,9 @@ func (m harborModel) details(s sessionView) string {
 		lines = append(lines, kv("Archived", archivedValue), note("Unarchive this session before starting or resuming."))
 	}
 	lines = append(lines, "", "📂 WORKSPACE", kv("Project", s.WorkingDirectory), kv("CLI", strings.TrimSpace(s.CLI+" "+s.CLIVersion)))
+	if s.CLI == claudeClient && s.ClaudeOptions != nil {
+		lines = append(lines, kv("Saved launch options", s.ClaudeOptions.summary()))
+	}
 	if evidence := s.ClaudeEnvironment; evidence != nil {
 		lines = append(lines, "", "CLAUDE ENVIRONMENT", kv("Config dir", evidence.ConfigDir), kv("Executable", orUnknown(evidence.Executable)), kv("Version", orUnknown(evidence.Version)))
 		for _, field := range [][2]string{{"Auth method", evidence.AuthMethod}, {"API provider", evidence.APIProvider}, {"Base URL", evidence.BaseURL}, {"Connection env", strings.Join(evidence.ConnectionEnv, ", ")}} {
@@ -218,13 +221,20 @@ func (m harborModel) View() tea.View {
 	if m.settings != nil && !m.servicePending {
 		return m.settings.View()
 	}
+	if m.screen == "facet-desk" && m.facets != nil {
+		view := mouseView(m.facetView())
+		view.ReportFocus = m.facets.isBatchLayout() && m.facets.batch.enabled
+		return view
+	}
 	out, ok := m.hitCache.takeView(m.screen, m.width, m.height, m.rowHover, m.uiHover)
 	if !ok {
 		page := m.renderedPageUncached()
 		out = page.view()
 		m.hitCache.publish(m.screen, m.width, m.height, page.uiPageState, uiFrame{view: out, rowHover: m.rowHover, uiHover: m.uiHover})
 	}
-	return mouseView(out)
+	view := mouseView(out)
+	view.ReportFocus = m.onSessionsHome() && m.facets.batch.enabled
+	return view
 }
 
 func mouseView(out string) tea.View {

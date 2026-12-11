@@ -286,9 +286,10 @@ func recoveryTarget(s session, ref herdrIdentity) session {
 	if queryReferenceCheck(s) == nil && !recoveryConflict(s) && s.Conversation.Reference == ref {
 		return s
 	}
+	retired := retiredCodexIdentity(s)
 	s.Version = 3
 	evidence := &conversationEvidence{Reference: ref, Provenance: "reviewed-compatibility", Status: "reviewed"}
-	if s.CLI == claudeClient && s.Conversation != nil {
+	if (s.CLI == claudeClient || retired) && s.Conversation != nil {
 		evidence.History = s.Conversation.History
 	}
 	s.Conversation = evidence
@@ -298,6 +299,9 @@ func recoveryTarget(s session, ref herdrIdentity) session {
 	}
 	s.Recovery = "ready"
 	s.ReportedCodexID, s.IdentityWarning = "", ""
+	if retired {
+		s.IdentityWarning = manualReferenceWarning
+	}
 	s.CandidateIDs, s.Candidates = nil, nil
 	return s
 }
@@ -360,8 +364,12 @@ func checkEnterRecoveryPlan(s session, plan *resumeCommandPlan) error {
 }
 
 func (h harborService) approveEnterRecovery(a sessionApproval) (session, error) {
+	return h.approveEnterRecoveryContext(context.Background(), a)
+}
+
+func (h harborService) approveEnterRecoveryContext(ctx context.Context, a sessionApproval) (session, error) {
 	s := a.Session
-	v, all, err := currentRuntime(s.ID)
+	v, all, err := currentRuntimeContext(ctx, s.ID)
 	if err != nil {
 		return s, err
 	}
@@ -443,15 +451,6 @@ func (h harborService) approveEnterRecovery(a sessionApproval) (session, error) 
 	if sameSession(s, updated) {
 		return s, nil
 	}
-	encoded, err := json.MarshalIndent([]session{updated}, "", "  ")
-	if err != nil {
-		return s, err
-	}
-	var persisted []session
-	if err := json.Unmarshal(encoded, &persisted); err != nil {
-		return s, err
-	}
-	updated = persisted[0]
 	if err := changeSessionRecord(s.ID, func(current session) (*session, error) {
 		if !sameSession(current, s) || processGroupActive(current.ProcessGroup) {
 			return nil, errRecoveryStale

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"strings"
 	"time"
@@ -93,6 +94,9 @@ type appRoute struct {
 
 // harborModel owns interaction only. All product effects cross the service seam.
 type harborModel struct {
+	facets               *facetDesk
+	home                 *sessionsHomeState
+	footerPulse          uiFooterPulse
 	firstRun             *firstRunUIState
 	preview              previewState
 	previewExpanded      bool
@@ -133,6 +137,7 @@ type harborModel struct {
 	stopRemoveNextID       string
 	mousePosition          *tea.Mouse
 	sessionFrameGroups     *[]sessionDisplayGroup
+	sessionStructure       *sessionStructure
 	hitCache               *uiHitCache
 	settings               *settingsModel
 	mouseListScreen        string
@@ -236,6 +241,7 @@ type harborModel struct {
 	creationConnections    map[profileBinding]string
 	codexEditor            codexOptionEditor
 	agyEditor              agyOptionEditor
+	claudeLaunch           claudeLaunchEditor
 	agyModels              []agyModelCandidate
 	agyModelsNotice        string
 	agyModelsLoading       bool
@@ -278,6 +284,7 @@ func newHarborModel(s applicationService) harborModel {
 }
 func newMagpieModel(s applicationService) harborModel {
 	m := newHarborModel(s)
+	m.enableSessionsHome()
 	m.refreshing = false
 	m.screen = "magpie-context-loading"
 	return m
@@ -389,6 +396,9 @@ func (m harborModel) contentSearchPending() bool {
 }
 
 func (m harborModel) archivedCount() int {
+	if s := m.currentStructure(); s != nil {
+		return s.archivedCount
+	}
 	count := 0
 	for _, s := range m.sessions {
 		if !s.External && s.Archived {
@@ -401,10 +411,19 @@ func (m harborModel) sessionDisplayGroups() []sessionDisplayGroup {
 	if m.sessionFrameGroups != nil {
 		return *m.sessionFrameGroups
 	}
-	scoped := make([]sessionView, 0, len(m.sessions))
-	for _, s := range m.sessions {
-		if s.Archived == m.archivedView && (!m.archivedView || !s.External) {
-			scoped = append(scoped, s)
+	scoped := m.sessions
+	for i := range m.sessions {
+		v := &m.sessions[i]
+		if v.Archived != m.archivedView || (m.archivedView && v.External) {
+			scoped = make([]sessionView, 0, len(m.sessions)-1)
+			scoped = append(scoped, m.sessions[:i]...)
+			for j := i + 1; j < len(m.sessions); j++ {
+				t := &m.sessions[j]
+				if t.Archived == m.archivedView && (!m.archivedView || !t.External) {
+					scoped = append(scoped, *t)
+				}
+			}
+			break
 		}
 	}
 	query := m.filter
@@ -412,8 +431,12 @@ func (m harborModel) sessionDisplayGroups() []sessionDisplayGroup {
 		query = m.archivedFilter
 	}
 	matches := m.sessionSearchMatches(scoped, query)
+	scoped = m.homeFilterRows(scoped)
 	if !m.archivedView && m.grouper == nil {
 		return buildSessionTreeDisplayGroups(scoped, matches, m.flatSessions, m.expandedGroups, m.nodeCollapsed, m.keepSelectedID)
+	}
+	if m.grouper != nil && !m.archivedView {
+		scoped = append([]sessionView(nil), scoped...)
 	}
 	return buildSessionDisplayGroups(m.grouper, scoped, matches, m.archivedView, m.expandedGroups, m.keepSelectedID)
 }
@@ -442,12 +465,49 @@ func (m harborModel) visible() []sessionView {
 	}
 	return out
 }
-func (m harborModel) selectedRow() (sessionRow, bool) {
-	rows := m.visibleRows()
-	if m.selectionMissing || len(rows) == 0 {
+func sessionRowAt(groups []sessionDisplayGroup, index int) (sessionRow, bool) {
+	if index < 0 {
 		return sessionRow{}, false
 	}
-	return rows[min(max(0, m.cursor), len(rows)-1)], true
+	for i := range groups {
+		if index < len(groups[i].Rows) {
+			return groups[i].Rows[index], true
+		}
+		index -= len(groups[i].Rows)
+	}
+	return sessionRow{}, false
+}
+
+func sessionFocusPosition(groups []sessionDisplayGroup, id string, fallback int) int {
+	n := 0
+	for i := range groups {
+		for j := range groups[i].Rows {
+			if groups[i].Rows[j].RowID() == id {
+				return n + j
+			}
+		}
+		n += len(groups[i].Rows)
+	}
+	return clampScroll(fallback, 0, max(0, n-1))
+}
+func (m harborModel) selectedRow() (sessionRow, bool) {
+	if m.selectionMissing {
+		return sessionRow{}, false
+	}
+	if s := m.currentStructure(); s != nil {
+		return s.plan(m.sessions, m.cursor, 1).rowAt(clampScroll(m.cursor, 0, max(0, len(s.rows)-1)))
+	}
+	groups := m.sessionDisplayGroups()
+	if row, ok := sessionRowAt(groups, max(0, m.cursor)); ok {
+		return row, true
+	}
+	// Historical selection clamps a high cursor to the last selectable row.
+	for i := len(groups) - 1; i >= 0; i-- {
+		if n := len(groups[i].Rows); n > 0 {
+			return groups[i].Rows[n-1], true
+		}
+	}
+	return sessionRow{}, false
 }
 func (m harborModel) selected() (sessionView, bool) {
 	row, ok := m.selectedRow()
@@ -464,7 +524,13 @@ func (m harborModel) currentGroupExpanded() (string, bool) {
 	if !ok || !m.expandedGroups[row.GroupID] {
 		return "", false
 	}
-	for _, g := range m.sessionDisplayGroups() {
+	var groups []sessionDisplayGroup
+	if s := m.currentStructure(); s != nil {
+		groups = s.heads
+	} else {
+		groups = m.sessionDisplayGroups()
+	}
+	for _, g := range groups {
 		if g.ID == row.GroupID && g.Expanded {
 			return row.GroupID, true
 		}
@@ -477,18 +543,11 @@ func (m *harborModel) focusSessionRowID(id string) {
 	} else {
 		m.keepSelectedID = ""
 	}
-	rows := m.visibleRows()
-	if len(rows) == 0 {
-		m.cursor = 0
+	if s := m.currentStructure(); s != nil {
+		m.cursor = s.focus(id, m.cursor)
 		return
 	}
-	for i, r := range rows {
-		if r.RowID() == id {
-			m.cursor = i
-			return
-		}
-	}
-	m.cursor = min(max(0, m.cursor), len(rows)-1)
+	m.cursor = sessionFocusPosition(m.sessionDisplayGroups(), id, m.cursor)
 }
 func (m *harborModel) moveSessionCursor(delta int) {
 	rows := m.visibleRows()
@@ -506,6 +565,7 @@ func (m *harborModel) moveSessionCursor(delta int) {
 	m.route = observedRoute{}
 }
 func (m *harborModel) toggleSessionGroup(groupID string) {
+	m.expandedGroups = maps.Clone(m.expandedGroups)
 	if m.expandedGroups == nil {
 		m.expandedGroups = map[string]bool{}
 	}
@@ -524,6 +584,7 @@ func (m *harborModel) collapseCurrentGroup() bool {
 	if !ok {
 		return false
 	}
+	m.expandedGroups = maps.Clone(m.expandedGroups)
 	delete(m.expandedGroups, groupID)
 	m.mouseListScreen = ""
 	m.selectionMissing = false
@@ -533,7 +594,20 @@ func (m *harborModel) collapseCurrentGroup() bool {
 }
 
 func (m harborModel) hasSessionHierarchy() bool {
+	if s := m.currentStructure(); s != nil {
+		return s.hierarchy
+	}
 	if m.archivedView {
+		return false
+	}
+	parented := false
+	for i := range m.sessions {
+		if m.sessions[i].ParentID != "" && !m.sessions[i].Archived && !m.sessions[i].External {
+			parented = true
+			break
+		}
+	}
+	if !parented {
 		return false
 	}
 	ids := make(map[string]bool, len(m.sessions))
@@ -612,6 +686,7 @@ func (m *harborModel) toggleNodeFold(sessionID string) bool {
 		return true
 	}
 	nextCollapsed := !target.Tree.Collapsed
+	m.nodeCollapsed = maps.Clone(m.nodeCollapsed)
 	if m.nodeCollapsed == nil {
 		m.nodeCollapsed = map[string]bool{}
 	}
@@ -687,6 +762,7 @@ func (m *harborModel) toggleAllNodeFolds() bool {
 			break
 		}
 	}
+	m.nodeCollapsed = maps.Clone(m.nodeCollapsed)
 	if m.nodeCollapsed == nil {
 		m.nodeCollapsed = map[string]bool{}
 	}
@@ -775,7 +851,20 @@ func (m harborModel) openSettingsModel() settingsModel {
 }
 
 func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if r, ok := msg.(facetResult); ok {
+		return m.facetApplyResult(r)
+	}
+	if saved, ok := msg.(workbenchLayoutSaved); ok && saved.err == nil && m.facets != nil {
+		m.facets.layout = saved.layout
+		m.facets.prefEpoch++
+		m.facets.previewOverride = nil
+		m.facets.previewOpen = false
+	}
+
 	if m.settings != nil && !isRuntimeRefresh(msg) {
+		if size, ok := msg.(tea.WindowSizeMsg); ok {
+			m.width, m.height = max(20, size.Width), max(10, size.Height)
+		}
 		next, cmd := m.settings.Update(msg)
 		settings := next.(settingsModel)
 		if settings.closed {
@@ -812,6 +901,9 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.settings = &settings
 		return m, cmd
+	}
+	if k, ok := msg.(tea.KeyPressMsg); ok && m.settings == nil && m.screen == "sessions" && m.searchFocus == "" && !m.sessionsHome() && !m.editingText() && k.String() == "b" {
+		return m.openFacetDesk()
 	}
 	// Help overlays the underlying model; async responses still advance it.
 	if m.screen == "help" {
@@ -889,7 +981,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return n, tea.Batch(cmd, n.refreshTimer())
 	case appContentLoaded:
 		m.contentLoading = false
-		m.contentSnapshot = msg.snapshot.forViews(m.sessions)
+		m.contentSnapshot = msg.snapshot.forViews(m.sessions).reuseEqual(m.contentSnapshot)
 		if m.contentQueued {
 			cmd := m.beginSessionContentLoad()
 			return m, cmd
@@ -928,6 +1020,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.discoveryNotice = ""
 		if msg.err != nil {
 			m.discoveryNotice = msg.err.Error()
+			m.detachStructureViews()
 			for i := range m.sessions {
 				v := &m.sessions[i]
 				v.Running = false
@@ -937,8 +1030,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				v.DiscoveryWarning = msg.err.Error()
 			}
 		} else {
-			m.sessions = msg.sessions
-			m.sessionSearchCache = &sessionSearchCache{}
+			m.ownStructureViews(msg.sessions)
 			m.contentSnapshot = m.contentSnapshot.forViews(m.sessions)
 			content = m.beginSessionContentLoad()
 			for _, s := range msg.sessions {
@@ -1011,7 +1103,9 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.notice = "Action completed"
 		if msg.err != nil {
 			m.notice = msg.err.Error()
-			m.screen = "error"
+			if !errors.Is(msg.err, errSessionLabelsPending) {
+				m.screen = "error"
+			}
 		} else if m.action == "remove" || m.action == stopAndRemoveAction {
 			if m.action == stopAndRemoveAction {
 				m.notice = "Stopped and removed " + m.reviewed.Name + "."
@@ -1019,6 +1113,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			fallbackID := m.neighborRowIDAfterRemoval(m.reviewed.ID)
 			for i := range m.sessions {
 				if m.sessions[i].ID == m.reviewed.ID {
+					m.detachStructureViews()
 					m.sessions = append(m.sessions[:i], m.sessions[i+1:]...)
 					break
 				}
@@ -1658,7 +1753,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					if err != nil {
 						e = err
 					} else {
-						e = m.service.Reassociate(a, ref, "Explicitly reviewed the saved conversation reference and connection in Harbor")
+						_, e = m.service.Reassociate(a, ref, "Explicitly reviewed the saved conversation reference and connection in Harbor")
 					}
 				case "resume", "start", "query-resume":
 					e = m.service.Open(a)
@@ -1846,6 +1941,11 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}
 					return appRoute{s.ID, route, err, window}
 				}
+			case "L":
+				if canEditClaudeOptions(s) {
+					m.openClaudeOptions(&s, "sessions")
+					return m, nil
+				}
 			case "O":
 				if canOpenSessionOptions(s) {
 					cmd := m.openSessionOptions(s, "sessions")
@@ -1886,6 +1986,7 @@ func (m harborModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 func newHarborPopupModel(service applicationService, newSession bool) harborModel {
 	m := newHarborModel(service)
+	m.enableSessionsHome()
 	if newSession {
 		m.newOnOpen = true
 		m.screen = "new-project-loading"
@@ -1900,7 +2001,11 @@ func newHarborPopupModel(service applicationService, newSession bool) harborMode
 }
 
 func runHarborApp(newSession bool) error {
-	m := newHarborPopupModel(appService, newSession)
+	service := appService
+	if harbor, ok := service.(harborService); ok {
+		service = workspaceAppService{harbor}
+	}
+	m := newHarborPopupModel(service, newSession)
 	m.releaseNoticeCheck = checkPopupReleaseNotice(m.refreshContext, version)
 	defer m.cancelRefresh()
 	prog, closeCoalescer := newCoalescedTeaProgram(m)

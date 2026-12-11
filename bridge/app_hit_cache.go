@@ -7,6 +7,7 @@ import (
 
 type uiPageState struct {
 	Hits                 []uiRect
+	footer               []uiFooterHit
 	ListStart, MaxScroll int
 	wheel                uiWheelLayout
 	document             uiDocumentHits

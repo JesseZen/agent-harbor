@@ -13,6 +13,9 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && (os.Args[1] == attachedClientCommand || os.Args[1] == "_codex-pool-keeper") {
+		os.Exit(main1(os.Args[1:]))
+	}
 	if pidFile := os.Getenv("AH_MANAGED_READY_FIXTURE"); pidFile != "" {
 		if len(os.Args) > 1 && os.Args[1] == "serve" {
 			if err := os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
@@ -100,6 +103,9 @@ func TestMain(m *testing.M) {
 		var b [1]byte
 		_, _ = os.Stdin.Read(b[:])
 		os.Exit(0)
+	}
+	if len(os.Args) >= 4 && os.Args[1] == "app-server" && os.Args[2] == "--listen" && os.Getenv("HARBOR_TEST_P3_NATIVE") == "1" {
+		os.Exit(p3PropDaemon(os.Args[3]))
 	}
 	os.Exit(m.Run())
 }

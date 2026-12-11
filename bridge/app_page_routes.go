@@ -10,7 +10,7 @@ func (m harborModel) additionalPage() (uiPage, bool) {
 	if m.inFirstRun() {
 		return m.firstRunPage(), true
 	}
-	for _, render := range []func() (uiPage, bool){m.codexOptionsPage, m.agyOptionsPage, m.claudeSessionModelPage, m.cliPage, m.profilePage, m.extensionsPage, m.newSessionPage, m.remotePage, m.modelRacePage, m.connectionPage, m.accountsPage, m.secondaryPage} {
+	for _, render := range []func() (uiPage, bool){m.codexOptionsPage, m.agyOptionsPage, m.claudeOptionsPage, m.claudeSessionModelPage, m.cliPage, m.profilePage, m.extensionsPage, m.newSessionPage, m.remotePage, m.modelRacePage, m.connectionPage, m.accountsPage, m.secondaryPage} {
 		if p, ok := render(); ok {
 			return p, true
 		}
@@ -25,7 +25,7 @@ func (m harborModel) additionalPageInput(msg tea.Msg) (tea.Model, tea.Cmd, bool)
 			return next, cmd, true
 		}
 	}
-	for _, update := range []func(tea.Msg) (tea.Model, tea.Cmd, bool){m.codexOptionsInput, m.agyOptionsInput, m.claudeSessionModelInput, m.cliPageInput, m.profilePageInput, m.extensionsPageInput, m.newSessionPageInput, m.remotePageInput, m.modelRacePageInput, m.connectionPageInput, m.accountsPageInput, m.secondaryPageInput} {
+	for _, update := range []func(tea.Msg) (tea.Model, tea.Cmd, bool){m.codexOptionsInput, m.agyOptionsInput, m.claudeOptionsInput, m.claudeSessionModelInput, m.cliPageInput, m.profilePageInput, m.extensionsPageInput, m.newSessionPageInput, m.remotePageInput, m.modelRacePageInput, m.connectionPageInput, m.accountsPageInput, m.secondaryPageInput} {
 		if next, cmd, ok := update(msg); ok {
 			return next, cmd, true
 		}

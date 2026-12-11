@@ -22,9 +22,16 @@ func launchWithPlan(s session, kind launchKind, overrideReason string, query *re
 	return launchWithSelection(s, kind, overrideReason, query, nil, "")
 }
 func launchWithSelection(s session, kind launchKind, overrideReason string, query *resumeCommandPlan, selection *codexSelection, gatewayKey string) error {
+	return launchSession(s, kind, overrideReason, query, selection, gatewayKey, false)
+}
+func launchSession(s session, kind launchKind, overrideReason string, query *resumeCommandPlan, selection *codexSelection, gatewayKey string, workspace bool) error {
 	resultPath := recoveryHandshakePath()
+	operation := os.Getenv(workspacePaneLaunchEnv)
+	if operation != "" && !validID(operation) {
+		return errors.New("invalid workspace launch reservation")
+	}
 	var confirmation paneLaunchConfirmation
-	if harborStatusLineSelected(s) {
+	if operation != "" || harborStatusLineSelected(s) {
 		var err error
 		confirmation, err = paneLaunchConfirmationFromEnv()
 		if err != nil {
@@ -158,6 +165,9 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 	cmd := exec.Command(binary, args...)
 	cmd.Dir, cmd.Stdin, cmd.Stdout, cmd.Stderr = s.WorkingDirectory, os.Stdin, os.Stdout, os.Stderr
 	cmd.Env = environment.Environment
+	if s.CLI == "codex" && os.Getenv("HERDR_PANE_ID") != "" && os.Getenv("HERDR_PLUGIN_ID") == "agent-harbor.bridge" {
+		cmd.Env = managedCodexTerminalEnvironment(cmd.Env)
+	}
 	if claudeMagpie {
 		cmd.Env = claudeMagpieEnvironment(cmd.Env)
 	}
@@ -171,7 +181,7 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 		policy := profilePolicyArguments(environment)
 		cmd.Args = append(append([]string{cmd.Path}, policy...), cmd.Args[1:]...)
 	}
-	ownsAccountServer := !neutral && (s.Mode == "local" || joinedCodex(s))
+	ownsAccountServer := codexUsesOwnedServer(s)
 	remoteArgs := cmd.Args
 	useRemoteProfile := false
 	if s.CodexOptions != nil {
@@ -192,10 +202,16 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 		cmd.Args = append(append(append([]string(nil), cmd.Args[:at]...), options.local...), cmd.Args[at:]...)
 		serverSettings = append(serverSettings, options.server...)
 	}
+	needsThreadProof := os.Getenv(codexPaneWaitProofEnv) == "1" && s.CLI == "codex"
+	if needsThreadProof && !ownsAccountServer {
+		return errCodexWaitThreadProof
+	}
 	if s.Profile != nil {
 		serverSettings = append(serverSettings, profilePolicyArguments(environment)...)
 	}
-	cmd.Env = append(cmd.Env, "PWD="+s.WorkingDirectory)
+	cmd.Env = replaceEnvironment(cmd.Env, map[string]*string{
+		"PWD": &s.WorkingDirectory, retiredCodexSelectionOptInEnv: nil, retiredCodexSelectionSocketEnv: nil,
+	})
 	if os.Getenv("HERDR_PLUGIN_ID") == "agent-harbor.bridge" {
 		root, err := bridgeHome()
 		if err != nil {
@@ -250,11 +266,22 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 	if err != nil {
 		return err
 	}
+	attached := workspace && operation == "" && confirmation.path == "" && resultPath == ""
+	if attached {
+		operation, err = opaqueProfileID()
+		if err != nil {
+			return err
+		}
+	}
+	if operation != "" {
+		plan.Token, plan.Operation = workspaceLaunchRunToken(operation), operation
+	}
 	sessionIDEnv := s.ID
 	runTokenEnv := plan.Token
 	envUpdates := map[string]*string{
 		"AGENT_HARBOR_SESSION_ID": &sessionIDEnv,
 		"AH_SESSION_RUN_TOKEN":    &runTokenEnv,
+		workspacePaneLaunchEnv:    nil,
 	}
 	if ahBin, binErr := resolveHarborCallbackExecutable(); binErr == nil && ahBin != "" {
 		envUpdates["AGENT_HARBOR_BIN"] = &ahBin
@@ -297,11 +324,6 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 		}
 		cmd.Args = append(append([]string{cmd.Path}, agyArgs...), cmd.Args[1:]...)
 	}
-	stopPrimarySelection, err := observePrimarySelection(s, plan, kind, cmd)
-	if err != nil {
-		return err
-	}
-	defer stopPrimarySelection()
 	if kind == resumeConversation && s.Mode == "magpie" && s.CLI == "codex" && !joinedCodex(s) {
 		if err := verifyCodexSelection(context.Background(), s, selection); err != nil {
 			return err
@@ -332,6 +354,13 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 	}
 	var claudeEvidence *claudeSessionEnvironment
 	if s.CLI == claudeClient {
+		options, err := claudeOptionsValue(s.ClaudeOptions).launchArgs(binary, s.WorkingDirectory, cmd.Env)
+		if err != nil {
+			return err
+		}
+		if len(options) > 0 {
+			cmd.Args = append(append([]string{cmd.Path}, options...), cmd.Args[1:]...)
+		}
 		evidence, err := claudeEvidenceForBinary(s, environment, binary, cmd.Env)
 		if err != nil {
 			return err
@@ -395,8 +424,20 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 			return fmt.Errorf("Harbor status line could not prepare the isolated Profile MCP stub: %w", err)
 		}
 	}
+	var modelHook *claudeModelHook
 	if claudeMagpie {
-		settingsPath, err := writeClaudeMagpieSettings(s, environment, plan.Token, gatewayKey)
+		var modelUI *claudeModelHookSettings
+		if wantsStrictClaude(s, os.Getenv(claudeModelHookOptIn)) {
+			modelHook, modelUI, err = startClaudeModelHook(s, environment, *claudeEvidence, plan.Token, gatewayKey)
+			if err != nil {
+				return err
+			}
+			defer modelHook.close()
+			claudeEvidence.StrictRouteBinding = modelHook.bindings[s.MagpieModel]
+			fmt.Fprintln(os.Stderr, "Experimental Harbor session routing: open /model and press s on a provider/model. Wait for Harbor to confirm the route. Enter or /model NAME can also change Claude’s shared Profile default.")
+			cmd.Env = replaceEnvironment(cmd.Env, map[string]*string{"ANTHROPIC_BASE_URL": &modelUI.apiURL, "ANTHROPIC_AUTH_TOKEN": &modelUI.apiSecret})
+		}
+		settingsPath, err := writeClaudeMagpieSettings(s, environment, plan.Token, gatewayKey, modelUI)
 		if err != nil {
 			return err
 		}
@@ -405,8 +446,14 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 	}
 	var accountServer *ownedCodexServer
 	if ownsAccountServer {
-		accountServer, err = startOwnedCodexServer(binary, serverSettings, s.WorkingDirectory, cmd.Env)
+		accountServer, err = codexServerForRun(s, environment, binary, serverSettings, cmd.Env, plan.Token, needsThreadProof)
+		if errors.Is(err, errCodexPool) {
+			return err
+		}
 		if err != nil {
+			if needsThreadProof {
+				return fmt.Errorf("%w: %v", errCodexWaitThreadProof, err)
+			}
 			if harborStatusLineSelected(s) {
 				return fmt.Errorf("Harbor status line could not start the selected private Codex App Server: %w", err)
 			}
@@ -415,13 +462,21 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 			defer accountServer.Close()
 			stopSignalWatch := watchCodexServerSignals(accountServer)
 			defer stopSignalWatch()
-			cmd.Args = append([]string{cmd.Path, "--remote", "unix://" + accountServer.socket, "-c", "check_for_update_on_startup=false"}, remoteArgs[1:]...)
+			target := accountServer.socket
+			if accountServer.member != nil {
+				target = accountServer.poolTarget
+			}
+			cmd.Args = append([]string{cmd.Path, "--remote", "unix://" + target, "-c", "check_for_update_on_startup=false"}, remoteArgs[1:]...)
 		}
 	}
 	if err := confirmation.check(); err != nil {
 		return err
 	}
-	if err := beginRun(s, kind, plan); err != nil {
+	if attached {
+		if err := reserveWorkspaceAttachedLaunch(s, kind, plan.Operation); err != nil {
+			return err
+		}
+	} else if err := beginRun(s, kind, plan); err != nil {
 		return err
 	}
 	version := slArgs.version
@@ -445,55 +500,93 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 		}
 	}()
 	var restore func()
+	var gate *os.File
 	if err = confirmation.check(); err == nil {
-		restore, err = startSessionClient(cmd)
+		if plan.Operation != "" && !attached {
+			err = authorizeWorkspaceSessionLaunch(s, plan.Operation, kind)
+		}
+		if err == nil && attached {
+			restore, gate, err = startAttachedSessionClient(cmd)
+		} else if err == nil {
+			restore, err = startSessionClient(cmd)
+		}
 	}
 	if err != nil {
+		if attached {
+			return finishFailedWorkspaceAttachedLaunch(plan.Operation, err)
+		}
 		if rollbackErr := undoFailedStart(s, plan, nil); rollbackErr != nil {
 			return errors.Join(err, fmt.Errorf("could not restore session state: %w", rollbackErr))
 		}
 		return fmt.Errorf("client could not start; retry this session: %w", err)
 	}
+	if accountServer != nil {
+		accountServer.bindPoolClient(cmd.Process.Pid)
+	}
 	var started session
-	if err := withSessions(func(all []session) ([]session, error) {
-		for i := range all {
-			if all[i].ID == s.ID && all[i].RunToken == plan.Token {
-				now := time.Now().UTC()
-				all[i].ProcessGroup = cmd.Process.Pid
-				all[i].RunnerPID = os.Getpid()
-				all[i].LastStartedAt = &now
-				all[i].CLIVersion = version
-				if claudeEvidence != nil {
-					all[i].ClaudeEnvironment = claudeEvidence
-				}
-				all[i].HerdrPane = os.Getenv("HERDR_PANE_ID")
-				all[i].HerdrTab = os.Getenv("HERDR_TAB_ID")
-				all[i].HerdrSocket = os.Getenv("HERDR_SOCKET_PATH")
-				all[i].HerdrSocketIdentity = socketIdentity(all[i].HerdrSocket)
-				all[i].CodexServerPID, all[i].CodexServerSocket, all[i].CodexServerSocketID = 0, "", ""
-				if accountServer != nil {
-					all[i].CodexServerPID = accountServer.cmd.Process.Pid
-					all[i].CodexServerSocket = accountServer.socket
-					all[i].CodexServerSocketID = accountServer.socketID
-				}
-				if kind == resumeConversation && s.Mode == "magpie" && selection != nil {
-					all[i].MagpieModel = selection.Model
-				}
-				if overrideReason != "" {
-					all[i].Overrides = append(all[i].Overrides, sessionOverride{At: now, Reason: overrideReason})
-				}
-				started = all[i]
-				return all, nil
-			}
+	updateStarted := func(current *session) error {
+		if current.RunToken != plan.Token {
+			return errors.New("session changed during launch")
 		}
-		return nil, errors.New("session changed during launch")
-	}); err != nil {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+		now := time.Now().UTC()
+		current.ProcessGroup, current.RunnerPID = cmd.Process.Pid, os.Getpid()
+		current.LastStartedAt, current.CLIVersion = &now, version
+		if claudeEvidence != nil {
+			current.ClaudeEnvironment = claudeEvidence
+		}
+		current.HerdrPane, current.HerdrTab = os.Getenv("HERDR_PANE_ID"), os.Getenv("HERDR_TAB_ID")
+		current.HerdrSocket = os.Getenv("HERDR_SOCKET_PATH")
+		current.HerdrSocketIdentity = socketIdentity(current.HerdrSocket)
+		current.CodexServerPID, current.CodexServerSocket, current.CodexServerSocketID = 0, "", ""
+		current.CodexPoolGeneration, current.CodexPoolDirectory, current.CodexPoolProbe = "", "", ""
+		if accountServer != nil {
+			current.CodexPoolGeneration, current.CodexPoolDirectory, current.CodexPoolProbe = accountServer.poolGeneration, accountServer.poolDirectory, accountServer.poolProbe
+			current.CodexServerPID = accountServer.pid
+			current.CodexServerSocket = accountServer.socket
+			current.CodexServerSocketID = accountServer.socketID
+		}
+		if kind == resumeConversation && s.Mode == "magpie" && selection != nil {
+			current.MagpieModel = selection.Model
+		}
+		if overrideReason != "" {
+			current.Overrides = append(current.Overrides, sessionOverride{At: now, Reason: overrideReason})
+		}
+		started = *current
+		return nil
+	}
+	if attached {
+		err = commitWorkspaceAttachedLaunch(s, kind, plan, updateStarted)
+	} else if plan.Operation != "" {
+		err = commitWorkspacePaneLaunch(s, plan.Operation, kind, updateStarted)
+	} else {
+		var root string
+		root, err = bridgeHome()
+		if err == nil {
+			err = editSessionRecord(root, s.ID, updateStarted)
+		}
+	}
+	if err != nil {
+		if gate != nil {
+			gate.Close()
+		}
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		_ = cmd.Wait()
 		restore()
-		return err
+		if attached {
+			return finishFailedWorkspaceAttachedLaunch(plan.Operation, err)
+		}
+		return errors.Join(err, undoFailedStart(s, plan, nil))
 	}
-	if confirmation.path != "" {
+	if modelHook != nil {
+		modelHook.pid.Store(int64(cmd.Process.Pid))
+	}
+	var releaseErr error
+	if attached {
+		_, releaseErr = gate.Write([]byte{1})
+		gate.Close()
+	} else if plan.Operation != "" {
+		_ = confirmation.report(nil)
+	} else if confirmation.path != "" {
 		if err := confirmStartedPane(confirmation, cmd, restore, func() error {
 			return undoFailedStart(s, plan, &started)
 		}); err != nil {
@@ -517,7 +610,10 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 			fmt.Fprintln(os.Stderr, "Harbor could not update the sidebar connection label; inspect session details.")
 		}
 	}
-	err = cmd.Wait()
+	err = errors.Join(releaseErr, cmd.Wait())
+	if modelHook != nil {
+		modelHook.pid.Store(0)
+	}
 	restore()
 	{
 		if captureErr := finishCapture(); captureErr != nil {
@@ -539,6 +635,7 @@ func launchWithSelection(s session, kind launchKind, overrideReason string, quer
 				all[i].LastExitCode = &exitCode
 				all[i].ProcessGroup = 0
 				all[i].CodexServerPID, all[i].CodexServerSocket, all[i].CodexServerSocketID = 0, "", ""
+				all[i].CodexPoolGeneration, all[i].CodexPoolDirectory, all[i].CodexPoolProbe = "", "", ""
 				exitSessionName = all[i].Name
 				exitPaneID = all[i].HerdrPane
 				exitTabID = all[i].HerdrTab

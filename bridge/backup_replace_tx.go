@@ -39,6 +39,9 @@ type restoreReplaceJournal struct {
 	ProjectDirectories          []string       `json:"project_directories,omitempty"`
 	ProjectDirectoriesToRestore []string       `json:"project_directories_to_restore,omitempty"`
 	FreshResult                 *restoreResult `json:"fresh_result,omitempty"`
+	Rollback                    bool           `json:"rollback,omitempty"`
+	RollbackResult              *restoreResult `json:"rollback_result,omitempty"`
+	ReplacementResult           *restoreResult `json:"replacement_result,omitempty"`
 }
 
 type restoreReplaceJournalEntry struct {
@@ -78,6 +81,8 @@ type restoreTransaction struct {
 	undoOverlays                       bool
 	projectDirs                        map[string]bool
 	fresh                              bool
+	rollbackID                         string
+	replacementID                      string
 }
 
 func (t *restoreTransaction) lockParent(nonBlocking bool) error {
@@ -141,6 +146,16 @@ func (t *restoreTransaction) createStage() error {
 	t.stage = backupRestoreStageDir(t.root)
 	if t.fresh {
 		t.stage = freshRestoreStageDir(t.root)
+	} else if t.rollbackID != "" {
+		t.stage = rollbackStageDir(t.root)
+		if err := cleanRetiredRestoreStage(t.stage); err != nil {
+			return err
+		}
+	} else if t.replacementID != "" {
+		t.stage = replacementOperationStageDir(t.root)
+		if err := cleanRetiredRestoreStage(t.stage); err != nil {
+			return err
+		}
 	}
 	if err := os.Mkdir(t.stage, 0700); err != nil {
 		if os.IsExist(err) {
@@ -184,7 +199,9 @@ func (t *restoreTransaction) prepareSwitch(result restoreResult, jobID string, p
 		Phase: "switching", TargetWorkspaceID: result.TargetWorkspaceID,
 	}
 	if t.fresh {
-		journal.FreshResult = freshRestoreReceipt(result)
+		journal.FreshResult = &result
+	} else if t.rollbackID != "" {
+		journal.Rollback = true
 	} else {
 		if err := restoreCheckPath(filepath.Join(t.root, replaceArchivesRel)); err != nil {
 			return err
@@ -234,6 +251,10 @@ func (t *restoreTransaction) finish(ctx context.Context, result *restoreResult, 
 				_ = change.root.Close()
 			}
 		}
+		if t.rollbackID != "" {
+			t.finishRollback(context.WithoutCancel(ctx), result, runErr)
+			return
+		}
 		if t.fresh {
 			var journal restoreReplaceJournal
 			err := readRestoreJSON(restoreReplaceJournalFile(t.stage), &journal)
@@ -278,8 +299,8 @@ func (t *restoreTransaction) finish(ctx context.Context, result *restoreResult, 
 	}
 	if !t.keepStage {
 		remove := os.RemoveAll
-		if t.fresh {
-			remove = discardFreshRestoreStage
+		if t.fresh || t.rollbackID != "" || t.replacementID != "" {
+			remove = discardRestoreStage
 		}
 		if err := remove(t.stage); err != nil {
 			result.Warnings = append(result.Warnings, fmt.Sprintf("Remove the restore staging directory %s: %v", t.stage, err))
@@ -354,7 +375,7 @@ func archiveReplacedState(root, stage, prev string, journal restoreReplaceJourna
 }
 
 func (t *restoreTransaction) recoverInterruptedReplace(ctx context.Context, retrySync bool) (string, error) {
-	stage := backupRestoreStageDir(t.root)
+	stage := t.replacementStage()
 	if err := restoreCheckPath(stage); err != nil {
 		return "", err
 	}
@@ -368,14 +389,25 @@ func (t *restoreTransaction) recoverInterruptedReplace(ctx context.Context, retr
 	return t.recoverReplaceJournal(ctx, journal, retrySync)
 }
 
+func (t *restoreTransaction) replacementStage() string {
+	if t.stage != "" {
+		return t.stage
+	}
+	return backupRestoreStageDir(t.root)
+}
+
 func (t *restoreTransaction) recoverReplaceJournal(ctx context.Context, journal restoreReplaceJournal, retrySync bool) (string, error) {
 	root := t.root
-	stage := backupRestoreStageDir(root)
-	if journal.FreshResult != nil {
-		return "", errors.New("first-run restore journal found in replacement staging")
+	stage := t.replacementStage()
+	durable := stage == replacementOperationStageDir(root)
+	if journal.FreshResult != nil || journal.Rollback {
+		return "", errors.New("unexpected restore journal in replacement staging")
 	}
 	if err := validateReplaceRestoreJournal(journal); err != nil {
 		return "", err
+	}
+	if journal.ReplacementResult != nil && !durable || durable && journal.Phase != "switching" && journal.ReplacementResult == nil {
+		return "", errors.New("unexpected replacement receipt in restore staging")
 	}
 	if journal.Phase != "switching" {
 		if retrySync {
@@ -391,26 +423,32 @@ func (t *restoreTransaction) recoverReplaceJournal(ctx context.Context, journal 
 			return "", err
 		}
 		if err != nil {
+			if durable {
+				return "", fmt.Errorf("replacement archive finalization needs recovery at %s: %w", stage, err)
+			}
 			return archive, fmt.Errorf("replacement archive finalization needs recovery at %s: %w", stage, err)
+		}
+		if durable {
+			if err := verifyInterruptedReplaceTarget(root, root, journal.TargetWorkspaceID); err != nil {
+				return "", err
+			}
+			result := *journal.ReplacementResult
+			result.OldStateArchive = archive
+			if err := publishWorkspaceRestoreReceipt(root, journal.JobID, restoreReplace, &result); err != nil {
+				return "", err
+			}
 		}
 		if err := cleanupReplaceProjectScratch(journal, nil); err != nil {
 			log.Printf("warning: remove replacement project staging: %v", err)
 		}
+		if durable {
+			return archive, discardRestoreStage(stage)
+		}
 		return archive, os.RemoveAll(stage)
 	}
 	prev := filepath.Join(stage, "prev")
-	if t.unlockCommit == nil {
-		var err error
-		t.unlockCommit, err = lockRestoreCommit(ctx, root)
-		if err != nil {
-			return "", err
-		}
-		if err := verifyInterruptedReplaceTarget(root, prev, journal.TargetWorkspaceID); err != nil {
-			return "", err
-		}
-		if err := checkRestoreQuiescent(ctx, root, prev); err != nil {
-			return "", err
-		}
+	if err := t.lockPreimageReplay(ctx, prev, journal.TargetWorkspaceID); err != nil {
+		return "", err
 	}
 	preimages := filepath.Join(root, journal.ArchiveRel)
 	if _, err := os.Lstat(filepath.Join(stage, "projects")); err == nil {
@@ -421,7 +459,11 @@ func (t *restoreTransaction) recoverReplaceJournal(ctx context.Context, journal 
 	if err := recoverRestorePreimages(ctx, root, prev, preimages, journal); err != nil {
 		return "", err
 	}
-	if err := os.RemoveAll(stage); err != nil {
+	remove := os.RemoveAll
+	if durable {
+		remove = discardRestoreStage
+	}
+	if err := remove(stage); err != nil {
 		return "", err
 	}
 	if err := os.RemoveAll(filepath.Join(root, journal.ArchiveRel)); err != nil {
@@ -455,7 +497,7 @@ func (t *restoreTransaction) recoverFreshJournal(ctx context.Context, journal re
 	if journal.FreshResult == nil || journal.JobID != jobID {
 		return errors.New("first-run restore journal does not match the submitted job")
 	}
-	record, err := readFirstRun(t.root)
+	record, job, err := readFirstRunRestore(t.root)
 	if err != nil {
 		return err
 	}
@@ -464,7 +506,8 @@ func (t *restoreTransaction) recoverFreshJournal(ctx context.Context, journal re
 		return err
 	}
 	if record.JobID != jobID || remote.ID != "" && remote.ID != journal.TargetWorkspaceID ||
-		journal.Phase == "switching" && record.State != firstRunPending {
+		journal.Phase == "switching" && record.State != firstRunPending ||
+		job.TargetWorkspaceID != "" && (!job.matchesResult(journal.FreshResult) || remote.ID != job.preparedWorkspaceID) {
 		return errors.New("workspace identity changed during the first-run restore")
 	}
 	if journal.Phase == freshRestoreCommitted {
@@ -478,31 +521,59 @@ func (t *restoreTransaction) recoverFreshJournal(ctx context.Context, journal re
 			return err
 		}
 	} else {
-		if t.unlockCommit == nil {
-			if err := restoreCheckPath(t.prev); err != nil {
-				return err
-			}
-			var err error
-			t.unlockCommit, err = lockRestoreCommit(ctx, t.root)
-			if err != nil {
-				return err
-			}
-			if err := checkRestoreQuiescent(ctx, t.root, t.prev); err != nil {
-				return err
-			}
+		if err := t.lockPreimageReplay(ctx, t.prev, ""); err != nil {
+			return err
 		}
 		if err := recoverRestorePreimages(ctx, t.root, t.prev, t.stage, journal); err != nil {
 			return err
 		}
 	}
-	return discardFreshRestoreStage(t.stage)
+	return discardRestoreStage(t.stage)
+}
+
+func (t *restoreTransaction) lockPreimageReplay(ctx context.Context, prev, workspaceID string) error {
+	if t.unlockCommit != nil {
+		return nil
+	}
+	if err := restoreCheckPath(prev); err != nil {
+		return err
+	}
+	var err error
+	t.unlockCommit, err = lockRestoreCommit(ctx, t.root)
+	if err != nil {
+		return err
+	}
+	if workspaceID != "" {
+		if err := verifyInterruptedReplaceTarget(t.root, prev, workspaceID); err != nil {
+			return err
+		}
+	}
+	return checkRestoreQuiescent(ctx, t.root, prev)
+}
+
+func discardUnswitchedRestoreStage(stage, prev string) error {
+	entries, err := os.ReadDir(prev)
+	if len(entries) != 0 || err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("restore staging at %s contains previous state without a journal", stage)
+	}
+	return discardRestoreStage(stage)
 }
 
 // Retire the journal before recursive cleanup so another interruption cannot
 // replay a transaction whose preimages were already discarded.
-func discardFreshRestoreStage(stage string) error {
+func discardRestoreStage(stage string) error {
 	discard := stage + ".discard"
 	if err := os.Rename(stage, discard); err != nil {
+		return err
+	}
+	return cleanRetiredRestoreStage(stage)
+}
+
+func cleanRetiredRestoreStage(stage string) error {
+	discard := stage + ".discard"
+	if _, err := os.Lstat(discard); os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
 		return err
 	}
 	if err := syncRestoreDirectory(filepath.Dir(stage)); err != nil {
@@ -594,7 +665,20 @@ func validateReplaceRestoreJournal(journal restoreReplaceJournal) error {
 		!validID(journal.TargetWorkspaceID) || journal.JobID != "" && !validID(journal.JobID) {
 		return errors.New("invalid replace restore journal")
 	}
-	if result := journal.FreshResult; result != nil {
+	if journal.Rollback {
+		if !validID(journal.JobID) || journal.ArchiveRel != "" || journal.FreshResult != nil ||
+			journal.Phase == "archived" || journal.SourceWorkspaceID != journal.TargetWorkspaceID {
+			return errors.New("invalid same-host rollback journal")
+		}
+		if result := journal.RollbackResult; result != nil &&
+			(journal.Phase != "committed" || result.DryRun || result.Mode != restoreRollback ||
+				result.SnapshotID != journal.SnapshotID || result.SourceWorkspaceID != journal.SourceWorkspaceID ||
+				result.TargetWorkspaceID != journal.TargetWorkspaceID) {
+			return errors.New("invalid same-host rollback receipt")
+		}
+	} else if journal.RollbackResult != nil {
+		return errors.New("rollback receipt requires a same-host rollback journal")
+	} else if result := journal.FreshResult; result != nil {
 		if !validID(journal.JobID) || journal.ArchiveRel != "" || journal.Phase == "archived" ||
 			result.DryRun || result.Mode != restoreCrossHost || result.SnapshotID != journal.SnapshotID ||
 			result.SourceWorkspaceID != journal.SourceWorkspaceID || result.TargetWorkspaceID != journal.TargetWorkspaceID {
@@ -602,6 +686,13 @@ func validateReplaceRestoreJournal(journal restoreReplaceJournal) error {
 		}
 	} else if journal.SourceWorkspaceID == journal.TargetWorkspaceID || !validReplaceArchivePath(".", journal.ArchiveRel) {
 		return errors.New("invalid replace restore journal")
+	}
+	if result := journal.ReplacementResult; result != nil &&
+		(journal.Rollback || journal.FreshResult != nil || journal.Phase == "switching" ||
+			!validID(journal.JobID) || result.DryRun || result.Mode != restoreReplace ||
+			result.SnapshotID != journal.SnapshotID || result.SourceWorkspaceID != journal.SourceWorkspaceID ||
+			result.TargetWorkspaceID != journal.TargetWorkspaceID || result.OldStateArchive != "") {
+		return errors.New("invalid durable replacement receipt")
 	}
 	seen := map[string]bool{}
 	for _, item := range journal.Paths {
@@ -711,14 +802,14 @@ func recordMissingProjectDirs(dir string, dirs map[string]bool) error {
 }
 
 func (t *restoreTransaction) projectScratch() string {
-	if t.journal.ArchiveRel == "" && t.journal.FreshResult == nil {
+	if t.journal.ArchiveRel == "" && t.journal.FreshResult == nil && !t.journal.Rollback {
 		return ""
 	}
 	return replaceProjectScratch(t.journal)
 }
 
 func replaceProjectScratch(journal restoreReplaceJournal) string {
-	if journal.FreshResult != nil {
+	if journal.FreshResult != nil || journal.Rollback {
 		return ".harbor-restore-" + journal.JobID
 	}
 	return ".harbor-restore-" + filepath.Base(journal.ArchiveRel)

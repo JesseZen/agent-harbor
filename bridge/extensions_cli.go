@@ -13,8 +13,8 @@ import (
 )
 
 const extensionsCLIUsage = `Usage:
-  ah ext status [--env shared|codex:<profile-id-or-name>|agy] [--project /abs/repo] [--json]
-  ah ext list <skills|hooks|mcp|plugins|rules> [--env shared|codex:<profile-id-or-name>|agy] [--project /abs/repo] [--json]`
+  ah ext status [--env shared|codex:<profile>|claude:<profile>|agy] [--project /abs/repo] [--json]
+  ah ext list <skills|hooks|mcp|plugins|rules> [--env shared|codex:<profile>|claude:<profile>|agy] [--project /abs/repo] [--json]`
 
 type extensionsProfileLister interface {
 	Profiles() ([]profile, error)
@@ -83,10 +83,15 @@ func resolveExtensionScopeFlag(
 			}
 		}
 
-	case strings.HasPrefix(lowerEnv, "codex:"):
-		selector := strings.TrimSpace(rawEnv[len("codex:"):])
+	case strings.HasPrefix(lowerEnv, "codex:") || strings.HasPrefix(lowerEnv, "claude:"):
+		client, _, _ := strings.Cut(lowerEnv, ":")
+		typ := "Codex"
+		if client == claudeClient {
+			typ = "Claude"
+		}
+		selector := strings.TrimSpace(rawEnv[len(client)+1:])
 		if selector == "" {
-			return extensionScope{}, "", errors.New("--env codex:<profile> requires a Profile ID or name")
+			return extensionScope{}, "", fmt.Errorf("--env %s:<profile> requires a Profile ID or name", client)
 		}
 		if profSvc == nil {
 			return extensionScope{}, "", errors.New("profile service is unavailable")
@@ -99,7 +104,7 @@ func resolveExtensionScopeFlag(
 		var nameMatches []profile
 		for i := range profiles {
 			p := &profiles[i]
-			if _, berr := bindingOf(*p, "codex"); berr != nil {
+			if _, berr := bindingOf(*p, client); berr != nil {
 				continue
 			}
 			if p.ID == selector {
@@ -113,7 +118,7 @@ func resolveExtensionScopeFlag(
 		if matched == nil {
 			switch len(nameMatches) {
 			case 0:
-				return extensionScope{}, "", fmt.Errorf("Codex Profile %q not found; run `ah profiles list` to view available Profiles", selector)
+				return extensionScope{}, "", fmt.Errorf("%s Profile %q not found; run `ah profiles list` to view available Profiles", typ, selector)
 			case 1:
 				matched = &nameMatches[0]
 			default:
@@ -121,22 +126,25 @@ func resolveExtensionScopeFlag(
 				for _, m := range nameMatches {
 					ids = append(ids, m.ID)
 				}
-				return extensionScope{}, "", fmt.Errorf("Codex Profile name %q is ambiguous (matching IDs: %s); specify --env codex:<profile-id>", selector, strings.Join(ids, ", "))
+				return extensionScope{}, "", fmt.Errorf("%s Profile name %q is ambiguous (matching IDs: %s); specify --env %s:<profile-id>", typ, selector, strings.Join(ids, ", "), client)
 			}
 		}
-		b, err := bindingOf(*matched, "codex")
+		b, err := bindingOf(*matched, client)
 		if err != nil {
 			return extensionScope{}, "", err
 		}
-		scope.EnvKind = extEnvCodex
+		scope.EnvKind = extensionEnvKind(client)
 		scope.Binding = &b
 		profileName = matched.Name
 
 	default:
-		return extensionScope{}, "", fmt.Errorf("invalid --env %q (expected shared, codex:<profile-id-or-name>, or agy)", rawEnv)
+		return extensionScope{}, "", fmt.Errorf("invalid --env %q (expected shared, codex:<profile>, claude:<profile>, or agy)", rawEnv)
 	}
 
 	if strings.TrimSpace(projectFlag) != "" {
+		if scope.EnvKind == extEnvClaude {
+			return extensionScope{}, "", errors.New("Claude Plugins supports the Profile’s user scope only; omit --project")
+		}
 		dir, err := checkDirectory(expandUserPath(projectFlag))
 		if err != nil {
 			return extensionScope{}, "", fmt.Errorf("invalid --project: %w", err)
@@ -160,7 +168,7 @@ func runExtensionsStatusCommand(
 	})
 	fs := flag.NewFlagSet("ext status", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	envFlag := fs.String("env", "shared", "extension environment: shared, codex:<profile-id-or-name>, or agy")
+	envFlag := fs.String("env", "shared", "extension environment: shared, codex:<profile>, claude:<profile>, or agy")
 	projectFlag := fs.String("project", "", "project repository directory")
 	asJSON := fs.Bool("json", false, "emit JSON output")
 	if err := fs.Parse(flagArgs); err != nil {
@@ -198,7 +206,7 @@ func runExtensionsListCommand(
 	})
 	fs := flag.NewFlagSet("ext list", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	envFlag := fs.String("env", "shared", "extension environment: shared, codex:<profile-id-or-name>, or agy")
+	envFlag := fs.String("env", "shared", "extension environment: shared, codex:<profile>, claude:<profile>, or agy")
 	projectFlag := fs.String("project", "", "project repository directory")
 	asJSON := fs.Bool("json", false, "emit JSON output")
 	if err := fs.Parse(flagArgs); err != nil {
@@ -220,6 +228,9 @@ func runExtensionsListCommand(
 		return err
 	}
 
+	if scope.EnvKind == extEnvClaude && category != extCatPlugins {
+		return errors.New("Claude Profiles support only the plugins category")
+	}
 	switch category {
 	case extCatSkills:
 		snap, err := svc.InspectSkillsV2(ctx, scope)
@@ -519,7 +530,7 @@ func writePluginsTable(w io.Writer, snap pluginsSnapshot, profileName string) er
 	fmt.Fprintln(tw, "ID\tNAME\tCLIENT\tSTATE\tMARKETPLACE\tBUNDLE")
 	for _, p := range snap.Plugins {
 		state := "installed"
-		if p.Toggleable {
+		if p.Toggleable || p.Client == claudeClient {
 			if p.Enabled {
 				state = "enabled"
 			} else {

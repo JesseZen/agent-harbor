@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,43 @@ import (
 const restoreFixtureSnapshot = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 const restoreFixturePreSnapshot = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
 const restoreFixtureWorkspace = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+func scanRestorePathMapping(path string, mappings map[string]string) (string, bool) {
+	var match, target string
+	for from, to := range mappings {
+		if len(from) > len(match) && restoreContains(from, path) {
+			match, target = from, to
+		}
+	}
+	if match == "" {
+		return path, false
+	}
+	rel, _ := filepath.Rel(match, path)
+	return filepath.Join(target, rel), true
+}
+
+func FuzzRestorePathMappingMatchesScan(f *testing.F) {
+	f.Add(uint16(10), uint16(10), "src/nested/file", true)
+	f.Add(uint16(1), uint16(10), "../shared", false)
+	f.Add(uint16(10), uint16(1), "", false)
+	f.Fuzz(func(t *testing.T, name, destination uint16, tail string, mapParent bool) {
+		if len(tail) > 512 {
+			return
+		}
+		root := fmt.Sprintf("/work/project-%d", name)
+		target := fmt.Sprintf("/move/project-%d", destination)
+		mappings := map[string]string{root: target, filepath.Join(root, "src"): filepath.Join(target, "sources")}
+		if mapParent {
+			mappings["/work"] = "/moved"
+		}
+		path := root + "/" + tail
+		want, wantMapped := scanRestorePathMapping(path, mappings)
+		got, mapped := resolveRestorePathMapping(path, mappings)
+		if got != want || mapped != wantMapped {
+			t.Fatalf("mapping %q = %q/%v, want %q/%v", path, got, mapped, want, wantMapped)
+		}
+	})
+}
 
 func backupRestoreFixture(t *testing.T) (base, root, home string) {
 	t.Helper()
@@ -113,6 +151,89 @@ func backupFixtureMustRead(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(data)
+}
+
+func FuzzBackupRestoreClaudeTranscriptFollowsReviewedProject(f *testing.F) {
+	f.Add([]byte{1, 2})
+	f.Add([]byte{1, 2, 0, 0, 2})
+	f.Fuzz(func(t *testing.T, moves []byte) {
+		base, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		home := filepath.Join(base, "profile")
+		unreviewed := filepath.Join(base, "unreviewed")
+		const id = "01912345-6789-7abc-8def-0123456789ab"
+		const otherID = "01912345-6789-7abc-8def-0123456789ac"
+		path := filepath.Join(home, "projects", "fixture", id+".jsonl")
+		s := session{CLI: claudeClient, WorkingDirectory: filepath.Join(base, "project-0"),
+			Conversation: &conversationEvidence{Reference: herdrIdentity{Source: "herdr:claude", Agent: claudeClient, Kind: "id", Value: id}}}
+		transcript := fmt.Sprintf("{\"cwd\":%q}\n", s.WorkingDirectory)
+		backupFixtureWrite(t, path, transcript)
+		if err := restoreClaudeTranscriptProject(&s, s.WorkingDirectory, ""); err == nil || s.ClaudeTranscriptProject != nil {
+			t.Fatal("restore accepted a transcript missing from the checkpoint")
+		}
+		// Keep generated lines within Harbor's transcript header check.
+		for _, move := range moves[:min(len(moves), 16)] {
+			old, destination := s.WorkingDirectory, filepath.Join(base, fmt.Sprintf("project-%d", move))
+			if old == destination {
+				continue
+			}
+			s.WorkingDirectory = destination
+			if err := restoreClaudeTranscriptProject(&s, old, home); err != nil {
+				t.Fatal(err)
+			}
+			if got := backupFixtureMustRead(t, path); got != transcript {
+				t.Fatal("restore rewrote the source transcript")
+			}
+			previous := s.claudeTranscriptPreviousProjects(destination, id)
+			if err := checkClaudeTranscript(home, destination, id, previous...); err != nil {
+				t.Fatal(err)
+			}
+			if s.claudeTranscriptPreviousProjects(destination, otherID) != nil || s.claudeTranscriptPreviousProjects(old, id) != nil {
+				t.Fatal("reviewed mapping authorized a different transcript or destination")
+			}
+			transcript += fmt.Sprintf("{\"cwd\":%q}\n", destination)
+			backupFixtureWrite(t, path, transcript)
+		}
+		backupFixtureWrite(t, path, transcript+fmt.Sprintf("{\"cwd\":%q}\n", unreviewed))
+		previous := s.claudeTranscriptPreviousProjects(s.WorkingDirectory, id)
+		if err := checkClaudeTranscript(home, s.WorkingDirectory, id, previous...); err == nil {
+			t.Fatal("restored transcript accepted an unrelated directory")
+		}
+	})
+}
+
+func TestBackupRestoreRebindsCodexRolloutPathsWithBundledSQLite(t *testing.T) {
+	dir := backupTestDir(t)
+	t.Setenv("AGENT_HARBOR_SQLITE3_BIN", filepath.Join(dir, "no-external-sqlite"))
+	oldHome, newHome := filepath.Join(dir, "原 Profile's home"), filepath.Join(dir, "新 Profile's home")
+	suffix := filepath.Join("sessions", "rollout.jsonl")
+	oldRollout := filepath.Join(oldHome, suffix)
+	unrelated := filepath.Join(oldHome+"-other", suffix)
+	source := filepath.Join(dir, "state_5.sqlite")
+	db, err := sql.Open("sqlite3", source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("CREATE TABLE threads (id INTEGER PRIMARY KEY, rollout_path TEXT)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO threads VALUES (1, ?), (2, ?)", oldRollout, unrelated); err != nil {
+		t.Fatal(err)
+	}
+	var result restoreResult
+	rebindCodexSQLiteRolloutPaths(dir, oldHome, newHome, &result)
+	if len(result.Warnings) != 0 {
+		t.Fatalf("rebind returned warnings: %v", result.Warnings)
+	}
+	for index, want := range []string{filepath.Join(newHome, suffix), unrelated} {
+		var got string
+		if err := db.QueryRow("SELECT rollout_path FROM threads WHERE id = ?", index+1).Scan(&got); err != nil || got != want {
+			t.Fatalf("rollout %d = %q, want %q: %v", index+1, got, want, err)
+		}
+	}
 }
 
 func backupReplaceFixture(t *testing.T, base, root string) (backupManifest, string, string, []profile, session) {
@@ -397,7 +518,7 @@ func TestBackupRestoreRollbackSafetySnapshot(t *testing.T) {
 	if err != nil || !ok || !saved.WriteAuthorized || saved.ScheduleMinutes != cfg.ScheduleMinutes || saved.Repository != cfg.Repository {
 		t.Fatalf("rollback configuration: %#v, %v", saved, err)
 	}
-	if _, err := os.Stat(backupRestoreStageDir(root)); !os.IsNotExist(err) {
+	if _, err := os.Stat(rollbackStageDir(root)); !os.IsNotExist(err) {
 		t.Fatalf("rollback staging remained: %v", err)
 	}
 }
@@ -500,10 +621,7 @@ func TestBackupRestoreReplaceCurrentWorkspacePreservesIdentityAndArchive(t *test
 		t.Fatalf("previous state was not retained for rollback: %+v, %v", oldProfiles, err)
 	}
 	jobID := strings.Repeat("9", 32)
-	if err := os.MkdirAll(backupReplaceJobsDir(root), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeBackupReplaceJob(root, backupReplaceJob{Request: backupReplaceRequest{JobID: jobID, SnapshotID: restoreFixtureSnapshot, TargetWorkspaceID: targetWorkspace},
+	if err := saveBackupReplaceFixture(root, backupReplaceJob{Request: backupReplaceRequest{JobID: jobID, SnapshotID: restoreFixtureSnapshot, TargetWorkspaceID: targetWorkspace},
 		Status: backupReplaceJobSucceeded, Result: &result}); err != nil {
 		t.Fatal(err)
 	}
@@ -839,7 +957,7 @@ func TestBackupRestoreRollbackRejectsProjectChangesAfterSafetySnapshotStarts(t *
 			if entries, err := os.ReadDir(project); err != nil || len(entries) != 2 {
 				t.Errorf("project journal cleanup: %v, %v", entries, err)
 			}
-			if _, err := os.Lstat(backupRestoreStageDir(root)); !os.IsNotExist(err) {
+			if _, err := os.Lstat(rollbackStageDir(root)); !os.IsNotExist(err) {
 				t.Errorf("restore staging cleanup: %v", err)
 			}
 		})
@@ -1349,11 +1467,15 @@ func TestBackupRebindRestoresProjectProfilesAndConnections(t *testing.T) {
 		*registry.Profiles[2].OriginalPaths["CODEX_HOME"] != oldOther {
 		t.Fatal("an unrestored existing client was trusted or its original path changed")
 	}
-	raw := backupFixtureMustRead(t, filepath.Join(root, "sessions.json"))
-	var sessions []session
-	if err := json.Unmarshal([]byte(raw), &sessions); err != nil {
+	set, err := readSessionSet(root)
+	if err != nil {
 		t.Fatal(err)
 	}
+	rows, err := exportLiveSessions(root, set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions := rows.records
 	got, gotClaude, gotAGY := sessions[0], sessions[1], sessions[2]
 	if got.Profile.WorkspaceID != result.TargetWorkspaceID || got.WorkingDirectory != newProject ||
 		got.CodexHome != c.Home || len(got.Candidates) != 1 || got.Candidates[0].Directory != newProject ||
@@ -1361,7 +1483,7 @@ func TestBackupRebindRestoresProjectProfilesAndConnections(t *testing.T) {
 		got.RunnerPID != 0 || got.ProcessGroup != 0 || got.CodexServerPID != 0 || got.HerdrSocket != "" ||
 		got.HerdrAgentName != "" || got.CodexServerSocket != "" || got.CodexServerSocketID != "" || got.StopRequested || got.Ended != nil ||
 		got.RunToken != codex.RunToken || got.HerdrSocketIdentity != codex.HerdrSocketIdentity || got.HerdrTab != codex.HerdrTab || got.HerdrPane != codex.HerdrPane ||
-		got.LastExitAt == nil || !got.LastExitAt.Equal(start) || len(got.Overrides) != 1 || !strings.Contains(raw, "\"future_field\": 42") {
+		got.LastExitAt == nil || !got.LastExitAt.Equal(start) || len(got.Overrides) != 1 || string(rows.extras[got.ID]["future_field"]) != "42" {
 		t.Fatalf("incorrect rebound session: %#v", got)
 	}
 	projectID, err := observedDirectoryIdentity(newProject)
@@ -1380,7 +1502,8 @@ func TestBackupRebindRestoresProjectProfilesAndConnections(t *testing.T) {
 		clEnv.ProjectIdentity != projectID || clEnv.AuthMethod != "oauth" || clEnv.BaseURL != "https://fixture.invalid" {
 		t.Fatalf("incorrect rebound Claude evidence: %#v", clEnv)
 	}
-	if !strings.Contains(strings.Join(result.ManualSteps, "\n"), "Restore the original project path") ||
+	if gotClaude.ClaudeTranscriptProject != nil ||
+		!strings.Contains(strings.Join(result.ManualSteps, "\n"), "the snapshot did not supply the original Profile transcript and Conversation ID") ||
 		!strings.Contains(strings.Join(result.Warnings, "\n"), "sqlite_home") ||
 		!strings.Contains(strings.Join(result.Warnings, "\n"), "log_dir") ||
 		!strings.Contains(strings.Join(result.Warnings, "\n"), "Could not refresh Herdr codex hooks") {
@@ -1662,6 +1785,9 @@ func TestBackupRestoreReplaceCrashBatchJournal(t *testing.T) {
 				t.Fatal(err)
 			}
 			tx := restoreTransaction{root: root}
+			if point == "before batch" {
+				tx.replacementID = strings.Repeat("c", 32)
+			}
 			if err := os.MkdirAll(backupRootDir(root), 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -1779,11 +1905,8 @@ func TestBackupRestoreReplaceCrashBatchJournal(t *testing.T) {
 				if _, err := os.Lstat(restoreReplaceJournalFile(tx.stage)); !os.IsNotExist(err) || writes != 0 {
 					t.Fatalf("staging a preimage prematurely published the journal: %v, writes=%d", err, writes)
 				}
-				job := backupReplaceJob{Request: backupReplaceRequest{JobID: strings.Repeat("c", 32),
-					SnapshotID: result.SnapshotID, TargetWorkspaceID: result.TargetWorkspaceID}, Status: backupReplaceJobRunning}
-				backupFixtureJSON(t, backupReplaceJobPath(root, job.Request.JobID), job)
-				if recovered, err := reconcileInterruptedBackupReplace(context.Background(), root, job); err != nil || recovered.Status != backupReplaceJobRecovered {
-					t.Fatalf("recover stage before journal: %+v / %v", recovered, err)
+				if err := recoverWorkspaceReplacementStage(context.Background(), root); err != nil {
+					t.Fatalf("recover stage before journal: %v", err)
 				}
 			} else if err := recoverReplaceRestoreStageIfPresent(context.Background(), root); err != nil {
 				t.Fatalf("recover: %v", err)

@@ -32,6 +32,7 @@ type sessionDraft struct {
 	CodexConnection                                      string
 	CodexOptions                                         *codexOptions
 	AGYOptions                                           *agyOptions
+	ClaudeOptions                                        *claudeOptions
 	ResponsesFormat                                      responsesFormat
 	ResponsesLiteModel                                   string
 	ParentID                                             string
@@ -91,7 +92,7 @@ type applicationService interface {
 	ProfileSessions(profileClientRequest) ([]session, error)
 	WithProfileClient(context.Context, profileClientRequest, profileClientOperation, func(profileClientScope) error) error
 	ValidateProfileResult(profileBinding, profileBinding) error
-	Reassociate(sessionApproval, herdrIdentity, string) error
+	Reassociate(sessionApproval, herdrIdentity, string) (session, error)
 	PreviousPane(session) (previousPane, error)
 	ViewPreviousPane(previousPane) error
 	ClosePreviousPane(previousPane) error
@@ -138,8 +139,21 @@ type harborService struct{}
 
 var appService applicationService = harborService{}
 
+func hasHarborBackend(service applicationService) bool {
+	switch service.(type) {
+	case harborService, workspaceAppService:
+		return true
+	default:
+		return false
+	}
+}
+
 func deriveSession(s session) sessionView {
 	v := sessionView{session: s, WriterLockCheck: "not inspected; explicitly review external writer uncertainty"}
+	if retiredCodexIdentity(s) {
+		v.Reason = retiredCodexIdentityWarning
+		return v
+	}
 	if s.CLI == claudeClient {
 		profiles, _ := (harborService{}).Profiles()
 		if _, legacy := legacyClaudeProfile(s, profiles); legacy {
@@ -180,21 +194,10 @@ func (h harborService) ListContext(ctx context.Context) ([]sessionView, error) {
 	return h.list(ctx, true)
 }
 func (harborService) list(ctx context.Context, backgroundHealth bool) ([]sessionView, error) {
-	var all []session
-	err := withSessions(func(records []session) ([]session, error) { all = append([]session{}, records...); return nil, nil })
+	all, err := listSavedSessions()
 	if err != nil {
 		return nil, err
 	}
-	sort.SliceStable(all, func(i, j int) bool {
-		a, b := all[i].CreatedAt, all[j].CreatedAt
-		if all[i].LastActivityAt != nil {
-			a = *all[i].LastActivityAt
-		}
-		if all[j].LastActivityAt != nil {
-			b = *all[j].LastActivityAt
-		}
-		return a.After(b)
-	})
 	views := make([]sessionView, 0, len(all))
 	for _, s := range all {
 		v := sessionView{session: s}
@@ -254,9 +257,16 @@ func normalizeFilterDirectory(path string) string {
 	return filepath.Clean(abs)
 }
 
-func (harborService) listFiltered(ctx context.Context, filter sessionListFilter) ([]sessionView, error) {
-	var all []session
-	err := withSessions(func(records []session) ([]session, error) { all = append([]session{}, records...); return nil, nil })
+func listSavedSessions() ([]session, error) {
+	root, err := bridgeHome()
+	if err != nil {
+		return nil, err
+	}
+	all, live, err := readLiveSessionList(root, true)
+	if live || err != nil {
+		return all, err
+	}
+	err = withSessions(func(records []session) ([]session, error) { all = records; return nil, nil })
 	if err != nil {
 		return nil, err
 	}
@@ -270,6 +280,14 @@ func (harborService) listFiltered(ctx context.Context, filter sessionListFilter)
 		}
 		return a.After(b)
 	})
+	return all, nil
+}
+
+func (harborService) listFiltered(ctx context.Context, filter sessionListFilter) ([]sessionView, error) {
+	all, err := listSavedSessions()
+	if err != nil {
+		return nil, err
+	}
 	stubs := make([]sessionView, 0, len(all))
 	for _, s := range all {
 		stubs = append(stubs, sessionView{session: s})
@@ -383,11 +401,26 @@ func (h harborService) GetContext(ctx context.Context, id string) (sessionView, 
 }
 func (h harborService) get(ctx context.Context, id string, cached bool) (sessionView, error) {
 	var all []session
-	err := withSessions(func(records []session) ([]session, error) { all = append([]session{}, records...); return nil, nil })
-	if err != nil {
-		return sessionView{}, err
-	}
 	isExternal := strings.HasPrefix(id, "external:")
+	var live bool
+	if !isExternal {
+		root, err := bridgeHome()
+		if err != nil {
+			return sessionView{}, err
+		}
+		all, live, err = readLiveSessionPaneScope(root, id)
+		if errors.Is(err, errSessionNotFound) {
+			return sessionView{}, errors.New("session no longer available; refresh")
+		}
+		if err != nil {
+			return sessionView{}, err
+		}
+	}
+	if !live {
+		if err := withSessions(func(records []session) ([]session, error) { all = records; return nil, nil }); err != nil {
+			return sessionView{}, err
+		}
+	}
 	if !isExternal {
 		var target *session
 		for i := range all {
@@ -669,6 +702,9 @@ func (h harborService) Draft(d sessionDraft) (sessionDraft, error) {
 	if d.Connection != "magpie" {
 		d.ResponsesFormat, d.ResponsesLiteModel = "", ""
 	}
+	if err := claudeOptionsValue(d.ClaudeOptions).validate(d.Client); err != nil {
+		return d, err
+	}
 	if err := h.validateDraftCodexOptions(d); err != nil {
 		return d, err
 	}
@@ -715,20 +751,28 @@ func (h harborService) provisionClaudeDraft(d sessionDraft) (sessionDraft, error
 	return d, ErrProfileIdentity
 }
 func (h harborService) Create(d sessionDraft) (session, error) {
+	creation, err := h.prepareSessionCreation(d)
+	if err != nil {
+		return session{}, err
+	}
+	return saveSessionCreationDirect(creation)
+}
+
+func (h harborService) prepareSessionCreation(d sessionDraft) (sessionCreation, error) {
 	if d.Client == agyIntegrationTarget {
-		return session{}, errors.New("use canonical client kind \"agy\" instead of \"antigravity_cli\"")
+		return sessionCreation{}, errors.New("use canonical client kind \"agy\" instead of \"antigravity_cli\"")
 	}
 	if d.Client != "" && d.Client != "codex" && d.Client != claudeClient && d.Connection == "magpie" {
 		if d.Client == agyClient {
-			return session{}, errors.New("Antigravity CLI sessions support Native connection only; Magpie routing is disabled")
+			return sessionCreation{}, errors.New("Antigravity CLI sessions support Native connection only; Magpie routing is disabled")
 		}
-		return session{}, errors.New("additional client Magpie isolation unproven; choose native configuration")
+		return sessionCreation{}, errors.New("additional client Magpie isolation unproven; choose native configuration")
 	}
 	if d.Profile == nil {
 		if d.Client == agyClient || d.Client == claudeClient {
 			b, err := h.ensureNativeClientBinding(d.Client)
 			if err != nil {
-				return session{}, err
+				return sessionCreation{}, err
 			}
 			d.Profile = &b
 		} else {
@@ -738,7 +782,7 @@ func (h harborService) Create(d sessionDraft) (session, error) {
 			}
 			p, err := h.EnsureProfiles()
 			if err != nil {
-				return session{}, err
+				return sessionCreation{}, err
 			}
 			b, err := bindingOf(p, client)
 			if err != nil && client == "codex" {
@@ -749,37 +793,41 @@ func (h harborService) Create(d sessionDraft) (session, error) {
 				}
 			}
 			if err != nil {
-				return session{}, err
+				return sessionCreation{}, err
 			}
 			d.Profile = &b
 		}
 	}
 	d, err := h.Draft(d)
 	if err != nil {
-		return session{}, err
+		return sessionCreation{}, err
 	}
-	address := ""
 	var selected *magpieInstance
 	if d.Connection == "magpie" {
 		registry, err := loadMagpieRegistry()
 		if err != nil {
-			return session{}, err
+			return sessionCreation{}, err
 		}
 		instance, ok := registry.find(d.Instance)
 		if !ok {
-			return session{}, errors.New("Magpie instance not found")
+			return sessionCreation{}, errors.New("Magpie instance not found")
 		}
-		address = instance.Address
 		if d.ResponsesLiteModel != "" {
-			if err := requireMagpieResponsesLite(address, d.ResponsesLiteModel); err != nil {
-				return session{}, err
+			if err := requireMagpieResponsesLite(instance.Address, d.ResponsesLiteModel); err != nil {
+				return sessionCreation{}, err
 			}
 		}
 		selected = &instance
 	}
-	return createSessionIntent(d, address, selected)
+	return prepareSessionIntent(d, selected)
 }
-func (harborService) Start(a sessionApproval) error {
+func (h harborService) Start(a sessionApproval) error {
+	return h.start(a, false)
+}
+func (h workspaceAppService) Start(a sessionApproval) error {
+	return h.start(a, true)
+}
+func (harborService) start(a sessionApproval, workspace bool) error {
 	if !a.Confirmed {
 		return errors.New("start cancelled")
 	}
@@ -792,9 +840,15 @@ func (harborService) Start(a sessionApproval) error {
 	if a.Session.CodexSessionID != "" || a.Session.Conversation != nil || len(a.Session.Reassociations) > 0 {
 		return errors.New("existing conversation intent; use reassociate to review legacy identity, then resume")
 	}
-	return launchWithSelection(a.Session, newConversation, a.OverrideReason, nil, nil, a.claudeGatewayKey)
+	return launchSession(a.Session, newConversation, a.OverrideReason, nil, nil, a.claudeGatewayKey, workspace)
 }
-func (harborService) Resume(a sessionApproval) error {
+func (h harborService) Resume(a sessionApproval) error {
+	return h.resume(a, false)
+}
+func (h workspaceAppService) Resume(a sessionApproval) error {
+	return h.resume(a, true)
+}
+func (harborService) resume(a sessionApproval, workspace bool) error {
 	if !a.Confirmed {
 		return errors.New("recovery cancelled")
 	}
@@ -805,9 +859,9 @@ func (harborService) Resume(a sessionApproval) error {
 		return err
 	}
 	if a.DevelopmentQuery || a.Session.Conversation != nil && a.Session.Conversation.Provenance == "reviewed-compatibility" {
-		return launchQuery(a)
+		return launchQuery(a, workspace)
 	}
-	return launchWithSelection(a.Session, resumeConversation, a.OverrideReason, nil, nil, a.claudeGatewayKey)
+	return launchSession(a.Session, resumeConversation, a.OverrideReason, nil, nil, a.claudeGatewayKey, workspace)
 }
 func (h harborService) Rename(id, name string) error {
 	v, _, err := currentRuntime(id)
@@ -824,21 +878,35 @@ func (h harborService) RenameObserved(expected sessionView, name string) error {
 	if err := renameSessionReviewed(expected.session, name); err != nil {
 		return err
 	}
-	if current.Runtime.Presence != "observed" || (!current.Runtime.Associated && !current.Runtime.RunVerified) {
+	if !hasRenameLabelTarget(current) {
 		return nil
 	}
-	if current.Runtime.RunVerified && conversationAssociationWarningWithAGYStatus(current.session, current.Runtime.Reference, current.AGYStatus) != "" {
-		return nil
+	return updateSessionHerdrLabels(context.Background(), current, strings.TrimSpace(name))
+}
+
+func hasRenameLabelTarget(current sessionView) bool {
+	return current.Runtime.Presence == "observed" && (current.Runtime.Associated || current.Runtime.RunVerified) &&
+		(!current.Runtime.RunVerified || conversationAssociationWarningWithAGYStatus(current.session, current.Runtime.Reference, current.AGYStatus) == "")
+}
+
+func updateSessionHerdrLabels(ctx context.Context, current sessionView, name string) error {
+	for _, call := range []struct {
+		method string
+		params map[string]any
+	}{
+		{"agent.rename", map[string]any{"target": current.HerdrPane, "name": agentName(name, current.ID)}},
+		{"pane.rename", map[string]any{"pane_id": current.HerdrPane, "label": name}},
+		{"tab.rename", map[string]any{"tab_id": current.HerdrTab, "label": herdrTabLabel(name)}},
+	} {
+		if current.Runtime.Instance == "" || socketIdentity(current.HerdrSocket) != current.Runtime.Instance {
+			return errors.New("Herdr workspace changed during label update")
+		}
+		var result map[string]any
+		if err := agentRPCContext(ctx, current.HerdrSocket, call.method, call.params, &result); err != nil {
+			return fmt.Errorf("%s failed: %w", call.method, err)
+		}
 	}
-	// The public agent target accepts pane IDs; the terminal identity was checked above.
-	var result map[string]any
-	if err := agentRPC(current.HerdrSocket, "agent.rename", map[string]any{"target": current.HerdrPane, "name": agentName(name, current.ID)}, &result); err != nil {
-		return err
-	}
-	if err := agentRPC(current.HerdrSocket, "pane.rename", map[string]any{"pane_id": current.HerdrPane, "label": strings.TrimSpace(name)}, &result); err != nil {
-		return err
-	}
-	return agentRPC(current.HerdrSocket, "tab.rename", map[string]any{"tab_id": current.HerdrTab, "label": herdrTabLabel(name)}, &result)
+	return nil
 }
 
 func (harborService) Remove(a sessionApproval) error {

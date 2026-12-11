@@ -18,7 +18,31 @@ already carries an unresolved conflict, Harbor keeps the saved target unchanged
 and requires explicit review. Unverified or ambiguous runs remain separate from
 saved records.
 
-Use documented upstream integration interfaces. Unsupported operations must be presented clearly. Keep user credentials and conversations out of logs and test fixtures.
+The popup and CLI submit a reassociation decision through the Workspace
+service. It rechecks the stopped Session and any competing Conversation
+claims, then commits the reviewed record, original evidence and operation
+result together. Repeating the same operation ID reads the recorded decision.
+A manually reviewed reference retains its manual provenance.
+
+Managed pane starts and resumes have a Workspace operation ID. The service
+records the reviewed Session and Herdr socket before requesting a pane. The
+pane's runner commits its startup receipt with the new run. On restart the
+service can finish from that receipt. An unconfirmed pane request requires
+review before another launch. `ah workspace launch-status [OPERATION_ID]`
+reads the operation locally or via `--machine`. Startup and a verified client
+Conversation report remain separate milestones.
+
+When a launch uses the caller's terminal, the workspace service reserves it
+for that runner. The client receives the caller's terminal after Harbor
+commits the process group and launch receipt together. If the caller exits
+before committing, the waiting process exits without executing the client.
+`ah workspace launch-status` returns the saved run for an attached launch.
+
+Use [unmodified agent clients and their companion services](herdr-integration.md#stock-agent-client-boundary)
+through documented commands, protocols and hooks. If the official integration
+does not establish the current conversation, mark it **unverified**; a saved
+reference and manual review are not upstream proof. Present unsupported
+operations clearly. Keep credentials and conversations out of logs and fixtures.
 
 Before a managed Codex launch, Harbor checks Herdr's identity integration in the
 Session's bound Profile environment. An isolated Profile prepares the official
@@ -73,8 +97,10 @@ Accounts inspects the active Profile's existing Claude binding or the first
 registered Claude binding and displays the official login status when
 available. Refresh repeats the read-only check. Run `/login` or
 `claude auth login` in a Claude session bound to the displayed Profile.
-Codex account operations require a Codex Profile. Extensions v2 has no
-Claude-specific scope. Selecting a Claude Profile uses Shared in Extensions.
+Codex account operations require a Codex Profile. **Extensions → 4 Plugins**
+accepts a Claude binding. Other extension categories still use Shared when
+opening from Claude. In Plugins, choose a registered Profile with `e`; the
+scope is that Profile’s user settings, never the current project.
 
 Harbor checks the exact `claude --resume <UUID>` command from Herdr, the bound
 directories, hooks, local transcript and available Claude writer evidence.
@@ -86,6 +112,12 @@ current run, a verified `/resume` or `/clear` can update the target and append
 its transition to Details. See the
 [Claude Code specification](claude-code-spec.md) and the
 [acceptance fixtures](../bridge/tests/README.md#claude-code-stage-1).
+
+When the reviewed restore maps a Claude project's directory, Harbor verifies
+the original transcript in the restored Profile. It records the directory
+mapping for that Conversation UUID. Claude resumes the same transcript from
+the new project directory, keeping the history entries that refer to the
+previous directory. A missing or mismatched transcript requires review.
 
 Claude Magpie recovery also verifies the recorded gateway identity, isolation
 and saved model. The review shows the instance, model, Profile config directory
@@ -118,7 +150,26 @@ Sessions also supports Pin/Unpin (`P`), Archive/Unarchive (`A`, `g` Archived vie
 
 When a user actively stops a managed session (`Stop process` / `stop-session`, after stop authorization checks and with ownership re-verified before sending `SIGTERM`) or stops the managed Herdr workspace (`ah stop`, under a shared total time budget), Harbor attempts one visible-screen capture via `pane.read` and stores a sanitized copy per managed session in the workspace server's private Harbor state directory (`stopped-previews/<session_id>.json`, mode `0600`, attributed to the session, run token, socket, pane, tab, terminal, client and Profile). Blank, oversized, unverified, timed-out or unwritable captures never block stopping or alter stop/recovery authorization; live popup upgrades do not capture; External agents are never saved; snapshot text stays out of `sessions.json`, logs and exports. On wide Sessions layouts, selecting a matching stopped session renders that snapshot in the preview pane with a subtle `Last screen · HH:MM` divider label (with date across days) without background polling, falling back to `Terminal stopped` when no matching snapshot exists; narrow layouts perform no preview reads. Record deletion stages and commits snapshot removal together with `sessions.json` so partial failures preserve consistency, and starting a new run clears the prior snapshot and rejects stale run tokens.
 
+The workspace service persists an approved stop before sending the signal.
+It can continue waiting for the original run's exit after restart. If it
+cannot confirm whether dispatch took place, it checks the saved exit evidence
+and reports uncertainty while the run remains active. It sends at most one
+signal for each stop operation. `ah workspace stop-status [OPERATION_ID]`
+returns the saved state, including after the popup or SSH connection closes.
+
 Within `Active` (observed ordinary `Idle`/`Done`) and `Stopped` (ordinary confirmed-exited or never-started), unpinned non-attention records fold past 5 visible items behind `▸ Show N more` (`Enter` expands in place to `▾ Show less`; `z` collapses from deep inside an expanded group and returns focus to the action row). Pinned, attention-needing, and currently selected records are never auto-folded; External and Archived do not fold; search matches across folded records and refreshes preserve expansion and selection.
+
+Pin, unpin, archive and unarchive in a SQLite workspace are submitted to the
+workspace service. The Session edit and its operation receipt commit together.
+A retry with the same operation ID returns the existing success, even after
+a service restart. Reusing that ID for a different edit is rejected. Archive
+still checks the latest Herdr state and the reviewed Session before committing.
+
+Sessions lists and details, `ah sessions`, and `ah show` query the workspace
+service on its private socket. The same commands run against the selected
+workspace over SSH. The service validates the requested Herdr socket against
+the workspace and reads current observations. Terminal and recovery actions
+recheck their targets at execution time.
 
 Sessions search matches session metadata and attributable Conversation content, including in Archived. The popup search field accepts up to 256 characters. The list appears before content indexing starts. One background reader warms an in-memory snapshot and refreshes changed sources after the two-second list poll and manual `r` refresh. A query with zero results shows a loading hint while the first content snapshot is pending. Results stay in their existing groups and rank metadata matches before content matches. Tree search shows the ancestors of matching children. Clearing a metadata search keeps the selected child. Clearing a content search restores the original folds and selects the visible ancestor if its child is hidden. If a refresh removes the selected match, actions require an explicit selection.
 
@@ -143,6 +194,10 @@ foreground run before updating only the display. Without a hook report, title
 matching also requires a verified owned foreground run. Display naming never
 supplies Conversation/recovery identity.
 Later manual renaming remains available and disables automatic synchronization.
+The popup and `ah rename` save the reviewed name and any pending Herdr label
+updates through the workspace service. A label failure reports that the name
+was saved and the labels are pending. The service retries while the same
+verified terminal still owns the Session and checks pending updates on restart.
 Older records retain their names. Other clients keep the project/connection
 fallback until their title capability is verified. Display naming never changes
 Conversation identity or recovery target. See [Herdr integration](herdr-integration.md).
@@ -177,9 +232,151 @@ background snapshots (`_backup-daemon`) plus bounded `stop` and script-install
 cross-host restore/rebinding onto fresh or `remote prepare`d workspaces (refreshing
 `WorkspaceID`, directory/inode identities, `ClaudeEnvironment`/`AGYEnvironment`,
 Codex SQLite `rollout_path` prefixes, and isolated Herdr hooks while leaving write
-authorization suspended until an explicit takeover in Settings or
+authorization suspended until confirmation in the restore receipt, Settings or
 `ah backup now --allow-new-writer`). See the
 [Transport Plugin spec](backup-transport-plugin-spec.md).
+
+`ah backup init --isolated-s3` creates a native restic repository scoped to the
+current workspace instance. Harbor publishes a completed checkpoint by creating
+a conditional S3 completion record after verifying the uploaded manifest.
+The first-run snapshot picker and `ah backup snapshots --workspace-history` list
+published checkpoints across instances under the same logical workspace and
+identify each source repository. A cross-host restore keeps the
+source checkpoint as its parent and saves a separate repository for the new
+instance. The receipt confirms workspace restore before offering a first backup
+to that repository. Its schedule remains Manual until explicitly changed.
+
+`ah backup now` and Settings submit durable manual backups for isolated S3
+repositories. Use `--operation-id ID` to supply a stable ID and add `--detach`
+to return its task immediately. The workspace
+service binds the ID to the original request and repository, and records the
+verified upload before publishing it. Reusing the ID with the same request
+returns the existing task. If the service restarts after recording the upload,
+it verifies or publishes that same snapshot. Settings and the restore receipt
+can reopen the existing task. The restored workspace can open while its first
+S3 backup is running. Tasks that relied on S3 environment
+credentials wait for those credentials to be supplied again after a service
+restart. `ah workspace backup-status [ID]` reads the task locally or via
+`ah --machine`.
+
+On an isolated S3 repository, the workspace service also runs the schedule.
+It records each due operation with the next due time in one transaction.
+After service restart it resumes pending work and queues at most one overdue
+operation. Scheduled tasks using temporary S3 environment credentials wait
+for `ah backup daemon start` to supply them again. `ah backup daemon stop`
+stops scheduling and cancels in-progress uploads while retaining the saved
+interval. A verified upload that already reached its durable publication
+point can still finish publishing the same snapshot. Manual jobs continue
+independently.
+
+Stop and pre-update hooks also use the durable workspace queue for isolated
+S3. A stop hook skips when the backup executor is busy and carries its
+original 30-second deadline across a service restart. An upload that
+already reached the publication point can reconcile its receipt after
+that deadline. An update with a required pre-update backup waits for its
+own published checkpoint before starting the installer. The task stays
+bound to the repository selected when the update began.
+
+First-run restore records the operation and selected workspace state in the same
+local SQLite transaction. Resubmitting the same operation ID and restore options
+returns the existing task. A different request with an already-used ID is
+rejected. The recovery journal determines whether an interrupted filesystem
+switch must be rolled back or published. The committed receipt and restored
+workspace state become visible in one transaction. First-run restore submissions
+and status use a workspace-owned Unix socket. Use
+`ah workspace restore-status [OPERATION_ID]` to read task status locally or
+with `--machine`. Without an ID, the command returns the latest restore
+operation across first-run restore, rollback and replacement. With an ID, it
+returns that operation even if a newer one exists. A confirmed `ah restore` from an isolated S3 repository
+into a fresh workspace submits to the same service. Use `--operation-id ID`
+to rejoin the original CLI restore. Harbor records the full snapshot ID and
+target workspace ID before starting the worker, even when the caller used
+`latest` or the target workspace has just been created. If a worker exits
+before committing, Harbor reconciles the filesystem journal and can retry the
+same task once. If the restarted service needs temporary credentials, reopen
+the task and provide them to continue restoring the reviewed checkpoint.
+Repository passwords and caller S3 environment credentials are held in
+memory and passed to the worker on stdin.
+
+Same-host rollback saves the affected project files and records which workspace
+files are live before changing either. If interrupted before commit, opening
+the workspace or restarting its service restores those files and the previous
+Session selection. If interrupted after commit, recovery keeps the restored
+workspace and finishes cleaning up the staging files. A staging cleanup error
+after completing the state switch is a warning when opening the workspace.
+With isolated S3, a confirmed same-host rollback from the CLI or Settings runs
+as a workspace restore operation. The same operation ID rejoins the reviewed
+snapshot, target workspace and project decisions. Its journal retains the
+completed result until the service saves the receipt to SQLite. Restarting
+the service and resupplying temporary credentials can resume an interrupted
+rollback after its previous state has been recovered. Settings exposes the
+rollback through `u Rollback status` after reopening the backup page. The task
+continues while the page is closed. The status page shows progress or the saved
+receipt and prompts for a masked repository password if the task requires it.
+
+Replacing the current workspace and restoring a replacement archive also
+use the workspace restore service. The task is bound to the reviewed
+repository, workspace, snapshot, project destinations and sessions to stop.
+Replacement checks that it can read each Session record version before
+stopping the reviewed Sessions.
+The current WorkspaceID is preserved and scheduled writes are suspended.
+The prior state becomes a local archive, and the service retains its
+journal until the receipt is saved in SQLite. Use
+`ah workspace restore-status OPERATION_ID` to read either task and
+`ah backup replace-rollback --job-id JOB_ID --operation-id ID --yes`
+to submit or rejoin restoration of a replacement archive.
+
+New workspaces and cross-host restores store their live Session records in the
+same SQLite database as the workspace operations. When restoring a SQLite
+checkpoint, Harbor reads its Session rows, reapplies their bindings in memory
+and stages them directly in a new set. The filesystem switch selects that set
+with its Profile registry, so a failed switch can restore the previous selection without
+replacing the operation history. A replacement rollback copies the archived
+Session set before making it active again. New Session changes, including Pin
+and Archive, commit together. Workspaces using the previous JSON store
+continue to support running writers from earlier releases.
+
+The New Session popup and `ah new` use the workspace service to create a
+Session. The service commits the new record, project binding and creation
+receipt in the same SQLite transaction before the caller launches the client.
+Sessions in a registered project reuse its ID, including when they start in a
+subdirectory. The filesystem root and directories overlapping Harbor's own
+state are outside the project binding scope. If the response is interrupted,
+retrying that operation returns the original receipt without creating a second
+record. The same operation ID cannot submit a changed draft.
+
+Live Session lookups use the Session ID index. The recent list sorts by last
+recorded activity, falls back to creation time when activity is unknown, and
+preserves saved order for equal timestamps. For managed Codex runs, Harbor
+records the timestamp of a complete user-message event in the confirmed
+conversation for the current run. Forked and child rollouts can contain
+inherited events and are excluded from this activity observation. Changing
+conversations records a transition in its own history. Explicit name, pin, archive and
+client option changes record a separate metadata edit time. Repeating an
+unchanged edit preserves that timestamp. Backup checkpoints export the selected
+Session set, preserving its timestamps and excluding local workspace operations.
+
+Checkpoint staging verifies that the Profile registry stays consistent from
+Session capture through Profile data collection. A concurrent registry change
+leaves the backup unpublished.
+
+For Codex, Claude and explicitly included Antigravity Profiles, Harbor
+compares native history files before and after capture. This covers Codex
+rollouts and conversation databases, Claude transcripts and their history
+index, and Antigravity conversation databases, artifacts and summary index.
+The comparison detects changes to the SQLite write-ahead logs in these
+captures. Harbor retries a changed Profile once. If it changes again, the
+checkpoint stays unpublished. The checkpoint includes history the client has
+already written to disk.
+
+Checkpoints carry project IDs and their source directory bindings even when
+project file backup is disabled. A Session keeps its assigned project ID when
+another project is registered above or below its directory. A parent project's
+file payload can cover both bindings. Restore applies the reviewed path mapping,
+preserves nested bindings at the same relative paths, and publishes them with
+the restored Session set. The next snapshot uses the same project ID at the new path.
+Replacement rollback restores the archived project bindings with its Session
+set.
 
 ### Codex status line
 
@@ -207,9 +404,9 @@ reading can appear as `—` or `Waiting for route`. When the account worker
 detects an auth change, it clears the official quota until the running App
 Server confirms the current account and matching quota.
 
-Extensions (`🧩 Extensions`) manages cross-client assets across Shared (`~/.agents`), Codex Profiles, Antigravity (`agy`), and an optional project directory (`e` switches environment, `w` switches project scope). A five-category secondary bar (`1 Skills · 2 Hooks · 3 MCP Servers · 4 Plugins · 5 Instructions & Agents`, switched via `Tab`/`Shift+Tab` or `1`–`5`) lazily loads and caches each `(scope, category)` snapshot for 30 seconds (`r` refreshes), rendering a 48%/52% list-and-preview split at `>=90` columns and a single column with `Enter` Details below 90 columns.
+Extensions (`🧩 Extensions`) manages cross-client assets across Shared (`~/.agents`), Codex Profiles, registered Claude Profiles (Plugins only), Antigravity (`agy`), and an optional project directory (`e` switches environment, `w` switches project scope). A five-category secondary bar (`1 Skills · 2 Hooks · 3 MCP Servers · 4 Plugins · 5 Instructions & Agents`, switched via `Tab`/`Shift+Tab` or `1`–`5`) lazily loads and caches each `(scope, category)` snapshot for 30 seconds (`r` refreshes), rendering a 48%/52% list-and-preview split at `>=90` columns and a single column with `Enter` Details below 90 columns.
 
-`1 Skills` scans built-in `agent-harbor` (progressively split into `SKILL.md` + `references/*.md`, synced via `u` or `ah skill sync`), project `.agents/skills`, shared `~/.agents/skills`, `$CODEX_HOME/skills`, and `~/.gemini/config/skills`, merges Codex `skills/list` RPC in the background, toggles Codex `[[skills.config]]` per Profile, shares single-client skills to `~/.agents/skills`, searches `skills.sh` JSON (`d`), and performs pure-Go root-confined Git/tarball installs (`a`) and updates (`u`) without requiring Node. `2 Hooks` surfaces Harbor & Herdr system bridges (Herdr recovery hooks, StatusLine bridge, and Herdr native `[ui.toast]`/`[ui.sound]` stored via `shortcuts.json` for upgrade compatibility), inspects/toggles/dry-runs client `hooks.json` with 3 templates, and manages cross-client outer workspace event hooks (`workspace-hooks.json`, detached on `exited` and anti-spam filtered on `idle`/`blocked`). `3 MCP Servers` inspects Codex `config.toml` (filtering internal `agent_harbor_statusline`) and AGY `mcp_config.json` with redacted secrets, lossless toggles, live 6-second Stdio/Streamable HTTP `initialize`+`tools/list` probes (`t`), and secret-stripping cross-environment copies (`y`). `4 Plugins` lists installed plugins with right-pane bundle breakdowns (`Skills`/`Hooks`/`MCP`/`Rules`), supports AGY enable/disable, separates stdout/stderr for Codex `0.172+` (`Loaded`/`Partial` 401/`Empty`/`Error`) in `d` Discover, manages Marketplaces (`m`), and supports declarative cross-Profile Codex plugin sync (`y`). `5 Instructions & Agents` lists shared project `AGENTS.md`, Codex Profile and project rules with same-directory override priority, and Antigravity personal and project rules. Project discovery follows the selected directory's ancestors through the Git root. Codex and Antigravity scopes also list custom agents in their native directories. Use `a` to create a rule or native agent template and `E` to open the selected file in `$VISUAL` or `$EDITOR` and refresh on exit. `ah ext list rules` reports paths, sources, and rule priority in text or JSON. Companion CLI commands `ah skill [sync]` and `ah ext status|list --json` expose redacted automation views. See [Extensions v2 spec](extensions-v2-spec.md).
+`1 Skills` scans built-in `agent-harbor` (progressively split into `SKILL.md` + `references/*.md`, synced via `u` or `ah skill sync`), project `.agents/skills`, shared `~/.agents/skills`, `$CODEX_HOME/skills`, and `~/.gemini/config/skills`, merges Codex `skills/list` RPC in the background, toggles Codex `[[skills.config]]` per Profile, shares single-client skills to `~/.agents/skills`, searches `skills.sh` JSON (`d`), and performs pure-Go root-confined Git/tarball installs (`a`) and updates (`u`) without requiring Node. `2 Hooks` surfaces Harbor & Herdr system bridges (Herdr recovery hooks, StatusLine bridge, and Herdr native `[ui.toast]`/`[ui.sound]` stored via `shortcuts.json` for upgrade compatibility), inspects/toggles/dry-runs client `hooks.json` with 3 templates, and manages cross-client outer workspace event hooks (`workspace-hooks.json`, detached on `exited` and anti-spam filtered on `idle`/`blocked`). `3 MCP Servers` inspects Codex `config.toml` (filtering internal `agent_harbor_statusline`) and AGY `mcp_config.json` with redacted secrets, lossless toggles, live 6-second Stdio/Streamable HTTP `initialize`+`tools/list` probes (`t`), and secret-stripping cross-environment copies (`y`). `4 Plugins` lists installed plugins with right-pane bundle breakdowns (`Skills`/`Hooks`/`MCP`/`Rules`), supports AGY enable/disable, separates stdout/stderr for Codex `0.172+` (`Loaded`/`Partial` 401/`Empty`/`Error`) in `d` Discover, manages Marketplaces (`m`), and supports declarative cross-Profile Codex plugin sync (`y`). In a Claude Profile, it lists native enabled state and qualified IDs, supports Discover, registered marketplaces, explicit local marketplace registration, and user-scope install/enable/disable/uninstall (retaining plugin data). Built-in/managed plugins are read-only; project overlays, marketplace upgrades/removal, bundle inspection, and cross-Profile sync are not provided for Claude. CLI: `ah ext list plugins --env 'claude:<Profile ID or name>' --json`. `5 Instructions & Agents` lists shared project `AGENTS.md`, Codex Profile and project rules with same-directory override priority, and Antigravity personal and project rules. Project discovery follows the selected directory's ancestors through the Git root. Codex and Antigravity scopes also list custom agents in their native directories. Use `a` to create a rule or native agent template and `E` to open the selected file in `$VISUAL` or `$EDITOR` and refresh on exit. `ah ext list rules` reports paths, sources, and rule priority in text or JSON. Companion CLI commands `ah skill [sync]` and `ah ext status|list --json` expose redacted automation views. See [Extensions v2 spec](extensions-v2-spec.md).
 
 For a Codex Profile, `3 MCP Servers → a Add` offers Browser via Chrome DevTools,
 Computer Use via OpenAI, and Custom MCP. The confirmation shows the target
@@ -272,13 +469,30 @@ format within the same recorded Magpie instance; for Antigravity, switches model
 and launch options) for its next launch without changing the Conversation,
 Profile, or connection. Editing a running session requires explicit confirmation
 to stop the process, save the updated options, and resume the same unambiguous
-Conversation via a detached worker (`Stop, apply & resume`), surfacing an amber
+Conversation via the workspace service (`Stop, apply & resume`), surfacing an amber
 interruption warning when `Working` and refusing `Blocked`, conflicted, or
 unverified sessions. The `ah edit` CLI provides the same stopped-session edit
 and `--restart --yes` idle-session stop/apply/resume flow with `--json` output,
 refusing `Working` and `Blocked` sessions non-interactively while keeping
 Profile, connection mode, and Magpie instance boundaries fixed. Missing path or
 model evidence is not silently replaced.
+
+The server records the reviewed run, target options and launch request under
+one operation ID. It commits the options and the next phase together after
+the previous run's exit is confirmed. On restart it continues the saved phase
+or reconciles the pane acknowledged by the new runner. An interrupted pane
+request without confirmation reports the uncertainty and requires review
+before another launch. `ah workspace stop-status [OPERATION_ID]` exposes the
+operation progress and its saved result locally and through `--machine`.
+
+The popup and `ah edit` save stopped-session options through the workspace
+service. It validates the stopped run and commits the edit with its receipt.
+When a Codex API-only model edit also updates a session-owned profile file, the
+portable Session carries the pending update until the file is durable. A pending
+update prevents recovery from reading the previous model. The service retries
+after restart and reports a change to the file's model or reasoning effort
+before applying an older edit. A fresh explicit model edit can supersede a
+pending edit after such a conflict.
 Harbor passes explicit Sandbox and Approval overrides to the private Codex App
 Server and supplies them to its connected `--remote` TUI through a session-owned
 Codex profile (`--profile agent-harbor-<session>`), instead of CLI permission
@@ -412,6 +626,8 @@ of subsequent login changes. An expired or unconfirmed login requires repair or
 explicit sign-out. API-only catalogs do not include cached official choices.
 The integrated Profile-bound creation candidate is covered by that maintainer
 acceptance report; per-scenario automated evidence remains separately recorded.
+
+Connections has two secondary tabs: **1 Magpie gateways** and **2 Remote machines**. On either list, use `Tab` / `Shift+Tab` to cycle or `1` / `2` to jump directly. Main-tab navigation stays on Left / Right; text fields keep printable keys.
 
 Connections opens **Models** for a selected, verified Magpie instance. **Race
 (Web)** (`R`) is also available directly from Connections, including when no

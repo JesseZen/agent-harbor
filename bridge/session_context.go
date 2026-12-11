@@ -576,7 +576,7 @@ func runContextCommand(args []string, stdout io.Writer) error {
 		view sessionView
 		err  error
 	)
-	if _, isReal := appService.(harborService); isReal {
+	if hasHarborBackend(appService) {
 		view, err = loadSingleSessionViewForContext(targetID)
 	} else {
 		view, err = appService.Get(targetID)
@@ -813,6 +813,9 @@ func readAllSessionRecordsReadOnly(stateRoot string) ([]session, bool) {
 	if stateRoot == "" {
 		return nil, false
 	}
+	if records, live, err := readLiveSessionList(stateRoot, false); live || err != nil {
+		return records, err == nil
+	}
 	path := filepath.Join(filepath.Clean(stateRoot), "sessions.json")
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Size() > 16<<20 {
@@ -830,8 +833,11 @@ func readAllSessionRecordsReadOnly(stateRoot string) ([]session, bool) {
 }
 
 func readSessionRecordReadOnly(stateRoot, sessionID string) (session, bool) {
-	if !validID(sessionID) {
+	if stateRoot == "" || !validID(sessionID) {
 		return session{}, false
+	}
+	if record, live, err := lookupLiveSession(stateRoot, sessionID); live || err != nil {
+		return record, err == nil
 	}
 	records, ok := readAllSessionRecordsReadOnly(stateRoot)
 	if !ok {

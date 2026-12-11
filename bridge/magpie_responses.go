@@ -88,6 +88,9 @@ func (m harborModel) newSessionOptionsSummary() string {
 }
 
 func (m harborModel) newSessionOptionsSummaryForWidth(valueWidth int) string {
+	if m.selectedClient() == claudeClient {
+		return claudeOptionsValue(m.draft.ClaudeOptions).summary()
+	}
 	if m.selectedClient() == agyClient {
 		return agyOptionsValue(m.draft.AGYOptions).summaryWithoutModel()
 	}

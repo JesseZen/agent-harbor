@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Isolated end-to-end acceptance gate for Harbor backup, WebDAV cloud sync, rollback, and cross-host restore."""
+"""Isolated Harbor backup, rollback, and cross-host restore over WebDAV or native S3."""
 
 import argparse
+import contextlib
 import errno
 import fcntl
 import gzip
@@ -12,9 +13,11 @@ import pathlib
 import platform
 import pty
 import re
+import select
 import shlex
 import shutil
 import signal
+import socket
 import sqlite3
 import stat
 import struct
@@ -57,12 +60,16 @@ def parse_args():
     parser.add_argument("--herdr", required=True, type=pathlib.Path, help="Verified native herdr 0.9.5 binary")
     parser.add_argument("--restic", required=True, type=pathlib.Path, help="Real restic executable")
     parser.add_argument("--rclone", required=True, type=pathlib.Path, help="Real rclone executable")
+    parser.add_argument("--s3-endpoint", help="Disposable MinIO loopback URL with an empty harbor-e2e bucket")
     parser.add_argument("--sqlite3", type=pathlib.Path, default=None, help="Optional sqlite3 executable (defaults to PATH)")
     parser.add_argument("--codex", type=pathlib.Path, default=None, help="Optional native codex binary")
     parser.add_argument("--claude", type=pathlib.Path, default=None, help="Optional native claude binary")
     parser.add_argument("--magpie", type=pathlib.Path, default=None, help="Optional native magpie binary")
     parser.add_argument("--work-root", type=pathlib.Path, default=pathlib.Path("/tmp"), help="Parent directory for isolated fixture state")
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.s3_endpoint and not re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}", args.s3_endpoint):
+        parser.error("--s3-endpoint requires a disposable http://127.0.0.1:PORT endpoint")
+    return args
 
 
 def verify_executable(path: pathlib.Path, label: str) -> pathlib.Path:
@@ -510,7 +517,6 @@ def make_workspace_env(
     herdr_bin: pathlib.Path,
     restic_bin: pathlib.Path,
     rclone_bin: pathlib.Path,
-    sqlite3_bin: pathlib.Path,
     bridge_home: pathlib.Path,
 ) -> dict[str, str]:
     sub = root / f"env-{name}"
@@ -524,7 +530,6 @@ def make_workspace_env(
         "AGENT_HARBOR_BRIDGE_HOME": str(bridge_home),
         "AGENT_HARBOR_RESTIC_BIN": str(restic_bin),
         "AGENT_HARBOR_RCLONE_BIN": str(rclone_bin),
-        "AGENT_HARBOR_SQLITE3_BIN": str(sqlite3_bin),
         "DISABLE_AUTOUPDATER": "1",
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
         "DISABLE_TELEMETRY": "1",
@@ -569,6 +574,238 @@ def run_cmd(cmd, env, cwd, check=True, timeout=90, stdin_text=None):
             f"command failed ({res.returncode}): {' '.join(map(str, cmd))}\nstdout:\n{res.stdout}\nstderr:\n{res.stderr}"
         )
     return res
+
+
+def stop_workspace_service(service):
+    if service is not None and service.poll() is None:
+        service.terminate()
+        try:
+            service.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            service.kill()
+            service.wait(timeout=5)
+
+
+def start_workspace_service(harbor, env, project, bridge):
+    # The caller has the current credentials even when the service does not.
+    worker_env = dict(env, AWS_ACCESS_KEY_ID="expired-fixture-access", AWS_SECRET_ACCESS_KEY="expired-fixture-secret")
+    service = subprocess.Popen([harbor, "_workspace-service"], env=worker_env, cwd=project, stdin=subprocess.DEVNULL)
+    try:
+        path = bridge / "runtime/workspace.sock"
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and service.poll() is None:
+            with socket.socket(socket.AF_UNIX) as probe:
+                if probe.connect_ex(str(path)) == 0:
+                    return service
+            time.sleep(0.05)
+        raise RuntimeError("isolated workspace service did not become ready")
+    except BaseException:
+        stop_workspace_service(service)
+        raise
+
+
+def stop_bootstrapped_workspace_service(harbor, bridge):
+    with socket.socket(socket.AF_UNIX) as probe:
+        if probe.connect_ex(str(bridge / "runtime/workspace.sock")) != 0:
+            return
+        pid, uid, _ = struct.unpack("3i", probe.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+    assert uid == os.getuid(), "unexpected workspace service user"
+    stop_owned_restore_process(harbor, bridge, pid, ["_workspace-service"], signal.SIGTERM)
+
+
+def stop_owned_restore_process(harbor, bridge, pid, argv, sig):
+    with contextlib.closing(os.fdopen(os.pidfd_open(pid), "rb")) as peer:
+        process = pathlib.Path(f"/proc/{pid}")
+        assert (process / "exe").resolve(strict=True) == harbor, "unexpected workspace executable"
+        assert (process / "cmdline").read_bytes().split(b"\x00")[1:-1] == [os.fsencode(arg) for arg in argv]
+        assert os.fsencode(f"AGENT_HARBOR_BRIDGE_HOME={bridge}") in (process / "environ").read_bytes().split(b"\x00")
+        signal.pidfd_send_signal(peer.fileno(), sig)
+        exiting = select.poll()
+        exiting.register(peer, select.POLLIN)
+        assert exiting.poll(10000), "owned workspace process did not exit"
+
+
+def restore_after_service_loss(command, harbor, bridge, environment, fixture, restic, operation):
+    marker = fixture / f"cold-restore-worker-{operation}"
+    resume = fixture / f"release-cold-restore-{operation}"
+    shim = fixture / f"pause-cold-restore-{operation}"
+    os.mkfifo(resume, 0o600)
+    write_private_file(shim, (
+        "#!/bin/sh\n"
+        f"if [ \"${{AH_MANAGED_STARTED_AT:-}}\" = 'fresh-restore:{operation}' ] && [ \"$3\" = restore ]; then\n"
+        f"  {shlex.quote(str(restic))} \"$@\" || exit $?\n"
+        f"  printf '%s\n' \"$PPID\" > {shlex.quote(str(marker))}\n"
+        f"  read -r _ < {shlex.quote(str(resume))}\n"
+        "  exit 0\n"
+        "fi\n"
+        f"exec {shlex.quote(str(restic))} \"$@\"\n"
+    ), mode=0o700)
+    server = start_workspace_service(harbor, dict(environment, AGENT_HARBOR_RESTIC_BIN=str(shim)), fixture, bridge)
+    try:
+        with os.fdopen(os.open(resume, os.O_RDWR), "w", buffering=1) as gate, subprocess.Popen(
+            command, env=environment, cwd=fixture, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        ) as cli:
+            try:
+                deadline = time.monotonic() + 60
+                while cli.poll() is None and time.monotonic() < deadline:
+                    pid = marker.read_text().strip() if marker.exists() else ""
+                    if pid.isdecimal():
+                        server.kill()
+                        assert server.wait(timeout=10) == -signal.SIGKILL
+                        stop_owned_restore_process(harbor, bridge, int(pid), ["_fresh-restore-worker", operation], signal.SIGKILL)
+                        gate.write("release\n")
+                        stdout, stderr = cli.communicate(timeout=90)
+                        assert cli.returncode == 0, stderr
+                        return json.loads(stdout)
+                    time.sleep(0.05)
+                raise RuntimeError(f"restore did not reach the extraction boundary (exit={cli.poll()})")
+            finally:
+                if cli.poll() is None:
+                    cli.kill()
+                    cli.wait(timeout=10)
+                if marker.exists():
+                    gate.write("release\n")
+    finally:
+        stop_workspace_service(server)
+
+
+def interrupt_before_publication(harbor, restic, env, project, fixture, bridge):
+    marker = fixture / "unpublished-snapshot-id"
+    resume = fixture / "release-restic-dump"
+    shim = fixture / "pause-restic-dump"
+    os.mkfifo(resume, 0o600)
+    write_private_file(shim, (
+        "#!/bin/sh\n"
+        "if [ \"$3\" = dump ] && [ \"$4\" = --no-lock ]; then\n"
+        f"  printf '%s\\n' \"$5\" > {shlex.quote(str(marker))}\n"
+        f"  read -r _ < {shlex.quote(str(resume))}\n"
+        "  exit 78\n"
+        "fi\n"
+        f"exec {shlex.quote(str(restic))} \"$@\"\n"
+    ), mode=0o700)
+    with os.fdopen(os.open(resume, os.O_RDWR), "w") as gate:
+        service = start_workspace_service(harbor, dict(env, AGENT_HARBOR_RESTIC_BIN=str(shim)), project, bridge)
+        proc = None
+        try:
+            proc = subprocess.Popen([harbor, "backup", "now", "--json"], env=env, cwd=project,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            deadline = time.monotonic() + 90
+            while time.monotonic() < deadline and proc.poll() is None:
+                snapshot = marker.read_text().strip() if marker.exists() else ""
+                if re.fullmatch(r"[0-9a-f]{64}", snapshot):
+                    proc.kill()
+                    assert proc.wait(timeout=10) == -signal.SIGKILL
+                    service.kill()
+                    assert service.wait(timeout=10) == -signal.SIGKILL
+                    with contextlib.closing(sqlite3.connect(bridge / "runtime/workspace.sqlite")) as db:
+                        job = db.execute("SELECT id, phase, result FROM backup_jobs ORDER BY rowid DESC LIMIT 1").fetchone()
+                    assert job and job[1:] == ("running", None), job
+                    return snapshot, job[0]
+                time.sleep(0.05)
+            raise RuntimeError(f"source backup did not reach the publication boundary (exit={proc.poll()})")
+        finally:
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=10)
+            gate.write("release\n")
+            stop_workspace_service(service)
+
+
+def first_durable_backup(harbor, env, project):
+    operation = "0123456789abcdef0123456789abcdef"
+    command = [harbor, "backup", "now", "--allow-new-writer", "--operation-id", operation, "--json"]
+    submitted = json.loads(run_cmd([*command, "--detach"], env, project).stdout)
+    assert submitted["operation_id"] == operation and submitted["phase"] in ("queued", "running"), submitted
+    completed = json.loads(run_cmd(command, env, project, timeout=120).stdout)
+    status = json.loads(run_cmd([harbor, "workspace", "backup-status", operation], env, project).stdout)
+    assert status["phase"] == "completed" and status["result"] == completed, status
+    assert completed["manifest"]["backup_operation_id"] == operation, completed
+    return completed
+
+
+def verify_workspace_schedule(harbor, env, project, bridge):
+    command = [harbor, "backup", "daemon"]
+    run_cmd([harbor, "backup", "config", "--schedule", "5", "--json"], env, project)
+    initial = json.loads(run_cmd([*command, "status", "--json"], env, project).stdout)
+    assert initial["running"] and initial["interval_minutes"] == 5, initial
+    stop_bootstrapped_workspace_service(harbor, bridge)
+    database = bridge / "runtime/workspace.sqlite"
+    with contextlib.closing(sqlite3.connect(database)) as db, db:
+        epoch, = db.execute("SELECT epoch FROM backup_schedule").fetchone()
+        db.execute("UPDATE backup_schedule SET next_at = 0")
+    service = start_workspace_service(harbor, env, project, bridge)
+    try:
+        assert service.pid != initial["pid"], initial
+        deadline = time.monotonic() + 30
+        operation = None
+        while time.monotonic() < deadline:
+            with contextlib.closing(sqlite3.connect(database)) as db:
+                jobs = db.execute(
+                    "SELECT id, phase FROM backup_jobs WHERE json_extract(CAST(request AS TEXT), '$.schedule_epoch') = ?",
+                    (epoch,),
+                ).fetchall()
+            if jobs:
+                assert len(jobs) == 1 and jobs[0][1] == "queued", jobs
+                operation = jobs[0][0]
+                break
+            time.sleep(0.1)
+        assert operation is not None, "overdue schedule did not enqueue after restarting the service"
+        waiting = json.loads(run_cmd([*command, "status", "--json"], env, project).stdout)
+        assert waiting["running"] and waiting["awaiting_credentials"], waiting
+        started = json.loads(run_cmd([*command, "start", "--json"], env, project).stdout)
+        assert started["pid"] == service.pid and not started.get("awaiting_credentials"), started
+        query = [harbor, "workspace", "backup-status", operation]
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            job = json.loads(run_cmd(query, env, project).stdout)
+            if job["phase"] in ("completed", "failed"):
+                break
+            time.sleep(0.1)
+        assert job["phase"] == "completed" and job["result"]["trigger"] == "schedule", job
+        assert job["result"]["manifest"]["backup_operation_id"] == operation, job
+        stopped = json.loads(run_cmd([*command, "stop", "--json"], env, project).stdout)
+        assert not stopped["running"] and service.poll() is None, stopped
+        assert json.loads(run_cmd(query, env, project).stdout) == job
+        config = json.loads((bridge / "backup/backup.json").read_text())
+        assert config["schedule_minutes"] == 5, config
+        print("PASS S3: service restart retained one overdue scheduled backup; schedule stop kept the service and receipt", flush=True)
+    finally:
+        stop_workspace_service(service)
+
+
+def verify_workspace_update_barrier(harbor, env, project, bridge, fixture, sqlite):
+    prefix = fixture / "update-fixture"
+    managed = prefix / "releases/fixture/agent-harbor"
+    managed.parent.mkdir(parents=True)
+    shutil.copy2(harbor, managed)
+    write_private_file(prefix / ".agent-harbor-distribution", "agent-harbor-distribution-v1\n")
+    trace = prefix / "update-receipt"
+    database = bridge / "runtime/workspace.sqlite"
+    write_private_file(prefix / "manage.sh", """set -eu
+test "$1" = update
+receipt=$("$HARBOR_TEST_SQLITE" "$HARBOR_TEST_WORKSPACE_DB" "
+    SELECT json_extract(CAST(result AS TEXT), '$.snapshot_id')
+    FROM backup_jobs WHERE phase = 'completed'
+        AND json_extract(CAST(request AS TEXT), '$.trigger') = 'pre-update'
+    ORDER BY rowid DESC LIMIT 1")
+test ${#receipt} -eq 64
+printf '%s\n' "$receipt" > "$HARBOR_TEST_UPDATE_TRACE"
+""")
+    child_env = dict(env, HARBOR_TEST_WORKSPACE_DB=str(database), HARBOR_TEST_UPDATE_TRACE=str(trace),
+                     HARBOR_TEST_SQLITE=str(sqlite))
+    service = start_workspace_service(harbor, env, project, bridge)
+    try:
+        expired_env = {key: value for key, value in child_env.items() if not key.startswith("AWS_")}
+        refused = run_cmd([managed, "update"], expired_env, project, check=False)
+        assert refused.returncode != 0 and "update blocked by pre-update backup" in refused.stderr, refused.stderr
+        assert not trace.exists(), "installer ran before obtaining a backup receipt"
+        run_cmd([managed, "update"], child_env, project, timeout=120)
+        task = json.loads(run_cmd([harbor, "workspace", "backup-status"], env, project).stdout)
+        assert task["phase"] == "completed" and task["result"]["trigger"] == "pre-update", task
+        assert task["result"]["snapshot_id"] == trace.read_text().strip(), task
+        print("PASS S3: update waited for its durable checkpoint and blocked the installer when credentials were missing", flush=True)
+    finally:
+        stop_workspace_service(service)
 
 
 def restic_env(base_env: dict[str, str], pw_file: pathlib.Path, rclone_conf: pathlib.Path | None = None) -> dict[str, str]:
@@ -723,6 +960,11 @@ def main():
     ssd_env = None
     ssd_bridge = None
     harbor_bin = None
+    source_workspace_service = None
+    target_workspace_service = None
+    mapped_workspace = None
+    bridge_1 = None
+    bridge_2 = None
 
     try:
         bin_dir = root / "bin"
@@ -770,14 +1012,25 @@ def main():
         sqlite_ver = run_cmd([sqlite3_bin, "--version"], base_probe_env, root, timeout=15).stdout.strip()
         print(f"TOOLS verified: {herdr_ver} | {restic_ver} | {rclone_ver} | sqlite3 {sqlite_ver}", flush=True)
 
-        # Start loopback `rclone serve webdav` server on 127.0.0.1:0.
-        webdav_dir = root / "webdav-store"
-        webdav_env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(root / "webdav-home"), "TMPDIR": str(root / "webdav-tmp")}
-        (root / "webdav-home").mkdir(mode=0o700)
-        (root / "webdav-tmp").mkdir(mode=0o700)
-        webdav = LoopbackWebDAV(rclone_bin, webdav_dir, webdav_env)
-        webdav_url = webdav.start()
-        print(f"PASS loopback WebDAV server started at {webdav_url}", flush=True)
+        s3_env = {}
+        if args.s3_endpoint:
+            cloud_repo = f"s3:{args.s3_endpoint}/harbor-e2e/checkpoints"
+            init_backend_args = ["--isolated-s3"]
+            s3_env = {"AWS_ACCESS_KEY_ID": "harbor-fixture", "AWS_SECRET_ACCESS_KEY": "harbor-fixture-secret",
+                      "AWS_DEFAULT_REGION": "us-east-1"}
+            # Keep a fixture rclone config so the protected path assertions still run.
+            rclone_conf_text = "[fixture]\ntype = local\n"
+        else:
+            webdav_dir = root / "webdav-store"
+            webdav_env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(root / "webdav-home"), "TMPDIR": str(root / "webdav-tmp")}
+            (root / "webdav-home").mkdir(mode=0o700)
+            (root / "webdav-tmp").mkdir(mode=0o700)
+            webdav = LoopbackWebDAV(rclone_bin, webdav_dir, webdav_env)
+            webdav_url = webdav.start()
+            print(f"PASS loopback WebDAV server started at {webdav_url}", flush=True)
+            cloud_repo = "rclone:cloud:harbor-backup"
+            init_backend_args = []
+            rclone_conf_text = f"[cloud]\ntype = webdav\nurl = {webdav_url}\nvendor = other\n"
 
         # Prepare protected secret files inside a dedicated project tree (`nested_secret_proj`)
         # to prove protected-path exclusion even when password_file / rclone.conf sit inside a project tree,
@@ -786,8 +1039,7 @@ def main():
         nested_secret_proj.mkdir(mode=0o700)
         pw_file = nested_secret_proj / "repo.pw"
         rclone_conf = nested_secret_proj / "rclone.conf"
-        passphrase = "harbor-e2e-webdav-passphrase-2026\n"
-        rclone_conf_text = f"[cloud]\ntype = webdav\nurl = {webdav_url}\nvendor = other\n"
+        passphrase = "harbor-e2e-fixture-passphrase-2026\n"
         write_private_file(pw_file, passphrase, mode=0o600)
         write_private_file(rclone_conf, rclone_conf_text, mode=0o600)
         # Attempt to force-include secrets via .harbor-backup-include; protected-path rules must win.
@@ -801,15 +1053,14 @@ def main():
         write_private_file(cloud_pw_file, passphrase, mode=0o600)
         write_private_file(cloud_rclone_conf, rclone_conf_text, mode=0o600)
 
-        cloud_repo = "rclone:cloud:harbor-backup"
-
         # Source workspace (bridge_home_1) & main project tree located under $HOME
         # so an AGY existing-environment Profile registered at $HOME exercises the
         # scoped .gemini protection without blocking projects inside $HOME.
         bridge_1 = root / "bridge1"
         bridge_1.mkdir(mode=0o700)
         write_private_file(bridge_1 / ".agent-harbor-bridge", "agent-harbor-bridge-state-v1\n", mode=0o600)
-        env_1 = make_workspace_env(root, "ws1", bin_dir, herdr_bin, restic_bin, rclone_bin, sqlite3_bin, bridge_1)
+        env_1 = make_workspace_env(root, "ws1", bin_dir, herdr_bin, restic_bin, rclone_bin, bridge_1)
+        env_1.update(s3_env)
         ws1_home = pathlib.Path(env_1["HOME"])
 
         main_project = ws1_home / "project-alpha"
@@ -1188,7 +1439,7 @@ def main():
             },
         )
 
-        # Initialize WebDAV restic repository via Harbor CLI.
+        # Initialize the restic repository via Harbor CLI.
         init_cfg = json.loads(
             run_cmd(
                 [
@@ -1197,6 +1448,7 @@ def main():
                     "init",
                     "--repo",
                     cloud_repo,
+                    *init_backend_args,
                     "--password-file",
                     str(pw_file),
                     "--rclone-config",
@@ -1208,7 +1460,11 @@ def main():
                 timeout=120,
             ).stdout
         )
-        assert init_cfg["repository"] == cloud_repo, init_cfg
+        if args.s3_endpoint:
+            assert init_cfg["repository"] == f"{cloud_repo}/.harbor-workspaces/v1/{source_ws_id}/{source_ws_id}/repo", init_cfg
+            cloud_repo = init_cfg["repository"]
+        else:
+            assert init_cfg["repository"] == cloud_repo, init_cfg
         assert init_cfg["write_authorized"] is True, init_cfg
 
         # Place managed repo.key and backend.env sentinels in bridge_1/backup/ so Gate 2 proves both are never backed up.
@@ -1234,6 +1490,8 @@ def main():
         # GATE 1: Live WAL SQLite `.backup` integrity + GATE 2a (`include_credentials=false`)
         # =====================================================================
         db_path = codex_sqlite / "state_5.sqlite"
+        if args.s3_endpoint:
+            source_workspace_service = start_workspace_service(harbor_bin, env_1, main_project, bridge_1)
         conn_writer = sqlite3.connect(str(db_path), isolation_level=None)
         conn_reader = None
         try:
@@ -1280,6 +1538,10 @@ def main():
 
         snap_no_creds = run_no_creds["snapshot_id"]
         assert len(snap_no_creds) == 64, run_no_creds
+        if args.s3_endpoint:
+            operation = run_no_creds["manifest"]["backup_operation_id"]
+            status = json.loads(run_cmd([harbor_bin, "workspace", "backup-status", operation], env_1, main_project).stdout)
+            assert status["phase"] == "completed" and status["result"] == run_no_creds, status
 
         # Extract snapshot using real restic and verify WAL SQLite backup integrity with real sqlite3.
         extract_g1 = root / "extract-gate1"
@@ -1301,6 +1563,19 @@ def main():
             timeout=120,
         )
         stage_rel = str(bridge_1 / "backup/stage/harbor").lstrip("/")
+        checkpoint_state = extract_g1 / stage_rel / "state"
+        checkpoint = checkpoint_state / "workspace.sqlite"
+        assert run_no_creds["manifest"]["session_store"] == "sqlite-v1"
+        assert checkpoint.is_file(), "workspace session checkpoint missing from the restic payload"
+        for filename in ("sessions.json", "session_organization.json", "session_responses.json"):
+            assert not (checkpoint_state / filename).exists(), f"duplicated session state in checkpoint: {filename}"
+        checkpoint_db = sqlite3.connect(checkpoint.as_uri() + "?mode=ro", uri=True)
+        try:
+            checkpoint_ids = [row[0] for row in checkpoint_db.execute("SELECT id FROM sessions ORDER BY position")]
+        finally:
+            checkpoint_db.close()
+        assert checkpoint_ids == [session["id"] for session in sessions_payload], "session checkpoint changed record identity or order"
+        print("PASS SQLite workspace checkpoint preserved session identity and order", flush=True)
         restored_db = extract_g1 / stage_rel / "profiles" / profile_id / "sqlite" / "state_5.sqlite"
         assert restored_db.is_file(), f"backed-up SQLite DB missing at {restored_db}"
         for suffix in ("-wal", "-shm", "-journal"):
@@ -1466,7 +1741,7 @@ def main():
             # Ensure isolated onboarding passes for Gate 4's Herdr start when neither codex nor claude was passed.
             write_private_file(ssd_bin_dir / "claude", SYNTHETIC_CLAUDE_SSD_STUB, mode=0o700)
 
-        ssd_env = make_workspace_env(root, "ssd", ssd_bin_dir, ssd_bin_dir / "herdr", restic_bin, rclone_bin, sqlite3_bin, ssd_bridge)
+        ssd_env = make_workspace_env(root, "ssd", ssd_bin_dir, ssd_bin_dir / "herdr", restic_bin, rclone_bin, ssd_bridge)
         ssd_repo = root / "ssd-mount/harbor-ssd-repo"
         ssd_pw = root / "ssd.pw"
         write_private_file(ssd_pw, "harbor-ssd-passphrase-2026\n", mode=0o600)
@@ -1567,22 +1842,28 @@ def main():
         write_private_file(main_project / ".env", "CORRUPTED_DOTENV=1\n", mode=0o600)
         assert (main_project / "node_modules/keep.txt").read_text(encoding="utf-8") == "KEEP_NODE_MODULES\n"
 
-        rollback_res = json.loads(
-            run_cmd(
-                [
-                    harbor_bin,
-                    "restore",
-                    "--snapshot",
-                    snap_with_creds,
-                    "--overwrite-projects",
-                    "--yes",
-                    "--json",
-                ],
-                env_1,
-                main_project,
-                timeout=120,
-            ).stdout
-        )
+        rollback_args = [
+            harbor_bin, "restore", "--snapshot", snap_with_creds, "--overwrite-projects", "--yes", "--json",
+        ]
+        if args.s3_endpoint:
+            stop_workspace_service(source_workspace_service)
+            operation = "acbdacbdacbdacbdacbdacbdacbdacbd"
+            rollback_args.extend(["--operation-id", operation])
+            rollback_res = restore_after_service_loss(
+                rollback_args, harbor_bin, bridge_1, env_1, root, restic_bin, operation,
+            )
+            stop_bootstrapped_workspace_service(harbor_bin, bridge_1)
+            source_workspace_service = start_workspace_service(harbor_bin, env_1, main_project, bridge_1)
+            receipt = json.loads(run_cmd(
+                [harbor_bin, "workspace", "restore-status", operation], env_1, main_project,
+            ).stdout)
+            assert receipt["attempt"] == 2 and receipt["job_id"] == operation and receipt["result"] == rollback_res, receipt
+            replay = run_cmd(rollback_args, dict(env_1, AGENT_HARBOR_RESTIC_BIN=str(root / "missing-restic")), main_project)
+            assert json.loads(replay.stdout) == rollback_res
+            assert not (bridge_1 / "backup/rollback-stage").exists()
+            print("PASS Gate 5: rollback resumed after losing its service and worker and replayed the original receipt", flush=True)
+        else:
+            rollback_res = json.loads(run_cmd(rollback_args, env_1, main_project, timeout=120).stdout)
         assert rollback_res["mode"] == "rollback", rollback_res
         assert rollback_res["dry_run"] is False, rollback_res
         assert rollback_res["write_authorized"] is True, rollback_res
@@ -1602,20 +1883,40 @@ def main():
         # Verify directory identities pass `ah profiles list` and `ah sessions --json`.
         profiles_after_rb = json.loads(run_cmd([harbor_bin, "profiles", "list"], env_1, main_project).stdout)
         assert isinstance(profiles_after_rb, list) and any(p["id"] == profile_id for p in profiles_after_rb), profiles_after_rb
-        sessions_after_rb = json.loads(run_cmd([harbor_bin, "sessions", "--json"], env_1, main_project).stdout)
+        sessions_after_rb = json.loads(run_cmd([harbor_bin, "sessions", "--json", "--full"], env_1, main_project).stdout)
         rb_by_id = {s["id"]: s for s in sessions_after_rb}
         assert set(rb_by_id.keys()) == {codex_sess_id, claude_sess_id, magpie_sess_id}, rb_by_id
         assert rb_by_id[codex_sess_id]["name"] == "E2E Codex Local"
+        assert (bridge_1 / "session-set").exists() and not (bridge_1 / "sessions.json").exists()
+        assert rb_by_id[codex_sess_id]["project_id"] == run_with_creds["manifest"]["project_bindings"][str(main_project)]
         print(f"PASS Gate 5: Same-host Time Machine rollback verified (pre-rollback={pre_rb_id[:8]})", flush=True)
 
-        # Publish one clean post-rollback snapshot as the new `latest` so Gate 6 tests default `latest` WebDAV restore!
+        # Publish a clean post-rollback snapshot as the source recovery point.
         final_clean = json.loads(run_cmd([harbor_bin, "backup", "now", "--json"], env_1, main_project, timeout=120).stdout)
         snap_final_clean = final_clean["snapshot_id"]
         assert len(snap_final_clean) == 64
+        if args.s3_endpoint:
+            write_private_file(main_project / "src/main.txt", "UNPUBLISHED_SOURCE_CONTENT\n")
+            stop_workspace_service(source_workspace_service)
+            interrupted, operation = interrupt_before_publication(harbor_bin, restic_bin, env_1, main_project, root, bridge_1)
+            raw = json.loads(run_cmd([harbor_bin, "backup", "snapshots", "--all-raw", "--json"], env_1, main_project).stdout)
+            assert any(s["id"] == interrupted and not s["complete"] for s in raw), raw
+            complete = json.loads(run_cmd([harbor_bin, "backup", "snapshots", "--limit", "1", "--json"], env_1, main_project).stdout)
+            assert [snap["id"] for snap in complete] == [snap_final_clean], complete
+            source_workspace_service = start_workspace_service(harbor_bin, env_1, main_project, bridge_1)
+            pending = json.loads(run_cmd([harbor_bin, "workspace", "backup-status", operation], env_1, main_project).stdout)
+            assert pending["phase"] == "running" and pending["awaiting_credentials"], pending
+            resumed = json.loads(run_cmd(
+                [harbor_bin, "backup", "now", "--operation-id", operation, "--json"], env_1, main_project, timeout=120
+            ).stdout)
+            assert resumed["manifest"]["backup_operation_id"] == operation and resumed["snapshot_id"] != interrupted, resumed
+            stop_workspace_service(source_workspace_service)
+            print(f"PASS S3: interrupted upload ({interrupted[:8]}) stayed unpublished, and the same operation resumed", flush=True)
 
         # =====================================================================
-        # GATE 6: Simulated 18h container destruction & Cross-host WebDAV cloud restore
+        # GATE 6: Simulated 18h container destruction and cross-host restore
         # =====================================================================
+        stop_bootstrapped_workspace_service(harbor_bin, bridge_1)
         shutil.rmtree(bridge_1)
         shutil.rmtree(main_project)
         shutil.rmtree(nested_secret_proj)
@@ -1625,7 +1926,8 @@ def main():
         foreign_bridge = root / "foreign-bridge"
         foreign_bridge.mkdir(mode=0o700)
         write_private_file(foreign_bridge / ".agent-harbor-bridge", "agent-harbor-bridge-state-v1\n", mode=0o600)
-        env_foreign = make_workspace_env(root, "foreign", bin_dir, herdr_bin, restic_bin, rclone_bin, sqlite3_bin, foreign_bridge)
+        env_foreign = make_workspace_env(root, "foreign", bin_dir, herdr_bin, restic_bin, rclone_bin, foreign_bridge)
+        env_foreign.update(s3_env)
         run_cmd([harbor_bin, "profiles", "new", "ForeignWorkspace"], env_foreign, root)
         foreign_profiles_before = run_cmd([harbor_bin, "profiles", "list"], env_foreign, root).stdout
         foreign_refusal = run_cmd(
@@ -1652,13 +1954,18 @@ def main():
 
         # 6b. Cross-host restore into brand-new bridge_2 at canonical project path.
         bridge_2 = root / "bridge2"
-        env_2 = make_workspace_env(root, "ws2", bin_dir, herdr_bin, restic_bin, rclone_bin, sqlite3_bin, bridge_2)
+        env_2 = make_workspace_env(root, "ws2", bin_dir, herdr_bin, restic_bin, rclone_bin, bridge_2)
+        env_2.update(s3_env)
+        # S3 published a newer checkpoint in the replay test. Restore the
+        # checkpoint that had been visible at the time of interruption.
+        restore_selection = ["--snapshot", snap_final_clean] if args.s3_endpoint else []
 
         dry_xhost = json.loads(
             run_cmd(
                 [
                     harbor_bin,
                     "restore",
+                    *restore_selection,
                     "--repo",
                     cloud_repo,
                     "--rclone-config",
@@ -1677,37 +1984,57 @@ def main():
         assert dry_xhost["snapshot_id"] == snap_final_clean, dry_xhost
         assert not (bridge_2 / "sessions.json").exists() and not main_project.exists()
 
-        xhost_res = json.loads(
-            run_cmd(
-                [
-                    harbor_bin,
-                    "restore",
-                    "--repo",
-                    cloud_repo,
-                    "--rclone-config",
-                    str(cloud_rclone_conf),
-                    "--password-file",
-                    str(cloud_pw_file),
-                    "--save-password",
-                    "--yes",
-                    "--json",
-                ],
-                env_2,
-                root,
-                timeout=120,
-            ).stdout
-        )
+        restore_args = [harbor_bin, "restore", *restore_selection, "--repo", cloud_repo,
+                        "--rclone-config", str(cloud_rclone_conf), "--password-file", str(cloud_pw_file),
+                        "--save-password", "--yes", "--json"]
+        restore_operation = "fedcba9876543210fedcba9876543210"
+        if args.s3_endpoint:
+            restore_args.extend(["--operation-id", restore_operation])
+            crash_marker = root / "restore-worker-interrupted"
+            restore_shim = root / "restic-interrupt-restore"
+            write_private_file(restore_shim, (
+                "#!/bin/sh\n"
+                "case ${AH_MANAGED_STARTED_AT:-} in\n"
+                "  fresh-restore:*)\n"
+                f"    if [ \"$3\" = restore ] && (set -C; : > {shlex.quote(str(crash_marker))}) 2>/dev/null; then\n"
+                f"      {shlex.quote(str(restic_bin))} \"$@\" || exit $?\n"
+                "      kill -KILL \"$PPID\"\n"
+                "      exit 0\n"
+                "    fi ;;\n"
+                "esac\n"
+                f"exec {shlex.quote(str(restic_bin))} \"$@\"\n"
+            ), mode=0o700)
+            restore_env = dict(env_2, AGENT_HARBOR_RESTIC_BIN=str(restore_shim))
+        else:
+            restore_env = env_2
+        xhost_res = json.loads(run_cmd(restore_args, restore_env, root, timeout=120).stdout)
         assert xhost_res["mode"] == "cross_host_restore", xhost_res
         assert xhost_res["snapshot_id"] == snap_final_clean, xhost_res
         target_ws_id = xhost_res["target_workspace_id"]
         assert target_ws_id and target_ws_id != source_ws_id, xhost_res
         assert xhost_res["write_authorized"] is False, xhost_res
         assert xhost_res["restored_sessions"] == 3, xhost_res
+        assert (bridge_2 / "session-set").is_file()
+        assert (bridge_2 / "runtime/workspace.sqlite").is_file()
+        assert not (bridge_2 / "sessions.json").exists()
 
         b2_cfg = json.loads((bridge_2 / "backup/backup.json").read_text(encoding="utf-8"))
         assert b2_cfg["write_authorized"] is False and b2_cfg["schedule_minutes"] == 0, b2_cfg
 
         # Single-writer guard: accidental `ah backup now` MUST fail until `--allow-new-writer` is passed.
+        if args.s3_endpoint:
+            stop_bootstrapped_workspace_service(harbor_bin, bridge_2)
+            target_workspace_service = start_workspace_service(harbor_bin, env_2, main_project, bridge_2)
+            # The replacement service starts with invalid credentials, and the
+            # replay caller cannot start restic. The recorded result is enough.
+            replay_env = dict(env_2, AGENT_HARBOR_RESTIC_BIN=str(root / "absent-restic"))
+            status = json.loads(run_cmd([harbor_bin, "workspace", "restore-status", restore_operation], replay_env, root).stdout)
+            assert status["phase"] == "committed" and status["result"] == xhost_res, status
+            assert status["target_workspace_id"] == target_ws_id and status["attempt"] == 2 and crash_marker.exists(), status
+            assert json.loads(run_cmd(restore_args, replay_env, root).stdout) == xhost_res
+            conflict = run_cmd([*restore_args, "--harbor-only"], replay_env, root, check=False)
+            assert conflict.returncode != 0 and "already belongs to a different request" in conflict.stderr, conflict
+            print("PASS S3: CLI restore receipt recovered after restarting the workspace service", flush=True)
         blocked_write = run_cmd([harbor_bin, "backup", "now", "--json"], env_2, main_project, check=False, timeout=60)
         assert blocked_write.returncode != 0, "backup now must fail on restored host while write_authorized=false"
         assert "allow-new-writer" in (blocked_write.stderr + blocked_write.stdout).lower(), (
@@ -1829,49 +2156,53 @@ def main():
         assert any(p["id"] == agy_profile_id and p["workspace_id"] == target_ws_id for p in b2_profiles), b2_profiles
 
         # Explicitly claim write ownership via `--allow-new-writer`.
-        claimed = json.loads(
-            run_cmd([harbor_bin, "backup", "now", "--allow-new-writer", "--json"], env_2, main_project, timeout=120).stdout
-        )
+        if args.s3_endpoint:
+            claimed = first_durable_backup(harbor_bin, env_2, main_project)
+        else:
+            claimed = json.loads(
+                run_cmd([harbor_bin, "backup", "now", "--allow-new-writer", "--json"], env_2, main_project, timeout=120).stdout
+            )
         assert len(claimed["snapshot_id"]) == 64
         b2_cfg_after = json.loads((bridge_2 / "backup/backup.json").read_text(encoding="utf-8"))
         assert b2_cfg_after["write_authorized"] is True and b2_cfg_after["writer_workspace_id"] == target_ws_id
-        print("PASS Gate 6b: Cross-host WebDAV restore, single-writer guard, Magpie rebind, previews & show health verified", flush=True)
+        if args.s3_endpoint:
+            destination_repo = b2_cfg_after["repository"]
+            assert destination_repo == xhost_res["backup_repository"] and destination_repo != cloud_repo, b2_cfg_after
+            assert claimed["manifest"]["logical_workspace_id"] == source_ws_id, claimed
+            assert claimed["manifest"]["parent_checkpoint"] == {"instance_id": source_ws_id, "snapshot_id": snap_final_clean}, claimed
+            history = json.loads(run_cmd([harbor_bin, "backup", "snapshots", "--workspace-history", "--json"], env_2, main_project).stdout)
+            by_id = {s["id"]: s["repository"] for s in history}
+            assert interrupted not in by_id and by_id[snap_final_clean] == cloud_repo, history
+            assert by_id[claimed["snapshot_id"]] == destination_repo, history
+        print("PASS Gate 6b: Cross-host restore, first backup, Magpie rebind, previews & show health verified", flush=True)
 
         # 6c. Prepared remote workspace (`remote-context.json`) WorkspaceID alignment + mapped Claude project manual_steps warning.
         bridge_3 = root / "bridge3"
         ws3_bin_dir = ssd_bin_dir if (codex_bin is None and claude_bin is None) else bin_dir
-        env_3 = make_workspace_env(root, "ws3", ws3_bin_dir, ws3_bin_dir / "herdr", restic_bin, rclone_bin, sqlite3_bin, bridge_3)
+        env_3 = make_workspace_env(root, "ws3", ws3_bin_dir, ws3_bin_dir / "herdr", restic_bin, rclone_bin, bridge_3)
+        env_3.update(s3_env)
+        mapped_harbor = ws3_bin_dir / "agent-harbor"
+        mapped_workspace = (mapped_harbor, bridge_3)
         remote_prep = json.loads(
-            run_cmd([ws3_bin_dir / "agent-harbor", "remote", "prepare", "--state", str(bridge_3), "--native"], env_3, root, timeout=30).stdout
+            run_cmd([mapped_harbor, "remote", "prepare", "--state", str(bridge_3), "--native"], env_3, root, timeout=30).stdout
         )
         remote_ws_id = remote_prep["id"]
         assert remote_ws_id and len(remote_ws_id) == 32, remote_prep
         assert (bridge_3 / "remote-context.json").is_file(), "remote prepare did not write remote-context.json"
-
         mapped_project = root / "project-alpha-relocated"
-        mapped_res = json.loads(
-            run_cmd(
-                [
-                    ws3_bin_dir / "agent-harbor",
-                    "restore",
-                    "--snapshot",
-                    snap_final_clean,
-                    "--repo",
-                    cloud_repo,
-                    "--rclone-config",
-                    str(cloud_rclone_conf),
-                    "--password-file",
-                    str(cloud_pw_file),
-                    "--map-dir",
-                    f"{main_project}={mapped_project}",
-                    "--yes",
-                    "--json",
-                ],
-                env_3,
-                root,
-                timeout=120,
-            ).stdout
-        )
+        mapped_args = [mapped_harbor, "restore", "--snapshot", snap_final_clean, "--repo", cloud_repo,
+                       "--rclone-config", str(cloud_rclone_conf), "--password-file", str(cloud_pw_file),
+                       "--map-dir", f"{main_project}={mapped_project}", "--yes", "--json"]
+        if args.s3_endpoint:
+            mapped_operation = "0123456789abcdef0123456789abcdef"
+            mapped_args.extend(["--operation-id", mapped_operation, "--save-password"])
+            mapped_res = restore_after_service_loss(mapped_args, mapped_harbor, bridge_3, env_3, root, restic_bin, mapped_operation)
+            mapped_status = json.loads(run_cmd([mapped_harbor, "workspace", "restore-status", mapped_operation], env_3, root).stdout)
+            assert mapped_status["phase"] == "committed" and mapped_status["attempt"] == 2, mapped_status
+            assert mapped_status["target_workspace_id"] == remote_ws_id and mapped_status["result"] == mapped_res, mapped_status
+            print("PASS S3: CLI resupplied credentials after losing both the service and the restore worker", flush=True)
+        else:
+            mapped_res = json.loads(run_cmd(mapped_args, env_3, root, timeout=120).stdout)
         assert mapped_res["mode"] == "cross_host_restore", mapped_res
         assert mapped_res["target_workspace_id"] == remote_ws_id, (
             f"expected target_workspace_id to align with remote-context.json ({remote_ws_id}), got {mapped_res}"
@@ -1879,17 +2210,47 @@ def main():
         assert mapped_res["write_authorized"] is False, mapped_res
         assert (mapped_project / "src/main.txt").read_text(encoding="utf-8") == "ORIGINAL_MAIN_V1\n"
         manual_steps = mapped_res.get("manual_steps") or []
-        assert any(claude_sess_id in step and str(mapped_project) in step for step in manual_steps), (
-            f"expected Claude mapped-path warning in manual_steps, got: {manual_steps}"
-        )
+        assert not any(claude_sess_id in step and str(mapped_project) in step for step in manual_steps), manual_steps
+        mapped_claude = json.loads(run_cmd([mapped_harbor, "show", claude_sess_id, "--json"], env_3, mapped_project).stdout)
+        assert mapped_claude["claude_transcript_project"] == {
+            "conversation_id": claude_uuid, "directory": str(mapped_project), "previous": [str(main_project)],
+        }, mapped_claude["claude_transcript_project"]
+        if claude_bin is not None:
+            obs_before = len(claude_mock.observed)
+            moved_environment = isolated_client_env(
+                env_3, CLAUDE_CONFIG_DIR=str(bridge_3 / "profiles" / profile_id / "claude"),
+                ANTHROPIC_API_KEY=claude_mock.key, ANTHROPIC_BASE_URL=claude_mock.url,
+            )
+            moved_turn = run_cmd([claude_bin, "-p", "--output-format", "json", "--resume", claude_uuid, CLAUDE_TURN2],
+                                 moved_environment, mapped_project)
+            moved_result = json.loads(moved_turn.stdout.strip().splitlines()[-1])
+            assert moved_result["session_id"] == claude_uuid and not moved_result.get("is_error"), moved_result.get("is_error")
+            assert any(CLAUDE_TURN1 in req and CLAUDE_TURN2 in req for req in claude_mock.observed[obs_before:])
+            print("PASS mapped Claude project: original UUID and history reached the loopback provider", flush=True)
         b3_profiles = json.loads(run_cmd([ws3_bin_dir / "agent-harbor", "profiles", "list"], env_3, mapped_project).stdout)
         b3_prof = next(p for p in b3_profiles if p["id"] == profile_id)
         assert b3_prof["workspace_id"] == remote_ws_id, b3_prof
-        run_cmd([ws3_bin_dir / "agent-harbor", "stop"], env_3, root, check=False, timeout=15)
+        if args.s3_endpoint:
+            project_id = final_clean["manifest"]["project_bindings"][str(main_project)]
+            moved_backup = first_durable_backup(mapped_harbor, env_3, mapped_project)
+            assert moved_backup["manifest"]["project_bindings"][str(mapped_project)] == project_id, moved_backup
+            moved_payload = next(p for p in moved_backup["manifest"]["projects"] if p["original_path"] == str(mapped_project))
+            assert moved_payload["id"] == project_id, moved_payload
+            print("PASS S3: first backup after relocating the project preserved its project ID", flush=True)
+            verify_workspace_schedule(mapped_harbor, env_3, mapped_project, bridge_3)
+            verify_workspace_update_barrier(mapped_harbor, env_3, mapped_project, bridge_3, root, sqlite3_bin)
+        run_cmd([mapped_harbor, "stop"], env_3, root, check=False, timeout=15)
         print(f"PASS Gate 6c: remote-context WorkspaceID alignment ({remote_ws_id[:8]}) & mapped Claude manual_steps verified", flush=True)
 
         print("PASS backup_e2e_linux all 6 acceptance gates complete", flush=True)
     finally:
+        stop_workspace_service(source_workspace_service)
+        stop_workspace_service(target_workspace_service)
+        for bridge in (bridge_1, bridge_2):
+            if harbor_bin is not None and bridge is not None:
+                stop_bootstrapped_workspace_service(harbor_bin, bridge)
+        if mapped_workspace is not None:
+            stop_bootstrapped_workspace_service(*mapped_workspace)
         # Clean up strictly fixture-owned Herdr workspace, PTY process, loopback servers, and temp dir.
         if ssd_recorded_socket[0] is not None and ssd_env is not None and ssd_bridge is not None and harbor_bin is not None:
             try:

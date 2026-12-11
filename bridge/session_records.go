@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"reflect"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -44,6 +47,50 @@ func changeSessionRecordLocked(id string, change func(session) (*session, error)
 	})
 }
 
+func editSessionRecord(root, id string, edit func(*session) error) error {
+	if err := ensureHome(root); err != nil {
+		return err
+	}
+	live, err := withLiveSessionSet(root, syscall.LOCK_EX, func(set string) error {
+		return editLiveSessionRecord(root, set, id, edit)
+	})
+	if live || err != nil {
+		return err
+	}
+	return withSessions(func(all []session) ([]session, error) {
+		for i := range all {
+			if all[i].ID == id {
+				return all, edit(&all[i])
+			}
+		}
+		return nil, errSessionNotFound
+	})
+}
+
+// Manual metadata edits preserve the independent conversation and lifecycle times.
+func editSessionMetadata(root, id string, edit func(*session) error) error {
+	return editSessionRecord(root, id, trackSessionMetadataChange(edit))
+}
+
+func trackSessionMetadataChange(edit func(*session) error) func(*session) error {
+	return func(s *session) error {
+		before := *s
+		if err := edit(s); err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(before, *s) {
+			now := time.Now().UTC()
+			// A manual edit is a new version even if the wall clock went
+			// backwards or the restored row was written by a faster clock.
+			if prior := before.MetadataUpdatedAt; prior != nil && !now.After(*prior) {
+				now = prior.Add(time.Nanosecond).UTC()
+			}
+			s.MetadataUpdatedAt = &now
+		}
+		return nil
+	}
+}
+
 func validateSessionName(name string) error {
 	name = strings.TrimSpace(name)
 	if name == "" || !utf8.ValidString(name) || utf8.RuneCountInString(name) > 80 || strings.IndexFunc(name, unicode.IsControl) >= 0 {
@@ -53,22 +100,16 @@ func validateSessionName(name string) error {
 }
 
 func renameSession(id, name string) error {
-	name = strings.TrimSpace(name)
 	if err := validateSessionName(name); err != nil {
 		return err
 	}
-	return withSessions(func(all []session) ([]session, error) {
-		for i := range all {
-			if all[i].ID != id {
-				continue
-			}
-			all[i].Name = name
-			all[i].AutoNamePending = false
-			all[i].AutoNameSync = false
-			all[i].HerdrAgentName = agentName(name, id)
-			return all, nil
-		}
-		return nil, errors.New("session not found")
+	root, err := bridgeHome()
+	if err != nil {
+		return err
+	}
+	return editSessionMetadata(root, id, func(s *session) error {
+		setSessionName(s, name)
+		return nil
 	})
 }
 
@@ -76,21 +117,32 @@ func renameSessionReviewed(expected session, name string) error {
 	if err := validateSessionName(name); err != nil {
 		return err
 	}
-	return withSessions(func(all []session) ([]session, error) {
-		for i := range all {
-			if all[i].ID == expected.ID {
-				if !sameSession(all[i], expected) {
-					return nil, errors.New("session changed; review again")
-				}
-				all[i].Name = strings.TrimSpace(name)
-				all[i].AutoNamePending = false
-				all[i].AutoNameSync = false
-				all[i].HerdrAgentName = agentName(name, expected.ID)
-				return all, nil
-			}
+	root, err := bridgeHome()
+	if err != nil {
+		return err
+	}
+	return editSessionMetadata(root, expected.ID, reviewedSessionRename(expected, name))
+}
+
+func reviewedSessionRename(expected session, name string) func(*session) error {
+	return func(s *session) error {
+		if !sameSession(*s, expected) {
+			return errors.New("session changed; review again")
 		}
-		return nil, errors.New("session not found")
-	})
+		setSessionName(s, name)
+		return nil
+	}
+}
+
+func setSessionName(s *session, name string) {
+	name = strings.TrimSpace(name)
+	if s.Name != name || s.AutoNameSync || s.AutoNamePending {
+		s.NameRevision++
+	}
+	s.Name = name
+	s.AutoNamePending = false
+	s.AutoNameSync = false
+	s.HerdrAgentName = agentName(s.Name, s.ID)
 }
 
 func removeSession(expected session) error {
@@ -106,8 +158,14 @@ func removeSession(expected session) error {
 }
 
 func removeSessionLocked(expected session) error {
+	return removeSessionLockedVerifying(expected, sameSession)
+}
+
+// The caller owns the record's launch lease. Use the supplied comparator at
+// the persistence boundary, not just on a previously loaded projection.
+func removeSessionLockedVerifying(expected session, matches func(session, session) bool) error {
 	err := changeSessionRecordLocked(expected.ID, func(s session) (*session, error) {
-		if !sameSession(s, expected) {
+		if !matches(s, expected) {
 			return nil, errors.New("session changed; review its details again")
 		}
 		if processGroupActive(s.ProcessGroup) {
@@ -155,21 +213,9 @@ func (harborService) SetPinned(expected sessionView, pinned bool) error {
 	if err != nil {
 		return err
 	}
-	return withSessions(func(all []session) ([]session, error) {
-		for i := range all {
-			if all[i].ID == expected.ID {
-				all[i].Pinned = pinned
-				if err := setSessionOrgState(root, expected.ID, sessionOrgState{
-					Pinned:     all[i].Pinned,
-					Archived:   all[i].Archived,
-					ArchivedAt: all[i].ArchivedAt,
-				}); err != nil {
-					return nil, err
-				}
-				return all, nil
-			}
-		}
-		return nil, errors.New("session not found")
+	return editSessionMetadata(root, expected.ID, func(s *session) error {
+		s.Pinned = pinned
+		return saveSessionOrganization(root, s)
 	})
 }
 
@@ -191,41 +237,29 @@ func (harborService) Archive(expected sessionView) error {
 		return err
 	}
 	defer lock.Close()
-	current, _, err := currentRuntime(expected.ID)
+	if err := reviewSessionArchive(context.Background(), expected.session); err != nil {
+		return err
+	}
+	return editSessionMetadata(root, expected.ID, func(s *session) error {
+		if err := setSessionArchived(s, expected.session, true); err != nil {
+			return err
+		}
+		return saveSessionOrganization(root, s)
+	})
+}
+
+func reviewSessionArchive(ctx context.Context, expected session) error {
+	current, _, err := currentRuntimeContext(ctx, expected.ID)
 	if err != nil {
 		return err
 	}
-	if !sameSession(current.session, expected.session) {
+	if !sameSession(current.session, expected) {
 		return errors.New("session changed; refresh and try again")
 	}
 	if reason := archiveBlockReason(current); reason != "" {
 		return errors.New(reason)
 	}
-	now := time.Now().UTC().Truncate(time.Millisecond)
-	return withSessions(func(all []session) ([]session, error) {
-		for i := range all {
-			if all[i].ID != expected.ID {
-				continue
-			}
-			if !sameSession(all[i], expected.session) {
-				return nil, errors.New("session changed; refresh and try again")
-			}
-			if processGroupActive(all[i].ProcessGroup) {
-				return nil, errors.New("session is still running; stop it before archiving")
-			}
-			all[i].Archived = true
-			all[i].ArchivedAt = &now
-			if err := setSessionOrgState(root, expected.ID, sessionOrgState{
-				Pinned:     all[i].Pinned,
-				Archived:   true,
-				ArchivedAt: &now,
-			}); err != nil {
-				return nil, err
-			}
-			return all, nil
-		}
-		return nil, errors.New("session not found")
-	})
+	return nil
 }
 
 func (harborService) Unarchive(expected sessionView) error {
@@ -236,23 +270,43 @@ func (harborService) Unarchive(expected sessionView) error {
 	if err != nil {
 		return err
 	}
-	return changeSessionRecord(expected.ID, func(s session) (*session, error) {
-		if !sameSession(s, expected.session) {
-			return nil, errors.New("session changed; refresh and try again")
+	if !validID(expected.ID) {
+		return errors.New("invalid bridge session ID")
+	}
+	lock, err := lockSession(expected.ID)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	return editSessionMetadata(root, expected.ID, func(s *session) error {
+		if err := setSessionArchived(s, expected.session, false); err != nil {
+			return err
 		}
-		if !s.Archived {
-			return nil, errors.New("session is not archived")
-		}
-		s.Archived = false
-		s.ArchivedAt = nil
-		if err := setSessionOrgState(root, expected.ID, sessionOrgState{
-			Pinned:   s.Pinned,
-			Archived: false,
-		}); err != nil {
-			return nil, err
-		}
-		return &s, nil
+		return saveSessionOrganization(root, s)
 	})
+}
+
+func setSessionArchived(s *session, expected session, archived bool) error {
+	if !sameSession(*s, expected) {
+		return errors.New("session changed; refresh and try again")
+	}
+	if !archived {
+		if !s.Archived {
+			return errors.New("session is not archived")
+		}
+		s.Archived, s.ArchivedAt = false, nil
+		return nil
+	}
+	if processGroupActive(s.ProcessGroup) {
+		return errors.New("session is still running; stop it before archiving")
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	s.Archived, s.ArchivedAt = true, &now
+	return nil
+}
+
+func saveSessionOrganization(root string, s *session) error {
+	return setSessionOrgState(root, s.ID, sessionOrgState{Pinned: s.Pinned, Archived: s.Archived, ArchivedAt: s.ArchivedAt})
 }
 
 func recordCommand(args []string) error {

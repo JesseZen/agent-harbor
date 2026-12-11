@@ -284,7 +284,10 @@ func remoteHerdr(args []string) error {
 			return err
 		}
 		cmd := exec.Command(bin, decodedArgs...)
-		cmd.Env, cmd.Stdin = env, nil
+		cmd.Env = env
+		if remoteBackupReadsStdin(decodedArgs) {
+			cmd.Stdin = os.Stdin
+		}
 		cmd.WaitDelay = 2 * time.Second
 		var mu sync.Mutex
 		var stop sync.Once

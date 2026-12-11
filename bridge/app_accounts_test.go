@@ -58,32 +58,32 @@ func TestAppAccountRowCursorHoverAndLogin(t *testing.T) {
 			if !strings.HasPrefix(row, prefix) {
 				t.Fatalf("%s: got %q, expected prefix %q", email, row, prefix)
 			}
-			if strings.Contains(ansi.Strip(row), "✓") != (email == "first@example.test") {
+			if strings.Contains(ansi.Strip(row), "✓") != (email == "firs@example.test") {
 				t.Fatalf("wrong current login in %q", row)
 			}
 			return
 		}
 		t.Fatalf("no row for %s", email)
 	}
-	verify("first@example.test", "> ", "clientCodex", "bg")
+	verify("firs@example.test", "> ", "clientCodex", "bg")
 	n, _ := m.Update(tea.MouseMotionMsg{X: target.X, Y: target.Y})
 	m = n.(harborModel)
-	verify("first@example.test", "> ", "clientCodex", "bg")
-	verify("second@example.test", "  ", "text", "selBg")
+	verify("firs@example.test", "> ", "clientCodex", "bg")
+	verify("seco@example.test", "  ", "text", "selBg")
 	n, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	m = n.(harborModel)
-	verify("first@example.test", "  ", "clientCodex", "bg")
-	verify("second@example.test", "> ", "brand", "selBg")
+	verify("firs@example.test", "  ", "clientCodex", "bg")
+	verify("seco@example.test", "> ", "brand", "selBg")
 	n, _ = m.Update(tea.MouseMotionMsg{X: 0, Y: 0})
 	m = n.(harborModel)
-	verify("second@example.test", "> ", "brand", "bg")
+	verify("seco@example.test", "> ", "brand", "bg")
 	first, ok := findPageHit(page, accountRowPrefix+"first")
 	if !ok {
 		t.Fatal("first row has no mouse target")
 	}
 	n, _ = m.Update(tea.MouseMotionMsg{X: first.X, Y: first.Y})
 	m = n.(harborModel)
-	verify("first@example.test", "  ", "clientCodex", "selBg")
+	verify("firs@example.test", "  ", "clientCodex", "selBg")
 }
 
 func TestAppAccountClientLoginColors(t *testing.T) {
@@ -214,7 +214,7 @@ func TestAccountsShowsProfileQuotaByAccountKey(t *testing.T) {
 			m.width, m.height = width, 24
 			page := ansi.Strip(m.View().Content)
 			if strings.Count(page, "27%") != 1 || strings.Contains(page, "73%") ||
-				!strings.Contains(page, "Email") || !strings.Contains(page, "Plan") ||
+				!strings.Contains(page, "Account") || !strings.Contains(page, "Plan") ||
 				!strings.Contains(page, "5h left") || !strings.Contains(page, "7d left") ||
 				!strings.Contains(page, "Claude Code") || !strings.Contains(page, "Antigravity") ||
 				!strings.Contains(page, "Native terminal") {

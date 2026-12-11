@@ -90,11 +90,17 @@ func agentRPC(socket, method string, params map[string]any, result any) error {
 	return agentRPCContext(context.Background(), socket, method, params, result)
 }
 func agentRPCContext(ctx context.Context, socket, method string, params map[string]any, result any) error {
+	return callHerdrRPC(ctx, socket, method, params, result, false)
+}
+
+var errHerdrRPCUnavailable = errors.New(agentDiscoveryWarning)
+
+func callHerdrRPC(ctx context.Context, socket, method string, params map[string]any, result any, requireReplyID bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	c, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", socket)
 	if err != nil {
-		return errors.New(agentDiscoveryWarning)
+		return errHerdrRPCUnavailable
 	}
 	defer c.Close()
 	stop := context.AfterFunc(ctx, func() { c.Close() })
@@ -105,7 +111,7 @@ func agentRPCContext(ctx context.Context, socket, method string, params map[stri
 		c.SetDeadline(time.Now().Add(2 * time.Second))
 	}
 	if json.NewEncoder(c).Encode(map[string]any{"id": "harbor-agents", "method": method, "params": params}) != nil {
-		return errors.New(agentDiscoveryWarning)
+		return errHerdrRPCUnavailable
 	}
 	var response struct {
 		ID     string          `json:"id"`
@@ -134,7 +140,7 @@ func agentRPCContext(ctx context.Context, socket, method string, params map[stri
 	} else {
 		var body json.RawMessage
 		if json.NewDecoder(io.LimitReader(c, 65537)).Decode(&body) != nil || len(body) > 65536 || json.Unmarshal(body, &response) != nil {
-			return errors.New(agentDiscoveryWarning)
+			return errHerdrRPCUnavailable
 		}
 		if method == "pane.get" && len(response.Error) > 0 && string(response.Error) != "null" {
 			var failure struct {
@@ -145,11 +151,14 @@ func agentRPCContext(ctx context.Context, socket, method string, params map[stri
 			}
 		}
 	}
+	if requireReplyID && response.ID != "harbor-agents" {
+		return errHerdrRPCUnavailable
+	}
 	if len(response.Result) == 0 || string(response.Result) == "null" || len(response.Error) > 0 && string(response.Error) != "null" {
-		return errors.New(agentDiscoveryWarning)
+		return errHerdrRPCUnavailable
 	}
 	if json.Unmarshal(response.Result, result) != nil {
-		return errors.New(agentDiscoveryWarning)
+		return errHerdrRPCUnavailable
 	}
 	return nil
 }
@@ -257,12 +266,16 @@ func verifiedForegroundRun(ctx context.Context, socket, identity string, agent h
 	return match
 }
 
-func herdrAgentSnapshot(ctx context.Context) (socket, identity string, agents []herdrAgent, err error) {
-	socket, err = agentDiscoverySocket()
+func herdrAgentSnapshot(ctx context.Context) (string, string, []herdrAgent, error) {
+	socket, observer, err := sessionDiscoverySocket(ctx)
 	if err != nil || socket == "" {
 		return "", "", nil, err
 	}
-	identity, agents, err = herdrAgentSnapshotOnSocket(ctx, socket)
+	snapshot := herdrAgentSnapshotOnSocket
+	if observer != nil {
+		snapshot = observer.snapshot
+	}
+	identity, agents, err := snapshot(ctx, socket)
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -350,7 +363,7 @@ func mergeHerdrAgentsWithSnapshot(ctx context.Context, views []sessionView, sock
 			// A pane number alone can be reused. Fresh official conversation evidence
 			// must agree with this run before attaching its connection intent.
 			c := v.Conversation
-			if v.HerdrSocket == socket && v.HerdrSocketIdentity == identity && v.HerdrPane == agent.Pane && v.HerdrTab == agent.Tab && v.CLI == agent.Client && v.RunToken != "" && c != nil && c.Status == "observed" && c.RunToken == v.RunToken && c.SocketIdentity == identity && c.Pane == agent.Pane && agent.Reference != nil && c.Reference == *agent.Reference && agent.Terminal != "" && agent.Workspace != "" && processGroupActive(v.ProcessGroup) {
+			if v.HerdrSocket == socket && v.HerdrSocketIdentity == identity && v.HerdrPane == agent.Pane && v.HerdrTab == agent.Tab && v.CLI == agent.Client && v.RunToken != "" && c != nil && c.Status == "observed" && !retiredCodexIdentity(v.session) && c.RunToken == v.RunToken && c.SocketIdentity == identity && c.Pane == agent.Pane && agent.Reference != nil && c.Reference == *agent.Reference && agent.Terminal != "" && agent.Workspace != "" && processGroupActive(v.ProcessGroup) {
 				v.Runtime = agentObservation(agent, at, true)
 				v.Runtime.SnapshotAt = at
 				v.Runtime.Instance = identity

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,6 +26,15 @@ func openHerdrMode(attach bool) error {
 	root, err := bridgeHome()
 	if err != nil {
 		return err
+	}
+	for _, recoverStage := range []func(context.Context, string) error{recoverRollbackStageIfPresent, recoverWorkspaceReplacementStage} {
+		if err := recoverStage(context.Background(), root); err != nil {
+			var cleanup restoreCleanupError
+			if !errors.As(err, &cleanup) {
+				return err
+			}
+			log.Printf("warning: could not clean up completed restore staging: %v", err)
+		}
 	}
 	if err := ensureHomeForOpen(root, attach); err != nil {
 		return err

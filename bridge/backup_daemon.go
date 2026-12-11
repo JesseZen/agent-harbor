@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -55,6 +56,24 @@ func ensureBackupDaemonRunning(bridgeRoot string) {
 }
 
 func startBackupDaemon(root string) error {
+	cfg, err := backupDaemonConfig(root)
+	if err != nil {
+		return err
+	}
+	_, scoped, err := parseWorkspaceS3(cfg.Repository)
+	if err != nil {
+		return err
+	}
+	if scoped {
+		if err := stopLegacyBackupDaemon(root); err != nil {
+			return err
+		}
+		_, err := callWorkspaceSchedule(root, &workspaceScheduleControl{Start: true, Environment: readWorkspaceS3Environment()})
+		return err
+	}
+	if err := stopWorkspaceBackupSchedule(root); err != nil {
+		return err
+	}
 	// Use the actual executable so the workers remain tied to this install.
 	bin, err := os.Executable()
 	if err != nil {
@@ -131,7 +150,7 @@ func waitForBackupDaemon(root string, pid int, done <-chan error) error {
 		case <-timer.C:
 			return errors.New("backup daemon did not publish verifiable ownership")
 		case <-tick.C:
-			if status := readBackupDaemonStatus(root); status.Running && (pid == 0 || status.PID == pid) {
+			if status := readLegacyBackupDaemonStatus(root); status.Running && (pid == 0 || status.PID == pid) {
 				return nil
 			}
 		}
@@ -190,6 +209,20 @@ func ownedBackupDaemon(root string) (backupDaemonRecord, bool, error) {
 }
 
 func readBackupDaemonStatus(bridgeRoot string) backupDaemonStatus {
+	status, _ := backupScheduleStatus(bridgeRoot)
+	return status
+}
+
+func backupScheduleStatus(root string) (backupDaemonStatus, error) {
+	if _, err := readWorkspaceSchedule(root); err == nil {
+		return callWorkspaceSchedule(root, nil)
+	} else if !errors.Is(err, sql.ErrNoRows) && !os.IsNotExist(err) {
+		return backupDaemonStatus{}, err
+	}
+	return readLegacyBackupDaemonStatus(root), nil
+}
+
+func readLegacyBackupDaemonStatus(bridgeRoot string) backupDaemonStatus {
 	record, _, err := ownedBackupDaemon(bridgeRoot)
 	if err != nil {
 		return backupDaemonStatus{}
@@ -198,6 +231,13 @@ func readBackupDaemonStatus(bridgeRoot string) backupDaemonStatus {
 }
 
 func stopBackupDaemon(bridgeRoot string) error {
+	if err := stopWorkspaceBackupSchedule(bridgeRoot); err != nil {
+		return err
+	}
+	return stopLegacyBackupDaemon(bridgeRoot)
+}
+
+func stopLegacyBackupDaemon(bridgeRoot string) error {
 	record, held, err := ownedBackupDaemon(bridgeRoot)
 	if err != nil {
 		if held {
@@ -235,7 +275,7 @@ func stopBackupDaemon(bridgeRoot string) error {
 			return err
 		}
 		// The old lock may have been handed to a subsequent start.
-		if current := readBackupDaemonStatus(bridgeRoot); current.Running && current.PID != record.PID {
+		if current := readLegacyBackupDaemonStatus(bridgeRoot); current.Running && current.PID != record.PID {
 			return nil
 		}
 		time.Sleep(25 * time.Millisecond)
@@ -254,6 +294,9 @@ func runBackupDaemonWorker(args []string) error {
 	cfg, err := backupDaemonConfig(root)
 	if err != nil {
 		return err
+	}
+	if _, scoped, err := parseWorkspaceS3(cfg.Repository); err != nil || scoped {
+		return errors.New("isolated S3 scheduling must run in the workspace service")
 	}
 	registry, err := readRestoreRegistry(root)
 	if err != nil {
@@ -308,6 +351,9 @@ func runBackupDaemonWorker(args []string) error {
 			if held, _ := restoreFileLockHeld(backupLockPath(root)); held {
 				return record.IntervalMinutes, nil
 			}
+			return 0, err
+		}
+		if _, scoped, err := parseWorkspaceS3(current.Repository); err != nil || scoped {
 			return 0, err
 		}
 		if current.ScheduleMinutes != record.IntervalMinutes {

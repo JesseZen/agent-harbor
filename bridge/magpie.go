@@ -1,13 +1,11 @@
 package main
 
 import (
-	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 )
 
@@ -76,76 +74,4 @@ func checkMagpieModel(address, id string) error {
 		}
 	}
 	return errors.New("the saved Magpie model or routing group is unavailable; check Magpie before continuing")
-}
-
-func pickMagpie(in *bufio.Reader, dir string) error {
-	address, err := magpieAddress()
-	if err != nil {
-		return err
-	}
-	probe := probeGateway(address)
-	fmt.Printf("\nProposed Magpie address: %s\n", address)
-	if probe.State == gatewayVerified {
-		fmt.Printf("Configuration: %s (version %s, PID %d)\n", probe.ConfigDir, probe.Version, probe.PID)
-	} else {
-		fmt.Printf("Identity: %s (%s)\n", probe.State, orUnknown(probe.Reason))
-	}
-	fmt.Println("Verify the instance and its providers in Magpie.")
-	entered, err := readLine(in, "Address (Enter accepts proposed): ")
-	if err != nil {
-		return err
-	}
-	if entered != "" {
-		address = entered
-	}
-	models, err := fetchCatalog(address)
-	if err != nil {
-		return err
-	}
-	if len(models) == 0 {
-		return errors.New("Magpie has no available models; enable a model or routing group in Magpie")
-	}
-	fmt.Printf("\nMagpie at %s\n", address)
-	const pageSize = 10
-	page, index := 0, 0
-	for {
-		start, end := page*pageSize, min((page+1)*pageSize, len(models))
-		fmt.Printf("\nModels: page %d / %d\n", page+1, (len(models)+pageSize-1)/pageSize)
-		for i := start; i < end; i++ {
-			fmt.Printf("  %d  %s  %s\n", i+1, models[i].ID, models[i].DisplayName)
-		}
-		choice, err := readChoice(in, "\nModel number, n/p for pages (Enter cancels): ")
-		if err != nil {
-			return err
-		}
-		if choice == "" {
-			return errors.New("start cancelled")
-		}
-		if choice == "n" && end < len(models) {
-			page++
-			continue
-		}
-		if choice == "p" && page > 0 {
-			page--
-			continue
-		}
-		index, err = strconv.Atoi(choice)
-		if err != nil || index <= start || index > end {
-			return errors.New("invalid model number")
-		}
-		break
-	}
-	fmt.Println("\nMagpie may send auxiliary requests containing parts of this conversation to other models or providers.")
-	answer, err := readChoice(in, "Type yes to start: ")
-	if err != nil {
-		return err
-	}
-	if answer != "yes" {
-		return errors.New("start cancelled")
-	}
-	s, err := createSession(dir, "magpie", address, models[index-1].ID)
-	if err != nil {
-		return err
-	}
-	return openSessionPane(s, newConversation)
 }

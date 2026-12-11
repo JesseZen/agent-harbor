@@ -303,6 +303,16 @@ func updateCodexPermissionProfileContent(existing []byte, marker string, options
 	return []byte(strings.Join(lines, "\n") + "\n")
 }
 
+func codexPermissionsNeedLocal(read codexConfigRead, sessionID string, options codexOptions) bool {
+	owned := ""
+	if sessionID != "" {
+		owned = "agent-harbor-" + sessionID
+	}
+	return codexHasUnrelatedProfileLayer(read.Layers, owned) ||
+		options.SandboxMode != "" && codexLayerBeatsProfile(read.Origins["sandbox_mode"]) && configValue[string](read.Config, "sandbox_mode") != options.SandboxMode ||
+		options.ApprovalPolicy != "" && codexLayerBeatsProfile(read.Origins["approval_policy"]) && configValue[string](read.Config, "approval_policy") != options.ApprovalPolicy
+}
+
 func codexOptionLaunchPlans(ctx context.Context, binary string, env profileClientEnvironment, s session, kind launchKind, connectionArgs []string, options codexOptions) (codexLaunchOptions, error) {
 	if err := options.validate(s.CLI, true); err != nil || !options.hasLaunchOverrides() {
 		return codexLaunchOptions{}, err
@@ -328,22 +338,8 @@ func codexOptionLaunchPlans(ctx context.Context, binary string, env profileClien
 		}](read.Config, "sandbox_workspace_write")
 		inheritedDirs = workspace.Roots
 		if options.hasPermissionOverrides() {
-			owned := ""
-			if s.ID != "" {
-				owned = "agent-harbor-" + s.ID
-			}
-			conflict := codexHasUnrelatedProfileLayer(read.Layers, owned)
-			if !conflict && options.SandboxMode != "" && codexLayerBeatsProfile(read.Origins["sandbox_mode"]) && configValue[string](read.Config, "sandbox_mode") != options.SandboxMode {
-				conflict = true
-			}
-			if !conflict && options.ApprovalPolicy != "" && codexLayerBeatsProfile(read.Origins["approval_policy"]) && configValue[string](read.Config, "approval_policy") != options.ApprovalPolicy {
-				conflict = true
-			}
-			if conflict {
-				localOnly = true
-			} else {
-				remoteProfile = true
-			}
+			localOnly = codexPermissionsNeedLocal(read, s.ID, options)
+			remoteProfile = !localOnly
 		}
 		if options.ReasoningEffort == "" {
 			return nil

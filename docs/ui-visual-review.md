@@ -1,5 +1,9 @@
 # Harbor 视觉一致性检查
 
+## 左右箭头组件（2026-12-08）
+
+宽屏 Extensions 的 `Env` 与 `Project` 共用单值步进器。按各自最长候选预留显示宽度，切换环境或项目时四个箭头都留在原列。ASCII 模式显示 `< text >`，窄屏保留紧凑的一行。 用 `dev-run.sh --demo` 在 120 列的 tmux 终端注入鼠标点击，Env 两个箭头始终位于第 7、28 列，Project 位于第 41、55 列。连续点击原坐标仍按对应方向切换。
+
 ## 首次打开工作区
 
 欢迎页、恢复向导、回执和接管确认复用共享列布局、控件、步骤条、滚动区和固定底栏。90 列起分栏。窄窗中项目路径、后续步骤、仓库 URI 和完整快照 ID 可滚动查看。默认保留目标机已有项目文件，覆盖选项需再次确认。
@@ -46,7 +50,9 @@ CNB 定向复看覆盖 Snapshots & backup、恢复与移除、Sessions、Extensi
 
 ## 全仓共享组件底座（Bubbles + Glyph）与旧页面视觉合流（2026-12-03）
 
-围绕 `Bubbles v1.0.0`（`textinput`、`viewport`、`progress`）、按需引入适配的 `Glyph` `multi-select`（`bdf0c6214d80`，MIT）与 Harbor 成熟页样板，沉淀出五套正交共享组件（`app_ui_progress.go`、`app_ui_columns.go`、`app_ui_multiselect.go`、`app_ui_inline_bar.go`、`app_ui_list.go`）并将 `secondaryDocument` 迁入统一视口底栏，分两波次完成全仓页面视觉收敛，彻底消灭业务页面中遗留的旧式 `p.field`（`› ` + 整行 `selBg` 底色 + 6 格装饰 emoji 槽位，现存调用 **0 处**）：
+这段记录对应 2026-12-03 的实现。当时使用 `Bubbles v1.0.0`，当前版本以 [`bridge/go.mod`](../bridge/go.mod) 为准。
+
+围绕当时的 Bubbles（`textinput`、`viewport`、`progress`）、按需引入适配的 `Glyph` `multi-select`（`bdf0c6214d80`，MIT）与 Harbor 成熟页样板，沉淀出五套正交共享组件（`app_ui_progress.go`、`app_ui_columns.go`、`app_ui_multiselect.go`、`app_ui_inline_bar.go`、`app_ui_list.go`）并将 `secondaryDocument` 迁入统一视口底栏，分两波次完成全仓页面视觉收敛，彻底消灭业务页面中遗留的旧式 `p.field`（`› ` + 整行 `selBg` 底色 + 6 格装饰 emoji 槽位，现存调用 **0 处**）：
 
 - **双栏、列表与滚动条呼吸间距统一**：`New session`、Codex/AGY `Options`、`CLI clients`、`Remote`（列表及 Step 1/2）与 `Extensions` 统一使用 `app_ui_columns.go` 绘制 `>= 90` 列左右分栏、通底 `│` 竖线（ASCII `|`）、`▸ Title`（`brand` 青绿粗体）活动栏头与非活动栏降暗；`< 90` 列（外层 `100×30 → 57×21`、`80×24 → 41×16`、`60×24 → 46×15`）自动折叠为紧凑单列。所有可滚动列表、右栏预览与只读文档在 `< 90` 列溢出出现右侧比例 `scrollRail`（`█`/`│`，当时的 ASCII 为 `#`/`|`）时均强制预留 **1 格右侧安全呼吸留白**，且鼠标点击热区严格止于空白列之前。
 - **多选、档位条与只读确认壳统一**：`Remote › Step 2`（`AI CLIs` / `More CLIs`）与 `Extensions › Hooks › Add Workspace Event Hook`（`Events` 勾选框）共用 Glyph 适配的 `uiMultiSelect`，去掉嵌套外框与重复下划线头，统一呈现 `> [✓] Label`（ASCII `> [x]`、`Installed` 标 `✓`、只读标 `·`）并将已选计数合入 `groupBand`。`New session` 模型推理/变体条与 `Extensions` 插件市场筛选条共用 `uiInlineChoiceBar`（`◀ [active] · other ▶`）。会话恢复/停止移除确认页（`app_review_ui.go`）、运行中重配确认、`Magpie gateways` 摘要、`Profiles`、冲突恢复下半部及远端移除确认页统一采用无装饰 emoji 的左对齐只读键值对 `uiReadOnlyKV` + 自适应 `groupBand`（`< 16` 行矮窗自动省去横条保底栏完整可见）+ 固定两行快捷键底栏。`CLI clients` 更新页与 `Accounts` 详情 5h/7d 额度条统一复用 `uiProgressBar` / `renderProgressBar`。
@@ -80,6 +86,10 @@ CNB 定向复看覆盖 Snapshots & backup、恢复与移除、Sessions、Extensi
 新增确认页复用固定标题、滚动主体、`choiceRow` 项目处理选项和固定底栏。宽屏显示来源/目标 WorkspaceID、将替换的状态、完整待停会话清单与项目处理；窄屏通过 `PgUp/PgDn` 查看长列表和完整说明，底栏始终可见。项目默认恢复到新同级目录；原目录覆盖另有明确选项和第二次确认。
 
 Go 渲染回归覆盖外层及 Herdr 内层八种尺寸（`160×45`、`105×33`、`100×30`、`57×21`、`80×24`、`41×16`、`60×24`、`46×15`）及彩色、`NO_COLOR`、ASCII。macOS arm64 在 `160×45` 的隔离 Herdr / tmux 弹窗完成原地替换。本页脱敏 ANSI 捕获和 Unicode 15 PNG 目检待补。
+
+### Rollback status
+
+状态页使用单列、固定标题与底栏。等待凭据时显示遮罩输入和继续动作，运行中显示当前阶段，完成后显示快照结果。Go 渲染回归覆盖 `105×33`、`57×21`、`41×16` 和 `46×15`。真实弹窗视觉验收待跑。
 
 ## 冲突恢复目标选择与 `Sessions` 停机冲突提示（2026-12-01）
 
@@ -393,7 +403,7 @@ macOS arm64 的四种外层尺寸（160×45、100×30、80×24、60×24）已在
 
 列表共用行样式。键盘位置用 `>` 和青绿色主文字。鼠标悬浮只加整行底色。已选项固定用淡紫色主文字，可与键盘和悬浮叠加。Accounts 把当前登录的 `✓` 放在邮箱右侧，与 `↻` 各占一格。
 
-Accounts 采用 Profile 全景布局。每个客户端以横条分组，Codex 用单行表格显示 Email、Plan、5h left 和 7d left。额度数字和进度条按余量着色，20% 及以下红色，21% 至 40% 黄色，41% 及以上绿色。布局按弹窗实际可用宽度计算。窄屏优先显示四列，过长的邮箱或套餐用 `...` 截断。中等宽度将灰色重置时间放在数字后面，宽屏再显示进度条。四种尺寸的实际弹窗和失败状态见 [走查记录](ui-flow-audit.md#accounts-额度2026-11-18)。
+Accounts 采用 Profile 全景布局。每个客户端以横条分组，Codex 表格显示 Account、Plan、5h left 和 7d left。Account 显示邮箱本地部分的前四个字符、域名，以及已知的工作区名；详情页仍显示完整邮箱。额度数字和进度条按余量着色，20% 及以下红色，21% 至 40% 黄色，41% 及以上绿色。布局按弹窗实际可用宽度计算。工作区名按终端列宽截断。空间不足时，只有光标所在行展开完整的 Account，套餐和额度在下一行保留原列；选中的登录仍用 ✓ 标记，不会仅因选中而展开。中等宽度将灰色重置时间放在数字后面，宽屏再显示进度条。四种尺寸的实际弹窗和失败状态见 [走查记录](ui-flow-audit.md#accounts-额度2026-11-18)。
 
 进度条的彩色填充和深灰底轨都用四分之三格高的 `▆`。5h 按本地时间显示 `12:42 PM`，7d 显示 `Nov 18 Wed 12:42 PM`。有可用卡的邮箱栏显示 `↻`，ASCII 使用 `+`。Enter 打开账号详情，字段值及续行统一对齐，窄屏收紧空行。当前登录标记保留在列表，详情保留登录过期状态。卡片区显示可用张数和已知到期日。确认页保留账号身份和兑换提示。共享快捷键栏最多两行，第二行末尾的 `...` 表示有更多快捷键，完整动作可在 `?` 查阅。四种外层尺寸的实际弹窗已捕获并经 Unicode 15 渲染。
 

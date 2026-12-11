@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -49,6 +50,8 @@ func printEditSessionOutput(s session, restarted bool, pane paneLaunchResult, js
 		fmt.Printf("Options: %s\n", codexOptionsValue(s.CodexOptions).summary())
 	} else if s.CLI == agyClient {
 		fmt.Printf("Options: %s\n", agyOptionsValue(s.AGYOptions).summary())
+	} else if s.CLI == claudeClient {
+		fmt.Printf("Options: %s\n", claudeOptionsValue(s.ClaudeOptions).summary())
 	}
 	if restarted {
 		fmt.Printf("Pane: %s\nTab: %s\n", pane.PaneID, pane.TabID)
@@ -75,8 +78,8 @@ func editSessionCommand(args []string) error {
 	model := flags.String("model", "", "model ID (Codex or Claude Magpie, or AGY; use 'inherit' to clear AGY model)")
 	clearModel := flags.Bool("clear-model", false, "clear AGY model override (inherit default)")
 	responsesFmt := flags.String("responses-format", "", "Magpie Responses format (automatic|responses|responses-lite)")
-	reasoning := flags.String("reasoning", "", "reasoning/effort level (Codex or AGY; 'inherit' to clear)")
-	effort := flags.String("effort", "", "reasoning/effort level alias (Codex or AGY; 'inherit' to clear)")
+	reasoning := flags.String("reasoning", "", "reasoning/effort level (Codex, AGY, or Claude; 'inherit' to clear)")
+	effort := flags.String("effort", "", "reasoning/effort level alias (Codex, AGY, or Claude; 'inherit' to clear)")
 	sandbox := flags.String("sandbox", "", "sandbox mode (Codex: read-only|workspace-write|danger-full-access|inherit; AGY: inherit|on)")
 	approval := flags.String("approval", "", "Codex approval policy (on-request|never|inherit)")
 	serviceTier := flags.String("service-tier", "", "Codex service tier (fast|flex|ultrafast|inherit)")
@@ -86,7 +89,7 @@ func editSessionCommand(args []string) error {
 	var addDirs repeatableFlag
 	flags.Var(&addDirs, "add-dir", "replace additional writable/context directories (repeatable)")
 	clearAddDirs := flags.Bool("clear-add-dirs", false, "clear additional writable/context directories")
-	permissionMode := flags.String("permission-mode", "", "AGY permission mode (accept-edits|auto|plan|inherit)")
+	permissionMode := flags.String("permission-mode", "", "permission mode (Claude: manual|plan|inherit; AGY: accept-edits|auto|plan|inherit)")
 	skipPermissions := flags.Bool("dangerously-skip-permissions", false, "AGY enable skip permission approvals")
 	skipPermissionsAlias := flags.Bool("skip-permissions", false, "alias for --dangerously-skip-permissions")
 	clearSkipPermissions := flags.Bool("clear-skip-permissions", false, "AGY disable skip permission approvals")
@@ -102,7 +105,7 @@ func editSessionCommand(args []string) error {
 	yes := flags.Bool("yes", false, "confirm --restart non-interactively")
 	jsonOutput := flags.Bool("json", false, "JSON output")
 	if err := flags.Parse(args); err != nil || flags.NArg() != 1 {
-		return errors.New("usage: edit [--model ID|--clear-model] [--responses-format automatic|responses|responses-lite] [--reasoning|--effort LEVEL|inherit] [--sandbox MODE|inherit] [--approval on-request|never|inherit] [--service-tier TIER|inherit] [--context-window TOKENS|inherit] [--auto-compact LIMIT|inherit] [--post-turn-compact 0-100|inherit] [--add-dir PATH... | --clear-add-dirs] [--permission-mode accept-edits|auto|plan|inherit] [--dangerously-skip-permissions | --clear-skip-permissions] [--status-line inherit|harbor] [--reset] [--restart] [--placement tab|split] [--direction right|down] [--target-pane PANE] [--no-focus] [--wait] [--wait-timeout 30s] [--yes] [--json] SESSION_ID")
+		return errors.New("usage: edit [--model ID|--clear-model] [--responses-format automatic|responses|responses-lite] [--reasoning|--effort LEVEL|inherit] [--sandbox MODE|inherit] [--approval on-request|never|inherit] [--service-tier TIER|inherit] [--context-window TOKENS|inherit] [--auto-compact LIMIT|inherit] [--post-turn-compact 0-100|inherit] [--add-dir PATH... | --clear-add-dirs] [--permission-mode MODE|inherit] [--dangerously-skip-permissions | --clear-skip-permissions] [--status-line inherit|harbor] [--reset] [--restart] [--placement tab|split] [--direction right|down] [--target-pane PANE] [--no-focus] [--wait] [--wait-timeout 30s] [--yes] [--json] SESSION_ID")
 	}
 	setFlags := map[string]bool{}
 	flags.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
@@ -153,7 +156,7 @@ func editSessionCommand(args []string) error {
 	}
 
 	sessionID := flags.Arg(0)
-	view, err := appService.Get(sessionID)
+	view, err := appService.GetContext(context.Background(), sessionID)
 	if err != nil {
 		return err
 	}
@@ -166,7 +169,7 @@ func editSessionCommand(args []string) error {
 	if view.Profile == nil {
 		return errors.New("legacy session requires Profile review before editing options")
 	}
-	if view.CLI != "codex" && view.CLI != agyClient && !claudeMagpieSession(view.session) {
+	if view.CLI != "codex" && view.CLI != agyClient && view.CLI != claudeClient {
 		return fmt.Errorf("editing session options is not supported for --client %s", view.CLI)
 	}
 
@@ -182,12 +185,48 @@ func editSessionCommand(args []string) error {
 
 	switch view.CLI {
 	case claudeClient:
-		for _, option := range []string{"clear-model", "responses-format", "reasoning", "effort", "sandbox", "approval",
+		for _, option := range []string{"clear-model", "responses-format", "sandbox", "approval",
 			"service-tier", "context-window", "auto-compact", "post-turn-compact", "add-dir", "clear-add-dirs",
-			"permission-mode", "dangerously-skip-permissions", "skip-permissions", "clear-skip-permissions", "status-line", "reset"} {
+			"dangerously-skip-permissions", "skip-permissions", "clear-skip-permissions", "status-line"} {
 			if setFlags[option] {
 				return fmt.Errorf("--%s is not supported for Claude Code", option)
 			}
+		}
+		if effortSet || setFlags["permission-mode"] || setFlags["reset"] {
+			if setFlags["model"] {
+				return errors.New("edit Claude launch options and Magpie model separately")
+			}
+			if *restart || !canEditClaudeOptions(view) {
+				return errors.New("stop the Claude session before changing launch options; automatic restart is not supported for these options")
+			}
+			o := claudeOptionsValue(view.ClaudeOptions)
+			if *reset {
+				o = claudeOptions{}
+			}
+			if effortSet {
+				o.Effort = claudeOptionFromFlag(effortRaw)
+			}
+			if setFlags["permission-mode"] {
+				o.PermissionMode = claudeOptionFromFlag(*permissionMode)
+			}
+			if err := o.validate(claudeClient); err != nil {
+				return err
+			}
+			svc, ok := appService.(claudeLaunchOptionsService)
+			if !ok {
+				return errors.New("Claude launch options unavailable")
+			}
+			if err := svc.SaveSessionClaudeOptions(view, o); err != nil {
+				return err
+			}
+			s, err := appService.GetContext(context.Background(), view.ID)
+			if err != nil {
+				return err
+			}
+			return printEditSessionOutput(s.session, false, paneLaunchResult{}, *jsonOutput)
+		}
+		if !claudeMagpieSession(view.session) {
+			return errors.New("--model requires a Claude Magpie session; native Claude owns its model")
 		}
 		claudeModel = strings.TrimSpace(*model)
 		if claudeModel == "" || isInheritKeyword(claudeModel) {
@@ -195,7 +234,7 @@ func editSessionCommand(args []string) error {
 		}
 	case "codex":
 		if setFlags["permission-mode"] {
-			return errors.New("--permission-mode is only supported for --client agy")
+			return errors.New("--permission-mode is only supported for Claude Code or Antigravity")
 		}
 		if *skipPermissions || *skipPermissionsAlias || *clearSkipPermissions {
 			return errors.New("--dangerously-skip-permissions and --clear-skip-permissions are only supported for --client agy")
@@ -425,14 +464,17 @@ func editSessionCommand(args []string) error {
 				return errors.New("restart cancelled")
 			}
 		}
-		res, err := (harborService{}).ReconfigureRunningSession(req)
+		res, err := (workspaceAppService{}).ReconfigureRunningSession(req)
 		if err != nil {
 			return err
 		}
 		return printEditSessionOutput(res.Session, true, res.Pane, *jsonOutput)
 	}
 
-	service := harborService{}
+	service, ok := appService.(sessionOptionsEditor)
+	if !ok {
+		return errors.New("session options are unavailable")
+	}
 	switch view.CLI {
 	case "codex":
 		err = service.SaveSessionCodexUpdate(view, *codexUpdate)
@@ -444,7 +486,7 @@ func editSessionCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	updated, err := appService.Get(view.ID)
+	updated, err := appService.GetContext(context.Background(), view.ID)
 	if err != nil {
 		return err
 	}

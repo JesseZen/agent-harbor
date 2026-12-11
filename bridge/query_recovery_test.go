@@ -16,6 +16,7 @@ import (
 
 func TestQueryRecoveryRequiresObservedReference(t *testing.T) {
 	b := newTestBridge(t)
+	seedLegacySessionStore(t, filepath.Join(b.root, "bridge"))
 	if out, err := b.command("create", "--dir", b.project); err != nil {
 		t.Fatal(out, err)
 	}
@@ -34,6 +35,7 @@ func TestQueryRecoveryRequiresObservedReference(t *testing.T) {
 
 func TestQueryRecoveryRejectsEmptyOperandsWithoutLegacyFallback(t *testing.T) {
 	b := newTestBridge(t)
+	seedLegacySessionStore(t, filepath.Join(b.root, "bridge"))
 	if out, err := b.command("create", "--dir", b.project); err != nil {
 		t.Fatal(out, err)
 	}
@@ -64,6 +66,7 @@ func TestQueryRecoveryFailsClosedForIncompatibleResponses(t *testing.T) {
 	for _, response := range []string{`{"version":2,"kind":"codex","argv":["codex","resume","saved"]}`, `{"version":1,"kind":"claude","argv":["claude","--resume","saved"]}`, `{"version":1,"kind":"codex","argv":[]}`, `not json`} {
 		t.Run(response, func(t *testing.T) {
 			b := newTestBridge(t)
+			seedLegacySessionStore(t, filepath.Join(b.root, "bridge"))
 			if out, err := b.command("create", "--dir", b.project); err != nil {
 				t.Fatal(out, err)
 			}
@@ -97,6 +100,7 @@ func TestQueryRecoveryFailsClosedForIncompatibleResponses(t *testing.T) {
 
 func TestNeutralConflictRequiresReviewAndPreservesRecord(t *testing.T) {
 	b := newTestBridge(t)
+	seedLegacySessionStore(t, filepath.Join(b.root, "bridge"))
 	if out, err := b.command("create", "--dir", b.project); err != nil {
 		t.Fatal(out, err)
 	}
@@ -167,6 +171,7 @@ func queryTestSocket(t *testing.T, b testBridge) string {
 
 func TestQueryRecoveryExecutesUpstreamArgumentsInOriginalProject(t *testing.T) {
 	b := newTestBridge(t)
+	seedLegacySessionStore(t, filepath.Join(b.root, "bridge"))
 	if out, err := b.command("create", "--dir", b.project); err != nil {
 		t.Fatal(out, err)
 	}
@@ -203,6 +208,7 @@ func TestQueryRecoveryExecutesUpstreamArgumentsInOriginalProject(t *testing.T) {
 
 func TestQueryRecoveryRechecksApprovalAfterQuery(t *testing.T) {
 	b := newTestBridge(t)
+	seedLegacySessionStore(t, filepath.Join(b.root, "bridge"))
 	if out, err := b.command("create", "--dir", b.project); err != nil {
 		t.Fatal(out, err)
 	}
@@ -235,6 +241,7 @@ func TestQueryRecoveryRechecksApprovalAfterQuery(t *testing.T) {
 
 func TestQueryRecoveryDefersOpaqueCodexReferenceToHerdr(t *testing.T) {
 	b := newTestBridge(t)
+	seedLegacySessionStore(t, filepath.Join(b.root, "bridge"))
 	if out, err := b.command("create", "--dir", b.project); err != nil {
 		t.Fatal(out, err)
 	}

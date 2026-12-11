@@ -23,6 +23,8 @@ func (m settingsModel) backupContent() uiPage {
 		return m.backupWriterContent()
 	case backupModeRollback:
 		return m.backupRollbackContent()
+	case backupModeRollbackTask:
+		return m.backupRollbackTaskContent()
 	case backupModeReplace:
 		return m.backupReplaceContent()
 	default:
@@ -36,6 +38,8 @@ func (m settingsModel) backupActiveHitID() string {
 		return "backup:init:" + strconv.Itoa(m.backup.initForm.focus)
 	case backupModeWriter:
 		return ""
+	case backupModeRollbackTask:
+		return "backup:rollback-password"
 	case backupModeRollback:
 		switch m.backup.rollback.cursor {
 		case 0:
@@ -142,7 +146,7 @@ func (m settingsModel) backupStatusDiagnostic() (string, string) {
 		if !m.backup.overview.RepositoryReady && m.backup.overview.RepositoryNotice != "" {
 			return "warn", "⚠ " + m.backup.overview.RepositoryNotice
 		}
-		if m.backup.writerPending() {
+		if m.backup.writerPending() && m.backup.overview.ActiveBackup == nil {
 			return "warn", "⚠ Backup writes paused. Review the repository to take over."
 		}
 		if m.backup.overview.Status.LastState == "error" && m.backup.overview.Status.LastError != "" {
@@ -411,9 +415,17 @@ func (m settingsModel) attachBackupMainFooter(p *uiPage) {
 	if m.backup.hasUnsaved() {
 		actions = append(actions, uiAction{ID: "backup:save", Key: "Ctrl+S", Label: "Save", Primary: true})
 	}
+	if job := m.backup.overview.LatestRollback; job != nil {
+		actions = append(actions, uiAction{ID: "backup:rollback-status", Key: "u", Label: "Rollback status", Primary: job.pending() && !m.backup.hasUnsaved()})
+	}
 	backupLabel := "Backup now"
-	if m.backup.writerPending() {
+	if job := m.backup.overview.ActiveBackup; job != nil {
+		backupLabel = backupTaskAction(*job)
+	} else if m.backup.writerPending() {
 		backupLabel = "Take over & back up"
+		if _, scoped, _ := parseWorkspaceS3(m.backup.savedCfg.Repository); scoped {
+			backupLabel = "Start first backup"
+		}
 	}
 	actions = append(actions, uiAction{ID: "backup:now", Key: "b", Label: backupLabel, Primary: !m.backup.hasUnsaved() && m.backup.cursor < backupConfigRowCount})
 	if m.backup.cursor >= backupConfigRowCount && len(m.backup.snapshots) > 0 {
@@ -554,10 +566,61 @@ func (m settingsModel) backupInitContent() uiPage {
 	return p
 }
 
+func (m settingsModel) backupRollbackTaskContent() uiPage {
+	p := newUIPage(m.width, m.height)
+	p.line(paint(fg("brand"), "⚓ Settings › Rollback status"))
+	p.PinnedTop = 1
+	task := m.backup.rollbackTask
+	job := task.job
+	if job.pending() {
+		phase := rollbackTaskPhase(job)
+		role := "brand"
+		if task.resuming {
+			phase = "Resuming rollback…"
+		} else if job.AwaitingCredentials {
+			role = "warn"
+		}
+		uiWrapRoleLines(&p, phase, role)
+		if job.Request != nil {
+			uiWrapRoleLines(&p, "Snapshot "+shortBackupID("", job.Request.SnapshotID), "muted")
+		}
+		if rollbackPasswordRequired(job) && !task.resuming {
+			p.FieldColumn = 23
+			p.inlineInputRow("backup:rollback-password", "Repository password", task.password, "Password", m.hover == "backup:rollback-password")
+		}
+	} else {
+		message, failed := rollbackTaskOutcome(job)
+		role := "ok"
+		if failed {
+			role = "bad"
+		}
+		uiWrapRoleLines(&p, message, role)
+		if job.Result != nil {
+			for _, warning := range job.Result.Warnings {
+				uiWrapRoleLines(&p, warning, "warn")
+			}
+		}
+	}
+	if task.err != "" {
+		uiWrapRoleLines(&p, task.err, "warn")
+	}
+	actions := []uiAction{{ID: "backup:back", Key: "Esc", Label: "Back"}}
+	if job.AwaitingCredentials && !task.resuming {
+		actions = append([]uiAction{{ID: "backup:rollback-resume", Key: "Enter", Label: "Resume rollback", Primary: true}}, actions...)
+	}
+	p.shortcuts(actions, "")
+	return p
+}
+
 func (m settingsModel) backupWriterContent() uiPage {
 	writer := m.backup.writer
 	p := newUIPage(m.width, m.height)
-	p.line(paint(fg("brand"), "Take over backup writes"))
+	_, scoped, _ := parseWorkspaceS3(writer.repository)
+	title, confirm := "Take over backup writes", "Take over & back up"
+	if scoped {
+		title, confirm = "First backup for this workspace", "Start first backup"
+	}
+	p.line(paint(fg("brand"), title))
 	p.PinnedTop = 1
 	height := p.Height
 	p.Height = max(height, 10000)
@@ -579,10 +642,14 @@ func (m settingsModel) backupWriterContent() uiPage {
 			uiReadOnlyKV(&p, "Latest backup", "", column)
 			uiWrapRoleLines(&p, label, "value")
 		}
-		uiWrapRoleLines(&p, "Stop backups on the old workspace before continuing.", "warn")
-		confirm := "Take over & back up"
+		if !scoped {
+			uiWrapRoleLines(&p, "Stop backups on the old workspace before continuing.", "warn")
+		}
 		if writer.returnMode == backupModeInit {
 			confirm = "Take over writes"
+			if scoped {
+				confirm = "Enable backup writes"
+			}
 			uiWrapRoleLines(&p, "To recover old sessions, run ah restore first.", "muted")
 		}
 		if writer.message != "" {

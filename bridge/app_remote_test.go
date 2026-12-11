@@ -66,8 +66,8 @@ func TestConnectionsSubViewSwitchAndMainTabNavigation(t *testing.T) {
 	}
 	m := newRemoteTestModel(svc)
 
-	// Switch from Connections/Magpie to Remote machines via 'm'.
-	next, cmd := m.Update(uiKey("m"))
+	// Switch from Connections/Magpie to Remote machines via 2.
+	next, cmd := m.Update(uiKey("2"))
 	m = drainCmd(next.(harborModel), cmd)
 	if m.screen != "remote-list" {
 		t.Fatalf("expected remote-list, got %s", m.screen)
@@ -93,10 +93,10 @@ func TestConnectionsSubViewSwitchAndMainTabNavigation(t *testing.T) {
 		t.Fatalf("right from remote-list should go to accounts, got %s", rightModel.(harborModel).screen)
 	}
 
-	// Switch back to Magpie gateways via 'm'.
-	backModel, _ := m.Update(uiKey("m"))
+	// Switch back to Magpie gateways via 1.
+	backModel, _ := m.Update(uiKey("1"))
 	if backModel.(harborModel).screen != "magpie" {
-		t.Fatalf("expected magpie after 'm', got %s", backModel.(harborModel).screen)
+		t.Fatalf("expected magpie after '1', got %s", backModel.(harborModel).screen)
 	}
 }
 
@@ -111,7 +111,7 @@ func TestRemoteListReconnectAndRemoveConfirmation(t *testing.T) {
 		},
 	}
 	m := newRemoteTestModel(svc)
-	next, cmd := m.Update(uiKey("m"))
+	next, cmd := m.Update(uiKey("2"))
 	m = drainCmd(next.(harborModel), cmd)
 
 	// Reconnect selected machine via Enter.
@@ -188,7 +188,7 @@ func TestRemoteAddThreeStepWizardProbeSwitchModeAndComplete(t *testing.T) {
 		},
 	}
 	m := newRemoteTestModel(svc)
-	next, cmd := m.Update(uiKey("m"))
+	next, cmd := m.Update(uiKey("2"))
 	m = drainCmd(next.(harborModel), cmd)
 
 	// Open Add wizard -> Step 1 Target.
@@ -570,7 +570,7 @@ func TestRemotePagesResponsiveSizesNoColorAndASCII(t *testing.T) {
 		for _, sz := range sizes {
 			m := newRemoteTestModel(svc)
 			m.width, m.height = sz[0], sz[1]
-			next, cmd := m.Update(uiKey("m"))
+			next, cmd := m.Update(uiKey("2"))
 			m = drainCmd(next.(harborModel), cmd)
 
 			screens := []struct {
@@ -639,7 +639,7 @@ func TestRemoteReviewRegressions(t *testing.T) {
 		},
 	}
 	m := newRemoteTestModel(svc)
-	next, cmd := m.Update(uiKey("m"))
+	next, cmd := m.Update(uiKey("2"))
 	m = drainCmd(next.(harborModel), cmd)
 	next, _ = m.Update(uiKey("a"))
 	m = next.(harborModel)
@@ -709,7 +709,7 @@ func TestRemoteReviewRegressions(t *testing.T) {
 	svc.remoteServerHost = true
 	svc.machines = []remoteMachine{{ID: "p1", Label: "Build", Target: "workbox", Enabled: true, Status: "auth required"}}
 	m = newRemoteTestModel(svc)
-	next, cmd = m.Update(uiKey("m"))
+	next, cmd = m.Update(uiKey("2"))
 	m = drainCmd(next.(harborModel), cmd)
 	next, _ = m.Update(uiKey("a"))
 	m = next.(harborModel)
@@ -779,7 +779,7 @@ func TestRemoteTUIHostKeyWarningsAndRecoveryHints(t *testing.T) {
 
 	// 1. Remote machines detail pane shows both the error and host-key recovery hint.
 	m := newRemoteTestModel(svc)
-	next, cmd := m.Update(uiKey("m"))
+	next, cmd := m.Update(uiKey("2"))
 	m = drainCmd(next.(harborModel), cmd)
 	detailView := cleanUI(m.View().Content)
 	detailRight := splitRightColumnJoined(m.View().Content)

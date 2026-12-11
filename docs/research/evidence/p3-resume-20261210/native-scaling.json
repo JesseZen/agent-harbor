@@ -1,0 +1,87 @@
+{
+  "bridge_tree": "90b25e023c1cf07e54a1159cdf67a294fdc57bff",
+  "candidate": "6684871cc26bb49d85bbaf7f41331334971dc48f",
+  "cleanup": "zero live processes under the dedicated fixture UID after the benchmark.",
+  "correct_requests_total": 120,
+  "distinct_fresh_runs_per_mode": 2,
+  "fixture": {
+    "accounts_endpoint": "synthetic A/B on controlled loopback HTTPS, not the public service",
+    "codex": "0.174.0 Linux amd64, real TUI and App Server",
+    "herdr": "0.9.5, real patched binary",
+    "latency_injected_ms": 0
+  },
+  "limitations": "One machine, same configuration, small sample, no model inference, real credentials, public WAN, end-user SLA or unbounded performance claim. No outlier removal. This is not the older instrumented N50/N100 benchmark.",
+  "median_switch_ms": {
+    "pooled": 118.647317,
+    "private": 430.8506875
+  },
+  "metric": "whole Profile switchProfileCodexLogin return; measured with Linux CLOCK_MONOTONIC inside the Go driver. Subsequent marker sends are serial, not a first-window latency comparison.",
+  "original_driver_sha256": "882382123ba574b342a662a8c5a89b6fd26e29135963963c289d43157f693f81",
+  "portable_runner_sha256": "0e7fb95eb648fdefc2dcdd2b5f40fcf24020d1e01f661bb616f25c8513b66b4b",
+  "ratio_of_medians": 3.631356345799206,
+  "runs": [
+    {
+      "app_servers": 10,
+      "loopback_requests_ok": 30,
+      "mode": "private",
+      "native_receipts": 20,
+      "order": 1,
+      "raw_sha256": "cc4f6f5ad0865191d721fc4beafd50da7bb9c937df08d91a7c99933fa922dea0",
+      "switch_elapsed_ns_AtoB_BtoA": [
+        478012420,
+        383688955
+      ],
+      "window_histories_verified": 10,
+      "windows": 10
+    },
+    {
+      "app_servers": 1,
+      "loopback_requests_ok": 30,
+      "mode": "pooled",
+      "native_receipts": 20,
+      "order": 2,
+      "raw_sha256": "8ce821a61d801e5520dc5246ac472215becc8c80d9500c8c618283f3042e8a9d",
+      "switch_elapsed_ns_AtoB_BtoA": [
+        101636295,
+        187507091
+      ],
+      "window_histories_verified": 10,
+      "windows": 10
+    },
+    {
+      "app_servers": 1,
+      "loopback_requests_ok": 30,
+      "mode": "pooled",
+      "native_receipts": 20,
+      "order": 3,
+      "raw_sha256": "1f6dfc2ac67e808398ddbb3b32b37046c4efc886645ed7e64e8c0a87d12b2384",
+      "switch_elapsed_ns_AtoB_BtoA": [
+        118960911,
+        118333723
+      ],
+      "window_histories_verified": 10,
+      "windows": 10
+    },
+    {
+      "app_servers": 10,
+      "loopback_requests_ok": 30,
+      "mode": "private",
+      "native_receipts": 20,
+      "order": 4,
+      "raw_sha256": "9b7fd13960dc97251e1b9a29df333ecff94bfb085a93eaf292c8e57071aa060e",
+      "switch_elapsed_ns_AtoB_BtoA": [
+        540909966,
+        369060647
+      ],
+      "window_histories_verified": 10,
+      "windows": 10
+    }
+  ],
+  "switches_per_mode": 4,
+  "untimed_portability_smoke": {
+    "N10_pooled_requests": 30,
+    "N10_pooled_sha256": "479a4bb496fa680cd15a48f8cf74cc34f13b7d37151e660d9647fdeefebf9baf",
+    "N2_busy_requests": 7,
+    "N2_busy_sha256": "2e0d5e22836335ce902b53171d1a8949b42c75d12442138e2b062573a2aa06b7"
+  }
+}

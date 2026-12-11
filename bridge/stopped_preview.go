@@ -44,13 +44,18 @@ type stoppedPreviewRecord struct {
 }
 
 type stoppedPreviewTarget struct {
+	workbench      bool
 	id             string
 	run            string
 	client         string
+	mode           string
 	socketIdentity string
 	tab            string
 	pane           string
 	profileID      string
+	profile        profileBinding
+	conversation   herdrIdentity
+	codexID        string // change witness only, never proof of a conversation or resume target
 	endedTerminal  string
 	endedRun       string
 	processGroup   int
@@ -83,6 +88,7 @@ func stoppedTargetForPreview(view sessionView) (stoppedPreviewTarget, bool) {
 		id:             view.ID,
 		run:            view.RunToken,
 		client:         view.CLI,
+		mode:           view.Mode,
 		socketIdentity: view.HerdrSocketIdentity,
 		tab:            view.HerdrTab,
 		pane:           view.HerdrPane,
@@ -91,6 +97,13 @@ func stoppedTargetForPreview(view sessionView) (stoppedPreviewTarget, bool) {
 	}
 	if view.Profile != nil {
 		target.profileID = view.Profile.ProfileID
+		target.profile = *view.Profile
+	}
+	if view.CLI == "codex" {
+		target.codexID = view.CodexSessionID
+	}
+	if view.Conversation != nil {
+		target.conversation = view.Conversation.Reference
 	}
 	if view.Ended != nil {
 		target.endedTerminal = view.Ended.Terminal
@@ -287,7 +300,7 @@ type stagedStoppedPreviewCleanup struct {
 }
 
 // stageRemovedStoppedPreviews moves snapshots of removed sessions aside within
-// the same private directory before sessions.json is replaced, so a failed
+// the same private directory before Session state is committed, so a failed
 // state write rolls back cleanly without losing snapshots and a cleanup error
 // fails before deleting the session record.
 func stageRemovedStoppedPreviews(root string, before, after []session) (*stagedStoppedPreviewCleanup, error) {
@@ -370,7 +383,7 @@ func (c *stagedStoppedPreviewCleanup) commit() error {
 
 // reconcileStagedStoppedPreviews resolves `.removing-*` files left behind by a
 // crash or post-rename sync error and removes orphaned `<session_id>.json`
-// snapshots whose sessions are no longer in sessions.json. Must be called while
+// snapshots whose sessions are no longer in the store. Must be called while
 // holding sessions.lock.
 func reconcileStagedStoppedPreviews(root string, sessions []session) {
 	dir, err := stoppedPreviewDir(root, false)
@@ -421,18 +434,83 @@ func reconcileStagedStoppedPreviews(root string, sessions []session) {
 }
 
 func (harborService) ReadStoppedPreview(ctx context.Context, target stoppedPreviewTarget) (previewSnapshot, bool, error) {
-	if ctx.Err() != nil {
-		return previewSnapshot{}, false, ctx.Err()
+	if target.workbench {
+		return readCurrentStoppedPreview(ctx, target, loadStoppedPreview)
+	}
+	return readCurrentStoppedPreview(ctx, target, loadStoppedPreviewWithStaged)
+}
+
+// Selection can lag the registry. A matching older file is not authority
+// to publish a screen after a reopen, delete, rebind or cancellation during
+// I/O. Check the same current owner on both sides (also around staged repair).
+func readCurrentStoppedPreview(ctx context.Context, target stoppedPreviewTarget, load func(string, stoppedPreviewTarget) (previewSnapshot, bool, error)) (previewSnapshot, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return previewSnapshot{}, false, err
 	}
 	root, err := bridgeHome()
 	if err != nil {
 		return previewSnapshot{}, false, err
 	}
-	current, err := getSession(target.id)
-	if err != nil || current.RunToken != target.run || processGroupActive(current.ProcessGroup) || sessionLaunchPending(current) {
-		return previewSnapshot{}, false, nil
+	current := func() bool {
+		var view sessionView
+		if target.workbench {
+			strict, err := (harborService{}).GetContext(ctx, target.id)
+			if err != nil || strict.Runtime.Presence != target.presence || !facetTrusted(strict) {
+				return false
+			}
+			view = strict
+		} else {
+			s, err := getSession(target.id)
+			if err != nil {
+				return false
+			}
+			view = sessionView{session: s, Runtime: runtimeObservation{Presence: target.presence}}
+		}
+		if processGroupActive(view.ProcessGroup) || sessionLaunchPending(view.session) {
+			return false
+		}
+		actual, ok := stoppedTargetForPreview(view)
+		actual.workbench = target.workbench
+		return ok && actual == target
 	}
-	return loadStoppedPreview(root, target)
+	if !current() {
+		return previewSnapshot{}, false, ctx.Err()
+	}
+	frame, found, err := load(root, target)
+	if ctx.Err() != nil {
+		return previewSnapshot{}, false, ctx.Err()
+	}
+	if err != nil || !found {
+		return previewSnapshot{}, false, err
+	}
+	if !current() || ctx.Err() != nil {
+		return previewSnapshot{}, false, ctx.Err()
+	}
+	return frame, true, nil
+}
+
+func loadStoppedPreviewWithStaged(root string, target stoppedPreviewTarget) (previewSnapshot, bool, error) {
+	snapshot, found, err := loadStoppedPreview(root, target)
+	if found || err != nil {
+		return snapshot, found, err
+	}
+	dir, err := stoppedPreviewDir(root, false)
+	if err != nil {
+		return snapshot, false, nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return snapshot, false, nil
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".removing-"+target.id+"-") {
+			if err := withSessions(func([]session) ([]session, error) { return nil, nil }); err != nil {
+				return snapshot, false, err
+			}
+			return loadStoppedPreview(root, target)
+		}
+	}
+	return snapshot, false, nil
 }
 
 func observeSessionsOnSocket(ctx context.Context, socket string) ([]sessionView, error) {

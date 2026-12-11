@@ -2,9 +2,7 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"os/exec"
 	"time"
 )
 
@@ -17,29 +15,41 @@ type herdrIdentity struct {
 	Value  string `json:"value"`
 }
 
-func paneIdentity(ctx context.Context, herdr, pane string) (*herdrIdentity, error) {
-	if err := validateHerdrBinPath(herdr); err != nil {
-		return nil, err
-	}
-	request, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(request, herdr, "pane", "get", pane).Output()
+// paneIdentity reads the same upstream pane.get result as the CLI command.
+// An empty agent_session on the requested pane is valid. A different pane or
+// socket instance cannot establish a clean baseline for this run.
+func paneIdentity(ctx context.Context, socket, pane, identity string) (*herdrIdentity, error) {
+	root, err := bridgeHome()
 	if err != nil {
 		return nil, err
 	}
-	var response struct {
-		Result struct {
-			Pane struct {
-				ID       string         `json:"pane_id"`
-				Identity *herdrIdentity `json:"agent_session"`
-			} `json:"pane"`
-		} `json:"result"`
-	}
-	if err := json.Unmarshal(out, &response); err != nil {
-		return nil, err
-	}
-	if response.Result.Pane.ID != "" && response.Result.Pane.ID != pane {
+	if current := socketIdentity(socket); current != "" && current != identity {
 		return nil, errPaneAssociation
 	}
-	return response.Result.Pane.Identity, nil
+	if !managedSocket(root, socket) {
+		return nil, errors.New(agentDiscoveryWarning)
+	}
+	request, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	var response struct {
+		Pane struct {
+			ID       string         `json:"pane_id"`
+			Identity *herdrIdentity `json:"agent_session"`
+		} `json:"pane"`
+	}
+	err = callHerdrRPC(request, socket, "pane.get", map[string]any{"pane_id": pane}, &response, true)
+	switch current := socketIdentity(socket); {
+	case current == "":
+		return nil, errors.New(agentDiscoveryWarning)
+	case current != identity:
+		return nil, errPaneAssociation
+	case err != nil:
+		return nil, err
+	case response.Pane.ID == "":
+		return nil, errors.New(agentDiscoveryWarning)
+	case response.Pane.ID != pane:
+		return nil, errPaneAssociation
+	default:
+		return response.Pane.Identity, nil
+	}
 }

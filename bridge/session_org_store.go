@@ -80,6 +80,11 @@ func readSessionOrg(root string) (sessionOrgFile, error) {
 }
 
 func setSessionOrgState(root, id string, state sessionOrgState) error {
+	// The caller already holds the Session store lock. Pin and Archive are
+	// published by the same SQL transaction as the rest of the Session.
+	if _, err := readSessionSet(root); !os.IsNotExist(err) {
+		return err
+	}
 	_, err := withSessionOrg(root, func(entries map[string]sessionOrgState) bool {
 		if !state.Pinned && !state.Archived {
 			if _, exists := entries[id]; !exists {
@@ -182,35 +187,34 @@ func extractUnknownSessionFields(data []byte, sessions []session) map[string]map
 	return unknown
 }
 
+func marshalSessionRecord(s session, extras map[string]json.RawMessage) ([]byte, error) {
+	raw, err := json.Marshal(s)
+	if err != nil || len(extras) == 0 {
+		return raw, err
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return nil, err
+	}
+	for k, v := range extras {
+		if _, exists := obj[k]; !exists {
+			obj[k] = v
+		}
+	}
+	return json.Marshal(obj)
+}
+
 func marshalSessionsPreservingUnknown(sessions []session, unknown map[string]map[string]json.RawMessage) ([]byte, error) {
 	if len(unknown) == 0 {
 		return json.MarshalIndent(sessions, "", "  ")
 	}
 	merged := make([]json.RawMessage, len(sessions))
 	for i, s := range sessions {
-		raw, err := json.Marshal(s)
+		raw, err := marshalSessionRecord(s, unknown[s.ID])
 		if err != nil {
 			return nil, err
 		}
-		extras := unknown[s.ID]
-		if len(extras) == 0 {
-			merged[i] = raw
-			continue
-		}
-		var obj map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &obj); err != nil {
-			return nil, err
-		}
-		for k, v := range extras {
-			if _, exists := obj[k]; !exists {
-				obj[k] = v
-			}
-		}
-		reencoded, err := json.Marshal(obj)
-		if err != nil {
-			return nil, err
-		}
-		merged[i] = reencoded
+		merged[i] = raw
 	}
 	return json.MarshalIndent(merged, "", "  ")
 }

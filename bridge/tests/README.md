@@ -66,13 +66,37 @@ pending-preview resizes, foreign repository takeover and write authorization
 after workspace replacement. The takeover cases verify cancellation, a fresh
 review when another snapshot appears, and the first backup after replacement.
 The Linux E2E runner starts a loopback `rclone serve webdav`
-cloud target and verifies live WAL SQLite `.backup` integrity, `include_credentials`
+cloud target and uses the `sqlite3` CLI to verify the live WAL snapshot
+captured by Harbor's built-in SQLite. It also verifies `include_credentials`
 and `$CODEX_HOME/accounts/` + AGY `$HOME` boundaries, `harbor-pending` rejection,
 unmounted removable-drive skipping (`skipped_unmounted`), same-host Time Machine
 rollback (`pre-rollback`), foreign workspace refusal, cross-host cloud restore with
 rebound `WorkspaceID`/identities/Codex SQLite `rollout_path` and real isolated
 `codex`/`claude` second-turn UUID continuation, plus `remote prepare --native`
 `WorkspaceID` alignment.
+
+For the same Linux gate over native S3, add `--s3-endpoint http://127.0.0.1:PORT`
+with a disposable MinIO instance and an empty `harbor-e2e` bucket. Use the
+fixture login and password below. The gate interrupts the actual source Harbor
+process after restic uploads and before Harbor publishes. It then resumes the
+same Codex and Claude UUIDs from the previous checkpoint, verifies the restored
+project bytes, and checks that the new instance publishes to a separate prefix.
+
+The native S3 checkpoint gate uses a disposable MinIO server and native restic.
+Run this command from `bridge/` with an endpoint dedicated to the test. Start
+MinIO with the fixture login `harbor-fixture` and password `harbor-fixture-secret`.
+The test creates a fresh bucket in that server.
+
+```sh
+AGENT_HARBOR_TEST_S3_ENDPOINT=http://127.0.0.1:9000 \
+AGENT_HARBOR_TEST_RESTIC_BIN=/absolute/path/to/restic \
+go test -count=1 -run '^TestWorkspaceS3NativeCheckpointHandoff$' .
+```
+
+The gate verifies conditional publication replay and conflict rejection,
+selection of published checkpoints after an unpublished upload, restoration of
+project bytes to a new instance, first backup in that instance, and history
+before and after retention. The WebDAV gate above covers real client resume.
 
 ## Claude Code Stage 1
 
@@ -361,31 +385,15 @@ caller-only candidate described in [the integration guide](../../docs/magpie-cal
 Report the exact client and dependency versions tested, and distinguish these
 gates from upstream acceptance or release.
 
-## Immediate Codex primary selection
+## Stock-client conversation identity
 
-Build the [Codex and Herdr candidates](../../docs/herdr-integration.md#immediate-codex-primary-selection-candidate)
-and point the fixture at the three native binaries.
-
-```sh
-python3 bridge/tests/primary_selection_real.py --binary HARBOR --herdr HERDR_CANDIDATE --codex CODEX_CANDIDATE
-```
-
-The fixture runs real interactive clients in isolated homes and processes with
-a loopback Responses provider. It saves A, seeds B under the same Profile,
-then reopens A through the Harbor popup. It cancels one `/resume`, selects B
-with the popup closed and checks the durable reference before restarting the
-workspace. It recovers B through Harbor and checks A's history, the original
-Profile and Connection Intent, and that neither switch nor recovery sent a
-model request. `--quick-exit` submits `/exit` as soon as B is visible and
-checks that exit reports leave B in place. `--consecutive` selects C after B in
-the same run, recovers C and selects B in a new run while retaining evidence
-from the previous run. `--subagent` creates a child through the fixture
-provider after recovery and opens its actual thread through `/subagents`.
-Use `--stock` with stock Codex and Herdr to check that the visible selection of
-B leaves the saved reference A. Receiver tests cover duplicated, out-of-order
-and mismatched events, pending startup identity, and passive observations. The
-real gate also verifies Herdr rejects a report sent from a process outside the
-pane's foreground group.
+Use the [unmodified client and official hook](../../docs/herdr-integration.md#stock-agent-client-boundary)
+with the existing [query recovery fixture](#enter-recovery-21-decision-1). A live
+pane, an old experimental receipt, and a manual approval are not substitutes
+for a fresh official conversation report. The Go tests matching
+`TestRetiredCodexIdentity` cover old-record reads and recovery gates, as well as
+fresh stock observations and manual review. Report the exact stock client version
+and distinguish a saved reference from the current verified conversation.
 
 ## Developer scripts
 
@@ -847,3 +855,16 @@ isolated transport fixture. Authentication remains native OpenSSH; the key is no
 copied into Harbor state. Record whether the server was loopback or a separate
 machine; loopback disconnect evidence does not establish physical sleep or a
 cross-machine network failure.
+
+
+### Codex pooled account switching (Linux, experimental)
+
+From the bridge module, run `go test -race -count=2 -run 'TestP3|FuzzP3'`
+and `python3 tests/formal/p3_model.py`. The properties include OS-level lease
+races and kernel-identified synthetic peers; the [bounded model](formal/README.md)
+states what it does and does not prove. Use a dedicated Profile for real-client
+testing. A native gate must also check separate UUIDs/history, complete
+membership, shared versus distinct generations and the account on each
+member's *next request*, rather than relying only on a successful switch return.
+The [feature guide](../../docs/codex-daemon-pool.md) explains opt-in, fault
+containment and the private path for reviewed waits and status-line callbacks.

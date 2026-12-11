@@ -26,6 +26,9 @@ func checkSessionBase(s session, kind launchKind, override string, checkModel bo
 			return err
 		}
 	}
+	if err := claudeOptionsValue(s.ClaudeOptions).validate(s.CLI); err != nil {
+		return err
+	}
 	if err := neutralReferenceCheck(s); err != nil {
 		return err
 	}

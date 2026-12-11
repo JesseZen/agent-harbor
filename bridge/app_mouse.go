@@ -62,6 +62,10 @@ func (m *harborModel) updateMouseFrame(msg tea.Msg, moved, documentMoved bool) {
 }
 
 func mouseUIHover(target string) string {
+	if strings.HasPrefix(target, "home:") {
+		return target
+	}
+
 	if target == winBackID || target == winCloseID {
 		return ""
 	}

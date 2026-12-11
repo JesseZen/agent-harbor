@@ -88,10 +88,7 @@ def main():
         launcher.chmod(0o700)
         print(run(root / 'bin/agent-harbor', 'remote', 'prepare', '--native').stdout, end='')
     elif mode == 'snapshot':
-        # Reading the application view reconciles official Herdr observations.
-        run(root / 'bin/agent-harbor', 'sessions', '--json')
-        records = root / 'harbor/sessions.json'
-        rows = json.loads(records.read_text()) if records.exists() else []
+        rows = json.loads(run(root / 'bin/agent-harbor', 'sessions', '--json', '--all', '--full').stdout)
         processes = {}
         for row in rows:
             pid = row.get('process_group', 0)
@@ -102,7 +99,9 @@ def main():
                     processes[str(pid)] = {'group': int(fields[2]), 'start_ticks': fields[19]}
             except FileNotFoundError:
                 pass
-        print(json.dumps({'records': rows, 'processes': processes,
+        result = run(root / 'bin/agent-harbor', 'workspace', 'launch-status', check=False)
+        launch = json.loads(result.stdout) if result.returncode == 0 else None
+        print(json.dumps({'records': rows, 'processes': processes, 'launch': launch,
                           'request_started': (root / 'request-started').exists(),
                           'request_completed': (root / 'request-completed').exists()}))
     elif mode == 'replace-identity':

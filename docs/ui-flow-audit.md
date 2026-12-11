@@ -1,5 +1,9 @@
 # UI 实机走查 — 2026-11-17
 
+## 左右箭头组件（2026-12-08）
+
+Extensions 宽屏的 `Env` 和 `Project` 共用单值步进器。左箭头选上一项，右箭头选下一项，点击 Project 的标签或值仍打开选择器。窄屏保持紧凑的一行。`dev-run.sh --demo` 提供 Codex 和 Antigravity 两个可切换的模拟客户端。macOS arm64 的隔离 Herdr 0.9.5 / tmux 验收通过，覆盖外层 160×45、100×30、80×24 和 60×24 的 Extensions（ASCII）和 New session 工作台（默认配色）。
+
 ## 首次打开工作区
 
 Sessions 弹窗在加载 Profiles 前读取首次运行状态。新工作区可直接开始，或依次连接备份仓库、预览快照和项目路径、提交恢复。恢复任务在服务端后台继续，重开弹窗接回进度或未读回执。备份接管复用 Settings 的单写者复核，最新快照变化后要求再次确认。
@@ -130,6 +134,10 @@ macOS arm64 隔离 Herdr 0.9.5 / tmux 3.6b 使用原生 Codex 0.174.0、Magpie �
 恢复复用现有提取和重绑定引擎，在暂存目录校验快照与 Profile/Session 身份后才启动 detached server worker。worker 复核 WorkspaceID 与会话停止清单、停止实际受管会话后切换；日志支持在下一次恢复前回退中断事务，成功时把旧状态与受影响项目文件保存在 `backup/replace-archives/`。通过 `ah backup replace-rollback --job-id <JOB_ID>` 可先预览再用 `--yes` 由服务器恢复旧状态；该过程也保留刚被替换的状态作为下一份回退归档。当前状态目录、远端 `remote-context.json`、Herdr 启动入口与备份仓库配置保留，接手授权保持暂停。
 
 Go mock 覆盖取消、未知/同工作区快照隐藏入口、超过三项的完整停止清单滚动、连接/Conversation 身份保留、相同目录不同 WorkspaceID、预览后目标和停止清单变化、默认新目录、覆盖二次确认、状态切换注入故障回退、detached job 持久结果与旧状态/项目文件回退，以及八种视口 × 彩色/`NO_COLOR`/ASCII。macOS arm64 隔离 Herdr 弹窗验证了本地快照原地替换及后续写入接手。真实客户端、远端入口重连和旧会话打开待验证。
+
+### 同机回滚任务重连
+
+原生隔离 S3 的同机回滚提交后可关闭设置页。重开备份页按 `u` 查看任务进度或完成结果，需要凭据时显示遮罩输入。继续执行沿用保存的任务 ID 和已复核的快照与路径。Go 回归覆盖重新打开、粘贴、过期回复、Unix socket 查询和临时凭据传递。真实弹窗和跨机验收待跑。
 
 ## 冲突恢复目标选择与 `Sessions` 停机冲突提示（2026-12-01）
 

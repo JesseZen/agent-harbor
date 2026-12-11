@@ -84,7 +84,7 @@ func (m harborModel) extPluginRowData(pl *pluginEntry) (title, badge, badgeRole,
 		return "", "", "muted", ""
 	}
 	title = cleanUI(pl.Name)
-	if pl.Toggleable {
+	if pl.Toggleable || pl.Client == claudeClient {
 		if pl.Enabled {
 			badge, badgeRole = "Enabled", "ok"
 		} else {
@@ -121,7 +121,7 @@ func (m harborModel) renderExtPluginPreview(r *uiPage, pl *pluginEntry, wrapW in
 	r.columnHeader(pl.Name, false)
 	status := "Installed"
 	statusRole := "ok"
-	if pl.Toggleable {
+	if pl.Toggleable || pl.Client == claudeClient {
 		if pl.Enabled {
 			status, statusRole = "Enabled", "ok"
 		} else {
@@ -163,6 +163,13 @@ func (m harborModel) renderExtPluginPreview(r *uiPage, pl *pluginEntry, wrapW in
 		formatNames("Hooks", pl.Bundle.Hooks)
 		formatNames("MCP Servers", pl.Bundle.MCPServers)
 		formatNames("Rules", pl.Bundle.Rules)
+	}
+	if pl.Client == claudeClient {
+		extPreviewKV(r, wrapW, "ID", pl.ID, "value")
+		extPreviewKV(r, wrapW, "Scope", pl.Scope, "value")
+		if !pl.Toggleable {
+			extPreviewWrapped(r, wrapW, "muted", "Read-only in Harbor.")
+		}
 	}
 	if !pl.Toggleable && strings.EqualFold(pl.Client, "codex") {
 		r.line("")
@@ -451,12 +458,14 @@ func (m harborModel) extensionsMarketplacesPage() uiPage {
 		switch m.ext.scope.EnvKind {
 		case extEnvAGY:
 			p.emptyState("Antigravity uses CLI plugin tools rather than Codex marketplaces. Press v to validate or L to generate a link.")
+		case extEnvClaude:
+			p.emptyState("No Claude marketplaces configured. Press a to add a trusted local source.")
 		case extEnvCodex:
 			p.emptyState("No marketplaces configured. Press a to add a Git or local marketplace.")
 		default:
 			emptyMsg := m.ext.marketplacesNotice
 			if emptyMsg == "" {
-				emptyMsg = "Select a Codex Profile to manage marketplaces."
+				emptyMsg = "Select a Codex or Claude Profile to manage marketplaces."
 			}
 			p.emptyState(emptyMsg)
 		}
@@ -752,7 +761,7 @@ func (m harborModel) extensionsPluginsKeyInput(msg tea.Msg) (tea.Model, tea.Cmd,
 				m.scroll = m.extensionsMarketplacesPage().MaxScroll
 			}
 		case "a":
-			if m.ext.scope.EnvKind == extEnvCodex {
+			if m.ext.scope.EnvKind == extEnvCodex || m.ext.scope.EnvKind == extEnvClaude {
 				return m.extensionsActivate("ext:mkt-add")
 			}
 		case "u":
@@ -914,6 +923,10 @@ func (m harborModel) extensionsTogglePlugin(svc extensionsV2Service, scope exten
 	}
 	pl := *plugin
 	if !pl.Toggleable {
+		if pl.Client == claudeClient {
+			m.ext.notice = "This Claude plugin is read-only."
+			return m, nil, true
+		}
 		m.ext.notice = "Codex plugins do not support enable/disable toggling; use a to add or x to remove."
 		m.ext.noticeWarn = false
 		return m, nil, true
@@ -976,6 +989,17 @@ func (m harborModel) extensionsPluginsActivate(id string, svc extensionsV2Servic
 		if item.Installed {
 			return m, nil, true
 		}
+		if scope.EnvKind == extEnvClaude {
+			// A plugin can bring hooks, commands and servers. Let the person
+			// see the target and trust notice before a native install.
+			m.ext.addKind = "plugin"
+			m.ext.pendingPluginScopeKey = scopeKey
+			m.input.SetValue(item.ID)
+			m.input.CursorEnd()
+			m.ext.notice, m.ext.noticeWarn = "", false
+			m.screen = "extensions-add"
+			return m, m.input.Focus(), true
+		}
 		m.ext.busyText = fmt.Sprintf("Installing plugin %s…", item.ID)
 		m.ext.notice = ""
 		return m, func() tea.Msg {
@@ -994,8 +1018,8 @@ func (m harborModel) extensionsPluginsActivate(id string, svc extensionsV2Servic
 		return m, m.beginMarketplacesLoad(), true
 
 	case "ext:mkt-add":
-		if scope.EnvKind != extEnvCodex {
-			m.ext.notice = "Adding marketplace sources is only supported in a Codex Profile."
+		if scope.EnvKind != extEnvCodex && scope.EnvKind != extEnvClaude {
+			m.ext.notice = "Select a Codex or Claude Profile to add a marketplace."
 			m.ext.noticeWarn = true
 			return m, nil, true
 		}

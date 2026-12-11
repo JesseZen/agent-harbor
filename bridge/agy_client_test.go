@@ -401,7 +401,7 @@ fi
 
 		warmFixtureExecutable(t, herdrPath, "pane", "get", "pane-agy-1")
 		// Start capture with empty initial pane state, then emit the run's report (if any), then finalize.
-		startCapture, finishCapture := candidateIdentityCapture(sid, token, agyClient, startup, false)
+		startCapture, finishCapture := candidateIdentityCaptureWithReader(sid, token, agyClient, startup, false, fixturePaneIdentity)
 		startCapture()
 		if reportJSON != "" {
 			if err := os.WriteFile(reportFile, []byte(reportJSON), 0600); err != nil {
@@ -572,7 +572,7 @@ fi
 			return cur
 		}
 
-		startCapture, finishCapture := candidateIdentityCapture(sid, token, agyClient, startup, false)
+		startCapture, finishCapture := candidateIdentityCaptureWithReader(sid, token, agyClient, startup, false, fixturePaneIdentity)
 		startCapture()
 
 		// Step 1: Differing PreInvocation report B records conflict.
@@ -1267,7 +1267,7 @@ printf 'empty\n' >> %q
 			}
 			return cur
 		}
-		start, finish = candidateIdentityCapture(sid, token, agyClient, startup, false)
+		start, finish = candidateIdentityCaptureWithReader(sid, token, agyClient, startup, false, fixturePaneIdentity)
 		return
 	}
 
@@ -1306,7 +1306,7 @@ printf 'empty\n' >> %q
 			time.Sleep(40 * time.Millisecond)
 		}
 
-		sessionsPath := filepath.Join(stateDir, "sessions.json")
+		sessionsPath := workspaceStatePath(stateDir)
 		infoBefore, err := os.Stat(sessionsPath)
 		if err != nil {
 			t.Fatal(err)
@@ -1327,7 +1327,7 @@ printf 'empty\n' >> %q
 			t.Fatal(err)
 		}
 		if !infoBefore.ModTime().Equal(infoDuringB.ModTime()) {
-			t.Fatalf("suppressed subagent B rewrote unchanged sessions.json (%v -> %v)", infoBefore.ModTime(), infoDuringB.ModTime())
+			t.Fatalf("suppressed subagent B rewrote unchanged SQLite state (%v -> %v)", infoBefore.ModTime(), infoDuringB.ModTime())
 		}
 
 		// Workflow C reports PreInvocation while statusLine still remains on conv-main-a.

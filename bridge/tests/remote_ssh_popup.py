@@ -301,7 +301,7 @@ def main():
             ws.wait("Magpie instances")
             ws.snapshot("connections-magpie", cols)
 
-            ws.keys("m")
+            ws.keys("2")
             ws.wait("Remote machines")
             ws.snapshot("connections-remote-list", cols)
 

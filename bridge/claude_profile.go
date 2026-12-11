@@ -304,18 +304,19 @@ func checkClaudeProfileClaim(s session, original profile, target string) error {
 }
 
 type claudeSessionEnvironment struct {
-	Executable      string   `json:"executable"`
-	Version         string   `json:"version,omitempty"`
-	ConfigDir       string   `json:"config_dir"`
-	ConfigIdentity  string   `json:"config_identity"`
-	ProjectIdentity string   `json:"project_identity"`
-	AuthMethod      string   `json:"auth_method,omitempty"`
-	APIProvider     string   `json:"api_provider,omitempty"`
-	ConnectionEnv   []string `json:"connection_env,omitempty"`
-	BaseURL         string   `json:"base_url,omitempty"`
-	SettingsDigest  string   `json:"settings_digest,omitempty"`
-	MagpieURL       string   `json:"magpie_url,omitempty"`
-	MagpieModel     string   `json:"magpie_model,omitempty"`
+	Executable         string   `json:"executable"`
+	Version            string   `json:"version,omitempty"`
+	ConfigDir          string   `json:"config_dir"`
+	ConfigIdentity     string   `json:"config_identity"`
+	ProjectIdentity    string   `json:"project_identity"`
+	AuthMethod         string   `json:"auth_method,omitempty"`
+	APIProvider        string   `json:"api_provider,omitempty"`
+	ConnectionEnv      []string `json:"connection_env,omitempty"`
+	BaseURL            string   `json:"base_url,omitempty"`
+	SettingsDigest     string   `json:"settings_digest,omitempty"`
+	MagpieURL          string   `json:"magpie_url,omitempty"`
+	MagpieModel        string   `json:"magpie_model,omitempty"`
+	StrictRouteBinding string   `json:"strict_route_binding,omitempty"` // nonsecret destination evidence; not a second selection
 }
 
 type claudeAccountStatus struct {
@@ -459,8 +460,9 @@ func claudeConnectionVariable(key string) bool {
 		return true
 	}
 	switch key {
-	case "ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
-		"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "ANTHROPIC_MODEL":
+	case "ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_OAUTH_TOKEN",
+		"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+		"CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", "CLAUDE_CODE_USE_MANTLE", "ANTHROPIC_MODEL":
 		return true
 	default:
 		return strings.HasPrefix(key, "ANTHROPIC_DEFAULT_")

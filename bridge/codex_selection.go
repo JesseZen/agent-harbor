@@ -46,6 +46,9 @@ func codexReference(s session) (string, error) {
 // Read only the named profile Codex itself writes when the user chooses a
 // default. A session-only /model change deliberately does not update it.
 func readCodexSelection(_ context.Context, s session) (codexSelection, error) {
+	if s.CodexProfileSync != nil {
+		return codexSelection{}, errCodexProfileSyncPending
+	}
 	id, err := codexReference(s)
 	if err != nil {
 		return codexSelection{}, err
@@ -69,15 +72,18 @@ func readCodexSelection(_ context.Context, s session) (codexSelection, error) {
 	if err != nil {
 		return codexSelection{}, fmt.Errorf("%w: cannot read the session's model profile", errCodexSelectionConflict)
 	}
-	var config struct {
-		Model  string `toml:"model"`
-		Effort string `toml:"model_reasoning_effort"`
-	}
-	if _, err := toml.Decode(string(data), &config); err != nil || !selectionTextValid(config.Model, 512) || config.Effort != "" && !selectionTextValid(config.Effort, 32) {
+	config, err := decodeCodexProfileModel(data)
+	if err != nil || !selectionTextValid(config.Model, 512) || config.Effort != "" && !selectionTextValid(config.Effort, 32) {
 		return codexSelection{}, fmt.Errorf("%w: profile model or reasoning effort is invalid", errCodexSelectionConflict)
 	}
 	hash := sha256.Sum256(data)
 	return codexSelection{ThreadID: id, Model: config.Model, Effort: config.Effort, ProfileHash: hex.EncodeToString(hash[:])}, nil
+}
+
+func decodeCodexProfileModel(data []byte) (codexProfileModel, error) {
+	var model codexProfileModel
+	_, err := toml.Decode(string(data), &model)
+	return model, err
 }
 
 func (harborService) CodexSelection(ctx context.Context, s session) (codexSelection, error) {

@@ -39,15 +39,19 @@ type fakeBackupUIController struct {
 	replacePreviewRes restoreResult
 	replacePreviewErr error
 
-	rollbackRes restoreResult
-	rollbackErr error
+	rollbackRes       restoreResult
+	rollbackErr       error
+	rollbackStatus    *freshRestoreJobStatus
+	resumedRollbackID string
+	resumedPassword   string
 
-	overviewCalls int
-	listCalls     int
-	initReqs      []backupInitRequest
-	savedConfigs  []backupConfig
-	runCalls      int
-	previewCalls  []struct {
+	overviewCalls   int
+	listCalls       int
+	initReqs        []backupInitRequest
+	savedConfigs    []backupConfig
+	runCalls        int
+	resumeBackupIDs []string
+	previewCalls    []struct {
 		snapshotID        string
 		overwriteProjects bool
 	}
@@ -143,6 +147,22 @@ func (f *fakeBackupUIController) RunNow(_ context.Context, _ *backupWriterReview
 	return res, nil
 }
 
+func (f *fakeBackupUIController) BackupTask(_ context.Context, _ string) (workspaceBackupJob, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if job := f.overview.ActiveBackup; job != nil {
+		return *job, nil
+	}
+	return workspaceBackupJob{Phase: "completed"}, nil
+}
+
+func (f *fakeBackupUIController) ResumeBackup(_ context.Context, id string) (backupRunResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.resumeBackupIDs = append(f.resumeBackupIDs, id)
+	return f.runRes, f.runErr
+}
+
 func (f *fakeBackupUIController) ListSnapshots(_ context.Context, _ backupListOptions) ([]backupSnapshot, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -173,22 +193,41 @@ func (f *fakeBackupUIController) PreviewRestore(_ context.Context, snapshotID st
 	return res, nil
 }
 
-func (f *fakeBackupUIController) ExecuteRollback(_ context.Context, snapshotID string, overwriteProjects, stopRunning bool) (restoreResult, error) {
+func (f *fakeBackupUIController) ExecuteRollback(_ context.Context, review restoreResult, overwriteProjects, stopRunning bool) (freshRestoreJobStatus, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.rollbackCalls = append(f.rollbackCalls, struct {
 		snapshotID        string
 		overwriteProjects bool
 		stopRunning       bool
-	}{snapshotID, overwriteProjects, stopRunning})
+	}{review.SnapshotID, overwriteProjects, stopRunning})
 	if f.rollbackErr != nil {
-		return restoreResult{}, f.rollbackErr
+		return freshRestoreJobStatus{}, f.rollbackErr
+	}
+	if f.rollbackStatus != nil {
+		return *f.rollbackStatus, nil
 	}
 	res := f.rollbackRes
 	if res.SnapshotID == "" {
-		res.SnapshotID = snapshotID
+		res.SnapshotID = review.SnapshotID
 	}
-	return res, nil
+	return freshRestoreJobStatus{Mode: restoreRollback, Phase: freshRestoreCommitted, Result: &res}, nil
+}
+
+func (f *fakeBackupUIController) RollbackTask(_ context.Context, _ string) (freshRestoreJobStatus, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.rollbackStatus != nil {
+		return *f.rollbackStatus, nil
+	}
+	return freshRestoreJobStatus{}, errRestoreOperationNotFound
+}
+
+func (f *fakeBackupUIController) ResumeRollback(_ context.Context, id string, password []byte) (freshRestoreJobStatus, error) {
+	f.mu.Lock()
+	f.resumedRollbackID, f.resumedPassword = id, string(password)
+	f.mu.Unlock()
+	return f.RollbackTask(context.Background(), id)
 }
 
 func (f *fakeBackupUIController) PreviewReplace(_ context.Context, snapshotID, targetWorkspaceID string, restoreProjects, overwriteProjects bool) (restoreResult, error) {
@@ -1016,6 +1055,134 @@ func TestBackupTUIReconnectShowsReplacementResultAndReviewSteps(t *testing.T) {
 		if !strings.Contains(details, want) {
 			t.Fatalf("replacement details missing %q:\n%s", want, details)
 		}
+	}
+}
+
+func TestBackupTUIReconnectUsesExistingBackupOperation(t *testing.T) {
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", t.TempDir())
+	fake := configuredFakeBackupController()
+	const operation = "0123456789abcdef0123456789abcdef"
+	fake.overview.ActiveBackup = &workspaceBackupJob{OperationID: operation, Phase: "running", AwaitingCredentials: true}
+	fake.overview.Config.WriteAuthorized = false
+	withFakeBackupController(t, fake)
+	m := newSettingsModel()
+	m.width, m.height, m.cursor = 105, 33, settingBackup
+	next, _ := m.Update(uiKey("enter"))
+	m = next.(settingsModel)
+	next, poll := m.Update(backupOverviewLoadedMsg{gen: m.backup.gen, overview: fake.overview})
+	m = next.(settingsModel)
+	if poll == nil {
+		t.Fatal("reopening settings did not watch the active backup")
+	}
+	for _, width := range []int{105, 46} {
+		m.width = width
+		view := ansi.Strip(m.View().Content)
+		if !strings.Contains(view, "Resume backup") || !strings.Contains(view, "Backup needs credentials") {
+			t.Fatalf("%d-column status and resume action missing:\n%s", width, view)
+		}
+	}
+	next, cmd := m.Update(uiKey("b"))
+	m = next.(settingsModel)
+	if cmd == nil || !m.backup.busy {
+		t.Fatal("resume did not attach to the backup")
+	}
+	done := cmd().(backupRunDoneMsg)
+	if done.err != nil || len(fake.resumeBackupIDs) != 1 || fake.resumeBackupIDs[0] != operation || fake.runCalls != 0 {
+		t.Fatalf("resume started a new backup or returned an error: %v, %v", fake.resumeBackupIDs, done.err)
+	}
+	fake.overview.ActiveBackup = nil
+	m = settleSettings(m, func() tea.Msg { return done })
+	if m.backup.overview.ActiveBackup != nil || m.backup.busy || !strings.Contains(m.backup.notice, "Snapshot") {
+		t.Fatalf("existing backup result was not shown: %+v", m.backup)
+	}
+}
+
+func TestBackupTUIReconnectUsesExistingRollbackOperation(t *testing.T) {
+	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", t.TempDir())
+	const operation = "0123456789abcdef0123456789abcdef"
+	const password = "fixture-password"
+	fake := configuredFakeBackupController()
+	waiting := freshRestoreJobStatus{
+		JobID: operation, Mode: restoreRollback, Attempt: 1,
+		Phase: freshRestoreInterrupted, AwaitingCredentials: true,
+		Request: &freshRestoreRequest{SnapshotID: restoreFixtureSnapshot},
+	}
+	fake.rollbackStatus = &waiting
+	fake.overview.LatestRollback = &waiting
+	withFakeBackupController(t, fake)
+	m := newSettingsModel()
+	m.width, m.height, m.cursor = 105, 33, settingBackup
+	next, _ := m.Update(uiKey("enter"))
+	m = next.(settingsModel)
+	next, poll := m.Update(backupOverviewLoadedMsg{gen: m.backup.gen, overview: fake.overview})
+	m = next.(settingsModel)
+	if poll == nil || !strings.Contains(ansi.Strip(m.View().Content), "Rollback status") {
+		t.Fatal("reopened Settings did not expose the pending rollback")
+	}
+	key := func(key string) tea.Cmd {
+		next, cmd := m.Update(uiKey(key))
+		m = next.(settingsModel)
+		return cmd
+	}
+	key("u")
+	key("enter")
+	if m.backup.rollbackTask.err == "" {
+		t.Fatal("accepted a missing password")
+	}
+	next, _ = m.Update(tea.PasteMsg{Content: password})
+	m = next.(settingsModel)
+	for _, size := range [][2]int{{105, 33}, {57, 21}, {41, 16}, {46, 15}} {
+		m.width, m.height = size[0], size[1]
+		view := ansi.Strip(m.View().Content)
+		if strings.Contains(view, password) || !strings.Contains(view, "••") ||
+			!strings.Contains(view, "Resume rollback") || !strings.Contains(view, "Rollback needs credentials") {
+			t.Fatalf("%dx%d missing rollback status or masked password", size[0], size[1])
+		}
+	}
+	key("esc")
+	if m.backup.mode != backupModeMain || m.backup.rollbackTask.password.Value() != "" {
+		t.Fatal("leaving task view retained its password")
+	}
+	key("u")
+	next, _ = m.Update(tea.PasteMsg{Content: password})
+	m = next.(settingsModel)
+	running := waiting
+	running.Attempt, running.Phase, running.AwaitingCredentials = 2, freshRestoreRestoringProjects, false
+	fake.rollbackStatus = &running
+	resume := key("enter")
+	if resume == nil || !m.backup.rollbackTask.resuming || m.backup.rollbackTask.password.Value() != "" {
+		t.Fatal("password remained in the task after submission")
+	}
+	reply := resume().(backupRollbackTaskMsg)
+	if reply.err != nil || fake.resumedRollbackID != operation || fake.resumedPassword != password ||
+		len(fake.rollbackCalls) != 0 || len(fake.previewCalls) != 0 {
+		t.Fatal("resume did not use the existing rollback and supplied password")
+	}
+	next, _ = m.Update(reply)
+	m = next.(settingsModel)
+	if got := ansi.Strip(m.View().Content); !strings.Contains(got, "Restoring project files") {
+		t.Fatalf("new attempt did not show project progress: %s", got)
+	}
+	next, _ = m.Update(backupRollbackTaskMsg{gen: m.backup.gen, id: operation, job: waiting})
+	m = next.(settingsModel)
+	if m.backup.rollbackTask.job.Attempt != 2 {
+		t.Fatal("late poll from the first attempt overwrote the resumed task")
+	}
+	finished := running
+	finished.Phase, finished.Result = freshRestoreCommitted, &restoreResult{SnapshotID: restoreFixtureSnapshot}
+	gen := m.backup.gen
+	next, _ = m.Update(backupRollbackTaskMsg{gen: gen, id: operation, job: finished})
+	m = next.(settingsModel)
+	next, _ = m.Update(backupRollbackTaskMsg{gen: gen, id: operation, job: running})
+	m = next.(settingsModel)
+	next, _ = m.Update(backupRollbackTaskMsg{gen: m.backup.gen, id: operation, err: errors.New("late poll")})
+	m = next.(settingsModel)
+	key("esc")
+	key("u")
+	view := ansi.Strip(m.View().Content)
+	if !strings.Contains(view, "Restored snapshot") || strings.Contains(view, "late poll") ||
+		strings.Contains(view, "Resume rollback") || strings.Contains(view, password) {
+		t.Fatalf("reopened task lost its successful receipt: %s", view)
 	}
 }
 

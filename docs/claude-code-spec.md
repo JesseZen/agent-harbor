@@ -16,7 +16,7 @@
 - **TUI `New session`**：
   - 当工作区仅安装 Claude（或上次所选客户端为 `claude`）时，新建表单默认选中 `Claude Code` 及其现有环境 Profile。
   - `Client` 行步进器、`Choose client` 及双栏工作台客户端抽屉将已安装的 `Claude Code` 列入 `Supported`（阶段 1 显示 `Native only · <version>`）。
-  - 选中 `Claude Code` 时：`Connection` 为只读 `Native · Claude settings & login`，`Model` 为只读 `Native Claude config`，隐藏 Codex/AGY 专属 `Options`，底栏或摘要提示登录、模型与目录信任由 Claude 原生终端管理（共享现有配置目录时外部改动无法由 Harbor 拦截）。
+  - 选中 `Claude Code` 时：`Connection` 为只读 `Native · Claude settings & login`，`Model` 为只读 `Native Claude config`，不展示 Codex/AGY 专属控件；Claude 自己的 `Options` 可按会话设置推理强度与权限模式（见下文），底栏或摘要提示登录、模型与目录信任由 Claude 原生终端管理（共享现有配置目录时外部改动无法由 Harbor 拦截）。
 - **CLI `ah new`**：
   - 支持 `ah new --dir <PATH> --client claude [--profile <ID>] [--name <NAME>] [--role <ROLE>] [--parent <ID> | --standalone] [--recovery-setup prepare|skip] [--pane ... --json]`。
   - 未传 `--profile` 时自动解析或初始化工作区的现有 Claude 环境绑定（不再误用当前选中的隔离 Codex Profile 导致 `ErrProfileUnsupported`）；阶段 1 传入 `--connection magpie` 或 Codex/AGY 专属参数仍明确拒绝。
@@ -174,3 +174,11 @@ Herdr 的 Claude v11 hook 匹配 `SessionStart` 的 `startup|resume|clear|compac
    - 使用真实 `Claude Code 2.1.332`、`Herdr 0.9.5`、含 `no_account_discovery` 补丁构建的 `Magpie 0.1.4786-harbor-dev` 及三个独立本地模拟 Anthropic Messages 上游（`Upstream Native`、`Upstream A`、`Upstream B`），在**同一个 Claude Profile** 下并发运行 **Native**、**Magpie A（模型 1 与同网关模型 2）**、**Magpie B（模型 3）**：
      - 断言各会话首轮流式请求、工具调用回合（`tool_use` -> `tool_result`）均准确命中各自固定网关、模型与上游 API Key，订阅凭据零读取零泄漏，`<CLAUDE_CONFIG_DIR>/settings.json` 在并发运行与退出后字节级零改动；
      - 停止会话并重启工作区/网关后分别恢复，断言各自回到原连接与原模型且第二轮请求携带首轮上下文；验证 `ah edit --model` 同网关切模型及网关停机阻断后重启重试恢复成功。
+
+### Claude 会话启动选项（Native 和 Magpie）
+
+- 在新建表单进入 **Options**。左右键切换值，上下键切换字段，Ctrl+S 应用到草稿，Esc 放弃本次修改；进入 Options 并不会启动客户端。
+- **Effort**：Inherited、low、medium、high、xhigh、max；模型能否接受某档由该模型决定。**Permission mode**：Inherited、manual（保留权限确认）、plan（规划模式）。不提供跳过权限/自动批准开关。
+- 来源是会话记录，不写 Claude 的个人或项目设置。Inherited 不加相应参数，两项都 Inherited 时也不额外探测帮助。显式值先核对所选二进制自己的 `--help`；若未声明该值，给出报错，不降级、不假装已应用。每次启动/恢复会重新检查。
+- 已确认停止、绑定 Profile 的 Claude 会话可编辑：Native 从会话列表 More → Options（O），Magpie 从 More → Launch options（L）。Magpie 原有 O 仍是改模型，不更改该路由的审核或回退规则。正在运行时不热改这两个选项，也不为此自动重启会话。
+- CLI 示例：`ah new --dir /tmp/project --client claude --effort high --permission-mode plan`；停止后用 `ah edit --effort low --permission-mode inherit SESSION_ID`；`ah edit --reset SESSION_ID` 仅清除这两个启动覆盖值。改 Magpie 模型与改启动选项分两次，不会重写已保存的模型、会话 ID、Profile 或其他窗口。

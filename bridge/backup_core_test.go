@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -79,6 +80,236 @@ func backupTestWorkspaceSetup(t *testing.T) (string, string, backupConfig) {
 	cfg.PasswordFile = filepath.Join(dir, "pass")
 	backupTestWrite(t, cfg.PasswordFile, "test-repo-password\n", 0600)
 	return dir, root, cfg
+}
+
+func TestBackupCoreProjectStagePreservesBytesAfterSourceEdit(t *testing.T) {
+	root := backupTestDir(t)
+	source := filepath.Join(root, "source.txt")
+	target := filepath.Join(root, "stage", "source.txt")
+	backupTestWrite(t, source, "staged\n", 0640)
+	dir, err := os.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	info, err := os.Lstat(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stageBackupProjectFile(t.Context(), dir, source, target, info); err != nil {
+		t.Fatal(err)
+	}
+	backupTestWrite(t, source, "edited\n", 0640)
+	if got := string(backupTestRead(t, target)); got != "staged\n" {
+		t.Fatalf("source edit changed the staged checkpoint to %q", got)
+	}
+	staged, err := os.Stat(target)
+	if err != nil || staged.Mode().Perm() != info.Mode().Perm() || !staged.ModTime().Equal(info.ModTime()) {
+		t.Fatalf("stage did not preserve permissions and modification time: %v, %v", staged, err)
+	}
+}
+
+func TestBackupCoreProfileChangesPreventMixedCheckpoint(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		changed bool
+	}{
+		{"edited registry", true},
+		{"same bytes in a new registry file", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, root, cfg := backupTestWorkspaceSetup(t)
+			home := filepath.Join(root, "profiles", backupTestProfile, "codex")
+			before := profile{ID: backupTestProfile, Name: "before", Kind: profileIsolated, Clients: []profileClientHome{
+				{ID: backupTestEnvironment, Client: "codex", Home: home},
+			}}
+			backupTestRegistry(t, root, []profile{before})
+			backupTestWrite(t, filepath.Join(home, "state.sqlite"), "fixture database", 0600)
+			after := before
+			if tc.changed {
+				after.Name = "after"
+			}
+			raw, err := json.Marshal(profileRegistry{Version: 1, WorkspaceID: backupTestWorkspace, Profiles: []profile{after}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			updatedPath := filepath.Join(root, "profiles.fixture-next")
+			backupTestWrite(t, updatedPath, string(raw), 0600)
+			sqlite := filepath.Join(dir, "sqlite3-fixture")
+			writeExecScript(t, sqlite, "#!/bin/sh\nexec /bin/mv "+shellQuote(updatedPath)+" "+shellQuote(filepath.Join(root, "profiles.json"))+"\n")
+			t.Setenv("AGENT_HARBOR_SQLITE3_BIN", sqlite)
+
+			var manifest backupManifest
+			cleanup, err := stageBackup(t.Context(), root, cfg, backupRunOptions{}, &manifest)
+			defer cleanup()
+			if err == nil || !strings.Contains(err.Error(), "Profiles changed during checkpoint capture") {
+				t.Fatalf("staging accepted changed Profile metadata: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(backupStageHarborDir(root), "manifest.json")); !os.IsNotExist(err) {
+				t.Fatalf("a mixed checkpoint produced a manifest: %v", err)
+			}
+		})
+	}
+}
+
+func TestBackupCoreNativeHistoryChangesDoNotPublishMixedCheckpoint(t *testing.T) {
+	for _, always := range []bool{false, true} {
+		name := "retry captures a stable Profile"
+		if always {
+			name = "continuing writes reject the checkpoint"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir, root, cfg := backupTestWorkspaceSetup(t)
+			profileRoot := filepath.Join(root, "profiles", backupTestProfile)
+			home, db := filepath.Join(profileRoot, "codex"), filepath.Join(profileRoot, "sqlite")
+			transcript := filepath.Join(home, "sessions", "rollout-fixture.jsonl")
+			const first, next = "{\"type\":\"first\"}\n", "{\"type\":\"next\"}\n"
+			backupTestWrite(t, transcript, first, 0600)
+			backupTestWrite(t, filepath.Join(db, "state_5.sqlite"), "fixture database", 0600)
+			backupTestRegistry(t, root, []profile{{ID: backupTestProfile, Kind: profileIsolated, Clients: []profileClientHome{{
+				ID: backupTestEnvironment, Client: "codex", Home: home, SQLite: db,
+			}}}})
+			marker := filepath.Join(dir, "once")
+			mutate := "printf '%s' " + shellQuote(next) + " >> " + shellQuote(transcript) + "\n"
+			if !always {
+				mutate = "if [ ! -e " + shellQuote(marker) + " ]; then\n" + mutate + ": > " + shellQuote(marker) + "\nfi\n"
+			}
+			sqlite := filepath.Join(dir, "sqlite3-fixture")
+			writeExecScript(t, sqlite, "#!/bin/sh\n"+mutate)
+			t.Setenv("AGENT_HARBOR_SQLITE3_BIN", sqlite)
+			var manifest backupManifest
+			cleanup, err := stageBackup(t.Context(), root, cfg, backupRunOptions{}, &manifest)
+			defer cleanup()
+			if always {
+				if err == nil || !strings.Contains(err.Error(), "native conversation history changed") {
+					t.Fatalf("mixed native history was accepted: %v", err)
+				}
+				if _, err := os.Stat(filepath.Join(manifest.StageHarborPath, "manifest.json")); !os.IsNotExist(err) {
+					t.Fatalf("a mixed checkpoint has a staged manifest: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			relative, err := filepath.Rel(root, transcript)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := string(backupTestRead(t, filepath.Join(manifest.StageHarborPath, relative))); got != first+next {
+				t.Fatalf("retry staged stale history: %q", got)
+			}
+		})
+	}
+}
+
+func TestBackupCoreAGYConversationWALPreventsMixedCheckpoint(t *testing.T) {
+	dir, root, cfg := backupTestWorkspaceSetup(t)
+	cfg.IncludeExistingClients = true
+	home := filepath.Join(dir, "agy-home")
+	database := filepath.Join(home, ".gemini", "antigravity-cli", "conversations", "fixture.db")
+	wal := database + "-wal"
+	backupTestWrite(t, database, "fixture database", 0600)
+	backupTestWrite(t, wal, "first", 0600)
+	identity, err := profileDirectory(home, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backupTestRegistry(t, root, []profile{{ID: backupTestProfile, Kind: profileExisting, Clients: []profileClientHome{{
+		ID: backupTestEnvironment, Client: agyClient, Home: home, HomeIdentity: identity,
+	}}}})
+	sqlite := filepath.Join(dir, "sqlite3-fixture")
+	writeExecScript(t, sqlite, "#!/bin/sh\nprintf '%s' '+write' >> "+shellQuote(wal)+"\n")
+	t.Setenv("AGENT_HARBOR_SQLITE3_BIN", sqlite)
+	var manifest backupManifest
+	cleanup, err := stageBackup(t.Context(), root, cfg, backupRunOptions{}, &manifest)
+	defer cleanup()
+	if err == nil || !strings.Contains(err.Error(), "native conversation history changed") {
+		t.Fatalf("mixed Antigravity history was accepted: %v", err)
+	}
+	if got := string(backupTestRead(t, wal)); got != "first+write+write" {
+		t.Fatalf("expected one retry, WAL fixture contains %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(manifest.StageHarborPath, "manifest.json")); !os.IsNotExist(err) {
+		t.Fatalf("a mixed checkpoint has a staged manifest: %v", err)
+	}
+}
+
+func FuzzBackupCoreAGYDatabaseKeepsCommittedTurns(f *testing.F) {
+	f.Add([]byte("saved turn"), false)
+	f.Add([]byte("活跃会话's turn"), true)
+	f.Fuzz(func(t *testing.T, turn []byte, liveWriter bool) {
+		dir, root, cfg := backupTestWorkspaceSetup(t)
+		t.Setenv("AGENT_HARBOR_SQLITE3_BIN", "")
+		cfg.IncludeExistingClients = true
+		home := filepath.Join(dir, "agy-home")
+		database := filepath.Join(home, ".gemini", "antigravity-cli", "conversations", "fixture.db")
+		if err := os.MkdirAll(filepath.Dir(database), 0700); err != nil {
+			t.Fatal(err)
+		}
+		writer, err := sql.Open("sqlite3", database)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer writer.Close()
+		if _, err := writer.Exec(`PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE history(value);`); err != nil {
+			t.Fatal(err)
+		}
+		committed := string(turn[:min(len(turn), 4096)])
+		if _, err := writer.Exec(`INSERT INTO history VALUES (?)`, committed); err != nil {
+			t.Fatal(err)
+		}
+		if liveWriter {
+			tx, err := writer.BeginTx(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if _, err := tx.Exec(`INSERT INTO history VALUES ('uncommitted turn')`); err != nil {
+				t.Fatal(err)
+			}
+			if info, err := os.Stat(database + "-wal"); err != nil || info.Size() == 0 {
+				t.Fatalf("live fixture requires a nonempty WAL: %v", err)
+			}
+		} else {
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(database + "-wal"); !os.IsNotExist(err) {
+				t.Fatalf("closed fixture must begin without a WAL: %v", err)
+			}
+		}
+		original := backupTestRead(t, database)
+		identity, err := profileDirectory(home, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		backupTestRegistry(t, root, []profile{{ID: backupTestProfile, Kind: profileExisting, Clients: []profileClientHome{{
+			ID: backupTestEnvironment, Client: agyClient, Home: home, HomeIdentity: identity,
+		}}}})
+		var manifest backupManifest
+		cleanup, err := stageBackup(t.Context(), root, cfg, backupRunOptions{}, &manifest)
+		defer cleanup()
+		if err != nil || len(manifest.ExistingClients) != 1 || manifest.ExistingClients[0].Incomplete {
+			t.Fatalf("stage an Antigravity database: %v / %v", manifest.ExistingClients, err)
+		}
+		if !bytes.Equal(backupTestRead(t, database), original) {
+			t.Fatal("backup changed the original database bytes")
+		}
+		dest := filepath.Join(manifest.StageHarborPath, manifest.ExistingClients[0].StageRelPath,
+			"home", ".gemini", "antigravity-cli", "conversations", "fixture.db")
+		uri := url.URL{Scheme: "file", Path: dest, RawQuery: "immutable=1"}
+		copy, err := sql.Open("sqlite3", uri.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer copy.Close()
+		var rows int
+		var value string
+		if err := copy.QueryRow("SELECT count(*), min(value) FROM history").Scan(&rows, &value); err != nil || rows != 1 || value != committed {
+			t.Fatalf("checkpoint rows: %d, saved turn: %q, wanted: %q, error: %v", rows, value, committed, err)
+		}
+	})
 }
 
 func TestBackupCoreProjectAndProfileStaging(t *testing.T) {
@@ -164,7 +395,7 @@ func TestBackupCoreProjectAndProfileStaging(t *testing.T) {
 	backupTestWrite(t, filepath.Join(root, "magpie", "instance.json"), `{"address":"http://127.0.0.1:3425","codex_caller_only":true,"pid":54321}`, 0600)
 	backupTestWrite(t, filepath.Join(root, "magpie", "bin", "data", "config.json"), "{}", 0600)
 	backupTestWrite(t, filepath.Join(dir, "home", ".agents", "skills", "test", "SKILL.md"), "shared", 0600)
-	backupTestWrite(t, filepath.Join(root, "sessions.json"), fmt.Sprintf(`[{"working_directory":%q}]`, project), 0600)
+	backupTestWrite(t, filepath.Join(root, "sessions.json"), fmt.Sprintf(`[{"id":%q,"working_directory":%q}]`, restoreFixtureWorkspace, project), 0600)
 
 	m := backupManifest{}
 	cleanup, err := stageBackup(context.Background(), root, cfg, backupRunOptions{}, &m)
@@ -591,7 +822,11 @@ case "$cmd" in
     ;;
   dump)
     [ "$2" = "$FAKE_STAGE/manifest.json" ]
-    cat "$FAKE_STATE/manifest.json"
+    if [ "${CHANGED_CHECKPOINT_MANIFEST:-0}" = 1 ]; then
+      sed 's/"sessions_count": [0-9]*/"sessions_count": 17/' "$FAKE_STATE/manifest.json"
+    else
+      cat "$FAKE_STATE/manifest.json"
+    fi
     ;;
   tag)
     [ "$*" = "--add harbor-complete --remove harbor-pending $FAKE_PENDING" ]
@@ -627,10 +862,16 @@ esac
 	if res, err := service.BackupRun(ctx, backupRunOptions{}); err == nil || res.SnapshotID != "" || !strings.Contains(err.Error(), "staged 1") {
 		t.Fatalf("backup without expected project file: %+v, %v", res, err)
 	}
+	t.Setenv("MISSING_PROJECT", "0")
+	t.Setenv("CHANGED_CHECKPOINT_MANIFEST", "1")
+	if res, err := service.BackupRun(ctx, backupRunOptions{}); err == nil || res.SnapshotID != "" ||
+		!strings.Contains(err.Error(), "manifest differs") {
+		t.Fatalf("backup with a different manifest: %+v, %v", res, err)
+	}
+	t.Setenv("CHANGED_CHECKPOINT_MANIFEST", "0")
 	if _, err := os.Stat(filepath.Join(dir, "child", "tagged")); !os.IsNotExist(err) {
 		t.Fatalf("incomplete backup was tagged: %v", err)
 	}
-	t.Setenv("MISSING_PROJECT", "0")
 	res, err := service.BackupRun(ctx, backupRunOptions{ExtraTags: []string{"fixture"}})
 	if err != nil || res.SnapshotID != complete || res.BytesAdded != 9 || res.FilesTotal != 7 {
 		t.Fatalf("completed backup: %+v, %v", res, err)
@@ -747,24 +988,27 @@ set -eu
 "$BACKUP_TEST_BINARY" -test.run '^TestBackupCoreSQLiteLockProbe$' >/dev/null
 exec "$BACKUP_TEST_SQLITE" "$@"
 `, 0700)
-	t.Setenv("AGENT_HARBOR_SQLITE3_BIN", sqliteWrapper)
-	cleanup, err := stageBackup(ctx, root, cfg, backupRunOptions{}, &m)
-	defer cleanup()
-	if err != nil {
-		t.Fatal(err)
-	}
-	dest := filepath.Join(m.StageHarborPath, "profiles", backupTestProfile, "sqlite", filepath.Base(source))
-	// Immutable mode reads only the .backup output and never creates WAL/SHM
-	// files even when the database's persisted journal mode is WAL.
-	uri := (&url.URL{Scheme: "file", Path: dest, RawQuery: "immutable=1"}).String()
-	res, err := exec.Command(sqlite, "-readonly", uri, "select value from history;").CombinedOutput()
-	if err != nil || string(res) != "committed in WAL\n" {
-		t.Fatalf("restored SQLite data: %s, %v", res, err)
-	}
-	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
-		if _, err := os.Stat(dest + suffix); !os.IsNotExist(err) {
-			t.Fatalf("snapshot contains SQLite sidecar %s: %v", suffix, err)
-		}
+	for _, engine := range []struct{ name, override string }{{"built-in", ""}, {"explicit CLI", sqliteWrapper}} {
+		t.Run(engine.name, func(t *testing.T) {
+			t.Setenv("AGENT_HARBOR_SQLITE3_BIN", engine.override)
+			cleanup, err := stageBackup(ctx, root, cfg, backupRunOptions{}, &m)
+			defer cleanup()
+			if err != nil {
+				t.Fatal(err)
+			}
+			dest := filepath.Join(m.StageHarborPath, "profiles", backupTestProfile, "sqlite", filepath.Base(source))
+			// Read only the staged output without creating sidecars.
+			uri := (&url.URL{Scheme: "file", Path: dest, RawQuery: "immutable=1"}).String()
+			res, err := exec.Command(sqlite, "-readonly", uri, "select value from history;").CombinedOutput()
+			if err != nil || string(res) != "committed in WAL\n" {
+				t.Fatalf("restored SQLite data: %s, %v", res, err)
+			}
+			for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+				if _, err := os.Stat(dest + suffix); !os.IsNotExist(err) {
+					t.Fatalf("snapshot contains SQLite sidecar %s: %v", suffix, err)
+				}
+			}
+		})
 	}
 	t.Setenv("AGENT_HARBOR_SQLITE3_BIN", filepath.Join(dir, "unavailable"))
 	cleanupMissing, err := stageBackup(ctx, root, cfg, backupRunOptions{}, &backupManifest{})

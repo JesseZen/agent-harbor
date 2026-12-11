@@ -27,6 +27,10 @@ func (m *harborModel) openSessionOptions(selected sessionView, returnScreen stri
 	copySelected := selected
 	switch selected.CLI {
 	case claudeClient:
+		if !claudeMagpieSession(selected.session) {
+			m.openClaudeOptions(&copySelected, returnScreen)
+			return nil
+		}
 		m.claudeEditor = claudeModelEditor{session: selected, returnScreen: returnScreen}
 		m.screen, m.uiFocus, m.scroll = claudeModelScreen, "", 0
 		m.catalogFilter, m.catalogCursor, m.models = "", 0, nil

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"time"
@@ -77,9 +78,17 @@ func withCodexAppServerPipe(ctx context.Context, binary string, env profileClien
 	argv := append([]string{"app-server", "--listen", "stdio://"}, profilePolicyArguments(env)...)
 	argv = append(argv, args...)
 	argv = append(argv, "-c", "check_for_update_on_startup=false", "-c", "features.remote_control=false")
+	return withCodexAppServerArgs(ctx, binary, env, directory, argv, timeout, nil, work)
+}
+
+// Probe exactly the flags that the persistent daemon will receive.
+func withCodexAppServerArgs(ctx context.Context, binary string, env profileClientEnvironment, directory string, argv []string, timeout time.Duration, pinned *os.File, work func(*codexConfigPipe) error) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, argv...)
+	if pinned != nil {
+		pinPoolExecutable(cmd, pinned)
+	}
 	cmd.Dir, cmd.Env, cmd.WaitDelay = directory, env.Environment, 2*time.Second
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

@@ -441,7 +441,7 @@ func logOutProfileLocally(ctx context.Context, scope profileClientScope, req cod
 	if err != nil {
 		return fmt.Errorf("prepare the Harbor status line account counters: %w", err)
 	}
-	cleared, unchanged, err := commitCodexLocalLogout(ctx, env, req, result, mask, projectDir)
+	cleared, unchanged, err := commitCodexLocalLogout(ctx, env, req.guardPooledCommit(ctx, live), result, mask, projectDir)
 	defer func() { finish(result.Sessions, unchanged) }()
 	if err != nil {
 		_, readErr := readProfileAccounts(env, result)
@@ -502,8 +502,8 @@ func switchProfileCodexLogin(ctx context.Context, scope profileClientScope, req 
 	if !validSavedAccountKey(selected) {
 		return errors.New("switch requires one complete account_key")
 	}
-	unchanged, err = commitCodexAccountSwitch(ctx, env, req, selected, mask, projectDir)
-	_, readErr := readProfileAccounts(env, result)
+	unchanged, err = commitCodexAccountSwitch(ctx, env, req.guardPooledCommit(ctx, live), selected, mask, projectDir)
+	initial, readErr := readProfileAccounts(env, result)
 	if err != nil || readErr != nil {
 		return errors.Join(err, readErr)
 	}
@@ -514,16 +514,32 @@ func switchProfileCodexLogin(ctx context.Context, scope profileClientScope, req 
 	if result.State == "expired" && len(live) == 0 {
 		return renewProfileCodexLogin(ctx, scope, result, false, projectDir)
 	}
-	for _, s := range live {
-		result.Sessions = append(result.Sessions, applyRunningCodexLogin(ctx, s, *result))
+	if len(live) == 0 {
+		return nil
 	}
-	if len(live) > 0 {
-		if err := syncRenewedCodexLogin(ctx, env, selected, result, projectDir); err != nil {
-			return err
+	var pinned *codexAuthFile
+	if slices.ContainsFunc(live, func(s session) bool { return s.CodexPoolGeneration != "" }) {
+		var after codexAuthFile
+		result.Sessions, after = switchCodexRefreshGroups(live, filepath.Join(env.Home, "auth.json"), selected, initial,
+			func(group []session) error { return checkCodexRefreshGroup(ctx, group) },
+			func(s session, guard func() error) error {
+				return reloadCodexAccount(ctx, s.CodexServerSocket, s.WorkingDirectory, selected, guard, nil)
+			})
+		pinned = &after
+	} else {
+		for _, s := range live {
+			result.Sessions = append(result.Sessions, applyRunningCodexLogin(ctx, s, *result))
 		}
-		if result.State != "selected" {
-			return errCodexLoginNotRenewed
+	}
+	if err := syncVerifiedCodexLogin(ctx, env, selected, result, projectDir, pinned); err != nil {
+		if pinned != nil {
+			invalidateCodexAdoptions(result.Sessions)
 		}
+		return err
+	}
+	if result.State != "selected" {
+		invalidateCodexAdoptions(result.Sessions)
+		return errCodexLoginNotRenewed
 	}
 	return nil
 }
@@ -564,6 +580,34 @@ func authorizeCodexLogin(ctx context.Context, env profileClientEnvironment, bind
 	return login, nil
 }
 
+// Recheck pooled windows *under* the credential locks, before even the first
+// roster/snapshot write. General activity can lag the foreground Codex turn.
+// The original callback marks the point after which UI cancellation is too late.
+func (req codexAccountRequest) guardPooledCommit(ctx context.Context, live []session) codexAccountRequest {
+	if !slices.ContainsFunc(live, func(s session) bool { return s.CodexPoolGeneration != "" }) {
+		return req
+	}
+	guarded := req
+	guarded.commit = func() error {
+		// A private sibling shares this Profile's auth.json too. Only native
+		// evidence is pool-specific; recheck general activity for all.
+		current, err := accountIdleSessions(ctx, live) // fresh agent.list includes launch_pending
+		if err != nil {
+			return err
+		}
+		current = slices.DeleteFunc(current, func(s session) bool { return s.CodexPoolGeneration == "" })
+		err = checkCodexRefreshPanes(ctx, current)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			return err
+		}
+		return req.beginCommit(ctx) // cancellation still wins during the probe
+	}
+	return guarded
+}
+
 func accountIdleSessions(ctx context.Context, sessions []session) ([]session, error) {
 	return checkManagedSessionsIdle(ctx, sessions, "the Profile login was not changed")
 }
@@ -600,9 +644,26 @@ func checkManagedSessionsIdle(ctx context.Context, sessions []session, refusalSu
 		return nil, fmt.Errorf("%s: Herdr activity is unavailable; %s", views[0].Name, refusalSuffix)
 	}
 	observed := make(map[int]herdrAgent)
+	byPane := make(map[string]int, len(views))
+	for i, v := range views {
+		if _, duplicate := byPane[v.HerdrPane]; duplicate {
+			byPane[v.HerdrPane] = -1
+		} else {
+			byPane[v.HerdrPane] = i
+		}
+	}
 	for _, agent := range agents {
-		if index := verifiedForegroundRun(ctx, socket, identity, agent, views); index >= 0 {
-			observed[index] = agent
+		i, ok := byPane[agent.Pane]
+		if !ok {
+			continue
+		}
+		if i == -1 {
+			i = verifiedForegroundRun(ctx, socket, identity, agent, views) // retain ambiguous-record rejection
+		} else if verifiedForegroundRun(ctx, socket, identity, agent, views[i:i+1]) != 0 {
+			continue
+		}
+		if i >= 0 {
+			observed[i] = agent
 		}
 	}
 	var live []session

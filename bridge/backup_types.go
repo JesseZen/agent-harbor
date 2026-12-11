@@ -49,25 +49,27 @@ type backupRetention struct {
 }
 
 type backupConfig struct {
-	Version                int             `json:"version"`
-	Repository             string          `json:"repository"`
-	TargetFilesystemID     string          `json:"target_filesystem_id,omitempty"`
-	PasswordFile           string          `json:"password_file,omitempty"`
-	RcloneConfig           string          `json:"rclone_config,omitempty"`
-	WriterWorkspaceID      string          `json:"writer_workspace_id,omitempty"`
-	WriteAuthorized        bool            `json:"write_authorized"`
-	ScheduleMinutes        int             `json:"schedule_minutes"`
-	AutoOnStop             bool            `json:"auto_on_stop"`
-	AutoPreUpdate          bool            `json:"auto_pre_update"`
-	IncludeCredentials     bool            `json:"include_credentials"`
-	IncludeProjects        bool            `json:"include_projects"`
-	IncludeSharedSkills    bool            `json:"include_shared_skills"`
-	IncludeExistingClients bool            `json:"include_existing_clients"`
-	RespectGitignore       bool            `json:"respect_gitignore"`
-	MaxFileSizeMB          int             `json:"max_file_size_mb"`
-	ExtraProjectDirs       []string        `json:"extra_project_dirs,omitempty"`
-	ExcludedProjectDirs    []string        `json:"excluded_project_dirs,omitempty"`
-	Retention              backupRetention `json:"retention"`
+	Version                int                     `json:"version"`
+	Repository             string                  `json:"repository"`
+	TargetFilesystemID     string                  `json:"target_filesystem_id,omitempty"`
+	PasswordFile           string                  `json:"password_file,omitempty"`
+	RcloneConfig           string                  `json:"rclone_config,omitempty"`
+	WriterWorkspaceID      string                  `json:"writer_workspace_id,omitempty"`
+	WriteAuthorized        bool                    `json:"write_authorized"`
+	S3NeedsInit            bool                    `json:"s3_needs_init,omitempty"`
+	ParentCheckpoint       *workspaceCheckpointRef `json:"parent_checkpoint,omitempty"`
+	ScheduleMinutes        int                     `json:"schedule_minutes"`
+	AutoOnStop             bool                    `json:"auto_on_stop"`
+	AutoPreUpdate          bool                    `json:"auto_pre_update"`
+	IncludeCredentials     bool                    `json:"include_credentials"`
+	IncludeProjects        bool                    `json:"include_projects"`
+	IncludeSharedSkills    bool                    `json:"include_shared_skills"`
+	IncludeExistingClients bool                    `json:"include_existing_clients"`
+	RespectGitignore       bool                    `json:"respect_gitignore"`
+	MaxFileSizeMB          int                     `json:"max_file_size_mb"`
+	ExtraProjectDirs       []string                `json:"extra_project_dirs,omitempty"`
+	ExcludedProjectDirs    []string                `json:"excluded_project_dirs,omitempty"`
+	Retention              backupRetention         `json:"retention"`
 }
 
 type backupStatus struct {
@@ -94,26 +96,29 @@ type backupToolStatus struct {
 }
 
 type backupDaemonStatus struct {
-	Running         bool       `json:"running"`
-	PID             int        `json:"pid,omitempty"`
-	StartedAt       *time.Time `json:"started_at,omitempty"`
-	WorkspaceID     string     `json:"workspace_id,omitempty"`
-	IntervalMinutes int        `json:"interval_minutes,omitempty"`
+	Running             bool       `json:"running"`
+	PID                 int        `json:"pid,omitempty"`
+	StartedAt           *time.Time `json:"started_at,omitempty"`
+	WorkspaceID         string     `json:"workspace_id,omitempty"`
+	IntervalMinutes     int        `json:"interval_minutes,omitempty"`
+	AwaitingCredentials bool       `json:"awaiting_credentials,omitempty"`
 }
 
 type backupOverview struct {
-	Configured        bool               `json:"configured"`
-	BridgeHome        string             `json:"bridge_home"`
-	WorkspaceID       string             `json:"workspace_id,omitempty"`
-	Config            *backupConfig      `json:"config,omitempty"`
-	HasManagedRepoKey bool               `json:"has_managed_repo_key"`
-	BackendEnvKeys    []string           `json:"backend_env_keys,omitempty"`
-	RepositoryReady   bool               `json:"repository_ready"`
-	RepositoryNotice  string             `json:"repository_notice,omitempty"`
-	Status            backupStatus       `json:"status"`
-	Daemon            backupDaemonStatus `json:"daemon"`
-	Tools             []backupToolStatus `json:"tools"`
-	LatestReplacement *backupReplaceJob  `json:"latest_replacement,omitempty"`
+	Configured        bool                   `json:"configured"`
+	BridgeHome        string                 `json:"bridge_home"`
+	WorkspaceID       string                 `json:"workspace_id,omitempty"`
+	Config            *backupConfig          `json:"config,omitempty"`
+	HasManagedRepoKey bool                   `json:"has_managed_repo_key"`
+	BackendEnvKeys    []string               `json:"backend_env_keys,omitempty"`
+	RepositoryReady   bool                   `json:"repository_ready"`
+	RepositoryNotice  string                 `json:"repository_notice,omitempty"`
+	Status            backupStatus           `json:"status"`
+	Daemon            backupDaemonStatus     `json:"daemon"`
+	Tools             []backupToolStatus     `json:"tools"`
+	ActiveBackup      *workspaceBackupJob    `json:"active_backup,omitempty"`
+	LatestReplacement *backupReplaceJob      `json:"latest_replacement,omitempty"`
+	LatestRollback    *freshRestoreJobStatus `json:"latest_rollback,omitempty"`
 }
 
 type backupManagedMagpie struct {
@@ -168,6 +173,9 @@ type backupManifest struct {
 	SourceBridgeHome       string                         `json:"source_bridge_home"`
 	SourceHomeDir          string                         `json:"source_home_dir,omitempty"`
 	SourceWorkspaceID      string                         `json:"source_workspace_id"`
+	BackupOperationID      string                         `json:"backup_operation_id,omitempty"`
+	LogicalWorkspaceID     string                         `json:"logical_workspace_id,omitempty"`
+	ParentCheckpoint       *workspaceCheckpointRef        `json:"parent_checkpoint,omitempty"`
 	IncludeCredentials     bool                           `json:"include_credentials"`
 	IncludeProjects        bool                           `json:"include_projects"`
 	IncludeSharedSkills    bool                           `json:"include_shared_skills"`
@@ -175,7 +183,9 @@ type backupManifest struct {
 	SharedSkillsIncluded   bool                           `json:"shared_skills_included,omitempty"`
 	ManagedMagpie          *backupManagedMagpie           `json:"managed_magpie,omitempty"`
 	Profiles               []backupProfileSummary         `json:"profiles"`
+	SessionStore           string                         `json:"session_store,omitempty"`
 	SessionsCount          int                            `json:"sessions_count"`
+	ProjectBindings        workspaceProjectBindings       `json:"project_bindings,omitempty"`
 	Projects               []backupProjectManifest        `json:"projects,omitempty"`
 	SkippedProjects        []backupSkippedProject         `json:"skipped_projects,omitempty"`
 	ExistingClients        []backupExistingClientManifest `json:"existing_clients,omitempty"`
@@ -188,6 +198,7 @@ type backupSnapshot struct {
 	Time        time.Time `json:"time"`
 	Hostname    string    `json:"hostname,omitempty"`
 	WorkspaceID string    `json:"workspace_id,omitempty"`
+	Repository  string    `json:"repository,omitempty"`
 	Trigger     string    `json:"trigger,omitempty"`
 	Complete    bool      `json:"complete"`
 	Tags        []string  `json:"tags,omitempty"`
@@ -195,6 +206,7 @@ type backupSnapshot struct {
 
 type backupInitRequest struct {
 	Repository         string
+	IsolatedS3         bool
 	PasswordFile       string
 	PasswordFromStdin  []byte
 	RcloneConfig       string
@@ -220,14 +232,18 @@ func (e *backupWriterReviewRequired) Error() string { return errBackupWriteNotAl
 func (e *backupWriterReviewRequired) Unwrap() error { return errBackupWriteNotAllowed }
 
 type backupRunOptions struct {
-	Trigger         string
-	ExtraTags       []string
-	Prune           bool
-	AllowNewWriter  bool
-	NonBlocking     bool
-	forceProjects   bool
-	projectOverlays []restoreOverlay
-	writerReview    *backupWriterReview
+	Trigger            string
+	ExtraTags          []string
+	Prune              bool
+	AllowNewWriter     bool
+	NonBlocking        bool
+	forceProjects      bool
+	projectOverlays    []restoreOverlay
+	writerReview       *backupWriterReview
+	operationID        string
+	operationRepo      string
+	operationCandidate *backupRunResult
+	s3Environment      map[string]string
 }
 
 type backupRunResult struct {
@@ -255,7 +271,9 @@ type backupListOptions struct {
 	OCITokenFile      string
 	Limit             int
 	IncludeIncomplete bool
+	WorkspaceHistory  bool
 	noLock            bool
+	s3Environment     map[string]string
 }
 
 type backupPruneOptions struct {
@@ -309,6 +327,12 @@ type restoreOptions struct {
 	backendProtected          backupPaths
 	freshJobID                string
 	expectedFreshProjects     []restoreProjectPlan
+	freshTargetWorkspaceID    string
+	freshPreparedWorkspaceID  string
+	freshAttempt              int
+	rollbackBackupRepository  string
+	reviewedRollback          *restoreResult
+	s3Environment             map[string]string
 }
 
 type restoreResult struct {
@@ -331,23 +355,36 @@ type restoreResult struct {
 	ManualSteps         []string             `json:"manual_steps,omitempty"`
 	Manifest            *backupManifest      `json:"manifest,omitempty"`
 	Repository          string               `json:"repository,omitempty"`
+	BackupRepository    string               `json:"backup_repository,omitempty"`
 	SourceHostname      string               `json:"source_hostname,omitempty"`
 	HasSavedCredentials bool                 `json:"has_saved_credentials,omitempty"`
 }
 
 type freshRestoreRequest struct {
-	SnapshotID             string               `json:"snapshot_id"`
-	Repository             string               `json:"repository"`
-	PasswordFile           string               `json:"password_file,omitempty"`
-	PasswordFromStdin      []byte               `json:"-"`
-	SavePassword           bool                 `json:"save_password,omitempty"`
-	RcloneConfig           string               `json:"rclone_config,omitempty"`
-	OCITokenFile           string               `json:"oci_token_file,omitempty"`
-	SaveOCITokenFile       bool                 `json:"save_oci_token_file,omitempty"`
-	MapDirs                map[string]string    `json:"map_dirs,omitempty"`
-	HarborOnly             bool                 `json:"harbor_only,omitempty"`
-	OverwriteProjects      bool                 `json:"overwrite_projects,omitempty"`
-	ExpectedProjectTargets []restoreProjectPlan `json:"expected_project_targets"`
+	OperationID              string                `json:"operation_id,omitempty"`
+	Mode                     string                `json:"mode,omitempty"`
+	Replacement              *backupReplaceRequest `json:"replacement,omitempty"`
+	SnapshotID               string                `json:"snapshot_id"`
+	SnapshotSelector         string                `json:"snapshot_selector,omitempty"`
+	Repository               string                `json:"repository"`
+	PasswordFile             string                `json:"password_file,omitempty"`
+	PasswordFromStdin        []byte                `json:"-"`
+	SavePassword             bool                  `json:"save_password,omitempty"`
+	RcloneConfig             string                `json:"rclone_config,omitempty"`
+	OCITokenFile             string                `json:"oci_token_file,omitempty"`
+	SaveOCITokenFile         bool                  `json:"save_oci_token_file,omitempty"`
+	MapDirs                  map[string]string     `json:"map_dirs,omitempty"`
+	ProjectsRoot             string                `json:"projects_root,omitempty"`
+	HarborOnly               bool                  `json:"harbor_only,omitempty"`
+	OverwriteProjects        bool                  `json:"overwrite_projects,omitempty"`
+	OverwriteShared          bool                  `json:"overwrite_shared,omitempty"`
+	StopRunning              bool                  `json:"stop_running,omitempty"`
+	SkipPreSnapshot          bool                  `json:"skip_pre_snapshot,omitempty"`
+	ConfiguredRepository     bool                  `json:"configured_repository,omitempty"`
+	RollbackBackupRepository string                `json:"rollback_backup_repository,omitempty"`
+	ExpectedProjectTargets   []restoreProjectPlan  `json:"expected_project_targets"`
+	ExpectedWorkspaceID      *string               `json:"expected_workspace_id,omitempty"`
+	s3Environment            map[string]string
 }
 
 type freshRestorePreview struct {
@@ -356,11 +393,17 @@ type freshRestorePreview struct {
 }
 
 type freshRestoreJobStatus struct {
-	JobID   string               `json:"job_id"`
-	Phase   string               `json:"phase"`
-	Error   string               `json:"error,omitempty"`
-	Result  *restoreResult       `json:"result,omitempty"`
-	Request *freshRestoreRequest `json:"-"`
+	JobID               string               `json:"job_id"`
+	Mode                string               `json:"mode,omitempty"`
+	Phase               string               `json:"phase"`
+	TargetWorkspaceID   string               `json:"target_workspace_id,omitempty"`
+	Attempt             int                  `json:"attempt,omitempty"`
+	AwaitingCredentials bool                 `json:"awaiting_credentials,omitempty"`
+	Error               string               `json:"error,omitempty"`
+	Result              *restoreResult       `json:"result,omitempty"`
+	StartedAt           time.Time            `json:"started_at,omitzero"`
+	FinishedAt          *time.Time           `json:"finished_at,omitempty"`
+	Request             *freshRestoreRequest `json:"-"`
 }
 
 const (
@@ -368,6 +411,7 @@ const (
 	freshRestoreExtracting        = "extracting"
 	freshRestoreRestoringProjects = "restoring_projects"
 	freshRestoreSwitching         = "switching"
+	freshRestoreInterrupted       = "interrupted"
 	freshRestoreCommitted         = "committed"
 	freshRestoreFailed            = "failed"
 )
@@ -378,6 +422,10 @@ func (s freshRestoreJobStatus) running() bool {
 		return true
 	}
 	return false
+}
+
+func (s freshRestoreJobStatus) pending() bool {
+	return s.running() || s.Phase == freshRestoreInterrupted
 }
 
 type restoreStopSession struct {
@@ -392,11 +440,12 @@ type backupReplaceRequest struct {
 	RollbackArchiveJobID   string            `json:"rollback_archive_job_id,omitempty"`
 	SnapshotID             string            `json:"snapshot_id"`
 	TargetWorkspaceID      string            `json:"target_workspace_id"`
+	Repository             string            `json:"repository"`
 	RestoreProjects        bool              `json:"restore_projects,omitempty"`
 	OverwriteProjects      bool              `json:"overwrite_projects,omitempty"`
 	ExpectedStopSessionIDs []string          `json:"expected_stop_session_ids"`
 	StopManagedMagpie      bool              `json:"stop_managed_magpie,omitempty"`
-	ProjectTargets         map[string]string `json:"project_targets,omitempty"`
+	ProjectTargets         map[string]string `json:"project_targets"`
 }
 
 type backupReplaceJob struct {
@@ -412,7 +461,6 @@ const (
 	backupReplaceJobRunning   = "running"
 	backupReplaceJobSucceeded = "succeeded"
 	backupReplaceJobFailed    = "failed"
-	backupReplaceJobRecovered = "recovered"
 )
 
 // backupUIController decouples the Settings › Snapshots & backup TUI model from
@@ -422,9 +470,13 @@ type backupUIController interface {
 	Init(ctx context.Context, req backupInitRequest) (backupConfig, error)
 	SaveConfig(cfg backupConfig) (backupConfig, error)
 	RunNow(ctx context.Context, review *backupWriterReview) (backupRunResult, error)
+	BackupTask(ctx context.Context, operationID string) (workspaceBackupJob, error)
+	ResumeBackup(ctx context.Context, operationID string) (backupRunResult, error)
 	ListSnapshots(ctx context.Context, opts backupListOptions) ([]backupSnapshot, error)
 	PreviewRestore(ctx context.Context, snapshotID string, overwriteProjects bool) (restoreResult, error)
-	ExecuteRollback(ctx context.Context, snapshotID string, overwriteProjects, stopRunning bool) (restoreResult, error)
+	ExecuteRollback(ctx context.Context, review restoreResult, overwriteProjects, stopRunning bool) (freshRestoreJobStatus, error)
+	RollbackTask(ctx context.Context, operationID string) (freshRestoreJobStatus, error)
+	ResumeRollback(ctx context.Context, operationID string, password []byte) (freshRestoreJobStatus, error)
 	PreviewReplace(ctx context.Context, snapshotID, targetWorkspaceID string, restoreProjects, overwriteProjects bool) (restoreResult, error)
 	StartReplace(ctx context.Context, request backupReplaceRequest) (backupReplaceJob, error)
 	ReplaceJob(ctx context.Context, jobID string) (backupReplaceJob, error)
@@ -620,6 +672,12 @@ func validateBackupConfig(cfg backupConfig) error {
 	}
 	if err := validateBackupRepositoryURI(cfg.Repository); err != nil {
 		return err
+	}
+	if target, scoped, err := parseWorkspaceS3(cfg.Repository); err != nil {
+		return err
+	} else if cfg.ParentCheckpoint != nil && (!scoped || !cfg.ParentCheckpoint.valid() ||
+		cfg.ParentCheckpoint.InstanceID == target.instanceID) || cfg.S3NeedsInit && !scoped {
+		return errors.New("invalid isolated S3 backup lineage or initialization state")
 	}
 	if cfg.ScheduleMinutes != 0 && (cfg.ScheduleMinutes < 5 || cfg.ScheduleMinutes > 1440) {
 		return errors.New("backup schedule_minutes must be 0 (disabled) or between 5 and 1440")

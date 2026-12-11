@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise concurrent Native and Magpie sessions with real Claude Code 2.1.332."""
+"""Exercise native Claude Code, isolated Magpie and session-scoped model selection."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
@@ -67,8 +67,18 @@ class Workspace(ProfileWorkspace):
             self.recorded_socket = find_owned_herdr_socket(self.root)
         super().stop()
 
+    def record(self, session_id):
+        # ah show queries the actual workspace. Never read the discontinued
+        # JSON roster or mistake live health/snapshot timestamps for saved state.
+        view = json.loads(self.ah("show", "--json", session_id).stdout)
+        assert view["id"] == session_id
+        return {k: view[k] for k in ("id", "name", "cli", "mode", "working_directory",
+                "profile", "claude_environment", "process_group", "run_token", "conversation",
+                "recovery", "last_exit_at", "last_exit_code", "instance_id", "instance_snapshot",
+                "magpie_url", "magpie_model", "magpie_model_override") if k in view}
+
     def resume_command(self, session_id, *, check=True):
-        return self.ah("resume", "--pane", "--yes", "--json", session_id, check=check)
+        return self.ah("resume", "--pane", "--yes", "--wait", "--json", session_id, check=check)
 
 
 class FirstTurns:
@@ -372,6 +382,21 @@ class Session:
         assert record["last_exit_code"] == 0
         assert record["conversation"]["reference"]["value"] == self.uuid
 
+    def stop_for_direct_edit(self, w, binding):
+        # This is Harbor's public, reviewed Stop action. Native /exit is a
+        # separate user gesture and is still exercised by the original suite.
+        receipt = json.loads(w.ah("stop-session", "--yes", "--json", self.id).stdout)
+        assert receipt.get("stopped") and receipt["session_id"] == self.id
+        assert receipt["conversation_id"] == self.uuid
+        def retired():
+            record = w.record(self.id)
+            return record if record.get("last_exit_at") and not record.get("process_group") else None
+
+        record = w.wait(retired, f"{self.label}: stop did not publish exit_at/PGID=0")
+        assert record["conversation"]["reference"]["value"] == self.uuid
+        w.wait(lambda: not list((Path(binding["runtime"]) / self.id).glob("settings-*.json")),
+               f"{self.label}: stopped run still has temporary settings")
+
     def resume(self, w, profile, binding):
         saved = self.saved
         self.opened = json.loads(w.resume_command(saved["id"]).stdout)
@@ -473,6 +498,22 @@ def check_recovered_turn(w, session, first_request, *, tool_result=False):
     if tool_result:
         assert any(FIXTURE_TEXT in json.dumps(block) for block in tool_results(request.messages))
     w.wait_text(reply(session.upstream, second=True))
+    return request.model
+
+
+def edit_route(w, session, sibling, new_model):
+    old, other = w.record(session.id), w.record(sibling.id)
+    edited = json.loads(w.ah("edit", "--model", new_model, "--json", session.id).stdout)
+    assert not edited["restarted"] and edited["session_id"] == session.id and edited["model"] == new_model
+    saved = w.record(session.id)
+    for key in ("profile", "mode", "instance_id", "instance_snapshot", "magpie_url", "run_token"):
+        assert saved[key] == old[key], f"edit changed {key}"
+    assert saved["conversation"]["reference"] == old["conversation"]["reference"]
+    assert saved["magpie_model_override"] is True and saved["magpie_model"] == new_model
+    assert saved["claude_environment"]["magpie_model"] == new_model
+    assert w.record(sibling.id) == other, "editing one session changed the sibling"
+    session.model = new_model
+    return saved
 
 
 def exercise(args, root):
@@ -490,7 +531,8 @@ def exercise(args, root):
         proxy_socket.bind(("127.0.0.1", 0))
         proxy = f"http://127.0.0.1:{proxy_socket.getsockname()[1]}"
         w.env.update(HTTP_PROXY=proxy, HTTPS_PROXY=proxy, ALL_PROXY=proxy, NO_PROXY="127.0.0.1,localhost")
-        assert w.run(w.claude, "--version").stdout.strip() == "2.1.332 (Claude Code)"
+        version = w.run(w.claude, "--version").stdout.strip()
+        assert version == f"{args.claude_version} (Claude Code)", version
         native, a, b = (cleanup.enter_context(upstream(label, key, fixture, first_turns, markers))
                         for label, key in (("Native", NATIVE_KEY), ("A", "KEY_A"), ("B", "KEY_B")))
         gateway_a = Gateway(w, "magpie-a", a, "relaya", (SONNET, OPUS))
@@ -507,7 +549,7 @@ def exercise(args, root):
             gateway.bind(w)
         assert gateway_a.instance["id"] != gateway_b.instance["id"]
         assert gateway_a.instance["config_dir"] != gateway_b.instance["config_dir"]
-        pass_check(f"Claude Code 2.1.332, Herdr 0.9.5 and two isolated Magpie {MAGPIE_VERSION} gateways")
+        pass_check(f"{version}, Herdr 0.9.5 and two isolated Magpie {MAGPIE_VERSION} gateways")
 
         check_catalog(w, gateway_a, {f"relaya/{SONNET}", f"relaya/{OPUS}"})
         models_b = json.loads(w.ah("models", "--client", "claude", "--instance", gateway_b.instance["id"],
@@ -546,14 +588,15 @@ def exercise(args, root):
             assert len(set(values)) == 4
         pass_check("four live panes share one Claude Profile with distinct process groups and UUIDs")
 
+        check_tool = not args.direct_models_only
         for session in sessions:
             w.focus(session.opened)
-            send(w, session.first + (" RUN_TOOL_CHECK" if session is a1 else ""))
+            send(w, session.first + (" RUN_TOOL_CHECK" if check_tool and session is a1 else ""))
         first_requests = {}
         for session in (local, a2, b1, a1):
             w.focus(session.opened)
             first_requests[session.label] = wait_stream(w, session, (("user", session.first),))
-            if session is a1:
+            if check_tool and session is a1:
                 followup = wait_stream(w, a1, (("user", a1.first),), tool_result=True)
                 assert any(block.get("tool_use_id") == TOOL_ID and not block.get("is_error") and
                            FIXTURE_TEXT in json.dumps(block.get("content"))
@@ -565,15 +608,16 @@ def exercise(args, root):
         assert_routes(sessions, dict.fromkeys((native, a, b), 0))
         check_profile_files()
         pass_check("four overlapping first turns used their own upstream keys and models")
-        pass_check("A1 streamed a built-in Read tool call and returned fixture contents to Sonnet on Magpie A")
+        if check_tool:
+            pass_check("A1 streamed a built-in Read tool call and returned fixture contents to Sonnet on Magpie A")
 
         for session in sessions:
-            session.exit(w, binding)
+            (session.stop_for_direct_edit if args.direct_models_only else session.exit)(w, binding)
         assert not list(Path(binding["runtime"]).rglob("settings-*.json"))
         check_profile_files()
         w.stop()
         w.start()
-        pass_check("all four Claude sessions exited cleanly, temporary settings were deleted, and Harbor restarted")
+        pass_check("all four Claude sessions stopped, temporary settings were deleted, and Harbor restarted")
 
         gateway_b.stop()
         with socket.socket() as probe:
@@ -583,44 +627,62 @@ def exercise(args, root):
         check_profile_files()
         pass_check("offline Magpie B blocked resume with no new pane and preserved the record and UUID")
 
-        gateway_b.start()
-        b1.resume(w, profile, binding)
-        check_recovered_turn(w, b1, first_requests[b1.label])
-        check_profile_files()
-        pass_check("Magpie B retry resumed the original UUID and streamed Turn 2 with Turn 1 context")
-
         offsets = {server: len(server.requests) for server in (native, a, b)}
         assert_routes(sessions, dict.fromkeys((native, a, b), 0))
-        saved = w.record(a1.id)
-        a1.model = f"relaya/{OPUS}"
-        edited = json.loads(w.ah("edit", "--model", a1.model, "--json", a1.id).stdout)
-        assert not edited["restarted"] and edited["session_id"] == a1.id and edited["model"] == a1.model
-        updated = w.record(a1.id)
-        assert updated["magpie_model"] == a1.model and updated["magpie_model_override"] is True
-        for key in ("profile", "mode", "instance_id", "instance_snapshot", "magpie_url"):
-            assert updated[key] == saved[key], f"edit changed {key}"
-        assert updated["conversation"]["reference"] == saved["conversation"]["reference"]
-        # Recover A2 on its original model too, as required by the Stage 3 spec.
-        for session in (a1, a2, local):
+        # A valid route on B is deliberately invalid on A; don't silently
+        # select a default or change either saved row on this failure.
+        before_a, before_b = w.record(a1.id), w.record(a2.id)
+        bad = w.ah("edit", "--model", b1.model, "--json", a1.id, check=False)
+        assert bad.returncode and "unavailable" in bad.stderr, "foreign catalog entry accepted"
+        assert w.record(a1.id) == before_a and w.record(a2.id) == before_b
+        saved1 = edit_route(w, a1, a2, f"relaya/{OPUS}")
+        saved2 = edit_route(w, a2, a1, f"relaya/{SONNET}")
+        check_profile_files()
+        w.stop()
+        w.start()
+        assert w.record(a1.id) == saved1 and w.record(a2.id) == saved2, "workspace reopen lost edited routes"
+
+        gateway_b.start()
+        actual = {}
+        for session in (b1, a1, a2, local):
             session.resume(w, profile, binding)
-            check_recovered_turn(w, session, first_requests[session.label], tool_result=session is a1)
+            actual[session.label] = check_recovered_turn(w, session, first_requests[session.label],
+                                                        tool_result=check_tool and session is a1)
             check_profile_files()
         assert_routes(sessions, offsets)
-        pass_check("A1 kept its UUID and Magpie A instance after edit and streamed Turn 2 on Opus")
-        pass_check("A2 and Native resumed their original models and UUIDs with Turn 1 context")
+        pass_check("same-Profile sessions A1/A2 resumed their own UUIDs on independently swapped Opus/Sonnet routes")
+        pass_check("separate Magpie and Native controls retained their routes, UUIDs and first-turn context")
+
+        proof = {"scenario": "public ah edit --model on stopped Claude Magpie rows, reopen, exact resume",
+                 "claude": version, "magpie": MAGPIE_VERSION, "herdr": "0.9.5",
+                 "stop_path": "ah stop-session --yes" if args.direct_models_only else "native /exit",
+                 "same_profile": True, "four_first_streams_overlapped": first_turns.complete,
+                 "profile_settings_unchanged": True, "foreign_catalog_edit_rejected_without_write": True,
+                 "clients": [{"label": x.label, "session": x.id, "uuid": x.uuid, "instance": x.gateway.instance["id"] if x.gateway else None,
+                              "first_upstream_model": first_requests[x.label].model, "saved_route": x.model,
+                              "resumed_upstream_model": actual[x.label], "same_uuid": True, "new_run": True,
+                              "first_turn_carried_on_resumed_wire": True} for x in sessions]}
 
         for session in (b1, a1, a2, local):
-            session.exit(w, binding)
+            (session.stop_for_direct_edit if args.direct_models_only else session.exit)(w, binding)
         assert not list(Path(binding["runtime"]).rglob("settings-*.json"))
         assert_routes(sessions, offsets)
         check_profile_files()
         pass_check("Magpie upstreams received no Native credential, custom header or model canary and shared Profile files stayed unchanged")
+        if args.receipt:
+            with args.receipt.open("x", encoding="utf-8") as handle:
+                json.dump(proof, handle, ensure_ascii=False, indent=2)
+                handle.write("\n")
+        print("DIRECT_MODEL_RECEIPT=" + json.dumps(proof, sort_keys=True), flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("binary", "herdr", "claude", "magpie", "work-root"):
         parser.add_argument("--" + name, required=True, type=Path)
+    parser.add_argument("--claude-version", default="2.1.341", help="required observed official Claude binary version")
+    parser.add_argument("--direct-models-only", action="store_true", help="skip the independent Read-tool exercise")
+    parser.add_argument("--receipt", type=Path, help="exclusive-create a redacted JSON proof after all assertions")
     args = parser.parse_args()
     work_root = args.work_root.resolve(strict=True)
     local_tmp = Path("/private/tmp" if DARWIN else "/tmp").resolve(strict=True)

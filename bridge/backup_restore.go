@@ -65,6 +65,12 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		return result, err
 	}
 	if !opts.DryRun && !opts.RequireCrossHost {
+		if err := recoverRollbackStageIfPresent(ctx, root); err != nil {
+			return result, err
+		}
+		if err := recoverWorkspaceReplacementStage(ctx, root); err != nil {
+			return result, err
+		}
 		if _, err := os.Lstat(freshRestoreStageDir(root)); !os.IsNotExist(err) {
 			if err != nil {
 				return result, err
@@ -88,6 +94,7 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	list := backupListOptions{
 		Repository: opts.Repository, PasswordFile: opts.PasswordFile, PasswordFromStdin: opts.PasswordFromStdin,
 		RcloneConfig: opts.RcloneConfig, OCITokenFile: opts.OCITokenFile,
+		s3Environment: opts.s3Environment,
 	}
 	manifest, id, err := restoreReadManifestHook(ctx, opts.Snapshot, list)
 	if err != nil {
@@ -96,8 +103,8 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	if err := validateRestoreManifest(manifest, id); err != nil {
 		return result, err
 	}
-	if opts.RequireCrossHost && !opts.DryRun && id != opts.Snapshot {
-		return result, errors.New("snapshot changed after preview; preview the first-run restore again")
+	if opts.freshJobID != "" && id != opts.Snapshot {
+		return result, errors.New("snapshot changed after preview; preview the restore again")
 	}
 	result = restoreResult{
 		DryRun: opts.DryRun, SnapshotID: id, ShortID: id[:8], SourceWorkspaceID: manifest.SourceWorkspaceID,
@@ -114,8 +121,16 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		if !target.freshShell || target.mode != restoreCrossHost {
 			return result, errFreshRestoreTarget
 		}
+		if opts.freshTargetWorkspaceID != "" && target.workspaceID != opts.freshPreparedWorkspaceID {
+			return result, errors.New("restore workspace identity changed after submission; review the target again")
+		}
 		result.Repository, result.SourceHostname = opts.Repository, manifest.Hostname
 		result.HasSavedCredentials = manifest.IncludeCredentials
+	}
+	if opts.freshJobID != "" && !opts.RequireCrossHost {
+		if target.workspaceID != opts.freshTargetWorkspaceID || target.mode == restoreCrossHost {
+			return result, errors.New("workspace no longer matches the reviewed restore target")
+		}
 	}
 	if opts.ReplaceCurrentWorkspace && (!validID(opts.ExpectedTargetWorkspaceID) || opts.ExpectedTargetWorkspaceID != target.workspaceID) {
 		return result, errors.New("current workspace identity changed; review the replacement again")
@@ -123,6 +138,17 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	local, err := restoreLocalBackupConfig(root, target.mode, opts)
 	if err != nil {
 		return result, err
+	}
+	if target.mode != restoreCrossHost && result.Repository == "" {
+		result.Repository = opts.Repository
+		if result.Repository == "" {
+			result.Repository = local.Repository
+		}
+	}
+	if review := opts.reviewedRollback; review != nil &&
+		(target.mode != restoreRollback || review.SnapshotID != id ||
+			review.TargetWorkspaceID != target.workspaceID || review.Repository != result.Repository) {
+		return result, errors.New("workspace or repository changed after preview; preview the rollback again")
 	}
 	env, err := userEnvironment()
 	if err != nil {
@@ -163,6 +189,9 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	if err != nil {
 		return result, err
 	}
+	if _, err := restoreWorkspaceProjectBindings(manifest, result.Projects, opts.MapDirs); err != nil {
+		return result, err
+	}
 	if opts.DryRun {
 		for _, project := range result.Projects {
 			if project.ExistingNonEmpty && !opts.HarborOnly && !project.WillWrite {
@@ -186,6 +215,31 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		return result, err
 	}
 	defer tx.closeParent()
+	// Another rollback may have been interrupted while this request was planning.
+	if _, err := os.Lstat(rollbackStageDir(root)); !os.IsNotExist(err) {
+		if err != nil {
+			return result, err
+		}
+		return result, errors.New("an interrupted rollback needs recovery before restoring again")
+	}
+	if _, err := os.Lstat(replacementOperationStageDir(root)); !os.IsNotExist(err) {
+		if err != nil {
+			return result, err
+		}
+		return result, errors.New("an interrupted replacement needs recovery before restoring again")
+	}
+	if target.mode == restoreRollback {
+		tx.rollbackID = opts.freshJobID
+		if tx.rollbackID == "" {
+			tx.rollbackID, err = opaqueProfileID()
+			if err != nil {
+				return result, err
+			}
+		}
+	}
+	if target.mode == restoreReplace {
+		tx.replacementID = opts.freshJobID
+	}
 	if target.mode != restoreReplace {
 		current, err := classifyRestoreTarget(root, manifest, nil)
 		if err != nil {
@@ -195,7 +249,9 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 			return result, errors.New("restore target changed while planning; review it again")
 		}
 		target = current
-		if target.workspaceID == "" {
+		if opts.freshTargetWorkspaceID != "" {
+			target.workspaceID = opts.freshTargetWorkspaceID
+		} else if target.workspaceID == "" {
 			target.workspaceID, err = opaqueProfileID()
 			if err != nil {
 				return result, err
@@ -221,6 +277,16 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	local, err = restoreLocalBackupConfig(root, target.mode, opts)
 	if err != nil {
 		return result, err
+	}
+	if opts.freshJobID != "" && target.mode == restoreRollback && !opts.SkipPreSnapshot &&
+		local.Repository != opts.rollbackBackupRepository {
+		return result, errors.New("backup repository changed after rollback preview")
+	}
+	if tx.replacementID != "" && local.Repository != opts.Repository {
+		return result, errors.New("backup repository changed after replacement preview")
+	}
+	if review := opts.reviewedRollback; review != nil && opts.Repository == "" && local.Repository != review.Repository {
+		return result, errors.New("backup repository changed after rollback preview")
 	}
 	opts.backendProtected, err = restoreBackendProtectedPaths(root, home, local, opts, manifest, target)
 	if err != nil {
@@ -259,7 +325,18 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		}
 	}
 	extract, next := filepath.Join(tx.stage, "extract"), tx.next
+	if tx.rollbackID != "" {
+		extract = filepath.Join(tx.stage, fmt.Sprintf("extract-%s-%d", tx.rollbackID, opts.freshAttempt))
+	}
+	if tx.replacementID != "" {
+		extract = filepath.Join(tx.stage, fmt.Sprintf("extract-%s-%d", tx.replacementID, opts.freshAttempt))
+	}
 	if tx.fresh {
+		// A restic child can outlive a killed worker. Each attempt extracts
+		// into its own directory so a late write cannot reach the new payload.
+		extract = filepath.Join(tx.stage, fmt.Sprintf("extract-%s-%d", opts.freshJobID, opts.freshAttempt))
+	}
+	if opts.freshJobID != "" {
 		if err := advanceFreshRestoreJob(root, opts.freshJobID, freshRestoreExtracting); err != nil {
 			return result, err
 		}
@@ -282,7 +359,7 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		return result, err
 	}
 
-	rebind, err = readRestoreRebind(next, manifest)
+	rebind, err = readRestoreRebind(ctx, payload, next, manifest)
 	if err != nil {
 		return result, err
 	}
@@ -300,7 +377,11 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 	if result.Projects, err = planReviewedRestoreProjects(opts, manifest, protected); err != nil {
 		return result, err
 	}
-	if err := stageRestoreBackupConfig(root, next, opts, local, target, result.Projects); err != nil {
+	projectBindings, err := restoreWorkspaceProjectBindings(manifest, result.Projects, opts.MapDirs)
+	if err != nil {
+		return result, err
+	}
+	if err := stageRestoreBackupConfig(root, next, opts, local, target, &result); err != nil {
 		return result, err
 	}
 
@@ -309,7 +390,7 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		return result, err
 	}
 	if target.mode == restoreReplace {
-		if err := rebind.write(root, next, opts, &result, time.Now().UTC()); err != nil {
+		if err := rebind.write(root, next, opts, &result, projectBindings, time.Now().UTC()); err != nil {
 			return result, err
 		}
 	}
@@ -365,10 +446,10 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		if _, err := planReviewedRestoreProjects(opts, manifest, currentProtected); err != nil {
 			return result, err
 		}
-		if len(overlays) != 0 {
-			if err := advanceFreshRestoreJob(root, opts.freshJobID, freshRestoreRestoringProjects); err != nil {
-				return result, err
-			}
+	}
+	if opts.freshJobID != "" && len(overlays) != 0 {
+		if err := advanceFreshRestoreJob(root, opts.freshJobID, freshRestoreRestoringProjects); err != nil {
+			return result, err
 		}
 	}
 
@@ -377,7 +458,7 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 			return result, err
 		}
 	}
-	journaled := target.mode == restoreReplace || tx.fresh
+	journaled := target.mode != restoreCrossHost || tx.fresh
 	if journaled {
 		paths, err := stagedRestoreSwapPaths(next, manifest, opts.SavePassword, preserveCredentials, keepCLIClients)
 		if err != nil {
@@ -386,6 +467,8 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		jobID := opts.ReplacementJobID
 		if tx.fresh {
 			jobID = opts.freshJobID
+		} else if tx.rollbackID != "" {
+			jobID = tx.rollbackID
 		}
 		if err := tx.prepareSwitch(result, jobID, paths); err != nil {
 			return result, err
@@ -412,20 +495,48 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 		}
 	}
 	if target.mode == restoreReplace {
-		if err := refreshReboundProjectIdentities(next); err != nil {
+		if err := rebind.refreshProjectIdentities(next); err != nil {
 			return result, err
 		}
-	} else if err := rebind.write(root, next, opts, &result, time.Now().UTC()); err != nil {
+	} else if err := rebind.write(root, next, opts, &result, projectBindings, time.Now().UTC()); err != nil {
 		return result, err
 	}
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
-	if target.mode == restoreReplace {
+	_, sessionSetErr := readSessionSet(root)
+	if sessionSetErr != nil && !os.IsNotExist(sessionSetErr) {
+		return result, sessionSetErr
+	}
+	useSessionSet := manifest.SessionStore == sessionCheckpointFormat || target.mode == restoreCrossHost || sessionSetErr == nil
+	if useSessionSet {
+		rows := rebind.rows
+		if manifest.SessionStore != sessionCheckpointFormat {
+			rows, err = (backupStager{ctx: ctx, root: next}).captureSessionRows()
+			if err != nil {
+				return result, err
+			}
+		}
+		rows.projects = projectBindings
+		if err := stageRestoreSessionSet(root, next, rows); err != nil {
+			return result, err
+		}
+	}
+	if target.mode != restoreCrossHost {
+		if opts.freshJobID != "" {
+			if target.mode == restoreRollback {
+				tx.journal.RollbackResult = &result
+			} else {
+				tx.journal.ReplacementResult = replacementReceipt(result)
+			}
+			if err := advanceFreshRestoreJob(root, opts.freshJobID, freshRestoreSwitching); err != nil {
+				return result, err
+			}
+		}
 		return result, tx.switchState()
 	}
 	if tx.fresh {
-		tx.journal.FreshResult = freshRestoreReceipt(result)
+		tx.journal.FreshResult = &result
 		if err := advanceFreshRestoreJob(root, opts.freshJobID, freshRestoreSwitching); err != nil {
 			return result, err
 		}
@@ -437,13 +548,17 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 			before := len(result.Warnings)
 			rebind.installHooks(ctx, root, &result)
 			if len(result.Warnings) != before {
-				tx.journal.FreshResult = freshRestoreReceipt(result)
 				if err := updateReplaceRestoreJournal(tx.stage, tx.journal); err != nil {
 					return result, err
 				}
 			}
 		}
 		return result, nil
+	}
+	if useSessionSet {
+		if err := writeStateFile(filepath.Join(tx.stage, sessionSwitchPending), nil); err != nil {
+			return result, err
+		}
 	}
 	tx.keepStage, err = swapRestoreState(root, next, tx.prev, manifest, opts.SavePassword, preserveCredentials, keepCLIClients, os.Rename)
 	tx.committed = err == nil
@@ -452,8 +567,16 @@ func (h harborService) RestoreWorkspace(ctx context.Context, opts restoreOptions
 
 func planReviewedRestoreProjects(opts restoreOptions, m backupManifest, protected []string) ([]restoreProjectPlan, error) {
 	projects, err := planRestoreProjects(opts, m, protected)
-	if opts.RequireCrossHost && !opts.DryRun && (err != nil || !slices.Equal(projects, opts.expectedFreshProjects)) {
-		return nil, errors.Join(errors.New("project restore targets changed after preview; preview the first-run restore again"), err)
+	if review := opts.reviewedRollback; review != nil && (err != nil || !slices.Equal(projects, review.Projects)) {
+		return nil, errors.Join(errors.New("project restore targets changed after preview; preview the rollback again"), err)
+	}
+	if (opts.RequireCrossHost || opts.freshJobID != "" && !opts.ReplaceCurrentWorkspace) && !opts.DryRun &&
+		(err != nil || !slices.Equal(projects, opts.expectedFreshProjects)) {
+		correct := "project restore targets changed after preview; preview the rollback again"
+		if opts.RequireCrossHost {
+			correct = "project restore targets changed after preview; preview the first-run restore again"
+		}
+		return nil, errors.Join(errors.New(correct), err)
 	}
 	if err != nil {
 		return nil, err
@@ -596,12 +719,12 @@ func validateRestoreManifest(m backupManifest, id string) error {
 	if !validRestoreSnapshotID(id) {
 		return errors.New("restore requires a complete snapshot with a full ID")
 	}
-	if m.Version != backupManifestVersion || !validID(m.SourceWorkspaceID) ||
+	if m.Version != backupManifestVersion || !validSessionCheckpointManifest(m) || !validID(m.SourceWorkspaceID) ||
 		!cleanRestorePath(m.SourceBridgeHome) || m.SourceBridgeHome == "/" ||
 		m.StageHarborPath != backupStageHarborDir(m.SourceBridgeHome) {
 		return errors.New("invalid or unsupported Harbor snapshot manifest")
 	}
-	return nil
+	return validateWorkspaceProjectBindings(m)
 }
 
 func cleanRestorePath(path string) bool {
@@ -696,7 +819,7 @@ func classifyRestoreTargetMode(root string, m backupManifest, setup map[string]b
 		}
 	}
 	t.workspaceID = remote.ID
-	if t.initial[firstRunFile] {
+	if t.initial["runtime"] {
 		first, err := readFirstRun(root)
 		if err != nil {
 			return t, err
@@ -714,9 +837,8 @@ func classifyRestoreTargetMode(root string, m backupManifest, setup map[string]b
 		}
 	}
 	prepared := remote.ID != "" && t.initial["herdr"] && t.initial[".agent-harbor-bridge"]
-	if prepared && t.initial["sessions.json"] {
-		var existingSessions []session
-		if err := readRestoreJSON(filepath.Join(root, "sessions.json"), &existingSessions); err != nil || len(existingSessions) > 0 {
+	if prepared && (t.initial["sessions.json"] || t.initial[sessionSetPath]) {
+		if existingSessions, err := readRestoreSessionRecords(root, root); err != nil || len(existingSessions) > 0 {
 			return t, errors.New("restore target contains unrelated state; choose an empty Harbor workspace directory")
 		}
 	}
@@ -731,7 +853,7 @@ func classifyRestoreTargetMode(root string, m backupManifest, setup map[string]b
 		case prepared && (name == "herdr" || name == "runtime" || name == "profiles") && entry.IsDir():
 		case prepared && (name == "remote-context.json" || name == ".agent-harbor-bridge" ||
 			name == "onboarding.json" || name == "shortcuts.json" || name == "profiles.json" ||
-			name == "sessions.json" || name == "cli-clients.json" || name == "cli-update-cache.json" ||
+			name == "sessions.json" || name == sessionSetPath || name == "cli-clients.json" || name == "cli-update-cache.json" ||
 			name == "cli-clients.lock" || name == "cli-update-cache.lock" ||
 			name == "remote-prepare.lock" || name == "herdr-open.lock" ||
 			name == "profiles-init.lock" || name == "sessions.lock" ||
@@ -986,17 +1108,28 @@ func restoreCanonicalPrefix(path string) string {
 }
 
 func restoreMappedPath(path string, mappings map[string]string) string {
-	var match, target string
-	for from, to := range mappings {
-		if len(from) > len(match) && restoreContains(from, path) {
-			match, target = from, to
+	mapped, _ := resolveRestorePathMapping(path, mappings)
+	return mapped
+}
+
+// Reviewed source paths are clean and absolute. Walking ancestors finds the
+// most specific mapping without scanning the unrelated project bindings.
+func resolveRestorePathMapping(path string, mappings map[string]string) (string, bool) {
+	if len(mappings) != 0 {
+		clean := filepath.Clean(path)
+		for from := clean; ; {
+			if target, exists := mappings[from]; exists {
+				rel, _ := filepath.Rel(from, clean)
+				return filepath.Join(target, rel), true
+			}
+			parent := filepath.Dir(from)
+			if parent == from {
+				break
+			}
+			from = parent
 		}
 	}
-	if match == "" {
-		return path
-	}
-	rel, _ := filepath.Rel(match, path)
-	return filepath.Join(target, rel)
+	return path, false
 }
 
 func planRestoreProjects(opts restoreOptions, m backupManifest, protected []string) ([]restoreProjectPlan, error) {
@@ -1008,11 +1141,7 @@ func planRestoreProjects(opts restoreOptions, m backupManifest, protected []stri
 			return nil, fmt.Errorf("invalid or duplicate project source: %q", p.OriginalPath)
 		}
 		seen[p.OriginalPath] = true
-		target := restoreMappedPath(p.OriginalPath, opts.MapDirs)
-		explicit := false
-		for source := range opts.MapDirs {
-			explicit = explicit || restoreContains(source, p.OriginalPath)
-		}
+		target, explicit := resolveRestorePathMapping(p.OriginalPath, opts.MapDirs)
 		if !explicit && opts.ProjectsRoot != "" {
 			target = filepath.Join(opts.ProjectsRoot, filepath.Base(p.OriginalPath))
 		}
@@ -1142,7 +1271,7 @@ func writeRestoreJSON(path string, value any) error {
 	return writeStateFile(path, append(data, '\n'))
 }
 
-func stageRestoreBackupConfig(root, next string, opts restoreOptions, local backupConfig, t restoreTarget, projects []restoreProjectPlan) error {
+func stageRestoreBackupConfig(root, next string, opts restoreOptions, local backupConfig, t restoreTarget, result *restoreResult) error {
 	cfg, exists, err := readBackupConfig(next)
 	if err != nil {
 		return err
@@ -1169,6 +1298,7 @@ func stageRestoreBackupConfig(root, next string, opts restoreOptions, local back
 		// A read-only repository override must not redirect the live
 		// schedule or repurpose that repository's credential files.
 		cfg.Repository, cfg.TargetFilesystemID = local.Repository, local.TargetFilesystemID
+		cfg.S3NeedsInit, cfg.ParentCheckpoint = local.S3NeedsInit, local.ParentCheckpoint
 		if t.mode == restoreRollback {
 			cfg.ScheduleMinutes = local.ScheduleMinutes
 		} else {
@@ -1183,13 +1313,30 @@ func stageRestoreBackupConfig(root, next string, opts restoreOptions, local back
 			cfg.RcloneConfig = opts.RcloneConfig
 		}
 	}
+	if t.mode == restoreCrossHost {
+		source, scoped, err := parseWorkspaceS3(cfg.Repository)
+		if err != nil {
+			return err
+		}
+		cfg.S3NeedsInit, cfg.ParentCheckpoint = false, nil
+		if scoped {
+			if source.instanceID != result.SourceWorkspaceID || source.instanceID == t.workspaceID {
+				return errors.New("isolated S3 restore requires a different workspace instance")
+			}
+			cfg.ParentCheckpoint = &workspaceCheckpointRef{InstanceID: source.instanceID, SnapshotID: result.SnapshotID}
+			source.instanceID = t.workspaceID
+			cfg.Repository = source.repository()
+			cfg.S3NeedsInit, cfg.WriterWorkspaceID = true, t.workspaceID
+			result.BackupRepository = cfg.Repository
+		}
+	}
 	if err := validateBackupConfig(cfg); err != nil {
 		return err
 	}
 	if err := checkBackupStorageLocations(root, cfg, false); err != nil {
 		return err
 	}
-	mappings := restoreSessionMappings(projects, opts.MapDirs)
+	mappings := restoreSessionMappings(result.Projects, opts.MapDirs)
 	for _, paths := range [][]string{cfg.ExtraProjectDirs, cfg.ExcludedProjectDirs} {
 		for i := range paths {
 			paths[i] = restoreMappedPath(paths[i], mappings)
@@ -1341,8 +1488,8 @@ func checkRestoreQuiescent(ctx context.Context, root string, previous ...string)
 	roots := append([]string{root}, previous...)
 	var sessions []session
 	for _, dir := range roots {
-		var saved []session
-		if err := readRestoreJSON(filepath.Join(dir, "sessions.json"), &saved); err != nil && !os.IsNotExist(err) {
+		saved, err := readRestoreSessionRecords(root, dir)
+		if err != nil {
 			return err
 		}
 		sessions = append(sessions, saved...)
@@ -1432,8 +1579,8 @@ func (h harborService) restoreStopSessions(ctx context.Context, root string) ([]
 }
 
 func (h harborService) restoreRunningViews(ctx context.Context, root string) ([]sessionView, error) {
-	var saved []session
-	if err := readRestoreJSON(filepath.Join(root, "sessions.json"), &saved); err != nil && !os.IsNotExist(err) {
+	saved, err := readRestoreSessionRecords(root, root)
+	if err != nil {
 		return nil, err
 	}
 	// Listing a fresh workspace would initialize its session state.

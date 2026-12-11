@@ -172,6 +172,24 @@ func isRemoteMsg(msg tea.Msg) bool {
 	}
 }
 
+func isConnectionsList(screen string) bool { return screen == "magpie" || screen == "remote-list" }
+
+// Both click and keyboard selection are idempotent. Changing section blurs
+// the editor but preserves that section's filter and cursor for the return trip.
+func (m *harborModel) selectConnectionsSection(target string) tea.Cmd {
+	if !isConnectionsList(m.screen) || !isConnectionsList(target) || m.screen == target {
+		return nil
+	}
+	if target == "remote-list" {
+		return m.openRemoteMachines()
+	}
+	m.screen, m.scroll = "magpie", 0
+	m.uiFocus, m.searchFocus = "", ""
+	m.remote.searching = false
+	m.input.Blur()
+	return m.loadInstances()
+}
+
 func (m *harborModel) openRemoteMachines() tea.Cmd {
 	m.screen = "remote-list"
 	m.scroll = 0
@@ -1202,14 +1220,12 @@ func (m harborModel) remoteActivate(id string) (tea.Model, tea.Cmd, bool) {
 		return next, cmd, true
 	}
 	switch id {
-	case "conn-sub:magpie":
-		m.screen = "magpie"
-		m.scroll = 0
-		m.remote.searching = false
-		m.input.Blur()
-		return m, m.loadInstances(), true
-	case "conn-sub:remote":
-		cmd := m.openRemoteMachines()
+	case "conn-sub:magpie", "conn-sub:remote":
+		target := "magpie"
+		if id == "conn-sub:remote" {
+			target = "remote-list"
+		}
+		cmd := m.selectConnectionsSection(target)
 		return m, cmd, true
 	case "search":
 		if m.screen == "remote-list" {
@@ -1388,10 +1404,6 @@ func (m harborModel) updateRemoteListKey(v tea.Msg, key string) (tea.Model, tea.
 		}
 		m.screen = "sessions"
 		return m, nil, true
-	case "m":
-		m.screen = "magpie"
-		m.scroll = 0
-		return m, m.loadInstances(), true
 	case "/":
 		m.remote.searching = true
 		m.input.SetValue(m.remote.filter)

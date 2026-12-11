@@ -1,0 +1,86 @@
+{
+  "bridge_tree": "90b25e023c1cf07e54a1159cdf67a294fdc57bff",
+  "candidate": "6684871cc26bb49d85bbaf7f41331334971dc48f",
+  "codex": {
+    "binary_sha256": "3ad531ae35b6619a9a6545d8d337aefb6efe9a63c7595da813a2c1e837944c1f",
+    "version": "0.174.0"
+  },
+  "formal": {
+    "bounded_projections": 7,
+    "mutants_killed": 59,
+    "source_sha256": "a04e4a14dbd9b555b3f6d432aebc12fd6c254582233a13b14eedae9d4f3b96d5",
+    "stdout_sha256": "5b9a6b51dc0adb07e10bc9d8db11f2025b8a0468f5cc131f2be0d29f9183d6b5"
+  },
+  "herdr": {
+    "binary_sha256": "25786ad1f6069f78eea49c8cae7aa1442a3e48d3a169e2fd4adc278d5d6698a9",
+    "upstream_commit": "ee5bfb5041bb3e4a49d591c72308aae3c81ecdde",
+    "version": "0.9.5"
+  },
+  "race": {
+    "count": 2,
+    "distinct_top_level": {
+      "FAIL": [],
+      "PASS": [
+        "FuzzP3DistinctArgBytes",
+        "TestP3ExecUsesSelectedDescriptorAfterPathReplacement",
+        "TestP3NeutralDaemonEnvironmentProperty",
+        "TestP3PoolDigestProperties",
+        "TestP3PoolLeaseInterleavings",
+        "TestP3PoolNeedsExplicitBooleanHooksProperty",
+        "TestP3PoolRejectsDuplicateHooksProperty",
+        "TestP3PooledProfileAccountCommitWindowEvidence",
+        "TestP3PooledProfileNativeIdleProperty",
+        "TestP3PrivateConfigDoesNotFingerprintImage",
+        "TestP3RefreshReceiptProperties",
+        "TestP3RejectsInPlaceWriteBetweenHashAndExec",
+        "TestP3ReviewedAndStatusLineRemainPrivate",
+        "TestP3StableGroupPartitionProperty",
+        "TestP3StaleFileABAProperty",
+        "TestP3SwitchBarrierProperty",
+        "TestPooledSwitchDoesNotElectAnEndpointlessWindow",
+        "TestPooledSwitchRequiresNativeIdleNotMissingLaunchPending",
+        "TestPooledSwitchSkipsUnusedQuotaRPC",
+        "TestPooledSwitchUsesOneRefreshPerBucketAndPinsActualGrant"
+      ],
+      "SKIP": [
+        "TestP3ExternalRunnerHelper",
+        "TestP3PropClient"
+      ]
+    },
+    "raw_sha256": "cc209268f3636afd04afd54923c2988e36db393892253d384005e444a2726c64",
+    "selection": "^(TestP3|FuzzP3|TestPooledSwitch)",
+    "status": "PASS",
+    "top_level_occurrences": {
+      "FAIL": 0,
+      "PASS": 40,
+      "SKIP": 4
+    }
+  },
+  "red_green": [
+    {
+      "commit": "4ee9b1dbaae785f4bb131748de7a36c79158afce",
+      "exit_code": 1,
+      "stdout_sha256": "c8195120f4349a74492ae83773c9ef50da3250f15b1d61eba95f9b490733e5a4",
+      "test": "TestP3PoolNeedsExplicitBooleanHooksProperty"
+    },
+    {
+      "commit": "f58305677af49f85b060a122b8fce38a0a2542ea",
+      "exit_code": 0,
+      "stdout_sha256": "440d894fbaaabc8e8f550da63c5935c036b7ce19e64e0d25a4e1cc27e1a54ee2",
+      "test": "TestP3PoolNeedsExplicitBooleanHooksProperty"
+    },
+    {
+      "commit": "98090e6a1a0ee6aeb2299613d9d2e07cee8d9eb9",
+      "exit_code": 1,
+      "stdout_sha256": "406656f0b8eb63c1df2a8770bf19493e61623205102cbad287c38d63c07c861a",
+      "test": "TestP3PoolRejectsDuplicateHooksProperty"
+    },
+    {
+      "commit": "121ac29feb59fa1b8a704cedb581a89bf2bc770e",
+      "exit_code": 0,
+      "stdout_sha256": "e5034bef0c6fd807a95837c48d4d950b352de53c2ae16ce4971febd4340eecf6",
+      "test": "TestP3PoolRejectsDuplicateHooksProperty"
+    }
+  ],
+  "tracked_blobs_verified": 615
+}

@@ -1181,7 +1181,7 @@ func (m harborModel) applyCodexEditor() (tea.Model, tea.Cmd, bool) {
 		return service.SaveSessionCodexOptions(*editor.session, editor.value)
 	}, func(next *harborModel, err error) tea.Cmd {
 		next.codexEditor.mode = ""
-		if err != nil {
+		if err != nil && !errors.Is(err, errSessionOptionsSavedPending) {
 			next.codexEditorError(err)
 			return next.requestCodexReasoning()
 		}
@@ -1194,6 +1194,9 @@ func (m harborModel) applyCodexEditor() (tea.Model, tea.Cmd, bool) {
 		next.screen, next.scroll = editor.returnScreen, editor.returnScroll
 		next.codexEditor = codexOptionEditor{}
 		next.notice = codexOptionsSaved
+		if err != nil {
+			next.notice = err.Error()
+		}
 		return next.load()
 	})
 }

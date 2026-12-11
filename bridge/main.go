@@ -13,9 +13,19 @@ import (
 
 var version = "dev-development-candidate"
 
-func main() { os.Exit(main1(os.Args[1:])) }
+func main() {
+	appService = workspaceAppService{}
+	os.Exit(main1(os.Args[1:]))
+}
 
 func main1(args []string) int {
+	if len(args) > 0 && args[0] == attachedClientCommand {
+		if err := runAttachedClient(args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
+	}
 	normalizeHerdrBinPath()
 	if len(args) > 0 && args[0] == "_backup-plugin-oci" {
 		return ociplugin.RunCLI(args[1:], os.Stdin, os.Stdout, os.Stderr)
@@ -27,23 +37,6 @@ func main1(args []string) int {
 			return 1
 		}
 		if err := (harborService{}).finishStopAndRemove(approval); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		return 0
-	}
-	if len(args) == 1 && args[0] == "_reconfigure-session" {
-		var req sessionReconfigureRequest
-		if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil {
-			fmt.Fprintln(os.Stderr, "invalid reconfigure request")
-			return 1
-		}
-		res, err := (harborService{}).finishReconfigureSession(req)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		if err := json.NewEncoder(os.Stdout).Encode(res); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
 		}
@@ -83,6 +76,8 @@ func run(args []string) error {
 		return remoteCLI(args)
 	}
 	switch args[0] {
+	case "_codex-pool-keeper":
+		return runCodexPoolKeeper(args[1:])
 	case "update", "uninstall":
 		return distributionCommand(args)
 	case "profiles":
@@ -164,8 +159,10 @@ func run(args []string) error {
 		return runRaceWebDaemon(args[1:])
 	case "_backup-daemon":
 		return runBackupDaemonWorker(args[1:])
-	case "_backup-replace-worker":
-		return runBackupReplaceWorker(args[1:])
+	case "workspace":
+		return workspaceCommand(args[1:], os.Stdout)
+	case "_workspace-service":
+		return runWorkspaceService(args[1:])
 	case "_fresh-restore-worker":
 		return runFreshRestoreWorker(args[1:])
 	case "backup":
@@ -185,6 +182,9 @@ func run(args []string) error {
 	case "create", "new":
 		return newSessionCommand(args[0], args[1:])
 	case "sessions":
+		if len(args) == 2 && args[1] == "desk" {
+			return runHarborApp(false)
+		}
 		return sessionsCommand(args[1:])
 	case "show":
 		return showCommand(args[1:])
@@ -250,6 +250,7 @@ func run(args []string) error {
 		fmt.Println("  context [--json] [SESSION_ID]  inspect context usage and compaction headroom")
 		fmt.Println("  backup init|status|config|now|snapshots|prune|daemon  encrypted workspace snapshots")
 		fmt.Println("  restore [--snapshot ID] [--dry-run] [--yes]  rollback or rebind from a snapshot")
+		fmt.Println("  workspace restore-status|backup-status|stop-status|launch-status [OPERATION_ID]  inspect a workspace task")
 		fmt.Println("  magpie status|bind|start|stop|manage|web|use  verified Magpie instances")
 		fmt.Println("  race [status|stop] [--target ID | --instance ID] [--model ID] [--port N] [--no-open]")
 		fmt.Println("  profiles list|new|existing|select|rename|default|review  client environments")
@@ -291,7 +292,7 @@ Recovery:
 }
 
 func usage() error {
-	return errors.New("usage: agent-harbor-bridge {open|stop|settings|settings-recover|create|start|sessions|show|context|edit|bind|verify|reassociate|resume|stop-session|rename|remove|focus|route|new|models|race|magpie|profiles|accounts|cli|backup|restore|remote|ext|skill}")
+	return errors.New("usage: agent-harbor-bridge {open|stop|settings|settings-recover|create|start|sessions|show|context|edit|bind|verify|reassociate|resume|stop-session|rename|remove|focus|route|new|models|race|magpie|profiles|accounts|cli|backup|restore|workspace|remote|ext|skill}")
 }
 
 func checkDirectory(path string) (string, error) {

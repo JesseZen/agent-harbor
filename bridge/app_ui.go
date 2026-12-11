@@ -31,6 +31,8 @@ type uiPage struct {
 	Lines       []string
 	Actions     []uiAction
 	Hint, Focus string
+	Pressed     string
+	Inactive    bool // marks an unfocused interactive pane in a Dual-Pane Workbench
 	chromeReady bool
 	tooSmall    bool
 }
@@ -123,6 +125,12 @@ func (p uiPage) dockFooter(footer uiPage, height, scroll int) uiPage {
 	out.scrollRail(pinned, bodyAvail, len(bodyLines), start)
 	offset := len(out.Lines)
 	out.Lines = append(out.Lines, footer.Lines...)
+	for _, binding := range footer.footer {
+		binding.Y += offset
+		if binding.Y+binding.H <= height {
+			out.footer = append(out.footer, binding)
+		}
+	}
 	for _, r := range footer.Hits {
 		r.Y += offset
 		if r.Y+r.H <= height {
@@ -178,7 +186,8 @@ func (p uiPage) shortcutBar() uiPage {
 			line = ""
 		}
 	}
-	appendHint := func(key, label, id, disabled string, focused bool) {
+	appendHint := func(key, label, id, disabled string) {
+		binding := key
 		key = keyLabel(key)
 		label = cleanUI(label)
 		if disabled != "" {
@@ -190,7 +199,18 @@ func (p uiPage) shortcutBar() uiPage {
 		}
 		text := paint(fg("muted"), label)
 		if key != "" {
-			text = paint(fg(role).Bold(true), key) + " " + text
+			if id != "" && id == p.Pressed && disabled == "" {
+				if colorOff() {
+					// Replace the existing spacer, so NO_COLOR never shifts a key
+					// or reflows the footer, and no color escape is necessary.
+					text = key + "*" + label
+				} else {
+					active := fg("ink").Background(lipgloss.Color(harborPalette["section"]))
+					text = paint(active.Bold(true), key+" "+label)
+				}
+			} else {
+				text = paint(fg(role).Bold(true), key) + " " + text
+			}
 		}
 		if line != "" && ansi.StringWidth(line)+2+ansi.StringWidth(text) > p.Width-2 {
 			flush()
@@ -210,6 +230,9 @@ func (p uiPage) shortcutBar() uiPage {
 			}
 			if id != "" && disabled == "" {
 				bar.hit(id, x, y, ansi.StringWidth(part), 1)
+				if len(parts) == 1 {
+					bar.footer = append(bar.footer, uiFooterHit{uiRect{x, y, ansi.StringWidth(part), 1, id}, binding})
+				}
 			}
 		}
 	}
@@ -219,7 +242,7 @@ func (p uiPage) shortcutBar() uiPage {
 			if reason != "" && !a.ShowDisabledReason {
 				reason = "unavailable"
 			}
-			appendHint(a.Key, a.Label, a.ID, reason, p.Focus == a.ID)
+			appendHint(a.Key, a.Label, a.ID, reason)
 		}
 	}
 	for _, hint := range strings.Split(p.Hint, " · ") {
@@ -227,7 +250,7 @@ func (p uiPage) shortcutBar() uiPage {
 			continue
 		}
 		key, label := splitHint(hint)
-		appendHint(key, label, "", "", false)
+		appendHint(key, label, "", "")
 	}
 	flush()
 	if len(bar.Lines) > 2 {
@@ -248,6 +271,13 @@ func (p uiPage) shortcutBar() uiPage {
 			}
 		}
 		bar.Hits = hits
+		bindings := bar.footer[:0]
+		for _, binding := range bar.footer {
+			if binding.Y == 0 || binding.Y == 1 && binding.X+binding.W <= end {
+				bindings = append(bindings, binding)
+			}
+		}
+		bar.footer = bindings
 	}
 	return bar
 }
@@ -297,12 +327,20 @@ func (p *uiPage) field(id, icon, label, value string, focused, editable bool) {
 }
 
 type uiRowStyle struct {
-	cursor, selected, hovered, disabled bool
+	cursor, selected, hovered, disabled, inactive bool
+	surface                                       string
+	retained                                      bool
 }
 
 func (r uiRowStyle) marker() string {
-	if r.cursor {
+	if r.cursor && !r.inactive {
 		return "> "
+	}
+	if r.retained && !r.inactive {
+		if asciiUI() {
+			return ": "
+		}
+		return "› "
 	}
 	return "  "
 }
@@ -310,6 +348,17 @@ func (r uiRowStyle) marker() string {
 func (r uiRowStyle) style(role string) lipgloss.Style {
 	if r.disabled {
 		role = "muted"
+	} else if r.inactive {
+		switch role {
+		case "text":
+			if r.selected {
+				role = "section"
+			} else {
+				role = "muted"
+			}
+		case "value", "label":
+			role = "muted"
+		}
 	} else if role == "text" {
 		switch {
 		case r.selected:
@@ -319,7 +368,9 @@ func (r uiRowStyle) style(role string) lipgloss.Style {
 		}
 	}
 	style := fg(role)
-	if r.hovered {
+	if r.surface != "" {
+		style = style.Background(lipgloss.Color(r.surface))
+	} else if r.hovered {
 		style = style.Background(lipgloss.Color(harborPalette["selBg"]))
 	}
 	return style
@@ -335,6 +386,9 @@ func (m harborModel) rowStyle(id string, cursor, selected bool) uiRowStyle {
 }
 
 func (p *uiPage) listRow(id, icon, label, value string, row uiRowStyle) {
+	if p.Inactive {
+		row.inactive = true
+	}
 	p.fieldLine(id, icon, label, value, row.marker(), row.style("text"), row.style("value"), false)
 }
 
@@ -470,21 +524,59 @@ func (p *uiPage) fieldLine(id, icon, label, value, mark string, labelStyle, valu
 	p.hit(id, 1, y, p.Width-2, 1)
 }
 
+// renderStepperButtons supplies the shared arrows, including the space between
+// each arrow and the value. Callers own the value layout and click actions.
+func renderStepperButtons(focused bool, style lipgloss.Style) (left, right string) {
+	left, right = "‹ ", " ›"
+	if focused {
+		left, right = "◀ ", " ▶"
+	}
+	if asciiUI() {
+		left, right = "< ", " >"
+	}
+	return paint(style, left), paint(style, right)
+}
+
+func stepperValueWidth(value string, choices []string) int {
+	width := ansi.StringWidth(cleanUI(value))
+	for _, choice := range choices {
+		width = max(width, ansi.StringWidth(cleanUI(choice)))
+	}
+	return width
+}
+
+// stepperValue draws a centered value and registers the three targets at their
+// rendered cell positions. The caller reserves width for the widest choice.
+func (p *uiPage) stepperValue(id string, x, y, width int, value, left, right string, style lipgloss.Style) string {
+	value = ansi.Truncate(cleanUI(value), width, "…")
+	padding := max(0, width-ansi.StringWidth(value))
+	leftW, rightW := ansi.StringWidth(left), ansi.StringWidth(right)
+	if id != "" {
+		p.hit(id+":prev", x, y, leftW, 1)
+		p.hit(id, x+leftW, y, width, 1)
+		p.hit(id+":next", x+leftW+width, y, rightW, 1)
+	}
+	centered := strings.Repeat(" ", padding/2) + value + strings.Repeat(" ", padding-padding/2)
+	return left + paint(style, centered) + right
+}
+
 type uiControlRow struct {
-	ID         string
-	Label      string
-	Value      string
-	Segments   []string
-	SegmentIdx int
-	Cursor     bool
-	Selected   bool
-	Hovered    bool
-	ReadOnly   bool
-	Modified   bool
-	Applied    bool
-	ActivePane bool
-	Stepper    bool
-	Drill      bool
+	ID           string
+	Label        string
+	Value        string
+	Segments     []string
+	SegmentIdx   int
+	SingleValue  bool
+	Cursor       bool
+	Selected     bool
+	Hovered      bool
+	ReadOnly     bool
+	Modified     bool
+	Applied      bool
+	ActivePane   bool
+	Stepper      bool
+	StepperWidth int // optional shared slot width for aligned single-value rows
+	Drill        bool
 }
 
 func (p uiPage) controlColumn() int {
@@ -500,7 +592,8 @@ func (p *uiPage) controlRow(r uiControlRow) {
 	if p.Width < 90 && p.Width > 16 {
 		lineW = p.Width - 3
 	}
-	focused := r.Cursor && r.ActivePane
+	activePane := r.ActivePane && !p.Inactive
+	focused := r.Cursor && activePane
 	mark := "  "
 	if focused {
 		mark = "> "
@@ -509,7 +602,7 @@ func (p *uiPage) controlRow(r uiControlRow) {
 	switch {
 	case r.ReadOnly:
 		labelRole = "muted"
-	case !r.ActivePane:
+	case !activePane:
 		if r.Selected {
 			labelRole = "section"
 		} else {
@@ -524,7 +617,7 @@ func (p *uiPage) controlRow(r uiControlRow) {
 	switch {
 	case r.ReadOnly:
 		valRole = "muted"
-	case !r.ActivePane:
+	case !activePane:
 		if r.Selected {
 			valRole = "section"
 		} else {
@@ -555,19 +648,26 @@ func (p *uiPage) controlRow(r uiControlRow) {
 
 	leftPart := paint(styleFor(labelRole, focused), keyStr)
 
-	// Segmented stepper (e.g. ◀ [Codex] · Antigravity ▶) when choices fit cleanly.
-	if r.Stepper && !r.ReadOnly && len(r.Segments) >= 2 && avail >= 12 {
-		lArrow, rArrow, sep := "‹ ", " ›", " · "
+	stepper := r.Stepper && !r.ReadOnly && avail >= 6
+	var lArrow, rArrow string
+	var lw, rw int
+	if stepper {
 		arrowRole := "border"
 		if focused {
-			lArrow, rArrow = "◀ ", " ▶"
 			arrowRole = "brand"
 		}
+		lArrow, rArrow = renderStepperButtons(focused, styleFor(arrowRole, focused))
+		lw, rw = ansi.StringWidth(lArrow), ansi.StringWidth(rArrow)
+	}
+
+	// Segmented stepper (e.g. ◀ [Codex] · Antigravity ▶) when choices fit cleanly.
+	if stepper && !r.SingleValue && len(r.Segments) >= 2 && avail >= 12 {
+		sep := " · "
 		if asciiUI() {
-			lArrow, rArrow, sep = "< ", " >", " / "
+			sep = " / "
 		}
 		plainParts := make([]string, len(r.Segments))
-		totalSegW := ansi.StringWidth(lArrow) + ansi.StringWidth(rArrow)
+		totalSegW := lw + rw
 		for i, seg := range r.Segments {
 			s := cleanUI(seg)
 			if i == r.SegmentIdx {
@@ -584,10 +684,10 @@ func (p *uiPage) controlRow(r uiControlRow) {
 			x := 1 + keyW
 			if r.ID != "" {
 				p.hit(r.ID, 1, y, keyW, 1)
-				p.hit(r.ID+":prev", x, y, ansi.StringWidth(lArrow), 1)
+				p.hit(r.ID+":prev", x, y, lw, 1)
 			}
-			b.WriteString(paint(styleFor(arrowRole, focused), lArrow))
-			x += ansi.StringWidth(lArrow)
+			b.WriteString(lArrow)
+			x += lw
 			for i, part := range plainParts {
 				if i > 0 {
 					b.WriteString(paint(styleFor("muted", false), sep))
@@ -610,10 +710,10 @@ func (p *uiPage) controlRow(r uiControlRow) {
 				x += pw
 			}
 			if r.ID != "" {
-				p.hit(r.ID+":next", x, y, ansi.StringWidth(rArrow), 1)
+				p.hit(r.ID+":next", x, y, rw, 1)
 			}
-			b.WriteString(paint(styleFor(arrowRole, focused), rArrow))
-			x += ansi.StringWidth(rArrow)
+			b.WriteString(rArrow)
+			x += rw
 			trail := max(0, lineW-(x-1))
 			if trail > 0 {
 				if r.ID != "" {
@@ -626,48 +726,14 @@ func (p *uiPage) controlRow(r uiControlRow) {
 		}
 	}
 
-	if r.Stepper && !r.ReadOnly && avail >= 6 {
-		lArrow, rArrow := "‹ ", " ›"
-		arrowRole := "border"
-		if focused {
-			lArrow, rArrow = "◀ ", " ▶"
-			arrowRole = "brand"
-		}
-		if asciiUI() {
-			lArrow, rArrow = "< ", " >"
-		}
-		innerAvail := max(1, avail-ansi.StringWidth(lArrow)-ansi.StringWidth(rArrow))
-		val := ansi.Truncate(cleanUI(r.Value), innerAvail, "…")
-		valW := ansi.StringWidth(val)
-		slotW := valW
-		if len(r.Segments) > 0 {
-			maxSegW := 0
-			for _, seg := range r.Segments {
-				maxSegW = max(maxSegW, ansi.StringWidth(cleanUI(seg)))
-			}
-			slotW = min(innerAvail, max(valW, maxSegW))
-		}
+	if stepper {
+		slotW := min(max(1, avail-lw-rw), max(r.StepperWidth, stepperValueWidth(r.Value, r.Segments)))
 		x := 1 + keyW
-		lw := ansi.StringWidth(lArrow)
-		rw := ansi.StringWidth(rArrow)
 		trail := max(0, avail-lw-slotW-rw)
-		if r.ID != "" {
-			p.hit(r.ID+":prev", x, y, lw, 1)
-			p.hit(r.ID, 1, y, keyW, 1)
-			p.hit(r.ID, x+lw, y, slotW, 1)
-			p.hit(r.ID+":next", x+lw+slotW, y, rw, 1)
-			if trail > 0 {
-				p.hit(r.ID, x+lw+slotW+rw, y, trail, 1)
-			}
-		}
-		padLeft := (slotW - valW) / 2
-		padRight := slotW - valW - padLeft
-		centered := strings.Repeat(" ", padLeft) + val + strings.Repeat(" ", padRight)
-		rightPart := paint(styleFor(arrowRole, focused), lArrow) +
-			paint(styleFor(valRole, focused), centered) +
-			paint(styleFor(arrowRole, focused), rArrow) +
-			paint(styleFor("muted", false), strings.Repeat(" ", trail))
-		p.line(leftPart + rightPart)
+		p.hit(r.ID, 1, y, keyW, 1)
+		rightPart := p.stepperValue(r.ID, x, y, slotW, r.Value, lArrow, rArrow, styleFor(valRole, focused))
+		p.hit(r.ID, x+lw+slotW+rw, y, trail, 1)
+		p.line(leftPart + rightPart + paint(styleFor("muted", false), strings.Repeat(" ", trail)))
 		return
 	}
 
@@ -771,43 +837,59 @@ func adjacentTab(current, key string) string {
 	return ""
 }
 
+// Primary destinations are padded targets, separated by a real, inert gutter.
 func (p *uiPage) tabs(current, hover, focus string) {
-	x := 1
-	y := len(p.Lines)
-	line := ""
-	for _, a := range mainTabs {
-		label := a.Label
-		if p.Width < 76 {
-			if current != a.ID && focus != a.ID && focus != "nav:"+a.ID {
-				label = strings.Fields(a.Label)[0]
+	available := max(1, p.Width-2)
+	full := 0
+	for _, tab := range mainTabs {
+		full += ansi.StringWidth(tab.Label) + 2
+	}
+	gutter := "  "
+	if full+2*(len(mainTabs)-1) > available {
+		gutter = " "
+	}
+	compact := full+len(mainTabs)-1 > available
+	x, y := 1, len(p.Lines)
+	var line strings.Builder
+	for _, tab := range mainTabs {
+		label := tab.Label
+		focused := focus == tab.ID || focus == "nav:"+tab.ID
+		if compact && current != tab.ID && !focused {
+			label, _, _ = strings.Cut(label, " ")
+		}
+		width := ansi.StringWidth(label) + 2
+		if x > 1 {
+			if x-1+len(gutter)+width > available {
+				p.line(line.String())
+				line.Reset()
+				x, y = 1, len(p.Lines)
+			} else {
+				line.WriteString(gutter)
+				x += len(gutter)
 			}
 		}
-		text := " " + label + " "
-		if current == a.ID && colorOff() {
-			text = "[" + label + "]"
+		left, right := " ", " "
+		style := fg("key")
+		if current == tab.ID {
+			style = fg("ink").Background(lipgloss.Color(harborPalette["section"]))
+			if colorOff() {
+				left, right = "[", "]"
+			}
 		}
-		if focus == a.ID || focus == "nav:"+a.ID {
-			text = "›" + label + "‹"
+		if focused {
+			left, right = "›", "‹"
 		}
-		width := ansi.StringWidth(text)
-		if x+width > p.Width-1 {
-			p.line(line)
-			line = ""
-			x = 1
-			y = len(p.Lines)
+		if hover == tab.ID && current != tab.ID {
+			line.WriteString(paint(style, left) + paint(style.Underline(true), label) + paint(style, right))
+		} else {
+			line.WriteString(paint(style, left+label+right))
 		}
-		st := fg("key")
-		if current == a.ID {
-			st = fg("ink").Background(lipgloss.Color(harborPalette["section"]))
-		} else if hover == a.ID {
-			st = st.Underline(true)
-		}
-		line += paint(st, text)
-		p.hit("nav:"+a.ID, x, y, width, 1)
+		p.hit("nav:"+tab.ID, x, y, min(width, available), 1)
 		x += width
 	}
-	p.line(line)
+	p.line(line.String())
 }
+
 func actionHints(actions []uiAction) string {
 	out := []string{}
 	for _, a := range actions {
@@ -935,6 +1017,9 @@ func (p *uiPage) scrollRail(top, height, total, offset int) {
 		line := ansi.Truncate(p.Lines[top+y], max(1, p.Width-2), "…")
 		line += strings.Repeat(" ", max(0, p.Width-2-ansi.StringWidth(line)))
 		glyph, role := uiScrollGlyph(y >= start && y < start+size)
+		if p.Inactive && role == "brand" {
+			role = "muted"
+		}
 		p.Lines[top+y] = line + paint(fg(role), glyph)
 	}
 }
@@ -964,8 +1049,14 @@ func (p *uiPage) groupBand(title, meta string) {
 	right := ansi.Truncate(metaText, max(0, width-ansi.StringWidth(left)-3), "…")
 	padding := max(0, width-ansi.StringWidth(left)-ansi.StringWidth(right)-1)
 	band := lipgloss.Color(harborPalette["button"])
-	p.line(paint(fg("text").Background(band).Bold(true), left) +
-		paint(fg("value").Background(band), strings.Repeat(" ", padding)+right+" "))
+	titleStyle := fg("text").Background(band).Bold(true)
+	metaStyle := fg("value").Background(band)
+	if p.Inactive {
+		titleStyle = fg("muted").Background(band)
+		metaStyle = fg("muted").Background(band)
+	}
+	p.line(paint(titleStyle, left) +
+		paint(metaStyle, strings.Repeat(" ", padding)+right+" "))
 }
 
 // Footer hints remain clickable, but are not keyboard focus targets.

@@ -19,9 +19,9 @@ type savedReviewService struct {
 	reviews []savedReviewCall
 }
 
-func (f *savedReviewService) Reassociate(a sessionApproval, ref herdrIdentity, reason string) error {
+func (f *savedReviewService) Reassociate(a sessionApproval, ref herdrIdentity, reason string) (session, error) {
 	f.reviews = append(f.reviews, savedReviewCall{a, ref, reason})
-	return f.Err
+	return a.Session, f.Err
 }
 
 func savedReviewFixture() sessionView {
@@ -133,14 +133,14 @@ func TestReassociateRejectsChangedRuntimeObservation(t *testing.T) {
 	}
 	changed := v.Runtime
 	changed.Presence = "observed"
-	if err := h.Reassociate(sessionApproval{Session: v.session, Observation: &changed, Confirmed: true}, ref, "reviewed saved reference"); err == nil {
+	if _, err := h.Reassociate(sessionApproval{Session: v.session, Observation: &changed, Confirmed: true}, ref, "reviewed saved reference"); err == nil {
 		t.Fatal("accepted review against a changed runtime")
 	}
 	after, err := h.Get(s.ID)
 	if err != nil || !sameSession(after.session, v.session) {
 		t.Fatal("rejected review changed the record", err)
 	}
-	if err := h.Reassociate(sessionApproval{Session: v.session, Observation: &v.Runtime, Confirmed: true}, ref, "reviewed saved reference"); err != nil {
+	if _, err := h.Reassociate(sessionApproval{Session: v.session, Observation: &v.Runtime, Confirmed: true}, ref, "reviewed saved reference"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -169,7 +169,7 @@ func TestReassociateRejectsLaunchInProgress(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lock.Close()
-	if err := h.Reassociate(sessionApproval{Session: s, Confirmed: true}, ref, "reviewed saved reference"); err == nil {
+	if _, err := h.Reassociate(sessionApproval{Session: s, Confirmed: true}, ref, "reviewed saved reference"); err == nil {
 		t.Fatal("accepted review while launch held the session lock")
 	}
 	after, err := getSession(s.ID)
@@ -179,7 +179,7 @@ func TestReassociateRejectsLaunchInProgress(t *testing.T) {
 	if err := lock.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.Reassociate(sessionApproval{Session: s, Confirmed: true}, ref, "reviewed saved reference"); err != nil {
+	if _, err := h.Reassociate(sessionApproval{Session: s, Confirmed: true}, ref, "reviewed saved reference"); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -55,24 +55,28 @@ func TestSessionsIncludeExternalHerdrAgentsWithoutAdopting(t *testing.T) {
 		t.Fatal("external agent adopted")
 	}
 
-	owned := session{ProcessGroup: syscall.Getpgrp(), RunToken: "fixture-owned", ID: "owned", Name: "Recorded", CLI: "codex", HerdrPane: "w1:p3", HerdrSocket: socket, HerdrSocketIdentity: socketIdentity(socket)}
+	owned := session{ProcessGroup: syscall.Getpgrp(), RunToken: "fixture-owned", ID: testSessionID('a'), Name: "Recorded", CLI: "codex", HerdrPane: "w1:p3", HerdrSocket: socket, HerdrSocketIdentity: socketIdentity(socket)}
 	if err := withSessions(func([]session) ([]session, error) { return []session{owned}, nil }); err != nil {
 		t.Fatal(err)
 	}
 	views, err = (harborService{}).List()
-	if err != nil || len(views) != 2 || views[0].ID != "owned" || !views[1].External {
+	if err != nil || len(views) != 2 || views[0].ID != owned.ID || !views[1].External {
 		t.Fatalf("owned pane duplicated: %+v %v", views, err)
 	}
 
 	owned.ProcessGroup = 0
-	withSessions(func([]session) ([]session, error) { return []session{owned}, nil })
+	if err := withSessions(func([]session) ([]session, error) { return []session{owned}, nil }); err != nil {
+		t.Fatal(err)
+	}
 	views, err = (harborService{}).List()
 	if err != nil || len(views) != 2 || !views[1].External {
 		t.Fatalf("exited record claimed new runtime intent: %+v %v", views, err)
 	}
 	owned.ProcessGroup = syscall.Getpgrp()
 	owned.HerdrSocketIdentity = "stale"
-	withSessions(func([]session) ([]session, error) { return []session{owned}, nil })
+	if err := withSessions(func([]session) ([]session, error) { return []session{owned}, nil }); err != nil {
+		t.Fatal(err)
+	}
 	views, err = (harborService{}).List()
 	if err != nil || len(views) != 2 || !views[1].External {
 		t.Fatalf("stale ownership hid external pane: %+v %v", views, err)
@@ -96,7 +100,7 @@ func TestExternalAgentActionsAreReadOnly(t *testing.T) {
 		"history": func() error { return h.DeleteHistory(a, "yes") }, "bind": func() error { return h.Bind(s.ID, "other") },
 		"verify":      func() error { return h.Verify(s, "other", "/project") },
 		"route":       func() error { _, e := h.ObservedRoute(s.ID); return e },
-		"reassociate": func() error { return h.Reassociate(a, herdrIdentity{}, "review") },
+		"reassociate": func() error { _, err := h.Reassociate(a, herdrIdentity{}, "review"); return err },
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := action(); err == nil {

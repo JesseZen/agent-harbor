@@ -1,0 +1,46 @@
+package main
+import("bufio";"context";"encoding/json";"fmt";"os";"path/filepath";"strings";"time";"testing";"golang.org/x/sys/unix")
+func p3ns() int64{var t unix.Timespec;_ = unix.ClockGettime(unix.CLOCK_MONOTONIC,&t);return t.Nano()}
+func p3emit(v map[string]any){v["ns"]=p3ns();b,_:=json.Marshal(v);fmt.Printf("P3LAB %s\n",b)}
+func p3elig(s string){p3emit(map[string]any{"event":"eligible","session":s})}
+type p3input struct{Cmd,ID,Run,Tag,Mode,Pane,Tab string; PID int; Wait bool; Flags,IDs []string}
+func TestIsolatedP3NativeDriver(t *testing.T){
+ if os.Getenv("P3_FIXTURE_DRIVER")!="1" {t.Skip("private isolated harness");return}
+ c:=context.Background();pool:=map[string]*ownedCodexServer{};ss:=map[string]session{};order:=[]string{}
+ env:=os.Environ();root:=os.Getenv("P3_FIXTURE_RUN");bin:=os.Getenv("P3_FIXTURE_BIN");cwd:=os.Getenv("P3_FIXTURE_CWD");cx:=os.Getenv("CODEX_HOME"); hd:=os.Getenv("HERDR_SOCKET_PATH");
+ if root==""||!strings.HasPrefix(root,"@LAB_ROOT@/work/")||!strings.HasPrefix(cx,root+"/")||os.Getuid()!=49423{t.Fatal("isolated synthetic paths and UID required")}
+ bind:=profileBinding{WorkspaceID:"p3lab-space",ProfileID:"p3lab-profile",EnvironmentID:"p3lab-env",Client:"codex"}
+ env=profileProcessEnvironment(env,&bind)
+ pe:=profileClientEnvironment{Binding:bind,Kind:profileIsolated,Home:cx,SQLite:os.Getenv("CODEX_SQLITE_HOME"),Runtime:filepath.Join(root,"xdgr"),Environment:env,Executable:true}
+ defer func(){for _,id:=range order{if v:=pool[id];v!=nil {v.Close()}}}()
+ dec:=json.NewDecoder(bufio.NewReader(os.Stdin));p3emit(map[string]any{"event":"ready"})
+ for {var q p3input;if dec.Decode(&q)!=nil{return};resp:=map[string]any{"event":"result","cmd":q.Cmd,"ok":true};var err error
+ switch q.Cmd{
+ case "create":
+  token:=q.Run; e:=replaceEnvironment(env,map[string]*string{"AGENT_HARBOR_SESSION_ID":&q.ID,"AH_SESSION_RUN_TOKEN":&token})
+  s:=session{ID:q.ID,Name:q.ID,RunToken:token,Profile:&bind,CLI:"codex",Mode:"local",Started:true,WorkingDirectory:cwd,CodexHome:cx,RunnerPID:os.Getpid(),HerdrSocket:hd,HerdrSocketIdentity:socketIdentity(hd),HerdrPane:q.Pane,HerdrTab:q.Tab}
+  begin:=p3ns();var h *ownedCodexServer
+  h,err=codexServerForRun(s,pe,bin,q.Flags,e,token,q.Wait);resp["admit_ns"]=p3ns()-begin
+  if err==nil{
+   s.CodexServerPID=h.pid;s.CodexServerSocket=h.socket;s.CodexServerSocketID=h.socketID;s.CodexPoolGeneration=h.poolGeneration;s.CodexPoolDirectory=h.poolDirectory;s.CodexPoolProbe=h.poolProbe
+   pool[q.ID]=h;ss[q.ID]=s;order=append(order,q.ID);target:=h.poolTarget;if target==""{target=h.socket};resp["target"]=target;resp["server_socket"]=h.socket;resp["server_pid"]=h.pid;resp["gen"]=h.poolGeneration;resp["socket_identity"]=h.socketID;resp["probe"]=h.poolProbe
+  }
+ case "bind":
+  s:=ss[q.ID];h:=pool[q.ID];if h==nil||q.PID<=1{err=fmt.Errorf("unknown fixture member or pid");break};h.bindPoolClient(q.PID);s.ProcessGroup=q.PID;ss[q.ID]=s
+ case "verify":s:=ss[q.ID];resp["verified"]=verifyCodexServer(s)
+ case "receipt":s:=ss[q.ID];ctx,cancel:=context.WithTimeout(c,time.Second);err=verifyLoadedCodexThread(ctx,s,q.Tag);cancel()
+ case "members":x:=[]session{};for _,id:=range q.IDs{x=append(x,ss[id])};resp["members_verified"]=verifyCodexPoolMembers(x)
+ case "registry":
+  a,e:=readCodexAuthFile(filepath.Join(cx,"auth.json"));if e!=nil{err=e;break};reg,e:=readCodexAccountRegistry(cx); if e!=nil{err=e;break};if err=reg.sync(cx,a);err==nil{reg.setActive(a.row.Key);err=reg.save(cx)};resp["known"]=len(reg.Accounts);resp["synthetic_id"]=a.row.Key
+ case "switch":
+  x:=[]session{};for _,id:=range q.IDs{x=append(x,ss[id])};scope:=profileClientScope{Environment:pe,Sessions:x}
+  req:=codexAccountRequest{Profile:bind,Action:"switch",Selected:"u-"+q.Tag+"::fixture-"+q.Tag}; var r profileAccountResult
+  p3emit(map[string]any{"event":"switch_start","tag":q.Tag});before:=p3ns()
+  err=switchProfileCodexLogin(c,scope,req,&r,cwd);resp["elapsed_ns"]=p3ns()-before;resp["state"]=r.State;resp["outcomes"]=r.Sessions
+ case "drop": if h:=pool[q.ID];h!=nil {h.Close();delete(pool,q.ID);delete(ss,q.ID)}
+ case "exit":p3emit(resp);return
+ default: err=fmt.Errorf("unknown fixture operation")
+ }
+ if err!=nil {resp["ok"]=false;resp["err"]=err.Error()};p3emit(resp)
+ }
+}

@@ -360,6 +360,19 @@ printf 'update diagnostic\n' >&2
 		t.Fatalf("remote update error: %q %q %v", outText, stderr, err)
 	}
 
+	t.Run("restore reads password through the server wrapper", func(t *testing.T) {
+		cmd := command(t.Context(), `["restore","--dry-run","--password-stdin"]`)
+		cmd.Stdin = strings.NewReader("fixture-line-one\nfixture-line-two\n")
+		wire, err := cmd.Output()
+		var stdout, stderr bytes.Buffer
+		framed, _, protocolErr := demuxRemoteOutput(bytes.NewReader(wire), &stdout, &stderr)
+		if err == nil || !framed || protocolErr != nil || stdout.Len() != 0 ||
+			!strings.Contains(stderr.String(), "repository password must be a non-empty single line") ||
+			strings.Contains(stderr.String(), "fixture-line") {
+			t.Fatal("server wrapper did not deliver the password privately to restore")
+		}
+	})
+
 	t.Run("inherited stderr", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()

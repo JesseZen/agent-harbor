@@ -219,57 +219,83 @@ func sessionRowCollapsible(groupID string, s sessionView) bool {
 }
 
 func foldSessionGroup(g sessionGroup, expanded, filtering bool, keepID string) sessionDisplayGroup {
-	if filtering || (g.ID != "active" && g.ID != "stopped") {
-		rows := make([]sessionRow, len(g.Sessions))
-		for i, s := range g.Sessions {
-			rows[i] = sessionRow{Kind: sessionRowItem, GroupID: g.ID, GroupTitle: g.Title, View: s}
-		}
-		return sessionDisplayGroup{ID: g.ID, Title: g.Title, Meta: g.Meta, Rows: rows}
-	}
-	collapsible := 0
-	head := make([]sessionView, 0, len(g.Sessions))
-	tail := make([]sessionView, 0)
-	for _, s := range g.Sessions {
-		if !sessionRowCollapsible(g.ID, s) {
-			head = append(head, s)
-			continue
-		}
-		if collapsible < groupCollapseLimit {
-			collapsible++
-			head = append(head, s)
-			continue
-		}
-		if !expanded && keepID != "" && s.ID == keepID {
-			head = append(head, s)
-			continue
-		}
-		tail = append(tail, s)
-	}
-	rows := make([]sessionRow, 0, len(head)+len(tail)+1)
-	for _, s := range head {
-		rows = append(rows, sessionRow{Kind: sessionRowItem, GroupID: g.ID, GroupTitle: g.Title, View: s})
-	}
-	hasToggle := len(tail) > 0
-	if hasToggle {
-		rows = append(rows, sessionRow{
-			Kind:       sessionRowToggle,
-			GroupID:    g.ID,
-			GroupTitle: g.Title,
-			Expanded:   expanded,
-			Hidden:     len(tail),
-		})
+	return foldSessionRefs(g.ID, g.Title, g.Meta, len(g.Sessions), func(i int) *sessionView { return &g.Sessions[i] }, expanded, filtering, keepID, false)
+}
+
+// Folding reorders records only by reference: non-collapsible/pinned rows and
+// the first five collapsible rows form the head; the tail follows a toggle.
+func foldSessionRefs(id, title, meta string, n int, at func(int) *sessionView, expanded, filtering bool, keepID string, forestRoot bool) sessionDisplayGroup {
+	g := sessionDisplayGroup{ID: id, Title: title, Meta: meta}
+	fold := !filtering && (id == "active" || id == "stopped")
+	capacity := n
+	if fold {
 		if expanded {
-			for _, s := range tail {
-				rows = append(rows, sessionRow{Kind: sessionRowItem, GroupID: g.ID, GroupTitle: g.Title, View: s})
+			capacity++
+		} else {
+			capacity = min(capacity, groupCollapseLimit+1)
+		}
+	}
+	g.Rows = make([]sessionRow, 0, capacity)
+	item := func(v *sessionView) {
+		g.Rows = append(g.Rows, sessionRow{Kind: sessionRowItem, GroupID: id, GroupTitle: title, View: *v, Tree: sessionTreeMeta{IsLastChild: forestRoot}})
+	}
+	nColl, hidden := 0, 0
+	var tail []int
+	for i := 0; i < n; i++ {
+		v := at(i)
+		if fold && sessionRowCollapsible(id, *v) {
+			nColl++
+			if nColl > groupCollapseLimit && (expanded || keepID == "" || v.ID != keepID) {
+				hidden++
+				if expanded {
+					tail = append(tail, i)
+				}
+				continue
 			}
 		}
+		item(v)
 	}
-	return sessionDisplayGroup{
-		ID:        g.ID,
-		Title:     g.Title,
-		Meta:      g.Meta,
-		Expanded:  hasToggle && expanded,
-		HasToggle: hasToggle,
-		Rows:      rows,
+	if hidden > 0 {
+		g.HasToggle, g.Expanded = true, expanded
+		g.Rows = append(g.Rows, sessionRow{Kind: sessionRowToggle, GroupID: id, GroupTitle: title, Expanded: expanded, Hidden: hidden})
+		for _, i := range tail {
+			item(at(i))
+		}
 	}
+	return g
+}
+
+// A forest with no parent links is three stable status partitions, not a graph.
+// Keep only indices while partitioning; each visible record is copied once to
+// its semantic row. Preserve the legacy root metadata even in non-tree mode.
+func parentlessSessionGroups(scoped []sessionView, expanded map[string]bool, keepID string) []sessionDisplayGroup {
+	var bands [3]struct{ pins, normal []int }
+	for i := range scoped {
+		v := &scoped[i]
+		band := 1
+		if v.External {
+			band = 2
+		} else if isActiveSessionView(*v) {
+			band = 0
+		}
+		if !v.External && v.Pinned {
+			bands[band].pins = append(bands[band].pins, i)
+		} else {
+			bands[band].normal = append(bands[band].normal, i)
+		}
+	}
+	out := make([]sessionDisplayGroup, 0, len(bands))
+	for i, b := range bands {
+		order := b.normal
+		if len(b.pins) > 0 {
+			order = append(b.pins, b.normal...)
+		}
+		if len(order) == 0 {
+			continue
+		}
+		id := [...]string{"active", "stopped", "external"}[i]
+		title := [...]string{"Active", "Stopped", "External"}[i]
+		out = append(out, foldSessionRefs(id, title, strconv.Itoa(len(order)), len(order), func(j int) *sessionView { return &scoped[order[j]] }, expanded[id], false, keepID, i != 2))
+	}
+	return out
 }

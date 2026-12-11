@@ -16,6 +16,7 @@ Native packages are published on [GitHub Releases](https://github.com/JesseZen/a
 for macOS arm64 and Linux arm64/amd64. Selected releases may also include a
 macOS Intel package. These development candidates include patched Herdr and
 Magpie. Install the Codex CLI separately (native or official npm installation).
+Harbor uses [unmodified agent clients and their App Servers](docs/herdr-integration.md#stock-agent-client-boundary).
 Linux requires glibc 2.39+ (for example Ubuntu 24.04); Alpine/musl is not supported
 by these packages. macOS packages are not Apple notarized.
 
@@ -135,6 +136,7 @@ Start here when working on the project:
 - [Codex and Magpie architecture](docs/magpie-codex-architecture.md) and [coordination spec](docs/magpie-codex-coordination-spec.md): login-preserving integration targets and the boundaries for the development candidate. The Magpie caller-only patch and account refresh are experimental and are not upstream releases.
 - [Profile service contract](docs/profile-contract.md): workspace identity, scoped client environments, shared Magpie boundaries and current acceptance limits.
 - [Herdr integration](docs/herdr-integration.md): the upstream boundary and candidate recovery patch.
+- [Sessions workbench](docs/sessions-workbench.md): layout presets, shared filters and organization, read-only preview and reviewed record removal.
 - [Remote workspaces](docs/remote-workspaces.md): native Herdr machine connections and server-owned Harbor sessions.
 - [Development candidate guide](bridge/PACKAGE-README.md): packaging and usage of the candidate.
 - [Acceptance guide](bridge/tests/README.md): tests and isolated runtime acceptance.

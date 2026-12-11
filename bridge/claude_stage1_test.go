@@ -391,7 +391,7 @@ func TestClaudeEnvironmentEvidenceAndProcessMatch(t *testing.T) {
 		!reflect.DeepEqual(evidence.ConnectionEnv, wantConnectionEnv) {
 		t.Fatalf("unexpected Claude evidence: %+v", evidence)
 	}
-	raw, err := os.ReadFile(filepath.Join(f.state, "sessions.json"))
+	raw, err := os.ReadFile(workspaceStatePath(f.state))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -675,6 +675,9 @@ func TestClaudeSessionStartMatcherCoversRecoveryAndSwitches(t *testing.T) {
 		{"start|res|cle", false},
 		{"[", false},
 		{"startup|resume|clear", true},
+		{"startup, resume | clear, non-session", true},
+		{"startup | resume | clear", true},
+		{"startup, resume | clear-reset", false},
 		{"", true},
 		{"*", true},
 		{"clear, startup , resume, compact", true},
@@ -1106,6 +1109,10 @@ func TestClaudeRecoveryFingerprintAndConnectionSummary(t *testing.T) {
 		{"CLAUDE_CODE_USE_BEDROCK", "1"},
 		{"CLAUDE_CODE_USE_VERTEX", "1"},
 		{"CLAUDE_CODE_USE_FOUNDRY", "1"},
+		{"CLAUDE_CODE_USE_ANTHROPIC_AWS", "1"},
+		{"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", "1"},
+		{"CLAUDE_CODE_USE_MANTLE", "1"},
+		{"ANTHROPIC_CUSTOM_HEADERS", "private-route-marker"},
 		{"ANTHROPIC_MODEL", "different"},
 		{"ANTHROPIC_DEFAULT_OPUS_MODEL", "different"},
 		{"HTTP_PROXY", "http://user:other-proxy-secret@localhost:8081"},
@@ -1271,7 +1278,7 @@ func TestClaudeCandidateIdentityStateMachine(t *testing.T) {
 			}
 
 			warmFixtureExecutable(t, f.herdr, "pane", "get", s.HerdrPane)
-			activate, finish := candidateIdentityCapture(s.ID, s.RunToken, claudeClient, initial, false)
+			activate, finish := candidateIdentityCaptureWithReader(s.ID, s.RunToken, claudeClient, initial, false, fixturePaneIdentity)
 			activate()
 			defer func() {
 				if finish != nil {

@@ -5,7 +5,8 @@
   "patches": [
     "docs/herdr-resume-command.patch",
     "docs/herdr-remote-executable.patch",
-    "docs/herdr-ui-polish.patch"
+    "docs/herdr-ui-polish.patch",
+    "docs/herdr-codex-program-status.patch"
   ],
   "targets": {
     "linux-amd64": "ubuntu-22.04",

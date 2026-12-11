@@ -30,32 +30,34 @@ const showUsageText = `usage: show [--json] SESSION_ID
   -h, --help   show this help`
 
 type sessionSummary struct {
-	ID               string     `json:"id"`
-	Name             string     `json:"name"`
-	CLI              string     `json:"cli"`
-	Mode             string     `json:"mode"`
-	Profile          string     `json:"profile,omitempty"`
-	ProfileID        string     `json:"profile_id,omitempty"`
-	WorkingDirectory string     `json:"working_directory"`
-	ParentID         string     `json:"parent_session_id,omitempty"`
-	RootID           string     `json:"root_session_id,omitempty"`
-	Role             string     `json:"role,omitempty"`
-	Running          bool       `json:"running"`
-	External         bool       `json:"external,omitempty"`
-	Archived         bool       `json:"archived,omitempty"`
-	Status           string     `json:"status"`
-	AgentStatus      string     `json:"agent_status,omitempty"`
-	Health           string     `json:"health"`
-	Reason           string     `json:"reason,omitempty"`
-	DiscoveryWarning string     `json:"discovery_warning,omitempty"`
-	HerdrPane        string     `json:"herdr_pane,omitempty"`
-	HerdrTab         string     `json:"herdr_tab,omitempty"`
-	ConversationID   string     `json:"conversation_id,omitempty"`
-	ConflictingID    string     `json:"conflicting_id,omitempty"`
-	Model            string     `json:"model,omitempty"`
-	QuotaExhausted   bool       `json:"quota_exhausted,omitempty"`
-	Rem5h            *float64   `json:"rem_5h,omitempty"`
-	LastActivityAt   *time.Time `json:"last_activity_at,omitempty"`
+	ID                string     `json:"id"`
+	Name              string     `json:"name"`
+	CLI               string     `json:"cli"`
+	Mode              string     `json:"mode"`
+	Profile           string     `json:"profile,omitempty"`
+	ProfileID         string     `json:"profile_id,omitempty"`
+	WorkingDirectory  string     `json:"working_directory"`
+	ParentID          string     `json:"parent_session_id,omitempty"`
+	RootID            string     `json:"root_session_id,omitempty"`
+	Role              string     `json:"role,omitempty"`
+	Running           bool       `json:"running"`
+	External          bool       `json:"external,omitempty"`
+	Archived          bool       `json:"archived,omitempty"`
+	Status            string     `json:"status"`
+	AgentStatus       string     `json:"agent_status,omitempty"`
+	Health            string     `json:"health"`
+	Reason            string     `json:"reason,omitempty"`
+	DiscoveryWarning  string     `json:"discovery_warning,omitempty"`
+	HerdrPane         string     `json:"herdr_pane,omitempty"`
+	HerdrTab          string     `json:"herdr_tab,omitempty"`
+	ConversationID    string     `json:"conversation_id,omitempty"`
+	ConflictingID     string     `json:"conflicting_id,omitempty"`
+	Model             string     `json:"model,omitempty"`
+	QuotaExhausted    bool       `json:"quota_exhausted,omitempty"`
+	Rem5h             *float64   `json:"rem_5h,omitempty"`
+	CreatedAt         time.Time  `json:"created_at,omitzero"`
+	LastActivityAt    *time.Time `json:"last_activity_at,omitempty"`
+	MetadataUpdatedAt *time.Time `json:"metadata_updated_at,omitempty"`
 }
 
 func sessionDisplayModel(v sessionView) string {
@@ -136,32 +138,34 @@ func buildSessionSummary(v sessionView) sessionSummary {
 		prof = profileLabel(v.Profile)
 	}
 	return sessionSummary{
-		ID:               v.ID,
-		Name:             v.Name,
-		CLI:              v.CLI,
-		Mode:             v.Mode,
-		Profile:          prof,
-		ProfileID:        profileID,
-		WorkingDirectory: v.WorkingDirectory,
-		ParentID:         v.ParentID,
-		RootID:           v.RootID,
-		Role:             v.Role,
-		Running:          v.Running,
-		External:         v.External,
-		Archived:         v.Archived,
-		Status:           v.Status,
-		AgentStatus:      v.Runtime.Activity,
-		Health:           health,
-		Reason:           v.Reason,
-		DiscoveryWarning: v.DiscoveryWarning,
-		HerdrPane:        sessionDisplayPane(v),
-		HerdrTab:         v.HerdrTab,
-		ConversationID:   sessionConversationID(v.session),
-		ConflictingID:    conflictID,
-		Model:            sessionDisplayModel(v),
-		QuotaExhausted:   exhausted,
-		Rem5h:            rem5h,
-		LastActivityAt:   v.LastActivityAt,
+		ID:                v.ID,
+		Name:              v.Name,
+		CLI:               v.CLI,
+		Mode:              v.Mode,
+		Profile:           prof,
+		ProfileID:         profileID,
+		WorkingDirectory:  v.WorkingDirectory,
+		ParentID:          v.ParentID,
+		RootID:            v.RootID,
+		Role:              v.Role,
+		Running:           v.Running,
+		External:          v.External,
+		Archived:          v.Archived,
+		Status:            v.Status,
+		AgentStatus:       v.Runtime.Activity,
+		Health:            health,
+		Reason:            v.Reason,
+		DiscoveryWarning:  v.DiscoveryWarning,
+		HerdrPane:         sessionDisplayPane(v),
+		HerdrTab:          v.HerdrTab,
+		ConversationID:    sessionConversationID(v.session),
+		ConflictingID:     conflictID,
+		Model:             sessionDisplayModel(v),
+		QuotaExhausted:    exhausted,
+		Rem5h:             rem5h,
+		CreatedAt:         v.CreatedAt,
+		LastActivityAt:    v.LastActivityAt,
+		MetadataUpdatedAt: v.MetadataUpdatedAt,
 	}
 }
 
@@ -268,13 +272,18 @@ func runSessionsCommand(args []string, stdout io.Writer) error {
 		sessions []sessionView
 		err      error
 	)
-	if real, ok := appService.(harborService); ok {
+	if real, ok := appService.(interface {
+		listFiltered(context.Context, sessionListFilter) ([]sessionView, error)
+	}); ok {
 		sessions, err = real.listFiltered(context.Background(), filter)
 	} else {
 		sessions, err = listFilteredFallback(filter)
 	}
 	if err != nil {
 		return err
+	}
+	for i := range sessions {
+		sessions[i] = presentSessionIdentity(sessions[i])
 	}
 	if jsonOutput {
 		if fullOutput {
@@ -373,10 +382,15 @@ func runShowCommand(args []string, stdout io.Writer) error {
 	if !validID(id) && !strings.HasPrefix(id, "external:") {
 		return errors.New("invalid session ID")
 	}
-	view, err := appService.Get(id)
+	read := appService.Get
+	if workspace, ok := appService.(workspaceAppService); ok {
+		read = workspace.sessionForShow
+	}
+	view, err := read(id)
 	if err != nil {
 		return err
 	}
+	view = presentSessionIdentity(view)
 	if !view.External && view.Reason == "" && (view.Health == "" || view.Health == "not_checked") {
 		view.Health = "ready"
 	}
@@ -384,6 +398,25 @@ func runShowCommand(args []string, stdout io.Writer) error {
 		return json.NewEncoder(stdout).Encode(view)
 	}
 	return writeSessionShowText(stdout, view)
+}
+
+// Project verification for CLI output without changing user history. The
+// workspace service and the TUI still use the original record for approvals.
+func presentSessionIdentity(view sessionView) sessionView {
+	if !retiredCodexIdentity(view.session) {
+		return view
+	}
+	view.Health, view.Recovery, view.Reason = "needs_review", "needs_review", retiredCodexIdentityWarning
+	view.Runtime.Associated = false
+	if view.Conversation != nil {
+		c := *view.Conversation
+		c.Provenance = "retired-experiment"
+		if c.Status == "observed" {
+			c.Status = "initial_unverified"
+		}
+		view.Conversation = &c
+	}
+	return view
 }
 
 func writeSessionShowText(w io.Writer, v sessionView) error {
@@ -437,7 +470,11 @@ func writeSessionShowText(w io.Writer, v sessionView) error {
 		fmt.Fprintf(w, "  Activity     %s\n", v.Runtime.Activity)
 	}
 	if v.Runtime.Reference != nil && v.Runtime.Reference.Value != "" {
-		fmt.Fprintf(w, "  Live ID      %s\n", v.Runtime.Reference.Value)
+		label := "Live ID"
+		if retiredCodexIdentity(v.session) && !v.Runtime.Associated {
+			label = "Reported ID"
+		}
+		fmt.Fprintf(w, "  %-12s %s\n", label, v.Runtime.Reference.Value)
 	}
 	if v.DiscoveryWarning != "" {
 		fmt.Fprintf(w, "  Warning      %s\n", v.DiscoveryWarning)

@@ -26,10 +26,17 @@ type motionTick uint64
 
 func (m *harborModel) syncMotion(visible bool) tea.Cmd {
 	active := false
-	if visible && !colorOff() && !asciiUI() && os.Getenv("AGENT_HARBOR_REDUCED_MOTION") != "1" {
+	if visible && !colorOff() && !asciiUI() && os.Getenv("AGENT_HARBOR_REDUCED_MOTION") != "1" && m.mayHaveWorkingSession() {
 		geometry := m.sessionGeometry()
-		entries, _, start := m.sessionListPlan(geometry)
-		for _, entry := range entries {
+		var p sessionListIndex
+		if shape := m.currentStructure(); shape != nil {
+			p = shape.plan(m.sessions, m.cursor, geometry.row)
+		} else {
+			p = newSessionListIndex(m.sessionDisplayGroups(), m.cursor, geometry.row)
+		}
+		start := p.scroll(*m, geometry)
+		for i := p.slotAtLine(start); i < p.slots && p.line(i) < start+geometry.body; i++ {
+			entry := p.entry(i)
 			if !entry.isHeader && !entry.isToggle && entry.top >= start && entry.top+geometry.row <= start+geometry.body && sessionWord(entry.view) == "Working" {
 				active = true
 				break
@@ -56,6 +63,34 @@ func (m *harborModel) syncMotion(visible bool) tea.Cmd {
 	clock.now = clock.start
 	clock.generation++
 	return waitView(clock.ctx, 90*time.Millisecond, motionTick(clock.generation))
+}
+
+// A working row must come from an input row in the built-in grouping.
+// A custom grouper may synthesize rows, so it always takes the precise
+// viewport check. A positive here is only a hint, never proof of visibility.
+func (m harborModel) mayHaveWorkingSession() bool {
+	if s := m.currentStructure(); s != nil {
+		return s.working
+	}
+	if m.sessionFrameGroups != nil {
+		for _, group := range *m.sessionFrameGroups {
+			for i := range group.Rows {
+				if group.Rows[i].Kind == sessionRowItem && sessionWord(group.Rows[i].View) == "Working" {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if m.grouper != nil {
+		return true
+	}
+	for i := range m.sessions {
+		if sessionWord(m.sessions[i]) == "Working" {
+			return true
+		}
+	}
+	return false
 }
 
 func (m harborModel) motionFrame(msg motionTick) (tea.Model, tea.Cmd) {
@@ -160,14 +195,18 @@ func (m harborModel) sessionIndicator(s sessionView, row uiRowStyle, showWord bo
 	return icon, letters.String()
 }
 
-func (m harborModel) sessionSuffixes(entries []sessionListEntry) map[string]string {
-	groups := make(map[string][]sessionView)
-	for _, entry := range entries {
-		if !entry.isHeader && !entry.isToggle {
-			name := cleanUI(entry.view.Name)
-			groups[name] = append(groups[name], entry.view)
+func (m harborModel) groupSuffixes(bands []sessionDisplayGroup) map[string]string {
+	groups := make(map[string][]*sessionView)
+	for i := range bands {
+		for j := range bands[i].Rows {
+			r := &bands[i].Rows[j]
+			if r.Kind == sessionRowItem {
+				name := cleanUI(r.View.Name)
+				groups[name] = append(groups[name], &r.View)
+			}
 		}
 	}
+
 	result := make(map[string]string)
 	for _, group := range groups {
 		if len(group) < 2 {
@@ -651,7 +690,7 @@ func (m harborModel) previewPane(row sessionRow, g sessionGeometry) ([]string, i
 	lines := m.previewPaneHeader(row, g)
 	height := g.body - len(lines) - 1
 	view := row.View
-	target, reason := targetForPreview(view)
+	target, reason := m.presentationPreviewTarget(view)
 	screen := m.preview.frame
 	showingStopped := false
 	if reason == "" {
@@ -665,7 +704,7 @@ func (m harborModel) previewPane(row sessionRow, g sessionGeometry) ([]string, i
 				reason = "Loading terminal…"
 			}
 		}
-	} else if stoppedTarget, ok := stoppedTargetForPreview(view); ok && m.preview.stoppedTarget == stoppedTarget && len(screen.lines) > 0 && !screen.capturedAt.IsZero() {
+	} else if stoppedTarget, ok := m.presentationStoppedTarget(view); ok && m.preview.stoppedTarget == stoppedTarget && len(screen.lines) > 0 && !screen.capturedAt.IsZero() {
 		reason = ""
 		showingStopped = true
 	}

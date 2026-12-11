@@ -58,6 +58,10 @@ func TestBridgeProcess(t *testing.T) {
 	if os.Getenv("BRIDGE_TEST_ONBOARDING") != "1" {
 		onboardingAppService = &fakeOnboardingService{report: onboardingReport{Ready: true}}
 	}
+	if os.Getenv("BRIDGE_TEST_WORKSPACE_API") == "1" {
+		appService = workspaceAppService{}
+	}
+	readRunPaneIdentity = fixturePaneIdentity
 	os.Exit(main1(os.Args[3:]))
 }
 

@@ -122,6 +122,7 @@ func backupCommand(args []string) error {
 		credentials := flags.Bool("include-credentials", false, "Include file-backed credentials")
 		projects := flags.Bool("include-projects", true, "Include filtered project files")
 		allow := flags.Bool("allow-new-writer", false, "Authorize this workspace to write to the repository")
+		isolated := flags.Bool("isolated-s3", false, "Use a dedicated S3 prefix for this workspace instance")
 		run = func() (any, string, error) {
 			if repository.repo == "" {
 				return nil, "", errors.New("--repo is required")
@@ -131,7 +132,7 @@ func backupCommand(args []string) error {
 				return nil, "", err
 			}
 			req := backupInitRequest{
-				Repository: repository.repo, PasswordFile: repository.passwordFile,
+				Repository: repository.repo, PasswordFile: repository.passwordFile, IsolatedS3: *isolated,
 				PasswordFromStdin: password, RcloneConfig: repository.rcloneConfig,
 				ScheduleMinutes: *schedule, IncludeCredentials: *credentials, AllowNewWriter: *allow,
 				backendEnv: changes,
@@ -159,10 +160,18 @@ func backupCommand(args []string) error {
 		flags.Var(&tags, "tag", "Add a snapshot tag (repeatable)")
 		prune := flags.Bool("prune", false, "Apply retention after the snapshot completes")
 		allow := flags.Bool("allow-new-writer", false, "Authorize this workspace to write to the repository")
+		operation := flags.String("operation-id", "", "Run or rejoin a durable isolated S3 backup operation")
+		detach := flags.Bool("detach", false, "Return the durable operation without waiting for the backup")
 		run = func() (any, string, error) {
-			result, err := service.BackupRun(ctx, backupRunOptions{
+			result, job, err := runManualWorkspaceBackup(ctx, backupRunOptions{
 				Trigger: backupTriggerManual, ExtraTags: tags, Prune: *prune, AllowNewWriter: *allow,
-			})
+			}, *operation, *detach)
+			if *detach {
+				if err != nil {
+					return nil, "", err
+				}
+				return job, fmt.Sprintf("Backup operation %s (%s)\n", job.OperationID, job.Phase), nil
+			}
 			if *allow && result.SnapshotID != "" {
 				if root, rootErr := bridgeHome(); rootErr == nil {
 					if cfg, cfgErr := backupConfigRequired(root); cfgErr == nil {
@@ -191,6 +200,7 @@ func backupCommand(args []string) error {
 		backupOCITokenFileFlag(flags, func(path string) { tokenFile = path })
 		limit := flags.Int("limit", 0, "Maximum number of snapshots (0 lists all)")
 		raw := flags.Bool("all-raw", false, "Include incomplete and non-Harbor snapshots")
+		history := flags.Bool("workspace-history", false, "List completed checkpoints across instances of an isolated S3 workspace")
 		run = func() (any, string, error) {
 			password, err := repository.password()
 			if err != nil {
@@ -198,7 +208,7 @@ func backupCommand(args []string) error {
 			}
 			snapshots, err := service.BackupSnapshots(ctx, backupListOptions{
 				Repository: repository.repo, PasswordFile: repository.passwordFile, PasswordFromStdin: password,
-				RcloneConfig: repository.rcloneConfig, Limit: *limit, IncludeIncomplete: *raw,
+				RcloneConfig: repository.rcloneConfig, Limit: *limit, IncludeIncomplete: *raw, WorkspaceHistory: *history,
 				OCITokenFile: tokenFile,
 			})
 			var out strings.Builder
@@ -207,7 +217,11 @@ func backupCommand(args []string) error {
 				if !snapshot.Complete {
 					state = "incomplete"
 				}
-				fmt.Fprintf(&out, "%s  %s  %s  %s\n", snapshot.ShortID, snapshot.Time.Local().Format(time.RFC3339), state, snapshot.Trigger)
+				fmt.Fprintf(&out, "%s  %s  %s  %s", snapshot.ShortID, snapshot.Time.Local().Format(time.RFC3339), state, snapshot.Trigger)
+				if snapshot.Repository != "" {
+					fmt.Fprintf(&out, "  %s", snapshot.Repository)
+				}
+				out.WriteByte('\n')
 			}
 			if len(snapshots) == 0 {
 				out.WriteString("No snapshots found.\n")
@@ -228,9 +242,30 @@ func backupCommand(args []string) error {
 	case "replace-rollback":
 		jobID := flags.String("job-id", "", "Completed replacement job ID whose prior-state archive should be restored")
 		yes := flags.Bool("yes", false, "Confirm stopping reviewed sessions and restoring the archive")
+		operation := flags.String("operation-id", "", "Submit or rejoin the archive restore with this operation ID")
 		run = func() (any, string, error) {
 			if *jobID == "" {
 				return nil, "", errors.New("--job-id is required")
+			}
+			if *operation != "" {
+				if !*yes || !validID(*operation) {
+					return nil, "", errors.New("--operation-id requires 32 lowercase hexadecimal characters and --yes")
+				}
+				root, err := bridgeHome()
+				if err != nil {
+					return nil, "", err
+				}
+				existing, err := readBackupReplaceJob(root, *operation)
+				if err == nil {
+					if existing.Request.RollbackArchiveJobID != *jobID {
+						return nil, "", errors.New("restore operation ID already belongs to a different request")
+					}
+					job, err := workspaceReplacementStatus(ctx, *operation)
+					return job, fmt.Sprintf("Workspace rollback job %s is %s.\n", *operation, job.Status), err
+				}
+				if !errors.Is(err, errRestoreOperationNotFound) {
+					return nil, "", err
+				}
 			}
 			plan, err := service.RestoreReplacementArchive(ctx, *jobID, "", "", nil, false, false)
 			if err != nil {
@@ -239,10 +274,11 @@ func backupCommand(args []string) error {
 			if !*yes {
 				return plan, formatReplacementRollbackPreview(plan) + "Pass --yes to start this server-side rollback.\n", nil
 			}
-			request := backupReplaceRequest{RollbackArchiveJobID: *jobID, SnapshotID: plan.SnapshotID,
+			request := backupReplaceRequest{JobID: *operation, RollbackArchiveJobID: *jobID, SnapshotID: plan.SnapshotID,
+				Repository:        plan.Repository,
 				TargetWorkspaceID: plan.TargetWorkspaceID, ExpectedStopSessionIDs: restoreSessionIDs(plan.StopSessions),
 				StopManagedMagpie: plan.StopManagedMagpie}
-			rollbackJob, err := startBackupReplaceJob(request)
+			rollbackJob, err := submitBackupReplacement(ctx, request)
 			if err != nil {
 				return rollbackJob, "", err
 			}

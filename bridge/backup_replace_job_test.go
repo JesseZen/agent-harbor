@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -25,45 +28,55 @@ func TestBackupReplaceJobPersistsBeforeLaunchingAndCanBeReadAgain(t *testing.T) 
 	}
 	request := backupReplaceRequest{
 		SnapshotID: restoreFixtureSnapshot, TargetWorkspaceID: restoreFixtureWorkspace,
+		Repository:             cfg.Repository,
 		ExpectedStopSessionIDs: []string{},
 	}
-	oldLauncher := launchBackupReplaceWorker
-	t.Cleanup(func() { launchBackupReplaceWorker = oldLauncher })
-	launched := false
-	launchBackupReplaceWorker = func(workerRoot, jobID string, _ *os.File) error {
-		launched = true
-		job, err := readBackupReplaceJob(workerRoot, jobID)
-		if err != nil || job.Status != backupReplaceJobRunning || job.Request.SnapshotID != request.SnapshotID || job.Request.TargetWorkspaceID != request.TargetWorkspaceID {
-			t.Fatalf("worker started before its request was persisted: %+v, %v", job, err)
+	request.JobID = strings.Repeat("9", 32)
+	originalCommand := detachedRestoreCommand
+	t.Cleanup(func() { detachedRestoreCommand = originalCommand })
+	var launched atomic.Int32
+	req := freshRestoreRequest{
+		Mode: restoreReplace, OperationID: request.JobID, Replacement: &request,
+		SnapshotID: request.SnapshotID, ExpectedWorkspaceID: &request.TargetWorkspaceID,
+		Repository: cfg.Repository, PasswordFromStdin: []byte("fixture"),
+	}
+	detachedRestoreCommand = func(_ string, _ ...string) *exec.Cmd {
+		launched.Add(1)
+		job, err := findFreshRestoreJob(root, request.JobID)
+		if err != nil || job.Phase != freshRestoreChecking ||
+			job.Request.SnapshotID != request.SnapshotID || job.TargetWorkspaceID != request.TargetWorkspaceID {
+			t.Errorf("worker started before its request was persisted: %+v, %v", job, err)
 		}
-		held, err := restoreFileLockHeld(backupReplaceJobLockPath(workerRoot))
-		if err != nil || !held {
-			t.Fatalf("worker lease was not acquired before launch: %t, %v", held, err)
+		if held, err := restoreFileLockHeld(freshRestoreJobLockPath(root)); err != nil || !held {
+			t.Errorf("workspace worker lease was not acquired before launch: %t, %v", held, err)
 		}
-		if _, err := startBackupReplaceJob(request); err == nil || !strings.Contains(err.Error(), "already running") {
-			t.Fatalf("overlapping replacement was accepted: %v", err)
+		competing := request
+		competing.JobID = strings.Repeat("e", 32)
+		other := req
+		other.OperationID, other.Replacement = competing.JobID, &competing
+		if _, err := (harborService{}).StartFreshRestore(other); !errors.Is(err, errFreshRestoreBusy) {
+			t.Errorf("overlapping replacement was accepted: %v", err)
 		}
-		return nil
+		return exec.Command("/bin/sh", "-c", "cat >/dev/null")
 	}
-	job, err := startBackupReplaceJob(request)
-	if err != nil || !launched || job.Status != backupReplaceJobRunning || job.Request.JobID == "" {
-		t.Fatalf("replacement job did not launch with a durable ID: %+v, launched=%t, err=%v", job, launched, err)
+	started, err := (harborService{}).StartFreshRestore(req)
+	if err != nil || started.JobID != request.JobID || started.Attempt != 1 {
+		t.Fatalf("replacement job did not launch with a durable ID: %+v / %v", started, err)
 	}
-	settled, err := (harborBackupUIController{}).ReplaceJob(context.Background(), job.Request.JobID)
-	if err != nil || settled.Status != backupReplaceJobRecovered || !strings.Contains(settled.Error, "previous state remains active") {
-		t.Fatalf("worker exit without a terminal write remained stuck as running: %+v, %v", settled, err)
+	var settled freshRestoreJob
+	for until := time.Now().Add(8 * time.Second); time.Now().Before(until); time.Sleep(15 * time.Millisecond) {
+		settled, err = findFreshRestoreJob(root, request.JobID)
+		if err == nil && !settled.pending() {
+			if held, err := restoreFileLockHeld(freshRestoreJobLockPath(root)); err == nil && !held {
+				break
+			}
+		}
 	}
-	finished := time.Now().UTC()
-	failed := job
-	failed.Status, failed.Error, failed.FinishedAt = backupReplaceJobFailed, "worker's terminal error", &finished
-	if err := writeBackupReplaceJob(root, failed); err != nil {
-		t.Fatal(err)
+	if settled.Phase != freshRestoreFailed || settled.Attempt != 2 || launched.Load() != 2 {
+		t.Fatalf("worker exits did not settle the original operation: %+v / launches=%d", settled, launched.Load())
 	}
-	if reread, err := backupReplaceJobStatus(context.Background(), root, job); err != nil || reread.Status != failed.Status || reread.Error != failed.Error {
-		t.Fatalf("stale running read overwrote terminal worker status: %+v / %v", reread, err)
-	}
-	job.Status, job.FinishedAt = backupReplaceJobSucceeded, &finished
-	job.Result = &restoreResult{Mode: restoreReplace, SnapshotID: request.SnapshotID, TargetWorkspaceID: request.TargetWorkspaceID}
+	job := backupReplaceJob{Request: request, Status: backupReplaceJobSucceeded,
+		Result: &restoreResult{Mode: restoreReplace, SnapshotID: request.SnapshotID, TargetWorkspaceID: request.TargetWorkspaceID}}
 	archiveID := strings.Repeat("8", 32)
 	archive := restoreReplaceArchive{
 		restoreReplaceMetadata: restoreReplaceMetadata{Version: restoreReplaceJournalVersion, SnapshotID: request.SnapshotID,
@@ -79,7 +92,7 @@ func TestBackupReplaceJobPersistsBeforeLaunchingAndCanBeReadAgain(t *testing.T) 
 	backupFixtureJSON(t, filepath.Join(archiveRoot, "state", "backup", "backup.json"), cfg)
 	backupFixtureWrite(t, filepath.Join(archiveRoot, "state", "shortcuts.json"), "previous shortcuts")
 	job.Result.OldStateArchive = archiveRoot
-	if err := writeBackupReplaceJob(root, job); err != nil {
+	if err := saveBackupReplaceFixture(root, job); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := latestBackupReplaceJob(context.Background(), root)
@@ -118,7 +131,7 @@ func TestBackupReplaceJobPersistsBeforeLaunchingAndCanBeReadAgain(t *testing.T) 
 	}
 	backupFixtureJSON(t, filepath.Join(archiveRoot, "archive.json"), archive)
 	job.Result.OldStateArchive = archiveRoot
-	if err := writeBackupReplaceJob(root, job); err != nil {
+	if err := saveBackupReplaceFixture(root, job); err != nil {
 		t.Fatal(err)
 	}
 	plan, err := (harborService{}).RestoreReplacementArchive(context.Background(), job.Request.JobID, "", request.TargetWorkspaceID, nil, false, false)
@@ -221,6 +234,9 @@ func TestBackupReplaceJobPersistsBeforeLaunchingAndCanBeReadAgain(t *testing.T) 
 
 func TestBackupReplaceArchiveRetention(t *testing.T) {
 	base, root, _ := backupRestoreFixture(t)
+	if err := ensureHome(root); err != nil {
+		t.Fatal(err)
+	}
 	dir := filepath.Join(root, replaceArchivesRel)
 	created := time.Now().UTC()
 	id := func(n int) string { return fmt.Sprintf("%032x", n) }
@@ -250,11 +266,13 @@ func TestBackupReplaceArchiveRetention(t *testing.T) {
 		t.Fatal(err)
 	}
 	job := func(n int, status string, archive int, input string) {
-		backupFixtureJSON(t, backupReplaceJobPath(root, id(100+n)), backupReplaceJob{
+		if err := saveBackupReplaceFixture(root, backupReplaceJob{
 			Request: backupReplaceRequest{JobID: id(100 + n), SnapshotID: restoreFixtureSnapshot,
 				TargetWorkspaceID: restoreFixtureWorkspace, RollbackArchiveJobID: input},
 			Status: status, Result: &restoreResult{OldStateArchive: filepath.Join(dir, id(archive))},
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	job(1, backupReplaceJobSucceeded, 1, "")
 	job(2, backupReplaceJobRunning, 3, id(101)) // Protect input 1, job-owned output 2 and explicit output 3.
@@ -293,12 +311,18 @@ func TestBackupReplaceArchiveRetention(t *testing.T) {
 
 func TestBackupReplaceArchiveRetentionExpiredJob(t *testing.T) {
 	_, root, _ := backupRestoreFixture(t)
+	if err := ensureHome(root); err != nil {
+		t.Fatal(err)
+	}
+	startWorkspaceRestoreTestAPI(t, root, harborService{})
 	jobID, archiveID := strings.Repeat("b", 32), strings.Repeat("c", 32)
 	path := filepath.Join(root, replaceArchivesRel, archiveID)
 	job := backupReplaceJob{Request: backupReplaceRequest{JobID: jobID, SnapshotID: restoreFixtureSnapshot,
 		TargetWorkspaceID: restoreFixtureWorkspace}, Status: backupReplaceJobSucceeded,
 		Result: &restoreResult{OldStateArchive: path, ManualSteps: []string{"Keep this step"}}, StartedAt: time.Now().UTC()}
-	backupFixtureJSON(t, backupReplaceJobPath(root, jobID), job)
+	if err := saveBackupReplaceFixture(root, job); err != nil {
+		t.Fatal(err)
+	}
 	for _, missing := range []string{"archive directory", "archive.json", "state directory"} {
 		t.Run(missing, func(t *testing.T) {
 			switch missing {
@@ -336,4 +360,49 @@ func TestBackupReplaceArchiveRetentionExpiredJob(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Seed owned operation records for archive and retention tests that exercise
+// the filesystem without launching a worker.
+func saveBackupReplaceFixture(root string, view backupReplaceJob) error {
+	request := view.Request
+	return writeWorkspaceState(root, func(tx *sql.Tx) error {
+		job, err := queryFreshRestoreJob(tx, request.JobID)
+		if errors.Is(err, sql.ErrNoRows) {
+			if request.Repository == "" {
+				request.Repository = filepath.Join(filepath.Dir(root), "repo")
+			}
+			job = freshRestoreJob{
+				freshRestoreJobStatus: freshRestoreJobStatus{
+					JobID: request.JobID, Phase: freshRestoreChecking, TargetWorkspaceID: request.TargetWorkspaceID,
+					Attempt: 1, StartedAt: view.StartedAt,
+				},
+				Request: freshRestoreRequest{
+					Mode: restoreReplace, OperationID: request.JobID, Replacement: &request,
+					SnapshotID: request.SnapshotID, ExpectedWorkspaceID: &request.TargetWorkspaceID,
+					Repository: request.Repository,
+				},
+			}
+			err = insertFreshRestoreJob(tx, job)
+		}
+		if err != nil {
+			return err
+		}
+		job.Error, job.FinishedAt = view.Error, view.FinishedAt
+		switch view.Status {
+		case backupReplaceJobSucceeded:
+			job.Phase = freshRestoreCommitted
+		case backupReplaceJobFailed:
+			job.Phase = freshRestoreFailed
+		default:
+			job.Phase = freshRestoreChecking
+		}
+		if view.Result != nil {
+			result := *view.Result
+			result.Mode, result.Repository = restoreReplace, job.Request.Repository
+			result.SnapshotID, result.TargetWorkspaceID = job.Request.SnapshotID, job.TargetWorkspaceID
+			job.Result = &result
+		}
+		return updateFreshRestoreJob(tx, job)
+	})
 }

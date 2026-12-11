@@ -11,6 +11,7 @@ import (
 
 func TestLegacyReassociationExplicitReview(t *testing.T) {
 	b := newTestBridge(t)
+	seedLegacySessionStore(t, filepath.Join(b.root, "bridge"))
 	if out, err := b.command("create", "--dir", b.project); err != nil {
 		t.Fatal(out, err)
 	}
@@ -57,11 +58,11 @@ func TestReassociationServiceRejectsStaleConflictAndRecordsRejection(t *testing.
 	if err := h.Rename(s.ID, "changed"); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.Reassociate(sessionApproval{Session: s, Confirmed: true}, ref, "review"); err == nil {
+	if _, err := h.Reassociate(sessionApproval{Session: s, Confirmed: true}, ref, "review"); err == nil {
 		t.Fatal("stale approval accepted")
 	}
 	v, _ := h.Get(s.ID)
-	if err := h.Reassociate(sessionApproval{Session: v.session}, ref, "rejected unknown identity"); err != nil {
+	if _, err := h.Reassociate(sessionApproval{Session: v.session}, ref, "rejected unknown identity"); err != nil {
 		t.Fatal(err)
 	}
 	v, _ = h.Get(s.ID)
@@ -71,13 +72,13 @@ func TestReassociationServiceRejectsStaleConflictAndRecordsRejection(t *testing.
 	if !strings.Contains(v.Reason, "explicitly associate") {
 		t.Fatalf("missing action: %s", v.Reason)
 	}
-	if err := h.Reassociate(sessionApproval{Session: v.session, Confirmed: true}, ref, "reviewed original"); err != nil {
+	if _, err := h.Reassociate(sessionApproval{Session: v.session, Confirmed: true}, ref, "reviewed original"); err != nil {
 		t.Fatal(err)
 	}
 	v, _ = h.Get(s.ID)
 	different := ref
 	different.Value = "22222222-2222-4222-8222-222222222222"
-	if err := h.Reassociate(sessionApproval{Session: v.session, Confirmed: true}, different, "switch"); err == nil {
+	if _, err := h.Reassociate(sessionApproval{Session: v.session, Confirmed: true}, different, "switch"); err == nil {
 		t.Fatal("conflict accepted")
 	}
 	after, _ := h.Get(s.ID)

@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -97,7 +98,7 @@ func exactListCharsOnly(matcher string) bool {
 	for _, char := range matcher {
 		switch {
 		case 'A' <= char && char <= 'Z', 'a' <= char && char <= 'z', '0' <= char && char <= '9':
-		case char == '_', char == ',', char == ' ':
+		case char == '_', char == '-', char == ',', char == '|', char == ' ':
 		default:
 			return false
 		}
@@ -129,9 +130,9 @@ func claudeIntegrationReady(herdr, dir string, env []string) (bool, error) {
 		matcher := group.Matcher
 		switch {
 		case matcher == "" || matcher == "*":
-		case strings.Contains(matcher, ",") && exactListCharsOnly(matcher):
+		case exactListCharsOnly(matcher):
 			tokens := make(map[string]bool)
-			for _, token := range strings.Split(matcher, ",") {
+			for _, token := range strings.FieldsFunc(matcher, func(r rune) bool { return r == ',' || r == '|' }) {
 				tokens[strings.TrimSpace(token)] = true
 			}
 			if !tokens["startup"] || !tokens["resume"] || !tokens["clear"] {
@@ -317,13 +318,26 @@ func checkClaudeRecoveryTarget(s session, e profileClientEnvironment, herdr stri
 		return errors.New(missingConversationRecovery)
 	}
 	id := s.Conversation.Reference.Value
-	if err := checkClaudeTranscript(e.Home, s.WorkingDirectory, id); err != nil {
+	if err := checkClaudeTranscript(e.Home, s.WorkingDirectory, id, s.claudeTranscriptPreviousProjects(s.WorkingDirectory, id)...); err != nil {
 		return err
 	}
 	return checkClaudeActiveWriter(s.WorkingDirectory, id, env, !claudeMagpieSession(s))
 }
 
-func checkClaudeTranscript(config, project, id string) error {
+type claudeTranscriptProject struct {
+	ConversationID string   `json:"conversation_id"`
+	Directory      string   `json:"directory"`
+	Previous       []string `json:"previous"`
+}
+
+func (s session) claudeTranscriptPreviousProjects(project, id string) []string {
+	if b := s.ClaudeTranscriptProject; b != nil && b.Directory == project && b.ConversationID == id {
+		return b.Previous
+	}
+	return nil
+}
+
+func checkClaudeTranscript(config, project, id string, previous ...string) error {
 	if !claudeUUID.MatchString(id) {
 		return errors.New("Claude recovery requires a complete conversation UUID")
 	}
@@ -356,7 +370,7 @@ func checkClaudeTranscript(config, project, id string) error {
 			return errors.New("Claude transcript directory cannot be verified")
 		}
 		projectDir.Close()
-		if err := checkClaudeTranscriptHeader(path, project); err != nil {
+		if err := checkClaudeTranscriptHeader(path, project, previous); err != nil {
 			return err
 		}
 		if found {
@@ -370,7 +384,7 @@ func checkClaudeTranscript(config, project, id string) error {
 	return nil
 }
 
-func checkClaudeTranscriptHeader(path, project string) error {
+func checkClaudeTranscriptHeader(path, project string, previous []string) error {
 	file, _, err := openClaudeRegularFile(path)
 	if err != nil {
 		return errors.New("Claude transcript is unreadable or is not a regular file")
@@ -378,20 +392,25 @@ func checkClaudeTranscriptHeader(path, project string) error {
 	defer file.Close()
 	lines := bufio.NewScanner(io.LimitReader(file, 1<<20))
 	lines.Buffer(nil, 1<<20)
+	seenRecord := false
 	for range 32 {
 		if !lines.Scan() {
 			break
 		}
-		var header struct{ Cwd string }
-		if json.Unmarshal(lines.Bytes(), &header) != nil {
+		var header *struct{ Cwd string }
+		if json.Unmarshal(lines.Bytes(), &header) != nil || header == nil {
 			return errors.New("Claude transcript header is invalid or exceeds the recovery scan limit")
 		}
-		if header.Cwd != "" && header.Cwd != project {
+		seenRecord = true
+		if header.Cwd != "" && header.Cwd != project && !slices.Contains(previous, header.Cwd) {
 			return errors.New("Claude transcript working directory differs from the recorded project")
 		}
 	}
 	if lines.Err() != nil {
 		return errors.New("Claude transcript header could not be read within the recovery scan limit")
+	}
+	if !seenRecord {
+		return errors.New("Claude transcript is empty; no conversation can be verified")
 	}
 	return nil
 }

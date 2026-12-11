@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -66,6 +67,16 @@ func (s *sessionContentSnapshot) forViews(views []sessionView) *sessionContentSn
 		return s
 	}
 	return &sessionContentSnapshot{Entries: entries, Stamps: s.Stamps}
+}
+
+// Cached search hits and preview snippets key on snapshot identity. A reader
+// still probes files on every refresh. Reuse identity only for the exact
+// filtered result, including file stamps, bindings and retry state.
+func (s *sessionContentSnapshot) reuseEqual(previous *sessionContentSnapshot) *sessionContentSnapshot {
+	if s != nil && previous != nil && maps.Equal(s.Stamps, previous.Stamps) && maps.Equal(s.Entries, previous.Entries) {
+		return previous
+	}
+	return s
 }
 
 type sessionContentEntry struct {

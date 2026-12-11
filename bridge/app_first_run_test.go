@@ -136,6 +136,40 @@ func firstRunTestText(t *testing.T, m harborModel, values ...string) {
 	}
 }
 
+func TestAppFirstRunResumesInterruptedRestoreWithPassword(t *testing.T) {
+	service := newFirstRunTestService()
+	model := newHarborPopupModel(service, false)
+	defer model.cancelRefresh()
+	model.width, model.height, model.screen = 46, 15, firstRunProgressScreen
+	req := freshRestoreRequest{
+		OperationID: strings.Repeat("1", 32), Repository: firstRunFixtureRepo,
+		SnapshotID: restoreFixtureSnapshot, OverwriteProjects: true,
+	}
+	model.firstRun = &firstRunUIState{
+		job: freshRestoreJobStatus{JobID: req.OperationID, Phase: freshRestoreInterrupted, AwaitingCredentials: true, Request: &req},
+	}
+	firstRunTestText(t, model, "Resume restore")
+	model, _ = firstRunTestKey(model, "r")
+	if model.screen != firstRunRepoScreen || model.firstRun.form.focus != initFieldPassword {
+		t.Fatal("resume did not focus the repository password")
+	}
+	model.firstRun.form.passwordInput.SetValue(firstRunFixtureSecret)
+	firstRunTestText(t, model, "Password", "Resume restore")
+	if strings.Contains(model.View().Content, firstRunFixtureSecret) {
+		t.Fatal("resume displayed an unmasked password")
+	}
+	model, cmd := firstRunTestKey(model, "enter")
+	if model.screen != firstRunProgressScreen {
+		t.Fatal("did not resubmit the paused restore")
+	}
+	_, _ = firstRunTestApply(t, model, cmd)
+	if len(service.starts) != 1 || service.starts[0].OperationID != req.OperationID ||
+		service.starts[0].SnapshotID != req.SnapshotID || !service.starts[0].OverwriteProjects ||
+		string(service.starts[0].PasswordFromStdin) != firstRunFixtureSecret || len(service.previews) != 0 {
+		t.Fatal("resume did not submit the original approved request")
+	}
+}
+
 func firstRunTestReceipt(req freshRestoreRequest) freshRestoreJobStatus {
 	plan := firstRunFixturePreview(req).restoreResult
 	plan.DryRun = false
@@ -431,6 +465,119 @@ func TestAppFirstRunTakeoverReviewAndReconnect(t *testing.T) {
 			}
 			firstRunTestText(t, m, "Backup writes Authorized", "Open workspace")
 		})
+	}
+}
+
+func TestAppFirstRunShowsIsolatedBackupDestination(t *testing.T) {
+	const destination = "s3:https://fixture.local/bucket/isolated-destination"
+	s := newFirstRunTestService()
+	s.FirstRun.State, s.FirstRun.ReceiptUnseen = firstRunRestored, true
+	s.FreshJob = firstRunTestReceipt(freshRestoreRequest{Repository: firstRunFixtureRepo, SnapshotID: restoreFixtureSnapshot, SavePassword: true})
+	s.FreshJob.Result.BackupRepository = destination
+	ctrl := &firstRunTestBackupController{fakeBackupUIController: &fakeBackupUIController{
+		overview: backupOverview{Config: &backupConfig{Repository: destination}, HasManagedRepoKey: true},
+		runRes:   backupRunResult{SnapshotID: restoreFixturePreSnapshot},
+	}}
+	m, cmd := firstRunTestOpening(t, s)
+	m.firstRun.backup = ctrl
+	m, cmd = firstRunTestApply(t, m, cmd)
+	m, _ = firstRunTestApply(t, m, cmd)
+	firstRunTestText(t, m, "Workspace restored", "First backup pending", "Start first backup")
+	m, cmd = firstRunTestKey(m, "b")
+	m, _ = firstRunTestApply(t, m, cmd)
+	firstRunTestText(t, m, "First backup for this workspace", destination, "Start first backup")
+	if frame := ansi.Strip(m.View().Content); strings.Contains(frame, "Stop backups on the old workspace") || strings.Contains(frame, "wraps-across-terminal-lines") {
+		t.Fatalf("isolated destination review showed shared-repository details:\n%s", frame)
+	}
+	m, cmd = firstRunTestKey(m, "y")
+	m, _ = firstRunTestApply(t, m, cmd)
+	if len(ctrl.reviews) != 1 || ctrl.reviews[0].Repository != destination || m.screen != firstRunReceiptScreen {
+		t.Fatalf("first backup did not use the destination: %+v, screen %s", ctrl.reviews, m.screen)
+	}
+}
+
+func TestAppFirstRunResumesFirstBackupFromRestoreReceipt(t *testing.T) {
+	const destination = "s3:https://fixture.local/bucket/isolated-destination"
+	const operation = "0123456789abcdef0123456789abcdef"
+	s := newFirstRunTestService()
+	s.FirstRun.State, s.FirstRun.ReceiptUnseen = firstRunRestored, true
+	s.FreshJob = firstRunTestReceipt(freshRestoreRequest{Repository: firstRunFixtureRepo, SnapshotID: restoreFixtureSnapshot, SavePassword: true})
+	s.FreshJob.Result.BackupRepository = destination
+	ctrl := &fakeBackupUIController{
+		overview: backupOverview{
+			Config: &backupConfig{Repository: destination}, HasManagedRepoKey: true,
+			ActiveBackup: &workspaceBackupJob{OperationID: operation, Repository: destination, Phase: "running", AwaitingCredentials: true},
+		},
+		runRes: backupRunResult{SnapshotID: restoreFixturePreSnapshot},
+	}
+	m, cmd := firstRunTestOpening(t, s)
+	m.firstRun.backup = ctrl
+	m, cmd = firstRunTestApply(t, m, cmd)
+	m, _ = firstRunTestApply(t, m, cmd)
+	firstRunTestText(t, m, "Workspace restored", "Backup needs credentials", "Open workspace", "Resume backup")
+	m, cmd = firstRunTestKey(m, "b")
+	firstRunTestText(t, m, "Workspace restored", "Open workspace")
+	m, _ = firstRunTestApply(t, m, cmd)
+	if len(ctrl.resumeBackupIDs) != 1 || ctrl.resumeBackupIDs[0] != operation || ctrl.runCalls != 0 ||
+		m.screen != firstRunReceiptScreen || !m.firstRun.authorized {
+		t.Fatalf("restored receipt lost the first backup operation: %v, screen %s", ctrl.resumeBackupIDs, m.screen)
+	}
+}
+
+func TestAppFirstRunOpensRestoredWorkspaceAfterBackupLock(t *testing.T) {
+	s := newFirstRunTestService()
+	s.FirstRun.State, s.FirstRun.ReceiptUnseen = firstRunRestored, true
+	s.FreshJob = firstRunTestReceipt(freshRestoreRequest{Repository: firstRunFixtureRepo, SnapshotID: restoreFixtureSnapshot, SavePassword: true})
+	ctrl := &fakeBackupUIController{
+		overview:     backupOverview{Config: &backupConfig{Repository: firstRunFixtureRepo}, HasManagedRepoKey: true},
+		snapshotsErr: backupResticError{operation: "snapshots", code: 11},
+	}
+	m, cmd := firstRunTestOpening(t, s)
+	m.firstRun.backup = ctrl
+	m, cmd = firstRunTestApply(t, m, cmd)
+	m, _ = firstRunTestApply(t, m, cmd)
+	m, cmd = firstRunTestKey(m, "b")
+	m, _ = firstRunTestApply(t, m, cmd)
+	firstRunTestText(t, m, "Workspace restored", "restic repository is locked (exit 11)", "Open workspace")
+	m, cmd = firstRunTestKey(m, "enter")
+	m, _ = firstRunTestApply(t, m, cmd)
+	if m.screen != "sessions" || s.FirstRun.ReceiptUnseen || ctrl.runCalls != 0 {
+		t.Fatal("repository lock kept the restored workspace closed")
+	}
+}
+
+func TestAppFirstRunRestoresSelectedWorkspaceHistoryRepository(t *testing.T) {
+	seed, err := scopedS3Repository("s3:https://fixture.local/bucket", restoreFixtureWorkspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, _, err := parseWorkspaceS3(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target.instanceID = strings.Repeat("e", 32)
+	source := target.repository()
+	s := newFirstRunTestService()
+	snapshot := s.Snapshots[0]
+	snapshot.Repository = source
+	s.Snapshots = []backupSnapshot{snapshot}
+	m, _ := firstRunTestOpening(t, s)
+	m, _ = m.enterFirstRunRepo()
+	m.firstRun.form.repoInput.SetValue(seed)
+	m.firstRun.form.passwordInput.SetValue(firstRunFixtureSecret)
+	m, cmd := m.connectFirstRunRepo()
+	m, cmd = firstRunTestApply(t, m, cmd)
+	m, _ = firstRunTestApply(t, m, cmd)
+	if len(s.lists) != 1 || !s.lists[0].WorkspaceHistory || s.lists[0].Repository != seed {
+		t.Fatalf("did not request workspace history from entry repository: %+v", s.lists)
+	}
+	if len(s.previews) != 1 || s.previews[0].Repository != source || s.previews[0].SnapshotID != snapshot.ID {
+		t.Fatalf("preview used the wrong source: %+v", s.previews)
+	}
+	m, cmd = m.startFirstRunRestore()
+	_ = firstRunTestReply(t, cmd)
+	if len(s.starts) != 1 || s.starts[0].Repository != source || s.starts[0].SnapshotID != snapshot.ID {
+		t.Fatalf("restore used the wrong source: %+v", s.starts)
 	}
 }
 

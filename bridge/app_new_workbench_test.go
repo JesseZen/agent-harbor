@@ -734,3 +734,129 @@ func TestWorkbenchInlineChoiceBarMouseAndSharedColumnsScroll(t *testing.T) {
 		t.Fatalf("clicked right-drawer option %s jumped vertically from Y=%d after click; hits=%+v", firstVisibleNext.ID, firstVisibleNext.Y, pAfterFirst.Hits)
 	}
 }
+
+func TestDualPaneWorkbenchSymmetricInactiveDimming(t *testing.T) {
+	oldProfile := lipgloss.Writer.Profile
+	lipgloss.Writer.Profile = colorprofile.TrueColor
+	defer func() { lipgloss.Writer.Profile = oldProfile }()
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("AGENT_HARBOR_ASCII", "")
+	_ = os.Unsetenv("NO_COLOR")
+
+	mutedFG := terminalColorSequence(harborPalette["muted"], false)
+	textFG := terminalColorSequence(harborPalette["text"], false)
+	sectionFG := terminalColorSequence(harborPalette["section"], false)
+	brandFG := terminalColorSequence(harborPalette["brand"], false)
+
+	splitLine := func(line string) (left, right string) {
+		divider := uiColumnDivider()
+		l, r, ok := strings.Cut(line, divider)
+		if !ok {
+			return line, ""
+		}
+		return l, r
+	}
+	findSide := func(page uiPage, rightSide bool, needle string) string {
+		for _, ln := range page.Lines {
+			l, r := splitLine(ln)
+			side := l
+			if rightSide {
+				side = r
+			}
+			if strings.Contains(ansi.Strip(side), needle) {
+				return side
+			}
+		}
+		t.Fatalf("missing %q on rightSide=%v in:\n%s", needle, rightSide, ansi.Strip(page.view()))
+		return ""
+	}
+
+	// 1. New session: Left focused on Client -> right AI CLI clients drawer dims symmetrically,
+	// preserving section anchor on ✓ Codex while dimming unselected clients, bands, header, and link.
+	m := newHarborModel(&fakeApplicationService{})
+	m.width, m.height = 140, 32
+	m.screen, m.formActive = "new-form", true
+	m.formFocus, m.formPane = formClient, "left"
+	m.environment = appEnvironment{
+		Directory:     "/Users/test/project",
+		CodexVersion:  "0.174.0",
+		ClaudeVersion: "2.1.339",
+		AGYVersion:    "1.5.26",
+		Clients: []clientCapability{
+			{Target: "codex", Label: "Codex", Command: "codex", Available: true},
+			{Target: "claude", Label: "Claude Code", Command: "claude", Available: true},
+			{Target: "agy", Label: "Antigravity CLI", Command: "agy", Available: true},
+			{Target: "pi", Label: "Pi", Command: "pi", Available: true},
+		},
+	}
+	m.draft = sessionDraft{Directory: m.environment.Directory, Client: "codex", Connection: "local"}
+
+	leftFocusedPage := m.newFormWorkbenchPage()
+	if side := findSide(leftFocusedPage, true, "AI CLI clients"); !strings.Contains(side, mutedFG) || strings.Contains(side, brandFG) {
+		t.Fatalf("inactive right drawer header should dim to muted: %q", side)
+	}
+	if side := findSide(leftFocusedPage, true, "Supported"); !strings.Contains(side, mutedFG) || strings.Contains(side, textFG) {
+		t.Fatalf("inactive right groupBand should dim to muted: %q", side)
+	}
+	if side := findSide(leftFocusedPage, true, "Codex"); !strings.Contains(side, sectionFG) || strings.Contains(ansi.Strip(side), "> ") {
+		t.Fatalf("inactive right selected client should keep section anchor without cursor: %q", side)
+	}
+	if side := findSide(leftFocusedPage, true, "Claude Code"); !strings.Contains(side, mutedFG) || strings.Contains(side, textFG) {
+		t.Fatalf("inactive right unselected client should dim to muted: %q", side)
+	}
+	if side := findSide(leftFocusedPage, true, "Manage versions"); !strings.Contains(side, mutedFG) || strings.Contains(side, brandFG) {
+		t.Fatalf("inactive right manage link should dim from brand to muted: %q", side)
+	}
+	// Active left pane stays bright.
+	if side := findSide(leftFocusedPage, false, "Workspace"); !strings.Contains(side, textFG) {
+		t.Fatalf("active left groupBand should stay bright text: %q", side)
+	}
+
+	// 2. Enter right pane -> right brightens, left groupBand & unselected fields dim symmetrically.
+	m.formPane = "right"
+	rightFocusedPage := m.newFormWorkbenchPage()
+	if side := findSide(rightFocusedPage, true, "▸ AI CLI clients"); !strings.Contains(side, brandFG) {
+		t.Fatalf("active right drawer header should brighten with brand: %q", side)
+	}
+	if side := findSide(rightFocusedPage, true, "Supported"); !strings.Contains(side, textFG) {
+		t.Fatalf("active right groupBand should brighten to text: %q", side)
+	}
+	if side := findSide(rightFocusedPage, true, "Claude Code"); !strings.Contains(side, textFG) {
+		t.Fatalf("active right unselected client should brighten to text: %q", side)
+	}
+	if side := findSide(rightFocusedPage, false, "Workspace"); !strings.Contains(side, mutedFG) || strings.Contains(side, textFG) {
+		t.Fatalf("inactive left groupBand should dim to muted: %q", side)
+	}
+	if side := findSide(rightFocusedPage, false, "Client"); !strings.Contains(side, sectionFG) {
+		t.Fatalf("inactive left anchored field should preserve section anchor: %q", side)
+	}
+
+	// 3. Pure read-only preview (Launch summary on formName) stays un-dimmed when left is focused.
+	m.formFocus, m.formPane = formName, "left"
+	summaryPage := m.newFormWorkbenchPage()
+	if side := findSide(summaryPage, true, "Launch summary"); !strings.Contains(side, sectionFG) {
+		t.Fatalf("read-only Launch summary header should stay readable section color: %q", side)
+	}
+
+	// 4. Codex Options: left focused dims right candidates; right focused dims left pane.
+	m.screen = codexOptionsScreen
+	m.codexEditor = codexOptionEditor{field: optionSandbox, mode: ""}
+	optLeftPage, ok := m.codexOptionsPage()
+	if !ok {
+		t.Fatal("expected codex options page")
+	}
+	if side := findSide(optLeftPage, true, "Sandbox"); !strings.Contains(side, mutedFG) {
+		t.Fatalf("inactive Codex Options right header should dim to muted: %q", side)
+	}
+	if side := findSide(optLeftPage, true, "Read only"); !strings.Contains(side, mutedFG) || strings.Contains(side, textFG) {
+		t.Fatalf("inactive Codex Options right candidate should dim to muted: %q", side)
+	}
+	m.codexEditor.mode = "choose"
+	optRightPage, _ := m.codexOptionsPage()
+	if side := findSide(optRightPage, true, "▸ Sandbox"); !strings.Contains(side, brandFG) {
+		t.Fatalf("active Codex Options right header should brighten to brand: %q", side)
+	}
+	if side := findSide(optRightPage, false, "Execution"); !strings.Contains(side, mutedFG) || strings.Contains(side, textFG) {
+		t.Fatalf("inactive Codex Options left groupBand should dim to muted: %q", side)
+	}
+}

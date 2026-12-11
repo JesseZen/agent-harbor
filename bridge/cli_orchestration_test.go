@@ -189,17 +189,22 @@ func TestSessionsCLIFilteringSummaryFullAndTextOutput(t *testing.T) {
 	refSaved := herdrIdentity{Source: "herdr:agy", Agent: agyClient, Kind: "id", Value: "11111111-1111-4111-8111-111111111111"}
 	refConflict := herdrIdentity{Source: "herdr:agy", Agent: agyClient, Kind: "id", Value: "22222222-2222-4222-8222-222222222222"}
 	conflictAt := now.Add(-2 * time.Minute)
+	createdAt := now.Add(-time.Hour)
+	lastActivity := now.Add(-10 * time.Minute)
 
 	views := []sessionView{
 		{
 			session: session{
-				ID:               parentID,
-				Name:             "codex-main",
-				CLI:              "codex",
-				Mode:             "local",
-				WorkingDirectory: "/tmp/proj-a",
-				HerdrPane:        "w1:p1",
-				CodexSessionID:   "33333333-3333-4333-8333-333333333333",
+				ID:                parentID,
+				CreatedAt:         createdAt,
+				LastActivityAt:    &lastActivity,
+				MetadataUpdatedAt: &now,
+				Name:              "codex-main",
+				CLI:               "codex",
+				Mode:              "local",
+				WorkingDirectory:  "/tmp/proj-a",
+				HerdrPane:         "w1:p1",
+				CodexSessionID:    "33333333-3333-4333-8333-333333333333",
 			},
 			Running: true,
 			Status:  "Done",
@@ -279,6 +284,12 @@ func TestSessionsCLIFilteringSummaryFullAndTextOutput(t *testing.T) {
 	}
 	if !summaries[0].QuotaExhausted || summaries[0].Model != "gpt-6.2-sol" || summaries[0].Health != "ready" {
 		t.Fatalf("unexpected codex summary: %+v", summaries[0])
+	}
+	if !summaries[0].CreatedAt.Equal(createdAt) || summaries[0].LastActivityAt == nil ||
+		!summaries[0].LastActivityAt.Equal(lastActivity) || summaries[0].MetadataUpdatedAt == nil ||
+		!summaries[0].MetadataUpdatedAt.Equal(now) || !summaries[2].CreatedAt.IsZero() ||
+		summaries[2].MetadataUpdatedAt != nil {
+		t.Fatal("compact summaries did not preserve recorded and unknown timestamps")
 	}
 	if summaries[1].ConflictingID != refConflict.Value || summaries[1].ConversationID != refSaved.Value || summaries[1].Role != "review" || summaries[1].Health != "needs_review" {
 		t.Fatalf("unexpected conflict child summary: %+v", summaries[1])
@@ -900,6 +911,20 @@ func TestAccountsCLIListUsageMergeAndSwitchGuards(t *testing.T) {
 	}
 }
 
+func shortHerdrTestRoot(t *testing.T, prefix string) string {
+	t.Helper()
+	parent, err := filepath.EvalSymlinks("/tmp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.MkdirTemp(parent, prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
+	return root
+}
+
 func TestCloseStoppedPaneBoundedTeardownRaceAndTerminalReuseGuard(t *testing.T) {
 	b := newTestBridge(t)
 	for _, e := range b.env {
@@ -922,11 +947,7 @@ func TestCloseStoppedPaneBoundedTeardownRaceAndTerminalReuseGuard(t *testing.T) 
 	})) string {
 		t.Helper()
 		// Keep unix socket path short (< 104 bytes on macOS).
-		shortRoot, err := os.MkdirTemp("/tmp", "ahsp-")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { os.RemoveAll(shortRoot) })
+		shortRoot := shortHerdrTestRoot(t, "ahsp-")
 		t.Setenv("AGENT_HARBOR_BRIDGE_HOME", shortRoot)
 		sockDir := filepath.Join(shortRoot, "herdr")
 		if err := os.MkdirAll(sockDir, 0700); err != nil {
@@ -1109,11 +1130,7 @@ func TestReassociateShortcutsRejectMalformedCodexObservedAndConflictingKeepSaved
 }
 
 func TestCloseStoppedPaneReusedTerminalNeverClosedWhenPreviousPaneSucceeds(t *testing.T) {
-	shortRoot, err := os.MkdirTemp("/tmp", "ahreuse-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(shortRoot) })
+	shortRoot := shortHerdrTestRoot(t, "ahreuse-")
 	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", shortRoot)
 	if err := withSessions(func(all []session) ([]session, error) { return all, nil }); err != nil {
 		t.Fatal(err)
@@ -1212,11 +1229,7 @@ esac
 }
 
 func TestCheckManagedSessionsIdleReportsBusyRosterAlongsideUnverifiedWindow(t *testing.T) {
-	shortRoot, err := os.MkdirTemp("/tmp", "ahidle-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(shortRoot) })
+	shortRoot := shortHerdrTestRoot(t, "ahidle-")
 	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", shortRoot)
 	if err := withSessions(func(all []session) ([]session, error) { return all, nil }); err != nil {
 		t.Fatal(err)
@@ -1296,11 +1309,7 @@ func TestCheckManagedSessionsIdleReportsBusyRosterAlongsideUnverifiedWindow(t *t
 }
 
 func TestGetPopulatesRuntimeInstanceForNeverStartedSessionWithLiveHerdr(t *testing.T) {
-	shortRoot, err := os.MkdirTemp("/tmp", "ahget-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(shortRoot) })
+	shortRoot := shortHerdrTestRoot(t, "ahget-")
 	t.Setenv("AGENT_HARBOR_BRIDGE_HOME", shortRoot)
 	if err := withSessions(func(all []session) ([]session, error) { return all, nil }); err != nil {
 		t.Fatal(err)
@@ -1394,11 +1403,7 @@ func TestCloseStoppedPaneReplacementThenDisappearanceAndStalledRPC(t *testing.T)
 	}()
 
 	t.Run("replacement terminal observed in failed PreviousPane then disappears still fails", func(t *testing.T) {
-		shortRoot, err := os.MkdirTemp("/tmp", "ahrepdis-")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { os.RemoveAll(shortRoot) })
+		shortRoot := shortHerdrTestRoot(t, "ahrepdis-")
 		t.Setenv("AGENT_HARBOR_BRIDGE_HOME", shortRoot)
 		if err := withSessions(func(all []session) ([]session, error) { return all, nil }); err != nil {
 			t.Fatal(err)
@@ -1486,11 +1491,7 @@ esac
 	})
 
 	t.Run("stalled pane.get RPC is bounded by shared deadline", func(t *testing.T) {
-		shortRoot, err := os.MkdirTemp("/tmp", "ahstall-")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { os.RemoveAll(shortRoot) })
+		shortRoot := shortHerdrTestRoot(t, "ahstall-")
 		t.Setenv("AGENT_HARBOR_BRIDGE_HOME", shortRoot)
 		if err := withSessions(func(all []session) ([]session, error) { return all, nil }); err != nil {
 			t.Fatal(err)

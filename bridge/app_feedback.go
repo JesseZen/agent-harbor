@@ -22,6 +22,9 @@ func textInputKey(msg tea.Msg) (string, bool) {
 
 // Text fields own printable input, including the details shortcut.
 func (m harborModel) editingText() bool {
+	if m.onSessionsHome() && (m.facets.editor != "" || m.home.tagBar != nil) {
+		return true
+	}
 	if m.codexEditorText() || m.agyEditorText() || m.remoteEditingText() || m.newFormEditingText() || m.modelRaceEditingText() {
 		return true
 	}
@@ -46,6 +49,21 @@ func (m harborModel) editingText() bool {
 
 // Normalize page boundaries even when a specialized input handler returns early.
 func (m harborModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if ended, ok := msg.(uiFooterPulseEnded); ok {
+		if uint64(ended) == m.footerPulse.generation && m.footerPulse.id != "" {
+			m.clearFooterPulse()
+			m.hitCache.discardReadyView()
+		}
+		return m, nil
+	}
+	if pointer, ok := msg.(facetFinderBeforeRelease); ok {
+		if !m.facetFinderActive() {
+			return m.Update(pointer.release)
+		}
+		next, cmd := m.Update(pointer.motion)
+		next, release := next.Update(pointer.release)
+		return next, tea.Batch(cmd, release)
+	}
 	if before, ok := msg.(mouseBeforeMsg); ok {
 		next, wheelCmd := m.Update(before.wheel)
 		next, cmd := next.Update(before.next)
@@ -62,11 +80,25 @@ func (m harborModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if m.inFirstRun() {
-		return m.updateFirstRun(msg)
+		next, cmd := m.updateFirstRun(msg)
+		n := next.(harborModel)
+		return n, tea.Batch(cmd, n.beginSessionsHome())
 	}
 	if tick, ok := msg.(uiSpinnerTick); ok {
 		cmd := tea.Batch(m.accountSpinner.update(tick), m.contentSpinner.update(tick))
 		return m, cmd
+	}
+	source := m.footerSurface()
+	action := ""
+	if source.kind != "" {
+		switch msg.(type) {
+		case tea.KeyPressMsg, tea.MouseClickMsg:
+			// Never rebuild the page to paint feedback. A missing frame is not
+			// permission to infer an active button or postpone the actual action.
+			if page, ok := m.hitCache.lookupPage(m.screen, m.width, m.height); ok {
+				action = page.footerActivation(msg)
+			}
+		}
 	}
 	var next tea.Model = m
 	var cmd tea.Cmd
@@ -76,6 +108,48 @@ func (m harborModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		next, cmd = m.updatePage(msg)
 	}
 	model := next.(harborModel)
+	feedback := model.syncFooterPulse(source, action)
+	if model.facetFinderActive() {
+		_, changed := msg.(appLoaded)
+		_, reloaded := msg.(facetResult)
+		_, content := msg.(appContentLoaded)
+		if (model.screen != "facet-desk" && !model.onSessionsHome()) || model.settings != nil || model.onSessionsHome() && model.homeBlocking() {
+			model.facets.discardFinder("Drag canceled · focus changed")
+		} else if changed || reloaded || content {
+			rows := model.workbenchVisibleRecords()
+			if !model.facetFinderProjectionCurrent(model.facets.batch.finder, rows) {
+				model.facets.discardFinder("Drag canceled · view changed")
+			}
+		}
+	}
+	if model.screen == "sessions" && model.facets != nil && model.facets.batch.singleReturn {
+		model.facets.batch.singleReturn = false
+		model.screen = "facet-desk"
+		if model.notice != "" {
+			model.facets.note = model.notice
+			model.notice = ""
+		}
+	}
+	homeInit := model.beginSessionsHome()
+	if model.onSessionsHome() {
+		if _, ok := msg.(facetResult); ok {
+			model.home.revision++
+		}
+		if model.screen != m.screen {
+			model.home.peek, model.facets.pane = "", 1
+		}
+		if model.home.peek == "" && model.facets.pane != 1 && !isMouseMotionMsg(msg) {
+			if !model.homePanelFocusAvailable(model.sessionGeometry(), model.facets.pane) {
+				model.facets.pane = 1
+			}
+		}
+		model.syncHomeFocus()
+	}
+	if model.screen == "sessions" && model.settings == nil && !model.servicePending && !model.suspended {
+		model.prepareStructure()
+	} else {
+		model.sessionStructure = nil
+	}
 	if isMouseMotionMsg(msg) || (isMouseWheelMsg(msg) && (model.screen == "sessions" || model.screen == "extensions")) {
 		// Mouse motion and viewport wheel scrolling never change selection,
 		// activity state, working directory, or preview target; skip heavy
@@ -83,13 +157,28 @@ func (m harborModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return model, cmd
 	}
 	visible := model.screen == "sessions" && model.settings == nil && !model.servicePending && !model.suspended && model.refreshContext != nil && model.refreshContext.Err() == nil
-	preview := model.syncPreview(msg, visible)
-	motion := model.syncMotion(visible)
-	branch := model.syncSessionBranch(msg, visible)
+	preview, motion, branch := model.syncSessionEffects(msg, visible)
 	accountVisible := model.screen == "accounts" && model.settings == nil && !model.suspended
 	accountSpin := model.accountSpinner.sync(accountVisible && model.accountUsagePending)
 	contentSpin := model.contentSpinner.sync(visible && model.contentSearchPending() && len(model.visibleRows()) == 0)
-	return model, tea.Batch(cmd, preview, motion, branch, accountSpin, contentSpin)
+	return model, tea.Batch(cmd, feedback, homeInit, preview, motion, branch, accountSpin, contentSpin)
+}
+
+// All three effects observe the same post-dispatch rows. Share grouping only
+// for this synchronous read phase; never retain its session/identity evidence
+// across an Update or use it to suppress polling.
+func (m *harborModel) syncSessionEffects(msg tea.Msg, visible bool) (tea.Cmd, tea.Cmd, tea.Cmd) {
+	if visible && m.grouper == nil && m.sessionFrameGroups == nil && m.currentStructure() == nil {
+		_, live := m.service.(previewReader)
+		_, stopped := m.service.(stoppedPreviewReader)
+		_, branch := m.service.(sessionBranchReader)
+		if live || stopped || branch {
+			groups := m.sessionDisplayGroups()
+			m.sessionFrameGroups = &groups
+			defer func() { m.sessionFrameGroups = nil }()
+		}
+	}
+	return m.syncPreview(msg, visible), m.syncMotion(visible), m.syncSessionBranch(msg, visible)
 }
 
 func isMouseMotionMsg(msg tea.Msg) bool {
@@ -103,6 +192,83 @@ func isMouseWheelMsg(msg tea.Msg) bool {
 }
 
 func (m harborModel) updatePage(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if m.sessionsHome() {
+		switch v := msg.(type) {
+		case sessionsHomePrefsLoaded:
+			m.home.prefsReady = true
+			m.home.prefs = v.prefs
+			if v.err != nil {
+				m.home.loadingLabel = v.err.Error()
+				m.facets.note = m.home.loadingLabel
+			}
+			return m, nil
+		case sessionsHomePrefsSaved:
+			if e := m.home.settings; e != nil && e.saving {
+				e.saving = false
+				if v.err != nil {
+					e.err = v.err.Error()
+					return m, nil
+				}
+				m.home.prefs, m.home.settings, m.home.loadingLabel = v.prefs, nil, ""
+				m.facets.note = "Sessions layout saved"
+				m.mouseListScreen = ""
+				m.invalidateHitCache()
+			}
+			return m, nil
+		}
+	}
+	if n, cmd, handled := m.homeSurfaceInput(msg); handled {
+		next := n.(harborModel)
+		if !isMouseMotionMsg(msg) {
+			next.invalidateHitCache()
+		}
+		return next, cmd
+	}
+	// The workbench owns focus and printable label/query text (including j/k).
+	if m.settings == nil && m.screen == "facet-desk" && m.facets != nil {
+		switch k := msg.(type) {
+		case tea.KeyPressMsg:
+			if m.facetFinderActive() {
+				m.facets.discardFinder("Drag canceled · selection unchanged")
+				switch k.String() {
+				case "esc", "x", "t", "T", "enter", " ", "space":
+					return m, nil
+				}
+			}
+			if k.String() == "ctrl+c" {
+				return m.closePopup()
+			}
+			return m.facetKey(k)
+		case tea.PasteMsg:
+			if m.facets.editor != "" {
+				m.facets.appendInput(k.Content)
+			}
+			return m, nil
+		case tea.MouseWheelMsg:
+			return m.facetWheel(k)
+		case tea.MouseClickMsg:
+			return m.facetClick(k)
+		case tea.MouseReleaseMsg:
+			if m.facets.isBatchLayout() {
+				return m.facetFinderRelease(k)
+			}
+		case facetFinderTick:
+			return m.facetFinderScroll(k)
+		case tea.BlurMsg:
+			m.facets.discardFinder("Drag canceled · terminal focus lost")
+			m.facets.batch.hoverID = ""
+			return m, nil
+		case tea.WindowSizeMsg:
+			if m.facetFinderActive() && (k.Width != m.width || k.Height != m.height) {
+				m.facets.discardFinder("Drag canceled · window resized")
+			}
+		case tea.MouseMotionMsg:
+			if m.facets.isBatchLayout() {
+				return m.facetHover(k)
+			}
+		}
+	}
+
 	if !isMouseMotionMsg(msg) {
 		if action, handled := m.confirmModalInput(msg); handled {
 			next, cmd := m.finishNewFormExit(action)
@@ -119,7 +285,7 @@ func (m harborModel) updatePage(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.suspended = true
 			return m, tea.Suspend
 		case "tab", "shift+tab":
-			if m.screen != "new-form" && m.screen != codexOptionsScreen && m.screen != agyOptionsScreen && m.screen != "new-directory" && m.screen != "extensions" && !strings.HasPrefix(m.screen, "extensions-") && m.screen != "cli-clients" {
+			if m.screen != "new-form" && m.screen != codexOptionsScreen && m.screen != agyOptionsScreen && m.screen != "new-directory" && m.screen != "extensions" && !strings.HasPrefix(m.screen, "extensions-") && m.screen != "cli-clients" && !isConnectionsList(m.screen) {
 				return m, nil
 			}
 		}
@@ -247,6 +413,19 @@ func (m harborModel) updatePage(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return n, cmd
 }
 func (m harborModel) updateFrame(msg tea.Msg) (tea.Model, tea.Cmd) {
+	// These background events cannot move an unfiltered Sessions selection.
+	// Still run the real refresh/content handler, outer effects and fresh View:
+	// timer scheduling, content ownership and clock-dependent labels stay live.
+	if m.screen == "sessions" && m.settings == nil {
+		switch msg.(type) {
+		case appRefreshTick:
+			return m.update(msg)
+		case appContentLoaded:
+			if strings.TrimSpace(m.searchQuery()) == "" {
+				return m.update(msg)
+			}
+		}
+	}
 	switch msg.(type) {
 	case appAccountStatus, appAccountRead, appAccountDone, appAccountRetry:
 		next, cmd, _ := m.accountsPageInput(msg)
@@ -285,6 +464,24 @@ func (m harborModel) updateFrame(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return next, cmd
 		}
 		return m.update(msg)
+	}
+	if key, ok := msg.(tea.KeyPressMsg); ok && isConnectionsList(m.screen) && !m.editingText() {
+		target := ""
+		switch key.String() {
+		case "1":
+			target = "magpie"
+		case "2":
+			target = "remote-list"
+		case "tab", "shift+tab":
+			target = "magpie"
+			if m.screen == "magpie" {
+				target = "remote-list"
+			}
+		}
+		if target != "" {
+			cmd := m.selectConnectionsSection(target)
+			return m, cmd
+		}
 	}
 	if key, ok := msg.(tea.KeyPressMsg); ok && !m.editingText() && !m.archivedView {
 		tab := m.screen

@@ -292,17 +292,27 @@ type backupRestic struct {
 	password                         []byte
 	plugin                           backupToolStatus
 	pluginEnv                        []string
+	s3Receipts                       *workspaceS3Receipts
+	s3NeedsInit                      bool
 }
 
 func newBackupRestic(root string, cfg backupConfig, password []byte) (backupRestic, error) {
+	return newBackupResticWithCallerEnv(root, cfg, password, nil)
+}
+
+func newBackupResticWithCallerEnv(root string, cfg backupConfig, password []byte, callerS3 map[string]string) (backupRestic, error) {
 	values, _, err := readBackupBackendEnv(root, cfg.Repository)
 	if err != nil {
 		return backupRestic{}, err
 	}
-	return newBackupResticWithBackendEnv(root, cfg, password, values)
+	return newBackupResticWithEnv(root, cfg, password, values, callerS3)
 }
 
 func newBackupResticWithBackendEnv(root string, cfg backupConfig, password []byte, values map[string]string) (backupRestic, error) {
+	return newBackupResticWithEnv(root, cfg, password, values, nil)
+}
+
+func newBackupResticWithEnv(root string, cfg backupConfig, password []byte, values, callerS3 map[string]string) (backupRestic, error) {
 	if err := checkBackupRepository(cfg.Repository); err != nil {
 		return backupRestic{}, err
 	}
@@ -347,7 +357,17 @@ func newBackupResticWithBackendEnv(root string, cfg backupConfig, password []byt
 		}
 		values["RCLONE_CONFIG"] = cfg.RcloneConfig
 	}
-	for _, assignment := range os.Environ() {
+	env := os.Environ()
+	if callerS3 != nil {
+		env = slices.DeleteFunc(env, func(assignment string) bool {
+			key, _, _ := strings.Cut(assignment, "=")
+			return slices.Contains(workspaceS3EnvironmentKeys[:], key)
+		})
+		for key, value := range callerS3 {
+			env = append(env, key+"="+value)
+		}
+	}
+	for _, assignment := range env {
 		key, _, _ := strings.Cut(assignment, "=")
 		if _, override := values[key]; !override && !backupResticReserved(key) && key != "RCLONE_CONFIG" {
 			r.env = append(r.env, assignment)
@@ -355,6 +375,15 @@ func newBackupResticWithBackendEnv(root string, cfg backupConfig, password []byt
 	}
 	for key, value := range values {
 		r.env = append(r.env, key+"="+value)
+	}
+	if target, scoped, err := parseWorkspaceS3(r.repository); err != nil {
+		return backupRestic{}, err
+	} else if scoped {
+		r.s3NeedsInit = cfg.S3NeedsInit
+		r.s3Receipts, err = openWorkspaceS3Receipts(target, r.env)
+		if err != nil {
+			return backupRestic{}, err
+		}
 	}
 	if password == nil {
 		var err error

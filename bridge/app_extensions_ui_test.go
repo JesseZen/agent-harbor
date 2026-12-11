@@ -10,6 +10,110 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
+func TestExtensionsScopeBarStepperButtons(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("NO_COLOR", "1")
+	for _, mode := range []struct{ name, ascii, left, right string }{
+		{"unicode", "0", "‹", "›"},
+		{"ascii", "1", "<", ">"},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Setenv("AGENT_HARBOR_ASCII", mode.ascii)
+			m := newHarborModel(&fakeApplicationService{})
+			m.width, m.height = 100, 30
+			m.screen = "extensions"
+			m.ext.initialized = true
+			m.ext.category = extCatSkills
+			m.ext.scope = extensionScope{EnvKind: extEnvShared, ProjectDir: "/projects/harbor"}
+			m.ext.scopes = []extensionScope{
+				{EnvKind: extEnvShared},
+				{EnvKind: extEnvCodex, Binding: &profileBinding{Client: "codex", ProfileID: "coding"}},
+				{EnvKind: extEnvAGY},
+			}
+			m.sessions = []sessionView{
+				{session: session{ID: "1", WorkingDirectory: "/projects/harbor"}},
+				{session: session{ID: "2", WorkingDirectory: "/projects/文档"}},
+			}
+
+			targetIDs := []string{"ext:env:prev", "ext:env:next", "ext:project:prev", "ext:project:next"}
+			positions := make(map[string]uiRect)
+			checkPositions := func() {
+				t.Helper()
+				page := m.renderedPage()
+				for i, id := range targetIDs {
+					hit, ok := findPageHit(page, id)
+					if !ok {
+						t.Fatalf("missing %s in %v", id, page.Hits)
+					}
+					glyph := mode.left
+					column := hit.X - 1
+					if i%2 == 1 {
+						glyph = mode.right
+						column += hit.W - 1
+					}
+					if got := ansi.Cut(ansi.Strip(page.Lines[hit.Y]), column, column+1); got != glyph {
+						t.Fatalf("%s hit does not cover %q at column %d: %q", id, glyph, column, got)
+					}
+					if first, seen := positions[id]; seen && hit != first {
+						t.Errorf("%s moved from %+v to %+v", id, first, hit)
+					} else {
+						positions[id] = hit
+					}
+				}
+			}
+			click := func(id string) {
+				t.Helper()
+				_ = m.View()
+				hit := positions[id]
+				x := hit.X
+				if strings.HasSuffix(id, ":next") {
+					x += hit.W - 1
+				}
+				next, _ := m.Update(tea.MouseClickMsg{X: x, Y: hit.Y, Button: tea.MouseLeft})
+				m = next.(harborModel)
+				checkPositions()
+			}
+
+			checkPositions()
+			click("ext:env:next")
+			if m.ext.scope.EnvKind != extEnvCodex {
+				t.Fatalf("Env next did not select Codex: %+v", m.ext.scope)
+			}
+			click("ext:env:prev")
+			if m.ext.scope.EnvKind != extEnvShared {
+				t.Fatalf("Env prev did not return to Shared: %+v", m.ext.scope)
+			}
+			click("ext:env:prev")
+			if m.ext.scope.EnvKind != extEnvAGY {
+				t.Fatalf("Env prev did not wrap to Antigravity: %+v", m.ext.scope)
+			}
+
+			click("ext:project:next")
+			if m.ext.scope.ProjectDir != "/projects/文档" {
+				t.Fatalf("Project next did not select the next directory: %+v", m.ext.scope)
+			}
+			click("ext:project:next")
+			if m.ext.scope.ProjectDir != "" {
+				t.Fatalf("Project next did not wrap to Global: %+v", m.ext.scope)
+			}
+			click("ext:project:prev")
+			click("ext:project:prev")
+			if m.ext.scope.ProjectDir != "/projects/harbor" {
+				t.Fatalf("Project prev did not return to harbor: %+v", m.ext.scope)
+			}
+			hit, ok := findPageHit(m.renderedPage(), "ext:project")
+			if !ok {
+				t.Fatal("missing project picker target")
+			}
+			_ = m.View()
+			next, _ := m.Update(tea.MouseClickMsg{X: hit.X, Y: hit.Y, Button: tea.MouseLeft})
+			if next.(harborModel).screen != "extensions-project" {
+				t.Fatal("clicking the project label did not open the picker")
+			}
+		})
+	}
+}
+
 func assertExtViewBoundsAndASCII(t *testing.T, view string, width, height int, ascii bool, label string) {
 	t.Helper()
 	lines := strings.Split(view, "\n")

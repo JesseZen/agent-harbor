@@ -1,7 +1,6 @@
 package main
 
 import (
-	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -44,8 +43,9 @@ type session struct {
 	RunnerPID            int                       `json:"runner_pid,omitempty"`
 	Ended                *endedEvidence            `json:"ended_evidence,omitempty"`
 
-	Reassociations []reassociationDecision `json:"reassociations,omitempty"`
-	Conversation   *conversationEvidence   `json:"conversation,omitempty"`
+	Reassociations          []reassociationDecision  `json:"reassociations,omitempty"`
+	Conversation            *conversationEvidence    `json:"conversation,omitempty"`
+	ClaudeTranscriptProject *claudeTranscriptProject `json:"claude_transcript_project,omitempty"`
 
 	HerdrAgentName       string              `json:"herdr_agent_name,omitempty"`
 	Candidates           []candidateEvidence `json:"candidate_evidence,omitempty"`
@@ -55,14 +55,19 @@ type session struct {
 	RunToken             string              `json:"run_token,omitempty"`
 	StopRequested        bool                `json:"stop_requested,omitempty"`
 	CodexHome            string              `json:"codex_home,omitempty"`
+	CodexPoolGeneration  string              `json:"codex_pool_generation,omitempty"`
+	CodexPoolDirectory   string              `json:"codex_pool_directory,omitempty"`
+	CodexPoolProbe       string              `json:"codex_pool_probe,omitempty"`
 	CodexServerPID       int                 `json:"codex_server_pid,omitempty"`
 	CodexServerSocket    string              `json:"codex_server_socket,omitempty"`
 	CodexServerSocketID  string              `json:"codex_server_socket_identity,omitempty"`
 	IdentityWarning      string              `json:"identity_warning,omitempty"`
 	NotifyWarning        string              `json:"notify_warning,omitempty"`
 	LastActivityAt       *time.Time          `json:"last_activity_at,omitempty"`
-	Version              int                 `json:"version"`
+	MetadataUpdatedAt    *time.Time          `json:"metadata_updated_at,omitempty"`
+	Version              int                 `json:"version"` // Session record format, independent of the database schema.
 	Name                 string              `json:"name"`
+	NameRevision         uint64              `json:"name_revision,omitempty"`
 	AutoNamePending      bool                `json:"auto_name_pending,omitempty"`
 	AutoNameSync         bool                `json:"auto_name_sync,omitempty"`
 	InstanceID           string              `json:"instance_id,omitempty"`
@@ -76,17 +81,20 @@ type session struct {
 	LastExitCode         *int                `json:"last_exit_code,omitempty"`
 	Overrides            []sessionOverride   `json:"overrides,omitempty"`
 	ID                   string              `json:"id"`
+	ProjectID            string              `json:"project_id,omitempty"`
 	WorkingDirectory     string              `json:"working_directory"`
 	CLI                  string              `json:"cli"`
 	Mode                 string              `json:"mode"`
 	CodexConnection      string              `json:"codex_connection,omitempty"`
 	CodexOptions         *codexOptions       `json:"codex_options,omitempty"`
 	AGYOptions           *agyOptions         `json:"agy_options,omitempty"`
+	ClaudeOptions        *claudeOptions      `json:"claude_options,omitempty"`
 	MagpieURL            string              `json:"magpie_url,omitempty"`
 	ResponsesFormat      responsesFormat     `json:"responses_format,omitempty"`
 	ResponsesLiteModel   string              `json:"responses_lite_model,omitempty"`
 	MagpieModel          string              `json:"magpie_model,omitempty"`
 	MagpieModelOverride  bool                `json:"magpie_model_override,omitempty"`
+	CodexProfileSync     *codexProfileSync   `json:"codex_profile_sync,omitempty"`
 	CodexSessionID       string              `json:"codex_session_id,omitempty"`
 	ReportedCodexID      string              `json:"reported_codex_session_id,omitempty"`
 	Recovery             string              `json:"recovery"`
@@ -190,7 +198,20 @@ func ensureHomeForOpen(root string, firstRun bool) error {
 	return nil
 }
 
-// withSessions serializes readers and writers; a successful update is atomic.
+func lockSessionStore(root string, mode int) (*os.File, error) {
+	lock, err := openRestoreLock(filepath.Join(root, "sessions.lock"), true)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(lock.Fd()), mode); err != nil {
+		lock.Close()
+		return nil, err
+	}
+	return lock, nil
+}
+
+// withSessions coordinates Session mutations with restore and the preview
+// files. SQLite makes the row changes durable in one transaction.
 func withSessions(update func([]session) ([]session, error)) error {
 	root, err := bridgeHome()
 	if err != nil {
@@ -199,16 +220,48 @@ func withSessions(update func([]session) ([]session, error)) error {
 	if err := ensureHome(root); err != nil {
 		return err
 	}
-	lock, err := os.OpenFile(filepath.Join(root, "sessions.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	lock, err := lockSessionStore(root, syscall.LOCK_EX)
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+	if err := checkSessionRestoreAccess(root); err != nil {
 		return err
 	}
-	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
 
+	set, err := readSessionSet(root)
+	if err == nil {
+		return updateLiveSessions(root, set, update)
+	}
+	if !os.IsNotExist(err) {
+		return err
+	}
+	// Existing JSON workspaces may still have writers from earlier releases.
+	// A completed restore can switch them under the workspace maintenance lock.
+	legacy, err := hasLegacySessionStore(root)
+	if err != nil {
+		return err
+	}
+	if legacy {
+		return updateLegacySessions(root, update)
+	}
+	next, err := update([]session{})
+	if err != nil || len(next) == 0 {
+		return err
+	}
+	return (workspaceSessionRows{records: next}).install(root, root)
+}
+
+func hasLegacySessionStore(root string) (bool, error) {
+	for _, rel := range []string{"sessions.json", "session_organization.json", "session_responses.json"} {
+		if _, err := os.Lstat(filepath.Join(root, rel)); !os.IsNotExist(err) {
+			return err == nil, err
+		}
+	}
+	return false, nil
+}
+
+func updateLegacySessions(root string, update func([]session) ([]session, error)) error {
 	path := filepath.Join(root, "sessions.json")
 	data, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
@@ -223,7 +276,6 @@ func withSessions(update func([]session) ([]session, error)) error {
 		if sessions == nil {
 			return errors.New("invalid session state: expected an array")
 		}
-		unknownFields = extractUnknownSessionFields(data, sessions)
 	}
 	org, err := readSessionOrg(root)
 	if err != nil {
@@ -238,23 +290,15 @@ func withSessions(update func([]session) ([]session, error)) error {
 	formats.restore(sessions)
 	migrated := false
 	for i := range sessions {
-		if sessions[i].Version > 3 {
-			return errors.New("session state version is newer than this Harbor")
+		version := sessions[i].Version
+		if err := normalizeSessionVersion(&sessions[i]); err != nil {
+			return err
 		}
-		if sessions[i].Version < 2 {
-			sessions[i].Version = 2
-			sessions[i].Name = filepath.Base(sessions[i].WorkingDirectory) + " · " + sessions[i].Mode
-			if sessions[i].CodexSessionID != "" {
-				sessions[i].ConversationIDSource = "legacy-unverified"
-			}
-			if sessions[i].ReportedCodexID != "" && sessions[i].ReportedCodexID != sessions[i].CodexSessionID {
-				sessions[i].CandidateIDs = []string{sessions[i].ReportedCodexID}
-			}
-			migrated = true
-		}
+		migrated = migrated || version != sessions[i].Version
 	}
 	// Persist migrations while holding the same lock, including read-only calls.
 	if migrated {
+		unknownFields = extractUnknownSessionFields(data, sessions)
 		encoded, err := marshalSessionsPreservingUnknown(sessions, unknownFields)
 		if err != nil {
 			return err
@@ -271,6 +315,11 @@ func withSessions(update func([]session) ([]session, error)) error {
 	}
 	if next == nil {
 		return formats.save(formatsPath, before)
+	}
+	if !migrated {
+		// The raw fields only matter when publishing a replacement record. Use
+		// the original order and IDs, even when the callback reordered its slice.
+		unknownFields = extractUnknownSessionFields(data, before)
 	}
 	data, err = marshalSessionsPreservingUnknown(next, unknownFields)
 	if err != nil {
@@ -295,6 +344,33 @@ func withSessions(update func([]session) ([]session, error)) error {
 	return pruneRemovedSessionOrg(root, before, next)
 }
 
+const newestSessionRecordVersion = 3
+
+func checkSessionRecordVersion(version int) error {
+	if version > newestSessionRecordVersion {
+		return fmt.Errorf("session state version is newer than this Harbor (found %d, supports up to %d)", version, newestSessionRecordVersion)
+	}
+	return nil
+}
+
+func normalizeSessionVersion(s *session) error {
+	if err := checkSessionRecordVersion(s.Version); err != nil {
+		return err
+	}
+	if s.Version >= 2 {
+		return nil
+	}
+	s.Version = 2
+	s.Name = filepath.Base(s.WorkingDirectory) + " · " + s.Mode
+	if s.CodexSessionID != "" {
+		s.ConversationIDSource = "legacy-unverified"
+	}
+	if s.ReportedCodexID != "" && s.ReportedCodexID != s.CodexSessionID {
+		s.CandidateIDs = []string{s.ReportedCodexID}
+	}
+	return nil
+}
+
 // writeStateFile replaces path atomically and durably so an interrupted
 // write leaves the previous state intact.
 func writeStateFile(path string, data []byte) error {
@@ -315,7 +391,11 @@ func writeStateFile(path string, data []byte) error {
 	if err := os.Rename(f.Name(), path); err != nil {
 		return err
 	}
-	dir, err := os.Open(filepath.Dir(path))
+	return syncStateDirectory(filepath.Dir(path))
+}
+
+func syncStateDirectory(path string) error {
+	dir, err := os.Open(path)
 	if err != nil {
 		return err
 	}
@@ -323,160 +403,27 @@ func writeStateFile(path string, data []byte) error {
 	return dir.Sync()
 }
 
-func newSession(dir string) (session, error) {
-	return createSession(dir, "local", "", "")
-}
-
-func createSession(dir, mode, address, model string) (session, error) {
-	return createSessionWithInstance(dir, mode, address, model, nil)
-}
-
-func createSessionWithInstance(dir, mode, address, model string, selected *magpieInstance) (session, error) {
-	return createSessionIntent(sessionDraft{Directory: dir, Connection: mode, Model: model, Client: "codex"}, address, selected)
-}
-
-func createSessionIntent(d sessionDraft, address string, selected *magpieInstance) (session, error) {
-	options := codexOptionsValue(d.CodexOptions)
-	if err := options.validate(d.Client, true); err != nil {
-		return session{}, err
-	}
-	agyOpts := agyOptionsValue(d.AGYOptions)
-	if err := agyOpts.validate(d.Client, true); err != nil {
-		return session{}, err
-	}
-	if d.Profile != nil {
-		binding := *d.Profile
-		d.Profile = &binding
-	}
-
-	var environment profileClientEnvironment
-	if d.Profile != nil {
-		if d.Client != d.Profile.Client {
-			return session{}, ErrProfileIdentity
-		}
-		var err error
-		environment, err = (harborService{}).ResolveProfileClient(profileClientRequest{Binding: *d.Profile})
-		if err != nil {
-			return session{}, err
-		}
-	}
-	dir, mode, model := d.Directory, d.Connection, d.Model
-	var id [16]byte
-	if _, err := rand.Read(id[:]); err != nil {
-		return session{}, err
-	}
-	s := session{Profile: d.Profile, Version: 2, Name: filepath.Base(dir) + " · " + mode, ID: hex.EncodeToString(id[:]), WorkingDirectory: dir, CLI: d.Client, Mode: mode, MagpieURL: address, MagpieModel: model, Recovery: "needs_id", CreatedAt: time.Now().UTC()}
-	if s.CLI == agyClient {
-		if d.Profile == nil || s.Mode != "local" || environment.Kind != profileExisting {
-			return session{}, ErrProfileIdentity
-		}
-		if err := checkAGYDirectConnection(dir, environment.Environment); err != nil {
-			return session{}, err
-		}
-		if err := os.MkdirAll(environment.Home, 0700); err != nil {
-			return session{}, err
-		}
-		evidence, err := agyEnvironmentEvidence(dir, environment)
-		if err != nil {
-			return session{}, err
-		}
-		s.AGYEnvironment = &evidence
-	}
-	if s.CLI == claudeClient {
-		if d.Profile == nil || (s.Mode != "local" && s.Mode != "magpie") {
-			return session{}, ErrProfileIdentity
-		}
-		if claudeMagpieSession(s) && selected == nil {
-			return session{}, errors.New("Claude Magpie requires a verified instance")
-		}
-		evidence, err := claudeEnvironmentEvidence(s, environment)
-		if err != nil {
-			return session{}, err
-		}
-		s.ClaudeEnvironment = &evidence
-	}
-	s.RecoverySetupSkipped = d.RecoveryChoice == "skip"
-	s.CodexOptions = options.saved()
-	s.AGYOptions = agyOpts.saved()
-	s.AutoNamePending = strings.TrimSpace(d.Name) == "" && (d.Client == "codex" || d.Client == agyClient)
-	s.AutoNameSync = s.AutoNamePending
-	if mode == "magpie" && d.Client == "codex" {
-		s.ResponsesFormat, s.ResponsesLiteModel = d.ResponsesFormat, d.ResponsesLiteModel
-		s.CodexConnection = "caller"
-		if d.CodexConnection != "" {
-			s.CodexConnection = d.CodexConnection
-		}
-	}
-	if d.Name != "" {
-		s.Name = d.Name
-	}
-	s.HerdrAgentName = agentName(s.Name, s.ID)
-	if selected != nil {
-		copy := *selected
-		s.InstanceID, s.InstanceSnapshot = copy.ID, &copy
-	} else if mode == "magpie" {
-		probe := probeGateway(address)
-		if probe.State != gatewayVerified {
-			s.InstanceID = instanceID("external", address)
-			s.InstanceSnapshot = &magpieInstance{ID: s.InstanceID, Kind: "external", Address: address}
-		}
-		if probe.State == gatewayVerified {
-			registry, err := loadMagpieRegistry()
-			if err != nil {
-				return session{}, err
-			}
-			for _, instance := range registry.Instances {
-				if gatewayAddressOf(instance.Address) == gatewayAddressOf(address) {
-					copy := instance
-					s.InstanceID = instance.ID
-					s.InstanceSnapshot = &copy
-					break
-				}
-			}
-			if s.InstanceSnapshot == nil {
-				instance, err := bindExternalMagpie(probe)
-				if err != nil {
-					return session{}, err
-				}
-				s.InstanceID = instance.ID
-				s.InstanceSnapshot = &instance
-			}
-		}
-	}
-	role, err := normalizeSessionRole(d.Role)
-	if err != nil {
-		return session{}, err
-	}
-	s.Role = role
-	rootDir, err := bridgeHome()
-	if err != nil {
-		return session{}, err
-	}
-	err = withSessions(func(all []session) ([]session, error) {
-		parentID, rootID, parentErr := resolveSessionParentLocked(rootDir, all, d)
-		if parentErr != nil {
-			return nil, parentErr
-		}
-		s.ParentID = parentID
-		s.RootID = rootID
-		return append(all, s), nil
-	})
-	return s, err
-}
-
 func getSession(id string) (session, error) {
 	if !validID(id) {
 		return session{}, errors.New("invalid bridge session ID")
 	}
+	root, err := bridgeHome()
+	if err != nil {
+		return session{}, err
+	}
+	s, live, err := lookupLiveSession(root, id)
+	if live || err != nil {
+		return s, err
+	}
 	var found session
-	err := withSessions(func(all []session) ([]session, error) {
+	err = withSessions(func(all []session) ([]session, error) {
 		for _, s := range all {
 			if s.ID == id {
 				found = s
 				return nil, nil
 			}
 		}
-		return nil, errors.New("session not found")
+		return nil, errSessionNotFound
 	})
 	return found, err
 }

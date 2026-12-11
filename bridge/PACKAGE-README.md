@@ -14,6 +14,10 @@ Selected candidate flows have been exercised on native Linux amd64 and macOS arm
 
 ## Using the candidate
 
+### Switching Claude without restarting the conversation
+
+For an isolated source-built Linux trial only, set `AGENT_HARBOR_EXPERIMENTAL_CLAUDE_LIVE_ROUTE=1` in the pane launcher environment and use the matching strict-capable Magpie. In Claude, open **/model**, highlight a qualified `provider/model`, press **s**, and wait for Harbor's route confirmation. Enter or typing a model name is not a session-only gesture. A missing strict gateway is an error, not permission to use another upstream. For supported providers, enrollment, cold start and reauthorization, see the [native route experiment](../docs/experiments/claude-native-model-picker.md). Without opting in, keep using the existing Harbor Edit workflow.
+
 ### Remote workspaces
 
 This branch also requires the Herdr remote-executable patch on top of the query
@@ -154,6 +158,14 @@ changing it. Esc cancels the activity recheck or lock wait before the write begi
 Accounts names that window and leaves the login unchanged. Existing environments
 may also affect external clients sharing that home.
 
+**Codex 0.174.0 / 0.175.0 display caveat:** After a confirmed account switch,
+the current window's `/status` → **Session** can still show the **previous
+email**, even when its plan, quotas and next request use the new login. A
+`switched` result verifies the window's attached App Server, not the text in
+the open TUI. To refresh the displayed email on those versions, finish any
+turn, save any unsent draft, then close and reopen the **same conversation**.
+You do not need to log in again or choose a different workspace.
+
 Press `x` on a saved Codex login or in Details to review **Remove saved
 login**. Inactive logins can be removed even when their quota lookup shows
 HTTP 401. To remove the current login, first log out locally or switch.
@@ -193,6 +205,7 @@ New Native and signed-in Magpie Codex sessions automatically use a private
 official App Server. No configuration or version allowlist is required.
 Independent Magpie API sessions keep their provider and do not participate.
 If the server does not start, Codex still opens with its original settings.
+An [experimental Linux pooling mode](../docs/codex-daemon-pool.md) is opt-in and has stricter admission, failure and recovery rules.
 
 Wait for the Accounts result before sending another prompt. It shows the saved
 Profile login and whether each affected window confirmed the switch. An idle

@@ -22,12 +22,17 @@ import (
 // Each eligible session owns a private official App Server. Its socket is
 // published only in that run's Harbor record, never in the user's Codex config.
 type ownedCodexServer struct {
-	cmd       *exec.Cmd
-	directory string
-	socket    string
-	socketID  string
-	done      chan error
-	closeOnce sync.Once
+	socketDir                                            *os.File
+	cmd                                                  *exec.Cmd
+	directory                                            string
+	socket                                               string
+	socketID                                             string
+	done                                                 chan error
+	closeOnce                                            sync.Once
+	pid                                                  int
+	poolGeneration, poolDirectory, poolProbe, poolTarget string
+	member                                               *codexPoolRelay
+	release                                              func()
 }
 
 func codexSocketIdentity(path string) string {
@@ -43,18 +48,37 @@ func codexSocketIdentity(path string) string {
 }
 
 func startOwnedCodexServer(binary string, settings []string, directory string, env []string) (*ownedCodexServer, error) {
-	tmp, err := os.MkdirTemp(profileSocketParent(env), "ah-codex-")
+	return startCodexServerIn(binary, settings, directory, env, profileSocketParent(env), nil)
+}
+
+func startCodexServerIn(binary string, settings []string, directory string, env []string, parent string, pinned *os.File) (*ownedCodexServer, error) {
+	tmp, err := os.MkdirTemp(parent, "ah-codex-")
 	if err != nil {
 		return nil, errors.New("could not create the private Codex App Server directory")
 	}
 	s := &ownedCodexServer{directory: tmp, socket: filepath.Join(tmp, "rpc.sock"), done: make(chan error, 1)}
-	args := append([]string{"app-server", "--listen", "unix://" + s.socket, "-c", "check_for_update_on_startup=false"}, settings...)
+	if pinned != nil && len(s.socket) >= 100 {
+		s.socketDir, err = os.Open(tmp)
+		if err != nil {
+			_ = os.RemoveAll(tmp)
+			return nil, err
+		}
+		s.socket = filepath.Join(fmt.Sprintf("/proc/%d/fd/%d", os.Getpid(), s.socketDir.Fd()), "rpc.sock")
+	}
+	args := codexDaemonArgs("unix://"+s.socket, settings)
 	s.cmd = exec.Command(binary, args...)
 	s.cmd.Dir, s.cmd.Env = directory, env
+	if pinned != nil {
+		// Linux resolves /proc/self/fd/3 after exec.Cmd has installed ExtraFiles.
+		// Replacing the original installation path cannot swap the executable.
+		pinPoolExecutable(s.cmd, pinned)
+		setPooledChildDeathSignal(s.cmd)
+	}
 	if err := s.cmd.Start(); err != nil {
-		_ = os.RemoveAll(tmp)
+		s.cleanDirectory()
 		return nil, errors.New("could not start the private Codex App Server")
 	}
+	s.pid = s.cmd.Process.Pid
 	go func() { s.done <- s.cmd.Wait() }()
 	deadline := time.NewTimer(15 * time.Second)
 	defer deadline.Stop()
@@ -63,7 +87,7 @@ func startOwnedCodexServer(binary string, settings []string, directory string, e
 	for {
 		select {
 		case <-s.done:
-			_ = os.RemoveAll(tmp)
+			s.cleanDirectory()
 			return nil, errors.New("Codex App Server exited before it was ready")
 		case <-deadline.C:
 			s.Close()
@@ -86,6 +110,11 @@ func startOwnedCodexServer(binary string, settings []string, directory string, e
 
 func (s *ownedCodexServer) Close() {
 	s.closeOnce.Do(func() {
+		if s.member != nil {
+			s.member.close()
+			s.release()
+			return
+		}
 		_ = s.cmd.Process.Signal(syscall.SIGTERM)
 		select {
 		case <-s.done:
@@ -93,8 +122,15 @@ func (s *ownedCodexServer) Close() {
 			_ = s.cmd.Process.Kill()
 			<-s.done
 		}
-		_ = os.RemoveAll(s.directory)
+		s.cleanDirectory()
 	})
+}
+
+func (s *ownedCodexServer) cleanDirectory() {
+	if s.socketDir != nil {
+		_ = s.socketDir.Close()
+	}
+	_ = os.RemoveAll(s.directory)
 }
 
 // Pane closure may terminate the Harbor runner before it can run its defers.
@@ -120,10 +156,19 @@ type codexRPC struct {
 	id   int
 }
 
+func codexRPCDialPath(socket string) (string, error) {
+	// /proc/PID/fd/N is intentionally short even when the private Unix socket
+	// lives in a deeply nested Profile runtime. Do not expand that alias.
+	if len(socket) < 100 {
+		return socket, nil
+	}
+	return filepath.EvalSymlinks(socket)
+}
+
 func connectCodexRPC(ctx context.Context, socket string) (*codexRPC, error) {
 	// Codex exposes long requested Unix paths through its supported short-path
 	// rendezvous symlink. Go's Unix dialer needs the physical short path.
-	resolved, err := filepath.EvalSymlinks(socket)
+	resolved, err := codexRPCDialPath(socket)
 	if err != nil {
 		return nil, errors.New("could not resolve the session's Codex App Server socket")
 	}
@@ -178,10 +223,33 @@ func (r *codexRPC) call(ctx context.Context, method string, params any, result a
 	}
 }
 
+// Only called for the Linux pool. Both admission probes and the keeper execute
+// the selected native descriptor, not a second lookup of a mutable install path.
+func pinPoolExecutable(cmd *exec.Cmd, f *os.File) {
+	cmd.Path = "/proc/self/fd/3"
+	cmd.ExtraFiles = []*os.File{f}
+}
+
+func codexDaemonArgs(endpoint string, settings []string) []string {
+	return append([]string{"app-server", "--listen", endpoint, "-c", "check_for_update_on_startup=false"}, settings...)
+}
+
+func (s *ownedCodexServer) bindPoolClient(pid int) {
+	if s.member != nil {
+		s.member.bindPID(pid)
+	}
+}
+
 func verifyCodexServer(s session) bool {
 	if s.CodexServerPID <= 1 || s.RunToken == "" || s.CodexServerSocketID == "" || codexSocketIdentity(s.CodexServerSocket) != s.CodexServerSocketID {
 		return false
 	}
 	facts, err := readProcessFacts(s.CodexServerPID)
-	return err == nil && facts.Variables["AH_SESSION_RUN_TOKEN"] == s.RunToken && profileProcessMatches(s, facts)
+	if err != nil || !profileProcessMatches(s, facts) {
+		return false
+	}
+	if s.CodexPoolGeneration != "" {
+		return facts.Variables[codexPoolGenerationEnv] == s.CodexPoolGeneration && verifyCodexPoolRelay(s)
+	}
+	return facts.Variables["AH_SESSION_RUN_TOKEN"] == s.RunToken && facts.Variables[codexPoolGenerationEnv] == ""
 }

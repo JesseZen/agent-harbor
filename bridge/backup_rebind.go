@@ -2,20 +2,22 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
 	"time"
-	"unicode/utf8"
 
 	"github.com/BurntSushi/toml"
 )
@@ -259,17 +261,17 @@ func writeRestoreFile(ctx context.Context, path string, out *os.File, root *os.R
 type restoreRebind struct {
 	manifest backupManifest
 	registry profileRegistry
-	sessions []session
-	extras   map[string]map[string]json.RawMessage
+	rows     workspaceSessionRows
 	existing map[string]restoredClientPath
 }
 
 type restoredClientPath struct {
 	home, sqlite string
+	sourceHome   string
 }
 
-func readRestoreRebind(next string, m backupManifest) (restoreRebind, error) {
-	r := restoreRebind{manifest: m, sessions: []session{}, existing: map[string]restoredClientPath{}}
+func readRestoreRebind(ctx context.Context, payload, next string, m backupManifest) (restoreRebind, error) {
+	r := restoreRebind{manifest: m, existing: map[string]restoredClientPath{}}
 	var err error
 	r.registry, err = readRestoreRegistry(next)
 	if err != nil {
@@ -298,18 +300,31 @@ func readRestoreRebind(next string, m backupManifest) (restoreRebind, error) {
 	if r.registry.SelectedID != "" && !profiles[r.registry.SelectedID] {
 		return r, ErrProfileIdentity
 	}
+	if m.SessionStore == sessionCheckpointFormat {
+		r.rows, err = readSessionCheckpoint(ctx, filepath.Join(payload, "state", sessionCheckpointPath), m.SessionsCount)
+		if err != nil {
+			return r, fmt.Errorf("read workspace session checkpoint: %w", err)
+		}
+		return r, nil
+	}
+	r.rows.records = []session{}
 	path := filepath.Join(next, "sessions.json")
 	data, err := os.ReadFile(path)
 	if err == nil {
-		if err := json.Unmarshal(data, &r.sessions); err != nil || r.sessions == nil {
+		if err := json.Unmarshal(data, &r.rows.records); err != nil || r.rows.records == nil {
 			return r, errors.New("invalid sessions.json in snapshot")
 		}
-		r.extras = extractUnknownSessionFields(data, r.sessions)
+		r.rows.extras = extractUnknownSessionFields(data, r.rows.records)
 	} else if !os.IsNotExist(err) {
 		return r, err
 	}
-	if len(r.sessions) != m.SessionsCount {
+	if len(r.rows.records) != m.SessionsCount {
 		return r, errors.New("session count differs from the snapshot manifest")
+	}
+	for _, record := range r.rows.records {
+		if err := checkSessionRecordVersion(record.Version); err != nil {
+			return r, fmt.Errorf("session %s: %w", record.ID, err)
+		}
 	}
 	return r, nil
 }
@@ -318,7 +333,7 @@ func restoreClientKey(profileID, environmentID string) string {
 	return profileID + "/" + environmentID
 }
 
-func (r *restoreRebind) write(root, next string, opts restoreOptions, result *restoreResult, now time.Time) error {
+func (r *restoreRebind) write(root, next string, opts restoreOptions, result *restoreResult, projects workspaceProjectBindings, now time.Time) error {
 	r.registry.WorkspaceID = result.TargetWorkspaceID
 	clients := map[string]profileClientHome{}
 	isolated := map[string]bool{}
@@ -349,7 +364,7 @@ func (r *restoreRebind) write(root, next string, opts restoreOptions, result *re
 						return fmt.Errorf("verify restored Profile %s: %w", p.ID, err)
 					}
 					if c.Client == "codex" && c.SQLite != "" && oldHome != "" && oldHome != c.Home {
-						rebindCodexSQLiteRolloutPaths(root, c.SQLite, oldHome, c.Home, result)
+						rebindCodexSQLiteRolloutPaths(c.SQLite, oldHome, c.Home, result)
 					}
 				} else if result.Mode == restoreCrossHost || result.Mode == restoreReplace || incomplete[key] || !restoredClientVerified(*c, false) {
 					c.HomeIdentity, c.SQLiteIdentity, c.RuntimeIdentity = "", "", ""
@@ -364,13 +379,21 @@ func (r *restoreRebind) write(root, next string, opts restoreOptions, result *re
 		return err
 	}
 	mappings := restoreSessionMappings(result.Projects, opts.MapDirs)
+	sourceProjects := r.manifest.ProjectBindings.rootsByID()
+	targetProjects := projects.rootsByID()
 	seen := map[string]bool{}
-	for i := range r.sessions {
-		s := &r.sessions[i]
+	for i := range r.rows.records {
+		s := &r.rows.records[i]
 		if !validID(s.ID) || seen[s.ID] {
 			return errors.New("snapshot has an invalid or duplicate session ID")
 		}
 		seen[s.ID] = true
+		if s.ProjectID != "" {
+			parent := sourceProjects[s.ProjectID]
+			if parent == "" || !restoreContains(parent, s.WorkingDirectory) {
+				return fmt.Errorf("snapshot session %s has an invalid project binding", s.ID)
+			}
+		}
 		var c profileClientHome
 		var private bool
 		if s.Profile != nil {
@@ -381,15 +404,42 @@ func (r *restoreRebind) write(root, next string, opts restoreOptions, result *re
 			c = clients[restoreClientKey(s.Profile.ProfileID, s.Profile.EnvironmentID)]
 			private = isolated[s.Profile.ProfileID]
 		}
+		oldDirectory := s.WorkingDirectory
 		if err := rebindRestoredSession(s, c, private, configDir, mappings, now, result); err != nil {
 			return fmt.Errorf("rebind session %s: %w", s.ID, err)
 		}
+		if s.CLI == claudeClient && s.ClaudeEnvironment != nil && oldDirectory != s.WorkingDirectory {
+			var historyHome string
+			if c.Client == claudeClient && c.HomeIdentity != "" {
+				if private {
+					historyHome = filepath.Join(next, "profiles", s.Profile.ProfileID, "claude")
+				} else {
+					historyHome = r.existing[restoreClientKey(s.Profile.ProfileID, s.Profile.EnvironmentID)].sourceHome
+				}
+			}
+			if err := restoreClaudeTranscriptProject(s, oldDirectory, historyHome); err != nil {
+				result.ManualSteps = append(result.ManualSteps, fmt.Sprintf("Claude session %s moved to %s. Review the original transcript before resuming: %v", s.ID, s.WorkingDirectory, err))
+			}
+		}
+		if s.ProjectID != "" {
+			parent := targetProjects[s.ProjectID]
+			if parent == "" || !restoreContains(parent, s.WorkingDirectory) {
+				return fmt.Errorf("restored session %s is outside its mapped project", s.ID)
+			}
+		}
 	}
-	result.ReboundProfiles, result.RestoredSessions = len(r.registry.Profiles), len(r.sessions)
+	result.ReboundProfiles, result.RestoredSessions = len(r.registry.Profiles), len(r.rows.records)
 	if err := writeRestoreJSON(filepath.Join(next, "profiles.json"), r.registry); err != nil {
 		return err
 	}
-	return writeRestoreSessions(filepath.Join(next, "sessions.json"), r.sessions, r.extras)
+	return r.writeLegacySessions(next)
+}
+
+func (r *restoreRebind) writeLegacySessions(next string) error {
+	if r.manifest.SessionStore == sessionCheckpointFormat {
+		return nil
+	}
+	return writeRestoreSessions(filepath.Join(next, "sessions.json"), r.rows.records, r.rows.extras)
 }
 
 func writeRestoreSessions(path string, sessions []session, extras map[string]map[string]json.RawMessage) error {
@@ -402,15 +452,22 @@ func writeRestoreSessions(path string, sessions []session, extras map[string]map
 
 func rebindArchivedProfiles(root, next string, registry profileRegistry, result *restoreResult) error {
 	path := filepath.Join(next, "sessions.json")
-	var sessions []session
-	data, err := os.ReadFile(path)
+	var rows workspaceSessionRows
+	set, err := readSessionSet(next)
 	if err == nil {
-		if err := json.Unmarshal(data, &sessions); err != nil {
+		rows, err = exportLiveSessions(root, set)
+		if err != nil {
+			return err
+		}
+	} else if os.IsNotExist(err) {
+		rows, err = (backupStager{ctx: context.Background(), root: next}).captureSessionRows()
+		if err != nil {
 			return err
 		}
 	} else if !os.IsNotExist(err) {
 		return err
 	}
+	sessions := rows.records
 	result.ReboundProfiles, result.RestoredSessions = len(registry.Profiles), len(sessions)
 	type clientRebind struct{ before, after profileClientHome }
 	clients := map[string]clientRebind{}
@@ -431,12 +488,14 @@ func rebindArchivedProfiles(root, next string, registry profileRegistry, result 
 		}
 	}
 	if len(clients) == 0 {
+		if set != "" {
+			return rows.install(root, next)
+		}
 		return nil
 	}
 	if err := writeRestoreJSON(filepath.Join(next, "profiles.json"), registry); err != nil {
 		return err
 	}
-	extras := extractUnknownSessionFields(data, sessions)
 	changed := false
 	for i := range sessions {
 		s := &sessions[i]
@@ -459,10 +518,13 @@ func rebindArchivedProfiles(root, next string, registry profileRegistry, result 
 			}
 		}
 	}
+	if set != "" {
+		return rows.install(root, next)
+	}
 	if !changed {
 		return nil
 	}
-	return writeRestoreSessions(path, sessions, extras)
+	return writeRestoreSessions(path, sessions, rows.extras)
 }
 
 func restoredProfileCredentialsPresent(next, profileID string, client profileClientHome) bool {
@@ -533,7 +595,7 @@ func rebindIsolatedClient(root, next, profileID string, c *profileClientHome, re
 	}
 	if c.Client == "codex" {
 		if oldHome != "" && oldHome != c.Home {
-			rebindCodexSQLiteRolloutPaths(root, filepath.Join(next, base, sqlite), oldHome, c.Home, result)
+			rebindCodexSQLiteRolloutPaths(filepath.Join(next, base, sqlite), oldHome, c.Home, result)
 		}
 		checkRestoredCodexPaths(filepath.Join(next, base, subhome, "config.toml"), *c, profileID, result)
 	}
@@ -543,7 +605,7 @@ func rebindIsolatedClient(root, next, profileID string, c *profileClientHome, re
 // rebindCodexSQLiteRolloutPaths updates Codex's SQLite threads.rollout_path index
 // when CODEX_HOME relocates to a new path on cross-host restore so `codex resume <UUID>`
 // locates the restored rollout JSONL files under the rebound Profile root.
-func rebindCodexSQLiteRolloutPaths(bridgeRoot, sqliteDir, oldCodexHome, newCodexHome string, result *restoreResult) {
+func rebindCodexSQLiteRolloutPaths(sqliteDir, oldCodexHome, newCodexHome string, result *restoreResult) {
 	oldClean := filepath.Clean(oldCodexHome)
 	newClean := filepath.Clean(newCodexHome)
 	if oldClean == "" || newClean == "" || oldClean == newClean {
@@ -573,38 +635,32 @@ func rebindCodexSQLiteRolloutPaths(bridgeRoot, sqliteDir, oldCodexHome, newCodex
 			}
 		}
 	}
-	if len(dbPaths) == 0 {
-		return
-	}
-	tool := backupTool(bridgeRoot, "sqlite3", false)
-	if !tool.Available {
-		result.Warnings = append(result.Warnings, fmt.Sprintf("sqlite3 is unavailable to update Codex rollout paths in %s; install sqlite3 if Codex resume reports missing rollouts.", sqliteDir))
-		return
-	}
 	oldPrefix := strings.TrimRight(oldClean, "/") + "/"
 	newPrefix := strings.TrimRight(newClean, "/") + "/"
-	oldRunes := utf8.RuneCountInString(oldPrefix)
-	escOld := strings.ReplaceAll(oldPrefix, "'", "''")
-	escNew := strings.ReplaceAll(newPrefix, "'", "''")
 	for _, dbPath := range dbPaths {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		checkCmd := exec.CommandContext(ctx, tool.Path, dbPath, "SELECT 1 FROM pragma_table_info('threads') WHERE name='rollout_path' LIMIT 1;")
-		out, checkErr := checkCmd.Output()
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		err := rebindCodexSQLiteRolloutPath(ctx, dbPath, oldPrefix, newPrefix)
 		cancel()
-		if checkErr != nil || strings.TrimSpace(string(out)) != "1" {
-			continue
+		if err != nil {
+			result.Warnings = append(result.Warnings, fmt.Sprintf("Could not update Codex SQLite rollout paths in %s: %v", filepath.Base(dbPath), err))
 		}
-		sqlStmt := fmt.Sprintf(
-			"PRAGMA busy_timeout=5000; UPDATE threads SET rollout_path = '%s' || substr(rollout_path, %d) WHERE substr(rollout_path, 1, %d) = '%s';",
-			escNew, oldRunes+1, oldRunes, escOld,
-		)
-		ctxUpd, cancelUpd := context.WithTimeout(context.Background(), 15*time.Second)
-		updCmd := exec.CommandContext(ctxUpd, tool.Path, dbPath, sqlStmt)
-		if updOut, updErr := updCmd.CombinedOutput(); updErr != nil {
-			result.Warnings = append(result.Warnings, fmt.Sprintf("Could not update Codex SQLite rollout paths in %s: %s", filepath.Base(dbPath), strings.TrimSpace(string(updOut))))
-		}
-		cancelUpd()
 	}
+}
+
+func rebindCodexSQLiteRolloutPath(ctx context.Context, dbPath, oldPrefix, newPrefix string) error {
+	uri := url.URL{Scheme: "file", Path: dbPath, RawQuery: "mode=rw&_pragma=busy_timeout(5000)"}
+	db, err := sql.Open("sqlite3", uri.String())
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	var hasRolloutColumn bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_table_info('threads') WHERE name='rollout_path')`).Scan(&hasRolloutColumn); err != nil || !hasRolloutColumn {
+		return err
+	}
+	_, err = db.ExecContext(ctx, `UPDATE threads SET rollout_path = ?1 || substr(rollout_path, length(?2) + 1)
+		WHERE substr(rollout_path, 1, length(?2)) = ?2`, newPrefix, oldPrefix)
+	return err
 }
 
 func checkRestoredCodexPaths(path string, c profileClientHome, profileID string, result *restoreResult) {
@@ -777,6 +833,7 @@ func rebindRestoredSession(s *session, c profileClientHome, private bool, magpie
 		s.CodexHome = c.Home
 	}
 	s.RunnerPID, s.ProcessGroup, s.CodexServerPID = 0, 0, 0
+	s.CodexPoolGeneration, s.CodexPoolDirectory, s.CodexPoolProbe = "", "", ""
 	s.HerdrSocket, s.HerdrAgentName, s.CodexServerSocket, s.CodexServerSocketID = "", "", "", ""
 	s.StopRequested, s.Ended = false, nil
 	if s.Started && (s.LastExitAt == nil || s.LastStartedAt != nil && s.LastExitAt.Before(*s.LastStartedAt)) {
@@ -790,9 +847,6 @@ func rebindRestoredSession(s *session, c profileClientHome, private bool, magpie
 		s.InstanceSnapshot.ConfigDir = magpieConfig
 	}
 	if s.ClaudeEnvironment != nil {
-		if old != s.WorkingDirectory {
-			result.ManualSteps = append(result.ManualSteps, fmt.Sprintf("Claude session %s moved from %s to %s. Restore the original project path or review the transcript before resuming.", s.ID, old, s.WorkingDirectory))
-		}
 		s.ClaudeEnvironment.ConfigIdentity, s.ClaudeEnvironment.ProjectIdentity = "", ""
 		if c.Client == claudeClient {
 			s.ClaudeEnvironment.ConfigDir = c.Home
@@ -816,6 +870,20 @@ func rebindRestoredSession(s *session, c profileClientHome, private bool, magpie
 	return nil
 }
 
+func restoreClaudeTranscriptProject(s *session, oldDirectory, historyHome string) error {
+	if historyHome == "" || s.Conversation == nil || !validClientReference(claudeClient, s.Conversation.Reference) {
+		return errors.New("the snapshot did not supply the original Profile transcript and Conversation ID")
+	}
+	id := s.Conversation.Reference.Value
+	previous := s.claudeTranscriptPreviousProjects(oldDirectory, id)
+	if err := checkClaudeTranscript(historyHome, oldDirectory, id, previous...); err != nil {
+		return err
+	}
+	previous = slices.DeleteFunc(slices.Clone(previous), func(path string) bool { return path == s.WorkingDirectory })
+	s.ClaudeTranscriptProject = &claudeTranscriptProject{ConversationID: id, Directory: s.WorkingDirectory, Previous: append(previous, oldDirectory)}
+	return nil
+}
+
 func restoredClientVerified(c profileClientHome, staged bool) bool {
 	if staged {
 		return c.HomeIdentity != ""
@@ -832,35 +900,25 @@ func restoredClientVerified(c profileClientHome, staged bool) bool {
 	return c.HomeIdentity != ""
 }
 
-func refreshReboundProjectIdentities(next string) error {
-	path := filepath.Join(next, "sessions.json")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	var sessions []session
-	if err := json.Unmarshal(data, &sessions); err != nil {
-		return err
-	}
-	extras := extractUnknownSessionFields(data, sessions)
-	registry, err := readRestoreRegistry(next)
-	if err != nil {
-		return err
-	}
+func (r *restoreRebind) refreshProjectIdentities(next string) error {
 	clients := map[string]profileClientHome{}
-	isolated := map[string]bool{}
-	for _, profile := range registry.Profiles {
-		isolated[profile.ID] = profile.Kind == profileIsolated
+	for _, profile := range r.registry.Profiles {
+		if profile.Kind != profileIsolated {
+			continue
+		}
 		for _, client := range profile.Clients {
 			clients[restoreClientKey(profile.ID, client.ID)] = client
 		}
 	}
-	for i := range sessions {
-		session := &sessions[i]
-		if session.Profile == nil || !isolated[session.Profile.ProfileID] {
+	for i := range r.rows.records {
+		session := &r.rows.records[i]
+		if session.Profile == nil {
 			continue
 		}
-		client := clients[restoreClientKey(session.Profile.ProfileID, session.Profile.EnvironmentID)]
+		client, ok := clients[restoreClientKey(session.Profile.ProfileID, session.Profile.EnvironmentID)]
+		if !ok {
+			continue
+		}
 		projectID, err := observedDirectoryIdentity(session.WorkingDirectory)
 		if err != nil {
 			continue
@@ -878,7 +936,7 @@ func refreshReboundProjectIdentities(next string) error {
 			}
 		}
 	}
-	return writeRestoreSessions(path, sessions, extras)
+	return r.writeLegacySessions(next)
 }
 
 func (r restoreRebind) installHooks(ctx context.Context, root string, result *restoreResult) {
@@ -1198,7 +1256,7 @@ func planRestoreOverlays(extract, payload, home string, opts restoreOptions, loc
 			continue
 		}
 		key := restoreClientKey(entry.ProfileID, entry.EnvironmentID)
-		dest := restoredClientPath{home: restoreMappedPath(match.Home, opts.MapDirs)}
+		dest := restoredClientPath{home: restoreMappedPath(match.Home, opts.MapDirs), sourceHome: filepath.Join(payload, sourceRel, "home")}
 		if match.SQLite != "" {
 			dest.sqlite = restoreMappedPath(match.SQLite, opts.MapDirs)
 		}

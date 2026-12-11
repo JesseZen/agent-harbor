@@ -16,7 +16,11 @@ const (
 )
 
 func currentRuntime(id string) (sessionView, []sessionView, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+	return currentRuntimeContext(context.Background(), id)
+}
+
+func currentRuntimeContext(ctx context.Context, id string) (sessionView, []sessionView, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 	defer cancel()
 	views, err := (harborService{}).ListContext(ctx)
 	if err != nil {
@@ -40,26 +44,40 @@ func validateApprovalRuntimeWithView(a sessionApproval) (sessionView, error) {
 	if err != nil {
 		return sessionView{}, err
 	}
-	if !sameSession(v.session, a.Session) {
-		return sessionView{}, errors.New("session changed; review it again")
-	}
-	if a.Observation != nil && !sameRuntimeTargetForView(v, *a.Observation, v.Runtime) {
-		return sessionView{}, errors.New("runtime target changed; refresh and confirm again")
-	}
-	if v.External {
-		return sessionView{}, errors.New("unmanaged agent is read-only")
-	}
-	if v.DiscoveryWarning != "" && a.Session.HerdrSocket != "" {
-		return sessionView{}, errors.New(v.DiscoveryWarning)
+	if err := checkApprovalRuntimeView(a, v); err != nil {
+		return sessionView{}, err
 	}
 	return v, nil
+}
+
+func checkApprovalRuntimeView(a sessionApproval, v sessionView) error {
+	if !sameSession(v.session, a.Session) {
+		return errors.New("session changed; review it again")
+	}
+	if a.Observation != nil && !sameRuntimeTargetForView(v, *a.Observation, v.Runtime) {
+		return errors.New("runtime target changed; refresh and confirm again")
+	}
+	if v.External {
+		return errors.New("unmanaged agent is read-only")
+	}
+	if v.DiscoveryWarning != "" && a.Session.HerdrSocket != "" {
+		return errors.New(v.DiscoveryWarning)
+	}
+	return nil
 }
 func validateApprovalRuntime(a sessionApproval) error {
 	_, err := validateApprovalRuntimeWithView(a)
 	return err
 }
 func validateLaunchState(s session) error {
-	v, all, err := currentRuntime(s.ID)
+	if s.CodexProfileSync != nil {
+		return errCodexProfileSyncPending
+	}
+	return validateStoppedSessionContext(context.Background(), s)
+}
+
+func validateStoppedSessionContext(ctx context.Context, s session) error {
+	v, all, err := currentRuntimeContext(ctx, s.ID)
 	if err != nil {
 		return err
 	}
@@ -84,7 +102,14 @@ func validateLaunchState(s session) error {
 }
 
 func waitForLaunchState(s session) error {
-	return waitForLaunchStateFn(func() error { return validateLaunchState(s) }, launchStateRetryWindow)
+	return waitForLaunchStateFrom(context.Background(), s)
+}
+
+func waitForLaunchStateFrom(ctx context.Context, s session) error {
+	if s.CodexProfileSync != nil {
+		return errCodexProfileSyncPending
+	}
+	return waitForLaunchStateFn(func() error { return validateStoppedSessionContext(ctx, s) }, launchStateRetryWindow)
 }
 
 func waitForLaunchStateFn(validate func() error, window time.Duration) error {

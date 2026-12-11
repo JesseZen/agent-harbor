@@ -172,7 +172,7 @@ func TestClaudeTUIFormReviewAndDetailsFit(t *testing.T) {
 				m.width, m.height = size[0], size[1]
 				m = settleApp(m, m.prepareNewSession()).(harborModel)
 				if m.selectedClient() != claudeClient || m.draft.Profile == nil || *m.draft.Profile != binding ||
-					m.draft.Connection != "local" || m.formFieldReadOnly(formConnection) || !m.formFieldReadOnly(formModel) || m.formFieldVisible(formOptions) {
+					m.draft.Connection != "local" || m.formFieldReadOnly(formConnection) || !m.formFieldReadOnly(formModel) || !m.formFieldVisible(formOptions) {
 					t.Fatalf("Claude-only form selected incompatible controls: %+v", m.draft)
 				}
 				m.sessions = f.Sessions
@@ -813,14 +813,14 @@ func TestClaudeTUIMagpieCreation(t *testing.T) {
 			f.ClaudeCatalogErr = errors.New("Claude requires Magpie to report Antigravity isolation and disabled account discovery")
 			m = claudeTUIKey(m, "right")
 			requireClaudeTUIView(t, m, "[Magpie]", "Instance", "disabled account")
-			if m.draft.Instance != "gateway-a" || m.draft.Model != "" || m.formFieldVisible(formOptions) || len(m.models) != 0 {
+			if m.draft.Instance != "gateway-a" || m.draft.Model != "" || !m.formFieldVisible(formOptions) || len(m.models) != 0 {
 				t.Fatalf("invalid blocked draft: %+v", m.draft)
 			}
 			f.ClaudeCatalogErr = nil
 			m.formFocus = formModel
 			m = claudeTUIKey(m, "enter")
 			requireClaudeTUIView(t, m, "api/alpha", "api/beta", "Auxiliary", "Acknowledge")
-			for _, forbidden := range []string{"gpt-official", "antigravity/blocked", "auto/coding", "Reasoning", "Responses", "Options"} {
+			for _, forbidden := range []string{"gpt-official", "antigravity/blocked", "auto/coding", "Reasoning", "Responses", "Permission mode"} {
 				if strings.Contains(ansi.Strip(m.View().Content), forbidden) {
 					t.Fatalf("picker shows %q", forbidden)
 				}

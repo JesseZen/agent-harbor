@@ -184,6 +184,18 @@ func claudeSessionMagpieCatalog(ctx context.Context, s session, gatewayKey strin
 }
 
 func checkClaudeMagpieModel(s session, gatewayKey string) error {
+	// Fail at the public preflight, before opening a pane or waiting for
+	// readiness. The private startup check repeats this under its own scope.
+	if wantsStrictClaude(s, os.Getenv(claudeModelHookOptIn)) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		rows, err := strictClaudeCatalog(ctx, s, gatewayKey)
+		if err != nil {
+			return err
+		}
+		_, err = reviewedStrictBinding(s, s.MagpieModel, rows, false)
+		return err
+	}
 	models, err := claudeSessionMagpieCatalog(context.Background(), s, gatewayKey)
 	if err != nil {
 		return err
@@ -273,7 +285,11 @@ func claudeMagpieRuntime(s session, e profileClientEnvironment) (string, error) 
 
 // The pane receives the local marker or a random ID for a one-use key file.
 func stageClaudeMagpieKey(s session) (id, stagedPath string, err error) {
-	key := claudeMagpieGatewayToken("")
+	return stageClaudeMagpieKeyFor(s, "")
+}
+
+func stageClaudeMagpieKeyFor(s session, supplied string) (id, stagedPath string, err error) {
+	key := claudeMagpieGatewayToken(supplied)
 	if key == claudeMagpieLocalToken {
 		return claudeMagpieLocalToken, "", nil
 	}
@@ -376,7 +392,7 @@ func takeClaudeMagpieKey(s session, id string) (string, error) {
 	return string(data), nil
 }
 
-func writeClaudeMagpieSettings(s session, e profileClientEnvironment, runToken, gatewayKey string) (string, error) {
+func writeClaudeMagpieSettings(s session, e profileClientEnvironment, runToken, gatewayKey string, modelUI *claudeModelHookSettings) (string, error) {
 	if token, err := hex.DecodeString(runToken); err != nil || len(token) != 24 {
 		return "", errors.New("invalid Claude Magpie run ID")
 	}
@@ -389,10 +405,12 @@ func writeClaudeMagpieSettings(s session, e profileClientEnvironment, runToken, 
 		return "", err
 	}
 	settings := struct {
+		*claudeModelHookSettings
 		Model string            `json:"model"`
 		Env   map[string]string `json:"env"`
 	}{
-		Model: s.MagpieModel,
+		claudeModelHookSettings: modelUI,
+		Model:                   s.MagpieModel,
 		Env: map[string]string{
 			"ANTHROPIC_BASE_URL":                     address,
 			"ANTHROPIC_AUTH_TOKEN":                   claudeMagpieGatewayToken(gatewayKey),
@@ -412,6 +430,11 @@ func writeClaudeMagpieSettings(s session, e profileClientEnvironment, runToken, 
 			"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD": "",
 			"CLAUDE_CODE_USE_MANTLE":                 "",
 		},
+	}
+	if modelUI != nil {
+		// The native client never gets the Magpie credential in guarded mode.
+		settings.Env["ANTHROPIC_BASE_URL"] = modelUI.apiURL
+		settings.Env["ANTHROPIC_AUTH_TOKEN"] = modelUI.apiSecret
 	}
 	data, err := json.Marshal(settings)
 	if err != nil {

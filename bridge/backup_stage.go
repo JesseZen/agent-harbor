@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,13 +9,16 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
+	"github.com/ncruces/go-sqlite3"
 	"golang.org/x/sys/unix"
 )
 
@@ -45,7 +49,7 @@ func restoreStateSwapPaths(m backupManifest, savePassword, saveBackendEnv, prese
 	if m.ManagedMagpie != nil && m.IncludeCredentials || preserveCredentials {
 		paths = append(append(paths, restoreMagpiePaths...), restoreMagpieRecord)
 	}
-	return paths
+	return append(paths, sessionSetPath)
 }
 
 func stagedRestoreSwapPaths(next string, m backupManifest, savePassword, preserveCredentials, keepCLIClients bool) ([]string, error) {
@@ -67,6 +71,9 @@ func stageRestoreState(ctx context.Context, payload, next string, m backupManife
 		}
 	}
 	for _, rel := range restoreStatePaths {
+		if m.SessionStore == sessionCheckpointFormat && isLegacySessionStatePath(rel) {
+			continue
+		}
 		if keepCLIClients && rel == restoreCLIClientsPath {
 			continue
 		}
@@ -150,30 +157,40 @@ func stageBackup(ctx context.Context, root string, cfg backupConfig, opts backup
 	m.Hostname, _ = os.Hostname()
 	m.Profiles = []backupProfileSummary{}
 
-	// The session sample is the only work performed under sessions.lock.
-	if err := s.stageSessions(); err != nil {
-		return cleanup, err
-	}
-	var sessions []session
-	if err := readBackupStageJSON(filepath.Join(s.stage, "state", "sessions.json"), &sessions); err != nil && !os.IsNotExist(err) {
-		return cleanup, fmt.Errorf("read staged sessions: %w", err)
-	}
-	m.SessionsCount = len(sessions)
-
-	if s.secrets.contains(filepath.Join(root, "profiles.json")) {
+	registryPath := filepath.Join(root, "profiles.json")
+	if s.secrets.contains(registryPath) {
 		return cleanup, errors.New("profiles.json overlaps a protected backup path")
 	}
-	registry, err := readBackupProfiles(root)
+	registryFile, err := openBackupRegular(registryPath)
 	if err != nil {
 		return cleanup, err
 	}
+	defer registryFile.Close()
+	registry, err := readBackupProfileRegistry(registryFile)
+	if err != nil {
+		return cleanup, err
+	}
+	profileSyncLock, err := openCodexProfileSyncLock(root)
+	if err != nil {
+		return cleanup, err
+	}
+	defer profileSyncLock.Close()
+	if err := waitProfileFlock(ctx, profileSyncLock, syscall.LOCK_SH); err != nil {
+		return cleanup, err
+	}
+	sessions, err := s.stageSessions()
+	if err != nil {
+		return cleanup, err
+	}
+	m.SessionStore, m.SessionsCount = sessionCheckpointFormat, len(sessions.records)
+
 	cfg, err = authorizeBackupWriter(cfg, registry.WorkspaceID, opts.AllowNewWriter)
 	if err != nil {
 		return cleanup, err
 	}
 	m.SourceWorkspaceID = registry.WorkspaceID
 	// Keep the staged registry and the protected-path inventory from the same
-	// atomic read, even when a Profile is added during the backup.
+	// read and check that the registry still matches after collecting Profiles.
 	if err := writeBackupStageJSON(filepath.Join(s.stage, "state", "profiles.json"), registry.raw); err != nil {
 		return cleanup, err
 	}
@@ -197,9 +214,19 @@ func stageBackup(ctx context.Context, root string, cfg backupConfig, opts backup
 	if _, err := s.copyTree(filepath.Join(root, "model-race"), filepath.Join(s.stage, "state", "model-race"), s.controlledPaths(), false, true); err != nil {
 		return cleanup, err
 	}
-	s.sqlite = backupTool(root, "sqlite3", false)
+	if os.Getenv("AGENT_HARBOR_SQLITE3_BIN") != "" {
+		s.sqlite = backupTool(root, "sqlite3", false)
+	}
 	if err := s.stageProfiles(registry.Profiles, m); err != nil {
 		return cleanup, err
+	}
+	profileSyncLock.Close()
+	after, err := readBackupProfiles(root)
+	if err != nil {
+		return cleanup, err
+	}
+	if !os.SameFile(registry.info, after.info) || !bytes.Equal(registry.raw, after.raw) {
+		return cleanup, errors.New("workspace Profiles changed during checkpoint capture; retry the backup")
 	}
 	if err := s.stageMagpie(m); err != nil {
 		return cleanup, err
@@ -212,10 +239,17 @@ func stageBackup(ctx context.Context, root string, cfg backupConfig, opts backup
 		}
 	}
 
-	if cfg.IncludeProjects || opts.forceProjects {
-		if err := collectBackupProjects(ctx, cfg, s.protected, sessions, m, filepath.Join(base, "projects"), opts.projectOverlays); err != nil {
-			return cleanup, err
+	if err := collectBackupProjects(ctx, root, cfg, s.protected, sessions, m, filepath.Join(base, "projects"), cfg.IncludeProjects || opts.forceProjects, opts.projectOverlays); err != nil {
+		return cleanup, err
+	}
+	for i := range sessions.records {
+		record := &sessions.records[i]
+		if record.ProjectID == "" {
+			record.ProjectID = m.ProjectBindings.projectID(record.WorkingDirectory)
 		}
+	}
+	if err := writeSessionCheckpoint(ctx, filepath.Join(s.stage, "state", sessionCheckpointPath), sessions); err != nil {
+		return cleanup, fmt.Errorf("write workspace session checkpoint: %w", err)
 	}
 	if err := writeBackupStageJSON(filepath.Join(s.stage, "manifest.json"), m); err != nil {
 		return cleanup, err
@@ -240,12 +274,20 @@ func readBackupStageJSON(path string, value any) error {
 		return err
 	}
 	defer f.Close()
-	return json.NewDecoder(f).Decode(value)
+	decoder := json.NewDecoder(f)
+	if err := decoder.Decode(value); err != nil {
+		return err
+	}
+	if err := decoder.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("invalid data after %s", filepath.Base(path))
+	}
+	return nil
 }
 
 type backupProfileRegistry struct {
 	profileRegistry
-	raw json.RawMessage
+	raw  json.RawMessage
+	info os.FileInfo
 }
 
 func readBackupProfiles(root string) (backupProfileRegistry, error) {
@@ -254,7 +296,16 @@ func readBackupProfiles(root string) (backupProfileRegistry, error) {
 		return backupProfileRegistry{}, err
 	}
 	defer f.Close()
+	return readBackupProfileRegistry(f)
+}
+
+func readBackupProfileRegistry(f *os.File) (backupProfileRegistry, error) {
 	var r backupProfileRegistry
+	var err error
+	r.info, err = f.Stat()
+	if err != nil {
+		return r, err
+	}
 	r.raw, err = io.ReadAll(f)
 	if err != nil {
 		return r, err
@@ -265,10 +316,19 @@ func readBackupProfiles(root string) (backupProfileRegistry, error) {
 	return r, nil
 }
 
-func (s backupStager) stageSessions() error {
+func isLegacySessionStatePath(name string) bool {
+	switch name {
+	case "sessions.json", "session_organization.json", "session_responses.json":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s backupStager) stageSessions() (workspaceSessionRows, error) {
 	lock, err := os.OpenFile(filepath.Join(s.root, "sessions.lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
-		return err
+		return workspaceSessionRows{}, err
 	}
 	defer lock.Close()
 	if err := waitBackupLock(s.ctx, func() error {
@@ -278,13 +338,77 @@ func (s backupStager) stageSessions() error {
 		}
 		return err
 	}); err != nil {
-		return err
+		return workspaceSessionRows{}, err
 	}
-	for _, name := range []string{"sessions.json", "session_organization.json", "session_responses.json"} {
-		if _, err := s.copyFile(filepath.Join(s.root, name), filepath.Join(s.stage, "state", name), false); err != nil {
-			return err
+	if err := checkSessionRestoreAccess(s.root); err != nil {
+		return workspaceSessionRows{}, err
+	}
+	set, err := readSessionSet(s.root)
+	if err == nil {
+		if err := checkLiveSessionFiles(s.root); err != nil {
+			return workspaceSessionRows{}, err
 		}
+		if s.secrets.contains(workspaceStatePath(s.root)) || s.secrets.contains(filepath.Join(s.root, sessionSetPath)) {
+			return workspaceSessionRows{}, errors.New("session state overlaps a protected backup path")
+		}
+		sessions, err := exportLiveSessions(s.root, set)
+		if err != nil {
+			return workspaceSessionRows{}, err
+		}
+		return sessions, s.stageSessionPreviews()
 	}
+	if !os.IsNotExist(err) {
+		return workspaceSessionRows{}, err
+	}
+	sessions, err := s.captureSessionRows()
+	if err != nil {
+		return workspaceSessionRows{}, err
+	}
+	return sessions, s.stageSessionPreviews()
+}
+
+func (s backupStager) captureSessionRows() (workspaceSessionRows, error) {
+	sessions := workspaceSessionRows{}
+	path := filepath.Join(s.root, "sessions.json")
+	if s.secrets.contains(path) {
+		return sessions, errors.New("session state overlaps a protected backup path")
+	}
+	f, err := openBackupRegular(path)
+	if os.IsNotExist(err) {
+		return sessions, nil
+	}
+	if err != nil {
+		return sessions, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(backupContextReader{ctx: s.ctx, Reader: f})
+	if err != nil {
+		return sessions, err
+	}
+	if err := json.Unmarshal(data, &sessions.records); err != nil || sessions.records == nil {
+		return sessions, errors.New("invalid session state in workspace checkpoint")
+	}
+	sessions.extras = extractUnknownSessionFields(data, sessions.records)
+	orgPath := filepath.Join(s.root, "session_organization.json")
+	if !s.secrets.contains(orgPath) {
+		var org sessionOrgFile
+		if err := readBackupStageJSON(orgPath, &org); err != nil && !os.IsNotExist(err) {
+			return sessions, err
+		}
+		applySessionOrg(sessions.records, org)
+	}
+	formatsPath := filepath.Join(s.root, "session_responses.json")
+	if !s.secrets.contains(formatsPath) {
+		var formats sessionResponsesFormats
+		if err := readBackupStageJSON(formatsPath, &formats); err != nil && !os.IsNotExist(err) {
+			return sessions, err
+		}
+		formats.restore(sessions.records)
+	}
+	return sessions, nil
+}
+
+func (s backupStager) stageSessionPreviews() error {
 	previews := filepath.Join(s.root, "stopped-previews")
 	if s.secrets.contains(previews) {
 		return nil
@@ -337,31 +461,40 @@ func (s backupStager) stageProfiles(profiles []profile, m *backupManifest) error
 			return errors.New("invalid Profile ID in backup workspace")
 		}
 		summary := backupProfileSummary{ID: p.ID, Name: p.Name, Kind: p.Kind, Clients: []string{}}
-		var allowed []string
 		for _, client := range p.Clients {
 			summary.Clients = append(summary.Clients, client.Client)
-			allowed = append(allowed, client.Home, client.SQLite)
 		}
 		m.Profiles = append(m.Profiles, summary)
-		if p.Kind == profileIsolated {
-			source := filepath.Join(s.root, "profiles", p.ID)
-			paths := s.controlledPaths(allowed...)
-			if !s.cfg.IncludeCredentials {
-				paths.add(filepath.Join(source, "codex", "accounts"))
-			}
-			ok, err := s.copyTree(source, filepath.Join(s.stage, "profiles", p.ID), paths, true, false)
-			if err != nil {
-				return err
-			}
-			if !ok {
-				return fmt.Errorf("isolated Profile %s directory is unavailable", p.ID)
-			}
+		if err := s.stageConsistentProfile(p, m); err != nil {
+			return err
 		}
-		if p.Kind == profileExisting && s.cfg.IncludeExistingClients {
-			for _, client := range p.Clients {
-				if err := s.stageExistingClient(p.ID, client, m); err != nil {
-					return err
-				}
+	}
+	return nil
+}
+
+func (s backupStager) stageProfilePayload(p profile, m *backupManifest) error {
+	if p.Kind == profileIsolated {
+		var allowed []string
+		for _, client := range p.Clients {
+			allowed = append(allowed, client.Home, client.SQLite)
+		}
+		source := filepath.Join(s.root, "profiles", p.ID)
+		paths := s.controlledPaths(allowed...)
+		if !s.cfg.IncludeCredentials {
+			paths.add(filepath.Join(source, "codex", "accounts"))
+		}
+		ok, err := s.copyTree(source, filepath.Join(s.stage, "profiles", p.ID), paths, true, false)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("isolated Profile %s directory is unavailable", p.ID)
+		}
+	}
+	if p.Kind == profileExisting && s.cfg.IncludeExistingClients {
+		for _, client := range p.Clients {
+			if err := s.stageExistingClient(p.ID, client, m); err != nil {
+				return err
 			}
 		}
 	}
@@ -680,11 +813,10 @@ func (r backupContextReader) Read(p []byte) (int, error) {
 }
 
 func (s backupStager) copySQLite(source, dest string) error {
-	if !s.sqlite.Available {
+	if s.sqlite.Name != "" && !s.sqlite.Available {
 		return errors.New(s.sqlite.Error + " to back up SQLite databases")
 	}
-	// Precreate with private permissions. SQLite dot commands parse quoted
-	// tokens themselves. A double-quoted token supports literal apostrophes.
+	// Keep the checkpoint private from the moment it is created.
 	f, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err
@@ -692,6 +824,17 @@ func (s backupStager) copySQLite(source, dest string) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
+	if s.sqlite.Name == "" {
+		if err := copySQLiteOnline(s.ctx, source, dest); err != nil {
+			if s.ctx.Err() != nil {
+				return s.ctx.Err()
+			}
+			return fmt.Errorf("SQLite online backup failed for %s: %w", source, err)
+		}
+		return nil
+	}
+
+	// SQLite dot commands parse quoted tokens themselves.
 	target := "'" + dest + "'"
 	if strings.ContainsRune(dest, '\'') {
 		target = "\"" + strings.NewReplacer("\\", "\\\\", "\"", "\\\"", "\n", "\\n", "\r", "\\r", "\t", "\\t").Replace(dest) + "\""
@@ -704,4 +847,28 @@ func (s backupStager) copySQLite(source, dest string) error {
 		return fmt.Errorf("sqlite3 online backup failed for %s", source)
 	}
 	return nil
+}
+
+func copySQLiteOnline(ctx context.Context, source, dest string) (err error) {
+	db, err := sqlite3.OpenFlags(source, sqlite3.OPEN_READONLY|sqlite3.OPEN_NOFOLLOW)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	db.SetInterrupt(ctx)
+	if err := db.BusyTimeout(5 * time.Second); err != nil {
+		return err
+	}
+	target := url.URL{Scheme: "file", Path: dest, RawQuery: "mode=rw"}
+	backup, err := db.BackupInit("main", target.String())
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, backup.Close()) }()
+	for {
+		done, err := backup.Step(256)
+		if done || err != nil {
+			return err
+		}
+	}
 }

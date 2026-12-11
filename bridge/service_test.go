@@ -133,6 +133,7 @@ func TestObservedRouteUsesConversationAndClassifiesAuxiliary(t *testing.T) {
 	}))
 	defer server.Close()
 	b := newTestBridge(t)
+	seedLegacySessionStore(t, filepath.Join(b.root, "bridge"))
 	b.sessions()
 	records := []session{{Version: 2, ID: "0123456789abcdef0123456789abcdef", WorkingDirectory: b.project, CLI: "codex", Mode: "magpie", MagpieURL: server.URL, MagpieModel: "selected-group", CodexSessionID: conversation, Recovery: "ready"}}
 	data, _ := json.Marshal(records)
@@ -161,6 +162,7 @@ func TestInvalidDraftNameDoesNotCreateARecord(t *testing.T) {
 
 func TestLegacyWriterStateDoesNotGrantRecoveryTrust(t *testing.T) {
 	b := newTestBridge(t)
+	seedLegacySessionStore(t, filepath.Join(b.root, "bridge"))
 	b.sessions()
 	const id = "01912345-6789-7abc-8def-0123456789ab"
 	home := filepath.Join(b.root, "codex")
@@ -195,6 +197,7 @@ func TestLegacyWriterStateDoesNotGrantRecoveryTrust(t *testing.T) {
 
 func TestResumeRefusesAnotherHarborSessionStillStarting(t *testing.T) {
 	b := newTestBridge(t)
+	seedLegacySessionStore(t, filepath.Join(b.root, "bridge"))
 	b.sessions()
 	const conversation = "01912345-6789-7abc-8def-0123456789ab"
 	now := time.Now().UTC()

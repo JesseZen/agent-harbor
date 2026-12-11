@@ -29,19 +29,20 @@ func appendConversationHistory(history []conversationTransition, entry conversat
 }
 
 type conversationEvidence struct {
-	PrimarySelection     *primarySelectionEvidence `json:"primary_selection,omitempty"`
-	ObservedReference    *herdrIdentity            `json:"observed_reference,omitempty"`
-	ConflictingReference *herdrIdentity            `json:"conflicting_reference,omitempty"`
-	LiveReference        *herdrIdentity            `json:"live_reference,omitempty"`
-	Reference            herdrIdentity             `json:"reference"`
-	Provenance           string                    `json:"provenance"`
-	ObservedAt           time.Time                 `json:"observed_at"`
-	ConflictAt           *time.Time                `json:"conflict_at,omitempty"`
-	Pane                 string                    `json:"pane"`
-	SocketIdentity       string                    `json:"socket_identity"`
-	RunToken             string                    `json:"run_token"`
-	Status               string                    `json:"status"`
-	History              []conversationTransition  `json:"history,omitempty"`
+	// Preserve old records without interpreting their experimental receipt.
+	RetiredPrimarySelection json.RawMessage          `json:"primary_selection,omitempty"`
+	ObservedReference       *herdrIdentity           `json:"observed_reference,omitempty"`
+	ConflictingReference    *herdrIdentity           `json:"conflicting_reference,omitempty"`
+	LiveReference           *herdrIdentity           `json:"live_reference,omitempty"`
+	Reference               herdrIdentity            `json:"reference"`
+	Provenance              string                   `json:"provenance"`
+	ObservedAt              time.Time                `json:"observed_at"`
+	ConflictAt              *time.Time               `json:"conflict_at,omitempty"`
+	Pane                    string                   `json:"pane"`
+	SocketIdentity          string                   `json:"socket_identity"`
+	RunToken                string                   `json:"run_token"`
+	Status                  string                   `json:"status"`
+	History                 []conversationTransition `json:"history,omitempty"`
 }
 
 func recordConflictEvidence(e *conversationEvidence, ref herdrIdentity, now time.Time) {
@@ -106,7 +107,27 @@ func neutralReferenceCheck(s session) error {
 	}
 	return nil
 }
+
+const retiredCodexIdentityWarning = "Conversation identity unverified: the saved reference came from a retired experiment. Verify the target in Codex before recovery."
+
+func retiredCodexIdentity(s session) bool {
+	if s.CLI != "codex" {
+		return false
+	}
+	if s.ConversationIDSource == "herdr:codex-primary-selection-v1" {
+		return true
+	}
+	c := s.Conversation
+	// A genuine later hook can supersede the receipt. A reviewed reference
+	// uses the separate compatibility gate below, which requires approval.
+	return c != nil && len(c.RetiredPrimarySelection) != 0 && string(c.RetiredPrimarySelection) != "null" &&
+		s.ConversationIDSource != "herdr-hook" && c.Provenance != "reviewed-compatibility"
+}
+
 func queryReferenceCheck(s session) error {
+	if retiredCodexIdentity(s) {
+		return errors.New(retiredCodexIdentityWarning)
+	}
 	if err := neutralReferenceCheck(s); err != nil {
 		return err
 	}
@@ -167,7 +188,7 @@ func queryResume(s session) (*resumeCommandPlan, error) {
 	}
 	return &plan, nil
 }
-func launchQuery(a sessionApproval) error {
+func launchQuery(a sessionApproval, workspace bool) error {
 	if err := queryReferenceCheck(a.Session); err != nil {
 		return err
 	}
@@ -196,5 +217,5 @@ func launchQuery(a sessionApproval) error {
 	if err != nil {
 		return err
 	}
-	return launchWithSelection(a.Session, resumeConversation, a.OverrideReason, plan, a.MagpieSelection, a.claudeGatewayKey)
+	return launchSession(a.Session, resumeConversation, a.OverrideReason, plan, a.MagpieSelection, a.claudeGatewayKey, workspace)
 }

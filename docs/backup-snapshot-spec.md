@@ -80,7 +80,7 @@ type backupConfig struct {
 1. **可执行文件探测与显式绑定**（校验常规可执行文件而非目录）：
    - `restic`：`AGENT_HARBOR_RESTIC_BIN` → `<bridgeHome>/cli-bin/restic/restic` → Harbor 同级目录 `restic` → `PATH`。
    - `rclone`（当 `repository` 以 `rclone:` 开头时必需）：`AGENT_HARBOR_RCLONE_BIN` → `<bridgeHome>/cli-bin/rclone/rclone` → Harbor 同级目录 `rclone` → `PATH`。调用 `restic` 时通过 `-o rclone.program=<resolved_rclone_path>` 显式指定可执行路径（即使覆盖二进制文件名不是 `rclone` 也能生效）。
-   - `sqlite3`：`AGENT_HARBOR_SQLITE3_BIN` → `PATH` 中的 `sqlite3`。
+   - SQLite 快照和恢复时的 Codex rollout 路径更新使用 Harbor 内置的 SQLite。显式设置 `AGENT_HARBOR_SQLITE3_BIN` 时，快照使用指定的 `sqlite3`。
 2. **仓库定位符与口令防泄漏红线**：
    - **拒绝含凭据的仓库字符串**：禁止 URL userinfo（如 `sftp://user:pass@...`、`rest:https://user:pass@...`）及带内联配置参数的 `rclone:` 连接串（如 `rclone::s3,access_key_id=...:` 或含空白/控制字符）；`rclone:` 仅接受规范 `<remote_name>:<path>`（`remote_name` 仅含字母、数字、`_`、`-`），所有后端密钥通过 `RcloneConfig` 或 `backup/backend.env` 提供。
    - **FD 校验派生私有口令副本**：打开口令源文件（`PasswordFile` 或 `backup/repo.key`）时使用 `O_RDONLY|O_NOFOLLOW|O_NONBLOCK` 校验已打开描述符为常规文件、`perm & 0077 == 0`、大小 `1..4096` 字节且去除首尾 `\r\n` 后非空；从该已校验 FD 读出内容写入单次运行独占的 `0600` 临时文件，传给 `restic` 的子进程环境**清除继承的 `RESTIC_PASSWORD`、`RESTIC_PASSWORD_COMMAND`、`RESTIC_PASSWORD_FILE`、`RESTIC_REPOSITORY`、`RESTIC_REPOSITORY_FILE`** 后，显式注入该临时 `RESTIC_PASSWORD_FILE` 并在命令结束后立即删除临时文件（杜绝源路径在子进程重开前被替换的 TOCTOU）。
@@ -94,7 +94,7 @@ type backupConfig struct {
 ### 2.3 锁顺序、宿主路径凭据隔离与快照完整性标记
 1. **严格无死锁锁顺序**：
    - 外层互斥：`backup/backup.lock`（`stop` 钩子使用非阻塞 `LOCK_EX|LOCK_NB`，拿不到立即静默跳过，绝不死锁）。
-   - 采样 Harbor 会话状态时：短暂获取 `sessions.lock`，在锁内仅将 `sessions.json`、`session_organization.json`、`session_responses.json` 及匹配的 `stopped-previews/*.json` 读入内存/拷入 `<stage>/harbor/state/`，**立即释放 `sessions.lock`**，随后再采集 `profiles.json`、各 Profile 目录与 Magpie 状态（**严禁在持有 `sessions.lock` 期间调用 `WithProfileClient` 或执行外部子进程/网络 I/O**）。
+   - 采样 Harbor 会话状态时：短暂获取 `sessions.lock`，在锁内合并会话记录、Pin、Archive 和 Responses 设置，并采集匹配的 `stopped-previews/*.json`。释放 `sessions.lock` 后，将已采集的会话记录写入 `<stage>/harbor/state/workspace.sqlite`，随后再采集 `profiles.json`、各 Profile 目录与 Magpie 状态（**严禁在持有 `sessions.lock` 期间调用 `WithProfileClient` 或执行外部子进程/网络 I/O**）。
 2. **全源统一的受保护路径强排除（Protected Paths — 优先级高于一切白名单）**：
    - 在任何目录遍历（含项目源码遍历与 `.harbor-backup-include` 白名单）生效**之前**，先计算规范绝对受保护路径集合，命中其自身或子孙路径一律强制跳过，防止项目内嵌套密钥或客户端目录被意外上传：
      - `<bridgeHome>` 及其全部子路径；
@@ -102,7 +102,7 @@ type backupConfig struct {
      - 当前生效的 `PasswordFile`、`RcloneConfig`、`backup/repo.key`、`backup/backend.env`；
      - `profiles.json` 中注册的所有客户端根目录（`Home`、`SQLite`、`Runtime`，它们仅由各自受控 Profile 采集器按凭据策略处理）。AGY 只保护 `$HOME/.gemini/antigravity-cli` 与 `$HOME/.gemini/config`。
 3. **Harbor 状态、Magpie 与 Profile 采集规则**：
-   - **Harbor 核心状态（`<stage>/harbor/state/`）**：`sessions.json`、`session_organization.json`、`session_responses.json`、`profiles.json`、`magpie.json`、`shortcuts.json`、`workspace-hooks.json`、`cli-clients.json`、`stopped-previews/*.json`、`model-race/` 静态结果 JSON、`backup/backup.json`。始终排除 `herdr/`、`remote-context.json`、`runtime/`、`cli-bin/`、`cli-jobs/`、`cli-update-cache.json`、`shortcuts.pending`、`*.lock`、`*.sock`、`*.pid`。
+   - **Harbor 核心状态（`<stage>/harbor/state/`）**：`workspace.sqlite`（清单标记 `session_store: sqlite-v1`，每行一条会话记录，恢复时核对会话 ID 和总数）、`profiles.json`、`magpie.json`、`shortcuts.json`、`workspace-hooks.json`、`cli-clients.json`、`stopped-previews/*.json`、`model-race/` 静态结果 JSON、`backup/backup.json`。始终排除 `herdr/`、`remote-context.json`、`runtime/`、`cli-bin/`、`cli-jobs/`、`cli-update-cache.json`、`shortcuts.pending`、`*.lock`、`*.sock`、`*.pid`。
    - **托管 Magpie 元数据与数据**：
      - 无论 `include_credentials` 取值如何，若存在 `magpie/instance.json`，从中提取**不含进程所有权**的持久化运行偏好（`address`、`web_address`、`codex_caller_only`）记入 `manifest.json` 的 `managed_magpie` 字段；
      - `include_credentials == false`（默认）：不采集 `magpie/bin/data/`、`magpie/home/`、`magpie/web.key`；
@@ -110,20 +110,28 @@ type backupConfig struct {
    - **隔离 Profile（`<bridgeHome>/profiles/<id>/` → `<stage>/harbor/profiles/<id>/`）**：
      - 始终排除 `runtime/`、`claude-runtime/`、socket/FIFO/设备文件、`*.lock`、以及临时 `claude/magpie-settings-*.json`。
      - `include_credentials == false` 时排除 `codex/auth.json`、整个 Codex `accounts/` 目录（含口令备份）、`claude/.credentials.json`、`.credentials*`、`*oauth*`（大小写不敏感文件名匹配）；`include_credentials == true` 时保留。
-     - **SQLite 在线一致性热备（`sqlite3 .backup`）**：对 Profile `sqlite/`（及启用时的外部客户端/Magpie 数据目录）中的所有 SQLite 数据库文件（扩展名 `.sqlite`/`.sqlite3`/`.db` 或头部匹配 `SQLite format 3\x00`），调用 `sqlite3 <src> ".timeout 5000" ".backup '<stage_dest>'"` 使用官方 Online Backup API 生成完整一致的单文件备份，跳过源 `-wal`/`-shm`/`-journal`；若系统缺失 `sqlite3` 可执行文件且存在需备份的 SQLite 数据库，直接报错失败（绝不裸拷无 WAL 合并的残缺库）。
+     - **SQLite 在线一致性热备**：Profile `sqlite/`（及启用时的外部客户端/Magpie 数据目录）中的 SQLite 数据库文件（扩展名 `.sqlite`/`.sqlite3`/`.db` 或头部匹配 `SQLite format 3\x00`）通过 Online Backup API 生成一致的单文件快照，包含 WAL 中已提交的事务。源 `-wal`、`-shm` 和 `-journal` 文件不进入快照。显式选用的 `sqlite3` 无法执行时，备份会显示错误并保持未发布。
    - **可选共享目录（`<stage>/harbor/shared/`）**：
      - `include_shared_skills == true` 时采集真实目录 `$HOME/.agents/skills`；
-     - `include_existing_clients == true` 时严格按 `profiles.json` 中 `existing-environment` **实际注册的 `Home` / `SQLite` 路径**（及 AGY 对应的 `.gemini/antigravity-cli` 与 `.gemini/config`）采集至 `<stage>/harbor/shared/existing/<profile_id>/<client_env_id>/`，同样执行凭据过滤与 `sqlite3 .backup`。采集前核对注册的目录身份，AGY 同时校验用户主目录身份及两个实际根目录。跳过被替换或不匹配的根，记录告警并要求恢复后人工复核。
+     - `include_existing_clients == true` 时严格按 `profiles.json` 中 `existing-environment` **实际注册的 `Home` / `SQLite` 路径**（及 AGY 对应的 `.gemini/antigravity-cli` 与 `.gemini/config`）采集至 `<stage>/harbor/shared/existing/<profile_id>/<client_env_id>/`，同样执行凭据过滤与 SQLite 在线快照。采集前核对注册的目录身份，AGY 同时校验用户主目录身份及两个实际根目录。跳过被替换或不匹配的根，记录告警并要求恢复后人工复核。
 4. **项目源码遍历与精确文件清单契约**：
    - 收集 `sessions.json` 中受管会话的 `WorkingDirectory` 与 `ExtraProjectDirs`，剔除 `ExcludedProjectDirs`，拦截危险宽泛根（`/`、`$HOME`、`/Users`、`/home`、`/tmp`、`/private/tmp`、`/var`、`/etc`、`/usr`、`/opt`、`/Volumes`、`/mnt` 及任何包含受保护路径的祖先目录，记入 `skipped_projects`），并归并父子嵌套项目根。
    - 检测 Git 链接工作树（`.git` 为普通文件而非目录）：正常备份工作树源码文件，并在 `manifest.projects[i].linked_git_worktree = true` 及告警中明确提示外部主仓库 `.git/worktrees/...` 元数据不在该目录内。
    - 遍历项目时排除默认构建目录（`node_modules`、`.venv`、`venv`、`__pycache__`、`target`、`dist`、`build`、`.next`、`.nuxt`、`turbo`、`.cache`、`.gradle`、`.terraform`、`.tox`、`pytest_cache`、`mypy_cache`）及 `.gitignore` / `.harbor-backup-ignore` 匹配项（始终遍历 `.git/` 本身，其中的路径仍应用 `.harbor-backup-ignore`；`.harbor-backup-include` 可显式放行 `.env` 等非受保护常规文件），跳过超过 `MaxFileSizeMB` 的大文件并记入 `skipped_large_files`。
-   - 将通过过滤的常规文件和已验证的内部相对符号链接存入 `<stage>/projects/<project_id>/`。常规文件优先使用与已验证源文件指向相同 inode 的硬链接，其余从已打开的文件描述符复制。Restic 以 `<stage>` 为唯一源根。空目录仍由 `manifest.projects[i].empty_dirs` 记录并按需恢复。
+   - 将通过过滤的常规文件和已验证的内部相对符号链接存入 `<stage>/projects/<project_id>/`。从已验证的文件描述符复制常规文件，检查大小、修改时间和权限在复制期间保持一致。复制完成后，源文件的原地编辑不会改变暂存内容。Restic 以 `<stage>` 为唯一源根。空目录由 `manifest.projects[i].empty_dirs` 记录并按需恢复。
 5. **快照两阶段完成标记与 `forget` 分组规则**：
    - 执行 `restic backup` 时初始打标签 `--tag agent-harbor --tag harbor-pending --tag trigger:<trigger> --tag ws:<workspace_id>`；
    - **仅当 `restic backup` 退出码严格为 `0`**（退出码 `1` 或部分读取失败的退出码 `3` 均视为未完成，绝不打完成标！）且解析返回 `snapshot_id` 并通过 `restic ls --json` 核验 `<stage_harbor_path>/manifest.json` 与各项目暂存文件数后，才调用 `restic tag --add harbor-complete --remove harbor-pending <snapshot_id>` 发布为有效还原点！
    - `ah backup snapshots`、TUI 列表、`latest` 解析、`pre-rollback` 校验与 `ah restore` 默认仅认带有 `harbor-complete` 标签的快照（`latest` 在 Harbor 内解析为匹配 `harbor-complete` 的最新完整 64 位快照 ID，不直接把裸字符串 `"latest"` 传给 `restic` 以免命中残缺的 `exit 3` 快照）。
    - `ah backup prune` 执行 `restic forget --tag harbor-complete --tag ws:<workspace_id> --group-by tags --prune ...`，按工作区与标签组合应用保留策略。
+
+### 原生 S3 实例仓库
+
+- 使用 `ah backup init --isolated-s3 --repo s3:https://ENDPOINT/BUCKET[/PREFIX]`，桶须已存在。设置 `AWS_DEFAULT_REGION`、`AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`，临时凭据另设 `AWS_SESSION_TOKEN`。Restic 负责加密和去重。Harbor 使用同一套 S3 环境凭据读写完成记录。
+- 工作区实例写入 `.harbor-workspaces/v1/<逻辑工作区 ID>/<实例 ID>/repo`。Harbor 验证 restic 已上传的清单，再以 S3 `If-None-Match: *` 在同一实例前缀创建 `completed/<完整快照 ID>.json`，保留 restic 原快照 ID。完成记录绑定清单摘要和父恢复点。上传中断的快照不会出现在默认列表，恢复前核对完成记录与清单。
+- `ah backup snapshots --workspace-history` 从任一实例仓库查同一逻辑工作区的可用恢复点。每条结果附来源仓库。恢复时使用该条目的仓库和完整快照 ID。目录查询需要读取各实例的仓库与完成记录，并使用同一仓库口令。
+- 异机恢复在清单中记录所选父恢复点，为新实例分配独立仓库前缀。用户可以先打开已恢复的工作区，随后单独确认首次备份。首次备份按需初始化该实例的仓库，计划仍为 Manual。
+- 保留策略仅从当前实例中已发布且仍存在的快照选取待删除项，按标签组合和 UTC 日历时段应用规则。完成记录保留，已裁剪的快照从历史目录消失。
 
 ---
 
@@ -177,21 +185,23 @@ type backupConfig struct {
 
 ### 4.1 CLI 命令面
 顶层注册 `ah backup` 与 `ah restore`（全部支持 `-h`/`--help` 与 `--json`）：
-- `ah backup init --repo <URI> [--password-file PATH | --password-stdin] [--rclone-config PATH] [--schedule MINUTES] [--include-credentials] [--include-projects=true|false] [--allow-new-writer] [--json]`
+- `ah backup init --repo <URI> [--isolated-s3] [--password-file PATH | --password-stdin] [--rclone-config PATH] [--schedule MINUTES] [--include-credentials] [--include-projects=true|false] [--allow-new-writer] [--json]`
 - `ah backup status [--json]`
 - `ah backup config [--schedule MIN] [--auto-on-stop=true|false] [--auto-pre-update=true|false] [--include-credentials=true|false] [--include-projects=true|false] [--include-shared-skills=true|false] [--include-existing-clients=true|false] [--respect-gitignore=true|false] [--max-file-size-mb N] [--add-project DIR] [--remove-project DIR] [--exclude-project DIR] [--unexclude-project DIR] [--keep-last N] [--keep-hourly N] [--keep-daily N] [--keep-weekly N] [--json]`
-- `ah backup now [--tag TAG] [--prune] [--allow-new-writer] [--json]`（别名 `ah backup run`）
-- `ah backup snapshots [--repo URI] [--password-file PATH | --password-stdin] [--rclone-config PATH] [--limit N] [--json]`（仅列 `harbor-complete` 快照；传 `--all-raw` 才展示未完成快照供排障）
+- `ah backup now [--tag TAG] [--prune] [--allow-new-writer] [--operation-id ID [--detach]] [--json]`（别名 `ah backup run`）。隔离 S3 仓库支持持久手动任务。`ID` 为 32 位小写十六进制，重复提交相同参数可继续查看同一任务。服务在发布前记录核验后的上传，重启后继续处理同一快照。`ah workspace backup-status [ID]` 查询任务。
+- `ah backup snapshots [--repo URI] [--password-file PATH | --password-stdin] [--rclone-config PATH] [--limit N] [--all-raw | --workspace-history] [--json]`。默认仅列已发布快照。`--all-raw` 同时列原始快照供排障。
 - `ah backup prune [--dry-run] [--allow-new-writer] [--json]`
 - `ah backup daemon <start|stop|status> [--json]`（及内部 `_backup-daemon`）
 - `ah restore [--snapshot ID|latest] [--repo URI] [--password-file PATH | --password-stdin] [--save-password] [--rclone-config PATH] [--map-dir OLD=NEW ...] [--projects-root DIR] [--harbor-only] [--overwrite-projects] [--overwrite-shared] [--stop-running] [--skip-pre-snapshot] [--dry-run] [--yes] [--json]`
 
 ### 4.2 自动守护与钩子执行顺序
-1. **`_backup-daemon`**：当 `backup.json` 存在、`WriteAuthorized == true` 且 `ScheduleMinutes >= 5` 时，`prepareHerdr` 自动确保单实例守护进程运行；`ah stop` 安全终止自有守护进程。CLI 的 `backup init`、`backup config` 与 `backup now --allow-new-writer` 在释放备份锁后同步守护进程，启动失败时输出告警。
+1. 计划备份由 `prepareHerdr` 启动。CLI 的 `backup init`、`backup config` 与 `backup now --allow-new-writer` 在释放备份锁后同步计划，启动失败时输出告警。隔离 S3 由工作区服务持久化下次执行时间和到期任务，其他仓库由 `_backup-daemon` 执行。`ah backup daemon stop` 关闭计划并保留配置的间隔。已经登记待发布的 S3 上传可以继续完成发布，手动任务独立运行。
 2. **`ah stop` / `ah stop-session`**：当 `AGENT_HARBOR_SUPPRESS_BACKUP_HOOK != "1"`、`backup.json` 存在、`WriteAuthorized == true` 且 `AutoOnStop == true` 时，以非阻塞锁与 30s 超时 best-effort 执行一次 `trigger:stop` 快照，任何跳过或失败均不阻塞停机或改变退出码。
 3. **`ah update [--skip-backup]`**：
    - **严格先校验安装归属**：先在 `distributionCommand` 中解析并剥离 `--skip-backup`，**先完成 `.agent-harbor-distribution` 脚本安装校验**（其他安装来源或开发构建会先报错）；
    - 确认属于受支持的脚本安装后，若 `backup.json` 存在、`WriteAuthorized == true`、`AutoPreUpdate == true` 且未传 `--skip-backup`，执行同步 `trigger:pre-update` 快照；成功取得 `harbor-complete` 后再调用 `manage.sh update ...`，失败则阻断升级并提示修复或显式传 `--skip-backup`。
+
+隔离 S3 的停机和升级前备份都进入工作区服务的持久任务队列。服务重启后仍执行原停机期限，已登记待发布的上传可以继续确认原快照。已经提交的升级前任务如果遇到仓库变更或备份策略撤销，当前升级会被阻断。
 
 ### 4.3 TUI 交互入口（`Settings → Environment & Profiles → Snapshots & backup`）
 遵循 [tui.md](agents/tui.md) 共用视觉语言，在 `Settings` 的 `Environment & Profiles` 分组新增 **`Snapshots & backup`** 项：

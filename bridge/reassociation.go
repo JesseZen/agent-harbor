@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,6 +28,8 @@ type reassociateOutput struct {
 	Warning        string `json:"warning,omitempty"`
 }
 
+const manualReferenceWarning = "Manually reviewed compatibility reference; upstream identity remains unproven. Inspect 'ah show' and review conversation, login and connection before resuming."
+
 const reassociateUsageText = `usage:
   reassociate (--keep-saved | --accept-observed) --reason TEXT [--yes] [--json] SESSION_ID
   reassociate SESSION_ID REFERENCE_JSON REVIEW_REASON`
@@ -40,6 +43,10 @@ func savedReferenceForReview(s session) (herdrIdentity, error) {
 	c := s.Conversation
 	switch c.Status {
 	case "missing", "final_observation_unavailable", "association_lost", "observation_unavailable", "initial_unverified", "pending":
+	case "observed":
+		if !retiredCodexIdentity(s) {
+			return herdrIdentity{}, errors.New("saved identity is already reviewed or has conflicting evidence; inspect session details")
+		}
 	case "invalid_report":
 		if s.CLI != claudeClient {
 			return herdrIdentity{}, errors.New("saved identity is already reviewed or has conflicting evidence; inspect session details")
@@ -63,9 +70,8 @@ func savedReferenceForReview(s session) (herdrIdentity, error) {
 	return ref, nil
 }
 
-func (harborService) Reassociate(a sessionApproval, ref herdrIdentity, reason string) error {
-	_, err := reassociateRecord(a, ref, reason)
-	return err
+func (harborService) Reassociate(a sessionApproval, ref herdrIdentity, reason string) (session, error) {
+	return reassociateRecord(a, ref, reason)
 }
 
 func validReassociateShortcutReference(client string, ref herdrIdentity) bool {
@@ -78,46 +84,133 @@ func validReassociateShortcutReference(client string, ref herdrIdentity) bool {
 	return true
 }
 
-// Return exactly the record written under the launch lock. Recovery can carry
-// this approval forward without accepting a concurrently edited record.
-func reassociateRecord(a sessionApproval, ref herdrIdentity, reason string) (session, error) {
-	var reviewed session
+func validateReassociationIntent(a sessionApproval, ref herdrIdentity, reason string) error {
 	if strings.TrimSpace(reason) == "" || strings.ContainsAny(reason, "\r\n\x00") {
-		return session{}, errors.New("review reason required")
+		return errors.New("review reason required")
 	}
 	if !validClientReference(a.Session.CLI, ref) {
-		return session{}, errors.New("complete upstream reference required; inspect Herdr identity or explicitly review a compatibility reference")
+		return errors.New("complete upstream reference required; inspect Herdr identity or explicitly review a compatibility reference")
 	}
 	if (a.AcceptObservedConflict || a.KeepSavedShortcut) && !validReassociateShortcutReference(a.Session.CLI, ref) {
-		return session{}, errors.New("selected conversation reference is invalid for this client; inspect session details")
+		return errors.New("selected conversation reference is invalid for this client; inspect session details")
 	}
+	if a.AcceptObservedConflict && a.KeepSavedShortcut {
+		return errors.New("choose one reassociation action")
+	}
+	return nil
+}
+
+func reviewReassociation(ctx context.Context, a sessionApproval, ref herdrIdentity) error {
 	// Always perform a fresh, unfiltered runtime check before committing so
 	// live targets, failed Herdr discovery, and active duplicates cannot slip through.
-	view, allViews, err := currentRuntime(a.Session.ID)
+	view, allViews, err := currentRuntimeContext(ctx, a.Session.ID)
 	if err != nil {
-		return session{}, err
+		return err
 	}
 	if !sameSession(view.session, a.Session) {
-		return session{}, errors.New("session changed; review its details again")
+		return errors.New("session changed; review its details again")
 	}
 	if view.External {
-		return session{}, errors.New("unmanaged agent is read-only")
+		return errors.New("unmanaged agent is read-only")
 	}
 	if view.DiscoveryWarning != "" {
-		return session{}, errors.New(view.DiscoveryWarning)
+		return errors.New(view.DiscoveryWarning)
 	}
 	if a.Observation != nil && !sameRuntimeTargetForView(view, *a.Observation, view.Runtime) {
-		return session{}, errors.New("runtime target changed; refresh and confirm again")
+		return errors.New("runtime target changed; refresh and confirm again")
 	}
 	if view.Runtime.Presence == "observed" || view.Runtime.LaunchPending {
-		return session{}, errors.New("a live target is observed; stop it before reassociation")
+		return errors.New("a live target is observed; stop it before reassociation")
 	}
 	if a.Confirmed {
 		probeTarget := view.session
 		probeTarget.Conversation = &conversationEvidence{Reference: ref}
 		if err := recoveryOccupied(probeTarget, allViews); err != nil {
-			return session{}, err
+			return err
 		}
+	}
+	return nil
+}
+
+// The caller holds the Session launch lock.
+func applyReassociation(s *session, a sessionApproval, ref herdrIdentity, reason string, claimants []session) error {
+	if !sameSession(*s, a.Session) {
+		return errors.New("session changed; review its details again")
+	}
+	// We already hold the session launch lock here, so probing
+	// sessionLaunchPending would mistake our own lock for a run.
+	if processGroupActive(s.ProcessGroup) {
+		return errors.New("stop the session before reassociation")
+	}
+	if err := neutralReferenceCheck(*s); err != nil {
+		return err
+	}
+	if a.AcceptObservedConflict {
+		candidates, candErr := recoveryCandidates(*s)
+		if candErr != nil || len(candidates) != 2 {
+			return errors.New("no valid observed conflict candidate to accept; inspect session details")
+		}
+		if !sameConversationTarget(candidates[1].Reference, ref) || !validReassociateShortcutReference(s.CLI, candidates[1].Reference) {
+			return errors.New("observed conflict reference does not match a valid recorded conflict candidate")
+		}
+	} else {
+		if a.KeepSavedShortcut && recoveryConflict(*s) {
+			candidates, candErr := recoveryCandidates(*s)
+			if candErr != nil || len(candidates) < 1 {
+				return fmt.Errorf("saved conflict candidate cannot be validated: %w", candErr)
+			}
+			if !sameConversationTarget(candidates[0].Reference, ref) || !validReassociateShortcutReference(s.CLI, candidates[0].Reference) {
+				return errors.New("saved reference does not match a valid recorded conflict candidate")
+			}
+		}
+		if s.CodexSessionID != "" && (ref.Kind != "id" || ref.Value != s.CodexSessionID) {
+			return errors.New("conflicting legacy reference; preserve the original and review the supplied reference")
+		}
+		if s.Conversation != nil && s.Conversation.Reference != ref {
+			return errors.New("conflicting neutral reference; review original evidence")
+		}
+	}
+	if a.Confirmed && activeDuplicateConversation(claimants, *s, ref) {
+		return errors.New("conversation is already active in another session; stop it before reassociation")
+	}
+	original, err := reviewBaseline(*s)
+	if err != nil {
+		return err
+	}
+	s.Reassociations = append(s.Reassociations, reassociationDecision{Original: original, At: time.Now().UTC(), Reference: ref, Reason: reason, Accepted: a.Confirmed, Previous: s.Conversation})
+	s.RunToken = ""
+	s.Recovery = "needs_review"
+	s.IdentityWarning = "Reassociation rejected; inspect Herdr identity and use reassociate to review the original conversation and connection."
+	if a.Confirmed {
+		retired := retiredCodexIdentity(*s)
+		s.Version = 3
+		evidence := &conversationEvidence{Reference: ref, Provenance: "reviewed-compatibility", Status: "reviewed"}
+		if (s.CLI == claudeClient || retired) && s.Conversation != nil {
+			evidence.History = s.Conversation.History
+		}
+		clearConflictEvidence(evidence)
+		s.Conversation = evidence
+		if s.CLI == "codex" {
+			s.CodexSessionID = ref.Value
+			if retired {
+				s.ConversationIDSource = "manual"
+			}
+		}
+		s.Recovery = "ready"
+		s.ReportedCodexID = ""
+		s.CandidateIDs = nil
+		s.Candidates = nil
+		s.IdentityWarning = manualReferenceWarning
+	}
+	return nil
+}
+
+func reassociateRecord(a sessionApproval, ref herdrIdentity, reason string) (session, error) {
+	if err := validateReassociationIntent(a, ref, reason); err != nil {
+		return session{}, err
+	}
+	if err := reviewReassociation(context.Background(), a, ref); err != nil {
+		return session{}, err
 	}
 	if !validID(a.Session.ID) {
 		return session{}, errors.New("invalid bridge session ID")
@@ -127,95 +220,19 @@ func reassociateRecord(a sessionApproval, ref herdrIdentity, reason string) (ses
 		return session{}, err
 	}
 	defer lock.Close()
+	var reviewed session
 	err = withSessions(func(all []session) ([]session, error) {
-		idx := -1
 		for i := range all {
-			if all[i].ID == a.Session.ID {
-				idx = i
-				break
+			if all[i].ID != a.Session.ID {
+				continue
 			}
-		}
-		if idx < 0 {
-			return nil, errors.New("session not found")
-		}
-		s := all[idx]
-		if !sameSession(s, a.Session) {
-			return nil, errors.New("session changed; review its details again")
-		}
-		// We already hold the session launch lock here, so probing
-		// sessionLaunchPending would mistake our own lock for a run.
-		if processGroupActive(s.ProcessGroup) {
-			return nil, errors.New("stop the session before reassociation")
-		}
-		if err := neutralReferenceCheck(s); err != nil {
-			return nil, err
-		}
-		if a.AcceptObservedConflict {
-			candidates, candErr := recoveryCandidates(s)
-			if candErr != nil || len(candidates) != 2 {
-				return nil, errors.New("no valid observed conflict candidate to accept; inspect session details")
+			if err := applyReassociation(&all[i], a, ref, reason, all); err != nil {
+				return nil, err
 			}
-			if !sameConversationTarget(candidates[1].Reference, ref) || !validReassociateShortcutReference(s.CLI, candidates[1].Reference) {
-				return nil, errors.New("observed conflict reference does not match a valid recorded conflict candidate")
-			}
-		} else {
-			if a.KeepSavedShortcut && recoveryConflict(s) {
-				candidates, candErr := recoveryCandidates(s)
-				if candErr != nil || len(candidates) < 1 {
-					return nil, fmt.Errorf("saved conflict candidate cannot be validated: %w", candErr)
-				}
-				if !sameConversationTarget(candidates[0].Reference, ref) || !validReassociateShortcutReference(s.CLI, candidates[0].Reference) {
-					return nil, errors.New("saved reference does not match a valid recorded conflict candidate")
-				}
-			}
-			if s.CodexSessionID != "" && (ref.Kind != "id" || ref.Value != s.CodexSessionID) {
-				return nil, errors.New("conflicting legacy reference; preserve the original and review the supplied reference")
-			}
-			if s.Conversation != nil && s.Conversation.Reference != ref {
-				return nil, errors.New("conflicting neutral reference; review original evidence")
-			}
+			reviewed = all[i]
+			return all, nil
 		}
-		if a.Confirmed && activeDuplicateConversation(all, s, ref) {
-			return nil, errors.New("conversation is already active in another session; stop it before reassociation")
-		}
-		original, err := reviewBaseline(s)
-		if err != nil {
-			return nil, err
-		}
-		s.Reassociations = append(s.Reassociations, reassociationDecision{Original: original, At: time.Now().UTC(), Reference: ref, Reason: reason, Accepted: a.Confirmed, Previous: s.Conversation})
-		s.RunToken = ""
-		s.Recovery = "needs_review"
-		s.IdentityWarning = "Reassociation rejected; inspect Herdr identity and use reassociate to review the original conversation and connection."
-		if a.Confirmed {
-			s.Version = 3
-			evidence := &conversationEvidence{Reference: ref, Provenance: "reviewed-compatibility", Status: "reviewed"}
-			if s.CLI == claudeClient && s.Conversation != nil {
-				evidence.History = s.Conversation.History
-			}
-			clearConflictEvidence(evidence)
-			s.Conversation = evidence
-			if s.CLI == "codex" {
-				s.CodexSessionID = ref.Value
-			}
-			s.Recovery = "ready"
-			s.ReportedCodexID = ""
-			s.CandidateIDs = nil
-			s.Candidates = nil
-			s.IdentityWarning = "Manually reviewed compatibility reference; upstream identity remains unproven. Inspect 'ah show' and review conversation, login and connection before resuming."
-		}
-		// Match the persisted representation, including the indented raw JSON
-		// audit snapshot. Otherwise DeepEqual mistakes serialization for an edit.
-		encoded, err := json.MarshalIndent([]session{s}, "", "  ")
-		if err != nil {
-			return nil, err
-		}
-		var persisted []session
-		if err := json.Unmarshal(encoded, &persisted); err != nil {
-			return nil, err
-		}
-		reviewed = persisted[0]
-		all[idx] = reviewed
-		return all, nil
+		return nil, errSessionNotFound
 	})
 	return reviewed, err
 }
@@ -389,24 +406,18 @@ func reassociateCommand(args []string) error {
 		AcceptObservedConflict: acceptObserved,
 		Confirmed:              confirmed,
 	}
-	if err := appService.Reassociate(approval, ref, reason); err != nil {
+	updated, err := appService.Reassociate(approval, ref, reason)
+	if err != nil {
 		return err
 	}
 	if jsonOutput {
-		updated, getErr := appService.Get(sessionID)
-		recovery := "ready"
-		warning := ""
-		if getErr == nil {
-			recovery = updated.Recovery
-			warning = updated.IdentityWarning
-		}
 		return json.NewEncoder(os.Stdout).Encode(reassociateOutput{
-			SessionID:      view.ID,
-			Name:           view.Name,
+			SessionID:      updated.ID,
+			Name:           updated.Name,
 			Mode:           mode,
 			ConversationID: ref.Value,
-			Recovery:       recovery,
-			Warning:        warning,
+			Recovery:       updated.Recovery,
+			Warning:        updated.IdentityWarning,
 		})
 	}
 	return nil

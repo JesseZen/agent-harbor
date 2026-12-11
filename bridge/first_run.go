@@ -1,17 +1,16 @@
 package main
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 )
 
 const (
 	firstRunPending  = "pending"
 	firstRunFresh    = "fresh"
 	firstRunRestored = "restored"
-	firstRunFile     = "first-run.json"
 )
 
 type firstRunRecord struct {
@@ -33,8 +32,22 @@ type firstRunStatus struct {
 
 func readFirstRun(root string) (firstRunRecord, error) {
 	var record firstRunRecord
-	err := readRestoreJSON(filepath.Join(root, firstRunFile), &record)
+	err := readWorkspaceState(root, func(tx *sql.Tx) error {
+		var err error
+		record, err = loadFirstRun(tx)
+		return err
+	})
 	if os.IsNotExist(err) {
+		err = nil
+	}
+	return record, err
+}
+
+func loadFirstRun(tx *sql.Tx) (firstRunRecord, error) {
+	var record firstRunRecord
+	err := tx.QueryRow("SELECT state, receipt_seen, job_id FROM first_run WHERE singleton = 1").
+		Scan(&record.State, &record.ReceiptSeen, &record.JobID)
+	if errors.Is(err, sql.ErrNoRows) {
 		return firstRunRecord{}, nil
 	}
 	if err != nil {
@@ -51,7 +64,18 @@ func readFirstRun(root string) (firstRunRecord, error) {
 }
 
 func writeFirstRun(root string, record firstRunRecord) error {
-	return writeRestoreJSON(filepath.Join(root, firstRunFile), record)
+	return writeWorkspaceState(root, func(tx *sql.Tx) error {
+		return saveFirstRun(tx, record)
+	})
+}
+
+func saveFirstRun(tx *sql.Tx, record firstRunRecord) error {
+	_, err := tx.Exec(`
+		INSERT INTO first_run (singleton, state, receipt_seen, job_id) VALUES (1, ?, ?, ?)
+		ON CONFLICT (singleton) DO UPDATE SET state = excluded.state,
+			receipt_seen = excluded.receipt_seen, job_id = excluded.job_id
+	`, record.State, record.ReceiptSeen, record.JobID)
+	return err
 }
 
 func emptyFirstRunWorkspace(root, remoteID string, remoteShell, submitted, restoring bool) (bool, error) {
@@ -63,14 +87,13 @@ func emptyFirstRunWorkspace(root, remoteID string, remoteShell, submitted, resto
 		name := entry.Name()
 		switch {
 		case (name == "herdr" || name == "runtime" || name == "cli-bin" || name == "cli-jobs") && entry.IsDir():
-		case (name == ".agent-harbor-bridge" || name == firstRunFile || name == "herdr-open.lock" ||
+		case (name == ".agent-harbor-bridge" || name == "herdr-open.lock" ||
 			name == "profiles-init.lock" || name == profileClientLockGate || name == "sessions.lock" ||
 			name == "magpie.lock" || name == restoreCLIClientsPath || name == "cli-update-cache.json" ||
 			name == "cli-clients.lock" || name == "cli-update-cache.lock" ||
 			remoteShell && (name == "remote-context.json" || name == "remote-prepare.lock")) && entry.Type().IsRegular():
-		case name == "sessions.json" && entry.Type().IsRegular():
-			var sessions []session
-			if err := readRestoreJSON(filepath.Join(root, name), &sessions); err != nil || len(sessions) != 0 {
+		case (name == "sessions.json" || name == sessionSetPath) && entry.Type().IsRegular():
+			if sessions, err := readRestoreSessionRecords(root, root); err != nil || len(sessions) != 0 {
 				return false, err
 			}
 		case name == "profiles.json" && remoteID != "" && entry.Type().IsRegular():
@@ -100,7 +123,7 @@ func (harborService) FirstRunStatus() (firstRunStatus, error) {
 	if err != nil && !os.IsNotExist(err) {
 		return firstRunStatus{}, err
 	}
-	record, err := readFirstRun(root)
+	record, job, err := readFirstRunRestore(root)
 	if err != nil {
 		return firstRunStatus{}, err
 	}
@@ -119,19 +142,10 @@ func (harborService) FirstRunStatus() (firstRunStatus, error) {
 	if err := checkRestoreOwnershipMarker(root); err != nil {
 		return status, err
 	}
-	if record.JobID != "" {
-		job, err := readFreshRestoreJob(root)
-		if err != nil {
-			return status, err
-		}
-		if job.JobID == record.JobID {
-			status.RestoreRunning = job.running()
-			status.ReceiptUnseen = job.Phase == freshRestoreCommitted
-			if status.RestoreRunning || status.ReceiptUnseen {
-				status.ShowWelcome = true
-				return status, nil
-			}
-		}
+	status.RestoreRunning = job.pending()
+	if status.RestoreRunning {
+		status.ShowWelcome = true
+		return status, nil
 	}
 	status.ShowWelcome, err = emptyFirstRunWorkspace(root, remote.ID, status.Remote, record.JobID != "", false)
 	return status, err
@@ -151,7 +165,7 @@ func (harborService) CompleteFirstRunFresh() error {
 		return err
 	}
 	defer lease.Close()
-	record, _, err = recoverFreshRestore(root, nil)
+	record, job, err := recoverFreshRestore(root, nil)
 	if err != nil {
 		return err
 	}
@@ -159,6 +173,15 @@ func (harborService) CompleteFirstRunFresh() error {
 	case firstRunFresh:
 		return nil
 	case firstRunPending:
+		if job.Phase == freshRestoreInterrupted {
+			job.Phase, job.Error = freshRestoreFailed, "The workspace was opened without completing this restore."
+			return writeWorkspaceState(root, func(tx *sql.Tx) error {
+				if err := updateFreshRestoreJob(tx, job); err != nil {
+					return err
+				}
+				return saveFirstRun(tx, firstRunRecord{State: firstRunFresh})
+			})
+		}
 		return writeFirstRun(root, firstRunRecord{State: firstRunFresh})
 	default:
 		return fmt.Errorf("first run already completed with restore job %s", record.JobID)
@@ -170,13 +193,20 @@ func (harborService) MarkFirstRunReceiptSeen() error {
 	if err != nil {
 		return err
 	}
-	record, err := readFirstRun(root)
-	if err != nil {
+	if _, err := os.Lstat(workspaceStatePath(root)); os.IsNotExist(err) {
+		return errors.New("no committed first-run restore receipt")
+	} else if err != nil {
 		return err
 	}
-	if record.State != firstRunRestored {
-		return errors.New("no committed first-run restore receipt")
-	}
-	record.ReceiptSeen = true
-	return writeFirstRun(root, record)
+	return writeWorkspaceState(root, func(tx *sql.Tx) error {
+		result, err := tx.Exec("UPDATE first_run SET receipt_seen = 1 WHERE singleton = 1 AND state = 'restored'")
+		if err != nil {
+			return err
+		}
+		count, err := result.RowsAffected()
+		if err == nil && count != 1 {
+			return errors.New("no committed first-run restore receipt")
+		}
+		return err
+	})
 }

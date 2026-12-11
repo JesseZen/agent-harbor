@@ -1,0 +1,221 @@
+--- a/internal/gateway/gateway.go
++++ b/internal/gateway/gateway.go
+@@ -1136,7 +1136,7 @@
+ 	// Claude Desktop's third-party gateway looks for one here before it
+ 	// takes the address
+ 	mux.HandleFunc("GET /api/hello", func(w http.ResponseWriter, r *http.Request) {
+-		writeJSON(w, 200, map[string]any{"name": "magpie", "version": Version, "codex_caller_only": settings.CodexCallerOnly(), "codex_caller_websocket": settings.CodexCallerWebSocket(), "codex_profile_isolation": settings.CodexCallerOnly(), "codex_responses_lite": true, "antigravity_isolation": settings.AntigravityIsolation(), "no_account_discovery": settings.AccountDiscoveryOff(), "harbor_strict_messages_v1": true, "harbor_strict_count_v1": true})
++		writeJSON(w, 200, map[string]any{"name": "magpie", "version": Version, "codex_caller_only": settings.CodexCallerOnly(), "codex_caller_websocket": settings.CodexCallerWebSocket(), "codex_profile_isolation": settings.CodexCallerOnly(), "codex_responses_lite": true, "antigravity_isolation": settings.AntigravityIsolation(), "no_account_discovery": settings.AccountDiscoveryOff(), "harbor_strict_messages_v1": true, "harbor_strict_count_v1": true, "harbor_strict_responses_v1": true})
+ 	})
+ 	// the Ollama API's model routes, for a client that takes a custom
+ 	// endpoint only as an Ollama server (ollama.go)
+@@ -1226,6 +1226,8 @@
+ 	mux.HandleFunc("POST "+harborStrictMessagesPath, s.harborStrictMessages)
+ 	mux.HandleFunc("POST "+harborStrictCountPath, s.harborStrictCount)
+ 	mux.HandleFunc("GET "+harborStrictModelsPath, s.harborStrictModels)
++	mux.HandleFunc("GET "+harborStrictResponseModelsPath, s.harborStrictResponsesModels)
++	mux.HandleFunc("POST "+harborStrictResponsesPath, s.harborStrictResponses)
+ 	mux.HandleFunc("POST /v1/messages", keepsSignIn(s.handle(provider.Anthropic)))
+ 	mux.HandleFunc("POST /messages", keepsSignIn(s.handle(provider.Anthropic)))
+ 	mux.HandleFunc("POST /v1/systemone", s.serveSystemOne)
+--- a/internal/gateway/harbor_strict.go
++++ b/internal/gateway/harbor_strict.go
+@@ -61,6 +61,10 @@
+ 	if count {
+ 		scope = "harbor-strict-count-v1"
+ 	}
++	return p.scopedToken(scope)
++}
++
++func (p harborStrictRoute) scopedToken(scope string) string {
+ 	m := hmac.New(sha256.New, harborStrictSecret())
+ 	// JSON array encoding is unambiguous even for a user-provided API key.
+ 	b, _ := json.Marshal([]string{scope, p.id, p.model, p.address, p.key})
+@@ -177,6 +181,10 @@
+ // an auto-group, a fallback or a provider's previous name. Unknown policy or
+ // transport settings make the provider ineligible; they must not be bypassed.
+ func harborStrictRoutes(r *http.Request) (map[string]harborStrictRoute, bool) {
++	return harborStrictRoutesFor(r, provider.Anthropic)
++}
++
++func harborStrictRoutesFor(r *http.Request, protocol provider.Protocol) (map[string]harborStrictRoute, bool) {
+ 	who := access.Caller(r.Context())
+ 	if !harborStrictCaller(r, who) || !harborStrictPolicyFiles() || redactionWantedFor(r.Context()) || middlewareWanted() || !harborStrictMiddleware() || plugin.HasGateway() || provider.DisabledUnknown() {
+ 		return nil, false
+@@ -222,9 +230,13 @@
+ 		// Anthropic API key. Alternatives may be present: we never read or
+ 		// dispatch them. A disabled provider or non-default behavior that
+ 		// cannot be honored without ordinary routing must instead be refused.
+-		if !harborStrictConcrete(p.ID) || p.ID != strings.ToLower(p.ID) || p.Key == "" || p.Anthropic == "" ||
++		address := p.Anthropic
++		if protocol == provider.Responses {
++			address = p.Responses
++		}
++		if !harborStrictConcrete(p.ID) || p.ID != strings.ToLower(p.ID) || p.Key == "" || address == "" ||
+ 			p.Off || p.Hidden || p.Unlisted || p.NoModels || p.IsRemoteMagpie() || p.IsVertex() ||
+-			(p.KeyProtocol != "" && p.KeyProtocol != provider.Anthropic) {
++			(p.KeyProtocol != "" && p.KeyProtocol != protocol) {
+ 			continue
+ 		}
+ 		supported := true
+@@ -236,7 +248,7 @@
+ 				supported = false
+ 			}
+ 		}
+-		u, err := url.Parse(p.Anthropic)
++		u, err := url.Parse(address)
+ 		if !supported || err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+ 			u.RawPath != "" || strings.Contains(u.Path, "\\") || (u.Scheme != "https" && !(u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback())) {
+ 			continue
+@@ -250,7 +262,11 @@
+ 		if badPath || harborStrictSelf(r, u) || !harborStrictDirect(u) {
+ 			continue
+ 		}
+-		u.Path = strings.TrimRight(u.Path, "/") + "/v1/messages"
++		if protocol == provider.Responses {
++			u.Path = strings.TrimRight(u.Path, "/") + "/responses"
++		} else {
++			u.Path = strings.TrimRight(u.Path, "/") + "/v1/messages"
++		}
+ 		counts := map[string]int{}
+ 		for _, m := range p.Models {
+ 			counts[m]++
+--- /dev/null
++++ b/internal/gateway/harbor_strict_responses.go
+@@ -0,0 +1,136 @@
++package gateway
++
++// Experimental first-hand Codex lab endpoint. Explicit operation and a
++// current single-origin receipt are mandatory. Neither ordinary routing nor
++// fallback, alternate key, provider conversion or redirects are available.
++import (
++	"bytes"
++	"crypto/hmac"
++	"encoding/json"
++
++	"net/http"
++	"sort"
++	"strings"
++	"unicode/utf8"
++
++	"github.com/yetone/magpie/internal/access"
++	"github.com/yetone/magpie/internal/provider"
++)
++
++const harborStrictResponseModelsPath = "/harbor/strict/v1/responses/models"
++const harborStrictResponsesPath = "/harbor/strict/v1/responses"
++const harborStrictResponsesPurpose = "harbor-strict-responses-v1"
++
++func (s *Server) harborStrictResponsesModels(w http.ResponseWriter, r *http.Request) {
++	rows, ok := harborStrictRoutesFor(r, provider.Responses)
++	if !ok || r.URL.RawQuery != "" {
++		writeError(w, provider.Responses, 403, "strict Responses catalogue unavailable")
++		return
++	}
++	type entry struct {
++		ID      string `json:"id"`
++		Receipt string `json:"harbor_responses_token"`
++		Binding string `json:"harbor_responses_binding"`
++	}
++	out := make([]entry, 0, len(rows))
++	for id, p := range rows {
++		out = append(out, entry{id, p.scopedToken(harborStrictResponsesPurpose), p.binding()})
++	}
++	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
++	w.Header().Set("Cache-Control", "no-store")
++	writeJSON(w, 200, map[string]any{"data": out})
++}
++
++func (s *Server) harborStrictResponses(w http.ResponseWriter, r *http.Request) {
++	fail := func(n int) { writeError(w, provider.Responses, n, "strict Responses route refused or unavailable") }
++	if !harborStrictCaller(r, access.Caller(r.Context())) {
++		fail(403)
++		return
++	}
++	if r.URL.RawQuery != "" {
++		fail(400)
++		return
++	}
++	data, ok := s.readRequestBody(w, r, provider.Responses, 16<<20)
++	if !ok {
++		return
++	}
++	obj, valid := harborStrictObject(data)
++	var route string
++	if !utf8.Valid(data) || !valid || json.Unmarshal(obj["model"], &route) != nil || route == "" {
++		fail(400)
++		return
++	}
++	for k := range obj {
++		if strings.EqualFold(k, "model") && k != "model" {
++			fail(400)
++			return
++		}
++		switch strings.ToLower(k) {
++		case "provider", "provider_options", "routing", "fallback", "fallbacks", "models", "base_url", "api_base", "api_key", "previous_response_id":
++			fail(400)
++			return
++		}
++	}
++	routes, ok := harborStrictRoutesFor(r, provider.Responses)
++	target, found := routes[route]
++	tok := r.Header.Values(harborStrictTokenHeader)
++	if !ok || !found || len(tok) != 1 || !hmac.Equal([]byte(tok[0]), []byte(target.scopedToken(harborStrictResponsesPurpose))) {
++		fail(403)
++		return
++	}
++	c := candidate{p: provider.Provider{ID: target.id}, model: target.model, rest: target.id}
++	if _, held := restedUntil(c); held {
++		fail(429)
++		return
++	}
++	obj["model"], _ = json.Marshal(target.model)
++	buf, err := json.Marshal(obj)
++	if err != nil {
++		fail(400)
++		return
++	}
++	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, target.address, bytes.NewReader(buf))
++	if err != nil {
++		fail(502)
++		return
++	}
++	req.GetBody = nil
++	req.Header.Set("Content-Type", "application/json")
++	req.Header.Set("Authorization", "Bearer "+target.key)
++	req.Header.Set("Accept", "text/event-stream")
++	resp, err := harborStrictHTTP.Do(req)
++	if err != nil {
++		fail(502)
++		return
++	}
++	defer resp.Body.Close()
++	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
++		n := resp.StatusCode
++		if n < 400 || n > 599 {
++			n = 502
++		}
++		fail(n)
++		return
++	}
++	for _, k := range []string{"Content-Type", "Cache-Control", "X-Request-Id"} {
++		if v := resp.Header.Get(k); v != "" {
++			w.Header().Set(k, v)
++		}
++	}
++	w.WriteHeader(resp.StatusCode)
++	out := make([]byte, 32<<10)
++	rc := http.NewResponseController(w)
++	for {
++		n, e := resp.Body.Read(out)
++		if n > 0 {
++			if _, err := w.Write(out[:n]); err != nil {
++				return
++			}
++			_ = rc.Flush()
++		}
++		if e != nil || r.Context().Err() != nil {
++			return
++		}
++	}
++}

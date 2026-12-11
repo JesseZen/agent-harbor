@@ -20,7 +20,8 @@ const (
 	settingMobileWidth    = shortcutCount + 2
 	settingHerdrShortcuts = shortcutCount + 3
 	settingBackup         = shortcutCount + 4
-	settingTotal          = shortcutCount + 5
+	settingSessionLayout  = shortcutCount + 5
+	settingTotal          = shortcutCount + 6
 )
 
 var mobileWidthPresets = []int{0, 80, 96, 110}
@@ -63,10 +64,17 @@ var settingsSections = []settingsSection{
 		id:    "environment",
 		title: "Environment & Profiles",
 		items: []int{settingProfiles, settingCLIClients, settingBackup, settingMobileWidth},
+	}, {
+		id:    "sessions",
+		title: "Sessions",
+		items: []int{settingSessionLayout},
 	},
 }
 
 type settingsModel struct {
+	sessionLayout         workbenchLayout
+	layoutPicker          *workbenchLayoutPicker
+	layoutSaving          bool
 	details, help         bool
 	scroll                int
 	width, height, cursor int
@@ -107,11 +115,17 @@ func newSettingsModel() settingsModel {
 		profileSummary: "Default",
 		cliSummary:     "Inspect & update CLIs",
 		backupSummary:  readLocalBackupSummary(),
+		sessionLayout:  workbenchLayoutFacet,
 	}
 	m.input.CharLimit = 32
 	root, err := bridgeHome()
 	if err == nil {
 		m.values, err = readShortcuts(root)
+		var e error
+		m.sessionLayout, e = readWorkbenchLayout(root)
+		if e != nil && err == nil {
+			m.notice = "Session layout: " + e.Error()
+		}
 	}
 	if err != nil {
 		m.notice = err.Error()
@@ -138,6 +152,9 @@ func (m settingsModel) controlModified(control int) bool {
 }
 
 func (m settingsModel) controlLabel(control int) string {
+	if control == settingSessionLayout {
+		return "Session layout"
+	}
 	if control == settingProfiles {
 		return "Profiles & environments"
 	}
@@ -160,6 +177,9 @@ func (m settingsModel) controlLabel(control int) string {
 }
 
 func (m settingsModel) controlValue(control int) string {
+	if control == settingSessionLayout {
+		return workbenchLayoutLabel(m.sessionLayout) + " ›"
+	}
 	if control == settingProfiles {
 		if m.profileSummary != "" {
 			return m.profileSummary
@@ -223,6 +243,8 @@ func (m settingsModel) controlDescription(control int) string {
 		return "Check installed AI CLI versions, compatibility, updates, and custom paths."
 	case settingBackup:
 		return "Encrypted incremental snapshots, cloud/local backup repository, and workspace rollback."
+	case settingSessionLayout:
+		return "Choose how the Sessions workbench looks. Filters, marks and organization stay the same."
 	case settingMobileWidth:
 		return "Hide Herdr's desktop sidebar and switch to mobile header below this column width (80 cols fits iPhone Termius portrait)."
 	default:
@@ -245,6 +267,21 @@ func (m settingsModel) activeSectionID() string {
 func (m settingsModel) Init() tea.Cmd { return nil }
 
 func (m settingsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if e, ok := msg.(workbenchLayoutSaved); ok {
+		m.layoutSaving = false
+		if e.err != nil {
+			m.notice = "Could not save session layout: " + e.err.Error()
+		} else {
+			m.sessionLayout = e.layout
+			m.notice = "Session layout saved: " + workbenchLayoutLabel(e.layout)
+			m.layoutPicker = nil
+		}
+		m.hitCache.invalidate()
+		return m, nil
+	}
+	if m.layoutPicker != nil {
+		return m.updateWorkbenchLayout(msg)
+	}
 	if before, ok := msg.(mouseBeforeMsg); ok {
 		next, wheelCmd := m.Update(before.wheel)
 		next, cmd := next.Update(before.next)
@@ -375,6 +412,9 @@ func (m settingsModel) update(msg tea.Msg) (settingsModel, tea.Cmd) {
 		if m.backupOpen && m.backup.mode == backupModeInit {
 			return m.updateBackupInitKey(v)
 		}
+		if m.backupOpen && m.backup.mode == backupModeRollbackTask {
+			return m.updateRollbackTask(v)
+		}
 		if m.bindingsOpen && m.editing {
 			return m.updateBindings(v)
 		}
@@ -394,6 +434,7 @@ func (m settingsModel) update(msg tea.Msg) (settingsModel, tea.Cmd) {
 		}
 		key := v.String()
 		if key == "ctrl+c" {
+			m.backup.rollbackTask.password.SetValue("")
 			m.closed = true
 			return m, tea.Quit
 		}
@@ -495,6 +536,12 @@ func (m settingsModel) update(msg tea.Msg) (settingsModel, tea.Cmd) {
 			return m, func() tea.Msg { return settingsSaved{saveShortcuts(p, expected)} }
 		case "enter":
 			if slices.Contains(m.filtered(), m.cursor) {
+				if m.cursor == settingSessionLayout {
+					picker := newWorkbenchLayoutPicker(m.sessionLayout)
+					m.layoutPicker = &picker
+					m.notice = ""
+					return m, nil
+				}
 				if m.cursor == settingProfiles {
 					n, cmd := m.navigate("profiles")
 					return n.(settingsModel), cmd
@@ -777,6 +824,7 @@ func (m settingsModel) closeFromHeader() (settingsModel, tea.Cmd) {
 	if m.backup.busy {
 		return m, nil
 	}
+	m.backup.rollbackTask.password.SetValue("")
 	if m.backupOpen && m.backup.hasUnsaved() && !m.backup.unsavedWarn {
 		m.details, m.help = false, false
 		m.backup.mode = backupModeMain
@@ -1159,6 +1207,15 @@ func (m settingsModel) mousePageState() uiPageState {
 }
 
 func (m settingsModel) View() tea.View {
+	if m.layoutPicker != nil {
+		p := m.layoutPicker.page(m.width, m.height)
+		if m.layoutSaving {
+			p.line(paint(fg("label"), "Saving layout…"))
+		} else if m.notice != "" {
+			p.line(paint(fg("warn"), cleanUI(m.notice)))
+		}
+		return mouseView(p.view())
+	}
 	if m.hitCache == nil {
 		return mouseView(m.layout().view())
 	}
@@ -1181,6 +1238,7 @@ func runSettingsApp() error {
 	settings := result.(settingsModel)
 	if settings.nav != "" {
 		m := newHarborModel(appService)
+		m.enableSessionsHome()
 		defer m.cancelRefresh()
 		m.screen = settings.nav
 		if m.screen == "profiles" {

@@ -248,7 +248,7 @@ func facetBatchGlyph(marked, disabled bool) string {
 		if disabled {
 			role = "warn"
 		}
-		return fdStrong(role, " "+facetFinderTextGlyph("☑︎", "✓")+" ")
+		return fdStrong(role, " ■ ")
 	}
 	if disabled {
 		return fdColor("label", " - ")
@@ -256,13 +256,7 @@ func facetBatchGlyph(marked, disabled bool) string {
 	if mono {
 		return "[ ]"
 	}
-	return fdColor("label", " "+facetFinderTextGlyph("▢", "□")+" ")
-}
-func facetFinderTextGlyph(preferred, fallback string) string {
-	if ansi.StringWidth(preferred) != 1 {
-		return fallback
-	}
-	return preferred
+	return fdColor("label", " □ ")
 }
 func facetBatchNotice(note string) []string {
 	if id, why, ok := strings.Cut(note, ": "); ok && validID(id) {

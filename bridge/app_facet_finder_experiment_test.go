@@ -150,16 +150,12 @@ func TestFacetFinderEdgeScrollNeverMarksBeforeRelease(t *testing.T) {
 	m = finderUpdate(m, tea.MouseReleaseMsg{X: x + 10, Y: last - 1, Button: tea.MouseLeft})
 	finderAssertMarks(t, m, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
 }
-func TestFacetFinderGlyphUsesTextPresentationAndFixedHitWidth(t *testing.T) {
-	if ansi.StringWidth("☑︎") != 1 || ansi.StringWidth("▢") != 1 {
-		t.Fatal("pinned unicode width changed")
-	}
-	if got := facetFinderTextGlyph("🙂", "✓"); got != "✓" {
-		t.Fatal(got)
-	}
-	for _, mark := range []bool{false, true} {
-		if got := ansi.StringWidth(facetBatchGlyph(mark, false)); got != 3 {
-			t.Fatal(got)
+func TestFacetFinderSquareGlyphsAndFixedHitWidth(t *testing.T) {
+	t.Setenv("AGENT_HARBOR_ASCII", "")
+	setNavigationTestColor(t, true)
+	for mark, want := range map[bool]string{false: " □ ", true: " ■ "} {
+		if got := facetBatchGlyph(mark, false); ansi.Strip(got) != want || ansi.StringWidth(got) != 3 {
+			t.Fatalf("mark=%t got %q; want %q at width 3", mark, got, want)
 		}
 	}
 	t.Setenv("NO_COLOR", "1")

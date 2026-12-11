@@ -94,7 +94,7 @@ def box(frame,s):
 def cursor_on(frame,alias):
     lines=frame.splitlines()
     for i,l in enumerate(lines):
-        if f"…{alias:08x}" in l and i:return bool(re.search(r'(?:›|> )\s*(?:[▢☑︎✓]+|\[[ x]\])?\s*\S',lines[i-1]))
+        if f"…{alias:08x}" in l and i:return bool(re.search(r'(?:›|> )\s*(?:[□■]+|\[[ x]\])?\s*\S',lines[i-1]))
     return False
 try:
     run([checker,"-test.run","^TestWorkbenchNativeEvidence$"],dict(env,WORKBENCH_EVIDENCE="seed",WORKBENCH_FIXTURE_GROUP=str(sl.pid)))
@@ -116,9 +116,9 @@ try:
     assert tc("display-message","-p","-t","facet:0.0","#{pane_width} #{pane_height}").strip()==f"{cols} {rows}"
     wait("Facet desk");key("b")
     basic=wait("SESSION DESK","Batch selection","Release notes")
-    box_empty="[ ]" if plain else "▢"
-    box_mark="[x]" if plain else "☑︎"
-    assert not any(box(basic,v) for v in ["▢","☑","✓","[ ]","[x]"])
+    box_empty="[ ]" if plain else "□"
+    box_mark="[x]" if plain else "■"
+    assert not any(box(basic,v) for v in ["□","■","[ ]","[x]"])
     base_rgb=save("01-browse")
     mouse(2)
     hovered=wait("Batch selection")
@@ -130,7 +130,7 @@ try:
         assert base_rgb(x+2,y)!=sample(x+2,y)
     mouse(2,"meta",click=True);assert cursor_on(wait("Batch selection"),2)
     key("b");wait("BATCH MODE","No marks",box_empty)
-    save("03-empty-rounded")
+    save("03-empty-square")
     # Down does not select, up selects one, box toggles just one.
     mouse(2);ui.press();logwith("held left button",phase="press",record=2)
     wait("No marks");ui.release();logwith("left release",record=2);wait("1 marked",box_mark)
@@ -198,7 +198,7 @@ try:
     save("09-exact-visible-review")
     key("Return");wait("Cancelled","3 marked");assert snapshot("after-review-cancel")==before
     key("Escape");wait("Batch ended","Batch selection")
-    assert not any(box(capture(),v) for v in ["▢","☑","✓","[ ]","[x]"])
+    assert not any(box(capture(),v) for v in ["□","■","[ ]","[x]"])
     key("Escape");wait("Facet desk")
     assert snapshot("after-exit")==before
     (out/"receipt.json").write_text(json.dumps(dict(size=f"{cols}x{rows}",monochrome=plain,backend="actual XTest device motion/press/release/keys/blur into CNB xterm 398 + tmux 3.5a, real Harbor _app with disposable 12-record SQLite",hover_rgb=hover_rgb,marked_rgb=marked_rgb,rows_before=12,exact_row_payload_unchanged=True,sha256_before=hashlib.sha256(before).hexdigest(),binary_sha256=hashlib.sha256(ah.read_bytes()).hexdigest(),actions=log,frames=frames),indent=2))
